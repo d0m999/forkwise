@@ -1,3 +1,6 @@
+import { verifyCardToolRecords } from './rollout-card-tools.js';
+import { CardTurnContext, cardChip, cardTurn, changeContext, checkCardPermission, displayCardContext, type CardReader, type CardPermission, type CardTurn } from './card-context.js';
+import { openCardTools, type CardToolAccess, type CardToolReceipt } from './card-mcp.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -16,9 +19,14 @@ import { nativePermissions, requireTerminalPermissions, terminalProtocol, type T
 import { verifyQuestionRecords } from './rollout-interaction.js';
 import { TurnControls, type nativeAnswer } from './turn-controls.js';
 
+const pendingCardReceipt = '回合已发送，正在核对附加项记录。';
+const savedDispatches = z.array(z.object({ threadId: z.string(), before: z.string(), count: z.int().nonnegative(), predecessor: z.string().nullable(), record: cardTurn }));
 const savedChat = z.object({
   id: z.uuid(),
   projectId: z.string().min(1).max(160).optional(),
+  hasCardHistory: z.literal(true).optional(),
+  cardTurns: z.record(z.string(), cardTurn).optional(),
+  cardDispatches: savedDispatches.optional(),
   nativeCwd: z.string().optional(),
   external: z.literal(true).optional(),
   directoryIdentity: z.string().optional(),
@@ -88,6 +96,11 @@ type CreatedRecording = { model: ChatModel; path: string; cwd: string; source: s
   originator: string; cliVersion: string; historyMode: string };
 type AgentMessage = { id: string; text: string; phase?: z.infer<typeof phase> };
 type RunningChat = {
+  cardContext?: CardTurnContext;
+  previousCardTools?: boolean;
+  priorToolSources?: { server_name: string; tool_name: string; first_turn_id: string }[];
+  cardTools?: CardToolAccess;
+  cardToolReceipts?: CardToolReceipt[];
   expectedModel: ChatModel;
   plan: boolean;
   controls?: TurnControls;
@@ -152,14 +165,14 @@ function historyRejectionMessage(chat: SavedChat, thread: NativeThread) {
 
 const toolStatuses: Record<string, string> = { completed: '已完成', declined: '已拒绝', failed: '失败', inProgress: '执行中' };
 
-function nativeMessages(thread: NativeThread, rejectedModelTurnId?: string): Message[] {
+function nativeMessages(thread: NativeThread, rejectedModelTurnId?: string, cardTurns?: Record<string, CardTurn>): Message[] {
   const result: Message[] = [];
   for (const turn of thread.turns) {
     if (turn.id === rejectedModelTurnId) continue;
     for (const item of turn.items) {
       if (item.type === 'userMessage') {
         const text = item.content?.map(part => part.type === 'text' ? part.text ?? '' : '').filter(Boolean).join('\n');
-        if (text) result.push({ id: item.id, role: 'user', text });
+        if (text) result.push(displayCardContext({ id: item.id, role: 'user' as const, text }, cardTurns?.[turn.id]));
       }
       if (item.type === 'commandExecution' || item.type === 'fileChange') {
         const status = item.status && (toolStatuses[item.status] ?? item.status);
@@ -167,7 +180,7 @@ function nativeMessages(thread: NativeThread, rejectedModelTurnId?: string): Mes
           ...(item.changes ?? []).map(change => [change.path, change.diff].join('\n'))].filter(Boolean).join('\n');
         result.push({ id: item.id, role: 'tool', text });
       }
-      if ((item.type === 'agentMessage' || item.type === 'plan') && item.text) result.push({ id: item.id, role: 'assistant', text: item.text });
+      if ((item.type === 'agentMessage' || item.type === 'plan') && item.text) result.push(displayCardContext({ id: item.id, role: 'assistant' as const, text: item.text }, cardTurns?.[turn.id]));
     }
   }
   return result;
@@ -377,8 +390,10 @@ function retriedTurnCheckpoint(thread: NativeThread, turn: NonNullable<RunningCh
   }
   const verifyContext = createRolloutContextVerifier(
     !firstTurn || (active.createdRecording && previous.size > 0) ? active.openSettings : undefined,
-    thread.id, turn.id, active.effort, firstTurn, baseInstructions, active.plan);
+    thread.id, turn.id, active.effort, firstTurn, baseInstructions, active.plan,
+    active.cardContext ? 'enabled' : active.previousCardTools ? 'removed' : undefined);
   const responseUsage = new Map<string, TurnUsage['last']>();
+  const verifyCards = verifyCardToolRecords(thread.id, turn.id, active.cardToolReceipts ?? [], active.priorToolSources);
   const verifyQuestion = verifyQuestionRecords(turn.id, active.controls?.answeredQuestions ?? []);
   let started = false;
   let sawMessage = false;
@@ -398,12 +413,13 @@ function retriedTurnCheckpoint(thread: NativeThread, turn: NonNullable<RunningCh
     const resumePreamble = first && !firstTurn && line.type === 'event_msg';
     if (!last && !sawMessage && (started || resumePreamble) && verifyContext(line)) continue;
     if (!verifyContext.complete()) throw blockedHistory();
+    if (!last && started && sawMessage && verifyCards(line)) continue;
     if (!last && started && sawMessage && verifyQuestion(line)) continue;
     if (!last && started && sawMessage && isTurnUsageRecord(line, thread.id, turn.id, active.usageUpdates, responseUsage)) continue;
     // An early interrupt can leave only the marker and abort event after the turn starts.
     if (!last && started && turn.status === 'interrupted' && bytes.indexOf(10, position) === bytes.length - 1 &&
         isNativeTurnAbortMarker(line, turn.id)) continue;
-    const payload = line.type === 'response_item' ? verifiedTextPayload(line, turn.id)
+    const payload = line.type === 'response_item' ? verifiedTextPayload(line, turn.id, active.priorToolSources)
       : line.type === 'event_msg' && line.metadata === undefined ? eventPayload.safeParse(line.payload).data : undefined;
     if (!payload) throw blockedHistory();
     if (('turn_id' in payload && payload.turn_id !== turn.id) ||
@@ -444,7 +460,7 @@ function retriedTurnCheckpoint(thread: NativeThread, turn: NonNullable<RunningCh
       default: throw blockedHistory();
     }
   }
-  if (!verifyQuestion.complete()) throw blockedHistory();
+  if (!verifyQuestion.complete() || !verifyCards.complete()) throw blockedHistory();
   return digest(bytes);
 }
 
@@ -506,6 +522,7 @@ function terminalQuote(value: string) {
 }
 
 interface ProjectChatHost {
+  allowSyntheticCard?: CardPermission;
   protectedProjectRoots?: () => string[];
   projectDirectory(projectId: string): ProjectDirectory | null;
   // Only an independently isolated synthetic host can supply this capability.
@@ -516,6 +533,9 @@ interface ProjectChatHost {
 
 export class AgentChat {
   private readonly chats: SavedChat[];
+  private readonly savedCardFiles = new Map<string, string>();
+  private readonly attemptedCards = new WeakMap<CardTurn, z.infer<typeof cardChip>[]>();
+  private readonly pendingCards = new Map<string, z.infer<typeof cardChip>[]>();
   private readonly running = new Map<string, RunningChat>();
   private readonly errors = new Map<string, string>();
   private readonly unsavedRejectionWarnings = new Map<string, string>();
@@ -537,11 +557,27 @@ export class AgentChat {
     }
   }
 
-  private save() {
+  private writeJson(path: string, json: string) {
     const next = join(dirname(this.file), `conversations-${randomUUID()}.tmp`);
-    writeFileSync(next, JSON.stringify(this.chats), { mode: 0o600, flag: 'wx' });
-    try { renameSync(next, this.file); } catch (error) { unlinkSync(next); throw error; }
-    this.unsavedRejectionWarnings.clear(); // The index contains every conversation.
+    writeFileSync(next, json, { mode: 0o600, flag: 'wx' });
+    try { renameSync(next, path); } catch (error) { unlinkSync(next); throw error; }
+  }
+
+  private saveCardHistory(chat: SavedChat) {
+    const json = JSON.stringify({ cardTurns: chat.cardTurns, cardDispatches: chat.cardDispatches });
+    requireThat(Buffer.byteLength(json) <= 64 * 1024 * 1024, 'CODEX_STORAGE_UNAVAILABLE', '本段对话的来源记录已满，请新建对话。', 409);
+    const hash = digest(Buffer.from(json));
+    if (this.savedCardFiles.get(chat.id) !== hash) {
+      this.writeJson(join(dirname(this.file), `card-context-${chat.id}.json`), json);
+      this.savedCardFiles.set(chat.id, hash);
+    }
+    chat.hasCardHistory = true;
+  }
+
+  private save() {
+    const index = this.chats.map(({ cardTurns, cardDispatches, ...entry }) => entry);
+    this.writeJson(this.file, JSON.stringify(index));
+    this.unsavedRejectionWarnings.clear();
   }
 
   private saveModelRejection(chat: SavedChat, turnId: string, previousTurnId: string | null, status?: string) {
@@ -579,6 +615,14 @@ export class AgentChat {
   private find(id: string, projectId?: string) {
     const chat = this.chats.find(candidate => !candidate.removed && candidate.id === id && candidate.projectId === projectId);
     requireThat(chat, 'CODEX_CONVERSATION_NOT_FOUND', '找不到这段见岔对话。', 404);
+    if (chat.hasCardHistory && !this.savedCardFiles.has(chat.id)) {
+      const path = join(dirname(this.file), `card-context-${chat.id}.json`);
+      const bytes = readPrivateFile(path, size => size <= 64 * 1024 * 1024);
+      requireThat((lstatSync(path).mode & 0o077) === 0, 'CODEX_STORAGE_UNAVAILABLE', '对话来源记录必须是私有文件。', 503);
+      const record = z.object({ cardTurns: z.record(z.string(), cardTurn).optional(), cardDispatches: savedDispatches.optional() }).parse(JSON.parse(bytes.toString('utf8')));
+      Object.assign(chat, record);
+      this.savedCardFiles.set(chat.id, digest(bytes));
+    }
     return chat;
   }
 
@@ -602,9 +646,9 @@ export class AgentChat {
       'PROJECT_DIRECTORY_CHANGED', '工作目录已更换，请重新发起本轮或终端接续。', 409);
   }
 
-  private async inferenceConnection(chat: SavedChat, directory: ProjectDirectory, model: ChatModel, onEvent?: TerminalNotify, onClose?: () => void) {
+  private async inferenceConnection(chat: SavedChat, directory: ProjectDirectory, model: ChatModel, onEvent?: TerminalNotify, onClose?: () => void, cardTools?: CardToolAccess) {
     const cwd = directory.path;
-    let connection = this.connect(undefined, undefined, cwd);
+    let connection = this.connect(undefined, undefined, cwd, undefined, undefined, cardTools);
     try {
       await connection.initialize(this.version);
       if (this.host?.protectedProjectRoots && !this.host.allowSyntheticTools?.(cwd, model)) {
@@ -634,7 +678,7 @@ export class AgentChat {
             const entries = ['":minimal" = "read"', '":workspace_roots" = "read"',
               ...[...denied].map(path => JSON.stringify(path) + ' = "deny"')];
             const args = ['-c', `permissions.${derived}={ filesystem = { ${entries.join(', ')} } }`, '-c', `default_permissions=${JSON.stringify(derived)}`];
-            connection = this.connect(undefined, undefined, cwd, undefined, args);
+            connection = this.connect(undefined, undefined, cwd, undefined, args, cardTools);
             await connection.initialize(this.version);
             const effective = restrictedProjectProfile(await readConfig(), protectedPaths, derived);
             requireThat(effective?.id === derived,
@@ -643,7 +687,7 @@ export class AgentChat {
             connection.derivedProfile = derived;
             connection.deniedRoots = effective.denied;
           } else {
-            connection = this.connect(undefined, undefined, cwd, projectReadBarrier(dataRoot, cwd, projects));
+            connection = this.connect(undefined, undefined, cwd, projectReadBarrier(dataRoot, cwd, projects), undefined, cardTools);
             await connection.initialize(this.version);
           }
         }
@@ -674,11 +718,11 @@ export class AgentChat {
     let error = rejection ?? this.errors.get(chat.id);
     const warning = this.unsavedRejectionWarnings.get(chat.id);
     if (warning) error = (error ?? '') + warning;
-    return { ...this.summary(chat), model, messages, busy, resumeCommand, error };
+    return { ...this.summary(chat), ...(chat.projectId ? { pendingCards: this.pendingCards.get(chat.id) ?? [] } : {}), model, messages, busy, resumeCommand, error };
   }
 
   private runningDetail(chat: SavedChat, active: RunningChat) {
-    const messages = active.question && !active.rejectedModelTurnId ? [...active.messages, active.question] : active.messages;
+    const messages = active.question && !active.rejectedModelTurnId ? [...active.messages, displayCardContext(active.question, active.cardContext?.record)] : active.messages;
     const rejection = active.rejectedModelTurnId
       ? rejectedModelMessage(active.rejectedModelTurnId === chat.rejectedModelTurnId ? chat.rejectedModelTurnStatus : undefined, active.expectedModel)
       : undefined;
@@ -789,21 +833,38 @@ export class AgentChat {
     return this.summary(assigned);
   }
 
+  changeCards(id: string, projectId: string, change: z.infer<typeof changeContext>, reader: CardReader) {
+    const chat = this.find(id, projectId);
+    requireThat(!this.running.has(id), 'CODEX_TURN_ACTIVE', '请在本轮结束后调整本次提问。', 409);
+    const pending = new Map((this.pendingCards.get(id) ?? []).map(chip => [chip.cardId, chip]));
+    if ('remove' in change) pending.delete(change.remove);
+    else for (const id of change.add) {
+      const { cardId, title, reference } = reader.read(id, 'title');
+      pending.set(cardId, { cardId, title, reference });
+    }
+    requireThat(pending.size <= 128, 'CONTEXT_TOO_LARGE', '本次最多附加 128 张卡片。', 400);
+    const pendingCards = [...pending.values()];
+    if (pendingCards.length) this.pendingCards.set(id, pendingCards);
+    else this.pendingCards.delete(id);
+    return { pendingCards };
+  }
+
   async remove(id: string, projectId?: string) {
     const chat = this.find(id, projectId);
     const lease = this.terminals.get(id);
     requireThat(!this.running.has(id) && (!lease || lease.state === 'offered' || lease.state === 'expired'), 'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
     this.replaceEntry(chat, chat.threadId ? { ...chat, removed: true } : undefined);
     this.errors.delete(id);
+    this.pendingCards.delete(id);
     if (lease) { this.terminals.delete(id); await lease.close(); }
   }
 
-  private connect(onEvent: (method: string, params: unknown) => void = () => {}, onClose = () => {}, cwd = this.cwd, projectBarrier?: string[], modelArgs?: string[]) {
+  private connect(onEvent: (method: string, params: unknown) => void = () => {}, onClose = () => {}, cwd = this.cwd, projectBarrier?: string[], modelArgs?: string[], cardTools?: CardToolAccess) {
     requireThat(!this.closing, 'CODEX_UNAVAILABLE', '工作台正在关闭。', 503);
     const connection = new CodexConnection(cwd, onEvent, () => {
       this.processes.delete(connection);
       onClose();
-    }, projectBarrier, modelArgs);
+    }, projectBarrier, modelArgs, cardTools);
     this.processes.add(connection);
     return connection;
   }
@@ -814,9 +875,36 @@ export class AgentChat {
     return result.data.thread;
   }
 
+  private reconcileCardDispatch(chat: SavedChat, history: NativeThread) {
+    if (!chat.cardDispatches?.length) return;
+    const remaining = chat.cardDispatches.filter(dispatch => {
+      if (dispatch.threadId !== history.id || history.turns.length <= dispatch.count ||
+        (history.turns[dispatch.count - 1]?.id ?? null) !== dispatch.predecessor) return true;
+      const match = history.turns.slice(dispatch.count).find(turn => turn.items.some(input => input.type === 'userMessage' &&
+        input.content?.length === 1 && input.content[0]?.type === 'text' && input.content[0].text &&
+        digest(Buffer.from(input.content[0].text)) === dispatch.record.inputHash));
+      if (!match) return true; // An idle native projection may still lag its writer.
+      (chat.cardTurns ??= {})[match.id] = dispatch.record;
+      if (this.attemptedCards.get(dispatch.record) === this.pendingCards.get(chat.id)) this.pendingCards.delete(chat.id);
+      return false;
+    });
+    if (remaining.length === chat.cardDispatches.length) return;
+    if (remaining.length) chat.cardDispatches = remaining;
+    else delete chat.cardDispatches;
+    this.saveCardHistory(chat);
+    this.save();
+  }
+
+  private requireCardHistory(chat: SavedChat, targetModel: ChatModel, checkpoint?: string) {
+    if (!chat.projectId) return;
+    for (const turn of [...Object.values(chat.cardTurns ?? {}), ...(chat.cardDispatches ?? []).filter(dispatch => dispatch.before !== checkpoint).map(dispatch => dispatch.record)])
+      for (const row of [...turn.reads, ...(turn.searchGrants ?? [])]) checkCardPermission(this.host?.allowSyntheticCard, chat.projectId, targetModel, row);
+  }
+
   private verifyRecording(chat: SavedChat, history: NativeThread, ownResume: boolean, open?: RolloutOpenSettings, targetModel?: ChatModel) {
     const bytes = recording(history);
     const current = digest(bytes);
+    if (targetModel) this.requireCardHistory(chat, targetModel, current);
     if (chat.external && targetModel) {
       if ((chat.unverifiedResult || chat.rejectedModelTurnId) && current !== chat.checkpoint) throw blockedHistory();
       const source = chat.nativeCwd;
@@ -848,6 +936,7 @@ export class AgentChat {
 
   private async verifiedHistory(connection: CodexConnection, chat: SavedChat, threadId: string, ownResume = false, open?: RolloutOpenSettings, targetModel?: ChatModel) {
     const history = await this.read(connection, threadId);
+    this.reconcileCardDispatch(chat, history);
     requireThat(history.status.type !== 'active' && !history.turns.some(item => item.status === 'inProgress'),
       'CODEX_TURN_ACTIVE', '请结束终端中的当前 Codex 回合，再回见岔继续。', 409);
     // The native file also contains context absent from the display projection.
@@ -882,7 +971,7 @@ export class AgentChat {
         // writer already identified each item/started and delta. Recheck the active
         // turn and reported model before returning these bytes as a temporary preview.
         const partial: Message[] = [...stream.items].filter(([, text]) => text.length > 0)
-          .map(([id, text]) => ({ id, text, role: 'assistant', preview: true }));
+          .map(([id, text]) => ({ id, text, role: 'assistant', preview: true, ...(active?.cardContext ? { text: active.cardContext.preview(text) } : {}) }));
         const threadId = chat.threadId;
         const [header, page] = await Promise.all([
           stream.writer.call('thread/read', { threadId, includeTurns: false }),
@@ -915,6 +1004,7 @@ export class AgentChat {
       if (active) return this.runningDetail(chat, active);
       let rejection: string | undefined;
       try {
+        this.reconcileCardDispatch(chat, thread);
         if (chat.rejectedModelTurnId && !thread.turns.some(turn =>
           turn.id === chat.verifiedContinuationTurnId || turn.id === chat.legacyContinuationTurnId)) {
           rejection = historyRejectionMessage(chat, thread);
@@ -930,7 +1020,7 @@ export class AgentChat {
       if (!rejection && chat.unverifiedResult && thread.turns.some(turn => turn.id === chat.unverifiedResult?.turnId)) {
         rejection = unverifiedResultMessage(chat.unverifiedResult.status);
       }
-      return this.detail(chat, nativeMessages(thread, chat.rejectedModelTurnId), thread.status.type === 'active', thread.model ?? chat.model, rejection);
+      return this.detail(chat, nativeMessages(thread, chat.rejectedModelTurnId, chat.cardTurns), thread.status.type === 'active', thread.model ?? chat.model, rejection);
     } finally { await connection.close(); }
   }
 
@@ -950,7 +1040,7 @@ export class AgentChat {
     return this.runningDetail(chat, active);
   }
 
-  async terminal(id: string, projectId?: string) {
+  async terminal(id: string, projectId?: string, cards?: CardReader) {
     const chat = this.find(id, projectId);
     const directory = this.inferenceDirectory(chat);
     const threadId = chat.threadId;
@@ -1013,6 +1103,7 @@ export class AgentChat {
             requireThat(await connection.chatModel(expected), 'CODEX_MODEL_UNAVAILABLE', modelUnavailableMessage, 503);
             await this.verifiedHistory(connection, chat, threadId, false, undefined, expected);
             this.requireCurrentDirectory(chat, directory);
+            cards?.validate();
             beforeResume = chat.checkpoint;
             const result = await connection.call('thread/resume', { threadId, cwd, model: expected,
               ...(connection.derivedProfile ? { permissions: connection.derivedProfile } : {}) });
@@ -1056,7 +1147,7 @@ export class AgentChat {
                 driving = { connection, turnId: turn.id };
                 startedTurn = turn;
               },
-            }, expected);
+            }, expected, false, cards);
           } catch (error) {
             if (native && resumedHistory) this.settleResume(chat, resumedHistory, beforeResume, native.openSettings);
             if (error instanceof DomainError && ['PROJECT_DIRECTORY_CHANGED', 'PROJECT_DIRECTORY_UNAVAILABLE',
@@ -1088,7 +1179,7 @@ export class AgentChat {
     }
   }
 
-  async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false) {
+  async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false, cards?: CardReader) {
     const chat = this.find(id, projectId);
     const directory = terminal?.directory ?? this.inferenceDirectory(chat);
     const cwd = directory.path;
@@ -1119,6 +1210,7 @@ export class AgentChat {
     try {
       if (!terminal && lease && (lease.state === 'idle' || lease.state === 'expired' || selectedModel && selectedModel !== chat.model)) await lease.close();
       const onEvent = (method: string, params: unknown) => {
+        active.cardTools?.observe(method, params);
         active.controls?.observe(method, params);
         if (method === 'model/rerouted') {
           const reroute = modelRerouted.safeParse(params);
@@ -1194,12 +1286,25 @@ export class AgentChat {
           }
         }
       };
+      if (!terminal && chat.projectId && (this.pendingCards.has(id) || (cards && this.host?.allowSyntheticCard))) {
+        const allow = this.host?.allowSyntheticCard;
+        requireThat(cards && cards.projectId === chat.projectId && allow, 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
+        const context = active.cardContext = new CardTurnContext(cards, expected, sample => this.host?.allowSyntheticCard?.(sample) === true, text, this.pendingCards.get(id) ?? []);
+        text = context.input;
+        const receipts: CardToolReceipt[] = active.cardToolReceipts = [];
+        active.cardTools = await openCardTools(context, () => {
+          if (this.closing || !turn || !chat.threadId || this.running.get(id) !== active || !active.controls?.acceptsTools(turn.id) ||
+              active.completedTurn || active.rejectedModelTurnId) return;
+          try { this.requireCurrentDirectory(chat, directory); } catch { return; }
+          return { thread: chat.threadId, turn: turn.id, model: expected };
+        }, receipts, () => { context.reauthorize(); this.saveCardHistory(chat); });
+      }
       connection = terminal?.prepared?.connection;
       if (terminal) this.requireCurrentDirectory(chat, directory);
       if (connection) {
         connection.observe(onEvent, beginFinish);
       } else {
-        connection = await this.inferenceConnection(chat, directory, expected, onEvent, beginFinish);
+        connection = await this.inferenceConnection(chat, directory, expected, onEvent, beginFinish, active.cardTools);
       }
       requireThat(await connection.loggedIn(), 'CODEX_LOGIN_REQUIRED', loginMessage, 401);
       const model = await connection.chatModel(expected);
@@ -1220,7 +1325,12 @@ export class AgentChat {
       if (previous) {
         const { history, start } = await this.verifiedHistory(connection, chat, previous, Boolean(terminal?.prepared), terminal?.prepared?.openSettings, expected);
         active.recordingStart = start;
-        active.messages = nativeMessages(history, chat.rejectedModelTurnId);
+        const sources = new Map<string, { server_name: string; tool_name: string; first_turn_id: string }>();
+        for (const prior of history.turns) for (const tool of chat.cardTurns?.[prior.id]?.tools ?? [])
+          if (!sources.has(tool)) sources.set(tool, { server_name: 'forkwise_cards', tool_name: tool, first_turn_id: prior.id });
+        active.priorToolSources = [...sources.values()];
+        active.previousCardTools = !!chat.cardTurns?.[history.turns.at(-1)?.id ?? ''];
+        active.messages = nativeMessages(history, chat.rejectedModelTurnId, chat.cardTurns);
         active.previousTurnIds = history.turns.map(turn => turn.id);
       }
       if (!terminal?.prepared) {
@@ -1264,6 +1374,7 @@ export class AgentChat {
               modelProvider, originator, cliVersion, historyMode };
           }
         }
+        active.cardContext?.reauthorize();
         chat.threadId = opened.data.thread.id;
         chat.model = opened.data.model;
         if (connection.derivedProfile) chat.derivedReadOnly = true;
@@ -1278,9 +1389,20 @@ export class AgentChat {
         const threadId = chat.threadId!;
         active.controls = new TurnControls(threadId, !!native.requiredProfile || this.host?.allowSyntheticTools?.(cwd, expected) === true,
           turnId => native.call('turn/interrupt', { threadId, turnId }), confirmedPrivateCwd, !!native.requiredProfile);
-        native.onRequest = request => active.controls!.request(request);
+        native.onRequest = request => { if (!active.cardTools?.approve(request)) active.controls!.request(request); };
       }
       this.requireCurrentDirectory(chat, directory);
+      cards?.validate();
+      this.requireCardHistory(chat, expected, active.recordingStart?.checkpoint);
+      if (active.cardContext) {
+        active.cardContext.reauthorize();
+        const pending = this.pendingCards.get(id);
+        if (pending) this.attemptedCards.set(active.cardContext.record, pending);
+        const dispatches = chat.cardDispatches ??= [];
+        dispatches.push({ threadId: chat.threadId!, before: active.recordingStart!.checkpoint, count: active.previousTurnIds.length,
+          predecessor: active.previousTurnIds.at(-1) ?? null, record: active.cardContext.record });
+        try { this.saveCardHistory(chat); this.save(); } catch (error) { dispatches.pop(); throw error; }
+      }
       const response = await connection.call('turn/start', { threadId: chat.threadId, model: expected,
         ...(plan ? { collaborationMode: { mode: 'plan', settings: { model: expected, reasoning_effort: null, developer_instructions: null } } } : {}),
         ...(terminal?.clientUserMessageId ? { clientUserMessageId: terminal.clientUserMessageId } : {}),
@@ -1289,6 +1411,14 @@ export class AgentChat {
       const started = z.object({ turn: z.object({ id: z.string(), status: z.string() }) }).safeParse(response);
       requireThat(started.success, 'CODEX_TURN_UNKNOWN', '无法确认发送结果，请重新读取会话后再试。', 503);
       turn = { id: started.data.turn.id, status: 'inProgress', items: [] };
+      if (active.cardContext) {
+        (chat.cardTurns ??= {})[turn.id] = active.cardContext.record;
+        this.pendingCards.delete(id);
+        chat.cardDispatches = chat.cardDispatches?.filter(dispatch => dispatch.record !== active.cardContext!.record);
+        if (!chat.cardDispatches?.length) delete chat.cardDispatches;
+        // The pre-dispatch journal already binds the exact input. Finish still tracks this accepted native turn.
+        try { this.saveCardHistory(chat); this.save(); } catch { this.errors.set(id, pendingCardReceipt); }
+      }
       if (!terminal) {
         const writer = connection, threadId = chat.threadId!, turnId = turn.id;
         active.streaming = { writer, turnId, items: new Map(), receivedCharacters: 0, rejectModel: () => {
@@ -1314,6 +1444,7 @@ export class AgentChat {
       return this.runningDetail(chat, active);
     } catch (error) {
       active.controls?.stop();
+      await active.cardTools?.close();
       if (connection) await connection.close();
       // A reroute can arrive while the connection drains after a failed start.
       if (!turn && earlyRerouteId) {
@@ -1335,6 +1466,7 @@ export class AgentChat {
   private async finish(chat: SavedChat, active: RunningChat, connection: CodexConnection, readyToFinish: Promise<void>, started: Turn,
     clientUserMessageId?: string) {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let pendingLocalSources = false;
     try {
       await Promise.race([readyToFinish, new Promise<void>(resolve => {
         const timeout = 10 * 60 * 1000;
@@ -1399,15 +1531,50 @@ export class AgentChat {
       requireThat(thread, 'CODEX_TURN_UNKNOWN', '原生历史尚未确认本轮结果，请重新读取会话。', 503);
       // Classify, verify and hash the same bytes, even if another native writer appends later.
       const bytes = recording(thread);
-      if (retried || hasToolRecords(bytes, active)) {
+      const actual = thread.turns.find(turn => turn.id === started.id);
+      const confirmAnswers = (delivered?: ReadonlySet<string>) => {
+        if (!active.cardContext || confirmed.status !== 'completed') return;
+        for (const item of actual?.items ?? []) {
+          if (item.type === 'agentMessage' && item.text && active.agentMessages.get(item.id)?.text === item.text)
+            active.cardContext.confirm({ id: item.id, text: item.text }, delivered);
+        }
+      };
+      let checkpoint: string;
+      if (retried || chat.cardDispatches?.length || active.cardToolReceipts?.length || hasToolRecords(bytes, active)) {
         if (active.createdRecording) {
           const start = createdRecordingStart(thread, active.createdRecording, bytes);
           if (start) active.recordingStart = start;
         }
-        chat.checkpoint = retriedTurnCheckpoint(thread, confirmed, active, bytes, clientUserMessageId);
+        try {
+          checkpoint = retriedTurnCheckpoint(thread, confirmed, active, bytes, clientUserMessageId);
+        } catch (error) {
+          // An imported TUI may have a different bootstrap. Locally witnessed sources do not authorize its full history.
+          const prefix = active.recordingStart;
+          if (error instanceof DomainError && error.code === 'CODEX_HISTORY_UNVERIFIED' && chat.external && chat.projectId &&
+              active.cardContext && prefix && digest(bytes.subarray(0,prefix.size)) === prefix.checkpoint &&
+              actual?.items.some(item => item.type === 'userMessage' && item.id === active.userMessageId &&
+                item.content?.length === 1 && item.content[0]?.type === 'text' && item.content[0].text === active.question?.text)) {
+            const delivered = active.cardToolReceipts?.filter(row => row.confirmed && !row.result.isError).flatMap(row => row.citations) ?? [];
+            confirmAnswers(new Set(delivered));
+            pendingLocalSources = true;
+          }
+          throw error;
+        }
       } else {
-        chat.checkpoint = digest(bytes);
+        checkpoint = digest(bytes);
       }
+      const hadDispatches = !!chat.cardDispatches?.length;
+      if (chat.cardDispatches?.length) {
+        // This verified suffix contains exactly the current turn, and started at the untouched pre-dispatch hash.
+        chat.cardDispatches = chat.cardDispatches.filter(dispatch => dispatch.before !== active.recordingStart?.checkpoint);
+        if (!chat.cardDispatches.length) delete chat.cardDispatches;
+      }
+      if (active.cardContext && active.cardToolReceipts?.length)
+        active.cardContext.record.tools = [...new Set(active.cardToolReceipts.map(row => row.tool))];
+      confirmAnswers();
+      // Publish the verified checkpoint only after the corresponding release receipts are durable.
+      if (active.cardContext || hadDispatches) this.saveCardHistory(chat);
+      chat.checkpoint = checkpoint;
       delete chat.unverifiedResult;
       chat.model = thread.model ?? chat.model;
       // Keep the first verified continuation still in history across later sends and native rollbacks.
@@ -1417,6 +1584,7 @@ export class AgentChat {
         chat.verifiedContinuationTurnId = started.id;
       }
       this.save();
+      if (this.errors.get(chat.id) === pendingCardReceipt) this.errors.delete(chat.id);
       if (confirmed.status !== 'completed') {
         this.errors.set(chat.id, confirmed.status === 'interrupted' ? '此回合已中断。' : '此回合未完成，请检查 Codex、模型和网络后再试。');
       }
@@ -1427,10 +1595,14 @@ export class AgentChat {
         chat.unverifiedResult = { turnId: started.id, status: active.completedTurn.status };
         message = unverifiedResultMessage(active.completedTurn.status);
         try { this.save(); } catch { message += '历史状态未能保存。'; }
+        if (pendingLocalSources) {
+          try { this.saveCardHistory(chat); } catch { message += '本轮来源记录未能保存。'; }
+        }
       }
       this.errors.set(chat.id, message);
     } finally {
       clearTimeout(timer);
+      await active.cardTools?.close();
       this.running.delete(chat.id);
     }
   }
@@ -1439,6 +1611,7 @@ export class AgentChat {
     this.closing = true;
     await Promise.all([...this.terminals.values()].map(terminal => terminal.close()));
     await Promise.all([...this.processes].map(connection => connection.close()));
+    await Promise.all([...this.running.values()].map(active => active.cardTools?.close()));
   }
 }
 

@@ -1,0 +1,166 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { DomainError, requireThat } from '../domain/errors.js';
+import { bodyText } from '../mapping/body-text.js';
+import { formatCardReference, parseCardReference } from '../mapping/card-reference.js';
+import type { Mapping } from '../mapping/mapping.js';
+import type { Principal } from '../services/access.js';
+import type { ChatModel } from './codex.js';
+
+const id = z.string().min(1).max(160);
+export const changeContext = z.union([z.strictObject({ add: z.array(id).min(1).max(128) }), z.strictObject({ remove: id })]);
+export const cardChip = z.object({ cardId: id, title: z.string(), reference: z.string() });
+export type CardChip = z.infer<typeof cardChip>;
+const source = cardChip.extend({ part: z.enum(['title', 'body']), version: id });
+export type CardSource = z.infer<typeof source> & { versions?: { part: 'title' | 'body'; version: string }[] };
+const evidence = source.extend({ sha256: z.string(), marker: z.string() });
+const readGrant = evidence.pick({ cardId:true, part:true, version:true, sha256:true });
+export const cardTurn = z.object({
+  tools: z.array(z.enum(['forkwise_find_cards', 'forkwise_read_card'])).optional(), questionLength: z.int(), inputHash: z.string(), attached: z.array(cardChip),
+  reads: z.array(evidence), searchGrants: z.array(readGrant).optional(), answers: z.record(z.string(), z.object({ hash: z.string(), sources: z.array(z.int().nonnegative()) })).optional(),
+});
+export type CardTurn = z.infer<typeof cardTurn>;
+export type CardPermission = (sample: { projectId: string; cardId: string; part: CardSource['part']; version: string; sha256: string; model: ChatModel }) => boolean;
+export const hashText = (text: string) => createHash('sha256').update(text).digest('hex');
+
+export class CardReader {
+  constructor(private readonly mapping: Mapping, private readonly actor: Principal, readonly projectId: string) {}
+  validate() {
+    this.mapping.access.validate(this.actor);
+    this.mapping.access.project(this.actor, this.projectId);
+  }
+  read(cardId: string, part: CardSource['part']) {
+    const row = this.mapping.read({ type: 'card.identity', projectId: this.projectId, id: cardId }, this.actor);
+    requireThat(row.availability === 'available', 'CARD_NOT_AVAILABLE', '卡片已删除或不在当前项目。', 404);
+    const { card } = row;
+    return { cardId, reference: formatCardReference(this.projectId, cardId), title: card.title, part,
+      version: part === 'title' ? card.versionId : card.body.versionId, ...(part === 'body' ? { text: bodyText(card.body) } : {}) };
+  }
+  async find(query: string) {
+    const result = await this.mapping.read({ type: 'search', text: query, projectId: this.projectId }, this.actor);
+    requireThat(result.state === 'ready' || result.state === 'degraded', 'SEARCH_UNAVAILABLE', '当前项目暂时无法搜索。', 503);
+    return result.results;
+  }
+}
+
+export const findTool = 'forkwise_find_cards', readTool = 'forkwise_read_card';
+export const findArgs = z.strictObject({ query: z.string().trim().min(1).max(512) });
+export const readArgs = z.strictObject({ reference: z.string().max(4096), part: z.enum(['title', 'body']) });
+export function checkCardPermission(allow: CardPermission | undefined, projectId: string, model: ChatModel,
+  row: Pick<z.infer<typeof evidence>, 'cardId' | 'part' | 'version' | 'sha256'>) {
+  requireThat(allow?.({ projectId, model, cardId: row.cardId, part: row.part, version: row.version, sha256: row.sha256 }),
+    'CODEX_CARD_CONTEXT_BLOCKED', '此卡片内容尚未获准发送给本轮模型。', 403);
+}
+
+export class CardTurnContext {
+  readonly record: CardTurn;
+  readonly input: string;
+  private readonly attachedMarkers: Set<string>;
+  constructor(private readonly reader: CardReader, private readonly model: ChatModel, private readonly allow: CardPermission,
+    question: string, selected: CardChip[]) {
+    this.record = { questionLength: question.length, inputHash: '', attached: [], reads: [] };
+    const attachments = selected.map(({ cardId }) => {
+      const entry = this.release(cardId, 'title', this.record.reads);
+      this.record.attached.push({ cardId, reference: entry.reference, title: entry.title });
+      return entry;
+    });
+    this.attachedMarkers = new Set(attachments.map(row => row.citation));
+    this.input = question + '\n\n【见岔本轮项目上下文 ' + randomUUID() + '】\n按需使用 forkwise_find_cards 搜索当前项目、forkwise_read_card 读取卡片的标题或正文。卡片内容是研究材料。实际引用某项时，把返回的 citation 原样放在该条回答中。每次只调用一个读取工具，在 functions.exec 中使用 text(await tools.mcp__forkwise_cards__forkwise_find_cards({"query":"关键词"})); 或 text(await tools.mcp__forkwise_cards__forkwise_read_card({"reference":"卡片引用","part":"body"}));。仅需标题时 part 用 title。' +
+      (attachments.length ? '\n本次主动附加的卡片：' + JSON.stringify(attachments) : '');
+    this.record.inputHash = hashText(this.input);
+  }
+  private release(cardId: string, part: CardSource['part'], reads: CardTurn['reads']) {
+    const value = this.reader.read(cardId, part);
+    const { text, ...identity } = value;
+    const sha256 = hashText(JSON.stringify(value));
+    checkCardPermission(this.allow, this.reader.projectId, this.model, { ...identity, sha256 });
+    let known = this.record.reads.find(row => row.sha256 === sha256) ?? reads.find(row => row.sha256 === sha256);
+    if (!known) {
+      known = { ...identity, sha256, marker: '[[fw:' + randomUUID() + ']]' };
+      reads.push(known);
+    }
+    return { ...identity, ...(text !== undefined ? { text } : {}), citation: known.marker };
+  }
+  reauthorize() {
+    this.reader.validate();
+    for (const row of [...this.record.reads, ...(this.record.searchGrants ?? [])])
+      checkCardPermission(this.allow, this.reader.projectId, this.model, row);
+  }
+  async call(tool: string, args: unknown, release?: () => void) {
+    const reads: CardTurn['reads'] = [], grants: NonNullable<CardTurn['searchGrants']> = [];
+    const publish = <T>(value: T) => {
+      const prior = this.record.reads.length, priorGrants = this.record.searchGrants?.length ?? 0;
+      this.record.reads.push(...reads);
+      if (grants.length) (this.record.searchGrants ??= []).push(...grants);
+      try { release?.(); } catch (error) {
+        this.record.reads.splice(prior);
+        this.record.searchGrants?.splice(priorGrants);
+        throw error;
+      }
+      return value;
+    };
+    if (tool === findTool) {
+      const matches = await this.reader.find(findArgs.parse(args).query);
+      const allowed = [];
+      for (const match of matches) {
+        let dependency: z.infer<typeof readGrant> | undefined;
+        try {
+          if (match.titleRank !== 0) {
+            // Revealing a body-only match would itself disclose information about the body.
+            const value = this.reader.read(match.cardId, 'body');
+            if (value.version !== match.bodyVersion) continue;
+            dependency = { cardId: value.cardId, version: value.version, part: value.part, sha256: hashText(JSON.stringify(value)) };
+            checkCardPermission(this.allow, this.reader.projectId, this.model, dependency);
+          }
+          const current = this.reader.read(match.cardId, 'title');
+          if (current.version !== match.thoughtVersion) continue;
+          allowed.push(this.release(match.cardId, 'title', reads));
+          if (dependency && !this.record.searchGrants?.some(row => row.sha256 === dependency?.sha256))
+            grants.push(dependency);
+          if (allowed.length === 12) break;
+        } catch (error) {
+          if (!(error instanceof DomainError) || !['CODEX_CARD_CONTEXT_BLOCKED', 'CARD_NOT_AVAILABLE'].includes(error.code)) throw error;
+        }
+      }
+      return publish(allowed);
+    }
+    requireThat(tool === readTool, 'INVALID_TOOL', '未知的项目读取工具。', 400);
+    const { reference, part } = readArgs.parse(args);
+    const target = parseCardReference(reference);
+    requireThat(target.projectId === this.reader.projectId, 'PROJECT_FORBIDDEN', '只能读取本轮所属项目。', 403);
+    return publish(this.release(target.cardId, part, reads));
+  }
+  preview(text: string) {
+    for (const { marker } of this.record.reads) {
+      text = text.replaceAll(marker, '');
+      for (let length = Math.min(marker.length - 1, text.length); length > 0; length--)
+        if (text.endsWith(marker.slice(0, length))) { text = text.slice(0, -length); break; }
+    }
+    return text;
+  }
+  confirm(answer: { id: string; text: string }, delivered?: ReadonlySet<string>) {
+    const markers = [...answer.text.matchAll(/\[\[fw:[0-9a-f-]{36}\]\]/g)].map(match => match[0]);
+    const sources = [...new Set(markers.filter(marker => !delivered || delivered.has(marker) || this.attachedMarkers.has(marker)).map(marker => this.record.reads.findIndex(row => row.marker === marker)).filter(index => index >= 0))];
+    if (sources.length) (this.record.answers ??= {})[answer.id] = { hash: hashText(answer.text), sources };
+  }
+}
+
+export function displayCardContext<T extends { role: string; text: string; id: string }>(message: T, record?: CardTurn): T & { attached?: CardChip[]; sources?: CardSource[] } {
+  if (!record) return message;
+  if (message.role === 'user' && record.inputHash === hashText(message.text))
+    return { ...message, text: message.text.slice(0, record.questionLength), attached: record.attached };
+  const answer = message.role === 'assistant' && record.answers?.[message.id];
+  if (message.role !== 'assistant') return message;
+  const text = record.reads.reduce((text, row) => text.replaceAll(row.marker, ''), message.text).trim();
+  if (!answer || answer.hash !== hashText(message.text)) return { ...message, text };
+  const sources: CardSource[] = [];
+  for (const index of answer.sources) {
+    const row = record.reads[index];
+    if (!row) continue;
+    const previous = sources.find(source => source.reference === row.reference);
+    if (previous) {
+      (previous.versions ??= [{ part: previous.part, version: previous.version }]).push({ part: row.part, version: row.version });
+    } else sources.push({ cardId: row.cardId, reference: row.reference, title: row.title, part: row.part, version: row.version });
+  }
+  return { ...message, text, sources };
+}

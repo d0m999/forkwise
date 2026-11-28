@@ -1,3 +1,6 @@
+import { createPortal } from "react-dom";
+import { ChatCardLinks, type OpenChatCard } from "./chat-card-links";
+import type { CardChip, CardSource } from "../../backend/src/agent-chat/card-context";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./agent-chat.css";
 
@@ -6,13 +9,13 @@ const terra = "gpt-6.1-terra";
 type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?: string[]; message?: string };
 type Conversation = { projectId?: string; external?: boolean; pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null };
 type ExternalPage = { sessions: { threadId: string; cwd: string }[]; nextCursor: string | null };
-type Message = { preview?: boolean; id: string; role: "user" | "assistant" | "tool"; text: string };
+type Message = { attached?: CardChip[]; sources?: CardSource[]; preview?: boolean; id: string; role: "user" | "assistant" | "tool"; text: string };
 type NativePrompt = { token: string } & (
   | { type: "command" | "file"; description: string; reason?: string; approvalAvailable: boolean; decisions?: string[] }
   | { type: "input"; questions: { id: string; header: string; question: string; isSecret?: boolean; isOther?: boolean;
       options?: { label: string; description: string }[] | null }[] }
 );
-type ConversationDetail = Conversation & { receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string };
+type ConversationDetail = Conversation & { pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string };
 
 class ChatRequestError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
@@ -148,7 +151,8 @@ function NativeRequestForm({ prompt, pending, submit }: {
 }
 
 type ChatProject = { id: string; name: string };
-export function AgentChat({ open, project, layoutControl }: { open: boolean; project: ChatProject | undefined; layoutControl: React.ReactNode }) {
+type CanvasContext = { toolbar: HTMLElement | null; selected: string[]; reveal(): void; openCard: OpenChatCard };
+export function AgentChat({ open, project, layoutControl, canvasContext }: { canvasContext: CanvasContext; open: boolean; project: ChatProject | undefined; layoutControl: React.ReactNode }) {
   const [noProjectFor, setNoProjectFor] = useState<string>();
   const [openedEntry, setOpenedEntry] = useState<Conversation>();
   const noProject = !!project && noProjectFor === project.id;
@@ -157,7 +161,7 @@ export function AgentChat({ open, project, layoutControl }: { open: boolean; pro
   const [planChoices, setPlanChoices] = useState<Record<string, boolean>>({});
   const acceptedDrafts = useRef(new Map<string, string>());
   const scope = noProject ? undefined : project;
-  return <ConversationPanel key={scope ? "project:" + scope.id : "no-project"} open={open} projectId={scope?.id}
+  return <ConversationPanel canvasContext={canvasContext} key={scope ? "project:" + scope.id : "no-project"} open={open} projectId={scope?.id}
     targetProject={project} initialSelection={openedEntry?.projectId === scope?.id ? openedEntry?.id : undefined}
     showEntry={entry => {
       setOpenedEntry(entry);
@@ -171,8 +175,8 @@ export function AgentChat({ open, project, layoutControl }: { open: boolean; pro
     </select> : <p>无项目</p>} />;
 }
 
-function ConversationPanel({ open, projectId, targetProject, initialSelection, showEntry, scopeControl, layoutControl, drafts, setDrafts, acceptedDrafts, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
-  targetProject: ChatProject | undefined; initialSelection: string | undefined; showEntry: (entry: Conversation) => void;
+function ConversationPanel({ canvasContext, open, projectId, targetProject, initialSelection, showEntry, scopeControl, layoutControl, drafts, setDrafts, acceptedDrafts, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
+  canvasContext: CanvasContext; targetProject: ChatProject | undefined; initialSelection: string | undefined; showEntry: (entry: Conversation) => void;
   open: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: React.ReactNode;
   drafts: Record<string, string>; setDrafts: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   acceptedDrafts: Map<string, string>;
@@ -359,6 +363,27 @@ function ConversationPanel({ open, projectId, targetProject, initialSelection, s
     finally { if (mounted.current) setPending(false); }
   }
 
+  async function updateContext(change: { add: string[] } | { remove: string }) {
+    if (!projectId || pending) return;
+    canvasContext.reveal();
+    setPending(true); setActionError("");
+    try {
+      let id = selectedId;
+      if (!id) {
+        const list = await chatRequest<{ conversations: Conversation[] }>("/conversations", "无法读取项目对话。", { projectId });
+        if (!mounted.current) return;
+        id = list.conversations[0]?.id;
+        if (!id) id = (await chatRequest<Conversation>("/conversations", "无法新建项目对话。", { projectId, body: {} })).id;
+        if (!mounted.current) return;
+        setSelectedId(id);
+      }
+      const { pendingCards } = await chatRequest<{ pendingCards: CardChip[] }>(`/conversations/${encodeURIComponent(id)}/context`,
+        "无法调整本次提问。", { projectId, body: change });
+      if (mounted.current) setDetail(detail => detail?.id === id ? { ...detail, pendingCards } : detail);
+    } catch (failure) { if (mounted.current) setActionError((failure as Error).message); }
+    finally { if (mounted.current) setPending(false); }
+  }
+
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!modelAvailable || !current || !draft.trim() || pending || current.busy) return;
@@ -396,6 +421,10 @@ function ConversationPanel({ open, projectId, targetProject, initialSelection, s
   }
 
   return (
+    <>{canvasContext.toolbar && canvasContext.selected.length > 0 && createPortal(
+      <button type="button" disabled={!projectId || pending || current?.busy}
+        title={!projectId ? "请选择当前项目对话" : undefined}
+        onClick={() => void updateContext({ add: canvasContext.selected })}>加入本次提问</button>, canvasContext.toolbar)}
     <aside id="agent-chat" className="agent-chat" aria-labelledby="agent-chat-title" hidden={!open}
       onKeyDown={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
       <header className="agent-chat-header">
@@ -456,6 +485,7 @@ function ConversationPanel({ open, projectId, targetProject, initialSelection, s
             {current?.messages.map(message => <article key={message.id} className="agent-chat-message" data-role={message.role}>
               <strong>{message.role === "user" ? "你" : message.role === "tool" ? "工具结果" : message.preview ? "Codex · 生成中预览" : "Codex"}</strong>
               <p>{message.text}</p>
+              <ChatCardLinks {...(message.attached ? { attached: message.attached } : {})} {...(message.sources ? { sources: message.sources } : {})} onOpen={canvasContext.openCard} />
             </article>)}
           </div>
           {current?.busy && <p className="agent-chat-muted" role="status">{current.receivedCharacters ? `正在生成 · 已收到 ${current.receivedCharacters} 个字符` : 'Codex 正在处理当前回合…'}</p>}
@@ -472,6 +502,14 @@ function ConversationPanel({ open, projectId, targetProject, initialSelection, s
             </label>
             <label><input type="checkbox" disabled={pending || current.busy} checked={plan}
               onChange={event => setPlanChoices({ ...planChoices, [current.id]: event.target.checked })} />计划模式</label>
+            {!!current.pendingCards?.length && <section className="chat-card-links" aria-label="本次提问">
+              <strong>本次提问</strong>
+              {current.pendingCards.map(card => <div key={card.cardId}>
+                <span>{card.title || "未命名卡片"}</span>
+                <button type="button" disabled={pending || current.busy} aria-label={`移除${card.title || "未命名卡片"}`}
+                  onClick={() => void updateContext({ remove: card.cardId })}>移除</button>
+              </div>)}
+            </section>}
             <label htmlFor="agent-chat-message">消息</label>
             <textarea id="agent-chat-message" rows={3} placeholder="输入合成测试问题" value={draft} readOnly={pending || current.busy}
               onChange={event => { const value = event.target.value; setDrafts(values => ({ ...values, [current.id]: value })); }} />
@@ -487,6 +525,6 @@ function ConversationPanel({ open, projectId, targetProject, initialSelection, s
           ) : !statusError && !listError && <p role="status">正在检查 Codex 登录状态…</p>}
         </div>
       )}
-    </aside>
+    </aside></>
   );
 }

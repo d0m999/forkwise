@@ -141,7 +141,7 @@ const unavailable = Object.assign(() => false, { complete: () => true });
 // The caller binds open to its own no-project directory, checks every ordinal
 // and keeps these records outside the submitted question and answer.
 export function createRolloutContextVerifier(open: RolloutOpenSettings, threadId: string, turnId: string,
-  effort: string | undefined, firstTurn: boolean, baseInstructions: string | undefined, plan: boolean) {
+  effort: string | undefined, firstTurn: boolean, baseInstructions: string | undefined, plan: boolean, cardTools?: 'enabled' | 'removed') {
   if (!open) return unavailable;
   const { thread, cwd, model, modelProvider, reasoningEffort } = open;
   const roots = [cwd];
@@ -210,6 +210,27 @@ export function createRolloutContextVerifier(open: RolloutOpenSettings, threadId
         payload = type === 'event_msg' ? { ...original, thread_settings: normalized } : normalized;
       }
     }
+    const cardNamespace = 'mcp__forkwise_cards';
+    const toolProvenance = { provenance: { type: 'tool', namespace: 'tool_search' } };
+    if (cardTools && !firstTurn && !sawContext) {
+      if (type === 'response_item') {
+        const item = stockMessage.safeParse(payload);
+        const meta = z.strictObject({ history_sequence: z.int(), sampled_through_sequence: z.int(), client_authored: z.literal(false),
+          mcp_attribution: z.strictObject({status: z.literal('none')}).optional(), model_search_state: z.literal('unused') }).safeParse(metadata);
+        if (item.success && meta.success && item.data.role === 'developer' && meta.data.history_sequence > meta.data.sampled_through_sequence &&
+          item.data.internal_chat_message_metadata_passthrough.turn_id === turnId &&
+          equal(item.data.internal_chat_message_metadata_passthrough.content_item_kinds, ['tools.deferred_namespaces']) &&
+          equal(item.data.internal_chat_message_metadata_passthrough.content_item_metadata, [toolProvenance]) &&
+          (cardTools === 'enabled' ? ['Deferred tool namespaces:', 'Added deferred tool namespaces:'] : ['Removed deferred tool namespaces:'])
+            .some(label => equal(item.data.content, [{type: 'input_text', text: '<tools>\n' + label + '\n- ' + cardNamespace + '\n</tools>'}]))) return true;
+      }
+      if (type === 'world_state' && metadata === undefined) {
+        const expected = { [cardNamespace]: cardTools === 'enabled' ? '' : null };
+        if (equal(payload, { full: false, state: { tools: expected } })) return true;
+        if (resumedEnvironment && equal(payload, { full: false, state: { tools: expected, environments: { filesystem } } }))
+          payload = { full: false, state: { environments: { filesystem } } };
+      }
+    }
     if (!firstTurn && scope && !sawContext) {
       // A fresh native process supplies a different helper path on resume.
       if (type === 'response_item' && !resumedEnvironment) {
@@ -253,6 +274,7 @@ export function createRolloutContextVerifier(open: RolloutOpenSettings, threadId
       const world = worldState.safeParse(payload);
       if (!world.success) return false;
       const { host_skills, environments, ...fixed } = world.data.state;
+      if (cardTools === 'enabled' && equal(fixed.tools, { [cardNamespace]: '' })) delete fixed.tools;
       if (scope) {
         if (!scopedPermissions || !equal(fixed.permissions, { instructions: scopedPermissions.raw, approved_command_prefixes: [] })) return false;
         fixed.permissions = { instructions: scopedPermissions.stock, approved_command_prefixes: [] };
@@ -274,6 +296,13 @@ export function createRolloutContextVerifier(open: RolloutOpenSettings, threadId
       if (!message.success) return false;
       const { role, content, id, internal_chat_message_metadata_passthrough: meta } = message.data;
       const kinds = messageKinds[setupCount - 1]!;
+      if (setupCount === 2 && cardTools === 'enabled') {
+        const at = meta.content_item_kinds.indexOf('tools.deferred_namespaces');
+        if (at >= 0 && equal(meta.content_item_metadata[at], toolProvenance) &&
+          equal(content[at], {type:'input_text', text:'<tools>\nDeferred tool namespaces:\n- ' + cardNamespace + '\n</tools>'})) {
+          meta.content_item_kinds.splice(at, 1); meta.content_item_metadata.splice(at, 1); content.splice(at, 1);
+        }
+      }
       if (meta.turn_id !== turnId || role !== (setupCount === 3 ? 'user' : 'developer') || messageIds.has(id) ||
           !equal(meta.content_item_kinds, kinds) || !equal(meta.content_item_metadata, provenances[setupCount - 1]) ||
           content.length !== kinds.length) return false;

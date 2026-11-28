@@ -16,6 +16,7 @@ import { WorkspacePortal } from "./workspace-portal";
 import { ChatDivider, useChatLayout } from "./chat-layout";
 import type { MainView } from "./writing-board";
 import { AgentChat } from "./agent-chat";
+import type { OpenChatCard } from './chat-card-links';
 import { CardReference } from "./card-reference";
 import { WorkspaceBackup } from "./workspace-backup";
 import { renderCanvasPng, type CanvasExportVisual } from "./canvas-export";
@@ -2310,7 +2311,11 @@ function Workspace() {
     setPlacing(false); setPanTool(false); setFrameTool(false);
     setCanvasLocation({ projectId, card, epoch: editorEpoch.current, generation: canvasSelection.generation() });
   }
-  async function openCardReference(reference: string, valid: () => boolean) {
+  const [cardContextToolbar, setCardContextToolbar] = useState<HTMLSpanElement | null>(null);
+  const selectedChatCards = state && !selectedConnectors.length && !selectedFrameIds.length &&
+    canvasSelection.value.targets.every(target => target.kind === 'item')
+    ? state.cards.filter(card => canvasSelection.directItemIds.includes(card.item.id)).map(card => card.id) : [];
+  async function openCardReference(reference: string, valid: () => boolean, mode?: Parameters<OpenChatCard>[1]) {
     const sourceProject = authority.current?.project.id, epoch = editorEpoch.current;
     const stillInSource = () => valid() && authority.current?.project.id === sourceProject;
     const unchanged = () => stillInSource() && editorEpoch.current === epoch;
@@ -2333,9 +2338,11 @@ function Workspace() {
       if (valid() && current?.project.id === target.projectId) return current.cards.find(card => card.id === target.cardId);
     };
     if (!currentTarget()) throw new Error("找不到引用的卡片");
-    if (!(await editCard(target.cardId, "body", () => !!currentTarget()))) throw new Error(interrupted);
+    if (mode !== "canvas" && !(await editCard(target.cardId, "body", () => !!currentTarget()))) throw new Error(interrupted);
     const card = currentTarget();
     if (!card) throw new Error(interrupted);
+    if (mode === "body") { layout.revealMain(); return; }
+    if (mode === "canvas") setMainView("canvas");
     locateCardOnCanvas(target.projectId, card);
   }
   async function openSearch(reading: SearchReading, valid: () => boolean) {
@@ -3181,7 +3188,11 @@ function Workspace() {
       data-narrow-layout={layout.narrow || undefined}
       onPointerDownCapture={event => layout.interact(event.target)}
       onKeyDownCapture={event => layout.interact(event.target)}
-      onInputCapture={event => layout.interact(event.target)}
+      onInput={event => {
+        const target = event.target;
+        // Let the controlled editor accept its first input before changing the recent pane.
+        queueMicrotask(() => layout.interact(target));
+      }}
       onWheelCapture={event => layout.interact(event.target)}
       data-snapshot={state?.snapshot}
       data-revision={state?.project.revision}
@@ -3300,7 +3311,12 @@ function Workspace() {
         {layout.issue === "read" ? "无法读取聊天布局偏好。" : "聊天布局偏好尚未保存。"}
         <button type="button" onClick={layout.retry}>重试</button>
       </div>}
-      <AgentChat open={layout.chatVisible} project={state?.project} layoutControl={
+      <AgentChat open={layout.chatVisible} project={state?.project} canvasContext={{ toolbar: cardContextToolbar,
+        selected: selectedChatCards, reveal: () => { if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane(); },
+        openCard: (reference, mode) => {
+          const projectId = state?.project.id;
+          return openCardReference(reference, () => !!projectId && authority.current?.project.id === projectId, mode);
+        } }} layoutControl={
         <button type="button" data-chat-layout-control onClick={layout.toggleMode}>
           {layout.full ? "还原侧栏" : "占满内容区"}
         </button>
@@ -3715,6 +3731,7 @@ function Workspace() {
         </div>}
         {state && (
           <div className="creation-tools" aria-label="创作工具">
+            <span ref={setCardContextToolbar} />
             <SnapshotMenu canCopy={canCopySelection(state, canvasSelection.value, selectedConnectors, selectedFrameIds)}
               canCut={canCutSelection(state, canvasSelection.value, selectedConnectors, selectedFrameIds)}
               blocked={busy || historyBlocked || composition.current || !!pendingAction.current}

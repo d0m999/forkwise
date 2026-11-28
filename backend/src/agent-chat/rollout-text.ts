@@ -48,9 +48,15 @@ const nativeMessage = z.object({
 
 // Native response items carry the turn ID only. The caller owns the thread file
 // and compares the normalized text, assistant ID and phase with item/completed.
-export function verifiedTextPayload(record: RolloutRecord, turnId: string): z.infer<typeof turnTextPayload> | undefined {
+export function verifiedTextPayload(record: RolloutRecord, turnId: string,
+  priorSources?: { server_name: string; tool_name: string; first_turn_id: string }[]): z.infer<typeof turnTextPayload> | undefined {
   if (record.metadata === undefined) return turnTextPayload.safeParse(record.payload).data;
-  const result = nativeMessage.safeParse(record);
+  let metadataForCheck = record.metadata;
+  const attributed = z.object({ mcp_attribution: z.unknown() }).safeParse(record.metadata);
+  if (priorSources?.length && attributed.success &&
+    isDeepStrictEqual(attributed.data.mcp_attribution, { status: 'complete', sources: priorSources }))
+    metadataForCheck = { ...record.metadata as object, mcp_attribution: { status: 'none' } };
+  const result = nativeMessage.safeParse({ ...record, metadata: metadataForCheck });
   if (!result.success) return;
   const { metadata, payload } = result.data;
   const source = metadata.retained_source.id;

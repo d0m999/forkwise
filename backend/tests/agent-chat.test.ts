@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
+import { CardReader } from '../src/agent-chat/card-context.js';
 import { CodexConnection } from '../src/agent-chat/codex.js';
 import { AgentChat, openAgentChatDirectory } from '../src/agent-chat/chat.js';
 import { createWorkspaceApp } from '../src/mapping/http.js';
@@ -97,7 +98,14 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-assert.deepEqual(process.argv.slice(2), [
+const nativeArgs = process.argv.slice(2);
+if (process.env.FORKWISE_TURN_CARD_TOKEN) {
+  assert.equal(nativeArgs.at(-2), '-c');
+  assert.match(nativeArgs.at(-1), /^mcp_servers[.]forkwise_cards=/);
+  assert.ok(!nativeArgs.at(-1).includes(process.env.FORKWISE_TURN_CARD_TOKEN));
+  nativeArgs.splice(-2);
+}
+assert.deepEqual(nativeArgs, [
   'app-server', '--listen', 'stdio://', '-c', 'agents.enabled=false', '-c', 'features.multi_agent_v2=false',
 ]);
 assert.equal(process.env.CODEX_HOME, ${JSON.stringify(nativeHome)});
@@ -2500,4 +2508,112 @@ it('归入项目的外部线程在源目录搬走后，须同时核验原历史�
   }
   expect((await chat.get(id, projectId)).messages.filter(message => message.role === 'user').map(message => message.text))
     .toEqual([moved, other].map(target => '获准合成目录 ' + target));
+});
+
+it('卡片授权在原生打开期间撤回时停止发送；启动确认丢失后用延迟的同线程消息恢复附加项', async () => {
+  mapping!.close();
+  mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });
+  const actor = mapping.access.authenticate(mapping.access.issue('human', ['*']));
+  const projectId = 'card-project';
+  mapping.execute({ projectId, type:'project.create', commandId:randomUUID(), expected:null,
+    payload:{name:'合成项目',workspaceDirectory:{mode:'default'}} }, actor);
+  mapping.execute({ projectId, type:'thought.create', commandId:randomUUID(), expected:null,
+    payload:{id:'a',title:'合成标题',text:'私有合成内容',x:10,y:20} }, actor);
+  const reader = new CardReader(mapping, actor, projectId);
+  let allowed = true;
+  const host = { projectDirectory: (id:string) => mapping!.projectDirectory(id),
+    allowSyntheticDirectory: () => true, allowSyntheticCard: () => allowed };
+  const chat = chats = new AgentChat(directory, 'test', host);
+  setFixtureModels(availableModels, { recordsDirectory:nativeHome });
+  const denied = chat.create(projectId);
+  chat.changeCards(denied.id, projectId, {add:['a']}, reader);
+  const call = CodexConnection.prototype.call;
+  const revoke = vi.spyOn(CodexConnection.prototype, 'call').mockImplementation(async function(this: CodexConnection, method, params) {
+    const response = await call.call(this, method, params);
+    if (method === 'thread/start') allowed = false;
+    return response;
+  });
+  try {
+    await expect(chat.send(denied.id,'撤回后不应发送',projectId,undefined,undefined,false,reader))
+      .rejects.toMatchObject({code:'CODEX_CARD_CONTEXT_BLOCKED'});
+    expect(readFileSync(nativeRequests,'utf8')).not.toContain('turn/start');
+    expect((await chat.get(denied.id,projectId)).pendingCards?.map(row=>row.cardId)).toEqual(['a']);
+  } finally { revoke.mockRestore(); }
+
+  allowed = true;
+  const fresh = chat.create(projectId);
+  chat.changeCards(fresh.id, projectId, {add:['a']}, reader);
+  let truncated = false;
+  const lost = vi.spyOn(CodexConnection.prototype, 'call').mockImplementation(async function(this: CodexConnection, method, params) {
+    const response = await call.call(this, method, params);
+    if (method === 'turn/start') throw new Error('合成启动确认丢失');
+    if (method === 'thread/read' && truncated) {
+      const value = response as {thread: {turns:unknown[]}};
+      return { thread:{...value.thread,turns:[],status:{type:'idle'}} };
+    }
+    return response;
+  });
+  try {
+    await expect(chat.send(fresh.id,'只发送一次',projectId,undefined,undefined,false,reader)).rejects.toThrow('合成启动确认丢失');
+    truncated = true;
+    expect((await chat.get(fresh.id,projectId)).pendingCards?.map(row=>row.cardId)).toEqual(['a']);
+    truncated = false;
+    const recovered = await chat.get(fresh.id,projectId);
+    expect(recovered.pendingCards).toEqual([]);
+    expect(recovered.messages[0]).toMatchObject({role:'user',text:'只发送一次',attached:[{cardId:'a'}]});
+    expect(readFileSync(nativeRequests,'utf8').split('\n').filter(name=>name==='turn/start')).toHaveLength(1);
+  } finally { lost.mockRestore(); }
+  await chat.close();
+  const reopened = chats = new AgentChat(directory, 'test', host);
+  expect((await reopened.get(fresh.id,projectId)).messages[0]).toMatchObject({text:'只发送一次',attached:[{cardId:'a'}]});
+  const journal = join(directory, 'card-context-' + fresh.id + '.json');
+  expect(lstatSync(journal).mode & 0o777).toBe(0o600);
+  expect(readFileSync(join(directory,'conversations.json'),'utf8')).not.toContain('合成标题');
+
+  const storage = reopened.create(projectId);
+  reopened.changeCards(storage.id,projectId,{add:['a']},reader);
+  let unblock: (() => void) | undefined;
+  const failAfterAccept = vi.spyOn(CodexConnection.prototype,'call').mockImplementation(async function(this:CodexConnection,method,params) {
+    const response = await call.call(this,method,params);
+    if (method === 'turn/start') unblock = blockIndexWrites();
+    return response;
+  });
+  try {
+    const accepted = await reopened.send(storage.id,'已受理后索引故障',projectId,undefined,undefined,false,reader);
+    expect(accepted).toMatchObject({busy:true,pendingCards:[]});
+    expect(accepted.messages[0]).toMatchObject({text:'已受理后索引故障',attached:[{cardId:'a'}]});
+  } finally { failAfterAccept.mockRestore(); unblock?.(); }
+  await expect.poll(async () => (await reopened.get(storage.id,projectId)).busy).toBe(false);
+  expect((await reopened.get(storage.id,projectId)).error).toBeUndefined();
+  expect((await reopened.get(storage.id,projectId)).messages[0]).toMatchObject({text:'已受理后索引故障',attached:[{cardId:'a'}]});
+});
+
+it('一段会话受理后的来源记录超限，其他会话仍可创建、保存并重开', async () => {
+  mapping!.close();
+  mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });
+  const actor = mapping.access.authenticate(mapping.access.issue('human', ['*']));
+  const projectId = randomUUID();
+  mapping.execute({ type: 'project.create', projectId, commandId: randomUUID(), expected: null, payload: { name: '合成来源容量', workspaceDirectory: { mode:'default' } } }, actor);
+  const host = { projectDirectory: (id: string) => mapping!.projectDirectory(id), allowSyntheticDirectory: () => true, allowSyntheticCard: () => true };
+  const chat = chats = new AgentChat(directory,'test',host);
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome });
+  const full = chat.create(projectId), reader = new CardReader(mapping,actor,projectId);
+  const fullQuestion = '合成容量边界', otherQuestion = '独立合成对话可继续';
+  const byteLength = Buffer.byteLength;
+  const capacity = vi.spyOn(Buffer,'byteLength').mockImplementation((value, encoding) =>
+    typeof value === 'string' && value.startsWith('{"cardTurns":') && value.includes('"questionLength":' + fullQuestion.length + ',')
+      ? 64 * 1024 * 1024 + 1 : byteLength(value,encoding));
+  let otherId: string;
+  try {
+    expect(await chat.send(full.id,fullQuestion,projectId,undefined,undefined,false,reader)).toMatchObject({busy:true});
+    await expect.poll(async () => (await chat.get(full.id,projectId)).busy).toBe(false);
+    expect((await chat.get(full.id,projectId)).error).toContain('来源记录已满');
+    otherId = chat.create(projectId).id;
+    await chat.send(otherId,otherQuestion,projectId,undefined,undefined,false,reader);
+    await expect.poll(async () => (await chat.get(otherId,projectId)).busy).toBe(false);
+    expect((await chat.get(otherId,projectId)).error).toBeUndefined();
+  } finally { capacity.mockRestore(); }
+  await chat.close();
+  const reopened = chats = new AgentChat(directory,'test',host);
+  expect((await reopened.get(otherId,projectId)).messages[0]).toMatchObject({text:otherQuestion, attached:[]});
 });

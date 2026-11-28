@@ -154,6 +154,7 @@ export class CodexConnection {
     onClose: () => void,
     private readonly projectBarrier?: string[],
     modelArgs: readonly string[] = [],
+    cardTools?: { args: string[]; token: string },
   ) {
     const proxy = codexProxyEnvironment();
     // Codex loads its own login and configuration. Workbench credentials
@@ -163,10 +164,11 @@ export class CodexConnection {
       'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']) {
       if (proxy[key] !== undefined) env[key] = proxy[key];
     }
+    if (cardTools) env.FORKWISE_TURN_CARD_TOKEN = cardTools.token;
     const binary = codexBinary();
     const command = projectBarrier ? '/usr/bin/sandbox-exec' : binary;
     const args = projectBarrier ? [...projectBarrier, binary] : [];
-    this.child = spawn(command, [...args, 'app-server', '--listen', 'stdio://', ...codexModelArgs, ...modelArgs], {
+    this.child = spawn(command, [...args, 'app-server', '--listen', 'stdio://', ...codexModelArgs, ...modelArgs, ...(cardTools?.args ?? [])], {
       cwd, env, stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.child.stderr.resume();

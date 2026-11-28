@@ -161,6 +161,8 @@ export class TurnControls {
     return Math.max(0, Math.max(started, this.lastInteraction) + timeout - Date.now());
   }
 
+  acceptsTools(turnId: string) { return !this.ended && !this.interruptSent && this.turnId === turnId; }
+
   stop() { this.ended = true; this.pending.clear(); this.patches.clear(); }
 
   detail(): { activeTurnId?: string; interrupting?: boolean; request?: Prompt & { token: string } } {

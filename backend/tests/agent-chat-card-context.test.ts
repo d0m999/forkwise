@@ -1,0 +1,191 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, it } from 'vitest';
+import { AgentChat, openAgentChatDirectory } from '../src/agent-chat/chat.js';
+import { CardReader, CardTurnContext, checkCardPermission, displayCardContext, findTool, hashText, readTool } from '../src/agent-chat/card-context.js';
+import { createWorkspaceApp } from '../src/mapping/http.js';
+import { openMapping } from '../src/mapping/storage.js';
+
+const cleanup: (() => void | Promise<void>)[] = [];
+afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn(); });
+const model = 'gpt-6-luna';
+function fixture() {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'fw-card-context-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const mapping = openMapping(dir, { defaultProjectParent: join(dir, 'projects') });
+  cleanup.push(() => mapping.close());
+  const token = mapping.access.issue('human', ['*']), owner = mapping.access.authenticate(token);
+  for (const projectId of ['a', 'b']) {
+    mapping.execute({ type: 'project.create', projectId, commandId: randomUUID(), expected: null,
+      payload: { name: projectId, workspaceDirectory: { mode: 'default' } } }, owner);
+    for (const id of [projectId+'1', projectId+'2']) mapping.execute({ type: 'thought.create', commandId: randomUUID(), projectId, expected: null,
+      payload: { id, title: id+'合成财报', text: id+'合成业务数据', x: 20, y: 30 } }, owner);
+  }
+  const reader = new CardReader(mapping, owner, 'a');
+  return { mapping, dir, reader, token, owner };
+}
+
+it('当前项目查未附加卡片，发送标题及正文分别核验所读版本，引用逐回答去重', async () => {
+  const { reader, mapping, owner } = fixture();
+  const selected = reader.read('a1', 'title');
+  const context = new CardTurnContext(reader, model, sample => sample.projectId === 'a' && sample.model === model, '查另一张财报', [selected]);
+  expect(context.input).toContain(selected.reference);
+  expect(context.input).not.toContain('合成业务数据');
+  const found = await context.call(findTool, { query: 'a2合成财报' });
+  expect(found).toEqual([expect.objectContaining({ cardId:'a2', part:'title' })]);
+  const title = context.record.reads.find(row => row.cardId === 'a2')!;
+  const actual = reader.read('a2', 'body');
+  const result = await context.call(readTool, { reference: actual.reference, part: 'body' });
+  expect(result).toMatchObject(actual);
+  expect(context.record.reads.at(-1)!.sha256).toBe(hashText(JSON.stringify(actual)));
+  const body = context.record.reads.at(-1)!;
+  const attached = context.record.reads[0]!;
+  const local = {id:'local-answer',role:'assistant',text:'本地核对' + title.marker + body.marker + attached.marker};
+  context.confirm(local,new Set([body.marker]));
+  expect(displayCardContext(local,context.record)).toMatchObject({text:'本地核对',sources:[
+    {cardId:'a2',part:'body',version:body.version},{cardId:'a1',part:'title',version:attached.version},
+  ]});
+  expect(displayCardContext({...local,text:'不同回答'+body.marker},context.record).sources).toBeUndefined();
+  const message = { id:'answer', role:'assistant', text:'本轮来源' + title.marker + body.marker };
+  context.confirm(message);
+  const readback = displayCardContext(message, context.record);
+  expect(readback.text).toBe('本轮来源');
+  expect(readback.sources).toEqual([expect.objectContaining({ cardId:'a2', versions:[
+    { part:'title', version:title.version }, { part:'body', version:body.version }] })]);
+  expect(displayCardContext({id:'unrelated',role:'assistant',text:'没有项目引用'}, context.record).sources).toBeUndefined();
+  expect(displayCardContext({ ...message, text:'原生端已改变的回答'+body.marker }, context.record).sources).toBeUndefined();
+  const user = displayCardContext({id:'user',role:'user',text:context.input}, context.record);
+  expect(user).toMatchObject({ text:'查另一张财报', attached:[{cardId:'a1'}] });
+  expect(() => checkCardPermission(sample => sample.model === model, 'a', 'gpt-6.1-terra', body)).toThrow();
+  await expect(context.call(readTool,{reference:'forkwise:card/b/b1',part:'body'})).rejects.toMatchObject({code:'PROJECT_FORBIDDEN'});
+  const limited = new CardTurnContext(reader, model, sample => sample.part === 'title', '只查标题', []);
+  await expect(limited.call(readTool,{reference:actual.reference,part:'body'})).rejects.toMatchObject({code:'CODEX_CARD_CONTEXT_BLOCKED'});
+  const partial = new CardTurnContext(reader, model, sample => sample.cardId === 'a2' && sample.part === 'title','查合成财报', []);
+  expect(await partial.call(findTool,{query:'合成财报'})).toEqual([expect.objectContaining({cardId:'a2'})]);
+  expect(await partial.call(findTool,{query:'合成业务数据'})).toEqual([]);
+  expect(partial.record.reads.map(row => [row.cardId,row.part])).toEqual([['a2','title']]);
+  const state = mapping.read({type:'card.identity',projectId:'a',id:'a2'},owner);
+  if (state.availability !== 'available') throw new Error();
+  mapping.execute({ type:'body.edit',projectId:'a',commandId:randomUUID(),expected:state.card.body.versionId,
+    payload:{id:'a2',text:'修订后的合成数值'} },owner);
+  expect(reader.read('a2','body').version).not.toBe(body.version);
+  expect(readback.sources?.[0]?.versions?.[1]?.version).toBe(body.version);
+});
+
+it('正式入口仅显式添加，可逐项移除；G4 拦截后保留，退出清空本次提问', async () => {
+  const { dir,mapping,token } = fixture();
+  const chatDir = openAgentChatDirectory(dir);
+  const host = { projectDirectory: (id:string) => mapping.projectDirectory(id) };
+  const chat = new AgentChat(chatDir, 'test', host);
+  cleanup.push(() => chat.close());
+  const origin = 'http://127.0.0.1:20176';
+  const app = createWorkspaceApp(mapping, origin, () => new Response(), chat);
+  const a = chat.create('a'), other = chat.create('a');
+  const request = (route:string, body:object, auth=token) => app.request(origin+'/api/agent-chat/conversations/'+a.id+route, {
+    method:'POST',headers:{Origin:origin, Authorization:'Bearer '+auth,'Content-Type':'application/json'},body:JSON.stringify(body) });
+  const route = '/context?projectId=a';
+  expect((await chat.get(a.id,'a')).pendingCards).toEqual([]);
+  expect((await request(route,{add:['b1']})).status).toBe(404);
+  expect((await request(route,{add:['a1']},mapping.access.issue('human',['b']))).status).toBe(403);
+  expect((await request(route,{add:['a1','a2','a1']})).status).toBe(200);
+  expect((await chat.get(a.id,'a')).pendingCards?.map(row=>row.cardId)).toEqual(['a1','a2']);
+  expect((await chat.get(other.id,'a')).pendingCards).toEqual([]);
+  expect((await request(route,{remove:'a1'})).status).toBe(200);
+  expect((await request('/turns?projectId=a',{text:'合成问题'})).status).toBe(403);
+  expect((await chat.get(a.id,'a')).pendingCards?.map(row=>row.cardId)).toEqual(['a2']);
+  await chat.close();
+  const next = new AgentChat(chatDir,'test',host);
+  cleanup.push(() => next.close());
+  expect((await next.get(a.id,'a')).pendingCards).toEqual([]);
+});
+
+it('已确认的工具历史按线程、参数、返回片段和首次使用回合核验，混入额外调用则拒绝', async () => {
+  const { verifyCardToolRecords } = await import('../src/agent-chat/rollout-card-tools.js');
+  const { verifiedTextPayload } = await import('../src/agent-chat/rollout-text.js');
+  const turnId = randomUUID(), prior = randomUUID(), threadId = randomUUID();
+  const previous = [{server_name:'forkwise_cards',tool_name:findTool,first_turn_id:prior}];
+  const meta = {history_sequence:10,sampled_through_sequence:9,client_authored:false,model_search_state:'unused'};
+  const timestamp = '2026-11-28T08:30:00Z';
+  const args = {reference:'forkwise:card/a/a1',part:'body'}, result = {content:[{type:'text' as const,text:'合成片段'}]};
+  const receipt = {tool:readTool, args, result, callId:'exec-one', itemId:'fc_12', confirmed:true,citations:[]} as const;
+  const call = {type:'response_item',timestamp,metadata:meta,payload:{
+    type:'custom_tool_call',id:'fc_12',status:'completed',call_id:'call_12',name:'exec',namespace:'functions',
+    input:'text(await tools.mcp__forkwise_cards__forkwise_read_card('+JSON.stringify(args)+'));',
+    internal_chat_message_metadata_passthrough:{turn_id:turnId}}};
+  const completed = {type:'event_msg',timestamp,payload:{type:'item_completed',thread_id:threadId,turn_id:turnId,
+    started_at_ms:1,completed_at_ms:2,item:{type:'McpToolCall',id:'exec-one',server:'forkwise_cards',tool:readTool,
+      arguments:args,status:'completed',readOnlyHint:true,result,duration:{secs:0,nanos:90}}}};
+  const sources = [...previous,{server_name:'forkwise_cards',tool_name:readTool,first_turn_id:turnId}];
+  const output = {type:'response_item',timestamp,
+    metadata:{...meta,fallback_token_limit_override:12000,mcp_attribution:{status:'complete',sources}},
+    payload:{type:'custom_tool_call_output',id:'ctco_01900000-0000-7000-8000-000000000001',call_id:'call_12',
+      internal_chat_message_metadata_passthrough:{turn_id:turnId,create_time:1},
+      output:[{type:'input_text',text:'Script completed\nWall time 0.3 seconds\nOutput:\n'},{type:'input_text',text:JSON.stringify(result)}]}};
+  const verify = () => verifyCardToolRecords(threadId,turnId,[receipt],previous);
+  const exact = verify();
+  expect([call,completed,output].map(exact)).toEqual([true,true,true]);
+  expect(exact.complete()).toBe(true);
+  expect(verify()({...call,payload:{...call.payload,input:call.payload.input+' text("额外输出");'}})).toBe(false);
+  for (const call_id of ['foreign-text', 'call_13', 'call_123456789012345678901234567890'])
+    expect(verify()({...call,payload:{...call.payload,call_id}})).toBe(false);
+  const invoke = 'tools.mcp__forkwise_cards__forkwise_read_card(' + JSON.stringify(args) + ')';
+  expect(verify()({...call,payload:{...call.payload,input:'const r = await ' + invoke + '; text(r);'}})).toBe(true);
+  for (const input of ['const foreignText = await ' + invoke + '; text(foreignText);', 'text(await  ' + invoke + ');'])
+    expect(verify()({...call,payload:{...call.payload,input}})).toBe(false);
+  const hostedItem = 'ctc_' + 'a1'.repeat(25), hostedId = 'call_' + 'b2'.repeat(16);
+  const hosted = () => verifyCardToolRecords(threadId,turnId,[{...receipt,itemId:hostedItem}],previous);
+  const hostedCall = {...call,payload:{...call.payload,id:hostedItem,call_id:hostedId}};
+  const hostedOutput = {...output,payload:{...output.payload,call_id:hostedId}};
+  expect([hostedCall,completed,hostedOutput].map(hosted())).toEqual([true,true,true]);
+  expect(hosted()({...hostedCall,payload:{...hostedCall.payload,call_id:'call_'+'z'.repeat(32)}})).toBe(false);
+  const changedId = hosted(); changedId(hostedCall); changedId(completed);
+  expect(changedId({...hostedOutput,payload:{...hostedOutput.payload,call_id:'call_'+'c'.repeat(32)}})).toBe(false);
+  const altered = verify(); altered(call); altered(completed);
+  expect(altered({...output,metadata:{...output.metadata,mcp_attribution:{status:'complete',sources:[...sources,{...sources[0],first_turn_id:turnId}]}}})).toBe(false);
+  const userMeta = { ...meta,user_input_order:0,mcp_attribution:{status:'complete',sources:previous},retained_source:{
+    id:{message_id:'msg_01900000-0000-7000-8000-000000000001',turn_id:turnId,role:'user'},
+    revision:'retained_01900000-0000-7000-8000-000000000002',complete:true}};
+  const user = {type:'response_item',timestamp,metadata:userMeta,payload:{type:'message',role:'user',id:userMeta.retained_source.id.message_id,
+    content:[{type:'input_text',text:'下一问'}],internal_chat_message_metadata_passthrough:{turn_id:turnId,create_time:1,
+      content_item_kinds:['user.text'],content_item_metadata:[{provenance:{type:'user'}}]}}};
+  expect(verifiedTextPayload(user,turnId,previous)).toBeDefined();
+  expect(verifiedTextPayload(user,turnId,[{...previous[0]!,first_turn_id:turnId}])).toBeUndefined();
+});
+
+it('只读 MCP 在真实返回前重新检查回合，错误项目、已中断回合和已关闭监听均不能交付内容', async () => {
+  const { openCardTools } = await import('../src/agent-chat/card-mcp.js');
+  const { reader } = fixture();
+  const thread = randomUUID(), turn = randomUUID(), current = {thread,turn,model};
+  const context = new CardTurnContext(reader,model,() => true,'合成问题',[]);
+  const receipts: import('../src/agent-chat/card-mcp.js').CardToolReceipt[] = [];
+  let active = true, release = true;
+  const tools = await openCardTools(context,() => active ? current : undefined,receipts,() => {
+    if (!release) throw new Error('此回合已结束');
+  });
+  const url = /url="([^"]+)"/.exec(tools.args[1]!)![1]!;
+  const meta = {sessionId:thread,threadId:thread,itemId:'fc_one',callId:'exec-one',
+    'x-codex-turn-metadata':{thread_id:thread,turn_id:turn,model}};
+  async function request(reference:string, scope=meta, token=tools.token) {
+    return fetch(url,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:readTool,arguments:{reference,part:'body'},_meta:scope}})});
+  }
+  try {
+    expect((await request('forkwise:card/a/a1',meta,'wrong')).status).toBe(403);
+    const wrong = await (await request('forkwise:card/b/b1')).json();
+    expect(wrong.result).toMatchObject({isError:true});
+    expect(context.record.reads).toEqual([]);
+    release = false;
+    expect((await (await request('forkwise:card/a/a1')).json()).result).toMatchObject({isError:true});
+    expect(context.record.reads).toEqual([]);
+    release = true;
+    expect((await (await request('forkwise:card/a/a1')).json()).result.content[0].text).toContain('a1合成业务数据');
+    expect(context.record.reads).toHaveLength(1);
+    expect(receipts.map(row => row.citations)).toEqual([[],[],[context.record.reads[0]!.marker]]);
+    active = false;
+    expect((await (await request('forkwise:card/a/a2')).json()).result).toMatchObject({isError:true});
+    expect(context.record.reads).toHaveLength(1);
+  } finally { await tools.close(); }
+  await expect(request('forkwise:card/a/a1')).rejects.toThrow();
+});
