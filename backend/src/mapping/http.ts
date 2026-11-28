@@ -165,7 +165,7 @@ export function createWorkspaceApp(
     app.get('/api/agent-chat/conversations/:id', async c => {
       const id = z.uuid().parse(c.req.param('id')), projectId = c.get('chatProject');
       const detail = await chat.get(id,projectId);
-      return c.json(projectId ? {...detail,pinnedPdfs:chat.pinnedPdfs(id,projectId),pinnedCards:chat.pinnedCards(id,projectId,new CardReader(mapping,c.get('principal'),projectId))} : detail);
+      return c.json(projectId ? {...detail,...chat.context(id,projectId,new CardReader(mapping,c.get('principal'),projectId))} : detail);
     });
     app.post('/api/agent-chat/conversations/:id/terminal', async (c) => {
       z.object({}).strict().parse(await c.req.json());
@@ -186,7 +186,7 @@ export function createWorkspaceApp(
       requireThat(projectId, 'PROJECT_REQUIRED', '请打开当前项目的对话。', 400);
       const reader = new CardReader(mapping,c.get('principal'),projectId);
       const id = z.uuid().parse(c.req.param('id'));
-      return c.json({pinnedPdfs:chat.pinnedPdfs(id,projectId),pinnedCards:chat.pinnedCards(id,projectId,reader)});
+      return c.json(chat.context(id,projectId,reader));
     });
     app.post('/api/agent-chat/conversations/:id/context', async c => {
       const projectId = c.get('chatProject');
@@ -200,7 +200,7 @@ export function createWorkspaceApp(
       const id = z.uuid().parse(c.req.param('id'));
       const reader = projectId ? new CardReader(mapping,c.get('principal'),projectId) : undefined;
       const detail = await chat.send(id,text,projectId,undefined,model,plan,reader);
-      return c.json(projectId && reader ? {...detail,pinnedPdfs:chat.pinnedPdfs(id,projectId),pinnedCards:chat.pinnedCards(id,projectId,reader)} : detail,202);
+      return c.json(projectId && reader ? {...detail,...chat.context(id,projectId,reader)} : detail,202);
     });
   }
   const backup = mapping.backup;

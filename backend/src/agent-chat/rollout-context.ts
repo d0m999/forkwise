@@ -5,7 +5,7 @@ import { basename, delimiter, isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { z } from 'zod';
 import { codexChatModel, chatModelName, type ChatModel } from './codex.js';
-import type { RolloutRecord } from './rollout-text.js';
+import { normalizePriorAttribution, type PriorToolSource, type RolloutRecord } from './rollout-text.js';
 
 // The read-only, stock Codex 0.172.0 bootstrap. These hashes cover complete
 // contents, including tool parameters, skill descriptions and instructions.
@@ -136,12 +136,17 @@ function localDate(timestamp: string) {
     day: '2-digit' }).format(new Date(timestamp)) };
 }
 
+// The caller has already verified the preceding scoped settings against the opened connection.
+export function repeatsScopedPreamble(previous:RolloutRecord,current:RolloutRecord) {
+  return previous.ordinal !== undefined && current.ordinal === previous.ordinal+1 &&
+    current.type === 'event_msg' && current.metadata === undefined && equal(current.payload,previous.payload);
+}
 const unavailable = Object.assign(() => false, { complete: () => true });
 
 // The caller binds open to its own no-project directory, checks every ordinal
 // and keeps these records outside the submitted question and answer.
 export function createRolloutContextVerifier(open: RolloutOpenSettings, threadId: string, turnId: string,
-  effort: string | undefined, firstTurn: boolean, baseInstructions: string | undefined, plan: boolean, cardTools?: 'enabled' | 'removed') {
+  effort: string | undefined, firstTurn: boolean, baseInstructions: string | undefined, plan: boolean, cardTools?: 'enabled' | 'removed', priorSources?:PriorToolSource[]) {
   if (!open) return unavailable;
   const { thread, cwd, model, modelProvider, reasoningEffort } = open;
   const roots = [cwd];
@@ -237,7 +242,7 @@ export function createRolloutContextVerifier(open: RolloutOpenSettings, threadId
         const message = stockMessage.safeParse(payload);
         const meta = z.strictObject({ history_sequence: z.int().nonnegative(), sampled_through_sequence: z.int().nonnegative(),
           client_authored: z.literal(false), mcp_attribution: z.strictObject({status: z.literal('none')}),
-          model_search_state: z.literal('unused') }).safeParse(metadata);
+          model_search_state: z.literal('unused') }).safeParse(normalizePriorAttribution(metadata,priorSources));
         const clock = localDate(timestamp);
         if (!message.success || !meta.success || !clock) return false;
         const item = message.data.internal_chat_message_metadata_passthrough;

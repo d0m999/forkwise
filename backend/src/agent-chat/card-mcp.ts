@@ -6,6 +6,7 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import { selectionTool, selectionArgs } from './selection-context.js';
 import { listPdfTool, readPdfTool, listPdfArgs, readPdfArgs } from './pdf-context.js';
 import { findArgs, readArgs, findTool, readTool, type CardTurnContext } from './card-context.js';
 
@@ -15,7 +16,7 @@ export type CardToolAccess = { args: string[]; token: string; approve(request: N
 export interface CardToolReceipt { tool: z.infer<typeof toolNames>; args: unknown; itemId: string; callId: string; confirmed: boolean; citations: readonly string[]; result: { content: { type: 'text'; text: string }[]; isError?: true } }
 
 // The token belongs to one local writer process. Its argv contains only the environment variable's name.
-const toolNames = z.enum([findTool, readTool, listPdfTool, readPdfTool]);
+const toolNames = z.enum([findTool, readTool, listPdfTool, readPdfTool, selectionTool]);
 const requestScope = z.object({ sessionId: z.string(), threadId: z.string(), itemId: z.string(), callId: z.string(),
   'x-codex-turn-metadata': z.object({ thread_id: z.string(), turn_id: z.string(), model: z.string() }) });
 const completion = z.object({ threadId: z.string(), turnId: z.string(), item: z.object({ type: z.literal('mcpToolCall'),
@@ -23,7 +24,7 @@ const completion = z.object({ threadId: z.string(), turnId: z.string(), item: z.
   result: z.object({ content: z.unknown(), structuredContent: z.null(), _meta: z.null() }).nullable(), error: z.unknown() }) });
 export async function openCardTools(currentContext: () => CardTurnContext,
   scope: () => { thread: string; turn: string; model: string } | undefined, receipts: CardToolReceipt[], beforeRelease: () => void): Promise<CardToolAccess> {
-  const schemas = { [findTool]:findArgs, [readTool]:readArgs, [listPdfTool]:listPdfArgs, [readPdfTool]:readPdfArgs };
+  const schemas = { [findTool]:findArgs, [readTool]:readArgs, [selectionTool]:selectionArgs,[listPdfTool]:listPdfArgs, [readPdfTool]:readPdfArgs };
   const token = randomBytes(32).toString('base64url');
   let closed = false, reads = new AbortController();
   const pendingPdfs = new Set<Promise<unknown>>();
@@ -67,6 +68,8 @@ export async function openCardTools(currentContext: () => CardTurnContext,
       inputSchema: { query: z.string() }, annotations: { readOnlyHint: true, openWorldHint: false } }, (args, extra) => call(findTool, args, extra._meta));
     mcp.registerTool(readTool, { description: '读取当前项目指定卡片的标题或已保存正文。实际引用时在回答中保留返回的 citation。',
       inputSchema: { reference: z.string(), part: z.enum(['title', 'body']) }, annotations: { readOnlyHint: true, openWorldHint: false } }, (args, extra) => call(readTool, args, extra._meta));
+    mcp.registerTool(selectionTool,{description:'按需读取本轮选中的组合、分区的成员卡引用，或普通连线的标签和两端卡片。',inputSchema:selectionArgs.shape,
+      annotations:{readOnlyHint:true,openWorldHint:false}}, (args,extra)=>call(selectionTool,args,extra._meta));
     mcp.registerTool(listPdfTool, { description:'仅在需要原件时，列出本轮可读的 PDF 文件名与不可变身份。', inputSchema:listPdfArgs.shape,
       annotations:{readOnlyHint:true,openWorldHint:false} }, (args,extra) => call(listPdfTool,args,extra._meta));
     mcp.registerTool(readPdfTool, { description:'读取获准 PDF 指定页的一段文本，页码从 1 开始。引用时保留 citation。',

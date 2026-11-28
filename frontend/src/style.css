@@ -348,6 +348,21 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   box-shadow: 0 5px 18px #2331490b;
   white-space: nowrap;
 }
+.chat-context-tools {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  max-width: calc(100% - 24px);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid #dce0e7;
+  border-radius: 8px;
+  background: #fff;
+}
+.chat-context-tools:empty { display: none; }
+.chat-context-tools button { max-width: 100%; overflow-wrap: anywhere; }
 .creation-tools > button { padding-inline: 8px; }
 .creation-tools span {
   font-size: 12px;

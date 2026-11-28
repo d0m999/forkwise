@@ -4,10 +4,10 @@ import { canvasItems, selectedItemIds, type CanvasSelection } from './canvas-sel
 import type { useGroupGeometry } from './group-geometry';
 import { LayerMenu, type LayerMenuProps } from './layer-menu';
 
-export function CanvasGroups({ state, selection, positions, geometry, blocked, create, createFrame, enter, ungroup, ungroupSelected, remove, layer }: {
+export function CanvasGroups({ state, selection, positions, geometry, blocked, create, addMembers, createFrame, enter, ungroup, ungroupSelected, remove, layer }: {
   state: ProjectState; selection: CanvasSelection; positions: Record<string, { x: number; y: number; width?: number; height?: number }>;
   geometry: ReturnType<typeof useGroupGeometry>;
-  blocked: boolean; create: () => void; createFrame: () => void; enter: (id: string) => void; ungroup: (id: string) => void;
+  blocked: boolean; addMembers:(()=>void) | null; create: () => void; createFrame: () => void; enter: (id: string) => void; ungroup: (id: string) => void;
   ungroupSelected: () => void; remove: (id: string) => void; layer?: LayerMenuProps | undefined;
 }) {
   const items = canvasItems(state), ids = selectedItemIds(state, selection);
@@ -33,6 +33,7 @@ export function CanvasGroups({ state, selection, positions, geometry, blocked, c
       className="canvas-group-tools nodrag nopan" style={{ left,
         top: selection.targets.length > 1 && selected.every(value => 'body' in value) ? bottom + 12 : top - 48 }}
       onPointerDown={e => e.stopPropagation()}>
+      {addMembers && <button disabled={blocked} onClick={addMembers}>加入此组合</button>}
       {selection.targets.length > 1 && <><button disabled={blocked} onClick={create}>组合所选对象</button><span>不含连线</span></>}
       {selection.targets.length > 0 && (() => {
         const parents = selection.targets.map(target => {

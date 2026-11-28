@@ -17,6 +17,7 @@
 - Reference 是正文内指向 Thought 或特定 MaterialVersion 的引用，不等于屏幕连线。引用身份在本参考模型中就是其来源 Block ID；目标删除变为 broken，保留可解释的目标身份，不级联删除正文。
 - Connector 是用户画出的普通连线，可有用户文字标签 label，与卡片的 Tag 不同。不自动解释因果、支持、反对、出处或推理。允许环；禁止两端绑定同一个对象。端点可绑定同项目的 Thought、Shape、Text、Image、Group、Frame 对应 CanvasItem，或是世界坐标 free point；Stroke、其他 Connector 及未采纳的 MaterialCard 不自动成为绑定目标（D418、D419）。
 - Group 是一层集合，只含普通 CanvasItem，不含 Group/Frame；Frame 是单父、无环空间容器，可含 Frame。两者不等于 Reference/Connector。每个 item 至多一个直接父容器，类型为 group 或 frame。
+- 在画布上选中一个已有 Group 与同一直接父分区（或同在顶层）的组外卡片，明确选择「加入此组合」时，`group.add-members` 保留该 Group 的 id、itemId 和创建顺序。一次写入校验组版本、组所在容器的归属版本及每张卡片的归属版本，并将组版本和所有变化的 containment 记入同一个撤销单元。「组合所选对象」继续创建新的 Group。
 - 删除 Thought：墓碑 Thought/Body/CanvasItem 及其 Pose、归属和 CardTags，移除 StackOrder 中对应项；指向它的 Reference 标 broken；与该普通 CanvasItem 相连的 Connector 一并删除，项目 Tag 保留。仅保留内容的容器移除才将容器绑定端点按删除前世界坐标冻结为 free point。删除 Frame 或取消 Group：保留内容与世界坐标；直接成员提升到画布顶层，子 Frame 保留自身成员。删除整个 Group 则删除组及成员。删除 Material source：保留已有快照卡片与引用，阻止新增复用。历史保留可恢复对象，不复用被删 ID。
 
 ### 1.1 卡片标题、项目标签与检索

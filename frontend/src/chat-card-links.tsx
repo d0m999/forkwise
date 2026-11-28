@@ -1,3 +1,4 @@
+import type { CanvasChip, CanvasTarget } from "../../backend/src/mapping/canvas-context";
 import type { PdfSource } from "../../backend/src/agent-chat/pdf-context";
 import { openCardAttachment } from "./card-attachments";
 import { useState } from "react";
@@ -5,10 +6,11 @@ import type { CardChip, CardSource } from "../../backend/src/agent-chat/card-con
 
 export type OpenChatCard = (reference: string, mode: "body" | "canvas") => Promise<void>;
 
-export function ChatCardLinks({ attached, sources, pdfSources, projectId, onOpen }: { pdfSources: PdfSource[] | undefined; projectId:string | undefined; attached?: CardChip[]; sources?: CardSource[]; onOpen: OpenChatCard }) {
+export function ChatCardLinks({ attached, sources, pdfSources, attachedObjects, selectionSources, projectId, onOpen }: { attachedObjects:CanvasChip[] | undefined; selectionSources:(CanvasTarget & {version:string})[] | undefined; pdfSources: PdfSource[] | undefined; projectId:string | undefined; attached?: CardChip[]; sources?: CardSource[]; onOpen: OpenChatCard }) {
   const [expanded, setExpanded] = useState(false);
   const [error, setError] = useState("");
-  const rows: (CardChip | PdfSource[])[] = [...(sources ?? attached ?? [])];
+  const rows: (CardChip | PdfSource[] | (CanvasChip & {version?:string}))[] = [...(sources ?? attached ?? []),...(attachedObjects ?? []),
+    ...(selectionSources ?? []).map(row=>({...row,title:'普通连线标签'}))];
   for (const pdf of pdfSources ?? []) {
     const group = rows.find(row=>Array.isArray(row) && row[0]?.assetId === pdf.assetId && row[0].version === pdf.version);
     if (Array.isArray(group)) group.push(pdf);
@@ -34,6 +36,8 @@ export function ChatCardLinks({ attached, sources, pdfSources, projectId, onOpen
             }}>第 {source.page} 页 · 字符 {source.offset+1}–{source.offset+source.length}</button>)}
           <small>原件版本 {pdf.version}</small></div>;
       }
+      if ('kind' in row) return <div key={row.kind+':'+row.id}><span>{row.title}</span>
+        {row.version && <small>连线版本 {row.version}</small>}</div>;
       const source = sources?.find(item => item.reference === row.reference);
       return <div key={row.reference}>
         <button type="button" onClick={() => void open(row.reference, "body")}>{row.title || "未命名卡片"}</button>

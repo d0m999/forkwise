@@ -7,7 +7,7 @@ import { createFrame, deleteFrame, editFrame, moveFrame } from './frame.js';
 import type { FrameRecord } from './frame-contracts.js';
 import { removeMember, ungroup, removeDeletedMember, groupOutcome, deleteGroup } from './group-lifecycle.js';
 import { deleteSelection } from './selection-delete.js';
-import { createGroup, moveGroup, moveSelection, readGroups } from './group.js';
+import { addGroupMembers, createGroup, moveGroup, moveSelection, readGroups } from './group.js';
 import { scaleGroup, rotateGroup } from './group-geometry.js';
 import type { GroupRecord, Containment } from './group-contracts.js';
 import type { CanvasConnector } from './connector-contracts.js';
@@ -29,6 +29,7 @@ import { readTexts, writeText } from './text.js';
 import { attachAnnotation, detachAnnotation, followCardMotions, rejectAttachedPoseMove, releaseAttachments } from './attachment.js';
 import { reconcileMediaTasks, completeMediaTask, shouldReconcileCardMediaTasks } from './media-tasks.js';
 import { completeMediaHistory } from './history.js';
+import { readCanvasSelection, type CanvasTarget } from './canvas-context.js';
 import { readAsset, readPdfMetadata, saveAsset, validateImageAssets } from './media.js';
 import { buildFullPackage } from './full-package.js';
 import { decodeArchive, importPackage, previewImport as previewPackageSource, type ImportPreview } from './package-import.js';
@@ -187,6 +188,7 @@ export class Mapping {
   read(query: CompactQuery & { view: 'body' }, actor: Principal): CompactPage<BodySlice>;
   read(query: CompactQuery & { view: 'detail' }, actor: Principal): CompactPage<DetailChunk>;
   read(query: CompactQuery, actor: Principal): CompactPage;
+  read(query: {type:'canvas.selection';projectId:string;target:CanvasTarget;includeMembers:boolean},actor:Principal): ReturnType<typeof readCanvasSelection>;
   read(query: {type:'asset.pdf-metadata';projectId:string;id:string}, actor: Principal): ReturnType<typeof readPdfMetadata>;
   read(query: {type:'asset';projectId:string;id:string}, actor: Principal): MediaAsset;
   read(query: IdentityQuery, actor: Principal): CardIdentity;
@@ -231,6 +233,7 @@ export class Mapping {
     | Containment
     | FrameRecord
     | MediaAsset
+    | ReturnType<typeof readCanvasSelection>
     | ReturnType<typeof readPdfMetadata>
     | SearchStateView
     | CutStateView
@@ -256,6 +259,7 @@ export class Mapping {
         const project = this.project(query.projectId);
         return { ...readSearchState(this.db, query.projectId), projectRevision: project.revision, tags: readTags(this.db, project.id) };
       }
+      if (query.type === 'canvas.selection') return readCanvasSelection(this.db,query.projectId,query.target,query.includeMembers);
       if (query.type === 'asset.pdf-metadata') return readPdfMetadata(this.db, query.projectId, query.id);
       if (query.type === 'asset') return readAsset(this.db, query.projectId, query.id);
       if (query.type === 'cut.state') return readCutState(this.db, query.projectId, query.cutId);
@@ -545,9 +549,10 @@ export class Mapping {
             ({ frameChanges, groupChanges, containmentChanges, cardLifecycleChanges, textChanges, shapeChanges, imageChanges, strokeChanges, connectorChanges, attachmentChanges, changedIds } = command.type === 'canvas.delete-selection' ? deleteSelection(this.db, command) : deleteGroup(this.db, command));
           after = null; revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
-        } else if (command.type === 'group.create' || command.type === 'group.remove-member' || command.type === 'group.ungroup') {
+        } else if (command.type === 'group.create' || command.type === 'group.add-members' || command.type === 'group.remove-member' || command.type === 'group.ungroup') {
           const project = this.project(command.projectId);
-          ({ groupChanges, containmentChanges, changedIds } = command.type === 'group.create' ? createGroup(this.db, command) : command.type === 'group.remove-member' ? removeMember(this.db, command) : ungroup(this.db, command));
+          if (command.type === 'group.add-members') ({groupChanges,containmentChanges,changedIds} = addGroupMembers(this.db,command));
+          else ({ groupChanges, containmentChanges, changedIds } = command.type === 'group.create' ? createGroup(this.db, command) : command.type === 'group.remove-member' ? removeMember(this.db, command) : ungroup(this.db, command));
           after = null; revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
         } else if (command.type === 'connector.reverse') {

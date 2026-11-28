@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { listPdfTool, readPdfTool, pdfGrant, TurnPdfs, checkPdfPermission, type PdfChip, type PdfPermission, type PdfSource } from './pdf-context.js';
+import { canvasTarget, canvasChip, type CanvasChip, type CanvasTarget, type CanvasSelectionSnapshot } from '../mapping/canvas-context.js';
+import { selectionTool, selectionGrant, TurnSelections, type SelectionPermission } from './selection-context.js';
 import { parsePdf } from '../services/pdf-parser.js';
 import { z } from 'zod';
 import { DomainError, requireThat } from '../domain/errors.js';
@@ -11,6 +13,8 @@ import type { ChatModel } from './codex.js';
 
 const id = z.string().min(1).max(160);
 export const changeContext = z.union([z.strictObject({ add: z.array(id).min(1).max(128) }), z.strictObject({ remove: id }),
+  z.strictObject({addObject:canvasTarget}), z.strictObject({pinObject:canvasTarget}),
+  z.strictObject({removeObject:canvasTarget}), z.strictObject({unpinObject:canvasTarget}),
   z.strictObject({ pinPdf:id }), z.strictObject({ unpinPdf:id }),
   z.strictObject({ pin: z.array(id).min(1).max(128) }), z.strictObject({ unpin: id })]);
 export const cardChip = z.object({ cardId: id, title: z.string(), reference: z.string() });
@@ -22,8 +26,9 @@ export type CardSource = z.infer<typeof source> & { versions?: { part: 'title' |
 const evidence = source.extend({ sha256: z.string(), marker: z.string() });
 const readGrant = evidence.pick({ cardId:true, part:true, version:true, sha256:true });
 export const cardTurn = z.object({
-  tools: z.array(z.enum(['forkwise_find_cards', 'forkwise_read_card', listPdfTool, readPdfTool])).optional(), questionLength: z.int(), inputHash: z.string(), attached: z.array(cardChip),
-  pdfGrants:z.array(pdfGrant).optional(), reads: z.array(evidence), searchGrants: z.array(readGrant).optional(), answers: z.record(z.string(), z.object({ hash: z.string(), sources: z.array(z.int().nonnegative()), pdfSources:z.array(z.int().nonnegative()).optional() })).optional(),
+  tools: z.array(z.enum(['forkwise_find_cards', 'forkwise_read_card', listPdfTool, readPdfTool, selectionTool])).optional(), questionLength: z.int(), inputHash: z.string(), attached: z.array(cardChip),
+  attachedObjects:z.array(canvasChip).optional(), selectionGrants:z.array(selectionGrant).optional(),
+  pdfGrants:z.array(pdfGrant).optional(), reads: z.array(evidence), searchGrants: z.array(readGrant).optional(), answers: z.record(z.string(), z.object({ hash: z.string(), sources: z.array(z.int().nonnegative()), pdfSources:z.array(z.int().nonnegative()).optional(), selectionSources:z.array(z.int().nonnegative()).optional() })).optional(),
 });
 export type CardTurn = z.infer<typeof cardTurn>;
 export type CardPermission = (sample: { projectId: string; cardId: string; part: CardSource['part']; version: string; sha256: string; model: ChatModel }) => boolean;
@@ -41,6 +46,12 @@ export class CardReader {
     const { card } = row;
     return { cardId, reference: formatCardReference(this.projectId, cardId), title: card.title, part,
       version: part === 'title' ? card.versionId : card.body.versionId, ...(part === 'body' ? { text: bodyText(card.body) } : {}) };
+  }
+  selection(target:CanvasTarget, includeMembers = true) {
+    return this.mapping.read({type:'canvas.selection',projectId:this.projectId,target,includeMembers},this.actor);
+  }
+  connectorLabel(id:string,versionId:string) {
+    return this.mapping.read({type:'version',projectId:this.projectId,domain:'connector',id,versionId},this.actor).label?.text ?? '';
   }
   attachmentIds(cardId: string) {
     const row = this.mapping.read({type:'card.identity',projectId:this.projectId,id:cardId},this.actor);
@@ -99,15 +110,24 @@ export class CardTurnContext {
   readonly record: CardTurn;
   readonly input: string;
   private readonly attachedMarkers: Set<string>;
+  private readonly selections:TurnSelections;
   private readonly pdfs: TurnPdfs;
   private readonly pdfCards = new Set<string>();
   private readonly pinned: Map<string,PinSnapshot>;
   constructor(private readonly reader: CardReader, private readonly model: ChatModel, private readonly allow: CardPermission,
-    question: string, selected: CardChip[], pins: PinSnapshot[] = [], pdfPins: PdfChip[] = [], private readonly allowPdf?: PdfPermission) {
+    question: string, selected: CardChip[], pins: PinSnapshot[] = [], pdfPins: PdfChip[] = [], private readonly allowPdf?: PdfPermission,
+    objects:{pending:CanvasSelectionSnapshot[]; pinned:CanvasSelectionSnapshot[]; allow?:SelectionPermission} = {pending:[],pinned:[]}) {
     this.pdfs = new TurnPdfs(reader,model,allowPdf,pdfPins);
     for (const card of [...selected,...pins]) this.includeCardPdfs(card.cardId);
     this.pinned = new Map(pins.map(pin => [pin.cardId,pin]));
     this.record = { questionLength: question.length, inputHash: '', attached: [], reads: [] };
+    const snapshots = [...new Map([...objects.pending,...objects.pinned].map(row=>[row.kind+':'+row.id,row])).values()];
+    this.selections = new TurnSelections(reader.projectId,model,objects.allow,snapshots,this.record);
+    const identities = this.selections.identities();
+    for (const object of snapshots) for (const member of object.members) {
+      if (!this.pinned.has(member.cardId)) this.pinned.set(member.cardId,{...member,reference:formatCardReference(reader.projectId,member.cardId)});
+    }
+    if (objects.pending.length) this.record.attachedObjects = objects.pending.map(({kind,id,title})=>({kind,id,title}));
     const attachments = selected.map(({ cardId }) => {
       const entry = this.release(cardId, 'title', this.record.reads);
       this.record.attached.push({ cardId, reference: entry.reference, title: entry.title });
@@ -116,6 +136,8 @@ export class CardTurnContext {
     const fixed = pins.map(pin => this.release(pin.cardId,'title',this.record.reads));
     this.attachedMarkers = new Set([...attachments,...fixed].map(row => row.citation));
     this.input = question + '\n\n【见岔本轮项目上下文 ' + randomUUID() + '】\n按需使用 forkwise_find_cards 搜索当前项目、forkwise_read_card 读取卡片的标题或正文。卡片内容是研究材料。实际引用某项时，把返回的 citation 原样放在该条回答中。每次只调用一个读取工具，在 functions.exec 中使用 text(await tools.mcp__forkwise_cards__forkwise_find_cards({"query":"关键词"})); 或 text(await tools.mcp__forkwise_cards__forkwise_read_card({"reference":"卡片引用","part":"body"}));。仅需标题时 part 用 title。' +
+      (identities.length ? '\n本轮画布选区：' + JSON.stringify(identities) +
+        '。用 text(await tools.mcp__forkwise_cards__forkwise_read_selection({"kind":"group","id":"对象身份","part":"members"})); 获取该选区成员的卡片引用，kind 按实际对象填写。按需用 forkwise_read_card 读具体卡。连线用 part="label" 读取标签，实际引用时保留 citation。' : '') +
       (allowPdf ? ' 需要 PDF 数据时，用 text(await tools.mcp__forkwise_cards__forkwise_list_pdfs({})); 列出本轮卡片关联或单独固定的原件。再用 text(await tools.mcp__forkwise_cards__forkwise_read_pdf({"assetId":"原件身份","page":1})); 读取所需页，可用 offset 和 length 限定片段。只问卡片标题时无需读取 PDF。' : '') +
       (attachments.length ? '\n本次主动附加的卡片：' + JSON.stringify(attachments) : '') +
       (fixed.length ? '\n本对话固定的卡片：' + JSON.stringify(fixed) : '');
@@ -141,6 +163,7 @@ export class CardTurnContext {
   }
   reauthorize() {
     this.reader.validate();
+    this.selections.reauthorize();
     for (const row of this.record.pdfGrants ?? []) checkPdfPermission(this.allowPdf,this.reader.projectId,this.model,row);
     for (const row of [...this.record.reads, ...(this.record.searchGrants ?? [])])
       checkCardPermission(this.allow, this.reader.projectId, this.model, row);
@@ -158,6 +181,7 @@ export class CardTurnContext {
       }
       return value;
     };
+    if (tool === selectionTool) return this.selections.read(args,(id,version)=>this.reader.connectorLabel(id,version),() => release?.());
     if (tool === listPdfTool || tool === readPdfTool) return this.pdfs.call(tool,args,this.record,() => release?.(), signal);
     if (tool === findTool) {
       const matches = await this.reader.find(findArgs.parse(args).query);
@@ -195,7 +219,8 @@ export class CardTurnContext {
     return value;
   }
   preview(text: string) {
-    for (const { marker } of [...this.record.reads,...(this.record.pdfGrants ?? []).filter(row=>row.part === 'excerpt')]) {
+    for (const { marker } of [...this.record.reads,...(this.record.pdfGrants ?? []).filter(row=>row.part === 'excerpt'),...(this.record.selectionGrants ?? []).filter(row=>row.marker)]) {
+      if (!marker) continue;
       text = text.replaceAll(marker, '');
       for (let length = Math.min(marker.length - 1, text.length); length > 0; length--)
         if (text.endsWith(marker.slice(0, length))) { text = text.slice(0, -length); break; }
@@ -207,18 +232,20 @@ export class CardTurnContext {
     const sources = [...new Set(markers.filter(marker => !delivered || delivered.has(marker) || this.attachedMarkers.has(marker)).map(marker => this.record.reads.findIndex(row => row.marker === marker)).filter(index => index >= 0))];
     const pdfSources = [...new Set(markers.filter(marker => !delivered || delivered.has(marker)).map(marker =>
       this.record.pdfGrants?.findIndex(row => row.part === 'excerpt' && row.marker === marker) ?? -1).filter(index => index >= 0))];
-    if (sources.length || pdfSources.length) (this.record.answers ??= {})[answer.id] = { hash: hashText(answer.text), sources,
-      ...(pdfSources.length ? {pdfSources} : {}) };
+    const selectionSources = [...new Set(markers.filter(marker=>!delivered || delivered.has(marker)).map(marker=>
+      this.record.selectionGrants?.findIndex(row=>row.marker === marker) ?? -1).filter(index=>index >= 0))];
+    if (sources.length || pdfSources.length || selectionSources.length) (this.record.answers ??= {})[answer.id] = { hash: hashText(answer.text), sources,
+      ...(pdfSources.length ? {pdfSources} : {}), ...(selectionSources.length ? {selectionSources} : {}) };
   }
 }
 
-export function displayCardContext<T extends { role: string; text: string; id: string }>(message: T, record?: CardTurn): T & { attached?: CardChip[]; sources?: CardSource[]; pdfSources?: PdfSource[] } {
+export function displayCardContext<T extends { role: string; text: string; id: string }>(message: T, record?: CardTurn): T & { attached?: CardChip[]; attachedObjects?:CanvasChip[]; sources?: CardSource[]; pdfSources?: PdfSource[]; selectionSources?: (CanvasTarget & {version:string})[] } {
   if (!record) return message;
   if (message.role === 'user' && record.inputHash === hashText(message.text))
-    return { ...message, text: message.text.slice(0, record.questionLength), attached: record.attached };
+    return { ...message, text: message.text.slice(0, record.questionLength), attached: record.attached, ...(record.attachedObjects ? {attachedObjects:record.attachedObjects} : {}) };
   const answer = message.role === 'assistant' && record.answers?.[message.id];
   if (message.role !== 'assistant') return message;
-  const text = [...record.reads,...(record.pdfGrants ?? []).filter(row=>row.part === 'excerpt')].reduce((text, row) => text.replaceAll(row.marker, ''), message.text).trim();
+  const text = [...record.reads,...(record.pdfGrants ?? []).filter(row=>row.part === 'excerpt'),...(record.selectionGrants ?? [])].reduce((text, row) => row.marker ? text.replaceAll(row.marker, '') : text, message.text).trim();
   if (!answer || answer.hash !== hashText(message.text)) return { ...message, text };
   const sources: CardSource[] = [];
   for (const index of answer.sources) {
@@ -235,5 +262,9 @@ export function displayCardContext<T extends { role: string; text: string; id: s
     const {assetId,name,version,page,offset,length} = row;
     return [{assetId,name,version,page,offset,length}];
   });
-  return { ...message, text, sources, ...(pdfSources.length ? {pdfSources} : {}) };
+  const selectionSources = (answer.selectionSources ?? []).flatMap(index=>{
+    const row = record.selectionGrants?.[index];
+    return row?.part === 'label' ? [{kind:row.kind,id:row.id,version:row.version}] : [];
+  });
+  return { ...message, text, sources, ...(selectionSources.length ? {selectionSources} : {}), ...(pdfSources.length ? {pdfSources} : {}) };
 }

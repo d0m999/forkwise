@@ -2659,8 +2659,17 @@ it('删除同时固定并临时附加的卡后照常发送其他卡，撤销恢�
   const journal = join(directory,'card-context-'+real.id+'.json');
   const turns = Object.values(JSON.parse(readFileSync(journal,'utf8')).cardTurns) as {reads:{cardId:string}[]}[];
   expect(turns.map(turn => turn.reads.map(row => row.cardId))).toEqual([['right'],['left']]);
+  const groupId = 'pinned-group', itemIds = state().cards.map(row=>row.item.id);
+  mapping.execute({type:'group.create',projectId,commandId:randomUUID(),expected:{groups:{[groupId]:null},containment:Object.fromEntries(itemIds.map(id=>[id,null]))},
+    payload:{id:groupId,itemIds}},owner);
+  const object = {kind:'group' as const,id:groupId};
+  chat.changeCards(real.id,projectId,{pinObject:object},reader);
+  chat.changeCards(real.id,projectId,{addObject:object},reader);
+  const threadId = (await chat.get(real.id,projectId)).threadId!;
   await chat.remove(real.id,projectId);
   expect(existsSync(journal)).toBe(true);
+  expect((await chat.openExternal(threadId,projectId)).id).toBe(real.id);
+  expect(chat.context(real.id,projectId,reader)).toMatchObject({pendingObjects:[],pinnedObjects:[object]});
 
   const firstFailure = chat.create(projectId), unindexed = join(directory,'card-context-'+firstFailure.id+'.json');
   const repair = blockIndexWrites();

@@ -349,3 +349,24 @@ it.each(['application/pdf', 'application/octet-stream'])('标题轮没有原件�
   expect(await cardOnly.call('forkwise_list_pdfs',{})).toEqual([]);
   await expect(cardOnly.call('forkwise_read_pdf',args)).rejects.toMatchObject({code:'CODEX_PDF_CONTEXT_BLOCKED'});
 });
+
+it('选中组合后只添加一个标签，成员引用沿用卡片身份', async () => {
+  const {mapping,owner,reader,dir,token} = fixture();
+  const projectId = 'a', groupId = 'group-id';
+  const cards = mapping.read({type:'project',projectId},owner).cards;
+  const itemIds = cards.map(row=>row.item.id);
+  mapping.execute({commandId:randomUUID(),projectId,type:'group.create',expected:{
+    groups:{[groupId]:null},containment:Object.fromEntries(itemIds.map(id=>[id,null]))},payload:{id:groupId,itemIds}},owner);
+  const chat = new AgentChat(openAgentChatDirectory(dir),'test',{projectDirectory:id=>mapping.projectDirectory(id)});
+  cleanup.push(()=>chat.close());
+  const entry = chat.create(projectId), origin = 'http://127.0.0.1:20179';
+  const app = createWorkspaceApp(mapping,origin,()=>new Response(),chat);
+  const object = {kind:'group' as const,id:groupId};
+  const response = await app.request(origin+'/api/agent-chat/conversations/'+entry.id+'/context?projectId=a',{
+    method:'POST',headers:{Origin:origin,Authorization:'Bearer '+token,'Content-Type':'application/json'},
+    body:JSON.stringify({addObject:object})});
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({pendingCards:[],pendingObjects:[{...object,title:expect.stringMatching(/^组合 /)}]});
+  const selection = reader.selection(object)!;
+  expect(selection.members.map(member=>member.cardId)).toEqual(cards.map(card=>card.id));
+});

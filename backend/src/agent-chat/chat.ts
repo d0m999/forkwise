@@ -1,4 +1,6 @@
 import { verifyCardToolRecords } from './rollout-card-tools.js';
+import { canvasChip, type CanvasChip } from '../mapping/canvas-context.js';
+import { checkSelectionPermission, type SelectionPermission } from './selection-context.js';
 import { pdfChip, checkPdfPermission, type PdfPermission } from './pdf-context.js';
 import { CardTurnContext, cardChip, cardTurn, changeContext, checkCardPermission, displayCardContext, type CardReader, type CardPermission, type CardTurn } from './card-context.js';
 import { openCardTools, type CardToolAccess, type CardToolReceipt } from './card-mcp.js';
@@ -11,9 +13,9 @@ import { z } from 'zod';
 import { inspectProjectDirectory, type ProjectDirectory } from '../mapping/project-directory.js';
 import { DomainError, requireThat } from '../domain/errors.js';
 import { CodexConnection, chatModelName, codexChatModel, type ChatModel, projectReadBarrier, restrictedProjectProfile, codexModelArgs, codexStorageEnvironment } from './codex.js';
-import { bundledInstructions, createRolloutContextVerifier, rolloutOpenSettings, type RolloutOpenSettings } from './rollout-context.js';
+import { bundledInstructions, repeatsScopedPreamble, createRolloutContextVerifier, rolloutOpenSettings, type RolloutOpenSettings } from './rollout-context.js';
 import { isNativeTurnAbortMarker, isTurnUsageRecord, rolloutEnvelope, turnTextPhase as phase, turnUsageNotification,
-  verifiedTextPayload, type TurnUsage } from './rollout-text.js';
+  verifiedTextPayload, type RolloutRecord, type TurnUsage } from './rollout-text.js';
 import { openTerminalSocket } from './terminal-socket.js';
 import { nativePermissions, requireTerminalPermissions, terminalProtocol, type TerminalTurnSettings } from './terminal-protocol.js';
 
@@ -26,6 +28,7 @@ const savedChat = z.object({
   id: z.uuid(),
   projectId: z.string().min(1).max(160).optional(),
   hasCardHistory: z.literal(true).optional(),
+  pinnedObjects:z.array(canvasChip).max(128).optional(),
   pinnedPdfs: z.array(pdfChip).max(128).optional(),
   pinnedCards: z.array(cardChip).max(128).optional(),
   cardTurns: z.record(z.string(), cardTurn).optional(),
@@ -394,12 +397,13 @@ function retriedTurnCheckpoint(thread: NativeThread, turn: NonNullable<RunningCh
   const verifyContext = createRolloutContextVerifier(
     !firstTurn || (active.createdRecording && previous.size > 0) ? active.openSettings : undefined,
     thread.id, turn.id, active.effort, firstTurn, baseInstructions, active.plan,
-    active.cardContext ? 'enabled' : active.previousCardTools ? 'removed' : undefined);
+    active.cardContext ? 'enabled' : active.previousCardTools ? 'removed' : undefined,active.priorToolSources);
   const responseUsage = new Map<string, TurnUsage['last']>();
   const verifyCards = verifyCardToolRecords(thread.id, turn.id, active.cardToolReceipts ?? [], active.priorToolSources);
   const verifyQuestion = verifyQuestionRecords(turn.id, active.controls?.answeredQuestions ?? []);
   let started = false;
   let sawMessage = false;
+  let repeatResumeSettings:RolloutRecord | undefined;
   let position = previous.size;
   while (position < bytes.length) {
     const first = position === previous.size;
@@ -414,7 +418,17 @@ function retriedTurnCheckpoint(thread: NativeThread, turn: NonNullable<RunningCh
     lastOrdinal = currentOrdinal;
     const last = position === bytes.length;
     const resumePreamble = first && !firstTurn && line.type === 'event_msg';
-    if (!last && !sawMessage && (started || resumePreamble) && verifyContext(line)) continue;
+    // A scoped native resume can emit its exact verified settings twice before task_started.
+    // Consume only the immediately adjacent second copy. Ordinals are checked above.
+    if (repeatResumeSettings !== undefined) {
+      const prior = repeatResumeSettings;
+      repeatResumeSettings = undefined;
+      if (!last && !started && repeatsScopedPreamble(prior,line)) continue;
+    }
+    if (!last && !sawMessage && (started || resumePreamble) && verifyContext(line)) {
+      if (resumePreamble && active.openSettings?.scope) repeatResumeSettings = line;
+      continue;
+    }
     if (!verifyContext.complete()) throw blockedHistory();
     if (!last && started && sawMessage && verifyCards(line)) continue;
     if (!last && started && sawMessage && verifyQuestion(line)) continue;
@@ -527,6 +541,7 @@ function terminalQuote(value: string) {
 interface ProjectChatHost {
   allowSyntheticCard?: CardPermission;
   allowSyntheticPdf?: PdfPermission;
+  allowSyntheticSelection?:SelectionPermission;
   protectedProjectRoots?: () => string[];
   projectDirectory(projectId: string): ProjectDirectory | null;
   // Only an independently isolated synthetic host can supply this capability.
@@ -538,6 +553,8 @@ interface ProjectChatHost {
 export class AgentChat {
   private readonly chats: SavedChat[];
   private readonly savedCardFiles = new Map<string, string>();
+  private readonly pendingObjects = new Map<string,CanvasChip[]>();
+  private readonly attemptedObjects = new WeakMap<CardTurn,CanvasChip[]>();
   private readonly attemptedCards = new WeakMap<CardTurn, z.infer<typeof cardChip>[]>();
   private readonly pendingCards = new Map<string, z.infer<typeof cardChip>[]>();
   private readonly running = new Map<string, RunningChat>();
@@ -568,7 +585,7 @@ export class AgentChat {
   }
 
   private saveCardHistory(chat: SavedChat) {
-    const json = JSON.stringify({ cardTurns: chat.cardTurns, cardDispatches: chat.cardDispatches, pinnedCards: chat.pinnedCards, pinnedPdfs: chat.pinnedPdfs });
+    const json = JSON.stringify({ cardTurns: chat.cardTurns, cardDispatches: chat.cardDispatches, pinnedCards: chat.pinnedCards, pinnedPdfs: chat.pinnedPdfs, pinnedObjects:chat.pinnedObjects });
     requireThat(Buffer.byteLength(json) <= 64 * 1024 * 1024, 'CODEX_STORAGE_UNAVAILABLE', '本段对话的来源记录已满，请新建对话。', 409);
     const hash = digest(Buffer.from(json));
     if (this.savedCardFiles.get(chat.id) !== hash) {
@@ -579,7 +596,7 @@ export class AgentChat {
   }
 
   private save() {
-    const index = this.chats.map(({ cardTurns, cardDispatches, pinnedCards, pinnedPdfs, ...entry }) => entry);
+    const index = this.chats.map(({ cardTurns, cardDispatches, pinnedCards, pinnedPdfs, pinnedObjects, ...entry }) => entry);
     this.writeJson(this.file, JSON.stringify(index));
     this.unsavedRejectionWarnings.clear();
   }
@@ -623,7 +640,7 @@ export class AgentChat {
       const path = join(dirname(this.file), `card-context-${chat.id}.json`);
       const bytes = readPrivateFile(path, size => size <= 64 * 1024 * 1024);
       requireThat((lstatSync(path).mode & 0o077) === 0, 'CODEX_STORAGE_UNAVAILABLE', '对话来源记录必须是私有文件。', 503);
-      const record = z.object({ pinnedPdfs:z.array(pdfChip).max(128).optional(), pinnedCards: z.array(cardChip).max(128).optional(), cardTurns: z.record(z.string(), cardTurn).optional(), cardDispatches: savedDispatches.optional() }).parse(JSON.parse(bytes.toString('utf8')));
+      const record = z.object({ pinnedObjects:z.array(canvasChip).max(128).optional(), pinnedPdfs:z.array(pdfChip).max(128).optional(), pinnedCards: z.array(cardChip).max(128).optional(), cardTurns: z.record(z.string(), cardTurn).optional(), cardDispatches: savedDispatches.optional() }).parse(JSON.parse(bytes.toString('utf8')));
       Object.assign(chat, record);
       this.savedCardFiles.set(chat.id, digest(bytes));
     }
@@ -722,7 +739,7 @@ export class AgentChat {
     let error = rejection ?? this.errors.get(chat.id);
     const warning = this.unsavedRejectionWarnings.get(chat.id);
     if (warning) error = (error ?? '') + warning;
-    return { ...this.summary(chat), ...(chat.projectId ? { pendingCards: this.pendingCards.get(chat.id) ?? [] } : {}), model, messages, busy, resumeCommand, error };
+    return { ...this.summary(chat), ...(chat.projectId ? { pendingCards: this.pendingCards.get(chat.id) ?? [], pendingObjects:this.pendingObjects.get(chat.id) ?? [] } : {}), model, messages, busy, resumeCommand, error };
   }
 
   private runningDetail(chat: SavedChat, active: RunningChat) {
@@ -840,6 +857,29 @@ export class AgentChat {
   changeCards(id: string, projectId: string, change: z.infer<typeof changeContext>, reader: CardReader) {
     const chat = this.find(id, projectId);
     requireThat(!this.running.has(id), 'CODEX_TURN_ACTIVE', '请在本轮结束后调整本次提问。', 409);
+    if ('addObject' in change || 'pinObject' in change || 'removeObject' in change || 'unpinObject' in change) {
+      const fixed = 'pinObject' in change || 'unpinObject' in change;
+      const saved = fixed ? chat.pinnedObjects : this.pendingObjects.get(id);
+      const objects = new Map((saved ?? []).map(row=>[row.kind+':'+row.id,row]));
+      if ('pinObject' in change || 'addObject' in change) {
+        const target = 'pinObject' in change ? change.pinObject : change.addObject;
+        const current = reader.selection(target,false);
+        requireThat(current,'CANVAS_SELECTION_UNAVAILABLE','选中的画布对象已删除或不属于当前项目。',404);
+        objects.set(target.kind+':'+target.id,{...target,title:current.title});
+      } else {
+        const target = 'unpinObject' in change ? change.unpinObject : change.removeObject;
+        objects.delete(target.kind+':'+target.id);
+      }
+      requireThat(objects.size <= 128,'CONTEXT_TOO_LARGE','选区最多包含 128 个对象。',400);
+      if (fixed) {
+        const hadHistory = chat.hasCardHistory;
+        chat.pinnedObjects = [...objects.values()];
+        try { this.saveCardHistory(chat); if (!hadHistory) this.save(); }
+        catch (error) { chat.pinnedObjects = saved; chat.hasCardHistory = hadHistory; throw error; }
+      } else if (objects.size) this.pendingObjects.set(id,[...objects.values()]);
+      else this.pendingObjects.delete(id);
+      return this.context(id,projectId,reader);
+    }
     if ('pinPdf' in change || 'unpinPdf' in change) {
       const saved = chat.pinnedPdfs, hadHistory = chat.hasCardHistory;
       const items = new Map((saved ?? []).map(pdf=>[pdf.assetId,pdf]));
@@ -852,7 +892,7 @@ export class AgentChat {
       chat.pinnedPdfs = [...items.values()];
       try { this.saveCardHistory(chat); if (!hadHistory) this.save(); }
       catch (error) { chat.pinnedPdfs = saved; chat.hasCardHistory = hadHistory; throw error; }
-      return {pendingCards:this.pendingCards.get(id) ?? [],pinnedCards:reader.resolvePins(chat.pinnedCards ?? []).cards,pinnedPdfs:chat.pinnedPdfs};
+      return this.context(id,projectId,reader);
     }
     const fixed = 'pin' in change || 'unpin' in change;
     const saved = fixed ? chat.pinnedCards : this.pendingCards.get(id);
@@ -876,7 +916,18 @@ export class AgentChat {
       }
     } else if (items.size) this.pendingCards.set(id,[...items.values()]);
     else this.pendingCards.delete(id);
-    return { pendingCards: this.pendingCards.get(id) ?? [], pinnedCards: reader.resolvePins(chat.pinnedCards ?? []).cards, pinnedPdfs:chat.pinnedPdfs ?? [] };
+    return this.context(id,projectId,reader);
+  }
+
+  context(id:string,projectId:string,reader:CardReader) {
+    const chat = this.find(id,projectId);
+    const projectChip = (row:CanvasChip) => {
+      const current = reader.selection(row,false);
+      return current ? {...row,title:current.title} : {...row,deleted:true};
+    };
+    return { pendingCards:this.pendingCards.get(id) ?? [],pinnedCards:reader.resolvePins(chat.pinnedCards ?? []).cards,
+      pinnedPdfs:chat.pinnedPdfs ?? [],pendingObjects:(this.pendingObjects.get(id) ?? []).map(projectChip),
+      pinnedObjects:(chat.pinnedObjects ?? []).map(projectChip) };
   }
 
   pinnedPdfs(id:string, projectId:string) {
@@ -905,6 +956,7 @@ export class AgentChat {
     }
     this.errors.delete(id);
     this.pendingCards.delete(id);
+    this.pendingObjects.delete(id);
     if (lease) { this.terminals.delete(id); await lease.close(); }
   }
 
@@ -934,6 +986,7 @@ export class AgentChat {
         digest(Buffer.from(input.content[0].text)) === dispatch.record.inputHash));
       if (!match) return true; // An idle native projection may still lag its writer.
       (chat.cardTurns ??= {})[match.id] = dispatch.record;
+      if (this.attemptedObjects.get(dispatch.record) === this.pendingObjects.get(chat.id)) this.pendingObjects.delete(chat.id);
       if (this.attemptedCards.get(dispatch.record) === this.pendingCards.get(chat.id)) this.pendingCards.delete(chat.id);
       return false;
     });
@@ -947,6 +1000,7 @@ export class AgentChat {
   private requireCardHistory(chat: SavedChat, targetModel: ChatModel, checkpoint?: string) {
     if (!chat.projectId) return;
     for (const turn of [...Object.values(chat.cardTurns ?? {}), ...(chat.cardDispatches ?? []).filter(dispatch => dispatch.before !== checkpoint).map(dispatch => dispatch.record)]) {
+      for (const row of turn.selectionGrants ?? []) checkSelectionPermission(this.host?.allowSyntheticSelection,chat.projectId,targetModel,row);
       for (const row of turn.pdfGrants ?? []) checkPdfPermission(this.host?.allowSyntheticPdf,chat.projectId,targetModel,row);
       for (const row of [...turn.reads, ...(turn.searchGrants ?? [])]) checkCardPermission(this.host?.allowSyntheticCard, chat.projectId, targetModel, row);
     }
@@ -1234,12 +1288,19 @@ export class AgentChat {
     const pins = cards?.resolvePins(chat.pinnedCards ?? []);
     const deleted = new Set(pins?.cards.filter(pin => pin.deleted).map(pin => pin.cardId));
     const temporary = (this.pendingCards.get(chat.id) ?? []).filter(card => !deleted.has(card.cardId));
+    if (chat.pinnedObjects?.length || this.pendingObjects.get(chat.id)?.length)
+      requireThat(cards && cards.projectId === chat.projectId,'CODEX_SELECTION_BLOCKED','本轮缺少当前项目的选区读取权限。',403);
+    const resolve = (rows:CanvasChip[] = []) => rows.flatMap(row=>cards?.selection(row) ?? []);
+    const pendingObjects = resolve(this.pendingObjects.get(chat.id)), pinnedObjects = resolve(chat.pinnedObjects);
+    const withObjects = pendingObjects.length + pinnedObjects.length > 0;
+    if (withObjects) requireThat(this.host?.allowSyntheticSelection,'CODEX_SELECTION_BLOCKED','本轮模型尚未获准读取画布选区。',403);
     const allow = this.host?.allowSyntheticCard, allowPdf = this.host?.allowSyntheticPdf;
     if (chat.pinnedPdfs?.length) requireThat(allowPdf, 'CODEX_PDF_CONTEXT_BLOCKED','本轮模型尚未获准读取固定 PDF。',403);
-    if (!temporary.length && !pins?.available.length && !chat.pinnedPdfs?.length && !(cards && (allow || allowPdf))) return;
-    requireThat(cards && cards.projectId === chat.projectId && (allow || (allowPdf && !temporary.length && !pins?.available.length)), 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
+    if (!withObjects && !temporary.length && !pins?.available.length && !chat.pinnedPdfs?.length && !(cards && (allow || allowPdf))) return;
+    requireThat(cards && cards.projectId === chat.projectId && (allow || ((allowPdf || withObjects) && !temporary.length && !pins?.available.length)), 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
     return new CardTurnContext(cards,model,sample => this.host?.allowSyntheticCard?.(sample) === true,question,temporary,pins?.available,chat.pinnedPdfs,
-      allowPdf ? sample => this.host?.allowSyntheticPdf?.(sample) === true : undefined);
+      allowPdf ? sample => this.host?.allowSyntheticPdf?.(sample) === true : undefined,
+      {pending:pendingObjects,pinned:pinnedObjects,allow:sample=>this.host?.allowSyntheticSelection?.(sample) === true});
   }
 
   async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false, cards?: CardReader) {
@@ -1441,7 +1502,7 @@ export class AgentChat {
               modelProvider, originator, cliVersion, historyMode };
           }
         }
-        if (!terminal && (chat.pinnedCards?.length || chat.pinnedPdfs?.length || this.pendingCards.get(id)?.length)) {
+        if (!terminal && (chat.pinnedObjects?.length || this.pendingObjects.get(id)?.length || chat.pinnedCards?.length || chat.pinnedPdfs?.length || this.pendingCards.get(id)?.length)) {
           active.cardContext = this.prepareCardTurn(chat,cards,expected,question);
           text = active.cardContext?.input ?? question;
         }
@@ -1470,6 +1531,8 @@ export class AgentChat {
       active.question = { id: randomUUID(), role: 'user', text };
       if (active.cardContext) {
         active.cardContext.reauthorize();
+        const objects = this.pendingObjects.get(id);
+        if (objects) this.attemptedObjects.set(active.cardContext.record,objects);
         const pending = this.pendingCards.get(id);
         if (pending) this.attemptedCards.set(active.cardContext.record, pending);
         const dispatches = chat.cardDispatches ??= [];
@@ -1488,6 +1551,7 @@ export class AgentChat {
       if (active.cardContext) {
         (chat.cardTurns ??= {})[turn.id] = active.cardContext.record;
         this.pendingCards.delete(id);
+        this.pendingObjects.delete(id);
         chat.cardDispatches = chat.cardDispatches?.filter(dispatch => dispatch.record !== active.cardContext!.record);
         if (!chat.cardDispatches?.length) delete chat.cardDispatches;
         // The pre-dispatch journal already binds the exact input. Finish still tracks this accepted native turn.
@@ -1495,6 +1559,7 @@ export class AgentChat {
       }
       if (!terminal) {
         this.pendingCards.delete(id);
+        this.pendingObjects.delete(id);
         const writer = connection, threadId = chat.threadId!, turnId = turn.id;
         active.streaming = { writer, turnId, items: new Map(), receivedCharacters: 0, rejectModel: () => {
           rejectModelTurn(turnId);

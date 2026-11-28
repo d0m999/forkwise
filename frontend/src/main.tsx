@@ -42,7 +42,7 @@ import { layerAvailability, layerItemIds, layerItems, type LayerOperation } from
 import type { LayerMenuProps } from './layer-menu';
 import { captureSelectionDeletion } from './canvas-selection-delete';
 import { useCanvasMarquee } from './canvas-selection-boundary';
-import { captureMemberDeletion, ungroupSelectionCommand, createGroupCommand, removeMemberCommand, ungroupCommand } from './canvas-group-commands';
+import { captureMemberDeletion, ungroupSelectionCommand, createGroupCommand, groupMemberAddition, removeMemberCommand, ungroupCommand } from './canvas-group-commands';
 import { CanvasGroups } from './canvas-groups';
 import { CanvasFrames, useFrameMove } from './canvas-frames';
 import { createFrameCommand, createFrameSelectionCommand, deleteFrameCommand, frameItemsInRect, type FrameRect } from './canvas-frame-commands';
@@ -2311,10 +2311,14 @@ function Workspace() {
     setPlacing(false); setPanTool(false); setFrameTool(false);
     setCanvasLocation({ projectId, card, epoch: editorEpoch.current, generation: canvasSelection.generation() });
   }
-  const [cardContextToolbar, setCardContextToolbar] = useState<HTMLSpanElement | null>(null);
+  const [cardContextToolbar, setCardContextToolbar] = useState<HTMLDivElement | null>(null);
   const selectedChatCards = state && !selectedConnectors.length && !selectedFrameIds.length &&
     canvasSelection.value.targets.every(target => target.kind === 'item')
     ? state.cards.filter(card => canvasSelection.directItemIds.includes(card.item.id)).map(card => card.id) : [];
+  const target = canvasSelection.value.targets.length === 1 ? canvasSelection.value.targets[0] : undefined;
+  const selectedChatObject = selectedFrameId ? {kind:'frame' as const,id:selectedFrameId}
+    : selectedConnector && !selectedFrameIds.length && !canvasSelection.value.targets.length ? {kind:'connector' as const,id:selectedConnector}
+    : target?.kind === 'group' && !selectedConnectors.length && !selectedFrameIds.length ? target : undefined;
   const selectedPdfCard = selectedChatCards.length === 1 ? state?.cards.find(card => card.id === selectedChatCards[0] && card.attachments?.items.length) : undefined;
   async function openCardReference(reference: string, valid: () => boolean, mode?: Parameters<OpenChatCard>[1]) {
     const sourceProject = authority.current?.project.id, epoch = editorEpoch.current;
@@ -2785,10 +2789,13 @@ function Workspace() {
     const card = authority.current?.cards.find(value => value.item.id === node.id);
     if (card && startMove(authority.current!.project.id, card)) previewMove(point, 'altKey' in event && event.altKey);
   }
-  async function createSelectedGroup() {
+  const memberAddition = state ? groupMemberAddition(state,canvasSelection.value) : null;
+  async function createSelectedGroup(addToExisting = false) {
     const snapshot = authority.current;
     if (!snapshot || busy || historyBlocked || composition.current || pendingAction.current) return;
-    const intent = createGroupCommand(snapshot, canvasSelection.current());
+    const addition = addToExisting ? groupMemberAddition(snapshot,canvasSelection.current()) : null;
+    if (addToExisting && !addition) return;
+    const intent = addition ? {...addition,commandId:crypto.randomUUID()} : createGroupCommand(snapshot,canvasSelection.current());
     const generation = canvasSelection.generation();
     await action(intent, () => {
       canvasSelection.set({ targets: [{ kind: 'group', id: intent.payload.id }], enteredGroupId: null });
@@ -3314,7 +3321,7 @@ function Workspace() {
       </div>}
       <AgentChat open={layout.chatVisible} project={state?.project} canvasContext={{ toolbar: cardContextToolbar, revision: state?.project.revision,
         pdfCard: selectedPdfCard?.attachments && {id:selectedPdfCard.id,version:selectedPdfCard.attachments.versionId},
-        selected: selectedChatCards, reveal: () => { if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane(); },
+        object:selectedChatObject, selected: selectedChatCards, reveal: () => { if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane(); },
         openCard: (reference, mode) => {
           const projectId = state?.project.id;
           return openCardReference(reference, () => !!projectId && authority.current?.project.id === projectId, mode);
@@ -3648,7 +3655,7 @@ function Workspace() {
                 } })} move={frameMove} />
               <CanvasGroups state={state} selection={exportVisual ? { targets: [], enteredGroupId: null } : canvasSelection.value} positions={{ ...canvasMove.positions, ...frameMove.positions, ...groupGeometry.poses }} geometry={groupGeometry}
                 blocked={busy || historyBlocked || !!pendingAction.current || texts.hasPending()}
-                create={() => void createSelectedGroup()}
+                addMembers={memberAddition ? ()=>void createSelectedGroup(true) : null} create={() => void createSelectedGroup()}
                 createFrame={() => void createSelectedFrame()}
                 ungroupSelected={() => void ungroupSelectedGroups()} ungroup={id => void ungroupSelected(id)}
                 remove={id => void deleteSelectedCanvas(id)}
@@ -3728,12 +3735,13 @@ function Workspace() {
             choose={(path, origin) => void afterConnectorLabel(value, prepared => connectorEdit.path(prepared, path, origin))} remove={() => void afterConnectorLabel(value, connectorEdit.remove)}
             move={{ active: connectorEdit.keyboardMoving, blocked: connectorEdit.keyboardBlocked(), composing: () => composition.current,
               start: origin => void afterConnectorLabel(value, prepared => connectorEdit.startKeyboard(prepared, 'line', origin)), preview: connectorEdit.previewMove, finish: connectorEdit.chooseMove, cancel: connectorEdit.cancel }} />)}
+        {state && (selectedChatCards.length > 0 || selectedChatObject) &&
+          <div className="chat-context-tools" role="toolbar" aria-label="选区对话操作" ref={setCardContextToolbar} />}
         {state && selectedConnectors.length > 1 && <div className="creation-tools connector-tools" role="toolbar" aria-label="连线多选">
           <span>已选 {selectedConnectors.length} 条连线</span><button type="button" disabled={busy || historyBlocked || composition.current || !!pendingAction.current || connectorEdit.hasPending()} onClick={reverseConnectors}>反转方向</button>
         </div>}
         {state && (
           <div className="creation-tools" aria-label="创作工具">
-            <span ref={setCardContextToolbar} />
             <SnapshotMenu canCopy={canCopySelection(state, canvasSelection.value, selectedConnectors, selectedFrameIds)}
               canCut={canCutSelection(state, canvasSelection.value, selectedConnectors, selectedFrameIds)}
               blocked={busy || historyBlocked || composition.current || !!pendingAction.current}
