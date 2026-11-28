@@ -53,7 +53,8 @@ export function verifyCardToolRecords(threadId: string, turnId: string, receipts
     if (outerId && !seenItem && line.type === 'event_msg' && line.metadata === undefined) {
       const item = finished.safeParse(line.payload);
       if (!item.success || item.data.thread_id !== threadId || item.data.turn_id !== turnId || item.data.item.id !== row.callId ||
-        item.data.item.tool !== row.tool || !equal(item.data.item.arguments, row.args) || !equal(item.data.item.result, nativeResult)) return false;
+        item.data.item.tool !== row.tool || item.data.item.status !== (row.result.isError ? 'failed' : 'completed') ||
+        !equal(item.data.item.arguments, row.args) || !equal(item.data.item.result, nativeResult)) return false;
       seenItem = true;
       return true;
     }

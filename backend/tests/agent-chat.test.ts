@@ -2722,3 +2722,51 @@ it.each(['更新','删除'] as const)('等待原生打开期间固定卡%s且旧
   const records = Object.values(stored.cardTurns) as {reads:{version:string}[]}[];
   expect(records[0]!.reads.map(row => row.version)).toEqual(change === '更新' ? [authorized] : []);
 });
+
+it('交接历史按本次身份重验原项目，受控终端恢复等待期间撤销许可后不交付历史',async()=>{
+  const hostMapping = mapping!, token = hostMapping.access.issue('human',['*']), owner = hostMapping.access.authenticate(token);
+  const groupPath = join(root,'b-project'); mkdirSync(groupPath,{mode:0o700});
+  const { inspectProjectDirectory } = await import('../src/mapping/project-directory.js');
+  const entry = inspectProjectDirectory(groupPath);
+  for (const projectId of ['a','b']) hostMapping.execute({projectId,commandId:randomUUID(),type:'project.create',expected:null,payload:{name:projectId}},owner);
+  const host = {projectDirectory:()=>entry,allowSyntheticDirectory:()=>true,allowSyntheticHandoff:()=>true};
+  const chat = chats = new AgentChat(directory,'test',host);
+  const a = chat.create('a'), id = randomUUID();
+  const answerRef = {turnId:'t',messageId:'m',answerHash:createHash('sha256').update('结论').digest('hex')};
+  const mock = vi.spyOn(chat,'candidate').mockResolvedValue({text:'结论',origin:{...answerRef,projectId:'a',conversationId:a.id,threadId:randomUUID(),paragraph:1,sources:[]}});
+  await chat.handoff(a.id,'a',{requestId:id,targetProjectId:'b',answerRef,paragraph:1},()=>{});
+  mock.mockRestore();
+  setFixtureModels(availableModels,{recordsDirectory:groupPath});
+  const {threadId} = await chat.send(id,'首轮合成问题','b');
+  await expect.poll(async()=>(await chat.get(id,'b')).busy).toBe(false);
+  await chat.close();
+  // Restore a prior release receipt under A's identity, as the card tool writes it.
+  const saved = join(directory,'card-context-'+id+'.json'), sidecar = JSON.parse(readFileSync(saved,'utf8'));
+  sidecar.handoff.grants = [{kind:'card',id:'source'}];
+  sidecar.cardTurns = {old:{questionLength:1,inputHash:'old',attached:[],reads:[{reference:'forkwise:card/a/source',cardId:'source',title:'合成',
+    part:'body',version:'v1',sha256:'receipt',marker:'[[fw:'+randomUUID()+']]'}]}};
+  writeFileSync(saved,JSON.stringify(sidecar));
+  const restored = chats = new AgentChat(directory,'test',{...host,allowSyntheticCard:sample=>sample.projectId === 'a'});
+  const humanB = hostMapping.access.issue('human',['b']);
+  const app = createWorkspaceApp(hostMapping,origin,()=>new Response(),restored);
+  const post = (path:string,body:object,session=token)=>app.request(endpoint+'/conversations/'+id+path+'?projectId=b',{
+    method:'POST',headers:{origin,authorization:'Bearer '+session,'content-type':'application/json'},body:JSON.stringify(body),
+  });
+  expect((await post('/turns',{text:'B 凭据不能重发 A 的历史'},humanB)).status).toBe(403);
+  const limited = await connectTerminal(await post('/terminal',{},humanB),threadId!);
+  const args = {threadId,includeTurns:true};
+  expect(await limited.request('thread/read',args)).toHaveProperty('error');
+  expect(await limited.request('thread/resume',{threadId})).toHaveProperty('error');
+  setFixtureModels(availableModels,{recordsDirectory:groupPath,holdResume:true});
+  const terminal = await connectTerminal(await post('/terminal',{}),threadId!);
+  const start = readFileSync(nativeRequests,'utf8').length;
+  const resume = terminal.send('thread/resume',{threadId});
+  try {
+    await expect.poll(()=>readFileSync(nativeRequests,'utf8').slice(start)).toContain('thread/resume\n');
+    expect((await post('/handoff/access',{kind:'card',id:'source',allow:false},humanB)).status).toBe(200);
+  } finally { writeFileSync(resultSignal,'',{mode:0o600}); }
+  expect(await terminal.waitFor(frame=>frame.id === resume)).toHaveProperty('error');
+  expect(await terminal.request('thread/read',args)).toHaveProperty('error');
+  expect(await terminal.request('thread/turns/list',{threadId,limit:1})).toHaveProperty('error');
+  expect(await terminal.request('thread/items/list',{threadId,turnId:'t',limit:1})).toHaveProperty('error');
+},15_000);

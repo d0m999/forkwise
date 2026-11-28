@@ -1,3 +1,5 @@
+import { savedHandoff, handoffRequest, handoffAccess, requireHandoffAccess, type HandoffPermission } from './handoff.js';
+import { parseCardReference } from '../mapping/card-reference.js';
 import { checkImagePermission, type ImageLayout, type ImagePermission } from './image-context.js';
 import { verifyCardToolRecords } from './rollout-card-tools.js';
 import { canvasChip, type CanvasChip } from '../mapping/canvas-context.js';
@@ -30,6 +32,7 @@ const savedChat = z.object({
   id: z.uuid(),
   projectId: z.string().min(1).max(160).optional(),
   hasCardHistory: z.literal(true).optional(),
+  handoff: savedHandoff.optional(),
   pinnedObjects:z.array(canvasChip).max(128).optional(),
   pinnedPdfs: z.array(pdfChip).max(128).optional(),
   pinnedCards: z.array(cardChip).max(128).optional(),
@@ -607,6 +610,7 @@ function terminalQuote(value: string) {
 
 interface ProjectChatHost {
   allowSyntheticCard?: CardPermission;
+  allowSyntheticHandoff?: HandoffPermission;
   allowSyntheticPdf?: PdfPermission;
   allowSyntheticSelection?:SelectionPermission;
   allowSyntheticImage?:ImagePermission;
@@ -648,12 +652,15 @@ export class AgentChat {
 
   private writeJson(path: string, json: string) {
     const next = join(dirname(this.file), `conversations-${randomUUID()}.tmp`);
-    writeFileSync(next, json, { mode: 0o600, flag: 'wx' });
-    try { renameSync(next, path); } catch (error) { unlinkSync(next); throw error; }
+    const fd = openSync(next,'wx',0o600);
+    try {
+      try { writeFileSync(fd,json); } finally { closeSync(fd); }
+      renameSync(next,path);
+    } catch (error) { unlinkSync(next); throw error; }
   }
 
   private saveCardHistory(chat: SavedChat) {
-    const json = JSON.stringify({ cardTurns: chat.cardTurns, cardDispatches: chat.cardDispatches, pinnedCards: chat.pinnedCards, pinnedPdfs: chat.pinnedPdfs, pinnedObjects:chat.pinnedObjects });
+    const json = JSON.stringify({ handoff:chat.handoff, cardTurns: chat.cardTurns, cardDispatches: chat.cardDispatches, pinnedCards: chat.pinnedCards, pinnedPdfs: chat.pinnedPdfs, pinnedObjects:chat.pinnedObjects });
     requireThat(Buffer.byteLength(json) <= 64 * 1024 * 1024, 'CODEX_STORAGE_UNAVAILABLE', '本段对话的来源记录已满，请新建对话。', 409);
     const hash = digest(Buffer.from(json));
     if (this.savedCardFiles.get(chat.id) !== hash) {
@@ -664,7 +671,7 @@ export class AgentChat {
   }
 
   private save() {
-    const index = this.chats.map(({ cardTurns, cardDispatches, pinnedCards, pinnedPdfs, pinnedObjects, ...entry }) => entry);
+    const index = this.chats.map(({ handoff, cardTurns, cardDispatches, pinnedCards, pinnedPdfs, pinnedObjects, ...entry }) => entry);
     this.writeJson(this.file, JSON.stringify(index));
     this.unsavedRejectionWarnings.clear();
   }
@@ -708,7 +715,7 @@ export class AgentChat {
       const path = join(dirname(this.file), `card-context-${chat.id}.json`);
       const bytes = readPrivateFile(path, size => size <= 64 * 1024 * 1024);
       requireThat((lstatSync(path).mode & 0o077) === 0, 'CODEX_STORAGE_UNAVAILABLE', '对话来源记录必须是私有文件。', 503);
-      const record = z.object({ pinnedObjects:z.array(canvasChip).max(128).optional(), pinnedPdfs:z.array(pdfChip).max(128).optional(), pinnedCards: z.array(cardChip).max(128).optional(), cardTurns: z.record(z.string(), cardTurn).optional(), cardDispatches: savedDispatches.optional() }).parse(JSON.parse(bytes.toString('utf8')));
+      const record = z.object({ handoff:savedHandoff.optional(), pinnedObjects:z.array(canvasChip).max(128).optional(), pinnedPdfs:z.array(pdfChip).max(128).optional(), pinnedCards: z.array(cardChip).max(128).optional(), cardTurns: z.record(z.string(), cardTurn).optional(), cardDispatches: savedDispatches.optional() }).parse(JSON.parse(bytes.toString('utf8')));
       Object.assign(chat, record);
       this.savedCardFiles.set(chat.id, digest(bytes));
     }
@@ -807,7 +814,7 @@ export class AgentChat {
     let error = rejection ?? this.errors.get(chat.id);
     const warning = this.unsavedRejectionWarnings.get(chat.id);
     if (warning) error = (error ?? '') + warning;
-    return { ...this.summary(chat), ...(chat.projectId ? { pendingCards: this.pendingCards.get(chat.id) ?? [], pendingObjects:this.pendingObjects.get(chat.id) ?? [] } : {}), model, messages, busy, resumeCommand, error };
+    return { ...this.summary(chat), ...(chat.handoff ? {handoff:{sourceProjectId:chat.handoff.sourceProjectId,text:chat.handoff.text,grants:chat.handoff.grants}} : {}), ...(chat.projectId ? { pendingCards: this.pendingCards.get(chat.id) ?? [], pendingObjects:this.pendingObjects.get(chat.id) ?? [] } : {}), model, messages, busy, resumeCommand, error };
   }
 
   private runningDetail(chat: SavedChat, active: RunningChat) {
@@ -833,6 +840,63 @@ export class AgentChat {
     this.chats.unshift(chat);
     try { this.save(); } catch (error) { this.chats.shift(); throw error; }
     return this.summary(chat);
+  }
+
+  async handoff(id:string,projectId:string,request:z.infer<typeof handoffRequest>,authorize:()=>void) {
+    authorize();
+    const {requestId,targetProjectId,answerRef,paragraph} = request;
+    requireThat(projectId !== targetProjectId && this.host?.projectDirectory(targetProjectId),'HANDOFF_TARGET_REQUIRED','请选择另一个已绑定工作目录的项目。',409);
+    const previous = () => {
+      if (!this.chats.some(row=>row.id === requestId)) return;
+      const chat = this.find(requestId,targetProjectId);
+      requireThat(chat.handoff?.sourceConversationId === id && chat.handoff.sourceProjectId === projectId &&
+        isDeepStrictEqual(chat.handoff.answerRef,answerRef) && chat.handoff.paragraph === paragraph,
+        'IDEMPOTENCY_MISMATCH','交接编号已用于另一结论。',409);
+      return this.summary(chat);
+    };
+    const existing = previous();
+    if (existing) return existing;
+    const {text} = await this.candidate(id,projectId,answerRef,paragraph);
+    authorize();
+    this.find(id,projectId);
+    const concurrent = previous();
+    if (concurrent) return concurrent;
+    const chat:SavedChat = {id:requestId,projectId:targetProjectId,threadId:null,model:null,checkpoint:null,
+      handoff:{sourceProjectId:projectId,sourceConversationId:id,answerRef,paragraph,text,grants:[]}};
+    const path = join(dirname(this.file),'card-context-'+chat.id+'.json');
+    requireThat(!lstatSync(path,{throwIfNoEntry:false}),'IDEMPOTENCY_MISMATCH','该交接编号已被占用。',409);
+    this.saveCardHistory(chat);
+    try { this.replaceEntry(undefined,chat); } catch (error) {
+      this.savedCardFiles.delete(chat.id);
+      unlinkSync(path);
+      throw error;
+    }
+    return this.summary(chat);
+  }
+
+  sourceReader(id:string,projectId:string,sourceProjectId:string,kind:'card'|'pdf',objectId:string,cards:CardReader) {
+    const chat = this.find(id,projectId);
+    requireHandoffAccess(chat.handoff,sourceProjectId,kind,objectId);
+    const source = cards.forProject(sourceProjectId);
+    source.validate();
+    return source;
+  }
+
+  materialAccess(id:string,projectId:string,change:z.infer<typeof handoffAccess>,cards:CardReader) {
+    const chat = this.find(id,projectId), handoff = chat.handoff;
+    requireThat(handoff && cards.projectId === projectId,'HANDOFF_REQUIRED','请选择接收交接说明的对话。',409);
+    cards.validate();
+    if (change.allow) {
+      const source = cards.forProject(handoff.sourceProjectId);
+      source.validate();
+      if (change.kind === 'card') source.read(change.id,'title');
+      else requireThat(source.pdfMetadata(change.id),'PDF_NOT_AVAILABLE','原项目中找不到此 PDF。',404);
+    }
+    const previous = handoff.grants;
+    handoff.grants = previous.filter(row=>row.kind !== change.kind || row.id !== change.id);
+    if (change.allow) handoff.grants.push({kind:change.kind,id:change.id});
+    try { this.saveCardHistory(chat); } catch (error) { handoff.grants = previous; throw error; }
+    return {sourceProjectId:handoff.sourceProjectId,text:handoff.text,grants:handoff.grants};
   }
 
   private replaceEntry(previous: SavedChat | undefined, next?: SavedChat) {
@@ -1086,21 +1150,40 @@ export class AgentChat {
     this.save();
   }
 
-  private requireCardHistory(chat: SavedChat, targetModel: ChatModel, checkpoint?: string) {
+  private requireCardHistory(chat: SavedChat, targetModel: ChatModel | undefined, checkpoint?: string, reader?:CardReader) {
     if (!chat.projectId) return;
+    if (chat.handoff && targetModel) requireThat(this.host?.allowSyntheticHandoff?.({sourceProjectId:chat.handoff.sourceProjectId,
+      targetProjectId:chat.projectId,conversationId:chat.id,model:targetModel,sha256:hashText(chat.handoff.text)}),
+      'CODEX_HANDOFF_BLOCKED','交接文字尚未获准发送给当前项目的本轮模型。',403);
     for (const turn of [...Object.values(chat.cardTurns ?? {}), ...(chat.cardDispatches ?? []).filter(dispatch => dispatch.before !== checkpoint).map(dispatch => dispatch.record)]) {
-      if (turn.imageGrant) checkImagePermission(this.host?.allowSyntheticImage,chat.projectId,targetModel,turn.imageGrant);
-      for (const row of turn.selectionGrants ?? []) checkSelectionPermission(this.host?.allowSyntheticSelection,chat.projectId,targetModel,row);
-      for (const row of turn.pdfGrants ?? []) checkPdfPermission(this.host?.allowSyntheticPdf,chat.projectId,targetModel,row);
-      for (const row of [...turn.reads, ...(turn.searchGrants ?? [])]) checkCardPermission(this.host?.allowSyntheticCard, chat.projectId, targetModel, row);
+      if (targetModel && turn.imageGrant) checkImagePermission(this.host?.allowSyntheticImage,chat.projectId,targetModel,turn.imageGrant);
+      if (targetModel) for (const row of turn.selectionGrants ?? []) checkSelectionPermission(this.host?.allowSyntheticSelection,chat.projectId,targetModel,row);
+      for (const row of turn.pdfGrants ?? []) {
+        const source:string = row.projectId ?? chat.projectId;
+        if (source !== chat.projectId) {
+          requireHandoffAccess(chat.handoff,source,'pdf',row.assetId);
+          requireThat(reader,'HANDOFF_SOURCE_FORBIDDEN','缺少原项目读取授权。',403);
+          reader.forProject(source).validate();
+        }
+        if (targetModel) checkPdfPermission(this.host?.allowSyntheticPdf,source,targetModel,row);
+      }
+      for (const row of [...turn.reads, ...(turn.searchGrants ?? [])]) {
+        const source:string = 'reference' in row ? parseCardReference(row.reference as string).projectId : chat.projectId;
+        if (source !== chat.projectId) {
+          requireHandoffAccess(chat.handoff,source,'card',row.cardId);
+          requireThat(reader,'HANDOFF_SOURCE_FORBIDDEN','缺少原项目读取授权。',403);
+          reader.forProject(source).validate();
+        }
+        if (targetModel) checkCardPermission(this.host?.allowSyntheticCard,source,targetModel,row);
+      }
     }
   }
 
-  private verifyRecording(chat: SavedChat, history: NativeThread, ownResume: boolean, open?: RolloutOpenSettings, targetModel?: ChatModel) {
+  private verifyRecording(chat: SavedChat, history: NativeThread, ownResume: boolean, open?: RolloutOpenSettings, targetModel?: ChatModel, cards?:CardReader) {
     const bytes = recording(history);
     const current = digest(bytes);
     if (targetModel) {
-      this.requireCardHistory(chat, targetModel, current);
+      this.requireCardHistory(chat,targetModel,current,cards);
       for (const turn of history.turns) {
         const record = chat.cardTurns?.[turn.id];
         const inputs = turn.items.filter(item=>item.type === 'userMessage');
@@ -1138,13 +1221,13 @@ export class AgentChat {
     }
   }
 
-  private async verifiedHistory(connection: CodexConnection, chat: SavedChat, threadId: string, ownResume = false, open?: RolloutOpenSettings, targetModel?: ChatModel) {
+  private async verifiedHistory(connection: CodexConnection, chat: SavedChat, threadId: string, ownResume = false, open?: RolloutOpenSettings, targetModel?: ChatModel, cards?:CardReader) {
     const history = await this.read(connection, threadId);
     this.reconcileCardDispatch(chat, history);
     requireThat(history.status.type !== 'active' && !history.turns.some(item => item.status === 'inProgress'),
       'CODEX_TURN_ACTIVE', '请结束终端中的当前 Codex 回合，再回见岔继续。', 409);
     // The native file also contains context absent from the display projection.
-    const start = this.verifyRecording(chat, history, ownResume, open, targetModel);
+    const start = this.verifyRecording(chat, history,ownResume,open,targetModel,cards);
     this.matchLegacyContinuation(chat, history, start.checkpoint);
     return { history, start };
   }
@@ -1246,7 +1329,7 @@ export class AgentChat {
         'CHAT_ANSWER_CHANGED','已展示的回答与原生历史不一致，请重新查看。',409);
       const bytes = recording(thread);
       requireThat((chat.checkpoint && digest(bytes) === chat.checkpoint) || recordedAnswer(bytes,threadId,ref),'CHAT_ANSWER_UNVERIFIED','原生会话记录已变化，请先确认来源。',409);
-      const selected = answerParagraph({id:item.id,text:item.text},paragraph,chat.cardTurns?.[turn.id]);
+      const selected = answerParagraph({id:item.id,text:item.text},paragraph,chat.cardTurns?.[turn.id],projectId);
       const origin:ChatCandidateOrigin = {...ref,projectId,conversationId:id,threadId,paragraph,sources:selected.sources};
       return {text:selected.text,origin};
     } finally { await connection.close(); }
@@ -1315,6 +1398,10 @@ export class AgentChat {
           if (!method.startsWith('thread/')) return reader.call(method, params);
           requireThat(!this.running.has(id), 'CODEX_HISTORY_UNAVAILABLE', '请在本轮结束后读取会话。', 409);
           const response = await reader.call(method, params);
+          if (chat.handoff) {
+            cards?.validate();
+            this.requireCardHistory(this.find(id,projectId),undefined,undefined,cards);
+          }
           requireThat(!this.running.has(id), 'CODEX_HISTORY_UNAVAILABLE', '请在本轮结束后读取会话。', 409);
           return terminalHistory(response, method, chat.rejectedModelTurnId);
         },
@@ -1329,12 +1416,16 @@ export class AgentChat {
             requireThat(!closed && this.terminals.get(id) === lease, 'CODEX_TERMINAL_EXPIRED', '终端接续已结束。', 409);
             requireThat(await connection.loggedIn(), 'CODEX_LOGIN_REQUIRED', loginMessage, 401);
             requireThat(await connection.chatModel(expected), 'CODEX_MODEL_UNAVAILABLE', modelUnavailableMessage, 503);
-            await this.verifiedHistory(connection, chat, threadId, false, undefined, expected);
+            await this.verifiedHistory(connection, chat, threadId,false,undefined,expected,cards);
             this.requireCurrentDirectory(chat, directory);
             cards?.validate();
             beforeResume = chat.checkpoint;
             const result = await connection.call('thread/resume', { threadId, cwd, model: expected,
               ...(connection.derivedProfile ? { permissions: connection.derivedProfile } : {}) });
+            if (chat.handoff) {
+              cards?.validate();
+              this.requireCardHistory(this.find(id,projectId),expected,undefined,cards);
+            }
             connection.checkProfile(result);
             const opened = openResult.safeParse(result);
             requireThat(opened.success && opened.data.thread.id === threadId && opened.data.model === expected,
@@ -1427,7 +1518,8 @@ export class AgentChat {
     requireThat(cards && cards.projectId === chat.projectId && (allow || ((allowPdf || withObjects || image) && !temporary.length && !pins?.available.length)), 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
     const context = new CardTurnContext(cards,model,sample => this.host?.allowSyntheticCard?.(sample) === true,question,temporary,pins?.available,chat.pinnedPdfs,
       allowPdf ? sample => this.host?.allowSyntheticPdf?.(sample) === true : undefined,
-      {pending:pendingObjects,pinned:pinnedObjects,allow:sample=>this.host?.allowSyntheticSelection?.(sample) === true});
+      {pending:pendingObjects,pinned:pinnedObjects,allow:sample=>this.host?.allowSyntheticSelection?.(sample) === true},
+      chat.handoff ? {reader:cards.forProject(chat.handoff.sourceProjectId),handoff:chat.handoff} : undefined);
     if (image) {
       context.setImage(image,this.host?.allowSyntheticImage);
       const temporaryImages = pending.filter(t=>t.kind === 'image' && (image.grant.images.some(i=>i.itemId === t.id) || image.grant.annotations?.some(i=>i.itemId === t.id)));
@@ -1544,6 +1636,10 @@ export class AgentChat {
           }
         }
       };
+      if (chat.handoff) {
+        this.requireCardHistory(chat,expected,undefined,cards);
+        if (!chat.checkpoint) text += '\n\n【交接说明】\n'+chat.handoff.text;
+      }
       const question = text;
       if (!terminal && chat.projectId) active.cardContext = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout);
       if (active.cardContext) {
@@ -1556,7 +1652,7 @@ export class AgentChat {
           return { thread: chat.threadId, turn: turn.id, model: expected };
         }, receipts, () => {
           active.cardContext!.reauthorize();
-          this.requireCardHistory(chat,expected,active.recordingStart?.checkpoint);
+          this.requireCardHistory(chat,expected,active.recordingStart?.checkpoint,cards);
           this.saveCardHistory(chat);
         });
       }
@@ -1584,7 +1680,7 @@ export class AgentChat {
       'CODEX_TERMINAL_PARAMS', `当前 ${expected} 模型不支持所选推理强度。`, 400);
       const previous = chat.threadId;
       if (previous) {
-        const { history, start } = await this.verifiedHistory(connection, chat, previous, Boolean(terminal?.prepared), terminal?.prepared?.openSettings, expected);
+        const { history, start } = await this.verifiedHistory(connection, chat, previous, Boolean(terminal?.prepared), terminal?.prepared?.openSettings,expected,cards);
         active.recordingStart = start;
         const sources = new Map<string, { server_name: string; tool_name: string; first_turn_id: string }>();
         for (const prior of history.turns) for (const tool of chat.cardTurns?.[prior.id]?.tools ?? [])
@@ -1660,7 +1756,7 @@ export class AgentChat {
       }
       this.requireCurrentDirectory(chat, directory);
       cards?.validate();
-      this.requireCardHistory(chat, expected, active.recordingStart?.checkpoint);
+      this.requireCardHistory(chat,expected,active.recordingStart?.checkpoint,cards);
       active.question = { id: randomUUID(), role: 'user', text };
       if (active.cardContext) {
         active.cardContext.reauthorize();

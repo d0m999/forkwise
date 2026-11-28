@@ -1,6 +1,7 @@
+import { requireHandoffAccess, type Handoff } from './handoff.js';
 import type { ChatCandidateOrigin } from '../mapping/chat-candidate.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { listPdfTool, readPdfTool, pdfGrant, TurnPdfs, checkPdfPermission, type PdfChip, type PdfPermission, type PdfSource } from './pdf-context.js';
+import { listPdfTool, readPdfTool, listPdfArgs, readPdfArgs, pdfGrant, TurnPdfs, checkPdfPermission, type PdfChip, type PdfPermission, type PdfSource } from './pdf-context.js';
 import { imageGrant, renderImageContext, type ImagePermission, type ImageLayout, checkImagePermission } from './image-context.js';
 import { canvasTarget, contextTarget, canvasChip, type CanvasChip, type CanvasTarget, type CanvasSelectionSnapshot } from '../mapping/canvas-context.js';
 import { selectionTool, selectionGrant, TurnSelections, type SelectionPermission } from './selection-context.js';
@@ -41,6 +42,7 @@ export const hashText = (text: string) => createHash('sha256').update(text).dige
 
 export class CardReader {
   constructor(private readonly mapping: Mapping, private readonly actor: Principal, readonly projectId: string) {}
+  forProject(projectId:string) { return new CardReader(this.mapping,this.actor,projectId); }
   validate() {
     this.mapping.access.validate(this.actor);
     this.mapping.access.project(this.actor, this.projectId);
@@ -148,11 +150,17 @@ export class CardTurnContext {
   private readonly attachedMarkers: Set<string>;
   private readonly selections:TurnSelections;
   private readonly pdfs: TurnPdfs;
+  private readonly sourcePdfs?: TurnPdfs;
   private readonly pdfCards = new Set<string>();
   private readonly pinned: Map<string,PinSnapshot>;
   constructor(private readonly reader: CardReader, private readonly model: ChatModel, private readonly allow: CardPermission,
     question: string, selected: CardChip[], pins: PinSnapshot[] = [], pdfPins: PdfChip[] = [], private readonly allowPdf?: PdfPermission,
-    objects:{pending:CanvasSelectionSnapshot[]; pinned:CanvasSelectionSnapshot[]; allow?:SelectionPermission} = {pending:[],pinned:[]}) {
+    objects:{pending:CanvasSelectionSnapshot[]; pinned:CanvasSelectionSnapshot[]; allow?:SelectionPermission} = {pending:[],pinned:[]},
+    private readonly foreign?:{reader:CardReader;handoff:Handoff}) {
+    if (foreign) this.sourcePdfs = new TurnPdfs(foreign.reader,model,allowPdf,[],{
+      ids:foreign.handoff.grants.filter(row=>row.kind === 'pdf').map(row=>row.id),
+      require:id=>requireHandoffAccess(foreign.handoff,foreign.reader.projectId,'pdf',id),
+    });
     this.pdfs = new TurnPdfs(reader,model,allowPdf,pdfPins);
     for (const card of [...selected,...pins]) this.includeCardPdfs(card.cardId);
     this.pinned = new Map(pins.map(pin => [pin.cardId,pin]));
@@ -177,6 +185,7 @@ export class CardTurnContext {
       (allowPdf ? ' 需要 PDF 数据时，用 text(await tools.mcp__forkwise_cards__forkwise_list_pdfs({})); 列出本轮卡片关联或单独固定的原件。再用 text(await tools.mcp__forkwise_cards__forkwise_read_pdf({"assetId":"原件身份","page":1})); 读取所需页，可用 offset 和 length 限定片段。只问卡片标题时无需读取 PDF。' : '') +
       (attachments.length ? '\n本次主动附加的卡片：' + JSON.stringify(attachments) : '') +
       (fixed.length ? '\n本对话固定的卡片：' + JSON.stringify(fixed) : '');
+    if (foreign) this.input += '\n用户在消息中指定原项目卡片引用时，按需调用 forkwise_read_card。读取原项目 PDF 时使用消息中的 projectId 和 assetId。';
     this.record.inputHash = hashText(this.input);
   }
   private includeCardPdfs(cardId: string) {
@@ -184,12 +193,12 @@ export class CardTurnContext {
     this.pdfs.includeCard(cardId);
     this.pdfCards.add(cardId);
   }
-  private release(cardId: string, part: CardSource['part'], reads: CardTurn['reads']) {
-    const pin = this.pinned.get(cardId);
-    const value = pin ? this.reader.readPinned(pin,part) : this.reader.read(cardId, part);
+  private release(cardId: string, part: CardSource['part'], reads: CardTurn['reads'],reader = this.reader) {
+    const pin = reader === this.reader && this.pinned.get(cardId);
+    const value = pin ? reader.readPinned(pin,part) : reader.read(cardId, part);
     const { text, ...identity } = value;
     const sha256 = hashText(JSON.stringify(value));
-    checkCardPermission(this.allow, this.reader.projectId, this.model, { ...identity, sha256 });
+    checkCardPermission(this.allow,reader.projectId,this.model,{...identity,sha256});
     let known = this.record.reads.find(row => row.sha256 === sha256) ?? reads.find(row => row.sha256 === sha256);
     if (!known) {
       known = { ...identity, sha256, marker: '[[fw:' + randomUUID() + ']]' };
@@ -201,9 +210,23 @@ export class CardTurnContext {
     this.reader.validate();
     if (this.image) checkImagePermission(this.allowImage,this.reader.projectId,this.model,this.image.grant);
     this.selections.reauthorize();
-    for (const row of this.record.pdfGrants ?? []) checkPdfPermission(this.allowPdf,this.reader.projectId,this.model,row);
-    for (const row of [...this.record.reads, ...(this.record.searchGrants ?? [])])
-      checkCardPermission(this.allow, this.reader.projectId, this.model, row);
+    for (const row of this.record.pdfGrants ?? []) {
+      const project = row.projectId ?? this.reader.projectId;
+      if (project !== this.reader.projectId) {
+        requireHandoffAccess(this.foreign?.handoff,project,'pdf',row.assetId);
+        this.foreign!.reader.validate();
+      }
+      checkPdfPermission(this.allowPdf,project,this.model,row);
+    }
+    for (const row of this.record.reads) {
+      const project = parseCardReference(row.reference).projectId;
+      if (project !== this.reader.projectId) {
+        requireHandoffAccess(this.foreign?.handoff,project,'card',row.cardId);
+        this.foreign!.reader.validate();
+      }
+      checkCardPermission(this.allow,project,this.model,row);
+    }
+    for (const row of this.record.searchGrants ?? []) checkCardPermission(this.allow,this.reader.projectId,this.model,row);
   }
   async call(tool: string, args: unknown, release?: () => void, signal?:AbortSignal) {
     const reads: CardTurn['reads'] = [], grants: NonNullable<CardTurn['searchGrants']> = [];
@@ -219,7 +242,18 @@ export class CardTurnContext {
       return value;
     };
     if (tool === selectionTool) return this.selections.read(args,(id,version)=>this.reader.connectorLabel(id,version),() => release?.());
-    if (tool === listPdfTool || tool === readPdfTool) return this.pdfs.call(tool,args,this.record,() => release?.(), signal);
+    if (tool === listPdfTool) {
+      listPdfArgs.parse(args);
+      return this.pdfs.call(undefined,this.record,()=>release?.(),signal);
+    }
+    if (tool === readPdfTool) {
+      const request = readPdfArgs.parse(args);
+      if (request.projectId && request.projectId !== this.reader.projectId) {
+        requireHandoffAccess(this.foreign?.handoff,request.projectId,'pdf',request.assetId);
+        return this.sourcePdfs!.call(request,this.record,()=>release?.(),signal);
+      }
+      return this.pdfs.call(request,this.record,()=>release?.(),signal);
+    }
     if (tool === findTool) {
       const matches = await this.reader.find(findArgs.parse(args).query);
       const allowed = [];
@@ -250,7 +284,11 @@ export class CardTurnContext {
     requireThat(tool === readTool, 'INVALID_TOOL', '未知的项目读取工具。', 400);
     const { reference, part } = readArgs.parse(args);
     const target = parseCardReference(reference);
-    requireThat(target.projectId === this.reader.projectId, 'PROJECT_FORBIDDEN', '只能读取本轮所属项目。', 403);
+    if (target.projectId !== this.reader.projectId) {
+      requireThat(this.foreign,'PROJECT_FORBIDDEN','只能读取本轮所属项目。',403);
+      requireHandoffAccess(this.foreign.handoff,target.projectId,'card',target.cardId);
+      return publish(this.release(target.cardId,part,reads,this.foreign.reader));
+    }
     const value = publish(this.release(target.cardId, part, reads));
     this.includeCardPdfs(target.cardId);
     return value;
@@ -312,7 +350,7 @@ export function displayCardContext<T extends { role: string; text: string; id: s
     const row = record.pdfGrants?.[index];
     if (row?.part !== 'excerpt') return [];
     const {assetId,name,version,page,offset,length} = row;
-    return [{assetId,name,version,page,offset,length}];
+    return [{assetId,name,version,page,offset,length,...(row.projectId ? {projectId:row.projectId} : {})}];
   });
   const selectionSources = (answer.selectionSources ?? []).flatMap(index=>{
     const row = record.selectionGrants?.[index];
@@ -326,13 +364,17 @@ export function displayCardContext<T extends { role: string; text: string; id: s
   return { ...message, text, sources, ...(imageSources.length ? {imageSources} : {}), ...(selectionSources.length ? {selectionSources} : {}), ...(pdfSources.length ? {pdfSources} : {}) };
 }
 
-export function answerParagraph(message:{id:string;text:string}, index:number, record?:CardTurn) {
+export function answerParagraph(message:{id:string;text:string}, index:number, record?:CardTurn, projectId?:string) {
   const evidence: {marker:string;source:ChatCandidateOrigin['sources'][number]}[] = [];
   const answer = record?.answers?.[message.id];
   if (record && answer?.hash === hashText(message.text)) {
     for (const i of answer.sources) {
       const row = record.reads[i];
-      if (row) evidence.push({marker:row.marker,source:{kind:'card',cardId:row.cardId,part:row.part,version:row.version}});
+      if (row) {
+        const sourceProject = parseCardReference(row.reference).projectId;
+        evidence.push({marker:row.marker,source:{kind:'card',cardId:row.cardId,part:row.part,version:row.version,
+          ...(projectId && sourceProject !== projectId ? {projectId:sourceProject} : {})}});
+      }
     }
     for (const i of answer.imageSources ?? []) {
       const row = record.imageReads?.[i];
@@ -341,7 +383,7 @@ export function answerParagraph(message:{id:string;text:string}, index:number, r
     }
     for (const i of answer.pdfSources ?? []) {
       const row = record.pdfGrants?.[i];
-      if (row?.part === 'excerpt') evidence.push({marker:row.marker,source:{kind:'pdf',assetId:row.assetId,version:row.version,page:row.page,offset:row.offset,length:row.length}});
+      if (row?.part === 'excerpt') evidence.push({marker:row.marker,source:{kind:'pdf',assetId:row.assetId,version:row.version,...(row.projectId ? {projectId:row.projectId} : {}),page:row.page,offset:row.offset,length:row.length}});
     }
     for (const i of answer.selectionSources ?? []) {
       const row = record.selectionGrants?.[i];

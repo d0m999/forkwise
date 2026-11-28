@@ -20,7 +20,9 @@ import type { CardPermission } from './agent-chat/card-context.js';
 import type { ChatModel } from './agent-chat/codex.js';
 import type { ProjectDirectory } from './mapping/project-directory.js';
 
-export async function startWorkspace(host: { allowSyntheticImage?: ImagePermission; allowSyntheticCard?: CardPermission; allowSyntheticPdf?: PdfPermission; allowSyntheticSelection?:SelectionPermission; allowSyntheticHistory?: (sample: { threadId: string; cwd: string; model: ChatModel; sha256: string }) => boolean; allowSyntheticTools?: (cwd: string, model: ChatModel) => boolean; allowSyntheticDirectory?: (directory: ProjectDirectory) => boolean } = {}) {
+import type { HandoffPermission } from './agent-chat/handoff.js';
+
+export async function startWorkspace(host: { allowSyntheticHandoff?: HandoffPermission; allowSyntheticImage?: ImagePermission; allowSyntheticCard?: CardPermission; allowSyntheticPdf?: PdfPermission; allowSyntheticSelection?:SelectionPermission; allowSyntheticHistory?: (sample: { threadId: string; cwd: string; model: ChatModel; sha256: string }) => boolean; allowSyntheticTools?: (cwd: string, model: ChatModel) => boolean; allowSyntheticDirectory?: (directory: ProjectDirectory) => boolean } = {}) {
   const directory = process.env.FORKWISE_DATA_DIR;
   if (!directory)
     throw new Error('请显式设置 FORKWISE_DATA_DIR 为新的开放工作台目录；不读取旧 .data');

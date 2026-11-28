@@ -1,3 +1,5 @@
+import { formatPdfReference } from '../../backend/src/mapping/card-reference';
+import { HandoffPicker, ReceivedHandoff, type HandoffView } from './chat-handoff';
 import { candidateParagraph, type AnswerReference, type ChatCandidateOrigin } from '../../backend/src/mapping/chat-candidate';
 import type { Receipt } from '../../backend/src/mapping/contracts';
 import type { CanvasChip, CanvasTarget, ContextTarget } from '../../backend/src/mapping/canvas-context';
@@ -24,7 +26,7 @@ type NativePrompt = { token: string } & (
 );
 type PinnedCard = CardChip & { deleted?: boolean };
 type ObjectChip = CanvasChip & {deleted?:boolean};
-type ConversationDetail = Conversation & { pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PdfChip[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string };
+type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PdfChip[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string };
 
 class ChatRequestError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
@@ -169,16 +171,22 @@ function PdfPinButtons({projectId,cardId,blocked,onPin}:{projectId:string;cardId
       .catch(() => { if (current) setError('无法读取卡片的 PDF 清单。'); });
     return () => { current = false; };
   },[projectId,cardId]);
-  return <>{pdfs.map(pdf=><button key={pdf.assetId} type="button" disabled={blocked}
-    aria-label={`固定 ${pdf.name} 到本对话`} onClick={()=>onPin(pdf.assetId)}>固定 {pdf.name} 到本对话</button>)}
+  const [notice,setNotice] = useState('');
+  return <>{pdfs.map(pdf=><span key={pdf.assetId}><button type="button" disabled={blocked}
+    aria-label={`固定 ${pdf.name} 到本对话`} onClick={()=>onPin(pdf.assetId)}>固定 {pdf.name} 到本对话</button>
+    <button type="button" aria-label={`复制 ${pdf.name} 的原件引用`} onClick={()=>{
+      void navigator.clipboard.writeText(formatPdfReference(projectId,pdf.assetId)).then(()=>setNotice('已复制原件引用'),()=>setError('复制原件引用失败'));
+    }}>复制原件引用</button></span>)}
+    {notice && <span role="status">{notice}</span>}
     {error && <span role="alert">{error}</span>}</>;
 }
 
 type CandidateAttempt = {draft:string;requestId:string;answerRef:AnswerReference;x:number;y:number};
-type CanvasContext = { sourceJump?:{origin:ChatCandidateOrigin;key:string} | undefined; finishJump():void; candidatePoint():{x:number;y:number}; refreshCandidate(projectId:string):Promise<unknown>; openImage(source:ImageSource):Promise<void>; captureImages(targets:CanvasChip[]):ImageLayout | undefined; raisedCards:string[]; images:string[]; object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; reveal(): void; openCard: OpenChatCard };
+type CanvasContext = { projects:ChatProject[]; selectProject:(id:string)=>Promise<boolean|undefined>; sourceJump?:{origin:ChatCandidateOrigin;key:string} | undefined; finishJump():void; candidatePoint():{x:number;y:number}; refreshCandidate(projectId:string):Promise<unknown>; openImage(source:ImageSource):Promise<void>; captureImages(targets:CanvasChip[]):ImageLayout | undefined; raisedCards:string[]; images:string[]; object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; reveal(): void; openCard: OpenChatCard };
 export function AgentChat({ open, project, layoutControl, canvasContext }: { canvasContext: CanvasContext; open: boolean; project: ChatProject | undefined; layoutControl: React.ReactNode }) {
   const [noProjectFor, setNoProjectFor] = useState<string>();
   const [openedEntry, setOpenedEntry] = useState<Conversation>();
+  const lastSelection = useRef(new Map<string|undefined,string>());
   const noProject = !!project && noProjectFor === project.id;
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
@@ -190,8 +198,9 @@ export function AgentChat({ open, project, layoutControl, canvasContext }: { can
   },[canvasContext.sourceJump,project?.id]);
   const scope = noProject ? undefined : project;
   return <ConversationPanel canvasContext={canvasContext} key={scope ? "project:" + scope.id : "no-project"} open={open} projectId={scope?.id}
-    targetProject={project} initialSelection={openedEntry?.projectId === scope?.id ? openedEntry?.id : undefined}
+    targetProject={project} initialSelection={lastSelection.current.get(scope?.id) ?? (openedEntry?.projectId === scope?.id ? openedEntry?.id : undefined)} rememberSelection={id=>lastSelection.current.set(scope?.id,id)}
     showEntry={entry => {
+      lastSelection.current.set(entry.projectId,entry.id);
       setOpenedEntry(entry);
       if (project) setNoProjectFor(entry.projectId ? undefined : project.id);
     }}
@@ -203,8 +212,8 @@ export function AgentChat({ open, project, layoutControl, canvasContext }: { can
     </select> : <p>无项目</p>} />;
 }
 
-function ConversationPanel({ canvasContext, open, projectId, targetProject, initialSelection, showEntry, scopeControl, layoutControl, drafts, setDrafts, acceptedDrafts, candidateAttempts, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
-  canvasContext: CanvasContext; targetProject: ChatProject | undefined; initialSelection: string | undefined; showEntry: (entry: Conversation) => void;
+function ConversationPanel({ canvasContext, open, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, setDrafts, acceptedDrafts, candidateAttempts, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
+  canvasContext: CanvasContext; targetProject: ChatProject | undefined; initialSelection: string | undefined; rememberSelection:(id:string)=>void; showEntry: (entry: Conversation) => void;
   open: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: React.ReactNode;
   drafts: Record<string, string>; setDrafts: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   acceptedDrafts: Map<string, string>; candidateAttempts:Map<string,CandidateAttempt>;
@@ -215,6 +224,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const [chatStatus, setChatStatus] = useState<ChatStatus>();
   const [conversations, setConversations] = useState<Conversation[]>();
   const [selectedId, setSelectedId] = useState<string | undefined>(initialSelection);
+  useEffect(()=>{ if (selectedId) rememberSelection(selectedId); },[selectedId]);
   const [externalPage, setExternalPage] = useState<ExternalPage>();
   const [externalId, setExternalId] = useState("");
   const mounted = useRef(true);
@@ -597,12 +607,24 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
           </dl>}
           {detailError && <p className="agent-chat-error" role="alert">{detailError}</p>}
           {current?.error && <p className="agent-chat-error" role="alert">{current.error}</p>}
+          {current?.handoff && projectId && <ReceivedHandoff key={current.id} handoff={current.handoff} change={async(item,allow)=>{
+            const handoff = await chatRequest<HandoffView>('/conversations/'+current.id+'/handoff/access','材料授权未保存。',{projectId,body:{...item,allow}});
+            setDetail(previous=>previous?.id === current.id ? {...previous,handoff} : previous);
+          }} insert={value=>setDrafts(values=>({...values,[current.id]:[values[current.id],value].filter(Boolean).join(' ')}))} />}
           <div className="agent-chat-transcript" role="log" aria-label="对话消息" ref={transcript}>
             {!current && !detailError && <p className="agent-chat-muted">{selectedId ? "正在读取对话…" : conversations?.length === 0 ? "新建一段对话开始聊天。" : "正在读取对话列表…"}</p>}
             {current?.messages.map(message => <article key={message.id} tabIndex={-1} data-message-id={message.id} className="agent-chat-message" data-role={message.role}>
               <strong>{message.role === "user" ? "你" : message.role === "tool" ? "工具结果" : message.preview ? "Codex · 生成中预览" : "Codex"}</strong>
               <p>{message.text}</p>
-              <ChatCardLinks imageSources={message.imageSources} onImage={canvasContext.openImage} attachedObjects={message.attachedObjects} selectionSources={message.selectionSources} projectId={projectId} pdfSources={message.pdfSources} {...(message.attached ? { attached: message.attached } : {})} {...(message.sources ? { sources: message.sources } : {})} onOpen={canvasContext.openCard} />
+              {projectId && message.answerRef && !current.busy && <HandoffPicker key={current.id+message.answerRef.turnId+message.answerRef.answerHash} text={message.text}
+                projects={canvasContext.projects.filter(row=>row.id !== projectId)} submit={async(targetProjectId,paragraph,requestId)=>{
+                  const result = await chatRequest<Conversation>('/conversations/'+current.id+'/handoffs','交接未完成，请重试。',{
+                    projectId,body:{requestId,targetProjectId,paragraph,answerRef:message.answerRef}});
+                  if (!mounted.current) return;
+                  showEntry(result);
+                  if (!await canvasContext.selectProject(targetProjectId)) throw new Error('交接说明已保存，请打开目标项目继续讨论。');
+                }} />}
+              <ChatCardLinks conversationId={current.id} imageSources={message.imageSources} onImage={canvasContext.openImage} attachedObjects={message.attachedObjects} selectionSources={message.selectionSources} projectId={projectId} pdfSources={message.pdfSources} {...(message.attached ? { attached: message.attached } : {})} {...(message.sources ? { sources: message.sources } : {})} onOpen={canvasContext.openCard} />
             </article>)}
           </div>
           {current?.busy && <p className="agent-chat-muted" role="status">{current.receivedCharacters ? `正在生成 · 已收到 ${current.receivedCharacters} 个字符` : 'Codex 正在处理当前回合…'}</p>}

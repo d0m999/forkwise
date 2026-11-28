@@ -146,6 +146,16 @@ it('已确认的工具历史按线程、参数、返回片段和首次使用回�
   expect(hosted()({...hostedCall,payload:{...hostedCall.payload,call_id:'call_'+'z'.repeat(32)}})).toBe(false);
   const changedId = hosted(); changedId(hostedCall); changedId(completed);
   expect(changedId({...hostedOutput,payload:{...hostedOutput.payload,call_id:'call_'+'c'.repeat(32)}})).toBe(false);
+  const refusal = {content:[{type:'text' as const,text:'无法读取本轮获准范围内的项目材料。'}],isError:true as const};
+  const denied = () => verifyCardToolRecords(threadId,turnId,[{...receipt,result:refusal}],previous);
+  const failed = {...completed,payload:{...completed.payload,item:{...completed.payload.item,status:'failed',result:refusal}}};
+  const deniedOutput = {...output,payload:{...output.payload,output:[output.payload.output[0],{type:'input_text',text:JSON.stringify(refusal)}]}};
+  expect([call,failed,deniedOutput].map(denied())).toEqual([true,true,true]);
+  for (const change of [{status:'completed'},{result:{...refusal,content:[{type:'text',text:'陌生的错误正文'}]}}]) {
+    const altered = denied();
+    expect(altered(call)).toBe(true);
+    expect(altered({...failed,payload:{...failed.payload,item:{...failed.payload.item,...change}}})).toBe(false);
+  }
   const altered = verify(); altered(call); altered(completed);
   expect(altered({...output,metadata:{...output.metadata,mcp_attribution:{status:'complete',sources:[...sources,{...sources[0],first_turn_id:turnId}]}}})).toBe(false);
   const userMeta = { ...meta,user_input_order:0,mcp_attribution:{status:'complete',sources:previous},retained_source:{
@@ -180,6 +190,14 @@ it('只读 MCP 在真实返回前重新检查回合，错误项目、已中断�
     const wrong = await (await request('forkwise:card/b/b1')).json();
     expect(wrong.result).toMatchObject({isError:true});
     expect(context.record.reads).toEqual([]);
+    const reported = {threadId:thread,turnId:turn,item:{type:'mcpToolCall',id:meta.callId,server:'forkwise_cards',tool:readTool,
+      arguments:{reference:'forkwise:card/b/b1',part:'body'},status:'failed',result:{...wrong.result,structuredContent:null,_meta:null},error:null}};
+    tools.observe('item/completed',{...reported,item:{...reported.item,result:{...reported.item.result,content:[{type:'text',text:'未知错误内容'}]}}});
+    expect(receipts[0]?.confirmed).toBe(false);
+    tools.observe('item/completed',{...reported,item:{...reported.item,status:'completed'}});
+    expect(receipts[0]?.confirmed).toBe(false);
+    tools.observe('item/completed',reported);
+    expect(receipts[0]?.confirmed).toBe(true);
     release = false;
     expect((await (await request('forkwise:card/a/a1')).json()).result).toMatchObject({isError:true});
     expect(context.record.reads).toEqual([]);

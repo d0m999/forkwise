@@ -13,6 +13,7 @@ export async function openCardAttachment(input: {
   projectId: string;
   assetId: string;
   page?:number;
+  handoff?:{conversationId:string;projectId:string};
   version?:string;
   // 点击当时同步打开的空白标签。预检完成前不能再 window.open，否则句柄会丢。
   opened?: Window | null;
@@ -22,6 +23,10 @@ export async function openCardAttachment(input: {
 }): Promise<AttachmentOpenResult> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const original = new URL(attachmentContentUrl(input.origin, input.projectId, input.assetId, 'inline'));
+  if (input.handoff) {
+    original.searchParams.set('handoffConversation',input.handoff.conversationId);
+    original.searchParams.set('handoffProject',input.handoff.projectId);
+  }
   if (input.version) original.searchParams.set('version',input.version);
   if (input.page) original.hash = 'page=' + input.page;
   const inline = original.toString();

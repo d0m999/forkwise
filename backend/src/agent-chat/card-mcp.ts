@@ -104,7 +104,8 @@ export async function openCardTools(currentContext: () => CardTurnContext,
       if (!owner || !event.success || event.data.threadId !== owner.thread || event.data.turnId !== owner.turn) return;
       const { item } = event.data;
       const receipt = receipts.find(row => row.callId === item.id && row.tool === item.tool && isDeepStrictEqual(row.args, item.arguments));
-      if (receipt && item.status === 'completed' && !item.error && isDeepStrictEqual(item.result?.content, receipt.result.content))
+      if (receipt && item.status === (receipt.result.isError ? 'failed' : 'completed') && item.error == null &&
+          isDeepStrictEqual(item.result?.content,receipt.result.content))
         receipt.confirmed = true;
     },
     cancelReads,

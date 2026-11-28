@@ -1,3 +1,4 @@
+import { handoffRequest, handoffAccess } from '../agent-chat/handoff.js';
 import { candidateParagraph, candidateRequest } from './chat-candidate.js';
 import { imageLayout as imageLayoutSchema } from '../agent-chat/image-context.js';
 import { parseCardReference } from './card-reference.js';
@@ -196,6 +197,29 @@ export function createWorkspaceApp(
       const change = changeContext.parse(await c.req.json());
       return c.json(chat.changeCards(z.uuid().parse(c.req.param('id')), projectId, change, new CardReader(mapping, c.get('principal'), projectId)));
     });
+    app.post('/api/agent-chat/conversations/:id/handoffs',async c=>{
+      const sourceProject = c.get('chatProject'), actor = c.get('principal');
+      requireThat(sourceProject,'PROJECT_REQUIRED','请在原项目对话中选择结论。',400);
+      const request = handoffRequest.parse(await c.req.json());
+      return c.json(await chat.handoff(z.uuid().parse(c.req.param('id')),sourceProject,request,()=>{
+        mapping.access.validate(actor);
+        mapping.access.project(actor,sourceProject);
+        mapping.access.project(actor,request.targetProjectId);
+      }),201);
+    });
+    app.get('/api/agent-chat/conversations/:id/handoff/cards/:cardId',c=>{
+      const projectId = c.get('chatProject'), sourceProject = z.string().min(1).max(160).parse(c.req.query('sourceProjectId'));
+      requireThat(projectId,'PROJECT_REQUIRED','请打开交接对话。',400);
+      const cardId = c.req.param('cardId');
+      const source = chat.sourceReader(z.uuid().parse(c.req.param('id')),projectId,sourceProject,'card',cardId,new CardReader(mapping,c.get('principal'),projectId));
+      return c.json(source.read(cardId,z.enum(['title','body']).default('body').parse(c.req.query('part'))));
+    });
+    app.post('/api/agent-chat/conversations/:id/handoff/access',async c=>{
+      const projectId = c.get('chatProject');
+      requireThat(projectId,'PROJECT_REQUIRED','请打开目标项目的交接对话。',400);
+      const change = handoffAccess.parse(await c.req.json());
+      return c.json(chat.materialAccess(z.uuid().parse(c.req.param('id')),projectId,change,new CardReader(mapping,c.get('principal'),projectId)));
+    });
     app.post('/api/agent-chat/conversations/:id/candidates', async c => {
       const projectId = c.get('chatProject');
       requireThat(projectId,'PROJECT_REQUIRED','请打开当前项目的对话。',400);
@@ -297,6 +321,14 @@ export function createWorkspaceApp(
   app.get('/api/mapping/projects/:id/assets/:assetId', (c) =>
     c.json(mapping.read({type:'asset',projectId:c.req.param('id'),id:c.req.param('assetId')},c.get('principal'))));
   app.get('/api/mapping/projects/:id/assets/:assetId/content', (c) => {
+    const conversation = c.req.query('handoffConversation'), targetProject = c.req.query('handoffProject');
+    if (conversation !== undefined || targetProject !== undefined) {
+      requireThat(chat && conversation && targetProject,'HANDOFF_REQUIRED','请打开交接对话。',403);
+      const reader = new CardReader(mapping,c.get('principal'),targetProject);
+      reader.validate();
+      const source = chat.sourceReader(conversation,targetProject,c.req.param('id'),'pdf',c.req.param('assetId'),reader);
+      requireThat(source.pdfMetadata(c.req.param('assetId')),'PDF_NOT_AVAILABLE','找不到指定的 PDF。',404);
+    }
     let asset;
     try {
       asset = mapping.read({ type: 'asset', projectId: c.req.param('id'), id: c.req.param('assetId') }, c.get('principal'));

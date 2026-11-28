@@ -6,8 +6,8 @@ export type AnswerReference = z.infer<typeof answerReference>;
 
 const version = {version:id};
 const source = z.discriminatedUnion('kind', [
-  z.strictObject({kind:z.literal('card'),cardId:id,part:z.enum(['title','body']),...version}),
-  z.strictObject({kind:z.literal('pdf'),assetId:id,page:z.int().positive(),offset:z.int().nonnegative(),length:z.int().positive(),...version}),
+  z.strictObject({kind:z.literal('card'),projectId:id.optional(),cardId:id,part:z.enum(['title','body']),...version}),
+  z.strictObject({kind:z.literal('pdf'),projectId:id.optional(),assetId:id,page:z.int().positive(),offset:z.int().nonnegative(),length:z.int().positive(),...version}),
   z.strictObject({kind:z.literal('image'),itemId:id,...version}),
   z.strictObject({kind:z.literal('connector'),id,...version}),
 ]);

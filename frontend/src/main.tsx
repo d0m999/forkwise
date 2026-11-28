@@ -1,3 +1,4 @@
+import { parseCardReference } from '../../backend/src/mapping/card-reference';
 import { chatImageLayout } from './chat-image-layout';
 import { captureSpatial, frameCandidate, frameCreationParent } from '../../backend/src/mapping/frame-spatial';
 import { canvasPlainText } from "./canvas-paste";
@@ -3359,7 +3360,7 @@ function Workspace() {
         {layout.issue === "read" ? "无法读取聊天布局偏好。" : "聊天布局偏好尚未保存。"}
         <button type="button" onClick={layout.retry}>重试</button>
       </div>}
-      <AgentChat open={layout.chatVisible} project={state?.project} canvasContext={{ toolbar: cardContextToolbar, revision: state?.project.revision,
+      <AgentChat open={layout.chatVisible} project={state?.project} canvasContext={{ projects,selectProject:select, toolbar: cardContextToolbar, revision: state?.project.revision,
         pdfCard: selectedPdfCard?.attachments && {id:selectedPdfCard.id,version:selectedPdfCard.attachments.versionId},
         captureImages: targets => {
           if (!state || !targets.some(target=>target.kind === 'image' || target.kind === 'group')) return;
@@ -3391,7 +3392,8 @@ function Workspace() {
         },
         openCard: (reference, mode) => {
           const projectId = state?.project.id;
-          return openCardReference(reference, () => !!projectId && authority.current?.project.id === projectId, mode);
+          const source = parseCardReference(reference).projectId;
+          return openCardReference(reference,()=>!!projectId && (authority.current?.project.id === projectId || authority.current?.project.id === source),mode);
         } }} layoutControl={
         <button type="button" data-chat-layout-control onClick={layout.toggleMode}>
           {layout.full ? "还原侧栏" : "占满内容区"}

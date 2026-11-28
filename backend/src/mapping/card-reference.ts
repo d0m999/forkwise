@@ -4,9 +4,9 @@ export function formatCardReference(projectId: string, cardId: string) {
   return `forkwise:card/${encodeURIComponent(projectId)}/${encodeURIComponent(cardId)}`;
 }
 
-export function parseCardReference(reference: string | undefined) {
+function parseReference(reference:string | undefined, kind:'card'|'pdf') {
   const [prefix, encodedProjectId, encodedCardId, extra] = reference?.split('/') ?? [];
-  if (prefix === 'forkwise:card' && encodedProjectId && encodedCardId && extra === undefined) {
+  if (prefix === 'forkwise:'+kind && encodedProjectId && encodedCardId && extra === undefined) {
     try {
       const projectId = decodeURIComponent(encodedProjectId);
       const cardId = decodeURIComponent(encodedCardId);
@@ -18,5 +18,16 @@ export function parseCardReference(reference: string | undefined) {
       // 无效的 URI 转义或字符编码。
     }
   }
-  throw new DomainError('INVALID_CARD_REFERENCE', '卡片引用格式无效', 400);
+  throw new DomainError(kind === 'card' ? 'INVALID_CARD_REFERENCE' : 'INVALID_PDF_REFERENCE',kind === 'card' ? '卡片引用格式无效' : 'PDF 引用格式无效',400);
+}
+
+export function parseCardReference(reference:string | undefined) {
+  return parseReference(reference,'card');
+}
+export function formatPdfReference(projectId:string,assetId:string) {
+  return 'forkwise:pdf/'+encodeURIComponent(projectId)+'/'+encodeURIComponent(assetId);
+}
+export function parsePdfReference(reference:string) {
+  const {projectId,cardId:assetId} = parseReference(reference,'pdf');
+  return {projectId,assetId};
 }
