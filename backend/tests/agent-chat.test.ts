@@ -2390,3 +2390,114 @@ it('终端在原生预检中断开，随后关闭连接且不恢复线程', asyn
     expect(readFileSync(nativeRequests, 'utf8')).not.toContain('thread/resume');
   } finally { release(); initialize.mockRestore(); close.mockRestore(); }
 });
+
+it('已准备的终端与在途原生恢复在换绑后均不能从旧目录发送，新连接仍使用原线程', async () => {
+  mapping!.close();
+  mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });
+  const owner = mapping.access.authenticate(mapping.access.issue('human', ['*']));
+  const projectId = 'switch';
+  mapping.execute({ projectId, type: 'project.create', commandId: 'create', expected: null,
+    payload: { name: projectId, workspaceDirectory: { mode: 'default' } } }, owner);
+  const original = mapping.projectDirectory(projectId)!;
+  const second = join(root, 'second'), third = join(root, 'third');
+  mkdirSync(second);
+  mkdirSync(third);
+  const bind = (path: string) => mapping!.execute({ projectId, type: 'project.directory.bind', commandId: randomUUID(),
+    expected: mapping!.projectDirectory(projectId), payload: { path } }, owner);
+  const chat = chats = new AgentChat(directory, 'test', { projectDirectory: id => mapping!.projectDirectory(id),
+    allowSyntheticDirectory: entry => [original.path, second, third].includes(entry.path) });
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome });
+  const { id } = chat.create(projectId);
+  const { threadId } = await chat.send(id, '原始目录', projectId);
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  const post = terminalWorkspacePost(chat);
+  const terminal = await connectTerminal(await post('/' + id + '/terminal?projectId=' + projectId), threadId!);
+  expect(await terminal.request('thread/resume', { threadId, model })).toHaveProperty('result');
+  // Even the same pathname can now denote a different directory.
+  renameSync(original.path, original.path + '-moved');
+  mkdirSync(original.path);
+  bind(original.path);
+  const before = readFileSync(nativeRequests, 'utf8').length;
+  const staleTurn = { threadId, input: [{ type: 'text', text: '旧连接', textElements: [] }] };
+  for (let retry = 0; retry <= 1; retry++)
+    expect(await terminal.request('turn/start', staleTurn)).toMatchObject({ error: { message: expect.stringContaining('重新生成终端接续命令') } });
+  expect(readFileSync(nativeRequests, 'utf8').slice(before)).not.toMatch(/thread\/resume|turn\/start/);
+  await terminal.close();
+
+  const call = CodexConnection.prototype.call;
+  const watcher = vi.spyOn(CodexConnection.prototype, 'call').mockImplementation(async function(this: CodexConnection, method, params) {
+    const response = await call.call(this, method, params);
+    if (method === 'model/list') bind(second);
+    return response;
+  });
+  try {
+    await expect(chat.send(id, '模型预检间换绑', projectId)).rejects.toMatchObject({ code: 'PROJECT_DIRECTORY_CHANGED' });
+    expect(readFileSync(nativeRequests, 'utf8').slice(before)).not.toContain('thread/resume');
+    watcher.mockImplementation(async function(this: CodexConnection, method, params) {
+      const response = await call.call(this, method, params);
+      if (method === 'thread/resume') bind(third);
+      return response;
+    });
+    await expect(chat.send(id, '原生恢复间换绑', projectId)).rejects.toMatchObject({ code: 'PROJECT_DIRECTORY_CHANGED' });
+    expect(readFileSync(nativeRequests, 'utf8').slice(before)).not.toContain('turn/start');
+  } finally { watcher.mockRestore(); }
+  expect(await chat.send(id, '新目录', projectId)).toMatchObject({ threadId, nativeCwd: third });
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  expect((await chat.get(id, projectId)).messages.filter(message => message.role === 'user').map(message => message.text))
+    .toEqual(['原始目录', '新目录']);
+});
+
+it('归入项目的外部线程在源目录搬走后，须同时核验原历史和目标目录才会恢复', async () => {
+  mapping!.close();
+  mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });
+  const owner = mapping.access.authenticate(mapping.access.issue('human', ['*']));
+  const projectId = 'external-rebind';
+  mapping.execute({ projectId, type: 'project.create', commandId: 'create', expected: null,
+    payload: { name: projectId, workspaceDirectory: { mode: 'default' } } }, owner);
+  const original = mapping.projectDirectory(projectId)!;
+  const threadId = randomUUID(), path = join(nativeHome, threadId + '.jsonl');
+  writeFileSync(path, '{"type":"event_msg","payload":{"type":"agent_message","message":"合成"}}\n');
+  writeFileSync(join(nativeHome, threadId + '.json'), JSON.stringify({ id: threadId, cwd: original.path, path, source: 'cli',
+    model, status: { type: 'idle' }, turns: [] }));
+  const moved = join(root, 'relocated'), other = join(root, 'other');
+  const approved = new Set([original.path]);
+  let sha256 = createHash('sha256').update(readFileSync(path)).digest('hex');
+  const host = { projectDirectory: (id: string) => mapping!.projectDirectory(id),
+    allowSyntheticDirectory: (entry: { path: string }) => [original.path, moved, other].includes(entry.path),
+    allowSyntheticHistory: (sample: { threadId: string; cwd: string; sha256: string; model: string }) =>
+      sample.threadId === threadId && sample.sha256 === sha256 && sample.model === model && approved.has(sample.cwd) };
+  let chat = chats = new AgentChat(directory, 'test', host);
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome });
+  const { id } = await chat.openExternal(threadId);
+  await chat.assign(id, projectId);
+  renameSync(original.path, moved);
+  mkdirSync(other);
+  expect(await chat.get(id, projectId)).toMatchObject({ threadId, nativeCwd: original.path });
+  await expect(chat.send(id, '旧目录已消失', projectId)).rejects.toMatchObject({ code: 'PROJECT_DIRECTORY_UNAVAILABLE' });
+  for (const target of [moved, other]) {
+    mapping.execute({ projectId, commandId: randomUUID(), type: 'project.directory.bind', expected: mapping.projectDirectory(projectId),
+      payload: { path: target } }, owner);
+    const before = readFileSync(nativeRequests, 'utf8').length;
+    await expect(chat.send(id, '尚未批准目标', projectId)).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
+    expect(readFileSync(nativeRequests, 'utf8').slice(before)).not.toContain('thread/resume');
+    approved.add(target);
+    if (target === other) {
+      // Native thread/read may report its last execution directory B after A → B → C.
+      const projection = join(nativeHome, threadId + '.json');
+      writeFileSync(projection, JSON.stringify({ ...JSON.parse(readFileSync(projection, 'utf8')), cwd: moved }));
+      approved.delete(moved);
+      await expect(chat.send(id, '尚未批准历史回报的目录', projectId)).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
+      expect(readFileSync(nativeRequests, 'utf8').slice(before)).not.toMatch(/thread\/resume|turn\/start/);
+      approved.add(moved);
+    }
+    expect(await chat.send(id, '获准合成目录 ' + target, projectId)).toMatchObject({ threadId, nativeCwd: target });
+    await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+    sha256 = createHash('sha256').update(readFileSync(path)).digest('hex');
+    await chat.close();
+    chat = chats = new AgentChat(directory, 'test', host);
+    expect((await chat.get(id, projectId)).nativeCwd).toBe(target);
+    expect(chat.list(projectId)).toContainEqual(expect.objectContaining({ threadId, nativeCwd: target }));
+  }
+  expect((await chat.get(id, projectId)).messages.filter(message => message.role === 'user').map(message => message.text))
+    .toEqual([moved, other].map(target => '获准合成目录 ' + target));
+});

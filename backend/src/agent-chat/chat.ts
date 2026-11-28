@@ -22,6 +22,7 @@ const savedChat = z.object({
   nativeCwd: z.string().optional(),
   external: z.literal(true).optional(),
   directoryIdentity: z.string().optional(),
+  lastExecutionCwd: z.string().optional(),
   removed: z.literal(true).optional(),
   derivedReadOnly: z.literal(true).optional(),
   unverifiedResult: z.object({ turnId: z.string(), status: z.string() }).optional(),
@@ -72,6 +73,7 @@ type Turn = { id: string; status: string };
 type TerminalNotify = (method: string, params: unknown) => void;
 type PreparedTerminal = { connection: CodexConnection; permissions: z.infer<typeof nativePermissions>; openSettings?: RolloutOpenSettings };
 type TerminalTurn = {
+  directory: ProjectDirectory;
   owner: symbol;
   prepared: PreparedTerminal | undefined;
   clientUserMessageId: string | undefined;
@@ -80,7 +82,7 @@ type TerminalTurn = {
   started: (connection: CodexConnection, turn: Turn) => void;
   notify: TerminalNotify;
 };
-type TerminalLease = { owner: symbol; state: 'offered' | 'resuming' | 'idle'; close: () => Promise<void> };
+type TerminalLease = { owner: symbol; state: 'offered' | 'resuming' | 'idle' | 'expired'; directory?: ProjectDirectory; close: () => Promise<void> };
 type RecordingStart = { size: number; checkpoint: string; baseInstructions?: string };
 type CreatedRecording = { model: ChatModel; path: string; cwd: string; source: string; modelProvider: string;
   originator: string; cliVersion: string; historyMode: string };
@@ -580,20 +582,28 @@ export class AgentChat {
     return chat;
   }
 
-  private inferenceCwd(chat: SavedChat) {
-    if (!chat.projectId && !chat.external) return this.cwd;
+  private inferenceDirectory(chat: SavedChat): ProjectDirectory {
+    if (!chat.projectId && !chat.external) return { path: this.cwd, identity: '' };
     const bound = chat.projectId ? this.host?.projectDirectory(chat.projectId)
       : chat.nativeCwd && inspectProjectDirectory(chat.nativeCwd);
     requireThat(bound, 'PROJECT_DIRECTORY_REQUIRED', '此项目尚未绑定工作目录。', 409);
-    requireThat(this.host?.allowSyntheticDirectory?.(bound), 'CODEX_PROJECT_CONTEXT_BLOCKED',
-      '项目工作目录可能包含材料。完成外传资格核验前，暂时无法从该目录启动或恢复 Codex。', 403);
     const actual = inspectProjectDirectory(bound.path);
-    requireThat(actual.identity === bound.identity && actual.path === bound.path && (!chat.external || actual.identity === chat.directoryIdentity),
-      'PROJECT_DIRECTORY_UNAVAILABLE', '已绑定的工作目录已移动或被替换。', 409);
-    return actual.path;
+    requireThat(actual.identity === bound.identity && actual.path === bound.path &&
+      (chat.projectId || !chat.external || actual.identity === chat.directoryIdentity),
+      'PROJECT_DIRECTORY_UNAVAILABLE', '找不到工作目录，请重新选择文件夹。', 409);
+    requireThat(this.host?.allowSyntheticDirectory?.(actual), 'CODEX_PROJECT_CONTEXT_BLOCKED',
+      '项目工作目录可能包含材料。完成外传资格核验前，暂时无法从该目录启动或恢复 Codex。', 403);
+    return actual;
   }
 
-  private async inferenceConnection(chat: SavedChat, cwd: string, model: ChatModel, onEvent?: TerminalNotify, onClose?: () => void) {
+  private requireCurrentDirectory(chat: SavedChat, expected: ProjectDirectory) {
+    const current = this.inferenceDirectory(chat);
+    requireThat(current.path === expected.path && current.identity === expected.identity,
+      'PROJECT_DIRECTORY_CHANGED', '工作目录已更换，请重新发起本轮或终端接续。', 409);
+  }
+
+  private async inferenceConnection(chat: SavedChat, directory: ProjectDirectory, model: ChatModel, onEvent?: TerminalNotify, onClose?: () => void) {
+    const cwd = directory.path;
     let connection = this.connect(undefined, undefined, cwd);
     try {
       await connection.initialize(this.version);
@@ -610,6 +620,7 @@ export class AgentChat {
         } else {
           // Probe the installed permissions before deriving anything. An empty
           // ephemeral thread has no input, creates no recording and sends no turn.
+          this.requireCurrentDirectory(chat, directory);
           const stock = !chat.threadId || chat.derivedReadOnly
             ? await connection.call('thread/start', { cwd, model, ephemeral: true }).catch(() => null) : null;
           const stockReadOnly = z.object({ cwd: z.literal(cwd), model: z.literal(model), runtimeWorkspaceRoots: z.tuple([z.literal(cwd)]),
@@ -645,8 +656,9 @@ export class AgentChat {
     }
   }
 
-  private summary({ id, threadId, model, projectId, nativeCwd, external }: SavedChat) {
-    return { id, threadId, model, ...(projectId ? { projectId, nativeCwd } : {}), ...(external ? { external, nativeCwd } : {}) };
+  private summary({ id, threadId, model, projectId, nativeCwd, lastExecutionCwd, external }: SavedChat) {
+    return { id, threadId, model, ...(projectId ? { projectId } : {}), ...(external ? { external } : {}),
+      ...(projectId || external ? { nativeCwd: lastExecutionCwd ?? nativeCwd } : {}) };
   }
 
   private detail(chat: SavedChat, messages: Message[], busy: boolean, model = chat.model, rejection?: string) {
@@ -770,7 +782,7 @@ export class AgentChat {
     requireThat(actual.path === bound.path && actual.identity === bound.identity &&
       (!chat.external || chat.directoryIdentity === actual.identity), 'CODEX_CWD_MISMATCH', '工作目录不匹配，对话仍在无项目列表。', 409);
     const lease = this.terminals.get(id);
-    requireThat(!this.running.has(id) && (!lease || lease.state === 'offered'), 'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
+    requireThat(!this.running.has(id) && (!lease || lease.state === 'offered' || lease.state === 'expired'), 'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
     const assigned = { ...chat, projectId, nativeCwd: metadata.cwd };
     this.replaceEntry(chat, assigned);
     if (lease) { this.terminals.delete(id); await lease.close(); }
@@ -780,7 +792,7 @@ export class AgentChat {
   async remove(id: string, projectId?: string) {
     const chat = this.find(id, projectId);
     const lease = this.terminals.get(id);
-    requireThat(!this.running.has(id) && (!lease || lease.state === 'offered'), 'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
+    requireThat(!this.running.has(id) && (!lease || lease.state === 'offered' || lease.state === 'expired'), 'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
     this.replaceEntry(chat, chat.threadId ? { ...chat, removed: true } : undefined);
     this.errors.delete(id);
     if (lease) { this.terminals.delete(id); await lease.close(); }
@@ -807,8 +819,15 @@ export class AgentChat {
     const current = digest(bytes);
     if (chat.external && targetModel) {
       if ((chat.unverifiedResult || chat.rejectedModelTurnId) && current !== chat.checkpoint) throw blockedHistory();
-      requireThat(chat.nativeCwd && history.cwd && inspectProjectDirectory(history.cwd).identity === chat.directoryIdentity &&
-        this.host?.allowSyntheticHistory?.({ threadId: history.id, cwd: chat.nativeCwd, model: targetModel, sha256: current }),
+      const source = chat.nativeCwd;
+      const directory = this.inferenceDirectory(chat);
+      // Assignment already checked the source identity. Its old pathname may have disappeared in Finder.
+      const matchesSource = chat.projectId
+        ? history.cwd === source || history.cwd === chat.lastExecutionCwd
+        : history.cwd && inspectProjectDirectory(history.cwd).identity === chat.directoryIdentity;
+      const approved = (cwd: string) => this.host?.allowSyntheticHistory?.({ threadId: history.id, cwd, model: targetModel, sha256: current });
+      requireThat(source && history.cwd && chat.directoryIdentity && matchesSource &&
+        [...new Set(chat.projectId ? [source, history.cwd, directory.path] : [source])].every(approved),
         'CODEX_HISTORY_UNVERIFIED', '所选外部会话的历史尚未获准发送。可在见岔回看，或在独立终端继续。', 403);
       return { size: bytes.length, checkpoint: current };
     }
@@ -933,12 +952,14 @@ export class AgentChat {
 
   async terminal(id: string, projectId?: string) {
     const chat = this.find(id, projectId);
-    this.inferenceCwd(chat);
+    const directory = this.inferenceDirectory(chat);
     const threadId = chat.threadId;
     const expected = chatModelName.safeParse(chat.model).data ?? codexChatModel;
     requireThat(threadId && chat.checkpoint, 'CODEX_HISTORY_UNVERIFIED', '请先在见岔完成可核验的首轮对话。', 403);
     const old = this.terminals.get(id);
-    requireThat(!this.running.has(id) && (!old || old.state === 'offered'),
+    const stale = old?.state === 'idle' && old.directory &&
+      (old.directory.path !== directory.path || old.directory.identity !== directory.identity);
+    requireThat(!this.running.has(id) && (!old || old.state === 'offered' || old.state === 'expired' || stale),
       'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
     const owner = Symbol(id);
     let closed = false;
@@ -984,12 +1005,14 @@ export class AgentChat {
             'CODEX_TURN_ACTIVE', '当前会话已被占用。', 409);
           lease.state = 'resuming';
           try {
-            const cwd = this.inferenceCwd(chat);
-            const connection = preparing = await this.inferenceConnection(chat, cwd, expected);
+            const directory = this.inferenceDirectory(chat);
+            const cwd = directory.path;
+            const connection = preparing = await this.inferenceConnection(chat, directory, expected);
             requireThat(!closed && this.terminals.get(id) === lease, 'CODEX_TERMINAL_EXPIRED', '终端接续已结束。', 409);
             requireThat(await connection.loggedIn(), 'CODEX_LOGIN_REQUIRED', loginMessage, 401);
             requireThat(await connection.chatModel(expected), 'CODEX_MODEL_UNAVAILABLE', modelUnavailableMessage, 503);
             await this.verifiedHistory(connection, chat, threadId, false, undefined, expected);
+            this.requireCurrentDirectory(chat, directory);
             beforeResume = chat.checkpoint;
             const result = await connection.call('thread/resume', { threadId, cwd, model: expected,
               ...(connection.derivedProfile ? { permissions: connection.derivedProfile } : {}) });
@@ -999,9 +1022,14 @@ export class AgentChat {
               'CODEX_THREAD_UNAVAILABLE', '无法核验终端接续的原生会话和模型。', 503);
             if (chat.projectId || chat.external || opened.data.cwd !== undefined) {
               requireThat(opened.data.cwd === cwd || (!chat.projectId && opened.data.cwd === realpathSync(cwd)), 'CODEX_CWD_MISMATCH', 'Codex 回报的工作目录与项目不符。', 503);
-              if (chat.projectId) { chat.nativeCwd = opened.data.cwd; this.save(); }
+              if (chat.projectId) {
+                if (chat.external) chat.lastExecutionCwd = cwd;
+                else chat.nativeCwd = cwd;
+                this.save();
+              }
             }
             resumedHistory = opened.data.thread;
+            lease.directory = directory;
             prepared = { connection, permissions: opened.data, openSettings: rolloutOpenSettings(result, cwd, expected, connection.recordedScope()) };
             lease.state = 'idle';
             return terminalHistory(result, 'thread/resume', chat.rejectedModelTurnId);
@@ -1015,14 +1043,15 @@ export class AgentChat {
           }
         },
         turn: async (text, clientUserMessageId, settings, notify, signal) => {
-          requireThat(!closed && lease.state === 'idle' && this.terminals.get(id) === lease,
+          requireThat(lease.state !== 'expired', 'CODEX_TERMINAL_DIRECTORY_CHANGED', '工作目录已更换或不可用，请在工作台重新生成终端接续命令。', 409);
+          requireThat(!closed && lease.state === 'idle' && lease.directory && this.terminals.get(id) === lease,
             'CODEX_TERMINAL_EXPIRED', '终端接续已结束。', 409);
           let startedTurn: Turn | undefined;
           const native = prepared;
           if (native) requireTerminalPermissions(settings, native.permissions);
           prepared = undefined;
           try {
-            await this.send(id, text, projectId, { owner, prepared: native, clientUserMessageId, settings, notify, signal,
+            await this.send(id, text, projectId, { owner, directory: lease.directory, prepared: native, clientUserMessageId, settings, notify, signal,
               started(connection, turn) {
                 driving = { connection, turnId: turn.id };
                 startedTurn = turn;
@@ -1030,6 +1059,11 @@ export class AgentChat {
             }, expected);
           } catch (error) {
             if (native && resumedHistory) this.settleResume(chat, resumedHistory, beforeResume, native.openSettings);
+            if (error instanceof DomainError && ['PROJECT_DIRECTORY_CHANGED', 'PROJECT_DIRECTORY_UNAVAILABLE',
+                'PROJECT_DIRECTORY_REQUIRED', 'CODEX_PROJECT_CONTEXT_BLOCKED'].includes(error.code)) {
+              lease.state = 'expired';
+              throw new DomainError('CODEX_TERMINAL_DIRECTORY_CHANGED', '工作目录已更换或不可用，请在工作台重新生成终端接续命令。', 409);
+            }
             throw error;
           }
           return { turn: startedTurn };
@@ -1056,7 +1090,8 @@ export class AgentChat {
 
   async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false) {
     const chat = this.find(id, projectId);
-    const cwd = this.inferenceCwd(chat);
+    const directory = terminal?.directory ?? this.inferenceDirectory(chat);
+    const cwd = directory.path;
     const expected = selectedModel ?? chatModelName.safeParse(chat.model).data ?? codexChatModel;
     const lease = this.terminals.get(id);
     requireThat(!this.running.has(id), 'CODEX_TURN_ACTIVE', '请等待当前回合结束。', 409);
@@ -1082,7 +1117,7 @@ export class AgentChat {
       rerouteDeadline = setTimeout(beginFinish, rerouteGraceMs);
     };
     try {
-      if (!terminal && lease && (lease.state === 'idle' || selectedModel && selectedModel !== chat.model)) await lease.close();
+      if (!terminal && lease && (lease.state === 'idle' || lease.state === 'expired' || selectedModel && selectedModel !== chat.model)) await lease.close();
       const onEvent = (method: string, params: unknown) => {
         active.controls?.observe(method, params);
         if (method === 'model/rerouted') {
@@ -1159,11 +1194,12 @@ export class AgentChat {
           }
         }
       };
-      if (terminal?.prepared) {
-        connection = terminal.prepared.connection;
+      connection = terminal?.prepared?.connection;
+      if (terminal) this.requireCurrentDirectory(chat, directory);
+      if (connection) {
         connection.observe(onEvent, beginFinish);
       } else {
-        connection = await this.inferenceConnection(chat, cwd, expected, onEvent, beginFinish);
+        connection = await this.inferenceConnection(chat, directory, expected, onEvent, beginFinish);
       }
       requireThat(await connection.loggedIn(), 'CODEX_LOGIN_REQUIRED', loginMessage, 401);
       const model = await connection.chatModel(expected);
@@ -1189,6 +1225,7 @@ export class AgentChat {
       }
       if (!terminal?.prepared) {
         const checkpoint = chat.checkpoint;
+        this.requireCurrentDirectory(chat, directory);
         const result = await connection.call(previous ? 'thread/resume' : 'thread/start', {
           ...(previous ? { threadId: previous, excludeTurns: true } : {}),
           cwd, model: expected, ...(connection.derivedProfile ? { permissions: connection.derivedProfile } : {}),
@@ -1207,7 +1244,10 @@ export class AgentChat {
         if (!chat.projectId && (opened.data.cwd === this.cwd || opened.data.cwd === realpathSync(this.cwd))) confirmedPrivateCwd = this.cwd;
         if (chat.projectId || chat.external || opened.data.cwd !== undefined) {
           requireThat(opened.data.cwd === cwd || (!chat.projectId && opened.data.cwd === realpathSync(cwd)), 'CODEX_CWD_MISMATCH', 'Codex 回报的工作目录与项目不符。', 503);
-          if (chat.projectId) chat.nativeCwd = opened.data.cwd;
+          if (chat.projectId) {
+            if (chat.external) chat.lastExecutionCwd = cwd;
+            else chat.nativeCwd = cwd;
+          }
         }
         active.openSettings = rolloutOpenSettings(result, cwd, expected, connection.recordedScope());
         if (terminal) {
@@ -1240,6 +1280,7 @@ export class AgentChat {
           turnId => native.call('turn/interrupt', { threadId, turnId }), confirmedPrivateCwd, !!native.requiredProfile);
         native.onRequest = request => active.controls!.request(request);
       }
+      this.requireCurrentDirectory(chat, directory);
       const response = await connection.call('turn/start', { threadId: chat.threadId, model: expected,
         ...(plan ? { collaborationMode: { mode: 'plan', settings: { model: expected, reasoning_effort: null, developer_instructions: null } } } : {}),
         ...(terminal?.clientUserMessageId ? { clientUserMessageId: terminal.clientUserMessageId } : {}),

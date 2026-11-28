@@ -20,9 +20,13 @@ import { bodyText } from './body-text.js';
 import { SearchConditionsSchema, type SearchStateView } from './search-contracts.js';
 import type { OrganizeOrigin } from './organize-contracts.js';
 const Id = z.string().min(1).max(160);
+const DirectoryPath = z.string().min(1).max(4096);
+const DirectoryBinding = z.strictObject({ path: DirectoryPath, identity: Id });
+export type ProjectDirectory = z.infer<typeof DirectoryBinding>;
+export type ProjectDirectoryStatus = { binding: ProjectDirectory | null; state: 'available' | 'missing' | 'unbound' };
 const WorkspaceDirectorySelection = z.discriminatedUnion('mode', [
   z.object({ mode: z.literal('default') }).strict(),
-  z.object({ mode: z.literal('existing'), path: z.string().min(1).max(4096) }).strict(),
+  z.object({ mode: z.literal('existing'), path: DirectoryPath }).strict(),
 ]);
 export type WorkspaceDirectorySelection = z.infer<typeof WorkspaceDirectorySelection>;
 const Name = z.string().trim().min(1).max(240);
@@ -184,6 +188,10 @@ export const MappingCommand = z.discriminatedUnion('type', [
       payload: z.object({ id: Id, x: z.number().finite(), y: z.number().finite() }).strict(),
     })
     .strict(),
+  z.strictObject({
+    commandId: Id, projectId: Id, type: z.literal('project.directory.bind'),
+    expected: DirectoryBinding.nullable(), payload: z.strictObject({ path: DirectoryPath }),
+  }),
   z
     .object({
       ...Envelope,

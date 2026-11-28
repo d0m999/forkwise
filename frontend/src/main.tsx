@@ -9,6 +9,7 @@ import { nextPaste, pasteTranslation, type PasteSequence } from "./canvas-snapsh
 import { SnapshotMenu } from "./snapshot-menu";
 import { ExportMenu } from "./export-menu";
 import { ImportPackage, importDialogOpen } from "./import-package";
+import { ProjectDirectoryControl } from "./project-directory-control";
 import { WorkspaceGuide } from "./workspace-guide";
 import { NewProject, type CreateProject } from "./new-project";
 import { WorkspacePortal } from "./workspace-portal";
@@ -3276,6 +3277,7 @@ function Workspace() {
             重命名
           </button>
         )}
+        {state && <ProjectDirectoryControl key={state.project.id} projectId={state.project.id} disabled={busy || historyBlocked} />}
         {state && <ExportMenu project={state.project} disabled={exportBlocked} report={setExportStatus} image={async () => {
           const snapshot = state;
           const root = document.querySelector<HTMLElement>('.canvas .react-flow');

@@ -3,10 +3,10 @@ import { constants, accessSync, mkdirSync, realpathSync, statSync } from 'node:f
 import { basename, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import type Database from 'better-sqlite3';
-import type { WorkspaceDirectorySelection } from './contracts.js';
+import type { ProjectDirectory, WorkspaceDirectorySelection } from './contracts.js';
 import { DomainError, requireThat } from '../domain/errors.js';
 
-export interface ProjectDirectory { path: string; identity: string }
+export type { ProjectDirectory } from './contracts.js';
 
 export function inspectProjectDirectory(path: string): ProjectDirectory {
   try {
@@ -24,28 +24,36 @@ export function bindProjectDirectory(db: Database.Database, parent: string | und
   { name, workspaceDirectory }: { name: string; workspaceDirectory?: WorkspaceDirectorySelection | undefined }) {
   if (!parent && !workspaceDirectory) return; // Legacy mapping-only host.
   requireThat(parent && workspaceDirectory, 'PROJECT_DIRECTORY_REQUIRED', '创建项目时请选择工作目录。', 400);
-  const conflict = () => new DomainError('PROJECT_DIRECTORY_CONFLICT', '该工作目录已绑定其他项目，请选择另一文件夹。', 409);
   let path: string;
   if (workspaceDirectory.mode === 'existing') {
     path = workspaceDirectory.path;
-    requireThat(isAbsolute(path), 'INVALID_PROJECT_DIRECTORY', '请选择本机的绝对目录。', 400);
   } else {
     requireThat(name !== '.' && name !== '..' && basename(name) === name && !name.includes('\0'),
       'INVALID_PROJECT_DIRECTORY', '项目名不能用作文件夹名，请更改名称或选择已有文件夹。', 400);
     try {
       mkdirSync(parent, { recursive: true, mode: 0o700 });
       path = join(realpathSync.native(parent), name);
-      if (db.prepare('SELECT 1 FROM mapping_project_directories WHERE path=?').get(path)) throw conflict();
+      if (db.prepare('SELECT 1 FROM mapping_project_directories WHERE path=?').get(path)) throw directoryConflict();
       mkdirSync(path, { recursive: true, mode: 0o700 });
     } catch (error) {
       if (error instanceof DomainError) throw error;
       throw new DomainError('PROJECT_DIRECTORY_UNAVAILABLE', '无法创建默认工作目录，请检查权限或另选文件夹。', 409);
     }
   }
+  setProjectDirectory(db, projectId, path);
+}
+
+function directoryConflict() {
+  return new DomainError('PROJECT_DIRECTORY_CONFLICT', '该工作目录已绑定其他项目，请选择另一文件夹。', 409);
+}
+
+export function setProjectDirectory(db: Database.Database, projectId: string, path: string) {
+  requireThat(isAbsolute(path), 'INVALID_PROJECT_DIRECTORY', '请选择本机的绝对目录。', 400);
   const actual = inspectProjectDirectory(path);
-  if (db.prepare('SELECT 1 FROM mapping_project_directories WHERE path=? OR identity=?').get(actual.path, actual.identity))
-    throw conflict();
-  db.prepare('INSERT INTO mapping_project_directories(project_id,path,identity) VALUES(?,?,?)')
+  if (db.prepare('SELECT 1 FROM mapping_project_directories WHERE project_id<>? AND (path=? OR identity=?)').get(projectId, actual.path, actual.identity))
+    throw directoryConflict();
+  db.prepare(`INSERT INTO mapping_project_directories(project_id,path,identity) VALUES(?,?,?)
+    ON CONFLICT(project_id) DO UPDATE SET path=excluded.path, identity=excluded.identity`)
     .run(projectId, actual.path, actual.identity);
 }
 

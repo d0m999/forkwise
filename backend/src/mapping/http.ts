@@ -131,10 +131,12 @@ export function createWorkspaceApp(
   app.post('/api/mapping/project-directory/choose', async c => {
     const actor = c.get('principal');
     mapping.access.human(actor);
-    mapping.access.project(actor, '*');
-    z.object({}).strict().parse(await c.req.json());
+    const { projectId } = z.strictObject({ projectId: z.string().min(1).max(160).optional() }).parse(await c.req.json());
+    mapping.access.project(actor, projectId ?? '*');
+    if (projectId) mapping.projectDirectory(projectId);
     return c.json({ path: await chooseProjectDirectory(shutdown) });
   });
+  app.get('/api/mapping/projects/:id/directory', c => c.json(mapping.projectDirectoryStatus(c.get('principal'), c.req.param('id'))));
   if (chat) {
     app.use('/api/agent-chat/*', async (c, next) => {
       const actor = c.get('principal');

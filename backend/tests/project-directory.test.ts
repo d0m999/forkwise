@@ -104,3 +104,73 @@ it('旧工作台备份缺少目录表时可恢复，其他结构差异仍拒绝'
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it('目录换绑按项目和本人授权，重放旧回执保留最新绑定和原画布历史', async () => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'forkwise-rebind-'));
+  const database = join(root, 'workspace');
+  const parent = join(root, 'projects');
+  const legacy = openMapping(database);
+  const ownerToken = legacy.access.issue('human', ['*']);
+  const actor = legacy.access.authenticate(ownerToken);
+  const projectId = 'research';
+  legacy.execute({ projectId, type: 'project.create', commandId: 'old', expected: null, payload: { name: '旧研究' } }, actor);
+  legacy.close();
+  let mapping = openMapping(database, { defaultProjectParent: parent });
+  try {
+    const origin = 'http://127.0.0.1:4321';
+    const app = createWorkspaceApp(mapping, origin, () => new Response(''));
+    const token = mapping.access.issue('human', [projectId]);
+    const otherToken = mapping.access.issue('human', ['other']);
+    const agent = mapping.access.issue('agent', [projectId], 60000, undefined, [projectId]);
+    const request = (path: string, auth: string, body?: object) => app.request(origin + '/api/mapping/' + path, {
+      method: body ? 'POST' : 'GET', headers: { Origin: origin, Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json' },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const status = 'projects/' + projectId + '/directory';
+    expect(await (await request(status, token)).json()).toEqual({ binding: null, state: 'unbound' });
+    for (const unauthorized of [agent, otherToken]) {
+      expect((await request(status, unauthorized)).status).toBe(403);
+      expect((await request('project-directory/choose', unauthorized, { projectId })).status).toBe(403);
+    }
+    const pathA = join(root, 'A'), pathB = join(root, 'B'), pathC = join(root, 'C');
+    for (const path of [pathA, pathB, pathC]) mkdirSync(path);
+    mapping.execute({ projectId: 'other', commandId: 'other', type: 'project.create', expected: null,
+      payload: { name: '另一项目', workspaceDirectory: { mode: 'existing', path: pathB } } }, actor);
+    const command = { projectId, type: 'project.directory.bind', commandId: 'first', expected: null, payload: { path: pathA } };
+    const history = mapping.read({ type: 'history', projectId }, actor);
+    for (const denied of [agent, otherToken]) expect((await request('execute', denied, command)).status).toBe(403);
+    const first = await request('execute', token, command);
+    expect(first.status).toBe(200);
+    const oldReceipt = await first.json();
+    const original = mapping.projectDirectory(projectId)!;
+    const moved = join(root, 'A moved');
+    renameSync(pathA, moved);
+    expect(await (await request(status, token)).json()).toEqual({ binding: original, state: 'missing' });
+    mkdirSync(pathA);
+    expect(mapping.projectDirectoryStatus(actor, projectId).state).toBe('missing');
+    const bind = (path: string, commandId: string, expected = original) =>
+      ({ ...command, commandId, expected, payload: { path } });
+    const aliasB = join(root, 'aliasB');
+    symlinkSync(pathB, aliasB);
+    for (const path of [aliasB, join(root, 'absent'), 'relative']) {
+      expect((await request('execute', token, bind(path, path))).status).toBe(path === 'relative' ? 400 : 409);
+      expect(mapping.projectDirectory(projectId)).toEqual(original);
+    }
+    const selectMoved = bind(moved, 'select-moved');
+    const movedResponse = await request('execute', token, selectMoved);
+    expect(movedResponse.status).toBe(200);
+    const movedReceipt = await movedResponse.json();
+    expect(mapping.projectDirectoryStatus(actor, projectId)).toEqual({ binding: { path: moved, identity: original.identity }, state: 'available' });
+    expect(await (await request('execute', token, bind(pathC, 'stale'))).json()).toMatchObject({ code: 'VERSION_CONFLICT' });
+    expect((await request('execute', token, bind(pathC, 'select-c', mapping.projectDirectory(projectId)!))).status).toBe(200);
+    expect(await (await request('execute', token, selectMoved)).json()).toEqual(movedReceipt);
+    expect(await (await request('execute', token, command)).json()).toEqual(oldReceipt);
+    expect(mapping.read({ type: 'history', projectId }, actor)).toEqual(history);
+    mapping.close();
+    mapping = openMapping(database, { defaultProjectParent: parent });
+    expect(mapping.projectDirectoryStatus(actor, projectId)).toMatchObject({ binding: { path: pathC }, state: 'available' });
+  } finally {
+    mapping.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

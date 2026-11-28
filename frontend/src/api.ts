@@ -10,6 +10,7 @@ import type {
   Project,
   Receipt,
   ProjectHistory,
+  ProjectDirectoryStatus,
 } from "../../backend/src/mapping/contracts";
 import {
   readCompactMap,
@@ -66,7 +67,8 @@ function organizePath(projectId: string) {
   return `/projects/${encodeURIComponent(projectId)}/organize`;
 }
 export const api = {
-  chooseProjectDirectory: () => request<{ path: string | null }>("/project-directory/choose", {}),
+  chooseProjectDirectory: (projectId?: string) => request<{ path: string | null }>("/project-directory/choose", { projectId }),
+  projectDirectory: (projectId: string) => request<ProjectDirectoryStatus>(`/projects/${encodeURIComponent(projectId)}/directory`),
   organizeStatus: (projectId: string) => request<{ model: string | null }>(`${organizePath(projectId)}/status`),
   organizeList: (projectId: string, cardId?: string) => request<OrganizeSummary[]>(cardId
     ? `/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(cardId)}/organize/tasks`

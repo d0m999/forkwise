@@ -127,6 +127,8 @@ export async function openTerminalSocket(
                   error.code === 'CODEX_TERMINAL_THREAD' || error.code === 'CODEX_TERMINAL_RESUME_REQUIRED' ||
                   (error.code === 'CODEX_MODEL_MISMATCH' && error.status === 400))) {
                 fail(id, -32602, error.message);
+              } else if (error instanceof DomainError && error.code === 'CODEX_TERMINAL_DIRECTORY_CHANGED') {
+                fail(id, -32000, error.message);
               } else {
                 fail(id, -32000, '见岔无法处理此终端请求。');
               }

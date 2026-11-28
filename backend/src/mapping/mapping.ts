@@ -1,5 +1,5 @@
 import { initialChatLayout, type ChatLayout, type ChatLayoutPatch } from './chat-layout.js';
-import { bindProjectDirectory, type ProjectDirectory } from './project-directory.js';
+import { bindProjectDirectory, inspectProjectDirectory, setProjectDirectory, type ProjectDirectory } from './project-directory.js';
 import { resizeFrame } from './frame-resize.js';
 import { updateFrameParents, validateSpatial } from './frame-membership.js';
 import { planContainerConnectorRemoval, applyContainerConnectorRemoval } from './container-connector-lifecycle.js';
@@ -77,6 +77,7 @@ import {
   type Project,
   type ProjectState,
   type ReadQuery,
+  type ProjectDirectoryStatus,
   type VersionQuery,
   type Receipt,
   type Tag,
@@ -122,6 +123,21 @@ export class Mapping {
     this.project(projectId);
     return this.db.prepare('SELECT path, identity FROM mapping_project_directories WHERE project_id=?')
       .get(projectId) as ProjectDirectory | undefined ?? null;
+  }
+
+  projectDirectoryStatus(actor: Principal, projectId: string): ProjectDirectoryStatus {
+    this.access.validate(actor);
+    this.access.human(actor);
+    this.access.project(actor, projectId);
+    const binding = this.projectDirectory(projectId);
+    if (!binding) return { binding, state: 'unbound' };
+    try {
+      const actual = inspectProjectDirectory(binding.path);
+      if (actual.path === binding.path && actual.identity === binding.identity) return { binding, state: 'available' };
+    } catch (error) {
+      if (!(error instanceof DomainError) || error.code !== 'PROJECT_DIRECTORY_UNAVAILABLE') throw error;
+    }
+    return { binding, state: 'missing' };
   }
 
   boundDirectoryPaths(): string[] {
@@ -335,6 +351,7 @@ export class Mapping {
         else
           this.access.mappingWrite(actor, command.projectId, capabilities);
         if (
+          command.type === 'project.directory.bind' ||
           command.type === 'project.create' ||
           command.type === 'project.import' ||
           command.type === 'organize.add' ||
@@ -407,6 +424,17 @@ export class Mapping {
           const searchState = { ...saveSearchState(this.db, { ...command, expected }), projectRevision: project.revision, tags: readTags(this.db, project.id) };
           const receipt: Receipt = { commandId: command.commandId, projectId: project.id, revision: project.revision, changedIds: [], searchState };
           this.db.prepare('INSERT INTO mapping_receipts VALUES(?,?,?,?,?)').run(project.id, command.commandId, actor.actor.id, request, JSON.stringify(receipt));
+          return receipt;
+        }
+        if (command.type === 'project.directory.bind') {
+          requireThat(this.options.defaultProjectParent, 'DIRECTORY_PICKER_UNAVAILABLE', '请使用 Mac 工作台更换工作文件夹。', 503);
+          const binding = this.projectDirectory(command.projectId);
+          requireThat(binding?.path === command.expected?.path && binding?.identity === command.expected?.identity,
+            'VERSION_CONFLICT', '工作目录已变更，请重新选择。', 409);
+          setProjectDirectory(this.db, command.projectId, command.payload.path);
+          const receipt: Receipt = { commandId: command.commandId, projectId: command.projectId,
+            revision: this.project(command.projectId).revision, changedIds: [] };
+          this.db.prepare('INSERT INTO mapping_receipts VALUES(?,?,?,?,?)').run(command.projectId, command.commandId, actor.actor.id, request, JSON.stringify(receipt));
           return receipt;
         }
         if (command.type === 'asset.save') {
