@@ -49,6 +49,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   restrictReopenedTerminal?: boolean;
   failModelAfterResume?: boolean;
   holdTurn?: boolean;
+  preview?: boolean;
   abortBeforeMessage?: 'native' | 'unknownMcpAttribution';
   holdResume?: boolean;
   holdStartResponse?: boolean;
@@ -103,7 +104,7 @@ assert.equal(process.env.OPENAI_API_KEY, undefined);
 const accountPath = join(process.env.CODEX_HOME, 'native-account.json');
 
 const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), reportedCwd = process.cwd(), nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, omitRecordedTurn,
-  terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, abortBeforeMessage,
+  terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, preview, abortBeforeMessage,
   holdResume, holdStartResponse, holdPreflight, holdHistoryRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, invalidPrompt,
   rolloutMessages, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
@@ -209,9 +210,13 @@ for await (const line of createInterface({input: process.stdin})) {
         writeFileSync(join(recordsDirectory, params.threadId + '.json'), JSON.stringify(updated));
       }
     }
-    respond({thread});
+    respond({thread: params.includeTurns === false ? { ...thread, turns: [] } : thread});
   } else if (method === 'thread/turns/list') {
-    respond({ data: load(params.threadId).turns, nextCursor: null });
+    const { turns } = load(params.threadId);
+    if (params.itemsView === 'notLoaded') {
+      assert.deepEqual(params, { threadId: params.threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
+      respond({ data: turns.slice(-1).map(({ id, status }) => ({ id, status, items: [] })), nextCursor: null });
+    } else respond({ data: turns, nextCursor: null });
   } else if (method === 'thread/items/list') {
     const turns = load(params.threadId).turns.filter(turn => !params.turnId || turn.id === params.turnId);
     respond({ data: turns.flatMap(turn => turn.items.map(item => ({ ...item, turnId: turn.id }))), nextCursor: null });
@@ -237,7 +242,7 @@ for await (const line of createInterface({input: process.stdin})) {
       {id: randomUUID(), type: 'userMessage', content: params.input},
       {id: itemId, type: 'agentMessage', text: answer}
     ]};
-    const delta = {method: 'item/agentMessage/delta', params: {threadId, itemId, delta: answer}};
+    const delta = {method: 'item/agentMessage/delta', params: {threadId, turnId, itemId, delta: answer}};
     const saveTurn = () => {
       if (!omitRecordedTurn) turns.push({ ...turn, status: recordedTurnStatus ?? turn.status });
       else if (existsSync(path)) return;
@@ -351,6 +356,15 @@ for await (const line of createInterface({input: process.stdin})) {
       verifyingResult = !!completedModel;
       print({method: 'turn/completed', params: {threadId, turn}});
     };
+    if (preview) {
+      // An in-flight thread/read contains the user item. The assistant item is announced on this writer.
+      writeFileSync(path, JSON.stringify({ id: threadId, path: path + 'l', model, status: { type: 'active' },
+        turns: [...turns, { id: turnId, status: 'inProgress', items: [turn.items[0]] }] }));
+      print({ method: 'item/started', params: { threadId, turnId, item: { type: 'agentMessage', id: itemId } } });
+      for (const wrong of [{ threadId: randomUUID() }, { turnId: randomUUID() }, { itemId: randomUUID() }])
+        print({ ...delta, params: { ...delta.params, ...wrong, delta: '其他来源' } });
+      print({ ...delta, params: { ...delta.params, delta: '正在生成的合成片段' } });
+    }
     if (startReplyAfterReroute) {
       reroutedTurn = {threadId, turn};
       saveTurn();
@@ -1448,6 +1462,51 @@ it('回合被原生 Codex 改派到其他模型时中断，隐藏该回合并保
   await expect(reopened.send(id, '改派后继续的合成问题')).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
 });
 
+it('预览只接收原生当前 thread、turn、item 的内容，晚到改派立即撤回', async () => {
+  const chat = chats = new AgentChat(directory, 'test');
+  setFixtureModels(availableModels, { preview: true, reroutedModel: nativeDefaultModel, interruptOutcome: 'interrupted' });
+  const { id } = chat.create();
+  await chat.send(id, '合成预览问题');
+  const live = await chat.get(id);
+  expect(live.busy).toBe(true);
+  expect(live.messages.filter(message => message.preview).map(message => message.text)).toEqual(['正在生成的合成片段']);
+  writeFileSync(rerouteSignal, '');
+  await expect.poll(() => readFileSync(nativeRequests, 'utf8')).toContain('turn/interrupt');
+  try {
+    const rejected = await chat.get(id);
+    expect(rejected).toMatchObject({ busy: true, messages: [], error: expect.stringContaining('已隐藏本轮内容') });
+    expect(rejected.receivedCharacters).toBeUndefined();
+  } finally { writeFileSync(resultSignal, ''); }
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  expect((await chat.get(id)).messages).toEqual([]);
+});
+
+it('在途回读确认本轮异模，即便随后恢复原模型且没有改派通知也一直隐藏', async () => {
+  const chat = chats = new AgentChat(directory, 'test');
+  setFixtureModels(availableModels, { preview: true, holdTurn: true });
+  const { id } = chat.create();
+  const first = await chat.send(id, '异模回读测试');
+  const path = join(directory, 'no-project', first.threadId + '.json');
+  const original = JSON.parse(readFileSync(path, 'utf8'));
+  expect((await chat.get(id)).messages.at(-1)?.preview).toBe(true);
+  for (const uncertain of [{ ...original, model: null }, { ...original, model: nativeDefaultModel, turns: [] }]) {
+    writeFileSync(path, JSON.stringify(uncertain));
+    expect((await chat.get(id)).messages.some(item => item.preview)).toBe(false);
+  }
+  expect(readFileSync(nativeRequests, 'utf8')).not.toContain('turn/interrupt');
+  writeFileSync(path, JSON.stringify({ ...original, model: nativeDefaultModel }));
+  expect(await chat.get(id)).toMatchObject({ messages: [], error: expect.stringContaining('已隐藏本轮内容') });
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  const restored = JSON.parse(readFileSync(path, 'utf8'));
+  expect(restored.model).toBe(model);
+  expect(readFileSync(nativeRequests, 'utf8').split('\n').filter(method => method === 'turn/interrupt')).toHaveLength(1);
+  expect((await chat.get(id)).messages).toEqual([]);
+  await chat.close();
+  const reopened = chats = new AgentChat(directory, 'test');
+  expect(await reopened.get(id)).toMatchObject({ messages: [], error: expect.stringContaining('已隐藏本轮内容') });
+  await expect(reopened.send(id, '不能继续')).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
+});
+
 it.each([
   { interruptOutcome: 'interrupted', expected: 'Codex 已中断本轮。' },
   { interruptOutcome: 'completed', expected: 'Codex 已完成本轮。' },
@@ -2104,6 +2163,52 @@ it('在当前连接处理 ID 为零的原生请求，按本轮模型继续同一
   expect(await (await post(`/${id}/turns`, { text: '继续合成输入', model })).json()).toMatchObject({ threadId: first.threadId, model });
   await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
   expect((await post(`/${id}/turns`, { text: '错误模型', model: 'unknown' })).status).toBe(400);
+});
+
+it('项目内列表只标记原会话的未决审批，轮询不启动原生进程或泄露请求', async () => {
+  mapping!.close();
+  mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });
+  const token = mapping.access.issue('human', ['*']);
+  const owner = mapping.access.authenticate(token);
+  const projectId = 'synthetic-research';
+  mapping.execute({ type: 'project.create', commandId: 'create', projectId, expected: null,
+    payload: { name: projectId, workspaceDirectory: { mode: 'default' } } }, owner);
+  const binding = mapping.projectDirectory(projectId)!;
+  const chat = chats = new AgentChat(directory, 'test', {
+    projectDirectory: id => mapping!.projectDirectory(id),
+    allowSyntheticDirectory: entry => entry.identity === binding.identity,
+  });
+  const app = createWorkspaceApp(mapping, origin, () => new Response(''), chat);
+  const headers = { Origin: origin, Authorization: 'Bearer ' + token };
+  const a = chat.create(projectId), b = chat.create(projectId);
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome, interactive: 'command' });
+  const first = await chat.send(a.id, '财报', projectId);
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome, interactive: 'input' });
+  const second = await chat.send(b.id, '估值', projectId);
+  const list = async () => {
+    const response = await app.request(endpoint + '/conversations?projectId=' + projectId, { headers });
+    expect(response.status).toBe(200);
+    const body = await response.json() as { conversations: (typeof a & { pendingApproval?: boolean })[] };
+    return body.conversations;
+  };
+  const before = readFileSync(nativeRequests, 'utf8');
+  const financials = first.request!, valuation = second.request!;
+  for (let i = 0; i < 2; i++) {
+    const summaries = await list();
+    expect(summaries.filter(row => row.pendingApproval).map(row => row.id)).toEqual([a.id]);
+    expect(JSON.stringify(summaries)).not.toContain(financials.token);
+    expect(JSON.stringify(summaries)).not.toContain('create synthetic marker');
+  }
+  expect(readFileSync(nativeRequests, 'utf8')).toBe(before);
+  expect(chat.list()).toEqual([]);
+  expect(() => chat.answer(b.id, financials.token, { decision: 'decline' }, projectId)).toThrow();
+  expect(() => chat.answer(a.id, financials.token, { decision: 'decline' }, 'other-project')).toThrow();
+  expect((await chat.get(a.id, projectId)).request?.token).toBe(financials.token);
+  chat.answer(a.id, financials.token, { decision: 'decline' }, projectId);
+  expect((await list()).some(row => row.pendingApproval)).toBe(false);
+  expect((await chat.get(b.id, projectId)).request?.token).toBe(valuation.token);
+  chat.answer(b.id, valuation.token, { answers: { which: 'A' } }, projectId);
+  for (const id of [a.id, b.id]) await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
 });
 
 it('工作台切换模型会撤回尚未连接的 Luna 终端命令', async () => {

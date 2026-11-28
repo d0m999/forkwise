@@ -4,14 +4,18 @@ import "./agent-chat.css";
 const luna = "gpt-6-luna";
 const terra = "gpt-6.1-terra";
 type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?: string[]; message?: string };
-type Conversation = { nativeCwd?: string; id: string; threadId: string | null; model: string | null };
-type Message = { id: string; role: "user" | "assistant" | "tool"; text: string };
+type Conversation = { pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null };
+type Message = { preview?: boolean; id: string; role: "user" | "assistant" | "tool"; text: string };
 type NativePrompt = { token: string } & (
   | { type: "command" | "file"; description: string; reason?: string; approvalAvailable: boolean; decisions?: string[] }
   | { type: "input"; questions: { id: string; header: string; question: string; isSecret?: boolean; isOther?: boolean;
       options?: { label: string; description: string }[] | null }[] }
 );
-type ConversationDetail = Conversation & { activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string };
+type ConversationDetail = Conversation & { receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string };
+
+class ChatRequestError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
+}
 
 async function chatRequest<T>(path: string, fallback: string, options: { body?: unknown; signal?: AbortSignal; projectId?: string | undefined } = {}): Promise<T> {
   let response: Response;
@@ -30,7 +34,7 @@ async function chatRequest<T>(path: string, fallback: string, options: { body?: 
     throw new Error(fallback);
   }
   const result = await response.json().catch(() => null);
-  if (!response.ok || !result) throw new Error(result?.message ?? fallback);
+  if (!response.ok || !result) throw new ChatRequestError(result?.message ?? fallback, response.status, result?.code);
   return result as T;
 }
 
@@ -171,6 +175,7 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
   const [detail, setDetail] = useState<ConversationDetail>();
   const [pending, setPending] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [statusError, setStatusError] = useState("");
   const [listError, setListError] = useState("");
   const [detailError, setDetailError] = useState("");
   const [actionError, setActionError] = useState("");
@@ -178,6 +183,13 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
   const current = detail?.id === selectedId ? detail : undefined;
   const draft = selectedId ? drafts[selectedId] ?? "" : "";
   const lastMessage = current?.messages.at(-1);
+  const shortIds = new Set<string>();
+  const duplicateShortIds = new Set<string>();
+  for (const conversation of conversations ?? []) {
+    const short = conversation.id.slice(-8);
+    if (shortIds.has(short)) duplicateShortIds.add(short);
+    shortIds.add(short);
+  }
   const availableModels = chatStatus?.availableModels ?? (chatStatus?.modelAvailable ? [luna] : []);
   const choice = current && modelChoices[current.id];
   const selectedModel = choice || (current?.model === terra ? terra : luna);
@@ -198,38 +210,55 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
   }, [open]);
 
   useEffect(() => {
-    if (!open || pending) return;
+    if (!open) return;
     const controller = new AbortController();
-    void (async () => {
-      try {
-        const status = await chatRequest<ChatStatus>("/status", "暂时无法检查 Codex 登录状态。", { signal: controller.signal, projectId });
+    void chatRequest<ChatStatus>("/status", "暂时无法检查 Codex 登录状态。", { signal: controller.signal, projectId })
+      .then(status => {
         if (controller.signal.aborted) return;
         setChatStatus(status);
-        if (status.loggedIn || projectId) {
-          const list = await chatRequest<{ conversations: Conversation[]; workspaceDirectory?: string | null }>("/conversations", "暂时无法读取对话列表。", { signal: controller.signal, projectId });
-          if (controller.signal.aborted) return;
-          setWorkspaceDirectory(list.workspaceDirectory);
-          setConversations(list.conversations);
-          setSelectedId(id => list.conversations.some(conversation => conversation.id === id) ? id : list.conversations[0]?.id);
-        }
+        setStatusError("");
+      })
+      .catch(error => { if (!controller.signal.aborted) setStatusError((error as Error).message); });
+    return () => controller.abort();
+  }, [open, refresh, projectId]);
+
+  const loggedIn = chatStatus?.loggedIn === true;
+  useEffect(() => {
+    if (!open || pending || (!loggedIn && !projectId)) return;
+    const controller = new AbortController();
+    let timeout: number | undefined;
+    async function readList() {
+      try {
+        const list = await chatRequest<{ conversations: Conversation[]; workspaceDirectory?: string | null }>(
+          "/conversations", "暂时无法读取对话列表。", { signal: controller.signal, projectId });
+        if (controller.signal.aborted) return;
+        setWorkspaceDirectory(list.workspaceDirectory);
+        setConversations(list.conversations);
+        setSelectedId(id => list.conversations.some(conversation => conversation.id === id) ? id : list.conversations[0]?.id);
         setListError("");
       } catch (error) {
         if (!controller.signal.aborted) setListError((error as Error).message);
       }
-    })();
-    return () => controller.abort();
-  }, [open, pending, refresh, projectId]);
+      if (!controller.signal.aborted) timeout = window.setTimeout(() => void readList(), 1000);
+    }
+    void readList();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timeout);
+    };
+  }, [open, loggedIn, pending, refresh, projectId]);
 
-  const loggedIn = chatStatus?.loggedIn === true;
   useEffect(() => {
     if (!open || !loggedIn || !selectedId || pending) return;
     const controller = new AbortController();
     const path = `/conversations/${encodeURIComponent(selectedId)}`;
     let timeout: number | undefined;
+    let retryDelay = 1000;
     async function readDetail() {
       try {
         const result = await chatRequest<ConversationDetail>(path, "暂时无法读取对话。", { signal: controller.signal, projectId });
         if (controller.signal.aborted) return;
+        retryDelay = 1000;
         setDetail(result);
         setDetailError("");
         if (result.busy) {
@@ -240,7 +269,17 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
           if (sent && !result.error) setDrafts(values => values[result.id] === sent ? { ...values, [result.id]: "" } : values);
         }
       } catch (error) {
-        if (!controller.signal.aborted) setDetailError((error as Error).message);
+        if (controller.signal.aborted) return;
+        setDetailError((error as Error).message);
+        setDetail(previous => {
+          if (!previous || previous.id !== selectedId) return previous;
+          const { request, activeTurnId, interrupting, receivedCharacters, ...confirmed } = previous;
+          return { ...confirmed, messages: confirmed.messages.filter(message => !message.preview) };
+        });
+        if (!(error instanceof ChatRequestError) || error.status >= 500 || error.status === 429) {
+          timeout = window.setTimeout(() => void readDetail(), retryDelay);
+          retryDelay = Math.min(retryDelay * 2, 5000);
+        }
       }
     }
     void readDetail();
@@ -282,6 +321,9 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
       else if (!result.error) setDrafts(values => ({ ...values, [result.id]: "" }));
     } catch (error) {
       setActionError((error as Error).message);
+      if (error instanceof ChatRequestError && (error.code === 'CODEX_LOGIN_REQUIRED' || error.code === 'CODEX_MODEL_UNAVAILABLE')) {
+        setRefresh(value => value + 1);
+      }
     } finally {
       setPending(false);
     }
@@ -314,6 +356,7 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
         {layoutControl}
         <button type="button" disabled={pending} onClick={() => setRefresh(value => value + 1)}>刷新</button>
       </header>
+      {statusError && <p className="agent-chat-error" role="alert">{statusError}</p>}
       {listError && <p className="agent-chat-error" role="alert">{listError}</p>}
       {actionError && <p className="agent-chat-error" role="alert">{actionError}</p>}
       {loggedIn ? (
@@ -326,7 +369,7 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
               setDetailError("");
             }}>
               {conversations.map(conversation => <option key={conversation.id} value={conversation.id}>
-                {`对话 ${conversation.threadId?.slice(0, 8) ?? conversation.id.slice(0, 8)}`}
+                {`对话 ${duplicateShortIds.has(conversation.id.slice(-8)) ? conversation.id : conversation.id.slice(-8)}${conversation.pendingApproval ? ' · 待批准' : ''}`}
               </option>)}
             </select>}
             <button type="button" disabled={pending || (!!projectId && !workspaceDirectory)} onClick={() => void createConversation()}>新建对话</button>
@@ -342,11 +385,11 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
           <div className="agent-chat-transcript" role="log" aria-label="对话消息" ref={transcript}>
             {!current && !detailError && <p className="agent-chat-muted">{selectedId ? "正在读取对话…" : conversations?.length === 0 ? "新建一段对话开始聊天。" : "正在读取对话列表…"}</p>}
             {current?.messages.map(message => <article key={message.id} className="agent-chat-message" data-role={message.role}>
-              <strong>{message.role === "user" ? "你" : message.role === "tool" ? "工具结果" : "Codex"}</strong>
+              <strong>{message.role === "user" ? "你" : message.role === "tool" ? "工具结果" : message.preview ? "Codex · 生成中预览" : "Codex"}</strong>
               <p>{message.text}</p>
             </article>)}
           </div>
-          {current?.busy && <p className="agent-chat-muted" role="status">Codex 正在处理当前回合…</p>}
+          {current?.busy && <p className="agent-chat-muted" role="status">{current.receivedCharacters ? `正在生成 · 已收到 ${current.receivedCharacters} 个字符` : 'Codex 正在处理当前回合…'}</p>}
           {current?.request && <NativeRequestForm key={current.request.token} prompt={current.request} pending={pending}
             submit={body => void act(`requests/${encodeURIComponent(current.request!.token)}`, body)} />}
           {current?.activeTurnId && <button type="button" disabled={pending || current.interrupting}
@@ -372,7 +415,7 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
         <div className="agent-chat-sign-in">
           {chatStatus ? (
             <p role="status">{chatStatus.message ?? <>请在终端运行 <code>codex login</code>，登录后点击刷新。</>}</p>
-          ) : !listError && <p role="status">正在检查 Codex 登录状态…</p>}
+          ) : !statusError && !listError && <p role="status">正在检查 Codex 登录状态…</p>}
         </div>
       )}
     </aside>

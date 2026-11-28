@@ -39,7 +39,7 @@ const savedChat = z.object({
   return chat;
 });
 type SavedChat = z.infer<typeof savedChat>;
-type Message = { id: string; role: 'user' | 'assistant' | 'tool'; text: string };
+type Message = { id: string; role: 'user' | 'assistant' | 'tool'; text: string; preview?: true };
 const nativeItem = z.object({ id: z.string(), type: z.string(), text: z.string().optional(),
   command: z.string().optional(), aggregatedOutput: z.string().nullish(), status: z.string().optional(),
   exitCode: z.number().nullish(), changes: z.array(z.object({ path: z.string(), diff: z.string() })).optional(),
@@ -88,6 +88,7 @@ type RunningChat = {
   usageUpdates: TurnUsage[];
   userMessageId?: string;
   agentMessages: Map<string, AgentMessage>;
+  streaming?: { writer: CodexConnection; turnId: string; items: Map<string, string>; receivedCharacters: number; rejectModel: () => void };
 };
 const blockedHistory = () => new DomainError(
   'CODEX_HISTORY_UNVERIFIED',
@@ -216,6 +217,10 @@ const nativeErrorCode = z.union([
   z.strictObject({ active_turn_not_steerable: z.strictObject({ turn_kind: z.enum(['review', 'compact']) }) })
     .transform(({ active_turn_not_steerable }) => ({ activeTurnNotSteerable: { turnKind: active_turn_not_steerable.turn_kind } })),
 ]);
+const liveThreadHeader = z.object({ thread: nativeThread.pick({ id: true, model: true, status: true }) });
+const liveTurnPage = z.object({ data: z.array(nativeTurn.pick({ id: true, status: true })).max(1) });
+const startedAgentItem = z.object({ threadId: z.string(), turnId: z.string(), item: z.object({ type: z.literal('agentMessage'), id: z.string() }) });
+const agentDelta = z.object({ threadId: z.string(), turnId: z.string(), itemId: z.string(), delta: z.string() });
 const completedTextItem = z.object({ threadId: z.string(), turnId: z.string(),
   item: z.discriminatedUnion('type', [
     z.object({ type: z.literal('agentMessage'), id: z.string(), text: z.string(), phase }),
@@ -650,11 +655,16 @@ export class AgentChat {
     const rejection = active.rejectedModelTurnId
       ? rejectedModelMessage(active.rejectedModelTurnId === chat.rejectedModelTurnId ? chat.rejectedModelTurnStatus : undefined, active.expectedModel)
       : undefined;
-    return { ...this.detail(chat, messages, true, chat.model, rejection), ...active.controls?.detail() };
+    const characters = !active.completedTurn && !rejection ? active.streaming?.receivedCharacters : 0;
+    return { ...this.detail(chat, messages, true, chat.model, rejection), ...active.controls?.detail(),
+      ...(characters ? { receivedCharacters: characters } : {}) };
   }
 
   list(projectId?: string) {
-    return this.chats.filter(chat => chat.projectId === projectId).map(chat => this.summary(chat));
+    return this.chats.filter(chat => chat.projectId === projectId).map(chat => {
+      const pendingApproval = this.running.get(chat.id)?.controls?.hasPendingApproval();
+      return { ...this.summary(chat), ...(pendingApproval ? { pendingApproval: true } : {}) };
+    });
   }
 
   create(projectId?: string) {
@@ -725,10 +735,39 @@ export class AgentChat {
     } finally { await connection.close(); }
   }
 
-  async get(id: string, projectId?: string) {
+  async get(id: string, projectId?: string): Promise<ReturnType<AgentChat['runningDetail']>> {
     const chat = this.find(id, projectId);
     let active = this.running.get(id);
-    if (active) return this.runningDetail(chat, active);
+    if (active) {
+      const stream = active.streaming;
+      if (stream?.receivedCharacters && chat.threadId && !active.completedTurn && !active.rejectedModelTurnId) {
+        // Live thread/read can omit the assistant item until it completes. The same
+        // writer already identified each item/started and delta. Recheck the active
+        // turn and reported model before returning these bytes as a temporary preview.
+        const partial: Message[] = [...stream.items].filter(([, text]) => text.length > 0)
+          .map(([id, text]) => ({ id, text, role: 'assistant', preview: true }));
+        const threadId = chat.threadId;
+        const [header, page] = await Promise.all([
+          stream.writer.call('thread/read', { threadId, includeTurns: false }),
+          stream.writer.call('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }),
+        ]);
+        if (this.running.get(id) !== active) return this.get(id, projectId);
+        const summary = liveThreadHeader.safeParse(header);
+        const turns = liveTurnPage.safeParse(page);
+        const turn = turns.success ? turns.data.data[0] : undefined;
+        if (!active.completedTurn && !active.rejectedModelTurnId && summary.success && summary.data.thread.id === threadId &&
+            summary.data.thread.status.type === 'active' && turn?.id === stream.turnId && turn.status === 'inProgress') {
+          const model = summary.data.thread.model;
+          if (model === active.expectedModel) {
+            const detail = this.runningDetail(chat, active);
+            detail.messages.push(...partial);
+            return detail;
+          }
+          if (model) stream.rejectModel();
+        }
+      }
+      return this.runningDetail(chat, active);
+    }
     if (!chat.threadId) return this.detail(chat, [], false);
     const connection = this.connect();
     try {
@@ -945,8 +984,27 @@ export class AgentChat {
         const terminalContent = terminal && (method === 'turn/completed' ||
           method === 'item/started' || method === 'item/completed');
         if (!turn) {
-          if (terminalContent || method === 'turn/completed' || method === 'item/completed' || method === 'thread/tokenUsage/updated')
+          if (terminalContent || method === 'turn/completed' || method === 'item/completed' || method === 'item/started' ||
+              method === 'item/agentMessage/delta' || method === 'thread/tokenUsage/updated')
             earlyEvents?.push({ method, params });
+          return;
+        }
+        if (method === 'item/started' && active.streaming && !active.completedTurn && !active.rejectedModelTurnId) {
+          const agent = startedAgentItem.safeParse(params);
+          if (agent.success && agent.data.threadId === chat.threadId && agent.data.turnId === turn.id &&
+              !active.streaming.items.has(agent.data.item.id)) active.streaming.items.set(agent.data.item.id, '');
+        }
+        if (method === 'item/agentMessage/delta' && active.streaming && !active.rejectedModelTurnId && !active.completedTurn) {
+          const delta = agentDelta.safeParse(params);
+          if (delta.success && delta.data.threadId === chat.threadId && delta.data.turnId === turn.id) {
+            const { itemId, delta: text } = delta.data;
+            const items = active.streaming.items;
+            const previous = items.get(itemId);
+            if (previous !== undefined) {
+              items.set(itemId, previous + text);
+              active.streaming.receivedCharacters += [...text].length;
+            }
+          }
           return;
         }
         if (method === 'thread/tokenUsage/updated') {
@@ -1071,6 +1129,13 @@ export class AgentChat {
       const started = z.object({ turn: z.object({ id: z.string(), status: z.string() }) }).safeParse(response);
       requireThat(started.success, 'CODEX_TURN_UNKNOWN', '无法确认发送结果，请重新读取会话后再试。', 503);
       turn = { id: started.data.turn.id, status: 'inProgress', items: [] };
+      if (!terminal) {
+        const writer = connection, threadId = chat.threadId!, turnId = turn.id;
+        active.streaming = { writer, turnId, items: new Map(), receivedCharacters: 0, rejectModel: () => {
+          rejectModelTurn(turnId);
+          void writer.call('turn/interrupt', { threadId, turnId }).catch(() => {});
+        } };
+      }
       active.controls?.started(turn.id);
       if (earlyRerouteId === turn.id) rejectModelTurn(turn.id);
       terminal?.started(connection, turn);

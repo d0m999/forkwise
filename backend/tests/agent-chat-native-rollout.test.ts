@@ -11,6 +11,7 @@ import { z } from 'zod';
 import WebSocket from 'ws';
 import { AgentChat } from '../src/agent-chat/chat.js';
 import { CodexConnection } from '../src/agent-chat/codex.js';
+import { inspectProjectDirectory } from '../src/mapping/project-directory.js';
 import { nativeUnixShell } from '../src/agent-chat/rollout-context.js';
 
 const binary = process.env.FORKWISE_TEST_CODEX_BINARY;
@@ -23,8 +24,10 @@ async function executableState(path: string) {
   return { target, mode: statSync(target).mode & 0o7777, sha256: hash.digest('hex') };
 }
 
-function respond(res: ServerResponse, turn: number, quotaPercent?: number, ask = false, code = false, hostedQuestion = false) {
-  const text = `合成回答 ${turn}`;
+async function respond(res: ServerResponse, turn: number, quotaPercent?: number, ask = false, code = false,
+  hostedQuestion = false, streaming?: { second: Promise<void>; finish: Promise<void> }) {
+  const prefix = `第${turn}段合成`;
+  const text = streaming ? prefix + '回答' : `合成回答 ${turn}`;
   const message = { type: 'message', id: `msg_${turn}`, role: 'assistant', phase: 'final_answer',
     status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] };
   const emit = (type: string, fields: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
@@ -42,7 +45,15 @@ function respond(res: ServerResponse, turn: number, quotaPercent?: number, ask =
     status: 'completed' } : code ? { type: 'custom_tool_call', id: 'fc_fixture', call_id: 'call_fixture',
       name: 'exec', namespace: 'functions', status: 'completed', input: 'text(42);' } : message;
   emit('response.output_item.added', { output_index: 0, item: ask || code ? { ...item, arguments: '', status: 'in_progress' } : { ...message, status: 'in_progress', content: [] } });
-  if (!ask && !code) emit('response.output_text.delta', { output_index: 0, content_index: 0, item_id: message.id, delta: text });
+  if (!ask && !code) {
+    const part = { output_index: 0, content_index: 0, item_id: message.id };
+    emit('response.output_text.delta', { ...part, delta: streaming ? prefix : text });
+    if (streaming) {
+      await streaming.second;
+      emit('response.output_text.delta', { ...part, delta: '回答' });
+      await streaming.finish;
+    }
+  }
   emit('response.output_item.done', { output_index: 0, item });
   emit('response.completed', { response: { id: `resp_${turn}`, status: 'completed', output: [item],
     usage: { input_tokens: 10, output_tokens: 4, total_tokens: 14 } } });
@@ -104,6 +115,7 @@ type Scenario = {
   model?: 'gpt-6.1-terra';
   plan?: boolean;
   interactive?: boolean;
+  streaming?: boolean;
   unknownCode?: boolean;
   immediate?: boolean;
   hostedQuestion?: boolean;
@@ -119,6 +131,7 @@ type Scenario = {
 
 it.skipIf(!binary).each<Scenario>([
   { name: '默认设置' },
+  { name: '两个原生会话并行输出', streaming: true, immediate: true },
   { name: '正常宿主派生只读配置', normalHost: true },
   { name: '正常宿主受控终端恢复', normalHost: true, terminal: 'high' },
   { name: '正常宿主 Terra 计划模式', normalHost: true, model: 'gpt-6.1-terra', plan: true },
@@ -194,13 +207,21 @@ it.skipIf(!binary).each<Scenario>([
   let release!: () => void;
   const delayedTurn = scenario.terminal || scenario.unknownCode ? 2 : 1;
   const delayedReadReady = new Promise<void>(resolve => { release = resolve; });
+  const chunks: { second: () => void; finish: () => void }[] = [];
   const server = createServer(async (req, res) => {
     req.resume();
     if (req.method !== 'POST' || req.url !== '/v1/responses') { res.writeHead(404).end(); return; }
     if (req.headers.authorization !== `Bearer ${apiKey}`) { res.writeHead(401).end(); return; }
     const turn = ++requests;
     if (turn === delayedTurn) await delayedReadReady;
-    if (!res.destroyed) respond(res, turn, scenario.quotaPercent, !!scenario.interactive && turn === 1, !!scenario.unknownCode && turn === 2, scenario.hostedQuestion);
+    let streaming: { second: Promise<void>; finish: Promise<void> } | undefined;
+    if (scenario.streaming) {
+      let second!: () => void, finish!: () => void;
+      streaming = { second: new Promise(resolve => { second = resolve; }), finish: new Promise(resolve => { finish = resolve; }) };
+      chunks[turn - 1] = { second, finish };
+    }
+    if (!res.destroyed) await respond(res, turn, scenario.quotaPercent, !!scenario.interactive && turn === 1,
+      !!scenario.unknownCode && turn === 2, scenario.hostedQuestion, streaming);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -234,7 +255,8 @@ enabled = false
   let delivered = false;
   let starts = 0;
   const spy = vi.spyOn(CodexConnection.prototype, 'call').mockImplementation(async function (this: CodexConnection, method, params) {
-    if (!scenario.immediate && method === 'thread/read' && stale?.writer === this && !delivered) {
+    const fullRead = method === 'thread/read' && (params as { includeTurns?: boolean }).includeTurns === true;
+    if (!scenario.immediate && fullRead && stale?.writer === this && !delivered) {
       delivered = true;
       return stale.read;
     }
@@ -242,7 +264,7 @@ enabled = false
     if (method === 'thread/start' && scenario.unspecifiedEffort) {
       expect(result).toMatchObject({ reasoningEffort: null });
     }
-    if (method === 'thread/read' && stale?.writer === this && delivered && scenario.alterRecording) {
+    if (fullRead && stale?.writer === this && delivered && scenario.alterRecording) {
       const { thread } = result as NativeRead;
       if (thread.turns.at(-1)?.status !== 'inProgress') {
         await vi.waitFor(() => {
@@ -266,13 +288,44 @@ enabled = false
     return result;
   });
   onTestFinished(() => spy.mockRestore());
-  const chat = new AgentChat(directory, '0.1.0-fixture', scenario.normalHost ? {
-    protectedProjectRoots: () => [], projectDirectory: () => null,
-  } : undefined);
-  onTestFinished(async () => { release(); await chat.close(); });
-  const { id } = chat.create();
-  const first = await chat.send(id, '合成问题 1', undefined, undefined, scenario.model, scenario.plan);
+  const projectId = scenario.streaming ? 'synthetic-research' : undefined;
+  const projectPath = join(root, 'synthetic-project');
+  if (projectId) mkdirSync(projectPath, { mode: 0o700 });
+  const bound = projectId ? inspectProjectDirectory(projectPath) : undefined;
+  const chat = new AgentChat(directory, '0.1.0-fixture', bound ? {
+    projectDirectory: id => id === projectId ? bound : null, allowSyntheticDirectory: entry => entry.identity === bound.identity,
+  } : scenario.normalHost ? { protectedProjectRoots: () => [], projectDirectory: () => null } : undefined);
+  onTestFinished(async () => { release(); for (const chunk of chunks) { chunk.second(); chunk.finish(); } await chat.close(); });
+  const { id } = chat.create(projectId);
+  const first = await chat.send(id, '合成问题 1', projectId, undefined, scenario.model, scenario.plan);
   if (!scenario.terminal && !scenario.unknownCode) release();
+  if (scenario.streaming) {
+    const b = chat.create(projectId);
+    const partial = (id: string) => expect.poll(async () => {
+      const detail = await chat.get(id, projectId);
+      return { busy: detail.busy, received: detail.receivedCharacters };
+    }, { timeout: 5_000 });
+    await partial(id).toEqual({ busy: true, received: 5 });
+    const firstPreview = (await chat.get(id, projectId)).messages.at(-1)!;
+    expect(firstPreview).toMatchObject({ role: 'assistant', text: '第1段合成', preview: true });
+    const other = await chat.send(b.id, '合成问题 2', projectId);
+    expect(other.threadId).not.toBe(first.threadId);
+    await partial(b.id).toEqual({ busy: true, received: 5 });
+    const secondPreview = (await chat.get(b.id, projectId)).messages.at(-1)!;
+    expect(secondPreview).toMatchObject({ role: 'assistant', text: '第2段合成', preview: true });
+    chunks[0]!.second();
+    await partial(id).toEqual({ busy: true, received: 7 });
+    expect((await chat.get(id, projectId)).messages.at(-1)).toMatchObject({ id: firstPreview.id, text: '第1段合成回答', preview: true });
+    await partial(b.id).toEqual({ busy: true, received: 5 });
+    for (const chunk of chunks) { chunk.second(); chunk.finish(); }
+    for (const [index, current] of [id, b.id].entries()) {
+      await expect.poll(async () => (await chat.get(current, projectId)).busy, { timeout: 10_000 }).toBe(false);
+      const final = (await chat.get(current, projectId)).messages;
+      expect(final.at(-1)).toEqual({ id: [firstPreview, secondPreview][index]!.id, role: 'assistant', text: `第${index + 1}段合成回答` });
+      expect(final.map(item => item.text)).toEqual([`合成问题 ${index + 1}`, `第${index + 1}段合成回答`]);
+    }
+    return;
+  }
   if (scenario.interactive) {
     const request = await vi.waitFor(async () => {
       const detail = await chat.get(id);

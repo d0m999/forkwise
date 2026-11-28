@@ -151,6 +151,11 @@ export class TurnControls {
     }
   }
 
+  hasPendingApproval() {
+    return !this.ended && !this.interruptSent && !!this.turnId &&
+      [...this.pending.values()].some(request => request.turnId === this.turnId && request.prompt.type !== 'input');
+  }
+
   remainingWait(started: number, timeout: number) {
     if (this.pending.size && !this.interruptSent) return timeout;
     return Math.max(0, Math.max(started, this.lastInteraction) + timeout - Date.now());
