@@ -266,9 +266,18 @@ export class Mapping {
         const row = this.db
           .prepare('SELECT value FROM mapping_cards WHERE id=? AND project_id=?')
           .get(query.id, query.projectId) as { value: string } | undefined;
-        return row
-          ? { availability: 'available' as const, card: JSON.parse(row.value) as Card }
-          : { availability: 'deleted' as const };
+        if (row) return { availability: 'available' as const, card: JSON.parse(row.value) as Card };
+        if (query.deletedTitle) {
+          // Both a direct deletion and a batch lifecycle operation retain the actual card in the write ledger.
+          const last = this.db.prepare(`SELECT coalesce(
+            CASE WHEN receipt ->> '$.before.id' = @id AND receipt ->> '$.after' IS NULL THEN receipt ->> '$.before.title' END,
+            (SELECT value ->> '$.before.title' FROM json_each(receipt,'$.cardLifecycleChanges')
+              WHERE value ->> '$.before.id' = @id AND value ->> '$.after' IS NULL LIMIT 1)
+          ) AS title FROM mapping_changes WHERE project_id = @projectId AND title IS NOT NULL ORDER BY revision DESC LIMIT 1`)
+            .get({ projectId: query.projectId, id: query.id }) as { title: string } | undefined;
+          if (last) return { availability: 'deleted' as const, title: last.title };
+        }
+        return { availability: 'deleted' as const };
       }
       if (query.type === 'version') {
         const row = this.db

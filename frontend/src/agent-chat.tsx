@@ -15,7 +15,8 @@ type NativePrompt = { token: string } & (
   | { type: "input"; questions: { id: string; header: string; question: string; isSecret?: boolean; isOther?: boolean;
       options?: { label: string; description: string }[] | null }[] }
 );
-type ConversationDetail = Conversation & { pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string };
+type PinnedCard = CardChip & { deleted?: boolean };
+type ConversationDetail = Conversation & { pinnedCards?: PinnedCard[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string };
 
 class ChatRequestError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
@@ -151,7 +152,7 @@ function NativeRequestForm({ prompt, pending, submit }: {
 }
 
 type ChatProject = { id: string; name: string };
-type CanvasContext = { toolbar: HTMLElement | null; selected: string[]; reveal(): void; openCard: OpenChatCard };
+type CanvasContext = { revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; reveal(): void; openCard: OpenChatCard };
 export function AgentChat({ open, project, layoutControl, canvasContext }: { canvasContext: CanvasContext; open: boolean; project: ChatProject | undefined; layoutControl: React.ReactNode }) {
   const [noProjectFor, setNoProjectFor] = useState<string>();
   const [openedEntry, setOpenedEntry] = useState<Conversation>();
@@ -192,6 +193,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [detail, setDetail] = useState<ConversationDetail>();
+  const [localPins, setLocalPins] = useState<{id: string; cards: PinnedCard[]}>();
   const [pending, setPending] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [statusError, setStatusError] = useState("");
@@ -200,6 +202,8 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const [actionError, setActionError] = useState("");
   const transcript = useRef<HTMLDivElement>(null);
   const current = detail?.id === selectedId ? detail : undefined;
+  const pinnedCards = localPins && localPins.id === selectedId && detailError ? localPins.cards : current?.pinnedCards;
+  const pinRevision = pinnedCards?.length ? canvasContext.revision : undefined;
   const draft = selectedId ? drafts[selectedId] ?? "" : "";
   const lastMessage = current?.messages.at(-1);
   const shortIds = new Set<string>();
@@ -279,6 +283,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
         if (controller.signal.aborted) return;
         retryDelay = 1000;
         setDetail(result);
+        setLocalPins(undefined);
         setDetailError("");
         if (result.busy) {
           timeout = window.setTimeout(() => void readDetail(), 1000);
@@ -295,6 +300,15 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
           const { request, activeTurnId, interrupting, receivedCharacters, ...confirmed } = previous;
           return { ...confirmed, messages: confirmed.messages.filter(message => !message.preview) };
         });
+        if (projectId && selectedId && error instanceof ChatRequestError && error.status >= 500) {
+          // The native thread can be unavailable while its project and saved pins are still readable.
+          try {
+            const local = await chatRequest<{pinnedCards: PinnedCard[]}>(path + "/context", "无法读取本对话固定项。",
+              { signal: controller.signal, projectId });
+            if (!controller.signal.aborted) setLocalPins({id:selectedId,cards:local.pinnedCards});
+          } catch { /* Keep the original history error visible. */ }
+          if (controller.signal.aborted) return;
+        }
         if (!(error instanceof ChatRequestError) || error.status >= 500 || error.status === 429) {
           timeout = window.setTimeout(() => void readDetail(), retryDelay);
           retryDelay = Math.min(retryDelay * 2, 5000);
@@ -306,7 +320,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
       controller.abort();
       window.clearTimeout(timeout);
     };
-  }, [open, loggedIn, selectedId, pending, refresh, projectId]);
+  }, [open, loggedIn, selectedId, pending, refresh, projectId, pinRevision]);
 
   useEffect(() => {
     if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
@@ -363,7 +377,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     finally { if (mounted.current) setPending(false); }
   }
 
-  async function updateContext(change: { add: string[] } | { remove: string }) {
+  async function updateContext(change: { add: string[] } | { remove: string } | { pin: string[] } | { unpin: string }) {
     if (!projectId || pending) return;
     canvasContext.reveal();
     setPending(true); setActionError("");
@@ -377,9 +391,12 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
         if (!mounted.current) return;
         setSelectedId(id);
       }
-      const { pendingCards } = await chatRequest<{ pendingCards: CardChip[] }>(`/conversations/${encodeURIComponent(id)}/context`,
-        "无法调整本次提问。", { projectId, body: change });
-      if (mounted.current) setDetail(detail => detail?.id === id ? { ...detail, pendingCards } : detail);
+      const context = await chatRequest<{ pendingCards: CardChip[]; pinnedCards: PinnedCard[] }>(`/conversations/${encodeURIComponent(id)}/context`,
+        "无法调整对话中的卡片。", { projectId, body: change });
+      if (mounted.current) {
+        setDetail(detail => detail?.id === id ? { ...detail, ...context } : detail);
+        setLocalPins(previous => previous?.id === id ? {id,cards:context.pinnedCards} : previous);
+      }
     } catch (failure) { if (mounted.current) setActionError((failure as Error).message); }
     finally { if (mounted.current) setPending(false); }
   }
@@ -412,7 +429,8 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     try {
       const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/${path}`,
         "暂时无法处理原生请求。", { body, projectId });
-      setDetail(result);
+      setDetail(previous => previous?.id === result.id && previous.pinnedCards && !result.pinnedCards
+        ? { ...result,pinnedCards:previous.pinnedCards } : result);
     } catch (error) {
       setActionError((error as Error).message);
     } finally {
@@ -420,11 +438,22 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     }
   }
 
+  const pinRow = pinnedCards?.length ? <section className="chat-card-links" aria-label="本对话固定">
+    <strong>本对话固定</strong>
+    {pinnedCards.map(card => <div key={card.cardId}>
+      <span className={card.deleted ? "agent-chat-muted" : undefined}>{card.title || "未命名卡片"}{card.deleted ? " · 已删除" : ""}</span>
+      <button type="button" disabled={pending || current?.busy} aria-label={`取消固定${card.title || "未命名卡片"}`}
+        onClick={() => void updateContext({ unpin: card.cardId })}>取消固定</button>
+    </div>)}
+  </section> : null;
+
   return (
     <>{canvasContext.toolbar && canvasContext.selected.length > 0 && createPortal(
-      <button type="button" disabled={!projectId || pending || current?.busy}
+      <><button type="button" disabled={!projectId || pending || current?.busy}
         title={!projectId ? "请选择当前项目对话" : undefined}
-        onClick={() => void updateContext({ add: canvasContext.selected })}>加入本次提问</button>, canvasContext.toolbar)}
+        onClick={() => void updateContext({ add: canvasContext.selected })}>加入本次提问</button>
+      <button type="button" disabled={!projectId || pending || current?.busy} title={!projectId ? "请选择当前项目对话" : undefined}
+        onClick={() => void updateContext({ pin: canvasContext.selected })}>固定到本对话</button></>, canvasContext.toolbar)}
     <aside id="agent-chat" className="agent-chat" aria-labelledby="agent-chat-title" hidden={!open}
       onKeyDown={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
       <header className="agent-chat-header">
@@ -493,6 +522,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
             submit={body => void act(`requests/${encodeURIComponent(current.request!.token)}`, body)} />}
           {current?.activeTurnId && <button type="button" disabled={pending || current.interrupting}
             onClick={() => void act("interrupt", { turnId: current.activeTurnId })}>{current.interrupting ? "正在中断…" : "中断本轮"}</button>}
+          {!current && pinRow}
           {current && <form className="agent-chat-compose" onSubmit={event => void send(event)}>
             <label>本轮模型
               <select value={selectedModel} disabled={pending || current.busy} onChange={event => setModelChoices({ ...modelChoices, [current.id]: event.target.value })}>
@@ -510,6 +540,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
                   onClick={() => void updateContext({ remove: card.cardId })}>移除</button>
               </div>)}
             </section>}
+            {pinRow}
             <label htmlFor="agent-chat-message">消息</label>
             <textarea id="agent-chat-message" rows={3} placeholder="输入合成测试问题" value={draft} readOnly={pending || current.busy}
               onChange={event => { const value = event.target.value; setDrafts(values => ({ ...values, [current.id]: value })); }} />

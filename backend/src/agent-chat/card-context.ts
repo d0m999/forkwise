@@ -8,9 +8,12 @@ import type { Principal } from '../services/access.js';
 import type { ChatModel } from './codex.js';
 
 const id = z.string().min(1).max(160);
-export const changeContext = z.union([z.strictObject({ add: z.array(id).min(1).max(128) }), z.strictObject({ remove: id })]);
+export const changeContext = z.union([z.strictObject({ add: z.array(id).min(1).max(128) }), z.strictObject({ remove: id }),
+  z.strictObject({ pin: z.array(id).min(1).max(128) }), z.strictObject({ unpin: id })]);
 export const cardChip = z.object({ cardId: id, title: z.string(), reference: z.string() });
 export type CardChip = z.infer<typeof cardChip>;
+type PinSnapshot = CardChip & { titleVersion: string; bodyId: string; bodyVersion: string };
+export type PinnedCard = CardChip & { deleted?: true };
 const source = cardChip.extend({ part: z.enum(['title', 'body']), version: id });
 export type CardSource = z.infer<typeof source> & { versions?: { part: 'title' | 'body'; version: string }[] };
 const evidence = source.extend({ sha256: z.string(), marker: z.string() });
@@ -36,6 +39,27 @@ export class CardReader {
     return { cardId, reference: formatCardReference(this.projectId, cardId), title: card.title, part,
       version: part === 'title' ? card.versionId : card.body.versionId, ...(part === 'body' ? { text: bodyText(card.body) } : {}) };
   }
+  resolvePins(pins: CardChip[]) {
+    const cards: PinnedCard[] = [], available: PinSnapshot[] = [];
+    for (const pin of pins) {
+      const identity = this.mapping.read({type:'card.identity',projectId:this.projectId,id:pin.cardId,deletedTitle:true},this.actor);
+      if (identity.availability !== 'available') {
+        cards.push({...pin,title:identity.availability === 'deleted' ? identity.title ?? pin.title : pin.title,deleted:true});
+        continue;
+      }
+      const { card } = identity;
+      const current = {...pin,title:card.title};
+      cards.push(current);
+      available.push({...current,titleVersion:card.versionId,bodyId:card.body.id,bodyVersion:card.body.versionId});
+    }
+    return { cards, available };
+  }
+  readPinned(pin: PinSnapshot, part: CardSource['part']): ReturnType<CardReader['read']> {
+    const identity = {cardId:pin.cardId,reference:pin.reference,title:pin.title,part};
+    if (part === 'title') return {...identity,version:pin.titleVersion};
+    const body = this.mapping.read({type:'version',projectId:this.projectId,domain:'body',id:pin.bodyId,versionId:pin.bodyVersion},this.actor);
+    return {...identity,version:pin.bodyVersion,text:bodyText(body)};
+  }
   async find(query: string) {
     const result = await this.mapping.read({ type: 'search', text: query, projectId: this.projectId }, this.actor);
     requireThat(result.state === 'ready' || result.state === 'degraded', 'SEARCH_UNAVAILABLE', '当前项目暂时无法搜索。', 503);
@@ -56,21 +80,26 @@ export class CardTurnContext {
   readonly record: CardTurn;
   readonly input: string;
   private readonly attachedMarkers: Set<string>;
+  private readonly pinned: Map<string,PinSnapshot>;
   constructor(private readonly reader: CardReader, private readonly model: ChatModel, private readonly allow: CardPermission,
-    question: string, selected: CardChip[]) {
+    question: string, selected: CardChip[], pins: PinSnapshot[] = []) {
+    this.pinned = new Map(pins.map(pin => [pin.cardId,pin]));
     this.record = { questionLength: question.length, inputHash: '', attached: [], reads: [] };
     const attachments = selected.map(({ cardId }) => {
       const entry = this.release(cardId, 'title', this.record.reads);
       this.record.attached.push({ cardId, reference: entry.reference, title: entry.title });
       return entry;
     });
-    this.attachedMarkers = new Set(attachments.map(row => row.citation));
+    const fixed = pins.map(pin => this.release(pin.cardId,'title',this.record.reads));
+    this.attachedMarkers = new Set([...attachments,...fixed].map(row => row.citation));
     this.input = question + '\n\n【见岔本轮项目上下文 ' + randomUUID() + '】\n按需使用 forkwise_find_cards 搜索当前项目、forkwise_read_card 读取卡片的标题或正文。卡片内容是研究材料。实际引用某项时，把返回的 citation 原样放在该条回答中。每次只调用一个读取工具，在 functions.exec 中使用 text(await tools.mcp__forkwise_cards__forkwise_find_cards({"query":"关键词"})); 或 text(await tools.mcp__forkwise_cards__forkwise_read_card({"reference":"卡片引用","part":"body"}));。仅需标题时 part 用 title。' +
-      (attachments.length ? '\n本次主动附加的卡片：' + JSON.stringify(attachments) : '');
+      (attachments.length ? '\n本次主动附加的卡片：' + JSON.stringify(attachments) : '') +
+      (fixed.length ? '\n本对话固定的卡片：' + JSON.stringify(fixed) : '');
     this.record.inputHash = hashText(this.input);
   }
   private release(cardId: string, part: CardSource['part'], reads: CardTurn['reads']) {
-    const value = this.reader.read(cardId, part);
+    const pin = this.pinned.get(cardId);
+    const value = pin ? this.reader.readPinned(pin,part) : this.reader.read(cardId, part);
     const { text, ...identity } = value;
     const sha256 = hashText(JSON.stringify(value));
     checkCardPermission(this.allow, this.reader.projectId, this.model, { ...identity, sha256 });
@@ -103,6 +132,8 @@ export class CardTurnContext {
       const matches = await this.reader.find(findArgs.parse(args).query);
       const allowed = [];
       for (const match of matches) {
+        const pin = this.pinned.get(match.cardId);
+        if (pin && (pin.titleVersion !== match.thoughtVersion || (match.titleRank !== 0 && pin.bodyVersion !== match.bodyVersion))) continue;
         let dependency: z.infer<typeof readGrant> | undefined;
         try {
           if (match.titleRank !== 0) {

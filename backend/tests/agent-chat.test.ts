@@ -2617,3 +2617,99 @@ it('一段会话受理后的来源记录超限，其他会话仍可创建、保�
   const reopened = chats = new AgentChat(directory,'test',host);
   expect((await reopened.get(otherId,projectId)).messages[0]).toMatchObject({text:otherQuestion, attached:[]});
 });
+
+it('删除同时固定并临时附加的卡后照常发送其他卡，撤销恢复；只有未产生原生身份的入口清理固定记录', async () => {
+  mapping!.close();
+  mapping = openMapping(join(root,'workspace'),{defaultProjectParent:join(root,'projects')});
+  const owner = mapping.access.authenticate(mapping.access.issue('human',['*'])), projectId = 'p';
+  mapping.execute({type:'project.create',projectId,commandId:randomUUID(),expected:null,payload:{name:'固定',workspaceDirectory:{mode:'default'}}},owner);
+  for (const id of ['left','right']) mapping.execute({type:'thought.create',projectId,commandId:randomUUID(),expected:null,
+    payload:{id,title:id,text:'20%',x:10,y:10}},owner);
+  const reader = new CardReader(mapping,owner,projectId);
+  const host = {projectDirectory:(id:string) => mapping!.projectDirectory(id),allowSyntheticDirectory:() => true,allowSyntheticCard:() => true};
+  const chat = chats = new AgentChat(directory,'test',host);
+  setFixtureModels(availableModels,{recordsDirectory:nativeHome});
+  const empty = chat.create(projectId), emptyPath = join(directory,'card-context-'+empty.id+'.json');
+  chat.changeCards(empty.id,projectId,{pin:['left']},reader);
+  const restore = blockIndexWrites();
+  try {
+    await expect(chat.remove(empty.id,projectId)).rejects.toThrow();
+    expect(existsSync(emptyPath)).toBe(true);
+    expect(chat.pinnedCards(empty.id,projectId,reader)).toHaveLength(1);
+  } finally { restore(); }
+  await chat.remove(empty.id,projectId);
+  expect(existsSync(emptyPath)).toBe(false);
+
+  const real = chat.create(projectId);
+  chat.changeCards(real.id,projectId,{pin:['left']},reader);
+  chat.changeCards(real.id,projectId,{add:['left','right']},reader);
+  const state = () => mapping!.read({type:'project',projectId},owner);
+  const left = state().cards.find(card => card.id === 'left')!;
+  mapping.execute({type:'thought.delete',projectId,commandId:randomUUID(),expected:{thought:left.versionId,body:left.body.versionId,
+    pose:left.item.versionId,appearance:null},payload:{id:'left'}},owner);
+  const accepted = await chat.send(real.id,'同一问题',projectId,undefined,undefined,false,reader);
+  expect(accepted.messages[0]).toMatchObject({attached:[{cardId:'right'}]});
+  expect(accepted.pendingCards).toEqual([]);
+  await expect.poll(async () => (await chat.get(real.id,projectId)).busy).toBe(false);
+  expect(chat.pinnedCards(real.id,projectId,reader)[0]).toMatchObject({cardId:'left',deleted:true});
+  mapping.execute({type:'history.undo',projectId,commandId:randomUUID(),expected:state().project.revision,payload:{}},owner);
+  expect(chat.pinnedCards(real.id,projectId,reader)[0]).toEqual({cardId:'left',title:'left',reference:'forkwise:card/p/left'});
+  await chat.send(real.id,'同一问题',projectId,undefined,undefined,false,reader);
+  await expect.poll(async () => (await chat.get(real.id,projectId)).busy).toBe(false);
+  const journal = join(directory,'card-context-'+real.id+'.json');
+  const turns = Object.values(JSON.parse(readFileSync(journal,'utf8')).cardTurns) as {reads:{cardId:string}[]}[];
+  expect(turns.map(turn => turn.reads.map(row => row.cardId))).toEqual([['right'],['left']]);
+  await chat.remove(real.id,projectId);
+  expect(existsSync(journal)).toBe(true);
+
+  const firstFailure = chat.create(projectId), unindexed = join(directory,'card-context-'+firstFailure.id+'.json');
+  const repair = blockIndexWrites();
+  try {
+    expect(() => chat.changeCards(firstFailure.id,projectId,{pin:['right']},reader)).toThrow();
+  } finally { repair(); }
+  await chat.close();
+  const reopened = chats = new AgentChat(directory,'test',host);
+  try {
+    expect(reopened.pinnedCards(firstFailure.id,projectId,reader)).toEqual([]);
+    await reopened.remove(firstFailure.id,projectId);
+    expect(existsSync(unindexed)).toBe(false);
+  } finally { await reopened.close(); }
+});
+
+it.each(['更新','删除'] as const)('等待原生打开期间固定卡%s且旧版撤权，只核验将发送的当前版', async change => {
+  mapping!.close();
+  mapping = openMapping(join(root,'workspace'),{defaultProjectParent:join(root,'projects')});
+  const owner = mapping.access.authenticate(mapping.access.issue('human',['*'])), projectId = 'p';
+  mapping.execute({type:'project.create',projectId,commandId:randomUUID(),expected:null,payload:{name:'版本',workspaceDirectory:{mode:'default'}}},owner);
+  mapping.execute({type:'thought.create',projectId,commandId:randomUUID(),expected:null,payload:{id:'left',title:'V1',text:'20%',x:10,y:10}},owner);
+  const read = () => mapping!.read({type:'project',projectId},owner).cards[0]!;
+  const reader = new CardReader(mapping,owner,projectId);
+  const original = read();
+  let authorized: string | undefined = original.versionId;
+  const host = {projectDirectory:(id:string) => mapping!.projectDirectory(id),allowSyntheticDirectory:() => true,
+    allowSyntheticCard:({version}:{version:string}) => version === authorized};
+  const chat = chats = new AgentChat(directory,'test',host), entry = chat.create(projectId);
+  setFixtureModels(availableModels,{recordsDirectory:nativeHome});
+  chat.changeCards(entry.id,projectId,{pin:['left']},reader);
+  const call = CodexConnection.prototype.call;
+  const opening = vi.spyOn(CodexConnection.prototype,'call').mockImplementation(async function(this: CodexConnection,method,params) {
+    const result = await call.call(this,method,params);
+    if (method === 'thread/start') {
+      if (change === '更新') {
+        mapping!.execute({type:'thought.title',projectId,commandId:randomUUID(),expected:original.versionId,payload:{id:'left',title:'V2'}},owner);
+        authorized = read().versionId;
+      } else {
+        mapping!.execute({type:'thought.delete',projectId,commandId:randomUUID(),expected:{thought:original.versionId,body:original.body.versionId,
+          pose:original.item.versionId,appearance:null},payload:{id:'left'}},owner);
+        authorized = undefined;
+      }
+    }
+    return result;
+  });
+  try { expect(await chat.send(entry.id,'同一提问',projectId,undefined,undefined,false,reader)).toMatchObject({busy:true}); }
+  finally { opening.mockRestore(); }
+  await expect.poll(async () => (await chat.get(entry.id,projectId)).busy).toBe(false);
+  const stored = JSON.parse(readFileSync(join(directory,'card-context-'+entry.id+'.json'),'utf8'));
+  const records = Object.values(stored.cardTurns) as {reads:{version:string}[]}[];
+  expect(records[0]!.reads.map(row => row.version)).toEqual(change === '更新' ? [authorized] : []);
+});

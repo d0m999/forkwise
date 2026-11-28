@@ -13,8 +13,9 @@ export type VersionQuery = {
 };
 export type CardIdentity =
   | { availability: 'available'; card: Card }
-  | { availability: 'deleted' | 'not_found' };
-export type IdentityQuery = { type: 'card.identity'; projectId: string; id: string };
+  | { availability: 'deleted'; title?: string }
+  | { availability: 'not_found' };
+export type IdentityQuery = { type: 'card.identity'; projectId: string; id: string; deletedTitle?: true };
 export type AssetQuery = { type:'asset'; projectId:string; id:string };
 export type ReadQuery =
   | SearchStateQuery

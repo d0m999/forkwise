@@ -161,7 +161,7 @@ it('只读 MCP 在真实返回前重新检查回合，错误项目、已中断�
   const context = new CardTurnContext(reader,model,() => true,'合成问题',[]);
   const receipts: import('../src/agent-chat/card-mcp.js').CardToolReceipt[] = [];
   let active = true, release = true;
-  const tools = await openCardTools(context,() => active ? current : undefined,receipts,() => {
+  const tools = await openCardTools(() => context,() => active ? current : undefined,receipts,() => {
     if (!release) throw new Error('此回合已结束');
   });
   const url = /url="([^"]+)"/.exec(tools.args[1]!)![1]!;
@@ -188,4 +188,57 @@ it('只读 MCP 在真实返回前重新检查回合，错误项目、已中断�
     expect(context.record.reads).toHaveLength(1);
   } finally { await tools.close(); }
   await expect(request('forkwise:card/a/a1')).rejects.toThrow();
+});
+
+it('同名卡按原身份固定，每轮按发送时已保存的正文读取，删除显示最后标题，撤销及重开恢复原卡', async () => {
+  const { dir, mapping, reader, owner, token } = fixture(), projectId = 'a';
+  const state = () => mapping.read({type:'project',projectId},owner);
+  const card = (id:string) => state().cards.find(row => row.id === id)!;
+  for (const id of ['a1','a2']) {
+    mapping.execute({type:'thought.title',projectId,commandId:randomUUID(),expected:card(id).versionId,payload:{id,title:'毛利率'}},owner);
+    mapping.execute({type:'body.edit',projectId,commandId:randomUUID(),expected:card(id).body.versionId,payload:{id,text:'20%'}},owner);
+  }
+  const directory = openAgentChatDirectory(dir);
+  const host = {projectDirectory:(id:string) => mapping.projectDirectory(id)};
+  const chat = new AgentChat(directory,'test',host);
+  const a = chat.create(projectId), b = chat.create(projectId);
+  chat.changeCards(a.id,projectId,{pin:['a1','a1']},reader);
+  chat.changeCards(a.id,projectId,{add:['a2']},reader);
+  chat.changeCards(b.id,projectId,{pin:['a2']},reader);
+  const origin = 'http://127.0.0.1:20177', app = createWorkspaceApp(mapping,origin,() => new Response(''),chat);
+  const local = (project:string, credential:string) => app.request(origin+'/api/agent-chat/conversations/'+a.id+'/context?projectId='+project,
+    {headers:{Origin:origin,Authorization:'Bearer '+credential}});
+  expect(await (await local(projectId,token)).json()).toMatchObject({pinnedCards:[{cardId:'a1',title:'毛利率'}]});
+  expect((await local('b',token)).status).toBe(404);
+  expect((await local(projectId,mapping.access.issue('human',['b']))).status).toBe(403);
+  const selected = chat.pinnedCards(a.id,projectId,reader);
+  const question = () => new CardTurnContext(reader,model,() => true,'毛利率是多少？',[],reader.resolvePins(selected).available);
+  const first = question();
+  expect(first.input).toContain('本对话固定的卡片：');
+  expect(first.input).not.toContain('20%');
+  expect(first.record.attached).toEqual([]);
+  const original = card('a1').body.versionId, reference = selected[0]!.reference;
+  mapping.execute({type:'body.edit',projectId,commandId:randomUUID(),expected:original,payload:{id:'a1',text:'25%'}},owner);
+  expect(await first.call(readTool,{reference,part:'body'})).toMatchObject({cardId:'a1',version:original,text:'20%'});
+  const second = question();
+  const read = await second.call(readTool,{reference,part:'body'});
+  expect(read).toMatchObject({cardId:'a1',version:card('a1').body.versionId,text:'25%'});
+  const answer = {id:'answer',role:'assistant',text:'25%'+second.record.reads.at(-1)!.marker};
+  second.confirm(answer);
+  expect(displayCardContext(answer,second.record).sources).toEqual([expect.objectContaining({cardId:'a1',reference,version:card('a1').body.versionId})]);
+  mapping.execute({type:'thought.title',projectId,commandId:randomUUID(),expected:card('a1').versionId,payload:{id:'a1',title:'最后一次保存的标题'}},owner);
+  const row = card('a1');
+  mapping.execute({type:'thought.delete',projectId,commandId:randomUUID(),expected:{thought:row.versionId,body:row.body.versionId,
+    pose:row.item.versionId,appearance:row.appearance?.versionId ?? null,cardTags:row.cardTags?.versionId ?? null},payload:{id:'a1'}},owner);
+  expect(chat.pinnedCards(a.id,projectId,reader)).toEqual([{cardId:'a1',title:'最后一次保存的标题',reference,deleted:true}]);
+  expect(question().input).not.toContain(reference);
+  await chat.close();
+  const next = new AgentChat(directory,'test',host); cleanup.push(() => next.close());
+  expect((await next.get(a.id,projectId)).pendingCards).toEqual([]);
+  expect(next.pinnedCards(a.id,projectId,reader)[0]).toMatchObject({cardId:'a1',title:'最后一次保存的标题',deleted:true});
+  mapping.execute({type:'history.undo',projectId,commandId:randomUUID(),expected:state().project.revision,payload:{}},owner);
+  expect(next.pinnedCards(a.id,projectId,reader)).toEqual([{cardId:'a1',title:row.title,reference}]);
+  expect(await question().call(readTool,{reference,part:'body'})).toMatchObject({cardId:'a1',version:card('a1').body.versionId,text:'25%'});
+  expect(next.changeCards(a.id,projectId,{unpin:'a1'},reader).pinnedCards).toEqual([]);
+  expect(next.pinnedCards(b.id,projectId,reader).map(item=>item.cardId)).toEqual(['a2']);
 });

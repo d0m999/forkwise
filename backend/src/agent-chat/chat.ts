@@ -25,6 +25,7 @@ const savedChat = z.object({
   id: z.uuid(),
   projectId: z.string().min(1).max(160).optional(),
   hasCardHistory: z.literal(true).optional(),
+  pinnedCards: z.array(cardChip).max(128).optional(),
   cardTurns: z.record(z.string(), cardTurn).optional(),
   cardDispatches: savedDispatches.optional(),
   nativeCwd: z.string().optional(),
@@ -96,7 +97,7 @@ type CreatedRecording = { model: ChatModel; path: string; cwd: string; source: s
   originator: string; cliVersion: string; historyMode: string };
 type AgentMessage = { id: string; text: string; phase?: z.infer<typeof phase> };
 type RunningChat = {
-  cardContext?: CardTurnContext;
+  cardContext?: CardTurnContext | undefined;
   previousCardTools?: boolean;
   priorToolSources?: { server_name: string; tool_name: string; first_turn_id: string }[];
   cardTools?: CardToolAccess;
@@ -564,7 +565,7 @@ export class AgentChat {
   }
 
   private saveCardHistory(chat: SavedChat) {
-    const json = JSON.stringify({ cardTurns: chat.cardTurns, cardDispatches: chat.cardDispatches });
+    const json = JSON.stringify({ cardTurns: chat.cardTurns, cardDispatches: chat.cardDispatches, pinnedCards: chat.pinnedCards });
     requireThat(Buffer.byteLength(json) <= 64 * 1024 * 1024, 'CODEX_STORAGE_UNAVAILABLE', '本段对话的来源记录已满，请新建对话。', 409);
     const hash = digest(Buffer.from(json));
     if (this.savedCardFiles.get(chat.id) !== hash) {
@@ -575,7 +576,7 @@ export class AgentChat {
   }
 
   private save() {
-    const index = this.chats.map(({ cardTurns, cardDispatches, ...entry }) => entry);
+    const index = this.chats.map(({ cardTurns, cardDispatches, pinnedCards, ...entry }) => entry);
     this.writeJson(this.file, JSON.stringify(index));
     this.unsavedRejectionWarnings.clear();
   }
@@ -619,7 +620,7 @@ export class AgentChat {
       const path = join(dirname(this.file), `card-context-${chat.id}.json`);
       const bytes = readPrivateFile(path, size => size <= 64 * 1024 * 1024);
       requireThat((lstatSync(path).mode & 0o077) === 0, 'CODEX_STORAGE_UNAVAILABLE', '对话来源记录必须是私有文件。', 503);
-      const record = z.object({ cardTurns: z.record(z.string(), cardTurn).optional(), cardDispatches: savedDispatches.optional() }).parse(JSON.parse(bytes.toString('utf8')));
+      const record = z.object({ pinnedCards: z.array(cardChip).max(128).optional(), cardTurns: z.record(z.string(), cardTurn).optional(), cardDispatches: savedDispatches.optional() }).parse(JSON.parse(bytes.toString('utf8')));
       Object.assign(chat, record);
       this.savedCardFiles.set(chat.id, digest(bytes));
     }
@@ -836,17 +837,33 @@ export class AgentChat {
   changeCards(id: string, projectId: string, change: z.infer<typeof changeContext>, reader: CardReader) {
     const chat = this.find(id, projectId);
     requireThat(!this.running.has(id), 'CODEX_TURN_ACTIVE', '请在本轮结束后调整本次提问。', 409);
-    const pending = new Map((this.pendingCards.get(id) ?? []).map(chip => [chip.cardId, chip]));
-    if ('remove' in change) pending.delete(change.remove);
-    else for (const id of change.add) {
+    const fixed = 'pin' in change || 'unpin' in change;
+    const saved = fixed ? chat.pinnedCards : this.pendingCards.get(id);
+    const items = new Map((saved ?? []).map(card => [card.cardId,card]));
+    if ('remove' in change || 'unpin' in change) items.delete('remove' in change ? change.remove : change.unpin);
+    else for (const id of 'pin' in change ? change.pin : change.add) {
       const { cardId, title, reference } = reader.read(id, 'title');
-      pending.set(cardId, { cardId, title, reference });
+      items.set(cardId, { cardId, title, reference });
     }
-    requireThat(pending.size <= 128, 'CONTEXT_TOO_LARGE', '本次最多附加 128 张卡片。', 400);
-    const pendingCards = [...pending.values()];
-    if (pendingCards.length) this.pendingCards.set(id, pendingCards);
+    requireThat(items.size <= 128, 'CONTEXT_TOO_LARGE', fixed ? '每段对话最多固定 128 张卡片。' : '本次最多附加 128 张卡片。', 400);
+    if (fixed) {
+      const hadHistory = chat.hasCardHistory;
+      chat.pinnedCards = [...items.values()];
+      try {
+        this.saveCardHistory(chat);
+        if (!hadHistory) this.save();
+      } catch (error) {
+        chat.pinnedCards = saved;
+        chat.hasCardHistory = hadHistory;
+        throw error;
+      }
+    } else if (items.size) this.pendingCards.set(id,[...items.values()]);
     else this.pendingCards.delete(id);
-    return { pendingCards };
+    return { pendingCards: this.pendingCards.get(id) ?? [], pinnedCards: reader.resolvePins(chat.pinnedCards ?? []).cards };
+  }
+
+  pinnedCards(id: string, projectId: string, reader: CardReader) {
+    return reader.resolvePins(this.find(id,projectId).pinnedCards ?? []).cards;
   }
 
   async remove(id: string, projectId?: string) {
@@ -854,6 +871,17 @@ export class AgentChat {
     const lease = this.terminals.get(id);
     requireThat(!this.running.has(id) && (!lease || lease.state === 'offered' || lease.state === 'expired'), 'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
     this.replaceEntry(chat, chat.threadId ? { ...chat, removed: true } : undefined);
+    if (!chat.threadId) {
+      // A failed first index write can leave an unindexed sidecar for this same draft ID.
+      try { unlinkSync(join(dirname(this.file), `card-context-${id}.json`)); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          this.replaceEntry(undefined,chat);
+          throw error;
+        }
+      }
+      this.savedCardFiles.delete(id);
+    }
     this.errors.delete(id);
     this.pendingCards.delete(id);
     if (lease) { this.terminals.delete(id); await lease.close(); }
@@ -1179,6 +1207,16 @@ export class AgentChat {
     }
   }
 
+  private prepareCardTurn(chat: SavedChat, cards: CardReader | undefined, model: ChatModel, question: string) {
+    const pins = cards?.resolvePins(chat.pinnedCards ?? []);
+    const deleted = new Set(pins?.cards.filter(pin => pin.deleted).map(pin => pin.cardId));
+    const temporary = (this.pendingCards.get(chat.id) ?? []).filter(card => !deleted.has(card.cardId));
+    const allow = this.host?.allowSyntheticCard;
+    if (!temporary.length && !pins?.available.length && !(cards && allow)) return;
+    requireThat(cards && cards.projectId === chat.projectId && allow, 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
+    return new CardTurnContext(cards,model,sample => this.host?.allowSyntheticCard?.(sample) === true,question,temporary,pins?.available);
+  }
+
   async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false, cards?: CardReader) {
     const chat = this.find(id, projectId);
     const directory = terminal?.directory ?? this.inferenceDirectory(chat);
@@ -1286,18 +1324,17 @@ export class AgentChat {
           }
         }
       };
-      if (!terminal && chat.projectId && (this.pendingCards.has(id) || (cards && this.host?.allowSyntheticCard))) {
-        const allow = this.host?.allowSyntheticCard;
-        requireThat(cards && cards.projectId === chat.projectId && allow, 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
-        const context = active.cardContext = new CardTurnContext(cards, expected, sample => this.host?.allowSyntheticCard?.(sample) === true, text, this.pendingCards.get(id) ?? []);
-        text = context.input;
+      const question = text;
+      if (!terminal && chat.projectId) active.cardContext = this.prepareCardTurn(chat,cards,expected,question);
+      if (active.cardContext) {
+        text = active.cardContext.input;
         const receipts: CardToolReceipt[] = active.cardToolReceipts = [];
-        active.cardTools = await openCardTools(context, () => {
+        active.cardTools = await openCardTools(() => active.cardContext!, () => {
           if (this.closing || !turn || !chat.threadId || this.running.get(id) !== active || !active.controls?.acceptsTools(turn.id) ||
               active.completedTurn || active.rejectedModelTurnId) return;
           try { this.requireCurrentDirectory(chat, directory); } catch { return; }
           return { thread: chat.threadId, turn: turn.id, model: expected };
-        }, receipts, () => { context.reauthorize(); this.saveCardHistory(chat); });
+        }, receipts, () => { active.cardContext!.reauthorize(); this.saveCardHistory(chat); });
       }
       connection = terminal?.prepared?.connection;
       if (terminal) this.requireCurrentDirectory(chat, directory);
@@ -1374,6 +1411,10 @@ export class AgentChat {
               modelProvider, originator, cliVersion, historyMode };
           }
         }
+        if (!terminal && chat.pinnedCards?.length) {
+          active.cardContext = this.prepareCardTurn(chat,cards,expected,question);
+          text = active.cardContext?.input ?? question;
+        }
         active.cardContext?.reauthorize();
         chat.threadId = opened.data.thread.id;
         chat.model = opened.data.model;
@@ -1381,7 +1422,6 @@ export class AgentChat {
         else delete chat.derivedReadOnly;
         this.save();
       }
-      active.question = { id: randomUUID(), role: 'user', text };
       terminal?.signal.throwIfAborted();
       earlyEvents = [];
       if (!terminal) {
@@ -1394,6 +1434,7 @@ export class AgentChat {
       this.requireCurrentDirectory(chat, directory);
       cards?.validate();
       this.requireCardHistory(chat, expected, active.recordingStart?.checkpoint);
+      active.question = { id: randomUUID(), role: 'user', text };
       if (active.cardContext) {
         active.cardContext.reauthorize();
         const pending = this.pendingCards.get(id);
@@ -1420,6 +1461,7 @@ export class AgentChat {
         try { this.saveCardHistory(chat); this.save(); } catch { this.errors.set(id, pendingCardReceipt); }
       }
       if (!terminal) {
+        this.pendingCards.delete(id);
         const writer = connection, threadId = chat.threadId!, turnId = turn.id;
         active.streaming = { writer, turnId, items: new Map(), receivedCharacters: 0, rejectModel: () => {
           rejectModelTurn(turnId);

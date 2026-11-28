@@ -20,7 +20,7 @@ const requestScope = z.object({ sessionId: z.string(), threadId: z.string(), ite
 const completion = z.object({ threadId: z.string(), turnId: z.string(), item: z.object({ type: z.literal('mcpToolCall'),
   id: z.string(), server: z.literal(cardServer), tool: toolNames, arguments: z.unknown(), status: z.enum(['completed', 'failed']),
   result: z.object({ content: z.unknown(), structuredContent: z.null(), _meta: z.null() }).nullable(), error: z.unknown() }) });
-export async function openCardTools(context: CardTurnContext,
+export async function openCardTools(currentContext: () => CardTurnContext,
   scope: () => { thread: string; turn: string; model: string } | undefined, receipts: CardToolReceipt[], beforeRelease: () => void): Promise<CardToolAccess> {
   const token = randomBytes(32).toString('base64url');
   let closed = false;
@@ -35,7 +35,7 @@ export async function openCardTools(context: CardTurnContext,
     let result: CardToolReceipt['result'];
     let citations: string[] = [];
     try {
-      const value = await context.call(tool, args, () => {
+      const value = await currentContext().call(tool, args, () => {
         if (closed || scope()?.turn !== owner.turn) throw new Error();
         beforeRelease();
       });

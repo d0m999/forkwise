@@ -162,8 +162,11 @@ export function createWorkspaceApp(
       z.object({}).strict().parse(await c.req.json());
       return c.json(chat.create(c.get('chatProject')), 201);
     });
-    app.get('/api/agent-chat/conversations/:id', async (c) =>
-      c.json(await chat.get(z.uuid().parse(c.req.param('id')), c.get('chatProject'))));
+    app.get('/api/agent-chat/conversations/:id', async c => {
+      const id = z.uuid().parse(c.req.param('id')), projectId = c.get('chatProject');
+      const detail = await chat.get(id,projectId);
+      return c.json(projectId ? {...detail,pinnedCards:chat.pinnedCards(id,projectId,new CardReader(mapping,c.get('principal'),projectId))} : detail);
+    });
     app.post('/api/agent-chat/conversations/:id/terminal', async (c) => {
       z.object({}).strict().parse(await c.req.json());
       const projectId = c.get('chatProject');
@@ -178,6 +181,12 @@ export function createWorkspaceApp(
       const { turnId } = z.strictObject({ turnId: z.string().min(1) }).parse(await c.req.json());
       return c.json(await chat.interrupt(z.uuid().parse(c.req.param('id')), turnId, c.get('chatProject')));
     });
+    app.get('/api/agent-chat/conversations/:id/context', c => {
+      const projectId = c.get('chatProject');
+      requireThat(projectId, 'PROJECT_REQUIRED', '请打开当前项目的对话。', 400);
+      const reader = new CardReader(mapping,c.get('principal'),projectId);
+      return c.json({pinnedCards:chat.pinnedCards(z.uuid().parse(c.req.param('id')),projectId,reader)});
+    });
     app.post('/api/agent-chat/conversations/:id/context', async c => {
       const projectId = c.get('chatProject');
       requireThat(projectId, 'PROJECT_REQUIRED', '请打开当前项目的对话。', 400);
@@ -187,8 +196,10 @@ export function createWorkspaceApp(
     app.post('/api/agent-chat/conversations/:id/turns', async (c) => {
       const { text, model, plan } = z.object({ model: chatModelName.optional(), plan: z.boolean().optional(), text: z.string().trim().min(1).max(32_000) }).strict().parse(await c.req.json());
       const projectId = c.get('chatProject');
-      return c.json(await chat.send(z.uuid().parse(c.req.param('id')), text, projectId, undefined, model, plan,
-        projectId ? new CardReader(mapping, c.get('principal'), projectId) : undefined), 202);
+      const id = z.uuid().parse(c.req.param('id'));
+      const reader = projectId ? new CardReader(mapping,c.get('principal'),projectId) : undefined;
+      const detail = await chat.send(id,text,projectId,undefined,model,plan,reader);
+      return c.json(projectId && reader ? {...detail,pinnedCards:chat.pinnedCards(id,projectId,reader)} : detail,202);
     });
   }
   const backup = mapping.backup;
