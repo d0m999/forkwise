@@ -1,3 +1,4 @@
+import { checkImagePermission, type ImageLayout, type ImagePermission } from './image-context.js';
 import { verifyCardToolRecords } from './rollout-card-tools.js';
 import { canvasChip, type CanvasChip } from '../mapping/canvas-context.js';
 import { checkSelectionPermission, type SelectionPermission } from './selection-context.js';
@@ -63,7 +64,7 @@ const textItemTypes = ['agentMessage', 'plan'] as const;
 const toolItemTypes = ['commandExecution', 'fileChange'] as const;
 const displayedItemTypes = new Set<string>(['userMessage', ...textItemTypes, ...toolItemTypes]);
 const nativeItem = z.union([
-  itemIdentity.extend({ type: z.literal('userMessage'), content: z.array(z.object({ type: z.string(), text: z.string().optional() })).optional() }),
+  itemIdentity.extend({ type: z.literal('userMessage'), content: z.array(z.object({ type: z.string(), text: z.string().optional(), url:z.string().optional(), detail:z.string().optional() }).passthrough()).optional() }),
   itemIdentity.extend({ type: z.enum(textItemTypes), text: z.string().optional() }),
   itemIdentity.extend({ type: z.enum(toolItemTypes), command: z.string().optional(), aggregatedOutput: z.string().nullish(),
     status: z.string().optional(), exitCode: z.number().nullish(), changes: z.array(z.object({ path: z.string(), diff: z.string() })).optional() }),
@@ -255,11 +256,26 @@ const liveThreadHeader = z.object({ thread: nativeThread.pick({ id: true, model:
 const liveTurnPage = z.object({ data: z.array(nativeTurn.pick({ id: true, status: true })).max(1) });
 const startedAgentItem = z.object({ threadId: z.string(), turnId: z.string(), item: z.object({ type: z.literal('agentMessage'), id: z.string() }) });
 const agentDelta = z.object({ threadId: z.string(), turnId: z.string(), itemId: z.string(), delta: z.string() });
+const inlineImage = z.strictObject({type:z.literal('image'),url:z.string(),detail:z.literal('original')});
+const nativeInput = z.union([
+  z.tuple([z.object({type:z.literal('text'),text:z.string()})]),
+  z.tuple([z.strictObject({type:z.literal('text'),text:z.string(),text_elements:z.array(z.never()).length(0).optional()}),inlineImage]),
+]);
+function matchesImageInput(content:unknown, record:CardTurn | undefined, textHash:string) {
+  const input = nativeInput.safeParse(content);
+  if (!input.success || digest(Buffer.from(input.data[0].text)) !== textHash) return false;
+  const image = input.data[1];
+  if (!image || !record?.imageGrant) return !image && !record?.imageGrant;
+  const prefix = 'data:image/png;base64,';
+  if (!image.url.startsWith(prefix)) return false;
+  const encoded = image.url.slice(prefix.length), bytes = Buffer.from(encoded,'base64');
+  return bytes.toString('base64') === encoded && digest(bytes) === record.imageGrant.sha256;
+}
 const completedTextItem = z.object({ threadId: z.string(), turnId: z.string(),
   item: z.discriminatedUnion('type', [
     z.object({ type: z.literal('agentMessage'), id: z.string(), text: z.string(), phase }),
     z.object({ type: z.literal('userMessage'), id: z.string(),
-      content: z.tuple([z.object({ type: z.literal('text'), text: z.string() })]) }),
+      content: nativeInput }),
   ]) });
 const emptyArray = z.array(z.never()).length(0).optional();
 const textPart = z.strictObject({ type: z.literal('text'), text: z.string(), text_elements: emptyArray });
@@ -272,12 +288,13 @@ const eventPayload = z.discriminatedUnion('type', [
     last_agent_message: z.string().nullable(), error: z.strictObject({ message: z.string(), codex_error_info: nativeErrorCode.nullish() }).optional() }),
   z.strictObject({ type: z.literal('turn_aborted'), ...finishTiming, reason: z.literal('interrupted') }),
   z.strictObject({ type: z.literal('user_message'), client_id: z.string().optional(), message: z.string(),
-    local_images: emptyArray, local_audio: emptyArray, text_elements: emptyArray }),
+    images:z.tuple([z.string()]).optional(), image_details:z.tuple([z.literal('original')]).optional(),
+    image_order:z.tuple([z.literal('inline')]).optional(), audio:emptyArray, local_images: emptyArray, local_audio: emptyArray, text_elements: emptyArray }),
   z.strictObject({ type: z.literal('agent_message'), message: z.string(), phase, memory_citation: z.null().optional() }),
   z.strictObject({ type: z.literal('item_completed'), thread_id: z.string(), turn_id: z.string(),
     content_token_count: z.int().nonnegative().optional(), started_at_ms: z.int().optional(), completed_at_ms: z.int(),
     item: z.discriminatedUnion('type', [
-      z.strictObject({ type: z.literal('UserMessage'), id: z.string(), client_id: z.string().optional(), content: z.tuple([textPart]) }),
+      z.strictObject({ type: z.literal('UserMessage'), id: z.string(), client_id: z.string().optional(), content: z.union([z.tuple([textPart]),z.tuple([textPart,z.strictObject({type:z.literal('image'),image_url:z.string(),detail:z.literal('original')})])]) }),
       z.strictObject({ type: z.literal('AgentMessage'), id: z.string(), phase,
         content: z.array(z.strictObject({ type: z.literal('Text'), text: z.string() })).min(1) }),
     ]) }),
@@ -343,12 +360,18 @@ function createdRecordingStart(thread: NativeThread, created: CreatedRecording, 
 
 // Completion timing is not proof of tool provenance. In particular a
 // code-mode script can contain more than the nested command shown for approval.
-function hasToolRecords(bytes: Buffer, active: RunningChat) {
+function needsContentVerification(bytes: Buffer, active: RunningChat) {
   const added = bytes.subarray(active.recordingStart?.size ?? 0).toString('utf8');
   for (const line of added.split('\n')) {
     if (!line.trim()) continue;
-    let value: {type?: string; payload?: {type?: string}};
+    let value: {type?:string;payload?:{type?:string;role?:string;content?:{type?:string}[];images?:unknown[];
+      local_images?:unknown[];item?:{type?:string;content?:{type?:string}[]}}};
     try { value = JSON.parse(line); } catch { return true; }
+    const payload=value?.payload;
+    if (value?.type === 'response_item' && payload?.role === 'user' &&
+        payload.content?.some(part=>part.type !== 'input_text')) return true;
+    if (value?.type === 'event_msg' && (payload?.images?.length || payload?.local_images?.length ||
+        payload?.item?.type === 'UserMessage' && payload.item.content?.some(part=>part.type !== 'text'))) return true;
     if (value?.type === 'retained_context' || (value?.type === 'response_item' &&
         /(?:_call|_call_output)$/.test(value.payload?.type ?? ''))) return true;
   }
@@ -436,7 +459,7 @@ function retriedTurnCheckpoint(thread: NativeThread, turn: NonNullable<RunningCh
     // An early interrupt can leave only the marker and abort event after the turn starts.
     if (!last && started && turn.status === 'interrupted' && bytes.indexOf(10, position) === bytes.length - 1 &&
         isNativeTurnAbortMarker(line, turn.id)) continue;
-    const payload = line.type === 'response_item' ? verifiedTextPayload(line, turn.id, active.priorToolSources)
+    const payload = line.type === 'response_item' ? verifiedTextPayload(line, turn.id, active.priorToolSources,active.cardContext?.image?.url)
       : line.type === 'event_msg' && line.metadata === undefined ? eventPayload.safeParse(line.payload).data : undefined;
     if (!payload) throw blockedHistory();
     if (('turn_id' in payload && payload.turn_id !== turn.id) ||
@@ -463,12 +486,17 @@ function retriedTurnCheckpoint(thread: NativeThread, turn: NonNullable<RunningCh
         if (payload.role === 'user') inputMatches('response_item', payload.content[0].text);
         else answerMatches('response_item', payload.content.map(part => part.text).join(''), payload.phase, payload.id);
         break;
-      case 'user_message': inputMatches('event_msg', payload.message, payload.client_id); break;
+      case 'user_message': {
+        const image = active.cardContext?.image?.url;
+        if (payload.images?.[0] !== image || !!payload.image_order !== !!image || !!payload.image_details !== !!image) throw blockedHistory();
+        inputMatches('event_msg', payload.message, payload.client_id);
+        break;
+      }
       case 'agent_message': answerMatches('event_msg', payload.message, payload.phase); break;
       case 'item_completed':
         if (payload.thread_id !== thread.id) throw blockedHistory();
         if (payload.item.type === 'UserMessage') {
-          if (payload.item.id !== active.userMessageId) throw blockedHistory();
+          if (payload.item.id !== active.userMessageId || payload.item.content[1]?.image_url !== active.cardContext?.image?.url) throw blockedHistory();
           inputMatches('item_completed', payload.item.content[0].text, payload.item.client_id);
         } else {
           answerMatches('item_completed', payload.item.content.map(part => part.text).join(''), payload.item.phase, payload.item.id);
@@ -477,6 +505,9 @@ function retriedTurnCheckpoint(thread: NativeThread, turn: NonNullable<RunningCh
       default: throw blockedHistory();
     }
   }
+  if (active.cardContext?.image && (!seenInput.has('response_item') || !(seenInput.has('event_msg') || seenInput.has('item_completed')) ||
+      !thread.turns.find(t=>t.id === turn.id)?.items.some(item=>item.type === 'userMessage' && item.id === active.userMessageId &&
+        matchesImageInput(item.content,active.cardContext!.record,active.cardContext!.record.inputHash)))) throw blockedHistory();
   if (!verifyQuestion.complete() || !verifyCards.complete()) throw blockedHistory();
   return digest(bytes);
 }
@@ -542,6 +573,7 @@ interface ProjectChatHost {
   allowSyntheticCard?: CardPermission;
   allowSyntheticPdf?: PdfPermission;
   allowSyntheticSelection?:SelectionPermission;
+  allowSyntheticImage?:ImagePermission;
   protectedProjectRoots?: () => string[];
   projectDirectory(projectId: string): ProjectDirectory | null;
   // Only an independently isolated synthetic host can supply this capability.
@@ -857,11 +889,27 @@ export class AgentChat {
   changeCards(id: string, projectId: string, change: z.infer<typeof changeContext>, reader: CardReader) {
     const chat = this.find(id, projectId);
     requireThat(!this.running.has(id), 'CODEX_TURN_ACTIVE', '请在本轮结束后调整本次提问。', 409);
-    if ('addObject' in change || 'pinObject' in change || 'removeObject' in change || 'unpinObject' in change) {
-      const fixed = 'pinObject' in change || 'unpinObject' in change;
+    if ('addImages' in change || 'pinImages' in change || 'addObject' in change || 'pinObject' in change || 'removeObject' in change || 'unpinObject' in change) {
+      const fixed = 'pinObject' in change || 'unpinObject' in change || 'pinImages' in change;
       const saved = fixed ? chat.pinnedObjects : this.pendingObjects.get(id);
       const objects = new Map((saved ?? []).map(row=>[row.kind+':'+row.id,row]));
-      if ('pinObject' in change || 'addObject' in change) {
+      const savedCards = fixed ? chat.pinnedCards : this.pendingCards.get(id);
+      let combinedCards:typeof savedCards;
+      if ('addImages' in change || 'pinImages' in change) {
+        const ids = 'addImages' in change ? change.addImages : change.pinImages;
+        const chips = reader.imageChips(ids);
+        requireThat(chips.length === new Set(ids).size,'CANVAS_IMAGE_UNAVAILABLE','图片已删除或不属于当前项目。',404);
+        for (const chip of chips) objects.set(chip.kind+':'+chip.id,chip);
+        if (change.cards?.length) {
+          const merged = new Map((savedCards ?? []).map(card=>[card.cardId,card]));
+          for (const id of change.cards) {
+            const {cardId,title,reference} = reader.read(id,'title');
+            merged.set(id,{cardId,title,reference});
+          }
+          requireThat(merged.size <= 128,'CONTEXT_TOO_LARGE','最多包含 128 张卡片。',400);
+          combinedCards = [...merged.values()];
+        }
+      } else if ('pinObject' in change || 'addObject' in change) {
         const target = 'pinObject' in change ? change.pinObject : change.addObject;
         const current = reader.selection(target,false);
         requireThat(current,'CANVAS_SELECTION_UNAVAILABLE','选中的画布对象已删除或不属于当前项目。',404);
@@ -874,10 +922,14 @@ export class AgentChat {
       if (fixed) {
         const hadHistory = chat.hasCardHistory;
         chat.pinnedObjects = [...objects.values()];
+        if (combinedCards) chat.pinnedCards = combinedCards;
         try { this.saveCardHistory(chat); if (!hadHistory) this.save(); }
-        catch (error) { chat.pinnedObjects = saved; chat.hasCardHistory = hadHistory; throw error; }
-      } else if (objects.size) this.pendingObjects.set(id,[...objects.values()]);
-      else this.pendingObjects.delete(id);
+        catch (error) { chat.pinnedCards = savedCards; chat.pinnedObjects = saved; chat.hasCardHistory = hadHistory; throw error; }
+      } else {
+        if (combinedCards) this.pendingCards.set(id,combinedCards);
+        if (objects.size) this.pendingObjects.set(id,[...objects.values()]);
+        else this.pendingObjects.delete(id);
+      }
       return this.context(id,projectId,reader);
     }
     if ('pinPdf' in change || 'unpinPdf' in change) {
@@ -921,8 +973,10 @@ export class AgentChat {
 
   context(id:string,projectId:string,reader:CardReader) {
     const chat = this.find(id,projectId);
+    const imageIds = [...(this.pendingObjects.get(id) ?? []),...(chat.pinnedObjects ?? [])].filter(r=>r.kind === 'image').map(r=>r.id);
+    const imageChips = new Map((imageIds.length ? reader.imageChips(imageIds) : []).map(r=>[r.id,r]));
     const projectChip = (row:CanvasChip) => {
-      const current = reader.selection(row,false);
+      const current = row.kind === 'image' ? imageChips.get(row.id) : reader.selection({kind:row.kind,id:row.id},false);
       return current ? {...row,title:current.title} : {...row,deleted:true};
     };
     return { pendingCards:this.pendingCards.get(id) ?? [],pinnedCards:reader.resolvePins(chat.pinnedCards ?? []).cards,
@@ -982,8 +1036,7 @@ export class AgentChat {
       if (dispatch.threadId !== history.id || history.turns.length <= dispatch.count ||
         (history.turns[dispatch.count - 1]?.id ?? null) !== dispatch.predecessor) return true;
       const match = history.turns.slice(dispatch.count).find(turn => turn.items.some(input => input.type === 'userMessage' &&
-        input.content?.length === 1 && input.content[0]?.type === 'text' && input.content[0].text &&
-        digest(Buffer.from(input.content[0].text)) === dispatch.record.inputHash));
+        matchesImageInput(input.content,dispatch.record,dispatch.record.inputHash)));
       if (!match) return true; // An idle native projection may still lag its writer.
       (chat.cardTurns ??= {})[match.id] = dispatch.record;
       if (this.attemptedObjects.get(dispatch.record) === this.pendingObjects.get(chat.id)) this.pendingObjects.delete(chat.id);
@@ -1000,6 +1053,7 @@ export class AgentChat {
   private requireCardHistory(chat: SavedChat, targetModel: ChatModel, checkpoint?: string) {
     if (!chat.projectId) return;
     for (const turn of [...Object.values(chat.cardTurns ?? {}), ...(chat.cardDispatches ?? []).filter(dispatch => dispatch.before !== checkpoint).map(dispatch => dispatch.record)]) {
+      if (turn.imageGrant) checkImagePermission(this.host?.allowSyntheticImage,chat.projectId,targetModel,turn.imageGrant);
       for (const row of turn.selectionGrants ?? []) checkSelectionPermission(this.host?.allowSyntheticSelection,chat.projectId,targetModel,row);
       for (const row of turn.pdfGrants ?? []) checkPdfPermission(this.host?.allowSyntheticPdf,chat.projectId,targetModel,row);
       for (const row of [...turn.reads, ...(turn.searchGrants ?? [])]) checkCardPermission(this.host?.allowSyntheticCard, chat.projectId, targetModel, row);
@@ -1009,7 +1063,16 @@ export class AgentChat {
   private verifyRecording(chat: SavedChat, history: NativeThread, ownResume: boolean, open?: RolloutOpenSettings, targetModel?: ChatModel) {
     const bytes = recording(history);
     const current = digest(bytes);
-    if (targetModel) this.requireCardHistory(chat, targetModel, current);
+    if (targetModel) {
+      this.requireCardHistory(chat, targetModel, current);
+      for (const turn of history.turns) {
+        const record = chat.cardTurns?.[turn.id];
+        const inputs = turn.items.filter(item=>item.type === 'userMessage');
+        if (record?.imageGrant || inputs.some(input=>input.content?.some(part=>part.type === 'image' || part.type === 'localImage'))) {
+          if (!record?.imageGrant || inputs.length !== 1 || !matchesImageInput(inputs[0]!.content,record,record.inputHash)) throw blockedHistory();
+        }
+      }
+    }
     if (chat.external && targetModel) {
       if ((chat.unverifiedResult || chat.rejectedModelTurnId) && current !== chat.checkpoint) throw blockedHistory();
       const source = chat.nativeCwd;
@@ -1284,26 +1347,36 @@ export class AgentChat {
     }
   }
 
-  private prepareCardTurn(chat: SavedChat, cards: CardReader | undefined, model: ChatModel, question: string) {
+  private async prepareCardTurn(chat: SavedChat, cards: CardReader | undefined, model: ChatModel, question: string, raisedCards:string[], imageLayout?:ImageLayout) {
     const pins = cards?.resolvePins(chat.pinnedCards ?? []);
     const deleted = new Set(pins?.cards.filter(pin => pin.deleted).map(pin => pin.cardId));
     const temporary = (this.pendingCards.get(chat.id) ?? []).filter(card => !deleted.has(card.cardId));
     if (chat.pinnedObjects?.length || this.pendingObjects.get(chat.id)?.length)
       requireThat(cards && cards.projectId === chat.projectId,'CODEX_SELECTION_BLOCKED','本轮缺少当前项目的选区读取权限。',403);
-    const resolve = (rows:CanvasChip[] = []) => rows.flatMap(row=>cards?.selection(row) ?? []);
-    const pendingObjects = resolve(this.pendingObjects.get(chat.id)), pinnedObjects = resolve(chat.pinnedObjects);
+    const pending = this.pendingObjects.get(chat.id) ?? [];
+    const targets = [...pending,...(chat.pinnedObjects ?? [])];
+    const resolve = (rows:CanvasChip[] = []) => rows.flatMap(row=>row.kind === 'image' ? [] : cards?.selection({kind:row.kind,id:row.id}) ?? []);
+    const pendingObjects = resolve(pending), pinnedObjects = resolve(chat.pinnedObjects);
+    const hasImages = targets.some(t=>t.kind === 'image') || [...pendingObjects,...pinnedObjects].some(t=>t.hasImages);
+    const image = hasImages ? await cards?.images(targets,raisedCards,imageLayout) : undefined;
     const withObjects = pendingObjects.length + pinnedObjects.length > 0;
     if (withObjects) requireThat(this.host?.allowSyntheticSelection,'CODEX_SELECTION_BLOCKED','本轮模型尚未获准读取画布选区。',403);
     const allow = this.host?.allowSyntheticCard, allowPdf = this.host?.allowSyntheticPdf;
     if (chat.pinnedPdfs?.length) requireThat(allowPdf, 'CODEX_PDF_CONTEXT_BLOCKED','本轮模型尚未获准读取固定 PDF。',403);
-    if (!withObjects && !temporary.length && !pins?.available.length && !chat.pinnedPdfs?.length && !(cards && (allow || allowPdf))) return;
-    requireThat(cards && cards.projectId === chat.projectId && (allow || ((allowPdf || withObjects) && !temporary.length && !pins?.available.length)), 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
-    return new CardTurnContext(cards,model,sample => this.host?.allowSyntheticCard?.(sample) === true,question,temporary,pins?.available,chat.pinnedPdfs,
+    if (!image && !withObjects && !temporary.length && !pins?.available.length && !chat.pinnedPdfs?.length && !(cards && (allow || allowPdf))) return;
+    requireThat(cards && cards.projectId === chat.projectId && (allow || ((allowPdf || withObjects || image) && !temporary.length && !pins?.available.length)), 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
+    const context = new CardTurnContext(cards,model,sample => this.host?.allowSyntheticCard?.(sample) === true,question,temporary,pins?.available,chat.pinnedPdfs,
       allowPdf ? sample => this.host?.allowSyntheticPdf?.(sample) === true : undefined,
       {pending:pendingObjects,pinned:pinnedObjects,allow:sample=>this.host?.allowSyntheticSelection?.(sample) === true});
+    if (image) {
+      context.setImage(image,this.host?.allowSyntheticImage);
+      const temporaryImages = pending.filter(t=>t.kind === 'image' && image.grant.images.some(i=>i.itemId === t.id));
+      if (temporaryImages.length) context.record.attachedObjects = [...(context.record.attachedObjects ?? []),...temporaryImages];
+    }
+    return context;
   }
 
-  async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false, cards?: CardReader) {
+  async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false, cards?: CardReader, raisedCards:string[] = [], imageLayout?:ImageLayout) {
     const chat = this.find(id, projectId);
     const directory = terminal?.directory ?? this.inferenceDirectory(chat);
     const cwd = directory.path;
@@ -1398,7 +1471,7 @@ export class AgentChat {
           if (message.success && message.data.threadId === chat.threadId && message.data.turnId === turn.id) {
             const { item } = message.data;
             if (item.type === 'agentMessage') active.agentMessages.set(item.id, item);
-            else if (item.content[0].text === active.question?.text) active.userMessageId = item.id;
+            else if (item.content[0].text === active.question?.text && item.content[1]?.url === active.cardContext?.image?.url) active.userMessageId = item.id;
           }
         }
         // Keep terminal content buffered until native history confirms the turn's final status.
@@ -1412,7 +1485,7 @@ export class AgentChat {
         }
       };
       const question = text;
-      if (!terminal && chat.projectId) active.cardContext = this.prepareCardTurn(chat,cards,expected,question);
+      if (!terminal && chat.projectId) active.cardContext = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout);
       if (active.cardContext) {
         text = active.cardContext.input;
         const receipts: CardToolReceipt[] = active.cardToolReceipts = [];
@@ -1503,7 +1576,7 @@ export class AgentChat {
           }
         }
         if (!terminal && (chat.pinnedObjects?.length || this.pendingObjects.get(id)?.length || chat.pinnedCards?.length || chat.pinnedPdfs?.length || this.pendingCards.get(id)?.length)) {
-          active.cardContext = this.prepareCardTurn(chat,cards,expected,question);
+          active.cardContext = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout);
           text = active.cardContext?.input ?? question;
         }
         active.cardContext?.reauthorize();
@@ -1544,7 +1617,7 @@ export class AgentChat {
         ...(plan ? { collaborationMode: { mode: 'plan', settings: { model: expected, reasoning_effort: null, developer_instructions: null } } } : {}),
         ...(terminal?.clientUserMessageId ? { clientUserMessageId: terminal.clientUserMessageId } : {}),
         ...(effort ? { effort } : {}),
-        input: [{ type: 'text', text, text_elements: [] }] });
+        input: [{ type: 'text', text, text_elements: [] }, ...(active.cardContext?.image ? [{type:'image',url:active.cardContext.image.url,detail:'original'}] : [])] });
       const started = z.object({ turn: z.object({ id: z.string(), status: z.string() }) }).safeParse(response);
       requireThat(started.success, 'CODEX_TURN_UNKNOWN', '无法确认发送结果，请重新读取会话后再试。', 503);
       turn = { id: started.data.turn.id, status: 'inProgress', items: [] };
@@ -1680,7 +1753,7 @@ export class AgentChat {
         }
       };
       let checkpoint: string;
-      if (retried || chat.cardDispatches?.length || active.cardToolReceipts?.length || hasToolRecords(bytes, active)) {
+      if (active.cardContext?.image || retried || chat.cardDispatches?.length || active.cardToolReceipts?.length || needsContentVerification(bytes, active)) {
         if (active.createdRecording) {
           const start = createdRecordingStart(thread, active.createdRecording, bytes);
           if (start) active.recordingStart = start;
@@ -1691,7 +1764,7 @@ export class AgentChat {
           // An imported TUI may have a different bootstrap. Locally witnessed sources do not authorize its full history.
           const prefix = active.recordingStart;
           if (error instanceof DomainError && error.code === 'CODEX_HISTORY_UNVERIFIED' && chat.external && chat.projectId &&
-              active.cardContext && prefix && digest(bytes.subarray(0,prefix.size)) === prefix.checkpoint &&
+              active.cardContext && !active.cardContext.image && prefix && digest(bytes.subarray(0,prefix.size)) === prefix.checkpoint &&
               actual?.items.some(item => item.type === 'userMessage' && item.id === active.userMessageId &&
                 item.content?.length === 1 && item.content[0]?.type === 'text' && item.content[0].text === active.question?.text)) {
             const delivered = active.cardToolReceipts?.filter(row => row.confirmed && !row.result.isError).flatMap(row => row.citations) ?? [];

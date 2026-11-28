@@ -90,6 +90,7 @@ it('正式入口仅显式添加，可逐项移除；G4 拦截后保留，退出�
     method:'POST',headers:{Origin:origin, Authorization:'Bearer '+auth,'Content-Type':'application/json'},body:JSON.stringify(body) });
   const route = '/context?projectId=a';
   expect((await chat.get(a.id,'a')).pendingCards).toEqual([]);
+  expect((await request(route,{addImages:['missing-image-item']})).status).toBe(404);
   expect((await request(route,{add:['b1']})).status).toBe(404);
   expect((await request(route,{add:['a1']},mapping.access.issue('human',['b']))).status).toBe(403);
   expect((await request(route,{add:['a1','a2','a1']})).status).toBe(200);

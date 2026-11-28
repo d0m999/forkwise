@@ -1,3 +1,4 @@
+import { imageLayout as imageLayoutSchema } from '../agent-chat/image-context.js';
 import { parseCardReference } from './card-reference.js';
 import { CardReader, changeContext } from '../agent-chat/card-context.js';
 import { chatLayoutPatch } from './chat-layout.js';
@@ -195,11 +196,11 @@ export function createWorkspaceApp(
       return c.json(chat.changeCards(z.uuid().parse(c.req.param('id')), projectId, change, new CardReader(mapping, c.get('principal'), projectId)));
     });
     app.post('/api/agent-chat/conversations/:id/turns', async (c) => {
-      const { text, model, plan } = z.object({ model: chatModelName.optional(), plan: z.boolean().optional(), text: z.string().trim().min(1).max(32_000) }).strict().parse(await c.req.json());
+      const { text, model, plan, raisedCards, imageLayout } = z.object({ imageLayout:imageLayoutSchema.optional(), raisedCards:z.array(z.string().min(1).max(160)).optional(), model: chatModelName.optional(), plan: z.boolean().optional(), text: z.string().trim().min(1).max(32_000) }).strict().parse(await c.req.json());
       const projectId = c.get('chatProject');
       const id = z.uuid().parse(c.req.param('id'));
       const reader = projectId ? new CardReader(mapping,c.get('principal'),projectId) : undefined;
-      const detail = await chat.send(id,text,projectId,undefined,model,plan,reader);
+      const detail = await chat.send(id,text,projectId,undefined,model,plan,reader,raisedCards,imageLayout);
       return c.json(projectId && reader ? {...detail,...chat.context(id,projectId,reader)} : detail,202);
     });
   }

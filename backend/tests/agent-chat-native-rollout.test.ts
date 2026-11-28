@@ -1,3 +1,6 @@
+import { createCanvas } from '@napi-rs/canvas';
+import { closeGroupFixtures, groupFixture } from './group-fixture.js';
+import { CardReader } from '../src/agent-chat/card-context.js';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -120,6 +123,7 @@ type Scenario = {
   immediate?: boolean;
   hostedQuestion?: boolean;
   normalHost?: boolean;
+  image?: boolean;
   personality?: 'none';
   unspecifiedEffort?: boolean;
   quotaPercent?: number;
@@ -131,6 +135,9 @@ type Scenario = {
 
 it.skipIf(!binary).each<Scenario>([
   { name: '默认设置' },
+  { name: '原生图片的实际接收与续发', image:true },
+  { name: '原生图片历史字节被改写',image:true,alterRecording: value=>
+    value.replace('"type":"input_image","image_url":"data:image/png;base64,','"type":"input_image","image_url":"data:image/png;base64,AAAA') },
   { name: '两个原生会话并行输出', streaming: true, immediate: true },
   { name: '正常宿主派生只读配置', normalHost: true },
   { name: '正常宿主受控终端恢复', normalHost: true, terminal: 'high' },
@@ -208,8 +215,15 @@ it.skipIf(!binary).each<Scenario>([
   const delayedTurn = scenario.terminal || scenario.unknownCode ? 2 : 1;
   const delayedReadReady = new Promise<void>(resolve => { release = resolve; });
   const chunks: { second: () => void; finish: () => void }[] = [];
+  const receivedImages:string[][] = [];
   const server = createServer(async (req, res) => {
-    req.resume();
+    if (scenario.image) {
+      const chunks:Buffer[] = [];
+      for await (const data of req) chunks.push(Buffer.from(data));
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {input:{role?:string;content?:{type:string;image_url?:string}[]}[]};
+      receivedImages.push(body.input.filter(row=>row.role === 'user').flatMap(row=>row.content ?? [])
+        .flatMap(part=>part.type === 'input_image' && part.image_url ? [part.image_url] : []));
+    } else req.resume();
     if (req.method !== 'POST' || req.url !== '/v1/responses') { res.writeHead(404).end(); return; }
     if (req.headers.authorization !== `Bearer ${apiKey}`) { res.writeHead(401).end(); return; }
     const turn = ++requests;
@@ -288,17 +302,51 @@ enabled = false
     return result;
   });
   onTestFinished(() => spy.mockRestore());
-  const projectId = scenario.streaming ? 'synthetic-research' : undefined;
+  const projectId = scenario.image ? 'p' : scenario.streaming ? 'synthetic-research' : undefined;
+  const fixture = scenario.image ? groupFixture() : undefined;
+  if (fixture) onTestFinished(closeGroupFixtures);
+  const reader = fixture ? new CardReader(fixture.mapping,fixture.human,'p') : undefined;
+  const selectedImage = fixture?.image();
+  const white = createCanvas(60,40);
+  const context = white.getContext('2d');
+  context.fillStyle = 'white'; context.fillRect(0,0,60,40);
+  const png = white.toBuffer('image/png'), pngHash = createHash('sha256').update(png).digest('hex');
+  let imageAllowed = true;
   const projectPath = join(root, 'synthetic-project');
   if (projectId) mkdirSync(projectPath, { mode: 0o700 });
   const bound = projectId ? inspectProjectDirectory(projectPath) : undefined;
   const chat = new AgentChat(directory, '0.1.0-fixture', bound ? {
+    ...(scenario.image ? {allowSyntheticImage:(sample:import('../src/agent-chat/image-context.js').ImageGrant & {projectId:string;model:string})=>
+      imageAllowed && sample.projectId === 'p' && sample.model === 'gpt-6-luna' && sample.sha256 === pngHash &&
+      sample.images.length === 1 && sample.images[0]?.version === selectedImage?.versionId} : {}),
     projectDirectory: id => id === projectId ? bound : null, allowSyntheticDirectory: entry => entry.identity === bound.identity,
   } : scenario.normalHost ? { protectedProjectRoots: () => [], projectDirectory: () => null } : undefined);
   onTestFinished(async () => { release(); for (const chunk of chunks) { chunk.second(); chunk.finish(); } await chat.close(); });
   const { id } = chat.create(projectId);
-  const first = await chat.send(id, '合成问题 1', projectId, undefined, scenario.model, scenario.plan);
+  if (selectedImage && reader) chat.changeCards(id,'p',{pinImages:[selectedImage.item.id]},reader);
+  const first = await chat.send(id, '合成问题 1', projectId, undefined, scenario.model, scenario.plan,reader);
   if (!scenario.terminal && !scenario.unknownCode) release();
+  if (scenario.image) {
+    await expect.poll(async () => (await chat.get(id,'p')).busy,{timeout:10000}).toBe(false);
+    if (scenario.alterRecording) {
+      expect((await chat.get(id,'p')).error).toContain('无法核实来源');
+      await expect(chat.send(id,'篡改后拒绝','p',undefined,undefined,false,reader)).rejects.toMatchObject({code:'CODEX_HISTORY_UNVERIFIED'});
+      expect(requests).toBe(1);
+      return;
+    }
+    expect((await chat.get(id,'p')).error).toBeUndefined();
+    expect(receivedImages[0]).toEqual(['data:image/png;base64,'+png.toString('base64')]);
+    chat.changeCards(id,'p',{unpinObject:{kind:'image',id:selectedImage!.item.id}},reader!);
+    imageAllowed = false;
+    await expect(chat.send(id,'拒绝继续','p',undefined,undefined,false,reader)).rejects.toMatchObject({code:'CODEX_IMAGE_CONTEXT_BLOCKED'});
+    expect(requests).toBe(1);
+    imageAllowed = true;
+    await chat.send(id,'允许继续','p',undefined,undefined,false,reader);
+    await expect.poll(async () => (await chat.get(id,'p')).busy,{timeout:10000}).toBe(false);
+    expect((await chat.get(id,'p')).error).toBeUndefined();
+    expect(receivedImages[1]).toEqual(receivedImages[0]);
+    return;
+  }
   if (scenario.streaming) {
     const b = chat.create(projectId);
     const partial = (id: string) => expect.poll(async () => {

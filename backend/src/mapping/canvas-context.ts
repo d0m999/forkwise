@@ -8,11 +8,19 @@ import { readContainment, readGroupRecords } from './group.js';
 
 export const canvasTarget = z.strictObject({kind:z.enum(['group','frame','connector']),id:z.string().min(1).max(160)});
 export type CanvasTarget = z.infer<typeof canvasTarget>;
-export const canvasChip = canvasTarget.extend({title:z.string()});
+export const contextTarget = canvasTarget.extend({kind:z.enum(['group','frame','connector','image'])});
+export type ContextTarget = z.infer<typeof contextTarget>;
+export const canvasChip = contextTarget.extend({title:z.string()});
 export type CanvasChip = z.infer<typeof canvasChip>;
 
-export type CanvasSelectionSnapshot = CanvasChip & {version:string; members:SelectionMember[]};
+export type CanvasSelectionSnapshot = CanvasTarget & {title:string} & {version:string; members:SelectionMember[];hasImages?:true};
 
+export function readImageChips(db: Database.Database, projectId: string, ids: string[]) {
+  const rows = db.prepare(`SELECT value ->> '$.item.id' AS id, value ->> '$.item.createdOrder' AS ordering
+    FROM mapping_images WHERE project_id=? AND value ->> '$.item.id' IN (SELECT value FROM json_each(?)) ORDER BY rowid`)
+    .all(projectId,JSON.stringify(ids)) as {id:string;ordering:number}[];
+  return rows.map(row=>({kind:'image' as const,id:row.id,title:'图片 '+row.ordering}));
+}
 export function readCanvasSelection(db:Database.Database,projectId:string,target:CanvasTarget,includeMembers:boolean):CanvasSelectionSnapshot | null {
   const {kind,id} = target;
   const table = {group:'mapping_groups',frame:'mapping_frames',connector:'mapping_connectors'}[kind];
@@ -52,5 +60,6 @@ export function readCanvasSelection(db:Database.Database,projectId:string,target
     return endpoint ? {...card,endpoint} : card;
   });
   if (target.kind === 'connector') members.sort((a,b) => Number(a.endpoint === 'end') - Number(b.endpoint === 'end'));
-  return {...identity,members};
+  const hasImages = kind === 'group' && itemIds.size && readImageChips(db,projectId,[...itemIds]).length > 0;
+  return {...identity,members,...(hasImages ? {hasImages:true} : {})};
 }

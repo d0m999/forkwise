@@ -1,3 +1,4 @@
+import { chatImageLayout } from './chat-image-layout';
 import { captureSpatial, frameCandidate, frameCreationParent } from '../../backend/src/mapping/frame-spatial';
 import { canvasPlainText } from "./canvas-paste";
 import { CANVAS_CLIPBOARD_TYPE, canCopySelection, canCutSelection, captureClipboard, clipboardAssetIds, clipboardCenter, clipboardLibrary, copiedSelection, duplicatePlan, parseClipboard, pastePlan, restoredCopyRefs } from "./canvas-snapshot";
@@ -2319,6 +2320,9 @@ function Workspace() {
   const selectedChatObject = selectedFrameId ? {kind:'frame' as const,id:selectedFrameId}
     : selectedConnector && !selectedFrameIds.length && !canvasSelection.value.targets.length ? {kind:'connector' as const,id:selectedConnector}
     : target?.kind === 'group' && !selectedConnectors.length && !selectedFrameIds.length ? target : undefined;
+  const selectedChatImages = state && !selectedConnectors.length && !selectedFrameIds.length &&
+    canvasSelection.value.targets.every(target => target.kind === 'item')
+    ? (state.images ?? []).filter(row => canvasSelection.directItemIds.includes(row.item.id)).map(row => row.item.id) : [];
   const selectedPdfCard = selectedChatCards.length === 1 ? state?.cards.find(card => card.id === selectedChatCards[0] && card.attachments?.items.length) : undefined;
   async function openCardReference(reference: string, valid: () => boolean, mode?: Parameters<OpenChatCard>[1]) {
     const sourceProject = authority.current?.project.id, epoch = editorEpoch.current;
@@ -2940,6 +2944,7 @@ function Workspace() {
   const layerSelection = state ? layerItemIds(state, flowSelection) : [];
   const pureCardSelection = canvasSelection.value.targets.length > 0 && canvasSelection.value.targets.every(target =>
     target.kind === 'item' && !!state?.cards.some(card => card.item.id === target.itemId));
+  const raiseSelectedCards = !exportVisual && pureCardSelection && !layerHoldActive;
   const layerProps: LayerMenuProps | undefined = state && layerSelection.length ? {
     availability: layerAvailability(state, layerSelection),
     blocked: busy || historyBlocked || !!pendingAction.current || composition.current || !!shapeText.session ||
@@ -3321,7 +3326,16 @@ function Workspace() {
       </div>}
       <AgentChat open={layout.chatVisible} project={state?.project} canvasContext={{ toolbar: cardContextToolbar, revision: state?.project.revision,
         pdfCard: selectedPdfCard?.attachments && {id:selectedPdfCard.id,version:selectedPdfCard.attachments.versionId},
-        object:selectedChatObject, selected: selectedChatCards, reveal: () => { if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane(); },
+        captureImages: targets => {
+          if (!state || !targets.some(target=>target.kind === 'image' || target.kind === 'group')) return;
+          const images = new Set((state.images ?? []).map(image=>image.item.id));
+          const visual = targets.some(target=>target.kind === 'image' ? images.has(target.id) : target.kind === 'group' &&
+            state.groups?.find(group=>group.id === target.id)?.memberItemIds.some(id=>images.has(id)));
+          if (!visual) return;
+          if (exportBlocked || !exportCaptureIntact(state.snapshot)) throw new Error('画布有尚未保存的更改，请在保存或取消后发送图片。');
+          return chatImageLayout(state.project.revision);
+        },
+        raisedCards:raiseSelectedCards ? selection : [], images:selectedChatImages, object:selectedChatObject, selected: selectedChatCards, reveal: () => { if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane(); },
         openCard: (reference, mode) => {
           const projectId = state?.project.id;
           return openCardReference(reference, () => !!projectId && authority.current?.project.id === projectId, mode);
@@ -3543,7 +3557,7 @@ function Workspace() {
               "controls.zoomOut.ariaLabel": "缩小",
               "controls.fitView.ariaLabel": "适应画布",
             }}
-            nodes={orderCanvas([...nodes, ...textNodes, ...imageNodes(state.images ?? [], state.project.id, selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || composition.current || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode || !!shapeText.session || texts.geometryBlocked, imageGeometry, (value, dx, dy) => { if (canvasMove.start(value.item.id)) canvasMove.finish({ x: value.item.pose.x + dx, y: value.item.pose.y + dy }); }, singleItemId, memberAction, layerProps), ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, layerProps), ...strokeNodes(state.strokes ?? [], selection, (id, extend) => void chooseStrokeItem(id, extend), value => void removeStroke(value), busy || historyBlocked || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode, singleItemId, memberAction, itemId => !!state.groups?.some(group => group.memberItemIds.includes(itemId)) || (flowSelection.includes(itemId) && flowSelection.length > 1))].map(node => groupGeometry.project({ ...node, selected: exportVisual ? false : flowSelection.includes(node.id), position: frameMove.positions[node.id] ?? canvasMove.positions[node.id] ?? shapeMove.positions[node.id] ?? attachmentPreview[node.id] ?? node.position, draggable: node.draggable !== false && !groupGeometry.active && !strokeDraw.mode && !busy && !historyBlocked && !panTool && !placing && !shapePreset && !texts.placing && !texts.geometryBlocked && !shapeText.session && !connectorLabel.session && !shapeMove.pending })), state, selection, { temporaryRaise: !exportVisual && pureCardSelection && !layerHoldActive })}
+            nodes={orderCanvas([...nodes, ...textNodes, ...imageNodes(state.images ?? [], state.project.id, selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || composition.current || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode || !!shapeText.session || texts.geometryBlocked, imageGeometry, (value, dx, dy) => { if (canvasMove.start(value.item.id)) canvasMove.finish({ x: value.item.pose.x + dx, y: value.item.pose.y + dy }); }, singleItemId, memberAction, layerProps), ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, layerProps), ...strokeNodes(state.strokes ?? [], selection, (id, extend) => void chooseStrokeItem(id, extend), value => void removeStroke(value), busy || historyBlocked || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode, singleItemId, memberAction, itemId => !!state.groups?.some(group => group.memberItemIds.includes(itemId)) || (flowSelection.includes(itemId) && flowSelection.length > 1))].map(node => groupGeometry.project({ ...node, selected: exportVisual ? false : flowSelection.includes(node.id), position: frameMove.positions[node.id] ?? canvasMove.positions[node.id] ?? shapeMove.positions[node.id] ?? attachmentPreview[node.id] ?? node.position, draggable: node.draggable !== false && !groupGeometry.active && !strokeDraw.mode && !busy && !historyBlocked && !panTool && !placing && !shapePreset && !texts.placing && !texts.geometryBlocked && !shapeText.session && !connectorLabel.session && !shapeMove.pending })), state, selection, { temporaryRaise: raiseSelectedCards })}
             onNodeClick={(event, node) => {
               if (attachTarget && state.cards.some(card => card.item.id === node.id)) {
                 const card = state.cards.find(value => value.item.id === node.id)!;
@@ -3735,7 +3749,7 @@ function Workspace() {
             choose={(path, origin) => void afterConnectorLabel(value, prepared => connectorEdit.path(prepared, path, origin))} remove={() => void afterConnectorLabel(value, connectorEdit.remove)}
             move={{ active: connectorEdit.keyboardMoving, blocked: connectorEdit.keyboardBlocked(), composing: () => composition.current,
               start: origin => void afterConnectorLabel(value, prepared => connectorEdit.startKeyboard(prepared, 'line', origin)), preview: connectorEdit.previewMove, finish: connectorEdit.chooseMove, cancel: connectorEdit.cancel }} />)}
-        {state && (selectedChatCards.length > 0 || selectedChatObject) &&
+        {state && (selectedChatCards.length > 0 || selectedChatImages.length > 0 || selectedChatObject) &&
           <div className="chat-context-tools" role="toolbar" aria-label="选区对话操作" ref={setCardContextToolbar} />}
         {state && selectedConnectors.length > 1 && <div className="creation-tools connector-tools" role="toolbar" aria-label="连线多选">
           <span>已选 {selectedConnectors.length} 条连线</span><button type="button" disabled={busy || historyBlocked || composition.current || !!pendingAction.current || connectorEdit.hasPending()} onClick={reverseConnectors}>反转方向</button>

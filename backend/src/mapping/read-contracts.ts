@@ -21,6 +21,7 @@ export type ReadQuery =
   | SearchStateQuery
   | SearchQuery
   | {type: 'asset.pdf-metadata'; projectId: string; id: string}
+  | {type:'canvas.image-chips'; projectId:string; ids:string[]}
   | {type:'canvas.selection'; projectId:string; target:import('./canvas-context.js').CanvasTarget;includeMembers:boolean}
   | AssetQuery
   | CompactQuery

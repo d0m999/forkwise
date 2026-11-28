@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { listPdfTool, readPdfTool, pdfGrant, TurnPdfs, checkPdfPermission, type PdfChip, type PdfPermission, type PdfSource } from './pdf-context.js';
-import { canvasTarget, canvasChip, type CanvasChip, type CanvasTarget, type CanvasSelectionSnapshot } from '../mapping/canvas-context.js';
+import { imageGrant, renderImageContext, type ImagePermission, type ImageLayout, checkImagePermission } from './image-context.js';
+import { canvasTarget, contextTarget, canvasChip, type CanvasChip, type CanvasTarget, type CanvasSelectionSnapshot } from '../mapping/canvas-context.js';
 import { selectionTool, selectionGrant, TurnSelections, type SelectionPermission } from './selection-context.js';
 import { parsePdf } from '../services/pdf-parser.js';
 import { z } from 'zod';
@@ -14,7 +15,8 @@ import type { ChatModel } from './codex.js';
 const id = z.string().min(1).max(160);
 export const changeContext = z.union([z.strictObject({ add: z.array(id).min(1).max(128) }), z.strictObject({ remove: id }),
   z.strictObject({addObject:canvasTarget}), z.strictObject({pinObject:canvasTarget}),
-  z.strictObject({removeObject:canvasTarget}), z.strictObject({unpinObject:canvasTarget}),
+  z.strictObject({removeObject:contextTarget}), z.strictObject({unpinObject:contextTarget}),
+  z.strictObject({addImages:z.array(id).min(1).max(128), cards:z.array(id).max(128).optional()}), z.strictObject({pinImages:z.array(id).min(1).max(128), cards:z.array(id).max(128).optional()}),
   z.strictObject({ pinPdf:id }), z.strictObject({ unpinPdf:id }),
   z.strictObject({ pin: z.array(id).min(1).max(128) }), z.strictObject({ unpin: id })]);
 export const cardChip = z.object({ cardId: id, title: z.string(), reference: z.string() });
@@ -27,7 +29,7 @@ const evidence = source.extend({ sha256: z.string(), marker: z.string() });
 const readGrant = evidence.pick({ cardId:true, part:true, version:true, sha256:true });
 export const cardTurn = z.object({
   tools: z.array(z.enum(['forkwise_find_cards', 'forkwise_read_card', listPdfTool, readPdfTool, selectionTool])).optional(), questionLength: z.int(), inputHash: z.string(), attached: z.array(cardChip),
-  attachedObjects:z.array(canvasChip).optional(), selectionGrants:z.array(selectionGrant).optional(),
+  imageGrant:imageGrant.optional(), attachedObjects:z.array(canvasChip).optional(), selectionGrants:z.array(selectionGrant).optional(),
   pdfGrants:z.array(pdfGrant).optional(), reads: z.array(evidence), searchGrants: z.array(readGrant).optional(), answers: z.record(z.string(), z.object({ hash: z.string(), sources: z.array(z.int().nonnegative()), pdfSources:z.array(z.int().nonnegative()).optional(), selectionSources:z.array(z.int().nonnegative()).optional() })).optional(),
 });
 export type CardTurn = z.infer<typeof cardTurn>;
@@ -49,6 +51,22 @@ export class CardReader {
   }
   selection(target:CanvasTarget, includeMembers = true) {
     return this.mapping.read({type:'canvas.selection',projectId:this.projectId,target,includeMembers},this.actor);
+  }
+  imageChips(ids: string[]) {
+    return this.mapping.read({type:'canvas.image-chips',projectId:this.projectId,ids},this.actor);
+  }
+  async images(targets:CanvasChip[], raisedCards:string[] = [], layout?:ImageLayout) {
+    const state = this.mapping.read({type:'project',projectId:this.projectId},this.actor);
+    const ids = new Set(targets.filter(target=>target.kind === 'image').map(target=>target.id));
+    for (const target of targets) if (target.kind === 'group') {
+      for (const id of state.groups?.find(group=>group.id === target.id)?.memberItemIds ?? []) ids.add(id);
+    }
+    const image = await renderImageContext(state,ids,id=>this.mapping.read({type:'asset',projectId:this.projectId,id},this.actor),new Set(raisedCards),layout);
+    if (image) {
+      const current = this.mapping.read({type:'projects'},this.actor).find(p=>p.id === this.projectId);
+      requireThat(current?.revision === state.project.revision,'CANVAS_IMAGE_CHANGED','取图期间画布已变更，请重新发送。',409);
+    }
+    return image;
   }
   connectorLabel(id:string,versionId:string) {
     return this.mapping.read({type:'version',projectId:this.projectId,domain:'connector',id,versionId},this.actor).label?.text ?? '';
@@ -109,6 +127,14 @@ export function checkCardPermission(allow: CardPermission | undefined, projectId
 export class CardTurnContext {
   readonly record: CardTurn;
   readonly input: string;
+  image?: Awaited<ReturnType<CardReader['images']>>;
+  private allowImage?: ImagePermission | undefined;
+  setImage(image: NonNullable<CardTurnContext['image']>, allow:ImagePermission | undefined) {
+    checkImagePermission(allow,this.reader.projectId,this.model,image.grant);
+    this.allowImage = allow;
+    this.image = image;
+    this.record.imageGrant = image.grant;
+  }
   private readonly attachedMarkers: Set<string>;
   private readonly selections:TurnSelections;
   private readonly pdfs: TurnPdfs;
@@ -163,6 +189,7 @@ export class CardTurnContext {
   }
   reauthorize() {
     this.reader.validate();
+    if (this.image) checkImagePermission(this.allowImage,this.reader.projectId,this.model,this.image.grant);
     this.selections.reauthorize();
     for (const row of this.record.pdfGrants ?? []) checkPdfPermission(this.allowPdf,this.reader.projectId,this.model,row);
     for (const row of [...this.record.reads, ...(this.record.searchGrants ?? [])])

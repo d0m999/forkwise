@@ -3,8 +3,10 @@ import { z } from 'zod';
 
 export const turnTextPhase = z.enum(['commentary', 'partial_answer', 'final_answer']).nullish();
 const emptyArray = z.array(z.never()).length(0).optional();
+const inputText = z.strictObject({ type:z.literal('input_text'), text:z.string() });
+const inputImage = z.strictObject({type:z.literal('input_image'),image_url:z.string(),detail:z.literal('original')});
 const userText = z.strictObject({ type: z.literal('message'), role: z.literal('user'),
-  content: z.tuple([z.strictObject({ type: z.literal('input_text'), text: z.string() })]) });
+  content: z.tuple([inputText]) });
 const assistantText = z.strictObject({ type: z.literal('message'), role: z.literal('assistant'),
   id: z.string().optional(), phase: turnTextPhase, status: z.literal('completed').optional(),
   content: z.array(z.strictObject({ type: z.literal('output_text'), text: z.string(),
@@ -19,6 +21,7 @@ export type RolloutRecord = z.infer<typeof rolloutEnvelope>;
 
 const count = z.int().nonnegative();
 const noMcpAttribution = z.strictObject({ status: z.literal('none') }).optional();
+const userProvenance = z.strictObject({provenance:z.strictObject({type:z.literal('user')})});
 const nativeMessage = z.object({
   metadata: z.strictObject({
     history_sequence: count, sampled_through_sequence: count, user_input_order: count,
@@ -26,15 +29,16 @@ const nativeMessage = z.object({
     mcp_attribution: noMcpAttribution,
     retained_source: z.strictObject({
       id: z.strictObject({ message_id: z.string(), turn_id: z.string(), role: z.enum(['user', 'assistant']) }),
-      revision: z.templateLiteral(['retained_', z.uuidv7()]), complete: z.literal(true),
+      revision: z.templateLiteral(['retained_', z.uuidv7()]), complete: z.boolean(),
     }),
   }),
   payload: z.discriminatedUnion('role', [
     userText.extend({
+      content:z.union([z.tuple([inputText]),z.tuple([inputText,inputImage])]),
       id: z.templateLiteral(['msg_', z.uuidv7()]),
       internal_chat_message_metadata_passthrough: z.strictObject({
-        turn_id: z.string(), create_time: z.number().positive(), content_item_kinds: z.tuple([z.literal('user.text')]),
-        content_item_metadata: z.tuple([z.strictObject({ provenance: z.strictObject({ type: z.literal('user') }) })]),
+        turn_id: z.string(), create_time: z.number().positive(), content_item_kinds: z.union([z.tuple([z.literal('user.text')]), z.tuple([z.literal('user.text'),z.literal('user.image')])]),
+        content_item_metadata: z.union([z.tuple([userProvenance]), z.tuple([userProvenance,userProvenance])]),
       }),
     }),
     assistantText.extend({
@@ -58,18 +62,28 @@ export function normalizePriorAttribution(metadata:unknown,priorSources?:PriorTo
 // Native response items carry the turn ID only. The caller owns the thread file
 // and compares the normalized text, assistant ID and phase with item/completed.
 export function verifiedTextPayload(record: RolloutRecord, turnId: string,
-  priorSources?: { server_name: string; tool_name: string; first_turn_id: string }[]): z.infer<typeof turnTextPayload> | undefined {
-  if (record.metadata === undefined) return turnTextPayload.safeParse(record.payload).data;
+  priorSources?: PriorToolSource[], imageUrl?: string): z.infer<typeof turnTextPayload> | undefined {
+  if (record.metadata === undefined) {
+    const payload = turnTextPayload.safeParse(record.payload).data;
+    return imageUrl && payload?.role === 'user' ? undefined : payload;
+  }
   const metadataForCheck = normalizePriorAttribution(record.metadata,priorSources);
   const result = nativeMessage.safeParse({ ...record, metadata: metadataForCheck });
   if (!result.success) return;
   const { metadata, payload } = result.data;
   const source = metadata.retained_source.id;
   const internal = payload.internal_chat_message_metadata_passthrough;
-  if (source.turn_id === turnId && internal.turn_id === turnId && source.message_id === payload.id &&
-      source.role === payload.role && metadata.sampled_through_sequence < metadata.history_sequence &&
-      (metadata.mcp_attribution !== undefined) === (payload.role === 'user') &&
-      internal.content_item_kinds.length === payload.content.length) return payload;
+  if (source.turn_id !== turnId || internal.turn_id !== turnId || source.message_id !== payload.id ||
+      source.role !== payload.role || metadata.sampled_through_sequence >= metadata.history_sequence ||
+      (metadata.mcp_attribution !== undefined) !== (payload.role === 'user') ||
+      internal.content_item_kinds.length !== payload.content.length) return;
+  if (payload.role === 'assistant') return metadata.retained_source.complete ? payload : undefined;
+  const image = payload.content[1];
+  // Codex 0.172 marks retained image sources incomplete. Accept that specific
+  // shape only when the original PNG exactly matches this locally witnessed turn.
+  if (image?.image_url !== imageUrl || metadata.retained_source.complete === !!image ||
+      payload.internal_chat_message_metadata_passthrough.content_item_metadata.length !== payload.content.length) return;
+  return {...payload,content:[payload.content[0]]};
 }
 
 const abortMarkerText = '<turn_aborted>\n' +

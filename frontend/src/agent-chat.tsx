@@ -1,5 +1,6 @@
-import type { CanvasChip, CanvasTarget } from '../../backend/src/mapping/canvas-context';
+import type { CanvasChip, CanvasTarget, ContextTarget } from '../../backend/src/mapping/canvas-context';
 import { api } from './api';
+import type { ImageLayout } from '../../backend/src/agent-chat/image-context';
 import type { PdfChip, PdfSource } from '../../backend/src/agent-chat/pdf-context';
 import { createPortal } from "react-dom";
 import { ChatCardLinks, type OpenChatCard } from "./chat-card-links";
@@ -170,7 +171,7 @@ function PdfPinButtons({projectId,cardId,blocked,onPin}:{projectId:string;cardId
     {error && <span role="alert">{error}</span>}</>;
 }
 
-type CanvasContext = { object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; reveal(): void; openCard: OpenChatCard };
+type CanvasContext = { captureImages(targets:CanvasChip[]):ImageLayout | undefined; raisedCards:string[]; images:string[]; object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; reveal(): void; openCard: OpenChatCard };
 export function AgentChat({ open, project, layoutControl, canvasContext }: { canvasContext: CanvasContext; open: boolean; project: ChatProject | undefined; layoutControl: React.ReactNode }) {
   const [noProjectFor, setNoProjectFor] = useState<string>();
   const [openedEntry, setOpenedEntry] = useState<Conversation>();
@@ -397,7 +398,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     finally { if (mounted.current) setPending(false); }
   }
 
-  async function updateContext(change: { add: string[] } | { remove: string } | { pin: string[] } | { unpin: string } | {pinPdf:string} | {unpinPdf:string} | {addObject:CanvasTarget} | {pinObject:CanvasTarget} | {unpinObject:CanvasTarget} | {removeObject:CanvasTarget}) {
+  async function updateContext(change: { add: string[] } | { remove: string } | { pin: string[] } | { unpin: string } | {pinPdf:string} | {unpinPdf:string} | {addObject:CanvasTarget} | {pinObject:CanvasTarget} | {unpinObject:ContextTarget} | {removeObject:ContextTarget} | {addImages:string[];cards?:string[]} | {pinImages:string[];cards?:string[]}) {
     if (!projectId || pending) return;
     canvasContext.reveal();
     setPending(true); setActionError("");
@@ -412,7 +413,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
         setSelectedId(id);
       }
       const context = await chatRequest<{ pendingCards: CardChip[]; pinnedCards: PinnedCard[]; pinnedPdfs:PdfChip[];pinnedObjects:ObjectChip[];pendingObjects:ObjectChip[] }>(`/conversations/${encodeURIComponent(id)}/context`,
-        "无法调整对话中的卡片。", { projectId, body: change });
+        "无法调整对话上下文。", { projectId, body: change });
       if (mounted.current) {
         setDetail(detail => detail?.id === id ? { ...detail, ...context } : detail);
         setLocalPins(previous => previous?.id === id ? {id,cards:context.pinnedCards,pdfs:context.pinnedPdfs,objects:context.pinnedObjects} : previous);
@@ -427,7 +428,8 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     setPending(true);
     setActionError("");
     try {
-      const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { text: draft, ...(choice || selectedModel === terra ? { model: selectedModel } : {}), ...(plan ? { plan: true } : {}) }, projectId });
+      const imageLayout = projectId ? canvasContext.captureImages([...(current.pendingObjects ?? []),...(pinnedObjects ?? [])]) : undefined;
+      const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { text: draft, ...(imageLayout ? {imageLayout} : {}), ...(projectId && canvasContext.raisedCards.length ? {raisedCards:canvasContext.raisedCards} : {}), ...(choice || selectedModel === terra ? { model: selectedModel } : {}), ...(plan ? { plan: true } : {}) }, projectId });
       setDetail(result);
       setDetailError("");
       if (result.busy) acceptedDrafts.set(result.id, draft);
@@ -474,12 +476,12 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   </section> : null;
 
   return (
-    <>{canvasContext.toolbar && (canvasContext.selected.length > 0 || canvasContext.object) && createPortal(
+    <>{canvasContext.toolbar && (canvasContext.selected.length > 0 || canvasContext.images.length > 0 || canvasContext.object) && createPortal(
       <><button type="button" disabled={!projectId || pending || current?.busy}
         title={!projectId ? "请选择当前项目对话" : undefined}
-        onClick={() => void updateContext(canvasContext.object ? {addObject:canvasContext.object} : {add:canvasContext.selected})}>加入本次提问</button>
+        onClick={() => void updateContext(canvasContext.object ? {addObject:canvasContext.object} : canvasContext.images.length ? {addImages:canvasContext.images,cards:canvasContext.selected} : {add:canvasContext.selected})}>加入本次提问</button>
       <button type="button" disabled={!projectId || pending || current?.busy} title={!projectId ? "请选择当前项目对话" : undefined}
-        onClick={() => void updateContext(canvasContext.object ? {pinObject:canvasContext.object} : {pin:canvasContext.selected})}>固定到本对话</button>
+        onClick={() => void updateContext(canvasContext.object ? {pinObject:canvasContext.object} : canvasContext.images.length ? {pinImages:canvasContext.images,cards:canvasContext.selected} : {pin:canvasContext.selected})}>固定到本对话</button>
       {projectId && canvasContext.pdfCard && <PdfPinButtons key={canvasContext.pdfCard.version} projectId={projectId}
         cardId={canvasContext.pdfCard.id} blocked={pending || !!current?.busy} onPin={pinPdf=>void updateContext({pinPdf})} />}</>, canvasContext.toolbar)}
     <aside id="agent-chat" className="agent-chat" aria-labelledby="agent-chat-title" hidden={!open}
