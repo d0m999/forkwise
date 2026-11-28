@@ -57,6 +57,8 @@ Frontend 在同一 revision 读取 item/content/Pose/StackOrder 后构图，再�
 
 ### 随动批注的空间与生命周期（待实现）
 
+D477 允许附着到同项目的图片摆放。当前实现以 itemId 绑定，批注世界位置随移动在同次命令内更新，当前字段与历史见 [ADR 0029](../../../adr/0029-annotation-attachment.md)。下文保留参考方案。
+
 Attachment 只在明确附着后有效，每个 Text/Shape/Image/Stroke 批注至多一个同项目目标。卡片使用 itemId，旧整步推导使用显式旧身份/锚点 Adapter；具体 targetKind 枚举、旧记录格式和新笔迹编码在实现时验证，不扩展当前附着目标范围（D78/D84/D421）。
 
 附着期间 offset 与目标锚点为位置权威，Pose 的世界 x/y 为读取时派生投影，不接受独立覆盖；width/height/rotation 仍由 Pose 保存。目标移动/增高按同快照重建批注位置；批注拖动只改 offset。裁剪、恢复或其他已支持的几何动作若改变批注锚点所需的世界位置，必须同事务更新 offset，不能只检查其版本；无需改变 offset 时仍校验 attachment 与目标锚点依赖、不生成 attachment 新版本。解除时用同一操作前状态算出世界位置，写入自由 Pose 并墓碑 attachment，不让视口坐标成为权威。

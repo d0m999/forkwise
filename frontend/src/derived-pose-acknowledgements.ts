@@ -1,3 +1,4 @@
+import { attachmentMotions } from '../../backend/src/mapping/attachment-motion';
 import { spatialItems } from '../../backend/src/mapping/frame-spatial';
 import type { Receipt } from '../../backend/src/mapping/contracts';
 import { api, type Command, type ProjectState } from './api';
@@ -81,8 +82,10 @@ export function createDerivedPoseAcknowledgements(current: () => ProjectState | 
   }
   async function project(snapshot: ProjectState, itemIds: ReadonlySet<string>): Promise<ProjectState> {
     const projectId = snapshot.project.id;
+    // A preview can change the pose versions of every annotation below a moved card or image.
+    const affected = attachmentMotions(snapshot.attachments ?? [], [...itemIds].map(itemId => ({ itemId, dx: 0, dy: 0 })));
     const updates = await Promise.all(spatialItems(snapshot).flatMap(({ item: before }) => {
-      if (!itemIds.has(before.id) || version(projectId, before.id, before.versionId) === before.versionId) return [];
+      if (!affected.has(before.id) || version(projectId, before.id, before.versionId) === before.versionId) return [];
       return [item(projectId, before)];
     }));
     if (!updates.length) return snapshot;

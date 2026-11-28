@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { expectTextFontSize } from "./text-font-expectation";
 import { test, expect } from "./writing-board-fixture";
 
@@ -254,7 +255,7 @@ test("几何在途确认先于undo及切项目，原目标移动与自动宽内�
     await page.mouse.move(text.x + 50, text.y + 40, { steps: 5 });
     await page.mouse.up();
     await expect.poll(() => moveSent).toBe(true);
-    await page.getByRole("button", { name: "新建研究", exact: true }).click();
+    await createTestProject(page);
     await expect(page.getByRole("tab")).toHaveCount(1);
     releaseMove();
     await expect(page.getByRole("tab")).toHaveCount(2);

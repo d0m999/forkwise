@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { test, expect, place } from './writing-board-fixture';
 import { croppedCanvasImage } from './canvas-image-reading-fixture';
 
@@ -110,7 +111,7 @@ test('图片调整待确认只阻原项目历史，另一项目独立撤销且AC
   const original = await croppedCanvasImage(page, workspace), projectId = original.projectId;
   const read = async (id: string, suffix = '') => (await page.request.get(workspace.origin + '/api/mapping/projects/' + id + suffix)).json();
   const before = await read(projectId), beforeHistory = await read(projectId, '/history');
-  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  await createTestProject(page);
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).not.toBe(projectId);
   const otherId = new URL(page.url()).searchParams.get('project')!;
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: otherId, type: 'thought.create', expected: null,

@@ -537,3 +537,88 @@ it('附着目标只能是卡片，且批注已有归属时须先移出', () => {
   expect(byContainment.message).toContain('需先移出');
   expect(f.state().attachments ?? []).toEqual([]);
 });
+
+it('同一张图片可作为卡片的批注和红圈的目标，拒绝环且移动整条链一次', async () => {
+  const { groupFixture, closeGroupFixtures } = await import('./group-fixture.js');
+  const f = groupFixture();
+  try {
+    const card = f.card(), image = f.image(), circle = f.shape(), second = f.image('another');
+    const bind = (id: string, target: typeof image.item | typeof card.item) => f.execute({
+      type:'attachment.attach', expected:{ attachment:f.state().attachments?.find(row=>row.id === id)?.versionId ?? null,
+        containment:null,target:{itemId:target.id,versionId:target.versionId}},payload:{itemId:id,targetItemId:target.id}});
+    bind(circle.item.id,image.item);
+    bind(image.item.id,card.item);
+    bind(second.item.id,image.item);
+    const {readableMarkdown} = await import('../src/mapping/readable-summary.js');
+    expect(readableMarkdown(f.state(),'2026-11-28')).toContain('→ 图片 '+image.id+'（'+image.item.id+'）');
+    expect(()=>bind(image.item.id,second.item)).toThrow(/环/);
+    const bytes = f.mapping.fullPackage('p',f.human,'2026-11-28T00:00:00.000Z');
+    f.execute({type:'project.import',projectId:'copy',expected:null,payload:{name:'同一附着链',base64:bytes.toString('base64')}});
+    const copy = f.mapping.read({type:'project',projectId:'copy'},f.human);
+    expect(copy.attachments).toEqual(f.state().attachments);
+    const followers = [image, second, circle].map(row=>({id:row.id,kind:row.kind,itemId:row.item.id,x:row.item.pose.x+12,y:row.item.pose.y}));
+    f.execute({type:'pose.batch',expected:{[card.id]:card.item.versionId},followers,
+      expectedFollowers:Object.fromEntries([image,second,circle].map(row=>[row.item.id,row.item.versionId])),
+      payload:{poses:[{id:card.id,...card.item.pose,x:card.item.pose.x+12}]}});
+    expect(f.state().shapes![0]!.item.pose.x).toBe(circle.item.pose.x+12);
+    f.travel('history.undo');
+    expect(f.state().shapes![0]!.item.pose).toEqual(circle.item.pose);
+    const current = f.state().images!.find(row=>row.id === image.id)!;
+    const crop = {x:0.5,y:0,width:0.5,height:1};
+    const related = [f.state().shapes![0]!,f.state().images!.find(row=>row.id === second.id)!];
+    // The fixture image is rotated 90 degrees. Cropping its left half shifts its center down 10.
+    const cropCommand = {type:'image.crop',expected:{image:current.versionId,pose:current.item.versionId},payload:{id:image.id,crop}};
+    expect(()=>f.execute(cropCommand)).toThrow(/随动批注未移动/);
+    f.execute({...cropCommand,followers:related.map(row=>({id:row.id,kind:row.kind,itemId:row.item.id,x:row.item.pose.x,y:row.item.pose.y+10})),
+      expectedFollowers:Object.fromEntries(related.map(row=>[row.item.id,row.item.versionId]))});
+    expect(f.state().shapes![0]!.item.pose.y).toBe(circle.item.pose.y+10);
+    f.travel('history.undo');
+    expect(f.state().shapes![0]!.item.pose).toEqual(circle.item.pose);
+    f.travel('history.redo');
+    const cropped = f.state().images!.find(row=>row.id === image.id)!;
+    const beforeDelete = f.state().shapes![0]!.item.pose;
+    f.execute({type:'image.delete',expected:{image:cropped.versionId,pose:cropped.item.versionId},payload:{id:image.id}});
+    expect(f.state().attachments).toEqual([]);
+    expect(f.state().shapes![0]!.item.pose).toEqual(beforeDelete);
+    f.travel('history.undo');
+    expect(f.state().attachments!.map(row=>[row.id,row.target?.itemId]).sort()).toEqual([
+      [circle.item.id,image.item.id],[image.item.id,card.item.id],[second.item.id,image.item.id]].sort());
+    f.travel('history.redo');
+    expect(f.state().attachments).toEqual([]);
+  } finally { closeGroupFixtures(); }
+});
+
+
+it('卡片首写正文使附着图片及图上批注一起移动并一次撤销', async () => {
+  const { groupFixture, closeGroupFixtures } = await import('./group-fixture.js');
+  const f = groupFixture();
+  try {
+    const card = f.card();
+    f.execute({ type: 'body.edit', expected: card.body.versionId, payload: { id: card.id, text: '' } });
+    const empty = f.state().cards[0]!;
+    f.execute({ type: 'card.layout',
+      expected: { thought: empty.versionId, body: empty.body.versionId, pose: empty.item.versionId, appearance: null },
+      payload: { id: empty.id, necessaryHeight: 52 } });
+    const compact = f.state().cards[0]!, image = f.image(), note = f.shape();
+    for (const [item, target] of [[note.item, image.item], [image.item, compact.item]] as const) {
+      f.execute({ type: 'attachment.attach',
+        expected: { attachment: null, containment: null, target: { itemId: target.id, versionId: target.versionId } },
+        payload: { itemId: item.id, targetItemId: target.id } });
+    }
+    const original = f.state();
+    const written = f.execute({ type: 'body.edit', expected: compact.body.versionId,
+      payload: { id: compact.id, text: '新正文' } });
+    const saved = f.state();
+    expect(saved.cards[0]!.item.pose.height).toBe(160);
+    expect(saved.images![0]!.item.pose).toEqual({ ...image.item.pose, y: image.item.pose.y + 54 });
+    expect(saved.shapes![0]!.item.pose).toEqual({ ...note.item.pose, y: note.item.pose.y + 54 });
+    expect(saved.attachments).toEqual(original.attachments);
+    expect(written.changedIds).toEqual(expect.arrayContaining([compact.item.id, image.item.id, note.item.id]));
+    f.travel('history.undo');
+    const restored = f.state();
+    expect(restored.cards[0]!.item.pose).toEqual(compact.item.pose);
+    expect(restored.images![0]!.item.pose).toEqual(image.item.pose);
+    expect(restored.shapes![0]!.item.pose).toEqual(note.item.pose);
+    expect(restored.attachments).toEqual(original.attachments);
+  } finally { closeGroupFixtures(); }
+});

@@ -45,6 +45,7 @@ for (const kind of ['shape', 'image', 'stroke'] as const) {
       start: { kind: 'bound', itemId: value.item.id, side: 'right' }, end: { kind: 'bound', itemId: card.item.id, side: 'left' } });
     await page.reload();
     await page.locator('.thought-card').getByRole('button', { name: '编辑正文', exact: true }).click();
+    await page.getByRole('button', { name: '与画布并排', exact: true }).click();
     if (kind === 'stroke') await page.getByRole('button', { name: '选择普通笔笔迹', exact: true }).press('Enter');
     else await page.getByRole('img', { name: kind === 'shape' ? '附着形状' : '附着图片.svg', exact: true }).click();
     const label = { shape: '删除形状', image: '删除图片', stroke: '删除笔迹' }[kind];
@@ -75,17 +76,30 @@ for (const kind of ['shape', 'image', 'stroke'] as const) {
   });
 }
 
-test('首写等待回执时向下拉伸卡片，以派生高度为基准且批注只按两次中心变化移动', async ({ page, workspace }) => {
+for (const chained of [false, true]) test(
+  chained ? '首写回执后拉伸使用附着图片及图上批注的派生版本' : '首写等待回执时向下拉伸卡片，以派生高度为基准且批注只按两次中心变化移动', async ({ page, workspace }) => {
   await place(page, '短标题');
   const state = await workspace.state(), projectId = state.project.id, card = state.cards[0]!;
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'shape.create', expected: null,
     payload: { id: 'follower', content: { shapeType: 'rectangle', shortText: '随动' }, pose: { x: 420, y: 310, width: 150, height: 90 } } });
   const follower = (await workspace.state()).shapes![0]!;
-  await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'attachment.attach',
-    expected: { attachment: null, target: { itemId: card.item.id, versionId: card.item.versionId }, containment: null },
-    payload: { itemId: follower.item.id, targetItemId: card.item.id } });
+  if (chained) {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="150" height="90"><rect width="150" height="90"/></svg>';
+    await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'asset.save', expected: null,
+      payload: { id: 'image-asset', name: '批注图片.svg', mime: 'image/svg+xml', base64: Buffer.from(svg).toString('base64') } });
+    await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'image.create', expected: null,
+      payload: { id: 'annotation-image', content: { assetId: 'image-asset', crop: { x: 0, y: 0, width: 1, height: 1 } },
+        pose: { x: 430, y: 350, width: 150, height: 90, rotation: 0 } } });
+  }
+  const image = (await workspace.state()).images?.[0];
+  for (const [item, target] of image ? [[image.item, card.item], [follower.item, image.item]] : [[follower.item, card.item]]) {
+    await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'attachment.attach',
+      expected: { attachment: null, target: { itemId: target.id, versionId: target.versionId }, containment: null },
+      payload: { itemId: item.id, targetItemId: target.id } });
+  }
   await page.reload();
   await page.locator('.thought-card').getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const gate = holdFirstBody(page, card.id);
   await gate.installed;
   try {
@@ -101,7 +115,12 @@ test('首写等待回执时向下拉伸卡片，以派生高度为基准且批�
     expect(after.shapes![0]!.item.pose).toEqual({
       ...follower.item.pose, y: follower.item.pose.y + (170 - card.item.pose.height) / 2,
     });
-    expect(after.attachments?.[0]?.target?.itemId).toBe(card.item.id);
+    if (image) {
+      expect(after.images![0]!.item.pose).toEqual({
+        ...image.item.pose, y: image.item.pose.y + (170 - card.item.pose.height) / 2,
+      });
+    }
+    expect(after.attachments?.find(row => row.id === (image?.item.id ?? follower.item.id))?.target?.itemId).toBe(card.item.id);
   } finally { gate.release(); await page.unrouteAll({ behavior: 'wait' }); }
 });
 
@@ -114,6 +133,7 @@ for (const peer of [false, true]) {
     const owner = before.cards.find(card => card.title === '写字板卡')!;
     const target = peer ? owner : before.cards.find(card => card.title === '另一张卡')!;
     await page.locator(`.react-flow__node[data-id="${owner.item.id}"]`).getByRole('button', { name: '编辑正文', exact: true }).click();
+    await page.getByRole('button', { name: '与画布并排', exact: true }).click();
     const gate = holdFirstBody(page, owner.id);
     await gate.installed;
     try {
@@ -141,6 +161,7 @@ test('首写和第三方移动导致调宽冲突，明确确认时保留新正�
   await place(page, '短标题');
   const state = await workspace.state(), projectId = state.project.id, card = state.cards[0]!;
   await page.getByRole('button', { name: '写字板', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const gate = holdFirstBody(page, card.id);
   await gate.installed;
   try {
@@ -169,6 +190,7 @@ for (const handDrawn of [false, true]) {
     const title = page.getByRole('button', { name: '短标题', exact: true });
     await title.click();
     await page.getByRole('button', { name: '写字板', exact: true }).click();
+    await page.getByRole('button', { name: '与画布并排', exact: true }).click();
     if (handDrawn) await page.getByRole('button', { name: '分区', exact: true }).click();
     else {
       await page.getByRole('button', { name: '另一卡', exact: true }).click({ modifiers: ['Shift'] });
@@ -209,6 +231,7 @@ for (const detach of [false, true]) {
       expected: { attachment: null, target: { itemId: card.item.id, versionId: card.item.versionId }, containment: null } });
     await page.reload();
     await page.locator('.thought-card').getByRole('button', { name: '编辑正文', exact: true }).click();
+    await page.getByRole('button', { name: '与画布并排', exact: true }).click();
     await page.getByRole('img', { name: '批注', exact: true }).click();
     if (!detach) await page.getByRole('button', { name: '附着到卡片', exact: true }).click();
     const gate = holdFirstBody(page, card.id);
@@ -242,6 +265,7 @@ for (const [observeFirst, clearAgain] of [[true, false], [false, false], [false,
       expected: { attachment: null, target: { itemId: card.item.id, versionId: card.item.versionId }, containment: null } });
     await page.reload();
     await page.locator('.thought-card').getByRole('button', { name: '编辑正文', exact: true }).click();
+    await page.getByRole('button', { name: '与画布并排', exact: true }).click();
     await page.locator('.canvas-text-content').click();
     const before = await workspace.state(), gate = holdFirstBody(page, card.id, true);
     await gate.installed;
@@ -287,6 +311,7 @@ for (const peerWidth of [290, 315]) {
     await place(page, '短标题');
     const before = await workspace.state(), projectId = before.project.id, card = before.cards[0]!;
     await page.getByRole('button', { name: '写字板', exact: true }).click();
+    await page.getByRole('button', { name: '与画布并排', exact: true }).click();
     const gate = holdFirstBody(page, card.id);
     await gate.installed;
     try {
@@ -322,6 +347,7 @@ test('拖缩分区时清空正文改变成员计划，保留原分区并要求�
   await workspace.execute(page, createFrameCommand(state, [card.item.id], { x: 80, y: 70, width: 430, height: 285 }));
   await page.reload();
   await page.locator('.thought-card').getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   await page.getByRole('button', { name: '分区1', exact: true }).click();
   const before = await workspace.state();
   const gate = holdFirstBody(page, card.id);
@@ -356,6 +382,7 @@ test('首写已确认但地图读回失败，重复回执后首次删卡沿用�
   await page.reload();
   await page.locator('.title-button').click();
   await page.getByRole('button', { name: '写字板', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const before = await workspace.state(), originalPose = before.cards[0]!.item;
   const writes: { request: Command; result: Receipt; status: number }[] = [];
   let failedRead = false;

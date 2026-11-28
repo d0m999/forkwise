@@ -1,7 +1,8 @@
+import { createTestProject } from "./project-fixture";
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -20,7 +21,7 @@ async function start(directory: string, settings: NodeJS.ProcessEnv, record: Rec
   await new Promise<void>(resolve => probe.close(() => resolve()));
   const child = spawn(process.execPath, ['dist/src/workspace-server.js'], {
     cwd: resolve('../backend'),
-    env: { PATH: process.env.PATH, FORKWISE_DATA_DIR: directory, FORKWISE_PORT: String(port), ...settings },
+    env: { HOME: join(directory, "..", "home"), PATH: process.env.PATH, FORKWISE_DATA_DIR: directory, FORKWISE_PORT: String(port), ...settings },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   record({ event: 'server-spawn', pid: child.pid, executable: process.execPath, port });
@@ -81,7 +82,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
   await page.setViewportSize({ width, height: 900 });
   // Keep interception active across successive keyboard file selections.
   page.on('filechooser', () => {});
-  const root = mkdtempSync(join(tmpdir(), 'forkwise-backup-browser-'));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'forkwise-backup-browser-')));
   const evidence = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
   const record: RecordResource = event => {
     if (evidence) appendFileSync(evidence, JSON.stringify({ at: new Date().toISOString(), fixturePID: process.pid, fixturePPID: process.ppid, directory: root, ...event }) + '\n');
@@ -115,7 +116,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
       });
       expect(response.ok(), await response.text()).toBe(true);
     };
-    await page.getByRole('button', { name: '新建研究', exact: true }).click();
+    await createTestProject(page);
     await expect(page.getByRole('tab', { selected: true })).toBeVisible();
     await place(page, '从已校验的副本读回', 375, 250);
     const originals = await (await request('projects')).json();
@@ -152,7 +153,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
         { id: 'backup-image-block', type: 'image', assetId: 'backup-image', name: '合成图片.svg', mime: 'image/svg+xml', naturalWidth: 20, naturalHeight: 10 },
       ] },
     });
-    await execute('backup-second-project', { type: 'project.create', payload: { name: '另一个独立研究' } });
+    await execute('backup-second-project', { type: 'project.create', payload: { workspaceDirectory: { mode: 'default' }, name: '另一个独立研究' } });
     await measured;
     await expect(page.getByRole('status')).toHaveText('已保存到本机');
     const recorded = await getProject();

@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import { ConnectorPointImportCheck } from './connector-contracts.js';
 import { ImageContentImportCheck } from './image-contracts.js';
 import { OrganizeArchiveImportCheck } from './organize-archive.js';
-import { OrganizeOrigin } from './organize-contracts.js';
+import { CardOrigin } from './organize-contracts.js';
 import { VerificationBinding, VerificationOrigin } from './verification-contracts.js';
 import { invalidVerificationReferences, verificationReferences, type VerificationReference } from './verification-evidence.js';
 import { matchesVerificationBinding, verificationBindingVersion } from './versions.js';
@@ -164,7 +164,7 @@ export function verifyProjectRecords(mapping: Record<string, unknown>, failures:
     }
     requireString(failures, `${path}.id`, value.id);
     requireString(failures, `${path}.versionId`, value.versionId);
-    if (value.aiOrigin !== undefined && !OrganizeOrigin.safeParse(value.aiOrigin).success)
+    if (value.aiOrigin !== undefined && !CardOrigin.safeParse(value.aiOrigin).success)
       fail(failures, 'RECORD_FIELD', `${path}.aiOrigin`, 'AI origin', 'invalid');
     if (value.verificationOrigin !== undefined && value.aiOrigin !== undefined)
       fail(failures, 'RECORD_FIELD', `${path}.verificationOrigin`, '独立 SEC 原文来源', 'invalid');
@@ -306,20 +306,24 @@ export function verifyProjectRecords(mapping: Record<string, unknown>, failures:
 
 function projectTargetIds(mapping: Record<string, unknown>) {
   const item = new Set<string>();
+  const itemKinds = new Map<string, string>();
   for (const name of ['cards', 'texts', 'shapes', 'strokes', 'images'] as const) {
     for (const value of list(mapping, name)) {
       const canvasItem = isRecord(value) ? value.item : undefined;
-      if (isRecord(canvasItem) && typeof canvasItem.id === 'string') item.add(canvasItem.id);
+      if (isRecord(canvasItem) && typeof canvasItem.id === 'string') {
+        item.add(canvasItem.id);
+        itemKinds.set(canvasItem.id, name);
+      }
     }
   }
   const frame = new Set(list(mapping, 'frames').flatMap(value => isRecord(value) && typeof value.id === 'string' ? [value.id] : []));
   const group = new Set(list(mapping, 'groups').flatMap(value => isRecord(value) && typeof value.itemId === 'string' ? [value.itemId] : []));
-  return { item, frame, group };
+  return { item, frame, group, itemKinds };
 }
 
 export function verifyConnectorTargets(
   mapping: Record<string, unknown>, failures: PackageFailure[],
-  targets: Readonly<Record<string, ReadonlySet<string>>> = projectTargetIds(mapping),
+  targets: Pick<ReturnType<typeof projectTargetIds>, 'item' | 'frame' | 'group'> = projectTargetIds(mapping),
 ) {
   list(mapping, 'connectors').forEach((value, index) => {
     if (!isRecord(value)) return;
@@ -327,7 +331,7 @@ export function verifyConnectorTargets(
       const endpoint = value[end];
       if (!isRecord(endpoint) || endpoint.kind !== 'bound') continue;
       const kind = typeof endpoint.targetKind === 'string' ? endpoint.targetKind : 'item';
-      const ids = Object.hasOwn(targets, kind) ? targets[kind] : undefined;
+      const ids = kind === 'item' || kind === 'frame' || kind === 'group' ? targets[kind] : undefined;
       if (typeof endpoint.itemId !== 'string' || !ids?.has(endpoint.itemId))
         fail(failures, 'REFERENCE', `mapping.connectors[${index}].${end}.itemId`, `known ${kind} endpoint`, endpoint.itemId);
     }
@@ -582,7 +586,7 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
   });
 
   const targets = projectTargetIds(map);
-  const { item: itemIds, frame: frameIds, group: groupItemIds } = targets;
+  const { item: itemIds, frame: frameIds, group: groupItemIds, itemKinds } = targets;
   const tagIds = new Set(list(map, 'tags').flatMap((tag) => (isRecord(tag) && typeof tag.id === 'string' ? [tag.id] : [])));
   const endpointIds = new Set([...itemIds, ...frameIds, ...groupItemIds]);
   if (!Array.isArray(manifest.resources)) fail(failures, 'RESOURCE_FIELD', 'resources', 'array', manifest.resources);
@@ -689,13 +693,31 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
       id = parentOf.get(id);
     }
   }
-  list(map, 'attachments').forEach((attachment, index) => {
-    if (!isRecord(attachment)) return;
-    if (typeof attachment.id === 'string' && !itemIds.has(attachment.id)) fail(failures, 'REFERENCE', `mapping.attachments[${index}].id`, 'known item', attachment.id);
-    const target = isRecord(attachment.target) ? attachment.target : undefined;
-    if (target && typeof target.itemId === 'string' && !itemIds.has(target.itemId))
-      fail(failures, 'REFERENCE', `mapping.attachments[${index}].target.itemId`, 'known item', target.itemId);
+  const attachmentParents = new Map<string,string>();
+  const contained = new Set(list(map,'containment').flatMap(row=>isRecord(row) && row.parent ? [row.id] : []));
+  list(map, 'attachments').forEach((row,index) => {
+    if (!isRecord(row) || typeof row.id !== 'string' || !isRecord(row.target) || typeof row.target.itemId !== 'string') return;
+    const id = row.id, target = row.target.itemId, path = `mapping.attachments[${index}]`;
+    if (!itemIds.has(id) || itemKinds.get(id) === 'cards' || contained.has(id))
+      fail(failures,'REFERENCE',path+'.id','uncontained annotation',id);
+    if (itemKinds.get(target) !== 'cards' && itemKinds.get(target) !== 'images')
+      fail(failures,'REFERENCE',path+'.target.itemId','card or image placement',target);
+    attachmentParents.set(id,target);
   });
+  const visitedAttachments = new Set<string>();
+  for (const id of attachmentParents.keys()) {
+    const chain = new Set<string>();
+    let next: string | undefined = id;
+    while (next !== undefined && !visitedAttachments.has(next)) {
+      if (chain.has(next)) {
+        fail(failures,'ATTACHMENT_CYCLE','mapping.attachments','acyclic attachment chain',next);
+        break;
+      }
+      chain.add(next);
+      next = attachmentParents.get(next);
+    }
+    for (const item of chain) visitedAttachments.add(item);
+  }
   const membership = isRecord(map.membership) ? map.membership : {};
   for (const name of ['frames', 'groups'] as const) {
     const set = Array.isArray(membership[name]) ? membership[name] as unknown[] : [];

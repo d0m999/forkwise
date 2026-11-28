@@ -39,8 +39,14 @@ async function clickObject(page: any, id: string, modifiers: ("Shift" | "Control
   throw new Error(`没有可点击的空闲区域：${id}`);
 }
 async function deselect(page: any) {
-  const pane = (await page.locator(".react-flow__pane").boundingBox())!;
-  await page.mouse.click(pane.x + pane.width - 30, pane.y + 30);
+  const point = await page.locator(".react-flow__pane").evaluate((pane: HTMLElement) => {
+    const bounds = pane.getBoundingClientRect();
+    for (let y = bounds.top + 15; y < bounds.bottom; y += 24)
+      for (let x = bounds.right - 15; x > bounds.left; x -= 24)
+        if (document.elementFromPoint(x, y) === pane) return { x, y };
+    throw new Error("当前画布没有可点击的空白位置");
+  });
+  await page.mouse.click(point.x, point.y);
 }
 async function marqueeObjects(page: any, ids: string[]) {
   const boxes = await Promise.all(ids.map(id => nodeBox(page, id)));

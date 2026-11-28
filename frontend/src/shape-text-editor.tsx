@@ -1,3 +1,4 @@
+import { useWorkspacePortal } from "./workspace-portal";
 import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useNearbyCanvasControls } from "./nearby-canvas-controls";
@@ -8,6 +9,7 @@ export function ShapeTextAction({ anchor, edit, appearance, remove, removeFromGr
   anchor: RefObject<HTMLDivElement | null>; edit: () => void; appearance: (trigger: HTMLButtonElement) => void; remove: () => void;
   annotation?: ReactNode; removeFromGroup?: (() => void) | undefined; layer?: LayerMenuProps | undefined;
 }) {
+  const portal = useWorkspacePortal();
   const element = useRef<HTMLDivElement>(null);
   const { positions, placePopup } = useNearbyCanvasControls(anchor, element);
   return createPortal(<div ref={element} className="shape-text-actions shape-text-actions--floating" role="toolbar" aria-label="形状操作"
@@ -18,7 +20,7 @@ export function ShapeTextAction({ anchor, edit, appearance, remove, removeFromGr
     {annotation}
     {layer && <LayerMenu {...layer} placePopup={placePopup} />}
     {removeFromGroup && <button onClick={event => { event.stopPropagation(); removeFromGroup(); }}>移出组合</button>}
-  </div>, document.body);
+  </div>, portal);
 }
 
 export function ShapeTextEditor({ session, locked, error, change, compose, finish, appearance, conflict, recovering, recover }: {

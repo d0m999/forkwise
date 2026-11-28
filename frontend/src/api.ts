@@ -10,6 +10,7 @@ import type {
   Project,
   Receipt,
   ProjectHistory,
+  ProjectDirectoryStatus,
 } from "../../backend/src/mapping/contracts";
 import {
   readCompactMap,
@@ -66,6 +67,10 @@ function organizePath(projectId: string) {
   return `/projects/${encodeURIComponent(projectId)}/organize`;
 }
 export const api = {
+  cardPdfs: (projectId:string, cardId:string) => request<import('../../backend/src/agent-chat/pdf-context').PdfChip[]>(
+    `/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(cardId)}/pdfs`),
+  chooseProjectDirectory: (projectId?: string) => request<{ path: string | null }>("/project-directory/choose", { projectId }),
+  projectDirectory: (projectId: string) => request<ProjectDirectoryStatus>(`/projects/${encodeURIComponent(projectId)}/directory`),
   organizeStatus: (projectId: string, verification = false) => request<OrganizeStatus>(`${organizePath(projectId)}/status${verification ? '?kind=verification' : ''}`),
   organizeList: (projectId: string, cardId?: string, verification = false) => request<OrganizeSummary[]>((cardId
     ? `/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(cardId)}/organize/tasks`
@@ -93,6 +98,10 @@ export const api = {
   cardIdentity: (projectId: string, cardId: string) =>
     request<CardIdentity>(
       `/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(cardId)}/identity`,
+    ),
+  resolveCardReference: (reference: string) =>
+    request<CardIdentity & { projectId: string; cardId: string }>(
+      `/card-reference?${new URLSearchParams({ reference })}`,
     ),
   history: (id: string) =>
     request<ProjectHistory>("/projects/" + encodeURIComponent(id) + "/history"),

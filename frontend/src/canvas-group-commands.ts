@@ -38,6 +38,22 @@ export function ungroupCommand(state: ProjectState, id: string): Extract<Command
     payload: { id } } : null;
 }
 
+export function groupMemberAddition(state:ProjectState,selection:CanvasSelection) {
+  const groups = selection.targets.filter(target=>target.kind === 'group');
+  if (groups.length !== 1) return null;
+  const group = state.groups?.find(row=>row.id === groups[0]!.id);
+  if (!group || !state.containment) return null;
+  const itemIds = selection.targets.flatMap(target=>target.kind === 'item' ? [target.itemId] : []);
+  const parent = state.containment.find(row=>row.id === group.itemId);
+  const membership = new Map(state.containment.map(row=>[row.id,row]));
+  if (!itemIds.length || !itemIds.every(id=>state.cards.some(card=>card.item.id === id) &&
+    membership.get(id)?.parent?.kind !== 'group' && (membership.get(id)?.parent?.id ?? null) === (parent?.parent?.id ?? null))) return null;
+  return {type:'group.add-members' as const,projectId:state.project.id,
+    expected:{group:group.versionId,parentContainment:parent?.versionId ?? null,
+      containment:Object.fromEntries(itemIds.map(id=>[id,membership.get(id)?.versionId ?? null]))},
+    payload:{id:group.id,itemIds}};
+}
+
 export function createGroupCommand(state: ProjectState, selection: CanvasSelection): Extract<Command, { type: 'group.create' }> {
   const id = crypto.randomUUID(), members = selectedItemIds(state, selection);
   const affected = state.groups?.filter(g => g.memberItemIds.some(itemId => members.includes(itemId))) ?? [];

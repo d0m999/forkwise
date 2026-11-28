@@ -1,0 +1,274 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join, normalize, sep } from 'node:path';
+import { createInterface } from 'node:readline';
+import { z } from 'zod';
+import { DomainError } from '../domain/errors.js';
+import { codexProxyEnvironment } from './mac-proxy.js';
+
+const codexName = '见岔（Forkwise）';
+export const codexChatModel = 'gpt-6-luna';
+export const chatModelName = z.enum([codexChatModel, 'gpt-6.1-terra']);
+export type ChatModel = z.infer<typeof chatModelName>;
+export type NativeRequest = { id: string | number; method: string; params: unknown;
+  respond: (response: { result: object } | { error: { code: number; message: string } }) => void };
+export type QualifiedCodexEnvironment = { home: string; token: string };
+// Native delegation can select a different model for a child agent.
+export const codexModelArgs = ['-c', 'agents.enabled=false', '-c', 'features.multi_agent_v2=false'] as const;
+export const codexStorageEnvironment = ['CODEX_HOME', 'CODEX_SQLITE_HOME'] as const;
+const accountResult = z.object({ account: z.object({ type: z.string().min(1) }).nullable() });
+export const reasoningEffort = z.string().min(1);
+const modelListResult = z.object({
+  data: z.array(z.object({
+    model: z.string(), hidden: z.boolean(), displayName: z.string().optional(), description: z.string().optional(),
+    supportedReasoningEfforts: z.array(z.object({ reasoningEffort, description: z.string() })).default([]),
+    defaultReasoningEffort: reasoningEffort.default('medium'),
+  })),
+  nextCursor: z.string().nullish(),
+});
+
+const rpcMessage = z.object({
+  id: z.union([z.number(), z.string()]).optional(),
+  result: z.unknown().optional(),
+  error: z.unknown().optional(),
+  method: z.string().optional(),
+  params: z.unknown().optional(),
+});
+
+const rpcError = () => new DomainError('CODEX_UNAVAILABLE', '无法连接本机 Codex，请检查安装及网络后重试。', 503);
+const rpcTimeout = () => new DomainError('CODEX_TIMEOUT', '本机 Codex 等待超时。请先重新读取原生会话，再决定是否重发。', 503);
+
+async function listChatModels(list: (params: object) => Promise<unknown>, wanted: readonly ChatModel[]) {
+  const models = new Map<ChatModel, z.infer<typeof modelListResult>['data'][number]>();
+  let cursor: string | null = null;
+  do {
+    const result = modelListResult.safeParse(await list({ cursor, limit: 100, includeHidden: false }));
+    if (!result.success) throw rpcError();
+    for (const name of wanted) {
+      const visible = result.data.data.find(model => model.model === name && !model.hidden);
+      if (visible) models.set(name, visible);
+    }
+    cursor = result.data.nextCursor ?? null;
+  } while (cursor && models.size < wanted.length);
+  return models;
+}
+
+export async function findChatModel(list: (params: object) => Promise<unknown>, expected: ChatModel = codexChatModel) {
+  return (await listChatModels(list, [expected])).get(expected);
+}
+
+export function codexBinary(): string {
+  if (process.env.FORKWISE_CODEX_BINARY) return process.env.FORKWISE_CODEX_BINARY;
+  const common = [join(homedir(), '.local', 'bin', 'codex'), '/opt/homebrew/bin/codex', '/usr/local/bin/codex'];
+  return common.find(existsSync) ?? 'codex';
+}
+
+// A stock macOS read-only Codex can still read project files without prompting.
+// Layer the workbench's own project boundary outside Codex, including escalated
+// children. Pass paths as Seatbelt parameters, never interpolate them as code.
+export function projectReadBarrier(dataRoot: string, cwd: string, projectRoots: readonly string[]) {
+  if (process.platform !== 'darwin' || !existsSync('/usr/bin/sandbox-exec')) {
+    throw new DomainError('CODEX_PROJECT_CONTEXT_BLOCKED', '当前宿主无法隔离 Codex 对项目材料的访问。', 403);
+  }
+  const params = ['-D', 'DATA=' + realpathSync(dataRoot), '-D', 'CHAT=' + realpathSync(cwd)];
+  const rules = ['(require-all (subpath (param "DATA")) (require-not (subpath (param "CHAT"))))'];
+  for (const [index, root] of projectRoots.entries()) {
+    const key = 'PROJECT' + index;
+    params.push('-D', key + '=' + root);
+    rules.push(`(subpath (param "${key}"))`);
+  }
+  const profile = `(version 1)(allow default)(deny file-read* file-write* ${rules.join(' ')})`;
+  return [...params, '-p', profile];
+}
+
+// Check the effective configuration reported for this cwd. Named profiles
+// may be edited in place, so the identifier alone is never evidence.
+export function restrictedProjectProfile(result: unknown, protectedPaths: readonly string[], selected?: string) {
+  const config = z.object({ config: z.object({ default_permissions: z.string().min(1).nullish(),
+    permissions: z.record(z.string(), z.unknown()) }) }).safeParse(result);
+  if (!config.success) return;
+  const id = selected ?? config.data.config.default_permissions;
+  if (!id) return;
+  const profile = z.strictObject({ description: z.string().nullish(), filesystem: z.record(z.string(), z.enum(['deny', 'read']).nullable()),
+    extends: z.null().optional(), workspace_roots: z.null().optional(), network: z.null().optional(),
+    credentials: z.null().optional() }).safeParse(config.data.config.permissions[id]);
+  if (!profile.success) return;
+  const fs = profile.data.filesystem;
+  if (fs[':minimal'] !== 'read' || fs[':workspace_roots'] !== 'read') return;
+  const denies: string[] = [];
+  for (const [path, access] of Object.entries(fs)) {
+    if (path === ':minimal' || path === ':workspace_roots' || (path === 'glob_scan_max_depth' && access === null)) continue;
+    if (access !== 'deny' || !isAbsolute(path) || normalize(path) !== path || path.includes('*')) return;
+    denies.push(path);
+  }
+  if ([...protectedPaths, '/Users', '/Volumes', '/private/tmp', '/private/var/folders'].every(path =>
+    denies.some(deny => path === deny || path.startsWith(deny + sep)))) return { id, denied: denies.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))) };
+}
+
+export class CodexConnection {
+  requiredProfile?: string;
+  deniedRoots?: string[];
+  private readonly helpersRoot: string;
+  private readonly helpersBefore: string[];
+  private helperNames() {
+    try { return readdirSync(this.helpersRoot, { withFileTypes: true }).filter(entry =>
+      entry.isDirectory() && /^codex-arg0[A-Za-z0-9]{6}$/.test(entry.name)).map(entry => entry.name); } catch { return []; }
+  }
+
+  recordedScope() {
+    if (!this.requiredProfile || !this.deniedRoots) return;
+    const created = this.helperNames().filter(name => !this.helpersBefore.includes(name));
+    if (created.length === 1) return { id: this.requiredProfile, denied: this.deniedRoots, helper: join(this.helpersRoot, created[0]!) };
+  }
+  derivedProfile?: string;
+  checkProfile(result: unknown) {
+    if (!this.requiredProfile && !this.projectBarrier) return;
+    const root = z.string().refine(path => path === this.cwd || path === realpathSync(this.cwd));
+    const local = z.object({ cwd: root, runtimeWorkspaceRoots: z.tuple([root]), instructionSources: z.tuple([]),
+      thread: z.object({ environments: z.tuple([z.object({ environmentId: z.literal('local'), cwd: root,
+        runtimeWorkspaceRoots: z.tuple([root]) })]) }) });
+    if (!local.safeParse(result).success) {
+      throw new DomainError('CODEX_PROJECT_CONTEXT_BLOCKED', '此原生会话包含未经核验的工作环境或指令来源。', 403);
+    }
+    if (!this.requiredProfile) return;
+    const valid = z.object({ approvalPolicy: z.literal('on-request'), approvalsReviewer: z.literal('user'),
+      sandbox: z.strictObject({ type: z.literal('readOnly'), networkAccess: z.literal(false) }),
+      activePermissionProfile: z.strictObject({ id: z.literal(this.requiredProfile), extends: z.null() }) }).safeParse(result);
+    if (!valid.success) throw new DomainError('CODEX_PROJECT_CONTEXT_BLOCKED', '原生会话的实际权限与已核验的材料隔离设置不符。', 403);
+  }
+
+  private readonly child: ChildProcessWithoutNullStreams;
+  private readonly exited: Promise<void>;
+  onRequest?: (request: NativeRequest) => void;
+  private sequence = 0;
+  private stopped = false;
+  private readonly pending = new Map<number, {
+    accept: (value: unknown) => void;
+    reject: (error: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }>();
+
+  constructor(
+    private readonly cwd: string,
+    private onEvent: (method: string, params: unknown) => void,
+    onClose: () => void,
+    private readonly projectBarrier?: string[],
+    modelArgs: readonly string[] = [],
+    cardTools?: { args: string[]; token: string },
+    qualified?: QualifiedCodexEnvironment,
+  ) {
+    const proxy = qualified ? process.env : codexProxyEnvironment();
+    // Codex loads its own login and configuration. Workbench credentials
+    // and unrelated provider keys stay outside the child environment.
+    const env: NodeJS.ProcessEnv = {};
+    for (const key of ['PATH', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', ...(qualified ? [] : [
+      'HOME', 'TMPDIR', ...codexStorageEnvironment,
+      'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'])]) {
+      if (proxy[key] !== undefined) env[key] = proxy[key];
+    }
+    if (qualified) Object.assign(env, { HOME: qualified.home, CODEX_HOME: qualified.home, CODEX_SQLITE_HOME: qualified.home,
+      TMPDIR: qualified.home, FORKWISE_NATIVE_RELAY_TOKEN: qualified.token, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' });
+    this.helpersRoot = join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'tmp', 'arg0-macos');
+    this.helpersBefore = this.helperNames();
+    if (cardTools) env.FORKWISE_TURN_CARD_TOKEN = cardTools.token;
+    const binary = codexBinary();
+    const command = projectBarrier ? '/usr/bin/sandbox-exec' : binary;
+    const args = projectBarrier ? [...projectBarrier, binary] : [];
+    this.child = spawn(command, [...args, 'app-server', '--listen', 'stdio://', ...codexModelArgs, ...modelArgs, ...(cardTools?.args ?? [])], {
+      cwd: qualified?.home ?? cwd, env, stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    this.child.stderr.resume();
+    this.child.stdin.on('error', () => this.rejectPending(rpcError()));
+    this.child.on('error', () => this.rejectPending(rpcError()));
+    this.exited = new Promise(resolve => this.child.once('close', () => {
+      this.stopped = true;
+      this.rejectPending(rpcError());
+      onClose();
+      resolve();
+    }));
+    createInterface({ input: this.child.stdout, crlfDelay: Infinity }).on('line', line => {
+      let raw: unknown;
+      try { raw = JSON.parse(line); } catch { return; }
+      const parsed = rpcMessage.safeParse(raw);
+      if (!parsed.success) return;
+      const { id, method, params, result, error } = parsed.data;
+      if (method && id !== undefined) {
+        const respond: NativeRequest['respond'] = response => this.write({ id, ...response });
+        if (this.onRequest) this.onRequest({ id, method, params, respond });
+        else respond({ error: { code: -32601, message: 'This connection has no interactive turn.' } });
+        return;
+      }
+      if (method) {
+        this.onEvent(method, params);
+        return;
+      }
+      if (typeof id !== 'number') return;
+      const request = this.pending.get(id);
+      if (!request) return;
+      this.pending.delete(id);
+      clearTimeout(request.timer);
+      if (error !== undefined) request.reject(rpcError());
+      else request.accept(result);
+    });
+  }
+
+  private rejectPending(error: Error) {
+    for (const request of this.pending.values()) {
+      clearTimeout(request.timer);
+      request.reject(error);
+    }
+    this.pending.clear();
+  }
+
+  private write(message: object) {
+    if (!this.stopped && this.child.stdin.writable) this.child.stdin.write(JSON.stringify(message) + '\n');
+  }
+
+  observe(onEvent: (method: string, params: unknown) => void, onClose: () => void) {
+    this.onEvent = onEvent;
+    void this.exited.then(onClose);
+  }
+
+  async initialize(version: string) {
+    const result = await this.call('initialize', { clientInfo: { name: 'forkwise', title: codexName, version },
+      capabilities: { experimentalApi: true, requiredHumanApproval: true } });
+    this.write({ method: 'initialized' });
+    return result;
+  }
+
+  async loggedIn() {
+    const result = accountResult.safeParse(await this.call('account/read', { refreshToken: false }));
+    if (!result.success) throw rpcError();
+    return result.data.account !== null;
+  }
+
+  async availableModels() {
+    const models = await listChatModels(params => this.call('model/list', params), chatModelName.options);
+    return chatModelName.options.filter(name => models.has(name));
+  }
+
+  chatModel(expected: ChatModel = codexChatModel) {
+    return findChatModel(params => this.call('model/list', params), expected);
+  }
+
+  call(method: string, params: object): Promise<unknown> {
+    if (this.stopped || !this.child.stdin.writable) return Promise.reject(rpcError());
+    const id = ++this.sequence;
+    return new Promise((accept, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(rpcTimeout());
+      }, 30_000);
+      this.pending.set(id, { accept, reject, timer });
+      this.write({ id, method, params });
+    });
+  }
+
+  async close() {
+    if (!this.stopped) this.child.stdin.end();
+    const terminate = setTimeout(() => { if (!this.stopped) this.child.kill('SIGTERM'); }, 1500);
+    const kill = setTimeout(() => { if (!this.stopped) this.child.kill('SIGKILL'); }, 3000);
+    try { await this.exited; } finally { clearTimeout(terminate); clearTimeout(kill); }
+  }
+}

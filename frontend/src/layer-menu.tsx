@@ -1,3 +1,4 @@
+import { useWorkspacePortal } from "./workspace-portal";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useViewport } from "@xyflow/react";
@@ -18,6 +19,7 @@ const operations: [LayerOperation, string][] = [
 ];
 
 export function LayerMenu({ availability, blocked, apply, placePopup, tabIndex }: LayerMenuProps & { tabIndex?: number | undefined }) {
+  const portal = useWorkspacePortal();
   const [open, setOpen] = useState(false);
   const menuId = useId();
   const trigger = useRef<HTMLButtonElement>(null),
@@ -162,7 +164,7 @@ export function LayerMenu({ availability, blocked, apply, placePopup, tabIndex }
               </button>
             ))}
           </div>,
-          document.body,
+          portal,
         )}
     </>
   );

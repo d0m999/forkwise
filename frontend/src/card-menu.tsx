@@ -1,3 +1,4 @@
+import { useWorkspacePortal } from "./workspace-portal";
 import {
   useEffect,
   useId,
@@ -30,6 +31,7 @@ export function CardMenu({
   blocked,
   onEdit,
   onBody,
+  onCopyReference,
   onAI,
   onVerification,
   onAddAttachment,
@@ -47,6 +49,7 @@ export function CardMenu({
   value: Appearance;
   onEdit: (origin?: HTMLButtonElement) => void;
   onBody: () => void;
+  onCopyReference: () => void;
   onAI: () => void;
   onVerification?: (() => void) | undefined;
   onAddAttachment: (file: File) => void;
@@ -55,6 +58,7 @@ export function CardMenu({
   onAppearance: (value: Appearance) => void;
   layer?: LayerMenuProps | undefined;
 }) {
+  const portal = useWorkspacePortal();
   const [open, setOpen] = useState<"外观" | "更多" | null>(null);
   const [hint, setHint] = useState<string | null>(null);
   const popup = useRef<HTMLDivElement>(null);
@@ -251,6 +255,9 @@ export function CardMenu({
                   公开查证
                 </button>
               )}
+              <button onClick={() => { close(); onCopyReference(); }}>
+                复制卡片引用
+              </button>
               <AddAttachmentButton blocked={attachmentWriteBlocked} onAdd={file => { close(); onAddAttachment(file); }} />
               <button disabled={blocked} onClick={() => { close(false); onDelete(); }}>删除卡片</button>
               {onRemoveFromGroup && <button disabled={blocked} onClick={event => { event.stopPropagation(); close(false); onRemoveFromGroup(); }}>移出组合</button>}
@@ -259,6 +266,6 @@ export function CardMenu({
         </div>
       )}
     </>,
-    document.body,
+    portal,
   );
 }

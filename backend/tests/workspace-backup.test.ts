@@ -31,7 +31,7 @@ it.skipIf(!ageDirectory)('查证原文、实际访问回执和候选经过真实
       ...settings, SEC_USER_AGENT: 'Forkwise fixture contact@example.test',
     }, `await import(${JSON.stringify(fixture.href)})`);
     children.push(source.child);
-    await execute(source, { type: 'project.create', commandId: 'p', payload: { name: 'SEC 查证' } });
+    await execute(source, { type: 'project.create', commandId: 'p', payload: { workspaceDirectory: { mode: 'default' }, name: 'SEC 查证' } });
     await execute(source, { type: 'thought.create', commandId: 'c', payload: { id: 'c', title: '数值核对', text: '', x: 0, y: 0 } });
     const { cards: [card] } = await project(source);
     const tasks = mappingEndpoint + '/organize/tasks';
@@ -49,8 +49,8 @@ it.skipIf(!ageDirectory)('查证原文、实际访问回执和候选经过真实
     const exported = await source.request(mappingEndpoint + '/export.package');
     expect(exported.status).toBe(200);
     await execute(source, { projectId: 'archive', type: 'project.import', commandId: 'archive',
-      payload: { name: '未添加的隔离项目', base64: Buffer.from(await exported.arrayBuffer()).toString('base64') } });
-    await execute(source, { projectId: 'pending', type: 'project.create', commandId: 'pending', payload: { name: '未添加的查证' } });
+      payload: { workspaceDirectory: { mode: 'default' }, name: '未添加的隔离项目', base64: Buffer.from(await exported.arrayBuffer()).toString('base64') } });
+    await execute(source, { projectId: 'pending', type: 'project.create', commandId: 'pending', payload: { workspaceDirectory: { mode: 'default' }, name: '未添加的查证' } });
     await execute(source, { projectId: 'pending', type: 'thought.create', commandId: 'pending-card',
       payload: { id: 'pending-card', title: '未采用的数字', text: '', x: 0, y: 0 } });
     const pending = (await json<{ cards: Card[] }>(await source.request('/mapping/projects/pending'))).cards[0]!;
@@ -179,6 +179,7 @@ async function launch(directory: string, settings: NodeJS.ProcessEnv = {}, prelo
     cwd,
     env: {
       PATH: process.env.PATH,
+      HOME: join(directory, '..', 'test-home'),
       FORKWISE_DATA_DIR: directory,
       FORKWISE_PORT: String(port),
       ...settings,
@@ -237,7 +238,7 @@ it('正式启动无需模型和 age，工作台给出版本和备份配置说明
         restoreBlockedReason: expect.stringContaining('age'),
       });
       expect((await workspace.request('/mapping/projects')).status).toBe(200);
-      await execute(workspace, { type: 'project.create', commandId: 'create-project', payload: { name: '无需模型的研究' } });
+      await execute(workspace, { type: 'project.create', commandId: 'create-project', payload: { workspaceDirectory: { mode: 'default' }, name: '无需模型的研究' } });
       await execute(workspace, { type: 'thought.create', commandId: 'create-card', payload: { id: 'card', title: '可用画布', text: '', x: 10, y: 20 } });
       expect((await project(workspace)).cards[0]?.title).toBe('可用画布');
     } finally {
@@ -261,7 +262,7 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
     const ready = await json<{ version: string }>(await source.request(backupEndpoint));
     expect(ready).toMatchObject({ backupBlockedReason: null, restoreBlockedReason: null });
 
-    await execute(source, { type: 'project.create', commandId: 'create-project', payload: { name: '合成工作台' } });
+    await execute(source, { type: 'project.create', commandId: 'create-project', payload: { workspaceDirectory: { mode: 'default' }, name: '合成工作台' } });
     const createCard = { type: 'thought.create', commandId: 'create-card', payload: { id: 'card', title: '备份前原件', text: '已保存正文', x: 10, y: 20 } };
     const originalReceipt = await execute(source, createCard);
     const attachmentBytes = Buffer.from('可下载的合成附件原件');
@@ -353,14 +354,17 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
     entries.set('forkwise-project.json', Buffer.from(JSON.stringify(legacyManifest)));
     archivedPackage = writeZip([...entries].map(([name, data]) => ({ name, data })));
     await execute(source, { projectId: 'old', type: 'project.import', commandId: 'import-old',
-      payload: { name: '旧研究归档', base64: archivedPackage.toString('base64') } });
+      payload: { workspaceDirectory: { mode: 'default' }, name: '旧研究归档', base64: archivedPackage.toString('base64') } });
     const oldPath = '/mapping/projects/old';
     const oldProject = await json<{ cards: Card[] }>(await source.request(oldPath));
     expect(JSON.stringify(oldProject.cards[0]?.body.blocks.at(-1))).toBe(JSON.stringify(opaqueImage));
     const connectorProjectId = 'connector-source-project';
     const itemIds: string[] = [];
     for (const projectId of [connectorProjectId, 'connector-other-project']) {
-      await execute(source, { projectId, type: 'project.create', commandId: projectId, payload: { name: '连线隔离样本' } });
+      const path = join(root, projectId);
+      mkdirSync(path, { mode: 0o700 });
+      await execute(source, { projectId, type: 'project.create', commandId: projectId,
+        payload: { workspaceDirectory: { mode: 'existing', path }, name: '连线隔离样本' } });
       await execute(source, { projectId, type: 'thought.create', commandId: projectId + '-card',
         payload: { id: projectId + '-card', title: '项目内的端点目标', text: '', x: 40, y: 50 },
       });
@@ -380,7 +384,7 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
     const stateBefore = await project(source);
     const historyBefore = await json<ProjectHistory>(await source.request(mappingEndpoint + '/history'));
     expect(historyBefore.redo.at(-1)).toMatchObject({ id: 'agent-move', actor: { type: 'agent' } });
-    await execute(source, { projectId: 'past-media', type: 'project.create', commandId: 'historical-project', payload: { name: '重做可以找回原图' } });
+    await execute(source, { projectId: 'past-media', type: 'project.create', commandId: 'historical-project', payload: { workspaceDirectory: { mode: 'default' }, name: '重做可以找回原图' } });
     const pasted = await execute(source, { projectId: 'past-media', type: 'canvas.paste', commandId: 'paste-history', payload: {
       translation: { x: 10, y: 20 },
       library: { tags: [], assets: [{ id: 'image', name: '原图.svg', mime: 'image/svg+xml', base64: svg.toString('base64') }] },
@@ -394,7 +398,7 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
     const historicalAsset = historicalContent + `/assets/${historicAssetId}/content`;
     const undonePaste = await execute(source, { projectId: 'past-media', type: 'history.undo', commandId: 'undo-paste-history', expected: pasted.revision, payload: {} });
     expect((await source.request(historicalAsset)).status).toBe(404);
-    const newProject = await execute(source, { projectId: 'wal-latest', type: 'project.create', commandId: 'wal-latest', payload: { name: '备份读取最后一次 WAL 写入' } });
+    const newProject = await execute(source, { projectId: 'wal-latest', type: 'project.create', commandId: 'wal-latest', payload: { workspaceDirectory: { mode: 'default' }, name: '备份读取最后一次 WAL 写入' } });
     expect(statSync(dbFile + '-wal').size).toBeGreaterThan(32);
     const filesBefore = Object.fromEntries([dbFile, dbFile + '-wal', join(source.directory, 'local-access.json'), legacy]
       .map(path => [path, [statSync(path).mode, sha(readFileSync(path))]]));

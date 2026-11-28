@@ -1,3 +1,4 @@
+import { useWorkspacePortal } from "./workspace-portal";
 import {
   useLayoutEffect,
   useRef,
@@ -21,6 +22,7 @@ export function TextToolbar({
   children: ReactNode;
   preserveSelection?: boolean;
 }) {
+  const portal = useWorkspacePortal();
   const element = useRef<HTMLDivElement>(null),
     viewport = useViewport();
   const [position, setPosition] = useState(() => {
@@ -91,6 +93,6 @@ export function TextToolbar({
     >
       {children}
     </div>,
-    document.body,
+    portal,
   );
 }

@@ -1,3 +1,5 @@
+import { parseCardReference } from '../../backend/src/mapping/card-reference';
+import { chatImageLayout } from './chat-image-layout';
 import { captureSpatial, frameCandidate, frameCreationParent, spatialItems } from '../../backend/src/mapping/frame-spatial';
 import { canvasPlainText } from "./canvas-paste";
 import { CANVAS_CLIPBOARD_TYPE, canCopySelection, canCutSelection, captureClipboard, clipboardAssetIds, clipboardCenter, clipboardLibrary, copiedSelection, duplicatePlan, parseClipboard, pastePlan, restoredCopyRefs } from "./canvas-snapshot";
@@ -12,6 +14,14 @@ import { ExportMenu } from "./export-menu";
 import { ImportPackage, importDialogOpen } from "./import-package";
 import { WorkspaceProjectDialog } from './workspace-project-dialog';
 import { WorkspaceGuide, type GuideAccessResult } from './workspace-guide';
+import { ProjectDirectoryControl } from "./project-directory-control";
+import { NewProject, type CreateProject } from "./new-project";
+import { WorkspacePortal } from "./workspace-portal";
+import { ChatDivider, useChatLayout } from "./chat-layout";
+import type { MainView } from "./writing-board";
+import { AgentChat } from "./agent-chat";
+import type { OpenChatCard } from './chat-card-links';
+import { CardReference } from "./card-reference";
 import { WorkspaceBackup } from "./workspace-backup";
 import { renderCanvasPng, type CanvasExportVisual } from "./canvas-export";
 import { useCanvasImageInput } from "./canvas-image-input";
@@ -36,7 +46,7 @@ import { layerAvailability, layerItemIds, layerItems, type LayerOperation } from
 import type { LayerMenuProps } from './layer-menu';
 import { captureSelectionDeletion } from './canvas-selection-delete';
 import { useCanvasMarquee } from './canvas-selection-boundary';
-import { captureMemberDeletion, ungroupSelectionCommand, createGroupCommand, removeMemberCommand, ungroupCommand } from './canvas-group-commands';
+import { captureMemberDeletion, ungroupSelectionCommand, createGroupCommand, groupMemberAddition, removeMemberCommand, ungroupCommand } from './canvas-group-commands';
 import { CanvasGroups } from './canvas-groups';
 import { CanvasFrames, useFrameMove } from './canvas-frames';
 import { createFrameCommand, createFrameSelectionCommand, deleteFrameCommand, frameItemsInRect, frameSelectionRect, sameFrameResizeMembership, type FrameRect } from './canvas-frame-commands';
@@ -134,9 +144,11 @@ type ActionOptions = {
   onRejected?: (error: unknown, attempt: PasteAttempt) => void;
 };
 
+type ChatOrigin = import('../../backend/src/mapping/chat-candidate').ChatCandidateOrigin;
 type CardData = {
   showMenu: boolean;
   verificationAvailable: boolean;
+  onChatSource:(source:ChatOrigin)=>void;
   tags: Tag[];
   card: Card;
   previewBody: Card["body"];
@@ -146,6 +158,7 @@ type CardData = {
   onFinish: () => void;
   onEdit: (origin?: HTMLButtonElement) => void;
   onBody: () => void;
+  onCopyReference: () => void;
   onAI: (verification?: true) => void;
   onOpenAttachment: (assetId: string) => void;
   onRemoveAttachment: (attachmentId: string) => void;
@@ -246,6 +259,7 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
           attachmentWriteBlocked={data.attachmentWriteBlocked}
           onEdit={data.onEdit}
           onBody={data.onBody}
+          onCopyReference={data.onCopyReference}
           onAI={() => data.onAI()}
           onVerification={data.verificationAvailable ? () => data.onAI(true) : undefined}
           onAddAttachment={data.onAddAttachment}
@@ -311,7 +325,10 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
           编辑正文
         </button>
       </header>
-      {data.card.aiOrigin && <span className="card-ai-origin">
+      {data.card.aiOrigin && 'chat' in data.card.aiOrigin ? <button className="card-ai-origin nodrag nopan"
+        aria-label={`查看 AI 候选的来源回答，第 ${data.card.aiOrigin.chat.paragraph} 段`}
+        onClick={event=>{event.stopPropagation();if (data.card.aiOrigin && 'chat' in data.card.aiOrigin) data.onChatSource(data.card.aiOrigin.chat);}}>
+        AI 候选</button> : data.card.aiOrigin && <span className="card-ai-origin">
         {data.card.aiOrigin.mode === 'simulate' ? '模拟整理' : 'AI 候选'}
       </span>}
       {data.card.verificationOrigin && <button type="button" className="card-ai-origin nodrag nopan"
@@ -389,6 +406,7 @@ function Workspace() {
   const [state, setState] = useState<ProjectState | null>(null);
   const projectTabs = useRef<HTMLDivElement>(null);
   const [workspaceAccess, setWorkspaceAccess] = useState<'loading' | 'ready' | 'revoked'>('loading');
+  const [localSessionReady, setLocalSessionReady] = useState(false);
   const workspaceRevoked = useRef(false);
   const [guideAccess, setGuideAccess] = useState<'pending' | 'allowed' | 'retry' | 'denied'>('pending');
   const guideDialog = useRef<HTMLDialogElement>(null);
@@ -487,7 +505,7 @@ function Workspace() {
     }
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as Element;
-      const canvasTarget = target.id === "project-canvas" || target.closest(".react-flow__node-thought, .react-flow__pane");
+      const canvasTarget = target.id === "project-canvas" || target.closest(".react-flow__node-thought, .react-flow__node-canvasImage, .react-flow__pane");
       const sourceToolbar = attachmentPick.trigger.closest("[role=toolbar]");
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
         !(canvasTarget || sourceToolbar?.contains(target)) ||
@@ -499,7 +517,7 @@ function Workspace() {
     };
     const outside = (event: PointerEvent) => {
       const target = event.target as Element;
-      if (!attachmentPick.trigger.contains(target) && !target.closest(".react-flow__node-thought, [data-workspace-guide], [data-workspace-backup]")) setAnnotationPick(null);
+      if (!attachmentPick.trigger.contains(target) && !target.closest(".react-flow__node-thought, .react-flow__node-canvasImage, [data-workspace-guide], [data-workspace-backup]")) setAnnotationPick(null);
     };
     window.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", outside, true);
@@ -535,6 +553,7 @@ function Workspace() {
   const [renaming, setRenaming] = useState<string | null>(null),
     [name, setName] = useState("");
   const renameTrigger = useRef<HTMLButtonElement>(null);
+  const newProjectTrigger = useRef<HTMLButtonElement>(null);
   const renameDialog = useRef<HTMLDialogElement>(null);
   function closeRename() {
     if (renameDialog.current?.open) {
@@ -546,6 +565,12 @@ function Workspace() {
   const [placing, setPlacing] = useState(false),
     [editing, setEditing] = useState<string | null>(null),
     [bodyCard, setBodyCard] = useState<string | null>(null);
+  const [mainView, setMainView] = useState<MainView>("board");
+  const layout = useChatLayout(localSessionReady && workspaceAccess !== "revoked", !!bodyCard && mainView === "split");
+  const mainWidth = layout.viewport - (layout.sidebar ? layout.width : 0);
+  const narrowBoard = mainWidth < (layout.sidebar ? 640 : 960);
+  const [canvasTools, setCanvasTools] = useState<HTMLDivElement | null>(null);
+  const [boardTools, setBoardTools] = useState<HTMLDivElement | null>(null);
   const [bodyOpened, setBodyOpened] = useState(0);
   const [searchSeed, setSearchSeed] = useState<SearchReading | null>(null), [bodySearchReading, setBodySearchReading] = useState<SearchReading | null>(null);
   const bodyBinding = useRef<{
@@ -662,7 +687,7 @@ function Workspace() {
         const deletion = [...timeline.undo].reverse().find(a => deletesCard(a, saved.cardId));
         const target = deletion ?? timeline.redo.at(-1);
         const eligible = timeline.revision === latest.project.revision && target &&
-          (deletion ? timeline.undo.at(-1)?.id === target.id : target.target.id === saved.cardId && ["thought.create", "organize.add", "thought.delete"].includes(target.label));
+          (deletion ? timeline.undo.at(-1)?.id === target.id : target.target.id === saved.cardId && ["thought.create", "organize.add", "chat.candidate.add", "thought.delete"].includes(target.label));
         setDeletedRecovery({
           projectId: saved.projectId,
           cardId: saved.cardId,
@@ -693,6 +718,7 @@ function Workspace() {
       scanRecovery();
       setDraftView({ ...drafts.current });
       bodyBinding.current = { projectId: saved.projectId, card };
+      setMainView(view => view === "split" ? "split" : "board");
       setBodyCard(card.id);
       setDeletedBody(null);
       await flush();
@@ -965,8 +991,8 @@ function Workspace() {
       if (event.isComposing || event.keyCode === 229 || composition.current)
         return;
       const target = event.target as HTMLElement;
-      if (backupDialog.current?.open || target.closest(
-        ".link-popover, dialog.project-search, dialog.shape-appearance-dialog, dialog.organize-dialog, dialog.attachment-copy-dialog",
+      if (!layout.mainVisible || backupDialog.current?.open || target.closest(
+        ".agent-chat, [data-chat-layout-control], .link-popover, dialog.card-reference-dialog, dialog.project-search, dialog.shape-appearance-dialog, dialog.organize-dialog, dialog.attachment-copy-dialog",
       )) return;
       // 导入和改名是模态表单：打开期间画布动作历史一律不动。
       // 这里直接返回、不 preventDefault，名称输入框的原生撤销照常生效。
@@ -1049,7 +1075,7 @@ function Workspace() {
         if (
           !binding.removalActionId &&
           timeline?.revision === value.project.revision &&
-          removed && (deletion || ["thought.create", "organize.add", "thought.delete"].includes(removed.label) && removed.target.id === binding.card.id)
+          removed && (deletion || ["thought.create", "organize.add", "chat.candidate.add", "thought.delete"].includes(removed.label) && removed.target.id === binding.card.id)
         )
           { binding.removalActionId = removed.id; binding.restoreDirection = deletion ? "undo" : "redo"; }
         if (composition.current) compose(false);
@@ -1567,7 +1593,7 @@ function Workspace() {
     };
     const escape = (event: KeyboardEvent) => {
       if (
-        event.key !== "Escape" ||
+        !layout.mainVisible || event.key !== "Escape" ||
         event.defaultPrevented ||
         event.isComposing ||
         event.keyCode === 229 ||
@@ -1642,13 +1668,14 @@ function Workspace() {
       window.removeEventListener("keyup", keys);
     };
   });
-  const handoff = async (id: string) => {
+  const handoff = async (id: string, valid = () => true) => {
     if (workspaceRevoked.current) return false;
     const value = await api.project(id);
     const all = await api.projects();
     // Keep the old project's authority while the destination is loading: the
     // visible editors may still accept input during those requests.
-    if (!(await shapeMove.flush()) || !(await connectorLabel.finish()) || !(await shapeText.finish()) || !(await texts.finish()) || !(await pose.flush()) || !(await flush())) return false;
+    if (!valid() || !(await shapeMove.flush()) || !(await connectorLabel.finish()) || !(await shapeText.finish()) || !(await texts.finish()) ||
+      !(await pose.flush()) || !(await flush()) || !valid()) return false;
     if (workspaceRevoked.current) return false;
     updateState(value);
     publishProjects(all);
@@ -1665,13 +1692,14 @@ function Workspace() {
     if (!pending.attachmentReadFailed && !belongsToPreviousProject(pending.command)) fail(new Error("请先重试未完成的保存"));
     return true;
   }
-  const select = async (id: string, navigationRow?: HTMLButtonElement) => {
+  const select = async (id: string, valid?: () => boolean, navigationRow?: HTMLButtonElement) => {
     if (historyLock.current || historyCommand.current || strokeDraw.hasPending()) return;
     if (blocksNewAction()) return;
     const switchingProjects = id !== authority.current?.project.id;
     if (switchingProjects) setAttachmentProjectSwitches(count => count + 1);
     try {
-      editorEpoch.current++;
+      const epoch = ++editorEpoch.current;
+      const stillSelecting = valid && (() => valid() && editorEpoch.current === epoch);
       breakBodyGroup();
       if (
         !(await shapeMove.flush()) || !(await connectorLabel.finish()) || !(await shapeText.finish()) || !(await texts.finish()) ||
@@ -1681,10 +1709,11 @@ function Workspace() {
         !(await flush())
       )
         return;
-      if (id === authority.current?.project.id) return;
+      if (stillSelecting && !stillSelecting()) return;
+      if (id === authority.current?.project.id) return true;
       setBusy(true);
       try {
-        if (!(await handoff(id))) return;
+        if (!(await handoff(id, stillSelecting))) return;
         const pending = pendingAction.current;
         if (pending?.attachmentReadFailed && pending.command.projectId !== id) {
           pendingAction.current = null;
@@ -1694,6 +1723,7 @@ function Workspace() {
         bodyBinding.current = null;
         setDeletedBody(null);
         setBodyCard(null);
+        setMainView("board");
         setPlacing(false);
         setShapePreset(null);
         if (!pinned) {
@@ -1703,6 +1733,7 @@ function Workspace() {
         history.replaceState(null, "", "?project=" + encodeURIComponent(id));
         setStatus("已保存到本机");
         setError("");
+        return true;
       } catch (e) {
         fail(e);
       } finally {
@@ -2098,7 +2129,7 @@ function Workspace() {
       try { await api.execute(command); }
       catch (failure) {
         if (failure instanceof MappingError && ['image.transform', 'image.rotate', 'image.delete', 'image.crop'].includes(command.type) &&
-          ['VERSION_CONFLICT', 'NOT_FOUND'].includes(failure.code)) throw new ImageWriteRejected(failure.message);
+          ['VERSION_CONFLICT', 'NOT_FOUND', 'ATTACHMENT_NOT_MOVED'].includes(failure.code)) throw new ImageWriteRejected(failure.message);
         throw failure;
       }
       if (command.projectId === authority.current?.project.id) await refresh(command.projectId);
@@ -2328,26 +2359,27 @@ function Workspace() {
     }
     finally { setBusy(false); }
   }
-  async function createProject() {
-    if (workspaceRevoked.current || projectCreationBlocked) return;
-    const id = crypto.randomUUID();
-    await action(
-      {
-        commandId: crypto.randomUUID(),
-        projectId: id,
-        type: "project.create",
-        expected: null,
-        payload: { name: "未命名研究" },
-      },
-      () => {
-        bodyBinding.current = null;
-        setDeletedBody(null);
-        setBodyCard(null);
-        setEditing(null);
-        if (!pinned) setNav(false);
-        history.replaceState(null, "", "?project=" + id);
-      },
-    );
+  async function createProject(command: CreateProject) {
+    if (workspaceRevoked.current || projectCreationBlocked) return "当前无法创建研究。";
+    let rejection: Error | undefined;
+    let retryMessage: string | undefined;
+    const result = await action(command, () => {
+      bodyBinding.current = null;
+      setDeletedBody(null);
+      setBodyCard(null); setMainView("board");
+      setEditing(null);
+      if (!pinned) setNav(false);
+      history.replaceState(null, "", "?project=" + command.projectId);
+    }, { onRejected: failure => {
+      if (failure instanceof Error) retryMessage = failure.message;
+      if (failure instanceof MappingError && ["PROJECT_DIRECTORY_REQUIRED", "INVALID_PROJECT_DIRECTORY",
+        "PROJECT_DIRECTORY_CONFLICT", "PROJECT_DIRECTORY_UNAVAILABLE", "ID_CONFLICT"].includes(failure.code)) {
+        pendingAction.current = null;
+        rejection = failure;
+      }
+    } });
+    if (rejection) throw rejection;
+    return result === true ? true as const : retryMessage ?? "创建结果尚未确认，请重试同一次创建。";
   }
   const mediaQueue = useMediaQueue(state?.project.id, state?.cards ?? [], async (command) => {
     if (
@@ -2727,10 +2759,70 @@ function Workspace() {
       awaitBodySelection.current = !followingSelection;
       setDeletedBody(null);
       setSearchSeed(null); setBodySearchReading(null);
+      if (!followingSelection) setMainView(view => view === "split" ? "split" : "board");
       setBodyCard(id);
       setBodyOpened(value => value + 1);
     }
     return true;
+  }
+  const [imageHighlight,setImageHighlight] = useState<{projectId:string;itemId:string;key:string} | null>(null);
+  const highlightedImage = state?.project.id === imageHighlight?.projectId
+    ? state?.images?.find(row=>row.item.id === imageHighlight?.itemId) : undefined;
+  const [canvasLocation, setCanvasLocation] = useState<{
+    projectId: string; target: {kind:'card' | 'image';itemId:string}; epoch: number; generation: number;
+  } | null>(null);
+  function locateCardOnCanvas(projectId: string, card: Card) {
+    layout.revealMain();
+    awaitBodySelection.current = true;
+    clearConnectorSelection();
+    setSelection([card.item.id]);
+    setPlacing(false); setPanTool(false); setFrameTool(false);
+    setCanvasLocation({ projectId, target:{kind:'card',itemId:card.item.id}, epoch: editorEpoch.current, generation: canvasSelection.generation() });
+  }
+  const [chatSource,setChatSource] = useState<{origin:ChatOrigin;key:string}>();
+  const [cardContextToolbar, setCardContextToolbar] = useState<HTMLDivElement | null>(null);
+  const selectedChatCards = state && !selectedConnectors.length && !selectedFrameIds.length &&
+    canvasSelection.value.targets.every(target => target.kind === 'item')
+    ? state.cards.filter(card => canvasSelection.directItemIds.includes(card.item.id)).map(card => card.id) : [];
+  const target = canvasSelection.value.targets.length === 1 ? canvasSelection.value.targets[0] : undefined;
+  const selectedChatObject = selectedFrameId ? {kind:'frame' as const,id:selectedFrameId}
+    : selectedConnector && !selectedFrameIds.length && !canvasSelection.value.targets.length ? {kind:'connector' as const,id:selectedConnector}
+    : target?.kind === 'group' && !selectedConnectors.length && !selectedFrameIds.length ? target : undefined;
+  const imageIds = new Set(state?.images?.map(row=>row.item.id));
+  const imageMarks = new Map(state?.attachments?.flatMap(row=>row.target && imageIds.has(row.target.itemId) ? [[row.id,row.target.itemId] as const] : []));
+  const selectedChatImages = state && !selectedConnectors.length && !selectedFrameIds.length &&
+    canvasSelection.value.targets.every(target => target.kind === 'item')
+    ? canvasSelection.directItemIds.filter(id=>imageIds.has(id) || imageMarks.has(id)) : [];
+  const selectedPdfCard = selectedChatCards.length === 1 ? state?.cards.find(card => card.id === selectedChatCards[0] && card.attachments?.items.length) : undefined;
+  async function openCardReference(reference: string, valid: () => boolean, mode?: Parameters<OpenChatCard>[1]) {
+    const sourceProject = authority.current?.project.id, epoch = editorEpoch.current;
+    const stillInSource = () => valid() && authority.current?.project.id === sourceProject;
+    const unchanged = () => stillInSource() && editorEpoch.current === epoch;
+    const interrupted = "卡片引用打开已中断，请重试";
+    if (composition.current || historyLock.current || historyCommand.current || pendingAction.current)
+      throw new Error(interrupted);
+    const target = await api.resolveCardReference(reference);
+    if (!unchanged()) throw new Error(interrupted);
+    if (target.availability === "deleted") throw new Error("这张卡片已删除");
+    if (target.availability === "not_found") throw new Error("找不到引用的卡片");
+    if (target.projectId === sourceProject) {
+      if (!(await flush()) || !unchanged()) throw new Error(interrupted);
+      await refresh(sourceProject);
+      if (!unchanged()) throw new Error(interrupted);
+    } else if (!(await select(target.projectId, stillInSource))) {
+      throw new Error(interrupted);
+    }
+    const currentTarget = () => {
+      const current = authority.current;
+      if (valid() && current?.project.id === target.projectId) return current.cards.find(card => card.id === target.cardId);
+    };
+    if (!currentTarget()) throw new Error("找不到引用的卡片");
+    if (mode !== "canvas" && !(await editCard(target.cardId, "body", { valid: () => !!currentTarget() }))) throw new Error(interrupted);
+    const card = currentTarget();
+    if (!card) throw new Error(interrupted);
+    if (mode === "body") { layout.revealMain(); return; }
+    if (mode === "canvas") setMainView("canvas");
+    locateCardOnCanvas(target.projectId, card);
   }
   async function openSearch(reading: SearchReading, valid: () => boolean) {
     const projectId = authority.current?.project.id;
@@ -2741,18 +2833,8 @@ function Workspace() {
     const card = identity.card;
     if (bodyCard) { if (!(await editCard(card.id, 'body', { valid }))) return false; setSearchSeed(reading); setBodySearchReading(reading); }
     if (!valid() || authority.current?.project.id !== projectId) return false;
-    awaitBodySelection.current = true;
-    clearConnectorSelection();
-    setSelection([card.item.id]);
-    setPlacing(false); setPanTool(false); setFrameTool(false);
-    requestAnimationFrame(() => {
-      const pose = card.item.pose;
-      void flow.setCenter(pose.x + pose.width / 2, pose.y + pose.height / 2, { zoom: flow.getZoom(), duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180 });
-      requestAnimationFrame(() => {
-        const node = [...document.querySelectorAll<HTMLElement>('.react-flow__node')].find(node => node.dataset.id === card.item.id);
-        node?.querySelector<HTMLElement>('article')?.focus({ preventScroll: true });
-      });
-    });
+    setMainView(view => view === "split" && !narrowBoard ? view : "canvas");
+    locateCardOnCanvas(projectId, card);
     return true;
   }
   const following = useRef<{ projectId: string; generation: number; itemId: string } | null>(null);
@@ -2785,7 +2867,10 @@ function Workspace() {
   useEffect(() => {
     let active = true;
     void authorizeLocalSession()
-      .then(() => api.projects())
+      .then(() => {
+        if (active && !workspaceRevoked.current) setLocalSessionReady(true);
+        return api.projects();
+      })
       .then(async (all) => {
         if (!active || workspaceRevoked.current) return;
         publishProjects(all);
@@ -3063,12 +3148,12 @@ function Workspace() {
   }
   useEffect(() => {
     const editing = (target: EventTarget | null) => target instanceof Element &&
-      !!target.closest("input, textarea, [contenteditable=true], dialog, [role=dialog], [role=menu]");
+      !!target.closest(".agent-chat, [data-chat-layout-control], .body-editor, input, textarea, [contenteditable=true], dialog, [role=dialog], [role=menu]");
     const keydown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.repeat || event.isComposing || event.keyCode === 229) return;
       const key = event.key.toLowerCase();
       if (key !== "c" && key !== "d" && key !== "x") return;
-      if (backupDialog.current?.open || editing(event.target) || busy || historyBlocked || composition.current || pendingAction.current) return;
+      if (!canvasVisible || backupDialog.current?.open || editing(event.target) || busy || historyBlocked || composition.current || pendingAction.current) return;
       const current = authority.current;
       if (!current) return;
       const canAct = key === "x"
@@ -3080,7 +3165,7 @@ function Workspace() {
       if (key === "x") void cutSelection(); else if (key === "c") void copySelection(); else void duplicateSelection();
     };
     const paste = (event: ClipboardEvent) => {
-      if (backupDialog.current?.open || editing(event.target) || busy || historyBlocked || composition.current || pendingAction.current) return;
+      if (!canvasVisible || backupDialog.current?.open || editing(event.target) || busy || historyBlocked || composition.current || pendingAction.current) return;
       const data = event.clipboardData;
       const raw = data?.getData(CANVAS_CLIPBOARD_TYPE);
       if (raw) { event.preventDefault(); event.stopPropagation(); void pasteSnapshot(raw); return; }
@@ -3192,10 +3277,13 @@ function Workspace() {
     const card = authority.current?.cards.find(value => value.item.id === node.id);
     if (card && startMove(authority.current!.project.id, card)) previewMove(point, 'altKey' in event && event.altKey);
   }
-  async function createSelectedGroup() {
+  const memberAddition = state ? groupMemberAddition(state,canvasSelection.value) : null;
+  async function createSelectedGroup(addToExisting = false) {
     const snapshot = authority.current;
     if (!snapshot || busy || historyBlocked || composition.current || pendingAction.current) return;
-    const intent = createGroupCommand(snapshot, canvasSelection.current());
+    const addition = addToExisting ? groupMemberAddition(snapshot,canvasSelection.current()) : null;
+    if (addToExisting && !addition) return;
+    const intent = addition ? {...addition,commandId:crypto.randomUUID()} : createGroupCommand(snapshot,canvasSelection.current());
     const generation = canvasSelection.generation();
     await action(intent, () => {
       canvasSelection.set({ targets: [{ kind: 'group', id: intent.payload.id }], enteredGroupId: null });
@@ -3351,6 +3439,7 @@ function Workspace() {
   const layerSelection = state ? layerItemIds(state, flowSelection) : [];
   const pureCardSelection = canvasSelection.value.targets.length > 0 && canvasSelection.value.targets.every(target =>
     target.kind === 'item' && !!state?.cards.some(card => card.item.id === target.itemId));
+  const raiseSelectedCards = !exportVisual && pureCardSelection && !layerHoldActive;
   const layerProps: LayerMenuProps | undefined = state && layerSelection.length ? {
     availability: layerAvailability(state, layerSelection),
     blocked: busy || historyBlocked || !!pendingAction.current || composition.current || !!shapeText.session ||
@@ -3367,9 +3456,9 @@ function Workspace() {
     const row = state.attachments?.find(value => value.id === itemId);
     const blocked = busy || historyBlocked || composition.current || !!pendingAction.current;
     if (row?.target) {
-      const target = state.cards.find(card => card.item.id === row.target?.itemId);
+      const target = [...state.cards, ...(state.images ?? [])].find(value => value.item.id === row.target?.itemId);
       if (!target) return;
-      return <button disabled={blocked} title={`附着到：${target.title || "未命名卡片"}`} onClick={() => {
+      return <button disabled={blocked} title={`附着到：${"title" in target ? target.title || "未命名卡片" : "图片"}`} onClick={() => {
         void action({ commandId: crypto.randomUUID(), projectId: state.project.id, type: "attachment.detach",
           expected: { attachment: row.versionId, target: { itemId: target.item.id, versionId: target.item.versionId } },
           payload: { itemId } });
@@ -3384,9 +3473,9 @@ function Workspace() {
       if (!chooseSelectionTool()) return;
       setError("");
       setAnnotationPick({ projectId: state.project.id, itemId, trigger: event.currentTarget });
-    }}>附着到卡片</button>;
+    }}>{state.images?.some(image => image.item.id !== itemId) ? "附着到卡片或图片" : "附着到卡片"}</button>;
   }
-  const attachmentPreview = state ? attachmentPreviewPositions(state, { pose: pose.positions, canvas: canvasMove.positions, frame: frameMove.positions, geometry: groupGeometry.poses }) : {};
+  const attachmentPreview = state ? attachmentPreviewPositions(state, { pose: pose.positions, canvas: canvasMove.positions, frame: frameMove.positions, geometry: {...imageGeometry.poses,...groupGeometry.poses} }) : {};
   const textNodes = texts.nodes.map((node) => ({
     ...node,
     data: {
@@ -3415,7 +3504,7 @@ function Workspace() {
     if (composition.current) return;
     editorEpoch.current++;
     breakBodyGroup(); persistDrafts(); void flush();
-    bodyBinding.current = null; setDeletedBody(null); setBodyCard(null); setSearchSeed(null); setBodySearchReading(null);
+    bodyBinding.current = null; setDeletedBody(null); setBodyCard(null); setMainView("board"); setSearchSeed(null); setBodySearchReading(null);
   }
   const attachmentWriteBlocked = busy || historyBlocked || !!pendingAction.current || attachmentProjectSwitches > 0;
   function addAttachment(projectId: string, targetId: string, assetId: string, name: string, uploadTarget?: Card) {
@@ -3451,6 +3540,11 @@ function Workspace() {
       showMenu: exclusiveItemId === card.item.id,
       verificationAvailable: canvasSelection.value.targets.length === 1,
       layer: layerProps,
+      onChatSource:source=>{
+        if (source.projectId !== authority.current?.project.id) {setError('来源对话属于其他项目。');return;}
+        setChatSource({origin:source,key:crypto.randomUUID()});
+        if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane();
+      },
       card,
       previewBody: (() => {
         const draft = draftView[draftKey(state!.project.id, card.id, "body")];
@@ -3472,6 +3566,16 @@ function Workspace() {
       },
       onEdit: origin => void editCard(card.id, "title", { origin }),
       onBody: () => void editCard(card.id, "body"),
+      onCopyReference: async () => {
+        const projectId = state!.project.id;
+        if (authority.current?.project.id !== projectId) return;
+        try {
+          await navigator.clipboard.writeText(`forkwise:card/${encodeURIComponent(projectId)}/${encodeURIComponent(card.id)}`);
+          if (authority.current?.project.id === projectId) setStatus("已复制卡片引用");
+        } catch {
+          if (authority.current?.project.id === projectId) setStatus("复制卡片引用失败，请重试");
+        }
+      },
       onAI: (verification) => {
         const current = authority.current;
         const source = current?.cards.find(item => item.id === card.id);
@@ -3573,6 +3677,36 @@ function Workspace() {
     deletedBody.card.id === bodyCard
       ? deletedBody.card
       : undefined);
+  const canvasVisible = layout.mainVisible && (!panelCard || mainView === "canvas" || (mainView === "split" && !narrowBoard));
+  const boardVisible = layout.mainVisible && !!panelCard && mainView !== "canvas";
+  // A reference can open a document while the canvas is hidden. Center once
+  // its real viewport is visible, provided the user still has that selection.
+  useEffect(() => {
+    if (!canvasLocation || !canvasVisible) return;
+    const { projectId, target, epoch, generation } = canvasLocation;
+    const current = () => authority.current?.project.id === projectId && editorEpoch.current === epoch &&
+      canvasSelection.generation() === generation;
+    const frame = requestAnimationFrame(() => {
+      setCanvasLocation(null);
+      const view = document.querySelector<HTMLElement>(".canvas .react-flow");
+      if (!view || !current()) return;
+      const rows = target.kind === 'image' ? authority.current?.images : authority.current?.cards;
+      const pose = rows?.find(row=>row.item.id === target.itemId)?.item.pose, zoom = flow.getZoom();
+      if (!pose) return;
+      void flow.setViewport({
+        x: view.clientWidth / 2 - (pose.x + pose.width / 2) * zoom,
+        y: view.clientHeight / 2 - (pose.y + pose.height / 2) * zoom,
+        zoom,
+      }, { duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180 });
+      const node = view.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(target.itemId)}"]`);
+      if (target.kind === 'image') {
+        const object = node?.querySelector<HTMLElement>('.canvas-image-object');
+        object?.focus({preventScroll:true});
+        setImageHighlight({projectId,itemId:target.itemId,key:crypto.randomUUID()});
+      } else node?.querySelector<HTMLElement>('article')?.focus({preventScroll:true});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [canvasLocation, canvasVisible]);
   const currentBodyDraft = state && currentBody && draftView[draftKey(state.project.id, currentBody.id, "body")];
   const ownsCurrentBody = (owner: CardSaveOwner | null | undefined) =>
     owner?.field === "body" && owner.projectId === state?.project.id && owner.cardId === currentBody?.id;
@@ -3722,11 +3856,23 @@ function Workspace() {
   return (
     <div
       className="workspace"
+      style={{ "--agent-chat-width": (layout.sidebar ? layout.width : 0) + "px" } as CSSProperties}
+      data-agent-chat-open={layout.chatVisible || undefined}
+      data-chat-only={!layout.mainVisible || undefined}
+      data-narrow-layout={layout.narrow || undefined}
+      onPointerDownCapture={event => layout.interact(event.target)}
+      onKeyDownCapture={event => layout.interact(event.target)}
+      onInput={event => {
+        const target = event.target;
+        // Let the controlled editor accept its first input before changing the recent pane.
+        queueMicrotask(() => layout.interact(target));
+      }}
+      onWheelCapture={event => layout.interact(event.target)}
       data-snapshot={state?.snapshot}
       data-revision={state?.project.revision}
       onClickCapture={event => {
         const target = event.target as Element;
-        if (target.closest('[data-workspace-guide], [data-workspace-backup]')) return;
+        if (target.closest('[data-workspace-guide], [data-workspace-backup], [data-chat-layout-control], .agent-chat')) return;
         if (connectorLabel.currentSession() && !connectorLabelHistoryBusy && !target.closest('.connector-label-session') &&
           (!target.closest('.connector-tools') || target.closest('.connector-label-position input')) &&
           (target.closest('.react-flow__controls') || !target.closest('.react-flow__node, .react-flow__pane, .canvas-connector, .connector-label'))) {
@@ -3734,7 +3880,7 @@ function Workspace() {
         }
       }}
     >
-      <WorkspaceGuide ready={workspaceAccess === 'ready'} showInvitation={canOpenGuide && showNoProjects && !nav}
+      <WorkspaceGuide ready={workspaceAccess === 'ready'} showInvitation={layout.mainVisible && canOpenGuide && showNoProjects && !nav}
         editInProgress={guideEditInProgress} open={openGuide} dialog={guideDialog} navigation={navigation}
         onAccess={handleGuideAccess} />
       {syncNotice && (
@@ -3814,37 +3960,32 @@ function Workspace() {
             );
           })}
         </div>
-        <button
-          className="project-create"
-          aria-label="新建研究"
-          title="新建研究"
-          onClick={() => void createProject()}
-          aria-disabled={projectCreationUnavailable || undefined}
-          disabled={busy || historyBlocked}
-        >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-            <path d="M12 5v14M5 12h14" />
-          </svg>
-        </button>
+        <NewProject trigger={newProjectTrigger} disabled={busy || historyBlocked} unavailable={projectCreationUnavailable} create={createProject}
+          retry={pendingAction.current?.command.type === "project.create" ? pendingAction.current.command : undefined} />
         <div className="workspace-actions">
           <div className="canvas-history-tools" role="group" aria-label="项目历史">
             <CanvasToolButton label="撤销"
-              disabled={!state || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
+              disabled={!layout.mainVisible || !state || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
               onMouseDown={e => e.preventDefault()}
               onClick={() => void travel("undo")}
             />
             <CanvasToolButton label="重做"
-              disabled={!state || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
+              disabled={!layout.mainVisible || !state || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
               onMouseDown={e => e.preventDefault()}
               onClick={() => void travel("redo")}
             />
           </div>
-          {state && <ProjectSearch key={state.project.id} projectId={state.project.id} revision={state.project.revision} tags={state.tags ?? []} cards={state.cards} onOpen={openSearch} disabled={busy || historyBlocked} />}
+          {state && <ProjectSearch key={`search:${state.project.id}`} projectId={state.project.id} revision={state.project.revision} tags={state.tags ?? []} cards={state.cards} onOpen={openSearch} disabled={busy || historyBlocked} />}
+          <CardReference onOpen={openCardReference} disabled={!layout.loaded || busy || historyBlocked} />
           <ImportPackage
             disabled={busy || historyBlocked}
-            onImported={(id) => select(id).finally(() => {
-              if (!workspaceRevoked.current) void api.projects().then(publishProjects).catch(() => { /* 保留当前可见项目 */ });
-            })}
+            onImported={async (id, notice) => {
+              try {
+                if (await select(id) && notice) setStatus(notice);
+              } finally {
+                if (!workspaceRevoked.current) void api.projects().then(publishProjects).catch(() => { /* 保留当前可见项目 */ });
+              }
+            }}
           />
           {state && (
             <button
@@ -3860,14 +4001,69 @@ function Workspace() {
               重命名
             </button>
           )}
+          {state && <ProjectDirectoryControl key={`directory:${state.project.id}`} projectId={state.project.id} disabled={busy || historyBlocked} />}
           {state && <ExportMenu project={state.project} disabled={exportBlocked} report={setExportStatus} image={async () => {
             const snapshot = state;
             const root = document.querySelector<HTMLElement>('.canvas .react-flow');
             if (!root) throw new Error('画布尚未完成绘制，无法导出');
             return renderCanvasPng(root, setExportVisual, () => exportCaptureIntact(snapshot.snapshot));
           }} />}
+        {panelCard && mainView === "canvas" && layout.mainVisible &&
+          <button type="button" onClick={() => setMainView("board")}>返回写字板</button>}
+        </div>
+        <div className="chat-layout-actions" data-chat-layout-control>
+          {layout.loaded && layout.narrow && layout.value.visible && <button type="button" onClick={layout.switchPane}>
+            {layout.chatVisible ? "切换到主工作区" : "切换到聊天"}
+          </button>}
+          <button type="button" disabled={!layout.loaded} aria-expanded={layout.loaded && layout.value.visible} aria-controls="agent-chat" onClick={layout.toggle}>
+            Codex 对话
+          </button>
         </div>
       </header>
+      {layout.issue && <div className="chat-layout-error" role="alert">
+        {layout.issue === "read" ? "无法读取聊天布局偏好。" : "聊天布局偏好尚未保存。"}
+        <button type="button" onClick={layout.retry}>重试</button>
+      </div>}
+      {layout.loaded && <AgentChat open={layout.chatVisible} project={state?.project} canvasContext={{ projects,selectProject:select, toolbar: cardContextToolbar, revision: state?.project.revision,
+        pdfCard: selectedPdfCard?.attachments && {id:selectedPdfCard.id,version:selectedPdfCard.attachments.versionId},
+        captureImages: targets => {
+          if (!state || !targets.some(target=>target.kind === 'image' || target.kind === 'group')) return;
+          const ids = new Set(targets.flatMap(target=>target.kind === 'image' ? [target.id] :
+            target.kind === 'group' ? state.groups?.find(group=>group.id === target.id)?.memberItemIds ?? [] : []));
+          if (![...ids].some(id=>imageIds.has(id) || imageMarks.has(id))) return;
+          if (exportBlocked || !exportCaptureIntact(state.snapshot)) throw new Error('画布有尚未保存的更改，请在保存或取消后发送图片。');
+          return chatImageLayout(state.project.revision,new Set([...imageMarks].filter(([id,parent])=>ids.has(id) || ids.has(parent) && !imageMarks.has(parent)).map(([id])=>id)));
+        },
+        raisedCards:raiseSelectedCards ? selection : [], images:selectedChatImages, object:selectedChatObject, selected: selectedChatCards, reveal: () => { if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane(); },
+        sourceJump:chatSource?.origin.projectId === state?.project.id ? chatSource : undefined,
+        finishJump:()=>setChatSource(undefined),
+        candidatePoint: () => {
+          const rect = document.querySelector('.canvas .react-flow')?.getBoundingClientRect();
+          const p = rect?.width && rect.height ? flow.screenToFlowPosition({x:rect.left+rect.width/2,y:rect.top+rect.height/2}) : {x:140,y:80};
+          return {x:p.x-140,y:p.y-80};
+        },
+        refreshCandidate:refresh,
+        openImage: async source => {
+          const epoch = editorEpoch.current;
+          if (source.projectId !== authority.current?.project.id || composition.current || historyLock.current || pendingAction.current ||
+            !(await flush())) throw new Error('暂时无法定位引用的图片');
+          await refresh(source.projectId);
+          if (authority.current?.project.id !== source.projectId || editorEpoch.current !== epoch ||
+            !authority.current.images?.some(row=>row.item.id === source.itemId)) throw new Error('这张图片已删除或不在当前项目');
+          layout.revealMain();
+          setMainView("canvas");
+          setCanvasLocation({projectId:source.projectId,target:{kind:'image',itemId:source.itemId},epoch,generation:canvasSelection.generation()});
+        },
+        openCard: (reference, mode) => {
+          const projectId = state?.project.id;
+          const source = parseCardReference(reference).projectId;
+          return openCardReference(reference,()=>!!projectId && (authority.current?.project.id === projectId || authority.current?.project.id === source),mode);
+        } }} layoutControl={
+        <button type="button" data-chat-layout-control onClick={layout.toggleMode}>
+          {layout.full ? "还原侧栏" : "占满内容区"}
+        </button>
+      } />}
+      {layout.sidebar && <ChatDivider width={layout.width} maximum={layout.maximum} preview={layout.setPreviewWidth} commit={layout.rememberWidth} />}
       {nav && (
         <aside className="project-nav" id="project-navigation" aria-label="项目导航">
           <div className="nav-heading">
@@ -3890,7 +4086,7 @@ function Workspace() {
                 key={project.id}
                 aria-disabled={busy || historyBlocked || undefined}
                 aria-current={project.id === activeProjectId}
-                onClick={event => { if (!busy && !historyBlocked) void select(project.id, event.currentTarget); }}
+                onClick={event => { if (!busy && !historyBlocked) void select(project.id, undefined, event.currentTarget); }}
               >
                 <span className="project-name" title={project.name}>{project.name}</span>
                 <small>{project.id.slice(0, 6)}</small>
@@ -3899,10 +4095,15 @@ function Workspace() {
           </div>
         </aside>
       )}
+      <div ref={setCanvasTools} data-workspace-tools="canvas" hidden={!canvasVisible} inert={!canvasVisible} />
+      <div ref={setBoardTools} data-workspace-tools="board" hidden={!boardVisible} inert={!boardVisible} />
+      <WorkspacePortal.Provider value={canvasTools}>
+      <div className="workspace-main" inert={!layout.mainVisible}>
       <main
         id="project-canvas"
         aria-label={state ? `${state.project.name}画布` : '画布'}
-        className={panelCard ? "canvas with-editor" : "canvas"}
+        className={panelCard && mainView !== "canvas" ? "canvas with-editor" : "canvas"}
+        inert={!canvasVisible}
         data-exporting={exportVisual ? 'true' : undefined}
         data-no-projects={showNoProjects || undefined}
         data-attachment-pick={attachmentPick ? true : undefined}
@@ -3959,18 +4160,18 @@ function Workspace() {
         }}
         onClickCapture={(event) => {
           if (attachmentPick && state?.project.id === attachmentPick.projectId && annotationTargetAvailable()) {
-            const item = (event.target as Element).closest<HTMLElement>(".react-flow__node-thought");
-            const card = state.cards.find(value => value.item.id === item?.dataset.id);
-            if (card) {
+            const item = (event.target as Element).closest<HTMLElement>(".react-flow__node-thought, .react-flow__node-canvasImage");
+            const target = [...state.cards, ...(state.images ?? [])].find(value => value.item.id === item?.dataset.id);
+            if (target && target.item.id !== attachmentPick.itemId) {
               event.preventDefault();
               event.stopPropagation();
               const { itemId, projectId } = attachmentPick;
               let submitted = false;
               void action({ commandId: crypto.randomUUID(), projectId: state.project.id, type: "attachment.attach",
                 expected: { attachment: state.attachments?.find(row => row.id === itemId)?.versionId ?? null,
-                  target: { itemId: card.item.id, versionId: card.item.versionId },
+                  target: { itemId: target.item.id, versionId: target.item.versionId },
                   containment: state.containment?.find(row => row.id === itemId)?.versionId ?? null },
-                payload: { itemId, targetItemId: card.item.id } }, undefined, { beforeSubmit: (_, actionEpoch) => {
+                payload: { itemId, targetItemId: target.item.id } }, undefined, { beforeSubmit: (_, actionEpoch) => {
                 if (submitted) return true;
                 if (annotationPickIntent.current !== attachmentPick || authority.current?.project.id !== projectId ||
                   editorEpoch.current !== actionEpoch) return false;
@@ -4064,7 +4265,7 @@ function Workspace() {
               { x: touch.clientX, y: touch.clientY });
         }}
         onPointerDownCapture={(event) => {
-          if (attachmentPick && annotationTargetAvailable() && event.button === 0 && (event.target as Element).closest(".react-flow__node-thought")) {
+          if (attachmentPick && annotationTargetAvailable() && event.button === 0 && (event.target as Element).closest(".react-flow__node-thought, .react-flow__node-canvasImage")) {
             event.preventDefault();
             event.stopPropagation();
             return;
@@ -4131,7 +4332,7 @@ function Workspace() {
             nodes={orderCanvas([...nodes, ...textNodes, ...imageNodes(state.images ?? [], state.project.id, selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || composition.current || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode || !!shapeText.session || texts.geometryBlocked, imageGeometry, (value, dx, dy) => { if (canvasMove.start(value.item.id)) canvasMove.finish({ x: value.item.pose.x + dx, y: value.item.pose.y + dy }); }, singleItemId, memberAction, annotationAction, layerProps), ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, annotationAction, layerProps), ...strokeNodes(state.strokes ?? [], selection, (id, extend) => void chooseStrokeItem(id, extend), value => void removeStroke(value), busy || historyBlocked || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode, singleItemId, memberAction, annotationAction, itemId => !!state.groups?.some(group => group.memberItemIds.includes(itemId)) || (flowSelection.includes(itemId) && flowSelection.length > 1))].map(node => groupGeometry.project({ ...node,
               // A captured connector keeps shape interaction locked, but its hit test must still see foreground shapes.
               ...(connectorCreate.pointerActive && node.type === 'canvasShape' && { style: { ...node.style, pointerEvents: 'auto' } }),
-              selected: exportVisual ? false : flowSelection.includes(node.id), position: frameMove.positions[node.id] ?? canvasMove.positions[node.id] ?? shapeMove.positions[node.id] ?? attachmentPreview[node.id] ?? node.position, draggable: node.draggable !== false && !groupGeometry.active && !strokeDraw.mode && !busy && !historyBlocked && !panTool && !placing && !shapePreset && !texts.placing && !texts.geometryBlocked && !shapeText.session && !connectorLabel.session && !shapeMove.pending })), state, selection, { temporaryRaise: !exportVisual && pureCardSelection && !layerHoldActive })}
+              selected: exportVisual ? false : flowSelection.includes(node.id), position: frameMove.positions[node.id] ?? canvasMove.positions[node.id] ?? shapeMove.positions[node.id] ?? attachmentPreview[node.id] ?? node.position, draggable: node.draggable !== false && !groupGeometry.active && !strokeDraw.mode && !busy && !historyBlocked && !panTool && !placing && !shapePreset && !texts.placing && !texts.geometryBlocked && !shapeText.session && !connectorLabel.session && !shapeMove.pending })), state, selection, { temporaryRaise: raiseSelectedCards })}
             onNodeClick={(event, node) => {
               awaitBodySelection.current = false;
               clearConnectorSelection(event.shiftKey);
@@ -4223,6 +4424,11 @@ function Workspace() {
             <Background gap={24} size={1.5} color="var(--canvas-grid-color)" bgColor="var(--canvas-grid-surface)" />
             <Controls className="canvas-zoom-tools" position="bottom-right" orientation="horizontal" showInteractive={false} />
             <ViewportPortal>
+              {!exportVisual && highlightedImage && imageHighlight && <div key={imageHighlight.key} aria-hidden="true"
+                className="image-reference-highlight" data-image-item={highlightedImage.item.id}
+                onAnimationEnd={()=>setImageHighlight(current=>current?.key === imageHighlight.key ? null : current)}
+                style={{left:highlightedImage.item.pose.x,top:highlightedImage.item.pose.y,
+                  width:highlightedImage.item.pose.width,height:highlightedImage.item.pose.height}} />}
               <CanvasFrames drawMemberIds={frameDrawMemberIds} dropCandidateId={frameDropCandidate} key={`${state.project.id}:${frameEditorEpoch}`} state={state} preview={framePreview} selectedId={exportVisual ? null : selectedFrameId} selectedIds={exportVisual ? [] : selectedFrameIds} choose={chooseFrame}
                 focusId={frameEditorFocus.current?.projectId === state.project.id ? frameEditorFocus.current.id : null}
                 onFocusRestored={id => { if (frameEditorFocus.current?.projectId === state.project.id && frameEditorFocus.current.id === id) frameEditorFocus.current = null; }}
@@ -4232,7 +4438,7 @@ function Workspace() {
                 } })} move={frameMove} />
               <CanvasGroups state={state} selection={exportVisual ? { targets: [], enteredGroupId: null } : canvasSelection.value} positions={{ ...pose.positions, ...canvasMove.positions, ...frameMove.positions, ...groupGeometry.poses }} geometry={groupGeometry}
                 blocked={busy || historyBlocked || !!pendingAction.current || texts.hasPending()}
-                create={() => void createSelectedGroup()}
+                addMembers={memberAddition ? ()=>void createSelectedGroup(true) : null} create={() => void createSelectedGroup()}
                 createFrame={() => void createSelectedFrame()}
                 ungroupSelected={() => void ungroupSelectedGroups()} ungroup={id => void ungroupSelected(id)}
                 remove={id => void deleteSelectedCanvas(id)}
@@ -4296,7 +4502,7 @@ function Workspace() {
             {(showNoProjects || !showingPlacement) && <button type="button" aria-disabled={showNoProjects ? projectCreationBlocked : busy || historyBlocked}
               onClick={event => {
                 if (showNoProjects ? projectCreationBlocked : busy || historyBlocked) return;
-                if (showNoProjects) void createProject();
+                if (showNoProjects) newProjectTrigger.current?.click();
                 else if (chooseCardPlacement()) event.currentTarget.closest('main')?.focus({ preventScroll: true });
               }}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
@@ -4326,6 +4532,8 @@ function Workspace() {
             choose={(path, origin) => void afterConnectorLabel(value, prepared => connectorEdit.path(prepared, path, origin))} remove={() => void afterConnectorLabel(value, connectorEdit.remove)}
             move={{ active: connectorEdit.keyboardMoving, blocked: connectorEdit.keyboardBlocked(), composing: () => composition.current,
               start: origin => void afterConnectorLabel(value, prepared => connectorEdit.startKeyboard(prepared, 'line', origin)), preview: connectorEdit.previewMove, finish: connectorEdit.chooseMove, cancel: connectorEdit.cancel }} />)}
+        {state && (selectedChatCards.length > 0 || selectedChatImages.length > 0 || selectedChatObject) &&
+          <div className="chat-context-tools" role="toolbar" aria-label="选区对话操作" ref={setCardContextToolbar} />}
         {state && selectedConnectors.length > 1 && <div className="creation-tools connector-tools" role="toolbar" aria-label="连线多选">
           <span>已选 {selectedConnectors.length} 条连线</span><button type="button" disabled={busy || historyBlocked || composition.current || !!pendingAction.current || connectorEdit.hasPending()} onClick={reverseConnectors}>反转方向</button>
         </div>}
@@ -4404,7 +4612,7 @@ function Workspace() {
               {texts.placing && <span>点击画布开始输入</span>}
               {strokeDraw.mode && <span>{strokeDraw.mode === "pen" ? "拖动绘制普通笔迹" : "拖动绘制荧光笔迹"}</span>}
               {frameTool && <span>拖动画出分区</span>}
-              {attachmentPick && <span aria-live="polite">点击要附着的卡片</span>}
+              {attachmentPick && <span aria-live="polite">{state.images?.some(image => image.item.id !== attachmentPick.itemId) ? "点击要附着的卡片或图片" : "点击要附着的卡片"}</span>}
               {texts.error && <span role="alert">{texts.error}</span>}
               {placing && <span>点击画布放置卡片</span>}
             </div>
@@ -4412,9 +4620,12 @@ function Workspace() {
         )}
       </main>
       {panelCard && (
+        <WorkspacePortal.Provider value={boardTools}>
         <WritingBoard
           key={state!.project.id}
           projectId={state!.project.id} cardId={panelCard.id} opened={bodyOpened}
+          view={mainView} changeView={setMainView} mainVisible={layout.mainVisible}
+          workspaceWidth={mainWidth} narrow={narrowBoard} canvasMinimum={layout.sidebar ? 280 : 480}
           title={draftView[draftKey(state!.project.id, panelCard.id, "title")]?.value ?? panelCard.title}
           status={boardStatus}
           identifyCard={!!currentBody && (singleItemId !== currentBody.item.id || selectedConnectors.length > 0 || selectedFrameIds.length > 0)}
@@ -4464,6 +4675,7 @@ function Workspace() {
             onFinish={() => { breakBodyGroup(); void flush(); }}
           />
         </WritingBoard>
+        </WorkspacePortal.Provider>
       )}
       {pose.conflict && !conflict && (
         <section className="conflict-panel" aria-label="布局冲突">
@@ -4695,6 +4907,8 @@ function Workspace() {
           {['thought.create', 'shape.create', 'stroke.create'].includes(currentProjectPending.command.type) ? '放弃本次创建' : currentProjectPending.command.type === 'text.delete' ? '放弃本次删除' : currentProjectPending.command.type.startsWith('frame.') ? '放弃本次分区操作' : '放弃本次组合操作'}
         </button>}
       </div>
+      </div>
+      </WorkspacePortal.Provider>
       {renaming && (
         <WorkspaceProjectDialog dialog={renameDialog} label="重命名项目" dismiss={() => { if (!busy) closeRename(); }}>
           <form

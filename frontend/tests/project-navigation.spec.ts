@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { test, expect, place } from './writing-board-fixture';
 import { croppedCanvasImage } from './canvas-image-reading-fixture';
 
@@ -13,7 +14,7 @@ test('从顶栏创建、改名和切换研究，项目导航和搜索跟随活�
   await saveName.click();
   await expect(selected).toHaveText(/芯片供给研究/);
   await place(page, '设备产能与资本开支', 400, 245);
-  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  await createTestProject(page, '未命名研究-新项目');
   await expect(selected).toHaveText(/未命名研究/);
   await rename.click();
   await name.fill('消费需求研究');
@@ -64,7 +65,7 @@ test('760px 下长名称保持完整可访问文本，溢出页签和项目操�
   for (const name of longNames) {
     await workspace.execute(page, {
       commandId: crypto.randomUUID(), projectId: crypto.randomUUID(),
-      type: 'project.create', expected: null, payload: { name },
+      type: 'project.create', expected: null, payload: { workspaceDirectory: { mode: 'default' }, name },
     });
   }
   await page.setViewportSize({ width: 760, height: 900 });
@@ -227,7 +228,7 @@ test('先打开图片大图时，真实指针无法命中顶栏的导入与改�
 test('1360px 缩至 760px 后继续显示活动或键盘探索中的页签', async ({ page, workspace }) => {
   for (let i = 0; i < 9; i++) {
     await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: crypto.randomUUID(),
-      type: 'project.create', expected: null, payload: { name: '横向滚动时检查可见的长项目名称' + i } });
+      type: 'project.create', expected: null, payload: { workspaceDirectory: { mode: 'default' }, name: '横向滚动时检查可见的长项目名称' + i } });
   }
   await page.reload();
   const tabs = page.getByRole('tablist', { name: '研究项目' });
@@ -442,7 +443,7 @@ for (const outcome of ['延迟', '失败']) {
     const title = '完成改名后的长名称用于核对活动研究仍完整可见';
     for (let i = 0; i < 5; i++) {
       await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: crypto.randomUUID(),
-        type: 'project.create', expected: null, payload: { name: '用于形成横向溢出的独立研究名称' + i } });
+        type: 'project.create', expected: null, payload: { workspaceDirectory: { mode: 'default' }, name: '用于形成横向溢出的独立研究名称' + i } });
     }
     await page.setViewportSize({ width: 760, height: 900 });
     await page.reload();

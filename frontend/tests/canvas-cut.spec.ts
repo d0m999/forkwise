@@ -1,3 +1,5 @@
+import { createTestProject } from "./project-fixture";
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -344,7 +346,7 @@ test.describe('跨项目剪切包边界', () => {
     }, envelope);
     const listProjects = async () => (await page.request.get(`${workspace.origin}/api/mapping/projects`)).json() as Promise<{ id: string }[]>;
     const before = await listProjects();
-    await page.getByRole('button', { name: '新建研究', exact: true }).click();
+    await createTestProject(page);
     await expect.poll(async () => (await listProjects()).length).toBe(before.length + 1);
     const targetId = (await listProjects()).find(project => !before.some(previous => previous.id === project.id))!.id;
     await expect(page.locator(`[role="tab"][title="${targetId}"]`)).toHaveAttribute('aria-selected', 'true');

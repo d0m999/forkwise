@@ -419,6 +419,7 @@ test("已开写字板接续当前命中并暂展全部祖先，结束查找恢�
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
   await page.locator(".react-flow__node").click();
   await page.getByRole("button", { name: "编辑正文", exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const board = page.getByRole("complementary", {
     name: "写字板",
     exact: true,
@@ -555,6 +556,7 @@ test("结束正文查找不隐藏编辑光标，离开编辑后恢复折叠", as
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
   await page.locator(".react-flow__node").click();
   await page.getByRole("button", { name: "编辑正文", exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const board = page.getByRole("complementary", {
     name: "写字板",
     exact: true,

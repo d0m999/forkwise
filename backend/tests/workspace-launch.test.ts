@@ -57,7 +57,8 @@ it.each([
     agreement: { ...qualification.agreement, effectiveDate: '2026-01-01' } }) },
     blockedReason: null, upstream: 200, expectedRetention: zdrRetention },
 ])('正式启动的整理状态与回执：$label', async ({ config, blockedReason, upstream, error, expectedRetention = standardRetention }) => {
-  const directory = mkdtempSync(join(tmpdir(), 'forkwise-organize-launch-'));
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-organize-launch-'));
+  const directory = join(root, 'workspace');
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const port = (probe.address() as { port: number }).port;
@@ -68,6 +69,7 @@ it.each([
     globalThis.fetch = async (url, options) => {
       const headers = new Headers(options?.headers);
       const body = JSON.parse(options.body);
+      if (process.env.OPENAI_API_KEY !== undefined) throw new Error('整理凭据应仅随本次请求传入');
       if (${upstream ?? 'null'} === null || String(url) !== 'https://api.openai.com/v1/responses' ||
           headers.get('openai-project') !== 'proj_synthetic_launch' ||
           headers.get('authorization') !== 'Bearer sk-synthetic-launch-key' ||
@@ -92,7 +94,7 @@ it.each([
   ], {
     cwd,
     env: {
-      ...process.env, NODE_OPTIONS: undefined, OPENAI_API_KEY: undefined,
+      ...process.env, HOME: join(root, "home"), NODE_OPTIONS: undefined, OPENAI_API_KEY: undefined,
       FORKWISE_OPENAI_ORGANIZE_QUALIFICATION: undefined,
       ...config, FORKWISE_DATA_DIR: directory, FORKWISE_PORT: String(port),
     },
@@ -120,7 +122,7 @@ it.each([
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     const execute = (command: object) => request('/execute', { projectId: 'launch-project', expected: null, ...command });
-    expect((await execute({ commandId: 'create-project', type: 'project.create', payload: { name: '隔离启动' } })).status).toBe(200);
+    expect((await execute({ commandId: 'create-project', type: 'project.create', payload: { workspaceDirectory: { mode: 'default' }, name: '隔离启动' } })).status).toBe(200);
     const projectPath = '/projects/launch-project';
     const status = await request(projectPath + '/organize/status');
     expect(status.status).toBe(200);
@@ -189,7 +191,7 @@ it.each([
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
     await exited;
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
   expect([child.exitCode, child.signalCode]).toEqual([0, null]);
 }, 10000);

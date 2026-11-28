@@ -48,7 +48,8 @@ test("高图内部阅读点在真实宽高变化和大图关闭后仍指向同�
     },
   });
   await page.getByRole("button", { name: "编辑正文", exact: true }).click();
-  await page.getByRole("button", { name: "展开写字板", exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
+  await page.getByRole("button", { name: "仅显示写字板", exact: true }).click();
   const block = page.locator("[data-block-id=tall-block]"),
     image = block.locator("img");
   await expect(image).toHaveJSProperty("complete", true);

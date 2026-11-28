@@ -1,11 +1,12 @@
-import { test, expect } from './writing-board-fixture';
+import { createTestProject } from "./project-fixture";
+import { test, expect, place } from './writing-board-fixture';
 import { croppedCanvasImage } from './canvas-image-reading-fixture';
 
 test('图片真实404后放弃只读取原项目，读取失败保留意图且晚读不抢当前项目输入', async ({ page, workspace }) => {
   const fixture = await croppedCanvasImage(page, workspace), projectId = fixture.projectId;
   const execute = (target: string, type: string, payload: unknown, expected: unknown = null) => workspace.execute(page, { commandId: crypto.randomUUID(), projectId: target, type, expected, payload });
   const read = async (target: string, suffix = '') => (await page.request.get(workspace.origin + '/api/mapping/projects/' + target + suffix)).json();
-  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  await createTestProject(page);
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).not.toBe(projectId);
   const currentId = new URL(page.url()).searchParams.get('project')!;
   await execute(currentId, 'asset.save', { id: 'current-asset', name: '当前项目.svg', mime: 'image/svg+xml', base64: Buffer.from(fixture.source).toString('base64') });
@@ -79,4 +80,52 @@ test('图片写入200后读取404仍未确认，必须原请求重试且不显�
   expect(attempts).toHaveLength(2); expect(attempts[1]).toEqual(attempts[0]);
   expect(await workspace.state()).toEqual(committed);
   expect(await (await page.request.get(workspace.origin + '/api/mapping/projects/' + projectId + '/history')).json()).toEqual(history);
+});
+
+test('图片调宽等待正文确认时，拒绝悄悄移动刚被其他调用者附着的批注', async ({ page, workspace }) => {
+  const { projectId, image } = await croppedCanvasImage(page, workspace);
+  await place(page, '正在保存的卡片', 90, 100);
+  await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'shape.create', expected: null,
+    payload: { id: 'new-follower', content: { shapeType: 'rectangle', shortText: '另一调用者附着的批注' },
+      pose: { x: 120, y: 460, width: 160, height: 80 } } });
+  const original = await workspace.state();
+  const shape = original.shapes![0]!;
+  await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
+  await page.getByRole('img', { name: '已裁剪拉伸.svg', exact: true }).click();
+
+  const blocked = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  await page.route('**/api/mapping/execute', async route => {
+    if (route.request().postDataJSON().type === 'body.edit') {
+      blocked.resolve();
+      await resume.promise;
+    }
+    await route.continue();
+  });
+  try {
+    await page.getByRole('textbox', { name: '卡片正文', exact: true }).fill('先确认原有正文保存');
+    await blocked.promise;
+    const resized = page.waitForResponse(response =>
+      response.url().endsWith('/api/mapping/execute') && response.request().postDataJSON()?.type === 'image.transform');
+    await page.getByRole('button', { name: '调整图片尺寸：右下', exact: true }).press('ArrowRight');
+    await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'attachment.attach',
+      expected: { attachment: null, containment: null, target: { itemId: image.item.id, versionId: image.item.versionId } },
+      payload: { itemId: shape.item.id, targetItemId: image.item.id } });
+    resume.resolve();
+    const result = await resized;
+    expect(result.status()).toBe(400);
+    expect(await result.json()).toMatchObject({ code: 'ATTACHMENT_NOT_MOVED' });
+    expect(result.request().postDataJSON().expectedFollowers).toBeUndefined();
+    const abandon = page.getByRole('button', { name: '放弃本次图片调整，保留已保存状态', exact: true });
+    await abandon.click();
+    const saved = await workspace.state();
+    expect(saved.images![0]).toEqual(image);
+    expect(saved.shapes![0]).toEqual(shape);
+    expect(saved.attachments?.[0]?.target?.itemId).toBe(image.item.id);
+    expect(saved.cards[0]!.body.blocks[0]!.text).toBe('先确认原有正文保存');
+  } finally {
+    resume.resolve();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
 });

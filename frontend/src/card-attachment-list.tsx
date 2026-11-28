@@ -1,3 +1,4 @@
+import { useWorkspacePortal } from "./workspace-portal";
 import { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Card } from './api';
@@ -26,6 +27,7 @@ function CopyAttachmentDialog({ item, targets, blocked, onCopy, close }: {
   onCopy: (targetId: string) => void;
   close: () => void;
 }) {
+  const portal = useWorkspacePortal();
   const dialog = useRef<HTMLDialogElement>(null);
   const [targetId, setTargetId] = useState('');
   const canCopy = !blocked && targets.some(target => target.id === targetId);
@@ -65,7 +67,7 @@ function CopyAttachmentDialog({ item, targets, blocked, onCopy, close }: {
         <div><button type="button" onClick={close}>取消</button> <button disabled={!canCopy}>复制</button></div>
       </form>
     </dialog>,
-    document.body,
+    portal,
   );
 }
 

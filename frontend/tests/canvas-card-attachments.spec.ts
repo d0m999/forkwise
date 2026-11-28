@@ -324,6 +324,7 @@ test('写字板能添加第一个附件，选择另一卡等待保存时仍显�
   const sourceNode = node(original.item.id), otherNode = node(other.item.id);
   await sourceNode.locator('.title-button').click();
   await sourceNode.getByRole('button', { name: '编辑正文' }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const board = page.getByRole('complementary', { name: '写字板' });
   const list = board.getByRole('group', { name: '卡片附件' });
   await expect(sourceNode.getByRole('group', { name: '卡片附件' })).toHaveCount(0);
@@ -425,7 +426,7 @@ test('等待切换项目时旧写字板附件仍可读，添加、复制和解�
   await expect(page.getByRole('button', { name: '打开 原项目资料.pdf' })).toBeVisible();
   const first = await workspace.state();
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: 'other-project', type: 'project.create', expected: null,
-    payload: { name: '新项目' } });
+    payload: { workspaceDirectory: { mode: 'default' }, name: '新项目' } });
   await page.reload();
   await expect(page.getByRole('status')).toHaveText('已保存到本机');
   const source = page.locator('.react-flow__node').filter({ has: page.getByRole('button', { name: '原项目资料', exact: true }) });
@@ -482,7 +483,7 @@ for (const [outcome, name] of Object.entries(attachmentOutcomes)) test(name, asy
   const { project: source, cards: [card] } = await workspace.state();
   const destinationId = 'attachment-destination';
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: destinationId,
-    type: 'project.create', expected: null, payload: { name: '目标项目' } });
+    type: 'project.create', expected: null, payload: { workspaceDirectory: { mode: 'default' }, name: '目标项目' } });
   if (lostAck || sourceReadback) {
     await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: destinationId,
       type: 'thought.create', expected: null, payload: { id: 'destination-card', title: '目标项目卡片', text: '', x: 100, y: 120 } });
@@ -718,7 +719,7 @@ test('项目切换等待原卡正文保存时，旧写字板附件仍可读并�
   const { project: source, cards: [card] } = await workspace.state();
   const targetId = 'preflush-destination';
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: targetId, type: 'project.create', expected: null,
-    payload: { name: '切到目标' } });
+    payload: { workspaceDirectory: { mode: 'default' }, name: '切到目标' } });
   await page.reload();
   await page.getByRole('button', { name: '保护', exact: true }).click();
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
@@ -768,7 +769,7 @@ test('上传晚到遇到新项目待确认动作，原卡提示重做且重做�
   const { project: source, cards: [card] } = await workspace.state();
   const targetId = 'pending-destination';
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: targetId,
-    type: 'project.create', expected: null, payload: { name: '独立项目' } });
+    type: 'project.create', expected: null, payload: { workspaceDirectory: { mode: 'default' }, name: '独立项目' } });
   await page.reload();
   const sourceTab = page.locator(`[role="tab"][title="${source.id}"]`);
   const targetTab = page.getByRole('tab', { name: '独立项目', exact: true });
@@ -857,7 +858,7 @@ for (const [read, next] of [['map', 'reread'], ['history', 'reread'], ['map', 'w
   const { project } = await workspace.state();
   if (next === 'switch') {
     await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: 'reread-destination',
-      type: 'project.create', expected: null, payload: { name: '等待读取的目标项目' } });
+      type: 'project.create', expected: null, payload: { workspaceDirectory: { mode: 'default' }, name: '等待读取的目标项目' } });
     await page.reload();
     await page.getByRole('button', { name: '当前卡片', exact: true }).click();
   }
@@ -927,7 +928,7 @@ test('新项目复制等待前置正文保存时，迟到上传不抢占保存�
   const { project: source, cards: [sourceCard] } = await workspace.state();
   const targetId = 'preparing-destination';
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: targetId,
-    type: 'project.create', expected: null, payload: { name: '等正文的项目' } });
+    type: 'project.create', expected: null, payload: { workspaceDirectory: { mode: 'default' }, name: '等正文的项目' } });
   for (const [id, title, x] of [['b1', '项目内来源卡', 90], ['b2', '项目内目标卡', 450]] as const) {
     await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: targetId,
       type: 'thought.create', expected: null, payload: { id, title, text: '', x, y: 110 } });

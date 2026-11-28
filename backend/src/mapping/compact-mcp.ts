@@ -16,6 +16,27 @@ function readError(error: unknown, fallback: string) {
 
 // The tool is read-only. Authentication and snapshots live in Mapping, not MCP.
 export function registerCompactMapTool(server: McpServer, transport: ApiTransport) {
+  server.registerTool(
+    'forkwise_read_card_reference',
+    {
+      description:
+        '粘贴见岔复制的 forkwise:card/… 普通文本引用，读取当前授权项目内同一卡片的已保存最新版。结果提供 projectId、cardId、可用状态和实际正文版本 card.body.versionId。只有明确要求读旧版时，才使用现有版本接口 GET /api/mapping/projects/{projectId}/versions/body/{bodyId}/{versionId}。',
+      inputSchema: z.object({ reference: z.string() }).strict(),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ reference }) => {
+      try {
+        const query = new URLSearchParams({ reference });
+        const response = await transport.call(`/api/mapping/card-reference?${query}`);
+        return {
+          content: [{ type: 'text' as const, text: JSON.stringify(response) }],
+          structuredContent: { response },
+        };
+      } catch (error) {
+        return readError(error, '卡片引用读取失败');
+      }
+    },
+  );
   server.registerTool('forkwise_execute_tag_command', {
     description: '在明确项目编辑委托内管理项目标签与单卡关联顺序。与本人界面共用Mapping事务、细域expected、持久commandId和统一历史；删除须先完整读取当前标签和全部受影响cardTags版本并确认。Agent不能撤销研究历史。',
     inputSchema: z.object({ command: TagCommandSchema }).strict(),
@@ -71,7 +92,7 @@ export function registerCompactMapTool(server: McpServer, transport: ApiTranspor
     'forkwise_read_map',
     {
       description:
-        '读取本机开放地图。根 index 仅含 Card；完整读取须在同一 snapshot 分别读取 index、tags、text-index、shape-index、stroke-index、image-index、connector-index、group-index、frame-index、containment、attachment-index 十一个视图，每个视图分页至 complete。按需选卡读 body/detail，或按 textId、shapeId、strokeId、imageId、connectorId 读取 text-detail、shape-detail、stroke-detail、image-detail、connector-detail；完整详情与索引须同 snapshot。图片详情包含固定assetId与裁剪，姿态在索引，原件另由read_asset明确读取；无OCR或远程抓取。附着索引给出批注 itemId 与目标卡片 itemId。budget 为完整 Mapping JSON 的 UTF-8 字节，summary 不推断未读内容。',
+        '读取本机开放地图。根 index 仅含 Card；完整读取须在同一 snapshot 分别读取 index、tags、text-index、shape-index、stroke-index、image-index、connector-index、group-index、frame-index、containment、attachment-index 十一个视图，每个视图分页至 complete。按需选卡读 body/detail，或按 textId、shapeId、strokeId、imageId、connectorId 读取 text-detail、shape-detail、stroke-detail、image-detail、connector-detail；完整详情与索引须同 snapshot。图片详情包含固定assetId与裁剪，姿态在索引，原件另由read_asset明确读取；无OCR或远程抓取。附着索引给出批注 itemId 与目标卡片或图片摆放的 itemId。budget 为完整 Mapping JSON 的 UTF-8 字节，summary 不推断未读内容。',
       inputSchema: z
         .object({
           projectId: z.string().min(1).max(160),
@@ -195,7 +216,7 @@ export function registerCompactMapTool(server: McpServer, transport: ApiTranspor
     'forkwise_move_cards',
     {
       description:
-        '在明确的项目布局委托内批量移动已有卡片。每张卡都要给出当前 Pose 版本与目标 x/y/width/height。卡片中心移动时，从同一快照的 attachment-index 和批注索引读取其全部附着批注，在 followers 中提交随卡片中心平移后的绝对坐标，在 expectedFollowers 中按批注 itemId 提交其当前 Pose 版本。任何一个目标无权限、已删除、版本过期或字段超范围时整批拒绝。与本人界面共用同一 execute。',
+        '在明确的项目布局委托内批量移动已有卡片。每张卡都要给出当前 Pose 版本与目标 x/y/width/height。卡片中心移动时，从同一快照的 attachment-index 按目标 itemId 递归收集整条随动链（包括附着图片上的批注），并从相应批注索引读取姿态，在 followers 中提交随卡片中心平移后的绝对坐标，在 expectedFollowers 中按批注 itemId 提交其当前 Pose 版本。任何一个目标无权限、已删除、版本过期或字段超范围时整批拒绝。与本人界面共用同一 execute。',
       inputSchema: z
         .object({
           projectId: z.string().min(1).max(160),

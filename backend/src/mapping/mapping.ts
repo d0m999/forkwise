@@ -1,3 +1,7 @@
+import type { ChatCandidateOrigin } from './chat-candidate.js';
+import { centerMotion } from './image-placement.js';
+import { initialChatLayout, type ChatLayout, type ChatLayoutPatch } from './chat-layout.js';
+import { bindProjectDirectory, inspectProjectDirectory, setProjectDirectory, type ProjectDirectory } from './project-directory.js';
 import { resizeFrame } from './frame-resize.js';
 import { updateFrameParents, validateSpatial } from './frame-membership.js';
 import { planContainerConnectorRemoval, applyContainerConnectorRemoval } from './container-connector-lifecycle.js';
@@ -5,7 +9,7 @@ import { createFrame, deleteFrame, editFrame, moveFrame } from './frame.js';
 import type { FrameRecord } from './frame-contracts.js';
 import { removeMember, ungroup, removeDeletedMember, groupOutcome, deleteGroup } from './group-lifecycle.js';
 import { deleteSelection } from './selection-delete.js';
-import { createGroup, moveGroup, moveSelection, readGroups } from './group.js';
+import { addGroupMembers, createGroup, moveGroup, moveSelection, readGroups } from './group.js';
 import { scaleGroup, rotateGroup } from './group-geometry.js';
 import type { GroupRecord, Containment } from './group-contracts.js';
 import type { CanvasConnector } from './connector-contracts.js';
@@ -27,7 +31,8 @@ import { readTexts, writeText } from './text.js';
 import { attachAnnotation, detachAnnotation, followCardMotions, followCardPreviewResize, rejectAttachedPoseMove, releaseAttachments } from './attachment.js';
 import { reconcileMediaTasks, completeMediaTask, shouldReconcileCardMediaTasks } from './media-tasks.js';
 import { completeMediaHistory } from './history.js';
-import { readAsset, saveAsset, validateImageAssets } from './media.js';
+import { readImageChips, readCanvasSelection, type CanvasTarget } from './canvas-context.js';
+import { readAsset, readPdfMetadata, saveAsset, validateImageAssets } from './media.js';
 import { buildFullPackage } from './full-package.js';
 import { decodeArchive, importPackage, previewImport as previewPackageSource, type ImportPreview } from './package-import.js';
 import { DEFAULT_APPEARANCE, DEFAULT_PREVIEW_HEIGHT } from './presentation-values.js';
@@ -61,13 +66,13 @@ import { SearchQuerySchema, type SearchQuery, type SearchResult } from './search
 import { AccessService, type Principal } from '../services/access.js';
 import { requireLayoutWrite } from './layout-scope.js';
 import { parseBodyPatch, patchedBlocks, requireContentWrite } from './content-scope.js';
-import { requireThat } from '../domain/errors.js';
+import { DomainError, requireThat } from '../domain/errors.js';
 import { OrganizeTasks, type OrganizeModel } from './organize.js';
 import type { VerificationSource } from './verification.js';
 import { readProjectState } from './project-state.js';
 import { WorkspaceBackup, type WorkspaceBackupSettings } from './workspace-backup.js';
 import {
-  MappingCommand,
+  type Command, MappingCommand,
   MAX_AGENT_BATCH_POSES,
   type Card,
   type CardIdentity,
@@ -77,6 +82,7 @@ import {
   type Project,
   type ProjectState,
   type ReadQuery,
+  type ProjectDirectoryStatus,
   type VersionQuery,
   type Receipt,
   type Tag,
@@ -86,6 +92,8 @@ import {
 export type WorkspaceGuidePreference = 'skipped' | 'completed';
 
 export interface CommitOptions {
+  // Installed by the Mac workspace. Legacy mapping-only hosts have no filesystem directory capability.
+  defaultProjectParent?: string;
   organizeModel?: OrganizeModel;
   organizeBlockedReason?: string;
   verificationSource?: VerificationSource;
@@ -118,6 +126,49 @@ export class Mapping {
     this.db.close();
   }
 
+  projectDirectory(projectId: string): ProjectDirectory | null {
+    this.project(projectId);
+    return this.db.prepare('SELECT path, identity FROM mapping_project_directories WHERE project_id=?')
+      .get(projectId) as ProjectDirectory | undefined ?? null;
+  }
+
+  projectDirectoryStatus(actor: Principal, projectId: string): ProjectDirectoryStatus {
+    this.access.validate(actor);
+    this.access.human(actor);
+    this.access.project(actor, projectId);
+    const binding = this.projectDirectory(projectId);
+    if (!binding) return { binding, state: 'unbound' };
+    try {
+      const actual = inspectProjectDirectory(binding.path);
+      if (actual.path === binding.path && actual.identity === binding.identity) return { binding, state: 'available' };
+    } catch (error) {
+      if (!(error instanceof DomainError) || error.code !== 'PROJECT_DIRECTORY_UNAVAILABLE') throw error;
+    }
+    return { binding, state: 'missing' };
+  }
+
+  boundDirectoryPaths(): string[] {
+    return this.db.prepare('SELECT path FROM mapping_project_directories').pluck().all() as string[];
+  }
+
+  readChatLayout(actor: Principal): ChatLayout {
+    this.access.validate(actor);
+    this.access.human(actor);
+    this.access.project(actor, '*');
+    const row = this.db.prepare('SELECT visible, mode, width FROM workspace_chat_layout WHERE slot=1').get() as
+      { visible: number; mode: ChatLayout['mode']; width: number } | undefined;
+    return row ? { ...row, visible: Boolean(row.visible) } : initialChatLayout;
+  }
+
+  saveChatLayout(actor: Principal, patch: ChatLayoutPatch) {
+    this.db.transaction(() => {
+      const previous = this.readChatLayout(actor);
+      this.db.prepare(`INSERT INTO workspace_chat_layout VALUES(1,?,?,?)
+        ON CONFLICT(slot) DO UPDATE SET visible=excluded.visible, mode=excluded.mode, width=excluded.width`)
+        .run(Number(patch.visible ?? previous.visible), patch.mode ?? previous.mode, patch.width ?? previous.width);
+    }).immediate();
+  }
+
   readWorkspaceGuide(actor: Principal): WorkspaceGuidePreference | null {
     this.access.validate(actor);
     this.access.human(actor);
@@ -143,6 +194,9 @@ export class Mapping {
   read(query: CompactQuery & { view: 'body' }, actor: Principal): CompactPage<BodySlice>;
   read(query: CompactQuery & { view: 'detail' }, actor: Principal): CompactPage<DetailChunk>;
   read(query: CompactQuery, actor: Principal): CompactPage;
+  read(query: {type:'canvas.image-chips';projectId:string;ids:string[]},actor:Principal): ReturnType<typeof readImageChips>;
+  read(query: {type:'canvas.selection';projectId:string;target:CanvasTarget;includeMembers:boolean},actor:Principal): ReturnType<typeof readCanvasSelection>;
+  read(query: {type:'asset.pdf-metadata';projectId:string;id:string}, actor: Principal): ReturnType<typeof readPdfMetadata>;
   read(query: {type:'asset';projectId:string;id:string}, actor: Principal): MediaAsset;
   read(query: IdentityQuery, actor: Principal): CardIdentity;
   read(query: { type: 'projects' }, actor: Principal): Project[];
@@ -186,6 +240,9 @@ export class Mapping {
     | Containment
     | FrameRecord
     | MediaAsset
+    | ReturnType<typeof readImageChips>
+    | ReturnType<typeof readCanvasSelection>
+    | ReturnType<typeof readPdfMetadata>
     | SearchStateView
     | CutStateView
     | Promise<SearchResult> {
@@ -210,6 +267,9 @@ export class Mapping {
         const project = this.project(query.projectId);
         return { ...readSearchState(this.db, query.projectId), projectRevision: project.revision, tags: readTags(this.db, project.id) };
       }
+      if (query.type === 'canvas.image-chips') return readImageChips(this.db,query.projectId,query.ids);
+      if (query.type === 'canvas.selection') return readCanvasSelection(this.db,query.projectId,query.target,query.includeMembers);
+      if (query.type === 'asset.pdf-metadata') return readPdfMetadata(this.db, query.projectId, query.id);
       if (query.type === 'asset') return readAsset(this.db, query.projectId, query.id);
       if (query.type === 'cut.state') return readCutState(this.db, query.projectId, query.cutId);
       if (query.type === 'map') return this.compact.read(query);
@@ -222,9 +282,18 @@ export class Mapping {
         const row = this.db
           .prepare('SELECT value FROM mapping_cards WHERE id=? AND project_id=?')
           .get(query.id, query.projectId) as { value: string } | undefined;
-        return row
-          ? { availability: 'available' as const, card: JSON.parse(row.value) as Card }
-          : { availability: 'deleted' as const };
+        if (row) return { availability: 'available' as const, card: JSON.parse(row.value) as Card };
+        if (query.deletedTitle) {
+          // Both a direct deletion and a batch lifecycle operation retain the actual card in the write ledger.
+          const last = this.db.prepare(`SELECT coalesce(
+            CASE WHEN receipt ->> '$.before.id' = @id AND receipt ->> '$.after' IS NULL THEN receipt ->> '$.before.title' END,
+            (SELECT value ->> '$.before.title' FROM json_each(receipt,'$.cardLifecycleChanges')
+              WHERE value ->> '$.before.id' = @id AND value ->> '$.after' IS NULL LIMIT 1)
+          ) AS title FROM mapping_changes WHERE project_id = @projectId AND title IS NOT NULL ORDER BY revision DESC LIMIT 1`)
+            .get({ projectId: query.projectId, id: query.id }) as { title: string } | undefined;
+          if (last) return { availability: 'deleted' as const, title: last.title };
+        }
+        return { availability: 'deleted' as const };
       }
       if (query.type === 'version') {
         const row = this.db
@@ -282,7 +351,27 @@ export class Mapping {
     })();
   }
 
-  execute(input: unknown, actor: Principal): Receipt {
+  private committedReceipt(command:{projectId:string;commandId:string}, actor:Principal, request:string) {
+    const saved = this.db.prepare('SELECT actor_id, request, receipt FROM mapping_receipts WHERE project_id=? AND command_id=?')
+      .get(command.projectId,command.commandId) as {actor_id:string;request:string;receipt:string} | undefined;
+    if (!saved) return;
+    requireThat(saved.actor_id === actor.actor.id && canonical(JSON.parse(saved.request)) === request,
+      'IDEMPOTENCY_MISMATCH','命令编号已用于不同请求',409);
+    return JSON.parse(saved.receipt) as Receipt;
+  }
+
+  async addChatCandidate(command:Extract<Command,{type:'chat.candidate.add'}>,actor:Principal,
+    resolve:()=>Promise<{text:string;origin:ChatCandidateOrigin}>) {
+    const capabilities = this.access.validate(actor);
+    this.access.human(actor);
+    this.access.project(actor,command.projectId);
+    this.access.mappingWrite(actor,command.projectId,capabilities);
+    const saved = this.committedReceipt(command,actor,canonical(command));
+    if (saved) return saved;
+    return this.execute(command,actor,await resolve());
+  }
+
+  execute(input: unknown, actor: Principal, candidate?: {text:string; origin:ChatCandidateOrigin}): Receipt {
     return this.db
       .transaction(() => {
         // Re-read the session row once per execute: project, edit and layout
@@ -307,14 +396,22 @@ export class Mapping {
         else
           this.access.mappingWrite(actor, command.projectId, capabilities);
         if (
+          command.type === 'project.directory.bind' ||
           command.type === 'project.create' ||
           command.type === 'project.import' ||
-          command.type === 'organize.add' ||
+          command.type === 'organize.add' || command.type === 'chat.candidate.add' ||
           isSearchStateCommand(command) ||
           command.type === 'history.undo' ||
           command.type === 'history.redo'
         )
           this.access.human(actor);
+        if (command.type === 'chat.candidate.add') {
+          const {payload} = command;
+          requireThat(candidate && candidate.origin.projectId === command.projectId && candidate.origin.conversationId === payload.conversationId &&
+            candidate.origin.turnId === payload.turnId && candidate.origin.messageId === payload.messageId &&
+            candidate.origin.answerHash === payload.answerHash && candidate.origin.paragraph === payload.paragraph,
+            'CHAT_ANSWER_REQUIRED','请从项目对话中明确添加已展示的回答。',403);
+        }
         // 同一份 ZIP 只解码一次：回执指纹与提交校验共用这段字节。
         const pendingImport = command.type === 'project.import'
           ? { command, archive: decodeArchive(command.payload.base64) }
@@ -324,27 +421,14 @@ export class Mapping {
               ...pendingImport.command,
               payload: {
                 name: pendingImport.command.payload.name,
+                ...(pendingImport.command.payload.workspaceDirectory ? { workspaceDirectory: pendingImport.command.payload.workspaceDirectory } : {}),
                 base64Sha256: createHash('sha256').update(pendingImport.archive).digest('hex'),
                 base64Length: pendingImport.command.payload.base64.length,
               },
             })
           : canonical(command);
-        const saved = this.db
-          .prepare(
-            'SELECT actor_id, request, receipt FROM mapping_receipts WHERE project_id=? AND command_id=?',
-          )
-          .get(command.projectId, command.commandId) as
-          | { actor_id: string; request: string; receipt: string }
-          | undefined;
-        if (saved) {
-          requireThat(
-            saved.actor_id === actor.actor.id && canonical(JSON.parse(saved.request)) === request,
-            'IDEMPOTENCY_MISMATCH',
-            '命令编号已用于不同请求',
-            409,
-          );
-          return JSON.parse(saved.receipt) as Receipt;
-        }
+        const saved = this.committedReceipt(command,actor,request);
+        if (saved) return saved;
         // A stored receipt records an already committed command. A narrowed
         // layout or content grant still permits replay by the original actor.
         requireContentWrite(actor, command, capabilities);
@@ -378,6 +462,17 @@ export class Mapping {
           const searchState = { ...saveSearchState(this.db, { ...command, expected }), projectRevision: project.revision, tags: readTags(this.db, project.id) };
           const receipt: Receipt = { commandId: command.commandId, projectId: project.id, revision: project.revision, changedIds: [], searchState };
           this.db.prepare('INSERT INTO mapping_receipts VALUES(?,?,?,?,?)').run(project.id, command.commandId, actor.actor.id, request, JSON.stringify(receipt));
+          return receipt;
+        }
+        if (command.type === 'project.directory.bind') {
+          requireThat(this.options.defaultProjectParent, 'DIRECTORY_PICKER_UNAVAILABLE', '请使用 Mac 工作台更换工作文件夹。', 503);
+          const binding = this.projectDirectory(command.projectId);
+          requireThat(binding?.path === command.expected?.path && binding?.identity === command.expected?.identity,
+            'VERSION_CONFLICT', '工作目录已变更，请重新选择。', 409);
+          setProjectDirectory(this.db, command.projectId, command.payload.path);
+          const receipt: Receipt = { commandId: command.commandId, projectId: command.projectId,
+            revision: this.project(command.projectId).revision, changedIds: [] };
+          this.db.prepare('INSERT INTO mapping_receipts VALUES(?,?,?,?,?)').run(command.projectId, command.commandId, actor.actor.id, request, JSON.stringify(receipt));
           return receipt;
         }
         if (command.type === 'asset.save') {
@@ -477,9 +572,10 @@ export class Mapping {
             ({ frameChanges, groupChanges, containmentChanges, cardLifecycleChanges, textChanges, shapeChanges, imageChanges, strokeChanges, connectorChanges, attachmentChanges, changedIds } = command.type === 'canvas.delete-selection' ? deleteSelection(this.db, command) : deleteGroup(this.db, command));
           after = null; revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
-        } else if (command.type === 'group.create' || command.type === 'group.remove-member' || command.type === 'group.ungroup') {
+        } else if (command.type === 'group.create' || command.type === 'group.add-members' || command.type === 'group.remove-member' || command.type === 'group.ungroup') {
           const project = this.project(command.projectId);
-          ({ groupChanges, containmentChanges, changedIds } = command.type === 'group.create' ? createGroup(this.db, command) : command.type === 'group.remove-member' ? removeMember(this.db, command) : ungroup(this.db, command));
+          if (command.type === 'group.add-members') ({groupChanges,containmentChanges,changedIds} = addGroupMembers(this.db,command));
+          else ({ groupChanges, containmentChanges, changedIds } = command.type === 'group.create' ? createGroup(this.db, command) : command.type === 'group.remove-member' ? removeMember(this.db, command) : ungroup(this.db, command));
           after = null; revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
         } else if (command.type === 'connector.reverse') {
@@ -509,6 +605,14 @@ export class Mapping {
           if (incident.length) connectorChanges = incident;
           const image = imageChange.after ?? imageChange.before!;
           after = null; changedIds = [...new Set([...(imageChange.before?.versionId !== imageChange.after?.versionId ? [image.id] : []), ...(imageChange.before?.item.versionId !== imageChange.after?.item.versionId ? [image.item.id] : []), ...incident.map(change => change.before!.id)])]; revision = project.revision + 1;
+          if ((command.type === 'image.transform' || command.type === 'image.crop') && imageChange.before && imageChange.after) {
+            const motion = centerMotion(image.item.id,imageChange.before.item.pose,imageChange.after.item.pose);
+            const followed = followCardMotions(this.db,project.id,command.commandId,[motion],new Map(),command.followers,command.expectedFollowers);
+            if (followed.changedIds.length) {
+              ({textChanges,shapeChanges,imageChanges,strokeChanges} = followed);
+              changedIds.push(...followed.changedIds);
+            }
+          }
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
         } else if (command.type === 'stroke.create' || command.type === 'stroke.delete') {
           const project = this.project(command.projectId);
@@ -521,7 +625,7 @@ export class Mapping {
         } else if (command.type === 'group.scale' || command.type === 'group.rotate90') {
           const project = this.project(command.projectId);
           if (command.type === 'group.scale') ({ cardChanges, textChanges, shapeChanges, imageChanges, strokeChanges, changedIds } = scaleGroup(this.db, command));
-          else ({ imageChanges, changedIds } = rotateGroup(this.db, command));
+          else ({ textChanges, shapeChanges, strokeChanges, imageChanges, changedIds } = rotateGroup(this.db, command));
           if (!changedIds.length) return unchanged(project.revision);
           after = null; revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
@@ -536,9 +640,8 @@ export class Mapping {
               if (!row) continue;
               const value = JSON.parse(row.value) as { item: { pose: { x: number; y: number } } };
               const dx = target.x - value.item.pose.x, dy = target.y - value.item.pose.y;
-              if (dx === 0 && dy === 0) continue;
-              if (target.kind === 'card') motions.push({ itemId: target.itemId, dx, dy });
-              else moving.set(target.itemId, { dx, dy });
+              motions.push({ itemId: target.itemId, dx, dy });
+              if (target.kind !== 'card') moving.set(target.itemId, { dx, dy });
             }
             const followed = followCardMotions(this.db, command.projectId, command.commandId, motions, moving, command.followers, command.expectedFollowers);
             ({ cardChanges, textChanges, shapeChanges, imageChanges, strokeChanges, changedIds } = moveCanvas(this.db, command));
@@ -755,23 +858,39 @@ export class Mapping {
           this.db
             .prepare('INSERT INTO mapping_projects VALUES(?,?,?,1)')
             .run(command.projectId, command.payload.name, randomUUID());
+          bindProjectDirectory(this.db, this.options.defaultProjectParent, command.projectId, command.payload);
           revision = 1;
           changedIds = [command.projectId];
           after = this.project(command.projectId);
         } else if (command.type === 'project.import') {
           // 与本分支同一条件生成；这里只做类型收窄，走到缺失说明不变量已破坏，直接失败而非重新解码。
           if (!pendingImport) throw new Error('project.import 缺少已解码的包');
-          ({ revision } = importPackage(this.db, {
-            projectId: command.projectId,
-            name: command.payload.name,
-            archive: pendingImport.archive,
-          }));
+          try {
+            ({ revision } = importPackage(this.db, {
+              projectId: command.projectId, name: command.payload.name, archive: pendingImport.archive,
+            }));
+          } catch (error) {
+            if (!(error instanceof DomainError) || error.code !== 'ID_CONFLICT') throw error;
+            // A lost acknowledgement followed by an edited import uses a new command ID
+            // but retains its destination project ID. Verify the actor and original ZIP.
+            const prior = this.db.prepare(`SELECT p.id AS projectId, p.name, d.path AS workspaceDirectory
+              FROM mapping_receipts r JOIN mapping_projects p ON p.id=r.project_id
+              LEFT JOIN mapping_project_directories d ON d.project_id=p.id
+              WHERE r.project_id=? AND r.actor_id=? AND json_extract(r.request,'$.type')='project.import'
+              AND json_extract(r.request,'$.payload.base64Sha256')=json_extract(?,'$.payload.base64Sha256') LIMIT 1`)
+              .get(command.projectId, actor.actor.id, request);
+            if (prior) throw new DomainError('ID_CONFLICT', '前一次导入已生效。', 409, { priorImport: prior });
+            throw error;
+          }
+          bindProjectDirectory(this.db, this.options.defaultProjectParent, command.projectId, command.payload);
           changedIds = [command.projectId];
           after = this.project(command.projectId);
-        } else if (command.type === 'thought.create' || command.type === 'organize.add') {
+        } else if (command.type === 'thought.create' || command.type === 'organize.add' || command.type === 'chat.candidate.add') {
           const project = this.project(command.projectId);
           const p = command.type === 'thought.create'
             ? { ...command.payload, aiOrigin: undefined, verificationOrigin: undefined }
+            : command.type === 'chat.candidate.add' ? {id:randomUUID(),title:`回答 · 第 ${command.payload.paragraph} 段`,
+                text:candidate!.text,aiOrigin:{mode:'real' as const,chat:candidate!.origin},attachment:undefined,verificationOrigin:undefined}
             : { ...this.organize.takeCandidate(
               project.id, command.payload.taskId, command.payload.attempt, command.payload.copyWhileCut, command.payload.outputAttempt,
             ), attachment: undefined };
@@ -1042,7 +1161,7 @@ export class Mapping {
           ...[textChange, shapeChange, imageChange, strokeChange].flatMap(v => v?.after && !v.before ? [v.after] : []),
           ...[...(cardLifecycleChanges ?? []), ...(textChanges ?? []), ...(shapeChanges ?? []), ...(imageChanges ?? []), ...(strokeChanges ?? [])].flatMap(v => v.after && !v.before ? [v.after] : []),
         ];
-        if (createdItems.length && ['thought.create', 'organize.add', 'text.create', 'text.copy', 'shape.create', 'image.create', 'stroke.create'].includes(command.type)) {
+        if (createdItems.length && ['thought.create', 'organize.add', 'chat.candidate.add', 'text.create', 'text.copy', 'shape.create', 'image.create', 'stroke.create'].includes(command.type)) {
           const added = updateFrameParents(this.db, command.projectId, createdItems.map(v => ({ id: v.item.id,
             point: { x: v.item.pose.x + v.item.pose.width / 2, y: v.item.pose.y + v.item.pose.height / 2 } })));
           if (added.length) containmentChanges = [...(containmentChanges ?? []), ...added];

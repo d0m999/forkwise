@@ -13,12 +13,16 @@ export type VersionQuery = {
 };
 export type CardIdentity =
   | { availability: 'available'; card: Card }
-  | { availability: 'deleted' | 'not_found' };
-export type IdentityQuery = { type: 'card.identity'; projectId: string; id: string };
+  | { availability: 'deleted'; title?: string }
+  | { availability: 'not_found' };
+export type IdentityQuery = { type: 'card.identity'; projectId: string; id: string; deletedTitle?: true };
 export type AssetQuery = { type:'asset'; projectId:string; id:string };
 export type ReadQuery =
   | SearchStateQuery
   | SearchQuery
+  | {type: 'asset.pdf-metadata'; projectId: string; id: string}
+  | {type:'canvas.image-chips'; projectId:string; ids:string[]}
+  | {type:'canvas.selection'; projectId:string; target:import('./canvas-context.js').CanvasTarget;includeMembers:boolean}
   | AssetQuery
   | CompactQuery
   | IdentityQuery

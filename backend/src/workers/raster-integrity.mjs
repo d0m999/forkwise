@@ -78,7 +78,7 @@ function png(bytes) {
       at += pass.row + 1;
     }
 }
-function gif(bytes) {
+export function gifFrameCount(bytes) {
   check(bytes.length >= 14);
   const sw = bytes.readUInt16LE(6),
     sh = bytes.readUInt16LE(8);
@@ -101,7 +101,7 @@ function gif(bytes) {
     const marker = bytes[at++];
     if (marker === 0x3b) {
       check(frames > 0 && at === bytes.length);
-      return;
+      return frames;
     }
     if (marker === 0x21) {
       check(at < bytes.length);
@@ -169,7 +169,7 @@ function gif(bytes) {
 export function validateRaster(bytes) {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) png(bytes);
   else if (bytes[0] === 255 && bytes[1] === 216) jpeg(bytes);
-  else if (/^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('ascii'))) gif(bytes);
+  else if (/^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('ascii'))) gifFrameCount(bytes);
 }
 
 function jpeg(bytes) {

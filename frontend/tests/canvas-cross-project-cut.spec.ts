@@ -1,3 +1,5 @@
+import { createTestProject } from "./project-fixture";
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,7 +28,7 @@ async function readClipboard(page: Page) {
   });
 }
 async function createProject(page: Page, previous: string) {
-  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  await createTestProject(page);
   // 新建后 URL 先清空 project 参数再写入新 id；null !== previous 会提前通过，必须等真实 id。
   await expect.poll(() => {
     const id = new URL(page.url()).searchParams.get('project');

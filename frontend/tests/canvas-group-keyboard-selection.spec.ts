@@ -176,6 +176,7 @@ test('D414唯一Group不再建组且解组后的多选不被ShiftG重新建组',
 test('D414写字板editable内真实组合键不修改所选Group', async ({ page, workspace }) => {
   const f = await fiveMembers(page, workspace);
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });
   await expect(page.locator('.react-flow__node.selected')).toHaveCount(0);
   await f.visuals.shape.click();

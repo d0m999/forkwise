@@ -11,6 +11,7 @@ test('整组从菜单复制为独立新组，只选新组且保留写字板绑�
   await page.reload(); await expect(page.getByRole('status')).toHaveText('已保存到本机');
   await page.getByRole('button', { name: '研究正文', exact: true }).click();
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   await expect(page.getByRole('complementary', { name: '写字板', exact: true })).toBeVisible();
   await expectWritingBoardCard(page, 'card');
   const sourceCard = page.getByRole('button', { name: '研究正文', exact: true });

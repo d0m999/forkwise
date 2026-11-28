@@ -271,6 +271,7 @@ test('组合等待正文flush时真实改选loose Card，旧组合请求零提�
   await page.reload(); expect((await layout).status()).toBe(200); await expect(page.getByRole('status')).toHaveText('已保存到本机');
   await page.locator('.react-flow__node[data-id="' + f.items.card.item.id + '"]').getByRole('button', { name: '编辑正文', exact: true }).click();
   await expectWritingBoardCard(page, f.items.card.id);
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   await f.visuals.card.focus(); await expect(f.visuals.card).toBeFocused(); await page.keyboard.press('Escape');
   await expect(page.locator('.react-flow__node.selected')).toHaveCount(0);
   await expect(page.getByRole('complementary', { name: '写字板', exact: true })).toBeVisible();

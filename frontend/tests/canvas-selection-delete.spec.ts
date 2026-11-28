@@ -146,6 +146,7 @@ for (const peerMembershipChange of [false, true]) {
   test(`整组Delete等待自身正文ACK只推进原Card域，同行归属变化=${peerMembershipChange}不重授权结构`, async ({ page, workspace }) => {
     const f = await fiveMembers(page, workspace), projectId = f.before.project.id;
     await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+    await page.getByRole('button', { name: '与画布并排', exact: true }).click();
     await expect(page.getByRole('complementary', { name: '写字板', exact: true })).toBeVisible();
     await f.visuals.card.focus(); await page.keyboard.press('Escape');
     await expect(page.locator('.react-flow__node.selected')).toHaveCount(0);

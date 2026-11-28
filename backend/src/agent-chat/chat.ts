@@ -1,0 +1,2146 @@
+import { savedHandoff, handoffRequest, handoffAccess, requireHandoffAccess, type HandoffPermission } from './handoff.js';
+import { parseCardReference } from '../mapping/card-reference.js';
+import { checkImagePermission, type ImageLayout, type ImagePermission } from './image-context.js';
+import { verifyCardToolRecords } from './rollout-card-tools.js';
+import { canvasChip, type CanvasChip } from '../mapping/canvas-context.js';
+import { checkSelectionPermission, type SelectionPermission } from './selection-context.js';
+import { pdfChip, checkPdfPermission, type PdfPermission } from './pdf-context.js';
+import type { AnswerReference, ChatCandidateOrigin } from '../mapping/chat-candidate.js';
+import { answerParagraph, hashText, CardTurnContext, cardChip, cardTurn, changeContext, checkCardPermission, displayCardContext, type CardReader, type CardPermission, type CardTurn } from './card-context.js';
+import { openCardTools, type CardToolAccess, type CardToolReceipt } from './card-mcp.js';
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
+import { inspectProjectDirectory, type ProjectDirectory } from '../mapping/project-directory.js';
+import { DomainError, requireThat } from '../domain/errors.js';
+import { CodexConnection, chatModelName, codexChatModel, type ChatModel, projectReadBarrier, restrictedProjectProfile, codexModelArgs, codexStorageEnvironment } from './codex.js';
+import { bundledInstructions, repeatsScopedPreamble, createRolloutContextVerifier, rolloutOpenSettings, type RolloutOpenSettings } from './rollout-context.js';
+import { isNativeTurnAbortMarker, isTurnUsageRecord, rolloutEnvelope, turnTextPhase as phase, turnUsageNotification,
+  verifiedTextPayload, type RolloutRecord, type TurnUsage } from './rollout-text.js';
+import { openTerminalSocket } from './terminal-socket.js';
+import { nativePermissions, requireTerminalPermissions, terminalProtocol, type TerminalTurnSettings } from './terminal-protocol.js';
+
+import { verifyQuestionRecords } from './rollout-interaction.js';
+import { TurnControls, type nativeAnswer } from './turn-controls.js';
+import { openAIChatAttempt, openAIChatQualification, openAIChatReceipt, type OpenAIChatProvider } from './openai-chat.js';
+
+const pendingCardReceipt = '回合已发送，正在核对附加项记录。';
+const savedDispatches = z.array(z.object({ threadId: z.string(), before: z.string(), count: z.int().nonnegative(), predecessor: z.string().nullable(), record: cardTurn }));
+const savedChat = z.object({
+  id: z.uuid(),
+  projectId: z.string().min(1).max(160).optional(),
+  hasCardHistory: z.literal(true).optional(),
+  handoff: savedHandoff.optional(),
+  pinnedObjects:z.array(canvasChip).max(128).optional(),
+  pinnedPdfs: z.array(pdfChip).max(128).optional(),
+  pinnedCards: z.array(cardChip).max(128).optional(),
+  cardTurns: z.record(z.string(), cardTurn).optional(),
+  cardDispatches: savedDispatches.optional(),
+  nativeCwd: z.string().optional(),
+  external: z.literal(true).optional(),
+  directoryIdentity: z.string().optional(),
+  lastExecutionCwd: z.string().optional(),
+  removed: z.literal(true).optional(),
+  derivedReadOnly: z.literal(true).optional(),
+  unverifiedResult: z.object({ turnId: z.string(), status: z.string() }).optional(),
+  threadId: z.uuid().nullable(),
+  model: z.string().nullable(),
+  checkpoint: z.string().nullable(),
+  rejectedModelTurnId: z.string().optional(),
+  rejectedExpectedModel: chatModelName.optional(),
+  rejectedModelTurnStatus: z.string().optional(),
+  rejectedAfterTurnId: z.string().nullable().optional(),
+  verifiedContinuationTurnId: z.string().optional(),
+  legacyContinuationCheckpoint: z.string().optional(),
+  legacyContinuationTurnId: z.string().optional(),
+  continuedAfterRejection: z.boolean().optional(),
+  qualifiedOpenAI: z.literal(true).optional(),
+}).transform(({ continuedAfterRejection, ...chat }) => {
+  // The old flag attests only to the recording saved with it. Future sends replace checkpoint.
+  if (continuedAfterRejection && chat.checkpoint) chat.legacyContinuationCheckpoint = chat.checkpoint;
+  return chat;
+});
+type SavedChat = z.infer<typeof savedChat>;
+type Message = { answerRef?:AnswerReference; id: string; role: 'user' | 'assistant' | 'tool'; text: string; preview?: true };
+const qualifiedSource = cardChip.extend({ part: z.literal('body'), version: z.string(), blockId: z.string(), start: z.int().nonnegative(), end: z.int().positive() });
+const qualifiedExchange = z.strictObject({
+  question: z.object({ id: z.uuid(), text: z.string() }), source: qualifiedSource, sha256: z.string(),
+  authorizedAt: z.iso.datetime(), qualification: openAIChatQualification, attempt: openAIChatAttempt.optional(),
+  result: z.object({ turnId: z.string(), messageId: z.string(), text: z.string(), cited: z.boolean(), receipt: openAIChatReceipt }).optional(),
+});
+type QualifiedExchange = z.infer<typeof qualifiedExchange>;
+type QualifiedParagraph = ReturnType<CardReader['paragraphs']>[number];
+const qualifiedReadOnly = '这段 OpenAI API 对话仅供回看。请新建对话发起另一次提问。';
+const qualifiedUnverified = '本轮发送或回答未能核实。这段对话已锁定，请核对后另开对话。';
+const itemIdentity = z.object({ id: z.string() });
+const textItemTypes = ['agentMessage', 'plan'] as const;
+const toolItemTypes = ['commandExecution', 'fileChange'] as const;
+const displayedItemTypes = new Set<string>(['userMessage', ...textItemTypes, ...toolItemTypes]);
+const nativeItem = z.union([
+  itemIdentity.extend({ type: z.literal('userMessage'), content: z.array(z.object({ type: z.string(), text: z.string().optional(), url:z.string().optional(), detail:z.string().optional() }).passthrough()).optional() }),
+  itemIdentity.extend({ type: z.enum(textItemTypes), text: z.string().optional(), phase }),
+  itemIdentity.extend({ type: z.enum(toolItemTypes), command: z.string().optional(), aggregatedOutput: z.string().nullish(),
+    status: z.string().optional(), exitCode: z.number().nullish(), changes: z.array(z.object({ path: z.string(), diff: z.string() })).optional() }),
+  // Native reasoning and other non-display items have independent content schemas.
+  itemIdentity.extend({ type: z.string().refine(type => !displayedItemTypes.has(type)) }).transform(({ id }) => ({ id, type: 'unprojected' as const })),
+]);
+const nativeTurn = z.object({ id: z.string(), status: z.string(), items: z.array(nativeItem) });
+const nativeThread = z.object({ cwd: z.string().optional(), id: z.uuid(), path: z.string().nullable(), turns: z.array(nativeTurn),
+  status: z.object({ type: z.string() }), model: z.string().nullable().optional() });
+const externalListParams = { sourceKinds: ['cli'], archived: false, currentAccountOnly: true, useStateDbOnly: true };
+const externalThread = z.object({ id: z.uuid(), cwd: z.string().refine(isAbsolute), source: z.unknown(), model: z.string().nullish() });
+const threadResult = z.object({ thread: nativeThread });
+const openResult = threadResult.extend({ thread: nativeThread.extend({
+  source: z.unknown().optional(), originator: z.string().nullish(), cliVersion: z.string().optional(),
+  historyMode: z.string().optional(),
+}), model: z.string(), modelProvider: z.string().optional(), cwd: z.string().optional(),
+  ...nativePermissions.shape });
+type NativeThread = z.infer<typeof nativeThread>;
+
+type Turn = { id: string; status: string };
+type TerminalNotify = (method: string, params: unknown) => void;
+type PreparedTerminal = { connection: CodexConnection; permissions: z.infer<typeof nativePermissions>; openSettings?: RolloutOpenSettings };
+type TerminalTurn = {
+  directory: ProjectDirectory;
+  owner: symbol;
+  prepared: PreparedTerminal | undefined;
+  clientUserMessageId: string | undefined;
+  settings: TerminalTurnSettings;
+  signal: AbortSignal;
+  started: (connection: CodexConnection, turn: Turn) => void;
+  notify: TerminalNotify;
+};
+type TerminalLease = { owner: symbol; state: 'offered' | 'resuming' | 'idle' | 'expired'; directory?: ProjectDirectory; close: () => Promise<void> };
+type RecordingStart = { size: number; checkpoint: string; baseInstructions?: string };
+type CreatedRecording = { model: ChatModel; path: string; cwd: string; source: string; modelProvider: string;
+  originator: string; cliVersion: string; historyMode: string };
+type AgentMessage = { id: string; text: string; phase?: z.infer<typeof phase> };
+type RunningChat = {
+  cardContext?: CardTurnContext | undefined;
+  previousCardTools?: boolean;
+  priorToolSources?: { server_name: string; tool_name: string; first_turn_id: string }[];
+  cardTools?: CardToolAccess;
+  cardToolReceipts?: CardToolReceipt[];
+  expectedModel: ChatModel;
+  plan: boolean;
+  controls?: TurnControls;
+  messages: Message[];
+  previousTurnIds: string[];
+  question?: Message;
+  rejectedModelTurnId?: string;
+  completedTurn?: z.infer<typeof completedEvent>['turn'];
+  recordingStart?: RecordingStart;
+  createdRecording?: CreatedRecording;
+  openSettings?: RolloutOpenSettings;
+  effort?: string;
+  usageUpdates: TurnUsage[];
+  userMessageId?: string;
+  agentMessages: Map<string, AgentMessage>;
+  streaming?: { writer: CodexConnection; turnId: string; items: Map<string, string>; receivedCharacters: number; rejectModel: () => void };
+};
+const blockedHistory = () => new DomainError(
+  'CODEX_HISTORY_UNVERIFIED',
+  '原生会话中有见岔无法核实来源的历史。可在此查看，材料外传资格核验前请在终端继续。',
+  403,
+);
+const loginMessage = '请在终端运行 codex login，完成后回到见岔刷新。';
+const modelUnavailableMessage = '当前 Codex 未提供 gpt-6-luna 或 gpt-6.1-terra。请检查原生模型列表后刷新。';
+const rerouteGraceMs = 2_000;
+const turnHistoryReadAttempts = 5;
+const turnHistoryRetryMs = 250;
+const modelRerouted = z.object({ threadId: z.string(), turnId: z.string(), toModel: z.string() });
+const readError = () => new DomainError('CODEX_HISTORY_UNAVAILABLE', '无法读取这段原生会话，请检查本机 Codex 会话位置。', 503);
+const completedEvent = z.object({ threadId: z.string(), turn: z.object({
+  id: z.string(), status: z.string(), error: z.object({ message: z.string(), codexErrorInfo: z.unknown().optional() }).nullish(),
+}) });
+
+function matchingCompletion(params: unknown, threadId: string | null, turnId: string) {
+  const result = completedEvent.safeParse(params);
+  if (result.success && result.data.threadId === threadId && result.data.turn.id === turnId) return result.data.turn;
+}
+
+function rejectedModelMessage(status?: string, expected: ChatModel = codexChatModel) {
+  const message = `见岔只允许 ${expected}，已隐藏本轮内容。`;
+  if (status === 'interrupted') return message + 'Codex 已中断本轮。';
+  if (status === 'completed') return message + 'Codex 已完成本轮。';
+  if (status === 'failed') return message + 'Codex 回合执行失败。';
+  return message + '原生回合结果未确认。';
+}
+
+function unverifiedResultMessage(status: string) {
+  const outcome = status === 'interrupted' ? '已中断' : status === 'completed' ? '已完成' : '已结束';
+  return `此轮${outcome}。原生历史中有见岔无法核实来源的记录，暂无法续发。可在此查看结果。`;
+}
+
+function historyRejectionMessage(chat: SavedChat, thread: NativeThread) {
+  // A rejected turn can be absent from the recording. null means the history
+  // was empty before sending. Older indexes have no recorded boundary.
+  const boundary = thread.turns.some(turn => turn.id === chat.rejectedModelTurnId)
+    ? chat.rejectedModelTurnId : chat.rejectedAfterTurnId;
+  const hasLaterTurn = boundary === null
+    ? thread.turns.length > 0
+    : thread.turns.some((turn, index) => turn.id === boundary && index < thread.turns.length - 1);
+  return hasLaterTurn ? undefined : rejectedModelMessage(chat.rejectedModelTurnStatus, chat.rejectedExpectedModel);
+}
+
+const toolStatuses: Record<string, string> = { completed: '已完成', declined: '已拒绝', failed: '失败', inProgress: '执行中' };
+
+function nativeMessages(thread: NativeThread, projectId?:string, rejectedModelTurnId?: string, cardTurns?: Record<string, CardTurn>): Message[] {
+  const result: Message[] = [];
+  for (const turn of thread.turns) {
+    if (turn.id === rejectedModelTurnId) continue;
+    const final = turn.status === 'completed' ? turn.items.findLast(item=>item.type === 'agentMessage') : undefined;
+    for (const item of turn.items) {
+      if (item.type === 'userMessage') {
+        const text = item.content?.map(part => part.type === 'text' ? part.text ?? '' : '').filter(Boolean).join('\n');
+        if (text) result.push(displayCardContext({ id: item.id, role: 'user' as const, text }, cardTurns?.[turn.id]));
+      }
+      if (item.type === 'commandExecution' || item.type === 'fileChange') {
+        const status = item.status && (toolStatuses[item.status] ?? item.status);
+        const text = [status, item.command, item.exitCode != null && `退出码 ${item.exitCode}`, item.aggregatedOutput,
+          ...(item.changes ?? []).map(change => [change.path, change.diff].join('\n'))].filter(Boolean).join('\n');
+        result.push({ id: item.id, role: 'tool', text });
+      }
+      if ((item.type === 'agentMessage' || item.type === 'plan') && item.text) {
+        const message = displayCardContext({id:item.id,role:'assistant' as const,text:item.text},cardTurns?.[turn.id]);
+        const answerRef = projectId && item === final && (!item.phase || item.phase === 'final_answer')
+          ? {turnId:turn.id,messageId:item.id,answerHash:hashText(item.text)} : undefined;
+        result.push({...message,...(answerRef ? {answerRef} : {})});
+      }
+    }
+  }
+  return result;
+}
+
+function privateDirectory(directory: string) {
+  try { mkdirSync(directory, { mode: 0o700 }); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+  const info = lstatSync(directory);
+  requireThat(info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o077) === 0,
+    'CODEX_PRIVATE_DIRECTORY_REQUIRED', 'Codex 对话目录必须为当前本机账户的私有目录。', 503);
+  return directory;
+}
+
+function readPrivateFile(path: string, accept: (size: number) => boolean): Buffer {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    requireThat(info.isFile() && info.uid === process.getuid?.() && info.nlink === 1 && accept(info.size),
+      'CODEX_HISTORY_UNAVAILABLE', '无法核实本机 Codex 文件。', 503);
+    return readFileSync(fd);
+  } finally { closeSync(fd); }
+}
+
+function recording(thread: NativeThread) {
+  if (!thread.path) throw readError();
+  return readPrivateFile(thread.path, size => size <= 64 * 1024 * 1024);
+}
+
+function digest(bytes: Buffer) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function fingerprint(thread: NativeThread) {
+  return digest(recording(thread));
+}
+
+// These are the text and lifecycle records of a controlled Codex 0.172 turn.
+// Payloads that can carry additional context stay outside this allowlist.
+const lifecycleTiming = {
+  turn_id: z.string(), root_turn_id: z.string().optional(), started_at: z.int().optional(),
+};
+const finishTiming = {
+  ...lifecycleTiming, completed_at: z.int().optional(), duration_ms: z.int().optional(),
+  time_to_first_token_ms: z.int().optional(),
+};
+// The rollout uses the core protocol's snake_case tags. The app-server notification
+// uses camelCase and folds an invalid prompt into its public "other" category.
+const wireErrorCode = (name: string) => name.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
+const nativeErrorCode = z.union([
+  z.enum(['context_window_exceeded', 'session_budget_exceeded', 'usage_limit_exceeded', 'api_key_spend_limit_exceeded',
+    'project_spend_limit_exceeded', 'organization_spend_limit_exceeded', 'rate_limit_exceeded', 'flex_unavailable',
+    'server_overloaded', 'model_not_found', 'policy_capacity_unavailable', 'inference_hook_denied', 'cyber_policy',
+    'bio_policy', 'misalignment_policy_violation', 'too_many_denials', 'internal_server_error', 'unauthorized', 'bad_request',
+    'invalid_prompt', 'sandbox_error', 'thread_rollback_failed', 'other'])
+    .transform(name => name === 'invalid_prompt' ? 'other' : wireErrorCode(name)),
+  z.union(['http_connection_failed', 'response_stream_connection_failed', 'response_stream_disconnected',
+    'response_too_many_failed_attempts'].map(name => z.strictObject({ [name]: z.strictObject({
+    http_status_code: z.int().min(0).max(65535).nullable(),
+  }) }).transform(value => ({ [wireErrorCode(name)]: { httpStatusCode: value[name]!.http_status_code } })))),
+  z.strictObject({ active_turn_not_steerable: z.strictObject({ turn_kind: z.enum(['review', 'compact']) }) })
+    .transform(({ active_turn_not_steerable }) => ({ activeTurnNotSteerable: { turnKind: active_turn_not_steerable.turn_kind } })),
+]);
+const liveThreadHeader = z.object({ thread: nativeThread.pick({ id: true, model: true, status: true }) });
+const liveTurnPage = z.object({ data: z.array(nativeTurn.pick({ id: true, status: true })).max(1) });
+const startedAgentItem = z.object({ threadId: z.string(), turnId: z.string(), item: z.object({ type: z.literal('agentMessage'), id: z.string() }) });
+const agentDelta = z.object({ threadId: z.string(), turnId: z.string(), itemId: z.string(), delta: z.string() });
+const inlineImage = z.strictObject({type:z.literal('image'),url:z.string(),detail:z.literal('original')});
+const nativeInput = z.union([
+  z.tuple([z.object({type:z.literal('text'),text:z.string()})]),
+  z.tuple([z.strictObject({type:z.literal('text'),text:z.string(),text_elements:z.array(z.never()).length(0).optional()}),inlineImage]),
+]);
+function matchesImageInput(content:unknown, record:CardTurn | undefined, textHash:string) {
+  const input = nativeInput.safeParse(content);
+  if (!input.success || digest(Buffer.from(input.data[0].text)) !== textHash) return false;
+  const image = input.data[1];
+  if (!image || !record?.imageGrant) return !image && !record?.imageGrant;
+  const prefix = 'data:image/png;base64,';
+  if (!image.url.startsWith(prefix)) return false;
+  const encoded = image.url.slice(prefix.length), bytes = Buffer.from(encoded,'base64');
+  return bytes.toString('base64') === encoded && digest(bytes) === record.imageGrant.sha256;
+}
+const completedTextItem = z.object({ threadId: z.string(), turnId: z.string(),
+  item: z.discriminatedUnion('type', [
+    z.object({ type: z.literal('agentMessage'), id: z.string(), text: z.string(), phase }),
+    z.object({ type: z.literal('userMessage'), id: z.string(),
+      content: nativeInput }),
+  ]) });
+const emptyArray = z.array(z.never()).length(0).optional();
+const textPart = z.strictObject({ type: z.literal('text'), text: z.string(), text_elements: emptyArray });
+const eventPayload = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('task_started'), ...lifecycleTiming, trace_id: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+    turn_attribution: z.strictObject({ turn_id: z.string(), root_turn_id: z.string().nullish(),
+      turn_trigger: z.null().optional(), parent_turn_id: z.null().optional(), initiating_agent_path: z.null().optional() }).optional(),
+    model_context_window: z.int().nullable().optional(), collaboration_mode_kind: z.enum(['default', 'plan']).optional() }),
+  z.strictObject({ type: z.literal('task_complete'), ...finishTiming,
+    last_agent_message: z.string().nullable(), error: z.strictObject({ message: z.string(), codex_error_info: nativeErrorCode.nullish() }).optional() }),
+  z.strictObject({ type: z.literal('turn_aborted'), ...finishTiming, reason: z.literal('interrupted') }),
+  z.strictObject({ type: z.literal('user_message'), client_id: z.string().optional(), message: z.string(),
+    images:z.tuple([z.string()]).optional(), image_details:z.tuple([z.literal('original')]).optional(),
+    image_order:z.tuple([z.literal('inline')]).optional(), audio:emptyArray, local_images: emptyArray, local_audio: emptyArray, text_elements: emptyArray }),
+  z.strictObject({ type: z.literal('agent_message'), message: z.string(), phase, memory_citation: z.null().optional() }),
+  z.strictObject({ type: z.literal('item_completed'), thread_id: z.string(), turn_id: z.string(),
+    content_token_count: z.int().nonnegative().optional(), started_at_ms: z.int().optional(), completed_at_ms: z.int(),
+    item: z.discriminatedUnion('type', [
+      z.strictObject({ type: z.literal('UserMessage'), id: z.string(), client_id: z.string().optional(), content: z.union([z.tuple([textPart]),z.tuple([textPart,z.strictObject({type:z.literal('image'),image_url:z.string(),detail:z.literal('original')})])]) }),
+      z.strictObject({ type: z.literal('AgentMessage'), id: z.string(), phase,
+        content: z.array(z.strictObject({ type: z.literal('Text'), text: z.string() })).min(1) }),
+    ]) }),
+]);
+// A project may own a CLI thread before it has ever sent a turn through Forkwise.
+// Attest only the excerpt's completed native item. This grants no permission to resume inference.
+function recordedAnswer(bytes:Buffer, threadId:string, ref:AnswerReference) {
+  let position = 0, foundItem = false;
+  while (position < bytes.length) {
+    const end = bytes.indexOf(10,position);
+    if (end < 0) return false;
+    let row;
+    try { row = rolloutEnvelope.safeParse(JSON.parse(bytes.toString('utf8',position,end))).data; }
+    catch { return false; }
+    if (!row) return false;
+    if (!position && (row.type !== 'session_meta' || !z.object({id:z.literal(threadId)}).safeParse(row.payload).success)) return false;
+    position = end+1;
+    if (row.type === 'response_item' && row.metadata !== undefined) {
+      const item = verifiedTextPayload(row,ref.turnId);
+      if (item?.role === 'assistant' && item.id === ref.messageId && (!item.phase || item.phase === 'final_answer'))
+        foundItem = hashText(item.content.map(part=>part.text).join('')) === ref.answerHash;
+    }
+    if (row.type !== 'event_msg') continue;
+    const event = eventPayload.safeParse(row.payload).data;
+    if (event?.type === 'item_completed' && event.thread_id === threadId && event.turn_id === ref.turnId &&
+        event.item.type === 'AgentMessage' && event.item.id === ref.messageId && (!event.item.phase || event.item.phase === 'final_answer'))
+      foundItem = hashText(event.item.content.map(part=>part.text).join('')) === ref.answerHash;
+    if (event?.type === 'task_complete' && event.turn_id === ref.turnId)
+      return foundItem && !event.error && (event.last_agent_message === null || hashText(event.last_agent_message) === ref.answerHash);
+  }
+  return false;
+}
+
+const ordinal = z.int().nonnegative().optional();
+const rolloutLine = { timestamp: z.iso.datetime(), ordinal };
+const sessionHeader = z.strictObject({ ...rolloutLine, type: z.literal('session_meta'), payload: z.strictObject({
+  id: z.uuid(), session_id: z.uuid(), timestamp: z.iso.datetime(), cwd: z.string(), source: z.enum(['vscode', 'cli', 'mcp']),
+  originator: z.string(), cli_version: z.string(), model_provider: z.string(),
+  account_scoped: z.literal(true).optional(), creator_user_id: z.string().optional(), creator_account_id: z.string().optional(),
+  runtime_workspace_roots: z.array(z.string()).optional(), thread_source: z.literal('user').optional(),
+  history_mode: z.enum(['legacy', 'paginated']), memory_mode: z.literal('disabled').optional(),
+  multi_agent_version: z.literal('disabled').optional(), context_window: z.strictObject({ window_id: z.uuid() }).optional(),
+  base_instructions: z.strictObject({ text: z.string(), provenance: z.strictObject({
+    type: z.literal('model'), model: chatModelName,
+  }) }),
+}) });
+function parseVerifiedRolloutLine(line: Buffer): unknown {
+  let raw: {
+    type?: unknown;
+    payload?: { type?: unknown; rate_limits?: { primary?: unknown; secondary?: unknown } };
+  } | null;
+  try { raw = JSON.parse(line.toString('utf8')); } catch { throw blockedHistory(); }
+  // The compact native encoding also rules out duplicate keys hiding content.
+  const windows = raw?.type === 'event_msg' && raw.payload?.type === 'token_count' ? raw.payload.rate_limits : undefined;
+  // The supported Node versions expose rawJSON, which is newer than the ES2023 type library.
+  const json = JSON as typeof JSON & { rawJSON(source: string): object };
+  const encodePercent = windows && function (this: unknown, key: string, value: unknown) {
+    if (key !== 'used_percent' || (this !== windows.primary && this !== windows.secondary) ||
+        typeof value !== 'number' || !Number.isFinite(value)) return value;
+    // Codex 0.172.0's Serde f64 formatter uses fixed notation at decimal
+    // exponents -5 through 15 and includes .0 for integers in that range.
+    const magnitude = Math.abs(value);
+    if (magnitude >= 1e16 || (magnitude > 0 && magnitude < 1e-5)) return json.rawJSON(value.toExponential());
+    if (Object.is(value, -0)) return json.rawJSON('-0.0');
+    return Number.isInteger(value) ? json.rawJSON(`${value}.0`) : value;
+  };
+  const expected = JSON.stringify(raw, encodePercent ?? undefined);
+  if (!line.equals(Buffer.from(expected))) throw blockedHistory();
+  return raw;
+}
+
+function createdRecordingStart(thread: NativeThread, created: CreatedRecording, bytes: Buffer) {
+  if (thread.path !== created.path) throw blockedHistory();
+  const end = bytes.indexOf(10);
+  if (end < 0) return;
+  const header = sessionHeader.safeParse(parseVerifiedRolloutLine(bytes.subarray(0, end)));
+  if (!header.success) return;
+  const { payload, ordinal } = header.data;
+  const instructions = payload.base_instructions.text;
+  if (payload.base_instructions.provenance.model !== created.model || payload.id !== thread.id || payload.session_id !== thread.id || payload.cwd !== created.cwd ||
+      payload.source !== created.source || payload.model_provider !== created.modelProvider ||
+      payload.originator !== created.originator || payload.cli_version !== created.cliVersion || payload.history_mode !== created.historyMode ||
+      (ordinal !== (payload.history_mode === 'paginated' ? 0 : undefined)) ||
+      payload.runtime_workspace_roots?.some(root => root !== created.cwd) ||
+      (instructions && (created.cliVersion !== '0.172.0' || !bundledInstructions[created.model].includes(digest(Buffer.from(instructions))))))
+    throw blockedHistory();
+  // The controlled thread/start identifies the new root and its file. Read only
+  // that creation record while its native writer is still active.
+  const prefix = bytes.subarray(0, end + 1);
+  return { size: prefix.length, checkpoint: digest(prefix), baseInstructions: instructions };
+}
+
+// Completion timing is not proof of tool provenance. In particular a
+// code-mode script can contain more than the nested command shown for approval.
+function needsContentVerification(bytes: Buffer, active: RunningChat) {
+  const added = bytes.subarray(active.recordingStart?.size ?? 0).toString('utf8');
+  for (const line of added.split('\n')) {
+    if (!line.trim()) continue;
+    let value: {type?:string;payload?:{type?:string;role?:string;content?:{type?:string}[];images?:unknown[];
+      local_images?:unknown[];item?:{type?:string;content?:{type?:string}[]}}};
+    try { value = JSON.parse(line); } catch { return true; }
+    const payload=value?.payload;
+    if (value?.type === 'response_item' && payload?.role === 'user' &&
+        payload.content?.some(part=>part.type !== 'input_text')) return true;
+    if (value?.type === 'event_msg' && (payload?.images?.length || payload?.local_images?.length ||
+        payload?.item?.type === 'UserMessage' && payload.item.content?.some(part=>part.type !== 'text'))) return true;
+    if (value?.type === 'retained_context' || (value?.type === 'response_item' &&
+        /(?:_call|_call_output)$/.test(value.payload?.type ?? ''))) return true;
+  }
+  return false;
+}
+
+function retriedTurnCheckpoint(thread: NativeThread, turn: NonNullable<RunningChat['completedTurn']>,
+  active: RunningChat, bytes: Buffer, clientUserMessageId?: string) {
+  const previous = active.recordingStart;
+  if (!previous || bytes.length <= previous.size || bytes.at(-1) !== 10 ||
+      (previous.size > 0 && bytes[previous.size - 1] !== 10) || digest(bytes.subarray(0, previous.size)) !== previous.checkpoint)
+    throw blockedHistory();
+  const answers = [...active.agentMessages.values()];
+  const seenInput = new Set<string>();
+  const answerOffsets = new Map<string, number>();
+  const inputMatches = (format: string, text: string, clientId?: string) => {
+    if (seenInput.has(format) || text !== active.question?.text || (clientId !== undefined && clientId !== clientUserMessageId))
+      throw blockedHistory();
+    seenInput.add(format);
+  };
+  const answerMatches = (format: string, text: string, phase: AgentMessage['phase'], itemId?: string) => {
+    const offset = answerOffsets.get(format) ?? 0;
+    const expected = answers[offset];
+    if (!expected || expected.text !== text || (expected.phase ?? null) !== (phase ?? null) ||
+        (itemId !== undefined && itemId !== expected.id)) throw blockedHistory();
+    answerOffsets.set(format, offset + 1);
+  };
+  let lastOrdinal: number | undefined;
+  if (previous.size > 0) {
+    const lastLine = bytes.toString('utf8', bytes.lastIndexOf(10, previous.size - 2) + 1, previous.size - 1);
+    try { lastOrdinal = z.object({ ordinal }).parse(JSON.parse(lastLine)).ordinal; } catch { throw blockedHistory(); }
+  }
+  // A resumed writer can repeat settings before task_started. The first-turn
+  // bootstrap is only eligible after the controlled creation header was verified.
+  const firstTurn = active.previousTurnIds.length === 0;
+  let baseInstructions = previous.baseInstructions;
+  if (!firstTurn && active.openSettings) {
+    // The full prefix hash matched above. Read its original profile to verify
+    // settings repeated on resume, including the built-in personality override.
+    const end = bytes.indexOf(10);
+    if (end >= 0 && end < previous.size) {
+      const header = sessionHeader.safeParse(parseVerifiedRolloutLine(bytes.subarray(0, end)));
+      if (header.success && header.data.payload.id === thread.id) baseInstructions = header.data.payload.base_instructions.text;
+    }
+  }
+  const verifyContext = createRolloutContextVerifier(
+    !firstTurn || (active.createdRecording && previous.size > 0) ? active.openSettings : undefined,
+    thread.id, turn.id, active.effort, firstTurn, baseInstructions, active.plan,
+    active.cardContext ? 'enabled' : active.previousCardTools ? 'removed' : undefined,active.priorToolSources);
+  const responseUsage = new Map<string, TurnUsage['last']>();
+  const verifyCards = verifyCardToolRecords(thread.id, turn.id, active.cardToolReceipts ?? [], active.priorToolSources);
+  const verifyQuestion = verifyQuestionRecords(turn.id, active.controls?.answeredQuestions ?? []);
+  let started = false;
+  let sawMessage = false;
+  let repeatResumeSettings:RolloutRecord | undefined;
+  let position = previous.size;
+  while (position < bytes.length) {
+    const first = position === previous.size;
+    const end = bytes.indexOf(10, position);
+    const parsed = rolloutEnvelope.safeParse(parseVerifiedRolloutLine(bytes.subarray(position, end)));
+    if (!parsed.success) throw blockedHistory();
+    const line = parsed.data;
+    position = end + 1;
+    const currentOrdinal = line.ordinal;
+    if (lastOrdinal !== undefined ? currentOrdinal !== lastOrdinal + 1
+      : currentOrdinal !== undefined && (previous.size > 0 || !first || currentOrdinal !== 0)) throw blockedHistory();
+    lastOrdinal = currentOrdinal;
+    const last = position === bytes.length;
+    const resumePreamble = first && !firstTurn && line.type === 'event_msg';
+    // A scoped native resume can emit its exact verified settings twice before task_started.
+    // Consume only the immediately adjacent second copy. Ordinals are checked above.
+    if (repeatResumeSettings !== undefined) {
+      const prior = repeatResumeSettings;
+      repeatResumeSettings = undefined;
+      if (!last && !started && repeatsScopedPreamble(prior,line)) continue;
+    }
+    if (!last && !sawMessage && (started || resumePreamble) && verifyContext(line)) {
+      if (resumePreamble && active.openSettings?.scope) repeatResumeSettings = line;
+      continue;
+    }
+    if (!verifyContext.complete()) throw blockedHistory();
+    if (!last && started && sawMessage && verifyCards(line)) continue;
+    if (!last && started && sawMessage && verifyQuestion(line)) continue;
+    if (!last && started && sawMessage && isTurnUsageRecord(line, thread.id, turn.id, active.usageUpdates, responseUsage)) continue;
+    // An early interrupt can leave only the marker and abort event after the turn starts.
+    if (!last && started && turn.status === 'interrupted' && bytes.indexOf(10, position) === bytes.length - 1 &&
+        isNativeTurnAbortMarker(line, turn.id)) continue;
+    const payload = line.type === 'response_item' ? verifiedTextPayload(line, turn.id, active.priorToolSources,active.cardContext?.image?.url)
+      : line.type === 'event_msg' && line.metadata === undefined ? eventPayload.safeParse(line.payload).data : undefined;
+    if (!payload) throw blockedHistory();
+    if (('turn_id' in payload && payload.turn_id !== turn.id) ||
+        ('root_turn_id' in payload && payload.root_turn_id !== undefined && payload.root_turn_id !== turn.id)) throw blockedHistory();
+    if (last) {
+      if (payload.type === 'turn_aborted' && turn.status === 'interrupted') continue;
+      if (payload.type === 'task_complete' && turn.status === (payload.error ? 'failed' : 'completed') &&
+          payload.error?.message === turn.error?.message &&
+          isDeepStrictEqual(payload.error?.codex_error_info ?? null, turn.error?.codexErrorInfo ?? null) &&
+          (payload.last_agent_message === null || payload.last_agent_message === answers.at(-1)?.text)) continue;
+      throw blockedHistory();
+    }
+    if (payload.type !== 'task_started') sawMessage = true;
+    switch (payload.type) {
+      case 'task_started': {
+        const attribution = payload.turn_attribution;
+        if ((payload.collaboration_mode_kind !== undefined && payload.collaboration_mode_kind !== (active.plan ? 'plan' : 'default')) ||
+            started || sawMessage || (attribution && (attribution.turn_id !== turn.id ||
+            (attribution.root_turn_id != null && attribution.root_turn_id !== turn.id)))) throw blockedHistory();
+        started = true;
+        break;
+      }
+      case 'message':
+        if (payload.role === 'user') inputMatches('response_item', payload.content[0].text);
+        else answerMatches('response_item', payload.content.map(part => part.text).join(''), payload.phase, payload.id);
+        break;
+      case 'user_message': {
+        const image = active.cardContext?.image?.url;
+        if (payload.images?.[0] !== image || !!payload.image_order !== !!image || !!payload.image_details !== !!image) throw blockedHistory();
+        inputMatches('event_msg', payload.message, payload.client_id);
+        break;
+      }
+      case 'agent_message': answerMatches('event_msg', payload.message, payload.phase); break;
+      case 'item_completed':
+        if (payload.thread_id !== thread.id) throw blockedHistory();
+        if (payload.item.type === 'UserMessage') {
+          if (payload.item.id !== active.userMessageId || payload.item.content[1]?.image_url !== active.cardContext?.image?.url) throw blockedHistory();
+          inputMatches('item_completed', payload.item.content[0].text, payload.item.client_id);
+        } else {
+          answerMatches('item_completed', payload.item.content.map(part => part.text).join(''), payload.item.phase, payload.item.id);
+        }
+        break;
+      default: throw blockedHistory();
+    }
+  }
+  if (active.cardContext?.image && (!seenInput.has('response_item') || !(seenInput.has('event_msg') || seenInput.has('item_completed')) ||
+      !thread.turns.find(t=>t.id === turn.id)?.items.some(item=>item.type === 'userMessage' && item.id === active.userMessageId &&
+        matchesImageInput(item.content,active.cardContext!.record,active.cardContext!.record.inputHash)))) throw blockedHistory();
+  if (!verifyQuestion.complete() || !verifyCards.complete()) throw blockedHistory();
+  return digest(bytes);
+}
+
+// Codex 0.172 can flush an unchanged settings event when a resumed TUI is
+// merely closed. Permit one byte-identical repeat apart from its timestamp,
+// only on our own resume, and only after proving the full preceding file.
+function repeatsVerifiedSettings(bytes: Buffer, checkpoint: string, threadId: string, expected: ChatModel, open?: RolloutOpenSettings) {
+  if (bytes.at(-1) !== 10) return false;
+  const start = bytes.lastIndexOf(10, bytes.length - 2) + 1;
+  const prefix = bytes.subarray(0, start);
+  if (!start || digest(prefix) !== checkpoint) return false;
+  if (open?.scope) {
+    const row = rolloutEnvelope.safeParse(parseVerifiedRolloutLine(bytes.subarray(start, -1)));
+    if (!row.success || row.data.type !== 'event_msg') return false;
+    const lastBegin = prefix.lastIndexOf(10, prefix.length - 2) + 1;
+    const last = z.object({ ordinal }).safeParse(parseVerifiedRolloutLine(prefix.subarray(lastBegin, -1)));
+    const firstEnd = prefix.indexOf(10);
+    if (!last.success || firstEnd < 0 || row.data.ordinal !== (last.data.ordinal === undefined ? undefined : last.data.ordinal + 1)) return false;
+    const head = sessionHeader.safeParse(parseVerifiedRolloutLine(prefix.subarray(0, firstEnd)));
+    if (!head.success || head.data.payload.id !== threadId || open.model !== expected) return false;
+    // A new native process has a new read-only helper directory. Match the
+    // entire settings event to that connection, after authenticating the prefix.
+    return createRolloutContextVerifier(open, threadId, '', undefined, false, head.data.payload.base_instructions.text, false)(row.data);
+  }
+  const header = /^\{"timestamp":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z",/;
+  const setting = '"type":"event_msg","payload":{"type":"thread_settings_applied",';
+  const added = bytes.toString('utf8', start, bytes.length - 1);
+  const body = added.replace(header, '');
+  if (body === added || !body.startsWith(setting)) return false;
+  const previous = prefix.toString('utf8').split('\n').findLast(line =>
+    header.test(line) && line.replace(header, '').startsWith(setting));
+  if (previous?.replace(header, '') !== body || !bytes.subarray(start, -1).equals(Buffer.from(added))) return false;
+  try {
+    const event = JSON.parse(added);
+    return event.payload.thread_id === threadId && event.payload.thread_settings?.model === expected;
+  } catch { return false; }
+}
+
+// Native clients can hydrate history through the resume response or later pages.
+function terminalHistory(result: unknown, method: string, rejectedId?: string) {
+  if (!rejectedId) return result;
+  if (method === 'thread/turns/list' || method === 'thread/items/list') {
+    const page = z.object({ data: z.array(z.object({
+      id: z.string().optional(), turnId: z.string().optional(),
+    }).passthrough()) }).passthrough().parse(result);
+    return { ...page, data: page.data.filter(entry =>
+      method === 'thread/turns/list' ? entry.id && entry.id !== rejectedId : entry.turnId && entry.turnId !== rejectedId) };
+  }
+  const response = z.object({ thread: z.object({
+    turns: z.array(z.object({ id: z.string() }).passthrough()),
+  }).passthrough() }).passthrough().parse(result);
+  // Our resume request always requests inline turns, without an initial page.
+  return { ...response, initialTurnsPage: null, thread: { ...response.thread, preview: '',
+    turns: response.thread.turns.filter(turn => turn.id !== rejectedId) } };
+}
+
+function terminalQuote(value: string) {
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
+interface ProjectChatHost {
+  allowSyntheticCard?: CardPermission;
+  allowSyntheticHandoff?: HandoffPermission;
+  allowSyntheticPdf?: PdfPermission;
+  allowSyntheticSelection?:SelectionPermission;
+  allowSyntheticImage?:ImagePermission;
+  protectedProjectRoots?: () => string[];
+  projectDirectory(projectId: string): ProjectDirectory | null;
+  // Only an independently isolated synthetic host can supply this capability.
+  allowSyntheticTools?: (cwd: string, model: ChatModel) => boolean;
+  allowSyntheticHistory?: (sample: { threadId: string; cwd: string; model: ChatModel; sha256: string }) => boolean;
+  allowSyntheticDirectory?: (directory: ProjectDirectory) => boolean;
+  openAIChat?: OpenAIChatProvider;
+}
+
+export class AgentChat {
+  private readonly chats: SavedChat[];
+  private readonly savedCardFiles = new Map<string, string>();
+  private readonly pendingObjects = new Map<string,CanvasChip[]>();
+  private readonly attemptedObjects = new WeakMap<CardTurn,CanvasChip[]>();
+  private readonly attemptedCards = new WeakMap<CardTurn, z.infer<typeof cardChip>[]>();
+  private readonly pendingCards = new Map<string, z.infer<typeof cardChip>[]>();
+  private readonly running = new Map<string, RunningChat>();
+  private readonly qualifiedOffers = new Map<string, { questionHash: string; expires: number;
+    choices: Map<string, Pick<QualifiedParagraph, 'source' | 'sha256'>> }>();
+  private readonly qualifiedRunning = new Map<string, { controller: AbortController; done: Promise<void>; turnId?: string }>();
+  private readonly errors = new Map<string, string>();
+  private readonly unsavedRejectionWarnings = new Map<string, string>();
+  private readonly processes = new Set<CodexConnection>();
+  private readonly terminals = new Map<string, TerminalLease>();
+  private readonly file: string;
+  private readonly cwd: string;
+  private closing = false;
+
+  constructor(directory: string, private readonly version: string, private readonly host?: ProjectChatHost) {
+    this.file = join(directory, 'conversations.json');
+    this.cwd = privateDirectory(join(directory, 'no-project'));
+    try {
+      this.chats = z.array(savedChat).parse(JSON.parse(readPrivateFile(this.file, size => size <= 1024 * 1024).toString('utf8')));
+      requireThat((lstatSync(this.file).mode & 0o077) === 0, 'CODEX_STORAGE_UNAVAILABLE', '对话索引必须是私有文件。', 503);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      this.chats = [];
+    }
+  }
+
+  private writeJson(path: string, json: string) {
+    const next = join(dirname(this.file), `conversations-${randomUUID()}.tmp`);
+    const fd = openSync(next,'wx',0o600);
+    try {
+      try { writeFileSync(fd,json); } finally { closeSync(fd); }
+      renameSync(next,path);
+    } catch (error) { unlinkSync(next); throw error; }
+  }
+
+  private saveCardHistory(chat: SavedChat) {
+    const json = JSON.stringify({ handoff:chat.handoff, cardTurns: chat.cardTurns, cardDispatches: chat.cardDispatches, pinnedCards: chat.pinnedCards, pinnedPdfs: chat.pinnedPdfs, pinnedObjects:chat.pinnedObjects });
+    requireThat(Buffer.byteLength(json) <= 64 * 1024 * 1024, 'CODEX_STORAGE_UNAVAILABLE', '本段对话的来源记录已满，请新建对话。', 409);
+    const hash = digest(Buffer.from(json));
+    if (this.savedCardFiles.get(chat.id) !== hash) {
+      this.writeJson(join(dirname(this.file), `card-context-${chat.id}.json`), json);
+      this.savedCardFiles.set(chat.id, hash);
+    }
+    chat.hasCardHistory = true;
+  }
+
+  private save() {
+    const index = this.chats.map(({ handoff, cardTurns, cardDispatches, pinnedCards, pinnedPdfs, pinnedObjects, ...entry }) => entry);
+    this.writeJson(this.file, JSON.stringify(index));
+    this.unsavedRejectionWarnings.clear();
+  }
+
+  private saveModelRejection(chat: SavedChat, turnId: string, previousTurnId: string | null, status?: string) {
+    chat.rejectedExpectedModel = this.running.get(chat.id)?.expectedModel ?? codexChatModel;
+    chat.rejectedModelTurnId = turnId;
+    chat.rejectedModelTurnStatus = status;
+    chat.rejectedAfterTurnId = previousTurnId;
+    delete chat.verifiedContinuationTurnId;
+    delete chat.legacyContinuationCheckpoint;
+    delete chat.legacyContinuationTurnId;
+    try { this.save(); } catch {
+      this.unsavedRejectionWarnings.set(chat.id, '拒绝回合的记录未保存。重启后可能重新显示本轮内容或丢失最新状态。');
+    }
+  }
+
+  private matchLegacyContinuation(chat: SavedChat, thread: NativeThread, checkpoint: string) {
+    if (!chat.rejectedModelTurnId || checkpoint !== chat.legacyContinuationCheckpoint) return false;
+    const predecessor = thread.turns.findIndex(turn => turn.id === chat.rejectedAfterTurnId);
+    const completed = (turn: Turn) => turn.status === 'completed' && turn.id !== chat.rejectedModelTurnId;
+    // Prefer the first continuation after a known boundary. With only the old
+    // flag, earlier completed turns could predate the rejection.
+    const continuation = chat.rejectedAfterTurnId === null || predecessor >= 0
+      ? thread.turns.slice(predecessor + 1).find(completed)
+      : thread.turns.findLast(completed);
+    if (continuation) {
+      // A coexisting turn ID can attest to a different recording.
+      if (chat.verifiedContinuationTurnId) chat.legacyContinuationTurnId = continuation.id;
+      else chat.verifiedContinuationTurnId = continuation.id;
+      delete chat.legacyContinuationCheckpoint;
+      this.unsavedRejectionWarnings.set(chat.id, '续聊状态未保存。重启后可能重新显示拒绝提示。');
+    }
+    return true;
+  }
+
+  private find(id: string, projectId?: string) {
+    const chat = this.chats.find(candidate => !candidate.removed && candidate.id === id && candidate.projectId === projectId);
+    requireThat(chat, 'CODEX_CONVERSATION_NOT_FOUND', '找不到这段见岔对话。', 404);
+    if (chat.hasCardHistory && !this.savedCardFiles.has(chat.id)) {
+      const path = join(dirname(this.file), `card-context-${chat.id}.json`);
+      const bytes = readPrivateFile(path, size => size <= 64 * 1024 * 1024);
+      requireThat((lstatSync(path).mode & 0o077) === 0, 'CODEX_STORAGE_UNAVAILABLE', '对话来源记录必须是私有文件。', 503);
+      const record = z.object({ handoff:savedHandoff.optional(), pinnedObjects:z.array(canvasChip).max(128).optional(), pinnedPdfs:z.array(pdfChip).max(128).optional(), pinnedCards: z.array(cardChip).max(128).optional(), cardTurns: z.record(z.string(), cardTurn).optional(), cardDispatches: savedDispatches.optional() }).parse(JSON.parse(bytes.toString('utf8')));
+      Object.assign(chat, record);
+      this.savedCardFiles.set(chat.id, digest(bytes));
+    }
+    return chat;
+  }
+
+  private boundInferenceDirectory(chat: SavedChat): ProjectDirectory {
+    if (!chat.projectId && !chat.external) return { path: this.cwd, identity: '' };
+    const bound = chat.projectId ? this.host?.projectDirectory(chat.projectId)
+      : chat.nativeCwd && inspectProjectDirectory(chat.nativeCwd);
+    requireThat(bound, 'PROJECT_DIRECTORY_REQUIRED', '此项目尚未绑定工作目录。', 409);
+    const actual = inspectProjectDirectory(bound.path);
+    requireThat(actual.identity === bound.identity && actual.path === bound.path &&
+      (chat.projectId || !chat.external || actual.identity === chat.directoryIdentity),
+      'PROJECT_DIRECTORY_UNAVAILABLE', '找不到工作目录，请重新选择文件夹。', 409);
+    return actual;
+  }
+
+  private inferenceDirectory(chat: SavedChat): ProjectDirectory {
+    const actual = this.boundInferenceDirectory(chat);
+    if (!chat.projectId && !chat.external) return actual;
+    requireThat(this.host?.allowSyntheticDirectory?.(actual), 'CODEX_PROJECT_CONTEXT_BLOCKED',
+      '项目工作目录可能包含材料。完成外传资格核验前，暂时无法从该目录启动或恢复 Codex。', 403);
+    return actual;
+  }
+
+  private requireCurrentDirectory(chat: SavedChat, expected: ProjectDirectory) {
+    const current = this.inferenceDirectory(chat);
+    requireThat(current.path === expected.path && current.identity === expected.identity,
+      'PROJECT_DIRECTORY_CHANGED', '工作目录已更换，请重新发起本轮或终端接续。', 409);
+  }
+
+  private async inferenceConnection(chat: SavedChat, directory: ProjectDirectory, model: ChatModel, onEvent?: TerminalNotify, onClose?: () => void, cardTools?: CardToolAccess) {
+    const cwd = directory.path;
+    let connection = this.connect(undefined, undefined, cwd, undefined, undefined, cardTools);
+    try {
+      await connection.initialize(this.version);
+      if (this.host?.protectedProjectRoots && !this.host.allowSyntheticTools?.(cwd, model)) {
+        const dataRoot = realpathSync(dirname(dirname(this.file)));
+        const projects = this.host.protectedProjectRoots().filter(root => root !== cwd || cwd === this.cwd);
+        const readConfig = () => connection.call('config/read', { cwd, includeLayers: false });
+        const config = await readConfig().catch(() => null);
+        const protectedPaths = [dataRoot, ...projects];
+        const profile = restrictedProjectProfile(config, protectedPaths);
+        if (profile) {
+          connection.requiredProfile = profile.id;
+          connection.deniedRoots = profile.denied;
+        } else {
+          // Probe the installed permissions before deriving anything. An empty
+          // ephemeral thread has no input, creates no recording and sends no turn.
+          this.requireCurrentDirectory(chat, directory);
+          const stock = !chat.threadId || chat.derivedReadOnly
+            ? await connection.call('thread/start', { cwd, model, ephemeral: true }).catch(() => null) : null;
+          const stockReadOnly = z.object({ cwd: z.literal(cwd), model: z.literal(model), runtimeWorkspaceRoots: z.tuple([z.literal(cwd)]),
+            approvalPolicy: z.literal('on-request'), approvalsReviewer: z.literal('user'),
+            sandbox: z.strictObject({ type: z.literal('readOnly'), networkAccess: z.literal(false) }),
+            activePermissionProfile: z.strictObject({ id: z.literal(':read-only'), extends: z.null() }) }).safeParse(stock);
+          await connection.close();
+          if (stockReadOnly.success) {
+            const derived = 'forkwise-private-chat';
+            const denied = new Set([...protectedPaths, '/Users', '/Volumes', '/private/tmp', '/private/var/folders']);
+            const entries = ['":minimal" = "read"', '":workspace_roots" = "read"',
+              ...[...denied].map(path => JSON.stringify(path) + ' = "deny"')];
+            const args = ['-c', `permissions.${derived}={ filesystem = { ${entries.join(', ')} } }`, '-c', `default_permissions=${JSON.stringify(derived)}`];
+            connection = this.connect(undefined, undefined, cwd, undefined, args, cardTools);
+            await connection.initialize(this.version);
+            const effective = restrictedProjectProfile(await readConfig(), protectedPaths, derived);
+            requireThat(effective?.id === derived,
+              'CODEX_PROJECT_CONTEXT_BLOCKED', '无法核验本轮派生的只读权限。', 403);
+            connection.requiredProfile = derived;
+            connection.derivedProfile = derived;
+            connection.deniedRoots = effective.denied;
+          } else {
+            connection = this.connect(undefined, undefined, cwd, projectReadBarrier(dataRoot, cwd, projects), undefined, cardTools);
+            await connection.initialize(this.version);
+          }
+        }
+      }
+      connection.observe(onEvent ?? (() => {}), onClose ?? (() => {}));
+      return connection;
+    } catch (error) {
+      await connection.close();
+      throw error;
+    }
+  }
+
+  private summary({ id, threadId, model, projectId, nativeCwd, lastExecutionCwd, external, qualifiedOpenAI }: SavedChat) {
+    return { id, threadId, model, ...(projectId ? { projectId } : {}), ...(external ? { external } : {}),
+      ...(qualifiedOpenAI ? { qualifiedOpenAI } : {}),
+      ...(projectId || external ? { nativeCwd: lastExecutionCwd ?? nativeCwd } : {}) };
+  }
+
+  private detail(chat: SavedChat, messages: Message[], busy: boolean, model = chat.model, rejection?: string) {
+    let resumeCommand: string | undefined;
+    if (chat.threadId && !busy && !chat.projectId) {
+      const environment = codexStorageEnvironment.flatMap(name => {
+        const value = process.env[name];
+        return value ? [`${name}=${terminalQuote(value)}`] : [];
+      });
+      resumeCommand = [...environment, 'codex', '--no-daemon', ...codexModelArgs, 'resume', '--model', chatModelName.safeParse(chat.model).data ?? codexChatModel, '-C',
+        terminalQuote(chat.nativeCwd ?? this.cwd), terminalQuote(chat.threadId)].join(' ');
+    }
+    let error = rejection ?? this.errors.get(chat.id);
+    const warning = this.unsavedRejectionWarnings.get(chat.id);
+    if (warning) error = (error ?? '') + warning;
+    return { ...this.summary(chat), ...(chat.handoff ? {handoff:{sourceProjectId:chat.handoff.sourceProjectId,text:chat.handoff.text,grants:chat.handoff.grants}} : {}), ...(chat.projectId ? { pendingCards: this.pendingCards.get(chat.id) ?? [], pendingObjects:this.pendingObjects.get(chat.id) ?? [] } : {}), model, messages, busy, resumeCommand, error };
+  }
+
+  private runningDetail(chat: SavedChat, active: RunningChat) {
+    const messages = active.question && !active.rejectedModelTurnId ? [...active.messages, displayCardContext(active.question, active.cardContext?.record)] : active.messages;
+    const rejection = active.rejectedModelTurnId
+      ? rejectedModelMessage(active.rejectedModelTurnId === chat.rejectedModelTurnId ? chat.rejectedModelTurnStatus : undefined, active.expectedModel)
+      : undefined;
+    const characters = !active.completedTurn && !rejection ? active.streaming?.receivedCharacters : 0;
+    return { ...this.detail(chat, messages, true, chat.model, rejection), ...active.controls?.detail(),
+      ...(characters ? { receivedCharacters: characters } : {}) };
+  }
+
+  list(projectId?: string) {
+    return this.chats.filter(chat => !chat.removed && chat.projectId === projectId).map(chat => {
+      const pendingApproval = this.running.get(chat.id)?.controls?.hasPendingApproval();
+      return { ...this.summary(chat), ...(pendingApproval ? { pendingApproval: true } : {}) };
+    });
+  }
+
+  create(projectId?: string) {
+    if (projectId) requireThat(this.host?.projectDirectory(projectId), 'PROJECT_DIRECTORY_REQUIRED', '此项目尚未绑定工作目录。', 409);
+    const chat = { ...(projectId ? { projectId } : {}), id: randomUUID(), threadId: null, model: null, checkpoint: null };
+    this.chats.unshift(chat);
+    try { this.save(); } catch (error) { this.chats.shift(); throw error; }
+    return this.summary(chat);
+  }
+
+  get qualifiedOpenAIAvailable() { return !!this.host?.openAIChat; }
+
+  private requireQualifiedDraft(chat: SavedChat, reader: CardReader) {
+    const provider = this.host?.openAIChat;
+    requireThat(provider && !this.closing, 'CODEX_OPENAI_NOT_QUALIFIED', '本工作台尚未启用经核验的 OpenAI API 项目。', 403);
+    requireThat(!chat.qualifiedOpenAI && chat.projectId === reader.projectId && !chat.threadId && !chat.external &&
+      !chat.handoff && !this.running.has(chat.id) && !this.terminals.has(chat.id) && !this.qualifiedRunning.has(chat.id) &&
+      !chat.pinnedCards?.length && !chat.pinnedObjects?.length && !chat.pinnedPdfs?.length &&
+      !this.pendingCards.get(chat.id)?.length && !this.pendingObjects.get(chat.id)?.length,
+      'CODEX_OPENAI_FRESH_CHAT_REQUIRED', '请在当前项目新建空对话，并仅选择本轮要发送的一段正文。', 409);
+    reader.validate();
+    return provider;
+  }
+
+  qualifiedPreview(id: string, reader: CardReader, cardId: string, question: string) {
+    const chat = this.find(id, reader.projectId);
+    const provider = this.requireQualifiedDraft(chat, reader);
+    this.boundInferenceDirectory(chat);
+    const paragraphs = reader.paragraphs(cardId);
+    requireThat(paragraphs.length, 'CODEX_OPENAI_PARAGRAPH_REQUIRED', '选中的卡片没有可以单独发送的纯文字段落。', 409);
+    const choices = new Map<string, Pick<QualifiedParagraph, 'source' | 'sha256'>>();
+    const offered = paragraphs.map(({ source, text, sha256 }) => {
+      const grant = randomUUID();
+      choices.set(grant, { source, sha256 });
+      return { grant, text };
+    });
+    this.qualifiedOffers.set(id, { questionHash: hashText(question), expires: Date.now() + 10 * 60_000, choices });
+    return { ...provider.disclosure, card: paragraphs[0]!.source, paragraphs: offered };
+  }
+
+  private qualifiedDetail(chat: SavedChat) {
+    const active = this.qualifiedRunning.get(chat.id);
+    const busy = !!active;
+    let exchange: QualifiedExchange | undefined;
+    try {
+      const path = join(dirname(this.file), `openai-once-${chat.id}.json`);
+      const bytes = readPrivateFile(path, size => size <= 1024 * 1024);
+      requireThat((lstatSync(path).mode & 0o077) === 0, 'CODEX_STORAGE_UNAVAILABLE', '对话记录必须是私有文件。', 503);
+      exchange = qualifiedExchange.parse(JSON.parse(bytes.toString('utf8')));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    const messages: (Message & { attached?: z.infer<typeof cardChip>[]; sources?: z.infer<typeof qualifiedSource>[] })[] = [];
+    if (exchange) {
+      messages.push({ ...exchange.question, role: 'user', attached: [exchange.source] });
+      if (exchange.result) messages.push({ id: exchange.result.messageId, role: 'assistant', text: exchange.result.text,
+        ...(exchange.result.cited ? { sources: [exchange.source] } : {}) });
+    }
+    const result = exchange?.result;
+    return { ...this.detail(chat, messages, busy, chat.model, !busy && !result ? qualifiedUnverified : undefined), messages,
+      ...(active?.turnId ? { activeTurnId: active.turnId, interrupting: active.controller.signal.aborted } : {}),
+      ...(result ? { qualifiedReceipt: { ...result.receipt, turnId: result.turnId, cited: result.cited } } : {}),
+      ...(exchange?.attempt ? { qualifiedAttempt: exchange.attempt } : {}) };
+  }
+
+  sendQualified(id: string, reader: CardReader, question: string, grant: string) {
+    const chat = this.find(id, reader.projectId);
+    const provider = this.requireQualifiedDraft(chat, reader);
+    const offer = this.qualifiedOffers.get(id);
+    const choice = offer?.choices.get(grant);
+    requireThat(offer && choice && offer.expires > Date.now() && offer.questionHash === hashText(question),
+      'CODEX_OPENAI_GRANT_REQUIRED', '请重新核对并确认本轮要发送的问题和段落。', 403);
+    const directory = this.boundInferenceDirectory(chat);
+    const authorize = () => {
+      reader.validate();
+      const current = this.boundInferenceDirectory(chat);
+      requireThat(current.path === directory.path && current.identity === directory.identity,
+        'PROJECT_DIRECTORY_CHANGED', '工作目录已更换，请重新发起本轮。', 409);
+      const paragraph = reader.paragraphs(choice.source.cardId).find(({ source }) => source.blockId === choice.source.blockId &&
+        source.start === choice.source.start && source.end === choice.source.end);
+      requireThat(paragraph?.source.version === choice.source.version && paragraph.sha256 === choice.sha256,
+        'CODEX_OPENAI_GRANT_CHANGED', '选中的正文已变化，请重新核对要发送的段落。', 409);
+      return paragraph;
+    };
+    const paragraph = authorize();
+    const path = join(dirname(this.file), `openai-once-${id}.json`);
+    const exchange: QualifiedExchange = { question: { id: randomUUID(), text: question }, source: paragraph.source, sha256: paragraph.sha256,
+      authorizedAt: new Date().toISOString(), qualification: provider.qualification };
+    this.writeJson(path, JSON.stringify(exchange));
+    chat.qualifiedOpenAI = true;
+    try { this.save(); } catch (error) {
+      delete chat.qualifiedOpenAI;
+      unlinkSync(path);
+      throw error;
+    }
+    // Persist the one-turn lock before either a native thread or an outbound request exists.
+    this.qualifiedOffers.delete(id);
+    const controller = new AbortController();
+    const marker = `⟦引文:${randomUUID()}⟧`;
+    const done = provider.run({ cwd: directory.path, protectedPaths: [dirname(dirname(this.file)), ...(this.host?.protectedProjectRoots?.() ?? [])],
+      version: this.version, question, paragraph: paragraph.text, marker, signal: controller.signal, authorize,
+      started: threadId => {
+        requireThat(!this.chats.some(other => other.threadId === threadId), 'CODEX_THREAD_NOT_NEW', 'Codex 未返回独立的空会话，本轮未发送。', 503);
+        chat.threadId = threadId;
+        chat.nativeCwd = directory.path;
+        chat.model = codexChatModel;
+        this.save();
+      },
+      turnStarted: turnId => { this.qualifiedRunning.get(id)!.turnId = turnId; },
+      received: attempt => {
+        exchange.attempt = attempt;
+        this.writeJson(path, JSON.stringify(exchange));
+      },
+    }).then(({ text, ...result }) => {
+      const answer = text.replaceAll(marker, '').trim();
+      if (answer) this.writeJson(path, JSON.stringify({ ...exchange, result: { ...result, text: answer, cited: text.includes(marker) } }));
+    }).catch(() => {}).finally(() => { this.qualifiedRunning.delete(id); });
+    this.qualifiedRunning.set(id, { controller, done });
+    return this.qualifiedDetail(chat);
+  }
+
+  async handoff(id:string,projectId:string,request:z.infer<typeof handoffRequest>,authorize:()=>void) {
+    authorize();
+    const {requestId,targetProjectId,answerRef,paragraph} = request;
+    requireThat(projectId !== targetProjectId && this.host?.projectDirectory(targetProjectId),'HANDOFF_TARGET_REQUIRED','请选择另一个已绑定工作目录的项目。',409);
+    const previous = () => {
+      if (!this.chats.some(row=>row.id === requestId)) return;
+      const chat = this.find(requestId,targetProjectId);
+      requireThat(chat.handoff?.sourceConversationId === id && chat.handoff.sourceProjectId === projectId &&
+        isDeepStrictEqual(chat.handoff.answerRef,answerRef) && chat.handoff.paragraph === paragraph,
+        'IDEMPOTENCY_MISMATCH','交接编号已用于另一结论。',409);
+      return this.summary(chat);
+    };
+    const existing = previous();
+    if (existing) return existing;
+    const {text} = await this.candidate(id,projectId,answerRef,paragraph);
+    authorize();
+    this.find(id,projectId);
+    const concurrent = previous();
+    if (concurrent) return concurrent;
+    const chat:SavedChat = {id:requestId,projectId:targetProjectId,threadId:null,model:null,checkpoint:null,
+      handoff:{sourceProjectId:projectId,sourceConversationId:id,answerRef,paragraph,text,grants:[]}};
+    const path = join(dirname(this.file),'card-context-'+chat.id+'.json');
+    requireThat(!lstatSync(path,{throwIfNoEntry:false}),'IDEMPOTENCY_MISMATCH','该交接编号已被占用。',409);
+    this.saveCardHistory(chat);
+    try { this.replaceEntry(undefined,chat); } catch (error) {
+      this.savedCardFiles.delete(chat.id);
+      unlinkSync(path);
+      throw error;
+    }
+    return this.summary(chat);
+  }
+
+  sourceReader(id:string,projectId:string,sourceProjectId:string,kind:'card'|'pdf',objectId:string,cards:CardReader) {
+    const chat = this.find(id,projectId);
+    requireHandoffAccess(chat.handoff,sourceProjectId,kind,objectId);
+    const source = cards.forProject(sourceProjectId);
+    source.validate();
+    return source;
+  }
+
+  materialAccess(id:string,projectId:string,change:z.infer<typeof handoffAccess>,cards:CardReader) {
+    const chat = this.find(id,projectId), handoff = chat.handoff;
+    requireThat(handoff && cards.projectId === projectId,'HANDOFF_REQUIRED','请选择接收交接说明的对话。',409);
+    cards.validate();
+    if (change.allow) {
+      const source = cards.forProject(handoff.sourceProjectId);
+      source.validate();
+      if (change.kind === 'card') source.read(change.id,'title');
+      else requireThat(source.pdfMetadata(change.id),'PDF_NOT_AVAILABLE','原项目中找不到此 PDF。',404);
+    }
+    const previous = handoff.grants;
+    handoff.grants = previous.filter(row=>row.kind !== change.kind || row.id !== change.id);
+    if (change.allow) handoff.grants.push({kind:change.kind,id:change.id});
+    try { this.saveCardHistory(chat); } catch (error) { handoff.grants = previous; throw error; }
+    return {sourceProjectId:handoff.sourceProjectId,text:handoff.text,grants:handoff.grants};
+  }
+
+  private replaceEntry(previous: SavedChat | undefined, next?: SavedChat) {
+    const index = previous ? this.chats.indexOf(previous) : 0;
+    this.chats.splice(index, previous ? 1 : 0, ...(next ? [next] : []));
+    try { this.save(); } catch (error) {
+      this.chats.splice(index, next ? 1 : 0, ...(previous ? [previous] : []));
+      throw error;
+    }
+  }
+
+  async externalSessions(projectId?: string, cursor?: string) {
+    const connection = this.connect();
+    try {
+      await connection.initialize(this.version);
+      const result = z.object({ data: z.array(externalThread), nextCursor: z.string().nullish() }).parse(
+        await connection.call('thread/list', { ...externalListParams, limit: 40, ...(cursor ? { cursor } : {}) }));
+      const sessions = new Map<string, { threadId: string; cwd: string }>();
+      // App-origin threads do not appear in Codex's CLI list. Their removed local
+      // entries still identify the original thread and its owning project.
+      if (!cursor) for (const chat of this.chats) {
+        if (chat.removed && !chat.external && chat.threadId && (!chat.projectId || chat.projectId === projectId))
+          sessions.set(chat.threadId, { threadId: chat.threadId, cwd: chat.nativeCwd ?? this.cwd });
+      }
+      for (const row of result.data) {
+        const known = this.chats.find(chat => chat.threadId === row.id);
+        if (row.source === 'cli' && (!known || (known.removed && (!known.projectId || known.projectId === projectId))))
+          sessions.set(row.id, { threadId: row.id, cwd: row.cwd });
+      }
+      return { sessions: [...sessions.values()], nextCursor: result.nextCursor ?? null };
+    } finally { await connection.close(); }
+  }
+
+  private async externalMetadata(threadId: string, requireCandidate = false) {
+    const connection = this.connect();
+    try {
+      await connection.initialize(this.version);
+      if (requireCandidate) {
+        const page = z.object({ data: z.array(externalThread) }).safeParse(await connection.call('thread/list', {
+          ...externalListParams, includedThreadIds: [threadId], limit: 1,
+        }));
+        requireThat(page.success && page.data.data.some(row => row.id === threadId && row.source === 'cli'),
+          'CODEX_THREAD_UNAVAILABLE', '当前原生会话列表中没有所选终端会话。', 404);
+      }
+      const result = z.object({ thread: externalThread }).safeParse(await connection.call('thread/read', { threadId, includeTurns: false }));
+      requireThat(result.success && result.data.thread.id === threadId, 'CODEX_THREAD_UNAVAILABLE', '无法确认所选原生会话。', 404);
+      return result.data.thread;
+    } finally { await connection.close(); }
+  }
+
+  async openExternal(threadId: string, projectId?: string) {
+    const known = this.chats.find(chat => chat.threadId === threadId);
+    requireThat(!known?.projectId || known.projectId === projectId, 'CODEX_CONVERSATION_NOT_FOUND', '该项目范围内没有此会话。', 404);
+    if (known?.qualifiedOpenAI) {
+      if (!known.removed) return this.summary(known);
+      const { removed, ...restored } = known;
+      this.replaceEntry(known, restored);
+      return this.summary(restored);
+    }
+    const metadata = await this.externalMetadata(threadId, !known || !!known.external);
+    const previous = this.chats.find(chat => chat.threadId === threadId);
+    if (previous) {
+      requireThat(!previous.projectId || previous.projectId === projectId, 'CODEX_CONVERSATION_NOT_FOUND', '该项目范围内没有此会话。', 404);
+      if (!previous.removed) return this.summary(previous);
+      const { removed, ...restored } = previous;
+      this.replaceEntry(previous, restored);
+      return this.summary(restored);
+    }
+    requireThat(metadata.source === 'cli', 'CODEX_EXTERNAL_SOURCE_REQUIRED', '请选择由 Codex 终端创建的会话。', 400);
+    let directoryIdentity: string | undefined;
+    try { directoryIdentity = inspectProjectDirectory(metadata.cwd).identity; } catch { /* A missing directory still permits reading local history. */ }
+    const chat: SavedChat = { id: randomUUID(), threadId, model: metadata.model ?? null, checkpoint: null,
+      nativeCwd: metadata.cwd, external: true, ...(directoryIdentity ? { directoryIdentity } : {}) };
+    this.replaceEntry(undefined, chat);
+    return this.summary(chat);
+  }
+
+  async assign(id: string, projectId: string) {
+    const chat = this.find(id);
+    requireThat(chat.threadId, 'CODEX_THREAD_UNAVAILABLE', '请先打开一段原生会话。', 409);
+    const metadata = await this.externalMetadata(chat.threadId);
+    requireThat(this.find(id) === chat, 'CODEX_CONVERSATION_NOT_FOUND', '该会话的归属已改变。', 409);
+    const bound = this.host?.projectDirectory(projectId);
+    requireThat(bound, 'PROJECT_DIRECTORY_REQUIRED', '此项目尚未绑定工作目录。', 409);
+    const actual = inspectProjectDirectory(metadata.cwd);
+    requireThat(actual.path === bound.path && actual.identity === bound.identity &&
+      (!chat.external || chat.directoryIdentity === actual.identity), 'CODEX_CWD_MISMATCH', '工作目录不匹配，对话仍在无项目列表。', 409);
+    const lease = this.terminals.get(id);
+    requireThat(!this.running.has(id) && (!lease || lease.state === 'offered' || lease.state === 'expired'), 'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
+    const assigned = { ...chat, projectId, nativeCwd: metadata.cwd };
+    this.replaceEntry(chat, assigned);
+    if (lease) { this.terminals.delete(id); await lease.close(); }
+    return this.summary(assigned);
+  }
+
+  changeCards(id: string, projectId: string, change: z.infer<typeof changeContext>, reader: CardReader) {
+    const chat = this.find(id, projectId);
+    requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
+    requireThat(!this.running.has(id), 'CODEX_TURN_ACTIVE', '请在本轮结束后调整本次提问。', 409);
+    if ('addImages' in change || 'pinImages' in change || 'addObject' in change || 'pinObject' in change || 'removeObject' in change || 'unpinObject' in change) {
+      const fixed = 'pinObject' in change || 'unpinObject' in change || 'pinImages' in change;
+      const saved = fixed ? chat.pinnedObjects : this.pendingObjects.get(id);
+      const objects = new Map((saved ?? []).map(row=>[row.kind+':'+row.id,row]));
+      const savedCards = fixed ? chat.pinnedCards : this.pendingCards.get(id);
+      let combinedCards:typeof savedCards;
+      if ('addImages' in change || 'pinImages' in change) {
+        const ids = 'addImages' in change ? change.addImages : change.pinImages;
+        const chips = reader.imageChips(ids);
+        requireThat(chips.length === new Set(ids).size,'CANVAS_IMAGE_UNAVAILABLE','图片已删除或不属于当前项目。',404);
+        for (const chip of chips) objects.set(chip.kind+':'+chip.id,chip);
+        if (change.cards?.length) {
+          const merged = new Map((savedCards ?? []).map(card=>[card.cardId,card]));
+          for (const id of change.cards) {
+            const {cardId,title,reference} = reader.read(id,'title');
+            merged.set(id,{cardId,title,reference});
+          }
+          requireThat(merged.size <= 128,'CONTEXT_TOO_LARGE','最多包含 128 张卡片。',400);
+          combinedCards = [...merged.values()];
+        }
+      } else if ('pinObject' in change || 'addObject' in change) {
+        const target = 'pinObject' in change ? change.pinObject : change.addObject;
+        const current = reader.selection(target,false);
+        requireThat(current,'CANVAS_SELECTION_UNAVAILABLE','选中的画布对象已删除或不属于当前项目。',404);
+        objects.set(target.kind+':'+target.id,{...target,title:current.title});
+      } else {
+        const target = 'unpinObject' in change ? change.unpinObject : change.removeObject;
+        objects.delete(target.kind+':'+target.id);
+      }
+      requireThat(objects.size <= 128,'CONTEXT_TOO_LARGE','选区最多包含 128 个对象。',400);
+      if (fixed) {
+        const hadHistory = chat.hasCardHistory;
+        chat.pinnedObjects = [...objects.values()];
+        if (combinedCards) chat.pinnedCards = combinedCards;
+        try { this.saveCardHistory(chat); if (!hadHistory) this.save(); }
+        catch (error) { chat.pinnedCards = savedCards; chat.pinnedObjects = saved; chat.hasCardHistory = hadHistory; throw error; }
+      } else {
+        if (combinedCards) this.pendingCards.set(id,combinedCards);
+        if (objects.size) this.pendingObjects.set(id,[...objects.values()]);
+        else this.pendingObjects.delete(id);
+      }
+      return this.context(id,projectId,reader);
+    }
+    if ('pinPdf' in change || 'unpinPdf' in change) {
+      const saved = chat.pinnedPdfs, hadHistory = chat.hasCardHistory;
+      const items = new Map((saved ?? []).map(pdf=>[pdf.assetId,pdf]));
+      if ('pinPdf' in change) {
+        const pdf = reader.pdfMetadata(change.pinPdf);
+        requireThat(pdf,'PDF_NOT_FOUND','找不到本项目已导入的 PDF 原件。',404);
+        items.set(pdf.assetId,pdf);
+      } else items.delete(change.unpinPdf);
+      requireThat(items.size <= 128,'CONTEXT_TOO_LARGE','每段对话最多固定 128 份 PDF。',400);
+      chat.pinnedPdfs = [...items.values()];
+      try { this.saveCardHistory(chat); if (!hadHistory) this.save(); }
+      catch (error) { chat.pinnedPdfs = saved; chat.hasCardHistory = hadHistory; throw error; }
+      return this.context(id,projectId,reader);
+    }
+    const fixed = 'pin' in change || 'unpin' in change;
+    const saved = fixed ? chat.pinnedCards : this.pendingCards.get(id);
+    const items = new Map((saved ?? []).map(card => [card.cardId,card]));
+    if ('remove' in change || 'unpin' in change) items.delete('remove' in change ? change.remove : change.unpin);
+    else for (const id of 'pin' in change ? change.pin : change.add) {
+      const { cardId, title, reference } = reader.read(id, 'title');
+      items.set(cardId, { cardId, title, reference });
+    }
+    requireThat(items.size <= 128, 'CONTEXT_TOO_LARGE', fixed ? '每段对话最多固定 128 张卡片。' : '本次最多附加 128 张卡片。', 400);
+    if (fixed) {
+      const hadHistory = chat.hasCardHistory;
+      chat.pinnedCards = [...items.values()];
+      try {
+        this.saveCardHistory(chat);
+        if (!hadHistory) this.save();
+      } catch (error) {
+        chat.pinnedCards = saved;
+        chat.hasCardHistory = hadHistory;
+        throw error;
+      }
+    } else if (items.size) this.pendingCards.set(id,[...items.values()]);
+    else this.pendingCards.delete(id);
+    return this.context(id,projectId,reader);
+  }
+
+  context(id:string,projectId:string,reader:CardReader) {
+    const chat = this.find(id,projectId);
+    const imageIds = [...(this.pendingObjects.get(id) ?? []),...(chat.pinnedObjects ?? [])].filter(r=>r.kind === 'image').map(r=>r.id);
+    const imageChips = new Map((imageIds.length ? reader.imageChips(imageIds) : []).map(r=>[r.id,r]));
+    const projectChip = (row:CanvasChip) => {
+      const current = row.kind === 'image' ? imageChips.get(row.id) : reader.selection({kind:row.kind,id:row.id},false);
+      return current ? {...row,title:current.title} : {...row,deleted:true};
+    };
+    return { pendingCards:this.pendingCards.get(id) ?? [],pinnedCards:reader.resolvePins(chat.pinnedCards ?? []).cards,
+      pinnedPdfs:chat.pinnedPdfs ?? [],pendingObjects:(this.pendingObjects.get(id) ?? []).map(projectChip),
+      pinnedObjects:(chat.pinnedObjects ?? []).map(projectChip) };
+  }
+
+  pinnedPdfs(id:string, projectId:string) {
+    return this.find(id,projectId).pinnedPdfs ?? [];
+  }
+
+  pinnedCards(id: string, projectId: string, reader: CardReader) {
+    return reader.resolvePins(this.find(id,projectId).pinnedCards ?? []).cards;
+  }
+
+  async remove(id: string, projectId?: string) {
+    const chat = this.find(id, projectId);
+    const lease = this.terminals.get(id);
+    requireThat(!this.running.has(id) && !this.qualifiedRunning.has(id) && (!lease || lease.state === 'offered' || lease.state === 'expired'), 'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
+    this.replaceEntry(chat, chat.threadId || chat.qualifiedOpenAI ? { ...chat, removed: true } : undefined);
+    if (!chat.threadId && !chat.qualifiedOpenAI) {
+      // A failed first index write can leave an unindexed sidecar for this same draft ID.
+      try { unlinkSync(join(dirname(this.file), `card-context-${id}.json`)); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          this.replaceEntry(undefined,chat);
+          throw error;
+        }
+      }
+      this.savedCardFiles.delete(id);
+    }
+    this.errors.delete(id);
+    this.qualifiedOffers.delete(id);
+    this.pendingCards.delete(id);
+    this.pendingObjects.delete(id);
+    if (lease) { this.terminals.delete(id); await lease.close(); }
+  }
+
+  private connect(onEvent: (method: string, params: unknown) => void = () => {}, onClose = () => {}, cwd = this.cwd, projectBarrier?: string[], modelArgs?: string[], cardTools?: CardToolAccess) {
+    requireThat(!this.closing, 'CODEX_UNAVAILABLE', '工作台正在关闭。', 503);
+    const connection = new CodexConnection(cwd, onEvent, () => {
+      this.processes.delete(connection);
+      onClose();
+    }, projectBarrier, modelArgs, cardTools);
+    this.processes.add(connection);
+    return connection;
+  }
+
+  private async read(connection: CodexConnection, threadId: string) {
+    const result = threadResult.safeParse(await connection.call('thread/read', { threadId, includeTurns: true }));
+    if (!result.success || result.data.thread.id !== threadId) throw readError();
+    return result.data.thread;
+  }
+
+  private reconcileCardDispatch(chat: SavedChat, history: NativeThread) {
+    if (!chat.cardDispatches?.length) return;
+    const remaining = chat.cardDispatches.filter(dispatch => {
+      if (dispatch.threadId !== history.id || history.turns.length <= dispatch.count ||
+        (history.turns[dispatch.count - 1]?.id ?? null) !== dispatch.predecessor) return true;
+      const match = history.turns.slice(dispatch.count).find(turn => turn.items.some(input => input.type === 'userMessage' &&
+        matchesImageInput(input.content,dispatch.record,dispatch.record.inputHash)));
+      if (!match) return true; // An idle native projection may still lag its writer.
+      (chat.cardTurns ??= {})[match.id] = dispatch.record;
+      if (this.attemptedObjects.get(dispatch.record) === this.pendingObjects.get(chat.id)) this.pendingObjects.delete(chat.id);
+      if (this.attemptedCards.get(dispatch.record) === this.pendingCards.get(chat.id)) this.pendingCards.delete(chat.id);
+      return false;
+    });
+    if (remaining.length === chat.cardDispatches.length) return;
+    if (remaining.length) chat.cardDispatches = remaining;
+    else delete chat.cardDispatches;
+    this.saveCardHistory(chat);
+    this.save();
+  }
+
+  private requireCardHistory(chat: SavedChat, targetModel: ChatModel | undefined, checkpoint?: string, reader?:CardReader) {
+    if (!chat.projectId) return;
+    if (chat.handoff && targetModel) requireThat(this.host?.allowSyntheticHandoff?.({sourceProjectId:chat.handoff.sourceProjectId,
+      targetProjectId:chat.projectId,conversationId:chat.id,model:targetModel,sha256:hashText(chat.handoff.text)}),
+      'CODEX_HANDOFF_BLOCKED','交接文字尚未获准发送给当前项目的本轮模型。',403);
+    for (const turn of [...Object.values(chat.cardTurns ?? {}), ...(chat.cardDispatches ?? []).filter(dispatch => dispatch.before !== checkpoint).map(dispatch => dispatch.record)]) {
+      if (targetModel && turn.imageGrant) checkImagePermission(this.host?.allowSyntheticImage,chat.projectId,targetModel,turn.imageGrant);
+      if (targetModel) for (const row of turn.selectionGrants ?? []) checkSelectionPermission(this.host?.allowSyntheticSelection,chat.projectId,targetModel,row);
+      for (const row of turn.pdfGrants ?? []) {
+        const source:string = row.projectId ?? chat.projectId;
+        if (source !== chat.projectId) {
+          requireHandoffAccess(chat.handoff,source,'pdf',row.assetId);
+          requireThat(reader,'HANDOFF_SOURCE_FORBIDDEN','缺少原项目读取授权。',403);
+          reader.forProject(source).validate();
+        }
+        if (targetModel) checkPdfPermission(this.host?.allowSyntheticPdf,source,targetModel,row);
+      }
+      for (const row of [...turn.reads, ...(turn.searchGrants ?? [])]) {
+        const source:string = 'reference' in row ? parseCardReference(row.reference as string).projectId : chat.projectId;
+        if (source !== chat.projectId) {
+          requireHandoffAccess(chat.handoff,source,'card',row.cardId);
+          requireThat(reader,'HANDOFF_SOURCE_FORBIDDEN','缺少原项目读取授权。',403);
+          reader.forProject(source).validate();
+        }
+        if (targetModel) checkCardPermission(this.host?.allowSyntheticCard,source,targetModel,row);
+      }
+    }
+  }
+
+  private verifyRecording(chat: SavedChat, history: NativeThread, ownResume: boolean, open?: RolloutOpenSettings, targetModel?: ChatModel, cards?:CardReader) {
+    const bytes = recording(history);
+    const current = digest(bytes);
+    if (targetModel) {
+      this.requireCardHistory(chat,targetModel,current,cards);
+      for (const turn of history.turns) {
+        const record = chat.cardTurns?.[turn.id];
+        const inputs = turn.items.filter(item=>item.type === 'userMessage');
+        if (record?.imageGrant || inputs.some(input=>input.content?.some(part=>part.type === 'image' || part.type === 'localImage'))) {
+          if (!record?.imageGrant || inputs.length !== 1 || !matchesImageInput(inputs[0]!.content,record,record.inputHash)) throw blockedHistory();
+        }
+      }
+    }
+    if (chat.external && targetModel) {
+      if ((chat.unverifiedResult || chat.rejectedModelTurnId) && current !== chat.checkpoint) throw blockedHistory();
+      const source = chat.nativeCwd;
+      const directory = this.inferenceDirectory(chat);
+      // Assignment already checked the source identity. Its old pathname may have disappeared in Finder.
+      const matchesSource = chat.projectId
+        ? history.cwd === source || history.cwd === chat.lastExecutionCwd
+        : history.cwd && inspectProjectDirectory(history.cwd).identity === chat.directoryIdentity;
+      const approved = (cwd: string) => this.host?.allowSyntheticHistory?.({ threadId: history.id, cwd, model: targetModel, sha256: current });
+      requireThat(source && history.cwd && chat.directoryIdentity && matchesSource &&
+        [...new Set(chat.projectId ? [source, history.cwd, directory.path] : [source])].every(approved),
+        'CODEX_HISTORY_UNVERIFIED', '所选外部会话的历史尚未获准发送。可在见岔回看，或在独立终端继续。', 403);
+      return { size: bytes.length, checkpoint: current };
+    }
+    if (current !== chat.checkpoint) {
+      if (!ownResume || !chat.checkpoint || !repeatsVerifiedSettings(bytes, chat.checkpoint, history.id, chatModelName.safeParse(chat.model).data ?? codexChatModel, open)) throw blockedHistory();
+      chat.checkpoint = current;
+      this.save();
+    }
+    return { size: bytes.length, checkpoint: current };
+  }
+
+  private settleResume(chat: SavedChat, history: NativeThread, checkpoint: string | null, open?: RolloutOpenSettings) {
+    if (chat.checkpoint !== checkpoint) return;
+    try { this.verifyRecording(chat, history, true, open); } catch {
+      // Unknown changes keep the previous checkpoint and block the next send.
+    }
+  }
+
+  private async verifiedHistory(connection: CodexConnection, chat: SavedChat, threadId: string, ownResume = false, open?: RolloutOpenSettings, targetModel?: ChatModel, cards?:CardReader) {
+    const history = await this.read(connection, threadId);
+    this.reconcileCardDispatch(chat, history);
+    requireThat(history.status.type !== 'active' && !history.turns.some(item => item.status === 'inProgress'),
+      'CODEX_TURN_ACTIVE', '请结束终端中的当前 Codex 回合，再回见岔继续。', 409);
+    // The native file also contains context absent from the display projection.
+    const start = this.verifyRecording(chat, history,ownResume,open,targetModel,cards);
+    this.matchLegacyContinuation(chat, history, start.checkpoint);
+    return { history, start };
+  }
+
+  async status(): Promise<{ loggedIn: boolean; modelAvailable: boolean; availableModels?: ChatModel[]; message?: string }> {
+    const connection = this.connect();
+    try {
+      await connection.initialize(this.version);
+      if (!(await connection.loggedIn())) return { loggedIn: false, modelAvailable: false, message: loginMessage };
+      try {
+        const availableModels = await connection.availableModels();
+        return { loggedIn: true, modelAvailable: availableModels.length > 0, availableModels,
+          ...(availableModels.length ? {} : { message: modelUnavailableMessage }) };
+      } catch (error) {
+        if (!(error instanceof DomainError)) throw error;
+        return { loggedIn: true, modelAvailable: false, message: '暂时无法检查 Codex 模型列表。请刷新后再试。' };
+      }
+    } finally { await connection.close(); }
+  }
+
+  async get(id: string, projectId?: string): Promise<ReturnType<AgentChat['runningDetail']> &
+    Pick<ReturnType<AgentChat['qualifiedDetail']>, 'qualifiedReceipt' | 'qualifiedAttempt'>> {
+    const chat = this.find(id, projectId);
+    if (chat.qualifiedOpenAI) return this.qualifiedDetail(chat);
+    let active = this.running.get(id);
+    if (active) {
+      const stream = active.streaming;
+      if (stream?.receivedCharacters && chat.threadId && !active.completedTurn && !active.rejectedModelTurnId) {
+        // Live thread/read can omit the assistant item until it completes. The same
+        // writer already identified each item/started and delta. Recheck the active
+        // turn and reported model before returning these bytes as a temporary preview.
+        const partial: Message[] = [...stream.items].filter(([, text]) => text.length > 0)
+          .map(([id, text]) => ({ id, text, role: 'assistant', preview: true, ...(active?.cardContext ? { text: active.cardContext.preview(text) } : {}) }));
+        const threadId = chat.threadId;
+        const [header, page] = await Promise.all([
+          stream.writer.call('thread/read', { threadId, includeTurns: false }),
+          stream.writer.call('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }),
+        ]);
+        if (this.running.get(id) !== active) return this.get(id, projectId);
+        const summary = liveThreadHeader.safeParse(header);
+        const turns = liveTurnPage.safeParse(page);
+        const turn = turns.success ? turns.data.data[0] : undefined;
+        if (!active.completedTurn && !active.rejectedModelTurnId && summary.success && summary.data.thread.id === threadId &&
+            summary.data.thread.status.type === 'active' && turn?.id === stream.turnId && turn.status === 'inProgress') {
+          const model = summary.data.thread.model;
+          if (model === active.expectedModel) {
+            const detail = this.runningDetail(chat, active);
+            detail.messages.push(...partial);
+            return detail;
+          }
+          if (model) stream.rejectModel();
+        }
+      }
+      return this.runningDetail(chat, active);
+    }
+    if (!chat.threadId) return this.detail(chat, [], false);
+    const connection = this.connect();
+    try {
+      await connection.initialize(this.version);
+      const thread = await this.read(connection, chat.threadId);
+      this.find(id, projectId);
+      active = this.running.get(id);
+      if (active) return this.runningDetail(chat, active);
+      let rejection: string | undefined;
+      try {
+        this.reconcileCardDispatch(chat, thread);
+        if (chat.rejectedModelTurnId && !thread.turns.some(turn =>
+          turn.id === chat.verifiedContinuationTurnId || turn.id === chat.legacyContinuationTurnId)) {
+          rejection = historyRejectionMessage(chat, thread);
+          if (chat.legacyContinuationCheckpoint && (rejection || thread.status.type !== 'active') &&
+              this.matchLegacyContinuation(chat, thread, fingerprint(thread))) {
+            rejection = undefined;
+          }
+        }
+        if (chat.verifiedContinuationTurnId && this.unsavedRejectionWarnings.has(id)) this.save();
+      } catch {
+        // Keep history readable. detail() reports any index change still pending.
+      }
+      if (!rejection && chat.unverifiedResult && thread.turns.some(turn => turn.id === chat.unverifiedResult?.turnId)) {
+        rejection = unverifiedResultMessage(chat.unverifiedResult.status);
+      }
+      return this.detail(chat, nativeMessages(thread, chat.projectId, chat.rejectedModelTurnId, chat.cardTurns), thread.status.type === 'active', thread.model ?? chat.model, rejection);
+    } finally { await connection.close(); }
+  }
+
+  async candidate(id:string,projectId:string,ref:AnswerReference,paragraph:number) {
+    const chat = this.find(id,projectId);
+    requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
+    requireThat(chat.projectId === projectId && chat.threadId,'CHAT_ANSWER_UNAVAILABLE','请选择当前项目对话中的回答。',409);
+    const threadId = chat.threadId, connection = this.connect();
+    try {
+      await connection.initialize(this.version);
+      const thread = await this.read(connection,threadId);
+      this.find(id,projectId);
+      requireThat(!this.running.has(id) && thread.status.type !== 'active' && chat.threadId === thread.id &&
+        chat.unverifiedResult?.turnId !== ref.turnId && chat.rejectedModelTurnId !== ref.turnId,
+        'CHAT_ANSWER_UNAVAILABLE','这条回答尚未完成核验。',409);
+      const turn = thread.turns.find(row=>row.id === ref.turnId);
+      const item = turn?.items.findLast(row=>row.type === 'agentMessage');
+      requireThat(turn?.status === 'completed' && item?.type === 'agentMessage' && item.id === ref.messageId &&
+        item.text && (!item.phase || item.phase === 'final_answer') && hashText(item.text) === ref.answerHash,
+        'CHAT_ANSWER_CHANGED','已展示的回答与原生历史不一致，请重新查看。',409);
+      const bytes = recording(thread);
+      requireThat((chat.checkpoint && digest(bytes) === chat.checkpoint) || recordedAnswer(bytes,threadId,ref),'CHAT_ANSWER_UNVERIFIED','原生会话记录已变化，请先确认来源。',409);
+      const selected = answerParagraph({id:item.id,text:item.text},paragraph,chat.cardTurns?.[turn.id],projectId);
+      const origin:ChatCandidateOrigin = {...ref,projectId,conversationId:id,threadId,paragraph,sources:selected.sources};
+      return {text:selected.text,origin};
+    } finally { await connection.close(); }
+  }
+
+  answer(id: string, token: string, answer: z.infer<typeof nativeAnswer>, projectId?: string) {
+    const chat = this.find(id, projectId);
+    const active = this.running.get(id);
+    requireThat(active?.controls, 'CODEX_REQUEST_EXPIRED', '此原生请求已结束。', 409);
+    active.controls.answer(token, answer);
+    return this.runningDetail(chat, active);
+  }
+
+  async interrupt(id: string, turnId: string, projectId?: string) {
+    const chat = this.find(id, projectId);
+    if (chat.qualifiedOpenAI) {
+      const active = this.qualifiedRunning.get(id);
+      requireThat(active?.turnId === turnId, 'CODEX_TURN_UNKNOWN', '未找到由此对话发起的活动回合。', 409);
+      active.controller.abort();
+      return this.qualifiedDetail(chat);
+    }
+    const active = this.running.get(id);
+    requireThat(active?.controls, 'CODEX_TURN_UNKNOWN', '未找到由此对话发起的活动回合。', 409);
+    await active.controls.interrupt(turnId);
+    return this.runningDetail(chat, active);
+  }
+
+  async terminal(id: string, projectId?: string, cards?: CardReader) {
+    const chat = this.find(id, projectId);
+    requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
+    const directory = this.inferenceDirectory(chat);
+    const threadId = chat.threadId;
+    const expected = chatModelName.safeParse(chat.model).data ?? codexChatModel;
+    requireThat(threadId && chat.checkpoint, 'CODEX_HISTORY_UNVERIFIED', '请先在见岔完成可核验的首轮对话。', 403);
+    const old = this.terminals.get(id);
+    const stale = old?.state === 'idle' && old.directory &&
+      (old.directory.path !== directory.path || old.directory.identity !== directory.identity);
+    requireThat(!this.running.has(id) && (!old || old.state === 'offered' || old.state === 'expired' || stale),
+      'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
+    const owner = Symbol(id);
+    let closed = false;
+    let reader: CodexConnection | undefined;
+    let preparing: CodexConnection | undefined;
+    let prepared: PreparedTerminal | undefined;
+    let driving: { connection: CodexConnection; turnId: string } | undefined;
+    let resumedHistory: NativeThread | undefined;
+    let beforeResume: string | null = null;
+    const release = async () => {
+      closed = true;
+      try {
+        const connection = prepared?.connection ?? preparing;
+        if (connection) {
+          await connection.close();
+          if (resumedHistory) this.settleResume(chat, resumedHistory, beforeResume, prepared?.openSettings);
+        }
+      } finally {
+        if (this.terminals.get(id)?.owner === owner) this.terminals.delete(id);
+        await reader?.close();
+      }
+    };
+    const lease: TerminalLease = { owner, state: 'offered', close: release };
+    this.terminals.set(id, lease);
+    try {
+      if (old) await old.close();
+      const handle = terminalProtocol(threadId, {
+        initialize: async () => {
+          requireThat(!reader && !closed, 'CODEX_TERMINAL_EXPIRED', '终端接续已结束。', 409);
+          reader = this.connect();
+          return reader.initialize(this.version);
+        },
+        query: async (method, params) => {
+          requireThat(reader && !closed, 'CODEX_TERMINAL_EXPIRED', '终端接续已结束。', 409);
+          if (!method.startsWith('thread/')) return reader.call(method, params);
+          requireThat(!this.running.has(id), 'CODEX_HISTORY_UNAVAILABLE', '请在本轮结束后读取会话。', 409);
+          const response = await reader.call(method, params);
+          if (chat.handoff) {
+            cards?.validate();
+            this.requireCardHistory(this.find(id,projectId),undefined,undefined,cards);
+          }
+          requireThat(!this.running.has(id), 'CODEX_HISTORY_UNAVAILABLE', '请在本轮结束后读取会话。', 409);
+          return terminalHistory(response, method, chat.rejectedModelTurnId);
+        },
+        resume: async () => {
+          requireThat(!closed && lease.state === 'offered' && !this.running.has(id) && this.terminals.get(id) === lease,
+            'CODEX_TURN_ACTIVE', '当前会话已被占用。', 409);
+          lease.state = 'resuming';
+          try {
+            const directory = this.inferenceDirectory(chat);
+            const cwd = directory.path;
+            const connection = preparing = await this.inferenceConnection(chat, directory, expected);
+            requireThat(!closed && this.terminals.get(id) === lease, 'CODEX_TERMINAL_EXPIRED', '终端接续已结束。', 409);
+            requireThat(await connection.loggedIn(), 'CODEX_LOGIN_REQUIRED', loginMessage, 401);
+            requireThat(await connection.chatModel(expected), 'CODEX_MODEL_UNAVAILABLE', modelUnavailableMessage, 503);
+            await this.verifiedHistory(connection, chat, threadId,false,undefined,expected,cards);
+            this.requireCurrentDirectory(chat, directory);
+            cards?.validate();
+            beforeResume = chat.checkpoint;
+            const result = await connection.call('thread/resume', { threadId, cwd, model: expected,
+              ...(connection.derivedProfile ? { permissions: connection.derivedProfile } : {}) });
+            if (chat.handoff) {
+              cards?.validate();
+              this.requireCardHistory(this.find(id,projectId),expected,undefined,cards);
+            }
+            connection.checkProfile(result);
+            const opened = openResult.safeParse(result);
+            requireThat(opened.success && opened.data.thread.id === threadId && opened.data.model === expected,
+              'CODEX_THREAD_UNAVAILABLE', '无法核验终端接续的原生会话和模型。', 503);
+            if (chat.projectId || chat.external || opened.data.cwd !== undefined) {
+              requireThat(opened.data.cwd === cwd || (!chat.projectId && opened.data.cwd === realpathSync(cwd)), 'CODEX_CWD_MISMATCH', 'Codex 回报的工作目录与项目不符。', 503);
+              if (chat.projectId) {
+                if (chat.external) chat.lastExecutionCwd = cwd;
+                else chat.nativeCwd = cwd;
+                this.save();
+              }
+            }
+            resumedHistory = opened.data.thread;
+            lease.directory = directory;
+            prepared = { connection, permissions: opened.data, openSettings: rolloutOpenSettings(result, cwd, expected, connection.recordedScope()) };
+            lease.state = 'idle';
+            return terminalHistory(result, 'thread/resume', chat.rejectedModelTurnId);
+          } catch (error) {
+            await preparing?.close();
+            prepared = undefined;
+            lease.state = 'offered';
+            throw error;
+          } finally {
+            preparing = undefined;
+          }
+        },
+        turn: async (text, clientUserMessageId, settings, notify, signal) => {
+          requireThat(lease.state !== 'expired', 'CODEX_TERMINAL_DIRECTORY_CHANGED', '工作目录已更换或不可用，请在工作台重新生成终端接续命令。', 409);
+          requireThat(!closed && lease.state === 'idle' && lease.directory && this.terminals.get(id) === lease,
+            'CODEX_TERMINAL_EXPIRED', '终端接续已结束。', 409);
+          let startedTurn: Turn | undefined;
+          const native = prepared;
+          if (native) requireTerminalPermissions(settings, native.permissions);
+          prepared = undefined;
+          try {
+            await this.send(id, text, projectId, { owner, directory: lease.directory, prepared: native, clientUserMessageId, settings, notify, signal,
+              started(connection, turn) {
+                driving = { connection, turnId: turn.id };
+                startedTurn = turn;
+              },
+            }, expected, false, cards);
+          } catch (error) {
+            if (native && resumedHistory) this.settleResume(chat, resumedHistory, beforeResume, native.openSettings);
+            if (error instanceof DomainError && ['PROJECT_DIRECTORY_CHANGED', 'PROJECT_DIRECTORY_UNAVAILABLE',
+                'PROJECT_DIRECTORY_REQUIRED', 'CODEX_PROJECT_CONTEXT_BLOCKED'].includes(error.code)) {
+              lease.state = 'expired';
+              throw new DomainError('CODEX_TERMINAL_DIRECTORY_CHANGED', '工作目录已更换或不可用，请在工作台重新生成终端接续命令。', 409);
+            }
+            throw error;
+          }
+          return { turn: startedTurn };
+        },
+        interrupt: async turnId => {
+          requireThat(driving?.turnId === turnId && this.running.has(id),
+            'CODEX_TURN_UNKNOWN', '找不到此终端发起的活动回合。', 409);
+          return driving.connection.call('turn/interrupt', { threadId, turnId });
+        },
+      }, expected);
+      const socket = await openTerminalSocket(handle, release);
+      lease.close = socket.close;
+      if (closed || this.closing || this.terminals.get(id) !== lease) {
+        await socket.close();
+        throw new DomainError('CODEX_TERMINAL_EXPIRED', '终端接续已结束。', 409);
+      }
+      return { command: ['codex', '--remote', terminalQuote(socket.url), 'resume', '--model', expected,
+        terminalQuote(threadId)].join(' '), expiresAt: socket.expiresAt };
+    } catch (error) {
+      await release();
+      throw error;
+    }
+  }
+
+  private async prepareCardTurn(chat: SavedChat, cards: CardReader | undefined, model: ChatModel, question: string, raisedCards:string[], imageLayout?:ImageLayout) {
+    const pins = cards?.resolvePins(chat.pinnedCards ?? []);
+    const deleted = new Set(pins?.cards.filter(pin => pin.deleted).map(pin => pin.cardId));
+    const temporary = (this.pendingCards.get(chat.id) ?? []).filter(card => !deleted.has(card.cardId));
+    if (chat.pinnedObjects?.length || this.pendingObjects.get(chat.id)?.length)
+      requireThat(cards && cards.projectId === chat.projectId,'CODEX_SELECTION_BLOCKED','本轮缺少当前项目的选区读取权限。',403);
+    const pending = this.pendingObjects.get(chat.id) ?? [];
+    const targets = [...pending,...(chat.pinnedObjects ?? [])];
+    const resolve = (rows:CanvasChip[] = []) => rows.flatMap(row=>row.kind === 'image' ? [] : cards?.selection({kind:row.kind,id:row.id}) ?? []);
+    const pendingObjects = resolve(pending), pinnedObjects = resolve(chat.pinnedObjects);
+    const hasImages = targets.some(t=>t.kind === 'image') || [...pendingObjects,...pinnedObjects].some(t=>t.hasImages);
+    const image = hasImages ? await cards?.images(targets,raisedCards,imageLayout) : undefined;
+    const withObjects = pendingObjects.length + pinnedObjects.length > 0;
+    if (withObjects) requireThat(this.host?.allowSyntheticSelection,'CODEX_SELECTION_BLOCKED','本轮模型尚未获准读取画布选区。',403);
+    const allow = this.host?.allowSyntheticCard, allowPdf = this.host?.allowSyntheticPdf;
+    if (chat.pinnedPdfs?.length) requireThat(allowPdf, 'CODEX_PDF_CONTEXT_BLOCKED','本轮模型尚未获准读取固定 PDF。',403);
+    if (!image && !withObjects && !temporary.length && !pins?.available.length && !chat.pinnedPdfs?.length && !(cards && (allow || allowPdf))) return;
+    requireThat(cards && cards.projectId === chat.projectId && (allow || ((allowPdf || withObjects || image) && !temporary.length && !pins?.available.length)), 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
+    const context = new CardTurnContext(cards,model,sample => this.host?.allowSyntheticCard?.(sample) === true,question,temporary,pins?.available,chat.pinnedPdfs,
+      allowPdf ? sample => this.host?.allowSyntheticPdf?.(sample) === true : undefined,
+      {pending:pendingObjects,pinned:pinnedObjects,allow:sample=>this.host?.allowSyntheticSelection?.(sample) === true},
+      chat.handoff ? {reader:cards.forProject(chat.handoff.sourceProjectId),handoff:chat.handoff} : undefined);
+    if (image) {
+      context.setImage(image,this.host?.allowSyntheticImage);
+      const temporaryImages = pending.filter(t=>t.kind === 'image' && (image.grant.images.some(i=>i.itemId === t.id) || image.grant.annotations?.some(i=>i.itemId === t.id)));
+      if (temporaryImages.length) context.record.attachedObjects = [...(context.record.attachedObjects ?? []),...temporaryImages];
+    }
+    return context;
+  }
+
+  async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false, cards?: CardReader, raisedCards:string[] = [], imageLayout?:ImageLayout) {
+    const chat = this.find(id, projectId);
+    requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
+    const directory = terminal?.directory ?? this.inferenceDirectory(chat);
+    const cwd = directory.path;
+    const expected = selectedModel ?? chatModelName.safeParse(chat.model).data ?? codexChatModel;
+    const lease = this.terminals.get(id);
+    requireThat(!this.running.has(id), 'CODEX_TURN_ACTIVE', '请等待当前回合结束。', 409);
+    requireThat(lease?.state !== 'resuming', 'CODEX_TURN_ACTIVE', '请等待终端恢复当前会话。', 409);
+    const active: RunningChat = { expectedModel: expected, plan, messages: [], previousTurnIds: [], agentMessages: new Map(), usageUpdates: [] };
+    this.running.set(id, active);
+    this.errors.delete(id);
+    let connection: CodexConnection | undefined;
+    let turn: (Turn & { items: [] }) | undefined;
+    let confirmedPrivateCwd: string | undefined;
+    let reopenedTerminal: { history: NativeThread; checkpoint: string | null } | undefined;
+    let rerouteDeadline: ReturnType<typeof setTimeout> | undefined;
+    let beginFinish: () => void = () => {};
+    const terminalEvents: { method: string; params: unknown }[] = [];
+    let earlyEvents: { method: string; params: unknown }[] | undefined;
+    let earlyRerouteId: string | undefined;
+    const readyToFinish = new Promise<void>(resolve => { beginFinish = () => { active.cardTools?.cancelReads(); resolve(); }; });
+    const rejectModelTurn = (turnId: string) => {
+      active.cardTools?.cancelReads();
+      active.controls?.stop();
+      active.rejectedModelTurnId = turnId;
+      this.saveModelRejection(chat, turnId, active.previousTurnIds.at(-1) ?? null);
+      // Give turn/completed a short window even if the interrupt RPC fails or never replies.
+      rerouteDeadline = setTimeout(beginFinish, rerouteGraceMs);
+    };
+    try {
+      if (!terminal && lease && (lease.state === 'idle' || lease.state === 'expired' || selectedModel && selectedModel !== chat.model)) await lease.close();
+      const onEvent = (method: string, params: unknown) => {
+        active.cardTools?.observe(method, params);
+        active.controls?.observe(method, params);
+        if (method === 'model/rerouted') {
+          const reroute = modelRerouted.safeParse(params);
+          if (!reroute.success || reroute.data.threadId !== chat.threadId || reroute.data.toModel === expected) return;
+          const { threadId, turnId } = reroute.data;
+          if (turn) {
+            if (turn.id !== turnId || active.rejectedModelTurnId) return;
+            rejectModelTurn(turnId);
+          } else {
+            if (!earlyEvents || earlyRerouteId || active.previousTurnIds.at(-1) === turnId) return;
+            // A missing start reply must not delay an interrupt requested after dispatch.
+            earlyRerouteId = turnId;
+          }
+          void connection?.call('turn/interrupt', { threadId, turnId }).catch(() => {});
+          return;
+        }
+        const terminalContent = terminal && (method === 'turn/completed' ||
+          method === 'item/started' || method === 'item/completed');
+        if (!turn) {
+          if (terminalContent || method === 'turn/completed' || method === 'item/completed' || method === 'item/started' ||
+              method === 'item/agentMessage/delta' || method === 'thread/tokenUsage/updated')
+            earlyEvents?.push({ method, params });
+          return;
+        }
+        if (method === 'item/started' && active.streaming && !active.completedTurn && !active.rejectedModelTurnId) {
+          const agent = startedAgentItem.safeParse(params);
+          if (agent.success && agent.data.threadId === chat.threadId && agent.data.turnId === turn.id &&
+              !active.streaming.items.has(agent.data.item.id)) active.streaming.items.set(agent.data.item.id, '');
+        }
+        if (method === 'item/agentMessage/delta' && active.streaming && !active.rejectedModelTurnId && !active.completedTurn) {
+          const delta = agentDelta.safeParse(params);
+          if (delta.success && delta.data.threadId === chat.threadId && delta.data.turnId === turn.id) {
+            const { itemId, delta: text } = delta.data;
+            const items = active.streaming.items;
+            const previous = items.get(itemId);
+            if (previous !== undefined) {
+              items.set(itemId, previous + text);
+              active.streaming.receivedCharacters += [...text].length;
+            }
+          }
+          return;
+        }
+        if (method === 'thread/tokenUsage/updated') {
+          const usage = turnUsageNotification.safeParse(params);
+          if (usage.success && usage.data.threadId === chat.threadId && usage.data.turnId === turn.id) {
+            active.usageUpdates.push(usage.data.tokenUsage);
+          }
+        }
+        if (terminalContent) {
+          const event = z.object({ threadId: z.string(), turnId: z.string().optional(),
+            turn: z.object({id: z.string()}).optional(), item: z.object({type: z.string()}).optional() }).safeParse(params);
+          if (event.success && event.data.threadId === chat.threadId) {
+            const eventTurn = event.data.turn?.id ?? event.data.turnId;
+            if (eventTurn === turn.id && (!event.data.item || ['userMessage', 'agentMessage'].includes(event.data.item.type)))
+              terminalEvents.push({ method, params });
+          }
+        }
+        if (method === 'item/completed') {
+          const message = completedTextItem.safeParse(params);
+          if (message.success && message.data.threadId === chat.threadId && message.data.turnId === turn.id) {
+            const { item } = message.data;
+            if (item.type === 'agentMessage') active.agentMessages.set(item.id, item);
+            else if (item.content[0].text === active.question?.text && item.content[1]?.url === active.cardContext?.image?.url) active.userMessageId = item.id;
+          }
+        }
+        // Keep terminal content buffered until native history confirms the turn's final status.
+        if (method === 'turn/completed') {
+          const completed = matchingCompletion(params, chat.threadId, turn.id);
+          if (completed) {
+            active.controls?.stop();
+            active.completedTurn = completed;
+            beginFinish();
+          }
+        }
+      };
+      if (chat.handoff) {
+        this.requireCardHistory(chat,expected,undefined,cards);
+        if (!chat.checkpoint) text += '\n\n【交接说明】\n'+chat.handoff.text;
+      }
+      const question = text;
+      if (!terminal && chat.projectId) active.cardContext = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout);
+      if (active.cardContext) {
+        text = active.cardContext.input;
+        const receipts: CardToolReceipt[] = active.cardToolReceipts = [];
+        active.cardTools = await openCardTools(() => active.cardContext!, () => {
+          if (this.closing || !turn || !chat.threadId || this.running.get(id) !== active || !active.controls?.acceptsTools(turn.id) ||
+              active.completedTurn || active.rejectedModelTurnId) return;
+          try { this.requireCurrentDirectory(chat, directory); } catch { return; }
+          return { thread: chat.threadId, turn: turn.id, model: expected };
+        }, receipts, () => {
+          active.cardContext!.reauthorize();
+          this.requireCardHistory(chat,expected,active.recordingStart?.checkpoint,cards);
+          this.saveCardHistory(chat);
+        });
+      }
+      connection = terminal?.prepared?.connection;
+      if (terminal) this.requireCurrentDirectory(chat, directory);
+      if (connection) {
+        connection.observe(onEvent, beginFinish);
+      } else {
+        connection = await this.inferenceConnection(chat, directory, expected, onEvent, beginFinish, active.cardTools);
+      }
+      requireThat(await connection.loggedIn(), 'CODEX_LOGIN_REQUIRED', loginMessage, 401);
+      const model = await connection.chatModel(expected);
+      requireThat(model, 'CODEX_MODEL_UNAVAILABLE', `当前 Codex 模型列表未提供 ${expected}。`, 503);
+      if (plan) {
+        const presets = z.object({ data: z.array(z.object({ mode: z.string().nullish(), model: z.string().nullish() })) })
+          .safeParse(await connection.call('collaborationMode/list', {}));
+        requireThat(presets.success && presets.data.data.some(preset => preset.mode === 'plan' && (!preset.model || preset.model === expected)),
+          'CODEX_PLAN_UNAVAILABLE', `当前原生 Codex 未提供适用于 ${expected} 的计划模式。`, 409);
+      }
+      active.openSettings = terminal?.prepared?.openSettings;
+      const effort = terminal?.settings.effort;
+      if (effort) active.effort = effort;
+      requireThat(!effort || effort === model.defaultReasoningEffort ||
+        model.supportedReasoningEfforts.some(option => option.reasoningEffort === effort),
+      'CODEX_TERMINAL_PARAMS', `当前 ${expected} 模型不支持所选推理强度。`, 400);
+      const previous = chat.threadId;
+      if (previous) {
+        const { history, start } = await this.verifiedHistory(connection, chat, previous, Boolean(terminal?.prepared), terminal?.prepared?.openSettings,expected,cards);
+        active.recordingStart = start;
+        const sources = new Map<string, { server_name: string; tool_name: string; first_turn_id: string }>();
+        for (const prior of history.turns) for (const tool of chat.cardTurns?.[prior.id]?.tools ?? [])
+          if (!sources.has(tool)) sources.set(tool, { server_name: 'forkwise_cards', tool_name: tool, first_turn_id: prior.id });
+        active.priorToolSources = [...sources.values()];
+        active.previousCardTools = !!chat.cardTurns?.[history.turns.at(-1)?.id ?? ''];
+        active.messages = nativeMessages(history, chat.projectId, chat.rejectedModelTurnId, chat.cardTurns);
+        active.previousTurnIds = history.turns.map(turn => turn.id);
+      }
+      if (!terminal?.prepared) {
+        const checkpoint = chat.checkpoint;
+        this.requireCurrentDirectory(chat, directory);
+        const result = await connection.call(previous ? 'thread/resume' : 'thread/start', {
+          ...(previous ? { threadId: previous, excludeTurns: true } : {}),
+          cwd, model: expected, ...(connection.derivedProfile ? { permissions: connection.derivedProfile } : {}),
+        });
+        connection.checkProfile(result);
+        const opened = openResult.safeParse(result);
+        requireThat(opened.success && (!previous || opened.data.thread.id === previous),
+          'CODEX_THREAD_UNAVAILABLE', '无法启动或恢复这段原生 Codex 会话。', 503);
+        if (!previous) {
+          const fresh = opened.data.thread;
+          requireThat(fresh.turns.length === 0 && !this.chats.some(other => other.threadId === fresh.id),
+            'CODEX_THREAD_NOT_NEW', 'Codex 未返回独立的空会话，本轮未发送。', 503);
+        }
+        requireThat(opened.data.model === expected, 'CODEX_MODEL_MISMATCH',
+          `见岔只允许 ${expected}，本轮未发送。`, 503);
+        if (!chat.projectId && (opened.data.cwd === this.cwd || opened.data.cwd === realpathSync(this.cwd))) confirmedPrivateCwd = this.cwd;
+        if (chat.projectId || chat.external || opened.data.cwd !== undefined) {
+          requireThat(opened.data.cwd === cwd || (!chat.projectId && opened.data.cwd === realpathSync(cwd)), 'CODEX_CWD_MISMATCH', 'Codex 回报的工作目录与项目不符。', 503);
+          if (chat.projectId) {
+            if (chat.external) chat.lastExecutionCwd = cwd;
+            else chat.nativeCwd = cwd;
+          }
+        }
+        active.openSettings = rolloutOpenSettings(result, cwd, expected, connection.recordedScope());
+        if (terminal) {
+          reopenedTerminal = { history: opened.data.thread, checkpoint };
+          requireTerminalPermissions(terminal.settings, opened.data);
+        }
+        if (!previous) {
+          // The native writer may defer creating a new rollout until there is input.
+          active.recordingStart = { size: 0, checkpoint: digest(Buffer.alloc(0)) };
+          const { thread: { path, source, originator, cliVersion, historyMode }, cwd, modelProvider } = opened.data;
+          if (path && typeof source === 'string' && cwd && modelProvider && originator && cliVersion && historyMode &&
+              !lstatSync(path, { throwIfNoEntry: false })) {
+            active.createdRecording = { model: expected, path, cwd, source: source === 'appServer' ? 'mcp' : source,
+              modelProvider, originator, cliVersion, historyMode };
+          }
+        }
+        if (!terminal && (chat.pinnedObjects?.length || this.pendingObjects.get(id)?.length || chat.pinnedCards?.length || chat.pinnedPdfs?.length || this.pendingCards.get(id)?.length)) {
+          active.cardContext = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout);
+          text = active.cardContext?.input ?? question;
+        }
+        active.cardContext?.reauthorize();
+        chat.threadId = opened.data.thread.id;
+        chat.model = opened.data.model;
+        if (connection.derivedProfile) chat.derivedReadOnly = true;
+        else delete chat.derivedReadOnly;
+        this.save();
+      }
+      terminal?.signal.throwIfAborted();
+      earlyEvents = [];
+      if (!terminal) {
+        const native = connection;
+        const threadId = chat.threadId!;
+        active.controls = new TurnControls(threadId, !!native.requiredProfile || this.host?.allowSyntheticTools?.(cwd, expected) === true,
+          turnId => {
+            active.cardTools?.cancelReads();
+            return native.call('turn/interrupt', { threadId, turnId });
+          }, confirmedPrivateCwd, !!native.requiredProfile);
+        native.onRequest = request => { if (!active.cardTools?.approve(request)) active.controls!.request(request); };
+      }
+      this.requireCurrentDirectory(chat, directory);
+      cards?.validate();
+      this.requireCardHistory(chat,expected,active.recordingStart?.checkpoint,cards);
+      active.question = { id: randomUUID(), role: 'user', text };
+      if (active.cardContext) {
+        active.cardContext.reauthorize();
+        const objects = this.pendingObjects.get(id);
+        if (objects) this.attemptedObjects.set(active.cardContext.record,objects);
+        const pending = this.pendingCards.get(id);
+        if (pending) this.attemptedCards.set(active.cardContext.record, pending);
+        const dispatches = chat.cardDispatches ??= [];
+        dispatches.push({ threadId: chat.threadId!, before: active.recordingStart!.checkpoint, count: active.previousTurnIds.length,
+          predecessor: active.previousTurnIds.at(-1) ?? null, record: active.cardContext.record });
+        try { this.saveCardHistory(chat); this.save(); } catch (error) { dispatches.pop(); throw error; }
+      }
+      const response = await connection.call('turn/start', { threadId: chat.threadId, model: expected,
+        ...(plan ? { collaborationMode: { mode: 'plan', settings: { model: expected, reasoning_effort: null, developer_instructions: null } } } : {}),
+        ...(terminal?.clientUserMessageId ? { clientUserMessageId: terminal.clientUserMessageId } : {}),
+        ...(effort ? { effort } : {}),
+        input: [{ type: 'text', text, text_elements: [] }, ...(active.cardContext?.image ? [{type:'image',url:active.cardContext.image.url,detail:'original'}] : [])] });
+      const started = z.object({ turn: z.object({ id: z.string(), status: z.string() }) }).safeParse(response);
+      requireThat(started.success, 'CODEX_TURN_UNKNOWN', '无法确认发送结果，请重新读取会话后再试。', 503);
+      turn = { id: started.data.turn.id, status: 'inProgress', items: [] };
+      if (active.cardContext) {
+        (chat.cardTurns ??= {})[turn.id] = active.cardContext.record;
+        this.pendingCards.delete(id);
+        this.pendingObjects.delete(id);
+        chat.cardDispatches = chat.cardDispatches?.filter(dispatch => dispatch.record !== active.cardContext!.record);
+        if (!chat.cardDispatches?.length) delete chat.cardDispatches;
+        // The pre-dispatch journal already binds the exact input. Finish still tracks this accepted native turn.
+        try { this.saveCardHistory(chat); this.save(); } catch { this.errors.set(id, pendingCardReceipt); }
+      }
+      if (!terminal) {
+        this.pendingCards.delete(id);
+        this.pendingObjects.delete(id);
+        const writer = connection, threadId = chat.threadId!, turnId = turn.id;
+        active.streaming = { writer, turnId, items: new Map(), receivedCharacters: 0, rejectModel: () => {
+          rejectModelTurn(turnId);
+          void writer.call('turn/interrupt', { threadId, turnId }).catch(() => {});
+        } };
+      }
+      active.controls?.started(turn.id);
+      if (earlyRerouteId === turn.id) rejectModelTurn(turn.id);
+      terminal?.started(connection, turn);
+      terminal?.notify('turn/started', { threadId: chat.threadId, turn });
+      for (const event of earlyEvents) onEvent(event.method, event.params);
+      earlyEvents = undefined;
+      void this.finish(chat, active, connection, readyToFinish, turn, terminal?.clientUserMessageId).then(verified => {
+        if (terminal && verified) {
+          for (const event of terminalEvents) terminal.notify(event.method, event.params);
+        } else if (terminal) {
+          terminal.notify('error', { threadId: chat.threadId, turnId: started.data.turn.id, willRetry: false,
+            error: { message: '见岔未能核验本轮结果。请回到右栏查看。', codexErrorInfo: null, additionalDetails: null } });
+          if (lease?.owner === terminal.owner) void lease.close().catch(() => {});
+        }
+      }).finally(() => clearTimeout(rerouteDeadline));
+      return this.runningDetail(chat, active);
+    } catch (error) {
+      active.controls?.stop();
+      await active.cardTools?.close();
+      if (connection) await connection.close();
+      // A reroute can arrive while the connection drains after a failed start.
+      if (!turn && earlyRerouteId) {
+        let status: string | undefined;
+        for (const event of earlyEvents ?? []) {
+          if (event.method !== 'turn/completed') continue;
+          const completed = matchingCompletion(event.params, chat.threadId, earlyRerouteId);
+          if (completed) status = completed.status;
+        }
+        this.saveModelRejection(chat, earlyRerouteId, active.previousTurnIds.at(-1) ?? null, status);
+      }
+      if (reopenedTerminal) this.settleResume(chat, reopenedTerminal.history, reopenedTerminal.checkpoint, active.openSettings);
+      clearTimeout(rerouteDeadline);
+      this.running.delete(id);
+      throw error;
+    }
+  }
+
+  private async finish(chat: SavedChat, active: RunningChat, connection: CodexConnection, readyToFinish: Promise<void>, started: Turn,
+    clientUserMessageId?: string) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pendingLocalSources = false;
+    try {
+      await Promise.race([readyToFinish, new Promise<void>(resolve => {
+        const timeout = 10 * 60 * 1000;
+        const started = Date.now();
+        const check = () => {
+          const remaining = active.controls?.remainingWait(started, timeout) ?? 0;
+          if (remaining > 0) timer = setTimeout(check, remaining);
+          else resolve();
+        };
+        timer = setTimeout(check, timeout);
+      })]);
+      const confirmed = active.completedTurn?.id === started.id ? active.completedTurn : undefined;
+      const hasTerminalStatus = confirmed && ['completed', 'interrupted', 'failed'].includes(confirmed.status);
+      const previousTurnId = active.previousTurnIds.at(-1) ?? null;
+      let thread: NativeThread | undefined;
+      let retried = false;
+      let rejectedFromHistory = false;
+      try {
+        if (confirmed) {
+          for (let attempt = 1; attempt <= turnHistoryReadAttempts; attempt++) {
+            if (attempt > 1) await delay(turnHistoryRetryMs);
+            if (active.rejectedModelTurnId && !rejectedFromHistory) break;
+            const history = await this.read(connection, chat.threadId!);
+            if (!hasTerminalStatus) break;
+            // Attribute the thread model only to the sole new turn we can identify.
+            // Conflicting statuses still leave that turn's content hidden.
+            const count = active.previousTurnIds.length;
+            const last = history.turns[count];
+            if (active.previousTurnIds.some((id, index) => history.turns[index]?.id !== id) ||
+                history.turns.length > count + 1 || (last && last.id !== started.id)) throw blockedHistory();
+            if (!last) continue;
+            if (rejectedFromHistory || history.model !== active.expectedModel) {
+              const status = last.status === confirmed.status ? confirmed.status : undefined;
+              if (!rejectedFromHistory || chat.rejectedModelTurnStatus !== status) {
+                this.saveModelRejection(chat, started.id, previousTurnId, status);
+              }
+              rejectedFromHistory = true;
+              active.rejectedModelTurnId = started.id;
+              if (last.status === 'inProgress') continue;
+              break;
+            }
+            if (last.status !== confirmed.status) continue;
+            thread = history;
+            retried = attempt > 1;
+            break;
+          }
+        }
+      } finally {
+        active.controls?.stop();
+        await connection.close();
+        if (active.rejectedModelTurnId === started.id) {
+          // A matching notification can arrive while the child drains stdout after stdin EOF.
+          const status = rejectedFromHistory ? chat.rejectedModelTurnStatus
+            : active.completedTurn?.id === started.id ? active.completedTurn.status : undefined;
+          if (chat.rejectedModelTurnStatus !== status || this.unsavedRejectionWarnings.has(chat.id)) {
+            this.saveModelRejection(chat, started.id, previousTurnId, status);
+          }
+        }
+      }
+      if (chat.rejectedModelTurnId === started.id) return;
+      requireThat(confirmed, 'CODEX_TURN_UNKNOWN', 'Codex 连接已结束。请读取原生会话确认回合结果。', 503);
+      requireThat(thread, 'CODEX_TURN_UNKNOWN', '原生历史尚未确认本轮结果，请重新读取会话。', 503);
+      // Classify, verify and hash the same bytes, even if another native writer appends later.
+      const bytes = recording(thread);
+      const actual = thread.turns.find(turn => turn.id === started.id);
+      const confirmAnswers = (delivered?: ReadonlySet<string>) => {
+        if (!active.cardContext || confirmed.status !== 'completed') return;
+        for (const item of actual?.items ?? []) {
+          if (item.type === 'agentMessage' && item.text && active.agentMessages.get(item.id)?.text === item.text)
+            active.cardContext.confirm({ id: item.id, text: item.text }, delivered);
+        }
+      };
+      let checkpoint: string;
+      if (active.cardContext?.image || retried || chat.cardDispatches?.length || active.cardToolReceipts?.length || needsContentVerification(bytes, active)) {
+        if (active.createdRecording) {
+          const start = createdRecordingStart(thread, active.createdRecording, bytes);
+          if (start) active.recordingStart = start;
+        }
+        try {
+          checkpoint = retriedTurnCheckpoint(thread, confirmed, active, bytes, clientUserMessageId);
+        } catch (error) {
+          // An imported TUI may have a different bootstrap. Locally witnessed sources do not authorize its full history.
+          const prefix = active.recordingStart;
+          if (error instanceof DomainError && error.code === 'CODEX_HISTORY_UNVERIFIED' && chat.external && chat.projectId &&
+              active.cardContext && !active.cardContext.image && prefix && digest(bytes.subarray(0,prefix.size)) === prefix.checkpoint &&
+              actual?.items.some(item => item.type === 'userMessage' && item.id === active.userMessageId &&
+                item.content?.length === 1 && item.content[0]?.type === 'text' && item.content[0].text === active.question?.text)) {
+            const delivered = active.cardToolReceipts?.filter(row => row.confirmed && !row.result.isError).flatMap(row => row.citations) ?? [];
+            confirmAnswers(new Set(delivered));
+            pendingLocalSources = true;
+          }
+          throw error;
+        }
+      } else {
+        checkpoint = digest(bytes);
+      }
+      const hadDispatches = !!chat.cardDispatches?.length;
+      if (chat.cardDispatches?.length) {
+        // This verified suffix contains exactly the current turn, and started at the untouched pre-dispatch hash.
+        chat.cardDispatches = chat.cardDispatches.filter(dispatch => dispatch.before !== active.recordingStart?.checkpoint);
+        if (!chat.cardDispatches.length) delete chat.cardDispatches;
+      }
+      if (active.cardContext && active.cardToolReceipts?.length)
+        active.cardContext.record.tools = [...new Set(active.cardToolReceipts.map(row => row.tool))];
+      confirmAnswers();
+      // Publish the verified checkpoint only after the corresponding release receipts are durable.
+      if (active.cardContext || hadDispatches) this.saveCardHistory(chat);
+      chat.checkpoint = checkpoint;
+      delete chat.unverifiedResult;
+      chat.model = thread.model ?? chat.model;
+      // Keep the first verified continuation still in history across later sends and native rollbacks.
+      // A delayed rejected turn can appear after it in the recording.
+      if (chat.rejectedModelTurnId && confirmed.status === 'completed' &&
+          !thread.turns.some(turn => turn.id === chat.verifiedContinuationTurnId)) {
+        chat.verifiedContinuationTurnId = started.id;
+      }
+      this.save();
+      if (this.errors.get(chat.id) === pendingCardReceipt) this.errors.delete(chat.id);
+      if (confirmed.status !== 'completed') {
+        this.errors.set(chat.id, confirmed.status === 'interrupted' ? '此回合已中断。' : '此回合未完成，请检查 Codex、模型和网络后再试。');
+      }
+      return true;
+    } catch (error) {
+      let message = error instanceof DomainError ? error.message : '无法确认原生会话结果，请重新读取。';
+      if (error instanceof DomainError && error.code === 'CODEX_HISTORY_UNVERIFIED' && active.completedTurn?.id === started.id) {
+        chat.unverifiedResult = { turnId: started.id, status: active.completedTurn.status };
+        message = unverifiedResultMessage(active.completedTurn.status);
+        try { this.save(); } catch { message += '历史状态未能保存。'; }
+        if (pendingLocalSources) {
+          try { this.saveCardHistory(chat); } catch { message += '本轮来源记录未能保存。'; }
+        }
+      }
+      this.errors.set(chat.id, message);
+    } finally {
+      clearTimeout(timer);
+      await active.cardTools?.close();
+      this.running.delete(chat.id);
+    }
+  }
+
+  async close() {
+    this.closing = true;
+    const qualified = [...this.qualifiedRunning.values()];
+    for (const active of qualified) active.controller.abort();
+    for (const active of this.running.values()) active.cardTools?.cancelReads();
+    await Promise.all([...this.terminals.values()].map(terminal => terminal.close()));
+    await Promise.all([...this.processes].map(connection => connection.close()));
+    await Promise.all([...this.running.values()].map(active => active.cardTools?.close()));
+    await Promise.all(qualified.map(active => active.done));
+  }
+}
+
+export function openAgentChatDirectory(workspaceDirectory: string) {
+  return privateDirectory(join(workspaceDirectory, 'agent-chat'));
+}

@@ -28,6 +28,7 @@ test("正文图片期望宽保存、窄面板临时约束、一次手势一次�
   workspace,
 }) => {
   const image = await insert(page);
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const editor = page.getByRole("textbox", { name: "卡片正文", exact: true });
   const natural = await image.evaluate((i: HTMLImageElement) => ({
     width: i.naturalWidth,
@@ -38,7 +39,7 @@ test("正文图片期望宽保存、窄面板临时约束、一次手势一次�
   expect(natural.height).toBe(600);
   expect(natural.box.width).toBeLessThan(1200);
   expect(natural.box.width / natural.box.height).toBeCloseTo(2, 1);
-  await page.getByRole("button", { name: "展开写字板", exact: true }).click();
+  await page.getByRole("button", { name: "仅显示写字板", exact: true }).click();
   await image.click();
   const grip = page.getByRole("slider", {
     name: "调整正文图片宽度",
@@ -58,14 +59,14 @@ test("正文图片期望宽保存、窄面板临时约束、一次手势一次�
   expect(saved.width).toBeGreaterThan(400);
   expect(saved.width).toBeLessThan(760);
   expect((await workspace.state()).project.revision).toBe(before + 1);
-  await page.getByRole("button", { name: "还原写字板", exact: true }).click();
+  await page.getByRole("button", { name: "与画布并排", exact: true }).click();
   expect((await image.boundingBox())!.width).toBeLessThan(Number(saved.width));
   expect(
     (await workspace.state()).cards[0]!.body.blocks.find(
       (b) => b.type === "image",
     )!.width,
   ).toBe(saved.width);
-  await page.getByRole("button", { name: "展开写字板", exact: true }).click();
+  await page.getByRole("button", { name: "仅显示写字板", exact: true }).click();
   await expect
     .poll(async () => (await image.boundingBox())!.width)
     .toBeCloseTo(Number(saved.width), 0);

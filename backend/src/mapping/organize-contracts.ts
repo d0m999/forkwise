@@ -1,3 +1,4 @@
+import { chatCandidateOrigin } from './chat-candidate.js';
 import { z } from 'zod';
 import { VerificationQuery, VerificationResult } from './verification-contracts.js';
 
@@ -33,6 +34,8 @@ export const OrganizeOrigin = z.object({
   mode: Mode,
 }).strict();
 
+export const CardOrigin = z.union([OrganizeOrigin, z.strictObject({mode:z.literal('real'),chat:chatCandidateOrigin})]);
+export type CardOrigin = z.infer<typeof CardOrigin>;
 export type OrganizeRequest = z.infer<typeof OrganizeRequest>;
 export type OrganizeSendDisclosure = { id: string; retention: string };
 export type OrganizeStatus = {

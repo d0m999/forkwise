@@ -18,9 +18,19 @@ import { z } from 'zod';
 import { TITLE_COLORS } from './presentation-values.js';
 import { bodyText } from './body-text.js';
 import { SearchConditionsSchema, type SearchStateView } from './search-contracts.js';
-import type { OrganizeOrigin } from './organize-contracts.js';
+import { answerReference } from './chat-candidate.js';
+import type { CardOrigin } from './organize-contracts.js';
 import type { VerificationOrigin } from './verification-contracts.js';
 const Id = z.string().min(1).max(160);
+const DirectoryPath = z.string().min(1).max(4096);
+const DirectoryBinding = z.strictObject({ path: DirectoryPath, identity: Id });
+export type ProjectDirectory = z.infer<typeof DirectoryBinding>;
+export type ProjectDirectoryStatus = { binding: ProjectDirectory | null; state: 'available' | 'missing' | 'unbound' };
+const WorkspaceDirectorySelection = z.discriminatedUnion('mode', [
+  z.object({ mode: z.literal('default') }).strict(),
+  z.object({ mode: z.literal('existing'), path: DirectoryPath }).strict(),
+]);
+export type WorkspaceDirectorySelection = z.infer<typeof WorkspaceDirectorySelection>;
 const Name = z.string().trim().min(1).max(240);
 export const MAX_AGENT_BATCH_POSES = 200;
 export const MAX_BODY_TEXT_LENGTH = 200_000;
@@ -180,6 +190,10 @@ export const MappingCommand = z.discriminatedUnion('type', [
       payload: z.object({ id: Id, x: z.number().finite(), y: z.number().finite() }).strict(),
     })
     .strict(),
+  z.strictObject({
+    commandId: Id, projectId: Id, type: z.literal('project.directory.bind'),
+    expected: DirectoryBinding.nullable(), payload: z.strictObject({ path: DirectoryPath }),
+  }),
   z
     .object({
       ...Envelope,
@@ -222,7 +236,7 @@ export const MappingCommand = z.discriminatedUnion('type', [
       ...Envelope,
       type: z.literal('project.create'),
       expected: z.null(),
-      payload: z.object({ name: Name }).strict(),
+      payload: z.object({ name: Name, workspaceDirectory: WorkspaceDirectorySelection.optional() }).strict(),
     })
     .strict(),
   z
@@ -230,7 +244,7 @@ export const MappingCommand = z.discriminatedUnion('type', [
       ...Envelope,
       type: z.literal('project.import'),
       expected: z.null(),
-      payload: z.object({ name: Name, base64: z.string().min(1) }).strict(),
+      payload: z.object({ name: Name, base64: z.string().min(1), workspaceDirectory: WorkspaceDirectorySelection.optional() }).strict(),
     })
     .strict(),
   z
@@ -251,6 +265,10 @@ export const MappingCommand = z.discriminatedUnion('type', [
         .strict(),
     })
     .strict(),
+  z.strictObject({
+    ...Envelope, type:z.literal('chat.candidate.add'), expected:z.null(),
+    payload:answerReference.extend({conversationId:z.uuid(),paragraph:z.int().positive(),x:z.number().finite(),y:z.number().finite()}),
+  }),
   z.object({
     ...Envelope,
     type: z.literal('organize.add'),
@@ -273,7 +291,7 @@ export interface Project {
   revision: number;
 }
 export interface Card {
-  aiOrigin?: OrganizeOrigin;
+  aiOrigin?: CardOrigin;
   verificationOrigin?: VerificationOrigin;
   cardTags?: { id: string; versionId: string; tagIds: string[] };
   attachments?: CardAttachmentSet;

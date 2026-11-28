@@ -1,3 +1,4 @@
+import { attachmentMotions } from '../../backend/src/mapping/attachment-motion';
 import type { Card, ProjectState } from './api';
 
 type Pose = { x: number; y: number; width?: number; height?: number };
@@ -13,7 +14,7 @@ function annotations(state: ProjectState) {
 }
 
 export function followerFields(state: ProjectState, motions: readonly Motion[], movingItemIds: ReadonlySet<string>) {
-  const changed = new Map(motions.filter(value => value.dx !== 0 || value.dy !== 0).map(value => [value.itemId, value]));
+  const changed = attachmentMotions(state.attachments ?? [], motions.filter(value => value.dx !== 0 || value.dy !== 0));
   const required = (state.attachments ?? []).filter(row => row.target && changed.has(row.target.itemId) && !movingItemIds.has(row.id));
   if (!required.length) return {};
   const known = annotations(state);
@@ -44,19 +45,19 @@ export function batchMotions(cards: readonly Card[], poses: readonly { x: number
 export function attachmentPreviewPositions(state: ProjectState, sources: { pose: Record<string, Pose>; canvas: Record<string, Pose>; frame: Record<string, Pose>; geometry: Record<string, Pose> }) {
   const known = annotations(state);
   const positions: Record<string, { x: number; y: number }> = {};
+  const motions = [...state.cards,...(state.images ?? [])].flatMap(({item}) => {
+    const preview = sources.geometry[item.id] ?? sources.frame[item.id] ?? sources.canvas[item.id] ?? sources.pose[item.id];
+    if (!preview) return [];
+    const dx = preview.x - item.pose.x + ((preview.width ?? item.pose.width) - item.pose.width) / 2;
+    const dy = preview.y - item.pose.y + ((preview.height ?? item.pose.height) - item.pose.height) / 2;
+    return [{itemId:item.id, dx, dy}];
+  });
+  const changed = attachmentMotions(state.attachments ?? [], motions);
   for (const row of state.attachments ?? []) {
     if (!row.target || sources.canvas[row.id] || sources.frame[row.id] || sources.geometry[row.id]) continue;
-    const card = state.cards.find(value => value.item.id === row.target!.itemId);
+    const motion = changed.get(row.target.itemId);
     const annotation = known.find(value => value.itemId === row.id);
-    if (!card || !annotation) continue;
-    const preview = sources.geometry[card.item.id] ?? sources.frame[card.item.id] ?? sources.canvas[card.item.id] ?? sources.pose[card.item.id];
-    if (!preview) continue;
-    const width = preview.width ?? card.item.pose.width;
-    const height = preview.height ?? card.item.pose.height;
-    const dx = preview.x + width / 2 - (card.item.pose.x + card.item.pose.width / 2);
-    const dy = preview.y + height / 2 - (card.item.pose.y + card.item.pose.height / 2);
-    if (dx === 0 && dy === 0) continue;
-    positions[row.id] = { x: annotation.x + dx, y: annotation.y + dy };
+    if (motion && annotation) positions[row.id] = { x: annotation.x + motion.dx, y: annotation.y + motion.dy };
   }
   return positions;
 }

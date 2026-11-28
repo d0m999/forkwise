@@ -12,6 +12,9 @@ export async function openCardAttachment(input: {
   origin: string;
   projectId: string;
   assetId: string;
+  page?:number;
+  handoff?:{conversationId:string;projectId:string};
+  version?:string;
   // 点击当时同步打开的空白标签。预检完成前不能再 window.open，否则句柄会丢。
   opened?: Window | null;
   fetchImpl?: typeof fetch;
@@ -19,7 +22,14 @@ export async function openCardAttachment(input: {
   downloadImpl?: (url: string) => void;
 }): Promise<AttachmentOpenResult> {
   const fetchImpl = input.fetchImpl ?? fetch;
-  const inline = attachmentContentUrl(input.origin, input.projectId, input.assetId, 'inline');
+  const original = new URL(attachmentContentUrl(input.origin, input.projectId, input.assetId, 'inline'));
+  if (input.handoff) {
+    original.searchParams.set('handoffConversation',input.handoff.conversationId);
+    original.searchParams.set('handoffProject',input.handoff.projectId);
+  }
+  if (input.version) original.searchParams.set('version',input.version);
+  if (input.page) original.hash = 'page=' + input.page;
+  const inline = original.toString();
   const reserve = input.opened && !input.opened.closed ? input.opened : null;
   const release = () => { if (reserve && !reserve.closed) reserve.close(); };
   let response: Response;
@@ -43,7 +53,9 @@ export async function openCardAttachment(input: {
     release();
     return rejected;
   }
-  const download = attachmentContentUrl(input.origin, input.projectId, input.assetId, 'attachment');
+  original.searchParams.set('disposition', 'attachment');
+  original.hash = '';
+  const download = original.toString();
   const startDownload = input.downloadImpl ?? downloadAttachment;
   const downloadFailed = { ok: false as const, reason: 'download' as const, message: '附件未能下载' };
   // 不能内联时沿用点击当时的空白标签导航到下载地址。预检返回后再脚本点击，这次点击的用户激活已经用完。

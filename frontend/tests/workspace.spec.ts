@@ -1,3 +1,4 @@
+import { createTestProject, projectFixtureHome, releaseProjectFixtureHome } from "./project-fixture";
 import { expectTextValue, readTextValue, commandBodyText } from "./text-editor-assertions";
 import { observeBodyInput, bodyInputObservations } from "./body-input-fixture";
 import { test, expect, type Page } from "@playwright/test";
@@ -21,6 +22,7 @@ async function start() {
     cwd: resolve("../backend"),
     env: {
       ...process.env,
+      HOME: projectFixtureHome(directory),
       FORKWISE_DATA_DIR: directory,
       FORKWISE_PORT: new URL(origin).port,
     },
@@ -77,6 +79,7 @@ test.afterEach(async ({}, info) => {
 });
 test.afterAll(async () => {
   await stop();
+  if (directory) releaseProjectFixtureHome(directory);
   // Source verification retains failed synthetic SQLite inputs for diagnosis.
   if (directory && !(process.env.FORKWISE_TEST_RETAIN_FAILURE && failedForEvidence))
     rmSync(directory, { recursive: true, force: true });
@@ -117,10 +120,10 @@ test("真实 React Flow 卡片经服务重启和新浏览器上下文保持项�
       })
     ).status(),
   ).toBe(403);
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(page.getByRole("tab", { name: /未命名研究/ })).toBeVisible();
   await page.getByRole("button", { name: "重命名当前项目" }).click();
-  await page.getByLabel("项目名称", { exact: true }).fill("芯片研究");
+  await page.getByRole("dialog", { name: "重命名项目" }).getByRole("textbox", { name: "项目名称", exact: true }).fill("芯片研究");
   await page.getByRole("button", { name: "保存名称" }).click();
   await page.getByRole("button", { name: "卡片", exact: true }).click();
   await page
@@ -137,7 +140,7 @@ test("真实 React Flow 卡片经服务重启和新浏览器上下文保持项�
     const projects = await (await fetch("/api/mapping/projects")).json();
     return (await fetch("/api/mapping/projects/" + projects[0].id)).json();
   });
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(page.locator(".react-flow__node")).toHaveCount(0);
   await page.getByRole("tab", { name: /芯片研究/ }).click();
   await expect(page.locator(".react-flow__node")).toHaveCount(1);
@@ -183,16 +186,22 @@ test("项目创建失败保留当前项目，明确重试后只新增一次", as
       }),
     { times: 1 },
   );
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
-  await expect(page.getByRole("alert")).toHaveText("测试服务暂时不可用");
-  await expect(page.getByRole("tab")).toHaveCount(tabs);
+  await createTestProject(page);
+  const dialog = page.getByRole("dialog", { name: "创建项目" });
+  await expect(dialog.getByRole("alert")).toContainText("测试服务暂时不可用");
+  expect(await page.locator('[role="tab"]').count()).toBe(tabs);
+  await dialog.getByRole("button", { name: "取消" }).click();
   await page.getByRole("button", { name: "重试保存" }).click();
   await expect(page.getByRole("tab")).toHaveCount(tabs + 1);
+  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await expect(dialog.getByRole("textbox", { name: "项目名称" })).toBeEditable();
+  await expect(dialog.getByRole("button", { name: "创建", exact: true })).toBeEnabled();
+  await dialog.getByRole("button", { name: "取消" }).click();
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
 });
 test("键盘建空卡后持续输入正文仍定期保存，不等到停止输入", async ({ page }) => {
   await openWorkspace(page);
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(
     page.getByRole("button", { name: "卡片", exact: true }),
   ).toBeEnabled();
@@ -239,8 +248,8 @@ function gate() {
   });
   return { promise, release };
 }
-async function newCard(page: Page, initialBody?: string) {
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+async function newCard(page: Page, view: 'board' | 'split' = 'board', initialBody?: string) {
+  await createTestProject(page);
   await expect(
     page.getByRole("button", { name: "卡片", exact: true }),
   ).toBeEnabled();
@@ -271,6 +280,7 @@ async function newCard(page: Page, initialBody?: string) {
     await editor.fill(initialBody);
     await expect(page.getByRole("status")).toHaveText("已保存到本机");
   }
+  if (view === 'split') await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   return projectId;
 }
 
@@ -278,7 +288,7 @@ test("切项目等待连续三批输入的最新确认，第二批 ACK 不能放
   page,
 }) => {
   await openWorkspace(page);
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
   const target = new URL(page.url()).searchParams.get("project")!;
   const source = await newCard(page);
@@ -338,7 +348,7 @@ test("标题成功 ACK 在途时继续改标题并转到已开正文，两字段
   page,
 }, testInfo) => {
   await openWorkspace(page);
-  const projectId = await newCard(page);
+  const projectId = await newCard(page, "split");
   await page.getByRole("button", { name: "初始标题", exact: true }).dblclick();
   const ack = gate();
   let written = false;
@@ -386,7 +396,7 @@ test("等待目标项目读取时仍接收正文输入，完成保存后才交�
   page,
 }) => {
   await openWorkspace(page);
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
   const target = new URL(page.url()).searchParams.get("project")!;
   const source = await newCard(page);
@@ -425,7 +435,7 @@ test("创建回读乱序不能回退已保存正文，后续编辑继续成功",
   page,
 }, testInfo) => {
   await openWorkspace(page);
-  const projectId = await newCard(page);
+  const projectId = await newCard(page, "split");
   const body = page.getByLabel("卡片正文", { exact: true });
   await body.fill("旧正文");
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
@@ -488,7 +498,7 @@ test("创建回读到达时保留未确认正文的最新草稿，继续输入�
   page,
 }) => {
   await openWorkspace(page);
-  const projectId = await newCard(page);
+  const projectId = await newCard(page, "split");
   const body = page.getByLabel("卡片正文", { exact: true });
   await body.fill("旧正文");
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
@@ -555,7 +565,7 @@ test("正文请求在途仍可真实拖动，旧正文确认不覆盖布局或�
   page,
 }, testInfo) => {
   await openWorkspace(page);
-  const projectId = await newCard(page);
+  const projectId = await newCard(page, "split");
   const read = () =>
     page.evaluate(
       async (id) => (await fetch("/api/mapping/projects/" + id)).json(),
@@ -622,7 +632,7 @@ test("布局回读不替换正文草稿的起始版本，同正文冲突保留�
   page,
 }) => {
   await openWorkspace(page);
-  const projectId = await newCard(page, "已有正文");
+  const projectId = await newCard(page, "split", "已有正文");
   const body = page.getByLabel("卡片正文", { exact: true });
   const before = await page.evaluate(
     async (id) => (await fetch("/api/mapping/projects/" + id)).json(),
@@ -692,7 +702,7 @@ for (const delayedPose of [false, true]) {
     page,
   }) => {
     await openWorkspace(page);
-    const projectId = await newCard(page);
+    const projectId = await newCard(page, "split");
     const body = page.getByLabel("卡片正文", { exact: true });
     const read = () =>
       page.evaluate(
@@ -793,7 +803,7 @@ test("R3 正文未知转明确冲突后，可独立重试布局且重复点击�
   page,
 }, testInfo) => {
   await openWorkspace(page);
-  const projectId = await newCard(page, "已有正文");
+  const projectId = await newCard(page, "split", "已有正文");
   const body = page.getByLabel("卡片正文", { exact: true });
   const read = () =>
     page.evaluate(
@@ -898,7 +908,7 @@ test("布局竞争显式确认再保存；丢失布局 ACK 重试一次生效且
   page,
 }) => {
   await openWorkspace(page);
-  const projectId = await newCard(page);
+  const projectId = await newCard(page, "split");
   const read = () =>
     page.evaluate(
       async (id) => (await fetch("/api/mapping/projects/" + id)).json(),
@@ -964,7 +974,7 @@ for (const field of ["body", "title"] as const) {
       page,
     }, testInfo) => {
       await openWorkspace(page);
-      const projectId = await newCard(page);
+      const projectId = await newCard(page, field === 'title' ? 'split' : 'board');
       const label = field === "body" ? "正文" : "标题";
       const original = field === "body" ? "原文A" : "初始标题";
       if (field === "title") {
@@ -1085,7 +1095,7 @@ test("H4 创建与首次标题一次撤销，空卡和完整标题重做经服�
   page,
 }) => {
   await openWorkspace(page);
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(page.locator(".react-flow__node")).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "卡片", exact: true }),
@@ -1142,7 +1152,7 @@ test("H4 连续正文跨两秒落盘仍一步撤销，停顿和选区改变分�
   page,
 }) => {
   await openWorkspace(page);
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await historyCard(page);
   await page.getByRole("button", { name: "编辑正文" }).click();
   const body = page.getByLabel("卡片正文", { exact: true });
@@ -1167,7 +1177,7 @@ test("H4 编辑中标题只走文本撤销，synthetic composition 不触发项�
   page,
 }) => {
   await openWorkspace(page);
-  await newCard(page);
+  await newCard(page, "split");
   await page.getByRole("button", { name: "初始标题", exact: true }).dblclick();
   const title = page.getByLabel("卡片标题", { exact: true });
   await title.press("End");
@@ -1237,7 +1247,7 @@ test("H4 跨卡撤销提示实际目标，保留当前正文面板及项目独�
   await expect(page.locator(".body-editor h2")).toHaveText("当前卡B");
   await expectTextValue(page.getByLabel("卡片正文", { exact: true }), "");
   const originalHistory = await historyState(page);
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await historyCard(page, "独立项目卡");
   await page.getByRole("button", { name: "撤销", exact: true }).click();
   await expect(page.locator(".react-flow__node")).toHaveCount(0);
@@ -1258,7 +1268,7 @@ test("H4 在途正文确认后才撤销且不复活，布局待确认按同一�
   page,
 }) => {
   await openWorkspace(page);
-  const projectId = await newCard(page);
+  const projectId = await newCard(page, "split");
   const body = page.getByLabel("卡片正文", { exact: true });
   const ack = gate();
   let written = false;
@@ -1324,7 +1334,7 @@ test("H4 撤销确认在途时阻止跨项目和新建写入，丢ACK只重试�
   page,
 }) => {
   await openWorkspace(page);
-  await newCard(page);
+  await newCard(page, "split");
   const ack = gate();
   let applied = false;
   let first = true;
@@ -1525,7 +1535,7 @@ test("R2 no-op标题ACK不借回读版本静默覆盖并发标题", async ({
   page,
 }, testInfo) => {
   await openWorkspace(page);
-  const projectId = await newCard(page);
+  const projectId = await newCard(page, "split");
   await page.getByRole("button", { name: "初始标题", exact: true }).dblclick();
   const title = page.getByLabel("卡片标题", { exact: true });
   const read = () =>
@@ -1741,7 +1751,7 @@ test("R2 已落盘正文ACK延迟时后续输入先于方向键移动入历史",
   page,
 }, testInfo) => {
   await openWorkspace(page);
-  const projectId = await newCard(page);
+  const projectId = await newCard(page, "split");
   const body = page.getByLabel("卡片正文", { exact: true });
   const read = () =>
     page.evaluate(
@@ -1808,7 +1818,7 @@ for (const lostAck of [false, true]) {
     page,
   }, testInfo) => {
     await openWorkspace(page);
-    const projectId = await newCard(page);
+    const projectId = await newCard(page, "split");
     const body = page.getByLabel("卡片正文", { exact: true });
     const read = () =>
       page.evaluate(
@@ -1928,7 +1938,7 @@ for (const lostAck of [false, true]) {
     const inputClock = Date.now();
     await page.clock.setFixedTime(inputClock);
     await openWorkspace(page);
-    const projectId = await newCard(page);
+    const projectId = await newCard(page, "split");
     const body = page.getByLabel("卡片正文", { exact: true });
     const read = () =>
       page.evaluate(

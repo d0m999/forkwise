@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { test, expect } from "./writing-board-fixture";
 
 test("形状移动与尺寸真实409确认同一目标的no-op回执释放保存，可切研究编辑并撤销真实动作", async ({ page, workspace }) => {
@@ -20,7 +21,7 @@ test("形状移动与尺寸真实409确认同一目标的no-op回执释放保存
     expect(response.status()).toBe(200); return response.json();
   };
   const original = await read(), shape = original.shapes[0];
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(page.getByRole("tab")).toHaveCount(2);
   await expect.poll(() => page.getByRole("tab", { selected: true }).getAttribute("title")).not.toBe(projectId);
   const otherId = await page.getByRole("tab", { selected: true }).getAttribute("title");

@@ -108,7 +108,7 @@ export function useCanvasMove(
     const current = gesture.current;
     if (!current) return ended.current.size > 0;
     const dx = point.x - current.anchor.item.pose.x, dy = point.y - current.anchor.item.pose.y;
-    const motions = current.targets.flatMap(value => value.kind === 'card' && (dx !== 0 || dy !== 0) ? [{ itemId: value.item.id, dx, dy }] : []);
+    const motions = current.targets.flatMap(value => (dx !== 0 || dy !== 0) ? [{ itemId: value.item.id, dx, dy }] : []);
     const moving = new Set(current.targets.flatMap(value => value.kind === 'card' ? [] : [value.item.id]));
     ended.current = new Set(current.targets.map(value => value.item.id));
     gesture.current = null;
@@ -120,9 +120,7 @@ export function useCanvasMove(
     enqueue(
       async () => {
         const targetIds = new Set(current.targets.map(value => value.item.id));
-        const followers = (current.snapshot.attachments ?? []).flatMap(row =>
-          row.target && targetIds.has(row.target.itemId) ? [row.id] : []);
-        const snapshot = await derived?.project(current.snapshot, new Set([...targetIds, ...followers])) ?? current.snapshot;
+        const snapshot = await derived?.project(current.snapshot, targetIds) ?? current.snapshot;
         const targets = current.targets.map(value => ({ ...value,
           item: canvasItems(snapshot).find(item => item.item.id === value.item.id)!.item }));
         const expected = Object.fromEntries(targets.map(value => [value.item.id, value.item.versionId]));

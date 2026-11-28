@@ -75,6 +75,10 @@ export function readableMarkdown(state: ProjectState, exportedAt: string): strin
     lines.push(`### ${oneLine(card.title) || '未命名卡片'}`, '', `卡片 id：${card.id}`, '');
     if (card.aiOrigin) lines.push(`内容起点：${card.aiOrigin.mode === 'simulate' ? '模拟整理' : 'AI 候选'}`, '');
     if (card.verificationOrigin) lines.push(`内容起点：${card.verificationOrigin.fixture ? '模拟查证夹具' : 'SEC 披露'} · 原文 SHA-256 ${card.verificationOrigin.hash}`, '');
+    if (card.aiOrigin && 'chat' in card.aiOrigin) {
+      const source = card.aiOrigin.chat;
+      lines.push(`回答来源：项目 ${oneLine(source.projectId)}，对话 ${source.conversationId}，原生会话 ${source.threadId}，回合 ${oneLine(source.turnId)}，消息 ${oneLine(source.messageId)}，第 ${source.paragraph} 段。`, '');
+    }
     const cardTags = (card.cardTags?.tagIds ?? []).map((id) => tags.get(id) ?? `已删除标签（${id}）`);
     lines.push(`标签：${cardTags.length ? cardTags.map(oneLine).join('、') : '无'}`, '');
     lines.push(card.body.blocks.map(readableBlock).join('\n') || '（无正文）', '');
@@ -117,8 +121,7 @@ export function readableMarkdown(state: ProjectState, exportedAt: string): strin
   if (state.attachments?.some((row) => row.target)) {
     lines.push('## 随动批注', '');
     for (const attachment of state.attachments.filter((row) => row.target)) {
-      const target = state.cards.find((card) => card.item.id === attachment.target!.itemId);
-      lines.push(`- ${itemLabel(state, attachment.id)} → ${target ? cardTitle(target) : `未知卡片（${attachment.target!.itemId}）`}`);
+      lines.push(`- ${itemLabel(state, attachment.id)} → ${itemLabel(state, attachment.target!.itemId)}`);
     }
     lines.push('');
   }

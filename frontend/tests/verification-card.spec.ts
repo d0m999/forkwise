@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { expect, place, test } from './writing-board-fixture';
@@ -141,7 +142,7 @@ test('从卡片公开查证，审阅并下载原文，明确添加后可撤销�
   await page.locator('.canvas').press('ControlOrMeta+v');
   await expect.poll(async () => (await workspace.state()).cards.find(card => card.title === candidate.title)?.verificationOrigin)
     .toEqual(candidate.verificationOrigin);
-  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  await createTestProject(page);
   await expect.poll(() => {
     const target = new URL(page.url()).searchParams.get('project');
     return !!target && target !== saved.project.id;

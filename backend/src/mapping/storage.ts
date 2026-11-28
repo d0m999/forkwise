@@ -59,6 +59,7 @@ function inspectWorkspaceDirectory(directory: string) {
   let existing = false;
   let sidecar = false;
   let accessFile = false;
+  let agentChat = false;
   try {
     const directoryInfo = lstatSync(directory);
     if (!directoryInfo.isDirectory()) throw new Error('请使用独立的真实数据目录');
@@ -69,6 +70,10 @@ function inspectWorkspaceDirectory(directory: string) {
       if (entry === WORKSPACE_DATABASE_FILENAME) existing = true;
       if (entry === workspaceAccessFilename) accessFile = true;
       if (entry === workspaceWalFilename || entry === workspaceShmFilename) sidecar = true;
+      if (entry === 'agent-chat' && info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o077) === 0) {
+        agentChat = true;
+        continue;
+      }
       if (!workspaceDataFilenames.has(entry))
         throw new Error('数据目录包含旧资料或链接，请使用新的隔离目录');
       requirePrivateWorkspaceFile(info);
@@ -78,6 +83,7 @@ function inspectWorkspaceDirectory(directory: string) {
   }
   if (!existing && sidecar) throw new Error('缺失主库，残留 WAL/SHM 已保留；请先恢复完整副本');
   if (!existing && accessFile) throw new Error('缺失主库，启动凭证原件已保留');
+  if (!existing && agentChat) throw new Error('缺失主库，本机对话原件已保留');
   return { existing, accessFile };
 }
 
@@ -132,8 +138,10 @@ export function openMapping(directory: string, options: CommitOptions = {}): Map
     db.pragma('busy_timeout = 5000');
     db.exec(`
       CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, actor_id TEXT NOT NULL, type TEXT NOT NULL, projects TEXT NOT NULL, expires_at TEXT NOT NULL, capabilities TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS workspace_chat_layout(slot INTEGER PRIMARY KEY CHECK(slot=1), visible INTEGER NOT NULL CHECK(visible IN (0,1)), mode TEXT NOT NULL CHECK(mode IN ('sidebar','full')), width INTEGER NOT NULL CHECK(width BETWEEN 280 AND 720));
       CREATE TABLE IF NOT EXISTS workspace_guide(slot INTEGER PRIMARY KEY CHECK(slot = 1), preference TEXT NOT NULL CHECK(preference IN ('skipped', 'completed')));
       CREATE TABLE IF NOT EXISTS mapping_projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, version_id TEXT NOT NULL, revision INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS mapping_project_directories(project_id TEXT PRIMARY KEY REFERENCES mapping_projects(id), path TEXT NOT NULL UNIQUE, identity TEXT NOT NULL UNIQUE);
       CREATE TABLE IF NOT EXISTS mapping_cards(id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES mapping_projects(id), value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mapping_receipts(project_id TEXT NOT NULL REFERENCES mapping_projects(id), command_id TEXT NOT NULL, actor_id TEXT NOT NULL, request TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(project_id, command_id));
       CREATE TABLE IF NOT EXISTS mapping_changes(project_id TEXT NOT NULL REFERENCES mapping_projects(id), revision INTEGER NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(project_id, revision));

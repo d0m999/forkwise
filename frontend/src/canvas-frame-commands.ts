@@ -77,7 +77,7 @@ export function moveFrameCommand(state: ProjectState, frame: CanvasFrame, dx: nu
   const moving = new Set(ordinaryIds.filter(id => !state.cards.some(card => card.item.id === id)));
   return {
     commandId: crypto.randomUUID(), projectId: state.project.id, type: 'frame.move',
-    ...(dx === 0 && dy === 0 ? {} : followerFields(state, ordinaryIds.flatMap(id => state.cards.some(card => card.item.id === id) ? [{ itemId: id, dx, dy }] : []), moving)),
+    ...(dx === 0 && dy === 0 ? {} : followerFields(state, ordinaryIds.map(id => ({ itemId: id, dx, dy })), moving)),
     expected: {
       frame: frame.versionId,
       groups: Object.fromEntries(groups.map(group => [group.id, group.versionId])),

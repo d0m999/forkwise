@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { expect, test, type Workspace } from './writing-board-fixture';
 import type { Page, Request } from '@playwright/test';
 
@@ -12,7 +13,7 @@ function emptyCanvas(page: Page) {
 }
 
 async function createResearch(page: Page) {
-  await research(page).getByRole('button', { name: '创建研究', exact: true }).click();
+  await createTestProject(page, '未命名研究', research(page).getByRole('button', { name: '创建研究', exact: true }));
   await expect(emptyCanvas(page)).toBeVisible();
 }
 
@@ -234,6 +235,7 @@ test('引导撤权后，已完成但延迟送达的研究交接不能重新显�
     await page.keyboard.press('Escape');
     await expect(guide).toHaveCount(0);
     await research(page).getByRole('button', { name: '创建研究', exact: true }).click();
+    await page.getByRole('dialog', { name: '创建项目' }).getByRole('button', { name: '创建', exact: true }).click();
     expect(await preRevocationProjects).toBe(200);
     await expect(topbarCreate).toHaveJSProperty('disabled', true);
     workspace.revoke();

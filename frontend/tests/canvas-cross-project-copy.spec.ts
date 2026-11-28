@@ -1,5 +1,7 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { createTestProject } from "./project-fixture";
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
 import { openMapping } from '../../backend/src/mapping/storage';
@@ -45,7 +47,7 @@ async function runCopyFlow(page: Page, workspace: Workspace, native?: NativeCanv
     ],
   }, source.cards.find((card: { id: string }) => card.id === 'source-card').body.versionId);
 
-  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  await createTestProject(page);
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).not.toBe(sourceId);
   const targetId = new URL(page.url()).searchParams.get('project')!;
   await execute(targetId, 'tag.create', { id: 'dst-ai', name: 'ai' });

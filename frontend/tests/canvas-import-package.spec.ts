@@ -1,3 +1,5 @@
+import { projectFixtureHome } from './project-fixture';
+import type { Locator, Page } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -32,6 +34,16 @@ async function openPackage(page: import('@playwright/test').Page, path: string) 
   const dialog = page.getByRole('dialog', { name: '导入项目包' });
   await expect(dialog).toBeVisible();
   return { trigger, dialog };
+}
+
+async function selectSeparateDirectory(page: Page, dialog: Locator, workspace: string) {
+  // The file picker itself has a separate macOS acceptance run. Use a real, empty
+  // fixture folder here so the second copy can retain the same display name.
+  const path = mkdtempSync(join(projectFixtureHome(workspace), 'import-copy-'));
+  await page.route('**/api/mapping/project-directory/choose', route => route.fulfill({ json: { path } }), { times: 1 });
+  await dialog.getByRole('button', { name: '选择或新建文件夹' }).click();
+  await expect(dialog.getByText(path, { exact: true })).toBeVisible();
+  return path;
 }
 
 async function exportPackage(page: import('@playwright/test').Page): Promise<string> {
@@ -226,6 +238,9 @@ test('预览校验后导入隔离研究：取消无副作用、确认后逐项�
 
   const projects = await projectsOf(page, workspace.origin);
   const importedProject = projects.find((project) => project.name === '导入副本·中文')!;
+  const binding = await page.request.get(workspace.origin + '/api/agent-chat/conversations?projectId=' + importedProject.id);
+  expect(binding.ok()).toBe(true);
+  expect((await binding.json()).workspaceDirectory).toMatch(/\/Documents\/见岔\/导入副本·中文$/);
   const imported = await stateOf(page, workspace.origin, importedProject.id);
   expect(imported.project.revision).toBe(1);
 
@@ -422,6 +437,7 @@ test('响应丢失后刷新并重选同包同名，用原命令和项目编号�
   // 原回执已确认，再次明确导入同包同名属于新的请求。
   const next = await openPackage(page, packagePath);
   await next.dialog.getByLabel('新研究名称').fill('重试导入');
+  await selectSeparateDirectory(page, next.dialog, workspace.directory);
   await next.dialog.getByRole('button', { name: '导入为新研究', exact: true }).click();
   await expect(page.getByRole('tab')).toHaveCount(tabsBefore + 3);
   expect(attempts[3]!.projectId).not.toBe(attempts[0]!.projectId);
@@ -449,16 +465,23 @@ test('响应丢失后刷新并改名重试时 ID_CONFLICT 直接打开已导入�
   });
   const { dialog } = await openPackage(page, packagePath);
   await dialog.getByLabel('新研究名称').fill('改名导入');
+  const originalDirectory = await selectSeparateDirectory(page, dialog, workspace.directory);
   await dialog.getByRole('button', { name: '导入为新研究', exact: true }).click();
   await expect(dialog.getByText('响应未收到', { exact: false })).toBeVisible();
   await page.reload();
   const reopened = await openPackage(page, packagePath);
   await reopened.dialog.getByLabel('新研究名称').fill('另一个名字');
+  const replacementDirectory = await selectSeparateDirectory(page, reopened.dialog, workspace.directory);
   await reopened.dialog.getByRole('button', { name: '导入为新研究', exact: true }).click();
   await expect(page.getByRole('tab', { selected: true })).toContainText('改名导入');
   await expect(page.getByRole('tab')).toHaveCount(tabsBefore + 1);
   const projects = await projectsOf(page, workspace.origin);
   expect(projects.filter((project) => project.name === '另一个名字')).toHaveLength(0);
+  const restored = await page.request.get(workspace.origin + '/api/agent-chat/conversations?projectId=' + attempts[0]!.projectId);
+  const actual = (await restored.json()).workspaceDirectory as string;
+  expect(actual).toContain(originalDirectory.split('/').at(-1));
+  expect(actual).not.toContain(replacementDirectory.split('/').at(-1));
+  await expect(page.getByText(/前一次导入已生效/)).toContainText(actual);
   expect(attempts).toHaveLength(2);
   expect(attempts[1]!.projectId).toBe(attempts[0]!.projectId);
   expect(attempts[1]!.commandId).not.toBe(attempts[0]!.commandId);
@@ -569,6 +592,7 @@ test('会话存储拒写时不发送导入，已导入但清理失败时仍能�
   await page.reload();
   const next = await openPackage(page, packagePath);
   await next.dialog.getByLabel('新研究名称').fill('会话存储测试');
+  await selectSeparateDirectory(page, next.dialog, workspace.directory);
   await page.route('**/api/mapping/execute', async (route) => {
     if (route.request().postDataJSON()?.type !== 'project.import') return route.continue();
     const response = await route.fetch();

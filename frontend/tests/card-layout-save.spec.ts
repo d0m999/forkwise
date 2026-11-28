@@ -141,6 +141,7 @@ for (const scenario of ['pending', 'published', 'body-single', 'body-selection']
     if (withBody) {
       await page.locator('.thought-card').filter({ has: title })
         .getByRole('button', { name: '编辑正文', exact: true }).click();
+      await page.getByRole('button', { name: '与画布并排', exact: true }).click();
       await page.getByRole('textbox', { name: '卡片正文', exact: true }).fill('');
       await expect.poll(() => bodyRequested).toBe(true);
     }

@@ -1,3 +1,4 @@
+import { createTestProject, projectFixtureHome, releaseProjectFixtureHome } from "./project-fixture";
 import { test as base, expect, type Page } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync, readFileSync, appendFileSync } from "node:fs";
@@ -57,6 +58,7 @@ export const test = base.extend<{ workspace: Workspace; verificationTransport: b
           FORKWISE_OPENAI_ORGANIZE_QUALIFICATION: undefined,
           SEC_USER_AGENT: undefined,
           FORKWISE_TEST_SEC_RETRY_SCENARIO: typeof verificationTransport === 'string' ? verificationTransport : undefined,
+          HOME: projectFixtureHome(directory),
           FORKWISE_DATA_DIR: directory,
           FORKWISE_PORT: new URL(origin).port,
         },
@@ -86,7 +88,7 @@ export const test = base.extend<{ workspace: Workspace; verificationTransport: b
         JSON.parse(readFileSync(join(directory, "local-access.json"), "utf8"))
           .url,
       );
-      await expect(target.getByRole("status")).toHaveText(expectedStatus);
+      await expect(target.locator(".save-state").getByRole("status", { includeHidden: true })).toHaveText(expectedStatus);
     }
     function removeCard(id: string) {
       const host = openMapping(directory);
@@ -132,7 +134,7 @@ export const test = base.extend<{ workspace: Workspace; verificationTransport: b
       await start();
       await open(page);
       if (!workspaceStartsEmpty) {
-        await page.getByRole("button", { name: "新建研究", exact: true }).click();
+        await createTestProject(page, "未命名研究");
         await expect(page.getByRole("tab", { selected: true })).toBeVisible();
       }
       await use({
@@ -272,6 +274,7 @@ export const test = base.extend<{ workspace: Workspace; verificationTransport: b
         await stop();
         if (socket.listening)
           await new Promise<void>((resolve) => socket.close(() => resolve()));
+        releaseProjectFixtureHome(directory);
         if (process.env.FORKWISE_TEST_RETAIN_FAILURE && testInfo.status !== testInfo.expectedStatus) {
           record({ event: "directory-retained", reason: "failed-test-evidence" });
         } else {

@@ -32,6 +32,16 @@ export function readAsset(db: Database.Database, projectId: string, id: string):
   return asset;
 }
 
+export function readPdfMetadata(db: Database.Database, projectId: string, assetId: string) {
+  // 选卡和固定只投影身份，不把 base64 原件载入工作台或对话。
+  const row = db.prepare(`SELECT id AS assetId, json_extract(value, '$.name') AS name,
+    json_extract(value, '$.hash') AS version FROM mapping_assets
+    WHERE project_id=? AND id=? AND json_extract(value, '$.kind')='file'
+    AND (json_extract(value, '$.mime')='application/pdf'
+      OR (json_extract(value, '$.mime')='application/octet-stream' AND lower(json_extract(value, '$.name')) LIKE '%.pdf'))`).get(projectId, assetId);
+  return (row as {assetId: string; name: string; version: string} | undefined) ?? null;
+}
+
 export function verifyAssetBytes(asset: Pick<MediaAsset, 'base64' | 'hash'>) {
   requireThat(
     typeof asset?.base64 === 'string' && asset.base64.length > 0,

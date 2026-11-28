@@ -1,0 +1,752 @@
+import { formatPdfReference } from '../../backend/src/mapping/card-reference';
+import { HandoffPicker, ReceivedHandoff, type HandoffView } from './chat-handoff';
+import { candidateParagraph, type AnswerReference, type ChatCandidateOrigin } from '../../backend/src/mapping/chat-candidate';
+import type { Receipt } from '../../backend/src/mapping/contracts';
+import type { CanvasChip, CanvasTarget, ContextTarget } from '../../backend/src/mapping/canvas-context';
+import { api } from './api';
+import type { ImageLayout } from '../../backend/src/agent-chat/image-context';
+import type { PdfChip, PdfSource } from '../../backend/src/agent-chat/pdf-context';
+import { createPortal } from "react-dom";
+import { ChatCardLinks, type OpenChatCard } from "./chat-card-links";
+import type { CardChip, CardSource } from "../../backend/src/agent-chat/card-context";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import "./agent-chat.css";
+
+const luna = "gpt-6-luna";
+const terra = "gpt-6.1-terra";
+type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?: string[]; message?: string };
+type Conversation = { projectId?: string; external?: boolean; pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null; qualifiedOpenAI?: true };
+type ExternalPage = { sessions: { threadId: string; cwd: string }[]; nextCursor: string | null };
+type ImageSource = import("../../backend/src/agent-chat/card-context").ImageSource;
+type Message = { answerRef?:AnswerReference; imageSources?:ImageSource[]; attachedObjects?:CanvasChip[]; selectionSources?:(CanvasTarget & {version:string})[]; attached?: CardChip[]; sources?: CardSource[]; pdfSources?: PdfSource[]; preview?: boolean; id: string; role: "user" | "assistant" | "tool"; text: string };
+type NativePrompt = { token: string } & (
+  | { type: "command" | "file"; description: string; reason?: string; approvalAvailable: boolean; decisions?: string[] }
+  | { type: "input"; questions: { id: string; header: string; question: string; isSecret?: boolean; isOther?: boolean;
+      options?: { label: string; description: string }[] | null }[] }
+);
+type PinnedCard = CardChip & { deleted?: boolean };
+type ObjectChip = CanvasChip & {deleted?:boolean};
+type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PdfChip[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
+  qualifiedReceipt?: { projectId: string; model: string; requestId: string; turnId: string; cited: boolean;
+    usage?: { input_tokens?: number; output_tokens?: number } };
+  qualifiedAttempt?: { projectId: string; requestId: string; httpStatus: number } };
+type OpenAIPreview = { projectId: string; model: string; retention: string; card: CardSource; paragraphs: { grant: string; text: string }[] };
+
+class ChatRequestError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
+}
+
+async function chatRequest<T>(path: string, fallback: string, options: { body?: unknown; signal?: AbortSignal; projectId?: string | undefined; cursor?: string | undefined } = {}): Promise<T> {
+  let response: Response;
+  try {
+    const query = new URLSearchParams();
+    if (options.projectId) query.set("projectId", options.projectId);
+    if (options.cursor) query.set("cursor", options.cursor);
+    const scope = query.size ? "?" + query : "";
+    response = await fetch(`/api/agent-chat${path}${scope}`, {
+      credentials: "same-origin",
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.body === undefined ? {} : {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(options.body),
+      }),
+    });
+  } catch {
+    throw new Error(fallback);
+  }
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result) throw new ChatRequestError(result?.message ?? fallback, response.status, result?.code);
+  return result as T;
+}
+
+function TerminalResume({ conversationId, resumeCommand, disabled, projectId }: { projectId: string | undefined; conversationId: string; resumeCommand: string | undefined; disabled: boolean }) {
+  const [issued, setIssued] = useState<{ command: string; expiresAt: number }>();
+  const [expired, setExpired] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!issued) return;
+    const timeout = window.setTimeout(() => setExpired(true), Math.max(0, issued.expiresAt - Date.now()));
+    return () => window.clearTimeout(timeout);
+  }, [issued]);
+
+  async function generateCommand() {
+    setGenerating(true);
+    setIssued(undefined);
+    setExpired(false);
+    setCopied(false);
+    setError("");
+    try {
+      const result = await chatRequest<{ command: string; expiresAt: number }>(`/conversations/${encodeURIComponent(conversationId)}/terminal`, "暂时无法生成终端命令。", { body: {}, projectId });
+      setIssued(result);
+      setExpired(Date.now() >= result.expiresAt);
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function copyCommand() {
+    if (!issued || Date.now() >= issued.expiresAt) {
+      setExpired(true);
+      return;
+    }
+    setCopied(false);
+    setError("");
+    try {
+      await navigator.clipboard.writeText(issued.command);
+      setCopied(true);
+    } catch {
+      setError("无法访问剪贴板。请选中终端命令手动复制。");
+    }
+  }
+
+  return <details className="agent-chat-resume">
+    <summary>终端续聊</summary>
+    <p>通过见岔生成命令，核验终端回合使用的模型。命令只能连接一次。</p>
+    <button type="button" className="agent-chat-primary" disabled={disabled || generating} onClick={() => void generateCommand()}>生成可核验命令</button>
+    {generating && <p role="status">正在生成终端命令…</p>}
+    {issued && !expired && <>
+      <code>{issued.command}</code>
+      <button type="button" disabled={disabled} onClick={() => void copyCommand()}>复制终端命令</button>
+    </>}
+    {expired && <p role="status">未连接的终端命令已过期，请重新生成。已连接的终端可继续使用。</p>}
+    {copied && !expired && <p role="status">已复制终端命令。</p>}
+    {error && <p className="agent-chat-error" role="alert">{error}</p>}
+    {resumeCommand && <details>
+      <summary>独立终端续聊</summary>
+      <p>见岔仅回读独立终端新增的历史。</p>
+      <code>{resumeCommand}</code>
+    </details>}
+  </details>;
+}
+
+function NativeRequestForm({ prompt, pending, submit }: {
+  prompt: NativePrompt; pending: boolean; submit: (body: unknown) => void;
+}) {
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  if (prompt.type !== "input") {
+    return <section className="agent-chat-request" aria-label="原生工具审批">
+      <strong>{prompt.type === "file" ? "文件更改待批准" : "命令待批准"}</strong>
+      {prompt.description && <pre>{prompt.description}</pre>}
+      {prompt.reason && <p>{prompt.reason}</p>}
+      {!prompt.approvalAvailable && <p>当前操作或工具可访问的材料范围尚未核验。</p>}
+      {(!prompt.decisions || prompt.decisions.includes("accept")) && <button type="button" disabled={pending || !prompt.approvalAvailable}
+        onClick={() => submit({ decision: "accept" })}>批准</button>}
+      {prompt.decisions?.includes("cancel") && <button type="button" disabled={pending}
+        onClick={() => submit({ decision: "cancel" })}>拒绝并中断本轮</button>}
+      {(!prompt.decisions || prompt.decisions.includes("decline")) && <button type="button" disabled={pending}
+        onClick={() => submit({ decision: "decline" })}>拒绝</button>}
+    </section>;
+  }
+  return <form className="agent-chat-request" aria-label="Codex 提问" onSubmit={event => {
+    event.preventDefault();
+    submit({ answers });
+  }}>
+    {prompt.questions.map(q => <fieldset key={q.id} disabled={pending}>
+      <legend>{q.header}</legend>
+      <label htmlFor={`question-${prompt.token}-${q.id}`}>{q.question}</label>
+      {q.options?.length && !q.isOther && !q.isSecret ? <select id={`question-${prompt.token}-${q.id}`} value={answers[q.id] ?? ""}
+        onChange={event => setAnswers({ ...answers, [q.id]: event.target.value })}>
+        <option value="">请选择</option>
+        {q.options.map(option => <option key={option.label} value={option.label}>{option.label}</option>)}
+      </select> : <input id={`question-${prompt.token}-${q.id}`} type={q.isSecret ? "password" : "text"} autoComplete="off"
+        value={answers[q.id] ?? ""} onChange={event => setAnswers({ ...answers, [q.id]: event.target.value })} />}
+      {!!q.options?.length && <ul>{q.options.map(option => <li key={option.label}>
+        {q.isOther || q.isSecret ? <button type="button" onClick={() => setAnswers({ ...answers, [q.id]: option.label })}>{option.label}</button>
+          : option.label} {option.description}
+      </li>)}</ul>}
+    </fieldset>)}
+    <button type="submit" disabled={pending || prompt.questions.some(q => !answers[q.id]?.trim())}>提交回答</button>
+  </form>;
+}
+
+type ChatProject = { id: string; name: string };
+function PdfPinButtons({projectId,cardId,blocked,onPin}:{projectId:string;cardId:string;blocked:boolean;onPin:(id:string)=>void}) {
+  const [pdfs,setPdfs] = useState<PdfChip[]>([]);
+  const [error,setError] = useState('');
+  useEffect(() => {
+    let current = true;
+    void api.cardPdfs(projectId,cardId).then(result=>{ if (current) setPdfs(result); })
+      .catch(() => { if (current) setError('无法读取卡片的 PDF 清单。'); });
+    return () => { current = false; };
+  },[projectId,cardId]);
+  const [notice,setNotice] = useState('');
+  return <>{pdfs.map(pdf=><span key={pdf.assetId}><button type="button" disabled={blocked}
+    aria-label={`固定 ${pdf.name} 到本对话`} onClick={()=>onPin(pdf.assetId)}>固定 {pdf.name} 到本对话</button>
+    <button type="button" aria-label={`复制 ${pdf.name} 的原件引用`} onClick={()=>{
+      void navigator.clipboard.writeText(formatPdfReference(projectId,pdf.assetId)).then(()=>setNotice('已复制原件引用'),()=>setError('复制原件引用失败'));
+    }}>复制原件引用</button></span>)}
+    {notice && <span role="status">{notice}</span>}
+    {error && <span role="alert">{error}</span>}</>;
+}
+
+type CandidateAttempt = {draft:string;requestId:string;answerRef:AnswerReference;x:number;y:number};
+type CanvasContext = { projects:ChatProject[]; selectProject:(id:string)=>Promise<boolean|undefined>; sourceJump?:{origin:ChatCandidateOrigin;key:string} | undefined; finishJump():void; candidatePoint():{x:number;y:number}; refreshCandidate(projectId:string):Promise<unknown>; openImage(source:ImageSource):Promise<void>; captureImages(targets:CanvasChip[]):ImageLayout | undefined; raisedCards:string[]; images:string[]; object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; reveal(): void; openCard: OpenChatCard };
+export function AgentChat({ open, project, layoutControl, canvasContext }: { canvasContext: CanvasContext; open: boolean; project: ChatProject | undefined; layoutControl: React.ReactNode }) {
+  const [noProjectFor, setNoProjectFor] = useState<string>();
+  const [openedEntry, setOpenedEntry] = useState<Conversation>();
+  const lastSelection = useRef(new Map<string|undefined,string>());
+  const noProject = !!project && noProjectFor === project.id;
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
+  const [planChoices, setPlanChoices] = useState<Record<string, boolean>>({});
+  const candidateAttempts = useRef(new Map<string,CandidateAttempt>());
+  const acceptedDrafts = useRef(new Map<string, string>());
+  useEffect(()=>{
+    if (canvasContext.sourceJump?.origin.projectId === project?.id && canvasContext.sourceJump) setNoProjectFor(undefined);
+  },[canvasContext.sourceJump,project?.id]);
+  const scope = noProject ? undefined : project;
+  return <ConversationPanel canvasContext={canvasContext} key={scope ? "project:" + scope.id : "no-project"} open={open} projectId={scope?.id}
+    targetProject={project} initialSelection={lastSelection.current.get(scope?.id) ?? (openedEntry?.projectId === scope?.id ? openedEntry?.id : undefined)} rememberSelection={id=>lastSelection.current.set(scope?.id,id)}
+    showEntry={entry => {
+      lastSelection.current.set(entry.projectId,entry.id);
+      setOpenedEntry(entry);
+      if (project) setNoProjectFor(entry.projectId ? undefined : project.id);
+    }}
+    modelChoices={modelChoices} setModelChoices={setModelChoices} planChoices={planChoices} setPlanChoices={setPlanChoices}
+    layoutControl={layoutControl} drafts={drafts} setDrafts={setDrafts} acceptedDrafts={acceptedDrafts.current} candidateAttempts={candidateAttempts.current}
+    scopeControl={project ? <select aria-label="对话范围" value={noProject ? "none" : "current"}
+      onChange={event => { setOpenedEntry(undefined); setNoProjectFor(event.target.value === "none" ? project.id : undefined); }}>
+      <option value="current">{project.name}</option><option value="none">无项目</option>
+    </select> : <p>无项目</p>} />;
+}
+
+function ConversationPanel({ canvasContext, open, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, setDrafts, acceptedDrafts, candidateAttempts, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
+  canvasContext: CanvasContext; targetProject: ChatProject | undefined; initialSelection: string | undefined; rememberSelection:(id:string)=>void; showEntry: (entry: Conversation) => void;
+  open: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: React.ReactNode;
+  drafts: Record<string, string>; setDrafts: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  acceptedDrafts: Map<string, string>; candidateAttempts:Map<string,CandidateAttempt>;
+  modelChoices: Record<string, string>; setModelChoices: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  planChoices: Record<string, boolean>; setPlanChoices: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
+}) {
+  const [workspaceDirectory, setWorkspaceDirectory] = useState<string | null>();
+  const [chatStatus, setChatStatus] = useState<ChatStatus>();
+  const [conversations, setConversations] = useState<Conversation[]>();
+  const [qualifiedOpenAIAvailable, setQualifiedOpenAIAvailable] = useState(false);
+  const [openAIOffer, setOpenAIOffer] = useState<{ id: string; draft: string; preview: OpenAIPreview; grant?: string }>();
+  const [selectedId, setSelectedId] = useState<string | undefined>(initialSelection);
+  useEffect(()=>{ if (selectedId) rememberSelection(selectedId); },[selectedId]);
+  const [externalPage, setExternalPage] = useState<ExternalPage>();
+  const [externalId, setExternalId] = useState("");
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const [detail, setDetail] = useState<ConversationDetail>();
+  const [localPins, setLocalPins] = useState<{id: string; cards: PinnedCard[]; pdfs:PdfChip[]; objects:ObjectChip[]}>();
+  const [pending, setPending] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [statusError, setStatusError] = useState("");
+  const [listError, setListError] = useState("");
+  const [detailError, setDetailError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [added,setAdded] = useState<{conversationId:string;paragraph:number}>();
+  const transcript = useRef<HTMLDivElement>(null);
+  const current = detail?.id === selectedId ? detail : undefined;
+  const pinnedCards = localPins && localPins.id === selectedId && detailError ? localPins.cards : current?.pinnedCards;
+  const pinnedPdfs = localPins && localPins.id === selectedId && detailError ? localPins.pdfs : current?.pinnedPdfs;
+  const pinnedObjects = localPins && localPins.id === selectedId && detailError ? localPins.objects : current?.pinnedObjects;
+  const pinRevision = pinnedCards?.length || pinnedObjects?.length || current?.pendingObjects?.length ? canvasContext.revision : undefined;
+  const draft = selectedId ? drafts[selectedId] ?? "" : "";
+  const jump = canvasContext.sourceJump;
+  useEffect(()=>{
+    if (jump && jump.origin.projectId === projectId) setSelectedId(jump.origin.conversationId);
+  },[jump,projectId]);
+  const lastMessage = current?.messages.at(-1);
+  const shortIds = new Set<string>();
+  const duplicateShortIds = new Set<string>();
+  for (const conversation of conversations ?? []) {
+    const short = conversation.id.slice(-8);
+    if (shortIds.has(short)) duplicateShortIds.add(short);
+    shortIds.add(short);
+  }
+  const availableModels = chatStatus?.availableModels ?? (chatStatus?.modelAvailable ? [luna] : []);
+  const choice = current && modelChoices[current.id];
+  const selectedModel = choice || (current?.model === terra ? terra : luna);
+  const modelAvailable = availableModels.includes(selectedModel);
+  const plan = !!current && !!planChoices[current.id];
+  const selectedCard = canvasContext.selected.length === 1 && !canvasContext.images.length && !canvasContext.object
+    ? canvasContext.selected[0] : undefined;
+  const canChooseParagraph = qualifiedOpenAIAvailable && selectedCard && current && !current.threadId && !current.qualifiedOpenAI &&
+    !current.handoff && !current.busy && !current.messages.length && !current.pendingCards?.length &&
+    !current.pendingObjects?.length && !pinnedCards?.length && !pinnedObjects?.length && !pinnedPdfs?.length &&
+    selectedModel === luna && !plan;
+  const offer = canChooseParagraph && openAIOffer?.id === current?.id && openAIOffer?.preview.card.cardId === selectedCard && openAIOffer?.draft === draft
+    ? openAIOffer : undefined;
+
+  useEffect(() => {
+    if (!open) return;
+    const refreshOnReturn = () => {
+      if (document.visibilityState === "visible") setRefresh(value => value + 1);
+    };
+    window.addEventListener("focus", refreshOnReturn);
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => {
+      window.removeEventListener("focus", refreshOnReturn);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    void chatRequest<ChatStatus>("/status", "暂时无法检查 Codex 登录状态。", { signal: controller.signal, projectId })
+      .then(status => {
+        if (controller.signal.aborted) return;
+        setChatStatus(status);
+        setStatusError("");
+      })
+      .catch(error => { if (!controller.signal.aborted) setStatusError((error as Error).message); });
+    return () => controller.abort();
+  }, [open, refresh, projectId]);
+
+  const loggedIn = chatStatus?.loggedIn === true;
+  const conversationVisible = loggedIn || !!projectId && (qualifiedOpenAIAvailable || !!conversations?.some(row => row.qualifiedOpenAI));
+  useEffect(() => {
+    if (!open || pending || (!loggedIn && !projectId)) return;
+    const controller = new AbortController();
+    let timeout: number | undefined;
+    async function readList() {
+      try {
+        const list = await chatRequest<{ conversations: Conversation[]; workspaceDirectory?: string | null; qualifiedOpenAIAvailable?: true }>(
+          "/conversations", "暂时无法读取对话列表。", { signal: controller.signal, projectId });
+        if (controller.signal.aborted) return;
+        setWorkspaceDirectory(list.workspaceDirectory);
+        setQualifiedOpenAIAvailable(list.qualifiedOpenAIAvailable === true);
+        setConversations(list.conversations);
+        setSelectedId(id => list.conversations.some(conversation => conversation.id === id) ? id : list.conversations[0]?.id);
+        setListError("");
+      } catch (error) {
+        if (!controller.signal.aborted) setListError((error as Error).message);
+      }
+      if (!controller.signal.aborted) timeout = window.setTimeout(() => void readList(), 1000);
+    }
+    void readList();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timeout);
+    };
+  }, [open, loggedIn, pending, refresh, projectId]);
+
+  useEffect(() => {
+    if (!open || !conversationVisible || !selectedId || pending) return;
+    const controller = new AbortController();
+    const path = `/conversations/${encodeURIComponent(selectedId)}`;
+    let timeout: number | undefined;
+    let retryDelay = 1000;
+    async function readDetail() {
+      try {
+        const result = await chatRequest<ConversationDetail>(path, "暂时无法读取对话。", { signal: controller.signal, projectId });
+        if (controller.signal.aborted) return;
+        retryDelay = 1000;
+        setDetail(result);
+        setLocalPins(undefined);
+        setDetailError("");
+        if (result.busy) {
+          timeout = window.setTimeout(() => void readDetail(), 1000);
+        } else {
+          const sent = acceptedDrafts.get(result.id);
+          acceptedDrafts.delete(result.id);
+          if (sent && !result.error) setDrafts(values => values[result.id] === sent ? { ...values, [result.id]: "" } : values);
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setDetailError((error as Error).message);
+        setDetail(previous => {
+          if (!previous || previous.id !== selectedId) return previous;
+          const { request, activeTurnId, interrupting, receivedCharacters, ...confirmed } = previous;
+          return { ...confirmed, messages: confirmed.messages.filter(message => !message.preview) };
+        });
+        if (projectId && selectedId && error instanceof ChatRequestError && error.status >= 500) {
+          // The native thread can be unavailable while its project and saved pins are still readable.
+          try {
+            const local = await chatRequest<{pinnedCards: PinnedCard[]; pinnedPdfs:PdfChip[];pinnedObjects:ObjectChip[]}>(path + "/context", "无法读取本对话固定项。",
+              { signal: controller.signal, projectId });
+            if (!controller.signal.aborted) setLocalPins({id:selectedId,cards:local.pinnedCards,pdfs:local.pinnedPdfs,objects:local.pinnedObjects});
+          } catch { /* Keep the original history error visible. */ }
+          if (controller.signal.aborted) return;
+        }
+        if (!(error instanceof ChatRequestError) || error.status >= 500 || error.status === 429) {
+          timeout = window.setTimeout(() => void readDetail(), retryDelay);
+          retryDelay = Math.min(retryDelay * 2, 5000);
+        }
+      }
+    }
+    void readDetail();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timeout);
+    };
+  }, [open, conversationVisible, selectedId, pending, refresh, projectId, pinRevision]);
+
+  useEffect(() => {
+    if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
+  }, [open, selectedId, lastMessage?.id, lastMessage?.text]);
+
+  async function createConversation() {
+    setPending(true);
+    setActionError("");
+    try {
+      const created = await chatRequest<Conversation>("/conversations", "暂时无法新建对话。", { body: {}, projectId });
+      setConversations(list => [created, ...(list ?? [])]);
+      setSelectedId(created.id);
+      setDetailError("");
+    } catch (error) {
+      setActionError((error as Error).message);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function listExternal(cursor?: string) {
+    setPending(true);
+    setActionError("");
+    try {
+      const page = await chatRequest<ExternalPage>("/external", "暂时无法读取外部会话。", { projectId, cursor });
+      if (!mounted.current) return;
+      setExternalPage(page);
+      setExternalId("");
+    } catch (error) { if (mounted.current) setActionError((error as Error).message); }
+    finally { if (mounted.current) setPending(false); }
+  }
+
+  async function changeEntry(action: "open" | "assign" | "remove") {
+    setPending(true);
+    setActionError("");
+    try {
+      if (action === "remove" && current) {
+        await chatRequest(`/conversations/${current.id}/remove`, "未能移除本地入口。", { projectId, body: {} });
+        if (!mounted.current) return;
+        setConversations(list => list?.filter(row => row.id !== current.id));
+        setSelectedId(undefined);
+        setDetail(undefined);
+      } else {
+        const result = action === "open"
+          ? await chatRequest<Conversation>("/external", "未能打开所选外部会话。", { projectId, body: { threadId: externalId } })
+          : await chatRequest<Conversation>(`/conversations/${current!.id}/assign`, "未能归入当前项目。", { projectId: targetProject!.id, body: {} });
+        if (!mounted.current) return;
+        setExternalPage(undefined);
+        setSelectedId(result.id);
+        showEntry(result);
+      }
+      setDetailError("");
+    } catch (error) { if (mounted.current) setActionError((error as Error).message); }
+    finally { if (mounted.current) setPending(false); }
+  }
+
+  async function updateContext(change: { add: string[] } | { remove: string } | { pin: string[] } | { unpin: string } | {pinPdf:string} | {unpinPdf:string} | {addObject:CanvasTarget} | {pinObject:CanvasTarget} | {unpinObject:ContextTarget} | {removeObject:ContextTarget} | {addImages:string[];cards?:string[]} | {pinImages:string[];cards?:string[]}) {
+    if (!projectId || pending) return;
+    canvasContext.reveal();
+    setPending(true); setActionError("");
+    try {
+      let id = selectedId;
+      if (!id) {
+        const list = await chatRequest<{ conversations: Conversation[] }>("/conversations", "无法读取项目对话。", { projectId });
+        if (!mounted.current) return;
+        id = list.conversations[0]?.id;
+        if (!id) id = (await chatRequest<Conversation>("/conversations", "无法新建项目对话。", { projectId, body: {} })).id;
+        if (!mounted.current) return;
+        setSelectedId(id);
+      }
+      const context = await chatRequest<{ pendingCards: CardChip[]; pinnedCards: PinnedCard[]; pinnedPdfs:PdfChip[];pinnedObjects:ObjectChip[];pendingObjects:ObjectChip[] }>(`/conversations/${encodeURIComponent(id)}/context`,
+        "无法调整对话上下文。", { projectId, body: change });
+      if (mounted.current) {
+        setDetail(detail => detail?.id === id ? { ...detail, ...context } : detail);
+        setLocalPins(previous => previous?.id === id ? {id,cards:context.pinnedCards,pdfs:context.pinnedPdfs,objects:context.pinnedObjects} : previous);
+      }
+    } catch (failure) { if (mounted.current) setActionError((failure as Error).message); }
+    finally { if (mounted.current) setPending(false); }
+  }
+
+  useEffect(()=>{
+    if (!open || !jump || jump.origin.projectId !== projectId || !conversations) return;
+    const source = jump.origin;
+    if (!conversations.some(row=>row.id === source.conversationId)) {
+      setActionError('来源对话已移除或不在当前项目。');
+    } else if (current?.id !== source.conversationId) return;
+    else {
+      const message = current.messages.find(row=>row.answerRef?.turnId === source.turnId && row.answerRef.messageId === source.messageId &&
+        row.answerRef.answerHash === source.answerHash);
+      if (current.threadId !== source.threadId || !message) setActionError('原生回答已变化或暂时不可读取。');
+      else {
+        const article = transcript.current?.querySelector<HTMLElement>(`article[data-message-id="${CSS.escape(message.id)}"]`);
+        article?.focus({preventScroll:true});
+        article?.scrollIntoView({block:'nearest'});
+        setActionError('');
+      }
+    }
+    canvasContext.finishJump();
+  },[open,jump,current,conversations,projectId]);
+
+  async function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const paragraph = projectId && candidateParagraph(draft);
+    if ((!modelAvailable && !paragraph) || !current || !draft.trim() || pending || current.busy || current.qualifiedOpenAI || offer) return;
+    setPending(true);
+    setActionError("");
+    try {
+      setAdded(undefined);
+      if (projectId && paragraph) {
+        let attempt = candidateAttempts.get(current.id);
+        const ref = current.messages.findLast(message=>message.role === 'assistant')?.answerRef;
+        if (!ref || !attempt || attempt.draft !== draft || attempt.answerRef.messageId !== ref.messageId ||
+            attempt.answerRef.turnId !== ref.turnId || attempt.answerRef.answerHash !== ref.answerHash) {
+          if (!ref || detailError || current.error) throw new Error('请先查看一条已完成的项目回答。');
+          attempt = {draft,requestId:crypto.randomUUID(),answerRef:ref,...canvasContext.candidatePoint()};
+          candidateAttempts.set(current.id,attempt);
+        }
+        const {requestId,answerRef,x,y} = attempt;
+        const receipt = await chatRequest<Receipt>(`/conversations/${encodeURIComponent(current.id)}/candidates`,
+          '暂时无法确认候选卡是否已保存，请重试。',{projectId,body:{text:draft,requestId,answerRef,x,y}});
+        if (receipt.commandId !== requestId || receipt.projectId !== projectId || !receipt.versions?.thought)
+          throw new Error('这次添加尚未收到匹配的画布回执，请重试。');
+        await canvasContext.refreshCandidate(projectId);
+        candidateAttempts.delete(current.id);
+        setDrafts(values=>values[current.id] === draft ? {...values,[current.id]:''} : values);
+        if (mounted.current) setAdded({conversationId:current.id,paragraph});
+        return;
+      }
+      const imageLayout = projectId ? canvasContext.captureImages([...(current.pendingObjects ?? []),...(pinnedObjects ?? [])]) : undefined;
+      const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { text: draft, ...(imageLayout ? {imageLayout} : {}), ...(projectId && canvasContext.raisedCards.length ? {raisedCards:canvasContext.raisedCards} : {}), ...(choice || selectedModel === terra ? { model: selectedModel } : {}), ...(plan ? { plan: true } : {}) }, projectId });
+      setDetail(result);
+      setDetailError("");
+      if (result.busy) acceptedDrafts.set(result.id, draft);
+      else if (!result.error) setDrafts(values => ({ ...values, [result.id]: "" }));
+    } catch (error) {
+      setActionError((error as Error).message);
+      if (paragraph && error instanceof ChatRequestError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429)
+        candidateAttempts.delete(current.id);
+      if (error instanceof ChatRequestError && (error.code === 'CODEX_LOGIN_REQUIRED' || error.code === 'CODEX_MODEL_UNAVAILABLE')) {
+        setRefresh(value => value + 1);
+      }
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function openAIAction() {
+    if (!canChooseParagraph || !current || !selectedCard || !draft.trim() || pending) return;
+    setPending(true);
+    setActionError("");
+    const path = `/conversations/${encodeURIComponent(current.id)}`;
+    try {
+      if (!offer) {
+        const preview = await chatRequest<OpenAIPreview>(`${path}/openai-preview`, "暂时无法读取可授权段落。",
+          { projectId, body: { cardId: selectedCard, question: draft } });
+        setOpenAIOffer({ id: current.id, draft, preview });
+      } else if (offer.grant) {
+        const result = await chatRequest<ConversationDetail>(`${path}/openai-turn`, "暂时无法确认发送结果。",
+          { projectId, body: { grant: offer.grant, question: draft } });
+        setOpenAIOffer(undefined);
+        setDetail(result);
+        setDetailError("");
+        acceptedDrafts.set(result.id, draft);
+      }
+    } catch (error) {
+      setOpenAIOffer(undefined);
+      setActionError((error as Error).message);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function act(path: string, body: unknown) {
+    if (!current || pending) return;
+    setPending(true);
+    setActionError("");
+    try {
+      const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/${path}`,
+        "暂时无法处理原生请求。", { body, projectId });
+      setDetail(previous => previous?.id === result.id && previous.pinnedCards && !result.pinnedCards
+        ? { ...result,pinnedCards:previous.pinnedCards,...(previous.pinnedPdfs ? {pinnedPdfs:previous.pinnedPdfs} : {}),...(previous.pinnedObjects ? {pinnedObjects:previous.pinnedObjects} : {}) } : result);
+    } catch (error) {
+      setActionError((error as Error).message);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const pinRow = pinnedCards?.length || pinnedPdfs?.length || pinnedObjects?.length ? <section className="chat-card-links" aria-label="本对话固定">
+    <strong>本对话固定</strong>
+    {pinnedCards?.map(card => <div key={card.cardId}>
+      <span className={card.deleted ? "agent-chat-muted" : undefined}>{card.title || "未命名卡片"}{card.deleted ? " · 已删除" : ""}</span>
+      <button type="button" disabled={pending || current?.busy} aria-label={`取消固定${card.title || "未命名卡片"}`}
+        onClick={() => void updateContext({ unpin: card.cardId })}>取消固定</button>
+    </div>)}
+    {pinnedObjects?.map(object=><div key={object.kind+':'+object.id}><span>{object.title}{object.deleted ? ' · 已删除' : ''}</span>
+      <button type="button" disabled={pending || current?.busy} aria-label={`取消固定${object.title}`}
+        onClick={()=>void updateContext({unpinObject:{kind:object.kind,id:object.id}})}>取消固定</button></div>)}
+    {pinnedPdfs?.map(pdf=><div key={pdf.assetId}><span>{pdf.name}</span>
+      <button type="button" disabled={pending || current?.busy} aria-label={`取消固定${pdf.name}`}
+        onClick={()=>void updateContext({unpinPdf:pdf.assetId})}>取消固定</button></div>)}
+  </section> : null;
+
+  return (
+    <>{canvasContext.toolbar && (canvasContext.selected.length > 0 || canvasContext.images.length > 0 || canvasContext.object) && createPortal(
+      <><button type="button" disabled={!projectId || pending || current?.busy || current?.qualifiedOpenAI || !!offer}
+        title={!projectId ? "请选择当前项目对话" : undefined}
+        onClick={() => void updateContext(canvasContext.object ? {addObject:canvasContext.object} : canvasContext.images.length ? {addImages:canvasContext.images,cards:canvasContext.selected} : {add:canvasContext.selected})}>加入本次提问</button>
+      <button type="button" disabled={!projectId || pending || current?.busy || current?.qualifiedOpenAI || !!offer} title={!projectId ? "请选择当前项目对话" : undefined}
+        onClick={() => void updateContext(canvasContext.object ? {pinObject:canvasContext.object} : canvasContext.images.length ? {pinImages:canvasContext.images,cards:canvasContext.selected} : {pin:canvasContext.selected})}>固定到本对话</button>
+      {projectId && canvasContext.pdfCard && <PdfPinButtons key={canvasContext.pdfCard.version} projectId={projectId}
+        cardId={canvasContext.pdfCard.id} blocked={pending || !!current?.busy || !!current?.qualifiedOpenAI || !!offer} onPin={pinPdf=>void updateContext({pinPdf})} />}</>, canvasContext.toolbar)}
+    <aside id="agent-chat" className="agent-chat" aria-labelledby="agent-chat-title" hidden={!open}
+      onKeyDown={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
+      <header className="agent-chat-header">
+        <div>
+          <h2 id="agent-chat-title">Codex 对话</h2>
+          {scopeControl}
+          {projectId && workspaceDirectory !== undefined && <p>{workspaceDirectory ?? "此项目尚未绑定工作目录"}</p>}
+        </div>
+        {layoutControl}
+        <button type="button" disabled={pending} onClick={() => setRefresh(value => value + 1)}>刷新</button>
+      </header>
+      {statusError && <p className="agent-chat-error" role="alert">{statusError}</p>}
+      {listError && <p className="agent-chat-error" role="alert">{listError}</p>}
+      {added?.conversationId && added.conversationId === selectedId && <p role="status">已将第 {added.paragraph} 段添加到画布，内容起点为 AI 候选。</p>}
+      {actionError && <p className="agent-chat-error" role="alert">{actionError}</p>}
+      {conversationVisible ? (
+        <>
+          {loggedIn && !availableModels.length && <p className="agent-chat-error" role="alert">{chatStatus.message ?? "当前 Codex 账户无法使用 gpt-6-luna。"}</p>}
+          <div className="agent-chat-conversations">
+            {!!conversations?.length && <select aria-label="对话列表" value={selectedId ?? ""} disabled={pending} onChange={event => {
+              setSelectedId(event.target.value);
+              setActionError("");
+              setDetailError("");
+            }}>
+              {conversations.map(conversation => <option key={conversation.id} value={conversation.id}>
+                {`对话 ${duplicateShortIds.has(conversation.id.slice(-8)) ? conversation.id : conversation.id.slice(-8)}${conversation.pendingApproval ? ' · 待批准' : ''}`}
+              </option>)}
+            </select>}
+            <button type="button" disabled={pending || (!!projectId && !workspaceDirectory)} onClick={() => void createConversation()}>新建对话</button>
+          </div>
+          <div className="agent-chat-conversations">
+            {loggedIn && <button type="button" disabled={pending} onClick={() => void listExternal()}>打开外部会话</button>}
+            {current && <button type="button" disabled={pending || current.busy || (!!current.qualifiedOpenAI && !loggedIn)}
+              title={current.qualifiedOpenAI && !loggedIn ? "恢复已移除的对话需要登录 Codex" : undefined}
+              onClick={() => void changeEntry("remove")}>从见岔列表移除</button>}
+          </div>
+          {externalPage && <section className="agent-chat-request" aria-label="外部 Codex 会话">
+            {externalPage.sessions.length ? <label>终端会话
+              <select value={externalId} disabled={pending} onChange={event => setExternalId(event.target.value)}>
+                <option value="">请选择会话</option>
+                {externalPage.sessions.map(row => <option key={row.threadId} value={row.threadId}>{row.threadId} · {row.cwd}</option>)}
+              </select>
+            </label> : <p>本页没有可接入的会话。</p>}
+            {externalId && <p>{externalPage.sessions.find(row => row.threadId === externalId)?.cwd}</p>}
+            <button type="button" disabled={pending || !externalId} onClick={() => void changeEntry("open")}>接入所选会话</button>
+            {externalPage.nextCursor && <button type="button" disabled={pending} onClick={() => void listExternal(externalPage.nextCursor!)}>下一页</button>}
+            <button type="button" disabled={pending} onClick={() => setExternalPage(undefined)}>取消</button>
+          </section>}
+          {!projectId && targetProject && current?.threadId && <button type="button" disabled={pending || current.busy}
+            onClick={() => void changeEntry("assign")}>归入当前项目</button>}
+          {current?.threadId && <dl className="agent-chat-identity">
+            <dt>引擎</dt><dd>Codex</dd>
+            <dt>模型</dt><dd>{current.model ?? "未报告"}</dd>
+            {current.nativeCwd && <><dt>Codex 工作目录</dt><dd>{current.nativeCwd}</dd></>}
+            <dt>原生会话 ID</dt><dd><code>{current.threadId}</code></dd>
+          </dl>}
+          {current?.qualifiedReceipt && <dl className="agent-chat-identity" aria-label="OpenAI API 回执">
+            <dt>接收方</dt><dd>OpenAI API · {current.qualifiedReceipt.projectId}</dd>
+            <dt>实际模型</dt><dd>{current.qualifiedReceipt.model}</dd>
+            <dt>请求 ID</dt><dd><code>{current.qualifiedReceipt.requestId}</code></dd>
+            <dt>原生回合 ID</dt><dd><code>{current.qualifiedReceipt.turnId}</code></dd>
+            <dt>输入 token</dt><dd>{current.qualifiedReceipt.usage?.input_tokens ?? "未报告"}</dd>
+            <dt>输出 token</dt><dd>{current.qualifiedReceipt.usage?.output_tokens ?? "未报告"}</dd>
+            <dt>费用</dt><dd>未报告</dd>
+          </dl>}
+          {current?.qualifiedReceipt && !current.qualifiedReceipt.cited && <p className="agent-chat-muted">回答未引用本次发送的正文段落。</p>}
+          {current?.qualifiedAttempt && !current.busy && !current.qualifiedReceipt && <dl className="agent-chat-identity" aria-label="OpenAI API 请求记录">
+            <dt>接收方</dt><dd>OpenAI API · {current.qualifiedAttempt.projectId}</dd>
+            <dt>HTTP 状态</dt><dd>{current.qualifiedAttempt.httpStatus}</dd>
+            <dt>请求 ID</dt><dd><code>{current.qualifiedAttempt.requestId}</code></dd>
+          </dl>}
+          {detailError && <p className="agent-chat-error" role="alert">{detailError}</p>}
+          {current?.error && <p className="agent-chat-error" role="alert">{current.error}</p>}
+          {current?.handoff && projectId && <ReceivedHandoff key={current.id} handoff={current.handoff} change={async(item,allow)=>{
+            const handoff = await chatRequest<HandoffView>('/conversations/'+current.id+'/handoff/access','材料授权未保存。',{projectId,body:{...item,allow}});
+            setDetail(previous=>previous?.id === current.id ? {...previous,handoff} : previous);
+          }} insert={value=>setDrafts(values=>({...values,[current.id]:[values[current.id],value].filter(Boolean).join(' ')}))} />}
+          <div className="agent-chat-transcript" role="log" aria-label="对话消息" ref={transcript}>
+            {!current && !detailError && <p className="agent-chat-muted">{selectedId ? "正在读取对话…" : conversations?.length === 0 ? "新建一段对话开始聊天。" : "正在读取对话列表…"}</p>}
+            {current?.messages.map(message => <article key={message.id} tabIndex={-1} data-message-id={message.id} className="agent-chat-message" data-role={message.role}>
+              <strong>{message.role === "user" ? "你" : message.role === "tool" ? "工具结果" : message.preview ? "Codex · 生成中预览" : "Codex"}</strong>
+              <p>{message.text}</p>
+              {projectId && message.answerRef && !current.busy && <HandoffPicker key={current.id+message.answerRef.turnId+message.answerRef.answerHash} text={message.text}
+                projects={canvasContext.projects.filter(row=>row.id !== projectId)} submit={async(targetProjectId,paragraph,requestId)=>{
+                  const result = await chatRequest<Conversation>('/conversations/'+current.id+'/handoffs','交接未完成，请重试。',{
+                    projectId,body:{requestId,targetProjectId,paragraph,answerRef:message.answerRef}});
+                  if (!mounted.current) return;
+                  showEntry(result);
+                  if (!await canvasContext.selectProject(targetProjectId)) throw new Error('交接说明已保存，请打开目标项目继续讨论。');
+                }} />}
+              <ChatCardLinks conversationId={current.id} imageSources={message.imageSources} onImage={canvasContext.openImage} attachedObjects={message.attachedObjects} selectionSources={message.selectionSources} projectId={projectId} pdfSources={message.pdfSources} {...(message.attached ? { attached: message.attached } : {})} {...(message.sources ? { sources: message.sources } : {})} onOpen={canvasContext.openCard} />
+            </article>)}
+          </div>
+          {current?.busy && <p className="agent-chat-muted" role="status">{current.receivedCharacters ? `正在生成 · 已收到 ${current.receivedCharacters} 个字符` : 'Codex 正在处理当前回合…'}</p>}
+          {current?.request && <NativeRequestForm key={current.request.token} prompt={current.request} pending={pending}
+            submit={body => void act(`requests/${encodeURIComponent(current.request!.token)}`, body)} />}
+          {current?.activeTurnId && <button type="button" disabled={pending || current.interrupting}
+            onClick={() => void act("interrupt", { turnId: current.activeTurnId })}>{current.interrupting ? "正在中断…" : "中断本轮"}</button>}
+          {!current && pinRow}
+          {current?.qualifiedOpenAI && !current.busy && <p className="agent-chat-muted">这段 OpenAI API 对话仅供回看。请新建对话发起另一次提问。</p>}
+          {current && !current.qualifiedOpenAI && <form className="agent-chat-compose" onSubmit={event => void send(event)}>
+            <label>本轮模型
+              <select value={selectedModel} disabled={pending || current.busy || !!offer} onChange={event => setModelChoices({ ...modelChoices, [current.id]: event.target.value })}>
+                <option value={luna} disabled={!availableModels.includes(luna) && !qualifiedOpenAIAvailable}>
+                  {availableModels.includes(luna) ? "Luna" : qualifiedOpenAIAvailable ? "Luna（OpenAI API）" : "Luna（不可用）"}
+                </option>
+                <option value={terra} disabled={!availableModels.includes(terra)}>{availableModels.includes(terra) ? "Terra" : "Terra（不可用）"}</option>
+              </select>
+            </label>
+            <label><input type="checkbox" disabled={pending || current.busy || !!offer} checked={plan}
+              onChange={event => setPlanChoices({ ...planChoices, [current.id]: event.target.checked })} />计划模式</label>
+            {!!(current.pendingCards?.length || current.pendingObjects?.length) && <section className="chat-card-links" aria-label="本次提问">
+              <strong>本次提问</strong>
+              {current.pendingCards?.map(card => <div key={card.cardId}>
+                <span>{card.title || "未命名卡片"}</span>
+                <button type="button" disabled={pending || current.busy} aria-label={`移除${card.title || "未命名卡片"}`}
+                  onClick={() => void updateContext({ remove: card.cardId })}>移除</button>
+              </div>)}
+              {current.pendingObjects?.map(object=><div key={object.kind+':'+object.id}><span>{object.title}{object.deleted ? ' · 已删除' : ''}</span>
+                <button type="button" disabled={pending || current.busy} aria-label={`移除${object.title}`}
+                  onClick={()=>void updateContext({removeObject:{kind:object.kind,id:object.id}})}>移除</button></div>)}
+            </section>}
+            {pinRow}
+            <label htmlFor="agent-chat-message">消息</label>
+            <textarea id="agent-chat-message" rows={3} placeholder={qualifiedOpenAIAvailable ? "输入问题" : "输入合成测试问题"} value={draft} readOnly={pending || current.busy || !!offer}
+              onChange={event => { const value = event.target.value; setDrafts(values => ({ ...values, [current.id]: value })); }} />
+            {!offer && <button type="submit" className="agent-chat-primary" disabled={(!modelAvailable && !(projectId && candidateParagraph(draft))) || pending || current.busy || !draft.trim()}>发送</button>}
+            {!offer && canChooseParagraph && <button type="button" disabled={pending || !draft.trim()} onClick={() => void openAIAction()}>选择授权段落</button>}
+            {offer && canChooseParagraph && <section className="agent-chat-request" aria-label="确认材料外传">
+              <p>接收方为 OpenAI API，项目 {offer.preview.projectId}，模型 {offer.preview.model}。</p>
+              <p>发送你输入的问题和下方选中的一个正文段落，用于生成本轮回答。</p>
+              <p>本轮关闭可取回的响应存储。{offer.preview.retention}</p>
+              <fieldset>
+                <legend>{offer.preview.card.title || "未命名卡片"} · 选择一个段落</legend>
+                {offer.preview.paragraphs.map(paragraph => <label className="agent-chat-authorized-paragraph" key={paragraph.grant}>
+                  <input type="radio" name="openai-paragraph" checked={offer.grant === paragraph.grant} disabled={pending}
+                    onChange={() => setOpenAIOffer({ ...offer, grant: paragraph.grant })} />
+                  <span>{paragraph.text}</span>
+                </label>)}
+              </fieldset>
+              <button type="button" disabled={pending || !offer.grant} onClick={() => void openAIAction()}>确认并发送给 OpenAI API</button>
+              <button type="button" disabled={pending} onClick={() => setOpenAIOffer(undefined)}>取消</button>
+            </section>}
+          </form>}
+          {current?.threadId && !current.qualifiedOpenAI && !current.busy && availableModels.includes(current.model === terra ? terra : luna) && <TerminalResume key={`${current.id}:${current.threadId}`}
+            conversationId={current.id} projectId={projectId} resumeCommand={current.resumeCommand} disabled={pending} />}
+        </>
+      ) : (
+        <div className="agent-chat-sign-in">
+          {chatStatus ? (
+            <p role="status">{chatStatus.message ?? <>请在终端运行 <code>codex login</code>，登录后点击刷新。</>}</p>
+          ) : !statusError && !listError && <p role="status">正在检查 Codex 登录状态…</p>}
+        </div>
+      )}
+    </aside></>
+  );
+}

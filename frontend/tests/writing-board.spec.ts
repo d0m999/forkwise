@@ -1,8 +1,12 @@
+import { createTestProject } from './project-fixture';
 import { test, expect, place } from './writing-board-fixture';
 
 test('项目首次宽度为 440，旧值独立保留，临时限制和恢复默认可重开验证', async ({ page, workspace }) => {
   const board = page.getByRole('complementary', { name: '写字板', exact: true });
-  const open = () => page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  const open = async () => {
+    await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+    await page.getByRole('button', { name: '与画布并排', exact: true }).click();
+  };
   const expectWidth = (width: number) => expect.poll(async () => (await board.boundingBox())?.width).toBe(width);
   const firstProject = page.getByRole('tab', { selected: true });
   const firstId = (await firstProject.getAttribute('title'))!;
@@ -31,7 +35,7 @@ test('项目首次宽度为 440，旧值独立保留，临时限制和恢复默�
   await open();
   await expectWidth(544);
 
-  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  await createTestProject(page);
   const secondProject = page.getByRole('tab').and(page.locator(`[title]:not([title="${firstId}"])`));
   await expect(secondProject).toHaveAttribute('aria-selected', 'true');
   await place(page, '另一项目卡', 80, 120);
@@ -127,6 +131,7 @@ test('标题、标签和正文同线阅读，保存等待、失败重试与确�
   const initial = (await workspace.state()).cards[0]!;
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
   const board = page.getByRole('complementary', { name: '写字板', exact: true });
+  await board.getByRole('button', { name: '与画布并排', exact: true }).click();
   const title = board.getByRole('heading', { name: '先把问题拆开', exact: true });
   const tags = board.getByRole('button', { name: '管理标签', exact: true });
   const editor = board.getByRole('textbox', { name: '卡片正文', exact: true });
@@ -160,12 +165,12 @@ test('标题、标签和正文同线阅读，保存等待、失败重试与确�
     await expect.poll(async () => (await board.boundingBox())?.width).toBe(460);
     await expect(editor).toHaveText('业务改善、制造进展与估值，是三个不同的问题。');
     await separator.press('ArrowRight');
-    await board.getByRole('button', { name: '展开写字板' }).click();
+    await board.getByRole('button', { name: '仅显示写字板' }).click();
     await page.setViewportSize({ width: 760, height: 900 });
     await expect(board.getByRole('button', { name: '返回画布' })).toBeVisible();
     await expect(editor).toHaveText('业务改善、制造进展与估值，是三个不同的问题。');
     await page.setViewportSize({ width: 1360, height: 900 });
-    await board.getByRole('button', { name: '还原写字板' }).click();
+    await board.getByRole('button', { name: '与画布并排' }).click();
     await expect(title).toBeInViewport();
     await expect(editor).toHaveText('业务改善、制造进展与估值，是三个不同的问题。');
     await page.setViewportSize({ width: 760, height: 900 });
@@ -191,6 +196,8 @@ test('标题、标签和正文同线阅读，保存等待、失败重试与确�
   await board.getByRole('button', { name: '关闭正文' }).click();
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
   await expect(editor).not.toBeFocused();
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await board.getByRole('button', { name: '与画布并排', exact: true }).click();
   for (const width of [1360, 760]) {
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(async () => (await board.boundingBox())?.width).toBe(width === 1360 ? 440 : 760);
@@ -210,6 +217,7 @@ test('原卡保存失败后的切卡和后续输入只显示当前卡的保存�
   const titleA = page.getByRole('button', { name: '正文甲', exact: true });
   await titleA.click();
   await page.locator('.react-flow__node').filter({ has: titleA }).getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const board = page.getByRole('complementary', { name: '写字板', exact: true });
   const editor = board.getByRole('textbox', { name: '卡片正文', exact: true });
   const boardRetry = board.getByRole('button', { name: '重试保存', exact: true });
@@ -358,6 +366,7 @@ test('正文双击普通打开不抢光标，单卡跟随从开头，空白和�
   const b = page.locator('.react-flow__node').filter({ has: page.getByText('卡片乙', { exact: true }) });
   await expect(a.locator('.preview')).toBeVisible();
   await a.locator('.preview').dblclick();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const board = page.locator('.body-editor');
   await expect(board).toContainText('卡片甲');
   await expect(page.getByLabel('卡片正文', { exact: true })).not.toBeFocused();
@@ -405,6 +414,7 @@ test('单卡与普通连线混选仍明确标明正在编辑的原卡', async ({
   await expect(page.getByRole('status')).toHaveText('已保存到本机');
   await page.getByRole('button', { name: '原卡', exact: true }).click();
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const line = page.getByRole('button', { name: '普通连线', exact: true });
   await line.click({ modifiers: ['Shift'] });
   await expect(line).toHaveAttribute('aria-pressed', 'true');
@@ -424,6 +434,7 @@ test('单卡与分区混选仍明确标明正在编辑的原卡', async ({ page,
   await page.getByRole('button', { name: '原卡', exact: true }).click();
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
   const board = page.getByRole('complementary', { name: '写字板', exact: true });
+  await board.getByRole('button', { name: '与画布并排', exact: true }).click();
   const identity = board.getByText('正在编辑：原卡', { exact: true });
   await expect(identity).toBeHidden();
   await page.getByRole('button', { name: '分区1', exact: true }).click({ modifiers: ['Shift'] });
@@ -435,6 +446,7 @@ test('单卡与分区混选仍明确标明正在编辑的原卡', async ({ page,
 test('菜单真实删卡保留内容、退出编辑，绑定此次删除直接撤销并恢复原卡', async ({ page, workspace }) => {
   await place(page, '原卡删除', 80, 120);
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const editor = page.getByRole('textbox', { name: '卡片正文', exact: true });
   await editor.fill('完整正文：删除后继续只读保留');
   await expect(page.getByRole('status')).toHaveText('已保存到本机');
@@ -518,6 +530,7 @@ test('宽度基线、拖动调宽、展开还原和窄窗使用同一正文视�
   const blocks = Array.from({ length: 40 }, (_, i) => ({ id: 'paragraph-' + i, type: 'text', text: `段落${i}：` + '稳定的中文原文与块内阅读位置。'.repeat(40), inlineId: 'inline-' + i }));
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: state.project.id, type: 'body.edit', expected: card.body.versionId, payload: { id: card.id, blocks } });
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const board = page.locator('.body-editor');
   await expect.poll(async () => (await board.boundingBox())!.width).toBe(440);
   const editor = page.getByRole('textbox', { name: '卡片正文', exact: true });
@@ -545,7 +558,7 @@ test('宽度基线、拖动调宽、展开还原和窄窗使用同一正文视�
   await page.mouse.up();
   await expect.poll(async () => (await board.boundingBox())!.width).toBe(520);
   await expectReadingPointInView();
-  await page.getByRole('button', { name: '展开写字板' }).click();
+  await page.getByRole('button', { name: '仅显示写字板' }).click();
   await expect.poll(async () => (await board.boundingBox())!.width).toBe(1360);
   await expectReadingPointInView();
   await page.setViewportSize({ width: 760, height: 900 });
@@ -555,7 +568,7 @@ test('宽度基线、拖动调宽、展开还原和窄窗使用同一正文视�
   await page.setViewportSize({ width: 1360, height: 900 });
   await expect.poll(async () => (await board.boundingBox())!.width).toBe(1360);
   await expectReadingPointInView();
-  await page.getByRole('button', { name: '还原写字板' }).click();
+  await page.getByRole('button', { name: '与画布并排' }).click();
   await expect.poll(async () => (await board.boundingBox())!.width).toBe(520);
   await expectReadingPointInView();
   await page.setViewportSize({ width: 760, height: 900 });
@@ -574,6 +587,8 @@ test('宽度基线、拖动调宽、展开还原和窄窗使用同一正文视�
   await expect(page.locator('.react-flow__pane')).toBeInViewport();
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await expect.poll(async () => (await board.boundingBox())!.width).toBe(1360);
+  await board.getByRole('button', { name: '与画布并排', exact: true }).click();
   await expect.poll(async () => (await board.boundingBox())!.width).toBe(520);
   await expect(editor.locator('[data-block-id="paragraph-0"]')).toBeInViewport();
 });

@@ -1,0 +1,175 @@
+import { useEffect, useRef, useState } from "react";
+import type { ChatLayout } from "../../backend/src/mapping/chat-layout";
+
+const endpoint = "/api/workspace/chat-layout";
+const initial: ChatLayout = { visible: false, mode: "sidebar", width: 360 };
+type Pane = "main" | "chat";
+
+export function useChatLayout(ready: boolean, split: boolean) {
+  const [value, setValue] = useState<ChatLayout>(initial);
+  const current = useRef(initial);
+  const persistence = useRef<"unread" | "local" | "shared">("unread");
+  const pending = useRef<Partial<ChatLayout>>({});
+  const [issue, setIssue] = useState<"read" | "write">();
+  const [readAttempt, setReadAttempt] = useState(0);
+  const writes = useRef(Promise.resolve());
+  const [viewport, setViewport] = useState(window.innerWidth);
+  const [previewWidth, setPreviewWidth] = useState<number | null>(null);
+  const [recent, setRecent] = useState<Pane>("main");
+  const [temporary, setTemporary] = useState<Pane>();
+  const narrow = viewport < (split ? 960 : 800);
+  const [revealingMain, setRevealingMain] = useState(false);
+  const full = value.mode === "full" && !revealingMain;
+  const visible = ready && value.visible;
+  const sidebar = visible && !narrow && !full;
+  const activePane = temporary ?? (full ? "chat" : recent);
+  const chatVisible = visible && (!narrow || activePane === "chat");
+  const mainVisible = !visible || (narrow ? !chatVisible : sidebar);
+  const maximum = Math.min(720, viewport - (split ? 640 : 400));
+  const width = Math.max(280, Math.min(maximum, previewWidth ?? value.width));
+
+  useEffect(() => {
+    const measure = () => setViewport(window.innerWidth);
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+  useEffect(() => { if (!narrow) setTemporary(undefined); }, [narrow]);
+  function flush() {
+    writes.current = writes.current.then(async () => {
+      const patch = pending.current;
+      if (!Object.keys(patch).length || persistence.current !== "shared") return;
+      pending.current = {};
+      try {
+        const response = await fetch(endpoint, { method: "PUT", headers: { "Content-Type": "application/json" },
+          keepalive: true, body: JSON.stringify(patch) });
+        if (!response.ok) throw new Error();
+        setIssue(undefined);
+      } catch {
+        pending.current = { ...patch, ...pending.current };
+        setIssue("write");
+      }
+    });
+  }
+
+  useEffect(() => {
+    const finish = () => {
+      const patch = pending.current;
+      if (persistence.current === "local" || !Object.keys(patch).length) return;
+      // The queued request may still be waiting for an earlier response when
+      // a tab closes. Submit only the fields changed since that request.
+      void fetch(endpoint, { method: "PUT", keepalive: true,
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) }).catch(() => {});
+    };
+    window.addEventListener("pagehide", finish);
+    return () => window.removeEventListener("pagehide", finish);
+  }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetch(endpoint, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        if (response.status === 403) {
+          persistence.current = "local";
+          pending.current = {};
+          setIssue(undefined);
+          return;
+        }
+        if (!response.ok) throw new Error();
+        const saved: ChatLayout = await response.json();
+        if (controller.signal.aborted) return;
+        current.current = { ...saved, ...pending.current };
+        setValue(current.current);
+        persistence.current = "shared";
+        setIssue(undefined);
+        flush();
+      } catch { if (!controller.signal.aborted) setIssue("read"); }
+    })();
+    return () => controller.abort();
+  }, [ready, readAttempt]);
+
+  function save(update: Partial<ChatLayout>) {
+    current.current = { ...current.current, ...update };
+    setValue(current.current);
+    if (persistence.current === "local") return;
+    pending.current = { ...pending.current, ...update };
+    if (persistence.current === "shared") flush();
+  }
+
+  function interact(target: EventTarget) {
+    if (!sidebar || !(target instanceof Element) || target.closest("[data-chat-layout-control]")) return;
+    if (target.closest(".agent-chat")) setRecent("chat");
+    else if (target.closest(".workspace-main, [data-workspace-tools]")) setRecent("main");
+  }
+
+  return { value, loaded: ready, full, viewport, narrow, sidebar, chatVisible, mainVisible, width, maximum, issue,
+    interact, setPreviewWidth,
+    retry: () => { if (issue === "read") setReadAttempt(n => n + 1); else flush(); },
+    revealMain: () => {
+      if (narrow) setTemporary("main");
+      else if (current.current.visible && current.current.mode === "full") setRevealingMain(true);
+    },
+    toggle: () => {
+      setRevealingMain(false);
+      if (narrow && !current.current.visible) setTemporary("chat");
+      save({ visible: !current.current.visible });
+    },
+    toggleMode: () => {
+      setRevealingMain(false);
+      if (narrow) setTemporary("chat");
+      save({ mode: full ? "sidebar" : "full" });
+    },
+    switchPane: () => setTemporary(chatVisible ? "main" : "chat"),
+    rememberWidth: (next: number) => { setPreviewWidth(null); save({ width: Math.round(next) }); },
+  };
+}
+
+export function ChatDivider({ width, maximum, preview, commit }: {
+  width: number; maximum: number; preview: (width: number | null) => void; commit: (width: number) => void;
+}) {
+  const drag = useRef<{ id: number; start: number; width: number } | null>(null);
+  const live = useRef(preview);
+  live.current = preview;
+  useEffect(() => {
+    const cancel = () => { drag.current = null; live.current(null); };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && drag.current) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        cancel();
+      }
+    };
+    window.addEventListener("keydown", escape, true);
+    window.addEventListener("blur", cancel);
+    return () => { window.removeEventListener("keydown", escape, true); window.removeEventListener("blur", cancel); cancel(); };
+  }, []);
+  const clamp = (n: number) => Math.max(280, Math.min(maximum, n));
+  return <div className="chat-divider" data-chat-layout-control role="separator" aria-label="调整聊天宽度"
+    aria-orientation="vertical" aria-valuemin={280} aria-valuemax={maximum} aria-valuenow={width} tabIndex={0}
+    onPointerDown={event => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      drag.current = { id: event.pointerId, start: event.clientX, width };
+      event.currentTarget.setPointerCapture(event.pointerId);
+    }}
+    onPointerMove={event => {
+      const item = drag.current;
+      if (item?.id === event.pointerId) preview(clamp(item.width + item.start - event.clientX));
+    }}
+    onPointerUp={event => {
+      const item = drag.current;
+      if (item?.id !== event.pointerId) return;
+      drag.current = null;
+      commit(clamp(item.width + item.start - event.clientX));
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }}
+    onLostPointerCapture={() => { drag.current = null; preview(null); }}
+    onKeyDown={event => {
+      if (event.key === "Escape" && drag.current) { drag.current = null; preview(null); }
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      commit(clamp(event.key === "Home" ? 280 : event.key === "End" ? maximum : width + (event.key === "ArrowLeft" ? 20 : -20)));
+    }} />;
+}

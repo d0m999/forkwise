@@ -2,35 +2,8 @@ import { it, expect } from 'vitest';
 import { parsePdf } from '../src/services/pdf-parser.js';
 import { renderPdfPage } from '../src/services/pdf-image.js';
 
-function pdf(lines: string[]) {
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    `<< /Type /Pages /Kids [${lines.map((_, i) => `${4 + i * 2} 0 R`).join(' ')}] /Count ${lines.length} >>`,
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-  ];
-  lines.forEach((line, i) => {
-    const stream = `BT /F1 18 Tf 50 700 Td (${line}) Tj ET`;
-    objects.push(
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>`,
-      `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
-    );
-  });
-  let text = '%PDF-1.4\n';
-  const offsets = [0];
-  objects.forEach((o, i) => {
-    offsets.push(text.length);
-    text += `${i + 1} 0 obj\n${o}\nendobj\n`;
-  });
-  const xref = text.length;
-  text +=
-    `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` +
-    offsets
-      .slice(1)
-      .map((o) => String(o).padStart(10, '0') + ' 00000 n \n')
-      .join('');
-  text += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
-  return Buffer.from(text);
-}
+import { pdf } from './fixtures/pdf.js';
+
 it('真实 PDF 字节在独立 worker 提取两页文本，字符锚点与页面坐标对应', async () => {
   const bytes = pdf(['Revenue 12', 'Cash 15']);
   const result = await parsePdf(bytes, new AbortController().signal);
@@ -66,3 +39,10 @@ it('页数受限明确部分完成，损坏文件或取消不报告完整读取'
   abort.abort();
   expect(() => parsePdf(pdf(['One']), abort.signal)).toThrow();
 }, 15_000);
+
+it('指定 PDF 页仅提取该页文本与锚点', async () => {
+  const parsed = await parsePdf(pdf(['Private first','Middle only','Private last']),new AbortController().signal,1,2);
+  expect(parsed.text.trimEnd()).toBe('Middle only');
+  expect(parsed.pages.map(item=>item.page)).toEqual([2]);
+  expect(parsed.regions.map(item=>item.page)).toEqual([2]);
+});

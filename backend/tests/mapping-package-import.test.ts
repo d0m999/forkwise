@@ -594,6 +594,18 @@ describe('隔离导入完整项目包', () => {
         syncStored(manifest, 'attachments');
       });
       cases.push({ name: 'attachment-target', bytes: missingTarget, code: 'RECORD_FIELD' });
+      const invalidAttachmentTarget = rewriteManifest(good,manifest=>{
+        const mapping=manifest.mapping as Record<string,any>;
+        mapping.attachments[0].target.itemId = mapping.shapes[0].item.id;
+        syncStored(manifest,'attachments');
+      });
+      cases.push({name:'shape-as-host',bytes:invalidAttachmentTarget,code:'REFERENCE'});
+      const circularAttachment = rewriteManifest(good,manifest=>{
+        const mapping=manifest.mapping as Record<string,any>;
+        mapping.attachments[0].target.itemId = mapping.attachments[0].id;
+        syncStored(manifest,'attachments');
+      });
+      cases.push({name:'attachment-cycle',bytes:circularAttachment,code:'ATTACHMENT_CYCLE'});
       const nonArray = rewriteManifest(good, (manifest) => {
         const mapping = manifest.mapping as Record<string, any>;
         mapping.frames = {};

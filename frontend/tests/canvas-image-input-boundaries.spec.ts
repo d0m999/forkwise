@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { test, expect } from './writing-board-fixture';
 
 test('资源等待时可取消图片导入，晚ACK不建图，之后可正常添加另一张图片', async ({ page, workspace }) => {
@@ -54,7 +55,7 @@ test('跨项目创建请求已发出后禁止取消，未知ACK在当前项目�
     const chooser = page.waitForEvent('filechooser'); await page.getByRole('button', { name: '图片', exact: true }).click();
     await (await chooser).setFiles({ name: '跨项目未知.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="green"/></svg>') });
     await expect.poll(() => assetReached).toBe(true);
-    await page.getByRole('button', { name: '新建研究', exact: true }).click();
+    await createTestProject(page);
     await expect.poll(() => new URL(page.url()).searchParams.get('project')).not.toBe(originalId);
     const currentId = new URL(page.url()).searchParams.get('project')!;
     const current = await (await page.request.get(workspace.origin + '/api/mapping/projects/' + currentId)).json();
@@ -89,7 +90,7 @@ test('图片ACK晚到时在原项目完成，当前另一项目的内容历史�
     const chooser = page.waitForEvent('filechooser'); await page.getByRole('button', { name: '图片', exact: true }).click();
     await (await chooser).setFiles({ name: '原项目.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(source) });
     await expect.poll(() => reached).toBe(true);
-    await page.getByRole('button', { name: '新建研究', exact: true }).click();
+    await createTestProject(page);
     await expect.poll(async () => new URL(page.url()).searchParams.get('project')).not.toBe(original.project.id);
     const nextId = new URL(page.url()).searchParams.get('project')!;
     const readNext = async () => (await page.request.get(workspace.origin + '/api/mapping/projects/' + nextId)).json();
@@ -124,7 +125,7 @@ test('图片资源待确认只阻原项目历史，另一项目独立撤销且�
   const read = async (id: string, suffix = '') => (await page.request.get(workspace.origin + '/api/mapping/projects/' + id + suffix)).json();
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'thought.create', expected: null,
     payload: { id: 'earlier-import-card', title: 'A先前卡', text: '', x: 100, y: 100 } });
-  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  await createTestProject(page);
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).not.toBe(projectId);
   const otherId = new URL(page.url()).searchParams.get('project')!;
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: otherId, type: 'thought.create', expected: null,

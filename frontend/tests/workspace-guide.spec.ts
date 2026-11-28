@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { expect, place, test } from './writing-board-fixture';
 import type { Page } from '@playwright/test';
 import { openMapping } from '../../backend/src/mapping/storage';
@@ -51,7 +52,7 @@ test('偏好读取及保存失败可重试，首次项目加载失败后也可�
   const create = page.getByRole('button', { name: '新建研究', exact: true });
   await expect(page.getByRole('status')).toHaveText('保存未完成');
   await expect(create).toBeEnabled({ timeout: 2000 });
-  await create.click();
+  await createTestProject(page);
   await expect(page.getByRole('tab', { selected: true })).toBeVisible();
   await place(page, '偏好服务暂时异常时记录', 390, 210);
   await expect(page.getByRole('button', { name: '偏好服务暂时异常时记录', exact: true })).toBeVisible();
@@ -115,6 +116,7 @@ test('偏好晚到时不渲染会消失的跳过按钮，引导打开时失焦�
 test('引导的真实步骤可只用键盘浏览，重看带回原项目、选区、焦点和写字板', async ({ page, workspace }) => {
   await place(page, '保持原卡片', 360, 210);
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const editor = page.getByRole('textbox', { name: '卡片正文', exact: true });
   const board = page.getByRole('complementary', { name: '写字板', exact: true });
   const selected = page.locator('.react-flow__node.selected');

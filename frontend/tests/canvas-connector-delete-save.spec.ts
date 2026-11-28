@@ -47,6 +47,7 @@ test('正文内联缩高和后续标题测量均确认后，首次删卡保留�
   try {
     const node = page.locator('.thought-card').first(); await node.locator('.title-button').click();
     await node.getByRole('button', { name: '编辑正文', exact: true }).click();
+    await page.getByRole('button', { name: '与画布并排', exact: true }).click();
     const editor = page.getByRole('textbox', { name: '卡片正文', exact: true }); await editor.fill('');
     await expect.poll(() => bodyCommands.length).toBe(1); expect(bodyReplies).toHaveLength(0);
     expect(bodyCommands[0]).toMatchObject({ type: 'body.edit', projectId, expected: card.body.versionId, payload: { id: card.id } });

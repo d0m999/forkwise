@@ -23,6 +23,7 @@ test('创作工具从指针或 Tab 显示名称，Escape 取消放置后恢复�
 test('侧栏打开且画布收窄时，历史、缩放和创作入口均可实际操作', async ({ page, workspace }) => {
   await place(page, '与工具栏并排阅读');
   await page.getByRole('button', { name: '写字板', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const board = page.getByRole('complementary', { name: '写字板' });
   const viewport = page.locator('.react-flow__viewport');
   const dock = page.getByRole('group', { name: '创作工具', exact: true });
@@ -63,11 +64,11 @@ test('侧栏打开且画布收窄时，历史、缩放和创作入口均可实�
     await page.getByRole('button', { name: '选择', exact: true }).click({ timeout: 3000 });
     await expect(board.getByText('与工具栏并排阅读', { exact: true })).toBeVisible();
   }
-  await board.getByRole('button', { name: '展开写字板', exact: true }).click();
+  await board.getByRole('button', { name: '仅显示写字板', exact: true }).click();
   await expect(dock).toBeHidden();
   await expect(zoomTools).toBeHidden();
   await expect(history).toBeVisible();
-  await board.getByRole('button', { name: '还原写字板', exact: true }).click();
+  await board.getByRole('button', { name: '与画布并排', exact: true }).click();
   await expect(board.getByRole('separator', { name: '调整写字板宽度' })).toHaveAttribute('aria-valuenow', '480');
   await expect(dock).toBeVisible();
   await expect(zoomTools).toBeVisible();
@@ -118,7 +119,7 @@ test('长项目导航或同步提示展开时，项目历史仍可点按和键�
   const project = (await workspace.state()).project;
   for (let index = 0; index < 30; ++index) {
     await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: crypto.randomUUID(),
-      type: 'project.create', expected: null, payload: { name: '查看研究列表和历史操作 ' + index } });
+      type: 'project.create', expected: null, payload: { workspaceDirectory: { mode: 'default' }, name: '查看研究列表和历史操作 ' + index } });
   }
   await page.setViewportSize({ width: 760, height: 900 });
   await page.goto(new URL('/?project=' + encodeURIComponent(project.id), workspace.origin).href);

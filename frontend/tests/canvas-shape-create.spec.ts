@@ -184,9 +184,9 @@ for (const flow of ["before", "after", "retry", "retry-edit", "retry-title"] as 
   test(`项目切换与形状共享文字保存时，${expected}`, async ({ page, workspace }) => {
     const { project: source } = await workspace.state(), destinationId = crypto.randomUUID();
     await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: destinationId,
-      type: "project.create", expected: null, payload: { name: "切换目标项目" } });
+      type: "project.create", expected: null, payload: { workspaceDirectory: { mode: 'default' }, name: "切换目标项目" } });
     if (retryOldProject) await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: crypto.randomUUID(),
-      type: "project.create", expected: null, payload: { name: "后续普通切换项目" } });
+      type: "project.create", expected: null, payload: { workspaceDirectory: { mode: 'default' }, name: "后续普通切换项目" } });
     if (flow === "retry-title") await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: destinationId,
       type: "thought.create", expected: null, payload: { id: "new-project-title", title: "新项目原卡片", text: "", x: 110, y: 115 } });
     await page.reload();

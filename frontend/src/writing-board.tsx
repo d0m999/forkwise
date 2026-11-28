@@ -5,16 +5,15 @@ const DEFAULT_WIDTH = 440;
 const MIN_WIDTH = 360;
 const MAX_WIDTH = 800;
 
-export function WritingBoard({ projectId, cardId, opened, title, status, identifyCard, saveFailure, onClose, children }: {
+export type MainView = "canvas" | "board" | "split";
+export function WritingBoard({ projectId, cardId, opened, title, status, identifyCard, saveFailure, onClose, children, view, changeView, workspaceWidth, narrow, canvasMinimum, mainVisible }: {
   projectId: string; cardId: string; opened: number; title: string; status: string;
-  identifyCard: boolean; saveFailure?: ReactNode; onClose: () => void; children: ReactNode;
+  identifyCard: boolean; saveFailure?: ReactNode; onClose: () => void; children: ReactNode; view: MainView; changeView: (view: MainView) => void; workspaceWidth: number; narrow: boolean; canvasMinimum: number; mainVisible: boolean;
 }) {
   const board = useRef<HTMLElement>(null), scroll = useRef<HTMLDivElement>(null);
   const anchor = useRef<ReadingAnchor | null>(null);
   const restoring = useRef(false);
   const identity = useRef("");
-  const [workspaceWidth, setWorkspaceWidth] = useState(innerWidth);
-  const [expanded, setExpanded] = useState(false);
   const key = "forkwise:writing-board-width:" + projectId;
   const [preferred, setPreferred] = useState(() => {
     try {
@@ -24,8 +23,9 @@ export function WritingBoard({ projectId, cardId, opened, title, status, identif
   });
   const [notice, setNotice] = useState("");
   const [dragWidth, setDragWidth] = useState<number | null>(null);
-  const narrow = workspaceWidth < 960, full = expanded || narrow;
-  const max = Math.min(MAX_WIDTH, workspaceWidth - 480);
+  const full = view === "board" || narrow;
+  const visible = view !== "canvas" && mainVisible;
+  const max = Math.min(MAX_WIDTH, workspaceWidth - canvasMinimum);
   const clamp = (value: number) => Math.min(max, Math.max(MIN_WIDTH, value));
   const width = full ? workspaceWidth : clamp(dragWidth ?? preferred ?? DEFAULT_WIDTH);
   const documentTitle = title || "未命名卡片";
@@ -45,22 +45,9 @@ export function WritingBoard({ projectId, cardId, opened, title, status, identif
   }
   useLayoutEffect(() => {
     const workspace = board.current!.closest<HTMLElement>(".workspace")!;
-    const measure = () => {
-      const measured = workspace.clientWidth;
-      if (dragging.current && dragging.current.workspaceWidth !== measured) stop();
-      setWorkspaceWidth(measured);
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(workspace);
-    const mutation = new MutationObserver(measure);
-    mutation.observe(workspace, { attributes: true, attributeFilter: ["style"] });
-    return () => { observer.disconnect(); mutation.disconnect(); };
-  }, []);
-  useLayoutEffect(() => {
-    const workspace = board.current!.closest<HTMLElement>(".workspace")!;
-    workspace.style.setProperty("--board-width", `${full ? 0 : width}px`);
-    workspace.dataset.boardFull = String(full);
+    workspace.style.setProperty("--board-width", `${full || !visible ? 0 : width}px`);
+    workspace.dataset.boardFull = String(full && view !== "canvas");
+    if (!visible) return;
     const next = `${projectId}:${cardId}:${opened}`;
     if (identity.current !== next) {
       identity.current = next;
@@ -72,7 +59,7 @@ export function WritingBoard({ projectId, cardId, opened, title, status, identif
     }
     const frame = requestAnimationFrame(() => { restoring.current = false; });
     return () => cancelAnimationFrame(frame);
-  }, [width, full, projectId, cardId, opened]);
+  }, [width, full, view, visible, projectId, cardId, opened]);
   useEffect(() => {
     const workspace = board.current!.closest<HTMLElement>(".workspace")!;
     return () => { workspace.style.removeProperty("--board-width"); delete workspace.dataset.boardFull; };
@@ -82,11 +69,12 @@ export function WritingBoard({ projectId, cardId, opened, title, status, identif
     dragging.current = null;
     setDragWidth(null);
   };
+  useLayoutEffect(stop, [workspaceWidth, full, visible]);
   useEffect(() => {
     window.addEventListener("blur", stop);
     return () => window.removeEventListener("blur", stop);
   }, []);
-  return <aside ref={board} className={`body-editor${full ? " board-full" : ""}${narrow ? " board-narrow" : ""}`} style={{ width }} aria-label="写字板" onKeyDown={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()}>
+  return <aside hidden={view === "canvas"} inert={!visible} ref={board} className={`body-editor${full ? " board-full" : ""}${narrow ? " board-narrow" : ""}`} style={{ width }} aria-label="写字板" onKeyDown={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()}>
     {!full && <div
       className="board-resizer" role="separator" aria-label="调整写字板宽度" aria-orientation="vertical"
       aria-valuemin={MIN_WIDTH} aria-valuemax={max} aria-valuenow={Math.round(width)} tabIndex={0}
@@ -106,8 +94,7 @@ export function WritingBoard({ projectId, cardId, opened, title, status, identif
         if (drag?.pointer !== e.pointerId) return;
         const next = clamp(drag.width + drag.x - e.clientX);
         stop();
-        const measured = board.current!.closest<HTMLElement>(".workspace")!.clientWidth;
-        if (measured === drag.workspaceWidth && e.clientX !== drag.x && next !== drag.width) remember(next);
+        if (workspaceWidth === drag.workspaceWidth && e.clientX !== drag.x && next !== drag.width) remember(next);
         e.currentTarget.releasePointerCapture(e.pointerId);
       }}
       onPointerCancel={stop} onLostPointerCapture={stop}
@@ -123,7 +110,6 @@ export function WritingBoard({ projectId, cardId, opened, title, status, identif
       }}
     />}
     <header className="board-toolbar">
-      {narrow && <button onClick={onClose}>返回画布</button>}
       <p className="board-status" aria-live="polite"
         data-saved={status === "已保存到本机" || status === "正文已保存"}
         data-failed={status === "保存未完成"}>{status}</p>
@@ -149,10 +135,11 @@ export function WritingBoard({ projectId, cardId, opened, title, status, identif
             }}>恢复默认宽度</button>
           </div>
         </details>
-        {!narrow && <button aria-label={expanded ? "还原写字板" : "展开写字板"} onClick={() => {
+        {!narrow && <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => {
           anchor.current ??= readingPosition();
-          setExpanded(value => !value);
-        }}>{expanded ? "还原" : "展开"}</button>}
+          changeView(view === "split" ? "board" : "split");
+        }}>{view === "split" ? "仅显示写字板" : "与画布并排"}</button>}
+        <button type="button" onClick={() => changeView("canvas")}>返回画布</button>
         <button aria-label="关闭正文" onClick={onClose}>关闭</button>
       </div>
       {identifyCard && <p className="board-current-card" title={documentTitle}>正在编辑：{documentTitle}</p>}

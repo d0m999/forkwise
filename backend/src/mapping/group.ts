@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { selectedCardIdentities } from './selection-cards.js';
 import { randomUUID } from 'node:crypto';
 import { requireThat } from '../domain/errors.js';
 import type { Card } from './contracts.js';
@@ -58,6 +59,32 @@ export function writeGroup(db: Database.Database, projectId: string, value: Grou
 export function writeContainment(db: Database.Database, projectId: string, value: Containment) {
   db.prepare('INSERT INTO mapping_containment VALUES(?,?,?) ON CONFLICT(project_id,item_id) DO UPDATE SET value=excluded.value').run(projectId, value.id, JSON.stringify(value));
   db.prepare('INSERT OR IGNORE INTO mapping_versions VALUES(?,?,?,?,?)').run(projectId, 'containment', value.id, value.versionId, JSON.stringify(value));
+}
+
+export function addGroupMembers(db:Database.Database,command:Extract<GroupCommand,{type:'group.add-members'}>) {
+  const {projectId,expected,payload} = command;
+  const group = readGroupRecords(db,projectId).find(row=>row.id === payload.id);
+  requireThat(group && group.versionId === expected.group,'VERSION_CONFLICT','原组合已更新，请重新读取',409);
+  const memberships = new Map(readContainment(db,projectId).map(row=>[row.id,row]));
+  const groupParent = memberships.get(group.itemId);
+  requireThat((groupParent?.versionId ?? null) === expected.parentContainment,'VERSION_CONFLICT','组合的外层归属已更新',409);
+  requireThat(Object.keys(expected.containment).length === payload.itemIds.length &&
+    payload.itemIds.every(id=>Object.hasOwn(expected.containment,id)),'EXPECTED_DOMAINS','须校验加入组合的每张卡片归属',400);
+  const cards = selectedCardIdentities(db,projectId,new Set(payload.itemIds));
+  requireThat(cards.length === payload.itemIds.length,'INVALID_GROUP_MEMBER','只能加入本项目的卡片',400);
+  const containmentChanges = payload.itemIds.map(id=>{
+    const before = memberships.get(id) ?? null;
+    requireThat((before?.versionId ?? null) === expected.containment[id],'VERSION_CONFLICT','卡片归属已更新',409);
+    requireThat(before?.parent?.kind !== 'group' && (before?.parent?.id ?? null) === (groupParent?.parent?.id ?? null),
+      'INVALID_GROUP_MEMBER','卡片须与目标组同属一个分区或同在顶层',409);
+    const after:Containment = {id,versionId:randomUUID(),parent:{kind:'group',id:group.itemId}};
+    return {before,after};
+  });
+  rejectAttachedMembers(db,projectId,new Set(payload.itemIds));
+  const after = {...group,versionId:randomUUID()};
+  writeGroup(db,projectId,after);
+  for (const change of containmentChanges) writeContainment(db,projectId,change.after);
+  return {groupChanges:[{before:group,after}],containmentChanges,changedIds:[group.id,group.itemId,...payload.itemIds]};
 }
 
 export function createGroup(db: Database.Database, command: Extract<GroupCommand, { type: 'group.create' }>) {

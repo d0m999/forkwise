@@ -1,3 +1,10 @@
+import { handoffRequest, handoffAccess } from '../agent-chat/handoff.js';
+import { candidateParagraph, candidateRequest } from './chat-candidate.js';
+import { imageLayout as imageLayoutSchema } from '../agent-chat/image-context.js';
+import { parseCardReference } from './card-reference.js';
+import { CardReader, changeContext } from '../agent-chat/card-context.js';
+import { chatLayoutPatch } from './chat-layout.js';
+import { chooseProjectDirectory } from './project-directory.js';
 import { Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
@@ -11,6 +18,9 @@ import { SearchQuerySchema } from './search-contracts.js';
 import { EXECUTE_FALLBACK_CODE } from './recovery-contract.js';
 import { versionDomains } from './read-contracts.js';
 import { readableMarkdown } from './readable-summary.js';
+import { chatModelName } from '../agent-chat/codex.js';
+import { nativeAnswer } from '../agent-chat/turn-controls.js';
+import type { AgentChat } from '../agent-chat/chat.js';
 
 // 命令接口的 JSON 请求体上限（asset.save、canvas.paste、project.import 共用）。
 export const EXECUTE_BODY_LIMIT = 48 * 1024 * 1024;
@@ -28,6 +38,8 @@ export function createWorkspaceApp(
   mapping: Mapping,
   origin: string,
   staticFile: (path: string) => Response,
+  chat?: AgentChat,
+  shutdown?: AbortSignal,
 ) {
   const url = new URL(origin);
   requireThat(
@@ -36,7 +48,7 @@ export function createWorkspaceApp(
     '仅支持本机回环入口',
   );
   const cookieName = `forkwise_workspace_${url.port}`;
-  const app = new Hono<{ Variables: { principal: Principal } }>();
+  const app = new Hono<{ Variables: { principal: Principal; chatProject?: string } }>();
   app.use('*', async (c, next) => {
     requireThat(
       (c.req.header('host') ?? new URL(c.req.url).host) === url.host,
@@ -98,6 +110,12 @@ export function createWorkspaceApp(
     });
     return c.json({ authorized: true });
   });
+  app.get('/api/workspace/chat-layout', c => c.json(mapping.readChatLayout(c.get('principal'))));
+  app.put('/api/workspace/chat-layout', async c => {
+    const value = chatLayoutPatch.parse(await c.req.json());
+    mapping.saveChatLayout(c.get('principal'), value);
+    return c.body(null, 204);
+  });
   app.get('/api/workspace/guide', (c) =>
     c.json({ preference: mapping.readWorkspaceGuide(c.get('principal')) }));
   app.put('/api/workspace/guide', async (c) => {
@@ -105,6 +123,143 @@ export function createWorkspaceApp(
     mapping.saveWorkspaceGuide(preference, c.get('principal'));
     return c.body(null, 204);
   });
+  app.post('/api/mapping/project-directory/choose', async c => {
+    const actor = c.get('principal');
+    mapping.access.human(actor);
+    const { projectId } = z.strictObject({ projectId: z.string().min(1).max(160).optional() }).parse(await c.req.json());
+    mapping.access.project(actor, projectId ?? '*');
+    if (projectId) mapping.projectDirectory(projectId);
+    return c.json({ path: await chooseProjectDirectory(shutdown) });
+  });
+  app.get('/api/mapping/projects/:id/directory', c => c.json(mapping.projectDirectoryStatus(c.get('principal'), c.req.param('id'))));
+  if (chat) {
+    app.use('/api/agent-chat/*', async (c, next) => {
+      const actor = c.get('principal');
+      mapping.access.human(actor);
+      const projectId = z.string().min(1).max(160).optional().parse(c.req.query('projectId'));
+      mapping.access.project(actor, projectId ?? '*');
+      if (projectId) {
+        mapping.projectDirectory(projectId);
+        c.set('chatProject', projectId);
+      }
+      await next();
+    });
+    app.get('/api/agent-chat/status', async (c) => c.json(await chat.status()));
+    app.get('/api/agent-chat/external', async c => {
+      mapping.access.project(c.get('principal'), '*');
+      return c.json(await chat.externalSessions(c.get('chatProject'), z.string().max(4096).optional().parse(c.req.query('cursor'))));
+    });
+    app.post('/api/agent-chat/external', async c => {
+      mapping.access.project(c.get('principal'), '*');
+      const { threadId } = z.strictObject({ threadId: z.uuid() }).parse(await c.req.json());
+      return c.json(await chat.openExternal(threadId, c.get('chatProject')));
+    });
+    app.post('/api/agent-chat/conversations/:id/assign', async c => {
+      mapping.access.project(c.get('principal'), '*');
+      const projectId = z.string().min(1).parse(c.get('chatProject'));
+      z.strictObject({}).parse(await c.req.json());
+      return c.json(await chat.assign(z.uuid().parse(c.req.param('id')), projectId));
+    });
+    app.post('/api/agent-chat/conversations/:id/remove', async c => {
+      z.strictObject({}).parse(await c.req.json());
+      await chat.remove(z.uuid().parse(c.req.param('id')), c.get('chatProject'));
+      return c.json({ removed: true });
+    });
+    app.get('/api/agent-chat/conversations', (c) => c.json({ conversations: chat.list(c.get('chatProject')),
+      ...(c.get('chatProject') && chat.qualifiedOpenAIAvailable ? { qualifiedOpenAIAvailable: true } : {}),
+      workspaceDirectory: c.get('chatProject') ? mapping.projectDirectory(c.get('chatProject')!)?.path ?? null : null }));
+    app.post('/api/agent-chat/conversations', async (c) => {
+      z.object({}).strict().parse(await c.req.json());
+      return c.json(chat.create(c.get('chatProject')), 201);
+    });
+    app.get('/api/agent-chat/conversations/:id', async c => {
+      const id = z.uuid().parse(c.req.param('id')), projectId = c.get('chatProject');
+      const detail = await chat.get(id,projectId);
+      return c.json(projectId ? {...detail,...chat.context(id,projectId,new CardReader(mapping,c.get('principal'),projectId))} : detail);
+    });
+    app.post('/api/agent-chat/conversations/:id/terminal', async (c) => {
+      z.object({}).strict().parse(await c.req.json());
+      const projectId = c.get('chatProject');
+      return c.json(await chat.terminal(z.uuid().parse(c.req.param('id')), projectId,
+        projectId ? new CardReader(mapping, c.get('principal'), projectId) : undefined), 201);
+    });
+    app.post('/api/agent-chat/conversations/:id/requests/:token', async (c) => {
+      const answer = nativeAnswer.parse(await c.req.json());
+      return c.json(chat.answer(z.uuid().parse(c.req.param('id')), z.uuid().parse(c.req.param('token')), answer, c.get('chatProject')));
+    });
+    app.post('/api/agent-chat/conversations/:id/interrupt', async (c) => {
+      const { turnId } = z.strictObject({ turnId: z.string().min(1) }).parse(await c.req.json());
+      return c.json(await chat.interrupt(z.uuid().parse(c.req.param('id')), turnId, c.get('chatProject')));
+    });
+    app.get('/api/agent-chat/conversations/:id/context', c => {
+      const projectId = c.get('chatProject');
+      requireThat(projectId, 'PROJECT_REQUIRED', '请打开当前项目的对话。', 400);
+      const reader = new CardReader(mapping,c.get('principal'),projectId);
+      const id = z.uuid().parse(c.req.param('id'));
+      return c.json(chat.context(id,projectId,reader));
+    });
+    app.post('/api/agent-chat/conversations/:id/context', async c => {
+      const projectId = c.get('chatProject');
+      requireThat(projectId, 'PROJECT_REQUIRED', '请打开当前项目的对话。', 400);
+      const change = changeContext.parse(await c.req.json());
+      return c.json(chat.changeCards(z.uuid().parse(c.req.param('id')), projectId, change, new CardReader(mapping, c.get('principal'), projectId)));
+    });
+    app.post('/api/agent-chat/conversations/:id/handoffs',async c=>{
+      const sourceProject = c.get('chatProject'), actor = c.get('principal');
+      requireThat(sourceProject,'PROJECT_REQUIRED','请在原项目对话中选择结论。',400);
+      const request = handoffRequest.parse(await c.req.json());
+      return c.json(await chat.handoff(z.uuid().parse(c.req.param('id')),sourceProject,request,()=>{
+        mapping.access.validate(actor);
+        mapping.access.project(actor,sourceProject);
+        mapping.access.project(actor,request.targetProjectId);
+      }),201);
+    });
+    app.get('/api/agent-chat/conversations/:id/handoff/cards/:cardId',c=>{
+      const projectId = c.get('chatProject'), sourceProject = z.string().min(1).max(160).parse(c.req.query('sourceProjectId'));
+      requireThat(projectId,'PROJECT_REQUIRED','请打开交接对话。',400);
+      const cardId = c.req.param('cardId');
+      const source = chat.sourceReader(z.uuid().parse(c.req.param('id')),projectId,sourceProject,'card',cardId,new CardReader(mapping,c.get('principal'),projectId));
+      return c.json(source.read(cardId,z.enum(['title','body']).default('body').parse(c.req.query('part'))));
+    });
+    app.post('/api/agent-chat/conversations/:id/handoff/access',async c=>{
+      const projectId = c.get('chatProject');
+      requireThat(projectId,'PROJECT_REQUIRED','请打开目标项目的交接对话。',400);
+      const change = handoffAccess.parse(await c.req.json());
+      return c.json(chat.materialAccess(z.uuid().parse(c.req.param('id')),projectId,change,new CardReader(mapping,c.get('principal'),projectId)));
+    });
+    app.post('/api/agent-chat/conversations/:id/candidates', async c => {
+      const projectId = c.get('chatProject');
+      requireThat(projectId,'PROJECT_REQUIRED','请打开当前项目的对话。',400);
+      const conversationId = z.uuid().parse(c.req.param('id'));
+      const {requestId,text,answerRef,x,y} = candidateRequest.parse(await c.req.json());
+      const paragraph = candidateParagraph(text);
+      requireThat(paragraph,'CHAT_ADD_INTENT_REQUIRED','请明确指定要加入画布的回答段落。',400);
+      return c.json(await mapping.addChatCandidate({commandId:requestId,projectId,type:'chat.candidate.add',expected:null,
+        payload:{conversationId,...answerRef,paragraph,x,y}},c.get('principal'),()=>chat.candidate(conversationId,projectId,answerRef,paragraph)));
+    });
+    app.post('/api/agent-chat/conversations/:id/turns', async (c) => {
+      const { text, model, plan, raisedCards, imageLayout } = z.object({ imageLayout:imageLayoutSchema.optional(), raisedCards:z.array(z.string().min(1).max(160)).optional(), model: chatModelName.optional(), plan: z.boolean().optional(), text: z.string().trim().min(1).max(32_000) }).strict().parse(await c.req.json());
+      const projectId = c.get('chatProject');
+      const id = z.uuid().parse(c.req.param('id'));
+      const reader = projectId ? new CardReader(mapping,c.get('principal'),projectId) : undefined;
+      const detail = await chat.send(id,text,projectId,undefined,model,plan,reader,raisedCards,imageLayout);
+      return c.json(projectId && reader ? {...detail,...chat.context(id,projectId,reader)} : detail,202);
+    });
+    app.post('/api/agent-chat/conversations/:id/openai-preview', async c => {
+      const projectId = c.get('chatProject');
+      requireThat(projectId, 'PROJECT_REQUIRED', '请打开当前项目的对话。', 400);
+      const { cardId, question } = z.strictObject({ cardId: z.string().min(1).max(160), question: z.string().trim().min(1).max(32_000) }).parse(await c.req.json());
+      const reader = new CardReader(mapping, c.get('principal'), projectId);
+      return c.json(chat.qualifiedPreview(z.uuid().parse(c.req.param('id')), reader, cardId, question));
+    });
+    app.post('/api/agent-chat/conversations/:id/openai-turn', async c => {
+      const projectId = c.get('chatProject');
+      requireThat(projectId, 'PROJECT_REQUIRED', '请打开当前项目的对话。', 400);
+      const { grant, question } = z.strictObject({ grant: z.uuid(), question: z.string().trim().min(1).max(32_000) }).parse(await c.req.json());
+      const reader = new CardReader(mapping, c.get('principal'), projectId);
+      return c.json(chat.sendQualified(z.uuid().parse(c.req.param('id')), reader, question, grant), 202);
+    });
+  }
   const backup = mapping.backup;
   if (backup) {
     app.get('/api/workspace/backup', (c) => c.json(backup.status(c.get('principal'))));
@@ -146,6 +301,14 @@ export function createWorkspaceApp(
   app.get('/api/mapping/projects/:id/search-state', (c) =>
     c.json(mapping.read({ type: 'search.state', projectId: c.req.param('id') }, c.get('principal'))),
   );
+  app.get('/api/mapping/card-reference', (c) => {
+    const query = c.req.queries();
+    const reference = Object.keys(query).length === 1 && query.reference?.length === 1
+      ? query.reference[0] : undefined;
+    const { projectId, cardId } = parseCardReference(reference);
+    const identity = mapping.read({ type: 'card.identity', projectId, id: cardId }, c.get('principal'));
+    return c.json({ projectId, cardId, ...identity });
+  });
   app.get('/api/mapping/projects/:id/cards/:cardId/identity', (c) =>
     c.json(
       mapping.read(
@@ -174,9 +337,21 @@ export function createWorkspaceApp(
     c.json(mapping.organize.retry(c.req.param('id'), c.req.param('taskId'), await c.req.json(), c.get('principal'))));
   app.post('/api/mapping/projects/:id/organize/tasks/:taskId/cancel', async (c) =>
     c.json(mapping.organize.cancel(c.req.param('id'), c.req.param('taskId'), await c.req.json(), c.get('principal'))));
+  app.get('/api/mapping/projects/:id/cards/:cardId/pdfs', c => {
+    const reader = new CardReader(mapping,c.get('principal'),c.req.param('id'));
+    return c.json(reader.attachmentIds(c.req.param('cardId')).flatMap(id=>reader.pdfMetadata(id) ?? []));
+  });
   app.get('/api/mapping/projects/:id/assets/:assetId', (c) =>
     c.json(mapping.read({type:'asset',projectId:c.req.param('id'),id:c.req.param('assetId')},c.get('principal'))));
   app.get('/api/mapping/projects/:id/assets/:assetId/content', (c) => {
+    const conversation = c.req.query('handoffConversation'), targetProject = c.req.query('handoffProject');
+    if (conversation !== undefined || targetProject !== undefined) {
+      requireThat(chat && conversation && targetProject,'HANDOFF_REQUIRED','请打开交接对话。',403);
+      const reader = new CardReader(mapping,c.get('principal'),targetProject);
+      reader.validate();
+      const source = chat.sourceReader(conversation,targetProject,c.req.param('id'),'pdf',c.req.param('assetId'),reader);
+      requireThat(source.pdfMetadata(c.req.param('assetId')),'PDF_NOT_AVAILABLE','找不到指定的 PDF。',404);
+    }
     let asset;
     try {
       asset = mapping.read({ type: 'asset', projectId: c.req.param('id'), id: c.req.param('assetId') }, c.get('principal'));
@@ -185,6 +360,8 @@ export function createWorkspaceApp(
         throw new DomainError('NOT_FOUND', '原件缺失或不属于本项目', 404);
       throw error;
     }
+    const version = c.req.query('version');
+    requireThat(!version || asset.hash === version,'ASSET_VERSION_MISMATCH','原件版本与引用不一致。',409);
     const bytes = new Uint8Array(Buffer.from(asset.base64, 'base64'));
     if (asset.kind !== 'file') {
       return new Response(bytes, { headers: { 'Content-Type': asset.mime, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox; style-src 'none'; img-src 'none'" } });
@@ -323,7 +500,9 @@ export function createWorkspaceApp(
           message: error.message,
           ...(error.details !== null &&
           ((c.req.path.endsWith('/map') || c.req.path.endsWith('/changes')) ||
-            (importing && (error.code === 'INVALID_PACKAGE' || error.code === 'IMPORT_CLOSURE_FAILED')))
+            (importing && (error.code === 'INVALID_PACKAGE' || error.code === 'IMPORT_CLOSURE_FAILED')) ||
+            (c.req.path === '/api/mapping/execute' && error.code === 'ID_CONFLICT' &&
+              typeof error.details === 'object' && 'priorImport' in error.details))
             ? { details: error.details }
             : {}),
         },

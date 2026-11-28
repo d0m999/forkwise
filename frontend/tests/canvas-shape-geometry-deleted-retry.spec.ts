@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { test, expect } from "./writing-board-fixture";
 
 test("形状移动与尺寸已提交丢ACK后被对方删除，原冻结请求仍可重取回执并解除保存屏障", async ({ page, workspace }) => {
@@ -24,7 +25,7 @@ test("形状移动与尺寸已提交丢ACK后被对方删除，原冻结请求�
   await page.reload(); expect((await layout).status()).toBe(200);
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
   const original = await read(), protectedShape = original.shapes.find((value: any) => value.id === "protected-shape");
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(page.getByRole("tab")).toHaveCount(2);
   await expect.poll(() => page.getByRole("tab", { selected: true }).getAttribute("title")).not.toBe(projectId);
   const otherId = (await page.getByRole("tab", { selected: true }).getAttribute("title"))!;

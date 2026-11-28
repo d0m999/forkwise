@@ -66,6 +66,7 @@ for (const kind of ['card', 'text', 'shape', 'image', 'stroke'] as const) {
 test('正文ACK等待中的Shape双击开编辑不得覆盖后来Text选择或抢焦点', async ({ page, workspace }) => {
   const f = await fiveMembers(page, workspace);
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const body = page.getByRole('textbox', { name: '卡片正文', exact: true }); await expect(body).toHaveText('组合正文保持');
   await page.getByRole('button', { name: '适应画布', exact: true }).click();
   let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });

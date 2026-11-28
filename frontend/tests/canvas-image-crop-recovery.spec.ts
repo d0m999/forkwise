@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { test, expect } from './writing-board-fixture';
 import { seedCrop } from './canvas-image-crop-fixture';
 
@@ -141,7 +142,7 @@ test('A裁剪在途切B仍可画布输入和独立历史，晚ACK只A且不抢B�
   const f = await seedCrop(page, workspace);
   const read = async (id: string, suffix = '') => (await page.request.get(`${workspace.origin}/api/mapping/projects/${id}${suffix}`)).json();
   const aHistory = await f.history();
-  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  await createTestProject(page);
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).not.toBe(f.projectId);
   const bId = new URL(page.url()).searchParams.get('project')!;
   await page.locator(`[role="tab"][title="${f.projectId}"]`).click();

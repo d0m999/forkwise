@@ -24,7 +24,8 @@ try {
   const pages = [],
     regions = [],
     gaps = [];
-  for (let number = 1; number <= Math.min(doc.numPages, workerData.pageLimit); number++) {
+  const first = workerData.firstPage, last = Math.min(doc.numPages, first + workerData.pageLimit - 1);
+  for (let number = first; number <= last; number++) {
     const page = await doc.getPage(number);
     const viewport = page.getViewport({ scale: 1 });
     let count = 0;
@@ -86,7 +87,8 @@ try {
     }
     text += '\n\f\n';
   }
-  if (doc.numPages > workerData.pageLimit)
+  if (first > 1) gaps.push(`本次只处理指定页，从第 ${first} 页开始`);
+  if (last < doc.numPages)
     gaps.push(`本次只处理 ${workerData.pageLimit}/${doc.numPages} 页，剩余页面未处理`);
   parentPort.postMessage({
     ok: true,

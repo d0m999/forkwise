@@ -1,3 +1,4 @@
+import { createTestProject, projectFixtureHome, releaseProjectFixtureHome } from "./project-fixture";
 import { expectTextValue, readTextValue, commandBodyText } from "./text-editor-assertions";
 import { observeBodyInput, bodyInputObservations } from "./body-input-fixture";
 import { test, expect, type Page } from "@playwright/test";
@@ -21,6 +22,7 @@ async function start() {
     cwd: resolve("../backend"),
     env: {
       ...process.env,
+      HOME: projectFixtureHome(directory),
       FORKWISE_DATA_DIR: directory,
       FORKWISE_PORT: new URL(origin).port,
     },
@@ -77,6 +79,7 @@ test.afterEach(async ({}, info) => {
 });
 test.afterAll(async () => {
   await stop();
+  if (directory) releaseProjectFixtureHome(directory);
   // Source verification retains failed synthetic SQLite inputs for diagnosis.
   if (directory && !(process.env.FORKWISE_TEST_RETAIN_FAILURE && failedForEvidence))
     rmSync(directory, { recursive: true, force: true });
@@ -92,7 +95,7 @@ function gate() {
 }
 
 async function newCard(page: Page) {
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(
     page.getByRole("button", { name: "卡片", exact: true }),
   ).toBeEnabled();
@@ -223,7 +226,7 @@ test("D5 保存失败继续输入，刷新从原卡恢复最新草稿并真实�
   page,
 }) => {
   await openWorkspace(page);
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await historyCard(page, "恢复原卡");
   await page.getByRole("button", { name: "编辑正文" }).click();
   const initial = await draftProject(page);
@@ -257,7 +260,7 @@ test("D5 保存失败继续输入，刷新从原卡恢复最新草稿并真实�
 
 test("D5 损坏恢复条目不阻断有效草稿，原始损坏内容保留", async ({ page }) => {
   await openWorkspace(page);
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await historyCard(page, "损坏隔离");
   await page.getByRole("button", { name: "编辑正文" }).click();
   await page.route("**/api/mapping/execute", (r) => r.abort());
@@ -820,7 +823,7 @@ for (const boundary of ["card", "project", "close"] as const) {
       await historyCard(page, "另一张卡片");
       otherCard = (await draftProject(page)).cards[1];
     } else if (boundary === "project") {
-      await page.getByRole("button", { name: "新建研究", exact: true }).click();
+      await createTestProject(page);
       await expect
         .poll(() => new URL(page.url()).searchParams.get("project"))
         .not.toBe(projectId);

@@ -69,9 +69,7 @@ export function usePoseSave(
               command.expected = derived.version(command.projectId, current.cards[0]!.item.id, command.expected);
             } else if (current.followState) {
               const targetIds = new Set(current.cards.map(card => card.item.id));
-              const followerIds = (current.followState.attachments ?? []).flatMap(row =>
-                row.target && targetIds.has(row.target.itemId) ? [row.id] : []);
-              const state = await derived.project(current.followState, new Set([...targetIds, ...followerIds]));
+              const state = await derived.project(current.followState, targetIds);
               if (state !== current.followState) {
                 const cards = current.cards.map(card => state.cards.find(value => value.id === card.id)!);
                 const poses = cards.map((card, index) => {
