@@ -18,7 +18,8 @@ import { z } from 'zod';
 import { TITLE_COLORS } from './presentation-values.js';
 import { bodyText } from './body-text.js';
 import { SearchConditionsSchema, type SearchStateView } from './search-contracts.js';
-import type { OrganizeOrigin } from './organize-contracts.js';
+import { answerReference } from './chat-candidate.js';
+import type { CardOrigin } from './organize-contracts.js';
 const Id = z.string().min(1).max(160);
 const DirectoryPath = z.string().min(1).max(4096);
 const DirectoryBinding = z.strictObject({ path: DirectoryPath, identity: Id });
@@ -263,6 +264,10 @@ export const MappingCommand = z.discriminatedUnion('type', [
         .strict(),
     })
     .strict(),
+  z.strictObject({
+    ...Envelope, type:z.literal('chat.candidate.add'), expected:z.null(),
+    payload:answerReference.extend({conversationId:z.uuid(),paragraph:z.int().positive(),x:z.number().finite(),y:z.number().finite()}),
+  }),
   z.object({
     ...Envelope,
     type: z.literal('organize.add'),
@@ -284,7 +289,7 @@ export interface Project {
   revision: number;
 }
 export interface Card {
-  aiOrigin?: OrganizeOrigin;
+  aiOrigin?: CardOrigin;
   cardTags?: { id: string; versionId: string; tagIds: string[] };
   attachments?: CardAttachmentSet;
   id: string;

@@ -1,3 +1,4 @@
+import type { ChatCandidateOrigin } from '../mapping/chat-candidate.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { listPdfTool, readPdfTool, pdfGrant, TurnPdfs, checkPdfPermission, type PdfChip, type PdfPermission, type PdfSource } from './pdf-context.js';
 import { imageGrant, renderImageContext, type ImagePermission, type ImageLayout, checkImagePermission } from './image-context.js';
@@ -276,13 +277,27 @@ export class CardTurnContext {
   }
 }
 
+// The transcript and the canvas must index the same visible text. Keep citation
+// positions before trimming so marker-only lines can separate two paragraphs.
+function visibleAnswer(raw:string, record:CardTurn, onMarker?:(marker:string,offset:number)=>void) {
+  const markers = new Set([...record.reads,...(record.imageReads ?? []),
+    ...(record.pdfGrants ?? []).filter(row=>row.part === 'excerpt'),...(record.selectionGrants ?? [])].map(row=>row.marker));
+  let removed = 0;
+  return raw.replace(/\[\[fw:[0-9a-f-]{36}\]\]/g,(marker,offset:number)=>{
+    if (!markers.has(marker)) return marker;
+    onMarker?.(marker,offset-removed);
+    removed += marker.length;
+    return '';
+  });
+}
+
 export function displayCardContext<T extends { role: string; text: string; id: string }>(message: T, record?: CardTurn): T & { attached?: CardChip[]; attachedObjects?:CanvasChip[]; sources?: CardSource[]; imageSources?:ImageSource[]; pdfSources?: PdfSource[]; selectionSources?: (CanvasTarget & {version:string})[] } {
   if (!record) return message;
   if (message.role === 'user' && record.inputHash === hashText(message.text))
     return { ...message, text: message.text.slice(0, record.questionLength), attached: record.attached, ...(record.attachedObjects ? {attachedObjects:record.attachedObjects} : {}) };
   const answer = message.role === 'assistant' && record.answers?.[message.id];
   if (message.role !== 'assistant') return message;
-  const text = [...record.reads,...(record.imageReads ?? []),...(record.pdfGrants ?? []).filter(row=>row.part === 'excerpt'),...(record.selectionGrants ?? [])].reduce((text, row) => row.marker ? text.replaceAll(row.marker, '') : text, message.text).trim();
+  const text = visibleAnswer(message.text,record).trim();
   if (!answer || answer.hash !== hashText(message.text)) return { ...message, text };
   const sources: CardSource[] = [];
   for (const index of answer.sources) {
@@ -309,4 +324,44 @@ export function displayCardContext<T extends { role: string; text: string; id: s
       ? [{projectId:row.projectId,itemId:row.itemId,version:row.version,title:row.title}] : [];
   });
   return { ...message, text, sources, ...(imageSources.length ? {imageSources} : {}), ...(selectionSources.length ? {selectionSources} : {}), ...(pdfSources.length ? {pdfSources} : {}) };
+}
+
+export function answerParagraph(message:{id:string;text:string}, index:number, record?:CardTurn) {
+  const evidence: {marker:string;source:ChatCandidateOrigin['sources'][number]}[] = [];
+  const answer = record?.answers?.[message.id];
+  if (record && answer?.hash === hashText(message.text)) {
+    for (const i of answer.sources) {
+      const row = record.reads[i];
+      if (row) evidence.push({marker:row.marker,source:{kind:'card',cardId:row.cardId,part:row.part,version:row.version}});
+    }
+    for (const i of answer.imageSources ?? []) {
+      const row = record.imageReads?.[i];
+      if (row && record.imageGrant?.images.some(image=>image.itemId === row.itemId && image.version === row.version))
+        evidence.push({marker:row.marker,source:{kind:'image',itemId:row.itemId,version:row.version}});
+    }
+    for (const i of answer.pdfSources ?? []) {
+      const row = record.pdfGrants?.[i];
+      if (row?.part === 'excerpt') evidence.push({marker:row.marker,source:{kind:'pdf',assetId:row.assetId,version:row.version,page:row.page,offset:row.offset,length:row.length}});
+    }
+    for (const i of answer.selectionSources ?? []) {
+      const row = record.selectionGrants?.[i];
+      if (row?.part === 'label' && row.marker) evidence.push({marker:row.marker,source:{kind:'connector',id:row.id,version:row.version}});
+    }
+  }
+  const citations: {marker:string;offset:number}[] = [];
+  const visible = record ? visibleAnswer(message.text,record,(marker,offset)=>citations.push({marker,offset})) : message.text;
+  const paragraphs: {start:number;text:string}[] = [];
+  let start = 0;
+  for (const separator of visible.matchAll(/\u2029|\r?\n(?:[\t ]*\r?\n)+|$/gu)) {
+    const text = visible.slice(start,separator.index).trim();
+    if (text) paragraphs.push({start,text});
+    start = separator.index + separator[0].length;
+  }
+  const paragraph = paragraphs[index-1];
+  requireThat(paragraph,'CHAT_PARAGRAPH_MISSING',`这条回答只有 ${paragraphs.length} 段。`,422);
+  requireThat(paragraph.text.length <= 200000,'CHAT_PARAGRAPH_TOO_LONG','所选段落超过卡片正文上限。',422);
+  // A marker inside the separating whitespace cites the preceding paragraph.
+  const nextStart = paragraphs[index]?.start ?? Infinity;
+  const markers = new Set(citations.filter(({offset})=>(index === 1 || offset >= paragraph.start) && offset < nextStart).map(row=>row.marker));
+  return {text:paragraph.text,sources:evidence.filter(row=>markers.has(row.marker)).map(row=>row.source)};
 }

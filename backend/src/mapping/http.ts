@@ -1,3 +1,4 @@
+import { candidateParagraph, candidateRequest } from './chat-candidate.js';
 import { imageLayout as imageLayoutSchema } from '../agent-chat/image-context.js';
 import { parseCardReference } from './card-reference.js';
 import { CardReader, changeContext } from '../agent-chat/card-context.js';
@@ -194,6 +195,16 @@ export function createWorkspaceApp(
       requireThat(projectId, 'PROJECT_REQUIRED', '请打开当前项目的对话。', 400);
       const change = changeContext.parse(await c.req.json());
       return c.json(chat.changeCards(z.uuid().parse(c.req.param('id')), projectId, change, new CardReader(mapping, c.get('principal'), projectId)));
+    });
+    app.post('/api/agent-chat/conversations/:id/candidates', async c => {
+      const projectId = c.get('chatProject');
+      requireThat(projectId,'PROJECT_REQUIRED','请打开当前项目的对话。',400);
+      const conversationId = z.uuid().parse(c.req.param('id'));
+      const {requestId,text,answerRef,x,y} = candidateRequest.parse(await c.req.json());
+      const paragraph = candidateParagraph(text);
+      requireThat(paragraph,'CHAT_ADD_INTENT_REQUIRED','请明确指定要加入画布的回答段落。',400);
+      return c.json(await mapping.addChatCandidate({commandId:requestId,projectId,type:'chat.candidate.add',expected:null,
+        payload:{conversationId,...answerRef,paragraph,x,y}},c.get('principal'),()=>chat.candidate(conversationId,projectId,answerRef,paragraph)));
     });
     app.post('/api/agent-chat/conversations/:id/turns', async (c) => {
       const { text, model, plan, raisedCards, imageLayout } = z.object({ imageLayout:imageLayoutSchema.optional(), raisedCards:z.array(z.string().min(1).max(160)).optional(), model: chatModelName.optional(), plan: z.boolean().optional(), text: z.string().trim().min(1).max(32_000) }).strict().parse(await c.req.json());

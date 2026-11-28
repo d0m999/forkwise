@@ -1,3 +1,4 @@
+import { chatCandidateOrigin } from './chat-candidate.js';
 import { z } from 'zod';
 
 const Id = z.string().min(1).max(160);
@@ -26,6 +27,8 @@ export const OrganizeOrigin = z.object({
   mode: Mode,
 }).strict();
 
+export const CardOrigin = z.union([OrganizeOrigin, z.strictObject({mode:z.literal('real'),chat:chatCandidateOrigin})]);
+export type CardOrigin = z.infer<typeof CardOrigin>;
 export type OrganizeRequest = z.infer<typeof OrganizeRequest>;
 export const OrganizeRetry = z.object({ attempt: z.int().positive(), requestId: Id }).strict();
 export const OrganizeCancel = z.object({ attempt: z.int().positive() }).strict();

@@ -28,9 +28,9 @@ async function executableState(path: string) {
 }
 
 async function respond(res: ServerResponse, turn: number, quotaPercent?: number, ask = false, code = false,
-  hostedQuestion = false, streaming?: { second: Promise<void>; finish: Promise<void> }) {
+  hostedQuestion = false, streaming?: { second: Promise<void>; finish: Promise<void> }, candidate = false) {
   const prefix = `第${turn}段合成`;
-  const text = streaming ? prefix + '回答' : `合成回答 ${turn}`;
+  const text = candidate ? '第一段。\n\n第二段。' : streaming ? prefix + '回答' : `合成回答 ${turn}`;
   const message = { type: 'message', id: `msg_${turn}`, role: 'assistant', phase: 'final_answer',
     status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] };
   const emit = (type: string, fields: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
@@ -123,6 +123,7 @@ type Scenario = {
   immediate?: boolean;
   hostedQuestion?: boolean;
   normalHost?: boolean;
+  candidate?: boolean;
   image?: boolean;
   personality?: 'none';
   unspecifiedEffort?: boolean;
@@ -135,6 +136,7 @@ type Scenario = {
 
 it.skipIf(!binary).each<Scenario>([
   { name: '默认设置' },
+  { name: '正常宿主只读会话本地摘录及导入历史', normalHost:true,candidate:true },
   { name: '原生图片的实际接收与续发', image:true },
   { name: '原生图片历史字节被改写',image:true,alterRecording: value=>
     value.replace('"type":"input_image","image_url":"data:image/png;base64,','"type":"input_image","image_url":"data:image/png;base64,AAAA') },
@@ -235,7 +237,7 @@ it.skipIf(!binary).each<Scenario>([
       chunks[turn - 1] = { second, finish };
     }
     if (!res.destroyed) await respond(res, turn, scenario.quotaPercent, !!scenario.interactive && turn === 1,
-      !!scenario.unknownCode && turn === 2, scenario.hostedQuestion, streaming);
+      !!scenario.unknownCode && turn === 2, scenario.hostedQuestion, streaming,scenario.candidate);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -302,7 +304,7 @@ enabled = false
     return result;
   });
   onTestFinished(() => spy.mockRestore());
-  const projectId = scenario.image ? 'p' : scenario.streaming ? 'synthetic-research' : undefined;
+  const projectId = scenario.image || scenario.candidate ? 'p' : scenario.streaming ? 'synthetic-research' : undefined;
   const fixture = scenario.image ? groupFixture() : undefined;
   if (fixture) onTestFinished(closeGroupFixtures);
   const reader = fixture ? new CardReader(fixture.mapping,fixture.human,'p') : undefined;
@@ -316,6 +318,7 @@ enabled = false
   if (projectId) mkdirSync(projectPath, { mode: 0o700 });
   const bound = projectId ? inspectProjectDirectory(projectPath) : undefined;
   const chat = new AgentChat(directory, '0.1.0-fixture', bound ? {
+    ...(scenario.normalHost ? {protectedProjectRoots:()=>[]} : {}),
     ...(scenario.image ? {allowSyntheticImage:(sample:import('../src/agent-chat/image-context.js').ImageGrant & {projectId:string;model:string})=>
       imageAllowed && sample.projectId === 'p' && sample.model === 'gpt-6-luna' && sample.sha256 === pngHash &&
       sample.images.length === 1 && sample.images[0]?.version === selectedImage?.versionId} : {}),
@@ -326,6 +329,29 @@ enabled = false
   if (selectedImage && reader) chat.changeCards(id,'p',{pinImages:[selectedImage.item.id]},reader);
   const first = await chat.send(id, '合成问题 1', projectId, undefined, scenario.model, scenario.plan,reader);
   if (!scenario.terminal && !scenario.unknownCode) release();
+  if (scenario.candidate) {
+    await expect.poll(async ()=>(await chat.get(id,'p')).busy,{timeout:10000}).toBe(false);
+    const history = await chat.get(id,'p');
+    expect(history.error).toBeUndefined();
+    const ref = history.messages.at(-1)!.answerRef!;
+    expect(ref).toMatchObject({messageId:history.messages.at(-1)!.id});
+    const selected = await chat.candidate(id,'p',ref,2);
+    expect(selected).toEqual({text:'第二段。',origin:{...ref,projectId:'p',conversationId:id,threadId:first.threadId,paragraph:2,sources:[]}});
+    await expect(chat.candidate(id,'p',{...ref,answerHash:'0'.repeat(64)},2)).rejects.toMatchObject({code:'CHAT_ANSWER_CHANGED'});
+    // Independent index for an explicitly assigned imported native history (no verified send/checkpoint).
+    const importedRoot = join(root,'imported-chat');
+    mkdirSync(importedRoot);
+    writeFileSync(join(importedRoot,'conversations.json'),JSON.stringify([{id,threadId:first.threadId,projectId:'p',
+      external:true,nativeCwd:projectPath,directoryIdentity:bound!.identity,model:'gpt-6-luna',checkpoint:null}]),{mode:0o600});
+    const imported = new AgentChat(importedRoot,'0.1.0-fixture',{projectDirectory:()=>bound!,allowSyntheticDirectory:()=>true});
+    try {
+      expect((await imported.get(id,'p')).messages.at(-1)?.answerRef).toEqual(ref);
+      expect(await imported.candidate(id,'p',ref,2)).toEqual(selected);
+      await expect(imported.send(id,'不可发出该问题','p')).rejects.toMatchObject({code:'CODEX_HISTORY_UNVERIFIED'});
+      expect(requests).toBe(1);
+    } finally { await imported.close(); }
+    return;
+  }
   if (scenario.image) {
     await expect.poll(async () => (await chat.get(id,'p')).busy,{timeout:10000}).toBe(false);
     if (scenario.alterRecording) {
@@ -369,7 +395,7 @@ enabled = false
     for (const [index, current] of [id, b.id].entries()) {
       await expect.poll(async () => (await chat.get(current, projectId)).busy, { timeout: 10_000 }).toBe(false);
       const final = (await chat.get(current, projectId)).messages;
-      expect(final.at(-1)).toEqual({ id: [firstPreview, secondPreview][index]!.id, role: 'assistant', text: `第${index + 1}段合成回答` });
+      expect(final.at(-1)).toMatchObject({ answerRef:expect.objectContaining({messageId:[firstPreview,secondPreview][index]!.id}), id: [firstPreview, secondPreview][index]!.id, role: 'assistant', text: `第${index + 1}段合成回答` });
       expect(final.map(item => item.text)).toEqual([`合成问题 ${index + 1}`, `第${index + 1}段合成回答`]);
     }
     return;

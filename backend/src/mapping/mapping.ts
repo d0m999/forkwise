@@ -1,3 +1,4 @@
+import type { ChatCandidateOrigin } from './chat-candidate.js';
 import { centerMotion } from './image-placement.js';
 import { initialChatLayout, type ChatLayout, type ChatLayoutPatch } from './chat-layout.js';
 import { bindProjectDirectory, inspectProjectDirectory, setProjectDirectory, type ProjectDirectory } from './project-directory.js';
@@ -69,7 +70,7 @@ import { OrganizeTasks, type OrganizeModel } from './organize.js';
 import { readProjectState } from './project-state.js';
 import { WorkspaceBackup, type WorkspaceBackupSettings } from './workspace-backup.js';
 import {
-  MappingCommand,
+  type Command, MappingCommand,
   MAX_AGENT_BATCH_POSES,
   type Card,
   type CardIdentity,
@@ -346,7 +347,27 @@ export class Mapping {
     })();
   }
 
-  execute(input: unknown, actor: Principal): Receipt {
+  private committedReceipt(command:{projectId:string;commandId:string}, actor:Principal, request:string) {
+    const saved = this.db.prepare('SELECT actor_id, request, receipt FROM mapping_receipts WHERE project_id=? AND command_id=?')
+      .get(command.projectId,command.commandId) as {actor_id:string;request:string;receipt:string} | undefined;
+    if (!saved) return;
+    requireThat(saved.actor_id === actor.actor.id && canonical(JSON.parse(saved.request)) === request,
+      'IDEMPOTENCY_MISMATCH','命令编号已用于不同请求',409);
+    return JSON.parse(saved.receipt) as Receipt;
+  }
+
+  async addChatCandidate(command:Extract<Command,{type:'chat.candidate.add'}>,actor:Principal,
+    resolve:()=>Promise<{text:string;origin:ChatCandidateOrigin}>) {
+    const capabilities = this.access.validate(actor);
+    this.access.human(actor);
+    this.access.project(actor,command.projectId);
+    this.access.mappingWrite(actor,command.projectId,capabilities);
+    const saved = this.committedReceipt(command,actor,canonical(command));
+    if (saved) return saved;
+    return this.execute(command,actor,await resolve());
+  }
+
+  execute(input: unknown, actor: Principal, candidate?: {text:string; origin:ChatCandidateOrigin}): Receipt {
     return this.db
       .transaction(() => {
         // Re-read the session row once per execute: project, edit and layout
@@ -374,12 +395,19 @@ export class Mapping {
           command.type === 'project.directory.bind' ||
           command.type === 'project.create' ||
           command.type === 'project.import' ||
-          command.type === 'organize.add' ||
+          command.type === 'organize.add' || command.type === 'chat.candidate.add' ||
           isSearchStateCommand(command) ||
           command.type === 'history.undo' ||
           command.type === 'history.redo'
         )
           this.access.human(actor);
+        if (command.type === 'chat.candidate.add') {
+          const {payload} = command;
+          requireThat(candidate && candidate.origin.projectId === command.projectId && candidate.origin.conversationId === payload.conversationId &&
+            candidate.origin.turnId === payload.turnId && candidate.origin.messageId === payload.messageId &&
+            candidate.origin.answerHash === payload.answerHash && candidate.origin.paragraph === payload.paragraph,
+            'CHAT_ANSWER_REQUIRED','请从项目对话中明确添加已展示的回答。',403);
+        }
         // 同一份 ZIP 只解码一次：回执指纹与提交校验共用这段字节。
         const pendingImport = command.type === 'project.import'
           ? { command, archive: decodeArchive(command.payload.base64) }
@@ -395,22 +423,8 @@ export class Mapping {
               },
             })
           : canonical(command);
-        const saved = this.db
-          .prepare(
-            'SELECT actor_id, request, receipt FROM mapping_receipts WHERE project_id=? AND command_id=?',
-          )
-          .get(command.projectId, command.commandId) as
-          | { actor_id: string; request: string; receipt: string }
-          | undefined;
-        if (saved) {
-          requireThat(
-            saved.actor_id === actor.actor.id && canonical(JSON.parse(saved.request)) === request,
-            'IDEMPOTENCY_MISMATCH',
-            '命令编号已用于不同请求',
-            409,
-          );
-          return JSON.parse(saved.receipt) as Receipt;
-        }
+        const saved = this.committedReceipt(command,actor,request);
+        if (saved) return saved;
         // A stored receipt records an already committed command. A narrowed
         // layout or content grant still permits replay by the original actor.
         requireContentWrite(actor, command, capabilities);
@@ -866,10 +880,12 @@ export class Mapping {
           bindProjectDirectory(this.db, this.options.defaultProjectParent, command.projectId, command.payload);
           changedIds = [command.projectId];
           after = this.project(command.projectId);
-        } else if (command.type === 'thought.create' || command.type === 'organize.add') {
+        } else if (command.type === 'thought.create' || command.type === 'organize.add' || command.type === 'chat.candidate.add') {
           const project = this.project(command.projectId);
           const p = command.type === 'thought.create'
             ? { ...command.payload, aiOrigin: undefined }
+            : command.type === 'chat.candidate.add' ? {id:randomUUID(),title:`回答 · 第 ${command.payload.paragraph} 段`,
+                text:candidate!.text,aiOrigin:{mode:'real' as const,chat:candidate!.origin},attachment:undefined}
             : { ...this.organize.takeCandidate(
               project.id, command.payload.taskId, command.payload.attempt, command.payload.copyWhileCut,
             ), attachment: undefined };
@@ -1100,7 +1116,7 @@ export class Mapping {
           ...[textChange, shapeChange, imageChange, strokeChange].flatMap(v => v?.after && !v.before ? [v.after] : []),
           ...[...(cardLifecycleChanges ?? []), ...(textChanges ?? []), ...(shapeChanges ?? []), ...(imageChanges ?? []), ...(strokeChanges ?? [])].flatMap(v => v.after && !v.before ? [v.after] : []),
         ];
-        if (createdItems.length && ['thought.create', 'organize.add', 'text.create', 'text.copy', 'shape.create', 'image.create', 'stroke.create'].includes(command.type)) {
+        if (createdItems.length && ['thought.create', 'organize.add', 'chat.candidate.add', 'text.create', 'text.copy', 'shape.create', 'image.create', 'stroke.create'].includes(command.type)) {
           const added = updateFrameParents(this.db, command.projectId, createdItems.map(v => ({ id: v.item.id,
             point: { x: v.item.pose.x + v.item.pose.width / 2, y: v.item.pose.y + v.item.pose.height / 2 } })));
           if (added.length) containmentChanges = [...(containmentChanges ?? []), ...added];

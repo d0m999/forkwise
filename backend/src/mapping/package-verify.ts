@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { z } from 'zod';
 import { ImageContentImportCheck } from './image-contracts.js';
 import { OrganizeArchiveImportCheck } from './organize-archive.js';
-import { OrganizeOrigin } from './organize-contracts.js';
+import { CardOrigin } from './organize-contracts.js';
 import { SECRET_KEYS } from './secret-keys.js';
 import { ShapeContentImportCheck } from './shape-contracts.js';
 import { StrokeContentImportCheck } from './stroke-contracts.js';
@@ -160,7 +160,7 @@ function verifyRecords(mapping: Record<string, unknown>, failures: PackageFailur
     }
     requireString(failures, `${path}.id`, value.id);
     requireString(failures, `${path}.versionId`, value.versionId);
-    if (value.aiOrigin !== undefined && !OrganizeOrigin.safeParse(value.aiOrigin).success)
+    if (value.aiOrigin !== undefined && !CardOrigin.safeParse(value.aiOrigin).success)
       fail(failures, 'RECORD_FIELD', `${path}.aiOrigin`, 'AI origin', 'invalid');
     if (typeof value.title !== 'string') fail(failures, 'RECORD_FIELD', `${path}.title`, 'string', value.title);
     if (!isRecord(value.body)) fail(failures, 'RECORD_FIELD', `${path}.body`, 'body object', value.body);

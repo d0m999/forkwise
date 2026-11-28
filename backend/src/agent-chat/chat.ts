@@ -3,7 +3,8 @@ import { verifyCardToolRecords } from './rollout-card-tools.js';
 import { canvasChip, type CanvasChip } from '../mapping/canvas-context.js';
 import { checkSelectionPermission, type SelectionPermission } from './selection-context.js';
 import { pdfChip, checkPdfPermission, type PdfPermission } from './pdf-context.js';
-import { CardTurnContext, cardChip, cardTurn, changeContext, checkCardPermission, displayCardContext, type CardReader, type CardPermission, type CardTurn } from './card-context.js';
+import type { AnswerReference, ChatCandidateOrigin } from '../mapping/chat-candidate.js';
+import { answerParagraph, hashText, CardTurnContext, cardChip, cardTurn, changeContext, checkCardPermission, displayCardContext, type CardReader, type CardPermission, type CardTurn } from './card-context.js';
 import { openCardTools, type CardToolAccess, type CardToolReceipt } from './card-mcp.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -58,14 +59,14 @@ const savedChat = z.object({
   return chat;
 });
 type SavedChat = z.infer<typeof savedChat>;
-type Message = { id: string; role: 'user' | 'assistant' | 'tool'; text: string; preview?: true };
+type Message = { answerRef?:AnswerReference; id: string; role: 'user' | 'assistant' | 'tool'; text: string; preview?: true };
 const itemIdentity = z.object({ id: z.string() });
 const textItemTypes = ['agentMessage', 'plan'] as const;
 const toolItemTypes = ['commandExecution', 'fileChange'] as const;
 const displayedItemTypes = new Set<string>(['userMessage', ...textItemTypes, ...toolItemTypes]);
 const nativeItem = z.union([
   itemIdentity.extend({ type: z.literal('userMessage'), content: z.array(z.object({ type: z.string(), text: z.string().optional(), url:z.string().optional(), detail:z.string().optional() }).passthrough()).optional() }),
-  itemIdentity.extend({ type: z.enum(textItemTypes), text: z.string().optional() }),
+  itemIdentity.extend({ type: z.enum(textItemTypes), text: z.string().optional(), phase }),
   itemIdentity.extend({ type: z.enum(toolItemTypes), command: z.string().optional(), aggregatedOutput: z.string().nullish(),
     status: z.string().optional(), exitCode: z.number().nullish(), changes: z.array(z.object({ path: z.string(), diff: z.string() })).optional() }),
   // Native reasoning and other non-display items have independent content schemas.
@@ -172,10 +173,11 @@ function historyRejectionMessage(chat: SavedChat, thread: NativeThread) {
 
 const toolStatuses: Record<string, string> = { completed: '已完成', declined: '已拒绝', failed: '失败', inProgress: '执行中' };
 
-function nativeMessages(thread: NativeThread, rejectedModelTurnId?: string, cardTurns?: Record<string, CardTurn>): Message[] {
+function nativeMessages(thread: NativeThread, projectId?:string, rejectedModelTurnId?: string, cardTurns?: Record<string, CardTurn>): Message[] {
   const result: Message[] = [];
   for (const turn of thread.turns) {
     if (turn.id === rejectedModelTurnId) continue;
+    const final = turn.status === 'completed' ? turn.items.findLast(item=>item.type === 'agentMessage') : undefined;
     for (const item of turn.items) {
       if (item.type === 'userMessage') {
         const text = item.content?.map(part => part.type === 'text' ? part.text ?? '' : '').filter(Boolean).join('\n');
@@ -187,7 +189,12 @@ function nativeMessages(thread: NativeThread, rejectedModelTurnId?: string, card
           ...(item.changes ?? []).map(change => [change.path, change.diff].join('\n'))].filter(Boolean).join('\n');
         result.push({ id: item.id, role: 'tool', text });
       }
-      if ((item.type === 'agentMessage' || item.type === 'plan') && item.text) result.push(displayCardContext({ id: item.id, role: 'assistant' as const, text: item.text }, cardTurns?.[turn.id]));
+      if ((item.type === 'agentMessage' || item.type === 'plan') && item.text) {
+        const message = displayCardContext({id:item.id,role:'assistant' as const,text:item.text},cardTurns?.[turn.id]);
+        const answerRef = projectId && item === final && (!item.phase || item.phase === 'final_answer')
+          ? {turnId:turn.id,messageId:item.id,answerHash:hashText(item.text)} : undefined;
+        result.push({...message,...(answerRef ? {answerRef} : {})});
+      }
     }
   }
   return result;
@@ -299,6 +306,35 @@ const eventPayload = z.discriminatedUnion('type', [
         content: z.array(z.strictObject({ type: z.literal('Text'), text: z.string() })).min(1) }),
     ]) }),
 ]);
+// A project may own a CLI thread before it has ever sent a turn through Forkwise.
+// Attest only the excerpt's completed native item. This grants no permission to resume inference.
+function recordedAnswer(bytes:Buffer, threadId:string, ref:AnswerReference) {
+  let position = 0, foundItem = false;
+  while (position < bytes.length) {
+    const end = bytes.indexOf(10,position);
+    if (end < 0) return false;
+    let row;
+    try { row = rolloutEnvelope.safeParse(JSON.parse(bytes.toString('utf8',position,end))).data; }
+    catch { return false; }
+    if (!row) return false;
+    if (!position && (row.type !== 'session_meta' || !z.object({id:z.literal(threadId)}).safeParse(row.payload).success)) return false;
+    position = end+1;
+    if (row.type === 'response_item' && row.metadata !== undefined) {
+      const item = verifiedTextPayload(row,ref.turnId);
+      if (item?.role === 'assistant' && item.id === ref.messageId && (!item.phase || item.phase === 'final_answer'))
+        foundItem = hashText(item.content.map(part=>part.text).join('')) === ref.answerHash;
+    }
+    if (row.type !== 'event_msg') continue;
+    const event = eventPayload.safeParse(row.payload).data;
+    if (event?.type === 'item_completed' && event.thread_id === threadId && event.turn_id === ref.turnId &&
+        event.item.type === 'AgentMessage' && event.item.id === ref.messageId && (!event.item.phase || event.item.phase === 'final_answer'))
+      foundItem = hashText(event.item.content.map(part=>part.text).join('')) === ref.answerHash;
+    if (event?.type === 'task_complete' && event.turn_id === ref.turnId)
+      return foundItem && !event.error && (event.last_agent_message === null || hashText(event.last_agent_message) === ref.answerHash);
+  }
+  return false;
+}
+
 const ordinal = z.int().nonnegative().optional();
 const rolloutLine = { timestamp: z.iso.datetime(), ordinal };
 const sessionHeader = z.strictObject({ ...rolloutLine, type: z.literal('session_meta'), payload: z.strictObject({
@@ -1188,7 +1224,31 @@ export class AgentChat {
       if (!rejection && chat.unverifiedResult && thread.turns.some(turn => turn.id === chat.unverifiedResult?.turnId)) {
         rejection = unverifiedResultMessage(chat.unverifiedResult.status);
       }
-      return this.detail(chat, nativeMessages(thread, chat.rejectedModelTurnId, chat.cardTurns), thread.status.type === 'active', thread.model ?? chat.model, rejection);
+      return this.detail(chat, nativeMessages(thread, chat.projectId, chat.rejectedModelTurnId, chat.cardTurns), thread.status.type === 'active', thread.model ?? chat.model, rejection);
+    } finally { await connection.close(); }
+  }
+
+  async candidate(id:string,projectId:string,ref:AnswerReference,paragraph:number) {
+    const chat = this.find(id,projectId);
+    requireThat(chat.projectId === projectId && chat.threadId,'CHAT_ANSWER_UNAVAILABLE','请选择当前项目对话中的回答。',409);
+    const threadId = chat.threadId, connection = this.connect();
+    try {
+      await connection.initialize(this.version);
+      const thread = await this.read(connection,threadId);
+      this.find(id,projectId);
+      requireThat(!this.running.has(id) && thread.status.type !== 'active' && chat.threadId === thread.id &&
+        chat.unverifiedResult?.turnId !== ref.turnId && chat.rejectedModelTurnId !== ref.turnId,
+        'CHAT_ANSWER_UNAVAILABLE','这条回答尚未完成核验。',409);
+      const turn = thread.turns.find(row=>row.id === ref.turnId);
+      const item = turn?.items.findLast(row=>row.type === 'agentMessage');
+      requireThat(turn?.status === 'completed' && item?.type === 'agentMessage' && item.id === ref.messageId &&
+        item.text && (!item.phase || item.phase === 'final_answer') && hashText(item.text) === ref.answerHash,
+        'CHAT_ANSWER_CHANGED','已展示的回答与原生历史不一致，请重新查看。',409);
+      const bytes = recording(thread);
+      requireThat((chat.checkpoint && digest(bytes) === chat.checkpoint) || recordedAnswer(bytes,threadId,ref),'CHAT_ANSWER_UNVERIFIED','原生会话记录已变化，请先确认来源。',409);
+      const selected = answerParagraph({id:item.id,text:item.text},paragraph,chat.cardTurns?.[turn.id]);
+      const origin:ChatCandidateOrigin = {...ref,projectId,conversationId:id,threadId,paragraph,sources:selected.sources};
+      return {text:selected.text,origin};
     } finally { await connection.close(); }
   }
 
@@ -1531,7 +1591,7 @@ export class AgentChat {
           if (!sources.has(tool)) sources.set(tool, { server_name: 'forkwise_cards', tool_name: tool, first_turn_id: prior.id });
         active.priorToolSources = [...sources.values()];
         active.previousCardTools = !!chat.cardTurns?.[history.turns.at(-1)?.id ?? ''];
-        active.messages = nativeMessages(history, chat.rejectedModelTurnId, chat.cardTurns);
+        active.messages = nativeMessages(history, chat.projectId, chat.rejectedModelTurnId, chat.cardTurns);
         active.previousTurnIds = history.turns.map(turn => turn.id);
       }
       if (!terminal?.prepared) {

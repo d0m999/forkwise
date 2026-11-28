@@ -135,7 +135,9 @@ type ActionOptions = {
   onRejected?: (error: unknown, attempt: PasteAttempt) => void;
 };
 
+type ChatOrigin = import('../../backend/src/mapping/chat-candidate').ChatCandidateOrigin;
 type CardData = {
+  onChatSource:(source:ChatOrigin)=>void;
   cardOnlySelection: boolean;
   tags: Tag[];
   card: Card;
@@ -247,7 +249,10 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
           {data.title || "未命名卡片"}
         </button>
       )}
-      {data.card.aiOrigin && <span className="card-ai-origin">
+      {data.card.aiOrigin && 'chat' in data.card.aiOrigin ? <button className="card-ai-origin nodrag nopan"
+        aria-label={`查看 AI 候选的来源回答，第 ${data.card.aiOrigin.chat.paragraph} 段`}
+        onClick={event=>{event.stopPropagation();if (data.card.aiOrigin && 'chat' in data.card.aiOrigin) data.onChatSource(data.card.aiOrigin.chat);}}>
+        AI 候选</button> : data.card.aiOrigin && <span className="card-ai-origin">
         {data.card.aiOrigin.mode === 'simulate' ? '模拟整理' : 'AI 候选'}
       </span>}
       <CardAttachmentList card={data.card} projectCards={data.attachmentTargets} blocked={data.historyBlocked}
@@ -519,7 +524,7 @@ function Workspace() {
         const deletion = [...timeline.undo].reverse().find(a => deletesCard(a, saved.cardId));
         const target = deletion ?? timeline.redo.at(-1);
         const eligible = timeline.revision === latest.project.revision && target &&
-          (deletion ? timeline.undo.at(-1)?.id === target.id : target.target.id === saved.cardId && ["thought.create", "organize.add", "thought.delete"].includes(target.label));
+          (deletion ? timeline.undo.at(-1)?.id === target.id : target.target.id === saved.cardId && ["thought.create", "organize.add", "chat.candidate.add", "thought.delete"].includes(target.label));
         setDeletedRecovery({
           projectId: saved.projectId,
           cardId: saved.cardId,
@@ -860,7 +865,7 @@ function Workspace() {
         if (
           !binding.removalActionId &&
           timeline?.revision === value.project.revision &&
-          removed && (deletion || ["thought.create", "organize.add", "thought.delete"].includes(removed.label) && removed.target.id === binding.card.id)
+          removed && (deletion || ["thought.create", "organize.add", "chat.candidate.add", "thought.delete"].includes(removed.label) && removed.target.id === binding.card.id)
         )
           { binding.removalActionId = removed.id; binding.restoreDirection = deletion ? "undo" : "redo"; }
         if (composition.current) compose(false);
@@ -2327,6 +2332,7 @@ function Workspace() {
     setPlacing(false); setPanTool(false); setFrameTool(false);
     setCanvasLocation({ projectId, target:{kind:'card',itemId:card.item.id}, epoch: editorEpoch.current, generation: canvasSelection.generation() });
   }
+  const [chatSource,setChatSource] = useState<{origin:ChatOrigin;key:string}>();
   const [cardContextToolbar, setCardContextToolbar] = useState<HTMLDivElement | null>(null);
   const selectedChatCards = state && !selectedConnectors.length && !selectedFrameIds.length &&
     canvasSelection.value.targets.every(target => target.kind === 'item')
@@ -3025,6 +3031,11 @@ function Workspace() {
     draggable:
       !busy && !historyBlocked && !pose.pending && !placing && !panTool,
     data: {
+      onChatSource:source=>{
+        if (source.projectId !== authority.current?.project.id) {setError('来源对话属于其他项目。');return;}
+        setChatSource({origin:source,key:crypto.randomUUID()});
+        if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane();
+      },
       cardOnlySelection: cardOnlySelection && selection.includes(card.item.id),
       layer: cardOnlySelection ? layerProps : undefined,
       card,
@@ -3359,6 +3370,14 @@ function Workspace() {
           return chatImageLayout(state.project.revision,new Set([...imageMarks].filter(([id,parent])=>ids.has(id) || ids.has(parent) && !imageMarks.has(parent)).map(([id])=>id)));
         },
         raisedCards:raiseSelectedCards ? selection : [], images:selectedChatImages, object:selectedChatObject, selected: selectedChatCards, reveal: () => { if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane(); },
+        sourceJump:chatSource?.origin.projectId === state?.project.id ? chatSource : undefined,
+        finishJump:()=>setChatSource(undefined),
+        candidatePoint: () => {
+          const rect = document.querySelector('.canvas .react-flow')?.getBoundingClientRect();
+          const p = rect?.width && rect.height ? flow.screenToFlowPosition({x:rect.left+rect.width/2,y:rect.top+rect.height/2}) : {x:140,y:80};
+          return {x:p.x-140,y:p.y-80};
+        },
+        refreshCandidate:refresh,
         openImage: async source => {
           const epoch = editorEpoch.current;
           if (source.projectId !== authority.current?.project.id || composition.current || historyLock.current || pendingAction.current ||
