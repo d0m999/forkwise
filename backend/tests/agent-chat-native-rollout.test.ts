@@ -1,6 +1,9 @@
 import { createCanvas } from '@napi-rs/canvas';
 import { closeGroupFixtures, groupFixture } from './group-fixture.js';
-import { CardReader } from '../src/agent-chat/card-context.js';
+import { openMapping } from '../src/mapping/storage.js';
+import { createWorkspaceApp } from '../src/mapping/http.js';
+import { isDeepStrictEqual } from 'node:util';
+import { CardReader, hashText, type CardPermission } from '../src/agent-chat/card-context.js';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -12,7 +15,7 @@ import { delimiter, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
 import WebSocket from 'ws';
-import { AgentChat } from '../src/agent-chat/chat.js';
+import { AgentChat, openAgentChatDirectory } from '../src/agent-chat/chat.js';
 import { CodexConnection } from '../src/agent-chat/codex.js';
 import { inspectProjectDirectory } from '../src/mapping/project-directory.js';
 import { nativeUnixShell } from '../src/agent-chat/rollout-context.js';
@@ -28,9 +31,9 @@ async function executableState(path: string) {
 }
 
 async function respond(res: ServerResponse, turn: number, quotaPercent?: number, ask = false, code = false,
-  hostedQuestion = false, streaming?: { second: Promise<void>; finish: Promise<void> }, candidate = false) {
+  hostedQuestion = false, streaming?: { second: Promise<void>; finish: Promise<void> }, answer?:string) {
   const prefix = `第${turn}段合成`;
-  const text = candidate ? '第一段。\n\n第二段。' : streaming ? prefix + '回答' : `合成回答 ${turn}`;
+  const text = answer ?? (streaming ? prefix + '回答' : `合成回答 ${turn}`);
   const message = { type: 'message', id: `msg_${turn}`, role: 'assistant', phase: 'final_answer',
     status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] };
   const emit = (type: string, fields: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
@@ -124,6 +127,7 @@ type Scenario = {
   hostedQuestion?: boolean;
   normalHost?: boolean;
   candidate?: boolean;
+  materialGate?: boolean;
   image?: boolean;
   personality?: 'none';
   unspecifiedEffort?: boolean;
@@ -136,6 +140,7 @@ type Scenario = {
 
 it.skipIf(!binary).each<Scenario>([
   { name: '默认设置' },
+  { name:'项目卡片外传资格的首次发送、重开和换模型', materialGate:true },
   { name: '正常宿主只读会话本地摘录及导入历史', normalHost:true,candidate:true },
   { name: '原生图片的实际接收与续发', image:true },
   { name: '原生图片历史字节被改写',image:true,alterRecording: value=>
@@ -218,8 +223,17 @@ it.skipIf(!binary).each<Scenario>([
   const delayedReadReady = new Promise<void>(resolve => { release = resolve; });
   const chunks: { second: () => void; finish: () => void }[] = [];
   const receivedImages:string[][] = [];
+  const materialRequests:{model:string;body:string}[] = [];
   const server = createServer(async (req, res) => {
-    if (scenario.image) {
+    let answer = scenario.candidate ? '第一段。\n\n第二段。' : undefined;
+    if (scenario.materialGate && req.method === 'POST' && req.url === '/v1/responses') {
+      const chunks:Buffer[] = [];
+      for await (const data of req) chunks.push(Buffer.from(data));
+      const body = Buffer.concat(chunks).toString('utf8');
+      materialRequests.push({model:JSON.parse(body).model,body});
+      const marker = body.match(/\[\[fw:[0-9a-f-]{36}\]\]/)?.[0];
+      answer = '合成标题已核对'+(marker ?? '');
+    } else if (scenario.image) {
       const chunks:Buffer[] = [];
       for await (const data of req) chunks.push(Buffer.from(data));
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {input:{role?:string;content?:{type:string;image_url?:string}[]}[]};
@@ -237,7 +251,7 @@ it.skipIf(!binary).each<Scenario>([
       chunks[turn - 1] = { second, finish };
     }
     if (!res.destroyed) await respond(res, turn, scenario.quotaPercent, !!scenario.interactive && turn === 1,
-      !!scenario.unknownCode && turn === 2, scenario.hostedQuestion, streaming,scenario.candidate);
+      !!scenario.unknownCode && turn === 2, scenario.hostedQuestion, streaming,answer);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -304,6 +318,80 @@ enabled = false
     return result;
   });
   onTestFinished(() => spy.mockRestore());
+  if (scenario.materialGate) {
+    const projectId = 'p', projectRoot = join(root,'synthetic-projects');
+    const workspace = join(root,'workspace');
+    const mapping = openMapping(workspace,{defaultProjectParent:projectRoot});
+    onTestFinished(()=>mapping.close());
+    const token = mapping.access.issue('human',[projectId]), owner = mapping.access.authenticate(token);
+    mapping.execute({projectId,commandId:randomUUID(),type:'project.create',expected:null,
+      payload:{name:'合成研究',workspaceDirectory:{mode:'default'}}},owner);
+    const title = '授权标题-84', body = '未选正文-84', otherTitle = '未选卡标题-84', otherBody = '未选卡正文-84';
+    for (const [id,label,content] of [['chosen',title,body],['other',otherTitle,otherBody]] as const)
+      mapping.execute({projectId,commandId:randomUUID(),type:'thought.create',expected:null,payload:{id,title:label,text:content,x:20,y:30}},owner);
+    const reader = new CardReader(mapping,owner,projectId);
+    const selected = reader.read('chosen','title'), model = 'gpt-6-luna';
+    const grant = {projectId,model,cardId:selected.cardId,version:selected.version,part:selected.part,sha256:hashText(JSON.stringify(selected))};
+    let enabled = false;
+    const checked:Parameters<CardPermission>[0][] = [];
+    const binding = mapping.projectDirectory(projectId)!;
+    const host = {projectDirectory:(id:string)=>mapping.projectDirectory(id),protectedProjectRoots:()=>mapping.boundDirectoryPaths(),
+      allowSyntheticDirectory:(entry:typeof binding)=>entry.identity === binding.identity,
+      allowSyntheticCard:(sample:Parameters<CardPermission>[0])=>{
+        checked.push(sample);
+        return enabled && isDeepStrictEqual(sample,grant);
+      }};
+    const chatDirectory = openAgentChatDirectory(workspace);
+    let chat = new AgentChat(chatDirectory,'fixture',host);
+    onTestFinished(async()=>{ release(); await chat.close(); });
+    const origin = 'http://127.0.0.1:31984';
+    const http = (path:string,data?:object)=>createWorkspaceApp(mapping,origin,()=>new Response(),chat).request(
+      origin+'/api/agent-chat/conversations'+path+'?projectId=p',{method:data?'POST':'GET',
+        headers:{origin,authorization:'Bearer '+token,'content-type':'application/json'},...(data?{body:JSON.stringify(data)}:{})});
+    const created = await http('',{}); expect(created.status).toBe(201);
+    const {id} = await created.json() as {id:string};
+    const send = (selectedModel:string)=>http('/'+id+'/turns',{text:'请核对所选标题',model:selectedModel});
+    expect((await http('/'+id+'/context',{add:[selected.cardId]})).status).toBe(200);
+    async function expectBlocked(selectedModel:string, count:number) {
+      const before = checked.length;
+      const result = await send(selectedModel);
+      expect(result.status).toBe(403);
+      expect(await result.json()).toMatchObject({code:'CODEX_CARD_CONTEXT_BLOCKED'});
+      expect(checked.slice(before)).toContainEqual({...grant,model:selectedModel});
+      expect(requests).toBe(count);
+      expect(materialRequests).toHaveLength(count);
+      expect(starts).toBe(count);
+    }
+    await expectBlocked(model,0);
+    expect(await (await http('/'+id)).json()).toMatchObject({threadId:null,messages:[],pendingCards:[{cardId:'chosen'}]});
+    enabled = true;
+    const sent = await send(model);
+    release();
+    expect(sent.status).toBe(202);
+    const {threadId} = await sent.json();
+    await expect.poll(async()=>(await (await http('/'+id)).json()).busy,{timeout:10000}).toBe(false);
+    const history = await (await http('/'+id)).json();
+    expect(history.error).toBeUndefined();
+    expect(history.messages.at(-1)).toMatchObject({text:'合成标题已核对',sources:[selected]});
+    expect(materialRequests).toHaveLength(1);
+    expect(materialRequests[0]!.model).toBe(model);
+    expect(materialRequests[0]!.body).toContain(title);
+    for (const excluded of [body,otherTitle,otherBody]) expect(materialRequests[0]!.body).not.toContain(excluded);
+    mapping.execute({projectId,commandId:randomUUID(),type:'thought.title',expected:selected.version,
+      payload:{id:selected.cardId,title:'发送后才更新的标题'}},owner);
+    expect(reader.read(selected.cardId,'title').version).not.toBe(selected.version);
+    await chat.close();
+    chat = new AgentChat(chatDirectory,'fixture',host);
+    enabled = false;
+    expect((await (await http('/'+id)).json()).threadId).toBe(threadId);
+    await expectBlocked(model,1);
+    enabled = true;
+    await expectBlocked('gpt-6.1-terra',1);
+    const final = await (await http('/'+id)).json();
+    expect(final.threadId).toBe(threadId);
+    expect(final.messages).toEqual(history.messages);
+    return;
+  }
   const projectId = scenario.image || scenario.candidate ? 'p' : scenario.streaming ? 'synthetic-research' : undefined;
   const fixture = scenario.image ? groupFixture() : undefined;
   if (fixture) onTestFinished(closeGroupFixtures);
