@@ -144,7 +144,7 @@ test("A9-R1 标题和项目名称保留原生文本撤销，不同时撤销项�
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
   await page.getByRole("button", { name: "重命名当前项目" }).click();
   const saved = await workspace.state();
-  const name = page.getByLabel("项目名称", { exact: true });
+  const name = page.getByRole("dialog", { name: "重命名项目" }).getByRole("textbox", { name: "项目名称", exact: true });
   await name.press("Meta+a");
   await name.pressSequentially("新名称");
   await name.press("Meta+z");

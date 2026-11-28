@@ -64,6 +64,7 @@ async function launch(directory: string, settings: NodeJS.ProcessEnv = {}, prelo
     cwd,
     env: {
       PATH: process.env.PATH,
+      HOME: join(directory, '..', 'test-home'),
       FORKWISE_DATA_DIR: directory,
       FORKWISE_PORT: String(port),
       ...settings,
@@ -122,7 +123,7 @@ it('正式启动无需模型和 age，工作台给出版本和备份配置说明
         restoreBlockedReason: expect.stringContaining('age'),
       });
       expect((await workspace.request('/mapping/projects')).status).toBe(200);
-      await execute(workspace, { type: 'project.create', commandId: 'create-project', payload: { name: '无需模型的研究' } });
+      await execute(workspace, { type: 'project.create', commandId: 'create-project', payload: { workspaceDirectory: { mode: 'default' }, name: '无需模型的研究' } });
       await execute(workspace, { type: 'thought.create', commandId: 'create-card', payload: { id: 'card', title: '可用画布', text: '', x: 10, y: 20 } });
       expect((await project(workspace)).cards[0]?.title).toBe('可用画布');
     } finally {
@@ -146,7 +147,7 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
     const ready = await json<{ version: string }>(await source.request(backupEndpoint));
     expect(ready).toMatchObject({ backupBlockedReason: null, restoreBlockedReason: null });
 
-    await execute(source, { type: 'project.create', commandId: 'create-project', payload: { name: '合成工作台' } });
+    await execute(source, { type: 'project.create', commandId: 'create-project', payload: { workspaceDirectory: { mode: 'default' }, name: '合成工作台' } });
     const createCard = { type: 'thought.create', commandId: 'create-card', payload: { id: 'card', title: '备份前原件', text: '已保存正文', x: 10, y: 20 } };
     const originalReceipt = await execute(source, createCard);
     const attachmentBytes = Buffer.from('可下载的合成附件原件');
@@ -224,7 +225,7 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
     entries.set('forkwise-project.json', Buffer.from(JSON.stringify(legacyManifest)));
     archivedPackage = writeZip([...entries].map(([name, data]) => ({ name, data })));
     await execute(source, { projectId: 'old', type: 'project.import', commandId: 'import-old',
-      payload: { name: '旧研究归档', base64: archivedPackage.toString('base64') } });
+      payload: { workspaceDirectory: { mode: 'default' }, name: '旧研究归档', base64: archivedPackage.toString('base64') } });
     const pose = (await project(source)).cards[0]!.item.versionId;
     const agentReceipt = await execute(source, { type: 'pose.move', commandId: 'agent-move', expected: pose,
       payload: { id: 'card', x: 200, y: 300 } }, agent);
@@ -232,7 +233,7 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
     const stateBefore = await project(source);
     const historyBefore = await json<ProjectHistory>(await source.request(mappingEndpoint + '/history'));
     expect(historyBefore.redo.at(-1)).toMatchObject({ id: 'agent-move', actor: { type: 'agent' } });
-    await execute(source, { projectId: 'past-media', type: 'project.create', commandId: 'historical-project', payload: { name: '重做可以找回原图' } });
+    await execute(source, { projectId: 'past-media', type: 'project.create', commandId: 'historical-project', payload: { workspaceDirectory: { mode: 'default' }, name: '重做可以找回原图' } });
     const pasted = await execute(source, { projectId: 'past-media', type: 'canvas.paste', commandId: 'paste-history', payload: {
       translation: { x: 10, y: 20 },
       library: { tags: [], assets: [{ id: 'image', name: '原图.svg', mime: 'image/svg+xml', base64: svg.toString('base64') }] },
@@ -246,7 +247,7 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
     const historicalAsset = historicalContent + `/assets/${historicAssetId}/content`;
     const undonePaste = await execute(source, { projectId: 'past-media', type: 'history.undo', commandId: 'undo-paste-history', expected: pasted.revision, payload: {} });
     expect((await source.request(historicalAsset)).status).toBe(404);
-    const newProject = await execute(source, { projectId: 'wal-latest', type: 'project.create', commandId: 'wal-latest', payload: { name: '备份读取最后一次 WAL 写入' } });
+    const newProject = await execute(source, { projectId: 'wal-latest', type: 'project.create', commandId: 'wal-latest', payload: { workspaceDirectory: { mode: 'default' }, name: '备份读取最后一次 WAL 写入' } });
     expect(statSync(dbFile + '-wal').size).toBeGreaterThan(32);
     const filesBefore = Object.fromEntries([dbFile, dbFile + '-wal', join(source.directory, 'local-access.json'), legacy]
       .map(path => [path, [statSync(path).mode, sha(readFileSync(path))]]));

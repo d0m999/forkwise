@@ -66,6 +66,7 @@ function organizePath(projectId: string) {
   return `/projects/${encodeURIComponent(projectId)}/organize`;
 }
 export const api = {
+  chooseProjectDirectory: () => request<{ path: string | null }>("/project-directory/choose", {}),
   organizeStatus: (projectId: string) => request<{ model: string | null }>(`${organizePath(projectId)}/status`),
   organizeList: (projectId: string, cardId?: string) => request<OrganizeSummary[]>(cardId
     ? `/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(cardId)}/organize/tasks`

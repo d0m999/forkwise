@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { expectTextFontSize } from "./text-font-expectation";
 import { test, expect } from "./writing-board-fixture";
 
@@ -434,7 +435,7 @@ test("丢ACK保留原请求与后来草稿，重载显式恢复后按原键重�
     )
     .toBe("ACK丢失后继续输入的完整草稿");
   await editor.fill("切换项目之前的最后一代文字");
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(page.getByRole("tab")).toHaveCount(2);
   await expect(editor).toHaveCount(0);
   await page.getByRole("tab").first().click();
@@ -596,7 +597,7 @@ test("对象格式在途时切项目必须等待完整队列，旧项目ACK不�
     await expect.poll(() => submitted).toBe(true);
     await page.getByRole("button", { name: "文字右对齐", exact: true }).click();
     const pendingStatus = await page.getByRole("status").innerText();
-    await page.getByRole("button", { name: "新建研究", exact: true }).click();
+    await createTestProject(page);
     await expect(page.getByRole("tab")).toHaveCount(1);
     release();
     await expect(page.getByRole("tab")).toHaveCount(2);

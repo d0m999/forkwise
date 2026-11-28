@@ -1,3 +1,4 @@
+import { createTestProject, projectFixtureHome, releaseProjectFixtureHome } from "./project-fixture";
 import { test as base, expect, type Page } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync, readFileSync, appendFileSync } from "node:fs";
@@ -50,6 +51,7 @@ export const test = base.extend<{ workspace: Workspace }>({
         cwd: resolve("../backend"),
         env: {
           ...process.env,
+          HOME: projectFixtureHome(directory),
           FORKWISE_DATA_DIR: directory,
           FORKWISE_PORT: new URL(origin).port,
         },
@@ -124,7 +126,7 @@ export const test = base.extend<{ workspace: Workspace }>({
       origin = `http://127.0.0.1:${port}`;
       await start();
       await open(page);
-      await page.getByRole("button", { name: "新建研究", exact: true }).click();
+      await createTestProject(page, "未命名研究");
       await expect(page.getByRole("tab", { selected: true })).toBeVisible();
       await use({
         origin,
@@ -263,6 +265,7 @@ export const test = base.extend<{ workspace: Workspace }>({
         await stop();
         if (socket.listening)
           await new Promise<void>((resolve) => socket.close(() => resolve()));
+        releaseProjectFixtureHome(directory);
         if (process.env.FORKWISE_TEST_RETAIN_FAILURE && testInfo.status !== testInfo.expectedStatus) {
           record({ event: "directory-retained", reason: "failed-test-evidence" });
         } else {

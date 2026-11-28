@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { test, expect, type Workspace } from './writing-board-fixture';
 import type { Page } from '@playwright/test';
 import type { ProjectState } from '../src/api';
@@ -42,7 +43,7 @@ async function seed(page: Page, workspace: Workspace, single = false, anotherPro
   let otherProjectId = '';
   if (anotherProject) {
     const tabCount = await page.getByRole('tab').count();
-    await page.getByRole('button', { name: '新建研究', exact: true }).click();
+    await createTestProject(page);
     await expect(page.getByRole('tab')).toHaveCount(tabCount + 1);
     await expect.poll(async () => {
       const id = await page.getByRole('tab', { selected: true }).getAttribute('title');

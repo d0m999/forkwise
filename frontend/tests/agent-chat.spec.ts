@@ -1,3 +1,4 @@
+import { createTestProject } from './project-fixture';
 import { expect, place, test } from './writing-board-fixture';
 
 const threadId = 'bba243c1-12ba-4ed1-98c5-856d14629c3e';
@@ -163,7 +164,7 @@ test('无项目右栏复用 Codex 登录，保留失败草稿并按原生身份�
 
 test('打开右栏保留画布和写字板的操作区域', async ({ page, workspace }) => {
   const message = '请先在终端运行 codex login，完成登录后回来刷新。';
-  await page.route('**/api/agent-chat/status', route => route.fulfill({ json: { loggedIn: false, modelAvailable: false, message } }));
+  await page.route(url => url.pathname === '/api/agent-chat/status', route => route.fulfill({ json: { loggedIn: false, modelAvailable: false, message } }));
   await place(page, '并排时保留卡片', 280, 200);
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
   const board = page.getByRole('complementary', { name: '写字板' });
@@ -186,4 +187,51 @@ test('打开右栏保留画布和写字板的操作区域', async ({ page, works
   await toggle.click();
   await expect(board).toBeVisible();
   await expect(editor).toHaveText('这段正文在右栏打开时仍可保存。');
+});
+
+test('按项目隔离对话列表，真实工作目录在未放行时拦截第一问', async ({ page, workspace }) => {
+  // Only the login display is synthetic. Project binding, chat storage and refusal use the real service.
+  await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+    route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
+  const original = (await workspace.state()).project.id;
+  const originalTab = page.locator('[role="tab"]').filter({ hasText: '未命名研究' }).first();
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const create = chat.getByRole('button', { name: '新建对话' });
+  const list = chat.getByRole('combobox', { name: '对话列表' });
+  await create.click();
+  const message = chat.getByRole('textbox', { name: '消息' });
+  await expect(message).toBeVisible();
+  const first = await list.inputValue();
+  const input = '只计算七加四';
+  await message.fill(input);
+  const refused = page.waitForResponse(res =>
+    new URL(res.url()).pathname.endsWith('/' + first + '/turns'));
+  await chat.getByRole('button', { name: '发送', exact: true }).click();
+  const response = await refused;
+  expect(response.status()).toBe(403);
+  expect((await response.json()).code).toBe('CODEX_PROJECT_CONTEXT_BLOCKED');
+  await expect(message).toHaveValue(input);
+  await expect(chat.getByRole('log').locator('article')).toHaveCount(0);
+  await create.click();
+  await expect(list.locator('option')).toHaveCount(2);
+  expect(await list.inputValue()).not.toBe(first);
+  await createTestProject(page, '独立研究');
+  await expect(page.getByRole('tab', { selected: true })).toContainText('独立研究');
+  await expect(list).toHaveCount(0);
+  const other = new URL(page.url()).searchParams.get('project');
+  expect(other).toBeTruthy();
+  expect(other).not.toBe(original);
+  expect((await page.request.get(workspace.origin + '/api/agent-chat/conversations/' + first + '?projectId=' + other)).status()).toBe(404);
+  await originalTab.click();
+  await expect(list.locator('option')).toHaveCount(2);
+  await list.selectOption(first);
+  await expect(chat.getByRole('log').locator('article')).toHaveCount(0);
+  await expect(message).toHaveValue(input);
+  const scope = chat.getByRole('combobox', { name: '对话范围' });
+  await scope.selectOption({ label: '无项目' });
+  await expect(list).toHaveCount(0);
+  await scope.selectOption({ value: 'current' });
+  await list.selectOption(first);
+  await expect(message).toHaveValue(input);
 });

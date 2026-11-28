@@ -1,3 +1,4 @@
+import { createTestProject, projectFixtureHome, releaseProjectFixtureHome } from "./project-fixture";
 import { expectTextValue } from "./text-editor-assertions";
 import { test, expect, type Page } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -17,6 +18,7 @@ async function start() {
     cwd: resolve("../backend"),
     env: {
       ...process.env,
+      HOME: projectFixtureHome(directory),
       FORKWISE_DATA_DIR: directory,
       FORKWISE_PORT: new URL(origin).port,
     },
@@ -118,12 +120,13 @@ test.beforeEach(async ({ page }) => {
   origin = `http://127.0.0.1:${port}`;
   await start();
   await open(page);
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(page.getByRole("tab", { selected: true })).toBeVisible();
 });
 test.afterEach(async ({ page }) => {
   await page.context().close();
   await stop();
+  releaseProjectFixtureHome(directory);
   rmSync(directory, { recursive: true, force: true });
   record({ event: "directory-reclaimed", method: "rmSync-returned" });
 });

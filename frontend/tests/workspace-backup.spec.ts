@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,7 +16,7 @@ async function start(directory: string, settings: NodeJS.ProcessEnv) {
   await new Promise<void>(resolve => probe.close(() => resolve()));
   const child = spawn(process.execPath, ['dist/src/workspace-server.js'], {
     cwd: resolve('../backend'),
-    env: { PATH: process.env.PATH, FORKWISE_DATA_DIR: directory, FORKWISE_PORT: String(port), ...settings },
+    env: { HOME: join(directory, "..", "home"), PATH: process.env.PATH, FORKWISE_DATA_DIR: directory, FORKWISE_PORT: String(port), ...settings },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   try {
@@ -84,7 +85,7 @@ test('从项目导航用键盘打开备份，实下载密文，再恢复并打�
     });
     children.push(source.child);
     await page.goto(source.url);
-    await page.getByRole('button', { name: '新建研究', exact: true }).click();
+    await createTestProject(page);
     await expect(page.getByRole('tab', { selected: true })).toBeVisible();
     await place(page, '从已校验的副本读回', 375, 250);
 

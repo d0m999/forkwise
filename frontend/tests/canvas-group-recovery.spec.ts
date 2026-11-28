@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { test, expect } from './writing-board-fixture';
 import { fiveMembers } from './group-selection-fixture';
 
@@ -279,7 +280,7 @@ test('移动队列真实409先保五类原意图，比较读取失败只重读�
 
 test('结构owner确认写入后补读失败先保项目A，补读完成才切换项目B且不迟到抢回', async ({ page, workspace }) => {
   const f = await fiveMembers(page, workspace), projectId = f.before.project.id;
-  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  await createTestProject(page);
   await expect.poll(async () => {
     const id = await page.getByRole('tab', { selected: true }).getAttribute('title'); return !!id && id !== projectId;
   }).toBe(true);

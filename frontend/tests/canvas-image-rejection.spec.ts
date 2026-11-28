@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { test, expect } from './writing-board-fixture';
 import { croppedCanvasImage } from './canvas-image-reading-fixture';
 
@@ -5,7 +6,7 @@ test('图片真实404后放弃只读取原项目，读取失败保留意图且�
   const fixture = await croppedCanvasImage(page, workspace), projectId = fixture.projectId;
   const execute = (target: string, type: string, payload: unknown, expected: unknown = null) => workspace.execute(page, { commandId: crypto.randomUUID(), projectId: target, type, expected, payload });
   const read = async (target: string, suffix = '') => (await page.request.get(workspace.origin + '/api/mapping/projects/' + target + suffix)).json();
-  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  await createTestProject(page);
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).not.toBe(projectId);
   const currentId = new URL(page.url()).searchParams.get('project')!;
   await execute(currentId, 'asset.save', { id: 'current-asset', name: '当前项目.svg', mime: 'image/svg+xml', base64: Buffer.from(fixture.source).toString('base64') });

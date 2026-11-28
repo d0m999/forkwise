@@ -1,3 +1,4 @@
+import { createTestProject, projectFixtureHome, releaseProjectFixtureHome } from "./project-fixture";
 import { expectTextValue } from "./text-editor-assertions";
 import { test, expect } from "@playwright/test";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
@@ -27,6 +28,7 @@ test("实际工作台和授权 Agent 在并发写入期间核对同一固定 sna
       cwd: resolve("../backend"),
       env: {
         ...process.env,
+        HOME: projectFixtureHome(directory),
         FORKWISE_DATA_DIR: directory,
         FORKWISE_PORT: String(port),
       },
@@ -89,7 +91,7 @@ test("实际工作台和授权 Agent 在并发写入期间核对同一固定 sna
     const humanToken = new URLSearchParams(new URL(access.url).hash.slice(1)).get("token")!;
     await page.goto(access.url);
     await expect(page.getByRole("status")).toHaveText("已保存到本机");
-    await page.getByRole("button", { name: "新建研究", exact: true }).click();
+    await createTestProject(page);
     await page
       .getByRole("button", { name: "卡片", exact: true })
       .press("Enter");
@@ -232,6 +234,7 @@ test("实际工作台和授权 Agent 在并发写入期间核对同一固定 sna
   } finally {
     for (const context of contexts) await context.close();
     await stop();
+    releaseProjectFixtureHome(directory);
     rmSync(directory, { recursive: true, force: true });
   }
 });

@@ -1,3 +1,4 @@
+import { bindProjectDirectory, type ProjectDirectory } from './project-directory.js';
 import { resizeFrame } from './frame-resize.js';
 import { updateFrameParents, validateSpatial } from './frame-membership.js';
 import { planContainerConnectorRemoval, applyContainerConnectorRemoval } from './container-connector-lifecycle.js';
@@ -60,7 +61,7 @@ import { SearchQuerySchema, type SearchQuery, type SearchResult } from './search
 import { AccessService, type Principal } from '../services/access.js';
 import { requireLayoutWrite } from './layout-scope.js';
 import { parseBodyPatch, patchedBlocks, requireContentWrite } from './content-scope.js';
-import { requireThat } from '../domain/errors.js';
+import { DomainError, requireThat } from '../domain/errors.js';
 import { OrganizeTasks, type OrganizeModel } from './organize.js';
 import { readProjectState } from './project-state.js';
 import { WorkspaceBackup, type WorkspaceBackupSettings } from './workspace-backup.js';
@@ -84,6 +85,8 @@ import {
 export type WorkspaceGuidePreference = 'skipped' | 'completed';
 
 export interface CommitOptions {
+  // Installed by the Mac workspace. Legacy mapping-only hosts have no filesystem directory capability.
+  defaultProjectParent?: string;
   organizeModel?: OrganizeModel;
   workspaceBackup?: WorkspaceBackupSettings;
   // Local asset I/O seam for hosts and fault tests; never accepted from HTTP.
@@ -112,6 +115,12 @@ export class Mapping {
   close() {
     this.organize.close();
     this.db.close();
+  }
+
+  projectDirectory(projectId: string): ProjectDirectory | null {
+    this.project(projectId);
+    return this.db.prepare('SELECT path, identity FROM mapping_project_directories WHERE project_id=?')
+      .get(projectId) as ProjectDirectory | undefined ?? null;
   }
 
   readWorkspaceGuide(actor: Principal): WorkspaceGuidePreference | null {
@@ -320,6 +329,7 @@ export class Mapping {
               ...pendingImport.command,
               payload: {
                 name: pendingImport.command.payload.name,
+                ...(pendingImport.command.payload.workspaceDirectory ? { workspaceDirectory: pendingImport.command.payload.workspaceDirectory } : {}),
                 base64Sha256: createHash('sha256').update(pendingImport.archive).digest('hex'),
                 base64Length: pendingImport.command.payload.base64.length,
               },
@@ -750,17 +760,31 @@ export class Mapping {
           this.db
             .prepare('INSERT INTO mapping_projects VALUES(?,?,?,1)')
             .run(command.projectId, command.payload.name, randomUUID());
+          bindProjectDirectory(this.db, this.options.defaultProjectParent, command.projectId, command.payload);
           revision = 1;
           changedIds = [command.projectId];
           after = this.project(command.projectId);
         } else if (command.type === 'project.import') {
           // 与本分支同一条件生成；这里只做类型收窄，走到缺失说明不变量已破坏，直接失败而非重新解码。
           if (!pendingImport) throw new Error('project.import 缺少已解码的包');
-          ({ revision } = importPackage(this.db, {
-            projectId: command.projectId,
-            name: command.payload.name,
-            archive: pendingImport.archive,
-          }));
+          try {
+            ({ revision } = importPackage(this.db, {
+              projectId: command.projectId, name: command.payload.name, archive: pendingImport.archive,
+            }));
+          } catch (error) {
+            if (!(error instanceof DomainError) || error.code !== 'ID_CONFLICT') throw error;
+            // A lost acknowledgement followed by an edited import uses a new command ID
+            // but retains its destination project ID. Verify the actor and original ZIP.
+            const prior = this.db.prepare(`SELECT p.id AS projectId, p.name, d.path AS workspaceDirectory
+              FROM mapping_receipts r JOIN mapping_projects p ON p.id=r.project_id
+              LEFT JOIN mapping_project_directories d ON d.project_id=p.id
+              WHERE r.project_id=? AND r.actor_id=? AND json_extract(r.request,'$.type')='project.import'
+              AND json_extract(r.request,'$.payload.base64Sha256')=json_extract(?,'$.payload.base64Sha256') LIMIT 1`)
+              .get(command.projectId, actor.actor.id, request);
+            if (prior) throw new DomainError('ID_CONFLICT', '前一次导入已生效。', 409, { priorImport: prior });
+            throw error;
+          }
+          bindProjectDirectory(this.db, this.options.defaultProjectParent, command.projectId, command.payload);
           changedIds = [command.projectId];
           after = this.project(command.projectId);
         } else if (command.type === 'thought.create' || command.type === 'organize.add') {

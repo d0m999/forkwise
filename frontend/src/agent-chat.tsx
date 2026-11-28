@@ -2,14 +2,15 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./agent-chat.css";
 
 type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; message?: string };
-type Conversation = { id: string; threadId: string | null; model: string | null };
+type Conversation = { nativeCwd?: string; id: string; threadId: string | null; model: string | null };
 type Message = { id: string; role: "user" | "assistant"; text: string };
 type ConversationDetail = Conversation & { busy: boolean; messages: Message[]; error?: string; resumeCommand?: string };
 
-async function chatRequest<T>(path: string, fallback: string, options: { body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+async function chatRequest<T>(path: string, fallback: string, options: { body?: unknown; signal?: AbortSignal; projectId?: string | undefined } = {}): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api/agent-chat${path}`, {
+    const scope = options.projectId ? "?" + new URLSearchParams({ projectId: options.projectId }) : "";
+    response = await fetch(`/api/agent-chat${path}${scope}`, {
       credentials: "same-origin",
       ...(options.signal ? { signal: options.signal } : {}),
       ...(options.body === undefined ? {} : {
@@ -26,7 +27,7 @@ async function chatRequest<T>(path: string, fallback: string, options: { body?: 
   return result as T;
 }
 
-function TerminalResume({ conversationId, resumeCommand, disabled }: { conversationId: string; resumeCommand: string | undefined; disabled: boolean }) {
+function TerminalResume({ conversationId, resumeCommand, disabled, projectId }: { projectId: string | undefined; conversationId: string; resumeCommand: string | undefined; disabled: boolean }) {
   const [issued, setIssued] = useState<{ command: string; expiresAt: number }>();
   const [expired, setExpired] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -46,7 +47,7 @@ function TerminalResume({ conversationId, resumeCommand, disabled }: { conversat
     setCopied(false);
     setError("");
     try {
-      const result = await chatRequest<{ command: string; expiresAt: number }>(`/conversations/${encodeURIComponent(conversationId)}/terminal`, "暂时无法生成终端命令。", { body: {} });
+      const result = await chatRequest<{ command: string; expiresAt: number }>(`/conversations/${encodeURIComponent(conversationId)}/terminal`, "暂时无法生成终端命令。", { body: {}, projectId });
       setIssued(result);
       setExpired(Date.now() >= result.expiresAt);
     } catch (error) {
@@ -91,18 +92,36 @@ function TerminalResume({ conversationId, resumeCommand, disabled }: { conversat
   </details>;
 }
 
-export function AgentChat({ open }: { open: boolean }) {
+type ChatProject = { id: string; name: string };
+export function AgentChat({ open, project }: { open: boolean; project: ChatProject | undefined }) {
+  const [noProjectFor, setNoProjectFor] = useState<string>();
+  const noProject = !!project && noProjectFor === project.id;
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const acceptedDrafts = useRef(new Map<string, string>());
+  const scope = noProject ? undefined : project;
+  return <ConversationPanel key={scope ? "project:" + scope.id : "no-project"} open={open} projectId={scope?.id}
+    drafts={drafts} setDrafts={setDrafts} acceptedDrafts={acceptedDrafts.current}
+    scopeControl={project ? <select aria-label="对话范围" value={noProject ? "none" : "current"}
+      onChange={event => setNoProjectFor(event.target.value === "none" ? project.id : undefined)}>
+      <option value="current">{project.name}</option><option value="none">无项目</option>
+    </select> : <p>无项目</p>} />;
+}
+
+function ConversationPanel({ open, projectId, scopeControl, drafts, setDrafts, acceptedDrafts }: {
+  open: boolean; projectId: string | undefined; scopeControl: React.ReactNode;
+  drafts: Record<string, string>; setDrafts: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  acceptedDrafts: Map<string, string>;
+}) {
+  const [workspaceDirectory, setWorkspaceDirectory] = useState<string | null>();
   const [chatStatus, setChatStatus] = useState<ChatStatus>();
   const [conversations, setConversations] = useState<Conversation[]>();
   const [selectedId, setSelectedId] = useState<string>();
   const [detail, setDetail] = useState<ConversationDetail>();
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [listError, setListError] = useState("");
   const [detailError, setDetailError] = useState("");
   const [actionError, setActionError] = useState("");
-  const acceptedDrafts = useRef(new Map<string, string>());
   const transcript = useRef<HTMLDivElement>(null);
   const current = detail?.id === selectedId ? detail : undefined;
   const draft = selectedId ? drafts[selectedId] ?? "" : "";
@@ -127,12 +146,13 @@ export function AgentChat({ open }: { open: boolean }) {
     const controller = new AbortController();
     void (async () => {
       try {
-        const status = await chatRequest<ChatStatus>("/status", "暂时无法检查 Codex 登录状态。", { signal: controller.signal });
+        const status = await chatRequest<ChatStatus>("/status", "暂时无法检查 Codex 登录状态。", { signal: controller.signal, projectId });
         if (controller.signal.aborted) return;
         setChatStatus(status);
-        if (status.loggedIn) {
-          const list = await chatRequest<{ conversations: Conversation[] }>("/conversations", "暂时无法读取对话列表。", { signal: controller.signal });
+        if (status.loggedIn || projectId) {
+          const list = await chatRequest<{ conversations: Conversation[]; workspaceDirectory?: string | null }>("/conversations", "暂时无法读取对话列表。", { signal: controller.signal, projectId });
           if (controller.signal.aborted) return;
+          setWorkspaceDirectory(list.workspaceDirectory);
           setConversations(list.conversations);
           setSelectedId(id => list.conversations.some(conversation => conversation.id === id) ? id : list.conversations[0]?.id);
         }
@@ -142,7 +162,7 @@ export function AgentChat({ open }: { open: boolean }) {
       }
     })();
     return () => controller.abort();
-  }, [open, pending, refresh]);
+  }, [open, pending, refresh, projectId]);
 
   const loggedIn = chatStatus?.loggedIn === true;
   useEffect(() => {
@@ -152,15 +172,15 @@ export function AgentChat({ open }: { open: boolean }) {
     let timeout: number | undefined;
     async function readDetail() {
       try {
-        const result = await chatRequest<ConversationDetail>(path, "暂时无法读取对话。", { signal: controller.signal });
+        const result = await chatRequest<ConversationDetail>(path, "暂时无法读取对话。", { signal: controller.signal, projectId });
         if (controller.signal.aborted) return;
         setDetail(result);
         setDetailError("");
         if (result.busy) {
           timeout = window.setTimeout(() => void readDetail(), 1000);
         } else {
-          const sent = acceptedDrafts.current.get(result.id);
-          acceptedDrafts.current.delete(result.id);
+          const sent = acceptedDrafts.get(result.id);
+          acceptedDrafts.delete(result.id);
           if (sent && !result.error) setDrafts(values => values[result.id] === sent ? { ...values, [result.id]: "" } : values);
         }
       } catch (error) {
@@ -172,7 +192,7 @@ export function AgentChat({ open }: { open: boolean }) {
       controller.abort();
       window.clearTimeout(timeout);
     };
-  }, [open, loggedIn, selectedId, pending, refresh]);
+  }, [open, loggedIn, selectedId, pending, refresh, projectId]);
 
   useEffect(() => {
     if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
@@ -182,7 +202,7 @@ export function AgentChat({ open }: { open: boolean }) {
     setPending(true);
     setActionError("");
     try {
-      const created = await chatRequest<Conversation>("/conversations", "暂时无法新建对话。", { body: {} });
+      const created = await chatRequest<Conversation>("/conversations", "暂时无法新建对话。", { body: {}, projectId });
       setConversations(list => [created, ...(list ?? [])]);
       setSelectedId(created.id);
       setDetailError("");
@@ -199,10 +219,10 @@ export function AgentChat({ open }: { open: boolean }) {
     setPending(true);
     setActionError("");
     try {
-      const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { text: draft } });
+      const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { text: draft }, projectId });
       setDetail(result);
       setDetailError("");
-      if (result.busy) acceptedDrafts.current.set(result.id, draft);
+      if (result.busy) acceptedDrafts.set(result.id, draft);
       else if (!result.error) setDrafts(values => ({ ...values, [result.id]: "" }));
     } catch (error) {
       setActionError((error as Error).message);
@@ -217,7 +237,8 @@ export function AgentChat({ open }: { open: boolean }) {
       <header className="agent-chat-header">
         <div>
           <h2 id="agent-chat-title">Codex 对话</h2>
-          <p>无项目</p>
+          {scopeControl}
+          {projectId && workspaceDirectory !== undefined && <p>{workspaceDirectory ?? "此项目尚未绑定工作目录"}</p>}
         </div>
         <button type="button" disabled={pending} onClick={() => setRefresh(value => value + 1)}>刷新</button>
       </header>
@@ -236,11 +257,12 @@ export function AgentChat({ open }: { open: boolean }) {
                 {`对话 ${conversation.threadId?.slice(0, 8) ?? conversation.id.slice(0, 8)}`}
               </option>)}
             </select>}
-            <button type="button" disabled={pending} onClick={() => void createConversation()}>新建对话</button>
+            <button type="button" disabled={pending || (!!projectId && !workspaceDirectory)} onClick={() => void createConversation()}>新建对话</button>
           </div>
           {current?.threadId && <dl className="agent-chat-identity">
             <dt>引擎</dt><dd>Codex</dd>
             <dt>模型</dt><dd>{current.model ?? "未报告"}</dd>
+            {current.nativeCwd && <><dt>Codex 工作目录</dt><dd>{current.nativeCwd}</dd></>}
             <dt>原生会话 ID</dt><dd><code>{current.threadId}</code></dd>
           </dl>}
           {detailError && <p className="agent-chat-error" role="alert">{detailError}</p>}
@@ -260,7 +282,7 @@ export function AgentChat({ open }: { open: boolean }) {
             <button type="submit" className="agent-chat-primary" disabled={!modelAvailable || pending || current.busy || !draft.trim()}>发送</button>
           </form>}
           {modelAvailable && current?.threadId && !current.busy && <TerminalResume key={`${current.id}:${current.threadId}`}
-            conversationId={current.id} resumeCommand={current.resumeCommand} disabled={pending} />}
+            conversationId={current.id} projectId={projectId} resumeCommand={current.resumeCommand} disabled={pending} />}
         </>
       ) : (
         <div className="agent-chat-sign-in">

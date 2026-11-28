@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { ProjectDirectoryField } from './project-directory-field';
 import { api, MappingError } from './api';
 import { UNKNOWN_RESULT_CODES } from '../../backend/src/mapping/recovery-contract';
 import type { ImportPreview } from '../../backend/src/mapping/package-import';
@@ -36,7 +37,7 @@ export function importDialogOpen() {
 
 // 只校验的预览是只读的，随时可以退出；已提交的请求不能再被 Esc 打断。
 type Phase = 'idle' | 'verifying' | 'submitting';
-type Attempt = { commandId: string; projectId: string; name: string };
+type Attempt = { commandId: string; projectId: string; name: string; workspacePath?: string | null };
 const settledAttempt = 'settled';
 const attemptPrefix = 'forkwise:import-attempt:v1:';
 
@@ -46,13 +47,15 @@ function readAttempt(key: string): Attempt | null {
   const value = JSON.parse(raw);
   if (typeof value?.commandId !== 'string' || !value.commandId ||
       typeof value.projectId !== 'string' || !value.projectId ||
-      typeof value.name !== 'string' || !value.name) throw new Error('导入重试记录不完整');
-  return { commandId: value.commandId, projectId: value.projectId, name: value.name };
+      typeof value.name !== 'string' || !value.name ||
+      (value.workspacePath != null && typeof value.workspacePath !== 'string')) throw new Error('导入重试记录不完整');
+  return { commandId: value.commandId, projectId: value.projectId, name: value.name,
+    ...(value.workspacePath !== undefined ? { workspacePath: value.workspacePath } : {}) };
 }
 
 export function ImportPackage({ disabled, onImported }: {
   disabled: boolean;
-  onImported: (projectId: string) => void;
+  onImported: (projectId: string, notice?: string) => void;
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -67,13 +70,15 @@ export function ImportPackage({ disabled, onImported }: {
     fileName: string; base64: string; attemptKey: string; preview: ImportPreview; retryReadFailed: boolean;
   } | null>(null);
   const [name, setName] = useState('');
+  const [workspacePath, setWorkspacePath] = useState<string | null>(null);
+  const [choosingDirectory, setChoosingDirectory] = useState(false);
   const [phase, setPhase] = useState<Phase>('idle');
   const [message, setMessage] = useState('');
   const [failures, setFailures] = useState<string[]>([]);
   const verifying = phase === 'verifying';
   const submitting = phase === 'submitting';
   const canSubmit = source !== null && !source.retryReadFailed && !source.preview.failures.length &&
-    !submitting && !disabled && !!name.trim();
+    !submitting && !choosingDirectory && !disabled && !!name.trim();
 
   useEffect(() => {
     if (failures.length) failureRef.current?.focus({ preventScroll: true });
@@ -87,7 +92,7 @@ export function ImportPackage({ disabled, onImported }: {
   }, [open, source, verifying]);
 
   function close() {
-    if (submitting) return;
+    if (submitting || choosingDirectory) return;
     selection.current += 1;
     setOpen(false);
     setSource(null);
@@ -108,7 +113,7 @@ export function ImportPackage({ disabled, onImported }: {
     };
     window.addEventListener('keydown', escape, true);
     return () => window.removeEventListener('keydown', escape, true);
-  }, [open, submitting]);
+  }, [open, submitting, choosingDirectory]);
 
   function trapTab(event: ReactKeyboardEvent<HTMLFormElement>) {
     if (event.key !== 'Tab') return;
@@ -153,6 +158,7 @@ export function ImportPackage({ disabled, onImported }: {
       }
       setSource({ fileName: file.name, base64, attemptKey, preview, retryReadFailed });
       setName(pending?.name ?? preview.suggestedName);
+      setWorkspacePath(pending?.workspacePath ?? null);
       setMessage(retryReadFailed ? '浏览器无法读取导入重试记录。请检查浏览器的会话存储，关闭预览后重新选择项目包。' : '');
     } catch (error) {
       if (ticket !== selection.current) return;
@@ -172,10 +178,10 @@ export function ImportPackage({ disabled, onImported }: {
     setFailures([]);
     try {
       previous = readAttempt(key);
-      if (previous?.name === trimmed) {
+      if (previous?.name === trimmed && (previous.workspacePath ?? null) === workspacePath) {
         attempt = previous;
       } else {
-        attempt = { commandId: crypto.randomUUID(), projectId: previous?.projectId ?? crypto.randomUUID(), name: trimmed };
+        attempt = { commandId: crypto.randomUUID(), projectId: previous?.projectId ?? crypto.randomUUID(), name: trimmed, workspacePath };
         sessionStorage.setItem(key, JSON.stringify(attempt));
       }
     } catch {
@@ -185,13 +191,16 @@ export function ImportPackage({ disabled, onImported }: {
     setPhase('submitting');
     setMessage('');
     let refusal: MappingError | undefined;
+    let notice: string | undefined;
     try {
       await api.execute({
         commandId: attempt.commandId,
         projectId: attempt.projectId,
         type: 'project.import',
         expected: null,
-        payload: { name: trimmed, base64: source.base64 },
+        payload: { name: trimmed, base64: source.base64,
+          ...(attempt.workspacePath === undefined ? {} : { workspaceDirectory:
+            attempt.workspacePath === null ? { mode: 'default' } : { mode: 'existing', path: attempt.workspacePath } }) },
       });
     } catch (error) {
       if (!(error instanceof MappingError)) {
@@ -205,8 +214,10 @@ export function ImportPackage({ disabled, onImported }: {
         setMessage(`${error.message}。原请求已保留；重试会复用同一命令编号，已提交时只返回原回执。`);
         return;
       }
-      // 改名重提也可能命中已导入项目，此时直接打开原项目。
-      if (error.code !== 'ID_CONFLICT') refusal = error;
+      const prior = (error.details as { priorImport?: { projectId: string; name: string; workspaceDirectory: string | null } } | null)?.priorImport;
+      if (previous && error.code === 'ID_CONFLICT' && prior?.projectId === attempt.projectId)
+        notice = `前一次导入已生效。项目「${prior.name}」的工作目录：${prior.workspaceDirectory ?? '尚未绑定'}。`;
+      else refusal = error;
     } finally {
       setPhase('idle');
     }
@@ -228,7 +239,7 @@ export function ImportPackage({ disabled, onImported }: {
     }
     if (!refusal) {
       setSource(null);
-      onImported(attempt.projectId);
+      onImported(attempt.projectId, notice);
     }
   }
 
@@ -287,6 +298,9 @@ export function ImportPackage({ disabled, onImported }: {
                     if (event.nativeEvent.isComposing && event.key === 'Enter') event.preventDefault();
                   }}
                 />
+                <ProjectDirectoryField name={name} path={workspacePath} onPath={setWorkspacePath}
+                  disabled={submitting || source.retryReadFailed} choosing={choosingDirectory}
+                  onChoosing={setChoosingDirectory} onError={setMessage} />
                 <p className="import-hint">将新建一份独立研究，不覆盖当前画布；名称可以与现有项目相同。</p>
 
                 <section className="import-block" aria-label="导入范围">

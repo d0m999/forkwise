@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { test, expect } from './writing-board-fixture';
 import type { Command } from '../../backend/src/mapping/contracts';
 import { seedConnectorCard } from './connector-ui-fixture';
@@ -83,7 +84,7 @@ test('图片删除未知结果在切项目后按原请求确认', async ({ page,
   await page.reload(); await expect(page.getByRole('status')).toHaveText('已保存到本机');
   const read = async (id: string, suffix = '') => (await page.request.get(workspace.origin + '/api/mapping/projects/' + encodeURIComponent(id) + suffix)).json();
   const before = await read(projectId), incident = before.connectors[0], originalHistory = await read(projectId, '/history');
-  await page.getByRole('button', { name: '新建研究', exact: true }).click(); await expect.poll(() => new URL(page.url()).searchParams.get('project')).not.toBe(projectId);
+  await createTestProject(page); await expect.poll(() => new URL(page.url()).searchParams.get('project')).not.toBe(projectId);
   const currentId = new URL(page.url()).searchParams.get('project')!, current = await read(currentId), currentHistory = await read(currentId, '/history');
   await page.locator('[role="tab"]').filter({ has: page.locator('small', { hasText: projectId.slice(0, 6) }) }).click();
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).toBe(projectId);

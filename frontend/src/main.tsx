@@ -10,6 +10,7 @@ import { SnapshotMenu } from "./snapshot-menu";
 import { ExportMenu } from "./export-menu";
 import { ImportPackage, importDialogOpen } from "./import-package";
 import { WorkspaceGuide } from "./workspace-guide";
+import { NewProject, type CreateProject } from "./new-project";
 import { AgentChat } from "./agent-chat";
 import { CardReference } from "./card-reference";
 import { WorkspaceBackup } from "./workspace-backup";
@@ -1920,25 +1921,26 @@ function Workspace() {
     } catch (failure) { fail(failure); }
     finally { setBusy(false); }
   }
-  async function createProject() {
-    const id = crypto.randomUUID();
-    await action(
-      {
-        commandId: crypto.randomUUID(),
-        projectId: id,
-        type: "project.create",
-        expected: null,
-        payload: { name: "未命名研究" },
-      },
-      () => {
-        bodyBinding.current = null;
-        setDeletedBody(null);
-        setBodyCard(null);
-        setEditing(null);
-        setNav(false);
-        history.replaceState(null, "", "?project=" + id);
-      },
-    );
+  async function createProject(command: CreateProject) {
+    let rejection: Error | undefined;
+    let retryMessage: string | undefined;
+    const result = await action(command, () => {
+      bodyBinding.current = null;
+      setDeletedBody(null);
+      setBodyCard(null);
+      setEditing(null);
+      setNav(false);
+      history.replaceState(null, "", "?project=" + command.projectId);
+    }, { onRejected: failure => {
+      if (failure instanceof Error) retryMessage = failure.message;
+      if (failure instanceof MappingError && ["PROJECT_DIRECTORY_REQUIRED", "INVALID_PROJECT_DIRECTORY",
+        "PROJECT_DIRECTORY_CONFLICT", "PROJECT_DIRECTORY_UNAVAILABLE", "ID_CONFLICT"].includes(failure.code)) {
+        pendingAction.current = null;
+        rejection = failure;
+      }
+    } });
+    if (rejection) throw rejection;
+    return result === true ? true as const : retryMessage ?? "创建结果尚未确认，请重试同一次创建。";
   }
   const mediaQueue = useMediaQueue(state?.project.id, state?.cards ?? [], async (command) => {
     if (
@@ -3228,16 +3230,12 @@ function Workspace() {
             </button>
           ))}
         </div>
-        <button
-          onClick={() => void createProject()}
-          disabled={busy || historyBlocked}
-        >
-          新建研究
-        </button>
+        <NewProject disabled={busy || historyBlocked} create={createProject}
+          retry={pendingAction.current?.command.type === "project.create" ? pendingAction.current.command : undefined} />
         <ImportPackage
           disabled={busy || historyBlocked}
-          onImported={(id) => {
-            void select(id).finally(() => { void api.projects().then(setProjects).catch(() => { /* 保留当前可见项目 */ }); });
+          onImported={(id, notice) => {
+            void select(id).then(() => { if (notice && authority.current?.project.id === id) setStatus(notice); }).finally(() => { void api.projects().then(setProjects).catch(() => { /* 保留当前可见项目 */ }); });
           }}
         />
         {state && (
@@ -3262,7 +3260,7 @@ function Workspace() {
           Codex 对话
         </button>
       </header>
-      <AgentChat open={chatOpen} />
+      <AgentChat open={chatOpen} project={state?.project} />
       {nav && (
         <aside className="project-nav">
           <div className="nav-heading">

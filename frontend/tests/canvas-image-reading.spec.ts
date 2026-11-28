@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { test, expect } from './writing-board-fixture';
 import { croppedCanvasImage } from './canvas-image-reading-fixture';
 import { createCanvas, loadImage } from '../../backend/node_modules/@napi-rs/canvas/index.js';
@@ -99,7 +100,7 @@ test('图片几何丢ACK明确重放原请求，只保留一次旋转和原裁�
 
 test('图片旋转与切项目同时开始，晚ACK只确认原图且不抢回当前视图', async ({ page, workspace }) => {
   const original = await croppedCanvasImage(page, workspace);
-  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  await createTestProject(page);
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).not.toBe(original.projectId);
   const currentId = new URL(page.url()).searchParams.get('project')!;
   const before = await (await page.request.get(workspace.origin + '/api/mapping/projects/' + currentId)).json();

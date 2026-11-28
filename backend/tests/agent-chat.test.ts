@@ -32,6 +32,10 @@ let chats: AgentChat | undefined;
 let mapping: ReturnType<typeof openMapping> | undefined;
 
 function setFixtureModels(models: FixtureModel[], behavior: {
+  startId?: string;
+  inheritedTurn?: boolean;
+  recordsDirectory?: string;
+  reportedCwd?: string;
   nextModelPage?: FixtureModel[];
   modelListError?: boolean;
   openedModel?: string;
@@ -94,14 +98,14 @@ assert.equal(process.env.ACCESS_TOKEN, undefined);
 assert.equal(process.env.OPENAI_API_KEY, undefined);
 const accountPath = join(process.env.CODEX_HOME, 'native-account.json');
 const model = ${JSON.stringify(model)};
-const { models, nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, omitRecordedTurn,
+const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), reportedCwd = process.cwd(), nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, omitRecordedTurn,
   terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, abortBeforeMessage,
   holdResume, holdStartResponse, holdPreflight, holdHistoryRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, invalidPrompt,
   rolloutMessages, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
 const nativeDefault = models.find(candidate => candidate.isDefault)?.model;
 const print = event => process.stdout.write(JSON.stringify(event) + '\\n');
-const load = id => JSON.parse(readFileSync(join(process.cwd(), id + '.json'), 'utf8'));
+const load = id => JSON.parse(readFileSync(join(recordsDirectory, id + '.json'), 'utf8'));
 const eventLine = (timestamp, payload) => JSON.stringify({timestamp, type: 'event_msg', payload}) + '\\n';
 const historyMode = textRollout || firstSessionHeader && rolloutMessages === 'pagedItems' ? 'paginated' : 'legacy';
 const cwd = process.cwd();
@@ -146,15 +150,15 @@ for await (const line of createInterface({input: process.stdin})) {
     const { model: requested, ...openParams } = params;
     assert.equal(requested, model);
     assert.deepEqual(openParams, { cwd: process.cwd() });
-    const id = randomUUID();
+    const id = startId ?? randomUUID();
     if (delayedRecordedTurn) {
-      const path = join(process.cwd(), id + '.json');
+      const path = join(recordsDirectory, id + '.json');
       writeFileSync(path, JSON.stringify({id, path: path + 'l', turns: [], status: {type: 'idle'}, model}), {mode: 0o600});
     }
-    respond({thread: {id, path: firstSessionHeader ? join(process.cwd(), id + '.jsonl') : null, turns: [],
+    respond({thread: {id, path: firstSessionHeader ? join(recordsDirectory, id + '.jsonl') : null, turns: inheritedTurn ? [{ id: 'existing', status: 'completed', items: [] }] : [],
       status: {type: 'idle'}, source: 'vscode', originator: 'codex_cli_rs', cliVersion: '0.172.0', historyMode,
       ...(textRollout ? { cwd, model, modelProvider: 'openai', environments: [{ environmentId: 'local', cwd, runtimeWorkspaceRoots: [cwd] }] } : {})},
-      ...(textRollout ? openSettings : {}), cwd: process.cwd(), modelProvider: 'openai', model: openedModel ?? requested ?? nativeDefault});
+      ...(textRollout ? openSettings : {}), cwd: reportedCwd, modelProvider: 'openai', model: openedModel ?? requested ?? nativeDefault});
   } else if (method === 'thread/resume') {
     assert.equal(authenticated, true);
     const { model: requested, excludeTurns, ...openParams } = params;
@@ -167,7 +171,7 @@ for await (const line of createInterface({input: process.stdin})) {
       if (terminalSettings && terminalSettings !== 'onClose') flushSettings(thread, terminalSettings);
     }
     if (!excludeTurns || restrictReopenedTerminal) resumedForTerminal = thread;
-    respond({thread: {...thread, preview: thread.turns.at(-1)?.items[0]?.content?.[0]?.text ?? ''},
+    respond({cwd: reportedCwd, thread: {...thread, preview: thread.turns.at(-1)?.items[0]?.content?.[0]?.text ?? ''},
       model: openedModel ?? requested ?? nativeDefault, approvalPolicy: restrictReopenedTerminal ? 'never' : 'on-request',
       approvalsReviewer: 'user',
       sandbox: { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
@@ -190,7 +194,7 @@ for await (const line of createInterface({input: process.stdin})) {
         updated.turns.push({ id: 'external-turn', status: 'completed', items: [
           { id: 'external-message', type: 'agentMessage', text: '其他来源的合成回答' },
         ] });
-        writeFileSync(join(process.cwd(), params.threadId + '.json'), JSON.stringify(updated));
+        writeFileSync(join(recordsDirectory, params.threadId + '.json'), JSON.stringify(updated));
       }
     }
     respond({thread});
@@ -208,7 +212,7 @@ for await (const line of createInterface({input: process.stdin})) {
     assert.equal(turnParams.input.length, 1);
     assert.equal(turnParams.input[0].type, 'text');
     const threadId = params.threadId;
-    const path = join(process.cwd(), threadId + '.json');
+    const path = join(recordsDirectory, threadId + '.json');
     let turns = [];
     try { turns = load(threadId).turns; } catch {}
     const turnId = randomUUID();
@@ -1887,4 +1891,95 @@ it('改派标记第一次未保存时，收尾重试保存未确认的拒绝回�
   expect(await reopened.get(id)).toMatchObject({
     messages: [], error: '见岔只允许 gpt-6-luna，已隐藏本轮内容。原生回合结果未确认。',
   });
+});
+
+it('项目对话按授权和项目隔离，未获目录推理资格时不启动任何原生进程', async () => {
+  mapping!.close();
+  mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });
+  const ownerToken = mapping.access.issue('human', ['*']);
+  const owner = mapping.access.authenticate(ownerToken);
+  for (const projectId of ['research-a', 'research-b']) {
+    mapping.execute({ type: 'project.create', commandId: 'create', projectId, expected: null,
+      payload: { name: projectId, workspaceDirectory: { mode: 'default' } } }, owner);
+  }
+  chats = new AgentChat(directory, 'test', { projectDirectory: id => mapping!.projectDirectory(id) });
+  const app = createWorkspaceApp(mapping, origin, () => new Response(''), chats);
+  const request = (path: string, projectId: string | null, body?: unknown, token = ownerToken) =>
+    app.request(endpoint + '/conversations' + path + (projectId ? '?projectId=' + projectId : ''), {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { Origin: origin, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  const a = await request('', 'research-a', {});
+  expect(a.status).toBe(201);
+  const { id } = await a.json() as { id: string };
+  for (const scope of ['research-b', null]) {
+    expect(await (await request('', scope)).json()).toMatchObject({ conversations: [] });
+    for (const [suffix, body] of [['', undefined], ['/terminal', {}], ['/turns', { text: '合成问题' }]] as const)
+      expect((await request('/' + id + suffix, scope, body)).status).toBe(404);
+  }
+  const limited = mapping.access.issue('human', ['research-b']);
+  expect((await request('/' + id, 'research-a', undefined, limited)).status).toBe(403);
+  expect((await request('', null, undefined, limited)).status).toBe(403);
+  const projectPath = mapping.projectDirectory('research-a')!.path;
+  writeFileSync(join(projectPath, 'AGENTS.md'), '本地合成占位');
+  expect(await (await request('', 'research-a')).json()).toMatchObject({ workspaceDirectory: projectPath, conversations: [{ id }] });
+  expect((await request('/' + id + '/turns', 'research-a', { text: '合成问题', synthetic: true })).status).toBe(400);
+  for (const [suffix, body] of [['/terminal', {}], ['/turns', { text: '合成问题' }]] as const)
+    expect(await (await request('/' + id + suffix, 'research-a', body)).json()).toMatchObject({ code: 'CODEX_PROJECT_CONTEXT_BLOCKED' });
+  expect(existsSync(nativeRequests)).toBe(false);
+});
+
+it('隔离宿主的项目双会话分别在绑定 cwd 启动和恢复，核验回显、文件身份和独立历史', async () => {
+  mapping!.close();
+  mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });
+  const owner = mapping.access.authenticate(mapping.access.issue('human', ['*']));
+  const projectId = 'synthetic-project';
+  mapping.execute({ type: 'project.create', commandId: 'create', projectId, expected: null,
+    payload: { name: projectId, workspaceDirectory: { mode: 'default' } } }, owner);
+  const binding = mapping.projectDirectory(projectId)!;
+  const host = { projectDirectory: (id: string) => mapping!.projectDirectory(id),
+    allowSyntheticDirectory: (entry: { identity: string }) => entry.identity === binding.identity };
+  const chat = chats = new AgentChat(directory, 'test', host);
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome });
+  const threads: string[] = [];
+  for (const question of ['价格', '销量']) {
+    const { id } = chat.create(projectId);
+    expect(await chat.get(id, projectId)).toMatchObject({ threadId: null, messages: [] });
+    const first = await chat.send(id, question, projectId);
+    expect(first).toMatchObject({ nativeCwd: binding.path, model });
+    await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+    const second = await chat.send(id, question + '追问', projectId);
+    expect(second).toMatchObject({ threadId: first.threadId, nativeCwd: binding.path, model });
+    await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+    const history = await chat.get(id, projectId);
+    expect(history.messages.filter(message => message.role === 'user').map(message => message.text))
+      .toEqual([question, question + '追问']);
+    threads.push(first.threadId!);
+  }
+  expect(new Set(threads).size).toBe(2);
+  for (const behavior of [{ inheritedTurn: true }, { startId: threads[0]! }]) {
+    const empty = chat.create(projectId);
+    const before = readFileSync(nativeRequests, 'utf8').length;
+    setFixtureModels(availableModels, { recordsDirectory: nativeHome, ...behavior });
+    await expect(chat.send(empty.id, '必须新建', projectId)).rejects.toMatchObject({ code: 'CODEX_THREAD_NOT_NEW' });
+    expect(readFileSync(nativeRequests, 'utf8').slice(before)).not.toContain('turn/start');
+    expect(await chat.get(empty.id, projectId)).toMatchObject({ threadId: null, messages: [] });
+  }
+  expect(readdirSync(binding.path)).toEqual([]);
+  await chat.close();
+  const normal = chats = new AgentChat(directory, 'test', { projectDirectory: host.projectDirectory });
+  const saved = normal.list(projectId).find(item => item.threadId)!;
+  expect(await normal.get(saved.id, projectId)).toMatchObject({ threadId: saved.threadId, nativeCwd: binding.path });
+  await expect(normal.send(saved.id, '恢复', projectId)).rejects.toMatchObject({ code: 'CODEX_PROJECT_CONTEXT_BLOCKED' });
+  await expect(normal.terminal(saved.id, projectId)).rejects.toMatchObject({ code: 'CODEX_PROJECT_CONTEXT_BLOCKED' });
+  await normal.close();
+  const reopened = chats = new AgentChat(directory, 'test', host);
+  const before = readFileSync(nativeRequests, 'utf8').length;
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome, reportedCwd: root });
+  await expect(reopened.send(saved.id, '错误回显', projectId)).rejects.toMatchObject({ code: 'CODEX_CWD_MISMATCH' });
+  expect(readFileSync(nativeRequests, 'utf8').slice(before)).not.toContain('turn/start');
+  renameSync(binding.path, binding.path + '-moved');
+  mkdirSync(binding.path);
+  await expect(reopened.send(saved.id, '目录被替换', projectId)).rejects.toMatchObject({ code: 'PROJECT_DIRECTORY_UNAVAILABLE' });
 });

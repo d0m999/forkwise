@@ -13,3 +13,4 @@
 .card-reference-dialog h2 { margin: 0; font-size: var(--search-font-18); }
 .card-reference-dialog p { margin: 0; overflow-wrap: anywhere; }
 .card-reference-dialog footer { display: flex; justify-content: flex-end; gap: var(--search-space-md); }
+.new-project-dialog output { overflow-wrap: anywhere; }

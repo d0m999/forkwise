@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { test, expect } from "./writing-board-fixture";
 import type { Route } from "@playwright/test";
 
@@ -843,7 +844,7 @@ test("搜索保存失败后切换项目仍保留本项目未确认条件与可�
     dialog.getByText("未能保存搜索记录 · 重试", { exact: true }),
   ).toBeVisible();
   await dialog.getByRole("button", { name: "关闭搜索", exact: true }).click();
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await page
     .getByRole("button", { name: "搜索当前项目卡片", exact: true })
     .click();

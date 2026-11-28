@@ -1,3 +1,4 @@
+import { chooseProjectDirectory } from './project-directory.js';
 import { Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
@@ -41,6 +42,7 @@ export function createWorkspaceApp(
   origin: string,
   staticFile: (path: string) => Response,
   chat?: AgentChat,
+  shutdown?: AbortSignal,
 ) {
   const url = new URL(origin);
   requireThat(
@@ -49,7 +51,7 @@ export function createWorkspaceApp(
     '仅支持本机回环入口',
   );
   const cookieName = `forkwise_workspace_${url.port}`;
-  const app = new Hono<{ Variables: { principal: Principal } }>();
+  const app = new Hono<{ Variables: { principal: Principal; chatProject?: string } }>();
   app.use('*', async (c, next) => {
     requireThat(
       (c.req.header('host') ?? new URL(c.req.url).host) === url.host,
@@ -117,26 +119,41 @@ export function createWorkspaceApp(
     mapping.saveWorkspaceGuide(preference, c.get('principal'));
     return c.body(null, 204);
   });
+  app.post('/api/mapping/project-directory/choose', async c => {
+    const actor = c.get('principal');
+    mapping.access.human(actor);
+    mapping.access.project(actor, '*');
+    z.object({}).strict().parse(await c.req.json());
+    return c.json({ path: await chooseProjectDirectory(shutdown) });
+  });
   if (chat) {
     app.use('/api/agent-chat/*', async (c, next) => {
-      mapping.access.human(c.get('principal'));
+      const actor = c.get('principal');
+      mapping.access.human(actor);
+      const projectId = z.string().min(1).max(160).optional().parse(c.req.query('projectId'));
+      mapping.access.project(actor, projectId ?? '*');
+      if (projectId) {
+        mapping.projectDirectory(projectId);
+        c.set('chatProject', projectId);
+      }
       await next();
     });
     app.get('/api/agent-chat/status', async (c) => c.json(await chat.status()));
-    app.get('/api/agent-chat/conversations', (c) => c.json({ conversations: chat.list() }));
+    app.get('/api/agent-chat/conversations', (c) => c.json({ conversations: chat.list(c.get('chatProject')),
+      workspaceDirectory: c.get('chatProject') ? mapping.projectDirectory(c.get('chatProject')!)?.path ?? null : null }));
     app.post('/api/agent-chat/conversations', async (c) => {
       z.object({}).strict().parse(await c.req.json());
-      return c.json(chat.create(), 201);
+      return c.json(chat.create(c.get('chatProject')), 201);
     });
     app.get('/api/agent-chat/conversations/:id', async (c) =>
-      c.json(await chat.get(z.uuid().parse(c.req.param('id')))));
+      c.json(await chat.get(z.uuid().parse(c.req.param('id')), c.get('chatProject'))));
     app.post('/api/agent-chat/conversations/:id/terminal', async (c) => {
       z.object({}).strict().parse(await c.req.json());
-      return c.json(await chat.terminal(z.uuid().parse(c.req.param('id'))), 201);
+      return c.json(await chat.terminal(z.uuid().parse(c.req.param('id')), c.get('chatProject')), 201);
     });
     app.post('/api/agent-chat/conversations/:id/turns', async (c) => {
       const { text } = z.object({ text: z.string().trim().min(1).max(32_000) }).strict().parse(await c.req.json());
-      return c.json(await chat.send(z.uuid().parse(c.req.param('id')), text), 202);
+      return c.json(await chat.send(z.uuid().parse(c.req.param('id')), text, c.get('chatProject')), 202);
     });
   }
   const backup = mapping.backup;
@@ -363,7 +380,9 @@ export function createWorkspaceApp(
           message: error.message,
           ...(error.details !== null &&
           ((c.req.path.endsWith('/map') || c.req.path.endsWith('/changes')) ||
-            (importing && (error.code === 'INVALID_PACKAGE' || error.code === 'IMPORT_CLOSURE_FAILED')))
+            (importing && (error.code === 'INVALID_PACKAGE' || error.code === 'IMPORT_CLOSURE_FAILED')) ||
+            (c.req.path === '/api/mapping/execute' && error.code === 'ID_CONFLICT' &&
+              typeof error.details === 'object' && 'priorImport' in error.details))
             ? { details: error.details }
             : {}),
         },

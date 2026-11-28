@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { expect, place, test } from './writing-board-fixture';
 import type { Page } from '@playwright/test';
 
@@ -47,7 +48,7 @@ test('偏好读取及保存失败可重试，首次项目加载失败后也可�
     return route.fulfill({ status: 503, json: { message: '偏好服务暂时不可用' } });
   });
   await page.reload();
-  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  await createTestProject(page);
   await expect(page.getByRole('tab', { selected: true })).toBeVisible();
   await place(page, '偏好服务暂时异常时记录', 390, 210);
   await expect(page.getByRole('button', { name: '偏好服务暂时异常时记录', exact: true })).toBeVisible();

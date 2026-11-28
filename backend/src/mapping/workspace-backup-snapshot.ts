@@ -12,10 +12,10 @@ import { WORKSPACE_APPLICATION_ID, WORKSPACE_DATABASE_VERSION } from './workspac
 
 type History = Record<'undo' | 'redo', { session: string; assetChanges?: AssetChange[] }[]>;
 
-function workspaceSchema(db: Database.Database) {
+function workspaceSchema(db: Database.Database, beforeProjectDirectories = false) {
   return JSON.stringify(db.prepare(
-    "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name",
-  ).all());
+    "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' AND (? = 0 OR name <> 'mapping_project_directories') ORDER BY type,name",
+  ).all(Number(beforeProjectDirectories)));
 }
 
 function records(values: unknown) {
@@ -188,7 +188,10 @@ export function checkWorkspaceRestore(source: Database.Database, path: string) {
   const db = new Database(path, { readonly: true, fileMustExist: true });
   try {
     db.pragma('trusted_schema = OFF');
-    requireThat(workspaceSchema(db) === workspaceSchema(source), 'BACKUP_DATABASE_FORMAT', '备份数据库结构与当前版本不兼容');
+    // Older full-workspace backups predate the additive binding table. Opening
+    // the restored workspace installs it without assigning paths to old projects.
+    const beforeBindings = !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='mapping_project_directories'").get();
+    requireThat(workspaceSchema(db) === workspaceSchema(source, beforeBindings), 'BACKUP_DATABASE_FORMAT', '备份数据库结构与当前版本不兼容');
     checkSnapshot(db);
   } finally {
     db.close();

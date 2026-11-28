@@ -20,6 +20,11 @@ import { bodyText } from './body-text.js';
 import { SearchConditionsSchema, type SearchStateView } from './search-contracts.js';
 import type { OrganizeOrigin } from './organize-contracts.js';
 const Id = z.string().min(1).max(160);
+const WorkspaceDirectorySelection = z.discriminatedUnion('mode', [
+  z.object({ mode: z.literal('default') }).strict(),
+  z.object({ mode: z.literal('existing'), path: z.string().min(1).max(4096) }).strict(),
+]);
+export type WorkspaceDirectorySelection = z.infer<typeof WorkspaceDirectorySelection>;
 const Name = z.string().trim().min(1).max(240);
 export const MAX_AGENT_BATCH_POSES = 200;
 export const MAX_BODY_TEXT_LENGTH = 200_000;
@@ -221,7 +226,7 @@ export const MappingCommand = z.discriminatedUnion('type', [
       ...Envelope,
       type: z.literal('project.create'),
       expected: z.null(),
-      payload: z.object({ name: Name }).strict(),
+      payload: z.object({ name: Name, workspaceDirectory: WorkspaceDirectorySelection.optional() }).strict(),
     })
     .strict(),
   z
@@ -229,7 +234,7 @@ export const MappingCommand = z.discriminatedUnion('type', [
       ...Envelope,
       type: z.literal('project.import'),
       expected: z.null(),
-      payload: z.object({ name: Name, base64: z.string().min(1) }).strict(),
+      payload: z.object({ name: Name, base64: z.string().min(1), workspaceDirectory: WorkspaceDirectorySelection.optional() }).strict(),
     })
     .strict(),
   z

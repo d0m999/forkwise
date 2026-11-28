@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import { expectTextFontSize } from "./text-font-expectation";
 import { test, expect } from "./writing-board-fixture";
 
@@ -226,7 +227,7 @@ test("真实文字409保留两份完整样式并显式取舍，重载不重发�
       .filter((t: any) => t.id !== original.id)
       .map((t: any) => t.content),
   ).toContainEqual({ ...remote, fontSize: 31 });
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(page.getByRole("tab")).toHaveCount(2);
   await expect(page.locator(".canvas-text-content")).toHaveCount(0);
 });
@@ -792,7 +793,7 @@ test("确定404的编辑格式与几何保完整本地意图，重载显式恢�
     expect(copy.item.pose).toMatchObject({ x: initial.item.pose.x + 24, y: initial.item.pose.y + 24 });
     await page.unrouteAll({ behavior: "wait" });
   }
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(page.getByRole("tab")).toHaveCount(2);
 });
 
@@ -996,7 +997,7 @@ test("混合移动未知ACK保持原键，确定409保整组意图重载显式�
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
   expect((await workspace.state()).cards[0].item.pose).toEqual(remote.cards[0].item.pose);
   expect(((await workspace.state()) as any).texts[0].item.pose).toEqual(remote.texts[0].item.pose);
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(page.getByRole("tab")).toHaveCount(2);
 });
 
@@ -1087,7 +1088,7 @@ test("移动prepare确定源已删除时持久保完整意图并清预览，重�
   expect(copies[0].content).toEqual(content);
   expect(copies[0].item.pose).toMatchObject({ x: initial.item.pose.x + 64, y: initial.item.pose.y + 44 });
   expect(moves).toEqual([]);
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(page.getByRole("tab")).toHaveCount(2);
 });
 
@@ -1154,7 +1155,7 @@ test("副本prepare确定源已删除时保完整快照，同目标后续队列�
       expect(copies).toEqual([]);
     } finally { release(); await page.unrouteAll({ behavior: "wait" }); }
   }
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   await expect(page.getByRole("tab")).toHaveCount(2);
 });
 
@@ -1216,7 +1217,7 @@ test("移动prepare外部位置已变时显式冲突不拉回，未知读取和�
     expect(copy.content).toEqual(initial.content);
     expect(copy.item.pose).toMatchObject({ x: before.item.pose.x + 64, y: before.item.pose.y + 44 });
     expect(moves).toHaveLength(2);
-    await page.getByRole("button", { name: "新建研究", exact: true }).click();
+    await createTestProject(page);
     await expect(page.getByRole("tab")).toHaveCount(2);
   } finally { await page.unrouteAll({ behavior: "wait" }); }
 });
@@ -1272,7 +1273,7 @@ test("副本prepare在途后排样式与冻结副本分别持久恢复，未知�
     expect(creates[1]).toEqual(creates[0]); expect(creates).toHaveLength(3); expect(stale).toEqual([]);
     await page.reload(); await expect(page.getByRole("status")).toHaveText("已保存到本机");
     expect(((await workspace.state()) as any).texts.map((value: any) => value.content)).toEqual(values.map((value: any) => value.content));
-    await page.getByRole("button", { name: "新建研究", exact: true }).click(); await expect(page.getByRole("tab")).toHaveCount(2);
+    await createTestProject(page); await expect(page.getByRole("tab")).toHaveCount(2);
   } finally { release(); await page.unrouteAll({ behavior: "wait" }); }
 });
 

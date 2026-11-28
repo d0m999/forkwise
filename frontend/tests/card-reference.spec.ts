@@ -1,3 +1,4 @@
+import { createTestProject } from "./project-fixture";
 import type { Page } from "@playwright/test";
 import { preserveClipboard } from "./clipboard-fixture";
 import { expect, test } from "./writing-board-fixture";
@@ -75,7 +76,7 @@ test("取消后晚到的引用不会打开卡片，可以从另一个项目重�
     projectId: sourceId, commandId: crypto.randomUUID(), type: "thought.create", expected: null,
     payload: { id: cardId, title: "原项目卡片", text: "原项目的正文", x: 150, y: 170 },
   });
-  await page.getByRole("button", { name: "新建研究", exact: true }).click();
+  await createTestProject(page);
   const activeProject = page.getByRole("tab", { selected: true });
   await expect(activeProject).not.toHaveAttribute("title", sourceId);
   const otherId = await activeProject.getAttribute("title");
