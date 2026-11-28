@@ -1,3 +1,4 @@
+import { chatLayoutPatch } from './chat-layout.js';
 import { chooseProjectDirectory } from './project-directory.js';
 import { Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
@@ -111,6 +112,12 @@ export function createWorkspaceApp(
       maxAge: 8 * 60 * 60,
     });
     return c.json({ authorized: true });
+  });
+  app.get('/api/workspace/chat-layout', c => c.json(mapping.readChatLayout(c.get('principal'))));
+  app.put('/api/workspace/chat-layout', async c => {
+    const value = chatLayoutPatch.parse(await c.req.json());
+    mapping.saveChatLayout(c.get('principal'), value);
+    return c.body(null, 204);
   });
   app.get('/api/workspace/guide', (c) =>
     c.json({ preference: mapping.readWorkspaceGuide(c.get('principal')) }));

@@ -1,3 +1,4 @@
+import { useWorkspacePortal } from "./workspace-portal";
 import {
   useEffect,
   useLayoutEffect,
@@ -47,6 +48,7 @@ export function CardMenu({
   onAppearance: (value: Appearance) => void;
   layer?: LayerMenuProps | undefined;
 }) {
+  const portal = useWorkspacePortal();
   const [open, setOpen] = useState<"外观" | "更多" | null>(null);
   const [hint, setHint] = useState<string | null>(null);
   const toolbar = useRef<HTMLDivElement>(null),
@@ -301,6 +303,6 @@ export function CardMenu({
         </div>
       )}
     </>,
-    document.body,
+    portal,
   );
 }

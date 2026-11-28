@@ -87,10 +87,14 @@ it('旧工作台备份缺少目录表时可恢复，其他结构差异仍拒绝'
   try {
     for (const pragma of ['user_version', 'application_id'])
       old.pragma(pragma + ' = ' + source.pragma(pragma, { simple: true }));
-    const definitions = source.prepare("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' AND name <> 'mapping_project_directories' ORDER BY rowid")
+    const definitions = source.prepare("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' AND name NOT IN ('mapping_project_directories','workspace_chat_layout') ORDER BY rowid")
       .all() as { sql: string }[];
     for (const { sql } of definitions) old.exec(sql);
     old.prepare('INSERT INTO mapping_projects VALUES(?,?,?,1)').run('older', '旧项目', 'old-version');
+    expect(() => checkWorkspaceRestore(source, oldPath)).not.toThrow();
+    const bindingTable = source.prepare("SELECT sql FROM sqlite_schema WHERE name='mapping_project_directories'").get() as { sql: string };
+    old.exec(bindingTable.sql);
+    old.prepare('INSERT INTO mapping_project_directories VALUES(?,?,?)').run('older', '/synthetic', '1/2');
     expect(() => checkWorkspaceRestore(source, oldPath)).not.toThrow();
     old.exec('CREATE TABLE unexpected (value TEXT)');
     expect(() => checkWorkspaceRestore(source, oldPath)).toThrow(expect.objectContaining({ code: 'BACKUP_DATABASE_FORMAT' }));

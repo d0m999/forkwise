@@ -1,3 +1,4 @@
+import { initialChatLayout, type ChatLayout, type ChatLayoutPatch } from './chat-layout.js';
 import { bindProjectDirectory, type ProjectDirectory } from './project-directory.js';
 import { resizeFrame } from './frame-resize.js';
 import { updateFrameParents, validateSpatial } from './frame-membership.js';
@@ -121,6 +122,24 @@ export class Mapping {
     this.project(projectId);
     return this.db.prepare('SELECT path, identity FROM mapping_project_directories WHERE project_id=?')
       .get(projectId) as ProjectDirectory | undefined ?? null;
+  }
+
+  readChatLayout(actor: Principal): ChatLayout {
+    this.access.validate(actor);
+    this.access.human(actor);
+    this.access.project(actor, '*');
+    const row = this.db.prepare('SELECT visible, mode, width FROM workspace_chat_layout WHERE slot=1').get() as
+      { visible: number; mode: ChatLayout['mode']; width: number } | undefined;
+    return row ? { ...row, visible: Boolean(row.visible) } : initialChatLayout;
+  }
+
+  saveChatLayout(actor: Principal, patch: ChatLayoutPatch) {
+    this.db.transaction(() => {
+      const previous = this.readChatLayout(actor);
+      this.db.prepare(`INSERT INTO workspace_chat_layout VALUES(1,?,?,?)
+        ON CONFLICT(slot) DO UPDATE SET visible=excluded.visible, mode=excluded.mode, width=excluded.width`)
+        .run(Number(patch.visible ?? previous.visible), patch.mode ?? previous.mode, patch.width ?? previous.width);
+    }).immediate();
   }
 
   readWorkspaceGuide(actor: Principal): WorkspaceGuidePreference | null {

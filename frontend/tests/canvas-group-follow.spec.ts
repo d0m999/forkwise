@@ -57,6 +57,7 @@ async function seed(page: Page, workspace: Workspace, single = false, anotherPro
   const current = await read(page, workspace, projectId), cardA = current.cards.find(card => card.id === 'follow-a')!,
     cardB = current.cards.find(card => card.id === 'follow-b')!, cardC = current.cards.find(card => card.id === 'follow-c')!;
   await page.locator('.react-flow__node[data-id="' + cardA.item.id + '"]').getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   await bound(page, cardA.id, '甲旧正文');
   await page.getByRole('button', { name: '适应画布', exact: true }).click();
   await frames(page); await expect(page.getByRole('status')).toHaveText('已保存到本机');

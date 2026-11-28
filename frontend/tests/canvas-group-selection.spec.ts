@@ -40,6 +40,7 @@ test('正文保存响应等待中的旧Stroke选择不得覆盖随后Shape选择
   const { items, visuals, before, timeline } = await fiveMembers(page, workspace);
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
   const editor = page.getByRole('textbox', { name: '卡片正文', exact: true });
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   await expect(editor).toHaveText('组合正文保持');
   await page.getByRole('button', { name: '适应画布', exact: true }).click();
   let release!: () => void;

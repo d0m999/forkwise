@@ -11,6 +11,9 @@ import { ExportMenu } from "./export-menu";
 import { ImportPackage, importDialogOpen } from "./import-package";
 import { WorkspaceGuide } from "./workspace-guide";
 import { NewProject, type CreateProject } from "./new-project";
+import { WorkspacePortal } from "./workspace-portal";
+import { ChatDivider, useChatLayout } from "./chat-layout";
+import type { MainView } from "./writing-board";
 import { AgentChat } from "./agent-chat";
 import { CardReference } from "./card-reference";
 import { WorkspaceBackup } from "./workspace-backup";
@@ -301,7 +304,6 @@ function draftKey(projectId: string, cardId: string, field: Draft["field"]) {
   return JSON.stringify([projectId, cardId, field]);
 }
 function Workspace() {
-  const [chatOpen, setChatOpen] = useState(false);
   const [state, setState] = useState<ProjectState | null>(null);
   const [launchReady, setLaunchReady] = useState(false);
   const [launchEmpty, setLaunchEmpty] = useState(false);
@@ -392,6 +394,12 @@ function Workspace() {
   const [placing, setPlacing] = useState(false),
     [editing, setEditing] = useState<string | null>(null),
     [bodyCard, setBodyCard] = useState<string | null>(null);
+  const [mainView, setMainView] = useState<MainView>("board");
+  const layout = useChatLayout(launchReady, !!bodyCard && mainView === "split");
+  const mainWidth = layout.viewport - (layout.sidebar ? layout.width : 0);
+  const narrowBoard = mainWidth < (layout.sidebar ? 640 : 960);
+  const [canvasTools, setCanvasTools] = useState<HTMLDivElement | null>(null);
+  const [boardTools, setBoardTools] = useState<HTMLDivElement | null>(null);
   const [bodyOpened, setBodyOpened] = useState(0);
   const [searchSeed, setSearchSeed] = useState<SearchReading | null>(null), [bodySearchReading, setBodySearchReading] = useState<SearchReading | null>(null);
   const bodyBinding = useRef<{
@@ -539,6 +547,7 @@ function Workspace() {
       scanRecovery();
       setDraftView({ ...drafts.current });
       bodyBinding.current = { projectId: saved.projectId, card };
+      setMainView(view => view === "split" ? "split" : "board");
       setBodyCard(card.id);
       setDeletedBody(null);
       await flush();
@@ -767,7 +776,7 @@ function Workspace() {
       if (event.isComposing || event.keyCode === 229 || composition.current)
         return;
       const target = event.target as HTMLElement;
-      if (backupDialog.current?.open || target.closest(".agent-chat, dialog.project-search, dialog.card-reference-dialog, dialog.shape-appearance-dialog, dialog.organize-dialog, dialog.attachment-copy-dialog")) return;
+      if (!layout.mainVisible || backupDialog.current?.open || target.closest(".agent-chat, [data-chat-layout-control], dialog.project-search, dialog.card-reference-dialog, dialog.shape-appearance-dialog, dialog.organize-dialog, dialog.attachment-copy-dialog")) return;
       // 导入对话框是模态表单，不是原生 <dialog>：打开期间画布动作历史一律不动。
       // 这里直接返回、不 preventDefault，名称输入框的原生撤销照常生效。
       if (importDialogOpen()) return;
@@ -1314,7 +1323,7 @@ function Workspace() {
     };
     const escape = (event: KeyboardEvent) => {
       if (
-        event.key !== "Escape" ||
+        !layout.mainVisible || event.key !== "Escape" ||
         event.defaultPrevented ||
         event.isComposing ||
         event.keyCode === 229 ||
@@ -1424,7 +1433,7 @@ function Workspace() {
       setEditing(null);
       bodyBinding.current = null;
       setDeletedBody(null);
-      setBodyCard(null);
+      setBodyCard(null); setMainView("board");
       setPlacing(false);
       setShapePreset(null);
       if (!pinned) setNav(false);
@@ -1927,7 +1936,7 @@ function Workspace() {
     const result = await action(command, () => {
       bodyBinding.current = null;
       setDeletedBody(null);
-      setBodyCard(null);
+      setBodyCard(null); setMainView("board");
       setEditing(null);
       setNav(false);
       history.replaceState(null, "", "?project=" + command.projectId);
@@ -2283,37 +2292,22 @@ function Workspace() {
       awaitBodySelection.current = !followingSelection;
       setDeletedBody(null);
       setSearchSeed(null); setBodySearchReading(null);
+      if (!followingSelection) setMainView(view => view === "split" ? "split" : "board");
       setBodyCard(id);
       setBodyOpened(value => value + 1);
     }
     return true;
   }
+  const [canvasLocation, setCanvasLocation] = useState<{
+    projectId: string; card: Card; epoch: number; generation: number;
+  } | null>(null);
   function locateCardOnCanvas(projectId: string, card: Card) {
+    layout.revealMain();
     awaitBodySelection.current = true;
     clearConnectorSelection();
     setSelection([card.item.id]);
     setPlacing(false); setPanTool(false); setFrameTool(false);
-    const epoch = editorEpoch.current, selectionGeneration = canvasSelection.generation();
-    const stillSelected = () => authority.current?.project.id === projectId && editorEpoch.current === epoch &&
-      canvasSelection.generation() === selectionGeneration;
-    requestAnimationFrame(() => {
-      if (!stillSelected()) return;
-      const view = document.querySelector<HTMLElement>('.canvas .react-flow');
-      if (!view) return;
-      const pose = card.item.pose;
-      const zoom = flow.getZoom();
-      // Opening the writing board changes the canvas width before React Flow's
-      // ResizeObserver has delivered it to the viewport store.
-      void flow.setViewport({
-        x: view.clientWidth / 2 - (pose.x + pose.width / 2) * zoom,
-        y: view.clientHeight / 2 - (pose.y + pose.height / 2) * zoom,
-        zoom,
-      }, { duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180 });
-      requestAnimationFrame(() => {
-        if (!stillSelected()) return;
-        document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(card.item.id)}"] article`)?.focus({ preventScroll: true });
-      });
-    });
+    setCanvasLocation({ projectId, card, epoch: editorEpoch.current, generation: canvasSelection.generation() });
   }
   async function openCardReference(reference: string, valid: () => boolean) {
     const sourceProject = authority.current?.project.id, epoch = editorEpoch.current;
@@ -2352,6 +2346,7 @@ function Workspace() {
     const card = identity.card;
     if (bodyCard) { if (!(await editCard(card.id, 'body', valid))) return false; setSearchSeed(reading); setBodySearchReading(reading); }
     if (!valid() || authority.current?.project.id !== projectId) return false;
+    setMainView(view => view === "split" && !narrowBoard ? view : "canvas");
     locateCardOnCanvas(projectId, card);
     return true;
   }
@@ -2664,12 +2659,12 @@ function Workspace() {
   }
   useEffect(() => {
     const editing = (target: EventTarget | null) => target instanceof Element &&
-      !!target.closest(".agent-chat, input, textarea, [contenteditable=true], dialog, [role=dialog], [role=menu]");
+      !!target.closest(".agent-chat, [data-chat-layout-control], .body-editor, input, textarea, [contenteditable=true], dialog, [role=dialog], [role=menu]");
     const keydown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.repeat || event.isComposing || event.keyCode === 229) return;
       const key = event.key.toLowerCase();
       if (key !== "c" && key !== "d" && key !== "x") return;
-      if (backupDialog.current?.open || editing(event.target) || busy || historyBlocked || composition.current || pendingAction.current) return;
+      if (!canvasVisible || backupDialog.current?.open || editing(event.target) || busy || historyBlocked || composition.current || pendingAction.current) return;
       const current = authority.current;
       if (!current) return;
       const canAct = key === "x"
@@ -2681,7 +2676,7 @@ function Workspace() {
       if (key === "x") void cutSelection(); else if (key === "c") void copySelection(); else void duplicateSelection();
     };
     const paste = (event: ClipboardEvent) => {
-      if (backupDialog.current?.open || editing(event.target) || busy || historyBlocked || composition.current || pendingAction.current) return;
+      if (!canvasVisible || backupDialog.current?.open || editing(event.target) || busy || historyBlocked || composition.current || pendingAction.current) return;
       const data = event.clipboardData;
       const raw = data?.getData(CANVAS_CLIPBOARD_TYPE);
       if (raw) { event.preventDefault(); event.stopPropagation(); void pasteSnapshot(raw); return; }
@@ -3111,6 +3106,29 @@ function Workspace() {
     deletedBody.card.id === bodyCard
       ? deletedBody.card
       : undefined);
+  const canvasVisible = layout.mainVisible && (!panelCard || mainView === "canvas" || (mainView === "split" && !narrowBoard));
+  const boardVisible = layout.mainVisible && !!panelCard && mainView !== "canvas";
+  // A reference can open a document while the canvas is hidden. Center once
+  // its real viewport is visible, provided the user still has that selection.
+  useEffect(() => {
+    if (!canvasLocation || !canvasVisible) return;
+    const { projectId, card, epoch, generation } = canvasLocation;
+    const current = () => authority.current?.project.id === projectId && editorEpoch.current === epoch &&
+      canvasSelection.generation() === generation;
+    const frame = requestAnimationFrame(() => {
+      setCanvasLocation(null);
+      const view = document.querySelector<HTMLElement>(".canvas .react-flow");
+      if (!view || !current()) return;
+      const pose = card.item.pose, zoom = flow.getZoom();
+      void flow.setViewport({
+        x: view.clientWidth / 2 - (pose.x + pose.width / 2) * zoom,
+        y: view.clientHeight / 2 - (pose.y + pose.height / 2) * zoom,
+        zoom,
+      }, { duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180 });
+      view.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(card.item.id)}"] article`)?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [canvasLocation, canvasVisible]);
   // 按钮禁用与捕获中止是两套条件。并集会让框选、草稿等额外禁用导出，这里保持分开。
   // 内联编辑会话要在捕获侧单独把关：导出已开始后再双击进入编辑时，会话刚建立还没有未保存内容，
   // 只查 hasPending() 会把编辑框（textarea 与所选样式）连同白底烘进图像。
@@ -3156,12 +3174,19 @@ function Workspace() {
   return (
     <div
       className="workspace"
-      data-agent-chat-open={chatOpen || undefined}
+      style={{ "--agent-chat-width": (layout.sidebar ? layout.width : 0) + "px" } as CSSProperties}
+      data-agent-chat-open={layout.chatVisible || undefined}
+      data-chat-only={!layout.mainVisible || undefined}
+      data-narrow-layout={layout.narrow || undefined}
+      onPointerDownCapture={event => layout.interact(event.target)}
+      onKeyDownCapture={event => layout.interact(event.target)}
+      onInputCapture={event => layout.interact(event.target)}
+      onWheelCapture={event => layout.interact(event.target)}
       data-snapshot={state?.snapshot}
       data-revision={state?.project.revision}
       onClickCapture={event => {
         const target = event.target as Element;
-        if (target.closest('[data-workspace-guide]')) return;
+        if (target.closest('[data-workspace-guide], [data-chat-layout-control], .agent-chat')) return;
         if (connectorLabel.currentSession() && !connectorLabelHistoryBusy && !target.closest('.connector-label-session') &&
           (!target.closest('.connector-tools') || target.closest('.connector-label-position input')) &&
           (target.closest('.react-flow__controls') || !target.closest('.react-flow__node, .react-flow__pane, .canvas-connector, .connector-label'))) {
@@ -3169,7 +3194,7 @@ function Workspace() {
         }
       }}
     >
-      <WorkspaceGuide ready={launchReady} showInvitation={launchEmpty && !state && !nav} editInProgress={guideEditInProgress}
+      <WorkspaceGuide ready={launchReady} showInvitation={layout.mainVisible && launchEmpty && !state && !nav} editInProgress={guideEditInProgress}
         open={openGuide} dialog={guideDialog} navigation={navigation} />
       {syncNotice && (
         <div className="recovery-error" aria-live="polite">
@@ -3189,17 +3214,18 @@ function Workspace() {
           close={() => setOrganizing(null)}
           onAdded={async () => { await refresh(organizing.projectId); }} />}
       <header className="topbar">
+        <div className="topbar-tools">
         {state && <ProjectSearch key={state.project.id} projectId={state.project.id} revision={state.project.revision} tags={state.tags ?? []} cards={state.cards} onOpen={openSearch} disabled={busy || historyBlocked} />}
         <CardReference onOpen={openCardReference} disabled={!launchReady || busy || historyBlocked} />
         <button
-          disabled={!state || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
+          disabled={!layout.mainVisible || !state || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => void travel("undo")}
         >
           撤销
         </button>
         <button
-          disabled={!state || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
+          disabled={!layout.mainVisible || !state || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => void travel("redo")}
         >
@@ -3256,11 +3282,28 @@ function Workspace() {
           if (!root) throw new Error('画布尚未完成绘制，无法导出');
           return renderCanvasPng(root, setExportVisual, () => exportCaptureIntact(snapshot.snapshot));
         }} />}
-        <button type="button" aria-expanded={chatOpen} aria-controls="agent-chat" onClick={() => setChatOpen(open => !open)}>
-          Codex 对话
-        </button>
+        {panelCard && mainView === "canvas" && layout.mainVisible &&
+          <button type="button" onClick={() => setMainView("board")}>返回写字板</button>}
+        </div>
+        <div className="chat-layout-actions" data-chat-layout-control>
+          {layout.narrow && layout.value.visible && <button type="button" onClick={layout.switchPane}>
+            {layout.chatVisible ? "切换到主工作区" : "切换到聊天"}
+          </button>}
+          <button type="button" disabled={!layout.loaded} aria-expanded={layout.value.visible} aria-controls="agent-chat" onClick={layout.toggle}>
+            Codex 对话
+          </button>
+        </div>
       </header>
-      <AgentChat open={chatOpen} project={state?.project} />
+      {layout.issue && <div className="chat-layout-error" role="alert">
+        {layout.issue === "read" ? "无法读取聊天布局偏好。" : "聊天布局偏好尚未保存。"}
+        <button type="button" onClick={layout.retry}>重试</button>
+      </div>}
+      <AgentChat open={layout.chatVisible} project={state?.project} layoutControl={
+        <button type="button" data-chat-layout-control onClick={layout.toggleMode}>
+          {layout.full ? "还原侧栏" : "占满内容区"}
+        </button>
+      } />
+      {layout.sidebar && <ChatDivider width={layout.width} maximum={layout.maximum} preview={layout.setPreviewWidth} commit={layout.rememberWidth} />}
       {nav && (
         <aside className="project-nav">
           <div className="nav-heading">
@@ -3288,8 +3331,13 @@ function Workspace() {
           ))}
         </aside>
       )}
+      <div ref={setCanvasTools} data-workspace-tools="canvas" hidden={!canvasVisible} inert={!canvasVisible} />
+      <div ref={setBoardTools} data-workspace-tools="board" hidden={!boardVisible} inert={!boardVisible} />
+      <WorkspacePortal.Provider value={canvasTools}>
+      <div className="workspace-main" inert={!layout.mainVisible}>
       <main
-        className={panelCard ? "canvas with-editor" : "canvas"}
+        className={panelCard && mainView !== "canvas" ? "canvas with-editor" : "canvas"}
+        inert={!canvasVisible}
         data-exporting={exportVisual ? 'true' : undefined}
         tabIndex={0}
         onDragOver={event => {
@@ -3759,16 +3807,19 @@ function Workspace() {
         )}
       </main>
       {panelCard && (
+        <WorkspacePortal.Provider value={boardTools}>
         <WritingBoard
           key={state!.project.id}
           projectId={state!.project.id} cardId={panelCard.id} opened={bodyOpened}
+          view={mainView} changeView={setMainView} mainVisible={layout.mainVisible}
+          workspaceWidth={mainWidth} narrow={narrowBoard} canvasMinimum={layout.sidebar ? 280 : 480}
           title={draftView[draftKey(state!.project.id, panelCard.id, "title")]?.value ?? panelCard.title}
           status={!currentBody ? "已删除 · 内容保留" : saveStatus}
           onClose={() => {
             if (composition.current) return;
             editorEpoch.current++;
             breakBodyGroup(); persistDrafts(); void flush();
-            bodyBinding.current = null; setDeletedBody(null); setBodyCard(null); setSearchSeed(null); setBodySearchReading(null);
+            bodyBinding.current = null; setDeletedBody(null); setBodyCard(null); setMainView("board"); setSearchSeed(null); setBodySearchReading(null);
           }}
         >
           {currentBody && <ProjectTags key={state!.project.id + ':' + currentBody.id} state={state!} card={currentBody} blocked={busy || historyBlocked} execute={action} refresh={refresh} undo={id => void travel('undo', id)} />}
@@ -3813,6 +3864,7 @@ function Workspace() {
               />
             </>
         </WritingBoard>
+        </WorkspacePortal.Provider>
       )}
       {pose.conflict && !conflict && (
         <section className="conflict-panel" aria-label="布局冲突">
@@ -4072,6 +4124,8 @@ function Workspace() {
           </>
         )}
       </div>
+      </div>
+      </WorkspacePortal.Provider>
       {renaming && (
         <div className="dialog-shade">
           <form

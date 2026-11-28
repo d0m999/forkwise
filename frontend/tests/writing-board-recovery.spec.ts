@@ -29,6 +29,7 @@ test('多选中删除当前卡后剩余单卡属于系统选区清理，不自�
   await place(page, '保留乙', 400, 120);
   await page.getByRole('button', { name: '待删除甲', exact: true }).click();
   await page.locator('.react-flow__node').filter({ has: page.getByRole('button', { name: '待删除甲', exact: true }) }).getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   await page.getByRole('button', { name: '保留乙', exact: true }).click({ modifiers: ['Shift'] });
   await expect(page.locator('.react-flow__node.selected')).toHaveCount(2);
   await expect(page.locator('.body-editor h2')).toHaveText('正在编辑：待删除甲');
@@ -73,6 +74,7 @@ test('段落原请求丢ACK、切卡和关闭保持原卡绑定，重开明确�
     await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: project, type: 'thought.create', expected: null, payload: { id, title: id, text: '初始' + id, x, y: 120 } });
   await page.getByRole('button', { name: 'a', exact: true }).click();
   await page.locator('.react-flow__node').filter({ has: page.getByRole('button', { name: 'a', exact: true }) }).getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const editor = page.getByRole('textbox', { name: '卡片正文', exact: true });
   const ack = gate(); let written = false, first: Record<string, any> | undefined;
   await page.route('**/api/mapping/execute', async route => {
@@ -108,6 +110,7 @@ test('段落原请求丢ACK、切卡和关闭保持原卡绑定，重开明确�
 test('删除请求真实版本竞争失败不显示已删，重读后的明确删除仍可执行', async ({ page, workspace }) => {
   await place(page, '删除竞争', 80, 120);
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const state = await workspace.state(), card = state.cards[0]!;
   const paused = gate(); let captured = false, first = true;
   await page.route('**/api/mapping/execute', async route => {

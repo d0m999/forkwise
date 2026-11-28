@@ -61,6 +61,7 @@ test("加载预留与失败图保持比例和阅读位置，布局变化与大�
     await route.fulfill({ status: 503, body: "owned image loading failure" });
   });
   await page.getByRole("button", { name: "编辑正文", exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const block = page.locator("[data-block-id=layout-block]"),
     image = block.locator("img");
   await image.scrollIntoViewIfNeeded();
@@ -86,7 +87,7 @@ test("加载预留与失败图保持比例和阅读位置，布局变化与大�
   ).toBeAttached();
   expect(await relative()).toBeCloseTo(before, 0);
   expect((await image.boundingBox())!.height).toBeCloseTo(loading.height, 1);
-  await page.getByRole("button", { name: "展开写字板", exact: true }).click();
+  await page.getByRole("button", { name: "仅显示写字板", exact: true }).click();
   await expect
     .poll(async () => Math.abs((await relative()) - before))
     .toBeLessThanOrEqual(1);

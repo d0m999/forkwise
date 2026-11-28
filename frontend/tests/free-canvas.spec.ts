@@ -201,6 +201,7 @@ test("F8-03 完整框选替换和Shift追加，从任一已选卡原子移动且
     .nth(0)
     .getByRole("button", { name: "编辑正文" })
     .click();
+    await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   await page.getByLabel("卡片正文", { exact: true }).fill("仅甲正在编辑");
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
   await marquee(page, { x: 40, y: 80 }, { x: 705, y: 300 }, true);

@@ -81,7 +81,7 @@ export const test = base.extend<{ workspace: Workspace }>({
         JSON.parse(readFileSync(join(directory, "local-access.json"), "utf8"))
           .url,
       );
-      await expect(target.getByRole("status")).toHaveText(expectedStatus);
+      await expect(target.locator(".save-state")).toHaveText(expectedStatus);
     }
     function removeCard(id: string) {
       const host = openMapping(directory);

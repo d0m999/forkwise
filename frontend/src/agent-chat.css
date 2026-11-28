@@ -113,3 +113,32 @@
 .agent-chat-error { color: #9e322f; }
 .agent-chat-muted { color: #58677e; }
 .agent-chat-transcript .agent-chat-muted { padding-inline: 0; }
+.topbar-tools { display: contents; }
+.topbar-tools > button, .chat-layout-actions button { white-space: nowrap; }
+.chat-layout-actions { display: flex; align-items: center; gap: 4px; }
+.chat-layout-actions button[aria-controls="agent-chat"][aria-expanded="true"] { background: #e8eefc; color: #264aad; }
+.workspace-main { display: contents; }
+.workspace[data-chat-only] .workspace-main { visibility: hidden; pointer-events: none; }
+.workspace[data-chat-only] .agent-chat { inset-inline: 0; width: auto; border-left: none; }
+.workspace[data-chat-only] .agent-chat-transcript, .workspace[data-chat-only] .agent-chat-compose {
+  padding-inline: max(16px, calc((100% - 780px) / 2));
+}
+.workspace[data-narrow-layout] .topbar-tools {
+  display: flex; flex: 1; min-width: 0; gap: 4px; align-items: center; overflow-x: auto; scrollbar-width: thin;
+}
+.workspace[data-narrow-layout] .topbar-tools > * { flex-shrink: 0; }
+.workspace[data-narrow-layout] .project-tabs { flex: none; max-width: 45vw; }
+.body-editor[hidden] { display: none; }
+.chat-divider {
+  position: absolute; right: calc(var(--agent-chat-width) - 4px); top: 44px; bottom: 0; z-index: 8;
+  width: 8px; touch-action: none; cursor: col-resize;
+}
+.chat-divider:hover, .chat-divider:focus-visible { outline: 0; background: #365ec94d; }
+.chat-layout-error { position: absolute; top: 44px; right: 8px; z-index: 9; padding: 6px 10px; background: #fff; color: #9e322f; }
+.workspace .topbar:has(.export-popover) { z-index: 15; }
+.workspace[data-narrow-layout] .export-popover { position: fixed; top: 44px; right: 8px; max-height: calc(100dvh - 52px); overflow: auto; }
+/* Rasterization clones computed styles from React Flow. Keep its content drawable
+   without revealing the live canvas behind a full-width writing board or chat. */
+.workspace[data-chat-only] .canvas[data-exporting],
+.workspace[data-board-full="true"] .canvas.with-editor[data-exporting] { opacity: 0; }
+.canvas[data-exporting] .react-flow { visibility: visible; }

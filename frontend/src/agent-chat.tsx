@@ -93,22 +93,22 @@ function TerminalResume({ conversationId, resumeCommand, disabled, projectId }: 
 }
 
 type ChatProject = { id: string; name: string };
-export function AgentChat({ open, project }: { open: boolean; project: ChatProject | undefined }) {
+export function AgentChat({ open, project, layoutControl }: { open: boolean; project: ChatProject | undefined; layoutControl: React.ReactNode }) {
   const [noProjectFor, setNoProjectFor] = useState<string>();
   const noProject = !!project && noProjectFor === project.id;
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const acceptedDrafts = useRef(new Map<string, string>());
   const scope = noProject ? undefined : project;
   return <ConversationPanel key={scope ? "project:" + scope.id : "no-project"} open={open} projectId={scope?.id}
-    drafts={drafts} setDrafts={setDrafts} acceptedDrafts={acceptedDrafts.current}
+    layoutControl={layoutControl} drafts={drafts} setDrafts={setDrafts} acceptedDrafts={acceptedDrafts.current}
     scopeControl={project ? <select aria-label="对话范围" value={noProject ? "none" : "current"}
       onChange={event => setNoProjectFor(event.target.value === "none" ? project.id : undefined)}>
       <option value="current">{project.name}</option><option value="none">无项目</option>
     </select> : <p>无项目</p>} />;
 }
 
-function ConversationPanel({ open, projectId, scopeControl, drafts, setDrafts, acceptedDrafts }: {
-  open: boolean; projectId: string | undefined; scopeControl: React.ReactNode;
+function ConversationPanel({ open, projectId, scopeControl, layoutControl, drafts, setDrafts, acceptedDrafts }: {
+  open: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: React.ReactNode;
   drafts: Record<string, string>; setDrafts: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   acceptedDrafts: Map<string, string>;
 }) {
@@ -240,6 +240,7 @@ function ConversationPanel({ open, projectId, scopeControl, drafts, setDrafts, a
           {scopeControl}
           {projectId && workspaceDirectory !== undefined && <p>{workspaceDirectory ?? "此项目尚未绑定工作目录"}</p>}
         </div>
+        {layoutControl}
         <button type="button" disabled={pending} onClick={() => setRefresh(value => value + 1)}>刷新</button>
       </header>
       {listError && <p className="agent-chat-error" role="alert">{listError}</p>}

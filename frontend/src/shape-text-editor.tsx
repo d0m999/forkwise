@@ -1,3 +1,4 @@
+import { useWorkspacePortal } from "./workspace-portal";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useViewport } from "@xyflow/react";
@@ -8,6 +9,7 @@ export function ShapeTextAction({ anchor, edit, appearance, remove, removeFromGr
   anchor: RefObject<HTMLDivElement | null>; edit: () => void; appearance: (trigger: HTMLButtonElement) => void; remove: () => void;
   removeFromGroup?: (() => void) | undefined; layer?: LayerMenuProps | undefined;
 }) {
+  const portal = useWorkspacePortal();
   const element = useRef<HTMLDivElement>(null), viewport = useViewport();
   const [point, setPoint] = useState({ left: 8, top: 8 });
   useLayoutEffect(() => {
@@ -31,7 +33,7 @@ export function ShapeTextAction({ anchor, edit, appearance, remove, removeFromGr
     <button onClick={remove}>删除形状</button>
     {layer && <LayerMenu {...layer} />}
     {removeFromGroup && <button onClick={event => { event.stopPropagation(); removeFromGroup(); }}>移出组合</button>}
-  </div>, document.body);
+  </div>, portal);
 }
 
 export function ShapeTextEditor({ session, locked, error, change, compose, finish, appearance, conflict, recovering, recover }: {

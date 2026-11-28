@@ -1,3 +1,4 @@
+import { useWorkspacePortal } from "./workspace-portal";
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, MappingError, type Command, type ProjectState } from "./api";
@@ -12,6 +13,7 @@ type Fields = ShapeAppearanceFields;
 export function ShapeAppearance({ binding, publish, close }: {
   binding: ShapeAppearanceBinding; publish: (state: ProjectState) => void; close: () => void;
 }) {
+  const portal = useWorkspacePortal();
   const restored = binding.record;
   const [journal] = useState(() => binding.journal ?? new ShapeAppearanceRecovery());
   const dialog = useRef<HTMLDialogElement>(null), value = useRef(restored?.value ?? binding.value);
@@ -219,5 +221,5 @@ export function ShapeAppearance({ binding, publish, close }: {
         {!conflict && <button type="submit" disabled={working || !valid(fields) && !pending.current && !needsRead.current}>{error ? "重试保存形状外观" : "保存形状外观"}</button>}
       </div>
     </form>
-  </dialog>, document.body);
+  </dialog>, portal);
 }

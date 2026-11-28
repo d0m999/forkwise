@@ -56,13 +56,21 @@ test("复制同名卡的引用，改名、移位和更新正文后仍打开并�
     const board = page.getByRole("complementary", { name: "写字板" });
     await expect(board).toContainText("正在编辑：原卡改名");
     await expect(board.getByRole("textbox", { name: "卡片正文" })).toHaveText("已保存的最新正文");
+    await board.getByRole('button', { name: '返回画布', exact: true }).click();
     await expect(page.locator(".react-flow__node.selected")).toHaveAttribute("data-id", initial.item.id);
-    await expect.poll(async () => {
+    const distanceFromCenter = async () => {
       const [card, canvas] = await Promise.all([node.boundingBox(), page.locator(".canvas").boundingBox()]);
       if (!card || !canvas) return Infinity;
       return Math.hypot(card.x + card.width / 2 - (canvas.x + canvas.width / 2),
         card.y + card.height / 2 - (canvas.y + canvas.height / 2));
-    }).toBeLessThan(2);
+    };
+    await expect.poll(distanceFromCenter).toBeLessThan(2);
+    await page.getByRole('button', { name: '返回写字板', exact: true }).click();
+    await board.getByRole('button', { name: '与画布并排', exact: true }).click();
+    const reopened = await openReferenceDialog(page, reference);
+    await expect(reopened).toBeHidden();
+    await expect(board).toContainText("正在编辑：原卡改名");
+    await expect.poll(distanceFromCenter).toBeLessThan(2);
     expect((await workspace.state()).project.revision).toBe(saved.project.revision);
   } finally {
     await clipboard.restore();

@@ -705,6 +705,7 @@ test('正文冲突使 Frame 移动提交前停止时清预览，保留两份正�
   try {
     await page.getByRole('button', { name: '移动普通成员', exact: true }).click();
     await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+    await page.getByRole('button', { name: '与画布并排', exact: true }).click();
     const editor = page.getByRole('textbox', { name: '卡片正文', exact: true });
     await editor.press('End'); await editor.press('Enter'); await page.keyboard.insertText('本地未确认正文');
     await expect.poll(() => !!captured).toBe(true);

@@ -316,6 +316,29 @@ test('混合样本分别下载摘要与真实画布 PNG，遮挡和重启后的�
   expect((await workspace.state()).project.revision).toBe(revision);
 });
 
+test('聊天占满及写字板单区均可从顶栏导出同一画布图像', async ({ page, workspace }) => {
+  const sample = await seedCanvasExportSample(page, workspace);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  async function exportPng() {
+    await button('导出').click();
+    const pending = page.waitForEvent('download');
+    await page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true }).click();
+    const png = await decodedPng((await (await pending).path())!);
+    await page.keyboard.press('Escape');
+    return png;
+  }
+  const baseline = await exportPng();
+  expect(baseline.greenPixels).toBeGreaterThan(100);
+  await button('Codex 对话').click();
+  await button('占满内容区').click();
+  expect((await exportPng()).data.equals(baseline.data)).toBe(true);
+  await button('还原侧栏').click();
+  await button('Codex 对话').click();
+  const card = page.locator('.react-flow__node[data-id="' + sample.bottom.item.id + '"]');
+  await card.getByRole('button', { name: '编辑正文', exact: true }).click();
+  expect((await exportPng()).data.equals(baseline.data)).toBe(true);
+});
+
 test('画布光栅化失败不显示成功，同一已保存状态可重试下载', async ({ page, workspace }) => {
   const sample = await seedCanvasExportSample(page, workspace);
   const revision = sample.state.project.revision;
@@ -434,6 +457,7 @@ test('导出进行中输入尚未保存的正文时，不把草稿下载为旧 r
   await page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true }).click();
   await expect(page.getByRole('status')).toHaveText('正在生成画布图像…');
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const body = page.getByRole('textbox', { name: '卡片正文', exact: true });
   await body.fill('这是尚未保存的预览正文');
   await expect(page.locator('.react-flow__node').first()).toContainText('这是尚未保存的预览正文');
@@ -595,6 +619,7 @@ test('正文保存失败时松开标签，位置预览退出且正文保存后�
   page.on('request', recordLabel);
   try {
     await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+    await page.getByRole('button', { name: '与画布并排', exact: true }).click();
     await page.getByRole('textbox', { name: '卡片正文', exact: true }).fill('尚未保存的正文');
     await expect(page.getByRole('status')).toHaveText('保存未完成');
     const curve = page.getByRole('button', { name: '普通连线', exact: true }).locator('path');

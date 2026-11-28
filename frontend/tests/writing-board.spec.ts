@@ -68,6 +68,7 @@ test('正文双击普通打开不抢光标，单卡跟随从开头，空白和�
   const b = page.locator('.react-flow__node').filter({ has: page.getByText('卡片乙', { exact: true }) });
   await expect(a.locator('.preview')).toBeVisible();
   await a.locator('.preview').dblclick();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const board = page.locator('.body-editor');
   await expect(board).toContainText('卡片甲');
   await expect(page.getByLabel('卡片正文', { exact: true })).not.toBeFocused();
@@ -85,6 +86,7 @@ test('正文双击普通打开不抢光标，单卡跟随从开头，空白和�
 test('菜单真实删卡保留内容、退出编辑，绑定此次删除直接撤销并恢复原卡', async ({ page, workspace }) => {
   await place(page, '原卡删除', 80, 120);
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const editor = page.getByRole('textbox', { name: '卡片正文', exact: true });
   await editor.fill('完整正文：删除后继续只读保留');
   await expect(page.getByRole('status')).toHaveText('已保存到本机');
@@ -168,6 +170,7 @@ test('宽度基线、拖动调宽、展开还原和窄窗使用同一正文视�
   const blocks = Array.from({ length: 40 }, (_, i) => ({ id: 'paragraph-' + i, type: 'text', text: `段落${i}：` + '稳定的中文原文与块内阅读位置。'.repeat(40), inlineId: 'inline-' + i }));
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: state.project.id, type: 'body.edit', expected: card.body.versionId, payload: { id: card.id, blocks } });
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const board = page.locator('.body-editor');
   await expect.poll(async () => (await board.boundingBox())!.width).toBe(544);
   const editor = page.getByRole('textbox', { name: '卡片正文', exact: true });
@@ -189,7 +192,7 @@ test('宽度基线、拖动调宽、展开还原和窄窗使用同一正文视�
   await page.mouse.move(handle.x - 80, handle.y + 220, { steps: 8 });
   await page.mouse.up();
   await expect.poll(async () => (await board.boundingBox())!.width).toBeGreaterThan(620);
-  await page.getByRole('button', { name: '展开写字板' }).click();
+  await page.getByRole('button', { name: '仅显示写字板' }).click();
   await expect.poll(async () => (await board.boundingBox())!.width).toBe(1360);
   await expect(editor.locator('[data-block-id="paragraph-15"]')).toBeVisible();
   await page.setViewportSize({ width: 700, height: 700 });
@@ -197,7 +200,7 @@ test('宽度基线、拖动调宽、展开还原和窄窗使用同一正文视�
   await expect.poll(async () => (await board.boundingBox())!.width).toBe(700);
   await page.setViewportSize({ width: 1360, height: 900 });
   await expect.poll(async () => (await board.boundingBox())!.width).toBe(1360);
-  await page.getByRole('button', { name: '还原写字板' }).click();
+  await page.getByRole('button', { name: '与画布并排' }).click();
   await expect.poll(async () => (await board.boundingBox())!.width).toBeGreaterThan(620);
   const restored = await readingPoint();
   expect(Math.abs(restored - mark)).toBeLessThan(35);

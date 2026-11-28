@@ -1,3 +1,4 @@
+import { useWorkspacePortal } from "./workspace-portal";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useViewport } from "@xyflow/react";
@@ -11,6 +12,7 @@ export function SnapshotMenu({ canCopy, canCut, blocked, cut, copy, paste, dupli
   paste: () => void;
   duplicate: () => void;
 }) {
+  const portal = useWorkspacePortal();
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null), focused = useRef(false);
   const [point, setPoint] = useState<{ left: number; top: number } | null>(null);
@@ -83,6 +85,6 @@ export function SnapshotMenu({ canCopy, canCut, blocked, cut, copy, paste, dupli
         }
       }}>
       {items.map(([label, run]) => <button key={label} type="button" role="menuitem" disabled={blocked} onClick={() => { run(); close(true); }}>{label}</button>)}
-    </div>, document.body)}
+    </div>, portal)}
   </>;
 }

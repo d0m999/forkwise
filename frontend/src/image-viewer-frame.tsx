@@ -1,3 +1,4 @@
+import { useWorkspacePortal } from "./workspace-portal";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -5,6 +6,7 @@ export function ImageViewerFrame({ label, width, height, resetKey, toolbar, chil
   label: string; width: number; height: number; resetKey?: string; toolbar?: ReactNode;
   children: (style: CSSProperties) => ReactNode; onClose: () => void;
 }) {
+  const portal = useWorkspacePortal();
   const dialog = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0, fit: true });
   const pan = useRef<{ pointer: number; x: number; y: number; originalX: number; originalY: number } | null>(null);
@@ -54,5 +56,5 @@ export function ImageViewerFrame({ label, width, height, resetKey, toolbar, chil
       onPointerCancel={() => { pan.current = null; }} onLostPointerCapture={() => { pan.current = null; }}>
       {children({ width, height, transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`, transformOrigin: 'center', flex: 'none' })}
     </div>
-  </div>, document.body);
+  </div>, portal);
 }

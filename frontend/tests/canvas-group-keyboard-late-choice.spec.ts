@@ -4,6 +4,7 @@ import { fiveMembers } from './group-selection-fixture';
 test('真实Tab Shape加Space等待正文ACK时，后选Text不被旧键盘选择覆盖', async ({ page, workspace }) => {
   const { items, visuals, before, timeline } = await fiveMembers(page, workspace);
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const editor = page.getByRole('textbox', { name: '卡片正文', exact: true });
   await expect(editor).toHaveText('组合正文保持');
   await page.getByRole('button', { name: '适应画布', exact: true }).click();

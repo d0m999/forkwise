@@ -66,7 +66,8 @@ test('无项目右栏复用 Codex 登录，保留失败草稿并按原生身份�
   await toggle.press('Enter');
   await expect(chat.getByText('无项目', { exact: true })).toBeVisible();
   await expect(chat.getByRole('status')).toHaveText('请在终端运行 codex login，登录后点击刷新。');
-  await expect(chat.getByRole('button')).toHaveText(['刷新']);
+  await expect(chat.getByRole('button', { name: '刷新', exact: true })).toBeVisible();
+  await expect(chat.getByRole('button', { name: '发送', exact: true })).toHaveCount(0);
   expect(requests).toEqual(['GET /status']);
   const draft = chat.getByRole('textbox', { name: '消息', exact: true });
   const send = chat.getByRole('button', { name: '发送', exact: true });
@@ -170,6 +171,8 @@ test('打开右栏保留画布和写字板的操作区域', async ({ page, works
   const board = page.getByRole('complementary', { name: '写字板' });
   const canvas = page.getByRole('main');
   const toggle = page.getByRole('button', { name: 'Codex 对话', exact: true });
+  await expect(canvas).toBeHidden();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   await toggle.click();
   const chat = page.getByRole('complementary', { name: 'Codex 对话' });
   await expect(chat).toBeVisible();
@@ -184,6 +187,8 @@ test('打开右栏保留画布和写字板的操作区域', async ({ page, works
   const editor = board.getByRole('textbox', { name: '卡片正文' });
   await editor.fill('这段正文在右栏打开时仍可保存。');
   await expect.poll(async () => JSON.stringify((await workspace.state()).cards[0]?.body.blocks)).toContain('这段正文在右栏打开时仍可保存。');
+  await canvas.getByRole('button', { name: '并排时保留卡片', exact: true }).click();
+  await expect(board).toContainText('正在编辑：并排时保留卡片');
   await toggle.click();
   await expect(board).toBeVisible();
   await expect(editor).toHaveText('这段正文在右栏打开时仍可保存。');

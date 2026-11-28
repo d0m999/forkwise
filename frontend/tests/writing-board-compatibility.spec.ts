@@ -8,6 +8,7 @@ test('未知块与已有媒体显示只读原件，标题/Pose及删卡撤销不
   await workspace.open(page);
   await page.getByRole('button', { name: '原件卡', exact: true }).click();
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const original = page.getByLabel('只读正文原件');
   await expect(original).toContainText('完整旧段落');
   await expect(original).toContainText('完整未知原件🚀');
@@ -32,6 +33,7 @@ test('未知块与已有媒体显示只读原件，标题/Pose及删卡撤销不
 test('自动窄窗与主动展开分别恢复，项目宽度记忆、最大/最小值与390px控件可达', async ({ page, workspace }, info) => {
   await place(page, '宽窄可达', 80, 120);
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const board = page.locator('.body-editor'), handle = page.getByRole('separator', { name: '调整写字板宽度' });
   await handle.focus();
   for (let i = 0; i < 20; i++) await handle.press('ArrowLeft');
@@ -50,6 +52,7 @@ test('自动窄窗与主动展开分别恢复，项目宽度记忆、最大/最�
   await expect.poll(async () => (await board.boundingBox())!.width).toBe(360);
   await page.getByRole('button', { name: '关闭正文' }).click();
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   await expect.poll(async () => (await board.boundingBox())!.width).toBe(360);
   await page.screenshot({ path: info.outputPath('board-wide.png') });
   expect((await workspace.state()).cards).toHaveLength(1);

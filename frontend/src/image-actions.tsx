@@ -1,3 +1,4 @@
+import { useWorkspacePortal } from "./workspace-portal";
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useViewport } from '@xyflow/react';
@@ -7,6 +8,7 @@ export function ImageActions({ anchor, pose, blocked, rotate, remove, view, crop
   anchor: RefObject<HTMLElement | null>; pose: ImagePose; blocked: boolean; rotate: (direction: 'left' | 'right') => void; remove: () => void; view: () => void; crop: () => void; restore?: (() => void) | undefined;
   removeFromGroup?: (() => void) | undefined; layer?: LayerMenuProps | undefined;
 }) {
+  const portal = useWorkspacePortal();
   const toolbar = useRef<HTMLDivElement>(null), viewport = useViewport();
   const [point, setPoint] = useState({ left: 0, top: 0 });
   useLayoutEffect(() => {
@@ -32,5 +34,5 @@ export function ImageActions({ anchor, pose, blocked, rotate, remove, view, crop
     <button disabled={blocked} onClick={remove}>删除图片</button>
     {layer && <LayerMenu {...layer} />}
     {removeFromGroup && <button disabled={blocked} onClick={event => { event.stopPropagation(); removeFromGroup(); }}>移出组合</button>}
-  </div>, document.body);
+  </div>, portal);
 }
