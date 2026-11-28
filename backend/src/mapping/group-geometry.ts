@@ -7,6 +7,7 @@ import { writeGeometry } from './geometry.js';
 import { writeText } from './text.js';
 import { transformShape } from './shape.js';
 import { transformImage, writeImagePose } from './image.js';
+import { groupQuarterTurn, centerMotion } from './image-placement.js';
 import { followCardMotions } from './attachment.js';
 
 export function scaleGroup(db: Database.Database, command: Extract<GroupGeometryCommand, { type: 'group.scale' }>) {
@@ -30,13 +31,13 @@ export function scaleGroup(db: Database.Database, command: Extract<GroupGeometry
   const cardChanges: NonNullable<Change['cardChanges']> = [], textChanges: NonNullable<Change['textChanges']> = [];
   const shapeChanges: NonNullable<Change['shapeChanges']> = [], imageChanges: NonNullable<Change['imageChanges']> = [];
   const motions = scale === 1 ? [] : members.flatMap(member => {
-    if (member.kind !== 'card') return [];
     const p = member.value.item.pose;
     const nx = anchor.x + scale * (p.x - anchor.x), ny = anchor.y + scale * (p.y - anchor.y);
     const dx = nx + p.width * scale / 2 - (p.x + p.width / 2), dy = ny + p.height * scale / 2 - (p.y + p.height / 2);
     return dx === 0 && dy === 0 ? [] : [{ itemId: member.value.item.id, dx, dy }];
   });
-  const followed = followCardMotions(db, projectId, commandId, motions, new Map(), command.followers, command.expectedFollowers);
+  const moved = new Map(members.map(member => [member.value.item.id,{dx:0,dy:0}]));
+  const followed = followCardMotions(db, projectId, commandId, motions, moved, command.followers, command.expectedFollowers,true);
   for (const member of members) {
     const { item } = member.value, p = item.pose, e = expected.items[item.id]!;
     const pose = { x: scale === 1 ? p.x : anchor.x + scale * (p.x - anchor.x), y: scale === 1 ? p.y : anchor.y + scale * (p.y - anchor.y), width: p.width * scale, height: p.height * scale };
@@ -80,23 +81,20 @@ export function rotateGroup(db: Database.Database, command: Extract<GroupGeometr
   requireThat(Object.keys(command.expected.items).length === members.length && members.every(m => command.expected.items[m.value.item.id]?.kind === m.kind),
     'EXPECTED_DOMAINS', '须校验全部旋转成员的对应版本', 400);
   requireThat(members.every(m => m.kind === 'image'), 'UNSUPPORTED_GEOMETRY', '仅全为图片的选择支持整体旋转', 400);
-  const left = Math.min(...members.map(m => m.value.item.pose.x)), top = Math.min(...members.map(m => m.value.item.pose.y));
-  const right = Math.max(...members.map(m => m.value.item.pose.x + m.value.item.pose.width));
-  const bottom = Math.max(...members.map(m => m.value.item.pose.y + m.value.item.pose.height));
-  const center = { x: (left + right) / 2, y: (top + bottom) / 2 }, clockwise = command.payload.direction === 'right';
+  const poses = groupQuarterTurn(members.map(member=>member.value.item),command.payload.direction);
+  const motions = members.map(({value:{item}})=>centerMotion(item.id,item.pose,poses.get(item.id)!));
+  const followed = followCardMotions(db,command.projectId,command.commandId,motions,new Map(motions.map(m=>[m.itemId,m])),command.followers,command.expectedFollowers,true);
   const imageChanges: NonNullable<Change['imageChanges']> = [];
   for (const member of members) {
     if (member.kind !== 'image') continue;
     const value = member.value, expected = command.expected.items[value.item.id]!;
     requireThat(expected.kind === 'image' && expected.image === value.versionId && expected.pose === value.item.versionId,
       'VERSION_CONFLICT', '图片或布局已更新，请重新读取', 409);
-    const p = value.item.pose, dx = p.x + p.width / 2 - center.x, dy = p.y + p.height / 2 - center.y;
-    const pose = { x: center.x + (clockwise ? -dy : dy) - p.height / 2,
-      y: center.y + (clockwise ? dx : -dx) - p.width / 2, width: p.height, height: p.width,
-      rotation: ((p.rotation + (clockwise ? 90 : 270)) % 360) as typeof p.rotation };
+    const rotation = ((value.item.pose.rotation + (command.payload.direction === 'right' ? 90 : 270)) % 360) as typeof value.item.pose.rotation;
+    const pose = {...poses.get(value.item.id)!,rotation};
     requireThat(Object.values(pose).every(Number.isFinite), 'INVALID_GEOMETRY', '旋转后的范围超出可表示尺寸', 400);
     const change = writeImagePose(db, command.projectId, value, pose);
     if (change) imageChanges.push(change);
   }
-  return { imageChanges, changedIds: imageChanges.map(c => c.after!.item.id) };
+  return { ...followed, imageChanges:[...imageChanges,...followed.imageChanges], changedIds:[...imageChanges.map(c=>c.after!.item.id),...followed.changedIds] };
 }

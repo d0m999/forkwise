@@ -13,6 +13,7 @@ export const imageGrant = z.strictObject({
   images: z
     .array(z.strictObject({ itemId: z.string(), version: z.string(), poseVersion: z.string() }))
     .min(1),
+  annotations: z.array(z.strictObject({itemId:z.string(),targetItemId:z.string(),version:z.string(),poseVersion:z.string(),attachmentVersion:z.string()})).optional(),
   width: z.int().positive(),
   height: z.int().positive(),
   sha256: z.hash('sha256'),
@@ -38,6 +39,8 @@ export function checkImagePermission(
 
 export const imageLayout = z.strictObject({
   revision: z.int().nonnegative(),
+  lines: z.array(z.strictObject({id:z.string(),run:z.int().nonnegative(),start:z.int().nonnegative(),end:z.int().positive(),
+    x:z.number().finite(),y:z.number().finite(),width:z.number().positive(),height:z.number().positive(),fontSize:z.number().positive()})).optional(),
   bounds: z.array(
     z.strictObject({
       kind: z.enum(['item', 'label']),
@@ -94,8 +97,15 @@ export async function renderImageContext(
   raisedCards: ReadonlySet<string> = new Set(),
   layout?: ImageLayout,
 ) {
-  const images = (state.images ?? [])
-    .filter((row) => ids.has(row.item.id))
+  const allImages = state.images ?? [];
+  const placements = new Set(allImages.map(row => row.item.id));
+  const parents = new Map((state.attachments ?? []).flatMap(row =>
+    row.target && placements.has(row.target.itemId) ? [[row.id, row.target.itemId] as const] : []));
+  const whole = new Set([...ids].filter(id => placements.has(id) && !parents.has(id)));
+  const base = new Set([...whole, ...[...ids].flatMap(id => parents.has(id) ? [parents.get(id)!] : [])]);
+  const marks = new Set([...parents].filter(([id,parent]) => whole.has(parent) || ids.has(id)).map(([id]) => id));
+  const images = allImages
+    .filter((row) => base.has(row.item.id))
     .sort((a, b) => a.item.createdOrder - b.item.createdOrder);
   if (!images.length) return;
   requireThat(
@@ -136,26 +146,64 @@ export async function renderImageContext(
         Number(b.kind === 'card' && raisedCards.has(b.item.id)) ||
       (a.item.createdOrder ?? 0) - (b.item.createdOrder ?? 0),
   );
-  const first = layers.findIndex((row) => ids.has(row.item.id));
-  const drawn: typeof images = [];
+  const first = layers.findIndex(row => base.has(row.item.id) || marks.has(row.item.id));
+  const annotations: NonNullable<ImageGrant['annotations']> = [];
+  for (const row of layers) {
+    if (!marks.has(row.item.id) || row.kind === 'card') continue;
+    const link = state.attachments!.find(a => a.id === row.item.id)!;
+    annotations.push({itemId:row.item.id,targetItemId:parents.get(row.item.id)!,version:row.versionId,
+      poseVersion:row.item.versionId,attachmentVersion:link.versionId});
+  }
+  const drawn = new Set<(typeof images)[number]>();
   for (const row of layers.slice(first)) {
     const { x, y, width: w, height: h } = row.item.pose;
     if (x >= right || y >= bottom || x + w <= left || y + h <= top) continue;
-    const selected = row.kind === 'image' && ids.has(row.item.id);
+    const marked = marks.has(row.item.id);
+    const parent = parents.get(row.item.id);
+    if (parent && base.has(parent) && !marked && !base.has(row.item.id)) continue;
+    const selected = base.has(row.item.id) || marked;
     if (
       !selected &&
-      !drawn.some(
+      ![...drawn].some(
         ({ item: { pose: p } }) =>
           x < p.x + p.width && x + w > p.x && y < p.y + p.height && y + h > p.y,
       )
     )
       continue;
-    if (row.kind === 'image' && selected) drawn.push(row);
+    // A mark can precede its translucent base in paint order. Once it has
+    // contributed pixels, intervening masks must cover those pixels as well.
+    if (row.kind === 'image' && base.has(row.item.id)) drawn.add(row);
+    if (marked) drawn.add(images.find(image => image.item.id === parent)!);
     ctx.save();
+    if (marked && !base.has(row.item.id)) {
+      const p = images.find(image => image.item.id === parent)!.item.pose;
+      ctx.beginPath();
+      ctx.rect(p.x,p.y,p.width,p.height);
+      ctx.clip();
+    }
     ctx.translate(x, y);
     // Anonymous silhouettes only cover pixels already contributed by a selected image.
     ctx.globalCompositeOperation = selected ? 'source-over' : 'source-atop';
     ctx.fillStyle = ctx.strokeStyle = '#a3a3a3';
+    function drawText(runs: readonly {text:string; bold?:boolean | undefined; color?:string | undefined}[]) {
+      const lines = layout?.lines?.filter(line => line.id === row.item.id);
+      requireThat(lines?.length,'CANVAS_IMAGE_MASK_UNAVAILABLE','无法读取所选批注的文字排版，请在画布打开时重试。',422);
+      for (const line of lines) {
+        const run = runs[line.run];
+        if (!run) continue;
+        const text = run.text.slice(line.start,line.end);
+        ctx.font = (run.bold ? 'bold ' : '') + (row.kind === 'text' ? row.content.fontSize : line.fontSize) + 'px "Helvetica Neue", "PingFang SC", sans-serif';
+        ctx.fillStyle = run.color ?? '#252933';
+        ctx.textBaseline = 'middle';
+        const measured = ctx.measureText(text).width;
+        if (!measured) continue;
+        ctx.save();
+        ctx.translate(line.x-x,line.y-y+line.height/2);
+        ctx.scale(line.width/measured,1);
+        ctx.fillText(text,0,0);
+        ctx.restore();
+      }
+    }
     if (row.kind === 'image') {
       const source = asset(row.content.assetId);
       const bytes = Buffer.from(source.base64, 'base64');
@@ -264,7 +312,22 @@ export async function renderImageContext(
         }
       }
     } else if (row.kind === 'stroke') {
-      if (row.content.opacity > 0) {
+      if (marked) {
+        const {path,color,width,opacity} = row.content;
+        ctx.globalAlpha = opacity;
+        ctx.strokeStyle = ctx.fillStyle = color;
+        ctx.lineWidth = width;
+        ctx.lineCap = ctx.lineJoin = 'round';
+        ctx.beginPath();
+        if (path.length === 1) {
+          ctx.arc(path[0]!.x,path[0]!.y,width/2,0,2*Math.PI);
+          ctx.fill();
+        } else {
+          ctx.moveTo(path[0]!.x,path[0]!.y);
+          for (const point of path.slice(1)) ctx.lineTo(point.x,point.y);
+          ctx.stroke();
+        }
+      } else if (row.content.opacity > 0) {
         const r = row.content.width / 2;
         let x0 = Infinity,
           y0 = Infinity,
@@ -287,7 +350,8 @@ export async function renderImageContext(
           '无法读取画布文字的排版位置，请在画布打开时重试。',
           422,
         );
-        ctx.fillRect(rect.x - x, rect.y - y, rect.width, rect.height);
+        if (marked) drawText(row.content.runs);
+        else ctx.fillRect(rect.x - x, rect.y - y, rect.width, rect.height);
       }
     } else {
       ctx.beginPath();
@@ -309,6 +373,10 @@ export async function renderImageContext(
       if (row.kind === 'card') ctx.fill();
       else {
         const polygon = shape === 'diamond' || shape === 'triangle';
+        if (marked) {
+          ctx.strokeStyle = row.content.stroke ?? '#cbd5e1';
+          if (row.content.fill) ctx.fillStyle = row.content.fill;
+        }
         if (row.content.fill) ctx.fill();
         // CSS borders sit inside the box. The polygon SVG is clipped to its container.
         ctx.save();
@@ -316,7 +384,7 @@ export async function renderImageContext(
         ctx.lineWidth = (row.content.strokeWidth ?? 1) * (polygon ? 1 : 2);
         ctx.stroke();
         ctx.restore();
-        if (row.content.shortText.trim() && (!row.content.fill || polygon || shape === 'ellipse')) {
+        if (row.content.shortText.trim() && (marked || !row.content.fill || polygon || shape === 'ellipse')) {
           const rect = bounds.get('item:' + row.item.id);
           requireThat(
             rect,
@@ -331,7 +399,8 @@ export async function renderImageContext(
             ctx.rect(0, 0, w, h);
           }
           ctx.clip();
-          ctx.fillRect(rect.x - x, rect.y - y, rect.width, rect.height);
+          if (marked) drawText([{text:row.content.shortText}]);
+          else ctx.fillRect(rect.x - x, rect.y - y, rect.width, rect.height);
         }
       }
     }
@@ -385,10 +454,13 @@ export async function renderImageContext(
       version: i.versionId,
       poseVersion: i.item.versionId,
     })),
+    ...(annotations.length ? {annotations} : {}),
     width,
     height,
     sha256: digest(bytes),
     pixelSha256: digest(new Uint8Array(ctx.getImageData(0, 0, width, height).data.buffer)),
   };
-  return { grant, url: 'data:image/png;base64,' + bytes.toString('base64') };
+  const sources = images.map(({item,versionId}) => ({projectId:state.project.id,itemId:item.id,version:versionId,
+    title:'图片 '+item.createdOrder, bounds:{x:(item.pose.x-left)*scale,y:(item.pose.y-top)*scale,width:item.pose.width*scale,height:item.pose.height*scale}}));
+  return { grant, sources, url: 'data:image/png;base64,' + bytes.toString('base64') };
 }

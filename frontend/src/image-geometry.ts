@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { followerFields } from './attachment-follow';
+import { centerMotion, croppedPose } from '../../backend/src/mapping/image-placement';
 import type { CanvasImage } from '../../backend/src/mapping/image-contracts';
 import type { Command, ProjectState } from './api';
 import { captureMemberDeletion } from './canvas-group-commands';
@@ -46,7 +48,16 @@ export function useImageGeometry(authority: () => ProjectState | null, commit: (
     catch { setError('无法读取图片已保存状态，本次调整仍保留，请重新读取'); }
     finally { running.current = false; }
   }
-  function send(command: Command) { request.current = command; setPending(true); void retry(); }
+  function send(command: Command) {
+    if (command.type === 'image.transform' || command.type === 'image.crop') {
+      const state = authority();
+      const image = state?.images?.find(row=>row.id === command.payload.id);
+      if (!image || !state || state.project.id !== command.projectId) return;
+      const next = command.type === 'image.transform' ? command.payload.pose : croppedPose(image,command.payload.crop);
+      Object.assign(command,followerFields(state,[centerMotion(image.item.id,image.item.pose,next)],new Set()));
+    }
+    request.current = command; setPending(true); void retry();
+  }
   function cancel() { gesture.current = null; setDragging(false); if (!request.current) { setPoses({}); setCropping(null); } }
   useEffect(() => { cancel(); }, [authority()?.project.id]);
   function start(value: CanvasImage) {

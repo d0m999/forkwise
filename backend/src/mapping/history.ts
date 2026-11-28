@@ -192,6 +192,7 @@ export function recordAction(
     const value = change.imageChange.after ?? change.imageChange.before!;
     stack.undo.push({ session, lastRevision: change.revision, id: command.commandId, label: command.type,
       target: { id: value.id, title: '图片' }, actor: change.actor, before: null, after: null,
+      textChanges: change.textChanges, shapeChanges:change.shapeChanges, imageChanges:change.imageChanges, strokeChanges:change.strokeChanges,
       imageChange: change.imageChange, ...(change.connectorChanges?.length ? { connectorChanges: change.connectorChanges } : {}), ...(change.attachmentChanges?.length ? { attachmentChanges: change.attachmentChanges } : {}), changedIds: change.changedIds });
     return finishAction();
   }
@@ -404,7 +405,11 @@ function restoreHistoryAction(
   if (action.imageChange) {
     const imageChange = restoreImage(db, project.id, action.imageChange, type);
     const connectorChanges = action.connectorChanges?.map(change => restoreConnector(db, project.id, change, type));
-    return { before: null, after: null, imageChange, ...(connectorChanges?.length ? { connectorChanges } : {}), changedIds: action.changedIds,
+    return { before: null, after: null, imageChange,
+      textChanges:action.textChanges?.map(change=>restoreText(db,project.id,change,type)),
+      shapeChanges:action.shapeChanges?.map(change=>restoreShape(db,project.id,change,type)),
+      imageChanges:action.imageChanges?.map(change=>restoreImage(db,project.id,change,type)),
+      strokeChanges:action.strokeChanges?.map(change=>restoreStroke(db,project.id,change,type)), ...(connectorChanges?.length ? { connectorChanges } : {}), changedIds: action.changedIds,
       deletedIds: imageChange.after ? [] : action.changedIds };
   }
   if (action.strokeChange) {

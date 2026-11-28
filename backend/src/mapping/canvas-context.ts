@@ -16,10 +16,15 @@ export type CanvasChip = z.infer<typeof canvasChip>;
 export type CanvasSelectionSnapshot = CanvasTarget & {title:string} & {version:string; members:SelectionMember[];hasImages?:true};
 
 export function readImageChips(db: Database.Database, projectId: string, ids: string[]) {
-  const rows = db.prepare(`SELECT value ->> '$.item.id' AS id, value ->> '$.item.createdOrder' AS ordering
-    FROM mapping_images WHERE project_id=? AND value ->> '$.item.id' IN (SELECT value FROM json_each(?)) ORDER BY rowid`)
-    .all(projectId,JSON.stringify(ids)) as {id:string;ordering:number}[];
-  return rows.map(row=>({kind:'image' as const,id:row.id,title:'图片 '+row.ordering}));
+  const rows = db.prepare(`WITH requested(id) AS (SELECT DISTINCT value FROM json_each(?)),
+    images(id, ordering) AS (SELECT value ->> '$.item.id', value ->> '$.item.createdOrder' FROM mapping_images WHERE project_id=?)
+    SELECT requested.id, image.ordering, parent.id AS parent
+    FROM requested LEFT JOIN images image ON image.id=requested.id
+    LEFT JOIN mapping_attachments link ON link.project_id=? AND link.item_id=requested.id
+    LEFT JOIN images parent ON parent.id=link.value ->> '$.target.itemId'
+    WHERE image.id IS NOT NULL OR parent.id IS NOT NULL`)
+    .all(JSON.stringify(ids),projectId,projectId) as {id:string;ordering:number | null;parent:string | null}[];
+  return rows.map(row=>({kind:'image' as const,id:row.id,title:row.parent ? '图片批注' : '图片 '+row.ordering}));
 }
 export function readCanvasSelection(db:Database.Database,projectId:string,target:CanvasTarget,includeMembers:boolean):CanvasSelectionSnapshot | null {
   const {kind,id} = target;

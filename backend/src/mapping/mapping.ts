@@ -1,3 +1,4 @@
+import { centerMotion } from './image-placement.js';
 import { initialChatLayout, type ChatLayout, type ChatLayoutPatch } from './chat-layout.js';
 import { bindProjectDirectory, inspectProjectDirectory, setProjectDirectory, type ProjectDirectory } from './project-directory.js';
 import { resizeFrame } from './frame-resize.js';
@@ -585,6 +586,14 @@ export class Mapping {
           if (incident.length) connectorChanges = incident;
           const image = imageChange.after ?? imageChange.before!;
           after = null; changedIds = [...new Set([...(imageChange.before?.versionId !== imageChange.after?.versionId ? [image.id] : []), ...(imageChange.before?.item.versionId !== imageChange.after?.item.versionId ? [image.item.id] : []), ...incident.map(change => change.before!.id)])]; revision = project.revision + 1;
+          if ((command.type === 'image.transform' || command.type === 'image.crop') && imageChange.before && imageChange.after) {
+            const motion = centerMotion(image.item.id,imageChange.before.item.pose,imageChange.after.item.pose);
+            const followed = followCardMotions(this.db,project.id,command.commandId,[motion],new Map(),command.followers,command.expectedFollowers);
+            if (followed.changedIds.length) {
+              ({textChanges,shapeChanges,imageChanges,strokeChanges} = followed);
+              changedIds.push(...followed.changedIds);
+            }
+          }
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
         } else if (command.type === 'stroke.create' || command.type === 'stroke.delete') {
           const project = this.project(command.projectId);
@@ -597,7 +606,7 @@ export class Mapping {
         } else if (command.type === 'group.scale' || command.type === 'group.rotate90') {
           const project = this.project(command.projectId);
           if (command.type === 'group.scale') ({ cardChanges, textChanges, shapeChanges, imageChanges, strokeChanges, changedIds } = scaleGroup(this.db, command));
-          else ({ imageChanges, changedIds } = rotateGroup(this.db, command));
+          else ({ textChanges, shapeChanges, strokeChanges, imageChanges, changedIds } = rotateGroup(this.db, command));
           if (!changedIds.length) return unchanged(project.revision);
           after = null; revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
@@ -612,9 +621,8 @@ export class Mapping {
               if (!row) continue;
               const value = JSON.parse(row.value) as { item: { pose: { x: number; y: number } } };
               const dx = target.x - value.item.pose.x, dy = target.y - value.item.pose.y;
-              if (dx === 0 && dy === 0) continue;
-              if (target.kind === 'card') motions.push({ itemId: target.itemId, dx, dy });
-              else moving.set(target.itemId, { dx, dy });
+              motions.push({ itemId: target.itemId, dx, dy });
+              if (target.kind !== 'card') moving.set(target.itemId, { dx, dy });
             }
             const followed = followCardMotions(this.db, command.projectId, command.commandId, motions, moving, command.followers, command.expectedFollowers);
             ({ cardChanges, textChanges, shapeChanges, imageChanges, strokeChanges, changedIds } = moveCanvas(this.db, command));

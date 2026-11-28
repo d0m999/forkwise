@@ -5,6 +5,7 @@ import type { Command, ProjectState } from './api';
 import type { CanvasText } from '../../backend/src/mapping/text-contracts';
 import type { GeometryMemberExpected } from '../../backend/src/mapping/group-geometry-contracts';
 import { canvasItems, selectedItemIds, type CanvasSelection } from './canvas-selection';
+import { groupQuarterTurn, centerMotion } from '../../backend/src/mapping/image-placement';
 import { followerFields } from './attachment-follow';
 import { captureGroupCards } from './group-card-measure';
 
@@ -69,7 +70,11 @@ export function useGroupGeometry(options: Options) {
     try {
       const captured = await capture(); if (!captured) return;
       captured.own.submitted = true; latest.current.lock(false);
+      const items = captured.targets.map(row=>row.item);
+      const poses = groupQuarterTurn(items,direction);
+      const motions = items.map(item=>centerMotion(item.id,item.pose,poses.get(item.id)!));
       await latest.current.execute({ commandId: crypto.randomUUID(), projectId: captured.own.projectId, type: 'group.rotate90',
+        ...followerFields(captured.snapshot,motions,new Set(items.map(item=>item.id))),
         expected: captured.expected, payload: { ...captured.payload, direction } },
       () => { if (session.current === captured.own) clear(); }, () => session.current === captured.own);
     } catch (failure) { clear(); latest.current.fail(failure); }
@@ -155,7 +160,7 @@ export function useGroupGeometry(options: Options) {
         cards?.dispose(); captured.own.submitted = true; latest.current.lock(false);
         const own = captured.own;
         const motions = captured.targets.flatMap(value => {
-          if (!('body' in value)) return [];
+          if (!('body' in value) && value.kind !== 'image') return [];
           const p = value.item.pose;
           const nx = anchor.x + solved.scale * (p.x - anchor.x), ny = anchor.y + solved.scale * (p.y - anchor.y);
           const dx = nx + p.width * solved.scale / 2 - (p.x + p.width / 2);
@@ -163,7 +168,7 @@ export function useGroupGeometry(options: Options) {
           return dx === 0 && dy === 0 ? [] : [{ itemId: value.item.id, dx, dy }];
         });
         await latest.current.execute({ commandId: crypto.randomUUID(), projectId: own.projectId, type: 'group.scale', expected: captured.expected,
-          ...followerFields(captured.snapshot, motions, new Set()),
+          ...followerFields(captured.snapshot, motions, new Set(captured.targets.map(row=>row.item.id))),
           payload: { ...captured.payload, anchorCorner, scale: solved.scale, measurements: { cards: solved.cards, texts } } },
         () => { if (session.current === own) clear(); }, () => session.current === own);
       } catch (failure) { if (!cancelled && session.current === captured.own) { clear(); latest.current.fail(failure); } }

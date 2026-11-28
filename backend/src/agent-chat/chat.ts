@@ -1370,7 +1370,7 @@ export class AgentChat {
       {pending:pendingObjects,pinned:pinnedObjects,allow:sample=>this.host?.allowSyntheticSelection?.(sample) === true});
     if (image) {
       context.setImage(image,this.host?.allowSyntheticImage);
-      const temporaryImages = pending.filter(t=>t.kind === 'image' && image.grant.images.some(i=>i.itemId === t.id));
+      const temporaryImages = pending.filter(t=>t.kind === 'image' && (image.grant.images.some(i=>i.itemId === t.id) || image.grant.annotations?.some(i=>i.itemId === t.id)));
       if (temporaryImages.length) context.record.attachedObjects = [...(context.record.attachedObjects ?? []),...temporaryImages];
     }
     return context;

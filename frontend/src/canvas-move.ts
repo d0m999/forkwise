@@ -106,7 +106,7 @@ export function useCanvasMove(
     const current = gesture.current;
     if (!current) return ended.current.size > 0;
     const dx = point.x - current.anchor.item.pose.x, dy = point.y - current.anchor.item.pose.y;
-    const motions = current.targets.flatMap(value => value.kind === 'card' && (dx !== 0 || dy !== 0) ? [{ itemId: value.item.id, dx, dy }] : []);
+    const motions = current.targets.flatMap(value => (dx !== 0 || dy !== 0) ? [{ itemId: value.item.id, dx, dy }] : []);
     const moving = new Set(current.targets.flatMap(value => value.kind === 'card' ? [] : [value.item.id]));
     const followed = followerFields(current.snapshot, motions, moving);
     ended.current = new Set(current.targets.map(value => value.item.id));

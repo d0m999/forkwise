@@ -1446,3 +1446,15 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
 .frame-resize-handle[data-corner=ne], .frame-resize-handle[data-corner=sw] { cursor: nesw-resize; }
 .frame-member-preview { position: absolute; pointer-events: none; border: 2px dashed #2563eb; box-sizing: border-box; }
 .frame-member-preview[data-releasing=true] { border-color: #c2410c; }
+
+.image-reference-highlight {
+  position: absolute;
+  z-index: 2147483647;
+  pointer-events: none;
+  box-shadow: 0 0 0 6px #ffb000, inset 0 0 0 2px #fff;
+  animation: image-reference-fade 1.4s both;
+}
+@keyframes image-reference-fade {
+  0%, 65% { opacity: 1; }
+  100% { opacity: 0; }
+}

@@ -2,14 +2,14 @@ import type { CanvasChip, CanvasTarget } from "../../backend/src/mapping/canvas-
 import type { PdfSource } from "../../backend/src/agent-chat/pdf-context";
 import { openCardAttachment } from "./card-attachments";
 import { useState } from "react";
-import type { CardChip, CardSource } from "../../backend/src/agent-chat/card-context";
+import type { CardChip, CardSource, ImageSource } from "../../backend/src/agent-chat/card-context";
 
 export type OpenChatCard = (reference: string, mode: "body" | "canvas") => Promise<void>;
 
-export function ChatCardLinks({ attached, sources, pdfSources, attachedObjects, selectionSources, projectId, onOpen }: { attachedObjects:CanvasChip[] | undefined; selectionSources:(CanvasTarget & {version:string})[] | undefined; pdfSources: PdfSource[] | undefined; projectId:string | undefined; attached?: CardChip[]; sources?: CardSource[]; onOpen: OpenChatCard }) {
+export function ChatCardLinks({ imageSources, onImage, attached, sources, pdfSources, attachedObjects, selectionSources, projectId, onOpen }: { imageSources:ImageSource[] | undefined; onImage(source:ImageSource):Promise<void>; attachedObjects:CanvasChip[] | undefined; selectionSources:(CanvasTarget & {version:string})[] | undefined; pdfSources: PdfSource[] | undefined; projectId:string | undefined; attached?: CardChip[]; sources?: CardSource[]; onOpen: OpenChatCard }) {
   const [expanded, setExpanded] = useState(false);
   const [error, setError] = useState("");
-  const rows: (CardChip | PdfSource[] | (CanvasChip & {version?:string}))[] = [...(sources ?? attached ?? []),...(attachedObjects ?? []),
+  const rows: (CardChip | ImageSource | PdfSource[] | (CanvasChip & {version?:string}))[] = [...(sources ?? attached ?? []),...(attachedObjects ?? []), ...(imageSources ?? []),
     ...(selectionSources ?? []).map(row=>({...row,title:'普通连线标签'}))];
   for (const pdf of pdfSources ?? []) {
     const group = rows.find(row=>Array.isArray(row) && row[0]?.assetId === pdf.assetId && row[0].version === pdf.version);
@@ -36,6 +36,13 @@ export function ChatCardLinks({ attached, sources, pdfSources, attachedObjects, 
             }}>第 {source.page} 页 · 字符 {source.offset+1}–{source.offset+source.length}</button>)}
           <small>原件版本 {pdf.version}</small></div>;
       }
+      if ('itemId' in row) return <div key={'image:'+row.itemId}>
+        <button type="button" aria-label={'定位'+row.title} onClick={()=>{
+          setError('');
+          void onImage(row).catch(failure=>setError((failure as Error).message));
+        }}>{row.title}</button>
+        <small>图片版本 {row.version}</small>
+      </div>;
       if ('kind' in row) return <div key={row.kind+':'+row.id}><span>{row.title}</span>
         {row.version && <small>连线版本 {row.version}</small>}</div>;
       const source = sources?.find(item => item.reference === row.reference);

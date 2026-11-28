@@ -122,6 +122,8 @@ test('选中回合暂时无法读取时撤回预览，连接恢复后自动显�
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: [conversation.model] } });
     if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [conversation], workspaceDirectory: '/synthetic' } });
+    if (route.request().method() === 'GET' && path === '/api/agent-chat/conversations/' + id + '/context')
+      return route.fulfill({json:{pendingCards:[],pinnedCards:[],pendingObjects:[],pinnedObjects:[],pinnedPdfs:[]}});
     if (!path.endsWith('/' + id)) throw new Error('意外的读取路径 ' + path);
     if (phase === 'offline') return route.fulfill({ status: 503, json: { message: '合成服务暂时离线' } });
     const running = phase === 'running';

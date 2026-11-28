@@ -12,7 +12,7 @@ const Member = z.discriminatedUnion('kind', [
 const Expected = z.object({ groups: z.record(Id, Id), containment: z.record(Id, Id.nullable()), items: z.record(Id, Member) }).strict();
 const Selection = { groupIds: z.array(Id).min(1), directItemIds: z.array(Id) };
 export const GroupGeometryCommands = z.discriminatedUnion('type', [
-  z.object({ commandId: Id, projectId: Id, type: z.literal('group.rotate90'), expected: Expected,
+  z.object({ commandId: Id, projectId: Id, ...FollowerFields, type: z.literal('group.rotate90'), expected: Expected,
     payload: z.object({ ...Selection, direction: z.enum(['left', 'right']) }).strict() }).strict(),
   z.object({ commandId: Id, projectId: Id, ...FollowerFields, type: z.literal('group.scale'), expected: Expected,
     payload: z.object({ ...Selection, anchorCorner: z.enum(['nw', 'ne', 'sw', 'se']), scale: Positive,

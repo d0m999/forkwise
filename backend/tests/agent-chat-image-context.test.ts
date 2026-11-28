@@ -323,3 +323,59 @@ it('放大水印后按实际插值边缘匿名遮挡，超过可见边缘仍显�
     expect(Array.from(ctx.getImageData(x, 16, 1, 1).data)).toEqual([163, 163, 163, 255]);
   expect(Array.from(ctx.getImageData(80, 16, 1, 1).data)).toEqual([255, 0, 0, 255]);
 });
+
+it('透明主图下面的批注仍被中间的未选卡片遮住，单批注和整图保持相同遮挡', async()=>{
+  const f=groupFixture(), reader=new CardReader(f.mapping,f.human,'p');
+  f.execute({type:'shape.create',expected:null,payload:{id:'red',content:{shapeType:'rectangle',shortText:'',fill:'#ff0000'},pose:{x:30,y:36,width:24,height:24}}});
+  const red=f.state().shapes![0]!;
+  f.card('遮挡');
+  const canvas=createCanvas(64,64);
+  f.execute({type:'asset.save',expected:null,payload:{id:'clear',name:'clear.png',mime:'image/png',base64:canvas.toBuffer('image/png').toString('base64')}});
+  f.execute({type:'image.create',expected:null,payload:{id:'plot',content:{assetId:'clear',crop:{x:0,y:0,width:1,height:1}},pose:{x:20,y:30,width:64,height:64,rotation:0}}});
+  const plot=f.state().images![0]!;
+  f.execute({type:'attachment.attach',expected:{attachment:null,containment:null,target:{itemId:plot.item.id,versionId:plot.item.versionId}},payload:{itemId:red.item.id,targetItemId:plot.item.id}});
+  for(const id of [red.item.id,plot.item.id]){
+    const result=(await reader.images(reader.imageChips([id])))!;
+    expect(result.grant.annotations?.map(row=>row.itemId)).toEqual([red.item.id]);
+    const ctx=createCanvas(64,64).getContext('2d');
+    ctx.drawImage(await loadImage(Buffer.from(result.url.split(',')[1]!,'base64')),0,0);
+    expect(Array.from(ctx.getImageData(20,16,1,1).data)).toEqual([163,163,163,255]);
+  }
+});
+
+it('整图带三个直接批注，单圈恢复兄弟处的底图，回答仅定位本轮实际引用的摆放',async()=>{
+  const {CardTurnContext,displayCardContext}=await import('../src/agent-chat/card-context.js');
+  const f=groupFixture(),reader=new CardReader(f.mapping,f.human,'p');
+  const bitmap=createCanvas(60,20),paint=bitmap.getContext('2d');
+  paint.fillStyle='#ffffff';paint.fillRect(0,0,60,20);
+  f.execute({type:'asset.save',expected:null,payload:{id:'sample',name:'sample.png',mime:'image/png',base64:bitmap.toBuffer('image/png').toString('base64')}});
+  for(const [id,x] of [['left',0],['right',70]] as const) f.execute({type:'image.create',expected:null,payload:{id,content:{assetId:'sample',crop:{x:0,y:0,width:1,height:1}},pose:{x,y:0,width:60,height:20,rotation:0}}});
+  const [left,right]=f.state().images!;
+  const marks: NonNullable<ReturnType<typeof f.state>['shapes']> = [];
+  for(const [id,x,color] of [['circle',1,'#ff0000'],['green',21,'#00ff00'],['blue',41,'#0000ff']] as const){
+    f.execute({type:'shape.create',expected:null,payload:{id,content:{shapeType:id==='circle'?'ellipse':'rectangle',stroke:color,strokeWidth:3,shortText:''},
+      pose:{x,y:2,width:16,height:16}}});
+    const mark=f.state().shapes!.find(row=>row.id===id)!;
+    f.execute({type:'attachment.attach',expected:{attachment:null,containment:null,target:{itemId:left!.item.id,versionId:left!.item.versionId}},payload:{itemId:mark.item.id,targetItemId:left!.item.id}});
+    marks.push(mark);
+  }
+  const all=(await reader.images(reader.imageChips([left!.item.id,right!.item.id])))!, single=(await reader.images(reader.imageChips([marks[0]!.item.id])))!;
+  const sample=async(result:typeof all)=>{
+    const ctx=createCanvas(result.grant.width,result.grant.height).getContext('2d');
+    ctx.drawImage(await loadImage(Buffer.from(result.url.split(',')[1]!,'base64')),0,0);
+    return [9,29,49].map(x=>Array.from(ctx.getImageData(x,3,1,1).data));
+  };
+  expect(await sample(all)).toEqual([[255,0,0,255],[0,255,0,255],[0,0,255,255]]);
+  expect(await sample(single)).toEqual([[255,0,0,255],[255,255,255,255],[255,255,255,255]]);
+  expect(single.grant.images.map(i=>i.itemId)).toEqual([left!.item.id]);
+  expect(single.grant.annotations).toEqual([{itemId:marks[0]!.item.id,targetItemId:left!.item.id,version:marks[0]!.versionId,poseVersion:marks[0]!.item.versionId,
+    attachmentVersion:f.state().attachments!.find(row=>row.id===marks[0]!.item.id)!.versionId}]);
+  const turn=new CardTurnContext(reader,'gpt-6-luna',()=>false,'哪张图',[]);
+  expect(()=>turn.setImage(single,sample=>sample.sha256===all.grant.sha256)).toThrow();
+  turn.setImage(all,sample=>sample.annotations?.length===3 && sample.pixelSha256===all.grant.pixelSha256);
+  const marker=turn.record.imageReads!.find(row=>row.itemId===right!.item.id)!.marker;
+  const answer={role:'assistant',id:'answer',text:'右图'+marker};
+  turn.confirm(answer);
+  expect(displayCardContext(answer,turn.record)).toMatchObject({text:'右图',imageSources:[{projectId:'p',itemId:right!.item.id,version:right!.versionId}]});
+  expect(displayCardContext({...answer,text:'不同回答'+marker},turn.record).imageSources).toBeUndefined();
+});

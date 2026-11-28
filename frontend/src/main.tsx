@@ -2067,7 +2067,19 @@ function Workspace() {
       if (cardDeletion.current === intent) cardDeletion.current = null;
     }
   }
+  function pickAttachmentTarget(id:string) {
+    if (!attachTarget || !state) return false;
+    const target = [...state.cards,...(state.images ?? [])].find(row => row.item.id === id);
+    if (!target) return false;
+    setAttachTarget(null);
+    void action({commandId:crypto.randomUUID(),projectId:state.project.id,type:'attachment.attach',
+      expected:{attachment:state.attachments?.find(row=>row.id === attachTarget)?.versionId ?? null,
+        target:{itemId:id,versionId:target.item.versionId},containment:state.containment?.find(row=>row.id === attachTarget)?.versionId ?? null},
+      payload:{itemId:attachTarget,targetItemId:id}});
+    return true;
+  }
   async function chooseCanvasItem(itemId: string, extend: boolean) {
+    if (pickAttachmentTarget(itemId)) return;
     if (busy || historyLock.current || historyCommand.current || composition.current || pendingAction.current) return;
     const projectId = authority.current?.project.id;
     if (!projectId) return;
@@ -2301,8 +2313,11 @@ function Workspace() {
     }
     return true;
   }
+  const [imageHighlight,setImageHighlight] = useState<{projectId:string;itemId:string;key:string} | null>(null);
+  const highlightedImage = state?.project.id === imageHighlight?.projectId
+    ? state?.images?.find(row=>row.item.id === imageHighlight?.itemId) : undefined;
   const [canvasLocation, setCanvasLocation] = useState<{
-    projectId: string; card: Card; epoch: number; generation: number;
+    projectId: string; target: {kind:'card' | 'image';itemId:string}; epoch: number; generation: number;
   } | null>(null);
   function locateCardOnCanvas(projectId: string, card: Card) {
     layout.revealMain();
@@ -2310,7 +2325,7 @@ function Workspace() {
     clearConnectorSelection();
     setSelection([card.item.id]);
     setPlacing(false); setPanTool(false); setFrameTool(false);
-    setCanvasLocation({ projectId, card, epoch: editorEpoch.current, generation: canvasSelection.generation() });
+    setCanvasLocation({ projectId, target:{kind:'card',itemId:card.item.id}, epoch: editorEpoch.current, generation: canvasSelection.generation() });
   }
   const [cardContextToolbar, setCardContextToolbar] = useState<HTMLDivElement | null>(null);
   const selectedChatCards = state && !selectedConnectors.length && !selectedFrameIds.length &&
@@ -2320,9 +2335,11 @@ function Workspace() {
   const selectedChatObject = selectedFrameId ? {kind:'frame' as const,id:selectedFrameId}
     : selectedConnector && !selectedFrameIds.length && !canvasSelection.value.targets.length ? {kind:'connector' as const,id:selectedConnector}
     : target?.kind === 'group' && !selectedConnectors.length && !selectedFrameIds.length ? target : undefined;
+  const imageIds = new Set(state?.images?.map(row=>row.item.id));
+  const imageMarks = new Map(state?.attachments?.flatMap(row=>row.target && imageIds.has(row.target.itemId) ? [[row.id,row.target.itemId] as const] : []));
   const selectedChatImages = state && !selectedConnectors.length && !selectedFrameIds.length &&
     canvasSelection.value.targets.every(target => target.kind === 'item')
-    ? (state.images ?? []).filter(row => canvasSelection.directItemIds.includes(row.item.id)).map(row => row.item.id) : [];
+    ? canvasSelection.directItemIds.filter(id=>imageIds.has(id) || imageMarks.has(id)) : [];
   const selectedPdfCard = selectedChatCards.length === 1 ? state?.cards.find(card => card.id === selectedChatCards[0] && card.attachments?.items.length) : undefined;
   async function openCardReference(reference: string, valid: () => boolean, mode?: Parameters<OpenChatCard>[1]) {
     const sourceProject = authority.current?.project.id, epoch = editorEpoch.current;
@@ -2951,7 +2968,7 @@ function Workspace() {
       !!connectorLabel.session || !!imageGeometry.cropping || texts.hasPending(),
     apply: (operation: LayerOperation) => { void applyLayer(operation); },
   } : undefined;
-  const attachmentPreview = state ? attachmentPreviewPositions(state, { pose: pose.positions, canvas: canvasMove.positions, frame: frameMove.positions, geometry: groupGeometry.poses }) : {};
+  const attachmentPreview = state ? attachmentPreviewPositions(state, { pose: pose.positions, canvas: canvasMove.positions, frame: frameMove.positions, geometry: {...imageGeometry.poses,...groupGeometry.poses} }) : {};
   const textNodes = texts.nodes.map((node) => ({
     ...node,
     data: {
@@ -3133,20 +3150,27 @@ function Workspace() {
   // its real viewport is visible, provided the user still has that selection.
   useEffect(() => {
     if (!canvasLocation || !canvasVisible) return;
-    const { projectId, card, epoch, generation } = canvasLocation;
+    const { projectId, target, epoch, generation } = canvasLocation;
     const current = () => authority.current?.project.id === projectId && editorEpoch.current === epoch &&
       canvasSelection.generation() === generation;
     const frame = requestAnimationFrame(() => {
       setCanvasLocation(null);
       const view = document.querySelector<HTMLElement>(".canvas .react-flow");
       if (!view || !current()) return;
-      const pose = card.item.pose, zoom = flow.getZoom();
+      const rows = target.kind === 'image' ? authority.current?.images : authority.current?.cards;
+      const pose = rows?.find(row=>row.item.id === target.itemId)?.item.pose, zoom = flow.getZoom();
+      if (!pose) return;
       void flow.setViewport({
         x: view.clientWidth / 2 - (pose.x + pose.width / 2) * zoom,
         y: view.clientHeight / 2 - (pose.y + pose.height / 2) * zoom,
         zoom,
       }, { duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180 });
-      view.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(card.item.id)}"] article`)?.focus({ preventScroll: true });
+      const node = view.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(target.itemId)}"]`);
+      if (target.kind === 'image') {
+        const object = node?.querySelector<HTMLElement>('.canvas-image-object');
+        object?.focus({preventScroll:true});
+        setImageHighlight({projectId,itemId:target.itemId,key:crypto.randomUUID()});
+      } else node?.querySelector<HTMLElement>('article')?.focus({preventScroll:true});
     });
     return () => cancelAnimationFrame(frame);
   }, [canvasLocation, canvasVisible]);
@@ -3328,14 +3352,24 @@ function Workspace() {
         pdfCard: selectedPdfCard?.attachments && {id:selectedPdfCard.id,version:selectedPdfCard.attachments.versionId},
         captureImages: targets => {
           if (!state || !targets.some(target=>target.kind === 'image' || target.kind === 'group')) return;
-          const images = new Set((state.images ?? []).map(image=>image.item.id));
-          const visual = targets.some(target=>target.kind === 'image' ? images.has(target.id) : target.kind === 'group' &&
-            state.groups?.find(group=>group.id === target.id)?.memberItemIds.some(id=>images.has(id)));
-          if (!visual) return;
+          const ids = new Set(targets.flatMap(target=>target.kind === 'image' ? [target.id] :
+            target.kind === 'group' ? state.groups?.find(group=>group.id === target.id)?.memberItemIds ?? [] : []));
+          if (![...ids].some(id=>imageIds.has(id) || imageMarks.has(id))) return;
           if (exportBlocked || !exportCaptureIntact(state.snapshot)) throw new Error('画布有尚未保存的更改，请在保存或取消后发送图片。');
-          return chatImageLayout(state.project.revision);
+          return chatImageLayout(state.project.revision,new Set([...imageMarks].filter(([id,parent])=>ids.has(id) || ids.has(parent) && !imageMarks.has(parent)).map(([id])=>id)));
         },
         raisedCards:raiseSelectedCards ? selection : [], images:selectedChatImages, object:selectedChatObject, selected: selectedChatCards, reveal: () => { if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane(); },
+        openImage: async source => {
+          const epoch = editorEpoch.current;
+          if (source.projectId !== authority.current?.project.id || composition.current || historyLock.current || pendingAction.current ||
+            !(await flush())) throw new Error('暂时无法定位引用的图片');
+          await refresh(source.projectId);
+          if (authority.current?.project.id !== source.projectId || editorEpoch.current !== epoch ||
+            !authority.current.images?.some(row=>row.item.id === source.itemId)) throw new Error('这张图片已删除或不在当前项目');
+          layout.revealMain();
+          setMainView("canvas");
+          setCanvasLocation({projectId:source.projectId,target:{kind:'image',itemId:source.itemId},epoch,generation:canvasSelection.generation()});
+        },
         openCard: (reference, mode) => {
           const projectId = state?.project.id;
           return openCardReference(reference, () => !!projectId && authority.current?.project.id === projectId, mode);
@@ -3559,17 +3593,7 @@ function Workspace() {
             }}
             nodes={orderCanvas([...nodes, ...textNodes, ...imageNodes(state.images ?? [], state.project.id, selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || composition.current || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode || !!shapeText.session || texts.geometryBlocked, imageGeometry, (value, dx, dy) => { if (canvasMove.start(value.item.id)) canvasMove.finish({ x: value.item.pose.x + dx, y: value.item.pose.y + dy }); }, singleItemId, memberAction, layerProps), ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, layerProps), ...strokeNodes(state.strokes ?? [], selection, (id, extend) => void chooseStrokeItem(id, extend), value => void removeStroke(value), busy || historyBlocked || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode, singleItemId, memberAction, itemId => !!state.groups?.some(group => group.memberItemIds.includes(itemId)) || (flowSelection.includes(itemId) && flowSelection.length > 1))].map(node => groupGeometry.project({ ...node, selected: exportVisual ? false : flowSelection.includes(node.id), position: frameMove.positions[node.id] ?? canvasMove.positions[node.id] ?? shapeMove.positions[node.id] ?? attachmentPreview[node.id] ?? node.position, draggable: node.draggable !== false && !groupGeometry.active && !strokeDraw.mode && !busy && !historyBlocked && !panTool && !placing && !shapePreset && !texts.placing && !texts.geometryBlocked && !shapeText.session && !connectorLabel.session && !shapeMove.pending })), state, selection, { temporaryRaise: raiseSelectedCards })}
             onNodeClick={(event, node) => {
-              if (attachTarget && state.cards.some(card => card.item.id === node.id)) {
-                const card = state.cards.find(value => value.item.id === node.id)!;
-                const itemId = attachTarget;
-                setAttachTarget(null);
-                void action({ commandId: crypto.randomUUID(), projectId: state.project.id, type: 'attachment.attach',
-                  expected: { attachment: state.attachments?.find(row => row.id === itemId)?.versionId ?? null,
-                    target: { itemId: card.item.id, versionId: card.item.versionId },
-                    containment: state.containment?.find(row => row.id === itemId)?.versionId ?? null },
-                  payload: { itemId, targetItemId: card.item.id } });
-                return;
-              }
+              if (pickAttachmentTarget(node.id)) return;
               awaitBodySelection.current = false;
               clearConnectorSelection(event.shiftKey);
               canvasSelection.choose(node.id, event.shiftKey);
@@ -3660,6 +3684,11 @@ function Workspace() {
             <Background gap={24} color="var(--canvas-grid-color)" />
             <Controls showInteractive={false} />
             <ViewportPortal>
+              {!exportVisual && highlightedImage && imageHighlight && <div key={imageHighlight.key} aria-hidden="true"
+                className="image-reference-highlight" data-image-item={highlightedImage.item.id}
+                onAnimationEnd={()=>setImageHighlight(current=>current?.key === imageHighlight.key ? null : current)}
+                style={{left:highlightedImage.item.pose.x,top:highlightedImage.item.pose.y,
+                  width:highlightedImage.item.pose.width,height:highlightedImage.item.pose.height}} />}
               <CanvasFrames drawMemberIds={frameDrawMemberIds} dropCandidateId={frameDropCandidate} key={`${state.project.id}:${frameEditorEpoch}`} state={state} preview={framePreview} selectedId={exportVisual ? null : selectedFrameId} selectedIds={exportVisual ? [] : selectedFrameIds} choose={chooseFrame}
                 focusId={frameEditorFocus.current?.projectId === state.project.id ? frameEditorFocus.current.id : null}
                 onFocusRestored={id => { if (frameEditorFocus.current?.projectId === state.project.id && frameEditorFocus.current.id === id) frameEditorFocus.current = null; }}
@@ -4115,7 +4144,7 @@ function Workspace() {
           state.attachments?.some(row => row.id === singleItemId) ? (
             <button onClick={() => {
               const row = state.attachments!.find(value => value.id === singleItemId)!;
-              const card = state.cards.find(value => value.item.id === row.target?.itemId);
+              const card = [...state.cards,...(state.images ?? [])].find(value => value.item.id === row.target?.itemId);
               if (!row.target || !card) return;
               void action({ commandId: crypto.randomUUID(), projectId: state.project.id, type: 'attachment.detach',
                 expected: { attachment: row.versionId, target: { itemId: row.target.itemId, versionId: card.item.versionId } },
@@ -4129,10 +4158,10 @@ function Workspace() {
               }
               setError('');
               setAttachTarget(singleItemId);
-            }}>附着到卡片</button>
+            }}>{state.images?.length ? '附着到卡片或图片' : '附着到卡片'}</button>
           )
         )}
-        {attachTarget && <span>点击要附着的卡片</span>}
+        {attachTarget && <span>{state?.images?.length ? '点击要附着的卡片或图片' : '点击要附着的卡片'}</span>}
         {(error || pose.error) && (
           <>
             <span role="alert">

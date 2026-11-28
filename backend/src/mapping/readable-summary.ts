@@ -116,8 +116,7 @@ export function readableMarkdown(state: ProjectState, exportedAt: string): strin
   if (state.attachments?.some((row) => row.target)) {
     lines.push('## 随动批注', '');
     for (const attachment of state.attachments.filter((row) => row.target)) {
-      const target = state.cards.find((card) => card.item.id === attachment.target!.itemId);
-      lines.push(`- ${itemLabel(state, attachment.id)} → ${target ? cardTitle(target) : `未知卡片（${attachment.target!.itemId}）`}`);
+      lines.push(`- ${itemLabel(state, attachment.id)} → ${itemLabel(state, attachment.target!.itemId)}`);
     }
     lines.push('');
   }

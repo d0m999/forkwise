@@ -526,10 +526,11 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
   });
 
   const itemIds = new Set<string>();
+  const itemKinds = new Map<string,string>();
   for (const name of ['cards', 'texts', 'shapes', 'strokes', 'images'] as const) {
     for (const value of list(map, name)) {
       const item = isRecord(value) ? value.item : undefined;
-      if (isRecord(item) && typeof item.id === 'string') itemIds.add(item.id);
+      if (isRecord(item) && typeof item.id === 'string') { itemIds.add(item.id); itemKinds.set(item.id,name); }
     }
   }
   const frameIds = new Set(list(map, 'frames').flatMap((frame) => (isRecord(frame) && typeof frame.id === 'string' ? [frame.id] : [])));
@@ -636,13 +637,31 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
       id = parentOf.get(id);
     }
   }
-  list(map, 'attachments').forEach((attachment, index) => {
-    if (!isRecord(attachment)) return;
-    if (typeof attachment.id === 'string' && !itemIds.has(attachment.id)) fail(failures, 'REFERENCE', `mapping.attachments[${index}].id`, 'known item', attachment.id);
-    const target = isRecord(attachment.target) ? attachment.target : undefined;
-    if (target && typeof target.itemId === 'string' && !itemIds.has(target.itemId))
-      fail(failures, 'REFERENCE', `mapping.attachments[${index}].target.itemId`, 'known item', target.itemId);
+  const attachmentParents = new Map<string,string>();
+  const contained = new Set(list(map,'containment').flatMap(row=>isRecord(row) && row.parent ? [row.id] : []));
+  list(map, 'attachments').forEach((row,index) => {
+    if (!isRecord(row) || typeof row.id !== 'string' || !isRecord(row.target) || typeof row.target.itemId !== 'string') return;
+    const id = row.id, target = row.target.itemId, path = `mapping.attachments[${index}]`;
+    if (!itemIds.has(id) || itemKinds.get(id) === 'cards' || contained.has(id))
+      fail(failures,'REFERENCE',path+'.id','uncontained annotation',id);
+    if (itemKinds.get(target) !== 'cards' && itemKinds.get(target) !== 'images')
+      fail(failures,'REFERENCE',path+'.target.itemId','card or image placement',target);
+    attachmentParents.set(id,target);
   });
+  const visitedAttachments = new Set<string>();
+  for (const id of attachmentParents.keys()) {
+    const chain = new Set<string>();
+    let next: string | undefined = id;
+    while (next !== undefined && !visitedAttachments.has(next)) {
+      if (chain.has(next)) {
+        fail(failures,'ATTACHMENT_CYCLE','mapping.attachments','acyclic attachment chain',next);
+        break;
+      }
+      chain.add(next);
+      next = attachmentParents.get(next);
+    }
+    for (const item of chain) visitedAttachments.add(item);
+  }
   const membership = isRecord(map.membership) ? map.membership : {};
   for (const name of ['frames', 'groups'] as const) {
     const set = Array.isArray(membership[name]) ? membership[name] as unknown[] : [];
