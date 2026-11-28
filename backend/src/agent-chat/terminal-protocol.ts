@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { DomainError, requireThat } from '../domain/errors.js';
-import { codexChatModel, findChatModel, reasoningEffort } from './codex.js';
+import { codexChatModel, type ChatModel, findChatModel, reasoningEffort } from './codex.js';
 
 type Notify = (method: string, params: unknown) => void;
 const permissionOptions = z.object({
@@ -76,11 +76,10 @@ function paramsObject(params: unknown) {
   return parsed.data;
 }
 
-function requireLuna(model: unknown) {
-  requireThat(model == null || model === codexChatModel, 'CODEX_MODEL_MISMATCH', '此终端仅支持 gpt-6-luna。', 400);
-}
-
-export function terminalProtocol(threadId: string, api: TerminalApi) {
+export function terminalProtocol(threadId: string, api: TerminalApi, expected: ChatModel = codexChatModel) {
+  const requireModel = (model: unknown) => {
+    requireThat(model == null || model === expected, 'CODEX_MODEL_MISMATCH', `此终端仅支持 ${expected}。`, 400);
+  };
   let resumed = false;
   const requireThread = (value: unknown) => {
     requireThat(value === threadId, 'CODEX_TERMINAL_THREAD', '此终端仅可访问绑定的原生会话。', 403);
@@ -109,9 +108,9 @@ export function terminalProtocol(threadId: string, api: TerminalApi) {
       }
       case 'model/list': {
         paramsObject(rawParams);
-        const model = await findChatModel(params => api.query(method, params));
+        const model = await findChatModel(params => api.query(method, params), expected);
         return model ? { data: [{
-            id: codexChatModel, model: codexChatModel, displayName: model.displayName ?? codexChatModel, description: model.description ?? '', hidden: false,
+            id: expected, model: expected, displayName: model.displayName ?? expected, description: model.description ?? '', hidden: false,
             inputModalities: ['text'], supportedReasoningEfforts: model.supportedReasoningEfforts,
             defaultReasoningEffort: model.defaultReasoningEffort, isDefault: true, supportsPersonality: false,
             upgrade: null, upgradeInfo: null, availabilityNux: null, modelSpecialty: null, multiAgentVersion: null,
@@ -120,7 +119,7 @@ export function terminalProtocol(threadId: string, api: TerminalApi) {
       }
       case 'config/read':
         // Advertise the handoff's model. Never read or expose local config layers.
-        return fixedResult({ config: { model: codexChatModel }, origins: {}, layers: null });
+        return fixedResult({ config: { model: expected }, origins: {}, layers: null });
       case 'configRequirements/read': return fixedResult({ requirements: null });
       case 'collaborationMode/list': return fixedResult({ data: [] });
       case 'experimentalFeature/list': return fixedResult({ data: [], nextCursor: null });
@@ -147,7 +146,7 @@ export function terminalProtocol(threadId: string, api: TerminalApi) {
       case 'thread/resume': {
         const params = paramsObject(rawParams);
         requireThread(params.threadId);
-        requireLuna(params.model);
+        requireModel(params.model);
         if (Object.entries(params).some(([key, value]) => !resumeMetadata.has(key) && !empty(value))) invalidParams();
         if (!resumeConfig.safeParse(params.config ?? {}).success) invalidParams();
         if ([params.approvalPolicy, params.approvalsReviewer, params.sandbox, params.permissions].some(value => value != null))
@@ -160,7 +159,7 @@ export function terminalProtocol(threadId: string, api: TerminalApi) {
         const params = paramsObject(rawParams);
         requireThread(params.threadId);
         requireThat(resumed, 'CODEX_TERMINAL_RESUME_REQUIRED', '请先恢复绑定的原生会话。', 409);
-        requireLuna(params.model);
+        requireModel(params.model);
         // Even an empty array replaces the native workspace roots.
         if (params.runtimeWorkspaceRoots != null) invalidParams();
         if (Object.entries(params).some(([key, value]) => !turnMetadata.has(key) && !empty(value))) invalidParams();
@@ -169,7 +168,7 @@ export function terminalProtocol(threadId: string, api: TerminalApi) {
         if (params.collaborationMode != null) {
           const mode = paramsObject(params.collaborationMode);
           const settings = paramsObject(mode.settings);
-          requireLuna(settings.model);
+          requireModel(settings.model);
           if (mode.mode != null && mode.mode !== 'default') invalidParams();
           if (!empty(settings.developerInstructions) || !empty(settings.developer_instructions)) invalidParams();
           modeEffort = settings.reasoning_effort;

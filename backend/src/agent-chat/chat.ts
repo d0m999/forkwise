@@ -1,26 +1,32 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { inspectProjectDirectory, type ProjectDirectory } from '../mapping/project-directory.js';
 import { DomainError, requireThat } from '../domain/errors.js';
-import { CodexConnection, codexChatModel, codexModelArgs, codexStorageEnvironment } from './codex.js';
-import { bundledLunaWorld, createRolloutContextVerifier, rolloutOpenSettings, type RolloutOpenSettings } from './rollout-context.js';
+import { CodexConnection, chatModelName, codexChatModel, type ChatModel, projectReadBarrier, restrictedProjectProfile, codexModelArgs, codexStorageEnvironment } from './codex.js';
+import { bundledInstructions, createRolloutContextVerifier, rolloutOpenSettings, type RolloutOpenSettings } from './rollout-context.js';
 import { isNativeTurnAbortMarker, isTurnUsageRecord, rolloutEnvelope, turnTextPhase as phase, turnUsageNotification,
   verifiedTextPayload, type TurnUsage } from './rollout-text.js';
 import { openTerminalSocket } from './terminal-socket.js';
 import { nativePermissions, requireTerminalPermissions, terminalProtocol, type TerminalTurnSettings } from './terminal-protocol.js';
 
+import { verifyQuestionRecords } from './rollout-interaction.js';
+import { TurnControls, type nativeAnswer } from './turn-controls.js';
+
 const savedChat = z.object({
   id: z.uuid(),
   projectId: z.string().min(1).max(160).optional(),
   nativeCwd: z.string().optional(),
+  derivedReadOnly: z.literal(true).optional(),
+  unverifiedResult: z.object({ turnId: z.string(), status: z.string() }).optional(),
   threadId: z.uuid().nullable(),
   model: z.string().nullable(),
   checkpoint: z.string().nullable(),
   rejectedModelTurnId: z.string().optional(),
+  rejectedExpectedModel: chatModelName.optional(),
   rejectedModelTurnStatus: z.string().optional(),
   rejectedAfterTurnId: z.string().nullable().optional(),
   verifiedContinuationTurnId: z.string().optional(),
@@ -33,8 +39,10 @@ const savedChat = z.object({
   return chat;
 });
 type SavedChat = z.infer<typeof savedChat>;
-type Message = { id: string; role: 'user' | 'assistant'; text: string };
+type Message = { id: string; role: 'user' | 'assistant' | 'tool'; text: string };
 const nativeItem = z.object({ id: z.string(), type: z.string(), text: z.string().optional(),
+  command: z.string().optional(), aggregatedOutput: z.string().nullish(), status: z.string().optional(),
+  exitCode: z.number().nullish(), changes: z.array(z.object({ path: z.string(), diff: z.string() })).optional(),
   content: z.array(z.object({ type: z.string(), text: z.string().optional() })).optional() });
 const nativeTurn = z.object({ id: z.string(), status: z.string(), items: z.array(nativeItem) });
 const nativeThread = z.object({ id: z.uuid(), path: z.string().nullable(), turns: z.array(nativeTurn),
@@ -61,10 +69,13 @@ type TerminalTurn = {
 };
 type TerminalLease = { owner: symbol; state: 'offered' | 'resuming' | 'idle'; close: () => Promise<void> };
 type RecordingStart = { size: number; checkpoint: string; baseInstructions?: string };
-type CreatedRecording = { path: string; cwd: string; source: string; modelProvider: string;
+type CreatedRecording = { model: ChatModel; path: string; cwd: string; source: string; modelProvider: string;
   originator: string; cliVersion: string; historyMode: string };
 type AgentMessage = { id: string; text: string; phase?: z.infer<typeof phase> };
 type RunningChat = {
+  expectedModel: ChatModel;
+  plan: boolean;
+  controls?: TurnControls;
   messages: Message[];
   previousTurnIds: string[];
   question?: Message;
@@ -84,7 +95,7 @@ const blockedHistory = () => new DomainError(
   403,
 );
 const loginMessage = '请在终端运行 codex login，完成后回到见岔刷新。';
-const modelUnavailableMessage = `当前 Codex 需要提供 ${codexChatModel} 才能发送。请检查原生模型列表后刷新。`;
+const modelUnavailableMessage = '当前 Codex 未提供 gpt-6-luna 或 gpt-6.1-terra。请检查原生模型列表后刷新。';
 const rerouteGraceMs = 2_000;
 const turnHistoryReadAttempts = 5;
 const turnHistoryRetryMs = 250;
@@ -99,12 +110,17 @@ function matchingCompletion(params: unknown, threadId: string | null, turnId: st
   if (result.success && result.data.threadId === threadId && result.data.turn.id === turnId) return result.data.turn;
 }
 
-function rejectedModelMessage(status?: string) {
-  const message = `见岔只允许 ${codexChatModel}，已隐藏本轮内容。`;
+function rejectedModelMessage(status?: string, expected: ChatModel = codexChatModel) {
+  const message = `见岔只允许 ${expected}，已隐藏本轮内容。`;
   if (status === 'interrupted') return message + 'Codex 已中断本轮。';
   if (status === 'completed') return message + 'Codex 已完成本轮。';
   if (status === 'failed') return message + 'Codex 回合执行失败。';
   return message + '原生回合结果未确认。';
+}
+
+function unverifiedResultMessage(status: string) {
+  const outcome = status === 'interrupted' ? '已中断' : status === 'completed' ? '已完成' : '已结束';
+  return `此轮${outcome}。原生历史中有见岔无法核实来源的记录，暂无法续发。可在此查看结果。`;
 }
 
 function historyRejectionMessage(chat: SavedChat, thread: NativeThread) {
@@ -115,8 +131,10 @@ function historyRejectionMessage(chat: SavedChat, thread: NativeThread) {
   const hasLaterTurn = boundary === null
     ? thread.turns.length > 0
     : thread.turns.some((turn, index) => turn.id === boundary && index < thread.turns.length - 1);
-  return hasLaterTurn ? undefined : rejectedModelMessage(chat.rejectedModelTurnStatus);
+  return hasLaterTurn ? undefined : rejectedModelMessage(chat.rejectedModelTurnStatus, chat.rejectedExpectedModel);
 }
+
+const toolStatuses: Record<string, string> = { completed: '已完成', declined: '已拒绝', failed: '失败', inProgress: '执行中' };
 
 function nativeMessages(thread: NativeThread, rejectedModelTurnId?: string): Message[] {
   const result: Message[] = [];
@@ -127,7 +145,13 @@ function nativeMessages(thread: NativeThread, rejectedModelTurnId?: string): Mes
         const text = item.content?.map(part => part.type === 'text' ? part.text ?? '' : '').filter(Boolean).join('\n');
         if (text) result.push({ id: item.id, role: 'user', text });
       }
-      if (item.type === 'agentMessage' && item.text) result.push({ id: item.id, role: 'assistant', text: item.text });
+      if (item.type === 'commandExecution' || item.type === 'fileChange') {
+        const status = item.status && (toolStatuses[item.status] ?? item.status);
+        const text = [status, item.command, item.exitCode != null && `退出码 ${item.exitCode}`, item.aggregatedOutput,
+          ...(item.changes ?? []).map(change => [change.path, change.diff].join('\n'))].filter(Boolean).join('\n');
+        result.push({ id: item.id, role: 'tool', text });
+      }
+      if ((item.type === 'agentMessage' || item.type === 'plan') && item.text) result.push({ id: item.id, role: 'assistant', text: item.text });
     }
   }
   return result;
@@ -204,7 +228,7 @@ const eventPayload = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('task_started'), ...lifecycleTiming, trace_id: z.string().regex(/^[a-f0-9]{32}$/).optional(),
     turn_attribution: z.strictObject({ turn_id: z.string(), root_turn_id: z.string().nullish(),
       turn_trigger: z.null().optional(), parent_turn_id: z.null().optional(), initiating_agent_path: z.null().optional() }).optional(),
-    model_context_window: z.int().nullable().optional(), collaboration_mode_kind: z.literal('default').optional() }),
+    model_context_window: z.int().nullable().optional(), collaboration_mode_kind: z.enum(['default', 'plan']).optional() }),
   z.strictObject({ type: z.literal('task_complete'), ...finishTiming,
     last_agent_message: z.string().nullable(), error: z.strictObject({ message: z.string(), codex_error_info: nativeErrorCode.nullish() }).optional() }),
   z.strictObject({ type: z.literal('turn_aborted'), ...finishTiming, reason: z.literal('interrupted') }),
@@ -229,7 +253,7 @@ const sessionHeader = z.strictObject({ ...rolloutLine, type: z.literal('session_
   history_mode: z.enum(['legacy', 'paginated']), memory_mode: z.literal('disabled').optional(),
   multi_agent_version: z.literal('disabled').optional(), context_window: z.strictObject({ window_id: z.uuid() }).optional(),
   base_instructions: z.strictObject({ text: z.string(), provenance: z.strictObject({
-    type: z.literal('model'), model: z.literal(codexChatModel),
+    type: z.literal('model'), model: chatModelName,
   }) }),
 }) });
 function parseVerifiedRolloutLine(line: Buffer): unknown {
@@ -257,21 +281,20 @@ function parseVerifiedRolloutLine(line: Buffer): unknown {
   return raw;
 }
 
-function createdRecordingStart(thread: NativeThread, created: CreatedRecording) {
+function createdRecordingStart(thread: NativeThread, created: CreatedRecording, bytes: Buffer) {
   if (thread.path !== created.path) throw blockedHistory();
-  const bytes = recording(thread);
   const end = bytes.indexOf(10);
   if (end < 0) return;
   const header = sessionHeader.safeParse(parseVerifiedRolloutLine(bytes.subarray(0, end)));
   if (!header.success) return;
   const { payload, ordinal } = header.data;
   const instructions = payload.base_instructions.text;
-  if (payload.id !== thread.id || payload.session_id !== thread.id || payload.cwd !== created.cwd ||
+  if (payload.base_instructions.provenance.model !== created.model || payload.id !== thread.id || payload.session_id !== thread.id || payload.cwd !== created.cwd ||
       payload.source !== created.source || payload.model_provider !== created.modelProvider ||
       payload.originator !== created.originator || payload.cli_version !== created.cliVersion || payload.history_mode !== created.historyMode ||
       (ordinal !== (payload.history_mode === 'paginated' ? 0 : undefined)) ||
       payload.runtime_workspace_roots?.some(root => root !== created.cwd) ||
-      (instructions && (created.cliVersion !== '0.172.0' || !bundledLunaWorld.has(digest(Buffer.from(instructions))))))
+      (instructions && (created.cliVersion !== '0.172.0' || !bundledInstructions[created.model].includes(digest(Buffer.from(instructions))))))
     throw blockedHistory();
   // The controlled thread/start identifies the new root and its file. Read only
   // that creation record while its native writer is still active.
@@ -279,9 +302,22 @@ function createdRecordingStart(thread: NativeThread, created: CreatedRecording) 
   return { size: prefix.length, checkpoint: digest(prefix), baseInstructions: instructions };
 }
 
+// Completion timing is not proof of tool provenance. In particular a
+// code-mode script can contain more than the nested command shown for approval.
+function hasToolRecords(bytes: Buffer, active: RunningChat) {
+  const added = bytes.subarray(active.recordingStart?.size ?? 0).toString('utf8');
+  for (const line of added.split('\n')) {
+    if (!line.trim()) continue;
+    let value: {type?: string; payload?: {type?: string}};
+    try { value = JSON.parse(line); } catch { return true; }
+    if (value?.type === 'retained_context' || (value?.type === 'response_item' &&
+        /(?:_call|_call_output)$/.test(value.payload?.type ?? ''))) return true;
+  }
+  return false;
+}
+
 function retriedTurnCheckpoint(thread: NativeThread, turn: NonNullable<RunningChat['completedTurn']>,
-  active: RunningChat, clientUserMessageId?: string) {
-  const bytes = recording(thread);
+  active: RunningChat, bytes: Buffer, clientUserMessageId?: string) {
   const previous = active.recordingStart;
   if (!previous || bytes.length <= previous.size || bytes.at(-1) !== 10 ||
       (previous.size > 0 && bytes[previous.size - 1] !== 10) || digest(bytes.subarray(0, previous.size)) !== previous.checkpoint)
@@ -321,7 +357,9 @@ function retriedTurnCheckpoint(thread: NativeThread, turn: NonNullable<RunningCh
   }
   const verifyContext = createRolloutContextVerifier(
     !firstTurn || (active.createdRecording && previous.size > 0) ? active.openSettings : undefined,
-    thread.id, turn.id, active.effort, firstTurn, baseInstructions);
+    thread.id, turn.id, active.effort, firstTurn, baseInstructions, active.plan);
+  const responseUsage = new Map<string, TurnUsage['last']>();
+  const verifyQuestion = verifyQuestionRecords(turn.id, active.controls?.answeredQuestions ?? []);
   let started = false;
   let sawMessage = false;
   let position = previous.size;
@@ -340,7 +378,8 @@ function retriedTurnCheckpoint(thread: NativeThread, turn: NonNullable<RunningCh
     const resumePreamble = first && !firstTurn && line.type === 'event_msg';
     if (!last && !sawMessage && (started || resumePreamble) && verifyContext(line)) continue;
     if (!verifyContext.complete()) throw blockedHistory();
-    if (!last && started && sawMessage && isTurnUsageRecord(line, thread.id, turn.id, active.usageUpdates)) continue;
+    if (!last && started && sawMessage && verifyQuestion(line)) continue;
+    if (!last && started && sawMessage && isTurnUsageRecord(line, thread.id, turn.id, active.usageUpdates, responseUsage)) continue;
     // An early interrupt can leave only the marker and abort event after the turn starts.
     if (!last && started && turn.status === 'interrupted' && bytes.indexOf(10, position) === bytes.length - 1 &&
         isNativeTurnAbortMarker(line, turn.id)) continue;
@@ -361,7 +400,8 @@ function retriedTurnCheckpoint(thread: NativeThread, turn: NonNullable<RunningCh
     switch (payload.type) {
       case 'task_started': {
         const attribution = payload.turn_attribution;
-        if (started || sawMessage || (attribution && (attribution.turn_id !== turn.id ||
+        if ((payload.collaboration_mode_kind !== undefined && payload.collaboration_mode_kind !== (active.plan ? 'plan' : 'default')) ||
+            started || sawMessage || (attribution && (attribution.turn_id !== turn.id ||
             (attribution.root_turn_id != null && attribution.root_turn_id !== turn.id)))) throw blockedHistory();
         started = true;
         break;
@@ -384,17 +424,31 @@ function retriedTurnCheckpoint(thread: NativeThread, turn: NonNullable<RunningCh
       default: throw blockedHistory();
     }
   }
+  if (!verifyQuestion.complete()) throw blockedHistory();
   return digest(bytes);
 }
 
 // Codex 0.172 can flush an unchanged settings event when a resumed TUI is
 // merely closed. Permit one byte-identical repeat apart from its timestamp,
 // only on our own resume, and only after proving the full preceding file.
-function repeatsVerifiedSettings(bytes: Buffer, checkpoint: string, threadId: string) {
+function repeatsVerifiedSettings(bytes: Buffer, checkpoint: string, threadId: string, expected: ChatModel, open?: RolloutOpenSettings) {
   if (bytes.at(-1) !== 10) return false;
   const start = bytes.lastIndexOf(10, bytes.length - 2) + 1;
   const prefix = bytes.subarray(0, start);
   if (!start || digest(prefix) !== checkpoint) return false;
+  if (open?.scope) {
+    const row = rolloutEnvelope.safeParse(parseVerifiedRolloutLine(bytes.subarray(start, -1)));
+    if (!row.success || row.data.type !== 'event_msg') return false;
+    const lastBegin = prefix.lastIndexOf(10, prefix.length - 2) + 1;
+    const last = z.object({ ordinal }).safeParse(parseVerifiedRolloutLine(prefix.subarray(lastBegin, -1)));
+    const firstEnd = prefix.indexOf(10);
+    if (!last.success || firstEnd < 0 || row.data.ordinal !== (last.data.ordinal === undefined ? undefined : last.data.ordinal + 1)) return false;
+    const head = sessionHeader.safeParse(parseVerifiedRolloutLine(prefix.subarray(0, firstEnd)));
+    if (!head.success || head.data.payload.id !== threadId || open.model !== expected) return false;
+    // A new native process has a new read-only helper directory. Match the
+    // entire settings event to that connection, after authenticating the prefix.
+    return createRolloutContextVerifier(open, threadId, '', undefined, false, head.data.payload.base_instructions.text, false)(row.data);
+  }
   const header = /^\{"timestamp":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z",/;
   const setting = '"type":"event_msg","payload":{"type":"thread_settings_applied",';
   const added = bytes.toString('utf8', start, bytes.length - 1);
@@ -405,7 +459,7 @@ function repeatsVerifiedSettings(bytes: Buffer, checkpoint: string, threadId: st
   if (previous?.replace(header, '') !== body || !bytes.subarray(start, -1).equals(Buffer.from(added))) return false;
   try {
     const event = JSON.parse(added);
-    return event.payload.thread_id === threadId && event.payload.thread_settings?.model === codexChatModel;
+    return event.payload.thread_id === threadId && event.payload.thread_settings?.model === expected;
   } catch { return false; }
 }
 
@@ -432,8 +486,10 @@ function terminalQuote(value: string) {
 }
 
 interface ProjectChatHost {
+  protectedProjectRoots?: () => string[];
   projectDirectory(projectId: string): ProjectDirectory | null;
   // Only an independently isolated synthetic host can supply this capability.
+  allowSyntheticTools?: (cwd: string, model: ChatModel) => boolean;
   allowSyntheticDirectory?: (directory: ProjectDirectory) => boolean;
 }
 
@@ -468,6 +524,7 @@ export class AgentChat {
   }
 
   private saveModelRejection(chat: SavedChat, turnId: string, previousTurnId: string | null, status?: string) {
+    chat.rejectedExpectedModel = this.running.get(chat.id)?.expectedModel ?? codexChatModel;
     chat.rejectedModelTurnId = turnId;
     chat.rejectedModelTurnStatus = status;
     chat.rejectedAfterTurnId = previousTurnId;
@@ -516,6 +573,58 @@ export class AgentChat {
     return actual.path;
   }
 
+  private async inferenceConnection(chat: SavedChat, cwd: string, model: ChatModel, onEvent?: TerminalNotify, onClose?: () => void) {
+    let connection = this.connect(undefined, undefined, cwd);
+    try {
+      await connection.initialize(this.version);
+      if (this.host?.protectedProjectRoots && !this.host.allowSyntheticTools?.(cwd, model)) {
+        const dataRoot = realpathSync(dirname(dirname(this.file)));
+        const projects = this.host.protectedProjectRoots().filter(root => root !== cwd || cwd === this.cwd);
+        const readConfig = () => connection.call('config/read', { cwd, includeLayers: false });
+        const config = await readConfig().catch(() => null);
+        const protectedPaths = [dataRoot, ...projects];
+        const profile = restrictedProjectProfile(config, protectedPaths);
+        if (profile) {
+          connection.requiredProfile = profile.id;
+          connection.deniedRoots = profile.denied;
+        } else {
+          // Probe the installed permissions before deriving anything. An empty
+          // ephemeral thread has no input, creates no recording and sends no turn.
+          const stock = !chat.threadId || chat.derivedReadOnly
+            ? await connection.call('thread/start', { cwd, model, ephemeral: true }).catch(() => null) : null;
+          const stockReadOnly = z.object({ cwd: z.literal(cwd), model: z.literal(model), runtimeWorkspaceRoots: z.tuple([z.literal(cwd)]),
+            approvalPolicy: z.literal('on-request'), approvalsReviewer: z.literal('user'),
+            sandbox: z.strictObject({ type: z.literal('readOnly'), networkAccess: z.literal(false) }),
+            activePermissionProfile: z.strictObject({ id: z.literal(':read-only'), extends: z.null() }) }).safeParse(stock);
+          await connection.close();
+          if (stockReadOnly.success) {
+            const derived = 'forkwise-private-chat';
+            const denied = new Set([...protectedPaths, '/Users', '/Volumes', '/private/tmp', '/private/var/folders']);
+            const entries = ['":minimal" = "read"', '":workspace_roots" = "read"',
+              ...[...denied].map(path => JSON.stringify(path) + ' = "deny"')];
+            const args = ['-c', `permissions.${derived}={ filesystem = { ${entries.join(', ')} } }`, '-c', `default_permissions=${JSON.stringify(derived)}`];
+            connection = this.connect(undefined, undefined, cwd, undefined, args);
+            await connection.initialize(this.version);
+            const effective = restrictedProjectProfile(await readConfig(), protectedPaths, derived);
+            requireThat(effective?.id === derived,
+              'CODEX_PROJECT_CONTEXT_BLOCKED', '无法核验本轮派生的只读权限。', 403);
+            connection.requiredProfile = derived;
+            connection.derivedProfile = derived;
+            connection.deniedRoots = effective.denied;
+          } else {
+            connection = this.connect(undefined, undefined, cwd, projectReadBarrier(dataRoot, cwd, projects));
+            await connection.initialize(this.version);
+          }
+        }
+      }
+      connection.observe(onEvent ?? (() => {}), onClose ?? (() => {}));
+      return connection;
+    } catch (error) {
+      await connection.close();
+      throw error;
+    }
+  }
+
   private summary({ id, threadId, model, projectId, nativeCwd }: SavedChat) {
     return { id, threadId, model, ...(projectId ? { projectId, nativeCwd } : {}) };
   }
@@ -527,7 +636,7 @@ export class AgentChat {
         const value = process.env[name];
         return value ? [`${name}=${terminalQuote(value)}`] : [];
       });
-      resumeCommand = [...environment, 'codex', '--no-daemon', ...codexModelArgs, 'resume', '--model', codexChatModel, '-C',
+      resumeCommand = [...environment, 'codex', '--no-daemon', ...codexModelArgs, 'resume', '--model', chatModelName.safeParse(chat.model).data ?? codexChatModel, '-C',
         terminalQuote(this.cwd), terminalQuote(chat.threadId)].join(' ');
     }
     let error = rejection ?? this.errors.get(chat.id);
@@ -539,9 +648,9 @@ export class AgentChat {
   private runningDetail(chat: SavedChat, active: RunningChat) {
     const messages = active.question && !active.rejectedModelTurnId ? [...active.messages, active.question] : active.messages;
     const rejection = active.rejectedModelTurnId
-      ? rejectedModelMessage(active.rejectedModelTurnId === chat.rejectedModelTurnId ? chat.rejectedModelTurnStatus : undefined)
+      ? rejectedModelMessage(active.rejectedModelTurnId === chat.rejectedModelTurnId ? chat.rejectedModelTurnStatus : undefined, active.expectedModel)
       : undefined;
-    return this.detail(chat, messages, true, chat.model, rejection);
+    return { ...this.detail(chat, messages, true, chat.model, rejection), ...active.controls?.detail() };
   }
 
   list(projectId?: string) {
@@ -556,12 +665,12 @@ export class AgentChat {
     return this.summary(chat);
   }
 
-  private connect(onEvent: (method: string, params: unknown) => void = () => {}, onClose = () => {}, cwd = this.cwd) {
+  private connect(onEvent: (method: string, params: unknown) => void = () => {}, onClose = () => {}, cwd = this.cwd, projectBarrier?: string[], modelArgs?: string[]) {
     requireThat(!this.closing, 'CODEX_UNAVAILABLE', '工作台正在关闭。', 503);
     const connection = new CodexConnection(cwd, onEvent, () => {
       this.processes.delete(connection);
       onClose();
-    });
+    }, projectBarrier, modelArgs);
     this.processes.add(connection);
     return connection;
   }
@@ -572,42 +681,43 @@ export class AgentChat {
     return result.data.thread;
   }
 
-  private verifyRecording(chat: SavedChat, history: NativeThread, ownResume: boolean) {
+  private verifyRecording(chat: SavedChat, history: NativeThread, ownResume: boolean, open?: RolloutOpenSettings) {
     const bytes = recording(history);
     const current = digest(bytes);
     if (current !== chat.checkpoint) {
-      if (!ownResume || !chat.checkpoint || !repeatsVerifiedSettings(bytes, chat.checkpoint, history.id)) throw blockedHistory();
+      if (!ownResume || !chat.checkpoint || !repeatsVerifiedSettings(bytes, chat.checkpoint, history.id, chatModelName.safeParse(chat.model).data ?? codexChatModel, open)) throw blockedHistory();
       chat.checkpoint = current;
       this.save();
     }
     return { size: bytes.length, checkpoint: current };
   }
 
-  private settleResume(chat: SavedChat, history: NativeThread, checkpoint: string | null) {
+  private settleResume(chat: SavedChat, history: NativeThread, checkpoint: string | null, open?: RolloutOpenSettings) {
     if (chat.checkpoint !== checkpoint) return;
-    try { this.verifyRecording(chat, history, true); } catch {
+    try { this.verifyRecording(chat, history, true, open); } catch {
       // Unknown changes keep the previous checkpoint and block the next send.
     }
   }
 
-  private async verifiedHistory(connection: CodexConnection, chat: SavedChat, threadId: string, ownResume = false) {
+  private async verifiedHistory(connection: CodexConnection, chat: SavedChat, threadId: string, ownResume = false, open?: RolloutOpenSettings) {
     const history = await this.read(connection, threadId);
     requireThat(history.status.type !== 'active' && !history.turns.some(item => item.status === 'inProgress'),
       'CODEX_TURN_ACTIVE', '请结束终端中的当前 Codex 回合，再回见岔继续。', 409);
     // The native file also contains context absent from the display projection.
-    const start = this.verifyRecording(chat, history, ownResume);
+    const start = this.verifyRecording(chat, history, ownResume, open);
     this.matchLegacyContinuation(chat, history, start.checkpoint);
     return { history, start };
   }
 
-  async status(): Promise<{ loggedIn: boolean; modelAvailable: boolean; message?: string }> {
+  async status(): Promise<{ loggedIn: boolean; modelAvailable: boolean; availableModels?: ChatModel[]; message?: string }> {
     const connection = this.connect();
     try {
       await connection.initialize(this.version);
       if (!(await connection.loggedIn())) return { loggedIn: false, modelAvailable: false, message: loginMessage };
       try {
-        const modelAvailable = await connection.hasChatModel();
-        return { loggedIn: true, modelAvailable, ...(modelAvailable ? {} : { message: modelUnavailableMessage }) };
+        const availableModels = await connection.availableModels();
+        return { loggedIn: true, modelAvailable: availableModels.length > 0, availableModels,
+          ...(availableModels.length ? {} : { message: modelUnavailableMessage }) };
       } catch (error) {
         if (!(error instanceof DomainError)) throw error;
         return { loggedIn: true, modelAvailable: false, message: '暂时无法检查 Codex 模型列表。请刷新后再试。' };
@@ -640,14 +750,34 @@ export class AgentChat {
       } catch {
         // Keep history readable. detail() reports any index change still pending.
       }
+      if (!rejection && chat.unverifiedResult && thread.turns.some(turn => turn.id === chat.unverifiedResult?.turnId)) {
+        rejection = unverifiedResultMessage(chat.unverifiedResult.status);
+      }
       return this.detail(chat, nativeMessages(thread, chat.rejectedModelTurnId), thread.status.type === 'active', thread.model ?? chat.model, rejection);
     } finally { await connection.close(); }
+  }
+
+  answer(id: string, token: string, answer: z.infer<typeof nativeAnswer>, projectId?: string) {
+    const chat = this.find(id, projectId);
+    const active = this.running.get(id);
+    requireThat(active?.controls, 'CODEX_REQUEST_EXPIRED', '此原生请求已结束。', 409);
+    active.controls.answer(token, answer);
+    return this.runningDetail(chat, active);
+  }
+
+  async interrupt(id: string, turnId: string, projectId?: string) {
+    const chat = this.find(id, projectId);
+    const active = this.running.get(id);
+    requireThat(active?.controls, 'CODEX_TURN_UNKNOWN', '未找到由此对话发起的活动回合。', 409);
+    await active.controls.interrupt(turnId);
+    return this.runningDetail(chat, active);
   }
 
   async terminal(id: string, projectId?: string) {
     const chat = this.find(id, projectId);
     this.inferenceCwd(chat);
     const threadId = chat.threadId;
+    const expected = chatModelName.safeParse(chat.model).data ?? codexChatModel;
     requireThat(threadId && chat.checkpoint, 'CODEX_HISTORY_UNVERIFIED', '请先在见岔完成可核验的首轮对话。', 403);
     const old = this.terminals.get(id);
     requireThat(!this.running.has(id) && (!old || old.state === 'offered'),
@@ -666,7 +796,7 @@ export class AgentChat {
         const connection = prepared?.connection ?? preparing;
         if (connection) {
           await connection.close();
-          if (resumedHistory) this.settleResume(chat, resumedHistory, beforeResume);
+          if (resumedHistory) this.settleResume(chat, resumedHistory, beforeResume, prepared?.openSettings);
         }
       } finally {
         if (this.terminals.get(id)?.owner === owner) this.terminals.delete(id);
@@ -697,23 +827,24 @@ export class AgentChat {
           lease.state = 'resuming';
           try {
             const cwd = this.inferenceCwd(chat);
-            const connection = preparing = this.connect(undefined, undefined, cwd);
-            await connection.initialize(this.version);
+            const connection = preparing = await this.inferenceConnection(chat, cwd, expected);
+            requireThat(!closed && this.terminals.get(id) === lease, 'CODEX_TERMINAL_EXPIRED', '终端接续已结束。', 409);
             requireThat(await connection.loggedIn(), 'CODEX_LOGIN_REQUIRED', loginMessage, 401);
-            requireThat(await connection.hasChatModel(), 'CODEX_MODEL_UNAVAILABLE', modelUnavailableMessage, 503);
+            requireThat(await connection.chatModel(expected), 'CODEX_MODEL_UNAVAILABLE', modelUnavailableMessage, 503);
             await this.verifiedHistory(connection, chat, threadId);
             beforeResume = chat.checkpoint;
-            const result = await connection.call('thread/resume', { threadId, cwd, model: codexChatModel });
+            const result = await connection.call('thread/resume', { threadId, cwd, model: expected,
+              ...(connection.derivedProfile ? { permissions: connection.derivedProfile } : {}) });
+            connection.checkProfile(result);
             const opened = openResult.safeParse(result);
-            requireThat(opened.success && opened.data.thread.id === threadId && opened.data.model === codexChatModel,
+            requireThat(opened.success && opened.data.thread.id === threadId && opened.data.model === expected,
               'CODEX_THREAD_UNAVAILABLE', '无法核验终端接续的原生会话和模型。', 503);
-            if (chat.projectId) {
-              requireThat(opened.data.cwd === cwd, 'CODEX_CWD_MISMATCH', 'Codex 回报的工作目录与项目不符。', 503);
-              chat.nativeCwd = opened.data.cwd;
-              this.save();
+            if (chat.projectId || opened.data.cwd !== undefined) {
+              requireThat(opened.data.cwd === cwd || (!chat.projectId && opened.data.cwd === realpathSync(cwd)), 'CODEX_CWD_MISMATCH', 'Codex 回报的工作目录与项目不符。', 503);
+              if (chat.projectId) { chat.nativeCwd = opened.data.cwd; this.save(); }
             }
             resumedHistory = opened.data.thread;
-            prepared = { connection, permissions: opened.data, openSettings: rolloutOpenSettings(result, cwd) };
+            prepared = { connection, permissions: opened.data, openSettings: rolloutOpenSettings(result, cwd, expected, connection.recordedScope()) };
             lease.state = 'idle';
             return terminalHistory(result, 'thread/resume', chat.rejectedModelTurnId);
           } catch (error) {
@@ -738,9 +869,9 @@ export class AgentChat {
                 driving = { connection, turnId: turn.id };
                 startedTurn = turn;
               },
-            });
+            }, expected);
           } catch (error) {
-            if (native && resumedHistory) this.settleResume(chat, resumedHistory, beforeResume);
+            if (native && resumedHistory) this.settleResume(chat, resumedHistory, beforeResume, native.openSettings);
             throw error;
           }
           return { turn: startedTurn };
@@ -750,14 +881,14 @@ export class AgentChat {
             'CODEX_TURN_UNKNOWN', '找不到此终端发起的活动回合。', 409);
           return driving.connection.call('turn/interrupt', { threadId, turnId });
         },
-      });
+      }, expected);
       const socket = await openTerminalSocket(handle, release);
       lease.close = socket.close;
       if (closed || this.closing || this.terminals.get(id) !== lease) {
         await socket.close();
         throw new DomainError('CODEX_TERMINAL_EXPIRED', '终端接续已结束。', 409);
       }
-      return { command: ['codex', '--remote', terminalQuote(socket.url), 'resume', '--model', codexChatModel,
+      return { command: ['codex', '--remote', terminalQuote(socket.url), 'resume', '--model', expected,
         terminalQuote(threadId)].join(' '), expiresAt: socket.expiresAt };
     } catch (error) {
       await release();
@@ -765,17 +896,19 @@ export class AgentChat {
     }
   }
 
-  async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn) {
+  async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false) {
     const chat = this.find(id, projectId);
     const cwd = this.inferenceCwd(chat);
+    const expected = selectedModel ?? chatModelName.safeParse(chat.model).data ?? codexChatModel;
     const lease = this.terminals.get(id);
     requireThat(!this.running.has(id), 'CODEX_TURN_ACTIVE', '请等待当前回合结束。', 409);
     requireThat(lease?.state !== 'resuming', 'CODEX_TURN_ACTIVE', '请等待终端恢复当前会话。', 409);
-    const active: RunningChat = { messages: [], previousTurnIds: [], agentMessages: new Map(), usageUpdates: [] };
+    const active: RunningChat = { expectedModel: expected, plan, messages: [], previousTurnIds: [], agentMessages: new Map(), usageUpdates: [] };
     this.running.set(id, active);
     this.errors.delete(id);
     let connection: CodexConnection | undefined;
     let turn: (Turn & { items: [] }) | undefined;
+    let confirmedPrivateCwd: string | undefined;
     let reopenedTerminal: { history: NativeThread; checkpoint: string | null } | undefined;
     let rerouteDeadline: ReturnType<typeof setTimeout> | undefined;
     let beginFinish: () => void = () => {};
@@ -784,17 +917,19 @@ export class AgentChat {
     let earlyRerouteId: string | undefined;
     const readyToFinish = new Promise<void>(resolve => { beginFinish = resolve; });
     const rejectModelTurn = (turnId: string) => {
+      active.controls?.stop();
       active.rejectedModelTurnId = turnId;
       this.saveModelRejection(chat, turnId, active.previousTurnIds.at(-1) ?? null);
       // Give turn/completed a short window even if the interrupt RPC fails or never replies.
       rerouteDeadline = setTimeout(beginFinish, rerouteGraceMs);
     };
     try {
-      if (!terminal && lease?.state === 'idle') await lease.close();
+      if (!terminal && lease && (lease.state === 'idle' || selectedModel && selectedModel !== chat.model)) await lease.close();
       const onEvent = (method: string, params: unknown) => {
+        active.controls?.observe(method, params);
         if (method === 'model/rerouted') {
           const reroute = modelRerouted.safeParse(params);
-          if (!reroute.success || reroute.data.threadId !== chat.threadId || reroute.data.toModel === codexChatModel) return;
+          if (!reroute.success || reroute.data.threadId !== chat.threadId || reroute.data.toModel === expected) return;
           const { threadId, turnId } = reroute.data;
           if (turn) {
             if (turn.id !== turnId || active.rejectedModelTurnId) return;
@@ -841,6 +976,7 @@ export class AgentChat {
         if (method === 'turn/completed') {
           const completed = matchingCompletion(params, chat.threadId, turn.id);
           if (completed) {
+            active.controls?.stop();
             active.completedTurn = completed;
             beginFinish();
           }
@@ -850,21 +986,26 @@ export class AgentChat {
         connection = terminal.prepared.connection;
         connection.observe(onEvent, beginFinish);
       } else {
-        connection = this.connect(onEvent, beginFinish, cwd);
-        await connection.initialize(this.version);
+        connection = await this.inferenceConnection(chat, cwd, expected, onEvent, beginFinish);
       }
       requireThat(await connection.loggedIn(), 'CODEX_LOGIN_REQUIRED', loginMessage, 401);
-      const model = await connection.chatModel();
-      requireThat(model, 'CODEX_MODEL_UNAVAILABLE', modelUnavailableMessage, 503);
+      const model = await connection.chatModel(expected);
+      requireThat(model, 'CODEX_MODEL_UNAVAILABLE', `当前 Codex 模型列表未提供 ${expected}。`, 503);
+      if (plan) {
+        const presets = z.object({ data: z.array(z.object({ mode: z.string().nullish(), model: z.string().nullish() })) })
+          .safeParse(await connection.call('collaborationMode/list', {}));
+        requireThat(presets.success && presets.data.data.some(preset => preset.mode === 'plan' && (!preset.model || preset.model === expected)),
+          'CODEX_PLAN_UNAVAILABLE', `当前原生 Codex 未提供适用于 ${expected} 的计划模式。`, 409);
+      }
       active.openSettings = terminal?.prepared?.openSettings;
       const effort = terminal?.settings.effort;
       if (effort) active.effort = effort;
       requireThat(!effort || effort === model.defaultReasoningEffort ||
         model.supportedReasoningEfforts.some(option => option.reasoningEffort === effort),
-      'CODEX_TERMINAL_PARAMS', '当前 Luna 模型不支持所选推理强度。', 400);
+      'CODEX_TERMINAL_PARAMS', `当前 ${expected} 模型不支持所选推理强度。`, 400);
       const previous = chat.threadId;
       if (previous) {
-        const { history, start } = await this.verifiedHistory(connection, chat, previous, Boolean(terminal?.prepared));
+        const { history, start } = await this.verifiedHistory(connection, chat, previous, Boolean(terminal?.prepared), terminal?.prepared?.openSettings);
         active.recordingStart = start;
         active.messages = nativeMessages(history, chat.rejectedModelTurnId);
         active.previousTurnIds = history.turns.map(turn => turn.id);
@@ -873,8 +1014,9 @@ export class AgentChat {
         const checkpoint = chat.checkpoint;
         const result = await connection.call(previous ? 'thread/resume' : 'thread/start', {
           ...(previous ? { threadId: previous, excludeTurns: true } : {}),
-          cwd, model: codexChatModel,
+          cwd, model: expected, ...(connection.derivedProfile ? { permissions: connection.derivedProfile } : {}),
         });
+        connection.checkProfile(result);
         const opened = openResult.safeParse(result);
         requireThat(opened.success && (!previous || opened.data.thread.id === previous),
           'CODEX_THREAD_UNAVAILABLE', '无法启动或恢复这段原生 Codex 会话。', 503);
@@ -883,41 +1025,53 @@ export class AgentChat {
           requireThat(fresh.turns.length === 0 && !this.chats.some(other => other.threadId === fresh.id),
             'CODEX_THREAD_NOT_NEW', 'Codex 未返回独立的空会话，本轮未发送。', 503);
         }
-        requireThat(opened.data.model === codexChatModel, 'CODEX_MODEL_MISMATCH',
-          `见岔只允许 ${codexChatModel}，本轮未发送。`, 503);
-        if (chat.projectId) {
-          requireThat(opened.data.cwd === cwd, 'CODEX_CWD_MISMATCH', 'Codex 回报的工作目录与项目不符。', 503);
-          chat.nativeCwd = opened.data.cwd;
+        requireThat(opened.data.model === expected, 'CODEX_MODEL_MISMATCH',
+          `见岔只允许 ${expected}，本轮未发送。`, 503);
+        if (!chat.projectId && (opened.data.cwd === this.cwd || opened.data.cwd === realpathSync(this.cwd))) confirmedPrivateCwd = this.cwd;
+        if (chat.projectId || opened.data.cwd !== undefined) {
+          requireThat(opened.data.cwd === cwd || (!chat.projectId && opened.data.cwd === realpathSync(cwd)), 'CODEX_CWD_MISMATCH', 'Codex 回报的工作目录与项目不符。', 503);
+          if (chat.projectId) chat.nativeCwd = opened.data.cwd;
         }
+        active.openSettings = rolloutOpenSettings(result, cwd, expected, connection.recordedScope());
         if (terminal) {
           reopenedTerminal = { history: opened.data.thread, checkpoint };
           requireTerminalPermissions(terminal.settings, opened.data);
         }
-        active.openSettings = rolloutOpenSettings(result, cwd);
         if (!previous) {
           // The native writer may defer creating a new rollout until there is input.
           active.recordingStart = { size: 0, checkpoint: digest(Buffer.alloc(0)) };
           const { thread: { path, source, originator, cliVersion, historyMode }, cwd, modelProvider } = opened.data;
           if (path && typeof source === 'string' && cwd && modelProvider && originator && cliVersion && historyMode &&
               !lstatSync(path, { throwIfNoEntry: false })) {
-            active.createdRecording = { path, cwd, source: source === 'appServer' ? 'mcp' : source,
+            active.createdRecording = { model: expected, path, cwd, source: source === 'appServer' ? 'mcp' : source,
               modelProvider, originator, cliVersion, historyMode };
           }
         }
         chat.threadId = opened.data.thread.id;
         chat.model = opened.data.model;
+        if (connection.derivedProfile) chat.derivedReadOnly = true;
+        else delete chat.derivedReadOnly;
         this.save();
       }
       active.question = { id: randomUUID(), role: 'user', text };
       terminal?.signal.throwIfAborted();
       earlyEvents = [];
-      const response = await connection.call('turn/start', { threadId: chat.threadId, model: codexChatModel,
+      if (!terminal) {
+        const native = connection;
+        const threadId = chat.threadId!;
+        active.controls = new TurnControls(threadId, !!native.requiredProfile || this.host?.allowSyntheticTools?.(cwd, expected) === true,
+          turnId => native.call('turn/interrupt', { threadId, turnId }), confirmedPrivateCwd, !!native.requiredProfile);
+        native.onRequest = request => active.controls!.request(request);
+      }
+      const response = await connection.call('turn/start', { threadId: chat.threadId, model: expected,
+        ...(plan ? { collaborationMode: { mode: 'plan', settings: { model: expected, reasoning_effort: null, developer_instructions: null } } } : {}),
         ...(terminal?.clientUserMessageId ? { clientUserMessageId: terminal.clientUserMessageId } : {}),
         ...(effort ? { effort } : {}),
         input: [{ type: 'text', text, text_elements: [] }] });
       const started = z.object({ turn: z.object({ id: z.string(), status: z.string() }) }).safeParse(response);
       requireThat(started.success, 'CODEX_TURN_UNKNOWN', '无法确认发送结果，请重新读取会话后再试。', 503);
       turn = { id: started.data.turn.id, status: 'inProgress', items: [] };
+      active.controls?.started(turn.id);
       if (earlyRerouteId === turn.id) rejectModelTurn(turn.id);
       terminal?.started(connection, turn);
       terminal?.notify('turn/started', { threadId: chat.threadId, turn });
@@ -934,6 +1088,7 @@ export class AgentChat {
       }).finally(() => clearTimeout(rerouteDeadline));
       return this.runningDetail(chat, active);
     } catch (error) {
+      active.controls?.stop();
       if (connection) await connection.close();
       // A reroute can arrive while the connection drains after a failed start.
       if (!turn && earlyRerouteId) {
@@ -945,7 +1100,7 @@ export class AgentChat {
         }
         this.saveModelRejection(chat, earlyRerouteId, active.previousTurnIds.at(-1) ?? null, status);
       }
-      if (reopenedTerminal) this.settleResume(chat, reopenedTerminal.history, reopenedTerminal.checkpoint);
+      if (reopenedTerminal) this.settleResume(chat, reopenedTerminal.history, reopenedTerminal.checkpoint, active.openSettings);
       clearTimeout(rerouteDeadline);
       this.running.delete(id);
       throw error;
@@ -957,7 +1112,14 @@ export class AgentChat {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([readyToFinish, new Promise<void>(resolve => {
-        timer = setTimeout(resolve, 10 * 60 * 1000);
+        const timeout = 10 * 60 * 1000;
+        const started = Date.now();
+        const check = () => {
+          const remaining = active.controls?.remainingWait(started, timeout) ?? 0;
+          if (remaining > 0) timer = setTimeout(check, remaining);
+          else resolve();
+        };
+        timer = setTimeout(check, timeout);
       })]);
       const confirmed = active.completedTurn?.id === started.id ? active.completedTurn : undefined;
       const hasTerminalStatus = confirmed && ['completed', 'interrupted', 'failed'].includes(confirmed.status);
@@ -979,7 +1141,7 @@ export class AgentChat {
             if (active.previousTurnIds.some((id, index) => history.turns[index]?.id !== id) ||
                 history.turns.length > count + 1 || (last && last.id !== started.id)) throw blockedHistory();
             if (!last) continue;
-            if (rejectedFromHistory || (history.model != null && history.model !== codexChatModel)) {
+            if (rejectedFromHistory || history.model !== active.expectedModel) {
               const status = last.status === confirmed.status ? confirmed.status : undefined;
               if (!rejectedFromHistory || chat.rejectedModelTurnStatus !== status) {
                 this.saveModelRejection(chat, started.id, previousTurnId, status);
@@ -990,16 +1152,13 @@ export class AgentChat {
               break;
             }
             if (last.status !== confirmed.status) continue;
-            if (attempt > 1 && active.createdRecording) {
-              const start = createdRecordingStart(history, active.createdRecording);
-              if (start) active.recordingStart = start;
-            }
             thread = history;
             retried = attempt > 1;
             break;
           }
         }
       } finally {
+        active.controls?.stop();
         await connection.close();
         if (active.rejectedModelTurnId === started.id) {
           // A matching notification can arrive while the child drains stdout after stdin EOF.
@@ -1013,9 +1172,18 @@ export class AgentChat {
       if (chat.rejectedModelTurnId === started.id) return;
       requireThat(confirmed, 'CODEX_TURN_UNKNOWN', 'Codex 连接已结束。请读取原生会话确认回合结果。', 503);
       requireThat(thread, 'CODEX_TURN_UNKNOWN', '原生历史尚未确认本轮结果，请重新读取会话。', 503);
-      chat.checkpoint = retried
-        ? retriedTurnCheckpoint(thread, confirmed, active, clientUserMessageId)
-        : fingerprint(thread);
+      // Classify, verify and hash the same bytes, even if another native writer appends later.
+      const bytes = recording(thread);
+      if (retried || hasToolRecords(bytes, active)) {
+        if (active.createdRecording) {
+          const start = createdRecordingStart(thread, active.createdRecording, bytes);
+          if (start) active.recordingStart = start;
+        }
+        chat.checkpoint = retriedTurnCheckpoint(thread, confirmed, active, bytes, clientUserMessageId);
+      } else {
+        chat.checkpoint = digest(bytes);
+      }
+      delete chat.unverifiedResult;
       chat.model = thread.model ?? chat.model;
       // Keep the first verified continuation still in history across later sends and native rollbacks.
       // A delayed rejected turn can appear after it in the recording.
@@ -1029,7 +1197,13 @@ export class AgentChat {
       }
       return true;
     } catch (error) {
-      this.errors.set(chat.id, error instanceof DomainError ? error.message : '无法确认原生会话结果，请重新读取。');
+      let message = error instanceof DomainError ? error.message : '无法确认原生会话结果，请重新读取。';
+      if (error instanceof DomainError && error.code === 'CODEX_HISTORY_UNVERIFIED' && active.completedTurn?.id === started.id) {
+        chat.unverifiedResult = { turnId: started.id, status: active.completedTurn.status };
+        message = unverifiedResultMessage(active.completedTurn.status);
+        try { this.save(); } catch { message += '历史状态未能保存。'; }
+      }
+      this.errors.set(chat.id, message);
     } finally {
       clearTimeout(timer);
       this.running.delete(chat.id);

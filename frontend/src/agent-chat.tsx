@@ -1,10 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./agent-chat.css";
 
-type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; message?: string };
+const luna = "gpt-6-luna";
+const terra = "gpt-6.1-terra";
+type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?: string[]; message?: string };
 type Conversation = { nativeCwd?: string; id: string; threadId: string | null; model: string | null };
-type Message = { id: string; role: "user" | "assistant"; text: string };
-type ConversationDetail = Conversation & { busy: boolean; messages: Message[]; error?: string; resumeCommand?: string };
+type Message = { id: string; role: "user" | "assistant" | "tool"; text: string };
+type NativePrompt = { token: string } & (
+  | { type: "command" | "file"; description: string; reason?: string; approvalAvailable: boolean; decisions?: string[] }
+  | { type: "input"; questions: { id: string; header: string; question: string; isSecret?: boolean; isOther?: boolean;
+      options?: { label: string; description: string }[] | null }[] }
+);
+type ConversationDetail = Conversation & { activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string };
 
 async function chatRequest<T>(path: string, fallback: string, options: { body?: unknown; signal?: AbortSignal; projectId?: string | undefined } = {}): Promise<T> {
   let response: Response;
@@ -92,14 +99,57 @@ function TerminalResume({ conversationId, resumeCommand, disabled, projectId }: 
   </details>;
 }
 
+function NativeRequestForm({ prompt, pending, submit }: {
+  prompt: NativePrompt; pending: boolean; submit: (body: unknown) => void;
+}) {
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  if (prompt.type !== "input") {
+    return <section className="agent-chat-request" aria-label="原生工具审批">
+      <strong>{prompt.type === "file" ? "文件更改待批准" : "命令待批准"}</strong>
+      {prompt.description && <pre>{prompt.description}</pre>}
+      {prompt.reason && <p>{prompt.reason}</p>}
+      {!prompt.approvalAvailable && <p>当前操作或工具可访问的材料范围尚未核验。</p>}
+      {(!prompt.decisions || prompt.decisions.includes("accept")) && <button type="button" disabled={pending || !prompt.approvalAvailable}
+        onClick={() => submit({ decision: "accept" })}>批准</button>}
+      {prompt.decisions?.includes("cancel") && <button type="button" disabled={pending}
+        onClick={() => submit({ decision: "cancel" })}>拒绝并中断本轮</button>}
+      {(!prompt.decisions || prompt.decisions.includes("decline")) && <button type="button" disabled={pending}
+        onClick={() => submit({ decision: "decline" })}>拒绝</button>}
+    </section>;
+  }
+  return <form className="agent-chat-request" aria-label="Codex 提问" onSubmit={event => {
+    event.preventDefault();
+    submit({ answers });
+  }}>
+    {prompt.questions.map(q => <fieldset key={q.id} disabled={pending}>
+      <legend>{q.header}</legend>
+      <label htmlFor={`question-${prompt.token}-${q.id}`}>{q.question}</label>
+      {q.options?.length && !q.isOther && !q.isSecret ? <select id={`question-${prompt.token}-${q.id}`} value={answers[q.id] ?? ""}
+        onChange={event => setAnswers({ ...answers, [q.id]: event.target.value })}>
+        <option value="">请选择</option>
+        {q.options.map(option => <option key={option.label} value={option.label}>{option.label}</option>)}
+      </select> : <input id={`question-${prompt.token}-${q.id}`} type={q.isSecret ? "password" : "text"} autoComplete="off"
+        value={answers[q.id] ?? ""} onChange={event => setAnswers({ ...answers, [q.id]: event.target.value })} />}
+      {!!q.options?.length && <ul>{q.options.map(option => <li key={option.label}>
+        {q.isOther || q.isSecret ? <button type="button" onClick={() => setAnswers({ ...answers, [q.id]: option.label })}>{option.label}</button>
+          : option.label} {option.description}
+      </li>)}</ul>}
+    </fieldset>)}
+    <button type="submit" disabled={pending || prompt.questions.some(q => !answers[q.id]?.trim())}>提交回答</button>
+  </form>;
+}
+
 type ChatProject = { id: string; name: string };
 export function AgentChat({ open, project, layoutControl }: { open: boolean; project: ChatProject | undefined; layoutControl: React.ReactNode }) {
   const [noProjectFor, setNoProjectFor] = useState<string>();
   const noProject = !!project && noProjectFor === project.id;
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
+  const [planChoices, setPlanChoices] = useState<Record<string, boolean>>({});
   const acceptedDrafts = useRef(new Map<string, string>());
   const scope = noProject ? undefined : project;
   return <ConversationPanel key={scope ? "project:" + scope.id : "no-project"} open={open} projectId={scope?.id}
+    modelChoices={modelChoices} setModelChoices={setModelChoices} planChoices={planChoices} setPlanChoices={setPlanChoices}
     layoutControl={layoutControl} drafts={drafts} setDrafts={setDrafts} acceptedDrafts={acceptedDrafts.current}
     scopeControl={project ? <select aria-label="对话范围" value={noProject ? "none" : "current"}
       onChange={event => setNoProjectFor(event.target.value === "none" ? project.id : undefined)}>
@@ -107,10 +157,12 @@ export function AgentChat({ open, project, layoutControl }: { open: boolean; pro
     </select> : <p>无项目</p>} />;
 }
 
-function ConversationPanel({ open, projectId, scopeControl, layoutControl, drafts, setDrafts, acceptedDrafts }: {
+function ConversationPanel({ open, projectId, scopeControl, layoutControl, drafts, setDrafts, acceptedDrafts, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
   open: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: React.ReactNode;
   drafts: Record<string, string>; setDrafts: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   acceptedDrafts: Map<string, string>;
+  modelChoices: Record<string, string>; setModelChoices: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  planChoices: Record<string, boolean>; setPlanChoices: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
 }) {
   const [workspaceDirectory, setWorkspaceDirectory] = useState<string | null>();
   const [chatStatus, setChatStatus] = useState<ChatStatus>();
@@ -126,7 +178,11 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
   const current = detail?.id === selectedId ? detail : undefined;
   const draft = selectedId ? drafts[selectedId] ?? "" : "";
   const lastMessage = current?.messages.at(-1);
-  const modelAvailable = chatStatus?.modelAvailable === true;
+  const availableModels = chatStatus?.availableModels ?? (chatStatus?.modelAvailable ? [luna] : []);
+  const choice = current && modelChoices[current.id];
+  const selectedModel = choice || (current?.model === terra ? terra : luna);
+  const modelAvailable = availableModels.includes(selectedModel);
+  const plan = !!current && !!planChoices[current.id];
 
   useEffect(() => {
     if (!open) return;
@@ -219,11 +275,26 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
     setPending(true);
     setActionError("");
     try {
-      const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { text: draft }, projectId });
+      const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { text: draft, ...(choice || selectedModel === terra ? { model: selectedModel } : {}), ...(plan ? { plan: true } : {}) }, projectId });
       setDetail(result);
       setDetailError("");
       if (result.busy) acceptedDrafts.set(result.id, draft);
       else if (!result.error) setDrafts(values => ({ ...values, [result.id]: "" }));
+    } catch (error) {
+      setActionError((error as Error).message);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function act(path: string, body: unknown) {
+    if (!current || pending) return;
+    setPending(true);
+    setActionError("");
+    try {
+      const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/${path}`,
+        "暂时无法处理原生请求。", { body, projectId });
+      setDetail(result);
     } catch (error) {
       setActionError((error as Error).message);
     } finally {
@@ -247,7 +318,7 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
       {actionError && <p className="agent-chat-error" role="alert">{actionError}</p>}
       {loggedIn ? (
         <>
-          {!modelAvailable && <p className="agent-chat-error" role="alert">{chatStatus.message ?? "当前 Codex 账户无法使用 gpt-6-luna。"}</p>}
+          {!availableModels.length && <p className="agent-chat-error" role="alert">{chatStatus.message ?? "当前 Codex 账户无法使用 gpt-6-luna。"}</p>}
           <div className="agent-chat-conversations">
             {!!conversations?.length && <select aria-label="对话列表" value={selectedId ?? ""} disabled={pending} onChange={event => {
               setSelectedId(event.target.value);
@@ -271,18 +342,30 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
           <div className="agent-chat-transcript" role="log" aria-label="对话消息" ref={transcript}>
             {!current && !detailError && <p className="agent-chat-muted">{selectedId ? "正在读取对话…" : conversations?.length === 0 ? "新建一段对话开始聊天。" : "正在读取对话列表…"}</p>}
             {current?.messages.map(message => <article key={message.id} className="agent-chat-message" data-role={message.role}>
-              <strong>{message.role === "user" ? "你" : "Codex"}</strong>
+              <strong>{message.role === "user" ? "你" : message.role === "tool" ? "工具结果" : "Codex"}</strong>
               <p>{message.text}</p>
             </article>)}
           </div>
           {current?.busy && <p className="agent-chat-muted" role="status">Codex 正在处理当前回合…</p>}
+          {current?.request && <NativeRequestForm key={current.request.token} prompt={current.request} pending={pending}
+            submit={body => void act(`requests/${encodeURIComponent(current.request!.token)}`, body)} />}
+          {current?.activeTurnId && <button type="button" disabled={pending || current.interrupting}
+            onClick={() => void act("interrupt", { turnId: current.activeTurnId })}>{current.interrupting ? "正在中断…" : "中断本轮"}</button>}
           {current && <form className="agent-chat-compose" onSubmit={event => void send(event)}>
+            <label>本轮模型
+              <select value={selectedModel} disabled={pending || current.busy} onChange={event => setModelChoices({ ...modelChoices, [current.id]: event.target.value })}>
+                <option value={luna} disabled={!availableModels.includes(luna)}>{availableModels.includes(luna) ? "Luna" : "Luna（不可用）"}</option>
+                <option value={terra} disabled={!availableModels.includes(terra)}>{availableModels.includes(terra) ? "Terra" : "Terra（不可用）"}</option>
+              </select>
+            </label>
+            <label><input type="checkbox" disabled={pending || current.busy} checked={plan}
+              onChange={event => setPlanChoices({ ...planChoices, [current.id]: event.target.checked })} />计划模式</label>
             <label htmlFor="agent-chat-message">消息</label>
             <textarea id="agent-chat-message" rows={3} placeholder="输入合成测试问题" value={draft} readOnly={pending || current.busy}
               onChange={event => { const value = event.target.value; setDrafts(values => ({ ...values, [current.id]: value })); }} />
             <button type="submit" className="agent-chat-primary" disabled={!modelAvailable || pending || current.busy || !draft.trim()}>发送</button>
           </form>}
-          {modelAvailable && current?.threadId && !current.busy && <TerminalResume key={`${current.id}:${current.threadId}`}
+          {current?.threadId && !current.busy && availableModels.includes(current.model === terra ? terra : luna) && <TerminalResume key={`${current.id}:${current.threadId}`}
             conversationId={current.id} projectId={projectId} resumeCommand={current.resumeCommand} disabled={pending} />}
         </>
       ) : (

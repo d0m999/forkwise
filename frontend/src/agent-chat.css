@@ -142,3 +142,8 @@
 .workspace[data-chat-only] .canvas[data-exporting],
 .workspace[data-board-full="true"] .canvas.with-editor[data-exporting] { opacity: 0; }
 .canvas[data-exporting] .react-flow { visibility: visible; }
+
+.agent-chat-request { min-width: 0; overflow-wrap: anywhere; }
+.agent-chat-request pre { white-space: pre-wrap; max-height: 12rem; overflow: auto; }
+.agent-chat-request fieldset { min-width: 0; margin: 0 0 .5rem; }
+.agent-chat-request input, .agent-chat-request select { max-width: 100%; }

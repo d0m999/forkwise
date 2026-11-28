@@ -4,7 +4,7 @@ import { userInfo } from 'node:os';
 import { basename, delimiter, isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { z } from 'zod';
-import { codexChatModel } from './codex.js';
+import { codexChatModel, chatModelName, type ChatModel } from './codex.js';
 import type { RolloutRecord } from './rollout-text.js';
 
 // The read-only, stock Codex 0.172.0 bootstrap. These hashes cover complete
@@ -18,28 +18,40 @@ const stock = {
 // Codex 0.172.0's bundled Luna instructions and corresponding world state,
 // excluding the environment and host skills that are checked separately.
 const noPersonality = '574a0b1edc53d397e0611563645e1f9b2b0ec91a84246d44fc97c124a8cf960a';
-export const bundledLunaWorld = new Map([
-  ['e52174f354e3970ad8de5935fff8d04ddf2890a35659283d163befb56490198c',
-    '99686e9500a9ecaba7aac9e7333fb95b8802db85a9eea6e4d1782815bc0eeafb'],
+const standardLuna = 'e52174f354e3970ad8de5935fff8d04ddf2890a35659283d163befb56490198c';
+const standardTerra = '4ddce5803b638f01342f657002289d1307634c677df840eeefdd4bc5b451276d';
+export const bundledInstructions: Record<ChatModel, readonly string[]> = {
+  'gpt-6-luna': [standardLuna, noPersonality], 'gpt-6.1-terra': [standardTerra],
+};
+const bundledWorld = new Map([
+  [standardLuna, '99686e9500a9ecaba7aac9e7333fb95b8802db85a9eea6e4d1782815bc0eeafb'],
   [noPersonality, '1d76bf8cec94bb38e54335999cc6d673e6aca86f8427756e5a5a30f7e0fc97c5'],
+  [standardTerra, 'ebdbfddf86acb22be4055dfd16315103d3b3be8a9ea778b9de1b6720794215a0'],
 ]);
+const bundledPlanWorld = new Map([
+  [standardLuna, '3b173c59c8f2ee3f4950880b270cfb975caa4d0cd78bc58d82950faf0b7bf8f9'],
+  [standardTerra, '1d54005faadffc9fa004139b68e6ab11d33b969939cd6029fe74ab3573830df2'],
+]);
+const planInstructions = 'd6d46c2d460a9d91ada2167605a8dfc56efde6b2ab61e101444c736c6fd6960a';
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const effortName = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
 const openedThread = z.object({
   thread: z.object({ id: z.string(), cliVersion: z.literal('0.172.0'), path: z.string(),
-    cwd: z.string(), model: z.literal(codexChatModel), modelProvider: z.string(), environments: z.unknown() }),
-  model: z.literal(codexChatModel), modelProvider: z.string().min(1), cwd: z.string().min(1),
+    cwd: z.string(), model: chatModelName, modelProvider: z.string(), environments: z.unknown() }),
+  model: chatModelName, modelProvider: z.string().min(1), cwd: z.string().min(1),
   reasoningEffort: effortName.nullable(), runtimeWorkspaceRoots: z.unknown(), instructionSources: z.tuple([]),
   disabledPluginIds: z.tuple([]), approvalPolicy: z.literal('on-request'), approvalsReviewer: z.literal('user'),
   sandbox: z.strictObject({ type: z.literal('readOnly'), networkAccess: z.literal(false) }),
-  activePermissionProfile: z.strictObject({ id: z.literal(':read-only'), extends: z.null() }),
+  activePermissionProfile: z.strictObject({ id: z.string(), extends: z.null() }),
   collaborationMode: z.unknown().optional(),
 });
 // Keep only the observed settings for a possible retry. A resume response
 // can also contain the entire conversation, which the verifier does not use.
-export function rolloutOpenSettings(result: unknown, cwd: string) {
+export function rolloutOpenSettings(result: unknown, cwd: string, expected: ChatModel,
+  scope?: { id: string; denied: string[]; helper: string }) {
   const opened = openedThread.safeParse(result);
-  if (opened.success && opened.data.cwd === cwd) return opened.data;
+  if (opened.success && opened.data.cwd === cwd && opened.data.model === expected && opened.data.thread.model === expected &&
+      opened.data.activePermissionProfile.id === (scope?.id ?? ':read-only')) return { ...opened.data, scope };
 }
 export type RolloutOpenSettings = ReturnType<typeof rolloutOpenSettings>;
 
@@ -65,8 +77,8 @@ const permissionProfile = {
     { path: { type: 'special', value: { kind: 'root' } }, access: 'read' },
   ] }, network: 'restricted',
 };
-const collaboration = (effort: string | null) => ({
-  mode: 'default', settings: { model: codexChatModel, reasoning_effort: effort, developer_instructions: null },
+const collaboration = (model: ChatModel, effort: string | null, mode: 'default' | 'plan' = 'default') => ({
+  mode, settings: { model, reasoning_effort: effort, developer_instructions: mode === 'plan' ? planInstructions : null },
 });
 const harness = { provenance: { type: 'harness', hook: false } };
 const messageKinds = [
@@ -115,33 +127,48 @@ export function nativeUnixShell(cwd: string, loginShell = loginShellPath(), plat
   return { kind: 'sh', path: '/bin/sh' };
 }
 
+function localDate(timestamp: string) {
+  let zone: string | undefined;
+  try { zone = realpathSync('/etc/localtime').split('/zoneinfo/')[1]; } catch { /* zoneinfo link is optional */ }
+  zone ??= process.env.TZ ? undefined : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (!zone) return;
+  return { zone, date: new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit',
+    day: '2-digit' }).format(new Date(timestamp)) };
+}
+
 const unavailable = Object.assign(() => false, { complete: () => true });
 
 // The caller binds open to its own no-project directory, checks every ordinal
 // and keeps these records outside the submitted question and answer.
 export function createRolloutContextVerifier(open: RolloutOpenSettings, threadId: string, turnId: string,
-  effort: string | undefined, firstTurn: boolean, baseInstructions: string | undefined) {
+  effort: string | undefined, firstTurn: boolean, baseInstructions: string | undefined, plan: boolean) {
   if (!open) return unavailable;
-  const { thread, cwd, modelProvider, reasoningEffort } = open;
+  const { thread, cwd, model, modelProvider, reasoningEffort } = open;
   const roots = [cwd];
   if (thread.id !== threadId || thread.cwd !== cwd || thread.modelProvider !== modelProvider ||
       !equal(open.runtimeWorkspaceRoots, roots) ||
       !equal(thread.environments, [{ environmentId: 'local', cwd, runtimeWorkspaceRoots: roots }]) ||
-      (open.collaborationMode !== undefined && !equal(open.collaborationMode, collaboration(reasoningEffort))) ||
+      (open.collaborationMode !== undefined && !equal(open.collaborationMode, collaboration(model, reasoningEffort))) ||
       (effort !== undefined && !effortName.safeParse(effort).success)) return unavailable;
 
   const instructionDigest = baseInstructions && hash(baseInstructions);
-  const turnEffort = effort ?? reasoningEffort;
-  const common = { cwd, model: codexChatModel, approval_policy: 'on-request', approvals_reviewer: 'user',
-    permission_profile: permissionProfile, active_permission_profile: { id: ':read-only' }, disabled_plugin_ids: [] };
-  const turnContext = { ...common, turn_id: turnId, root_turn_id: turnId,
+  const turnEffort = plan ? null : effort ?? reasoningEffort;
+  const scope = open.scope;
+  const profile = scope ? { ...permissionProfile, file_system: { type: 'restricted', entries: [
+    ...scope.denied.map(path => ({ path: {type: 'path', path}, access: 'deny' })),
+    { path: {type: 'special', value: {kind: 'minimal'}}, access: 'read' },
+    ...[cwd, scope.helper].map(path => ({ path: {type: 'path', path}, access: 'read' })),
+  ] } } : permissionProfile;
+  const common = { cwd, model, approval_policy: 'on-request', approvals_reviewer: 'user',
+    permission_profile: profile, active_permission_profile: { id: open.activePermissionProfile.id }, disabled_plugin_ids: [] };
+  const turnContext = { ...common, ...(scope ? { file_system_sandbox_policy: { kind: 'restricted', entries: profile.file_system.entries } } : {}), turn_id: turnId, root_turn_id: turnId,
     ...(turnEffort === null ? {} : { effort: turnEffort }), comp_hash: '3000',
-    collaboration_mode: collaboration(turnEffort), multi_agent_version: 'disabled', realtime_active: false,
+    collaboration_mode: collaboration(model, plan ? null : turnEffort, plan ? 'plan' : 'default'), multi_agent_version: 'disabled', realtime_active: false,
     summary: 'none', sandbox_policy: { type: 'read-only' } };
   const settings = (settingsEffort: string | null) => ({ type: 'thread_settings_applied', thread_id: threadId,
     thread_settings: { ...common, model_provider_id: modelProvider, requested_approvals_reviewer: 'user',
       runtime_workspace_roots: roots, ...(settingsEffort === null ? {} : { reasoning_effort: settingsEffort }),
-      ...(instructionDigest === noPersonality ? { personality: 'none' } : {}), collaboration_mode: collaboration(settingsEffort) } });
+      ...(instructionDigest === noPersonality ? { personality: 'none' } : {}), collaboration_mode: collaboration(model, plan ? null : settingsEffort, plan ? 'plan' : 'default') } });
   const appliedSettings = settings(turnEffort);
   // A resumed writer can persist the opening settings or the settings applied by turn/start.
   const resumedSettings = !firstTurn && reasoningEffort !== turnEffort ? settings(reasoningEffort) : undefined;
@@ -151,19 +178,63 @@ export function createRolloutContextVerifier(open: RolloutOpenSettings, threadId
   const sessions = thread.path.match(/^(.*)\/sessions\/\d{4}\/\d\d\/\d\d\/rollout-[^/]+\.jsonl$/);
   const skillsRoot = sessions && thread.path.endsWith(`-${threadId}.jsonl`)
     ? join(sessions[1]!, 'skills', '.system') : undefined;
-  const xmlCwd = cwd.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  const xml = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;').replaceAll("'", '&apos;');
+  const xmlCwd = xml(cwd);
+  const acl = scope ? [
+    ...scope.denied.map(path => `<entry access="deny" escalatable="false"><path>${xml(path)}</path></entry>`),
+    '<entry access="read"><special>:minimal</special></entry>',
+    ...[cwd, scope.helper].map(path => `<entry access="read"><path>${xml(path)}</path></entry>`),
+  ].join('') : '<entry access="read"><special>:root</special></entry>';
   const filesystem = `<filesystem><workspace_roots><root>${xmlCwd}</root></workspace_roots>` +
-    '<permission_profile type="managed"><file_system type="restricted"><entry access="read">' +
-    '<special>:root</special></entry></file_system></permission_profile></filesystem>';
+    `<permission_profile type="managed"><file_system type="restricted">${acl}</file_system></permission_profile></filesystem>`;
+  let scopedPermissions: { raw: string; stock: string } | undefined;
   let skillsBody: string | undefined;
   let environment: unknown;
   let setupCount = 0;
+  let resumedEnvironment = false;
+  let resumedWorld = false;
   let sawContext = false;
   let sawSettings = false;
   const messageIds = new Set<string>();
 
   const accept = ({ type, metadata, payload, timestamp }: RolloutRecord) => {
+    if (plan && (type === 'turn_context' || type === 'event_msg')) {
+      const original = payload as { thread_settings?: unknown; collaboration_mode?: unknown } | null;
+      const settings = original && (type === 'event_msg' ? original.thread_settings : original) as
+        { collaboration_mode?: { settings?: { developer_instructions?: unknown } } } | undefined;
+      const mode = settings?.collaboration_mode;
+      const text = mode?.settings?.developer_instructions;
+      if (typeof text === 'string' && mode?.settings) {
+        const normalized = { ...settings, collaboration_mode: { ...mode, settings: { ...mode.settings, developer_instructions: hash(text) } } };
+        payload = type === 'event_msg' ? { ...original, thread_settings: normalized } : normalized;
+      }
+    }
+    if (!firstTurn && scope && !sawContext) {
+      // A fresh native process supplies a different helper path on resume.
+      if (type === 'response_item' && !resumedEnvironment) {
+        const message = stockMessage.safeParse(payload);
+        const meta = z.strictObject({ history_sequence: z.int().nonnegative(), sampled_through_sequence: z.int().nonnegative(),
+          client_authored: z.literal(false), mcp_attribution: z.strictObject({status: z.literal('none')}),
+          model_search_state: z.literal('unused') }).safeParse(metadata);
+        const clock = localDate(timestamp);
+        if (!message.success || !meta.success || !clock) return false;
+        const item = message.data.internal_chat_message_metadata_passthrough;
+        const text = ['<environment_context>', `  <current_date>${clock.date}</current_date>`, `  <timezone>${clock.zone}</timezone>`,
+          `  ${filesystem}`, '</environment_context>'].join('\n');
+        if (message.data.role !== 'user' || item.turn_id !== turnId ||
+            meta.data.sampled_through_sequence >= meta.data.history_sequence ||
+            !equal(item.content_item_kinds, messageKinds[2]) || !equal(item.content_item_metadata, provenances[2]) ||
+            !equal(message.data.content, [{type: 'input_text', text}])) return false;
+        resumedEnvironment = true;
+        return true;
+      }
+      if (type === 'world_state' && resumedEnvironment && !resumedWorld && metadata === undefined &&
+          equal(payload, { full: false, state: { environments: { filesystem } } })) {
+        resumedWorld = true;
+        return true;
+      }
+    }
     if (type === 'turn_context') {
       if (metadata !== undefined || sawContext || (setupCount !== 0 && setupCount !== 5) || !equal(payload, turnContext))
         return false;
@@ -182,7 +253,11 @@ export function createRolloutContextVerifier(open: RolloutOpenSettings, threadId
       const world = worldState.safeParse(payload);
       if (!world.success) return false;
       const { host_skills, environments, ...fixed } = world.data.state;
-      if (!instructionDigest || hash(JSON.stringify(fixed)) !== bundledLunaWorld.get(instructionDigest) || !equal(environments, environment) ||
+      if (scope) {
+        if (!scopedPermissions || !equal(fixed.permissions, { instructions: scopedPermissions.raw, approved_command_prefixes: [] })) return false;
+        fixed.permissions = { instructions: scopedPermissions.stock, approved_command_prefixes: [] };
+      }
+      if (!instructionDigest || hash(JSON.stringify(fixed)) !== (plan ? bundledPlanWorld : bundledWorld).get(instructionDigest) || !equal(environments, environment) ||
           !equal(host_skills, { body: skillsBody, includeInstructions: true })) return false;
       setupCount++;
       return true;
@@ -205,21 +280,39 @@ export function createRolloutContextVerifier(open: RolloutOpenSettings, threadId
       const text = content[0]!.text;
       if (setupCount === 1 && text !== baseInstructions) return false;
       if (setupCount === 2) {
+        let permissions = content[1]!.text;
+        if (scope) {
+          const block = '\n## Denied filesystem reads\nThe active permission profile denies reading these paths/globs. ' +
+            'Do not request escalation or additional permissions to read them; these denials are policy restrictions.\n' +
+            scope.denied.map(path => '- path `' + path + '`').join('\n');
+          if (!permissions.endsWith(block + '\n</permissions instructions>')) return false;
+          const stockText = permissions.slice(0, -block.length - '\n</permissions instructions>'.length) + '\n</permissions instructions>';
+          const fragmentHash = (text: string) => {
+            const digest = createHash('sha1').update('codex-world-state-fragment-v1\0');
+            for (const part of ['developer', text]) {
+              const bytes = Buffer.from(part.replaceAll('\r\n', '\n'));
+              const size = Buffer.alloc(8);
+              size.writeBigUInt64BE(BigInt(bytes.length));
+              digest.update(size).update(bytes);
+            }
+            return digest.digest('hex');
+          };
+          scopedPermissions = { raw: fragmentHash(permissions), stock: fragmentHash(stockText) };
+          permissions = stockText;
+        }
         if (!skillsRoot || !text.includes(skillsRoot) || text.includes('[SYSTEM_SKILLS]') ||
             hash(text.replace(skillsRoot, '[SYSTEM_SKILLS]')) !== stock.skills ||
-            hash(content[1]!.text) !== stock.permissions || hash(content[2]!.text) !== stock.collaboration) return false;
+            hash(permissions) !== stock.permissions || hash(content[2]!.text) !== (plan ? 'c672d2e5d764ef24e6c1bf13499f8a2cbc677544c29fd310353332cdc6afa6fe'
+              : model === codexChatModel ? stock.collaboration : '7f45d7d6986a761101d46d185824ce65c321ca0f02cea7497fc46d60ffae417b')) return false;
         skillsBody = text.slice('<skills_instructions>'.length, -'</skills_instructions>'.length);
       }
       if (setupCount === 3) {
         const shell = nativeUnixShell(cwd)?.kind;
         if (!shell) return false;
         // The native app-server does not inherit the workbench's TZ override.
-        let zone: string | undefined;
-        try { zone = realpathSync('/etc/localtime').split('/zoneinfo/')[1]; } catch { /* zoneinfo link is optional */ }
-        zone ??= process.env.TZ ? undefined : Intl.DateTimeFormat().resolvedOptions().timeZone;
-        if (!zone) return false;
-        const date = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit',
-          day: '2-digit' }).format(new Date(timestamp));
+        const clock = localDate(timestamp);
+        if (!clock) return false;
+        const { date, zone } = clock;
         const expected = ['<environment_context>', `  <cwd>${xmlCwd}</cwd>`, `  <shell>${shell}</shell>`,
           `  <current_date>${date}</current_date>`, `  <timezone>${zone}</timezone>`,
           `  ${filesystem}`, '</environment_context>'].join('\n');
@@ -232,5 +325,5 @@ export function createRolloutContextVerifier(open: RolloutOpenSettings, threadId
     setupCount++;
     return true;
   };
-  return Object.assign(accept, { complete: () => setupCount === 0 || (setupCount === 5 && sawContext && sawSettings) });
+  return Object.assign(accept, { complete: () => (!resumedEnvironment || (resumedWorld && sawContext)) && (setupCount === 0 || (setupCount === 5 && sawContext && sawSettings)) });
 }

@@ -119,7 +119,7 @@ const usageRecord = z.discriminatedUnion('type', [
 ]);
 
 export function isTurnUsageRecord(record: RolloutRecord, threadId: string, turnId: string,
-  updates: readonly TurnUsage[]): boolean {
+  updates: readonly TurnUsage[], responses: Map<string, TurnUsage['last']>): boolean {
   if (record.metadata !== undefined) return false;
   const result = usageRecord.safeParse(record);
   if (!result.success) return false;
@@ -130,8 +130,16 @@ export function isTurnUsageRecord(record: RolloutRecord, threadId: string, turnI
       isDeepStrictEqual(info.total_token_usage, tokenUsage.total) && isDeepStrictEqual(info.last_token_usage, tokenUsage.last));
   }
   const p = result.data.payload;
-  // One model response per controlled text turn: per-response and per-turn usage coincide.
-  return p.thread_id === threadId && p.session_id === threadId && p.turn_id === turnId && p.root_turn_id === turnId &&
-    isDeepStrictEqual(p.usage, p.turn_token_usage) && updates.some(tokenUsage =>
-      isDeepStrictEqual(p.thread_token_usage, tokenUsage.total) && isDeepStrictEqual(p.usage, tokenUsage.last));
+  if (p.thread_id !== threadId || p.session_id !== threadId || p.turn_id !== turnId || p.root_turn_id !== turnId ||
+      responses.has(p.response_id) || !updates.some(update =>
+        isDeepStrictEqual(p.thread_token_usage, update.total) && isDeepStrictEqual(p.usage, update.last))) return false;
+  // A tool or an answered question can lead to another model response in this
+  // turn. Match its per-response and cumulative counts independently.
+  const cumulative = { ...p.usage };
+  for (const prior of responses.values()) {
+    for (const key of Object.keys(cumulative) as (keyof typeof cumulative)[]) cumulative[key] += prior[key];
+  }
+  if (!isDeepStrictEqual(p.turn_token_usage, cumulative)) return false;
+  responses.set(p.response_id, p.usage);
+  return true;
 }

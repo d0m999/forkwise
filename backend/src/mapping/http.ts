@@ -13,6 +13,8 @@ import { SearchQuerySchema } from './search-contracts.js';
 import { EXECUTE_FALLBACK_CODE } from './recovery-contract.js';
 import { versionDomains } from './read-contracts.js';
 import { readableMarkdown } from './readable-summary.js';
+import { chatModelName } from '../agent-chat/codex.js';
+import { nativeAnswer } from '../agent-chat/turn-controls.js';
 import type { AgentChat } from '../agent-chat/chat.js';
 
 // 命令接口的 JSON 请求体上限（asset.save、canvas.paste、project.import 共用）。
@@ -158,9 +160,17 @@ export function createWorkspaceApp(
       z.object({}).strict().parse(await c.req.json());
       return c.json(await chat.terminal(z.uuid().parse(c.req.param('id')), c.get('chatProject')), 201);
     });
+    app.post('/api/agent-chat/conversations/:id/requests/:token', async (c) => {
+      const answer = nativeAnswer.parse(await c.req.json());
+      return c.json(chat.answer(z.uuid().parse(c.req.param('id')), z.uuid().parse(c.req.param('token')), answer, c.get('chatProject')));
+    });
+    app.post('/api/agent-chat/conversations/:id/interrupt', async (c) => {
+      const { turnId } = z.strictObject({ turnId: z.string().min(1) }).parse(await c.req.json());
+      return c.json(await chat.interrupt(z.uuid().parse(c.req.param('id')), turnId, c.get('chatProject')));
+    });
     app.post('/api/agent-chat/conversations/:id/turns', async (c) => {
-      const { text } = z.object({ text: z.string().trim().min(1).max(32_000) }).strict().parse(await c.req.json());
-      return c.json(await chat.send(z.uuid().parse(c.req.param('id')), text, c.get('chatProject')), 202);
+      const { text, model, plan } = z.object({ model: chatModelName.optional(), plan: z.boolean().optional(), text: z.string().trim().min(1).max(32_000) }).strict().parse(await c.req.json());
+      return c.json(await chat.send(z.uuid().parse(c.req.param('id')), text, c.get('chatProject'), undefined, model, plan), 202);
     });
   }
   const backup = mapping.backup;

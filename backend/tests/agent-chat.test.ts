@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
+import { CodexConnection } from '../src/agent-chat/codex.js';
 import { AgentChat, openAgentChatDirectory } from '../src/agent-chat/chat.js';
 import { createWorkspaceApp } from '../src/mapping/http.js';
 import { openMapping } from '../src/mapping/storage.js';
@@ -65,6 +66,9 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   firstSessionHeader?: 'native' | 'foreignThread' | 'customInstructions' | 'foreignModelInstructions';
   textRollout?: 'native' | 'foreignRoot' | 'foreignInstructions' | 'foreignMetadata';
   expectedEffort?: string;
+  expectedModel?: string;
+  plan?: boolean;
+  interactive?: 'command' | 'file' | 'input';
 } = {}) {
   writeFileSync(modelSettings, JSON.stringify({ models, ...behavior }), { mode: 0o600 });
 }
@@ -97,12 +101,13 @@ assert.equal(process.env.CODEX_HOME, ${JSON.stringify(nativeHome)});
 assert.equal(process.env.ACCESS_TOKEN, undefined);
 assert.equal(process.env.OPENAI_API_KEY, undefined);
 const accountPath = join(process.env.CODEX_HOME, 'native-account.json');
-const model = ${JSON.stringify(model)};
+
 const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), reportedCwd = process.cwd(), nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, omitRecordedTurn,
   terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, abortBeforeMessage,
   holdResume, holdStartResponse, holdPreflight, holdHistoryRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, invalidPrompt,
-  rolloutMessages, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
+  rolloutMessages, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
+const model = expectedModel ?? ${JSON.stringify(model)};
 const nativeDefault = models.find(candidate => candidate.isDefault)?.model;
 const print = event => process.stdout.write(JSON.stringify(event) + '\\n');
 const load = id => JSON.parse(readFileSync(join(recordsDirectory, id + '.json'), 'utf8'));
@@ -126,8 +131,13 @@ let verifyingResult = false;
 let resumedForTerminal;
 let heldTurn;
 let pendingRecordedTurn;
+let answerNative;
 for await (const line of createInterface({input: process.stdin})) {
-  const {id, method, params} = JSON.parse(line);
+  const {id, method, params, result: nativeReply} = JSON.parse(line);
+  if (id === 0 && !method && nativeReply && answerNative) {
+    answerNative(nativeReply);
+    continue;
+  }
   if (method) appendFileSync(${JSON.stringify(nativeRequests)}, method + '\\n', { mode: 0o600 });
   const respond = result => print({id, result});
   if (method === 'initialize') {
@@ -138,6 +148,8 @@ for await (const line of createInterface({input: process.stdin})) {
     authenticated = existsSync(accountPath) &&
       JSON.parse(readFileSync(accountPath, 'utf8')).expiresAt > Date.now();
     respond({ account: authenticated ? { type: 'chatgpt', email: 'fixture@example.com', planType: 'plus' } : null });
+  } else if (method === 'collaborationMode/list') {
+    respond({ data: [{ name: 'Plan', mode: 'plan' }] });
   } else if (method === 'model/list') {
     assert.equal(authenticated, true);
     if (modelListError || (failModelAfterResume && resumedForTerminal))
@@ -205,7 +217,8 @@ for await (const line of createInterface({input: process.stdin})) {
     respond({ data: turns.flatMap(turn => turn.items.map(item => ({ ...item, turnId: turn.id }))), nextCursor: null });
   } else if (method === 'turn/start') {
     assert.equal(params.model, model);
-    const { clientUserMessageId, effort, ...turnParams } = params;
+    const { clientUserMessageId, effort, collaborationMode, ...turnParams } = params;
+    assert.deepEqual(collaborationMode, plan ? { mode: 'plan', settings: { model, reasoning_effort: null, developer_instructions: null } } : undefined);
     if (clientUserMessageId !== undefined) assert.equal(typeof clientUserMessageId, 'string');
     assert.equal(effort, expectedEffort);
     assert.deepEqual(Object.keys(turnParams).sort(), ['input', 'model', 'threadId']);
@@ -228,104 +241,101 @@ for await (const line of createInterface({input: process.stdin})) {
     const saveTurn = () => {
       if (!omitRecordedTurn) turns.push({ ...turn, status: recordedTurnStatus ?? turn.status });
       else if (existsSync(path)) return;
-      const jsonl = path + 'l';
-      const firstDelayedTurn = delayedRecordedTurn && turns.length === 1 && !existsSync(jsonl);
-      const recording = terminalSettings || existsSync(jsonl) || firstDelayedTurn ? jsonl : path;
-      if (recording === jsonl) {
-        const lastOrdinal = existsSync(recording) ? JSON.parse(readFileSync(recording, 'utf8').trimEnd().split('\\n').at(-1)).ordinal : undefined;
-        let ordinal = lastOrdinal !== undefined ? lastOrdinal + 1 : historyMode === 'paginated' ? 0 : undefined;
-        const appendRecord = (timestamp, type, payload, metadata) => appendFileSync(recording, JSON.stringify({ timestamp,
-          ...(ordinal !== undefined ? { ordinal: ordinal++ } : {}), type, payload, ...(metadata ? { metadata } : {}),
-        }) + '\\n', {mode: 0o600});
-        if (firstDelayedTurn && firstSessionHeader) {
-          const timestamp = '2026-11-27T08:00:00.000Z';
-          appendRecord(timestamp, 'session_meta', {
-            id: firstSessionHeader === 'foreignThread' ? randomUUID() : threadId, session_id: threadId, timestamp,
-            cwd: process.cwd(), originator: 'codex_cli_rs', cli_version: '0.172.0', source: 'vscode', model_provider: 'openai',
-            base_instructions: { text: firstSessionHeader === 'foreignModelInstructions' ? '额外的合成初始指令' : '',
-              provenance: firstSessionHeader === 'customInstructions'
-              ? { type: 'custom' } : { type: 'model', model } }, history_mode: historyMode,
-          });
-        }
-        if (!existsSync(recording) && !firstDelayedTurn)
-          writeFileSync(recording, eventLine('2026-11-27T08:00:00.111222333Z', settings(threadId)), {mode: 0o600});
-        if (firstDelayedTurn || rolloutMessages || lifecycleMetadata || abortBeforeMessage) {
-          const started = { type: 'task_started', turn_id: turn.id, root_turn_id: turn.id,
-            model_context_window: null, collaboration_mode_kind: 'default' };
-          if (lifecycleMetadata) Object.assign(started, {
-            trace_id: 'a'.repeat(32), turn_attribution: { turn_id: turn.id, root_turn_id: turn.id, turn_trigger: null,
-              parent_turn_id: lifecycleMetadata === 'foreignAttribution' ? 'other-turn' : null, initiating_agent_path: null },
-          });
-          appendRecord('2026-11-27T08:00:00Z', 'event_msg', started);
-        }
-        if (textRollout) {
-          // Codex 0.172.0 paginated text turn. The response message ID and the
-          // completed UserMessage item ID are separate native identifiers.
-          const permission_profile = { type: 'managed', file_system: { type: 'restricted', entries: [
-            { path: { type: 'special', value: { kind: 'root' } }, access: 'read' },
-          ] }, network: 'restricted' };
-          const shared = { cwd: textRollout === 'foreignRoot' ? '/other-project' : cwd, model, approval_policy: 'on-request',
-            approvals_reviewer: 'user', permission_profile, active_permission_profile: { id: ':read-only' },
-            disabled_plugin_ids: [], collaboration_mode: { mode: 'default', settings: { model, reasoning_effort: 'low',
-              developer_instructions: textRollout === 'foreignInstructions' ? '其他材料' : null } } };
-          const timestamp = '2026-11-27T08:00:00.000Z';
-          appendRecord(timestamp, 'turn_context', { ...shared, turn_id: turnId, root_turn_id: turnId, comp_hash: '3000',
-            multi_agent_version: 'disabled', realtime_active: false, effort: 'low', summary: 'none', sandbox_policy: { type: 'read-only' } });
-          appendRecord(timestamp, 'event_msg', { type: 'thread_settings_applied', thread_id: threadId, thread_settings: {
-            ...shared, model_provider_id: 'openai', requested_approvals_reviewer: 'user', runtime_workspace_roots: [cwd], reasoning_effort: 'low',
-          } });
-          const id = 'msg_01900000-0000-7000-8000-000000000001';
-          appendRecord(timestamp, 'response_item', { type: 'message', id, role: 'user',
-            content: [{ type: 'input_text', text: params.input[0].text }],
-            internal_chat_message_metadata_passthrough: { turn_id: turnId, create_time: 1795766400.001,
-              content_item_kinds: ['user.text'], content_item_metadata: [{ provenance: { type: 'user' } }] },
-          }, { history_sequence: 5, sampled_through_sequence: 0, retained_source: { id: {
-            message_id: id, turn_id: textRollout === 'foreignMetadata' ? randomUUID() : turnId, role: 'user',
-          }, revision: 'retained_01900000-0000-7000-8000-000000000002', complete: true }, client_authored: false, user_input_order: 0,
-            mcp_attribution: { status: 'none' }, model_search_state: 'unused' });
-        }
-        if (abortBeforeMessage) {
-          appendRecord('2026-11-27T08:00:01Z', 'response_item', {
-            type: 'message', id: 'msg_01900000-0000-7000-8000-000000000001', role: 'user',
-            content: [{ type: 'input_text', text: '<turn_aborted>\\n' +
-              'The user interrupted the previous turn on purpose. Any running unified exec processes may still be running in the background. ' +
-              'If any tools/commands were aborted, they may have partially executed.\\n</turn_aborted>' }],
-            internal_chat_message_metadata_passthrough: {
-              turn_id: turnId, create_time: 1795737601, content_item_kinds: ['generic.turn_aborted'],
-              content_item_metadata: [{ provenance: { type: 'harness', hook: false } }],
-            },
-          }, { history_sequence: 7, sampled_through_sequence: 5, client_authored: false,
-            mcp_attribution: abortBeforeMessage === 'native' ? { status: 'none' } : { status: 'none', source: '未核验材料占位' },
-            model_search_state: 'unused' });
-        } else if (rolloutMessages === 'legacy') {
-          appendRecord('2026-11-27T08:00:00Z', 'event_msg', { type: 'user_message', message: params.input[0].text,
-            local_images: [], local_audio: [], text_elements: [] });
-          appendRecord('2026-11-27T08:00:01Z', 'event_msg', { type: 'agent_message', message: answer,
-            phase: null, memory_citation: null });
-        } else if (rolloutMessages === 'pagedItems') {
-          appendRecord('2026-11-27T08:00:00Z', 'event_msg', { type: 'item_completed',
-            thread_id: threadId, turn_id: turnId, completed_at_ms: 1795766400000,
-            item: { type: 'UserMessage', id: turn.items[0].id, content: params.input } });
-          appendRecord('2026-11-27T08:00:01Z', 'event_msg', { type: 'item_completed',
-            thread_id: threadId, turn_id: turnId, completed_at_ms: 1795766401000,
-            item: { type: 'AgentMessage', id: itemId, content: [{ type: 'Text', text: answer }] } });
-        } else if (rolloutMessages) {
-          const response = (role, type, text) => JSON.stringify({timestamp: '2026-11-27T08:00:00Z',
-            type: 'response_item', payload: { type: 'message', role, ...(role === 'assistant' ? { id: itemId, status: 'completed' } : {}),
-              content: [{ type, text, ...(role === 'assistant' ? { annotations: [], logprobs: [] } : {}) }] }}) + '\\n';
-          const input = response('user', 'input_text', rolloutMessages === 'foreignUser' ? '来源未知的合成输入' : params.input[0].text);
-          appendFileSync(recording, rolloutMessages === 'duplicateUser' ? input + input : input);
-          if (rolloutMessages === 'both' || rolloutMessages === 'foreignAssistant')
-            appendFileSync(recording, response('assistant', 'output_text', rolloutMessages === 'foreignAssistant' ? '来源未知的合成回答' : answer));
-        }
-        const timing = { root_turn_id: turn.id, turn_id: turn.id, started_at: 1795737600, completed_at: 1795737601, duration_ms: 1000 };
-        const codexErrorInfo = invalidPrompt ? 'invalid_prompt' : !lifecycleMetadata ? null : { http_connection_failed: {
-          http_status_code: lifecycleMetadata === 'foreignErrorCode' ? 502 : 503,
-        } };
-        const finished = turn.status === 'interrupted' ? { type: 'turn_aborted', ...timing, reason: 'interrupted' }
-          : { type: 'task_complete', ...timing, last_agent_message: delayedRecordedTurn === 'foreignCompletionText' ? '未核验的合成文本' : answer, ...(failedTurn ? { error: { message: turn.error.message, codex_error_info: codexErrorInfo } } : {}) };
-        appendRecord('2026-11-27T08:00:01.111222333Z', 'event_msg', finished);
+      const recording = path + 'l';
+      const firstDelayedTurn = delayedRecordedTurn && turns.length === 1 && !existsSync(recording);
+      const lastOrdinal = existsSync(recording) ? JSON.parse(readFileSync(recording, 'utf8').trimEnd().split('\\n').at(-1)).ordinal : undefined;
+      let ordinal = lastOrdinal !== undefined ? lastOrdinal + 1 : historyMode === 'paginated' ? 0 : undefined;
+      const appendRecord = (timestamp, type, payload, metadata) => appendFileSync(recording, JSON.stringify({ timestamp,
+        ...(ordinal !== undefined ? { ordinal: ordinal++ } : {}), type, payload, ...(metadata ? { metadata } : {}),
+      }) + '\\n', {mode: 0o600});
+      if (firstDelayedTurn && firstSessionHeader) {
+        const timestamp = '2026-11-27T08:00:00.000Z';
+        appendRecord(timestamp, 'session_meta', {
+          id: firstSessionHeader === 'foreignThread' ? randomUUID() : threadId, session_id: threadId, timestamp,
+          cwd: process.cwd(), originator: 'codex_cli_rs', cli_version: '0.172.0', source: 'vscode', model_provider: 'openai',
+          base_instructions: { text: firstSessionHeader === 'foreignModelInstructions' ? '额外的合成初始指令' : '',
+            provenance: firstSessionHeader === 'customInstructions'
+            ? { type: 'custom' } : { type: 'model', model } }, history_mode: historyMode,
+        });
       }
+      if (!existsSync(recording) && !firstDelayedTurn)
+        writeFileSync(recording, eventLine('2026-11-27T08:00:00.111222333Z', settings(threadId)), {mode: 0o600});
+      if (firstDelayedTurn || rolloutMessages || lifecycleMetadata || abortBeforeMessage) {
+        const started = { type: 'task_started', turn_id: turn.id, root_turn_id: turn.id,
+          model_context_window: null, collaboration_mode_kind: 'default' };
+        if (lifecycleMetadata) Object.assign(started, {
+          trace_id: 'a'.repeat(32), turn_attribution: { turn_id: turn.id, root_turn_id: turn.id, turn_trigger: null,
+            parent_turn_id: lifecycleMetadata === 'foreignAttribution' ? 'other-turn' : null, initiating_agent_path: null },
+        });
+        appendRecord('2026-11-27T08:00:00Z', 'event_msg', started);
+      }
+      if (textRollout) {
+        // Codex 0.172.0 paginated text turn. The response message ID and the
+        // completed UserMessage item ID are separate native identifiers.
+        const permission_profile = { type: 'managed', file_system: { type: 'restricted', entries: [
+          { path: { type: 'special', value: { kind: 'root' } }, access: 'read' },
+        ] }, network: 'restricted' };
+        const shared = { cwd: textRollout === 'foreignRoot' ? '/other-project' : cwd, model, approval_policy: 'on-request',
+          approvals_reviewer: 'user', permission_profile, active_permission_profile: { id: ':read-only' },
+          disabled_plugin_ids: [], collaboration_mode: { mode: 'default', settings: { model, reasoning_effort: 'low',
+            developer_instructions: textRollout === 'foreignInstructions' ? '其他材料' : null } } };
+        const timestamp = '2026-11-27T08:00:00.000Z';
+        appendRecord(timestamp, 'turn_context', { ...shared, turn_id: turnId, root_turn_id: turnId, comp_hash: '3000',
+          multi_agent_version: 'disabled', realtime_active: false, effort: 'low', summary: 'none', sandbox_policy: { type: 'read-only' } });
+        appendRecord(timestamp, 'event_msg', { type: 'thread_settings_applied', thread_id: threadId, thread_settings: {
+          ...shared, model_provider_id: 'openai', requested_approvals_reviewer: 'user', runtime_workspace_roots: [cwd], reasoning_effort: 'low',
+        } });
+        const id = 'msg_01900000-0000-7000-8000-000000000001';
+        appendRecord(timestamp, 'response_item', { type: 'message', id, role: 'user',
+          content: [{ type: 'input_text', text: params.input[0].text }],
+          internal_chat_message_metadata_passthrough: { turn_id: turnId, create_time: 1795766400.001,
+            content_item_kinds: ['user.text'], content_item_metadata: [{ provenance: { type: 'user' } }] },
+        }, { history_sequence: 5, sampled_through_sequence: 0, retained_source: { id: {
+          message_id: id, turn_id: textRollout === 'foreignMetadata' ? randomUUID() : turnId, role: 'user',
+        }, revision: 'retained_01900000-0000-7000-8000-000000000002', complete: true }, client_authored: false, user_input_order: 0,
+          mcp_attribution: { status: 'none' }, model_search_state: 'unused' });
+      }
+      if (abortBeforeMessage) {
+        appendRecord('2026-11-27T08:00:01Z', 'response_item', {
+          type: 'message', id: 'msg_01900000-0000-7000-8000-000000000001', role: 'user',
+          content: [{ type: 'input_text', text: '<turn_aborted>\\n' +
+            'The user interrupted the previous turn on purpose. Any running unified exec processes may still be running in the background. ' +
+            'If any tools/commands were aborted, they may have partially executed.\\n</turn_aborted>' }],
+          internal_chat_message_metadata_passthrough: {
+            turn_id: turnId, create_time: 1795737601, content_item_kinds: ['generic.turn_aborted'],
+            content_item_metadata: [{ provenance: { type: 'harness', hook: false } }],
+          },
+        }, { history_sequence: 7, sampled_through_sequence: 5, client_authored: false,
+          mcp_attribution: abortBeforeMessage === 'native' ? { status: 'none' } : { status: 'none', source: '未核验材料占位' },
+          model_search_state: 'unused' });
+      } else if (rolloutMessages === 'legacy') {
+        appendRecord('2026-11-27T08:00:00Z', 'event_msg', { type: 'user_message', message: params.input[0].text,
+          local_images: [], local_audio: [], text_elements: [] });
+        appendRecord('2026-11-27T08:00:01Z', 'event_msg', { type: 'agent_message', message: answer,
+          phase: null, memory_citation: null });
+      } else if (rolloutMessages === 'pagedItems') {
+        appendRecord('2026-11-27T08:00:00Z', 'event_msg', { type: 'item_completed',
+          thread_id: threadId, turn_id: turnId, completed_at_ms: 1795766400000,
+          item: { type: 'UserMessage', id: turn.items[0].id, content: params.input } });
+        appendRecord('2026-11-27T08:00:01Z', 'event_msg', { type: 'item_completed',
+          thread_id: threadId, turn_id: turnId, completed_at_ms: 1795766401000,
+          item: { type: 'AgentMessage', id: itemId, content: [{ type: 'Text', text: answer }] } });
+      } else if (rolloutMessages) {
+        const response = (role, type, text) => JSON.stringify({timestamp: '2026-11-27T08:00:00Z',
+          type: 'response_item', payload: { type: 'message', role, ...(role === 'assistant' ? { id: itemId, status: 'completed' } : {}),
+            content: [{ type, text, ...(role === 'assistant' ? { annotations: [], logprobs: [] } : {}) }] }}) + '\\n';
+        const input = response('user', 'input_text', rolloutMessages === 'foreignUser' ? '来源未知的合成输入' : params.input[0].text);
+        appendFileSync(recording, rolloutMessages === 'duplicateUser' ? input + input : input);
+        if (rolloutMessages === 'both' || rolloutMessages === 'foreignAssistant')
+          appendFileSync(recording, response('assistant', 'output_text', rolloutMessages === 'foreignAssistant' ? '来源未知的合成回答' : answer));
+      }
+      const timing = { root_turn_id: turn.id, turn_id: turn.id, started_at: 1795737600, completed_at: 1795737601, duration_ms: 1000 };
+      const codexErrorInfo = invalidPrompt ? 'invalid_prompt' : !lifecycleMetadata ? null : { http_connection_failed: {
+        http_status_code: lifecycleMetadata === 'foreignErrorCode' ? 502 : 503,
+      } };
+      const finished = turn.status === 'interrupted' ? { type: 'turn_aborted', ...timing, reason: 'interrupted' }
+        : { type: 'task_complete', ...timing, last_agent_message: delayedRecordedTurn === 'foreignCompletionText' ? '未核验的合成文本' : answer, ...(failedTurn ? { error: { message: turn.error.message, codex_error_info: codexErrorInfo } } : {}) };
+      appendRecord('2026-11-27T08:00:01.111222333Z', 'event_msg', finished);
       writeFileSync(path, JSON.stringify({id: threadId, path: recording, turns, status: {type: 'idle'}, model: completedModel ?? model}), {mode: 0o600});
     };
     const complete = () => {
@@ -348,6 +358,30 @@ for await (const line of createInterface({input: process.stdin})) {
       if (startReplyAfterReroute === 'invalid') {
         void waitForSignal(${JSON.stringify(rerouteSignal)}).then(() => respond({turn: null}));
       }
+      continue;
+    }
+    if (interactive) {
+      const toolId = randomUUID();
+      const command = 'create synthetic marker';
+      const scope = { threadId, turnId, itemId: toolId };
+      if (interactive === 'file') print({ method: 'item/started', params: { threadId, turnId, item:
+        { id: toolId, type: 'fileChange', changes: [{ path: 'synthetic-marker', diff: '+synthetic', kind: { type: 'add' } }] } } });
+      const params = interactive === 'input' ? { ...scope, isBlocking: true,
+        questions: [{ id: 'which', header: '合成选择', question: '选择一个合成值', options: [{ label: 'A', description: '选项 A' }] }] }
+        : { ...scope, startedAtMs: Date.now(), ...(interactive === 'command' ? { command, cwd } : {}), reason: '合成工具操作' };
+      print({ id: 0, method: interactive === 'input' ? 'item/tool/requestUserInput'
+        : interactive === 'command' ? 'item/commandExecution/requestApproval' : 'item/fileChange/requestApproval', params });
+      respond({ turn: { id: turnId, status: 'inProgress', items: [] } });
+      answerNative = result => {
+        if (interactive === 'input') assert.deepEqual(result, { answers: { which: { answers: ['A'] } } });
+        else {
+          assert.ok(['accept', 'decline'].includes(result.decision));
+          if (result.decision === 'accept') writeFileSync(join(cwd, 'synthetic-marker'), '');
+          turn.items.push({ id: toolId, type: 'commandExecution', command, status: result.decision === 'accept' ? 'completed' : 'declined' });
+        }
+        print({ method: 'serverRequest/resolved', params: { threadId, requestId: 0 } });
+        complete();
+      };
       continue;
     }
     if (holdStartResponse) await waitForSignal(${JSON.stringify(resultSignal)});
@@ -489,6 +523,13 @@ async function connectTerminal(response: Response, threadId: string) {
   return { send, request, waitFor, frames, close, disconnected };
 }
 
+// Model an external write to both stores. A native rollback can restore the exact prior rollout bytes.
+function changeFixtureHistory(path: string, projection: string | Buffer, restoredRollout?: Buffer) {
+  writeFileSync(path, projection);
+  if (restoredRollout) writeFileSync(path + 'l', restoredRollout);
+  else fs.appendFileSync(path + 'l', JSON.stringify({ type: 'fixture_external_change', projection: JSON.parse(projection.toString()) }) + '\n');
+}
+
 it('从空会话发问，并在原生记录变化后只读回看，禁止未核验的发送', async () => {
   chats = new AgentChat(directory, 'test');
   const first = chats.create();
@@ -511,7 +552,7 @@ it('从空会话发问，并在原生记录变化后只读回看，禁止未核�
     { id: 'terminal-user', type: 'userMessage', content: [{ type: 'text', text: '未核验材料占位' }] },
     { id: 'terminal-agent', type: 'agentMessage', text: '终端合成回答' },
   ] });
-  writeFileSync(path, JSON.stringify(native));
+  changeFixtureHistory(path, JSON.stringify(native));
   const returned = await chats.get(first.id);
   expect(returned.messages.map(message => message.text)).toEqual(['第一个合成问题', '合成回答', '未核验材料占位', '终端合成回答']);
   await expect(chats.send(first.id, '继续')).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
@@ -536,7 +577,7 @@ it('可见的合成问答一致时，仍拦截隐藏内容变化后的原生历�
     { id: 'terminal-agent', type: 'agentMessage', text: '终端合成回答' },
   ] });
   native.unprojectedContext = '可见消息投影以外的未验证合成占位材料';
-  writeFileSync(path, JSON.stringify(native));
+  changeFixtureHistory(path, JSON.stringify(native));
   expect((await chat.get(id)).messages.map(message => message.text))
     .toEqual([first, '合成回答', terminal, '终端合成回答']);
   await expect(chat.send(id, third)).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
@@ -830,7 +871,7 @@ it.each([{ omitRecordedTurn: true }, { recordedTurnStatus: 'interrupted' }])(
     history.turns = [...history.turns.slice(0, 1), { id: turnId, status: 'completed', items: [
       { id: 'terminal-user', type: 'userMessage', content: input },
     ] }];
-    writeFileSync(path, JSON.stringify(history));
+    changeFixtureHistory(path, JSON.stringify(history));
     expect((await chat.get(id)).messages.map(message => message.text)).toContain(input[0]!.text);
     const refused = await post(`/${id}/turns`, { text: '原生历史迟到后再次发送' });
     expect(refused.status).toBe(403);
@@ -865,6 +906,38 @@ it('终端等待原生发送前的历史校验超时，放行校验后也不会�
     timers.mockRestore();
     writeFileSync(resultSignal, '', { mode: 0o600 });
   }
+}, 15_000);
+
+it('即时回读对已检查的字节签名，读取之后的外部追加会阻止下一问', async () => {
+  setFixtureModels(availableModels, { terminalSettings: 'onClose' });
+  const { chat, id, threadId, post } = await startTerminalConversation();
+  const recording = join(directory, 'no-project', threadId + '.jsonl');
+  const target = fs.statSync(recording);
+  setFixtureModels(availableModels, { holdTurn: true });
+  expect((await post(`/${id}/turns`, { text: '收尾时有外部追加的第二问' })).status).toBe(202);
+  let appended = false;
+  const closeFd = fs.closeSync;
+  const close = vi.spyOn(fs, 'closeSync').mockImplementation(fd => {
+    const file = fs.fstatSync(fd);
+    closeFd(fd);
+    if (!appended && file.ino === target.ino && file.dev === target.dev) {
+      appended = true;
+      fs.appendFileSync(recording, JSON.stringify({ type: 'fixture_external_append' }) + '\n');
+    }
+  });
+  syncBuiltinESMExports();
+  try {
+    writeFileSync(resultSignal, '', { mode: 0o600 });
+    await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  } finally {
+    close.mockRestore();
+    syncBuiltinESMExports();
+  }
+  expect(appended).toBe(true);
+  const refused = await post(`/${id}/turns`, { text: '追加后的第三问' });
+  expect(refused.status).toBe(403);
+  expect(await refused.json()).toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
+  expect(readFileSync(nativeRequests, 'utf8').split('\n').filter(method => method === 'turn/start')).toHaveLength(2);
 }, 15_000);
 
 it('从受控入口之外追加重复设置，仍不能恢复或发送', async () => {
@@ -1245,7 +1318,7 @@ it('正式路由复用原生登录，每次发送重新检查，退出后仍可�
   writeFileSync(nativeAccount, JSON.stringify({ expiresAt: Date.now() + 60_000 }), { mode: 0o600 });
   const loginStatus = await app.request(endpoint + '/status', { headers });
   expect(loginStatus.status).toBe(200);
-  expect(await loginStatus.json()).toEqual({ loggedIn: true, modelAvailable: true });
+  expect(await loginStatus.json()).toEqual({ loggedIn: true, modelAvailable: true, availableModels: [model] });
   const first = await send('第一个合成问题');
   expect(first.status).toBe(202);
   const { threadId } = await first.json() as { threadId: string };
@@ -1281,12 +1354,12 @@ it.each([
   const human = mapping!.access.issue('human', ['*']);
   const headers = { Origin: origin, Authorization: 'Bearer ' + human, 'Content-Type': 'application/json' };
   const { id } = chat.create();
-  expect(await chat.status()).toEqual({ loggedIn: true, modelAvailable: true });
+  expect(await chat.status()).toEqual({ loggedIn: true, modelAvailable: true, availableModels: [model] });
 
   setFixtureModels(models);
   const status = await app.request(endpoint + '/status', { headers });
   expect(status.status).toBe(200);
-  expect(await status.json()).toEqual({ loggedIn: true, modelAvailable: false, message: expect.stringContaining(model) });
+  expect(await status.json()).toEqual({ loggedIn: true, modelAvailable: false, availableModels: [], message: expect.stringContaining(model) });
   const send = await app.request(endpoint + '/conversations/' + id + '/turns', {
     method: 'POST', headers, body: JSON.stringify({ text: '不可用时的合成问题' }),
   });
@@ -1299,7 +1372,7 @@ it.each([
 it('在下一页模型列表找到 Luna 后，仍以 Luna 启动回合', async () => {
   const chat = chats = new AgentChat(directory, 'test');
   setFixtureModels([nativeDefault], { nextModelPage: [{ model, hidden: false }] });
-  expect(await chat.status()).toEqual({ loggedIn: true, modelAvailable: true });
+  expect(await chat.status()).toEqual({ loggedIn: true, modelAvailable: true, availableModels: [model] });
   const { id } = chat.create();
   await expect(chat.send(id, '分页模型列表的合成问题')).resolves.toMatchObject({ model });
   await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
@@ -1418,7 +1491,7 @@ it('终端成功续聊后回看新问答，旧的改派回合仍隐藏且不再�
     { id: 'terminal-user', type: 'userMessage', content: [{ type: 'text', text: '终端续聊问题' }] },
     { id: 'terminal-agent', type: 'agentMessage', text: '终端续聊回答' },
   ] });
-  writeFileSync(path, JSON.stringify(native));
+  changeFixtureHistory(path, JSON.stringify(native));
   const result = await chat.get(id);
   expect(result).toMatchObject({ threadId, busy: false });
   expect(result.messages.map(message => message.text)).toEqual(['终端续聊问题', '终端续聊回答']);
@@ -1572,6 +1645,7 @@ it.each([
   const nextQuestion = '改派后续聊的合成问题';
   const path = join(directory, 'no-project', threadId + '.json');
   const native = JSON.parse(readFileSync(path, 'utf8'));
+  const originalRollout = readFileSync(native.path);
   if (source === 'workbench') {
     setFixtureModels(availableModels);
     await reopened.send(id, nextQuestion);
@@ -1587,7 +1661,7 @@ it.each([
       expect((await reopened.get(id)).error).toEqual(result.error);
     }
     native.turns.push(laterTurn);
-    writeFileSync(path, JSON.stringify(native));
+    changeFixtureHistory(path, JSON.stringify(native));
   }
   const continued = await reopened.get(id);
   expect(continued.messages.map(message => message.text)).toEqual([...previous.map(message => message.text), nextQuestion, '合成回答']);
@@ -1595,7 +1669,7 @@ it.each([
   if (source === 'terminal') {
     await expect(reopened.send(id, '终端续聊后重试')).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
   } else {
-    writeFileSync(path, JSON.stringify(native)); // Native rollback removes the continuation.
+    changeFixtureHistory(path, JSON.stringify(native), originalRollout); // Native rollback removes the continuation.
     expect(await reopened.get(id)).toEqual(result);
   }
 });
@@ -1611,6 +1685,7 @@ it.each([
   await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
   const path = join(directory, 'no-project', threadId + '.json');
   const beforeContinuation = readFileSync(path);
+  const beforeRollout = readFileSync(path + 'l');
   await chat.send(id, '旧版已成功续聊的问题');
   await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
   const continued = await chat.get(id);
@@ -1629,6 +1704,7 @@ it.each([
   }]));
   const reopened = chats = new AgentChat(directory, 'test');
   const legacyRecording = readFileSync(path);
+  const legacyRollout = readFileSync(path + 'l');
   if (entry === '查看') {
     expect(await reopened.get(id)).toEqual(legacyDetail);
   } else {
@@ -1640,20 +1716,20 @@ it.each([
     { id: 'rejected-answer', type: 'agentMessage', text: '延迟写入的异模回答' },
   ] };
   firstContinuation.turns.push(delayedRejection);
-  writeFileSync(path, JSON.stringify(firstContinuation));
+  changeFixtureHistory(path, JSON.stringify(firstContinuation));
   const restored = chats = new AgentChat(directory, 'test');
   expect(await restored.get(id)).toEqual(continued);
   await expect(restored.send(id, '追加后重试')).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
-  writeFileSync(path, legacyRecording);
+  changeFixtureHistory(path, legacyRecording, legacyRollout);
   expect(await restored.get(id)).toEqual(legacyDetail);
-  writeFileSync(path, beforeContinuation);
+  changeFixtureHistory(path, beforeContinuation, beforeRollout);
   const rejected = await restored.get(id);
   expect(rejected).toMatchObject({
     messages: continued.messages.slice(0, 2), error: expect.stringContaining('原生回合结果未确认'),
   });
   const rolledBack = JSON.parse(beforeContinuation.toString('utf8'));
   rolledBack.turns.push(delayedRejection);
-  writeFileSync(path, JSON.stringify(rolledBack));
+  changeFixtureHistory(path, JSON.stringify(rolledBack));
   expect(await restored.get(id)).toEqual(rejected);
   await expect(restored.send(id, '回退后重试')).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
 });
@@ -1666,6 +1742,7 @@ it('旧 checkpoint 与已核验的第二轮续聊共存时，反复回看和重�
   const first = await chat.get(id);
   const path = join(directory, 'no-project', threadId + '.json');
   const firstRecording = readFileSync(path);
+  const firstRollout = readFileSync(path + 'l');
   const index = join(directory, 'conversations.json');
   const [{ checkpoint: legacyContinuationCheckpoint }] = JSON.parse(readFileSync(index, 'utf8'));
   await chat.send(id, '第二轮续聊');
@@ -1687,26 +1764,26 @@ it('旧 checkpoint 与已核验的第二轮续聊共存时，反复回看和重�
     for (let view = 0; view < 2; view++) {
       expect(await reopened.get(id)).toMatchObject({ busy: false, error: undefined });
     }
-    expect(open.mock.calls.filter(([file]) => file === path)).toHaveLength(0);
+    expect(open.mock.calls.filter(([file]) => file === path + 'l')).toHaveLength(0);
   } finally {
     open.mockRestore();
     syncBuiltinESMExports();
   }
-  writeFileSync(path, firstRecording);
+  changeFixtureHistory(path, firstRecording, firstRollout);
   expect(await reopened.get(id)).toEqual(first);
   expect(await reopened.get(id)).toEqual(first);
-  writeFileSync(path, JSON.stringify({ ...native, turns: [firstTurn, rejected] }));
+  changeFixtureHistory(path, JSON.stringify({ ...native, turns: [firstTurn, rejected] }));
   expect(await reopened.get(id)).toEqual(first);
   await reopened.close();
 
   const restored = chats = new AgentChat(directory, 'test');
   expect(await restored.get(id)).toEqual(first);
-  writeFileSync(path, JSON.stringify({ ...native, turns: [secondTurn, rejected] }));
+  changeFixtureHistory(path, JSON.stringify({ ...native, turns: [secondTurn, rejected] }));
   const result = await restored.get(id);
   expect(result.messages.map(message => message.text)).toEqual(['第二轮续聊', '合成回答']);
   expect(result.error).toBeUndefined();
   await expect(restored.send(id, '历史变化后重试')).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
-  writeFileSync(path, JSON.stringify({ ...native, turns: [rejected] }));
+  changeFixtureHistory(path, JSON.stringify({ ...native, turns: [rejected] }));
   expect(await restored.get(id)).toMatchObject({ messages: [], error: expect.stringContaining('已隐藏本轮内容') });
 });
 
@@ -1723,6 +1800,7 @@ it('终端活跃时仅在拒绝提示依赖旧 checkpoint 时读取原生记录'
   const path = join(directory, 'no-project', threadId + '.json');
   const recorded = readFileSync(path);
   const native = JSON.parse(recorded.toString('utf8'));
+  const raw = readFileSync(native.path);
   // The fixture process serves thread/read. The parent opens the raw recording only for a fingerprint.
   const recording = join(root, 'native-recording');
   const active = { ...native, path: recording, status: { type: 'active' } };
@@ -1741,7 +1819,7 @@ it('终端活跃时仅在拒绝提示依赖旧 checkpoint 时读取原生记录'
     }
     expect(open.mock.calls.filter(([file]) => file === recording)).toHaveLength(0);
 
-    writeFileSync(recording, recorded);
+    writeFileSync(recording, raw);
     writeFileSync(path, JSON.stringify(active));
     open.mockClear();
     expect(await reopened.get(id)).toMatchObject({ busy: true, error: undefined });
@@ -1773,7 +1851,7 @@ it('旧索引续聊依据暂时无法保存时提示重启风险，再次查看�
   const path = join(directory, 'no-project', saved.threadId + '.json');
   const native = JSON.parse(readFileSync(path, 'utf8'));
   native.turns.push({ id: 'absent-turn', status: 'interrupted', items: [] });
-  writeFileSync(path, JSON.stringify(native));
+  changeFixtureHistory(path, JSON.stringify(native));
   expect(await reopened.get(id)).toEqual(continued);
   await reopened.close();
   const restored = chats = new AgentChat(directory, 'test');
@@ -1818,10 +1896,10 @@ it('旧索引缺少续聊标记时，按现有历史显示拒绝原因', async (
     { id: 'rejected-answer', type: 'agentMessage', text: '延迟写入的异模回答' },
   ] };
   firstContinuation.turns.push(delayedRejection);
-  writeFileSync(path, JSON.stringify(firstContinuation));
+  changeFixtureHistory(path, JSON.stringify(firstContinuation));
   expect(await restored.get(id)).toEqual(continued);
   await expect(restored.send(id, '历史变化后重试')).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
-  writeFileSync(path, JSON.stringify({ ...firstContinuation, turns: [firstContinuation.turns[0], delayedRejection] }));
+  changeFixtureHistory(path, JSON.stringify({ ...firstContinuation, turns: [firstContinuation.turns[0], delayedRejection] }));
   expect(await restored.get(id)).toMatchObject({
     messages: continued.messages.slice(0, 2), error: expect.stringContaining('原生回合结果未确认'),
   });
@@ -1982,4 +2060,83 @@ it('隔离宿主的项目双会话分别在绑定 cwd 启动和恢复，核验�
   renameSync(binding.path, binding.path + '-moved');
   mkdirSync(binding.path);
   await expect(reopened.send(saved.id, '目录被替换', projectId)).rejects.toMatchObject({ code: 'PROJECT_DIRECTORY_UNAVAILABLE' });
+});
+
+it('在当前连接处理 ID 为零的原生请求，按本轮模型继续同一线程', async () => {
+  const terra = 'gpt-6.1-terra';
+  const models = [...availableModels, { model: terra, hidden: false }];
+  const cwd = join(directory, 'no-project');
+  const chat = chats = new AgentChat(directory, 'test', { projectDirectory: () => null,
+    allowSyntheticTools: path => path === cwd });
+  const post = terminalWorkspacePost(chat);
+  const { id } = chat.create();
+  setFixtureModels(models, { interactive: 'command' });
+  const sent = await post(`/${id}/turns`, { text: '合成测试工具' });
+  expect(sent.status).toBe(202);
+  const first = await sent.json() as { threadId: string; request: { type: string; token: string; approvalAvailable: boolean } };
+  expect(first.request).toMatchObject({ type: 'command', approvalAvailable: true });
+  const answer = (token: string, body: object) => post(`/${id}/requests/${token}`, body);
+  expect((await answer(first.request.token, { decision: 'accept', command: '来自浏览器的命令' })).status).toBe(400);
+  expect((await answer(first.request.token, { decision: 'decline' })).status).toBe(200);
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  expect(existsSync(join(cwd, 'synthetic-marker'))).toBe(false);
+  expect((await chat.get(id)).messages.at(-1)?.text).toContain('已拒绝');
+  setFixtureModels(models, { interactive: 'file' });
+  const file = await (await post(`/${id}/turns`, { text: '合成文件' })).json() as typeof first;
+  expect(file.request).toMatchObject({ type: 'file', approvalAvailable: true, description: expect.stringContaining('synthetic-marker') });
+  expect((await answer(first.request.token, { decision: 'accept' })).status).toBe(409);
+  expect((await answer(file.request.token, { decision: 'accept' })).status).toBe(200);
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  expect(existsSync(join(cwd, 'synthetic-marker'))).toBe(true);
+  setFixtureModels(models, { interactive: 'input', expectedModel: terra, plan: true });
+  const input = await (await post(`/${id}/turns`, { text: '合成选择', model: terra, plan: true })).json() as typeof first;
+  expect(input).toMatchObject({ threadId: first.threadId, model: terra, request: { type: 'input' } });
+  expect((await answer(input.request.token, { answers: { wrong: 'A' } })).status).toBe(400);
+  expect((await answer(input.request.token, { answers: { which: 'A' } })).status).toBe(200);
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  setFixtureModels(models, { holdTurn: true, expectedModel: terra });
+  const running = await (await post(`/${id}/turns`, { text: '继续' })).json() as { activeTurnId: string };
+  expect((await post(`/${id}/interrupt`, { turnId: 'other' })).status).toBe(409);
+  expect((await post(`/${id}/interrupt`, { turnId: running.activeTurnId })).status).toBe(200);
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  expect((await chat.get(id)).error).toContain('已中断');
+  setFixtureModels(models);
+  expect(await (await post(`/${id}/turns`, { text: '继续合成输入', model })).json()).toMatchObject({ threadId: first.threadId, model });
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  expect((await post(`/${id}/turns`, { text: '错误模型', model: 'unknown' })).status).toBe(400);
+});
+
+it('工作台切换模型会撤回尚未连接的 Luna 终端命令', async () => {
+  const { chat, id, post } = await startTerminalConversation();
+  const issued = await (await post(`/${id}/terminal`)).json() as {command: string};
+  const socket = /unix:\/\/([^']+)'/.exec(issued.command)![1]!;
+  expect(existsSync(socket)).toBe(true);
+  const terra = 'gpt-6.1-terra';
+  setFixtureModels([...availableModels, { model: terra, hidden: false }], { expectedModel: terra });
+  expect((await post(`/${id}/turns`, { text: '切换本轮模型', model: terra })).status).toBe(202);
+  expect(existsSync(socket)).toBe(false);
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+});
+
+it('终端在原生预检中断开，随后关闭连接且不恢复线程', async () => {
+  const { id, threadId, post } = await startTerminalConversation();
+  const terminal = await connectTerminal(await post(`/${id}/terminal`), threadId);
+  const original = CodexConnection.prototype.initialize;
+  let initializing: CodexConnection | undefined;
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const initialize = vi.spyOn(CodexConnection.prototype, 'initialize').mockImplementation(async function(this: CodexConnection, version) {
+    initializing = this;
+    await hold;
+    return original.call(this, version);
+  });
+  const close = vi.spyOn(CodexConnection.prototype, 'close');
+  try {
+    terminal.send('thread/resume', { threadId });
+    await expect.poll(() => !!initializing).toBe(true);
+    await terminal.close();
+    release();
+    await expect.poll(() => close.mock.contexts.includes(initializing!)).toBe(true);
+    expect(readFileSync(nativeRequests, 'utf8')).not.toContain('thread/resume');
+  } finally { release(); initialize.mockRestore(); close.mockRestore(); }
 });

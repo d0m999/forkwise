@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { z } from 'zod';
 import WebSocket from 'ws';
 import { AgentChat } from '../src/agent-chat/chat.js';
 import { CodexConnection } from '../src/agent-chat/codex.js';
@@ -22,7 +23,7 @@ async function executableState(path: string) {
   return { target, mode: statSync(target).mode & 0o7777, sha256: hash.digest('hex') };
 }
 
-function respond(res: ServerResponse, turn: number, quotaPercent?: number) {
+function respond(res: ServerResponse, turn: number, quotaPercent?: number, ask = false, code = false, hostedQuestion = false) {
   const text = `合成回答 ${turn}`;
   const message = { type: 'message', id: `msg_${turn}`, role: 'assistant', phase: 'final_answer',
     status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] };
@@ -36,10 +37,14 @@ function respond(res: ServerResponse, turn: number, quotaPercent?: number) {
     } : {}),
   });
   emit('response.created', { response: { id: `resp_${turn}`, status: 'in_progress' } });
-  emit('response.output_item.added', { output_index: 0, item: { ...message, status: 'in_progress', content: [] } });
-  emit('response.output_text.delta', { output_index: 0, content_index: 0, item_id: message.id, delta: text });
-  emit('response.output_item.done', { output_index: 0, item: message });
-  emit('response.completed', { response: { id: `resp_${turn}`, status: 'completed', output: [message],
+  const item = ask ? { type: 'function_call', id: 'fc_sample', call_id: 'call_sample', name: 'request_user_input', ...(hostedQuestion ? {} : { namespace: 'functions' }),
+    arguments: JSON.stringify({ questions: [{ id: 'color', header: '选择', question: '选哪个？', options: [{ label: '青', description: '颜色' }] }] }),
+    status: 'completed' } : code ? { type: 'custom_tool_call', id: 'fc_fixture', call_id: 'call_fixture',
+      name: 'exec', namespace: 'functions', status: 'completed', input: 'text(42);' } : message;
+  emit('response.output_item.added', { output_index: 0, item: ask || code ? { ...item, arguments: '', status: 'in_progress' } : { ...message, status: 'in_progress', content: [] } });
+  if (!ask && !code) emit('response.output_text.delta', { output_index: 0, content_index: 0, item_id: message.id, delta: text });
+  emit('response.output_item.done', { output_index: 0, item });
+  emit('response.completed', { response: { id: `resp_${turn}`, status: 'completed', output: [item],
     usage: { input_tokens: 10, output_tokens: 4, total_tokens: 14 } } });
   res.end();
 }
@@ -96,6 +101,13 @@ it('Linux 无 passwd 条目时按文件系统语义选择 PATH 中第一个可�
 
 type Scenario = {
   name: string;
+  model?: 'gpt-6.1-terra';
+  plan?: boolean;
+  interactive?: boolean;
+  unknownCode?: boolean;
+  immediate?: boolean;
+  hostedQuestion?: boolean;
+  normalHost?: boolean;
   personality?: 'none';
   unspecifiedEffort?: boolean;
   quotaPercent?: number;
@@ -107,6 +119,20 @@ type Scenario = {
 
 it.skipIf(!binary).each<Scenario>([
   { name: '默认设置' },
+  { name: '正常宿主派生只读配置', normalHost: true },
+  { name: '正常宿主受控终端恢复', normalHost: true, terminal: 'high' },
+  { name: '正常宿主 Terra 计划模式', normalHost: true, model: 'gpt-6.1-terra', plan: true },
+  { name: '计划模式交互输入', model: 'gpt-6.1-terra', plan: true, interactive: true },
+  { name: '无命名空间的原生交互输入', model: 'gpt-6.1-terra', plan: true, interactive: true, hostedQuestion: true },
+  { name: '交互调用标识被替换', model: 'gpt-6.1-terra', plan: true, interactive: true,
+    alterRecording: recording => recording.replaceAll('"call_id":"call_sample"', '"call_id":"call_other"') },
+  { name: '交互输入被修改', model: 'gpt-6.1-terra', plan: true, interactive: true,
+    alterRecording: recording => recording.replace('"answer":"青"', '"answer":"未知"') },
+  { name: '未归属的 code-mode 即时回读', unknownCode: true, immediate: true },
+  { name: '未归属的 code-mode 输出只读回看', unknownCode: true },
+  { name: 'Terra 计划模式', model: 'gpt-6.1-terra', plan: true },
+  { name: 'Terra 默认模式', model: 'gpt-6.1-terra' },
+  { name: 'Luna 计划模式', plan: true },
   { name: '无 Personality', personality: 'none' },
   { name: '未指定推理强度', unspecifiedEffort: true },
   { name: '主窗口和次窗口均有配额', quotaPercent: 13.5 },
@@ -166,7 +192,7 @@ it.skipIf(!binary).each<Scenario>([
 
   let requests = 0;
   let release!: () => void;
-  const delayedTurn = scenario.terminal ? 2 : 1;
+  const delayedTurn = scenario.terminal || scenario.unknownCode ? 2 : 1;
   const delayedReadReady = new Promise<void>(resolve => { release = resolve; });
   const server = createServer(async (req, res) => {
     req.resume();
@@ -174,7 +200,7 @@ it.skipIf(!binary).each<Scenario>([
     if (req.headers.authorization !== `Bearer ${apiKey}`) { res.writeHead(401).end(); return; }
     const turn = ++requests;
     if (turn === delayedTurn) await delayedReadReady;
-    if (!res.destroyed) respond(res, turn, scenario.quotaPercent);
+    if (!res.destroyed) respond(res, turn, scenario.quotaPercent, !!scenario.interactive && turn === 1, !!scenario.unknownCode && turn === 2, scenario.hostedQuestion);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -208,7 +234,7 @@ enabled = false
   let delivered = false;
   let starts = 0;
   const spy = vi.spyOn(CodexConnection.prototype, 'call').mockImplementation(async function (this: CodexConnection, method, params) {
-    if (method === 'thread/read' && stale?.writer === this && !delivered) {
+    if (!scenario.immediate && method === 'thread/read' && stale?.writer === this && !delivered) {
       delivered = true;
       return stale.read;
     }
@@ -240,13 +266,40 @@ enabled = false
     return result;
   });
   onTestFinished(() => spy.mockRestore());
-  const chat = new AgentChat(directory, '0.1.0-fixture');
+  const chat = new AgentChat(directory, '0.1.0-fixture', scenario.normalHost ? {
+    protectedProjectRoots: () => [], projectDirectory: () => null,
+  } : undefined);
   onTestFinished(async () => { release(); await chat.close(); });
   const { id } = chat.create();
-  const first = await chat.send(id, '合成问题 1');
-  if (!scenario.terminal) release();
+  const first = await chat.send(id, '合成问题 1', undefined, undefined, scenario.model, scenario.plan);
+  if (!scenario.terminal && !scenario.unknownCode) release();
+  if (scenario.interactive) {
+    const request = await vi.waitFor(async () => {
+      const detail = await chat.get(id);
+      return z.object({ request: z.object({ type: z.literal('input'), token: z.uuid() }) }).parse(detail).request;
+    }, { timeout: 5000 });
+    chat.answer(id, request.token, { answers: { color: '青' } });
+  }
   await expect.poll(async () => (await chat.get(id)).busy, { timeout: 10_000 }).toBe(false);
   expect(first.threadId).toBeTruthy();
+  if (scenario.unknownCode) {
+    const index = join(directory, 'conversations.json');
+    const checkpoint = () => JSON.parse(readFileSync(index, 'utf8'))[0].checkpoint;
+    const previous = checkpoint();
+    expect(previous).toMatch(/^[a-f0-9]{64}$/);
+    await chat.send(id, '本轮观察合成工具结果');
+    release();
+    await expect.poll(async () => (await chat.get(id)).busy, { timeout: 10_000 }).toBe(false);
+    const history = await chat.get(id);
+    expect(history.error).toContain('此轮已完成');
+    expect(history.messages.at(-1)?.text).toBe('合成回答 3');
+    expect(checkpoint()).toBe(previous);
+    await expect(chat.send(id, '不可从未知历史继续')).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
+    const terminal = await connectTerminal(chat, id);
+    expect(await terminal.request('thread/resume', { threadId: first.threadId })).toHaveProperty('error');
+    expect(requests).toBe(3);
+    return;
+  }
   let terminalCompletion: TerminalFrame | undefined;
   const interrupted = scenario.terminal === 'interrupt';
   if (scenario.terminal) {
@@ -285,13 +338,13 @@ enabled = false
   if (interrupted) expect(records.some(line =>
     line.payload.internal_chat_message_metadata_passthrough?.content_item_kinds.includes('generic.turn_aborted'))).toBe(true);
 
-  const messages = [{ role: 'user', text: '合成问题 1' }, { role: 'assistant', text: '合成回答 1' }];
+  const messages = [{ role: 'user', text: '合成问题 1' }, { role: 'assistant', text: scenario.interactive ? '合成回答 2' : '合成回答 1' }];
   if (scenario.terminal) messages.push({ role: 'user', text: '终端合成问题' });
   if (scenario.terminal === 'high') messages.push({ role: 'assistant', text: '合成回答 2' });
   if (scenario.alterRecording) {
     expect(await chat.get(id)).toMatchObject({ error: expect.stringContaining('无法核实来源'), messages });
     await expect(chat.send(id, '来源未知后的合成问题')).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
-    expect(requests).toBe(delayedTurn);
+    expect(requests).toBe(scenario.interactive ? 2 : delayedTurn);
     return;
   }
   expect(await chat.get(id)).toMatchObject({ error: interrupted ? '此回合已中断。' : undefined, messages });
@@ -301,7 +354,7 @@ enabled = false
 
   expect(await chat.send(id, '合成问题 2')).toMatchObject({ threadId: first.threadId });
   await expect.poll(async () => (await chat.get(id)).busy, { timeout: 10_000 }).toBe(false);
-  const expectedRequests = scenario.terminal ? 3 : 2;
+  const expectedRequests = scenario.terminal || scenario.interactive ? 3 : 2;
   expect(await chat.get(id)).toMatchObject({ threadId: first.threadId, error: undefined, messages: [
     ...messages, { role: 'user', text: '合成问题 2' }, { role: 'assistant', text: `合成回答 ${expectedRequests}` },
   ] });

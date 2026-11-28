@@ -124,6 +124,10 @@ export class Mapping {
       .get(projectId) as ProjectDirectory | undefined ?? null;
   }
 
+  boundDirectoryPaths(): string[] {
+    return this.db.prepare('SELECT path FROM mapping_project_directories').pluck().all() as string[];
+  }
+
   readChatLayout(actor: Principal): ChatLayout {
     this.access.validate(actor);
     this.access.human(actor);

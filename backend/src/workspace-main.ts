@@ -13,9 +13,10 @@ import {
 import { homedir } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { ChatModel } from './agent-chat/codex.js';
 import type { ProjectDirectory } from './mapping/project-directory.js';
 
-export async function startWorkspace(host: { allowSyntheticDirectory?: (directory: ProjectDirectory) => boolean } = {}) {
+export async function startWorkspace(host: { allowSyntheticTools?: (cwd: string, model: ChatModel) => boolean; allowSyntheticDirectory?: (directory: ProjectDirectory) => boolean } = {}) {
   const directory = process.env.FORKWISE_DATA_DIR;
   if (!directory)
     throw new Error('请显式设置 FORKWISE_DATA_DIR 为新的开放工作台目录；不读取旧 .data');
@@ -40,7 +41,8 @@ export async function startWorkspace(host: { allowSyntheticDirectory?: (director
     },
   });
   const chatDirectory = openAgentChatDirectory(directory);
-  const chat = new AgentChat(chatDirectory, version, { ...host, projectDirectory: id => mapping.projectDirectory(id) });
+  const chat = new AgentChat(chatDirectory, version, { ...host, projectDirectory: id => mapping.projectDirectory(id),
+    protectedProjectRoots: () => mapping.boundDirectoryPaths() });
   const types: Record<string, string> = {
     '.html': 'text/html; charset=utf-8',
     '.js': 'text/javascript; charset=utf-8',
