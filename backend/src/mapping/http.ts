@@ -148,6 +148,26 @@ export function createWorkspaceApp(
       await next();
     });
     app.get('/api/agent-chat/status', async (c) => c.json(await chat.status()));
+    app.get('/api/agent-chat/external', async c => {
+      mapping.access.project(c.get('principal'), '*');
+      return c.json(await chat.externalSessions(c.get('chatProject'), z.string().max(4096).optional().parse(c.req.query('cursor'))));
+    });
+    app.post('/api/agent-chat/external', async c => {
+      mapping.access.project(c.get('principal'), '*');
+      const { threadId } = z.strictObject({ threadId: z.uuid() }).parse(await c.req.json());
+      return c.json(await chat.openExternal(threadId, c.get('chatProject')));
+    });
+    app.post('/api/agent-chat/conversations/:id/assign', async c => {
+      mapping.access.project(c.get('principal'), '*');
+      const projectId = z.string().min(1).parse(c.get('chatProject'));
+      z.strictObject({}).parse(await c.req.json());
+      return c.json(await chat.assign(z.uuid().parse(c.req.param('id')), projectId));
+    });
+    app.post('/api/agent-chat/conversations/:id/remove', async c => {
+      z.strictObject({}).parse(await c.req.json());
+      await chat.remove(z.uuid().parse(c.req.param('id')), c.get('chatProject'));
+      return c.json({ removed: true });
+    });
     app.get('/api/agent-chat/conversations', (c) => c.json({ conversations: chat.list(c.get('chatProject')),
       workspaceDirectory: c.get('chatProject') ? mapping.projectDirectory(c.get('chatProject')!)?.path ?? null : null }));
     app.post('/api/agent-chat/conversations', async (c) => {

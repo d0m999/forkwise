@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
@@ -20,6 +20,9 @@ const savedChat = z.object({
   id: z.uuid(),
   projectId: z.string().min(1).max(160).optional(),
   nativeCwd: z.string().optional(),
+  external: z.literal(true).optional(),
+  directoryIdentity: z.string().optional(),
+  removed: z.literal(true).optional(),
   derivedReadOnly: z.literal(true).optional(),
   unverifiedResult: z.object({ turnId: z.string(), status: z.string() }).optional(),
   threadId: z.uuid().nullable(),
@@ -40,13 +43,23 @@ const savedChat = z.object({
 });
 type SavedChat = z.infer<typeof savedChat>;
 type Message = { id: string; role: 'user' | 'assistant' | 'tool'; text: string; preview?: true };
-const nativeItem = z.object({ id: z.string(), type: z.string(), text: z.string().optional(),
-  command: z.string().optional(), aggregatedOutput: z.string().nullish(), status: z.string().optional(),
-  exitCode: z.number().nullish(), changes: z.array(z.object({ path: z.string(), diff: z.string() })).optional(),
-  content: z.array(z.object({ type: z.string(), text: z.string().optional() })).optional() });
+const itemIdentity = z.object({ id: z.string() });
+const textItemTypes = ['agentMessage', 'plan'] as const;
+const toolItemTypes = ['commandExecution', 'fileChange'] as const;
+const displayedItemTypes = new Set<string>(['userMessage', ...textItemTypes, ...toolItemTypes]);
+const nativeItem = z.union([
+  itemIdentity.extend({ type: z.literal('userMessage'), content: z.array(z.object({ type: z.string(), text: z.string().optional() })).optional() }),
+  itemIdentity.extend({ type: z.enum(textItemTypes), text: z.string().optional() }),
+  itemIdentity.extend({ type: z.enum(toolItemTypes), command: z.string().optional(), aggregatedOutput: z.string().nullish(),
+    status: z.string().optional(), exitCode: z.number().nullish(), changes: z.array(z.object({ path: z.string(), diff: z.string() })).optional() }),
+  // Native reasoning and other non-display items have independent content schemas.
+  itemIdentity.extend({ type: z.string().refine(type => !displayedItemTypes.has(type)) }).transform(({ id }) => ({ id, type: 'unprojected' as const })),
+]);
 const nativeTurn = z.object({ id: z.string(), status: z.string(), items: z.array(nativeItem) });
-const nativeThread = z.object({ id: z.uuid(), path: z.string().nullable(), turns: z.array(nativeTurn),
+const nativeThread = z.object({ cwd: z.string().optional(), id: z.uuid(), path: z.string().nullable(), turns: z.array(nativeTurn),
   status: z.object({ type: z.string() }), model: z.string().nullable().optional() });
+const externalListParams = { sourceKinds: ['cli'], archived: false, currentAccountOnly: true, useStateDbOnly: true };
+const externalThread = z.object({ id: z.uuid(), cwd: z.string().refine(isAbsolute), source: z.unknown(), model: z.string().nullish() });
 const threadResult = z.object({ thread: nativeThread });
 const openResult = threadResult.extend({ thread: nativeThread.extend({
   source: z.unknown().optional(), originator: z.string().nullish(), cliVersion: z.string().optional(),
@@ -495,6 +508,7 @@ interface ProjectChatHost {
   projectDirectory(projectId: string): ProjectDirectory | null;
   // Only an independently isolated synthetic host can supply this capability.
   allowSyntheticTools?: (cwd: string, model: ChatModel) => boolean;
+  allowSyntheticHistory?: (sample: { threadId: string; cwd: string; model: ChatModel; sha256: string }) => boolean;
   allowSyntheticDirectory?: (directory: ProjectDirectory) => boolean;
 }
 
@@ -561,19 +575,20 @@ export class AgentChat {
   }
 
   private find(id: string, projectId?: string) {
-    const chat = this.chats.find(candidate => candidate.id === id && candidate.projectId === projectId);
+    const chat = this.chats.find(candidate => !candidate.removed && candidate.id === id && candidate.projectId === projectId);
     requireThat(chat, 'CODEX_CONVERSATION_NOT_FOUND', '找不到这段见岔对话。', 404);
     return chat;
   }
 
   private inferenceCwd(chat: SavedChat) {
-    if (!chat.projectId) return this.cwd;
-    const bound = this.host?.projectDirectory(chat.projectId);
+    if (!chat.projectId && !chat.external) return this.cwd;
+    const bound = chat.projectId ? this.host?.projectDirectory(chat.projectId)
+      : chat.nativeCwd && inspectProjectDirectory(chat.nativeCwd);
     requireThat(bound, 'PROJECT_DIRECTORY_REQUIRED', '此项目尚未绑定工作目录。', 409);
     requireThat(this.host?.allowSyntheticDirectory?.(bound), 'CODEX_PROJECT_CONTEXT_BLOCKED',
       '项目工作目录可能包含材料。完成外传资格核验前，暂时无法从该目录启动或恢复 Codex。', 403);
     const actual = inspectProjectDirectory(bound.path);
-    requireThat(actual.identity === bound.identity && actual.path === bound.path,
+    requireThat(actual.identity === bound.identity && actual.path === bound.path && (!chat.external || actual.identity === chat.directoryIdentity),
       'PROJECT_DIRECTORY_UNAVAILABLE', '已绑定的工作目录已移动或被替换。', 409);
     return actual.path;
   }
@@ -630,8 +645,8 @@ export class AgentChat {
     }
   }
 
-  private summary({ id, threadId, model, projectId, nativeCwd }: SavedChat) {
-    return { id, threadId, model, ...(projectId ? { projectId, nativeCwd } : {}) };
+  private summary({ id, threadId, model, projectId, nativeCwd, external }: SavedChat) {
+    return { id, threadId, model, ...(projectId ? { projectId, nativeCwd } : {}), ...(external ? { external, nativeCwd } : {}) };
   }
 
   private detail(chat: SavedChat, messages: Message[], busy: boolean, model = chat.model, rejection?: string) {
@@ -642,7 +657,7 @@ export class AgentChat {
         return value ? [`${name}=${terminalQuote(value)}`] : [];
       });
       resumeCommand = [...environment, 'codex', '--no-daemon', ...codexModelArgs, 'resume', '--model', chatModelName.safeParse(chat.model).data ?? codexChatModel, '-C',
-        terminalQuote(this.cwd), terminalQuote(chat.threadId)].join(' ');
+        terminalQuote(chat.nativeCwd ?? this.cwd), terminalQuote(chat.threadId)].join(' ');
     }
     let error = rejection ?? this.errors.get(chat.id);
     const warning = this.unsavedRejectionWarnings.get(chat.id);
@@ -661,7 +676,7 @@ export class AgentChat {
   }
 
   list(projectId?: string) {
-    return this.chats.filter(chat => chat.projectId === projectId).map(chat => {
+    return this.chats.filter(chat => !chat.removed && chat.projectId === projectId).map(chat => {
       const pendingApproval = this.running.get(chat.id)?.controls?.hasPendingApproval();
       return { ...this.summary(chat), ...(pendingApproval ? { pendingApproval: true } : {}) };
     });
@@ -673,6 +688,102 @@ export class AgentChat {
     this.chats.unshift(chat);
     try { this.save(); } catch (error) { this.chats.shift(); throw error; }
     return this.summary(chat);
+  }
+
+  private replaceEntry(previous: SavedChat | undefined, next?: SavedChat) {
+    const index = previous ? this.chats.indexOf(previous) : 0;
+    this.chats.splice(index, previous ? 1 : 0, ...(next ? [next] : []));
+    try { this.save(); } catch (error) {
+      this.chats.splice(index, next ? 1 : 0, ...(previous ? [previous] : []));
+      throw error;
+    }
+  }
+
+  async externalSessions(projectId?: string, cursor?: string) {
+    const connection = this.connect();
+    try {
+      await connection.initialize(this.version);
+      const result = z.object({ data: z.array(externalThread), nextCursor: z.string().nullish() }).parse(
+        await connection.call('thread/list', { ...externalListParams, limit: 40, ...(cursor ? { cursor } : {}) }));
+      const sessions = new Map<string, { threadId: string; cwd: string }>();
+      // App-origin threads do not appear in Codex's CLI list. Their removed local
+      // entries still identify the original thread and its owning project.
+      if (!cursor) for (const chat of this.chats) {
+        if (chat.removed && !chat.external && chat.threadId && (!chat.projectId || chat.projectId === projectId))
+          sessions.set(chat.threadId, { threadId: chat.threadId, cwd: chat.nativeCwd ?? this.cwd });
+      }
+      for (const row of result.data) {
+        const known = this.chats.find(chat => chat.threadId === row.id);
+        if (row.source === 'cli' && (!known || (known.removed && (!known.projectId || known.projectId === projectId))))
+          sessions.set(row.id, { threadId: row.id, cwd: row.cwd });
+      }
+      return { sessions: [...sessions.values()], nextCursor: result.nextCursor ?? null };
+    } finally { await connection.close(); }
+  }
+
+  private async externalMetadata(threadId: string, requireCandidate = false) {
+    const connection = this.connect();
+    try {
+      await connection.initialize(this.version);
+      if (requireCandidate) {
+        const page = z.object({ data: z.array(externalThread) }).safeParse(await connection.call('thread/list', {
+          ...externalListParams, includedThreadIds: [threadId], limit: 1,
+        }));
+        requireThat(page.success && page.data.data.some(row => row.id === threadId && row.source === 'cli'),
+          'CODEX_THREAD_UNAVAILABLE', '当前原生会话列表中没有所选终端会话。', 404);
+      }
+      const result = z.object({ thread: externalThread }).safeParse(await connection.call('thread/read', { threadId, includeTurns: false }));
+      requireThat(result.success && result.data.thread.id === threadId, 'CODEX_THREAD_UNAVAILABLE', '无法确认所选原生会话。', 404);
+      return result.data.thread;
+    } finally { await connection.close(); }
+  }
+
+  async openExternal(threadId: string, projectId?: string) {
+    const known = this.chats.find(chat => chat.threadId === threadId);
+    requireThat(!known?.projectId || known.projectId === projectId, 'CODEX_CONVERSATION_NOT_FOUND', '该项目范围内没有此会话。', 404);
+    const metadata = await this.externalMetadata(threadId, !known || !!known.external);
+    const previous = this.chats.find(chat => chat.threadId === threadId);
+    if (previous) {
+      requireThat(!previous.projectId || previous.projectId === projectId, 'CODEX_CONVERSATION_NOT_FOUND', '该项目范围内没有此会话。', 404);
+      if (!previous.removed) return this.summary(previous);
+      const { removed, ...restored } = previous;
+      this.replaceEntry(previous, restored);
+      return this.summary(restored);
+    }
+    requireThat(metadata.source === 'cli', 'CODEX_EXTERNAL_SOURCE_REQUIRED', '请选择由 Codex 终端创建的会话。', 400);
+    let directoryIdentity: string | undefined;
+    try { directoryIdentity = inspectProjectDirectory(metadata.cwd).identity; } catch { /* A missing directory still permits reading local history. */ }
+    const chat: SavedChat = { id: randomUUID(), threadId, model: metadata.model ?? null, checkpoint: null,
+      nativeCwd: metadata.cwd, external: true, ...(directoryIdentity ? { directoryIdentity } : {}) };
+    this.replaceEntry(undefined, chat);
+    return this.summary(chat);
+  }
+
+  async assign(id: string, projectId: string) {
+    const chat = this.find(id);
+    requireThat(chat.threadId, 'CODEX_THREAD_UNAVAILABLE', '请先打开一段原生会话。', 409);
+    const metadata = await this.externalMetadata(chat.threadId);
+    requireThat(this.find(id) === chat, 'CODEX_CONVERSATION_NOT_FOUND', '该会话的归属已改变。', 409);
+    const bound = this.host?.projectDirectory(projectId);
+    requireThat(bound, 'PROJECT_DIRECTORY_REQUIRED', '此项目尚未绑定工作目录。', 409);
+    const actual = inspectProjectDirectory(metadata.cwd);
+    requireThat(actual.path === bound.path && actual.identity === bound.identity &&
+      (!chat.external || chat.directoryIdentity === actual.identity), 'CODEX_CWD_MISMATCH', '工作目录不匹配，对话仍在无项目列表。', 409);
+    const lease = this.terminals.get(id);
+    requireThat(!this.running.has(id) && (!lease || lease.state === 'offered'), 'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
+    const assigned = { ...chat, projectId, nativeCwd: metadata.cwd };
+    this.replaceEntry(chat, assigned);
+    if (lease) { this.terminals.delete(id); await lease.close(); }
+    return this.summary(assigned);
+  }
+
+  async remove(id: string, projectId?: string) {
+    const chat = this.find(id, projectId);
+    const lease = this.terminals.get(id);
+    requireThat(!this.running.has(id) && (!lease || lease.state === 'offered'), 'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
+    this.replaceEntry(chat, chat.threadId ? { ...chat, removed: true } : undefined);
+    this.errors.delete(id);
+    if (lease) { this.terminals.delete(id); await lease.close(); }
   }
 
   private connect(onEvent: (method: string, params: unknown) => void = () => {}, onClose = () => {}, cwd = this.cwd, projectBarrier?: string[], modelArgs?: string[]) {
@@ -691,9 +802,16 @@ export class AgentChat {
     return result.data.thread;
   }
 
-  private verifyRecording(chat: SavedChat, history: NativeThread, ownResume: boolean, open?: RolloutOpenSettings) {
+  private verifyRecording(chat: SavedChat, history: NativeThread, ownResume: boolean, open?: RolloutOpenSettings, targetModel?: ChatModel) {
     const bytes = recording(history);
     const current = digest(bytes);
+    if (chat.external && targetModel) {
+      if ((chat.unverifiedResult || chat.rejectedModelTurnId) && current !== chat.checkpoint) throw blockedHistory();
+      requireThat(chat.nativeCwd && history.cwd && inspectProjectDirectory(history.cwd).identity === chat.directoryIdentity &&
+        this.host?.allowSyntheticHistory?.({ threadId: history.id, cwd: chat.nativeCwd, model: targetModel, sha256: current }),
+        'CODEX_HISTORY_UNVERIFIED', '所选外部会话的历史尚未获准发送。可在见岔回看，或在独立终端继续。', 403);
+      return { size: bytes.length, checkpoint: current };
+    }
     if (current !== chat.checkpoint) {
       if (!ownResume || !chat.checkpoint || !repeatsVerifiedSettings(bytes, chat.checkpoint, history.id, chatModelName.safeParse(chat.model).data ?? codexChatModel, open)) throw blockedHistory();
       chat.checkpoint = current;
@@ -709,12 +827,12 @@ export class AgentChat {
     }
   }
 
-  private async verifiedHistory(connection: CodexConnection, chat: SavedChat, threadId: string, ownResume = false, open?: RolloutOpenSettings) {
+  private async verifiedHistory(connection: CodexConnection, chat: SavedChat, threadId: string, ownResume = false, open?: RolloutOpenSettings, targetModel?: ChatModel) {
     const history = await this.read(connection, threadId);
     requireThat(history.status.type !== 'active' && !history.turns.some(item => item.status === 'inProgress'),
       'CODEX_TURN_ACTIVE', '请结束终端中的当前 Codex 回合，再回见岔继续。', 409);
     // The native file also contains context absent from the display projection.
-    const start = this.verifyRecording(chat, history, ownResume, open);
+    const start = this.verifyRecording(chat, history, ownResume, open, targetModel);
     this.matchLegacyContinuation(chat, history, start.checkpoint);
     return { history, start };
   }
@@ -773,6 +891,7 @@ export class AgentChat {
     try {
       await connection.initialize(this.version);
       const thread = await this.read(connection, chat.threadId);
+      this.find(id, projectId);
       active = this.running.get(id);
       if (active) return this.runningDetail(chat, active);
       let rejection: string | undefined;
@@ -870,7 +989,7 @@ export class AgentChat {
             requireThat(!closed && this.terminals.get(id) === lease, 'CODEX_TERMINAL_EXPIRED', '终端接续已结束。', 409);
             requireThat(await connection.loggedIn(), 'CODEX_LOGIN_REQUIRED', loginMessage, 401);
             requireThat(await connection.chatModel(expected), 'CODEX_MODEL_UNAVAILABLE', modelUnavailableMessage, 503);
-            await this.verifiedHistory(connection, chat, threadId);
+            await this.verifiedHistory(connection, chat, threadId, false, undefined, expected);
             beforeResume = chat.checkpoint;
             const result = await connection.call('thread/resume', { threadId, cwd, model: expected,
               ...(connection.derivedProfile ? { permissions: connection.derivedProfile } : {}) });
@@ -878,7 +997,7 @@ export class AgentChat {
             const opened = openResult.safeParse(result);
             requireThat(opened.success && opened.data.thread.id === threadId && opened.data.model === expected,
               'CODEX_THREAD_UNAVAILABLE', '无法核验终端接续的原生会话和模型。', 503);
-            if (chat.projectId || opened.data.cwd !== undefined) {
+            if (chat.projectId || chat.external || opened.data.cwd !== undefined) {
               requireThat(opened.data.cwd === cwd || (!chat.projectId && opened.data.cwd === realpathSync(cwd)), 'CODEX_CWD_MISMATCH', 'Codex 回报的工作目录与项目不符。', 503);
               if (chat.projectId) { chat.nativeCwd = opened.data.cwd; this.save(); }
             }
@@ -1063,7 +1182,7 @@ export class AgentChat {
       'CODEX_TERMINAL_PARAMS', `当前 ${expected} 模型不支持所选推理强度。`, 400);
       const previous = chat.threadId;
       if (previous) {
-        const { history, start } = await this.verifiedHistory(connection, chat, previous, Boolean(terminal?.prepared), terminal?.prepared?.openSettings);
+        const { history, start } = await this.verifiedHistory(connection, chat, previous, Boolean(terminal?.prepared), terminal?.prepared?.openSettings, expected);
         active.recordingStart = start;
         active.messages = nativeMessages(history, chat.rejectedModelTurnId);
         active.previousTurnIds = history.turns.map(turn => turn.id);
@@ -1086,7 +1205,7 @@ export class AgentChat {
         requireThat(opened.data.model === expected, 'CODEX_MODEL_MISMATCH',
           `见岔只允许 ${expected}，本轮未发送。`, 503);
         if (!chat.projectId && (opened.data.cwd === this.cwd || opened.data.cwd === realpathSync(this.cwd))) confirmedPrivateCwd = this.cwd;
-        if (chat.projectId || opened.data.cwd !== undefined) {
+        if (chat.projectId || chat.external || opened.data.cwd !== undefined) {
           requireThat(opened.data.cwd === cwd || (!chat.projectId && opened.data.cwd === realpathSync(cwd)), 'CODEX_CWD_MISMATCH', 'Codex 回报的工作目录与项目不符。', 503);
           if (chat.projectId) chat.nativeCwd = opened.data.cwd;
         }

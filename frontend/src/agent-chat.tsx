@@ -4,7 +4,8 @@ import "./agent-chat.css";
 const luna = "gpt-6-luna";
 const terra = "gpt-6.1-terra";
 type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?: string[]; message?: string };
-type Conversation = { pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null };
+type Conversation = { projectId?: string; external?: boolean; pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null };
+type ExternalPage = { sessions: { threadId: string; cwd: string }[]; nextCursor: string | null };
 type Message = { preview?: boolean; id: string; role: "user" | "assistant" | "tool"; text: string };
 type NativePrompt = { token: string } & (
   | { type: "command" | "file"; description: string; reason?: string; approvalAvailable: boolean; decisions?: string[] }
@@ -17,10 +18,13 @@ class ChatRequestError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
 }
 
-async function chatRequest<T>(path: string, fallback: string, options: { body?: unknown; signal?: AbortSignal; projectId?: string | undefined } = {}): Promise<T> {
+async function chatRequest<T>(path: string, fallback: string, options: { body?: unknown; signal?: AbortSignal; projectId?: string | undefined; cursor?: string | undefined } = {}): Promise<T> {
   let response: Response;
   try {
-    const scope = options.projectId ? "?" + new URLSearchParams({ projectId: options.projectId }) : "";
+    const query = new URLSearchParams();
+    if (options.projectId) query.set("projectId", options.projectId);
+    if (options.cursor) query.set("cursor", options.cursor);
+    const scope = query.size ? "?" + query : "";
     response = await fetch(`/api/agent-chat${path}${scope}`, {
       credentials: "same-origin",
       ...(options.signal ? { signal: options.signal } : {}),
@@ -146,6 +150,7 @@ function NativeRequestForm({ prompt, pending, submit }: {
 type ChatProject = { id: string; name: string };
 export function AgentChat({ open, project, layoutControl }: { open: boolean; project: ChatProject | undefined; layoutControl: React.ReactNode }) {
   const [noProjectFor, setNoProjectFor] = useState<string>();
+  const [openedEntry, setOpenedEntry] = useState<Conversation>();
   const noProject = !!project && noProjectFor === project.id;
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
@@ -153,15 +158,21 @@ export function AgentChat({ open, project, layoutControl }: { open: boolean; pro
   const acceptedDrafts = useRef(new Map<string, string>());
   const scope = noProject ? undefined : project;
   return <ConversationPanel key={scope ? "project:" + scope.id : "no-project"} open={open} projectId={scope?.id}
+    targetProject={project} initialSelection={openedEntry?.projectId === scope?.id ? openedEntry?.id : undefined}
+    showEntry={entry => {
+      setOpenedEntry(entry);
+      if (project) setNoProjectFor(entry.projectId ? undefined : project.id);
+    }}
     modelChoices={modelChoices} setModelChoices={setModelChoices} planChoices={planChoices} setPlanChoices={setPlanChoices}
     layoutControl={layoutControl} drafts={drafts} setDrafts={setDrafts} acceptedDrafts={acceptedDrafts.current}
     scopeControl={project ? <select aria-label="对话范围" value={noProject ? "none" : "current"}
-      onChange={event => setNoProjectFor(event.target.value === "none" ? project.id : undefined)}>
+      onChange={event => { setOpenedEntry(undefined); setNoProjectFor(event.target.value === "none" ? project.id : undefined); }}>
       <option value="current">{project.name}</option><option value="none">无项目</option>
     </select> : <p>无项目</p>} />;
 }
 
-function ConversationPanel({ open, projectId, scopeControl, layoutControl, drafts, setDrafts, acceptedDrafts, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
+function ConversationPanel({ open, projectId, targetProject, initialSelection, showEntry, scopeControl, layoutControl, drafts, setDrafts, acceptedDrafts, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
+  targetProject: ChatProject | undefined; initialSelection: string | undefined; showEntry: (entry: Conversation) => void;
   open: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: React.ReactNode;
   drafts: Record<string, string>; setDrafts: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   acceptedDrafts: Map<string, string>;
@@ -171,7 +182,11 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
   const [workspaceDirectory, setWorkspaceDirectory] = useState<string | null>();
   const [chatStatus, setChatStatus] = useState<ChatStatus>();
   const [conversations, setConversations] = useState<Conversation[]>();
-  const [selectedId, setSelectedId] = useState<string>();
+  const [selectedId, setSelectedId] = useState<string | undefined>(initialSelection);
+  const [externalPage, setExternalPage] = useState<ExternalPage>();
+  const [externalId, setExternalId] = useState("");
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [detail, setDetail] = useState<ConversationDetail>();
   const [pending, setPending] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -308,6 +323,42 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
     }
   }
 
+  async function listExternal(cursor?: string) {
+    setPending(true);
+    setActionError("");
+    try {
+      const page = await chatRequest<ExternalPage>("/external", "暂时无法读取外部会话。", { projectId, cursor });
+      if (!mounted.current) return;
+      setExternalPage(page);
+      setExternalId("");
+    } catch (error) { if (mounted.current) setActionError((error as Error).message); }
+    finally { if (mounted.current) setPending(false); }
+  }
+
+  async function changeEntry(action: "open" | "assign" | "remove") {
+    setPending(true);
+    setActionError("");
+    try {
+      if (action === "remove" && current) {
+        await chatRequest(`/conversations/${current.id}/remove`, "未能移除本地入口。", { projectId, body: {} });
+        if (!mounted.current) return;
+        setConversations(list => list?.filter(row => row.id !== current.id));
+        setSelectedId(undefined);
+        setDetail(undefined);
+      } else {
+        const result = action === "open"
+          ? await chatRequest<Conversation>("/external", "未能打开所选外部会话。", { projectId, body: { threadId: externalId } })
+          : await chatRequest<Conversation>(`/conversations/${current!.id}/assign`, "未能归入当前项目。", { projectId: targetProject!.id, body: {} });
+        if (!mounted.current) return;
+        setExternalPage(undefined);
+        setSelectedId(result.id);
+        showEntry(result);
+      }
+      setDetailError("");
+    } catch (error) { if (mounted.current) setActionError((error as Error).message); }
+    finally { if (mounted.current) setPending(false); }
+  }
+
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!modelAvailable || !current || !draft.trim() || pending || current.busy) return;
@@ -374,6 +425,24 @@ function ConversationPanel({ open, projectId, scopeControl, layoutControl, draft
             </select>}
             <button type="button" disabled={pending || (!!projectId && !workspaceDirectory)} onClick={() => void createConversation()}>新建对话</button>
           </div>
+          <div className="agent-chat-conversations">
+            <button type="button" disabled={pending} onClick={() => void listExternal()}>打开外部会话</button>
+            {current && <button type="button" disabled={pending || current.busy} onClick={() => void changeEntry("remove")}>从见岔列表移除</button>}
+          </div>
+          {externalPage && <section className="agent-chat-request" aria-label="外部 Codex 会话">
+            {externalPage.sessions.length ? <label>终端会话
+              <select value={externalId} disabled={pending} onChange={event => setExternalId(event.target.value)}>
+                <option value="">请选择会话</option>
+                {externalPage.sessions.map(row => <option key={row.threadId} value={row.threadId}>{row.threadId} · {row.cwd}</option>)}
+              </select>
+            </label> : <p>本页没有可接入的会话。</p>}
+            {externalId && <p>{externalPage.sessions.find(row => row.threadId === externalId)?.cwd}</p>}
+            <button type="button" disabled={pending || !externalId} onClick={() => void changeEntry("open")}>接入所选会话</button>
+            {externalPage.nextCursor && <button type="button" disabled={pending} onClick={() => void listExternal(externalPage.nextCursor!)}>下一页</button>}
+            <button type="button" disabled={pending} onClick={() => setExternalPage(undefined)}>取消</button>
+          </section>}
+          {!projectId && targetProject && current?.threadId && <button type="button" disabled={pending || current.busy}
+            onClick={() => void changeEntry("assign")}>归入当前项目</button>}
           {current?.threadId && <dl className="agent-chat-identity">
             <dt>引擎</dt><dd>Codex</dd>
             <dt>模型</dt><dd>{current.model ?? "未报告"}</dd>

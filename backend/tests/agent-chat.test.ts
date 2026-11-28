@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { createHash, randomUUID } from 'node:crypto';
 import fs, { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -37,6 +38,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   inheritedTurn?: boolean;
   recordsDirectory?: string;
   reportedCwd?: string;
+  omitResumeCwd?: boolean;
   nextModelPage?: FixtureModel[];
   modelListError?: boolean;
   openedModel?: string;
@@ -93,7 +95,7 @@ beforeEach(() => {
 import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 assert.deepEqual(process.argv.slice(2), [
   'app-server', '--listen', 'stdio://', '-c', 'agents.enabled=false', '-c', 'features.multi_agent_v2=false',
@@ -103,7 +105,7 @@ assert.equal(process.env.ACCESS_TOKEN, undefined);
 assert.equal(process.env.OPENAI_API_KEY, undefined);
 const accountPath = join(process.env.CODEX_HOME, 'native-account.json');
 
-const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), reportedCwd = process.cwd(), nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, omitRecordedTurn,
+const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), reportedCwd = process.cwd(), omitResumeCwd, nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, omitRecordedTurn,
   terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, preview, abortBeforeMessage,
   holdResume, holdStartResponse, holdPreflight, holdHistoryRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, invalidPrompt,
@@ -184,11 +186,18 @@ for await (const line of createInterface({input: process.stdin})) {
       if (terminalSettings && terminalSettings !== 'onClose') flushSettings(thread, terminalSettings);
     }
     if (!excludeTurns || restrictReopenedTerminal) resumedForTerminal = thread;
-    respond({cwd: reportedCwd, thread: {...thread, preview: thread.turns.at(-1)?.items[0]?.content?.[0]?.text ?? ''},
+    respond({...(omitResumeCwd ? {} : { cwd: reportedCwd }), thread: {...thread, preview: thread.turns.at(-1)?.items[0]?.content?.[0]?.text ?? ''},
       model: openedModel ?? requested ?? nativeDefault, approvalPolicy: restrictReopenedTerminal ? 'never' : 'on-request',
       approvalsReviewer: 'user',
       sandbox: { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
       reasoningEffort: 'medium' });
+  } else if (method === 'thread/list') {
+    assert.deepEqual(params.sourceKinds, ['cli']);
+    assert.equal(params.archived, false);
+    const rows = readdirSync(recordsDirectory).filter(name => /^[a-f0-9-]{36}\\.json$/.test(name))
+      .map(name => JSON.parse(readFileSync(join(recordsDirectory, name), 'utf8'))).filter(row => row.source === 'cli' && !row.archived && (!params.includedThreadIds || params.includedThreadIds.includes(row.id)));
+    const offset = params.cursor ? Number(params.cursor) : 0;
+    respond({ data: rows.slice(offset, offset + 1), nextCursor: rows.length > offset + 1 ? String(offset + 1) : null });
   } else if (method === 'thread/read') {
     if (verifyingResult || holdHistoryRead || (holdPreflight && resumedForTerminal)) await waitForSignal(${JSON.stringify(resultSignal)});
     const thread = load(params.threadId);
@@ -341,7 +350,9 @@ for await (const line of createInterface({input: process.stdin})) {
       const finished = turn.status === 'interrupted' ? { type: 'turn_aborted', ...timing, reason: 'interrupted' }
         : { type: 'task_complete', ...timing, last_agent_message: delayedRecordedTurn === 'foreignCompletionText' ? '未核验的合成文本' : answer, ...(failedTurn ? { error: { message: turn.error.message, codex_error_info: codexErrorInfo } } : {}) };
       appendRecord('2026-11-27T08:00:01.111222333Z', 'event_msg', finished);
-      writeFileSync(path, JSON.stringify({id: threadId, path: recording, turns, status: {type: 'idle'}, model: completedModel ?? model}), {mode: 0o600});
+      const previous = existsSync(path) ? load(threadId) : undefined;
+      writeFileSync(path, JSON.stringify({id: threadId, path: recording, turns, status: {type: 'idle'}, model: completedModel ?? model,
+        source: previous?.source ?? 'vscode', cwd: previous?.cwd ?? cwd }), {mode: 0o600});
     };
     const complete = () => {
       if (!abortBeforeMessage) print(delta);
@@ -2209,6 +2220,140 @@ it('项目内列表只标记原会话的未决审批，轮询不启动原生进�
   expect((await chat.get(b.id, projectId)).request?.token).toBe(valuation.token);
   chat.answer(b.id, valuation.token, { answers: { which: 'A' } }, projectId);
   for (const id of [a.id, b.id]) await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+});
+
+it('手动接入外部会话、核对目录并归入项目，移除后按原身份读回终端新增历史', async () => {
+  mapping!.close();
+  mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });
+  const token = mapping.access.issue('human', ['*']);
+  const owner = mapping.access.authenticate(token);
+  for (const projectId of ['research', 'elsewhere']) mapping.execute({ type: 'project.create', commandId: 'create', projectId,
+    expected: null, payload: { name: projectId, workspaceDirectory: { mode: 'default' } } }, owner);
+  const bound = mapping.projectDirectory('research')!;
+  const otherCwd = join(root, 'other', 'research');
+  mkdirSync(otherCwd, { recursive: true });
+  function seed(cwd: string) {
+    const id = randomUUID(), path = join(nativeHome, id + '.jsonl');
+    const question = { id: randomUUID(), type: 'userMessage', content: [{ type: 'text', text: '终端种子' }] };
+    const result = { id: randomUUID(), type: 'agentMessage', text: '种子回答' };
+    const thread = { id, path, cwd, source: 'cli', model, status: { type: 'idle' },
+      turns: [{ id: randomUUID(), status: 'completed', items: [question, { type: 'reasoning', id: randomUUID(), summary: [], content: ['合成未展示推理'] }, result] }] };
+    writeFileSync(join(nativeHome, id + '.json'), JSON.stringify(thread));
+    writeFileSync(path, JSON.stringify({ type: 'event_msg', payload: { type: 'agent_message', message: result.text } }) + '\n');
+    return thread;
+  }
+  const a = seed(bound.path), b = seed(otherCwd);
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome });
+  const projectDirectory = (id: string) => mapping!.projectDirectory(id);
+  const sample: { threadId: string; cwd: string; model: string; sha256: string } = { threadId: a.id, cwd: bound.path, model, sha256: createHash('sha256').update(readFileSync(a.path)).digest('hex') };
+  const chat = chats = new AgentChat(directory, 'test', { projectDirectory });
+  const app = createWorkspaceApp(mapping, origin, () => new Response(''), chat);
+  async function api(route: string, body?: unknown, auth = token) {
+    return app.request(endpoint + route, { method: body === undefined ? 'GET' : 'POST',
+      headers: { Origin: origin, Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  }
+  expect((await api('/external?projectId=research', undefined, mapping.access.issue('human', ['research']))).status).toBe(403);
+  const firstPage = await (await api('/external')).json() as { sessions: {threadId: string}[]; nextCursor: string };
+  const secondPage = await (await api('/external?cursor=' + firstPage.nextCursor)).json() as typeof firstPage;
+  expect([...firstPage.sessions, ...secondPage.sessions].map(row => row.threadId).sort()).toEqual([a.id, b.id].sort());
+  expect(chat.list()).toEqual([]);
+  const opened = await (await api('/external?projectId=research', { threadId: a.id })).json() as {id: string};
+  expect(chat.list().map(row => row.id)).toEqual([opened.id]);
+  expect(await chat.openExternal(a.id)).toMatchObject({ id: opened.id });
+  const wrong = await chat.openExternal(b.id);
+  expect((await api('/conversations/' + wrong.id + '/assign?projectId=research', {})).status).toBe(409);
+  expect(chat.list().find(row => row.id === wrong.id)?.nativeCwd).toBe(otherCwd);
+  expect(await (await api('/conversations/' + opened.id + '/assign?projectId=research', {})).json()).toMatchObject({ id: opened.id, threadId: a.id, projectId: 'research' });
+  expect((await chat.get(opened.id, 'research')).messages.map(row => row.text)).toEqual(['终端种子', '种子回答']);
+  await expect(chat.send(opened.id, '生产宿主拦截', 'research')).rejects.toMatchObject({ code: 'CODEX_PROJECT_CONTEXT_BLOCKED' });
+  expect(readFileSync(nativeRequests, 'utf8')).not.toMatch(/thread\/resume|turn\/start/);
+  await chat.close();
+  const host = { projectDirectory, allowSyntheticDirectory: (entry: { identity: string }) => entry.identity === bound.identity,
+    allowSyntheticHistory: (actual: typeof sample) => actual.threadId === sample.threadId && actual.cwd === sample.cwd &&
+      actual.model === sample.model && actual.sha256 === sample.sha256 };
+  const restored = chats = new AgentChat(directory, 'test', host);
+  expect(restored.list('research')).toHaveLength(1);
+  const originalBytes = readFileSync(a.path);
+  fs.appendFileSync(a.path, '{"extra":"合成未授权记录"}\n');
+  await expect(restored.send(opened.id, '不能发已更改的历史', 'research')).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
+  expect(readFileSync(nativeRequests, 'utf8')).not.toContain('thread/resume');
+  writeFileSync(a.path, originalBytes);
+  expect(await restored.send(opened.id, '获准合成追问', 'research')).toMatchObject({ threadId: a.id });
+  await expect.poll(async () => (await restored.get(opened.id, 'research')).busy).toBe(false);
+  const beforeRemove = readFileSync(nativeRequests, 'utf8');
+  const raw = readFileSync(a.path);
+  await restored.remove(opened.id, 'research');
+  expect(readFileSync(nativeRequests, 'utf8')).toBe(beforeRemove);
+  expect(readFileSync(a.path)).toEqual(raw);
+  await expect(restored.get(opened.id, 'research')).rejects.toMatchObject({ code: 'CODEX_CONVERSATION_NOT_FOUND' });
+  await restored.close();
+  const reopened = chats = new AgentChat(directory, 'test', { projectDirectory });
+  expect(reopened.list('research')).toEqual([]);
+  const projection = join(nativeHome, a.id + '.json');
+  const terminal = JSON.parse(readFileSync(projection, 'utf8'));
+  terminal.turns.push({ id: randomUUID(), status: 'completed', items: [{ id: randomUUID(), type: 'agentMessage', text: '终端新增回答' }] });
+  changeFixtureHistory(projection, JSON.stringify(terminal));
+  writeFileSync(projection, JSON.stringify({ ...terminal, archived: true }));
+  expect((await reopened.externalSessions('research')).sessions.some(row => row.threadId === a.id)).toBe(false);
+  await expect(reopened.openExternal(a.id, 'research')).rejects.toMatchObject({ code: 'CODEX_THREAD_UNAVAILABLE' });
+  writeFileSync(projection, JSON.stringify(terminal));
+  await expect(reopened.openExternal(a.id, 'elsewhere')).rejects.toMatchObject({ code: 'CODEX_CONVERSATION_NOT_FOUND' });
+  expect(reopened.list('research')).toEqual([]);
+  expect(await reopened.openExternal(a.id, 'research')).toMatchObject({ id: opened.id, threadId: a.id, projectId: 'research' });
+  expect((await reopened.get(opened.id, 'research')).messages.map(row => row.text)).toEqual(['终端种子', '种子回答', '获准合成追问', '合成回答', '终端新增回答']);
+});
+
+it('无项目外部会话在工作台和受控终端续聊都要求原生回报原工作目录', async () => {
+  const cwd = join(root, 'a', 'work'), other = join(root, 'b', 'work');
+  for (const path of [cwd, other]) mkdirSync(path, { recursive: true });
+  const threadId = randomUUID(), path = join(nativeHome, threadId + '.jsonl');
+  writeFileSync(path, '{"type":"event_msg","payload":{"type":"agent_message","message":"合成"}}\n');
+  writeFileSync(join(nativeHome, threadId + '.json'), JSON.stringify({ id: threadId, cwd, path, source: 'cli',
+    model, status: { type: 'idle' }, turns: [] }));
+  const allowed = new Set([createHash('sha256').update(readFileSync(path)).digest('hex')]);
+  const chat = chats = new AgentChat(directory, 'test', { projectDirectory: () => null,
+    allowSyntheticDirectory: entry => entry.path === cwd,
+    allowSyntheticHistory: sample => sample.threadId === threadId && sample.cwd === cwd && sample.model === model && allowed.has(sample.sha256),
+  });
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome });
+  const { id } = await chat.openExternal(threadId);
+  await chat.send(id, '合成原目录');
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  expect((await chat.get(id)).messages.map(row => row.text)).toEqual(['合成原目录', '合成回答']);
+  allowed.add(createHash('sha256').update(readFileSync(path)).digest('hex'));
+  const post = terminalWorkspacePost(chat);
+  for (const wrong of [{ omitResumeCwd: true }, { reportedCwd: other }]) {
+    setFixtureModels(availableModels, { recordsDirectory: nativeHome, ...wrong });
+    const count = readFileSync(nativeRequests, 'utf8').length;
+    await expect(chat.send(id, '不应发送的消息')).rejects.toMatchObject({ code: 'CODEX_CWD_MISMATCH' });
+    const terminal = await connectTerminal(await post('/' + id + '/terminal'), threadId);
+    expect(await terminal.request('thread/resume', { threadId, model })).toHaveProperty('error');
+    await terminal.close();
+    expect(readFileSync(nativeRequests, 'utf8').slice(count)).not.toContain('turn/start');
+  }
+});
+
+it('被移除的工作台入口撤回未使用的终端命令，可按原身份接回；持久化失败保留可见入口', async () => {
+  const { chat, id, threadId } = await startTerminalConversation();
+  const nativeState = readFileSync(join(directory, 'no-project', threadId + '.jsonl'));
+  const original = (await chat.get(id)).messages;
+  const issued = await chat.terminal(id);
+  const socket = /--remote 'unix:\/\/([^']+)'/.exec(issued.command)![1]!;
+  const reset = blockIndexWrites();
+  try {
+    await expect(chat.remove(id)).rejects.toThrow();
+    expect(chat.list().map(row => row.id)).toContain(id);
+    expect(existsSync(socket)).toBe(true);
+  } finally { reset(); }
+  const before = readFileSync(nativeRequests, 'utf8');
+  await chat.remove(id);
+  expect(existsSync(socket)).toBe(false);
+  expect(readFileSync(nativeRequests, 'utf8')).toBe(before);
+  expect(readFileSync(join(directory, 'no-project', threadId + '.jsonl'))).toEqual(nativeState);
+  expect((await chat.externalSessions()).sessions.map(row => row.threadId)).toContain(threadId);
+  expect(await chat.openExternal(threadId)).toMatchObject({ id, threadId });
+  expect((await chat.get(id)).messages).toEqual(original);
 });
 
 it('工作台切换模型会撤回尚未连接的 Luna 终端命令', async () => {
