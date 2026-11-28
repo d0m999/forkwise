@@ -44,6 +44,30 @@ Codex 优先沿用启动环境设置的代理，macOS 上也能读取系统配�
 
 项目右栏可以切换当前项目和「无项目」。项目对话分别保留自己的原生会话和历史；开始和恢复都使用项目绑定的目录。当前日常工作台会在项目工作目录可能提供模型上下文时拦截推理，等待实际接收账户的材料处理资格核实。无项目对话启动于工作台的本机独立目录。登录凭据和原生会话历史由 Codex 管理。见岔在 `agent-chat/` 保存本机对话入口，工作台加密备份的 SQLite 文件不包含这一目录。
 
+### 经核验的 OpenAI API 单段提问（Issue #84）
+
+在 macOS 开放工作台启用本入口前，按 D30、D493 和 [ADR 0014](adr/0014-model-provider-and-extraction-strategy.md) 核验目标 API 项目的协议、留存、不用于训练、数据共享关闭和 `gpt-6-luna` Responses API 能力。指定目标项目的核验记录和凭据后启动工作台。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `FORKWISE_OPENAI_CHAT_QUALIFICATION` | 当前目标 API 项目的人工核验记录。 |
+| `FORKWISE_OPENAI_CHAT_API_KEY` | 目标 API 项目的凭据。仅在启动工作台时传入此变量。 |
+
+```json
+{
+  "projectId": "proj_…",
+  "model": {"id":"gpt-6-luna","responses":{"passed":true,"reference":"目标项目的模型核验记录"}},
+  "retentionPolicy": {"reference":"实际项目留存政策核验记录","disclosure":"选定文字与回复可能为滥用监测通常保留最多 30 天，法律等例外依适用政策。"},
+  "noTraining": {"passed":true,"reference":"核验的不训练条款"},
+  "dataSharingOff": {"passed":true,"reference":"目标项目的数据共享设置核验记录"},
+  "agreement": {"name":"适用协议名称","url":"https://openai.com/policies/services-agreement/","effectiveDate":"YYYY-MM-DD","reference":"适用于目标项目的核验依据"}
+}
+```
+
+网络需要代理时，使用 Node.js 24.5 或更新版本，以 `NODE_USE_ENV_PROXY=1` 和经核验的 `HTTPS_PROXY` 启动工作台。工作台的 Codex 子进程只连接独立的本机回环中继，直接调用 OpenAI API 的凭据保留在工作台进程内。
+
+从当前项目新建空对话，选中一张卡片并输入问题，然后点「选择授权段落」。核对处理方、用途、实际留存告知和段落内容，选一段，再点「确认并发送给 OpenAI API」。本轮向官方 Responses API 发送问题和选中的段落，关闭可取回的响应存储。回答引用该段落时，右栏显示原卡、正文版本和段落位置。已完成对话供只读回看，右栏保留原生回合、实际接收项目和请求 ID。另一次提问需要新对话和重新选择材料。
+
 ## 使用
 
 - 点「新建研究」，同屏确认项目名称和工作目录。直接点「创建」会使用 `~/Documents/见岔/<项目名>`。也可以点「选择或新建文件夹」打开 Mac 文件夹选择器。创建后从顶部标签切换项目；「重命名」只改显示名称。每个工作目录只能绑定一个项目。

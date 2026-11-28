@@ -147,6 +147,8 @@
 .agent-chat-request pre { white-space: pre-wrap; max-height: 12rem; overflow: auto; }
 .agent-chat-request fieldset { min-width: 0; margin: 0 0 .5rem; }
 .agent-chat-request input, .agent-chat-request select { max-width: 100%; }
+.agent-chat-authorized-paragraph { display: flex; gap: .5rem; align-items: baseline; }
+.agent-chat-authorized-paragraph span { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .chat-card-links { display: grid; gap: .3rem; margin-block: .35rem; }
 .chat-card-links > div { display: flex; align-items: baseline; gap: .35rem; flex-wrap: wrap; }

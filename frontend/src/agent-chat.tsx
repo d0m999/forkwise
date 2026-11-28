@@ -15,7 +15,7 @@ import "./agent-chat.css";
 const luna = "gpt-6-luna";
 const terra = "gpt-6.1-terra";
 type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?: string[]; message?: string };
-type Conversation = { projectId?: string; external?: boolean; pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null };
+type Conversation = { projectId?: string; external?: boolean; pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null; qualifiedOpenAI?: true };
 type ExternalPage = { sessions: { threadId: string; cwd: string }[]; nextCursor: string | null };
 type ImageSource = import("../../backend/src/agent-chat/card-context").ImageSource;
 type Message = { answerRef?:AnswerReference; imageSources?:ImageSource[]; attachedObjects?:CanvasChip[]; selectionSources?:(CanvasTarget & {version:string})[]; attached?: CardChip[]; sources?: CardSource[]; pdfSources?: PdfSource[]; preview?: boolean; id: string; role: "user" | "assistant" | "tool"; text: string };
@@ -26,7 +26,11 @@ type NativePrompt = { token: string } & (
 );
 type PinnedCard = CardChip & { deleted?: boolean };
 type ObjectChip = CanvasChip & {deleted?:boolean};
-type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PdfChip[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string };
+type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PdfChip[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
+  qualifiedReceipt?: { projectId: string; model: string; requestId: string; turnId: string; cited: boolean;
+    usage?: { input_tokens?: number; output_tokens?: number } };
+  qualifiedAttempt?: { projectId: string; requestId: string; httpStatus: number } };
+type OpenAIPreview = { projectId: string; model: string; retention: string; card: CardSource; paragraphs: { grant: string; text: string }[] };
 
 class ChatRequestError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
@@ -223,6 +227,8 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const [workspaceDirectory, setWorkspaceDirectory] = useState<string | null>();
   const [chatStatus, setChatStatus] = useState<ChatStatus>();
   const [conversations, setConversations] = useState<Conversation[]>();
+  const [qualifiedOpenAIAvailable, setQualifiedOpenAIAvailable] = useState(false);
+  const [openAIOffer, setOpenAIOffer] = useState<{ id: string; draft: string; preview: OpenAIPreview; grant?: string }>();
   const [selectedId, setSelectedId] = useState<string | undefined>(initialSelection);
   useEffect(()=>{ if (selectedId) rememberSelection(selectedId); },[selectedId]);
   const [externalPage, setExternalPage] = useState<ExternalPage>();
@@ -262,6 +268,14 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const selectedModel = choice || (current?.model === terra ? terra : luna);
   const modelAvailable = availableModels.includes(selectedModel);
   const plan = !!current && !!planChoices[current.id];
+  const selectedCard = canvasContext.selected.length === 1 && !canvasContext.images.length && !canvasContext.object
+    ? canvasContext.selected[0] : undefined;
+  const canChooseParagraph = qualifiedOpenAIAvailable && selectedCard && current && !current.threadId && !current.qualifiedOpenAI &&
+    !current.handoff && !current.busy && !current.messages.length && !current.pendingCards?.length &&
+    !current.pendingObjects?.length && !pinnedCards?.length && !pinnedObjects?.length && !pinnedPdfs?.length &&
+    selectedModel === luna && !plan;
+  const offer = canChooseParagraph && openAIOffer?.id === current?.id && openAIOffer?.preview.card.cardId === selectedCard && openAIOffer?.draft === draft
+    ? openAIOffer : undefined;
 
   useEffect(() => {
     if (!open) return;
@@ -290,16 +304,18 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   }, [open, refresh, projectId]);
 
   const loggedIn = chatStatus?.loggedIn === true;
+  const conversationVisible = loggedIn || !!projectId && (qualifiedOpenAIAvailable || !!conversations?.some(row => row.qualifiedOpenAI));
   useEffect(() => {
     if (!open || pending || (!loggedIn && !projectId)) return;
     const controller = new AbortController();
     let timeout: number | undefined;
     async function readList() {
       try {
-        const list = await chatRequest<{ conversations: Conversation[]; workspaceDirectory?: string | null }>(
+        const list = await chatRequest<{ conversations: Conversation[]; workspaceDirectory?: string | null; qualifiedOpenAIAvailable?: true }>(
           "/conversations", "暂时无法读取对话列表。", { signal: controller.signal, projectId });
         if (controller.signal.aborted) return;
         setWorkspaceDirectory(list.workspaceDirectory);
+        setQualifiedOpenAIAvailable(list.qualifiedOpenAIAvailable === true);
         setConversations(list.conversations);
         setSelectedId(id => list.conversations.some(conversation => conversation.id === id) ? id : list.conversations[0]?.id);
         setListError("");
@@ -316,7 +332,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   }, [open, loggedIn, pending, refresh, projectId]);
 
   useEffect(() => {
-    if (!open || !loggedIn || !selectedId || pending) return;
+    if (!open || !conversationVisible || !selectedId || pending) return;
     const controller = new AbortController();
     const path = `/conversations/${encodeURIComponent(selectedId)}`;
     let timeout: number | undefined;
@@ -364,7 +380,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
       controller.abort();
       window.clearTimeout(timeout);
     };
-  }, [open, loggedIn, selectedId, pending, refresh, projectId, pinRevision]);
+  }, [open, conversationVisible, selectedId, pending, refresh, projectId, pinRevision]);
 
   useEffect(() => {
     if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
@@ -468,7 +484,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const paragraph = projectId && candidateParagraph(draft);
-    if ((!modelAvailable && !paragraph) || !current || !draft.trim() || pending || current.busy) return;
+    if ((!modelAvailable && !paragraph) || !current || !draft.trim() || pending || current.busy || current.qualifiedOpenAI || offer) return;
     setPending(true);
     setActionError("");
     try {
@@ -511,6 +527,32 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     }
   }
 
+  async function openAIAction() {
+    if (!canChooseParagraph || !current || !selectedCard || !draft.trim() || pending) return;
+    setPending(true);
+    setActionError("");
+    const path = `/conversations/${encodeURIComponent(current.id)}`;
+    try {
+      if (!offer) {
+        const preview = await chatRequest<OpenAIPreview>(`${path}/openai-preview`, "暂时无法读取可授权段落。",
+          { projectId, body: { cardId: selectedCard, question: draft } });
+        setOpenAIOffer({ id: current.id, draft, preview });
+      } else if (offer.grant) {
+        const result = await chatRequest<ConversationDetail>(`${path}/openai-turn`, "暂时无法确认发送结果。",
+          { projectId, body: { grant: offer.grant, question: draft } });
+        setOpenAIOffer(undefined);
+        setDetail(result);
+        setDetailError("");
+        acceptedDrafts.set(result.id, draft);
+      }
+    } catch (error) {
+      setOpenAIOffer(undefined);
+      setActionError((error as Error).message);
+    } finally {
+      setPending(false);
+    }
+  }
+
   async function act(path: string, body: unknown) {
     if (!current || pending) return;
     setPending(true);
@@ -544,13 +586,13 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
 
   return (
     <>{canvasContext.toolbar && (canvasContext.selected.length > 0 || canvasContext.images.length > 0 || canvasContext.object) && createPortal(
-      <><button type="button" disabled={!projectId || pending || current?.busy}
+      <><button type="button" disabled={!projectId || pending || current?.busy || current?.qualifiedOpenAI || !!offer}
         title={!projectId ? "请选择当前项目对话" : undefined}
         onClick={() => void updateContext(canvasContext.object ? {addObject:canvasContext.object} : canvasContext.images.length ? {addImages:canvasContext.images,cards:canvasContext.selected} : {add:canvasContext.selected})}>加入本次提问</button>
-      <button type="button" disabled={!projectId || pending || current?.busy} title={!projectId ? "请选择当前项目对话" : undefined}
+      <button type="button" disabled={!projectId || pending || current?.busy || current?.qualifiedOpenAI || !!offer} title={!projectId ? "请选择当前项目对话" : undefined}
         onClick={() => void updateContext(canvasContext.object ? {pinObject:canvasContext.object} : canvasContext.images.length ? {pinImages:canvasContext.images,cards:canvasContext.selected} : {pin:canvasContext.selected})}>固定到本对话</button>
       {projectId && canvasContext.pdfCard && <PdfPinButtons key={canvasContext.pdfCard.version} projectId={projectId}
-        cardId={canvasContext.pdfCard.id} blocked={pending || !!current?.busy} onPin={pinPdf=>void updateContext({pinPdf})} />}</>, canvasContext.toolbar)}
+        cardId={canvasContext.pdfCard.id} blocked={pending || !!current?.busy || !!current?.qualifiedOpenAI || !!offer} onPin={pinPdf=>void updateContext({pinPdf})} />}</>, canvasContext.toolbar)}
     <aside id="agent-chat" className="agent-chat" aria-labelledby="agent-chat-title" hidden={!open}
       onKeyDown={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
       <header className="agent-chat-header">
@@ -566,9 +608,9 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
       {listError && <p className="agent-chat-error" role="alert">{listError}</p>}
       {added?.conversationId && added.conversationId === selectedId && <p role="status">已将第 {added.paragraph} 段添加到画布，内容起点为 AI 候选。</p>}
       {actionError && <p className="agent-chat-error" role="alert">{actionError}</p>}
-      {loggedIn ? (
+      {conversationVisible ? (
         <>
-          {!availableModels.length && <p className="agent-chat-error" role="alert">{chatStatus.message ?? "当前 Codex 账户无法使用 gpt-6-luna。"}</p>}
+          {loggedIn && !availableModels.length && <p className="agent-chat-error" role="alert">{chatStatus.message ?? "当前 Codex 账户无法使用 gpt-6-luna。"}</p>}
           <div className="agent-chat-conversations">
             {!!conversations?.length && <select aria-label="对话列表" value={selectedId ?? ""} disabled={pending} onChange={event => {
               setSelectedId(event.target.value);
@@ -582,8 +624,10 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
             <button type="button" disabled={pending || (!!projectId && !workspaceDirectory)} onClick={() => void createConversation()}>新建对话</button>
           </div>
           <div className="agent-chat-conversations">
-            <button type="button" disabled={pending} onClick={() => void listExternal()}>打开外部会话</button>
-            {current && <button type="button" disabled={pending || current.busy} onClick={() => void changeEntry("remove")}>从见岔列表移除</button>}
+            {loggedIn && <button type="button" disabled={pending} onClick={() => void listExternal()}>打开外部会话</button>}
+            {current && <button type="button" disabled={pending || current.busy || (!!current.qualifiedOpenAI && !loggedIn)}
+              title={current.qualifiedOpenAI && !loggedIn ? "恢复已移除的对话需要登录 Codex" : undefined}
+              onClick={() => void changeEntry("remove")}>从见岔列表移除</button>}
           </div>
           {externalPage && <section className="agent-chat-request" aria-label="外部 Codex 会话">
             {externalPage.sessions.length ? <label>终端会话
@@ -604,6 +648,21 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
             <dt>模型</dt><dd>{current.model ?? "未报告"}</dd>
             {current.nativeCwd && <><dt>Codex 工作目录</dt><dd>{current.nativeCwd}</dd></>}
             <dt>原生会话 ID</dt><dd><code>{current.threadId}</code></dd>
+          </dl>}
+          {current?.qualifiedReceipt && <dl className="agent-chat-identity" aria-label="OpenAI API 回执">
+            <dt>接收方</dt><dd>OpenAI API · {current.qualifiedReceipt.projectId}</dd>
+            <dt>实际模型</dt><dd>{current.qualifiedReceipt.model}</dd>
+            <dt>请求 ID</dt><dd><code>{current.qualifiedReceipt.requestId}</code></dd>
+            <dt>原生回合 ID</dt><dd><code>{current.qualifiedReceipt.turnId}</code></dd>
+            <dt>输入 token</dt><dd>{current.qualifiedReceipt.usage?.input_tokens ?? "未报告"}</dd>
+            <dt>输出 token</dt><dd>{current.qualifiedReceipt.usage?.output_tokens ?? "未报告"}</dd>
+            <dt>费用</dt><dd>未报告</dd>
+          </dl>}
+          {current?.qualifiedReceipt && !current.qualifiedReceipt.cited && <p className="agent-chat-muted">回答未引用本次发送的正文段落。</p>}
+          {current?.qualifiedAttempt && !current.busy && !current.qualifiedReceipt && <dl className="agent-chat-identity" aria-label="OpenAI API 请求记录">
+            <dt>接收方</dt><dd>OpenAI API · {current.qualifiedAttempt.projectId}</dd>
+            <dt>HTTP 状态</dt><dd>{current.qualifiedAttempt.httpStatus}</dd>
+            <dt>请求 ID</dt><dd><code>{current.qualifiedAttempt.requestId}</code></dd>
           </dl>}
           {detailError && <p className="agent-chat-error" role="alert">{detailError}</p>}
           {current?.error && <p className="agent-chat-error" role="alert">{current.error}</p>}
@@ -633,14 +692,17 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
           {current?.activeTurnId && <button type="button" disabled={pending || current.interrupting}
             onClick={() => void act("interrupt", { turnId: current.activeTurnId })}>{current.interrupting ? "正在中断…" : "中断本轮"}</button>}
           {!current && pinRow}
-          {current && <form className="agent-chat-compose" onSubmit={event => void send(event)}>
+          {current?.qualifiedOpenAI && !current.busy && <p className="agent-chat-muted">这段 OpenAI API 对话仅供回看。请新建对话发起另一次提问。</p>}
+          {current && !current.qualifiedOpenAI && <form className="agent-chat-compose" onSubmit={event => void send(event)}>
             <label>本轮模型
-              <select value={selectedModel} disabled={pending || current.busy} onChange={event => setModelChoices({ ...modelChoices, [current.id]: event.target.value })}>
-                <option value={luna} disabled={!availableModels.includes(luna)}>{availableModels.includes(luna) ? "Luna" : "Luna（不可用）"}</option>
+              <select value={selectedModel} disabled={pending || current.busy || !!offer} onChange={event => setModelChoices({ ...modelChoices, [current.id]: event.target.value })}>
+                <option value={luna} disabled={!availableModels.includes(luna) && !qualifiedOpenAIAvailable}>
+                  {availableModels.includes(luna) ? "Luna" : qualifiedOpenAIAvailable ? "Luna（OpenAI API）" : "Luna（不可用）"}
+                </option>
                 <option value={terra} disabled={!availableModels.includes(terra)}>{availableModels.includes(terra) ? "Terra" : "Terra（不可用）"}</option>
               </select>
             </label>
-            <label><input type="checkbox" disabled={pending || current.busy} checked={plan}
+            <label><input type="checkbox" disabled={pending || current.busy || !!offer} checked={plan}
               onChange={event => setPlanChoices({ ...planChoices, [current.id]: event.target.checked })} />计划模式</label>
             {!!(current.pendingCards?.length || current.pendingObjects?.length) && <section className="chat-card-links" aria-label="本次提问">
               <strong>本次提问</strong>
@@ -655,11 +717,27 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
             </section>}
             {pinRow}
             <label htmlFor="agent-chat-message">消息</label>
-            <textarea id="agent-chat-message" rows={3} placeholder="输入合成测试问题" value={draft} readOnly={pending || current.busy}
+            <textarea id="agent-chat-message" rows={3} placeholder={qualifiedOpenAIAvailable ? "输入问题" : "输入合成测试问题"} value={draft} readOnly={pending || current.busy || !!offer}
               onChange={event => { const value = event.target.value; setDrafts(values => ({ ...values, [current.id]: value })); }} />
-            <button type="submit" className="agent-chat-primary" disabled={(!modelAvailable && !(projectId && candidateParagraph(draft))) || pending || current.busy || !draft.trim()}>发送</button>
+            {!offer && <button type="submit" className="agent-chat-primary" disabled={(!modelAvailable && !(projectId && candidateParagraph(draft))) || pending || current.busy || !draft.trim()}>发送</button>}
+            {!offer && canChooseParagraph && <button type="button" disabled={pending || !draft.trim()} onClick={() => void openAIAction()}>选择授权段落</button>}
+            {offer && canChooseParagraph && <section className="agent-chat-request" aria-label="确认材料外传">
+              <p>接收方为 OpenAI API，项目 {offer.preview.projectId}，模型 {offer.preview.model}。</p>
+              <p>发送你输入的问题和下方选中的一个正文段落，用于生成本轮回答。</p>
+              <p>本轮关闭可取回的响应存储。{offer.preview.retention}</p>
+              <fieldset>
+                <legend>{offer.preview.card.title || "未命名卡片"} · 选择一个段落</legend>
+                {offer.preview.paragraphs.map(paragraph => <label className="agent-chat-authorized-paragraph" key={paragraph.grant}>
+                  <input type="radio" name="openai-paragraph" checked={offer.grant === paragraph.grant} disabled={pending}
+                    onChange={() => setOpenAIOffer({ ...offer, grant: paragraph.grant })} />
+                  <span>{paragraph.text}</span>
+                </label>)}
+              </fieldset>
+              <button type="button" disabled={pending || !offer.grant} onClick={() => void openAIAction()}>确认并发送给 OpenAI API</button>
+              <button type="button" disabled={pending} onClick={() => setOpenAIOffer(undefined)}>取消</button>
+            </section>}
           </form>}
-          {current?.threadId && !current.busy && availableModels.includes(current.model === terra ? terra : luna) && <TerminalResume key={`${current.id}:${current.threadId}`}
+          {current?.threadId && !current.qualifiedOpenAI && !current.busy && availableModels.includes(current.model === terra ? terra : luna) && <TerminalResume key={`${current.id}:${current.threadId}`}
             conversationId={current.id} projectId={projectId} resumeCommand={current.resumeCommand} disabled={pending} />}
         </>
       ) : (

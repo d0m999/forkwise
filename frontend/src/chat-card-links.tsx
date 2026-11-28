@@ -63,6 +63,7 @@ export function ChatCardLinks({ conversationId, imageSources, onImage, attached,
         <button type="button" onClick={() => void open(row.reference, "body")}>{row.title || "未命名卡片"}</button>
         <button type="button" aria-label={`定位${row.title || "未命名卡片"}`} onClick={() => void open(row.reference, "canvas")}>定位</button>
         {source && <small>{(source.versions ?? [source]).map(item => (item.part === "title" ? "标题版本 " : "正文版本 ") + item.version).join(" · ")}</small>}
+        {source?.blockId && source.start !== undefined && <small>段落 {source.blockId} · 字符 {source.start + 1}–{source.end}</small>}
       </div>;
     })}
     {sources && rows.length > 2 && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>

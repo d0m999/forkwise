@@ -160,6 +160,7 @@ export function createWorkspaceApp(
       return c.json({ removed: true });
     });
     app.get('/api/agent-chat/conversations', (c) => c.json({ conversations: chat.list(c.get('chatProject')),
+      ...(c.get('chatProject') && chat.qualifiedOpenAIAvailable ? { qualifiedOpenAIAvailable: true } : {}),
       workspaceDirectory: c.get('chatProject') ? mapping.projectDirectory(c.get('chatProject')!)?.path ?? null : null }));
     app.post('/api/agent-chat/conversations', async (c) => {
       z.object({}).strict().parse(await c.req.json());
@@ -237,6 +238,20 @@ export function createWorkspaceApp(
       const reader = projectId ? new CardReader(mapping,c.get('principal'),projectId) : undefined;
       const detail = await chat.send(id,text,projectId,undefined,model,plan,reader,raisedCards,imageLayout);
       return c.json(projectId && reader ? {...detail,...chat.context(id,projectId,reader)} : detail,202);
+    });
+    app.post('/api/agent-chat/conversations/:id/openai-preview', async c => {
+      const projectId = c.get('chatProject');
+      requireThat(projectId, 'PROJECT_REQUIRED', '请打开当前项目的对话。', 400);
+      const { cardId, question } = z.strictObject({ cardId: z.string().min(1).max(160), question: z.string().trim().min(1).max(32_000) }).parse(await c.req.json());
+      const reader = new CardReader(mapping, c.get('principal'), projectId);
+      return c.json(chat.qualifiedPreview(z.uuid().parse(c.req.param('id')), reader, cardId, question));
+    });
+    app.post('/api/agent-chat/conversations/:id/openai-turn', async c => {
+      const projectId = c.get('chatProject');
+      requireThat(projectId, 'PROJECT_REQUIRED', '请打开当前项目的对话。', 400);
+      const { grant, question } = z.strictObject({ grant: z.uuid(), question: z.string().trim().min(1).max(32_000) }).parse(await c.req.json());
+      const reader = new CardReader(mapping, c.get('principal'), projectId);
+      return c.json(chat.sendQualified(z.uuid().parse(c.req.param('id')), reader, question, grant), 202);
     });
   }
   const backup = mapping.backup;

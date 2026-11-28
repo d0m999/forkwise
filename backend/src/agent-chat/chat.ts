@@ -25,6 +25,7 @@ import { nativePermissions, requireTerminalPermissions, terminalProtocol, type T
 
 import { verifyQuestionRecords } from './rollout-interaction.js';
 import { TurnControls, type nativeAnswer } from './turn-controls.js';
+import { openAIChatAttempt, openAIChatQualification, openAIChatReceipt, type OpenAIChatProvider } from './openai-chat.js';
 
 const pendingCardReceipt = '回合已发送，正在核对附加项记录。';
 const savedDispatches = z.array(z.object({ threadId: z.string(), before: z.string(), count: z.int().nonnegative(), predecessor: z.string().nullable(), record: cardTurn }));
@@ -56,6 +57,7 @@ const savedChat = z.object({
   legacyContinuationCheckpoint: z.string().optional(),
   legacyContinuationTurnId: z.string().optional(),
   continuedAfterRejection: z.boolean().optional(),
+  qualifiedOpenAI: z.literal(true).optional(),
 }).transform(({ continuedAfterRejection, ...chat }) => {
   // The old flag attests only to the recording saved with it. Future sends replace checkpoint.
   if (continuedAfterRejection && chat.checkpoint) chat.legacyContinuationCheckpoint = chat.checkpoint;
@@ -63,6 +65,16 @@ const savedChat = z.object({
 });
 type SavedChat = z.infer<typeof savedChat>;
 type Message = { answerRef?:AnswerReference; id: string; role: 'user' | 'assistant' | 'tool'; text: string; preview?: true };
+const qualifiedSource = cardChip.extend({ part: z.literal('body'), version: z.string(), blockId: z.string(), start: z.int().nonnegative(), end: z.int().positive() });
+const qualifiedExchange = z.strictObject({
+  question: z.object({ id: z.uuid(), text: z.string() }), source: qualifiedSource, sha256: z.string(),
+  authorizedAt: z.iso.datetime(), qualification: openAIChatQualification, attempt: openAIChatAttempt.optional(),
+  result: z.object({ turnId: z.string(), messageId: z.string(), text: z.string(), cited: z.boolean(), receipt: openAIChatReceipt }).optional(),
+});
+type QualifiedExchange = z.infer<typeof qualifiedExchange>;
+type QualifiedParagraph = ReturnType<CardReader['paragraphs']>[number];
+const qualifiedReadOnly = '这段 OpenAI API 对话仅供回看。请新建对话发起另一次提问。';
+const qualifiedUnverified = '本轮发送或回答未能核实。这段对话已锁定，请核对后另开对话。';
 const itemIdentity = z.object({ id: z.string() });
 const textItemTypes = ['agentMessage', 'plan'] as const;
 const toolItemTypes = ['commandExecution', 'fileChange'] as const;
@@ -620,6 +632,7 @@ interface ProjectChatHost {
   allowSyntheticTools?: (cwd: string, model: ChatModel) => boolean;
   allowSyntheticHistory?: (sample: { threadId: string; cwd: string; model: ChatModel; sha256: string }) => boolean;
   allowSyntheticDirectory?: (directory: ProjectDirectory) => boolean;
+  openAIChat?: OpenAIChatProvider;
 }
 
 export class AgentChat {
@@ -630,6 +643,9 @@ export class AgentChat {
   private readonly attemptedCards = new WeakMap<CardTurn, z.infer<typeof cardChip>[]>();
   private readonly pendingCards = new Map<string, z.infer<typeof cardChip>[]>();
   private readonly running = new Map<string, RunningChat>();
+  private readonly qualifiedOffers = new Map<string, { questionHash: string; expires: number;
+    choices: Map<string, Pick<QualifiedParagraph, 'source' | 'sha256'>> }>();
+  private readonly qualifiedRunning = new Map<string, { controller: AbortController; done: Promise<void>; turnId?: string }>();
   private readonly errors = new Map<string, string>();
   private readonly unsavedRejectionWarnings = new Map<string, string>();
   private readonly processes = new Set<CodexConnection>();
@@ -722,7 +738,7 @@ export class AgentChat {
     return chat;
   }
 
-  private inferenceDirectory(chat: SavedChat): ProjectDirectory {
+  private boundInferenceDirectory(chat: SavedChat): ProjectDirectory {
     if (!chat.projectId && !chat.external) return { path: this.cwd, identity: '' };
     const bound = chat.projectId ? this.host?.projectDirectory(chat.projectId)
       : chat.nativeCwd && inspectProjectDirectory(chat.nativeCwd);
@@ -731,6 +747,12 @@ export class AgentChat {
     requireThat(actual.identity === bound.identity && actual.path === bound.path &&
       (chat.projectId || !chat.external || actual.identity === chat.directoryIdentity),
       'PROJECT_DIRECTORY_UNAVAILABLE', '找不到工作目录，请重新选择文件夹。', 409);
+    return actual;
+  }
+
+  private inferenceDirectory(chat: SavedChat): ProjectDirectory {
+    const actual = this.boundInferenceDirectory(chat);
+    if (!chat.projectId && !chat.external) return actual;
     requireThat(this.host?.allowSyntheticDirectory?.(actual), 'CODEX_PROJECT_CONTEXT_BLOCKED',
       '项目工作目录可能包含材料。完成外传资格核验前，暂时无法从该目录启动或恢复 Codex。', 403);
     return actual;
@@ -796,8 +818,9 @@ export class AgentChat {
     }
   }
 
-  private summary({ id, threadId, model, projectId, nativeCwd, lastExecutionCwd, external }: SavedChat) {
+  private summary({ id, threadId, model, projectId, nativeCwd, lastExecutionCwd, external, qualifiedOpenAI }: SavedChat) {
     return { id, threadId, model, ...(projectId ? { projectId } : {}), ...(external ? { external } : {}),
+      ...(qualifiedOpenAI ? { qualifiedOpenAI } : {}),
       ...(projectId || external ? { nativeCwd: lastExecutionCwd ?? nativeCwd } : {}) };
   }
 
@@ -840,6 +863,117 @@ export class AgentChat {
     this.chats.unshift(chat);
     try { this.save(); } catch (error) { this.chats.shift(); throw error; }
     return this.summary(chat);
+  }
+
+  get qualifiedOpenAIAvailable() { return !!this.host?.openAIChat; }
+
+  private requireQualifiedDraft(chat: SavedChat, reader: CardReader) {
+    const provider = this.host?.openAIChat;
+    requireThat(provider && !this.closing, 'CODEX_OPENAI_NOT_QUALIFIED', '本工作台尚未启用经核验的 OpenAI API 项目。', 403);
+    requireThat(!chat.qualifiedOpenAI && chat.projectId === reader.projectId && !chat.threadId && !chat.external &&
+      !chat.handoff && !this.running.has(chat.id) && !this.terminals.has(chat.id) && !this.qualifiedRunning.has(chat.id) &&
+      !chat.pinnedCards?.length && !chat.pinnedObjects?.length && !chat.pinnedPdfs?.length &&
+      !this.pendingCards.get(chat.id)?.length && !this.pendingObjects.get(chat.id)?.length,
+      'CODEX_OPENAI_FRESH_CHAT_REQUIRED', '请在当前项目新建空对话，并仅选择本轮要发送的一段正文。', 409);
+    reader.validate();
+    return provider;
+  }
+
+  qualifiedPreview(id: string, reader: CardReader, cardId: string, question: string) {
+    const chat = this.find(id, reader.projectId);
+    const provider = this.requireQualifiedDraft(chat, reader);
+    this.boundInferenceDirectory(chat);
+    const paragraphs = reader.paragraphs(cardId);
+    requireThat(paragraphs.length, 'CODEX_OPENAI_PARAGRAPH_REQUIRED', '选中的卡片没有可以单独发送的纯文字段落。', 409);
+    const choices = new Map<string, Pick<QualifiedParagraph, 'source' | 'sha256'>>();
+    const offered = paragraphs.map(({ source, text, sha256 }) => {
+      const grant = randomUUID();
+      choices.set(grant, { source, sha256 });
+      return { grant, text };
+    });
+    this.qualifiedOffers.set(id, { questionHash: hashText(question), expires: Date.now() + 10 * 60_000, choices });
+    return { ...provider.disclosure, card: paragraphs[0]!.source, paragraphs: offered };
+  }
+
+  private qualifiedDetail(chat: SavedChat) {
+    const active = this.qualifiedRunning.get(chat.id);
+    const busy = !!active;
+    let exchange: QualifiedExchange | undefined;
+    try {
+      const path = join(dirname(this.file), `openai-once-${chat.id}.json`);
+      const bytes = readPrivateFile(path, size => size <= 1024 * 1024);
+      requireThat((lstatSync(path).mode & 0o077) === 0, 'CODEX_STORAGE_UNAVAILABLE', '对话记录必须是私有文件。', 503);
+      exchange = qualifiedExchange.parse(JSON.parse(bytes.toString('utf8')));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    const messages: (Message & { attached?: z.infer<typeof cardChip>[]; sources?: z.infer<typeof qualifiedSource>[] })[] = [];
+    if (exchange) {
+      messages.push({ ...exchange.question, role: 'user', attached: [exchange.source] });
+      if (exchange.result) messages.push({ id: exchange.result.messageId, role: 'assistant', text: exchange.result.text,
+        ...(exchange.result.cited ? { sources: [exchange.source] } : {}) });
+    }
+    const result = exchange?.result;
+    return { ...this.detail(chat, messages, busy, chat.model, !busy && !result ? qualifiedUnverified : undefined), messages,
+      ...(active?.turnId ? { activeTurnId: active.turnId, interrupting: active.controller.signal.aborted } : {}),
+      ...(result ? { qualifiedReceipt: { ...result.receipt, turnId: result.turnId, cited: result.cited } } : {}),
+      ...(exchange?.attempt ? { qualifiedAttempt: exchange.attempt } : {}) };
+  }
+
+  sendQualified(id: string, reader: CardReader, question: string, grant: string) {
+    const chat = this.find(id, reader.projectId);
+    const provider = this.requireQualifiedDraft(chat, reader);
+    const offer = this.qualifiedOffers.get(id);
+    const choice = offer?.choices.get(grant);
+    requireThat(offer && choice && offer.expires > Date.now() && offer.questionHash === hashText(question),
+      'CODEX_OPENAI_GRANT_REQUIRED', '请重新核对并确认本轮要发送的问题和段落。', 403);
+    const directory = this.boundInferenceDirectory(chat);
+    const authorize = () => {
+      reader.validate();
+      const current = this.boundInferenceDirectory(chat);
+      requireThat(current.path === directory.path && current.identity === directory.identity,
+        'PROJECT_DIRECTORY_CHANGED', '工作目录已更换，请重新发起本轮。', 409);
+      const paragraph = reader.paragraphs(choice.source.cardId).find(({ source }) => source.blockId === choice.source.blockId &&
+        source.start === choice.source.start && source.end === choice.source.end);
+      requireThat(paragraph?.source.version === choice.source.version && paragraph.sha256 === choice.sha256,
+        'CODEX_OPENAI_GRANT_CHANGED', '选中的正文已变化，请重新核对要发送的段落。', 409);
+      return paragraph;
+    };
+    const paragraph = authorize();
+    const path = join(dirname(this.file), `openai-once-${id}.json`);
+    const exchange: QualifiedExchange = { question: { id: randomUUID(), text: question }, source: paragraph.source, sha256: paragraph.sha256,
+      authorizedAt: new Date().toISOString(), qualification: provider.qualification };
+    this.writeJson(path, JSON.stringify(exchange));
+    chat.qualifiedOpenAI = true;
+    try { this.save(); } catch (error) {
+      delete chat.qualifiedOpenAI;
+      unlinkSync(path);
+      throw error;
+    }
+    // Persist the one-turn lock before either a native thread or an outbound request exists.
+    this.qualifiedOffers.delete(id);
+    const controller = new AbortController();
+    const marker = `⟦引文:${randomUUID()}⟧`;
+    const done = provider.run({ cwd: directory.path, protectedPaths: [dirname(dirname(this.file)), ...(this.host?.protectedProjectRoots?.() ?? [])],
+      version: this.version, question, paragraph: paragraph.text, marker, signal: controller.signal, authorize,
+      started: threadId => {
+        requireThat(!this.chats.some(other => other.threadId === threadId), 'CODEX_THREAD_NOT_NEW', 'Codex 未返回独立的空会话，本轮未发送。', 503);
+        chat.threadId = threadId;
+        chat.nativeCwd = directory.path;
+        chat.model = codexChatModel;
+        this.save();
+      },
+      turnStarted: turnId => { this.qualifiedRunning.get(id)!.turnId = turnId; },
+      received: attempt => {
+        exchange.attempt = attempt;
+        this.writeJson(path, JSON.stringify(exchange));
+      },
+    }).then(({ text, ...result }) => {
+      const answer = text.replaceAll(marker, '').trim();
+      if (answer) this.writeJson(path, JSON.stringify({ ...exchange, result: { ...result, text: answer, cited: text.includes(marker) } }));
+    }).catch(() => {}).finally(() => { this.qualifiedRunning.delete(id); });
+    this.qualifiedRunning.set(id, { controller, done });
+    return this.qualifiedDetail(chat);
   }
 
   async handoff(id:string,projectId:string,request:z.infer<typeof handoffRequest>,authorize:()=>void) {
@@ -950,6 +1084,12 @@ export class AgentChat {
   async openExternal(threadId: string, projectId?: string) {
     const known = this.chats.find(chat => chat.threadId === threadId);
     requireThat(!known?.projectId || known.projectId === projectId, 'CODEX_CONVERSATION_NOT_FOUND', '该项目范围内没有此会话。', 404);
+    if (known?.qualifiedOpenAI) {
+      if (!known.removed) return this.summary(known);
+      const { removed, ...restored } = known;
+      this.replaceEntry(known, restored);
+      return this.summary(restored);
+    }
     const metadata = await this.externalMetadata(threadId, !known || !!known.external);
     const previous = this.chats.find(chat => chat.threadId === threadId);
     if (previous) {
@@ -988,6 +1128,7 @@ export class AgentChat {
 
   changeCards(id: string, projectId: string, change: z.infer<typeof changeContext>, reader: CardReader) {
     const chat = this.find(id, projectId);
+    requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
     requireThat(!this.running.has(id), 'CODEX_TURN_ACTIVE', '请在本轮结束后调整本次提问。', 409);
     if ('addImages' in change || 'pinImages' in change || 'addObject' in change || 'pinObject' in change || 'removeObject' in change || 'unpinObject' in change) {
       const fixed = 'pinObject' in change || 'unpinObject' in change || 'pinImages' in change;
@@ -1095,9 +1236,9 @@ export class AgentChat {
   async remove(id: string, projectId?: string) {
     const chat = this.find(id, projectId);
     const lease = this.terminals.get(id);
-    requireThat(!this.running.has(id) && (!lease || lease.state === 'offered' || lease.state === 'expired'), 'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
-    this.replaceEntry(chat, chat.threadId ? { ...chat, removed: true } : undefined);
-    if (!chat.threadId) {
+    requireThat(!this.running.has(id) && !this.qualifiedRunning.has(id) && (!lease || lease.state === 'offered' || lease.state === 'expired'), 'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
+    this.replaceEntry(chat, chat.threadId || chat.qualifiedOpenAI ? { ...chat, removed: true } : undefined);
+    if (!chat.threadId && !chat.qualifiedOpenAI) {
       // A failed first index write can leave an unindexed sidecar for this same draft ID.
       try { unlinkSync(join(dirname(this.file), `card-context-${id}.json`)); }
       catch (error) {
@@ -1109,6 +1250,7 @@ export class AgentChat {
       this.savedCardFiles.delete(id);
     }
     this.errors.delete(id);
+    this.qualifiedOffers.delete(id);
     this.pendingCards.delete(id);
     this.pendingObjects.delete(id);
     if (lease) { this.terminals.delete(id); await lease.close(); }
@@ -1248,8 +1390,10 @@ export class AgentChat {
     } finally { await connection.close(); }
   }
 
-  async get(id: string, projectId?: string): Promise<ReturnType<AgentChat['runningDetail']>> {
+  async get(id: string, projectId?: string): Promise<ReturnType<AgentChat['runningDetail']> &
+    Pick<ReturnType<AgentChat['qualifiedDetail']>, 'qualifiedReceipt' | 'qualifiedAttempt'>> {
     const chat = this.find(id, projectId);
+    if (chat.qualifiedOpenAI) return this.qualifiedDetail(chat);
     let active = this.running.get(id);
     if (active) {
       const stream = active.streaming;
@@ -1313,6 +1457,7 @@ export class AgentChat {
 
   async candidate(id:string,projectId:string,ref:AnswerReference,paragraph:number) {
     const chat = this.find(id,projectId);
+    requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
     requireThat(chat.projectId === projectId && chat.threadId,'CHAT_ANSWER_UNAVAILABLE','请选择当前项目对话中的回答。',409);
     const threadId = chat.threadId, connection = this.connect();
     try {
@@ -1345,6 +1490,12 @@ export class AgentChat {
 
   async interrupt(id: string, turnId: string, projectId?: string) {
     const chat = this.find(id, projectId);
+    if (chat.qualifiedOpenAI) {
+      const active = this.qualifiedRunning.get(id);
+      requireThat(active?.turnId === turnId, 'CODEX_TURN_UNKNOWN', '未找到由此对话发起的活动回合。', 409);
+      active.controller.abort();
+      return this.qualifiedDetail(chat);
+    }
     const active = this.running.get(id);
     requireThat(active?.controls, 'CODEX_TURN_UNKNOWN', '未找到由此对话发起的活动回合。', 409);
     await active.controls.interrupt(turnId);
@@ -1353,6 +1504,7 @@ export class AgentChat {
 
   async terminal(id: string, projectId?: string, cards?: CardReader) {
     const chat = this.find(id, projectId);
+    requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
     const directory = this.inferenceDirectory(chat);
     const threadId = chat.threadId;
     const expected = chatModelName.safeParse(chat.model).data ?? codexChatModel;
@@ -1530,6 +1682,7 @@ export class AgentChat {
 
   async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false, cards?: CardReader, raisedCards:string[] = [], imageLayout?:ImageLayout) {
     const chat = this.find(id, projectId);
+    requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
     const directory = terminal?.directory ?? this.inferenceDirectory(chat);
     const cwd = directory.path;
     const expected = selectedModel ?? chatModelName.safeParse(chat.model).data ?? codexChatModel;
@@ -1978,10 +2131,13 @@ export class AgentChat {
 
   async close() {
     this.closing = true;
+    const qualified = [...this.qualifiedRunning.values()];
+    for (const active of qualified) active.controller.abort();
     for (const active of this.running.values()) active.cardTools?.cancelReads();
     await Promise.all([...this.terminals.values()].map(terminal => terminal.close()));
     await Promise.all([...this.processes].map(connection => connection.close()));
     await Promise.all([...this.running.values()].map(active => active.cardTools?.close()));
+    await Promise.all(qualified.map(active => active.done));
   }
 }
 

@@ -19,10 +19,13 @@ import type { PdfPermission } from './agent-chat/pdf-context.js';
 import type { CardPermission } from './agent-chat/card-context.js';
 import type { ChatModel } from './agent-chat/codex.js';
 import type { ProjectDirectory } from './mapping/project-directory.js';
+import type { OpenAIChatProvider } from './agent-chat/openai-chat.js';
 
 import type { HandoffPermission } from './agent-chat/handoff.js';
 
-export async function startWorkspace(host: { allowSyntheticHandoff?: HandoffPermission; allowSyntheticImage?: ImagePermission; allowSyntheticCard?: CardPermission; allowSyntheticPdf?: PdfPermission; allowSyntheticSelection?:SelectionPermission; allowSyntheticHistory?: (sample: { threadId: string; cwd: string; model: ChatModel; sha256: string }) => boolean; allowSyntheticTools?: (cwd: string, model: ChatModel) => boolean; allowSyntheticDirectory?: (directory: ProjectDirectory) => boolean } = {}) {
+export async function startWorkspace(host: { allowSyntheticHandoff?: HandoffPermission; allowSyntheticImage?: ImagePermission; allowSyntheticCard?: CardPermission; allowSyntheticPdf?: PdfPermission; allowSyntheticSelection?:SelectionPermission; allowSyntheticHistory?: (sample: { threadId: string; cwd: string; model: ChatModel; sha256: string }) => boolean; allowSyntheticTools?: (cwd: string, model: ChatModel) => boolean; allowSyntheticDirectory?: (directory: ProjectDirectory) => boolean; openAIChat?: OpenAIChatProvider } = {}) {
+  const openAIChatKey = process.env.FORKWISE_OPENAI_CHAT_API_KEY;
+  delete process.env.FORKWISE_OPENAI_CHAT_API_KEY;
   const directory = process.env.FORKWISE_DATA_DIR;
   if (!directory)
     throw new Error('请显式设置 FORKWISE_DATA_DIR 为新的开放工作台目录；不读取旧 .data');
@@ -38,6 +41,7 @@ export async function startWorkspace(host: { allowSyntheticHandoff?: HandoffPerm
   const { openMapping } = await import('./mapping/storage.js');
   const { createWorkspaceApp } = await import('./mapping/http.js');
   const { AgentChat, openAgentChatDirectory } = await import('./agent-chat/chat.js');
+  const { openAIChatProvider } = await import('./agent-chat/openai-chat.js');
   const mapping = openMapping(directory, {
     defaultProjectParent: resolve(homedir(), 'Documents', '见岔'),
     workspaceBackup: {
@@ -47,7 +51,8 @@ export async function startWorkspace(host: { allowSyntheticHandoff?: HandoffPerm
     },
   });
   const chatDirectory = openAgentChatDirectory(directory);
-  const chat = new AgentChat(chatDirectory, version, { ...host, projectDirectory: id => mapping.projectDirectory(id),
+  const openAIChat = host.openAIChat ?? openAIChatProvider(process.env.FORKWISE_OPENAI_CHAT_QUALIFICATION, openAIChatKey);
+  const chat = new AgentChat(chatDirectory, version, { ...host, ...(openAIChat ? { openAIChat } : {}), projectDirectory: id => mapping.projectDirectory(id),
     protectedProjectRoots: () => mapping.boundDirectoryPaths() });
   const types: Record<string, string> = {
     '.html': 'text/html; charset=utf-8',

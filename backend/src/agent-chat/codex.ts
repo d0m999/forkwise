@@ -13,6 +13,7 @@ export const chatModelName = z.enum([codexChatModel, 'gpt-6.1-terra']);
 export type ChatModel = z.infer<typeof chatModelName>;
 export type NativeRequest = { id: string | number; method: string; params: unknown;
   respond: (response: { result: object } | { error: { code: number; message: string } }) => void };
+export type QualifiedCodexEnvironment = { home: string; token: string };
 // Native delegation can select a different model for a child agent.
 export const codexModelArgs = ['-c', 'agents.enabled=false', '-c', 'features.multi_agent_v2=false'] as const;
 export const codexStorageEnvironment = ['CODEX_HOME', 'CODEX_SQLITE_HOME'] as const;
@@ -108,8 +109,8 @@ export function restrictedProjectProfile(result: unknown, protectedPaths: readon
 export class CodexConnection {
   requiredProfile?: string;
   deniedRoots?: string[];
-  private readonly helpersRoot = join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'tmp', 'arg0-macos');
-  private readonly helpersBefore = this.helperNames();
+  private readonly helpersRoot: string;
+  private readonly helpersBefore: string[];
   private helperNames() {
     try { return readdirSync(this.helpersRoot, { withFileTypes: true }).filter(entry =>
       entry.isDirectory() && /^codex-arg0[A-Za-z0-9]{6}$/.test(entry.name)).map(entry => entry.name); } catch { return []; }
@@ -155,21 +156,27 @@ export class CodexConnection {
     private readonly projectBarrier?: string[],
     modelArgs: readonly string[] = [],
     cardTools?: { args: string[]; token: string },
+    qualified?: QualifiedCodexEnvironment,
   ) {
-    const proxy = codexProxyEnvironment();
+    const proxy = qualified ? process.env : codexProxyEnvironment();
     // Codex loads its own login and configuration. Workbench credentials
     // and unrelated provider keys stay outside the child environment.
     const env: NodeJS.ProcessEnv = {};
-    for (const key of ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TMPDIR', ...codexStorageEnvironment,
-      'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']) {
+    for (const key of ['PATH', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', ...(qualified ? [] : [
+      'HOME', 'TMPDIR', ...codexStorageEnvironment,
+      'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'])]) {
       if (proxy[key] !== undefined) env[key] = proxy[key];
     }
+    if (qualified) Object.assign(env, { HOME: qualified.home, CODEX_HOME: qualified.home, CODEX_SQLITE_HOME: qualified.home,
+      TMPDIR: qualified.home, FORKWISE_NATIVE_RELAY_TOKEN: qualified.token, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' });
+    this.helpersRoot = join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'tmp', 'arg0-macos');
+    this.helpersBefore = this.helperNames();
     if (cardTools) env.FORKWISE_TURN_CARD_TOKEN = cardTools.token;
     const binary = codexBinary();
     const command = projectBarrier ? '/usr/bin/sandbox-exec' : binary;
     const args = projectBarrier ? [...projectBarrier, binary] : [];
     this.child = spawn(command, [...args, 'app-server', '--listen', 'stdio://', ...codexModelArgs, ...modelArgs, ...(cardTools?.args ?? [])], {
-      cwd, env, stdio: ['pipe', 'pipe', 'pipe'],
+      cwd: qualified?.home ?? cwd, env, stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.child.stderr.resume();
     this.child.stdin.on('error', () => this.rejectPending(rpcError()));

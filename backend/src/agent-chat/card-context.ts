@@ -8,7 +8,7 @@ import { selectionTool, selectionGrant, TurnSelections, type SelectionPermission
 import { parsePdf } from '../services/pdf-parser.js';
 import { z } from 'zod';
 import { DomainError, requireThat } from '../domain/errors.js';
-import { bodyText } from '../mapping/body-text.js';
+import { bodyText, plainParagraph } from '../mapping/body-text.js';
 import { formatCardReference, parseCardReference } from '../mapping/card-reference.js';
 import type { Mapping } from '../mapping/mapping.js';
 import type { Principal } from '../services/access.js';
@@ -26,7 +26,7 @@ export type CardChip = z.infer<typeof cardChip>;
 type PinSnapshot = CardChip & { titleVersion: string; bodyId: string; bodyVersion: string };
 export type PinnedCard = CardChip & { deleted?: true };
 const source = cardChip.extend({ part: z.enum(['title', 'body']), version: id });
-export type CardSource = z.infer<typeof source> & { versions?: { part: 'title' | 'body'; version: string }[] };
+export type CardSource = z.infer<typeof source> & { blockId?: string; start?: number; end?: number; versions?: { part: 'title' | 'body'; version: string }[] };
 const imageEvidence = z.object({projectId:id,itemId:id,version:id,title:z.string(),marker:z.string()});
 export type ImageSource = Omit<z.infer<typeof imageEvidence>,'marker'>;
 const evidence = source.extend({ sha256: z.string(), marker: z.string() });
@@ -53,6 +53,26 @@ export class CardReader {
     const { card } = row;
     return { cardId, reference: formatCardReference(this.projectId, cardId), title: card.title, part,
       version: part === 'title' ? card.versionId : card.body.versionId, ...(part === 'body' ? { text: bodyText(card.body) } : {}) };
+  }
+  paragraphs(cardId: string) {
+    const row = this.mapping.read({ type: 'card.identity', projectId: this.projectId, id: cardId }, this.actor);
+    requireThat(row.availability === 'available', 'CARD_NOT_AVAILABLE', '卡片已删除或不在当前项目。', 404);
+    const { card } = row;
+    const source = { cardId, reference: formatCardReference(this.projectId, cardId), title: card.title,
+      part: 'body' as const, version: card.body.versionId };
+    return card.body.blocks.filter(plainParagraph).flatMap(block => {
+      let start = 0;
+      const paragraphs: { source: typeof source & { blockId: string; start: number; end: number }; text: string; sha256: string }[] = [];
+      for (const separator of block.text.matchAll(/\u2029|\r?\n(?:[\t ]*\r?\n)+|$/gu)) {
+        const end = separator.index;
+        const text = block.text.slice(start, end);
+        if (text.trim() && text.length <= 32_000) {
+          paragraphs.push({ source: { ...source, blockId: block.id, start, end }, text, sha256: hashText(text) });
+        }
+        start = end + separator[0].length;
+      }
+      return paragraphs;
+    });
   }
   selection(target:CanvasTarget, includeMembers = true) {
     return this.mapping.read({type:'canvas.selection',projectId:this.projectId,target,includeMembers},this.actor);
