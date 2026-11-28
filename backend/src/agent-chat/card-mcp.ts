@@ -6,15 +6,16 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import { listPdfTool, readPdfTool, listPdfArgs, readPdfArgs } from './pdf-context.js';
 import { findArgs, readArgs, findTool, readTool, type CardTurnContext } from './card-context.js';
 
 export const cardServer = 'forkwise_cards';
 export const cardTokenEnv = 'FORKWISE_TURN_CARD_TOKEN';
-export type CardToolAccess = { args: string[]; token: string; approve(request: NativeRequest): boolean; observe(method: string, params: unknown): void; close(): Promise<void> };
-export interface CardToolReceipt { tool: typeof findTool | typeof readTool; args: unknown; itemId: string; callId: string; confirmed: boolean; citations: readonly string[]; result: { content: { type: 'text'; text: string }[]; isError?: true } }
+export type CardToolAccess = { args: string[]; token: string; approve(request: NativeRequest): boolean; observe(method: string, params: unknown): void; cancelReads(): void; close(): Promise<void> };
+export interface CardToolReceipt { tool: z.infer<typeof toolNames>; args: unknown; itemId: string; callId: string; confirmed: boolean; citations: readonly string[]; result: { content: { type: 'text'; text: string }[]; isError?: true } }
 
 // The token belongs to one local writer process. Its argv contains only the environment variable's name.
-const toolNames = z.enum([findTool, readTool]);
+const toolNames = z.enum([findTool, readTool, listPdfTool, readPdfTool]);
 const requestScope = z.object({ sessionId: z.string(), threadId: z.string(), itemId: z.string(), callId: z.string(),
   'x-codex-turn-metadata': z.object({ thread_id: z.string(), turn_id: z.string(), model: z.string() }) });
 const completion = z.object({ threadId: z.string(), turnId: z.string(), item: z.object({ type: z.literal('mcpToolCall'),
@@ -22,9 +23,15 @@ const completion = z.object({ threadId: z.string(), turnId: z.string(), item: z.
   result: z.object({ content: z.unknown(), structuredContent: z.null(), _meta: z.null() }).nullable(), error: z.unknown() }) });
 export async function openCardTools(currentContext: () => CardTurnContext,
   scope: () => { thread: string; turn: string; model: string } | undefined, receipts: CardToolReceipt[], beforeRelease: () => void): Promise<CardToolAccess> {
+  const schemas = { [findTool]:findArgs, [readTool]:readArgs, [listPdfTool]:listPdfArgs, [readPdfTool]:readPdfArgs };
   const token = randomBytes(32).toString('base64url');
-  let closed = false;
-  async function call(tool: typeof findTool | typeof readTool, args: unknown, raw: unknown) {
+  let closed = false, reads = new AbortController();
+  const pendingPdfs = new Set<Promise<unknown>>();
+  function cancelReads() {
+    reads.abort();
+    reads = new AbortController();
+  }
+  async function call(tool: z.infer<typeof toolNames>, args: unknown, raw: unknown) {
     const metadata = requestScope.safeParse(raw);
     const owner = scope();
     const valid = metadata.success && owner && owner.thread === metadata.data.threadId && owner.thread === metadata.data.sessionId &&
@@ -35,14 +42,16 @@ export async function openCardTools(currentContext: () => CardTurnContext,
     let result: CardToolReceipt['result'];
     let citations: string[] = [];
     try {
-      const value = await currentContext().call(tool, args, () => {
+      const reading = currentContext().call(tool, args, () => {
         if (closed || scope()?.turn !== owner.turn) throw new Error();
         beforeRelease();
-      });
+      },reads.signal);
+      if (tool === readPdfTool) pendingPdfs.add(reading);
+      const value = await reading.finally(() => pendingPdfs.delete(reading));
       result = { content: [{ type: 'text', text: JSON.stringify(value) }] };
-      citations = (Array.isArray(value) ? value : [value]).map(row => row.citation);
+      citations = (Array.isArray(value) ? value : [value]).flatMap(row => 'citation' in row ? [row.citation] : []);
     } catch {
-      result = { content: [{ type: 'text', text: '无法读取本轮获准范围内的卡片。' }], isError: true };
+      result = { content: [{ type: 'text', text: '无法读取本轮获准范围内的项目材料。' }], isError: true };
     }
     receipts.push({ tool, args, itemId: metadata.data.itemId, callId: metadata.data.callId, confirmed: false, citations, result });
     return result;
@@ -58,6 +67,10 @@ export async function openCardTools(currentContext: () => CardTurnContext,
       inputSchema: { query: z.string() }, annotations: { readOnlyHint: true, openWorldHint: false } }, (args, extra) => call(findTool, args, extra._meta));
     mcp.registerTool(readTool, { description: '读取当前项目指定卡片的标题或已保存正文。实际引用时在回答中保留返回的 citation。',
       inputSchema: { reference: z.string(), part: z.enum(['title', 'body']) }, annotations: { readOnlyHint: true, openWorldHint: false } }, (args, extra) => call(readTool, args, extra._meta));
+    mcp.registerTool(listPdfTool, { description:'仅在需要原件时，列出本轮可读的 PDF 文件名与不可变身份。', inputSchema:listPdfArgs.shape,
+      annotations:{readOnlyHint:true,openWorldHint:false} }, (args,extra) => call(listPdfTool,args,extra._meta));
+    mcp.registerTool(readPdfTool, { description:'读取获准 PDF 指定页的一段文本，页码从 1 开始。引用时保留 citation。',
+      inputSchema:readPdfArgs.shape, annotations:{readOnlyHint:true,openWorldHint:false} }, (args,extra) => call(readPdfTool,args,extra._meta));
     // SDK exposes optional callback setters as T | undefined on its own HTTP transport.
     try { await mcp.connect(transport as Transport); await transport.handleRequest(req, res); }
     catch { if (!res.headersSent) res.writeHead(500); res.end(); }
@@ -77,7 +90,7 @@ export async function openCardTools(currentContext: () => CardTurnContext,
         requestedSchema: z.strictObject({ type: z.literal('object'), properties: z.strictObject({}) }) }).safeParse(request.params);
       const owner = scope();
       const ok = form.success && owner && form.data.threadId === owner.thread && form.data.turnId === owner.turn &&
-        (form.data._meta.tool_name === findTool ? findArgs : readArgs).safeParse(form.data._meta.tool_params).success;
+        schemas[form.data._meta.tool_name].safeParse(form.data._meta.tool_params).success;
       request.respond({ result: { action: ok ? 'accept' : 'decline' } });
       return true;
     },
@@ -91,9 +104,13 @@ export async function openCardTools(currentContext: () => CardTurnContext,
       if (receipt && item.status === 'completed' && !item.error && isDeepStrictEqual(item.result?.content, receipt.result.content))
         receipt.confirmed = true;
     },
+    cancelReads,
     async close() {
-    closed = true;
-    const ending = new Promise<void>(resolve => server.close(() => resolve()));
-    server.closeAllConnections(); await ending;
-  } };
+      closed = true;
+      cancelReads();
+      const ending = new Promise<void>(resolve => server.close(() => resolve()));
+      server.closeAllConnections();
+      await Promise.allSettled([ending,...pendingPdfs]);
+    }
+  };
 }

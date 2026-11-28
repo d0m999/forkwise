@@ -20,6 +20,7 @@ export type AssetQuery = { type:'asset'; projectId:string; id:string };
 export type ReadQuery =
   | SearchStateQuery
   | SearchQuery
+  | {type: 'asset.pdf-metadata'; projectId: string; id: string}
   | AssetQuery
   | CompactQuery
   | IdentityQuery

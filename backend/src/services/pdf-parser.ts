@@ -37,6 +37,7 @@ export function parsePdf(
   bytes: Uint8Array,
   signal: AbortSignal,
   pageLimit = 1000,
+  firstPage = 1,
 ): Promise<PdfResult> {
   requireThat(
     bytes.byteLength > 0 && bytes.byteLength <= 25_000_000,
@@ -44,7 +45,7 @@ export function parsePdf(
     'PDF 需要为 1 字节至 25 MB',
   );
   requireThat(
-    Number.isInteger(pageLimit) && pageLimit > 0 && pageLimit <= 1000,
+    Number.isInteger(pageLimit) && pageLimit > 0 && pageLimit <= 1000 && Number.isSafeInteger(firstPage) && firstPage > 0,
     'INVALID_PAGE_LIMIT',
     '页数边界无效',
   );
@@ -52,7 +53,7 @@ export function parsePdf(
   return new Promise((resolve, reject) => {
     const data = new Uint8Array(bytes);
     const worker = new Worker(new URL('../workers/pdf.mjs', import.meta.url), {
-      workerData: { data, pageLimit },
+      workerData: { data, pageLimit, firstPage },
       transferList: [data.buffer],
       resourceLimits: { maxOldGenerationSizeMb: 256 },
       stdout: true,
@@ -67,9 +68,10 @@ export function parsePdf(
       done = true;
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
-      void worker.terminate();
-      if (error) reject(error);
-      else resolve(result!);
+      void worker.terminate().then(() => {
+        if (error) reject(error);
+        else resolve(result!);
+      }, reject);
     };
     const abort = () =>
       finish(new DomainError('PARSE_CANCELLED', 'PDF 解析已取消，原文件保持', 409));

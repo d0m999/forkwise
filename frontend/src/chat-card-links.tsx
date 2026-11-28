@@ -1,12 +1,19 @@
+import type { PdfSource } from "../../backend/src/agent-chat/pdf-context";
+import { openCardAttachment } from "./card-attachments";
 import { useState } from "react";
 import type { CardChip, CardSource } from "../../backend/src/agent-chat/card-context";
 
 export type OpenChatCard = (reference: string, mode: "body" | "canvas") => Promise<void>;
 
-export function ChatCardLinks({ attached, sources, onOpen }: { attached?: CardChip[]; sources?: CardSource[]; onOpen: OpenChatCard }) {
+export function ChatCardLinks({ attached, sources, pdfSources, projectId, onOpen }: { pdfSources: PdfSource[] | undefined; projectId:string | undefined; attached?: CardChip[]; sources?: CardSource[]; onOpen: OpenChatCard }) {
   const [expanded, setExpanded] = useState(false);
   const [error, setError] = useState("");
-  const rows = sources ?? attached ?? [];
+  const rows: (CardChip | PdfSource[])[] = [...(sources ?? attached ?? [])];
+  for (const pdf of pdfSources ?? []) {
+    const group = rows.find(row=>Array.isArray(row) && row[0]?.assetId === pdf.assetId && row[0].version === pdf.version);
+    if (Array.isArray(group)) group.push(pdf);
+    else rows.push([pdf]);
+  }
   if (!rows.length) return null;
   async function open(reference: string, mode: "body" | "canvas") {
     setError("");
@@ -15,6 +22,18 @@ export function ChatCardLinks({ attached, sources, onOpen }: { attached?: CardCh
   return <section className="chat-card-links" aria-label={sources ? "引用来源" : "本次附加"}>
     <strong>{sources ? "引用来源" : "本次附加"}</strong>
     {(sources && !expanded ? rows.slice(0, 2) : rows).map(row => {
+      if (Array.isArray(row)) {
+        const pdf = row[0]!;
+        return <div key={pdf.assetId}><span>{pdf.name}</span>
+          {row.map(source=><button key={source.page+'-'+source.offset+'-'+source.length} type="button"
+            aria-label={`打开 ${source.name} 第 ${source.page} 页`} onClick={() => {
+              if (!projectId) return;
+              setError('');
+              void openCardAttachment({origin:location.origin,projectId,assetId:source.assetId,page:source.page,version:source.version,
+                opened:window.open('','_blank')}).then(result=>{ if (!result.ok) setError(result.message); });
+            }}>第 {source.page} 页 · 字符 {source.offset+1}–{source.offset+source.length}</button>)}
+          <small>原件版本 {pdf.version}</small></div>;
+      }
       const source = sources?.find(item => item.reference === row.reference);
       return <div key={row.reference}>
         <button type="button" onClick={() => void open(row.reference, "body")}>{row.title || "未命名卡片"}</button>

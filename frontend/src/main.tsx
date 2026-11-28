@@ -2315,6 +2315,7 @@ function Workspace() {
   const selectedChatCards = state && !selectedConnectors.length && !selectedFrameIds.length &&
     canvasSelection.value.targets.every(target => target.kind === 'item')
     ? state.cards.filter(card => canvasSelection.directItemIds.includes(card.item.id)).map(card => card.id) : [];
+  const selectedPdfCard = selectedChatCards.length === 1 ? state?.cards.find(card => card.id === selectedChatCards[0] && card.attachments?.items.length) : undefined;
   async function openCardReference(reference: string, valid: () => boolean, mode?: Parameters<OpenChatCard>[1]) {
     const sourceProject = authority.current?.project.id, epoch = editorEpoch.current;
     const stillInSource = () => valid() && authority.current?.project.id === sourceProject;
@@ -3312,6 +3313,7 @@ function Workspace() {
         <button type="button" onClick={layout.retry}>重试</button>
       </div>}
       <AgentChat open={layout.chatVisible} project={state?.project} canvasContext={{ toolbar: cardContextToolbar, revision: state?.project.revision,
+        pdfCard: selectedPdfCard?.attachments && {id:selectedPdfCard.id,version:selectedPdfCard.attachments.versionId},
         selected: selectedChatCards, reveal: () => { if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane(); },
         openCard: (reference, mode) => {
           const projectId = state?.project.id;

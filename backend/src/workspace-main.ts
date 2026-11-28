@@ -13,11 +13,12 @@ import {
 import { homedir } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { PdfPermission } from './agent-chat/pdf-context.js';
 import type { CardPermission } from './agent-chat/card-context.js';
 import type { ChatModel } from './agent-chat/codex.js';
 import type { ProjectDirectory } from './mapping/project-directory.js';
 
-export async function startWorkspace(host: { allowSyntheticCard?: CardPermission; allowSyntheticHistory?: (sample: { threadId: string; cwd: string; model: ChatModel; sha256: string }) => boolean; allowSyntheticTools?: (cwd: string, model: ChatModel) => boolean; allowSyntheticDirectory?: (directory: ProjectDirectory) => boolean } = {}) {
+export async function startWorkspace(host: { allowSyntheticCard?: CardPermission; allowSyntheticPdf?: PdfPermission; allowSyntheticHistory?: (sample: { threadId: string; cwd: string; model: ChatModel; sha256: string }) => boolean; allowSyntheticTools?: (cwd: string, model: ChatModel) => boolean; allowSyntheticDirectory?: (directory: ProjectDirectory) => boolean } = {}) {
   const directory = process.env.FORKWISE_DATA_DIR;
   if (!directory)
     throw new Error('请显式设置 FORKWISE_DATA_DIR 为新的开放工作台目录；不读取旧 .data');

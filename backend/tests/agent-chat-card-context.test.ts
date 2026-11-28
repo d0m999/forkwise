@@ -2,10 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { AgentChat, openAgentChatDirectory } from '../src/agent-chat/chat.js';
 import { CardReader, CardTurnContext, checkCardPermission, displayCardContext, findTool, hashText, readTool } from '../src/agent-chat/card-context.js';
+import { pdf } from './fixtures/pdf.js';
+import type { PdfPermission } from '../src/agent-chat/pdf-context.js';
 import { createWorkspaceApp } from '../src/mapping/http.js';
+import type { ReadQuery } from '../src/mapping/read-contracts.js';
 import { openMapping } from '../src/mapping/storage.js';
 
 const cleanup: (() => void | Promise<void>)[] = [];
@@ -241,4 +244,108 @@ it('同名卡按原身份固定，每轮按发送时已保存的正文读取，�
   expect(await question().call(readTool,{reference,part:'body'})).toMatchObject({cardId:'a1',version:card('a1').body.versionId,text:'25%'});
   expect(next.changeCards(a.id,projectId,{unpin:'a1'},reader).pinnedCards).toEqual([]);
   expect(next.pinnedCards(b.id,projectId,reader).map(item=>item.cardId)).toEqual(['a2']);
+});
+
+it('映射原件可独立固定，取消或卡片解除只影响相应对话', async () => {
+  const { dir, mapping, owner, reader, token } = fixture();
+  const dirChat = openAgentChatDirectory(dir);
+  const chat = new AgentChat(dirChat,'test',{projectDirectory:id=>mapping.projectDirectory(id)});
+  cleanup.push(() => chat.close());
+  const origin = 'http://127.0.0.1:20178';
+  const app = createWorkspaceApp(mapping,origin,() => new Response(),chat);
+  const a = chat.create('a'), b = chat.create('a');
+  const change = (id: string, body?: object) => app.request(origin+'/api/agent-chat/conversations/'+id+'/context?projectId=a',{
+    method:body ? 'POST' : 'GET', headers:{Origin:origin,Authorization:'Bearer '+token,'Content-Type':'application/json'},
+    ...(body ? {body:JSON.stringify(body)} : {})});
+  mapping.execute({type:'asset.save',projectId:'a',commandId:randomUUID(),expected:null,
+    payload:{id:'report',name:'Report.pdf',mime:'application/pdf',base64:Buffer.from('%PDF-test').toString('base64'),kind:'file'}},owner);
+  mapping.execute({type:'card.attachment.add',projectId:'a',commandId:randomUUID(),expected:{attachments:null},
+    payload:{id:'a1',assetId:'report',name:'Report.pdf'}},owner);
+  expect((await change(a.id,{pin:['a1']})).status).toBe(200);
+  expect((await change(b.id,{pinPdf:'report'})).status).toBe(200);
+  expect((await change(b.id,{pinPdf:'file:///tmp/local.pdf'})).status).toBe(404);
+  const version = hashText('%PDF-test');
+  const pdf = {assetId:'report',name:'Report.pdf',version};
+  expect(await (await change(b.id)).json()).toMatchObject({pinnedPdfs:[pdf]});
+  const row = mapping.read({type:'card.identity',projectId:'a',id:'a1'},owner);
+  if (row.availability !== 'available' || !row.card.attachments) throw new Error();
+  const context = (pins: typeof pdf[] = [], cards = ['a1']) => new CardTurnContext(reader,model,()=>true,'查标题',[],
+    reader.resolvePins(cards.map(id=>reader.read(id,'title'))).available,pins,()=>true);
+  const first = context();
+  expect(first.input).not.toContain('Report.pdf');
+  expect(await first.call('forkwise_list_pdfs',{})).toEqual([pdf]);
+  mapping.execute({type:'card.attachment.remove',projectId:'a',commandId:randomUUID(),expected:{attachments:row.card.attachments.versionId},
+    payload:{id:'a1',attachmentId:row.card.attachments.items[0]!.id}},owner);
+  expect(await context().call('forkwise_list_pdfs',{})).toEqual([]);
+  await expect(context().call('forkwise_read_pdf',{assetId:'report',page:1})).rejects.toThrow();
+  await chat.close();
+  const reopened = new AgentChat(dirChat,'test',{projectDirectory:id=>mapping.projectDirectory(id)});
+  cleanup.push(()=>reopened.close());
+  const restored = reopened.pinnedPdfs(b.id,'a');
+  expect(await context(restored,[]).call('forkwise_list_pdfs',{})).toEqual([pdf]);
+  expect(reopened.changeCards(b.id,'a',{unpinPdf:'report'},reader).pinnedPdfs).toEqual([]);
+  expect(await context(reopened.pinnedPdfs(b.id,'a'),[]).call('forkwise_list_pdfs',{})).toEqual([]);
+});
+
+it.each(['application/pdf', 'application/octet-stream'])('标题轮没有原件读取，%s 原件按指定页片段绑定到实际回答', async (mime) => {
+  const {reader,mapping,owner} = fixture(), projectId = 'a';
+  const bytes = pdf(['Private first page','Revenue 743; other numbers']);
+  const version = (await import('node:crypto')).createHash('sha256').update(bytes).digest('hex');
+  const original = {assetId:'file',name:'Synthetic.pdf',version};
+  const metadata = hashText(JSON.stringify(original));
+  const snippet = {...original,page:2,offset:8,text:'743'};
+  const excerpt = hashText(JSON.stringify(snippet));
+  const approved = new Set([metadata,excerpt]);
+  const allow: PdfPermission = sample => sample.projectId === projectId && sample.model === model &&
+    sample.assetId === original.assetId && sample.version === version && approved.has(sample.sha256) &&
+    (sample.part === 'metadata' ? sample.sha256 === metadata : sample.sha256 === excerpt);
+  mapping.execute({type:'asset.save',projectId,commandId:randomUUID(),expected:null,
+    payload:{id:'file',name:original.name,mime,base64:bytes.toString('base64'),kind:'file'}},owner);
+  mapping.execute({type:'card.attachment.add',projectId,commandId:randomUUID(),expected:{attachments:null},payload:{id:'a1',assetId:'file',name:original.name}},owner);
+  const read = vi.spyOn(mapping,'read'), parse = vi.spyOn(reader,'pdfExcerpt');
+  const one = new CardTurnContext(reader,model,()=>true,'只问标题',[reader.read('a1','title')],[],[],allow);
+  const titleAnswer = {id:'title',role:'assistant',text:'标题'+one.record.reads[0]!.marker};
+  one.confirm(titleAnswer);
+  expect(one.input).not.toContain(original.name);
+  expect(one.record.pdfGrants).toBeUndefined();
+  expect(displayCardContext(titleAnswer,one.record)).not.toHaveProperty('pdfSources');
+  expect(read.mock.calls.filter(([q]: [ReadQuery, ...unknown[]]) => q.type === 'asset')).toHaveLength(0);
+  expect(parse).not.toHaveBeenCalled();
+  const two = new CardTurnContext(reader,model,()=>true,'查项目里的卡',[],[],[],allow);
+  await two.call(findTool,{query:'a1合成财报'});
+  expect(await two.call('forkwise_list_pdfs',{})).toEqual([]);
+  await two.call(readTool,{reference:reader.read('a1','title').reference,part:'title'});
+  expect(await two.call('forkwise_list_pdfs',{})).toEqual([original]);
+  expect(read.mock.calls.filter(([q]: [ReadQuery, ...unknown[]]) => q.type === 'asset')).toHaveLength(0);
+  expect(two.record.pdfGrants).toEqual([{...original,part:'metadata',sha256:metadata}]);
+  const args = {assetId:'file',page:2,offset:8,length:3};
+  await expect(two.call('forkwise_read_pdf',args,()=>{throw new Error('回合已结束');})).rejects.toThrow('回合已结束');
+  expect(two.record.pdfGrants).toHaveLength(1);
+  const interrupted = new AbortController();
+  const publish = vi.fn();
+  const pending = two.call('forkwise_read_pdf', args, publish, interrupted.signal);
+  interrupted.abort();
+  await expect(pending).rejects.toThrow();
+  expect(publish).not.toHaveBeenCalled();
+  expect(two.record.pdfGrants).toHaveLength(1);
+  const result = await two.call('forkwise_read_pdf',args);
+  expect(result).toEqual({...snippet,citation:expect.any(String)});
+  if (Array.isArray(result) || !('citation' in result)) throw new Error();
+  const answer = {id:'result',role:'assistant',text:'743'+result.citation};
+  two.confirm(answer,new Set());
+  expect(displayCardContext(answer,two.record)).not.toHaveProperty('pdfSources');
+  two.confirm(answer,new Set([result.citation]));
+  expect(displayCardContext(answer,two.record)).toMatchObject({text:'743',pdfSources:[{...original,page:2,offset:8,length:3}]});
+  expect(displayCardContext({...answer,text:'另一个答案'+result.citation},two.record)).not.toHaveProperty('pdfSources');
+  expect(JSON.stringify(two.record)).not.toContain('Private first page');
+  await expect(two.call('forkwise_read_pdf',{...args,length:10})).rejects.toMatchObject({code:'CODEX_PDF_CONTEXT_BLOCKED'});
+  approved.delete(metadata);
+  expect(()=>two.reauthorize()).toThrow();
+  approved.add(metadata); approved.delete(excerpt);
+  expect(()=>two.reauthorize()).toThrow();
+  approved.add(excerpt);
+  expect(()=>two.reauthorize()).not.toThrow();
+  const cardOnly = new CardTurnContext(reader,model,()=>true,'合成问题',[reader.read('a1','title')]);
+  expect(await cardOnly.call('forkwise_list_pdfs',{})).toEqual([]);
+  await expect(cardOnly.call('forkwise_read_pdf',args)).rejects.toMatchObject({code:'CODEX_PDF_CONTEXT_BLOCKED'});
 });

@@ -29,7 +29,7 @@ import { readTexts, writeText } from './text.js';
 import { attachAnnotation, detachAnnotation, followCardMotions, rejectAttachedPoseMove, releaseAttachments } from './attachment.js';
 import { reconcileMediaTasks, completeMediaTask, shouldReconcileCardMediaTasks } from './media-tasks.js';
 import { completeMediaHistory } from './history.js';
-import { readAsset, saveAsset, validateImageAssets } from './media.js';
+import { readAsset, readPdfMetadata, saveAsset, validateImageAssets } from './media.js';
 import { buildFullPackage } from './full-package.js';
 import { decodeArchive, importPackage, previewImport as previewPackageSource, type ImportPreview } from './package-import.js';
 import { DEFAULT_APPEARANCE, DEFAULT_PREVIEW_HEIGHT } from './presentation-values.js';
@@ -187,6 +187,7 @@ export class Mapping {
   read(query: CompactQuery & { view: 'body' }, actor: Principal): CompactPage<BodySlice>;
   read(query: CompactQuery & { view: 'detail' }, actor: Principal): CompactPage<DetailChunk>;
   read(query: CompactQuery, actor: Principal): CompactPage;
+  read(query: {type:'asset.pdf-metadata';projectId:string;id:string}, actor: Principal): ReturnType<typeof readPdfMetadata>;
   read(query: {type:'asset';projectId:string;id:string}, actor: Principal): MediaAsset;
   read(query: IdentityQuery, actor: Principal): CardIdentity;
   read(query: { type: 'projects' }, actor: Principal): Project[];
@@ -230,6 +231,7 @@ export class Mapping {
     | Containment
     | FrameRecord
     | MediaAsset
+    | ReturnType<typeof readPdfMetadata>
     | SearchStateView
     | CutStateView
     | Promise<SearchResult> {
@@ -254,6 +256,7 @@ export class Mapping {
         const project = this.project(query.projectId);
         return { ...readSearchState(this.db, query.projectId), projectRevision: project.revision, tags: readTags(this.db, project.id) };
       }
+      if (query.type === 'asset.pdf-metadata') return readPdfMetadata(this.db, query.projectId, query.id);
       if (query.type === 'asset') return readAsset(this.db, query.projectId, query.id);
       if (query.type === 'cut.state') return readCutState(this.db, query.projectId, query.cutId);
       if (query.type === 'map') return this.compact.read(query);

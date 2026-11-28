@@ -165,7 +165,7 @@ export function createWorkspaceApp(
     app.get('/api/agent-chat/conversations/:id', async c => {
       const id = z.uuid().parse(c.req.param('id')), projectId = c.get('chatProject');
       const detail = await chat.get(id,projectId);
-      return c.json(projectId ? {...detail,pinnedCards:chat.pinnedCards(id,projectId,new CardReader(mapping,c.get('principal'),projectId))} : detail);
+      return c.json(projectId ? {...detail,pinnedPdfs:chat.pinnedPdfs(id,projectId),pinnedCards:chat.pinnedCards(id,projectId,new CardReader(mapping,c.get('principal'),projectId))} : detail);
     });
     app.post('/api/agent-chat/conversations/:id/terminal', async (c) => {
       z.object({}).strict().parse(await c.req.json());
@@ -185,7 +185,8 @@ export function createWorkspaceApp(
       const projectId = c.get('chatProject');
       requireThat(projectId, 'PROJECT_REQUIRED', '请打开当前项目的对话。', 400);
       const reader = new CardReader(mapping,c.get('principal'),projectId);
-      return c.json({pinnedCards:chat.pinnedCards(z.uuid().parse(c.req.param('id')),projectId,reader)});
+      const id = z.uuid().parse(c.req.param('id'));
+      return c.json({pinnedPdfs:chat.pinnedPdfs(id,projectId),pinnedCards:chat.pinnedCards(id,projectId,reader)});
     });
     app.post('/api/agent-chat/conversations/:id/context', async c => {
       const projectId = c.get('chatProject');
@@ -199,7 +200,7 @@ export function createWorkspaceApp(
       const id = z.uuid().parse(c.req.param('id'));
       const reader = projectId ? new CardReader(mapping,c.get('principal'),projectId) : undefined;
       const detail = await chat.send(id,text,projectId,undefined,model,plan,reader);
-      return c.json(projectId && reader ? {...detail,pinnedCards:chat.pinnedCards(id,projectId,reader)} : detail,202);
+      return c.json(projectId && reader ? {...detail,pinnedPdfs:chat.pinnedPdfs(id,projectId),pinnedCards:chat.pinnedCards(id,projectId,reader)} : detail,202);
     });
   }
   const backup = mapping.backup;
@@ -277,6 +278,10 @@ export function createWorkspaceApp(
     c.json(mapping.organize.retry(c.req.param('id'), c.req.param('taskId'), await c.req.json(), c.get('principal'))));
   app.post('/api/mapping/projects/:id/organize/tasks/:taskId/cancel', async (c) =>
     c.json(mapping.organize.cancel(c.req.param('id'), c.req.param('taskId'), await c.req.json(), c.get('principal'))));
+  app.get('/api/mapping/projects/:id/cards/:cardId/pdfs', c => {
+    const reader = new CardReader(mapping,c.get('principal'),c.req.param('id'));
+    return c.json(reader.attachmentIds(c.req.param('cardId')).flatMap(id=>reader.pdfMetadata(id) ?? []));
+  });
   app.get('/api/mapping/projects/:id/assets/:assetId', (c) =>
     c.json(mapping.read({type:'asset',projectId:c.req.param('id'),id:c.req.param('assetId')},c.get('principal'))));
   app.get('/api/mapping/projects/:id/assets/:assetId/content', (c) => {
@@ -288,6 +293,8 @@ export function createWorkspaceApp(
         throw new DomainError('NOT_FOUND', '原件缺失或不属于本项目', 404);
       throw error;
     }
+    const version = c.req.query('version');
+    requireThat(!version || asset.hash === version,'ASSET_VERSION_MISMATCH','原件版本与引用不一致。',409);
     const bytes = new Uint8Array(Buffer.from(asset.base64, 'base64'));
     if (asset.kind !== 'file') {
       return new Response(bytes, { headers: { 'Content-Type': asset.mime, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox; style-src 'none'; img-src 'none'" } });

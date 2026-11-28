@@ -67,6 +67,8 @@ function organizePath(projectId: string) {
   return `/projects/${encodeURIComponent(projectId)}/organize`;
 }
 export const api = {
+  cardPdfs: (projectId:string, cardId:string) => request<import('../../backend/src/agent-chat/pdf-context').PdfChip[]>(
+    `/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(cardId)}/pdfs`),
   chooseProjectDirectory: (projectId?: string) => request<{ path: string | null }>("/project-directory/choose", { projectId }),
   projectDirectory: (projectId: string) => request<ProjectDirectoryStatus>(`/projects/${encodeURIComponent(projectId)}/directory`),
   organizeStatus: (projectId: string) => request<{ model: string | null }>(`${organizePath(projectId)}/status`),
