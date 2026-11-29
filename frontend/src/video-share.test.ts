@@ -95,6 +95,25 @@ describe('单网址视频分享', () => {
     expect(extractVideoShare(text, 'explicit')).toBeNull();
   });
 
+  it.each([
+    biliTracked,
+    'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&share_source=copy_web',
+    'https://www.bilibili.com/video/BV1xx411c7mD/',
+  ])('同级列表识别有无标记和有无内包装的第二网址 %s', first => {
+    for (const marker of ['：', '=', '']) {
+      for (const suffix of [other, `【${other}】`]) {
+        const text = `分享（主视频：${first}；备用链接${marker}${suffix}）`;
+        expect(extractVideoShare(text), text).toBeNull();
+        expect(extractVideoShare(text, 'explicit'), text).toBeNull();
+      }
+      for (const separator of [';', ',']) {
+        const text = `视频：${first}${separator}备用链接${marker}【${other}】`;
+        expect(extractVideoShare(text), text).toBeNull();
+        expect(extractVideoShare(text, 'explicit'), text).toBeNull();
+      }
+    }
+  });
+
   it('裸字符串含附着协议且边界不明确时只支持显式地址输入', () => {
     const ambiguous = youtube + '备用' + other;
     expect(extractVideoShare(ambiguous)).toBeNull();
@@ -139,6 +158,15 @@ describe('单网址视频分享', () => {
     expect(extractVideoShare('Video: ' + youtube)?.originalUrl).toBe(youtube);
     const https = 'https://archive.example/snapshots/' + youtube;
     expect(extractVideoShare(https, 'explicit')?.originalUrl).toBe(https);
+  });
+
+  it('说明里的 YouTube 标签须与真实站点匹配', () => {
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      expect(extractVideoShare(`复制后打开 YouTube:${youtubeTracked}`, mode)?.originalUrl).toBe(youtubeTracked);
+      expect(extractVideoShare('复制后打开 YouTube:https://example.com/clip', mode)).toBeNull();
+      expect(extractVideoShare(`复制后打开 microsoft-edge:YouTube:${youtubeTracked}`, mode)).toBeNull();
+      expect(extractVideoShare(`YouTube:${youtubeTracked}`, mode)).toBeNull();
+    }
   });
 
   it('超过 URI 长度的连续闭符回退，外注后的另一个地址仍可识别', () => {
@@ -334,7 +362,7 @@ describe('单网址视频分享', () => {
   });
 
   it.each([youtubeTracked, biliTracked])('保留分享跟踪参数并移除前缀文案中的句号 %s', raw => {
-    for (const suffix of ['。', '。 推荐收藏']) {
+    for (const suffix of ['。', '。 推荐收藏', '。推荐收藏']) {
       const share = `视频：${raw}${suffix}`;
       expect(extractVideoShare(share)?.originalUrl).toBe(raw);
       expect(extractVideoShare(share, 'explicit')?.originalUrl).toBe(raw);
@@ -343,11 +371,13 @@ describe('单网址视频分享', () => {
   });
 
   it('按外层地址范围原样保留 data 内容和显式输入的 mailto 内容', () => {
-    const data = youtubeTracked + '&return=data:text/plain,content;caption:(https://example.com/clip)';
     const mail = youtubeTracked + '&return=mailto:?subject=Video;Backup:https://example.com/clip';
-    for (const text of [data, `视频：${data}`, `视频 <${data}>`]) {
-      expect(extractVideoShare(text)?.originalUrl).toBe(data);
-      expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(data);
+    for (const payload of ['link:https://example.com/clip', 'caption:(https://example.com/clip)']) {
+      const data = `${youtubeTracked}&return=data:text/plain,content;${payload}`;
+      for (const text of [data, `视频：${data}`, `视频 <${data}>`, `分享（视频：${data}）`]) {
+        expect(extractVideoShare(text)?.originalUrl).toBe(data);
+        expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(data);
+      }
     }
     for (const text of [mail, `视频 <${mail}>`]) {
       expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(mail);

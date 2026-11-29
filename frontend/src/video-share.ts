@@ -1,5 +1,6 @@
 import {
   hasCompleteFinalVideoParameter, hasFinalVideoShareToken, isDirectVideoAddress, MAX_VIDEO_URL_LENGTH, parseVideoUrl,
+  videoLinkContent,
 } from '../../backend/src/mapping/video-link';
 import { closingCandidates, openingFor, scanWrappers, wrappers } from './video-share-delimiters';
 
@@ -20,11 +21,11 @@ const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？
 const sharePrompt = /^(?:(?:然后|再|请|快来|接着)[:：]?)?(?:点击|点此|打开|查看|观看|播放)/u;
 const promptMark = new RegExp(sentenceMark.source + '(?=' + sharePrompt.source.slice(1) + ')', 'u');
 
-type AddressLabel = { index: number; marker: ':' | '=' | null; wrapped: boolean };
+type AddressLabel = { index: number; marker: ':' | '=' | null; wrapper: string | null };
 function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: ReadonlyMap<number, number>): AddressLabel | null {
   let cursor = end - 1;
   while (cursor >= from && /\s/u.test(raw[cursor]!)) cursor--;
-  const wrappedAddress = pairedOpeners.has(cursor);
+  const wrapper = pairedOpeners.has(cursor) ? raw[cursor]! : null;
   while (cursor >= from && (wrappers.has(raw[cursor]!) || /\s/u.test(raw[cursor]!))) cursor--;
   const terminal = raw[cursor];
   const marker = terminal === ':' || terminal === '：' ? ':' : terminal === '=' ? '=' : null;
@@ -47,12 +48,12 @@ function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: 
       continue;
     }
     if (listSeparator.test(character) || wrappers.has(character)) {
-      if (marker) return hasLabel ? { index: cursor, marker, wrapped: wrappedAddress } : null;
+      if (marker) return hasLabel ? { index: cursor, marker, wrapper } : null;
       // The second address has its own matched wrapper in the same list.
-      if (wrappedAddress && (listMark.test(character) || (hasLabel && /[,;]/u.test(character)))) {
-        return { index: cursor, marker, wrapped: true };
+      if (wrapper && (listMark.test(character) || (hasLabel && /[,;]/u.test(character)))) {
+        return { index: cursor, marker, wrapper };
       }
-      return hasLabel && listMark.test(character) ? { index: cursor, marker, wrapped: false } : null;
+      return hasLabel && listMark.test(character) ? { index: cursor, marker, wrapper: null } : null;
     }
     if (/[?&#=%:：\p{Cc}]/u.test(character)) return null;
     hasLabel ||= /\S/u.test(character);
@@ -168,11 +169,17 @@ function independentAddress(raw: string, wrapperClose: string | null, explicit: 
     if (boundary !== null) {
       const boundaryMark = raw[boundary]!;
       const listLabel = label?.index === boundary ? label : null;
+      const asciiListSeparator = /[,;]/u.test(boundaryMark);
+      const separateListItem = listLabel && (hardWrapper
+        ? listMark.test(boundaryMark) && listLabel.marker === ':' && listLabel.wrapper
+        : listMark.test(boundaryMark) || (asciiListSeparator && listLabel.wrapper && !literal));
       // The comma before a data URI payload always belongs to the field.
+      // Parentheses and apostrophes are valid data payload characters too.
+      const separateDataItem = listLabel?.wrapper && !/[(']/u.test(listLabel.wrapper);
       // A raw slash cannot be part of a mailto header value (RFC 6068).
       const opaqueListItem = inOpaqueValue && !hardWrapper && !literal && boundary > dataSeparator &&
-        /[,;]/u.test(boundaryMark) && listLabel &&
-        ((wrapperClose && (listLabel.wrapped || listLabel.marker === ':')) ||
+        asciiListSeparator && listLabel &&
+        ((wrapperClose && (opaqueProtocol === 'data:' ? separateDataItem : listLabel.wrapper || listLabel.marker === ':')) ||
           (opaqueProtocol === 'mailto:' && listLabel.marker === ':' && scheme.endsWith('://') &&
             raw.slice(opaqueOwner - 1, boundary).includes('?')));
       if (inOpaqueValue && !closedLeft && !opaqueListItem) continue;
@@ -181,12 +188,9 @@ function independentAddress(raw: string, wrapperClose: string | null, explicit: 
       if (!first) continue;
       if (opaqueListItem) return true;
       const complete = hasCompleteFinalVideoParameter(first) || hasFinalVideoShareToken(first);
-      if (wrappedValue[index] && !closedLeft && !complete) continue;
-      if (listLabel?.marker === '=' && (literal || hardWrapper || !listMark.test(boundaryMark) ||
-          (!complete && !listLabel.wrapped))) continue;
-      if (literal && listLabel && !listLabel.marker && !listLabel.wrapped) continue;
-      const separateListItem = listLabel && listMark.test(boundaryMark) &&
-        (!hardWrapper || (listLabel.marker === ':' && listLabel.wrapped));
+      if (wrappedValue[index] && !closedLeft && !complete && !separateListItem) continue;
+      if (listLabel?.marker === '=' && (literal || hardWrapper || !separateListItem)) continue;
+      if (literal && listLabel && !listLabel.marker && !listLabel.wrapper) continue;
       // A nested address without a query of its own can be followed by the first URI's field.
       if (wrapperClose && !separateListItem && /[?&#][^?&#=]+=[^?&#]*$/u.test(left) &&
           !complete &&
@@ -232,7 +236,8 @@ function bareEnd(text: string, start: number, end: number, scanEnd: number, mode
     if (!direct) continue;
     if (hasCompleteFinalVideoParameter(before)) return start + index;
     const instruction = separatedPrompt || attachedPrompt;
-    const endsSentence = start > 0 && scanEnd === end && !suffix && /[.!?。！？]/u.test(token[index]!);
+    const mark = token[index]!;
+    const endsSentence = start > 0 && scanEnd === end && (/[。！？]/u.test(mark) || (!suffix && /[.!?]/u.test(mark)));
     if ((instruction || endsSentence) && hasFinalVideoShareToken(before, instruction ? 'recognized' : 'observed')) return start + index;
     // A section label can contain the same punctuation as an attached share prompt.
     if (mode === 'clipboard' && before.hash && (separatedPrompt || (start > 0 && attachedPrompt))) return null;
@@ -248,7 +253,9 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (/[\p{Script=Latin}\p{N}_]/u.test(text[start - 1] ?? '')) return null;
   const prefix = text.slice(0, start);
   const { addressOwned, closers } = scanWrappers(prefix, true);
-  if (addressOwned || separateOpaqueAddress.test(prefix)) return null;
+  const brandLabel = addressOwned ? /(?<=\s)YouTube:$/iu.exec(prefix) : null;
+  if (addressOwned && (!brandLabel || scanWrappers(prefix.slice(0, brandLabel.index), true).addressOwned)) return null;
+  if (separateOpaqueAddress.test(prefix)) return null;
 
   const whitespace = text.slice(start).search(/\s/u);
   const end = whitespace < 0 ? text.length : start + whitespace;
@@ -264,6 +271,6 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const originalUrl = text.slice(start, chosenEnd);
   if (independentAddress(originalUrl, wrapped === null ? null : closers[0]!, mode === 'explicit', wholeUrl !== null)) return null;
   const url = wholeUrl ?? parseVideoUrl(originalUrl);
-  if (!url) return null;
+  if (!url || (brandLabel && videoLinkContent(originalUrl).site !== 'YouTube')) return null;
   return { originalUrl, url };
 }
