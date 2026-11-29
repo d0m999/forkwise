@@ -87,28 +87,50 @@ function parseStartProgress(value: string) {
   return /^\d+$/.test(value) && Number.isFinite(seconds) ? seconds : null;
 }
 
-export function isCompleteVideoParameter(name: string, value: string): boolean {
-  switch (name) {
-    case 't':
-    case 'start': return parseStartSeconds(value) !== null;
-    case 'p': return parsePart(value) !== null;
-    case 'start_progress': return parseStartProgress(value) !== null;
-    case 'v': return youtubeId.test(value);
-    case 'bvid': return bilibiliId.test(value) && value.startsWith('BV');
-    case 'aid': return /^\d+$/.test(value);
-    default: return false;
+function videoStart({ hostname, searchParams, hash }: URL) {
+  const t = searchParams.get('t');
+  const start = searchParams.get('start');
+  const fragment = new URLSearchParams(hash.slice(1)).get('t');
+  const value = t ?? start ?? fragment;
+  if (!value && bilibiliHosts.includes(hostname)) {
+    return { source: 'query', name: 'start_progress', seconds: parseStartProgress(searchParams.get('start_progress') ?? '') };
   }
+  const source = t !== null || start !== null ? 'query' : 'fragment';
+  return { source, name: t === null && start !== null ? 'start' : 't', seconds: parseStartSeconds(value) };
+}
+
+export function hasCompleteFinalVideoParameter(url: URL): boolean {
+  const { hostname, searchParams, hash } = url;
+  const source = hash ? 'fragment' : 'query';
+  const parameters = Array.from(hash ? new URLSearchParams(hash.slice(1)) : searchParams);
+  const field = parameters.at(-1);
+  if (!field || parameters.findIndex(([name]) => name === field[0]) !== parameters.length - 1) return false;
+
+  const [name, value] = field;
+  const start = videoStart(url);
+  if (name === start.name && source === start.source && start.seconds !== null) return true;
+  if (source !== 'query') return false;
+  if (name === 'v' && youtubeWatchPage(url)) return youtubeId.test(value);
+  if (name === 'p' && bilibiliHosts.includes(hostname)) return parsePart(value) !== null;
+  if (bilibiliPlayerPage(url)) {
+    const idParameter = searchParams.has('bvid') ? 'bvid' : 'aid';
+    return name === idParameter && bilibiliContentId(url) !== null;
+  }
+  return false;
+}
+
+export function hasFinalYouTubeShareToken({ hostname, hash, searchParams }: URL): boolean {
+  if (hash || !youtubeHosts.includes(hostname)) return false;
+  const field = Array.from(searchParams).at(-1);
+  return field?.[0] === 'si' && searchParams.getAll('si').length === 1 && /^[\w-]+$/u.test(field[1]);
 }
 
 export function videoLinkContent(originalUrl: string) {
   const url = new URL(originalUrl);
-  const { hostname: host, pathname, searchParams, hash } = url;
-  const start = searchParams.get('t') ?? searchParams.get('start') ?? new URLSearchParams(hash.slice(1)).get('t');
-  const startSeconds = !start && bilibiliHosts.includes(host)
-    ? parseStartProgress(searchParams.get('start_progress') ?? '') : parseStartSeconds(start);
+  const { hostname: host, pathname, searchParams } = url;
   const fields = {
     originalUrl, title: null, coverAssetId: null, contentId: null as string | null, part: null as number | null,
-    startSeconds,
+    startSeconds: videoStart(url).seconds,
   };
   if (youtubeHosts.includes(host)) {
     return { ...fields, site: 'YouTube', contentId: youtubeContentId(url) };

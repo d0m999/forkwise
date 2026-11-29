@@ -36,7 +36,11 @@ describe('单网址视频分享', () => {
     `主视频:${youtube}。备用:${other}?p=2`,
     `主视频：${youtube}！备用：${other}?p=2`,
     `主视频：${youtube}；备用[HD]:${other}?p=2`,
+    `主视频：${youtube}；备选【高清】:${other}`,
+    `主视频：${youtube}；备用链接（高清，带字幕）:${other}`,
+    `上一条：${youtube}（另一条视频：${other}）`,
     `(${youtube.split('?')[0]}#t=75)/(${other})`,
+    `(${youtube.split('?')[0]}#t=75)/(${other}?q=filter)&keep=one)`,
   ])('两个入口都拒绝明示的多个地址 %s', text => {
     expect(extractVideoShare(text)).toBeNull();
     expect(extractVideoShare(text, 'explicit')).toBeNull();
@@ -71,10 +75,11 @@ describe('单网址视频分享', () => {
 
   it.each(['https://example.com', 'https://example.com/article'])('显式输入从分享提示中提取原网页 %s', raw => {
     expect(extractVideoShare(`推荐阅读：${raw}。点击查看详情`, 'explicit')?.originalUrl).toBe(raw);
+    expect(extractVideoShare(`推荐阅读：${raw}。 点击查看详情`, 'explicit')?.originalUrl).toBe(raw);
   });
 
   it('原始 token 的协议必须是 HTTP 或 HTTPS', () => {
-    for (const raw of ['ftp://archive.example/snapshots/' + youtube, 'blob:' + youtube]) {
+    for (const raw of ['ftp://archive.example/snapshots/' + youtube, 'blob:' + youtube, 'view-source:' + youtube]) {
       expect(extractVideoShare(raw)).toBeNull();
       expect(extractVideoShare(raw, 'explicit')).toBeNull();
     }
@@ -88,6 +93,32 @@ describe('单网址视频分享', () => {
     const note = '注'.repeat(8000);
     expect(extractVideoShare(`打开(${youtube})${note}`)?.originalUrl).toBe(youtube);
     expect(extractVideoShare(`打开(${youtube})${note} 备用：${other}`)).toBeNull();
+  });
+
+  it('保留该站点、位置或优先级下未生效的末参数', () => {
+    const path = 'https://youtu.be/M7lc1UVf-VE';
+    for (const suffix of ['?t=75&p=2。', '#start=%37%35。', '?t=75&t=76。', '?t=75#t=76。']) {
+      const raw = path + suffix;
+      expect(extractVideoShare(raw)?.originalUrl).toBe(raw);
+    }
+    const part = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=%32';
+    expect(extractVideoShare(part + '。')?.originalUrl).toBe(part);
+    expect(extractVideoShare(path + '?t=%37%35;' + other)).toBeNull();
+    expect(extractVideoShare('推荐：' + youtube + '。 点击查看详情')?.originalUrl).toBe(youtube);
+  });
+
+  it('保留不透明片段与紧连外注之间存在歧义的原始输入', () => {
+    const original = youtube + '&return=https://example.com/callback?q=two#p!，查看';
+    expect(extractVideoShare('分享 ' + original)).toBeNull();
+    expect(extractVideoShare('分享 ' + original, 'explicit')?.originalUrl).toBe(original);
+  });
+
+  it('保留长地址中的内嵌协议与大量原样闭符', () => {
+    const embedded = 'https://youtu.be/M7lc1UVf-VE?q=' + 'a.'.repeat(1000) + 'a=' + 'https://a.b/'.repeat(158);
+    expect(extractVideoShare(embedded)?.originalUrl).toBe(embedded);
+    const manyClosers = youtube + '&q=' + ')'.repeat(4000);
+    const wrapped = '('.repeat(32000) + manyClosers + ')'.repeat(32000);
+    expect(extractVideoShare(wrapped)?.originalUrl).toBe(manyClosers);
   });
 });
 

@@ -60,6 +60,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   const share = `9.12 复制这条视频分享：（${bv}）。打开哔哩哔哩查看`;
   const encodedStart = 'https://youtu.be/M7lc1UVf-VE?t=%37%35';
   const opaqueQuery = youtube + '&q=流程，查看细节';
+  const unrelatedParameter = youtube + '&p=2。';
   const samples = [
     [youtube + '。', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     ['视频见 https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&t=1m15s.',
@@ -69,6 +70,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
       'https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=35', 'YouTube', 'M7lc1UVf-VE', 35, null],
     ['分享 ' + encodedStart + '。', encodedStart, 'YouTube', 'M7lc1UVf-VE', 75, null],
     ['推荐：' + opaqueQuery, opaqueQuery, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [unrelatedParameter, unrelatedParameter, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [av, av, '哔哩哔哩', 'av' + longId, 76, 4],
     [`复制打开抖音，看看这条视频「${douyin}」！`, douyin, '抖音', longId, 75, null],
     [share, bv, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
@@ -116,6 +118,9 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     `  主视频：${youtube}&si=abc；备用：${other}?q=filter）&t=30\n仍待研究  `,
     `(${youtube})。(${other}?q=filter)&t=30 )`,
     `主视频：${youtube}。备用[HD]:${other}?p=2`,
+    `主视频：${youtube}；备选【高清】:${other}`,
+    `https://youtu.be/M7lc1UVf-VE?t=%37%35;${other}`,
+    `分享 ${youtube}&return=https://example.com/callback?q=two#p!，查看`,
     'ftp://archive.example/snapshots/' + youtube,
     'https://example.com/video/M7lc1UVf-VE',
     'https://b23.tv/video/BV1xx411c7mD',
@@ -146,7 +151,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
   await expect(videoNodes(page)).toHaveCount(1);
   expect((await workspace.state()).videos![0]!.content.originalUrl).toBe(unknown);
   await page.getByRole('button', { name: '添加视频链接', exact: true }).click();
-  await input.fill('推荐阅读：https://example.com/article。点击查看详情');
+  await input.fill('推荐阅读：https://example.com/article。 点击查看详情');
   await submit.click();
   await expect(dialog).toBeHidden();
   await expect(videoNodes(page)).toHaveCount(2);
