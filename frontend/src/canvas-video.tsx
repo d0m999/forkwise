@@ -80,13 +80,15 @@ export function CanvasVideoNode({ data, selected }: NodeProps<Node<VideoData>>) 
         event.stopPropagation();
         data.choose(data.value.item.id, event.shiftKey);
       }} style={{ gridTemplateRows: `${VIDEO_TITLE_HEIGHT}px minmax(0, 1fr)` }}>
-      <strong className="canvas-video-title">{site}</strong>
+      <span className="canvas-video-title">
+        <strong>{site}</strong>
+        <span className="canvas-video-url" title={originalUrl}>{originalUrl}</span>
+      </span>
       <span className="canvas-video-picture nodrag">
         <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
           <rect x="3" y="5" width="18" height="14" rx="3" />
           <path d="m10 9 5 3-5 3Z" />
         </svg>
-        <span className="canvas-video-url" title={originalUrl}>{originalUrl}</span>
         <small>标题和封面暂未获取</small>
       </span>
     </button>

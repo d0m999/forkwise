@@ -254,10 +254,13 @@
 }
 
 .canvas-video-title {
-  align-content: center;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
   padding-inline: 10px;
   overflow: hidden;
-  text-overflow: ellipsis;
+  text-align: left;
   white-space: nowrap;
   border-bottom: 1px solid var(--workspace-line);
   cursor: grab;

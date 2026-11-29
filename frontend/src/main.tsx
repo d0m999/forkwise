@@ -2686,8 +2686,9 @@ function Workspace() {
     const bottom = dock && dock.top > box.top + 16 ? Math.min(box.bottom, dock.top - 8) : box.bottom;
     const center = flow.screenToFlowPosition({ x: box.left + box.width / 2, y: (box.top + bottom) / 2 }, { snapToGrid: false });
     const edge = flow.screenToFlowPosition({ x: box.right - 8, y: bottom }, { snapToGrid: false });
+    const top = flow.screenToFlowPosition({ x: box.left, y: box.top + 8 }, { snapToGrid: false }).y;
     const width = 272, height = 172, stepX = 28, stepY = 44;
-    let x = center.x - width / 2, y = center.y - height / 2;
+    let x = center.x - width / 2, y = Math.max(top, center.y - height / 2);
     const occupied = new Set(current.videos?.map(({ item }) => `${item.pose.x}:${item.pose.y}`));
     // 用完屏幕内的偏移时，新的独立对象叠放在最后一个可见位置。
     while (occupied.has(`${x}:${y}`) && x + width + stepX <= edge.x && y + height + stepY <= edge.y) {
