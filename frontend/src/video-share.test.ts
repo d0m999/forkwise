@@ -96,6 +96,9 @@ describe('单网址视频分享', () => {
     `视频：https://youtu.be/M7lc1UVf-VE?t=75&from=web【备用链接=${other}】`,
     `https://youtu.be/M7lc1UVf-VE?t=75【备用链接${other}】`,
     `视频：https://youtu.be/M7lc1UVf-VE?t=75（精校）【备用链接=${other}】`,
+    `视频：https://youtu.be/M7lc1UVf-VE?t=75&from=web【参考链接：${other}】`,
+    `视频：https://youtu.be/M7lc1UVf-VE?t=75（精校）【参考链接：${other}】`,
+    `视频：https://youtu.be/M7lc1UVf-VE?t=75（精校）【第二个链接=${other}】`,
     `分享（视频：${youtubeTracked};备用链接=${other}）`,
     `分享（视频：${youtubeTracked}&return=data:text/plain,hello;备用链接：${other}）`,
     `视频：https://youtu.be/M7lc1UVf-VE?from=web；备用链接=【${other}】`,
@@ -465,7 +468,8 @@ describe('单网址视频分享', () => {
     [`https://www.douyin.com/video/${longId}`, '【字幕】', null, null],
   ])('成对括注与生效播放字段分开 %s', (raw, note, startSeconds, part) => {
     for (const mode of ['clipboard', 'explicit'] as const) {
-      for (const tail of [note, note + '。', note + '，打开观看', note + '打开观看', note + '立即观看', note + '（精校版），打开观看']) {
+      for (const tail of [note, note + '。', note + '，打开观看', note + '打开观看', note + '立即观看',
+        note + '👉立即观看', note + '5分钟看懂', note + '（精校版），打开观看']) {
         for (const text of [`视频：${raw}${tail}`, `分享（视频：${raw}${tail}）`, `分享（视频：${raw}${note}）。`]) {
           const proof = extractVideoShare(text, mode);
           expect(proof?.originalUrl, text).toBe(raw);
@@ -486,20 +490,34 @@ describe('单网址视频分享', () => {
   });
 
   it('括号后的真实参数与完整路径保留原样', () => {
-    const raw = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）；lang=zh&t=90';
+    const primary = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）';
     for (const mode of ['clipboard', 'explicit'] as const) {
-      for (const text of [`视频：${raw}`, `分享（视频：${raw}）`]) {
-        expect(extractVideoShare(text, mode)?.originalUrl).toBe(raw);
-        expect(videoLinkContent(raw).startSeconds).toBe(90);
+      for (const separator of [',', ';', '，', '；', '；lang=zh', '；language[cc]=zh']) {
+        const raw = `${primary}${separator}&t=90`;
+        for (const text of [`视频：${raw}`, `分享（视频：${raw}）`]) {
+          expect(extractVideoShare(text, mode)?.originalUrl, text).toBe(raw);
+          expect(videoLinkContent(raw).startSeconds).toBe(90);
+        }
       }
-      for (const suffix of ['(trailer).mp4', '(trailer)clip', '(trailer)']) {
+      for (const suffix of ['(trailer).mp4', '(trailer)clip', '(trailer)', '(trailer)épisode.mp4', '（预告）正片.mp4']) {
         const path = 'https://youtu.be/M7lc1UVf-VE' + suffix;
-        for (const text of [`视频：${path}`, `分享（视频：${path}）`]) {
+        for (const text of [`视频：${path}`, `视频：${path} 点击查看`, `分享（视频：${path}）查看`]) {
           const address = extractVideoShare(text, mode);
           expect(address?.originalUrl).toBe(path);
           expect(isDirectVideoAddress(address!.url)).toBe(false);
         }
       }
+    }
+  });
+
+  it('未知尾字段后的完整括注和观看文字原样保留参数', () => {
+    const raw = 'https://youtu.be/M7lc1UVf-VE?t=75&feature=shared';
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      for (const text of [`视频：${raw}【中文字幕 含片段】立即观看`, `分享（视频：${raw}【中文字幕 含片段】👉立即观看）`]) {
+        expect(extractVideoShare(text, mode)?.originalUrl, text).toBe(raw);
+      }
+      const opaque = raw + '【字幕预览】';
+      expect(extractVideoShare(`视频：${opaque}`, mode)?.originalUrl).toBe(opaque);
     }
   });
 

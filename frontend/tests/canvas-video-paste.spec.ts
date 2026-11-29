@@ -79,6 +79,8 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   const finalReturn = youtube + '&return=(archive;备用链接=https://example.com/clip)';
   const continuedNote = youtube + '（章节）;lang=zh&cc_load_policy=1';
   const continuedTrack = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）；lang=zh&t=90';
+  const continuedField = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）；language[cc]=zh&t=90';
+  const annotatedFeature = youtube + '&feature=shared';
   const sources = 'https://youtu.be/M7lc1UVf-VE?sources=[https://example.com/clip];[https://example.org/alt]&t=75';
   const shareToken = 'https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku';
   const biliPart = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2';
@@ -116,6 +118,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`视频：${finalReturn}`, finalReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${continuedNote}`, continuedNote, 'YouTube', 'M7lc1UVf-VE', null, null],
     [`分享（视频：${continuedTrack}）`, continuedTrack, 'YouTube', 'M7lc1UVf-VE', 90, null],
+    [`分享（视频：${continuedField}）`, continuedField, 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`分享（视频：${sources}）`, sources, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${shareToken}，打开 YouTube 观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`${shareToken}，打开YouTube观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -129,6 +132,8 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`视频：${youtube}【中文字幕 含片段】，打开观看`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${youtube}【中文字幕 含片段】打开观看`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${youtube}（中文字幕）立即观看`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`视频：${annotatedFeature}【中文字幕 含片段】👉立即观看`, annotatedFeature, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`视频：${youtube}【中文字幕 含片段】5分钟看懂`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`分享（视频：${youtube}（中文字幕）（精校版），打开观看）`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${douyinPath}【字幕】`, douyinPath, '抖音', longId, null, null],
     [`视频：${biliPart}（中文字幕版）`, biliPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
@@ -215,7 +220,11 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     `视频：${youtube}&from=web【备用链接=${other}】`,
     `${youtube}【备用链接${other}】`,
     `视频：${youtube}（精校）【备用链接=${other}】`,
+    `视频：${youtube}&from=web【参考链接：${other}】`,
+    `视频：${youtube}（精校）【第二个链接=${other}】`,
     '视频：https://youtu.be/M7lc1UVf-VE(trailer).mp4',
+    '视频：https://youtu.be/M7lc1UVf-VE(trailer) 点击查看',
+    '分享（视频：https://youtu.be/M7lc1UVf-VE（预告）正片.mp4）查看',
     `视频：${biliShareToken};(${other})`,
     `视频：${biliShareToken}；备用链接=${other}`,
     `视频：${biliShareToken};${other}`,

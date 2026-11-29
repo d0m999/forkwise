@@ -15,7 +15,7 @@ const startsOpaqueAddress = new RegExp('^(?:' + opaqueScheme.source + ')', 'iu')
 const candidateAddresses = new RegExp(schemeBoundary + '(?:' + hierarchicalScheme.source + '|' + opaqueScheme.source + ')', 'giu');
 const listMark = /[，。！？；、]/u;
 const sentenceMark = /[,:;.!?，。！？；、：]/u;
-const queryTail = /^(?:[?&#=%]|[,;，；]+[\p{L}\p{N}_.+%-]+(?=[?&#=])|[\w./-][\w./~!$'+,;:()\[\]-]*(?=[?&#=]))/u;
+const queryTail = /^(?:[,;，；]*[?&#=%]|[,;，；]+[\p{L}\p{N}_.+%\[\]-]+(?=[?&#=])|[\w./-][\w./~!$'+,;:()\[\]-]*(?=[?&#=]))/u;
 const listSeparator = /[/,;!?.，；、。！？：]/u;
 const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？；、]|\/(?=[\p{L}\p{N}]))[\p{L}\p{M}\p{N} ._:-：]*[(（[［【<「『“‘"']+[\p{L}\p{M}\p{N} ._:-：]*$/u;
 const sharePrompt = /^(?:(?:然后|再|先|请|快来|接着)[:：]?)?(?:点击|点此|打开|查看|观看|播放|收藏)/u;
@@ -62,12 +62,17 @@ function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: 
   return null;
 }
 
+function continuesVideoPath(tail: string) {
+  return /^[\p{L}\p{N}_.~%/-]*\.[\p{L}\p{N}]+/u.test(tail) ||
+    (/^[\w./~%-]+(?=$|[\s)）\]］】>」』》〉”’])/u.test(tail) && !/^[.!?]+(?=$|[\s)）\]])/u.test(tail));
+}
+
 // A raw closer can precede more of the URI, including an enclosed value with its own URL.
 function continuesWrappedAddress(tail: string, close: string, paired: boolean, address: string) {
   if (tail.startsWith(close) || /^[?&#=%]/u.test(tail)) return true;
   const next = tail.search(protocol);
   if (next < 0) {
-    if (queryTail.test(tail)) return true;
+    if (queryTail.test(tail) || (paired && !/[?#]/u.test(address) && continuesVideoPath(tail))) return true;
     if (!/^\p{Script=Han}[^?&#=]*&[^=]+=/u.test(tail)) return false;
     const full = parseVideoUrl(address + close + tail.slice(0, tail.lastIndexOf(close)));
     return !!full && hasCompleteFinalVideoParameter(full);
@@ -199,8 +204,9 @@ function independentAddress(raw: string, wrapperClose: string | null, explicit: 
       const complete = hasCompleteFinalVideoParameter(first) || hasFinalVideoShareToken(first);
       const labelClose = closerByOpener.get(boundary);
       const enclosedLabel = labelClose !== undefined && index < labelClose;
-      if (enclosedLabel && !hardWrapper && (!literal || complete) &&
-          alternateAddressLabel.test(raw.slice(boundary + 1, index))) return true;
+      if (enclosedLabel && wrappedValue[index] && owner[index] === owner[boundary] &&
+          /[&#]/u.test(raw[labelClose + 1] ?? '')) continue;
+      if (enclosedLabel && !hardWrapper && (!literal || complete)) return true;
       const afterKnownField = complete && !literal && !hardWrapper && listLabel &&
         ((listLabel.marker && (asciiListSeparator || boundaryMark === '：' || enclosedLabel)) ||
           (firstLabel && asciiListSeparator && listLabel.wrapper));
@@ -274,27 +280,31 @@ function attachedShareNote(text: string, start: number, addressEnd: number) {
   for (const [open, close] of closerByOpener) {
     if (start + open >= addressEnd) continue;
     const before = raw.slice(0, open);
+    if (/[?&#=]$/u.test(before)) continue;
     const url = parseVideoUrl(before);
     const plainPath = !/[?#]/u.test(before);
-    if (!url || !isDirectVideoAddress(url) || (!plainPath &&
-        !hasCompleteFinalVideoParameter(url) && !hasFinalVideoShareToken(url, 'observed'))) continue;
+    if (!url || !isDirectVideoAddress(url)) continue;
+    const complete = plainPath || hasCompleteFinalVideoParameter(url) || hasFinalVideoShareToken(url, 'observed');
 
     let noteClose = close;
     for (let nextClose = closerByOpener.get(noteClose + 1); nextClose !== undefined; nextClose = closerByOpener.get(noteClose + 1)) {
       noteClose = nextClose;
     }
     const note = raw.slice(open + 1, noteClose);
-    if (!/\p{L}/u.test(note) || addressScheme.test(note) || separateOpaqueAddress.test(note)) continue;
+    if (!/\p{L}/u.test(note) || /[?&#][^\s?&#=]+=/u.test(note) ||
+        addressScheme.test(note) || separateOpaqueAddress.test(note)) continue;
+    if (plainPath && /^[\x21-\x7e]+$/u.test(raw.slice(open, noteClose + 1))) continue;
 
     let after = noteClose + 1;
     while (openingFor.has(raw[after] ?? '')) after++;
     const tail = raw.slice(after);
     if (queryTail.test(tail)) continue;
+    const prose = tail.replace(/^[\s\p{P}\p{S}\p{N}]+/u, '');
+    if (!complete && (!/\s/u.test(note) || (!sharePrompt.test(prose) && !/^\p{Script=Han}{0,4}(?:观看|播放)/u.test(prose)))) continue;
     if (after === noteClose + 1 && tail) {
-      if (plainPath && /^[\w./%-]/u.test(tail) && !/^[.!?]+(?:\s|$)/u.test(tail)) continue;
-      if (!/[\s\p{L}]/u.test(tail[0]!) && !sentenceMark.test(tail[0]!)) continue;
+      if (plainPath && continuesVideoPath(tail)) continue;
+      if (!/^\s/u.test(tail) && !sentenceMark.test(tail[0]!) && !/^\p{L}/u.test(prose)) continue;
     }
-    if (plainPath && !tail && /^[\x21-\x7e]+$/u.test(raw.slice(open, noteClose + 1))) continue;
     return { end: start + open, url };
   }
   return null;
