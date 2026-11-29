@@ -11,7 +11,7 @@ type Size = { width: number; height: number };
 export type CanvasMoveIntent = { targets: {
   kind: 'card' | 'text' | 'shape' | 'image' | 'stroke' | 'video';
   id: string; itemId: string; poseVersionId: string;
-  pose: (Point & { width: number; height: number; rotation?: number }) | null;
+  pose: (Point & Size) | null;
   x: number; y: number;
 }[] };
 type Conflict = CanvasMoveIntent & { command: GeometryCommand; saved: { itemId: string; position?: Point & Partial<Size> | null }[] };
@@ -45,9 +45,7 @@ export function useCanvasMoveConflict(publish: (state: ProjectState) => void) {
         if (Object.keys(poses).length !== targets.length || new Set(targets.map(target => target.itemId)).size !== targets.length) continue;
         if (!targets.every(target => ['card', 'text', 'shape', 'image', 'stroke', 'video'].includes(target.kind) &&
           typeof target.id === 'string' && typeof target.itemId === 'string' && poses[target.itemId] === target.poseVersionId && point(target) &&
-          (target.pose === null || point(target.pose) && Number.isFinite(target.pose.width) && Number.isFinite(target.pose.height) &&
-            // Imported video poses may carry rotation as an opaque extension.
-            (target.kind === 'video' || target.pose.rotation === undefined || Number.isFinite(target.pose.rotation))))) continue;
+          (target.pose === null || point(target.pose) && Number.isFinite(target.pose.width) && Number.isFinite(target.pose.height)))) continue;
         if (command.type === 'canvas.move' && !targets.every((target, i) => {
           const original = command.payload.targets[i];
           return original && target.kind === original.kind && target.id === original.id && target.itemId === original.itemId && target.x === original.x && target.y === original.y;

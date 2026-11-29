@@ -9,7 +9,7 @@ type Point = { x: number; y: number };
 type Target = {
   kind: "card" | "text" | "shape" | "image" | "stroke" | "video";
   id: string;
-  item: { id: string; versionId: string; pose: Point & { width: number; height: number; rotation?: number } };
+  item: { id: string; versionId: string; pose: Point & { width: number; height: number } };
 };
 type Enqueue = (prepare: () => Promise<Command>, done: () => void, intent: CanvasMoveIntent, discard: () => void) => void;
 export function useCanvasMove(

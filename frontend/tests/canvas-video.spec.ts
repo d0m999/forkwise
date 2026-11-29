@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import type { ProjectState } from '../src/api';
 import { readZip } from '../../backend/src/mapping/zip-store';
-import { cardExtension, extendVideoPackage, videoExtension, videoPoseExtension } from '../../backend/tests/video-package-fixture';
+import { cardExtension, extendVideoPackage, videoExtension, videoPoseExtension, type VideoPackageExtensions } from '../../backend/tests/video-package-fixture';
 import { connectorGesture, connectorSurfaceBox, connectorSvgEnds, seedConnectorCard } from './connector-ui-fixture';
 import { CANVAS_CLIPBOARD_TYPE } from '../src/canvas-snapshot';
 import { createTestProject } from './project-fixture';
@@ -41,10 +41,10 @@ function verifyDownload(path: string) {
 }
 
 async function importExtendedVideoPackage(page: Page, origin: string, sourceId: string, name: string, path: string,
-  poseExtension?: Record<string, unknown>) {
+  extensions?: VideoPackageExtensions) {
   const archive = await page.request.get(`${origin}/api/mapping/projects/${sourceId}/export.package`);
   expect(archive.status()).toBe(200);
-  writeFileSync(path, extendVideoPackage(await archive.body(), poseExtension));
+  writeFileSync(path, extendVideoPackage(await archive.body(), extensions));
   const packageSha256 = verifyDownload(path);
   await importPackage(page, path, name, 1);
   const projects: { id: string; name: string }[] = await (await page.request.get(`${origin}/api/mapping/projects`)).json();
@@ -643,8 +643,10 @@ for (const [type, name, rotation] of [['video.resize', '视频缩放', '90deg'],
     const { project: { id: sourceId } } = await workspace.state();
     await workspace.execute(page, { type: 'video.create', commandId: crypto.randomUUID(), projectId: sourceId, expected: null,
       payload: { id: 'conflict-video', url, pose: { x: 660, y: 175, width: 272, height: 172 } } });
+    const cardPose = { rotation: '跟随来源' };
     const { projectId, packageSha256 } = await importExtendedVideoPackage(page, workspace.origin, sourceId,
-      `导入${name}冲突`, testInfo.outputPath('rotation-extension.zip'), { rotation });
+      `导入${name}冲突`, testInfo.outputPath('rotation-extension.zip'),
+      { videoPose: { rotation }, ...(type === 'canvas.move' ? { cardPose } : {}) });
     const read = async (): Promise<ProjectState> => (await page.request.get(`${workspace.origin}/api/mapping/projects/${projectId}`)).json();
     const initial = await read(), video = initial.videos![0]!, pose = video.item.pose;
     const winner = { x: pose.x + 15, y: pose.y, width: 340, height: 206.5 };
@@ -656,6 +658,7 @@ for (const [type, name, rotation] of [['video.resize', '视频缩放', '90deg'],
     const node = page.locator(`[data-id="${video.item.id}"]`);
     await node.getByRole('button', { name: '哔哩哔哩视频链接', exact: true }).click();
     if (type === 'canvas.move') {
+      expect(initial.cards[0]!.item.pose).toMatchObject(cardPose);
       await page.locator(`[data-id="${card.item.id}"] article.thought-card`).click({ modifiers: ['Shift'] });
       await expect(page.locator('.react-flow__node.selected')).toHaveCount(2);
     }
@@ -698,6 +701,7 @@ for (const [type, name, rotation] of [['video.resize', '视频缩放', '90deg'],
       .filter(key => key.startsWith('forkwise:canvas-move-conflict:v1:')).map(key => JSON.parse(localStorage.getItem(key)!)));
     expect(await readDrafts()).toMatchObject([{ schema: 2, value: { command, targets: expect.arrayContaining([
       expect.objectContaining({ kind: 'video', itemId: video.item.id, pose }),
+      ...(type === 'canvas.move' ? [expect.objectContaining({ kind: 'card', itemId: card.item.id, pose: initial.cards[0]!.item.pose })] : []),
     ]) } }]);
     const saved = await read();
     expect(saved.videos![0]!.item.pose).toEqual({ ...winner, ...extension });
