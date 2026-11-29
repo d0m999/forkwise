@@ -1,4 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
+import type { ProjectHistory } from '../../backend/src/mapping/history-contracts';
 import { CANVAS_CLIPBOARD_TYPE } from '../src/canvas-snapshot';
 import { createTestProject } from './project-fixture';
 import { expect, place, test } from './writing-board-fixture';
@@ -73,7 +74,9 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   const dataReturn = youtube + '&return=data:text/plain,url:https://example.com/clip';
   const captionReturn = youtube + '&return=data:text/plain,content;caption:(https://example.com/clip)';
   const markedReturn = 'https://youtu.be/M7lc1UVf-VE?return=source;origin=(https://example.com/clip)&t=75';
+  const sources = 'https://youtu.be/M7lc1UVf-VE?sources=[https://example.com/clip];[https://example.org/alt]&t=75';
   const shareToken = 'https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku';
+  const biliPart = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2';
   const samples = [
     [youtube + '。', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     ['视频见 https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&t=1m15s.',
@@ -104,17 +107,23 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`视频：${captionReturn}`, captionReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`分享（视频：${captionReturn}）`, captionReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`分享（视频：${markedReturn}）`, markedReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`分享（视频：${sources}）`, sources, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${shareToken}，打开 YouTube 观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`${shareToken}，打开YouTube观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`复制后打开 YouTube:${shareToken}`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`YouTube:${shareToken}`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`（Bilibili:${biliShareToken}）`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`抖音:${douyin}`, douyin, '抖音', longId, 75, null],
+    [`原视频来自抖音：${youtube}`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`视频：${youtube}（来源：YouTube）`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`视频：${biliPart}（中文字幕版）`, biliPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
     [`视频：${biliShareToken}，打开 哔哩哔哩 观看`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`视频：${biliShareToken}。`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`视频：${biliShareToken}。 推荐收藏`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`视频：${biliShareToken}。推荐收藏`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`${biliShareToken}。推荐收藏`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
+    [`${biliShareToken}。`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
+    [`视频：${biliShareToken}，先收藏`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [av, av, '哔哩哔哩', 'av' + longId, 76, 4],
     [`复制打开抖音，看看这条视频「${douyin}」！`, douyin, '抖音', longId, 75, null],
     [share, bv, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
@@ -134,8 +143,9 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   expect(state.cards).toEqual([]);
   expect(new Set(videos.map(value => value.id)).size).toBe(samples.length);
   expect(new Set(videos.map(value => value.item.id)).size).toBe(samples.length);
-  const history = await (await page.request.get(workspace.origin + '/api/mapping/projects/' + state.project.id + '/history')).json();
-  expect(history.undo.map((row: { label: string }) => row.label)).toEqual(samples.map(() => 'video.create'));
+  const history: ProjectHistory = await (await page.request.get(workspace.origin + '/api/mapping/projects/' + state.project.id + '/history')).json();
+  expect(history.undo.map(({ label, target }) => [label, target.id]))
+    .toEqual(videos.slice(-40).map(video => ['video.create', video.id]));
 
   await page.getByRole('button', { name: '撤销', exact: true }).click();
   await expect(videoNodes(page)).toHaveCount(samples.length - 1);
@@ -187,13 +197,16 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     `视频：${biliShareToken};${other}`,
     `视频：${biliShareToken},备用链接=【${other}】`,
     `主视频：${biliShareToken};[${other}]`,
+    `分享（主视频：${biliShareToken};(${other})）`,
+    `分享（视频：${biliShareToken};备用链接=${other}）`,
+    `分享（视频：${youtube}&return=data:text/plain,hello;备用链接：${other}）`,
     `分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2;备用链接=${other}）`,
     `分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&share_source=copy_web；备用链接=${other}）`,
     `视频：https://youtu.be/M7lc1UVf-VE?from=web；备用链接=【${douyin}】`,
     `视频：${youtube}&return=mailto:?subject=Video;Backup:https://example.com/clip`,
     '分享（主视频：https://youtu.be/M7lc1UVf-VE?t=75；另一个链接https://example.com/clip）',
     'microsoft-edge:' + youtube,
-    `抖音:${youtube}`,
+    `Douyin:${youtube}`,
     `https://youtu.be/M7lc1UVf-VE?t=%37%35;${other}`,
     `分享 ${youtube}&return=https://example.com/callback?q=two#p!，查看`,
     'ftp://archive.example/snapshots/' + youtube,

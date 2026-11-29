@@ -87,6 +87,9 @@ describe('单网址视频分享', () => {
     `视频：${biliTracked},${other}`,
     `(${biliTracked})/(${other}?q=filter)&keep=one)`,
     `主视频：${biliTracked};[${other}]`,
+    `分享（主视频：${youtubeTracked};(${other})）`,
+    `分享（视频：${youtubeTracked};备用链接=${other}）`,
+    `分享（视频：${youtubeTracked}&return=data:text/plain,hello;备用链接：${other}）`,
     `视频：https://youtu.be/M7lc1UVf-VE?from=web；备用链接=【${other}】`,
     `视频：${youtubeTracked}&return=mailto:?subject=Video;Backup:https://example.com/clip`,
     `(${youtube.split('?')[0]}#t=75)/(${other})`,
@@ -174,12 +177,19 @@ describe('单网址视频分享', () => {
     ['Douyin', `https://www.douyin.com/video/${longId}`],
     ['抖音', `https://www.douyin.com/video/${longId}`],
   ])('说明里的 %s 标签须与真实站点匹配', (label, address) => {
+    const unrelated = label === 'YouTube' ? biliTracked : youtubeTracked;
+    const narrowScheme = /^[a-z]+$/iu.test(label);
     for (const mode of ['clipboard', 'explicit'] as const) {
       for (const text of [`${label}:${address}`, `复制后打开 ${label}:${address}`, `（${label}:${address}）`]) {
         expect(extractVideoShare(text, mode)?.originalUrl, text).toBe(address);
       }
-      expect(extractVideoShare(`${label}:https://example.com/clip`, mode)).toBeNull();
-      expect(extractVideoShare(`${label}:${label === 'YouTube' ? biliTracked : youtubeTracked}`, mode)).toBeNull();
+      if (narrowScheme) {
+        expect(extractVideoShare(`${label}:https://example.com/clip`, mode)).toBeNull();
+        expect(extractVideoShare(`${label}:${unrelated}`, mode)).toBeNull();
+      }
+      for (const text of [`原视频来自${label}：${unrelated}`, `原视频来自 ${label}: ${unrelated}`]) {
+        expect(extractVideoShare(text, mode)?.originalUrl, text).toBe(unrelated);
+      }
       expect(extractVideoShare(`复制后打开 microsoft-edge:${label}:${address}`, mode)).toBeNull();
       expect(extractVideoShare(`feed:(${label}:${address})`, mode)).toBeNull();
       expect(extractVideoShare(`${label}:${address.replace('https:', 'ftp:')}`, mode)).toBeNull();
@@ -385,6 +395,9 @@ describe('单网址视频分享', () => {
       expect(extractVideoShare(share, 'explicit')?.originalUrl).toBe(raw);
     }
     expect(extractVideoShare(raw + '。', 'explicit')?.originalUrl).toBe(raw + '。');
+    expect(extractVideoShare(raw + '。')?.originalUrl).toBe(raw);
+    expect(extractVideoShare(`视频：${raw}，先收藏`)?.originalUrl).toBe(raw);
+    expect(extractVideoShare(`视频：${raw}，先收藏`, 'explicit')?.originalUrl).toBe(raw);
     expect(extractVideoShare(raw + '。推荐收藏')?.originalUrl).toBe(raw);
     expect(extractVideoShare(raw + '。 推荐收藏')?.originalUrl).toBe(raw);
     expect(extractVideoShare(raw + '。推荐收藏', 'explicit')?.originalUrl).toBe(raw + '。推荐收藏');
@@ -421,9 +434,28 @@ describe('单网址视频分享', () => {
       for (const address of embedded) {
         expect(extractVideoShare(`分享（视频：${address}）`, mode)?.originalUrl).toBe(address);
       }
-      const sources = `https://youtu.be/M7lc1UVf-VE?sources=[${link}],[${other}]&t=75#scene`;
-      expect(extractVideoShare(`[${sources}]`, mode)?.originalUrl).toBe(sources);
+      for (const separator of [',', ';']) {
+        const sources = `https://youtu.be/M7lc1UVf-VE?sources=[${link}]${separator}[${other}]&t=75#scene`;
+        expect(extractVideoShare(`[${sources}]`, mode)?.originalUrl).toBe(sources);
+        expect(extractVideoShare(`分享（视频：${sources}）`, mode)?.originalUrl).toBe(sources);
+      }
     }
+  });
+
+  it.each([
+    ['https://youtu.be/M7lc1UVf-VE?t=75', '（来源：YouTube）', 75, null],
+    ['https://www.bilibili.com/video/BV1xx411c7mD/?p=2', '（中文字幕版）', null, 2],
+  ])('成对括注与生效播放字段分开 %s', (raw, note, startSeconds, part) => {
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      for (const text of [`视频：${raw}${note}`, `分享（视频：${raw}${note}）`]) {
+        const proof = extractVideoShare(text, mode);
+        expect(proof?.originalUrl, text).toBe(raw);
+        expect(videoLinkContent(proof!.originalUrl)).toMatchObject({ startSeconds, part });
+      }
+      expect(extractVideoShare(`视频：${raw}&q=片段${note}`, mode)?.originalUrl).toBe(`${raw}&q=片段${note}`);
+    }
+    expect(extractVideoShare(raw + note, 'explicit')?.originalUrl).toBe(raw + note);
+    expect(extractVideoShare(`视频 <${raw}${note}>`, 'explicit')?.originalUrl).toBe(raw + note);
   });
 
   it.each([
