@@ -1,6 +1,9 @@
 import type Database from 'better-sqlite3';
 import { isDeepStrictEqual } from 'node:util';
 import { isRecord, verifyProjectRecords, verifyVideoRecord, type PackageFailure } from './package-verify.js';
+import type { Block } from './contracts.js';
+import { imageTask } from './media-blocks.js';
+import { projectMediaHistoryBlocks, recordedMediaResults } from './media-history.js';
 import { VideoHistoryBatch, type CanvasVideo } from './video-contracts.js';
 
 const replayCollections = {
@@ -61,6 +64,7 @@ export function videoHistoryFailure(db: Database.Database, projectId: string, ac
   const videoReferences = { readVersion, hasIdentity: (id: string) => Boolean(videoIdentity.get(projectId, id)) };
   const videoIds = new Set<string>();
   const { label, changedIds } = parsed.data;
+  let mediaResults: ReturnType<typeof recordedMediaResults> | undefined;
   for (const [name, collection] of Object.entries(replayCollections)) {
     const sides = history[name] ?? [], recorded = change[name] ?? [];
     if (!Array.isArray(sides) || !Array.isArray(recorded) || sides.length !== recorded.length) return `${path}.${name}`;
@@ -81,20 +85,28 @@ export function videoHistoryFailure(db: Database.Database, projectId: string, ac
           }
           if (failures[0]) return failures[0].path;
         }
-        if (isDeepStrictEqual(record, basis)) continue;
+        if (record === null && basis === null) continue;
         if (!isRecord(record) || !isRecord(basis)) return sidePath;
         let expected = basis;
-        if (collection === 'cards') {
-          // A completed media ticket may replace a retained card's body in
-          // every historical occurrence. The replacement is itself versioned.
-          const { body } = record, { body: originalBody } = basis;
-          if (isRecord(body) && isRecord(originalBody) &&
-            typeof body.id === 'string' && body.id === originalBody.id && typeof body.versionId === 'string' &&
-            isDeepStrictEqual(readVersion('body', body.id, body.versionId), body)) {
-            expected = { ...basis, body };
-            if (isDeepStrictEqual(record, expected)) continue;
+        if (collection === 'cards' && isRecord(basis.body) && Array.isArray(basis.body.blocks)) {
+          const original = basis.body.blocks as Block[];
+          if (original.some(imageTask)) {
+            try { mediaResults ??= recordedMediaResults(db, projectId, Number(change.revision)); }
+            catch { return `${sidePath}.body`; }
+            let blocks = original;
+            for (const { cardId, ticket, replacement } of mediaResults) {
+              if (cardId === basis.id) blocks = projectMediaHistoryBlocks(blocks, ticket, replacement) ?? blocks;
+            }
+            if (blocks !== original) {
+              const body = record.body;
+              if (!isRecord(body) || typeof body.id !== 'string' || body.id !== basis.body.id ||
+                typeof body.versionId !== 'string' || !isDeepStrictEqual(readVersion('body', body.id, body.versionId), body))
+                return `${sidePath}.body`;
+              expected = { ...basis, body: { ...basis.body, blocks, versionId: body.versionId } };
+            }
           }
         }
+        if (isDeepStrictEqual(record, expected)) continue;
         const field = Object.keys(expected).find(field => !isDeepStrictEqual(expected[field], record[field]));
         return field ? `${sidePath}.${field}` : sidePath;
       }

@@ -659,7 +659,7 @@ it('混合卡片视频历史须有完整原摆放，备份拒绝坏记录并保�
   run({ type: 'asset.save', expected: null, payload: { id: 'photo', name: 'photo.png', mime: 'image/png', base64 } });
   run({ type: 'body.edit', expected: read().cards[0]!.body.versionId, payload: { id: 'card',
     blocks: [{ id: 'photo-task', type: 'imageTask', name: 'photo.png', mime: 'image/png', base64, byteLength: Buffer.from(base64, 'base64').length,
-      width: 40, height: 20, ticket: 'finish-photo', status: 'queued' }] } });
+      width: 40, height: 20, ticket: 'finish-photo', status: 'queued' }, { id: 'neighbor', type: 'text', text: 'A' }] } });
   run({ type: 'video.create', expected: null, payload: { id: 'video', url: 'https://youtu.be/dQw4w9WgXcQ',
     pose: { x: 220, y: 210, width: 272, height: 172 } } });
   const { cards: [card], videos: [video] = [] } = read();
@@ -671,9 +671,14 @@ it('混合卡片视频历史须有完整原摆放，备份拒绝坏记录并保�
   const moved = read().cards[0]!;
   run({ type: 'card.layout', expected: { thought: moved.versionId, body: moved.body.versionId, pose: moved.item.versionId, appearance: null },
     payload: { id: moved.id, necessaryHeight: 74 } });
-  run({ type: 'media.finish', expected: 'finish-photo', payload: { id: moved.id, blockId: 'photo-task', assetId: 'photo' } });
-  const measured = read();
-  expect(measured.cards[0]!.body.blocks[0]).toMatchObject({ type: 'image', assetId: 'photo' });
+  run({ type: 'media.fail', expected: 'finish-photo', payload: { id: moved.id, blockId: 'photo-task', reason: '暂时失败' } });
+  run({ type: 'media.retry', expected: 'finish-photo', payload: { id: moved.id, blockId: 'photo-task', ticket: 'retry-photo' } });
+  run({ type: 'media.finish', expected: 'retry-photo', payload: { id: moved.id, blockId: 'photo-task', assetId: 'photo' } });
+  const completed = read().cards[0]!.body;
+  expect(completed.blocks[0]).toMatchObject({ type: 'image', assetId: 'photo' });
+  run({ type: 'body.edit', expected: completed.versionId, payload: { id: moved.id,
+    blocks: [{ ...completed.blocks[0] }, { id: 'neighbor', type: 'text', text: 'B' }] } });
+  const neighborEdit = read().cards[0]!.body;
   const db = new Database(join(directory, 'workspace.sqlite'), { readonly: true, fileMustExist: true });
   try {
     const snapshot = (name: string) => {
@@ -687,11 +692,20 @@ it('混合卡片视频历史须有完整原摆放，备份拒绝坏记录并保�
     const damaged = new Database(bad.path, { fileMustExist: true });
     try {
       const history = JSON.parse(String(damaged.prepare('SELECT value FROM mapping_history WHERE project_id=?').pluck().get(projectId)));
-      const action = history.undo.at(-1);
+      const action = history.undo.find((entry: { id: string }) => entry.id === move.commandId);
       expect(action.id).toBe(move.commandId);
       expect(action.lastRevision).toBeGreaterThan(move.revision);
       expect(action.cardChanges[0].before.body.versionId).not.toBe(card!.body.versionId);
       const write = damaged.prepare('UPDATE mapping_history SET value=? WHERE project_id=?');
+      const completedBody = action.cardChanges[0].before.body;
+      for (const wrongBody of [card!.body, neighborEdit]) {
+        action.cardChanges[0].before.body = wrongBody;
+        write.run(JSON.stringify(history), projectId);
+        expect(() => checkWorkspaceRestore(db, bad.path)).toThrow(expect.objectContaining({
+          code: 'BACKUP_DATABASE_INTEGRITY', message: expect.stringContaining('cardChanges[0].before.body'),
+        }));
+      }
+      action.cardChanges[0].before.body = completedBody;
       const videoChanges = action.videoChanges;
       delete action.videoChanges;
       write.run(JSON.stringify(history), projectId);
@@ -718,13 +732,15 @@ it('混合卡片视频历史须有完整原摆放，备份拒绝坏记录并保�
         const state = () => restored.read({ type: 'project', projectId }, actor);
         const undo = () => restored.execute({ type: 'history.undo', commandId: crypto.randomUUID(), projectId,
           expected: state().project.revision, payload: {} }, actor);
+        undo();
+        const before = state();
         if (corrupt) {
           expect(undo).toThrow(expect.objectContaining({ code: 'HISTORY_CORRUPT' }));
-          expect(state()).toEqual(measured);
+          expect(state()).toEqual(before);
         } else {
           undo();
           expect(state().cards[0]!.item.pose).toMatchObject({ x: card!.item.pose.x, y: card!.item.pose.y });
-          expect(state().cards[0]!.body.blocks).toEqual(measured.cards[0]!.body.blocks);
+          expect(state().cards[0]!.body.blocks).toEqual(completed.blocks);
           expect(state().videos![0]!.item.pose).toEqual(video!.item.pose);
         }
       } finally { restored.close(); }
@@ -771,4 +787,109 @@ it.each([{ shortText: false }, { runs: 0 }])('视频扩展字段 %j 原样保留
     const actor = restored.access.authenticate(restored.access.issue('human', ['*']));
     expect(restored.read({ type: 'project', projectId }, actor).videos).toEqual([video()]);
   } finally { restored.close(); }
+});
+
+it('混删卡片和视频的历史不能用同一正文的其他真实旧版本替换删除前内容', async () => {
+  const { mapping, directory, human, create } = compactFixture();
+  const projectId = 'p';
+  const run = (command: Record<string, unknown>) => mapping.execute({ commandId: crypto.randomUUID(), projectId, ...command }, human);
+  const read = () => mapping.read({ type: 'project', projectId }, human);
+  create('card', 'A');
+  const old = read().cards[0]!.body;
+  run({ type: 'body.edit', expected: old.versionId, payload: { id: 'card', blocks: [{ id: 'text', type: 'text', text: 'B' }] } });
+  run({ type: 'video.create', expected: null, payload: { id: 'video', url: 'https://youtu.be/dQw4w9WgXcQ',
+    pose: { x: 230, y: 120, width: 272, height: 172 } } });
+  const { cards: [card], videos: [video] = [] } = read();
+  const ids = [card!.item.id, video!.item.id];
+  run({ type: 'canvas.delete-selection', expected: { groups: {}, containment: Object.fromEntries(ids.map(id => [id, null])), connectors: {},
+    items: {
+      [card!.item.id]: { kind: 'card', thought: card!.versionId, body: card!.body.versionId, pose: card!.item.versionId, appearance: null, cardTags: null },
+      [video!.item.id]: { kind: 'video', video: video!.versionId, pose: video!.item.versionId },
+    } }, payload: { groupIds: [], directItemIds: ids } });
+  const source = new Database(join(directory, 'workspace.sqlite'), { readonly: true, fileMustExist: true });
+  const path = join(directory, 'tampered-body.sqlite');
+  try {
+    await writeWorkspaceSnapshot(source, path);
+    expect(() => checkWorkspaceRestore(source, path)).not.toThrow();
+    const backup = new Database(path, { fileMustExist: true });
+    try {
+      const stack = JSON.parse(String(backup.prepare('SELECT value FROM mapping_history WHERE project_id=?').pluck().get(projectId)));
+      stack.undo.at(-1).cardLifecycleChanges[0].before.body = old;
+      backup.prepare('UPDATE mapping_history SET value=? WHERE project_id=?').run(JSON.stringify(stack), projectId);
+    } finally { backup.close(); }
+    expect(() => checkWorkspaceRestore(source, path)).toThrow(expect.objectContaining({
+      code: 'BACKUP_DATABASE_INTEGRITY', message: expect.stringContaining('cardLifecycleChanges[0].before.body'),
+    }));
+  } finally { source.close(); }
+  run({ type: 'history.undo', expected: read().project.revision, payload: {} });
+  expect(read().cards[0]!.body.blocks).toEqual(card!.body.blocks);
+  expect(read().videos![0]!.item.id).toBe(video!.item.id);
+});
+
+it('合法项目包的未知视频顶层字段跨导入、几何历史、复制和删除恢复保持原意', async () => {
+  const { mapping, directory, human, create } = compactFixture();
+  const run = (projectId: string, command: Record<string, unknown>) =>
+    mapping.execute({ commandId: crypto.randomUUID(), projectId, ...command }, human);
+  const read = (projectId: string) => mapping.read({ type: 'project', projectId }, human);
+  const exportedAt = '2026-11-29T12:00:00Z', importedId = 'imported';
+  create('card');
+  const videoPose = { x: 230, y: 120, width: 272, height: 172 };
+  run('p', { type: 'video.create', expected: null, payload: { id: 'video', url: 'https://youtu.be/dQw4w9WgXcQ?t=75', pose: videoPose } });
+  const source = read('p'), original = source.videos![0]!;
+  run('p', { type: 'connector.create', expected: null, payload: { id: 'line', path: 'straight',
+    start: { kind: 'bound', itemId: original.item.id, side: 'right' }, end: { kind: 'bound', itemId: source.cards[0]!.item.id, side: 'left' } } });
+  const entries = readZip(mapping.fullPackage('p', human, exportedAt));
+  const manifest = JSON.parse(entries.get('forkwise-project.json')!.toString('utf8'));
+  const extension = { title: false, body: false, vendorExtension: { nested: [1, '内容'] } };
+  Object.assign(manifest.mapping.videos[0], extension);
+  manifest.mapping.stored.videos[0].json = JSON.stringify(manifest.mapping.videos[0]);
+  entries.set('forkwise-project.json', Buffer.from(JSON.stringify(manifest)));
+  const packageBytes = writeZip([...entries].map(([name, data]) => ({ name, data })));
+  expect(verifyPackage(packageBytes)).toEqual([]);
+  run(importedId, { type: 'project.import', expected: null, payload: { name: '导入视频', base64: packageBytes.toString('base64') } });
+  const current = () => read(importedId), video = () => current().videos!.find(row => row.item.id === original.item.id)!;
+  const history = () => mapping.read({ type: 'history', projectId: importedId }, human);
+  const travel = (type: 'history.undo' | 'history.redo') => run(importedId, { type, expected: current().project.revision, payload: {} });
+  const imported = video(), line = current().connectors![0]!, card = current().cards[0]!;
+  expect(imported).toMatchObject(extension);
+  expect(imported.id).not.toBe(original.id);
+  run(importedId, { type: 'canvas.move', expected: { [imported.item.id]: imported.item.versionId }, payload: { targets: [
+    { kind: 'video', id: imported.id, itemId: imported.item.id, x: 320, y: 165 },
+  ] } });
+  expect(history().undo.at(-1)?.target.title).toBe(imported.content.site);
+  const moved = video(), pose = { ...moved.item.pose, width: 408, height: 241 };
+  run(importedId, { type: 'video.resize', expected: moved.item.versionId, payload: { id: moved.id, pose } });
+  run(importedId, { type: 'canvas.layer', expected: { [card.item.id]: card.item.versionId, [moved.item.id]: video().item.versionId },
+    payload: { itemIds: [moved.item.id], operation: 'back' } });
+  for (let step = 0; step < 3; step++) travel('history.undo');
+  expect(video()).toMatchObject({ ...extension, id: imported.id, content: original.content, item: { pose: videoPose } });
+  for (let step = 0; step < 3; step++) travel('history.redo');
+  const placed = video();
+  expect(placed).toMatchObject({ ...extension, id: imported.id, content: original.content, item: { pose } });
+  run(importedId, { type: 'canvas.duplicate', expected: { cards: {}, texts: {}, shapes: {}, images: {}, strokes: {}, connectors: {}, anchors: {},
+    videos: { [placed.id]: { content: placed.versionId, pose: placed.item.versionId } } },
+    payload: { objects: [{ kind: 'video', id: placed.id, copyId: 'copy' }], connectors: [] } });
+  expect(current().videos!.find(row => row.id === 'copy')).toMatchObject({ content: placed.content });
+  expect(current().connectors).toEqual([line]);
+  run(importedId, { type: 'canvas.delete-selection', expected: { groups: {}, containment: { [placed.item.id]: null }, connectors: { [line.id]: line.versionId },
+    items: { [placed.item.id]: { kind: 'video', video: placed.versionId, pose: placed.item.versionId } } },
+    payload: { groupIds: [], directItemIds: [placed.item.id] } });
+  expect(history().undo.at(-1)?.target.title).toBe(imported.content.site);
+  expect(current().connectors).toEqual([]);
+  travel('history.undo');
+  expect(video()).toMatchObject({ ...extension, id: imported.id, content: original.content, item: { id: imported.item.id, pose, createdOrder: placed.item.createdOrder } });
+  expect(current().connectors![0]).toMatchObject({ id: line.id, start: line.start, end: line.end });
+  expect(read('p').videos).toEqual([original]);
+
+  const reopened = openMapping(directory);
+  try {
+    const actor = reopened.access.authenticate(reopened.access.issue('human', ['*']));
+    expect(reopened.read({ type: 'project', projectId: importedId }, actor).videos).toEqual(current().videos);
+    const reexported = reopened.fullPackage(importedId, actor, exportedAt);
+    expect(verifyPackage(reexported)).toEqual([]);
+    const table = JSON.parse(readZip(reexported).get('forkwise-project.json')!.toString('utf8')).mapping;
+    expect(table.videos.find((row: { id: string }) => row.id === imported.id)).toMatchObject(extension);
+    const stored = table.stored.videos.map((row: { json: string }) => JSON.parse(row.json));
+    expect(stored.find((row: { id: string }) => row.id === imported.id)).toMatchObject(extension);
+  } finally { reopened.close(); }
 });

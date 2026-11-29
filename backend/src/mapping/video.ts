@@ -92,8 +92,9 @@ export function deleteVideo(db: Database.Database, projectId: string, before: Ca
   return { before, after: null };
 }
 
-function insertVideo(db: Database.Database, projectId: string, { id, versionId, content, item, kind }: CanvasVideo) {
-  db.prepare('INSERT INTO mapping_videos VALUES(?,?,?)').run(id, projectId, JSON.stringify({ kind, id, versionId, content, item }));
+function insertVideo(db: Database.Database, projectId: string, video: CanvasVideo) {
+  const { id, versionId, content, item } = video;
+  db.prepare('INSERT INTO mapping_videos VALUES(?,?,?)').run(id, projectId, JSON.stringify(video));
   const version = db.prepare('INSERT INTO mapping_versions VALUES(?,?,?,?,?)');
   version.run(projectId, 'video', id, versionId, JSON.stringify({ id, versionId, content }));
   version.run(projectId, 'pose', item.id, item.versionId, JSON.stringify(item));

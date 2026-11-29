@@ -112,3 +112,7 @@ export interface CanvasVideo {
 }
 export type VideoVersion = Pick<CanvasVideo, 'id' | 'versionId' | 'content'>;
 export type VideoChange = { before: CanvasVideo | null; after: CanvasVideo | null };
+
+export function isCanvasVideo(value: object): value is CanvasVideo {
+  return 'kind' in value && value.kind === 'video';
+}

@@ -50,13 +50,13 @@ export function duplicateCanvas(db: Database.Database, command: Duplicate): Snap
     const values = selectedOrdinary.filter(v => v.kind === kind);
     const versions = kind === 'card' ? expected.cards : expected[`${kind}s`] ?? {};
     exact(values.map(v => v.source.id), versions);
-    for (const { source } of values) {
-      if ('body' in source) {
+    for (const { kind: sourceKind, source } of values) {
+      if (sourceKind === 'card') {
         const v = expected.cards[source.id]!;
         requireThat(v.thought === source.versionId && v.body === source.body.versionId && v.pose === source.item.versionId &&
           v.appearance === (source.appearance?.versionId ?? null) && v.cardTags === (source.cardTags?.versionId ?? null), 'VERSION_CONFLICT', '复制依据已更新，请重新读取', 409);
       } else {
-        const v = expected[`${source.kind}s`]?.[source.id];
+        const v = expected[`${sourceKind}s`]?.[source.id];
         requireThat(v?.content === source.versionId && v.pose === source.item.versionId, 'VERSION_CONFLICT', '复制依据已更新，请重新读取', 409);
       }
     }
@@ -86,7 +86,7 @@ export function duplicateCanvas(db: Database.Database, command: Duplicate): Snap
   const objects: Paste['payload']['objects'] = [
     ...selectedOrdinary.map(({ kind, source }) => {
       const base = { copyId: copyIds.get(source.item.id)!, stack: source.item.createdOrder ?? 0, pose: structuredClone(source.item.pose) };
-      if ('body' in source) return { ...base, kind: 'card' as const, title: source.title, blocks: source.body.blocks,
+      if (kind === 'card') return { ...base, kind: 'card' as const, title: source.title, blocks: source.body.blocks,
         ...(source.aiOrigin ? { aiOrigin: { mode: source.aiOrigin.mode } } : {}),
         ...(source.verificationOrigin ? { verificationSource: { projectId, cardId: source.id,
           thoughtVersionId: source.versionId, bodyVersionId: source.body.versionId } } : {}),

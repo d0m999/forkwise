@@ -6,10 +6,11 @@ import { restoreConnector } from './connector.js';
 import { restoreImage } from './image.js';
 import { restoreText } from './text.js';
 import { restoreVideo } from './video.js';
+import { isCanvasVideo } from './video-contracts.js';
 import { videoHistoryFailure } from './video-history-verify.js';
 import { restoreShape } from './shape.js';
 import { restoreStroke } from './stroke.js';
-import { imageTask } from './media-blocks.js';
+import { projectMediaHistoryBlocks } from './media-history.js';
 import { shouldReconcileCardMediaTasks } from './media-tasks.js';
 import { retainCardVersions } from './versions.js';
 import type Database from 'better-sqlite3';
@@ -159,7 +160,7 @@ export function recordAction(
   }
   if (command.type === 'canvas.duplicate' || command.type === 'canvas.paste' || command.type === 'canvas.paste-cut') {
     const created = change.cardLifecycleChanges?.[0]?.after ?? change.textChanges?.[0]?.after ?? change.shapeChanges?.[0]?.after ?? change.imageChanges?.[0]?.after ?? change.videoChanges?.[0]?.after ?? change.strokeChanges?.[0]?.after ?? change.connectorChanges?.[0]?.after;
-    const title = !created ? '副本' : 'title' in created ? created.title : created.kind === 'text' ? created.content.runs.map(run => run.text).join('') : created.kind === 'shape' ? created.content.shortText || '形状' : created.kind === 'stroke' ? created.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' : created.kind === 'image' ? '图片' : created.kind === 'video' ? created.content.site : '连线';
+    const title = !created ? '副本' : isCanvasVideo(created) ? created.content.site : 'title' in created ? created.title : created.kind === 'text' ? created.content.runs.map(run => run.text).join('') : created.kind === 'shape' ? created.content.shortText || '形状' : created.kind === 'stroke' ? created.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' : created.kind === 'image' ? '图片' : '连线';
     stack.undo.push({ session, lastRevision: change.revision, id: command.commandId, label: command.type, target: { id: created?.id ?? command.commandId, title }, actor: change.actor, before: null, after: null, ...(change.cut ? { cut: change.cut } : {}), cardLifecycleChanges: change.cardLifecycleChanges, textChanges: change.textChanges, shapeChanges: change.shapeChanges, imageChanges: change.imageChanges, ...(change.videoChanges?.length ? { videoChanges: change.videoChanges } : {}), strokeChanges: change.strokeChanges, connectorChanges: change.connectorChanges, groupChanges: change.groupChanges, frameChanges: change.frameChanges, containmentChanges: change.containmentChanges, ...(change.attachmentChanges?.length ? { attachmentChanges: change.attachmentChanges } : {}), changedIds: change.changedIds, ...(change.tagChanges?.length ? { tagChanges: change.tagChanges } : {}), ...(change.assetChanges?.length ? { assetChanges: change.assetChanges } : {}) });
     return finishAction();
   }
@@ -173,9 +174,9 @@ export function recordAction(
     if (command.type === 'canvas.delete-selection') {
       const groupId = command.payload.groupIds[0], deleted = (change.cardLifecycleChanges?.[0]?.before ?? change.textChanges?.[0]?.before ??
         change.shapeChanges?.[0]?.before ?? change.imageChanges?.[0]?.before ?? change.videoChanges?.[0]?.before ?? change.strokeChanges?.[0]?.before)!;
-      selected = groupId ? { id: groupId, title: '组合' } : !deleted ? { id: command.commandId, title: '移除外框或连线' } : { id: deleted.id, title: 'body' in deleted ? deleted.title
+      selected = groupId ? { id: groupId, title: '组合' } : !deleted ? { id: command.commandId, title: '移除外框或连线' } : { id: deleted.id, title: isCanvasVideo(deleted) ? deleted.content.site : 'body' in deleted ? deleted.title
         : deleted.kind === 'text' ? '独立文字' : deleted.kind === 'shape' ? deleted.content.shortText || '形状'
-        : deleted.kind === 'stroke' ? deleted.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' : deleted.kind === 'video' ? deleted.content.site : '图片' };
+        : deleted.kind === 'stroke' ? deleted.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' : '图片' };
     }
     stack.undo.push({ ...change, session, lastRevision: change.revision, id: command.commandId, label: command.type, target: selected });
     return finishAction();
@@ -229,7 +230,7 @@ export function recordAction(
       ? command.payload.itemIds.map(id => changed.find(value => value.after?.item.id === id)?.after).find(Boolean) ?? changed[0]?.after
       : changed[0]?.after;
     if (!target) return;
-    stack.undo.push({ session, lastRevision: change.revision, id: command.commandId, label: command.type, target: { id: target.id, title: 'title' in target ? target.title : target.kind === 'video' ? target.content.site : target.kind === 'shape' ? target.content.shortText : target.kind === 'text' ? target.content.runs.map(run => run.text).join('') : target.kind === 'stroke' ? target.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' : '图片' }, actor: change.actor, before: null, after: null, cardChanges: change.cardChanges ?? [], textChanges: change.textChanges ?? [], shapeChanges: change.shapeChanges ?? [], imageChanges: change.imageChanges ?? [], ...(change.videoChanges?.length ? { videoChanges: change.videoChanges } : {}), strokeChanges: change.strokeChanges ?? [], changedIds: change.changedIds });
+    stack.undo.push({ session, lastRevision: change.revision, id: command.commandId, label: command.type, target: { id: target.id, title: isCanvasVideo(target) ? target.content.site : 'title' in target ? target.title : target.kind === 'shape' ? target.content.shortText : target.kind === 'text' ? target.content.runs.map(run => run.text).join('') : target.kind === 'stroke' ? target.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' : '图片' }, actor: change.actor, before: null, after: null, cardChanges: change.cardChanges ?? [], textChanges: change.textChanges ?? [], shapeChanges: change.shapeChanges ?? [], imageChanges: change.imageChanges ?? [], ...(change.videoChanges?.length ? { videoChanges: change.videoChanges } : {}), strokeChanges: change.strokeChanges ?? [], changedIds: change.changedIds });
     return finishAction();
   }
   if (change.textChange) {
@@ -574,35 +575,9 @@ export function completeMediaHistory(
   const stack = load(db, projectId);
   const update = (card: Card | Project | null) => {
     if (!card || !('body' in card) || card.id !== cardId) return;
-    let changed = false;
-    card.body.blocks = card.body.blocks.map((block) => {
-      if (imageTask(block)?.ticket !== ticket) return block;
-      changed = true;
-      if (replacement.type === 'image' && !imageTask(replacement)) {
-        const { request, ...prior } = block;
-        const identity =
-          block.type === 'image'
-            ? prior
-            : {
-                id: block.id,
-                type: 'image',
-                ...(block.inlineId ? { inlineId: block.inlineId } : {}),
-              };
-        return {
-          ...identity,
-          assetId: replacement.assetId,
-          name: replacement.name,
-          mime: replacement.mime,
-          naturalWidth: replacement.naturalWidth,
-          naturalHeight: replacement.naturalHeight,
-        };
-      }
-      const task = structuredClone(imageTask(replacement)!);
-      if (block.type === 'image') return { ...block, request: task };
-      const { inlineId, ...content } = task;
-      return { ...content, id: block.id, ...(block.inlineId ? { inlineId: block.inlineId } : {}) };
-    });
-    if (changed) {
+    const blocks = projectMediaHistoryBlocks(card.body.blocks, ticket, replacement);
+    if (blocks) {
+      card.body.blocks = blocks;
       card.body.versionId = randomUUID();
       retainCardVersions(db, projectId, card);
     }

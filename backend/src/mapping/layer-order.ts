@@ -12,7 +12,7 @@ import { readImages } from './image.js';
 import { readStrokes } from './stroke.js';
 import { retainCardVersions } from './versions.js';
 import { nextLayerOrder } from './layer-algorithm.js';
-import type { CanvasVideo, VideoChange } from './video-contracts.js';
+import { isCanvasVideo, type CanvasVideo, type VideoChange } from './video-contracts.js';
 import { readVideos, writeVideoPose } from './video.js';
 
 type StackValue = Card | CanvasText | CanvasShape | CanvasImage | CanvasStroke | CanvasVideo;
@@ -38,7 +38,7 @@ function readStack(db: Database.Database, projectId: string): StackValue[] {
 }
 
 function kindOf(value: StackValue) {
-  return 'body' in value ? 'card' : value.kind;
+  return isCanvasVideo(value) ? 'video' : 'body' in value ? 'card' : value.kind;
 }
 
 export function layerCanvas(
@@ -90,7 +90,7 @@ export function layerCanvas(
     const before = byId.get(id)!,
       createdOrder = ordinals.get(id)!;
     if ((before.item.createdOrder ?? 0) === createdOrder) continue;
-    if ('kind' in before && before.kind === 'video') {
+    if (isCanvasVideo(before)) {
       videoChanges.push(writeVideoPose(db, command.projectId, before, before.item.pose, createdOrder));
       changedIds.push(id);
       continue;
