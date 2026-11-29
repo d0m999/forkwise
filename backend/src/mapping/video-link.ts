@@ -129,7 +129,8 @@ export function hasFinalVideoShareToken(url: URL, format: 'recognized' | 'observ
   if (youtubeHosts.includes(url.hostname)) {
     return hasFinalQueryToken(url, 'si', format === 'observed' ? /^[\w-]{16}$/u : /^[\w-]+$/u);
   }
-  return bilibiliHosts.includes(url.hostname) && hasFinalQueryToken(url, 'vd_source', /^[\da-f]{32}$/iu);
+  return bilibiliHosts.includes(url.hostname) &&
+    (hasFinalQueryToken(url, 'vd_source', /^[\da-f]{32}$/iu) || hasFinalQueryToken(url, 'share_source', /^copy_web$/u));
 }
 
 export function videoLinkSite({ hostname }: URL) {

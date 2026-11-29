@@ -93,6 +93,9 @@ describe('单网址视频分享', () => {
     `主视频：https://youtu.be/M7lc1UVf-VE?t=75,参考链接=${other}`,
     `视频：https://youtu.be/M7lc1UVf-VE?t=75：备用：${other}`,
     `视频：https://youtu.be/M7lc1UVf-VE?t=75【备用链接=${other}】`,
+    `视频：https://youtu.be/M7lc1UVf-VE?t=75&from=web【备用链接=${other}】`,
+    `https://youtu.be/M7lc1UVf-VE?t=75【备用链接${other}】`,
+    `视频：https://youtu.be/M7lc1UVf-VE?t=75（精校）【备用链接=${other}】`,
     `分享（视频：${youtubeTracked};备用链接=${other}）`,
     `分享（视频：${youtubeTracked}&return=data:text/plain,hello;备用链接：${other}）`,
     `视频：https://youtu.be/M7lc1UVf-VE?from=web；备用链接=【${other}】`,
@@ -456,12 +459,13 @@ describe('单网址视频分享', () => {
     ['https://www.bilibili.com/video/BV1xx411c7mD/?p=2', '（中文字幕版）', null, 2],
     [youtubeTracked, '（来源：YouTube）', 75, null],
     [biliTracked, '「中文字幕 含片段」', 75, 2],
+    ['https://www.bilibili.com/video/BV1xx411c7mD/?p=2&share_source=copy_web', '【中文字幕 含片段】', null, 2],
     ['https://youtu.be/M7lc1UVf-VE?t=75', '【中文字幕】', 75, null],
     ['https://youtu.be/M7lc1UVf-VE?t=75', '（中文字幕 含片段）', 75, null],
     [`https://www.douyin.com/video/${longId}`, '【字幕】', null, null],
   ])('成对括注与生效播放字段分开 %s', (raw, note, startSeconds, part) => {
     for (const mode of ['clipboard', 'explicit'] as const) {
-      for (const tail of [note, note + '。', note + '，打开观看', note + '打开观看', note + '（精校版），打开观看']) {
+      for (const tail of [note, note + '。', note + '，打开观看', note + '打开观看', note + '立即观看', note + '（精校版），打开观看']) {
         for (const text of [`视频：${raw}${tail}`, `分享（视频：${raw}${tail}）`, `分享（视频：${raw}${note}）。`]) {
           const proof = extractVideoShare(text, mode);
           expect(proof?.originalUrl, text).toBe(raw);
@@ -469,14 +473,33 @@ describe('单网址视频分享', () => {
         }
       }
       expect(extractVideoShare(`视频：${raw}&q=片段（来源说明）`, mode)?.originalUrl).toBe(`${raw}&q=片段（来源说明）`);
-      for (const fields of ['&q=followup', ';lang=zh&cc_load_policy=1']) {
+      for (const fields of ['&q=followup', ';lang=zh&cc_load_policy=1', '；lang=zh&cc_load_policy=1', '；字幕=zh&cc_load_policy=1']) {
         const continued = `${raw}（章节）${fields}`;
         expect(extractVideoShare(`视频：${continued}`, mode)?.originalUrl).toBe(continued);
+        expect(extractVideoShare(`分享（视频：${continued}）`, mode)?.originalUrl).toBe(continued);
       }
     }
     if (!note.includes(' ')) {
       expect(extractVideoShare(raw + note, 'explicit')?.originalUrl).toBe(raw + note);
       expect(extractVideoShare(`视频 <${raw}${note}>`, 'explicit')?.originalUrl).toBe(raw + note);
+    }
+  });
+
+  it('括号后的真实参数与完整路径保留原样', () => {
+    const raw = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）；lang=zh&t=90';
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      for (const text of [`视频：${raw}`, `分享（视频：${raw}）`]) {
+        expect(extractVideoShare(text, mode)?.originalUrl).toBe(raw);
+        expect(videoLinkContent(raw).startSeconds).toBe(90);
+      }
+      for (const suffix of ['(trailer).mp4', '(trailer)clip', '(trailer)']) {
+        const path = 'https://youtu.be/M7lc1UVf-VE' + suffix;
+        for (const text of [`视频：${path}`, `分享（视频：${path}）`]) {
+          const address = extractVideoShare(text, mode);
+          expect(address?.originalUrl).toBe(path);
+          expect(isDirectVideoAddress(address!.url)).toBe(false);
+        }
+      }
     }
   });
 
