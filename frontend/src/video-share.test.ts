@@ -60,6 +60,13 @@ describe('单网址视频分享', () => {
     `[mailto:desk@example.com] ${youtube}`,
     `${youtube} <mailto:desk@example.com>`,
     `${youtube} [mailto:desk@example.com]`,
+    `${youtube} blob:null/7af23baf-02e8-46a0-b7f7-b098a0ce0bc1`,
+    `blob:null/7af23baf-02e8-46a0-b7f7-b098a0ce0bc1 ${youtube}`,
+    `${youtube} mailto:?subject=Video`,
+    `mailto:?subject=Video ${youtube}`,
+    '分享（主视频：https://youtu.be/M7lc1UVf-VE?t=75；另一个链接https://example.com/clip）',
+    `分享（主视频：${youtube}；另一个链接${other}）`,
+    `分享（主视频：${youtube.split('?')[0]}；另一个链接${other}）`,
     `(${youtube.split('?')[0]}#t=75)/(${other})`,
     `(${youtube.split('?')[0]}#t=75)/(${other}?q=filter)&keep=one)`,
   ])('两个入口都拒绝明示的多个地址 %s', text => {
@@ -188,6 +195,20 @@ describe('单网址视频分享', () => {
     const raw = 'https://youtu.be/M7lc1UVf-VE?' + query;
     expect(extractVideoShare(`分享 <${raw}>`)?.originalUrl).toBe(raw);
     expect(extractVideoShare(`分享 <${raw}>`, 'explicit')?.originalUrl).toBe(raw);
+    expect(videoLinkContent(raw).startSeconds).toBe(75);
+  });
+
+  it.each([
+    'return=【标签，https://example.com/clip】&t=75',
+    'return=【标签，https://example.com/clip?token=abc】&t=75',
+    't=75&return=【标签，https://example.com/clip】',
+    't=75&return=【标签，https://example.com/clip?token=abc】',
+  ])('原样保留 URL 字段拥有的配对内嵌地址 %s', query => {
+    const raw = 'https://youtu.be/M7lc1UVf-VE?' + query;
+    for (const text of [raw, `分享 <${raw}>`]) {
+      expect(extractVideoShare(text)?.originalUrl).toBe(raw);
+      expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(raw);
+    }
     expect(videoLinkContent(raw).startSeconds).toBe(75);
   });
 

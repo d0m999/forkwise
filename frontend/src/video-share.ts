@@ -47,7 +47,7 @@ function scanWrappers(text: string, lookForOwners = false) {
 }
 
 function hasSeparateOpaqueAddress(text: string) {
-  const opaqueAddress = /mailto:[^\s<>@"\[\]:,;]+@[^\s<>"\[\],;]+|urn:[\w-]+:[^\s<>"\[\]]+|data:[^\s,<>":]*,[^\s<>"]+|file:\/[^\s<>"]+/giu;
+  const opaqueAddress = /mailto:(?:[^\s<>@"\[\]:,;]+@[^\s<>"\[\],;]+|\?[^\s?&#=<>":]+=[^\s<>"\[\]]*)|blob:null\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}|urn:[\w-]+:[^\s<>"\[\]]+|data:[^\s,<>":]*,[^\s<>"]+|file:\/[^\s<>"]+/giu;
   for (const { index } of text.matchAll(opaqueAddress)) {
     const previous = text[index - 1];
     if (!previous || /[\s,;，；。]/u.test(previous) || wrappers.has(previous)) return true;
@@ -55,14 +55,13 @@ function hasSeparateOpaqueAddress(text: string) {
   return false;
 }
 
-function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: Set<number>) {
+function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: ReadonlyMap<number, number>) {
   let cursor = end - 1;
   while (cursor >= from && /\s/u.test(raw[cursor]!)) cursor--;
   const wrappedAddress = pairedOpeners.has(cursor);
   while (cursor >= from && (wrappers.has(raw[cursor]!) || /\s/u.test(raw[cursor]!))) cursor--;
   const colon = raw[cursor] === ':' || raw[cursor] === '：';
   if (colon) cursor--;
-  else if (!wrappedAddress) return null;
   let hasLabel = false;
   const groups: string[] = [];
   for (; cursor >= from; cursor--) {
@@ -81,9 +80,12 @@ function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: 
       continue;
     }
     if (listSeparator.test(character) || wrappers.has(character)) {
-      if (colon) return hasLabel ? cursor : null;
+      if (colon) return hasLabel ? { index: cursor, needsCompleteAddress: false } : null;
       // The second address has its own matched wrapper in the same list.
-      return listMark.test(character) || (hasLabel && /[,;]/u.test(character)) ? cursor : null;
+      if (wrappedAddress && (listMark.test(character) || (hasLabel && /[,;]/u.test(character)))) {
+        return { index: cursor, needsCompleteAddress: false };
+      }
+      return hasLabel && listMark.test(character) ? { index: cursor, needsCompleteAddress: true } : null;
     }
     if (/[?&#=%:：\p{Cc}]/u.test(character)) return null;
     hasLabel ||= /\S/u.test(character);
@@ -180,28 +182,49 @@ function wrappedEnd(text: string, start: number, end: number, scanEnd: number, c
 
 function independentAddress(raw: string, wrapped: boolean, explicitAddress: boolean) {
   const { paired } = scanWrappers(raw);
-  const pairedOpeners = new Set(paired.values());
+  const closerByOpener = new Map(Array.from(paired, ([close, open]) => [open, close]));
+  const fields: { open: number; close: number }[] = [];
+  let fieldStart = -1;
+  for (let index = raw.search(/[?#]/u); index >= 0 && index < raw.length; index++) {
+    if (/[?&#]/u.test(raw[index]!)) fieldStart = index + 1;
+    else if (raw[index] === '=' && fieldStart >= 0) {
+      const open = index + 1;
+      const close = closerByOpener.get(open);
+      if (index > fieldStart && close !== undefined) {
+        fields.push({ open, close });
+        index = close;
+      }
+      fieldStart = -1;
+    }
+  }
   let previous = 0;
+  let field = 0;
   for (const { index, 0: scheme } of raw.matchAll(/https?:\/\//gi)) {
     const from = previous;
     previous = index + scheme.length;
     if (index === 0) continue;
+    while (fields[field] && index > fields[field]!.close) field++;
+    if (fields[field] && index > fields[field]!.open) continue;
     const wrappedItem = wrapped && wrappedListBridge.exec(raw.slice(from, index));
     const foundWrapper = wrappedItem ? from + wrappedItem.index : -1;
-    const label = labeledBoundary(raw, from, index, pairedOpeners);
+    const label = labeledBoundary(raw, from, index, closerByOpener);
     const separator = raw[index - 1]!;
     const boundary = foundWrapper >= 0 && !paired.has(foundWrapper) ? foundWrapper
-      : label ?? (listMark.test(separator) ? index - 1 : null);
+      : label?.index ?? (listMark.test(separator) ? index - 1 : null);
     if (boundary !== null) {
       const left = raw.slice(0, boundary);
       const first = parseVideoUrl(left);
       if (!first) continue;
+      const complete = isDirectVideoAddress(first) && (!/[?#]/u.test(left) ||
+        hasCompleteFinalVideoParameter(first) || hasFinalYouTubeShareToken(first));
+      if (label?.needsCompleteAddress && label.index === boundary && !complete) continue;
       // A nested address without a query of its own can be followed by the first URI's field.
       if (wrapped && /[?&#][^?&#=]+=[^?&#]*$/u.test(left) &&
           !hasCompleteFinalVideoParameter(first) && !hasFinalYouTubeShareToken(first) &&
           /^[^?#&]*&[^?&#=]+=/u.test(raw.slice(index))) continue;
       return true;
     }
+    if (!explicitAddress && !wrapped && !/[=/#?,;:]/u.test(separator)) return true;
     if (explicitAddress || (separator !== ';' && separator !== ',')) continue;
     const beforeRaw = raw.slice(0, index - 1);
     if (/[?&#=]$/u.test(beforeRaw)) continue;
@@ -264,8 +287,8 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const addressEnd = wrapped ?? bareEnd(text, start, end, scanEnd, mode);
   if (addressEnd === null) return null;
   const exact = start === 0 && end === text.length && end === scanEnd;
-  const explicitAddress = mode === 'explicit' && (exact || (wrapped !== null && closers[0] === '>'));
   const wholeUrl = exact && mode === 'explicit' ? parseVideoUrl(text) : null;
+  const explicitAddress = wholeUrl !== null || (mode === 'explicit' && wrapped !== null && closers[0] === '>');
   const chosenEnd = wholeUrl ? end : addressEnd;
   const suffix = text.slice(chosenEnd);
   if (chosenEnd - start > MAX_VIDEO_URL_LENGTH || addressScheme.test(suffix) || hasSeparateOpaqueAddress(suffix)) return null;
@@ -273,8 +296,5 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (independentAddress(originalUrl, wrapped !== null, explicitAddress)) return null;
   const url = wholeUrl ?? parseVideoUrl(originalUrl);
   if (!url) return null;
-  // Without an outer boundary, an attached protocol needs visible URI syntax.
-  if (!wholeUrl && wrapped === null && Array.from(originalUrl.matchAll(/https?:\/\//gi)).some(({ index }) =>
-    index !== 0 && !/[=/#?,;:]/u.test(originalUrl[index - 1] ?? ''))) return null;
   return { originalUrl, url };
 }
