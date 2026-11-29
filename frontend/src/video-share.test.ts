@@ -67,9 +67,12 @@ describe('单网址视频分享', () => {
     `视频 <${youtube}>，邮箱：mailto:?subject=Video`,
     `${youtube} 邮箱：mailto:?subject=Video`,
     `${youtube} 本地视频：blob:null/7af23baf-02e8-46a0-b7f7-b098a0ce0bc1`,
+    `视频 <${youtube}>，联系mailto:desk@example.com`,
+    `视频 <${youtube}>，本地视频blob:null/7af23baf-02e8-46a0-b7f7-b098a0ce0bc1`,
     '分享（主视频：https://youtu.be/M7lc1UVf-VE?t=75；另一个链接https://example.com/clip）',
     `分享（主视频：${youtube}；另一个链接${other}）`,
     `分享（主视频：${youtube.split('?')[0]}；另一个链接${other}）`,
+    '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接：【https://example.com/clip】&t=75）',
     `(${youtube.split('?')[0]}#t=75)/(${other})`,
     `(${youtube.split('?')[0]}#t=75)/(${other}?q=filter)&keep=one)`,
   ])('两个入口都拒绝明示的多个地址 %s', text => {
@@ -227,6 +230,28 @@ describe('单网址视频分享', () => {
       expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(raw);
     }
     expect(videoLinkContent(raw).startSeconds).toBe(75);
+  });
+
+  it('识别内嵌的 mailto 之后仍继续查找真正的第二地址', () => {
+    const primary = 'https://youtu.be/M7lc1UVf-VE?return=mailto:?subject=Video';
+    for (const text of [
+      `分享（主视频：${primary}；备用：https://example.com/clip）`,
+      `分享（主视频：${primary}；另一条链接https://example.com/clip）`,
+      `视频：${youtube}&return=(mailto:?subject=Video)；备用链接：https://example.com/clip`,
+    ]) {
+      expect(extractVideoShare(text)).toBeNull();
+      expect(extractVideoShare(text, 'explicit')).toBeNull();
+    }
+    for (const raw of [primary, youtube + '&return=(mailto:?subject=Video)']) {
+      expect(extractVideoShare(raw)?.originalUrl).toBe(raw);
+      expect(extractVideoShare(raw, 'explicit')?.originalUrl).toBe(raw);
+    }
+  });
+
+  it('ASCII 单词内的伪协议不计为第二条地址', () => {
+    const share = `视频 <${youtube}>，contactmailto:desk@example.com and inlineblob:null/7af23baf-02e8-46a0-b7f7-b098a0ce0bc1`;
+    expect(extractVideoShare(share)?.originalUrl).toBe(youtube);
+    expect(extractVideoShare(share, 'explicit')?.originalUrl).toBe(youtube);
   });
 
   it.each([
