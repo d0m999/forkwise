@@ -75,6 +75,11 @@ describe('单网址视频分享', () => {
     '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接：【https://example.com/clip】&t=75）',
     '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接【https://example.com/clip】&t=75）',
     '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接：https://example.com/clip&t=75）',
+    '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接https://example.com/clip&t=75）',
+    '视频：https://youtu.be/M7lc1UVf-VE?t=75；备用链接=https://example.com/clip',
+    `分享（主视频：${youtube}&return=data:text/plain,url:https://example.com/clip;备用链接：【${other}】）`,
+    `分享（主视频：${youtube}&return=file:/notes;备用链接：${other}）`,
+    `分享（主视频：${youtube}&return=data:text/plain,url:https://example.com/clip,备用链接：【${other}】）`,
     `(${youtube.split('?')[0]}#t=75)/(${other})`,
     `(${youtube.split('?')[0]}#t=75)/(${other}?q=filter)&keep=one)`,
   ])('两个入口都拒绝明示的多个地址 %s', text => {
@@ -252,6 +257,7 @@ describe('单网址视频分享', () => {
 
   it.each([
     'data:text/plain,url:https://example.com/clip',
+    'data:text/plain,原文：https://example.com/clip',
     'file:///research/source:https://example.com/clip',
     'urn:example:source,link:https://example.com/clip',
   ])('保留字段值内的不透明地址及其同一值中的协议 %s', field => {
@@ -304,6 +310,19 @@ describe('单网址视频分享', () => {
     expect(extractVideoShare(share, 'explicit')?.originalUrl).toBe(shareToken);
     const unrelated = bili + '&si=abc。';
     expect(extractVideoShare(unrelated + ' 点击查看详情')?.originalUrl).toBe(unrelated);
+  });
+
+  it.each([
+    ['https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku', '打开YouTube观看'],
+    [bili.replace('start_progress=75000', 't=75') + '&vd_source=0123456789abcdef0123456789abcdef', '打开 哔哩哔哩 观看'],
+  ])('明确分享提示与有效的末尾跟踪参数分开 %s', (raw, prompt) => {
+    const pasted = `${raw}，${prompt}`;
+    expect(extractVideoShare(pasted)?.originalUrl).toBe(raw);
+    expect(extractVideoShare(`视频：${pasted}`, 'explicit')?.originalUrl).toBe(raw);
+    const urlWithLiteralSuffix = raw + '，打开观看';
+    expect(extractVideoShare(urlWithLiteralSuffix, 'explicit')?.originalUrl).toBe(urlWithLiteralSuffix);
+    const unknown = raw.replace(/[&](si|vd_source)=/u, '&q=');
+    expect(extractVideoShare(unknown + '，打开观看')?.originalUrl).toBe(unknown + '，打开观看');
   });
 
   it.each([

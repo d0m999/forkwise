@@ -71,6 +71,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   const mailReturn = youtube + '&return=(mailto:?subject=Video)';
   const dataReturn = youtube + '&return=data:text/plain,url:https://example.com/clip';
   const shareToken = 'https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku';
+  const biliShareToken = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=75&vd_source=0123456789abcdef0123456789abcdef';
   const samples = [
     [youtube + '。', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     ['视频见 https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&t=1m15s.',
@@ -99,6 +100,8 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [mailReturn, mailReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [dataReturn, dataReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${shareToken}，打开 YouTube 观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`${shareToken}，打开YouTube观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`视频：${biliShareToken}，打开 哔哩哔哩 观看`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [av, av, '哔哩哔哩', 'av' + longId, 76, 4],
     [`复制打开抖音，看看这条视频「${douyin}」！`, douyin, '抖音', longId, 75, null],
     [share, bv, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
@@ -142,6 +145,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
 
 test('多地址及待识别链接保留原文，显式输入接受单分享并拒绝双地址', async ({ page, workspace }, info) => {
   const textPaste = await makeTextPaste(page, info.project.use.headless === false);
+  const alternateWithoutMarker = '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接https://example.com/clip&t=75）';
   const notes = [
     `  主视频：${youtube}&si=abc；备用：${other}?q=filter）&t=30\n仍待研究  `,
     `(${youtube})。(${other}?q=filter)&t=30 )`,
@@ -156,11 +160,15 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     `视频 <${youtube}>，邮箱：mailto:?subject=Video`,
     `视频 <${youtube}>，联系mailto:desk@example.com`,
     `视频：${youtube}&return=(mailto:?subject=Video)；备用链接：https://example.com/clip`,
+    `分享（主视频：${youtube}&return=data:text/plain,url:https://example.com/clip;备用链接：【${other}】）`,
+    `分享（主视频：${youtube}&return=file:/notes;备用链接：${other}）`,
     `分享（主视频：${youtube}；ftp://example.com/notes.pdf）`,
     `分享（主视频：${av}&vd_source=abc；另一个链接${other}）`,
     '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接：【https://example.com/clip】&t=75）',
     '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接【https://example.com/clip】&t=75）',
     '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接：https://example.com/clip&t=75）',
+    alternateWithoutMarker,
+    `视频：${youtube}；备用链接=https://example.com/clip`,
     '分享（主视频：https://youtu.be/M7lc1UVf-VE?t=75；另一个链接https://example.com/clip）',
     'microsoft-edge:' + youtube,
     `https://youtu.be/M7lc1UVf-VE?t=%37%35;${other}`,
@@ -184,10 +192,12 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
   const dialog = page.getByRole('dialog', { name: '添加视频链接' });
   const input = dialog.getByLabel('视频链接');
   const submit = dialog.getByRole('button', { name: '添加', exact: true });
-  await input.fill(notes[0]!);
-  await submit.click();
-  await expect(dialog.getByRole('alert')).toBeVisible();
-  await expect(videoNodes(page)).toHaveCount(0);
+  for (const note of [notes[0]!, alternateWithoutMarker]) {
+    await input.fill(note);
+    await submit.click();
+    await expect(dialog.getByRole('alert')).toBeVisible();
+    await expect(videoNodes(page)).toHaveCount(0);
+  }
   const unknown = 'https://example.com/watch?q=source%23tag&return=https://example.net/callback';
   await input.fill(`查看这条分享「${unknown}」`);
   await submit.click();

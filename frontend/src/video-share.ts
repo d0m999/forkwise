@@ -1,5 +1,6 @@
 import {
-  hasCompleteFinalVideoParameter, hasFinalYouTubeShareToken, isDirectVideoAddress, MAX_VIDEO_URL_LENGTH, parseVideoUrl,
+  hasCompleteFinalVideoParameter, hasFinalBilibiliShareToken, hasFinalYouTubeShareToken, isDirectVideoAddress,
+  MAX_VIDEO_URL_LENGTH, parseVideoUrl,
 } from '../../backend/src/mapping/video-link';
 import { closingCandidates, openingFor, scanWrappers, wrappers } from './video-share-delimiters';
 
@@ -20,14 +21,15 @@ const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？
 const sharePrompt = /^(?:(?:然后|再|请|快来|接着)[:：]?)?(?:点击|点此|打开|查看|观看|播放)/u;
 const promptMark = new RegExp(sentenceMark.source + '(?=' + sharePrompt.source.slice(1) + ')', 'u');
 
-type AddressLabel = { index: number; colon: boolean; wrapped: boolean };
+type AddressLabel = { index: number; marker: ':' | '=' | null; wrapped: boolean };
 function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: ReadonlyMap<number, number>): AddressLabel | null {
   let cursor = end - 1;
   while (cursor >= from && /\s/u.test(raw[cursor]!)) cursor--;
   const wrappedAddress = pairedOpeners.has(cursor);
   while (cursor >= from && (wrappers.has(raw[cursor]!) || /\s/u.test(raw[cursor]!))) cursor--;
-  const colon = raw[cursor] === ':' || raw[cursor] === '：';
-  if (colon) cursor--;
+  const terminal = raw[cursor];
+  const marker = terminal === ':' || terminal === '：' ? ':' : terminal === '=' ? '=' : null;
+  if (marker) cursor--;
   let hasLabel = false;
   const groups: string[] = [];
   for (; cursor >= from; cursor--) {
@@ -46,12 +48,12 @@ function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: 
       continue;
     }
     if (listSeparator.test(character) || wrappers.has(character)) {
-      if (colon) return hasLabel ? { index: cursor, colon, wrapped: wrappedAddress } : null;
+      if (marker) return hasLabel ? { index: cursor, marker, wrapped: wrappedAddress } : null;
       // The second address has its own matched wrapper in the same list.
       if (wrappedAddress && (listMark.test(character) || (hasLabel && /[,;]/u.test(character)))) {
-        return { index: cursor, colon, wrapped: true };
+        return { index: cursor, marker, wrapped: true };
       }
-      return hasLabel && listMark.test(character) ? { index: cursor, colon, wrapped: false } : null;
+      return hasLabel && listMark.test(character) ? { index: cursor, marker, wrapped: false } : null;
     }
     if (/[?&#=%:：\p{Cc}]/u.test(character)) return null;
     hasLabel ||= /\S/u.test(character);
@@ -144,12 +146,17 @@ function independentAddress(raw: string, wrapperClose: string | null, explicit: 
   const { owner, wrappedValue } = fieldOwnership(raw, closerByOpener);
   let previous = 0;
   let opaqueOwner = -1;
+  let dataSeparator = -1;
   for (const { index, 0: scheme } of raw.matchAll(candidateAddresses)) {
     const from = previous;
     previous = index + scheme.length;
     if (index === 0) continue;
-    if (owner[index] === index + 1 && startsOpaqueAddress.test(raw.slice(index))) opaqueOwner = index + 1;
-    if (owner[index] === opaqueOwner) continue;
+    if (owner[index] === index + 1 && startsOpaqueAddress.test(raw.slice(index))) {
+      opaqueOwner = index + 1;
+      dataSeparator = scheme.toLowerCase() === 'data:' ? raw.indexOf(',', previous) : -1;
+      continue;
+    }
+    const inOpaqueValue = owner[index] === opaqueOwner;
     const wrappedItem = !literal && wrappedListBridge.exec(raw.slice(from, index));
     const foundWrapper = wrappedItem ? from + wrappedItem.index : -1;
     const label = labeledBoundary(raw, from, index, closerByOpener);
@@ -158,21 +165,30 @@ function independentAddress(raw: string, wrapperClose: string | null, explicit: 
     const boundary = closedLeft ? foundWrapper
       : label?.index ?? (listMark.test(separator) ? index - 1 : null);
     if (boundary !== null) {
+      const boundaryMark = raw[boundary]!;
+      const listLabel = label?.index === boundary ? label : null;
+      // The comma before a data URI payload always belongs to the field.
+      const opaqueListItem = inOpaqueValue && !hardWrapper && !literal && boundary > dataSeparator &&
+        /[,;]/u.test(boundaryMark) && listLabel &&
+        (listLabel.wrapped || (listLabel.marker === ':' && /\p{Script=Han}/u.test(raw.slice(boundary + 1, index))));
+      if (inOpaqueValue && !closedLeft && !opaqueListItem) continue;
       const left = raw.slice(0, boundary);
       const first = parseVideoUrl(left);
       if (!first) continue;
+      if (opaqueListItem) return true;
       const complete = hasCompleteFinalVideoParameter(first) || hasFinalYouTubeShareToken(first);
       if (wrappedValue[index] && !closedLeft && !complete) continue;
-      if (literal && label?.index === boundary && !label.colon && !label.wrapped) continue;
-      const separateListItem = label?.index === boundary && listMark.test(raw[boundary]!) &&
-        (hardWrapper ? label.colon && label.wrapped : label.colon || label.wrapped);
+      if (listLabel?.marker === '=' && (literal || hardWrapper || !listMark.test(boundaryMark) || !complete)) continue;
+      if (literal && listLabel && !listLabel.marker && !listLabel.wrapped) continue;
+      const separateListItem = listLabel && listMark.test(boundaryMark) &&
+        (!hardWrapper || (listLabel.marker === ':' && listLabel.wrapped));
       // A nested address without a query of its own can be followed by the first URI's field.
       if (wrapperClose && !separateListItem && /[?&#][^?&#=]+=[^?&#]*$/u.test(left) &&
           !complete &&
           /^[^?#&]*&[^?&#=]+=/u.test(raw.slice(index))) continue;
       return true;
     }
-    if (wrappedValue[index] || (owner[index] && separator === '：')) continue;
+    if (inOpaqueValue || wrappedValue[index] || (owner[index] && separator === '：')) continue;
     if (!explicitAddress && !wrapperClose && !/[=/#?,;:]/u.test(separator)) return true;
     if (explicitAddress || (separator !== ';' && separator !== ',')) continue;
     const beforeRaw = raw.slice(0, index - 1);
@@ -206,13 +222,12 @@ function bareEnd(text: string, start: number, end: number, scanEnd: number, mode
     const before = parseVideoUrl(raw);
     if (!before) continue;
     const direct = isDirectVideoAddress(before);
-    const prompt = suffix || followingText;
-    const separatedPrompt = !suffix && end < text.length && sharePrompt.test(prompt);
+    const separatedPrompt = !suffix && end < text.length && sharePrompt.test(followingText);
     if (!/[?#]/u.test(raw) && (direct || separatedPrompt || attachedPrompt)) return start + index;
     if (!direct) continue;
     if (hasCompleteFinalVideoParameter(before)) return start + index;
-    const followingInstruction = attachedPrompt && (end < text.length || /^(?:然后|再|请|快来|接着)/u.test(prompt));
-    if ((separatedPrompt || followingInstruction) && hasFinalYouTubeShareToken(before)) return start + index;
+    if ((separatedPrompt || attachedPrompt) &&
+        (hasFinalYouTubeShareToken(before) || hasFinalBilibiliShareToken(before))) return start + index;
     // A section label can contain the same punctuation as an attached share prompt.
     if (mode === 'clipboard' && before.hash && (separatedPrompt || (start > 0 && attachedPrompt))) return null;
   }

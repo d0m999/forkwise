@@ -119,10 +119,18 @@ export function hasCompleteFinalVideoParameter(url: URL): boolean {
   return false;
 }
 
-export function hasFinalYouTubeShareToken({ hostname, hash, searchParams }: URL): boolean {
-  if (hash || !youtubeHosts.includes(hostname)) return false;
+function hasFinalQueryToken({ hash, searchParams }: URL, name: string, format: RegExp): boolean {
+  if (hash) return false;
   const field = Array.from(searchParams).at(-1);
-  return field?.[0] === 'si' && searchParams.getAll('si').length === 1 && /^[\w-]+$/u.test(field[1]);
+  return field?.[0] === name && searchParams.getAll(name).length === 1 && format.test(field[1]);
+}
+
+export function hasFinalYouTubeShareToken(url: URL): boolean {
+  return youtubeHosts.includes(url.hostname) && hasFinalQueryToken(url, 'si', /^[\w-]+$/u);
+}
+
+export function hasFinalBilibiliShareToken(url: URL): boolean {
+  return bilibiliHosts.includes(url.hostname) && hasFinalQueryToken(url, 'vd_source', /^[\da-f]{32}$/iu);
 }
 
 export function videoLinkContent(originalUrl: string) {
