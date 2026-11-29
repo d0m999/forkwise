@@ -1,14 +1,13 @@
 import {
   hasCompleteFinalVideoParameter, hasFinalYouTubeShareToken, isDirectVideoAddress, MAX_VIDEO_URL_LENGTH, parseVideoUrl,
 } from '../../backend/src/mapping/video-link';
+import { closingCandidates, openingFor, scanWrappers, wrappers } from './video-share-delimiters';
 
-const wrappers = new Map([
-  ['(', ')'], ['[', ']'], ['（', '）'], ['［', '］'], ['【', '】'], ['<', '>'], ['「', '」'],
-  ['『', '』'], ['《', '》'], ['〈', '〉'], ['“', '”'], ['‘', '’'], ['"', '"'], ["'", "'"],
-]);
-const openingFor = new Map(Array.from(wrappers, ([open, close]) => [close, open]));
 const protocol = /https?:\/\//i;
-const addressScheme = /(^|[^a-z\d+.-])([a-z][a-z\d+.-]*:\/\/)/i;
+const hierarchicalScheme = /[a-z][a-z\d+.-]*:\/\//i;
+const addressScheme = new RegExp('(^|[^a-z\\d+.-])(' + hierarchicalScheme.source + ')', 'i');
+const opaqueAddress = /mailto:(?:[^\s<>@"\[\]:,;]+@[^\s<>"\[\],;]+|\?[^\s?&#=<>":]+=[^\s<>"\[\]]*)|blob:null\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}|urn:[\w-]+:[^\s<>"\[\]]+|data:[^\s,<>":]*,[^\s<>"]+|file:\/[^\s<>"]+/giu;
+const candidateAddresses = new RegExp('(?:^|[^a-z\\d+.-])(' + hierarchicalScheme.source + '|' + opaqueAddress.source + ')', 'giu');
 const listMark = /[，。！？；、]/u;
 const sentenceMark = /[,:;.!?，。！？；、：]/u;
 const queryTail = /^(?:[?&#=%]|[\w./-][\w./~!$'+,;:()\[\]-]*(?=[?&#=]))/u;
@@ -17,40 +16,10 @@ const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？
 const sharePrompt = /^(?:(?:然后|再|请|快来|接着)[:：]?)?(?:点击|点此|打开|查看|观看|播放)/u;
 const promptMark = new RegExp(sentenceMark.source + '(?=' + sharePrompt.source.slice(1) + ')', 'u');
 
-function scanWrappers(text: string, lookForOwners = false) {
-  const schemes = lookForOwners
-    ? new Set(Array.from(text.matchAll(/(?:^|[^a-z\d+.-])[a-z][a-z\d+.-]*:/gi), match => match.index + match[0].length - 1))
-    : undefined;
-  const scopes = [{ close: '', open: -1, owner: -1 }];
-  const paired = new Map<number, number>();
-  let boundary = -1;
-  for (let index = 0; index < text.length; index++) {
-    const character = text[index]!;
-    // Whitespace and hard delimiters end a raw URI without ending an open label.
-    if (schemes?.size && /[\s<>"]/u.test(character)) boundary = index;
-    const scope = scopes.at(-1)!;
-    if (schemes?.has(index)) scope.owner = index;
-    if (character === "'" && /[\p{Script=Latin}\d]/u.test(text[index - 1] ?? '') && scope.close !== "'") continue;
-    if (scope.close === character) {
-      scopes.pop();
-      paired.set(index, scope.open);
-    } else {
-      const close = wrappers.get(character);
-      if (close) scopes.push({ close, open: index, owner: -1 });
-    }
-  }
-  return {
-    closers: scopes.slice(1).reverse().map(scope => scope.close),
-    paired,
-    addressOwned: scopes.some(scope => scope.owner > boundary),
-  };
-}
-
 function hasSeparateOpaqueAddress(text: string) {
-  const opaqueAddress = /mailto:(?:[^\s<>@"\[\]:,;]+@[^\s<>"\[\],;]+|\?[^\s?&#=<>":]+=[^\s<>"\[\]]*)|blob:null\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}|urn:[\w-]+:[^\s<>"\[\]]+|data:[^\s,<>":]*,[^\s<>"]+|file:\/[^\s<>"]+/giu;
   for (const { index } of text.matchAll(opaqueAddress)) {
     const previous = text[index - 1];
-    if (!previous || /[\s,;，；。]/u.test(previous) || wrappers.has(previous)) return true;
+    if (!previous || /[\s,:;，：；。]/u.test(previous) || wrappers.has(previous)) return true;
   }
   return false;
 }
@@ -80,12 +49,12 @@ function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: 
       continue;
     }
     if (listSeparator.test(character) || wrappers.has(character)) {
-      if (colon) return hasLabel ? { index: cursor, needsCompleteAddress: false } : null;
+      if (colon) return hasLabel ? { index: cursor, descriptionOnly: false } : null;
       // The second address has its own matched wrapper in the same list.
       if (wrappedAddress && (listMark.test(character) || (hasLabel && /[,;]/u.test(character)))) {
-        return { index: cursor, needsCompleteAddress: false };
+        return { index: cursor, descriptionOnly: false };
       }
-      return hasLabel && listMark.test(character) ? { index: cursor, needsCompleteAddress: true } : null;
+      return hasLabel && listMark.test(character) ? { index: cursor, descriptionOnly: true } : null;
     }
     if (/[?&#=%:：\p{Cc}]/u.test(character)) return null;
     hasLabel ||= /\S/u.test(character);
@@ -123,48 +92,6 @@ function continuesWrappedAddress(tail: string, close: string, paired: boolean, a
   return false;
 }
 
-function closingCandidates(text: string, start: number, end: number, scanEnd: number, closers: string[]) {
-  const positions: number[] = [];
-  const pairedClosers = new Set<number>();
-  const close = closers[0];
-  const open = openingFor.get(close!);
-  let depth = 0;
-  for (let index = start; index < text.length; index++) {
-    const character = text[index]!;
-    if (!/\s/u.test(character)) positions.push(index);
-    if (index > scanEnd || open === close) continue;
-    if (character === open) depth++;
-    if (character === close && depth > 0) {
-      depth--;
-      pairedClosers.add(index);
-    }
-  }
-
-  // The prefix table finds overlapping closing stacks without rescanning long runs.
-  const prefix = new Uint32Array(closers.length);
-  for (let index = 1, length = 0; index < closers.length; index++) {
-    while (length > 0 && closers[index] !== closers[length]) length = prefix[length - 1]!;
-    if (closers[index] === closers[length]) length++;
-    prefix[index] = length;
-  }
-  const endings: { index: number; after: number; paired: boolean }[] = [];
-  for (let offset = 0, length = 0; offset < positions.length; offset++) {
-    const position = positions[offset]!;
-    const character = text[position];
-    while (length > 0 && character !== closers[length]) length = prefix[length - 1]!;
-    if (character === closers[length]) length++;
-    if (length !== closers.length) continue;
-    const first = offset + 1 - length;
-    const rawIndex = positions[first]!;
-    const previous = positions[first - 1] ?? 0;
-    const index = rawIndex > end && previous < end ? end : rawIndex;
-    if (index > scanEnd) break;
-    endings.push({ index, after: position + 1, paired: pairedClosers.has(rawIndex) });
-    length = prefix[length - 1]!;
-  }
-  return endings;
-}
-
 function wrappedEnd(text: string, start: number, end: number, scanEnd: number, closers: string[]) {
   const close = closers[0];
   if (!close) return null;
@@ -180,50 +107,67 @@ function wrappedEnd(text: string, start: number, end: number, scanEnd: number, c
   return null;
 }
 
-function independentAddress(raw: string, wrapped: boolean, explicitAddress: boolean) {
-  const { paired } = scanWrappers(raw);
-  const closerByOpener = new Map(Array.from(paired, ([close, open]) => [open, close]));
-  const fields: { open: number; close: number }[] = [];
+function fieldOwnership(raw: string, closerByOpener: ReadonlyMap<number, number>) {
+  const owners: ('value' | 'wrapper' | undefined)[] = [];
   let fieldStart = -1;
+  let inValue = false;
+  let close = -1;
   for (let index = raw.search(/[?#]/u); index >= 0 && index < raw.length; index++) {
-    if (/[?&#]/u.test(raw[index]!)) fieldStart = index + 1;
-    else if (raw[index] === '=' && fieldStart >= 0) {
-      const open = index + 1;
-      const close = closerByOpener.get(open);
-      if (index > fieldStart && close !== undefined) {
-        fields.push({ open, close });
-        index = close;
-      }
+    if (index <= close) {
+      owners[index] = 'wrapper';
+      continue;
+    }
+    const character = raw[index]!;
+    if (/[?&#]/u.test(character)) {
+      fieldStart = index + 1;
+      inValue = false;
+    } else if (listMark.test(character)) {
+      inValue = false;
+    } else if (character === '=' && fieldStart >= 0) {
+      inValue = index > fieldStart;
       fieldStart = -1;
     }
+    if (inValue) {
+      close = closerByOpener.get(index) ?? -1;
+      owners[index] = close >= index ? 'wrapper' : 'value';
+    }
   }
+  return owners;
+}
+
+function independentAddress(raw: string, wrapped: boolean, explicitAddress: boolean, literal: boolean) {
+  const { paired } = scanWrappers(raw);
+  const closerByOpener = new Map(Array.from(paired, ([close, open]) => [open, close]));
+  const owners = fieldOwnership(raw, closerByOpener);
   let previous = 0;
-  let field = 0;
-  for (const { index, 0: scheme } of raw.matchAll(/https?:\/\//gi)) {
+  for (const match of raw.matchAll(candidateAddresses)) {
+    const address = match[1]!;
+    const index = match.index + match[0].length - address.length;
     const from = previous;
-    previous = index + scheme.length;
+    previous = index + (address.match(hierarchicalScheme)?.index === 0
+      ? address.length : address.indexOf(':') + 1);
     if (index === 0) continue;
-    while (fields[field] && index > fields[field]!.close) field++;
-    if (fields[field] && index > fields[field]!.open) continue;
-    const wrappedItem = wrapped && wrappedListBridge.exec(raw.slice(from, index));
+    const wrappedItem = !literal && wrappedListBridge.exec(raw.slice(from, index));
     const foundWrapper = wrappedItem ? from + wrappedItem.index : -1;
     const label = labeledBoundary(raw, from, index, closerByOpener);
     const separator = raw[index - 1]!;
-    const boundary = foundWrapper >= 0 && !paired.has(foundWrapper) ? foundWrapper
+    const closedLeft = foundWrapper >= 0 && !paired.has(foundWrapper);
+    const boundary = closedLeft ? foundWrapper
       : label?.index ?? (listMark.test(separator) ? index - 1 : null);
     if (boundary !== null) {
       const left = raw.slice(0, boundary);
       const first = parseVideoUrl(left);
       if (!first) continue;
-      const complete = isDirectVideoAddress(first) && (!/[?#]/u.test(left) ||
-        hasCompleteFinalVideoParameter(first) || hasFinalYouTubeShareToken(first));
-      if (label?.needsCompleteAddress && label.index === boundary && !complete) continue;
+      const complete = hasCompleteFinalVideoParameter(first) || hasFinalYouTubeShareToken(first);
+      if (owners[index] === 'wrapper' && !closedLeft && !complete) continue;
+      if (literal && label?.descriptionOnly && label.index === boundary) continue;
       // A nested address without a query of its own can be followed by the first URI's field.
       if (wrapped && /[?&#][^?&#=]+=[^?&#]*$/u.test(left) &&
-          !hasCompleteFinalVideoParameter(first) && !hasFinalYouTubeShareToken(first) &&
+          !complete &&
           /^[^?#&]*&[^?&#=]+=/u.test(raw.slice(index))) continue;
       return true;
     }
+    if (owners[index] === 'wrapper' || (owners[index] === 'value' && separator === '：')) continue;
     if (!explicitAddress && !wrapped && !/[=/#?,;:]/u.test(separator)) return true;
     if (explicitAddress || (separator !== ';' && separator !== ',')) continue;
     const beforeRaw = raw.slice(0, index - 1);
@@ -293,7 +237,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const suffix = text.slice(chosenEnd);
   if (chosenEnd - start > MAX_VIDEO_URL_LENGTH || addressScheme.test(suffix) || hasSeparateOpaqueAddress(suffix)) return null;
   const originalUrl = text.slice(start, chosenEnd);
-  if (independentAddress(originalUrl, wrapped !== null, explicitAddress)) return null;
+  if (independentAddress(originalUrl, wrapped !== null, explicitAddress, wholeUrl !== null)) return null;
   const url = wholeUrl ?? parseVideoUrl(originalUrl);
   if (!url) return null;
   return { originalUrl, url };

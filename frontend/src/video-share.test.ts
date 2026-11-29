@@ -64,6 +64,9 @@ describe('单网址视频分享', () => {
     `blob:null/7af23baf-02e8-46a0-b7f7-b098a0ce0bc1 ${youtube}`,
     `${youtube} mailto:?subject=Video`,
     `mailto:?subject=Video ${youtube}`,
+    `视频 <${youtube}>，邮箱：mailto:?subject=Video`,
+    `${youtube} 邮箱：mailto:?subject=Video`,
+    `${youtube} 本地视频：blob:null/7af23baf-02e8-46a0-b7f7-b098a0ce0bc1`,
     '分享（主视频：https://youtu.be/M7lc1UVf-VE?t=75；另一个链接https://example.com/clip）',
     `分享（主视频：${youtube}；另一个链接${other}）`,
     `分享（主视频：${youtube.split('?')[0]}；另一个链接${other}）`,
@@ -210,6 +213,45 @@ describe('单网址视频分享', () => {
       expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(raw);
     }
     expect(videoLinkContent(raw).startSeconds).toBe(75);
+  });
+
+  it.each([
+    'return=预览：https://example.com/clip&t=75',
+    'return=预览：https://example.com/clip?q=123&t=75',
+    'return=preview(origin:https://example.com/clip?token=abc)&t=75',
+    'return=ftp://example.com/notes.pdf&t=75',
+  ])('普通粘贴和显式输入都保留由字段拥有的地址 %s', query => {
+    const raw = 'https://youtu.be/M7lc1UVf-VE?' + query;
+    for (const text of [raw, `分享 <${raw}>`]) {
+      expect(extractVideoShare(text)?.originalUrl).toBe(raw);
+      expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(raw);
+    }
+    expect(videoLinkContent(raw).startSeconds).toBe(75);
+  });
+
+  it.each([
+    bili + '&share_source=copy_web',
+    bili + '&vd_source=abc',
+    youtube + '&feature=shared',
+    `https://www.douyin.com/video/${longId}?from=web`,
+  ])('带未解释尾字段的两条明示分享仍保全文 %s', raw => {
+    const address = raw + '；另一个链接' + other;
+    const share = `分享（主视频：${address}）`;
+    expect(extractVideoShare(address)).toBeNull();
+    expect(extractVideoShare(share)).toBeNull();
+    expect(extractVideoShare(share, 'explicit')).toBeNull();
+    expect(extractVideoShare(address, 'explicit')?.originalUrl).toBe(address);
+  });
+
+  it.each([
+    'ftp://example.com/notes.pdf',
+    'file:///Users/research/notes.pdf',
+    'blob:null/7af23baf-02e8-46a0-b7f7-b098a0ce0bc1',
+    'mailto:?subject=Video',
+  ])('同级分隔后独立的 %s 也计为第二条地址', otherAddress => {
+    const share = `分享（主视频：${youtube}；${otherAddress}）`;
+    expect(extractVideoShare(share)).toBeNull();
+    expect(extractVideoShare(share, 'explicit')).toBeNull();
   });
 
   it('仅在 YouTube 的已知 si 字段和明确提示前识别句尾', () => {
