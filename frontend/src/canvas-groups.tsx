@@ -67,7 +67,7 @@ export function CanvasGroups({ state, selection, positions, geometry, blocked, c
       {groupId && <button disabled={blocked} onClick={() => remove(groupId)}>删除组合</button>}
       {geometry.rotatable && <><button disabled={blocked || geometry.blocked} onClick={() => void geometry.rotate('left')}>组合左转90°</button>
         <button disabled={blocked || geometry.blocked} onClick={() => void geometry.rotate('right')}>组合右转90°</button></>}
-      {selection.targets.some(t => t.kind === 'group') && !geometry.scalable && <span>含笔迹，暂仅支持整体移动</span>}
+      {selection.targets.some(t => t.kind === 'group') && !geometry.scalable && <span>{includesVideo ? '选区含视频，可整体移动' : '含笔迹，暂仅支持整体移动'}</span>}
       {layer && <LayerMenu {...layer} placePopup={placePopup} />}
     </div>, portal)}
     </>}

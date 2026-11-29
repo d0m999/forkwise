@@ -92,7 +92,7 @@ export function CanvasVideoNode({ data, selected }: NodeProps<Node<VideoData>>) 
         <small>标题和封面暂未获取</small>
       </span>
     </button>
-    {showTools && data.value.item.pose.height > VIDEO_TITLE_HEIGHT && Object.entries(videoCorners).map(([corner, label]) =>
+    {showTools && Object.entries(videoCorners).map(([corner, label]) =>
       <button type="button" key={corner} className="video-resize image-resize nodrag nopan"
         aria-label={'调整视频尺寸：' + label} aria-disabled={data.blocked}
         onPointerDown={event => { if (!data.blocked) data.resize.start(event, data.value, corner as keyof typeof videoCorners); }}

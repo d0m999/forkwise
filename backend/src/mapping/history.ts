@@ -6,6 +6,7 @@ import { restoreConnector } from './connector.js';
 import { restoreImage } from './image.js';
 import { restoreText } from './text.js';
 import { restoreVideo } from './video.js';
+import { hasVideoBatchHistory, VideoHistoryBatch } from './video-contracts.js';
 import { restoreShape } from './shape.js';
 import { restoreStroke } from './stroke.js';
 import { imageTask } from './media-blocks.js';
@@ -382,6 +383,8 @@ export function travelHistory(
   requireThat(!actionId || from.at(-1)?.id === actionId, 'HISTORY_TARGET_CHANGED', '历史目标已变化，不能撤销其他操作', 409);
   const action = from.pop();
   requireThat(action, 'HISTORY_EMPTY', '没有可撤销或重做的操作', 409);
+  if (hasVideoBatchHistory(action)) requireThat(VideoHistoryBatch.safeParse(action).success,
+    'HISTORY_CORRUPT', '视频历史记录无法恢复', 409);
   // 对象恢复与剪切资格同事务：任一步失败都整体回滚，不留“对象已恢复但资格未更新”。
   if (action.cut) travelCutState(db, project.id, action.cut.cutId, action.label, type);
   const restored = restoreHistoryAction(db, project, action, type);

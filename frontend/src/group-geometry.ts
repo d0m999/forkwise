@@ -57,7 +57,7 @@ export function useGroupGeometry(options: Options) {
       else if (v.kind === 'text') items[v.item.id] = { kind: 'text', text: v.versionId, pose: v.item.versionId };
       else if (v.kind === 'shape') items[v.item.id] = { kind: 'shape', pose: v.item.versionId };
       else if (v.kind === 'image') items[v.item.id] = { kind: 'image', image: v.versionId, pose: v.item.versionId };
-      else throw new Error('含笔迹的选择暂不支持整体缩放或旋转');
+      else throw new Error('含笔迹或视频的选择暂不支持整体缩放或旋转');
     }
     const groupIds = selection.targets.flatMap(t => t.kind === 'group' ? [t.id] : []);
     return { own, snapshot, targets, expected: { items,

@@ -37,7 +37,7 @@ export function useCanvasTexts(
       if (stateRef.current?.project.id === value.project.id) publish(value);
     },
     async (command, preparation, intent) => {
-      if (command.type === "canvas.move" || command.type === 'canvas.move-selection') {
+      if (command.type === "canvas.move" || command.type === 'canvas.move-selection' || command.type === 'video.resize') {
         await mixedConflict.open(command, intent);
         return true;
       }
@@ -130,7 +130,7 @@ export function useCanvasTexts(
   const moveSpatial = useRef<ReturnType<typeof captureSpatial> | null>(null);
   function enqueueGeometry(prepare: () => Promise<Command>, done: () => void, intent: CanvasMoveIntent, discard: () => void) {
     operations.enqueue(async () => {
-      if (mixedConflict.hasPending()) throw new Error("请先处理混合移动冲突");
+      if (mixedConflict.hasPending()) throw new Error("请先处理画布布局冲突");
       if (!(await before()) || !(await save.flush(true)))
         throw new Error("请先确认文字或正文保存");
       return prepare();

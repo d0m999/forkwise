@@ -1183,6 +1183,9 @@ export class Mapping {
             .prepare('UPDATE mapping_projects SET revision=? WHERE id=?')
             .run(revision, project.id);
         }
+        // A shared canvas operation can change a video even when its selection only names other objects.
+        // Reject the actual write set before publishing any receipts or history; the transaction rolls it all back.
+        if (videoChanges?.length) this.access.human(actor);
         const createdItems = [
           ...(after && 'body' in after && !before ? [after] : []),
           ...[textChange, shapeChange, imageChange, strokeChange].flatMap(v => v?.after && !v.before ? [v.after] : []),

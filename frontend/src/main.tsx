@@ -10,7 +10,7 @@ import type { CopyRef } from "./canvas-snapshot";
 import { nextPaste, pasteTranslation, type PasteSequence } from "./canvas-snapshot-geometry";
 import { SnapshotMenu } from "./snapshot-menu";
 import { AddVideoLink, CanvasVideoNode, videoNodes } from "./canvas-video";
-import { useVideoResize } from "./video-resize";
+import { useVideoResize, VIDEO_DEFAULT_SIZE } from "./video-resize";
 import { CanvasToolButton } from "./canvas-tool-button";
 import { ExportMenu } from "./export-menu";
 import { ImportPackage, importDialogOpen } from "./import-package";
@@ -133,7 +133,7 @@ const brandMark = new URL('../../assets/brand/forkwise-basic-kit/01-logos/logo-m
 
 // 结构类命令的读已过期失败靠一次刷新收敛：命令集与错误码集中在这里，新增错误码不必改条件里的长行。
 const ATTACHMENT_READ_FAILED = "附件已保存，列表读取失败";
-const STALE_READ_COMMANDS = new Set(['attachment.attach', 'attachment.detach', 'connector.reconnect', 'connector.path', 'connector.move', 'connector.delete', 'connector.style', 'connector.reverse', 'connector.label', 'video.resize', 'canvas.layer', 'canvas.duplicate', 'canvas.paste', 'canvas.cut', 'canvas.paste-cut']);
+const STALE_READ_COMMANDS = new Set(['attachment.attach', 'attachment.detach', 'connector.reconnect', 'connector.path', 'connector.move', 'connector.delete', 'connector.style', 'connector.reverse', 'connector.label', 'canvas.layer', 'canvas.duplicate', 'canvas.paste', 'canvas.cut', 'canvas.paste-cut']);
 const STALE_READ_CODES = new Set(['VERSION_CONFLICT', 'NOT_FOUND', 'ID_CONFLICT', 'CUT_STATE_CONFLICT', 'CUT_NOT_FOUND', 'CUT_RESTORE_MISSING', 'CUT_OUTER_CHANGED', 'CUT_OUTER_UNKNOWN']);
 // 一次提交的附加回调集中在具名选项里，避免位置参数与 undefined 占位。
 // persist 必须在真正发送前落盘最终命令；重试同一请求时沿用同一份 options，否则成功回执不会清理恢复记录。
@@ -2687,7 +2687,7 @@ function Workspace() {
     const center = flow.screenToFlowPosition({ x: box.left + box.width / 2, y: (box.top + bottom) / 2 }, { snapToGrid: false });
     const edge = flow.screenToFlowPosition({ x: box.right - 8, y: bottom }, { snapToGrid: false });
     const top = flow.screenToFlowPosition({ x: box.left, y: box.top + 8 }, { snapToGrid: false }).y;
-    const width = 272, height = 172, stepX = 28, stepY = 44;
+    const { width, height } = VIDEO_DEFAULT_SIZE, stepX = 28, stepY = 44;
     let x = center.x - width / 2, y = Math.max(top, center.y - height / 2);
     const occupied = new Set(current.videos?.map(({ item }) => `${item.pose.x}:${item.pose.y}`));
     // 用完屏幕内的偏移时，新的独立对象叠放在最后一个可见位置。
@@ -3279,10 +3279,17 @@ function Workspace() {
     if (!(await shapeMove.flush())) throw new Error("请先确认形状布局保存，整组移动意图仍保留");
     return prepare();
   }, done, intent, discard), previewPoseAcks);
-  const videoResize = useVideoResize(state?.project.id, () => flow.getZoom(), (projectId, video, resized) => action({
-    type: 'video.resize', commandId: crypto.randomUUID(), projectId, expected: video.item.versionId,
-    payload: { id: video.id, pose: resized },
-  }));
+  const videoResize = useVideoResize(state?.project.id, () => flow.getZoom(), (projectId, video, resized) =>
+    new Promise<void>(settle => {
+      const command: Extract<Command, { type: 'video.resize' }> = {
+        type: 'video.resize', commandId: crypto.randomUUID(), projectId, expected: video.item.versionId,
+        payload: { id: video.id, pose: resized },
+      };
+      texts.enqueueGeometry(async () => command, settle, { targets: [{
+        kind: 'video', id: video.id, itemId: video.item.id, poseVersionId: video.item.versionId,
+        pose: video.item.pose, x: resized.x, y: resized.y,
+      }] }, settle);
+    }));
   const frameMove = useFrameMove({ state, blocked: busy || historyBlocked || composition.current || !!pendingAction.current,
     point: client => flow.screenToFlowPosition(client, { snapToGrid: false }),
     execute: async (command, done, snapshot) => {
@@ -3880,7 +3887,7 @@ function Workspace() {
     layer: layerProps,
     resize: videoResize,
     blocked: busy || historyBlocked || composition.current || !!pendingAction.current || panTool || !!strokeDraw.mode ||
-      placing || !!shapePreset || texts.placing || frameTool || !!shapeText.session || !!connectorLabel.session,
+      placing || !!shapePreset || texts.placing || frameTool || !!shapeText.session || !!connectorLabel.session || texts.geometryBlocked,
   });
   const showEmptyCanvas = state && !spatialItems(state).length && !state.videos?.length && !state.frames?.length &&
     !state.groups?.length && !state.connectors?.length && !textNodes.length;
@@ -4907,7 +4914,7 @@ function Workspace() {
           <button key={record.key} onClick={() => void recoverShapeText(record.key)}>恢复形状文字草稿</button>)}
         {state && shapeTextRecoveryError && <span role="alert">{shapeTextRecoveryError}</span>}
         {shapeMove.error && <><span role="alert">{shapeMove.error}</span><button disabled={shapeMove.working || !!shapeMove.conflict} onClick={() => void shapeMove.retry()}>{shapeMove.transforming ? "重试保存形状尺寸" : "重试保存形状位置"}</button></>}
-        {texts.mixedRecoveries.map(record => <button key={record.key} onClick={() => texts.recoverMixedMove(record.key)}>恢复混合移动草稿</button>)}
+        {texts.mixedRecoveries.map(record => <button key={record.key} onClick={() => texts.recoverMixedMove(record.key)}>{record.value.command.type === 'video.resize' ? '恢复视频缩放' : '恢复混合移动草稿'}</button>)}
         {texts.conflictRecoveries.map(record => <button key={record.key} onClick={() => void recoverCanvasText(record.key, 'conflict')}>恢复独立文字草稿</button>)}
         {texts.createRecoveries.map(record => <button key={record.key} onClick={() => void recoverCanvasText(record.key, 'create')}>恢复独立文字草稿</button>)}
         {texts.formatRecoveries.map(record => <button key={record.key} onClick={() => void recoverCanvasText(record.key, 'format')}>恢复独立文字草稿</button>)}

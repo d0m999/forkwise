@@ -342,10 +342,19 @@ test('正式画布移动、四角缩放、叠放并复制连线视频，删除�
   const pathUnder = (id: string) => page.locator(`.canvas-connector[data-connector-id="${id}"] > path`);
   await button(page, '选择').click();
   const oldEnds = await connectorSvgEnds(pathUnder(line.id));
-  await drag(video.locator('.canvas-video-title'), -36, 18, 'canvas.move');
-  await expect.poll(() => connectorSvgEnds(pathUnder(line.id))).toEqual({
-    start: { x: oldEnds.start.x - 36, y: oldEnds.start.y + 18 }, end: oldEnds.end,
-  });
+  const beforeDrag = await stateOf();
+  const titleBox = (await video.locator('.canvas-video-title').boundingBox())!;
+  const dragStart = { x: titleBox.x + titleBox.width / 2, y: titleBox.y + titleBox.height / 2 };
+  const connectedMove = saved('canvas.move');
+  await page.mouse.move(dragStart.x, dragStart.y);
+  await page.mouse.down();
+  await page.mouse.move(dragStart.x - 36, dragStart.y + 18, { steps: 6 });
+  const draggedEnds = { start: { x: oldEnds.start.x - 36, y: oldEnds.start.y + 18 }, end: oldEnds.end };
+  await expect.poll(() => connectorSvgEnds(pathUnder(line.id))).toEqual(draggedEnds);
+  expect(await stateOf()).toEqual(beforeDrag);
+  await page.mouse.up();
+  await finish(connectedMove);
+  await expect.poll(() => connectorSvgEnds(pathUnder(line.id))).toEqual(draggedEnds);
   expect((await stateOf()).connectors).toEqual([line]);
 
   await videoButton(original.item.id).click({ position: { x: 30, y: 60 } });
@@ -363,7 +372,18 @@ test('正式画布移动、四角缩放、叠放并复制连线视频，删除�
   await travel('撤销');
   expect((await stateOf()).videos).toEqual([untouched]);
 
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const clipboardStorage = testInfo.project.use.headless === false ? 'page-memory' : 'chromium-memory';
+  if (clipboardStorage === 'page-memory') {
+    // The headed test uses the real ClipboardItem and production copy/paste paths,
+    // with a per-page store to keep the Mac system pasteboard outside the fixture.
+    await page.evaluate(() => {
+      let items: ClipboardItem[] = [];
+      Object.defineProperties(navigator.clipboard, {
+        read: { value: async () => items },
+        write: { value: async (next: ClipboardItem[]) => { items = next; } },
+      });
+    });
+  } else await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await videoButton(original.item.id).click({ position: { x: 30, y: 60 } });
   await cardNode.locator('article.thought-card').click({ position: { x: 35, y: 50 }, modifiers: ['Shift'] });
   await copyMenu('复制到剪贴板');
@@ -454,7 +474,98 @@ test('正式画布移动、四角缩放、叠放并复制连线视频，删除�
   await expect(video).toBeVisible();
   expect((await savedVideo(original.id)).item.pose).toEqual(untouched.item.pose);
   const build = await (await page.request.get(workspace.origin + '/api/workspace/backup')).json();
-  console.log(JSON.stringify({ candidateBuild: build.version, chrome: browser.version(), packageSha256, sourceId, importedId,
+  console.log(JSON.stringify({ candidateBuild: build.version, chrome: browser.version(), clipboardStorage, packageSha256, sourceId, importedId,
     placed: beforeImport.videos?.map(value => ({ id: value.id, itemId: value.item.id, pose: value.item.pose, order: value.item.createdOrder })),
     connectors: beforeImport.connectors, importedWrites: true, sourceUndoRedo: true }));
+});
+
+test('窄幅旧视频可拖动并拉大，对角、视频身份与重开后的尺寸保持', async ({ page, workspace }) => {
+  const { project: { id: projectId } } = await workspace.state();
+  for (const [index, height] of [32, 34].entries()) await workspace.execute(page, {
+    type: 'video.create', commandId: crypto.randomUUID(), projectId, expected: null,
+    payload: { id: `short-${height}`, url, pose: { x: 230 + index * 470, y: 270, width: 220, height } },
+  });
+  await page.reload();
+  const status = page.locator('.save-state').getByRole('status', { includeHidden: true });
+  await expect(status).toHaveText('已保存到本机');
+  const before = (await workspace.state()).videos!;
+  const responses = (type: string) => page.waitForResponse(response => response.url().endsWith('/api/mapping/execute') &&
+    response.request().postDataJSON()?.type === type);
+  async function drag(handle: Locator, dx: number, dy: number, type: string) {
+    const box = (await handle.boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    const result = responses(type);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 4 });
+    await page.mouse.up();
+    expect((await result).status()).toBe(200);
+    await expect(status).toHaveText('已保存到本机');
+  }
+  for (const [index, video] of before.entries()) {
+    const node = page.locator(`[data-id="${video.item.id}"]`);
+    const old = video.item.pose;
+    await node.getByRole('button', { name: '哔哩哔哩视频链接', exact: true }).click();
+    await drag(node.locator('.canvas-video-title'), 18, 15, 'canvas.move');
+    const fixed = { x: old.x + 18, y: old.y + 15 };
+    const fromTopLeft = index === 0;
+    const corner = node.getByRole('button', { name: fromTopLeft ? '调整视频尺寸：左上' : '调整视频尺寸：右下', exact: true });
+    await expect(corner).toBeVisible({ timeout: 2000 });
+    await drag(corner, fromTopLeft ? -48 : 48, fromTopLeft ? -68 : 68, 'video.resize');
+    const after = (await workspace.state()).videos![index]!;
+    expect(after).toMatchObject({ id: video.id, versionId: video.versionId, content: video.content, item: { id: video.item.id } });
+    expect(after.item.pose.height).toBeGreaterThan(34);
+    const { x, y, width, height } = after.item.pose;
+    expect(fromTopLeft ? x + width : x).toBeCloseTo(fixed.x + (fromTopLeft ? old.width : 0), 6);
+    expect(fromTopLeft ? y + height : y).toBeCloseTo(fixed.y + (fromTopLeft ? old.height : 0), 6);
+  }
+  const saved = (await workspace.state()).videos!;
+  await workspace.restart();
+  await workspace.open(page);
+  await expect(page.locator(videoNode)).toHaveCount(2);
+  expect((await workspace.state()).videos).toEqual(saved);
+});
+
+test('两个窗口编辑视频尺寸时保留未保存和已保存位姿，刷新后仍可处理', async ({ page, workspace }) => {
+  await addVideo(page, url);
+  const { project: { id: projectId }, videos: [video] = [] } = await workspace.state();
+  const initial = video!.item.pose;
+  const winner = { ...initial, x: initial.x + 15, width: 340, height: 206.5 };
+  const other = await page.context().newPage();
+  await workspace.open(other);
+  await page.bringToFront();
+  const node = page.locator(`[data-id="${video!.item.id}"]`);
+  await node.getByRole('button', { name: '哔哩哔哩视频链接', exact: true }).click();
+  const handle = node.getByRole('button', { name: '调整视频尺寸：右下', exact: true });
+  const box = (await handle.boundingBox())!;
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await workspace.execute(other, { type: 'video.resize', commandId: crypto.randomUUID(), projectId,
+    expected: video!.item.versionId, payload: { id: video!.id, pose: winner } });
+  const rejected = page.waitForResponse(response => response.url().endsWith('/api/mapping/execute') &&
+    response.request().postDataJSON()?.type === 'video.resize');
+  await page.mouse.move(x + 72, y + 36, { steps: 5 });
+  await page.mouse.up();
+  const response = await rejected;
+  expect(response.status()).toBe(409);
+  const attempted = response.request().postDataJSON().payload.pose;
+  const panel = page.getByRole('region', { name: '视频缩放保存冲突' });
+  await expect(panel).toBeVisible({ timeout: 2000 });
+  for (const [column, pose] of [initial, attempted, winner].entries()) {
+    const cell = panel.locator('tbody').getByRole('cell').nth(column + 1);
+    await expect(cell).toContainText(`${pose.x}, ${pose.y}`);
+    await expect(cell).toContainText(`${pose.width}`);
+    await expect(cell).toContainText(`${pose.height}`);
+  }
+  expect((await workspace.state()).videos![0]!.item.pose).toEqual(winner);
+  await page.reload();
+  await button(page, '恢复视频缩放').click();
+  await expect(panel).toBeVisible();
+  await expect(panel.locator('tbody').getByRole('cell').nth(2)).toContainText(`${attempted.width}`);
+  await panel.getByRole('button', { name: '放弃本次视频缩放，保留已保存布局' }).click();
+  await expect(panel).toHaveCount(0);
+  const saved = (await workspace.state()).videos![0]!;
+  expect(saved.item.pose).toEqual(winner);
+  await other.close();
 });

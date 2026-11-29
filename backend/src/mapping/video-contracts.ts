@@ -10,7 +10,7 @@ export const VideoPose = z.strictObject({
   height: z.number().finite().positive(),
 });
 
-export const VideoContentImportCheck = z.object({
+const VideoContentFields = {
   originalUrl: VideoUrl,
   site: z.string().min(1),
   contentId: z.string().min(1).nullable(),
@@ -18,7 +18,9 @@ export const VideoContentImportCheck = z.object({
   startSeconds: z.number().finite().nonnegative().nullable(),
   title: z.null(),
   coverAssetId: z.null(),
-});
+};
+export const VideoContentImportCheck = z.object(VideoContentFields);
+export const VideoSnapshotContent = z.looseObject(VideoContentFields);
 
 export const VideoCreateCommand = z.strictObject({
   type: z.literal('video.create'),
@@ -36,29 +38,74 @@ export const VideoResizeCommand = VideoCreateCommand.extend({
 });
 export type VideoResize = z.infer<typeof VideoResizeCommand>;
 
-// Mirrors recordAction for a video creation. Other action fields can dispatch
-// undo/redo to a different handler even when videoChange itself is intact.
-export const VideoCreateHistoryImportCheck = z.strictObject({
+const VideoHistoryEnvelope = z.strictObject({
   session: z.string(),
   lastRevision: z.int().positive(),
   id: Id,
-  label: z.literal('video.create'),
-  target: z.strictObject({ id: Id, title: z.string() }),
+  target: z.strictObject({ id: z.string().min(1), title: z.string() }),
   actor: z.strictObject({ id: z.string().min(1), type: z.enum(['human', 'agent', 'system']) }),
   before: z.null(),
   after: z.null(),
+});
+
+// This is the exact shape of actions already recorded by #87.
+export const VideoCreateHistoryImportCheck = VideoHistoryEnvelope.extend({
+  label: z.literal('video.create'),
   videoChange: z.strictObject({ before: z.null(), after: z.unknown() }),
   changedIds: z.tuple([Id, Id]),
 });
 
-export const VideoHistoryBatch = z.object({
-  label: z.enum(['canvas.move', 'canvas.move-selection', 'canvas.layer', 'video.resize', 'canvas.duplicate', 'canvas.paste', 'canvas.delete-selection']),
-  before: z.null(),
-  after: z.null(),
-  videoChange: z.never().optional(),
-  videoChanges: z.array(z.strictObject({ before: z.unknown(), after: z.unknown() })).min(1),
-  changedIds: z.array(Id),
-}).refine(action => action.label !== 'video.resize' || action.videoChanges.length === 1);
+const HistoryRecord = z.looseObject({ id: z.string().min(1) });
+const VersionedRecord = HistoryRecord.extend({ versionId: z.string().min(1) });
+const ChangeSides = { before: VersionedRecord.nullable(), after: VersionedRecord.nullable() };
+const ChangePair = z.strictObject(ChangeSides).refine(change => change.before !== null || change.after !== null);
+const CardLifecyclePairs = z.array(z.strictObject({ ...ChangeSides, changedIds: z.array(z.string()).optional() })
+  .refine(change => change.before !== null || change.after !== null)).optional();
+const AssetPairs = z.array(z.strictObject({ before: HistoryRecord.nullable(), after: HistoryRecord })).optional();
+const Pairs = z.array(ChangePair).optional();
+const VideoBatchEnvelope = VideoHistoryEnvelope.extend({
+  videoChanges: z.array(ChangePair).min(1),
+  changedIds: z.array(z.string().min(1)),
+});
+const Geometry = { cardChanges: Pairs, textChanges: Pairs, shapeChanges: Pairs, imageChanges: Pairs, strokeChanges: Pairs };
+const Scene = { frameChanges: Pairs, groupChanges: Pairs, containmentChanges: Pairs, connectorChanges: Pairs,
+  cardLifecycleChanges: CardLifecyclePairs, textChanges: Pairs, shapeChanges: Pairs, imageChanges: Pairs, strokeChanges: Pairs };
+const StructuralReceipt = {
+  commandId: Id.optional(),
+  projectId: Id.optional(),
+  revision: z.int().positive().optional(),
+  writtenAt: z.string().optional(),
+  deletedIds: z.array(z.string()).optional(),
+};
+const VersionMap = z.record(z.string(), z.string()).optional();
+const Empty = z.tuple([]).optional();
+
+// Mixed video actions still restore their own card, frame and connector changes.
+// Every variant permits only the fields its writer can produce.
+export const VideoHistoryBatch = z.discriminatedUnion('label', [
+  VideoBatchEnvelope.extend({
+    label: z.literal('video.resize'),
+    videoChanges: z.tuple([ChangePair]),
+    cardChanges: Empty, textChanges: Empty, shapeChanges: Empty, imageChanges: Empty, strokeChanges: Empty,
+  }),
+  VideoBatchEnvelope.extend({ label: z.literal('canvas.layer'), ...Geometry }),
+  VideoBatchEnvelope.extend({
+    label: z.enum(['canvas.move', 'canvas.move-selection']),
+    ...Geometry, ...StructuralReceipt, containmentChanges: Pairs, itemPoseVersions: VersionMap,
+  }),
+  VideoBatchEnvelope.extend({
+    label: z.enum(['canvas.duplicate', 'canvas.paste']),
+    ...Scene, ...StructuralReceipt, connectorVersions: VersionMap, tagChanges: Pairs, assetChanges: AssetPairs,
+  }),
+  VideoBatchEnvelope.extend({
+    label: z.literal('canvas.delete-selection'),
+    ...Scene, ...StructuralReceipt, connectorVersions: VersionMap, attachmentChanges: Pairs,
+  }),
+]);
+
+export function hasVideoBatchHistory(action: { label?: string | undefined }) {
+  return action.label === 'video.resize' || Object.hasOwn(action, 'videoChanges');
+}
 
 export interface CanvasVideo {
   kind: 'video';

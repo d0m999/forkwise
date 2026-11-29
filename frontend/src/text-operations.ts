@@ -74,7 +74,7 @@ export function useTextOperations(
           const command = operation.command ?? (await operation.prepare());
           if (command) {
             operation.command = command;
-            setScope(command.type === 'canvas.move' || command.type === 'canvas.move-selection' ? '画布' : '文字');
+            setScope(command.type === 'canvas.move' || command.type === 'canvas.move-selection' || command.type === 'video.resize' ? '画布' : '文字');
             if (!operation.receipt) {
               operation.receipt = await api.execute(command);
               acknowledged?.(command, operation.receipt);

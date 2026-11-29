@@ -12,7 +12,7 @@ import { OrganizeArchiveImportCheck } from './organize-archive.js';
 import type { OrganizeTask } from './organize-contracts.js';
 import { VerificationBinding } from './verification-contracts.js';
 import { invalidVerificationReferences, verificationReferences, type VerificationReference } from './verification-evidence.js';
-import { VideoCreateHistoryImportCheck, VideoHistoryBatch, type CanvasVideo } from './video-contracts.js';
+import { hasVideoBatchHistory, VideoCreateHistoryImportCheck, VideoHistoryBatch, type CanvasVideo } from './video-contracts.js';
 import { matchesVerificationBinding, verificationBindingVersion } from './versions.js';
 import { readProjectState } from './project-state.js';
 import { WORKSPACE_APPLICATION_ID, WORKSPACE_DATABASE_VERSION } from './workspace-storage-contract.js';
@@ -162,11 +162,11 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
       for (const direction of ['undo', 'redo'] as const) {
         for (const [index, action] of stack[direction].entries()) {
           requireThat(action.session === '', 'BACKUP_SESSIONS', '备份历史含会话身份记录');
-          for (const change of action.assetChanges ?? []) verifyAssetBytes(change.after);
-          if (action.label === 'video.resize' || Object.hasOwn(action, 'videoChanges')) {
+          if (hasVideoBatchHistory(action)) {
             const parsed = VideoHistoryBatch.safeParse(action);
             requireThat(videoIdentity && parsed.success,
               'BACKUP_DATABASE_INTEGRITY', '备份的可执行视频历史缺少身份表或批量操作记录无效');
+            for (const change of action.assetChanges ?? []) verifyAssetBytes(change.after);
             const { videoChanges, label, changedIds } = parsed.data;
             const ids = new Set<string>();
             for (const [changeIndex, change] of videoChanges.entries()) {
@@ -189,7 +189,10 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
             }
             continue;
           }
-          if (action.label !== 'video.create' && !Object.hasOwn(action, 'videoChange')) continue;
+          if (action.label !== 'video.create' && !Object.hasOwn(action, 'videoChange')) {
+            for (const change of action.assetChanges ?? []) verifyAssetBytes(change.after);
+            continue;
+          }
           const parsed = VideoCreateHistoryImportCheck.safeParse(action);
           requireThat(videoIdentity && parsed.success,
             'BACKUP_DATABASE_INTEGRITY', '备份的可执行视频历史缺少身份表或创建记录无效');
