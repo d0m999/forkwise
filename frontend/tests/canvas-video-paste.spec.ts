@@ -72,6 +72,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   const mailReturn = youtube + '&return=(mailto:?subject=Video)';
   const dataReturn = youtube + '&return=data:text/plain,url:https://example.com/clip';
   const captionReturn = youtube + '&return=data:text/plain,content;caption:(https://example.com/clip)';
+  const markedReturn = 'https://youtu.be/M7lc1UVf-VE?return=source;origin=(https://example.com/clip)&t=75';
   const shareToken = 'https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku';
   const samples = [
     [youtube + '。', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -102,13 +103,18 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [dataReturn, dataReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${captionReturn}`, captionReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`分享（视频：${captionReturn}）`, captionReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`分享（视频：${markedReturn}）`, markedReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${shareToken}，打开 YouTube 观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`${shareToken}，打开YouTube观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`复制后打开 YouTube:${shareToken}`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`YouTube:${shareToken}`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`（Bilibili:${biliShareToken}）`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
+    [`抖音:${douyin}`, douyin, '抖音', longId, 75, null],
     [`视频：${biliShareToken}，打开 哔哩哔哩 观看`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`视频：${biliShareToken}。`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`视频：${biliShareToken}。 推荐收藏`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`视频：${biliShareToken}。推荐收藏`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
+    [`${biliShareToken}。推荐收藏`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [av, av, '哔哩哔哩', 'av' + longId, 76, 4],
     [`复制打开抖音，看看这条视频「${douyin}」！`, douyin, '抖音', longId, 75, null],
     [share, bv, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
@@ -168,6 +174,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     `视频 <${youtube}>，联系mailto:desk@example.com`,
     `视频：${youtube}&return=(mailto:?subject=Video)；备用链接：https://example.com/clip`,
     `分享（主视频：${youtube}&return=data:text/plain,url:https://example.com/clip;备用链接：【${other}】）`,
+    `分享（主视频：${youtube}&return=data:text/plain,hello;备用链接：${other}）`,
     `分享（主视频：${youtube}&return=file:/notes;备用链接：${other}）`,
     `分享（主视频：${youtube}；ftp://example.com/notes.pdf）`,
     `分享（主视频：${av}&vd_source=abc；另一个链接${other}）`,
@@ -179,11 +186,14 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     `视频：${biliShareToken}；备用链接=${other}`,
     `视频：${biliShareToken};${other}`,
     `视频：${biliShareToken},备用链接=【${other}】`,
+    `主视频：${biliShareToken};[${other}]`,
+    `分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2;备用链接=${other}）`,
     `分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&share_source=copy_web；备用链接=${other}）`,
     `视频：https://youtu.be/M7lc1UVf-VE?from=web；备用链接=【${douyin}】`,
     `视频：${youtube}&return=mailto:?subject=Video;Backup:https://example.com/clip`,
     '分享（主视频：https://youtu.be/M7lc1UVf-VE?t=75；另一个链接https://example.com/clip）',
     'microsoft-edge:' + youtube,
+    `抖音:${youtube}`,
     `https://youtu.be/M7lc1UVf-VE?t=%37%35;${other}`,
     `分享 ${youtube}&return=https://example.com/callback?q=two#p!，查看`,
     'ftp://archive.example/snapshots/' + youtube,

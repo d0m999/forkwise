@@ -132,22 +132,31 @@ export function hasFinalVideoShareToken(url: URL, format: 'recognized' | 'observ
   return bilibiliHosts.includes(url.hostname) && hasFinalQueryToken(url, 'vd_source', /^[\da-f]{32}$/iu);
 }
 
+export function videoLinkSite({ hostname }: URL) {
+  if (youtubeHosts.includes(hostname)) return 'YouTube';
+  if (bilibiliHosts.includes(hostname)) return '哔哩哔哩';
+  if (douyinHosts.includes(hostname)) return '抖音';
+  if (xiaohongshuHosts.includes(hostname)) return '小红书';
+  return null;
+}
+
 export function videoLinkContent(originalUrl: string) {
   const url = new URL(originalUrl);
   const { hostname: host, pathname, searchParams } = url;
+  const site = videoLinkSite(url);
   const fields = {
     originalUrl, title: null, coverAssetId: null, contentId: null as string | null, part: null as number | null,
     startSeconds: videoStart(url).seconds,
   };
-  if (youtubeHosts.includes(host)) {
-    return { ...fields, site: 'YouTube', contentId: youtubeContentId(url) };
+  if (site === 'YouTube') {
+    return { ...fields, site, contentId: youtubeContentId(url) };
   }
-  if (bilibiliHosts.includes(host)) {
-    return { ...fields, site: '哔哩哔哩', contentId: bilibiliContentId(url), part: parsePart(searchParams.get('p') ?? '') };
+  if (site === '哔哩哔哩') {
+    return { ...fields, site, contentId: bilibiliContentId(url), part: parsePart(searchParams.get('p') ?? '') };
   }
-  if (douyinHosts.includes(host)) {
+  if (site === '抖音') {
     const id = pathname.match(douyinVideoPath)?.[1];
-    return { ...fields, site: '抖音', contentId: id ?? null };
+    return { ...fields, site, contentId: id ?? null };
   }
-  return { ...fields, site: xiaohongshuHosts.includes(host) ? '小红书' : host.replace(/^www\./, '') };
+  return { ...fields, site: site ?? host.replace(/^www\./, '') };
 }

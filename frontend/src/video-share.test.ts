@@ -86,6 +86,7 @@ describe('单网址视频分享', () => {
     `视频：${biliTracked};${other}`,
     `视频：${biliTracked},${other}`,
     `(${biliTracked})/(${other}?q=filter)&keep=one)`,
+    `主视频：${biliTracked};[${other}]`,
     `视频：https://youtu.be/M7lc1UVf-VE?from=web；备用链接=【${other}】`,
     `视频：${youtubeTracked}&return=mailto:?subject=Video;Backup:https://example.com/clip`,
     `(${youtube.split('?')[0]}#t=75)/(${other})`,
@@ -110,6 +111,9 @@ describe('单网址视频分享', () => {
         const text = `视频：${first}${separator}备用链接${marker}【${other}】`;
         expect(extractVideoShare(text), text).toBeNull();
         expect(extractVideoShare(text, 'explicit'), text).toBeNull();
+        const listing = `分享（主视频：${first}${separator}备用链接${marker}${other}）`;
+        expect(extractVideoShare(listing), listing).toBeNull();
+        expect(extractVideoShare(listing, 'explicit'), listing).toBeNull();
       }
     }
   });
@@ -121,6 +125,9 @@ describe('单网址视频分享', () => {
     const semicolon = `${youtube};${other}`;
     expect(extractVideoShare(`<${semicolon}>`)).toBeNull();
     expect(extractVideoShare(`<${semicolon}>`, 'explicit')?.originalUrl).toBe(semicolon);
+    const possibleList = `${youtube}&q=tag;[${other}]`;
+    expect(extractVideoShare(possibleList)).toBeNull();
+    expect(extractVideoShare(possibleList, 'explicit')?.originalUrl).toBe(possibleList);
   });
 
   it('按确定的视频字段识别句尾并保留自定义字段的末尾标点', () => {
@@ -160,12 +167,22 @@ describe('单网址视频分享', () => {
     expect(extractVideoShare(https, 'explicit')?.originalUrl).toBe(https);
   });
 
-  it('说明里的 YouTube 标签须与真实站点匹配', () => {
+  it.each([
+    ['YouTube', youtubeTracked],
+    ['Bilibili', biliTracked],
+    ['哔哩哔哩', biliTracked],
+    ['Douyin', `https://www.douyin.com/video/${longId}`],
+    ['抖音', `https://www.douyin.com/video/${longId}`],
+  ])('说明里的 %s 标签须与真实站点匹配', (label, address) => {
     for (const mode of ['clipboard', 'explicit'] as const) {
-      expect(extractVideoShare(`复制后打开 YouTube:${youtubeTracked}`, mode)?.originalUrl).toBe(youtubeTracked);
-      expect(extractVideoShare('复制后打开 YouTube:https://example.com/clip', mode)).toBeNull();
-      expect(extractVideoShare(`复制后打开 microsoft-edge:YouTube:${youtubeTracked}`, mode)).toBeNull();
-      expect(extractVideoShare(`YouTube:${youtubeTracked}`, mode)).toBeNull();
+      for (const text of [`${label}:${address}`, `复制后打开 ${label}:${address}`, `（${label}:${address}）`]) {
+        expect(extractVideoShare(text, mode)?.originalUrl, text).toBe(address);
+      }
+      expect(extractVideoShare(`${label}:https://example.com/clip`, mode)).toBeNull();
+      expect(extractVideoShare(`${label}:${label === 'YouTube' ? biliTracked : youtubeTracked}`, mode)).toBeNull();
+      expect(extractVideoShare(`复制后打开 microsoft-edge:${label}:${address}`, mode)).toBeNull();
+      expect(extractVideoShare(`feed:(${label}:${address})`, mode)).toBeNull();
+      expect(extractVideoShare(`${label}:${address.replace('https:', 'ftp:')}`, mode)).toBeNull();
     }
   });
 
@@ -368,6 +385,11 @@ describe('单网址视频分享', () => {
       expect(extractVideoShare(share, 'explicit')?.originalUrl).toBe(raw);
     }
     expect(extractVideoShare(raw + '。', 'explicit')?.originalUrl).toBe(raw + '。');
+    expect(extractVideoShare(raw + '。推荐收藏')?.originalUrl).toBe(raw);
+    expect(extractVideoShare(raw + '。 推荐收藏')?.originalUrl).toBe(raw);
+    expect(extractVideoShare(raw + '。推荐收藏', 'explicit')?.originalUrl).toBe(raw + '。推荐收藏');
+    const unknown = raw.replace(/[&](si|vd_source)=/u, '&q=');
+    expect(extractVideoShare(unknown + '。推荐收藏')?.originalUrl).toBe(unknown + '。推荐收藏');
   });
 
   it('按外层地址范围原样保留 data 内容和显式输入的 mailto 内容', () => {
@@ -383,6 +405,25 @@ describe('单网址视频分享', () => {
       expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(mail);
     }
     expect(extractVideoShare(`视频：${youtube}。 附注`)?.originalUrl).toBe(youtube + '。');
+  });
+
+  it('同级说明和 URI 字段对半角分隔的地址分别保全文或原地址', () => {
+    const primary = 'https://youtu.be/M7lc1UVf-VE?t=75';
+    const data = primary + '&return=data:text/plain,hello';
+    const link = 'https://example.com/clip';
+    const note = `分享（主视频：${data};备用链接：${link}）`;
+    const embedded = [
+      `https://youtu.be/M7lc1UVf-VE?return=source;origin=(${link})&t=75`,
+      `${primary}&q=one;presentation=(${link})`,
+    ];
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      expect(extractVideoShare(note, mode)).toBeNull();
+      for (const address of embedded) {
+        expect(extractVideoShare(`分享（视频：${address}）`, mode)?.originalUrl).toBe(address);
+      }
+      const sources = `https://youtu.be/M7lc1UVf-VE?sources=[${link}],[${other}]&t=75#scene`;
+      expect(extractVideoShare(`[${sources}]`, mode)?.originalUrl).toBe(sources);
+    }
   });
 
   it.each([
