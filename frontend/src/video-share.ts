@@ -15,8 +15,8 @@ const startsOpaqueAddress = new RegExp('^(?:' + opaqueScheme.source + ')', 'iu')
 const candidateAddresses = new RegExp(schemeBoundary + '(?:' + hierarchicalScheme.source + '|' + opaqueScheme.source + ')', 'giu');
 const listMark = /[，。！？；、]/u;
 const sentenceMark = /[,:;.!?，。！？；、：]/u;
-const queryTail = /^(?:[,;，；]*[?&#=%]|[,;，；]+[\p{L}\p{N}_.+%\[\]-]+(?=[?&#=])|[\w./-][\w./~!$'+,;:()\[\]-]*(?=[?&#=]))/u;
-const listSeparator = /[/,;!?.，；、。！？：]/u;
+const queryTail = /^(?:[?&#=%]|[\p{P}\p{S}][^\s?&#=<>"()（）]*(?=[?&#=%])|[\w./-][\w./~!$'+,;:()\[\]-]*(?=[?&#=]))/u;
+const listSeparator = /[/,;!?.，；、。！？：｜]/u;
 const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？；、]|\/(?=[\p{L}\p{N}]))[\p{L}\p{M}\p{N} ._:-：]*[(（[［【<「『“‘"']+[\p{L}\p{M}\p{N} ._:-：]*$/u;
 const sharePrompt = /^(?:(?:然后|再|先|请|快来|接着)[:：]?)?(?:点击|点此|打开|查看|观看|播放|收藏)/u;
 const promptMark = new RegExp(sentenceMark.source + '(?=' + sharePrompt.source.slice(1) + ')', 'u');
@@ -63,7 +63,8 @@ function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: 
 }
 
 function continuesVideoPath(tail: string) {
-  return /^[\p{L}\p{N}_.~%/-]*\.[\p{L}\p{N}]+/u.test(tail) ||
+  const token = /^[^\s?&#<>"()（）\]］】」』》〉”’]+/u.exec(tail)?.[0] ?? '';
+  return /^\/[^/]/u.test(token) || /\.[\p{L}\p{M}\p{N}]+(?=$|[\p{P}\p{S}])/u.test(token) ||
     (/^[\w./~%-]+(?=$|[\s)）\]］】>」』》〉”’])/u.test(tail) && !/^[.!?]+(?=$|[\s)）\]])/u.test(tail));
 }
 
@@ -189,7 +190,7 @@ function independentAddress(raw: string, wrapperClose: string | null, explicit: 
       const ownWrapper = listLabel?.wrapper && !/[(']/u.test(listLabel.wrapper);
       const labeledOrWrappedItem = listLabel && (hardWrapper
         ? listMark.test(boundaryMark) && listLabel.marker === ':' && listLabel.wrapper
-        : listMark.test(boundaryMark) || (asciiListSeparator && (pairedLabels || ownWrapper) && !literal));
+        : listMark.test(boundaryMark) || boundaryMark === '｜' || (asciiListSeparator && (pairedLabels || ownWrapper) && !literal));
       // The comma before a data URI payload always belongs to the field.
       // A raw slash cannot be part of a mailto header value (RFC 6068).
       const opaqueListItem = inOpaqueValue && !hardWrapper && !literal && boundary > dataSeparator &&
@@ -204,8 +205,9 @@ function independentAddress(raw: string, wrapperClose: string | null, explicit: 
       const complete = hasCompleteFinalVideoParameter(first) || hasFinalVideoShareToken(first);
       const labelClose = closerByOpener.get(boundary);
       const enclosedLabel = labelClose !== undefined && index < labelClose;
-      if (enclosedLabel && wrappedValue[index] && owner[index] === owner[boundary] &&
-          /[&#]/u.test(raw[labelClose + 1] ?? '')) continue;
+      // A wrapper can be part of a literal field value, including after an unwrapped prefix.
+      if (enclosedLabel && !complete && wrappedValue[index] && owner[index] === owner[boundary] &&
+          /[(['"]/u.test(boundaryMark) && (labelClose === raw.length - 1 || /[&#]/u.test(raw[labelClose + 1]!))) continue;
       if (enclosedLabel && !hardWrapper && (!literal || complete)) return true;
       const afterKnownField = complete && !literal && !hardWrapper && listLabel &&
         ((listLabel.marker && (asciiListSeparator || boundaryMark === '：' || enclosedLabel)) ||
@@ -300,7 +302,7 @@ function attachedShareNote(text: string, start: number, addressEnd: number) {
     const tail = raw.slice(after);
     if (queryTail.test(tail)) continue;
     const prose = tail.replace(/^[\s\p{P}\p{S}\p{N}]+/u, '');
-    if (!complete && (!/\s/u.test(note) || (!sharePrompt.test(prose) && !/^\p{Script=Han}{0,4}(?:观看|播放)/u.test(prose)))) continue;
+    if (!complete && (addressEnd > start + noteClose || !/\s/u.test(note))) continue;
     if (after === noteClose + 1 && tail) {
       if (plainPath && continuesVideoPath(tail)) continue;
       if (!/^\s/u.test(tail) && !sentenceMark.test(tail[0]!) && !/^\p{L}/u.test(prose)) continue;
