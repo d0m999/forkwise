@@ -1,10 +1,11 @@
 const httpAuthority = /^https?:\/\/[^/?#]+/i;
 const invalidUrlCharacters = /[\s<>"\\^`{|}\p{Cc}\p{Cs}\p{Noncharacter_Code_Point}]/u;
 const malformedPercentEscape = /%(?![\da-f]{2})/i;
+export const MAX_VIDEO_URL_LENGTH = 4096;
 
 export function parseVideoUrl(value: string) {
   // Check the spelling we store before URL.parse can normalize it.
-  if (value.length > 4096 || !httpAuthority.test(value)) return null;
+  if (value.length > MAX_VIDEO_URL_LENGTH || !httpAuthority.test(value)) return null;
   if (invalidUrlCharacters.test(value) || malformedPercentEscape.test(value)) return null;
   if (value.indexOf('#') !== value.lastIndexOf('#')) return null;
   const url = URL.parse(value);
@@ -84,6 +85,19 @@ function parsePart(value: string) {
 function parseStartProgress(value: string) {
   const seconds = Number(value) / 1000;
   return /^\d+$/.test(value) && Number.isFinite(seconds) ? seconds : null;
+}
+
+export function isCompleteVideoParameter(name: string, value: string): boolean {
+  switch (name) {
+    case 't':
+    case 'start': return parseStartSeconds(value) !== null;
+    case 'p': return parsePart(value) !== null;
+    case 'start_progress': return parseStartProgress(value) !== null;
+    case 'v': return youtubeId.test(value);
+    case 'bvid': return bilibiliId.test(value) && value.startsWith('BV');
+    case 'aid': return /^\d+$/.test(value);
+    default: return false;
+  }
 }
 
 export function videoLinkContent(originalUrl: string) {

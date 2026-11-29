@@ -27,7 +27,9 @@ function deliver(target: Locator, payload: { text: string; html?: string; custom
 
 async function makeTextPaste(page: Page, headed: boolean) {
   if (headed) {
-    await page.evaluate(() => Object.defineProperty(navigator.clipboard, 'read', { configurable: true, value: async () => [] }));
+    await page.evaluate(() => Object.defineProperty(navigator.clipboard, 'read', {
+      configurable: true, value: async () => { throw new DOMException('fixture clipboard read unavailable', 'NotAllowedError'); },
+    }));
     return async (text: string) => {
       const result = await deliver(page.locator('.react-flow__pane'), { text });
       expect(result).toMatchObject({ prevented: true, trusted: false, types: ['text/plain'] });
@@ -53,9 +55,11 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   await page.route(url => /^https?:$/.test(url.protocol) && url.origin !== workspace.origin, route => {
     external.push(route.request().url()); return route.abort();
   });
-  const how = headed ? 'isolated DataTransfer and page-local async clipboard read' : 'Chromium memory clipboard and trusted keyboard paste';
+  const how = headed ? 'isolated DataTransfer and denied async clipboard fallback' : 'Chromium memory clipboard and trusted keyboard paste';
   const build = await (await page.request.get(workspace.origin + '/api/workspace/backup')).json();
   const share = `9.12 复制这条视频分享：（${bv}）。打开哔哩哔哩查看`;
+  const encodedStart = 'https://youtu.be/M7lc1UVf-VE?t=%37%35';
+  const opaqueQuery = youtube + '&q=流程，查看细节';
   const samples = [
     [youtube + '。', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     ['视频见 https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&t=1m15s.',
@@ -63,6 +67,8 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     ['https://www.youtube.com/shorts/M7lc1UVf-VE', 'https://www.youtube.com/shorts/M7lc1UVf-VE', 'YouTube', 'M7lc1UVf-VE', null, null],
     ['https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=35',
       'https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=35', 'YouTube', 'M7lc1UVf-VE', 35, null],
+    ['分享 ' + encodedStart + '。', encodedStart, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    ['推荐：' + opaqueQuery, opaqueQuery, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [av, av, '哔哩哔哩', 'av' + longId, 76, 4],
     [`复制打开抖音，看看这条视频「${douyin}」！`, douyin, '抖音', longId, 75, null],
     [share, bv, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
@@ -109,6 +115,8 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
   const notes = [
     `  主视频：${youtube}&si=abc；备用：${other}?q=filter）&t=30\n仍待研究  `,
     `(${youtube})。(${other}?q=filter)&t=30 )`,
+    `主视频：${youtube}。备用[HD]:${other}?p=2`,
+    'ftp://archive.example/snapshots/' + youtube,
     'https://example.com/video/M7lc1UVf-VE',
     'https://b23.tv/video/BV1xx411c7mD',
     `https://v.douyin.com/share/video/${longId}/`,
@@ -137,6 +145,12 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
   await expect(dialog).toBeHidden();
   await expect(videoNodes(page)).toHaveCount(1);
   expect((await workspace.state()).videos![0]!.content.originalUrl).toBe(unknown);
+  await page.getByRole('button', { name: '添加视频链接', exact: true }).click();
+  await input.fill('推荐阅读：https://example.com/article。点击查看详情');
+  await submit.click();
+  await expect(dialog).toBeHidden();
+  await expect(videoNodes(page)).toHaveCount(2);
+  expect((await workspace.state()).videos![1]!.content.originalUrl).toBe('https://example.com/article');
 });
 
 test('画布快照、图片、富文本和编辑焦点保持粘贴优先级', async ({ page, workspace }, info) => {
@@ -240,6 +254,7 @@ test('画布快照、图片、富文本和编辑焦点保持粘贴优先级', as
   expect(beforeVideo.images).toHaveLength(1);
   expect(beforeVideo.videos).toEqual([]);
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  await page.locator('.canvas').focus();
   await textPaste(youtube);
   await expect(videoNodes(page)).toHaveCount(1);
 });

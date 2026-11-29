@@ -33,6 +33,10 @@ describe('单网址视频分享', () => {
     `(${youtube}),(${other}?t=30)`,
     `(${youtube})。(${other}?q=filter)&t=30 )`,
     `<${youtube}；备用：${other}>`,
+    `主视频:${youtube}。备用:${other}?p=2`,
+    `主视频：${youtube}！备用：${other}?p=2`,
+    `主视频：${youtube}；备用[HD]:${other}?p=2`,
+    `(${youtube.split('?')[0]}#t=75)/(${other})`,
   ])('两个入口都拒绝明示的多个地址 %s', text => {
     expect(extractVideoShare(text)).toBeNull();
     expect(extractVideoShare(text, 'explicit')).toBeNull();
@@ -55,6 +59,35 @@ describe('单网址视频分享', () => {
     expect(extractVideoShare(address + '。', 'explicit')?.originalUrl).toBe(address + '。');
     expect(extractVideoShare('打开 ' + youtube + '。 查看')?.originalUrl).toBe(youtube + '。');
     expect(extractVideoShare('打开 ' + address + '&q=猫，狗。 查看')?.originalUrl).toBe(address + '&q=猫，狗。');
+    const encoded = pathOnly + '?t=%37%35';
+    expect(extractVideoShare('分享 ' + encoded + '。')?.originalUrl).toBe(encoded);
+    expect(extractVideoShare('分享 ' + encoded + '.')?.originalUrl).toBe(encoded);
+    expect(extractVideoShare('推荐：' + youtube + '。然后查看评论')?.originalUrl).toBe(youtube);
+    for (const tail of ['&q=流程，查看细节', '&title=片段。播放说明', '#section，查看细节']) {
+      expect(extractVideoShare(address + tail)?.originalUrl).toBe(address + tail);
+      expect(extractVideoShare('推荐：' + address + tail, 'explicit')?.originalUrl).toBe(address + tail);
+    }
+  });
+
+  it.each(['https://example.com', 'https://example.com/article'])('显式输入从分享提示中提取原网页 %s', raw => {
+    expect(extractVideoShare(`推荐阅读：${raw}。点击查看详情`, 'explicit')?.originalUrl).toBe(raw);
+  });
+
+  it('原始 token 的协议必须是 HTTP 或 HTTPS', () => {
+    for (const raw of ['ftp://archive.example/snapshots/' + youtube, 'blob:' + youtube]) {
+      expect(extractVideoShare(raw)).toBeNull();
+      expect(extractVideoShare(raw, 'explicit')).toBeNull();
+    }
+    const https = 'https://archive.example/snapshots/' + youtube;
+    expect(extractVideoShare(https, 'explicit')?.originalUrl).toBe(https);
+  });
+
+  it('超过 URI 长度的连续闭符回退，外注后的另一个地址仍可识别', () => {
+    const long = ')x&x='.repeat(8000);
+    expect(extractVideoShare(`打开(${youtube}&q=value${long})查看`)).toBeNull();
+    const note = '注'.repeat(8000);
+    expect(extractVideoShare(`打开(${youtube})${note}`)?.originalUrl).toBe(youtube);
+    expect(extractVideoShare(`打开(${youtube})${note} 备用：${other}`)).toBeNull();
   });
 });
 
