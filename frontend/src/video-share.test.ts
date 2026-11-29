@@ -88,6 +88,10 @@ describe('单网址视频分享', () => {
     `(${biliTracked})/(${other}?q=filter)&keep=one)`,
     `主视频：${biliTracked};[${other}]`,
     `分享（主视频：${youtubeTracked};(${other})）`,
+    `视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2;(${other})`,
+    `分享（视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2;(${other})）`,
+    `主视频：https://youtu.be/M7lc1UVf-VE?t=75,参考链接=${other}`,
+    `视频：https://youtu.be/M7lc1UVf-VE?t=75：备用：${other}`,
     `分享（视频：${youtubeTracked};备用链接=${other}）`,
     `分享（视频：${youtubeTracked}&return=data:text/plain,hello;备用链接：${other}）`,
     `视频：https://youtu.be/M7lc1UVf-VE?from=web；备用链接=【${other}】`,
@@ -427,6 +431,8 @@ describe('单网址视频分享', () => {
     const note = `分享（主视频：${data};备用链接：${link}）`;
     const embedded = [
       `https://youtu.be/M7lc1UVf-VE?return=source;origin=(${link})&t=75`,
+      `https://youtu.be/M7lc1UVf-VE?return=(archive;备用链接=${link})&t=75`,
+      `https://youtu.be/M7lc1UVf-VE?return=预览：${link}&t=75`,
       `${primary}&q=one;presentation=(${link})`,
     ];
     for (const mode of ['clipboard', 'explicit'] as const) {
@@ -445,17 +451,27 @@ describe('单网址视频分享', () => {
   it.each([
     ['https://youtu.be/M7lc1UVf-VE?t=75', '（来源：YouTube）', 75, null],
     ['https://www.bilibili.com/video/BV1xx411c7mD/?p=2', '（中文字幕版）', null, 2],
+    [youtubeTracked, '（来源：YouTube）', 75, null],
+    [biliTracked, '「中文字幕 含片段」', 75, 2],
+    ['https://youtu.be/M7lc1UVf-VE?t=75', '【中文字幕】', 75, null],
+    ['https://youtu.be/M7lc1UVf-VE?t=75', '（中文字幕 含片段）', 75, null],
   ])('成对括注与生效播放字段分开 %s', (raw, note, startSeconds, part) => {
     for (const mode of ['clipboard', 'explicit'] as const) {
-      for (const text of [`视频：${raw}${note}`, `分享（视频：${raw}${note}）`]) {
-        const proof = extractVideoShare(text, mode);
-        expect(proof?.originalUrl, text).toBe(raw);
-        expect(videoLinkContent(proof!.originalUrl)).toMatchObject({ startSeconds, part });
+      for (const tail of [note, note + '。', note + '，打开观看']) {
+        for (const text of [`视频：${raw}${tail}`, `分享（视频：${raw}${tail}）`, `分享（视频：${raw}${note}）。`]) {
+          const proof = extractVideoShare(text, mode);
+          expect(proof?.originalUrl, text).toBe(raw);
+          expect(videoLinkContent(proof!.originalUrl)).toMatchObject({ startSeconds, part });
+        }
       }
-      expect(extractVideoShare(`视频：${raw}&q=片段${note}`, mode)?.originalUrl).toBe(`${raw}&q=片段${note}`);
+      expect(extractVideoShare(`视频：${raw}&q=片段（来源说明）`, mode)?.originalUrl).toBe(`${raw}&q=片段（来源说明）`);
+      const continued = `${raw}（章节）&q=followup`;
+      expect(extractVideoShare(`视频：${continued}`, mode)?.originalUrl).toBe(continued);
     }
-    expect(extractVideoShare(raw + note, 'explicit')?.originalUrl).toBe(raw + note);
-    expect(extractVideoShare(`视频 <${raw}${note}>`, 'explicit')?.originalUrl).toBe(raw + note);
+    if (!note.includes(' ')) {
+      expect(extractVideoShare(raw + note, 'explicit')?.originalUrl).toBe(raw + note);
+      expect(extractVideoShare(`视频 <${raw}${note}>`, 'explicit')?.originalUrl).toBe(raw + note);
+    }
   });
 
   it.each([
