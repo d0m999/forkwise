@@ -5,6 +5,7 @@ import { restoreGroups } from './group.js';
 import { restoreConnector } from './connector.js';
 import { restoreImage } from './image.js';
 import { restoreText } from './text.js';
+import { restoreVideo } from './video.js';
 import { restoreShape } from './shape.js';
 import { restoreStroke } from './stroke.js';
 import { imageTask } from './media-blocks.js';
@@ -43,6 +44,7 @@ interface StoredAction extends HistoryAction {
   connectorChanges?: Change['connectorChanges'];
   imageChanges?: Change['imageChanges'];
   imageChange?: Change['imageChange'];
+  videoChange?: Change['videoChange'];
   strokeChange?: Change['strokeChange'];
   strokeChanges?: Change['strokeChanges'];
   shapeChange?: Change['shapeChange'];
@@ -196,6 +198,14 @@ export function recordAction(
       textChanges: change.textChanges, shapeChanges:change.shapeChanges, imageChanges:change.imageChanges, strokeChanges:change.strokeChanges,
       imageChange: change.imageChange, ...(change.connectorChanges?.length ? { connectorChanges: change.connectorChanges } : {}), ...(change.attachmentChanges?.length ? { attachmentChanges: change.attachmentChanges } : {}), changedIds: change.changedIds });
     return finishAction();
+  }
+  if (change.videoChange) {
+    const video = (change.videoChange.after ?? change.videoChange.before)!;
+    stack.undo.push({ session, lastRevision: change.revision, id: command.commandId, label: command.type,
+      target: { id: video.id, title: video.content.site }, actor: change.actor, before: null, after: null,
+      videoChange: change.videoChange, changedIds: change.changedIds });
+    finishAction();
+    return;
   }
   if (change.strokeChange) {
     const value = change.strokeChange.after ?? change.strokeChange.before!;
@@ -352,7 +362,7 @@ function restorePasteLibrary(db: Database.Database, projectId: string, action: S
   for (const change of action.assetChanges ?? []) restoreAsset(db, projectId, change, type);
 }
 type RestoredAction = Pick<Change, 'before' | 'after' | 'changedIds'> & {
-  [K in 'frameChanges' | 'cardLifecycleChanges' | 'groupChanges' | 'containmentChanges' | 'connectorChanges' | 'cardChanges' | 'tagChange' | 'textChange' | 'textChanges' | 'shapeChange' | 'shapeChanges' | 'strokeChange' | 'strokeChanges' | 'imageChange' | 'imageChanges']?: Change[K] | undefined;
+  [K in 'frameChanges' | 'cardLifecycleChanges' | 'groupChanges' | 'containmentChanges' | 'connectorChanges' | 'cardChanges' | 'tagChange' | 'textChange' | 'textChanges' | 'shapeChange' | 'shapeChanges' | 'strokeChange' | 'strokeChanges' | 'videoChange' | 'imageChange' | 'imageChanges']?: Change[K] | undefined;
 } & {
   deletedIds: string[];
 };
@@ -425,6 +435,11 @@ function restoreHistoryAction(
       imageChanges:action.imageChanges?.map(change=>restoreImage(db,project.id,change,type)),
       strokeChanges:action.strokeChanges?.map(change=>restoreStroke(db,project.id,change,type)), ...(connectorChanges?.length ? { connectorChanges } : {}), changedIds: action.changedIds,
       deletedIds: imageChange.after ? [] : action.changedIds };
+  }
+  if (action.videoChange) {
+    const videoChange = restoreVideo(db, project.id, action.videoChange, type);
+    return { before: null, after: null, videoChange, changedIds: action.changedIds,
+      deletedIds: videoChange.after ? [] : action.changedIds };
   }
   if (action.strokeChange) {
     const strokeChange = restoreStroke(db, project.id, action.strokeChange, type);

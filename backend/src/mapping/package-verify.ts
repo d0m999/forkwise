@@ -8,6 +8,7 @@ import { VerificationBinding, VerificationOrigin } from './verification-contract
 import { invalidVerificationReferences, verificationReferences, type VerificationReference } from './verification-evidence.js';
 import { matchesVerificationBinding, verificationBindingVersion } from './versions.js';
 import { SECRET_KEYS } from './secret-keys.js';
+import { VideoContentImportCheck } from './video-contracts.js';
 import { ShapeContentImportCheck } from './shape-contracts.js';
 import { StrokeContentImportCheck } from './stroke-contracts.js';
 import { TextContentImportCheck } from './text-contracts.js';
@@ -42,6 +43,11 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+export function hasVideoChangeEvidence(receipt: unknown) {
+  return isRecord(receipt) && (Object.hasOwn(receipt, 'videoChange') || Object.hasOwn(receipt, 'videoVersions') ||
+    (isRecord(receipt.historyTarget) && receipt.historyTarget.label === 'video.create'));
+}
+
 function deepEqual(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (typeof left !== typeof right || left === null || right === null || typeof left !== 'object') return false;
@@ -70,7 +76,7 @@ function stackOf(mapping: Record<string, unknown>) {
       rows.push({ kind, id: String(value.id), createdOrder: typeof order === 'number' ? order : null });
     }
   };
-  for (const kind of ['card', 'text', 'shape', 'stroke', 'image']) take(kind);
+  for (const kind of ['card', 'text', 'shape', 'stroke', 'image', 'video']) take(kind);
   rows.sort((left, right) => {
     const leftOrder = left.createdOrder ?? Number.MAX_SAFE_INTEGER;
     const rightOrder = right.createdOrder ?? Number.MAX_SAFE_INTEGER;
@@ -153,6 +159,43 @@ function requireItem(failures: PackageFailure[], path: string, value: unknown, r
   requirePose(failures, `${path}.pose`, value.pose);
   if (rotation && isRecord(value.pose) && ![0, 90, 180, 270].includes(value.pose.rotation as number))
     fail(failures, 'RECORD_FIELD', `${path}.pose.rotation`, '0/90/180/270', value.pose.rotation);
+}
+
+export interface VideoRecordReferences {
+  readVersion: (domain: 'video' | 'pose', id: string, versionId: string) => unknown;
+  hasIdentity?: (id: string) => boolean;
+}
+
+export function verifyVideoRecord(value: unknown, path: string, failures: PackageFailure[], references: VideoRecordReferences) {
+  if (!isRecord(value)) return fail(failures, 'RECORD_FIELD', path, 'video object', value);
+  requireString(failures, `${path}.id`, value.id);
+  requireString(failures, `${path}.versionId`, value.versionId);
+  if (value.kind !== 'video') fail(failures, 'RECORD_FIELD', `${path}.kind`, 'video', value.kind);
+  const order = isRecord(value.item) ? value.item.createdOrder : undefined;
+  if (typeof order !== 'number' || !Number.isSafeInteger(order) || order < 1)
+    fail(failures, 'RECORD_FIELD', `${path}.item.createdOrder`, 'positive safe integer', order);
+  requireContent(failures, `${path}.content`, value.content, VideoContentImportCheck);
+  requireItem(failures, `${path}.item`, value.item);
+  if (references.hasIdentity && typeof value.id === 'string' && !references.hasIdentity(value.id))
+    fail(failures, 'REFERENCE', `${path}.id`, 'video identity in project', 'missing');
+
+  const requireVersion = (domain: 'video' | 'pose', id: unknown, versionId: unknown, versionPath: string) => {
+    if (typeof id !== 'string' || typeof versionId !== 'string') return;
+    const version = references.readVersion(domain, id, versionId);
+    if (version === undefined) fail(failures, 'VERSION_MISSING', versionPath, `${domain} ${id} ${versionId}`, 'missing');
+    else if (!isRecord(version)) fail(failures, 'VERSION_FIELD', versionPath, 'version object', version);
+    else return version;
+  };
+  const version = requireVersion('video', value.id, value.versionId, `${path}.versionId`);
+  if (version && version.id !== value.id)
+    fail(failures, 'VERSION_FIELD', `${path}.id`, 'video identity', 'mismatch');
+  if (version && (version.versionId !== value.versionId || !deepEqual(version.content, value.content)))
+    fail(failures, 'VERSION_FIELD', `${path}.content`, 'video version', 'mismatch');
+  if (isRecord(value.item)) {
+    const pose = requireVersion('pose', value.item.id, value.item.versionId, `${path}.item`);
+    if (pose && !deepEqual(pose, value.item))
+      fail(failures, 'VERSION_FIELD', `${path}.item`, 'pose version', 'mismatch');
+  }
 }
 
 export function verifyProjectRecords(mapping: Record<string, unknown>, failures: PackageFailure[]) {
@@ -389,7 +432,7 @@ function verifyAssets(mapping: Record<string, unknown>, resources: Record<string
 
 const VERSION_DOMAINS = new Set([
   'body', 'pose', 'appearance', 'cardTags', 'attachments', 'attachment',
-  'tag', 'shape', 'stroke', 'image', 'connector', 'group', 'containment', 'frame', 'text',
+  'tag', 'shape', 'stroke', 'image', 'video', 'connector', 'group', 'containment', 'frame', 'text',
   'verificationOrigin',
 ]);
 
@@ -422,9 +465,20 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
   const project = map.project;
   if (!isRecord(project) || project.id !== projectId) fail(failures, 'PROJECT_ID', 'mapping.project.id', projectId, isRecord(project) ? project.id : project);
   if (isRecord(project) && project.revision !== manifest.revision) fail(failures, 'REVISION', 'mapping.project.revision', manifest.revision, project.revision);
-  const names = ['cards', 'texts', 'shapes', 'strokes', 'images', 'connectors', 'frames', 'groups', 'containment', 'attachments', 'tags'] as const;
+  const names = ['cards', 'texts', 'shapes', 'strokes', 'images', 'videos', 'connectors', 'frames', 'groups', 'containment', 'attachments', 'tags'] as const;
   const stored = isRecord(map.stored) ? map.stored as Record<string, unknown> : undefined;
+  const versions = list(map, 'versions');
+  const versionStored = Array.isArray(stored?.versions) ? stored.versions as { json?: string; domain?: string; id?: string; versionId?: string }[] : undefined;
   for (const name of names) {
+    if (name === 'videos' && stored && !Object.hasOwn(map, name) && !Object.hasOwn(stored, name)) {
+      // v2 predated videos. Known video versions, undo/redo or current change receipts rule out a legacy package.
+      const history = isRecord(map.history) ? map.history : {};
+      const hasVideoVersions = [...versions, ...(versionStored ?? [])].some(value => isRecord(value) && value.domain === 'video');
+      const hasVideoHistory = [...list(history, 'undo'), ...list(history, 'redo')].some(value =>
+        isRecord(value) && (value.label === 'video.create' || Object.hasOwn(value, 'videoChange')));
+      const hasVideoChanges = list(map, 'changes').some(value => isRecord(value) && hasVideoChangeEvidence(value.receipt));
+      if (!hasVideoVersions && !hasVideoHistory && !hasVideoChanges) continue;
+    }
     const parsed = map[name];
     const raw = stored?.[name];
     if (!Array.isArray(parsed) || !Array.isArray(raw) || parsed.length !== raw.length) {
@@ -446,8 +500,6 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
   if (!deepEqual(map.membership, computedMembership)) fail(failures, 'MEMBERSHIP', 'mapping.membership', computedMembership, map.membership);
   const computedStack = stackOf(map);
   if (!deepEqual(map.stack, computedStack)) fail(failures, 'STACK', 'mapping.stack', computedStack, map.stack);
-  const versions = list(map, 'versions');
-  const versionStored = Array.isArray(stored?.versions) ? stored!.versions as { json?: string; domain?: string; id?: string; versionId?: string }[] : undefined;
   if (!versionStored || versionStored.length !== versions.length)
     fail(failures, 'STORED_MISMATCH', 'mapping.stored.versions', versions.length, Array.isArray(versionStored) ? versionStored.length : versionStored);
   else
@@ -465,7 +517,7 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
     });
 
   const identities: [string, string][] = [
-    ['card', 'cards'], ['text', 'texts'], ['shape', 'shapes'], ['stroke', 'strokes'], ['image', 'images'],
+    ['card', 'cards'], ['text', 'texts'], ['shape', 'shapes'], ['stroke', 'strokes'], ['image', 'images'], ['video', 'videos'],
     ['connector', 'connectors'], ['frame', 'frames'], ['group', 'groups'], ['tag', 'tags'],
   ];
   for (const [, name] of identities) {
@@ -481,7 +533,7 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
     });
   }
   const itemSeen = new Set<string>();
-  for (const name of ['cards', 'texts', 'shapes', 'strokes', 'images'] as const) {
+  for (const name of ['cards', 'texts', 'shapes', 'strokes', 'images', 'videos'] as const) {
     list(map, name).forEach((value, index) => {
       const id = isRecord(value) && isRecord(value.item) ? value.item.id : undefined;
       if (typeof id !== 'string' || !id) return;
@@ -508,7 +560,7 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
 
   verifyProjectRecords(map, failures);
 
-  const versionKeys = new Set<string>();
+  const versionValues = new Map<string, Record<string, unknown>>();
   const verificationBindings = new Map<string, VerificationBinding>();
   const verification: VerificationReference[] = [];
   versions.forEach((value, index) => {
@@ -532,8 +584,8 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
     if (typeof value.value.id !== 'string' || !value.value.id) fail(failures, 'VERSION_FIELD', `${path}.value.id`, 'non-empty string', value.value.id);
     else if (value.value.id !== value.id) fail(failures, 'VERSION_FIELD', `${path}.value.id`, value.id, value.value.id);
     const key = `${value.domain}\u0000${value.id}\u0000${value.versionId}`;
-    if (versionKeys.has(key)) fail(failures, 'DUPLICATE_ID', path, 'unique (domain,id,versionId)', key.replaceAll('\u0000', '/'));
-    versionKeys.add(key);
+    if (versionValues.has(key)) fail(failures, 'DUPLICATE_ID', path, 'unique (domain,id,versionId)', key.replaceAll('\u0000', '/'));
+    versionValues.set(key, value.value);
     if (value.domain === 'verificationOrigin') {
       const parsed = VerificationBinding.safeParse(value.value);
       if (!parsed.success) fail(failures, 'VERSION_FIELD', path, '冻结的查证卡来源', 'invalid');
@@ -545,7 +597,9 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
   });
   const requireVersion = (domain: string, id: unknown, versionId: unknown, path: string) => {
     if (typeof id !== 'string' || typeof versionId !== 'string') return;
-    if (!versionKeys.has(`${domain}\u0000${id}\u0000${versionId}`)) fail(failures, 'VERSION_MISSING', path, `${domain} ${id} ${versionId}`, 'missing');
+    const version = versionValues.get(`${domain}\u0000${id}\u0000${versionId}`);
+    if (!version) fail(failures, 'VERSION_MISSING', path, `${domain} ${id} ${versionId}`, 'missing');
+    return version;
   };
   list(map, 'cards').forEach((value, index) => {
     if (!isRecord(value)) return;
@@ -572,6 +626,10 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
       if (isRecord(value.item)) requireVersion('pose', value.item.id, value.item.versionId, `mapping.${name}[${index}].item`);
     });
   }
+  const videoReferences: VideoRecordReferences = {
+    readVersion: (domain, id, versionId) => versionValues.get(`${domain}\u0000${id}\u0000${versionId}`),
+  };
+  list(map, 'videos').forEach((value, index) => verifyVideoRecord(value, `mapping.videos[${index}]`, failures, videoReferences));
   for (const [name, domain] of [['connectors', 'connector'], ['frames', 'frame'], ['groups', 'group'], ['tags', 'tag']] as const) {
     list(map, name).forEach((value, index) => {
       if (!isRecord(value)) return;

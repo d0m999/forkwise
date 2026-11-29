@@ -7,21 +7,31 @@ import { isRestrictedCanvasImage } from '../services/redact-canvas.js';
 import type { AssetChange, Project } from './contracts.js';
 import { assetHash, readAsset, verifyAssetBytes } from './media.js';
 import { validImage } from './media-blocks.js';
-import { isRecord, verifyConnectorTargets, verifyProjectRecords, type PackageFailure } from './package-verify.js';
+import { hasVideoChangeEvidence, isRecord, verifyConnectorTargets, verifyProjectRecords, verifyVideoRecord, type PackageFailure, type VideoRecordReferences } from './package-verify.js';
 import { OrganizeArchiveImportCheck } from './organize-archive.js';
 import type { OrganizeTask } from './organize-contracts.js';
 import { VerificationBinding } from './verification-contracts.js';
 import { invalidVerificationReferences, verificationReferences, type VerificationReference } from './verification-evidence.js';
+import { VideoCreateHistoryImportCheck, type CanvasVideo } from './video-contracts.js';
 import { matchesVerificationBinding, verificationBindingVersion } from './versions.js';
 import { readProjectState } from './project-state.js';
 import { WORKSPACE_APPLICATION_ID, WORKSPACE_DATABASE_VERSION } from './workspace-storage-contract.js';
 
-type History = Record<'undo' | 'redo', { session: string; assetChanges?: AssetChange[] }[]>;
+type HistoryAction = {
+  session: string;
+  assetChanges?: AssetChange[];
+  label?: string;
+};
+type History = Record<'undo' | 'redo', HistoryAction[]>;
 
-function workspaceSchema(db: Database.Database, beforeProjectDirectories = false, beforeChatLayout = false) {
-  return JSON.stringify(db.prepare(
-    "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' AND (? = 0 OR name <> 'mapping_project_directories') AND (? = 0 OR name <> 'workspace_chat_layout') ORDER BY type,name",
-  ).all(Number(beforeProjectDirectories), Number(beforeChatLayout)));
+function workspaceSchema(db: Database.Database, beforeProjectDirectories = false, beforeChatLayout = false, beforeVideos = false) {
+  return JSON.stringify(db.prepare(`
+    SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'
+      AND (? = 0 OR name <> 'mapping_project_directories')
+      AND (? = 0 OR name <> 'workspace_chat_layout')
+      AND (? = 0 OR name NOT IN ('mapping_videos', 'mapping_video_ids'))
+    ORDER BY type,name
+  `).all(Number(beforeProjectDirectories), Number(beforeChatLayout), Number(beforeVideos)));
 }
 
 function records(values: unknown) {
@@ -94,7 +104,7 @@ function checkArchivedResearch(archive: Record<string, unknown>) {
   }
 }
 
-function checkSnapshot(db: Database.Database) {
+function checkSnapshot(db: Database.Database, beforeVideos = false) {
   requireThat(
     db.pragma('application_id', { simple: true }) === WORKSPACE_APPLICATION_ID &&
       db.pragma('user_version', { simple: true }) === WORKSPACE_DATABASE_VERSION &&
@@ -108,13 +118,8 @@ function checkSnapshot(db: Database.Database) {
     '备份数据库完整性检查失败',
   );
   requireThat(!db.prepare('SELECT 1 FROM sessions LIMIT 1').get(), 'BACKUP_SESSIONS', '备份含有效范围以外的会话记录');
-  for (const row of db.prepare('SELECT value FROM mapping_history ORDER BY rowid').iterate() as Iterable<{ value: string }>) {
-    const stack = JSON.parse(row.value) as History;
-    for (const action of [...stack.undo, ...stack.redo]) {
-      requireThat(action.session === '', 'BACKUP_SESSIONS', '备份历史含会话身份记录');
-      for (const change of action.assetChanges ?? []) verifyAssetBytes(change.after);
-    }
-  }
+  const videoIdentity = beforeVideos ? null : db.prepare('SELECT 1 FROM mapping_video_ids WHERE project_id=? AND id=?');
+  const readHistory = db.prepare('SELECT value FROM mapping_history WHERE project_id=?');
   for (const row of db.prepare('SELECT project_id AS projectId,id FROM mapping_assets').iterate() as Iterable<{ projectId: string; id: string }>)
     readAsset(db, row.projectId, row.id);
   // Only current, known references require a current asset row. An undone
@@ -132,15 +137,49 @@ function checkSnapshot(db: Database.Database) {
     ['mapping_connectors', 'mapping_connector_ids', '普通连线'],
     ['mapping_frames', 'mapping_frame_ids', '分区'],
     ['mapping_groups', 'mapping_group_ids', '组合'],
-  ] as const) {
+    ...(!beforeVideos ? [['mapping_videos', 'mapping_video_ids', '视频']] : []),
+  ]) {
     requireThat(!db.prepare(`
       SELECT 1 FROM ${current} records
       LEFT JOIN ${identity} ids ON ids.id = records.id AND ids.project_id = records.project_id
       WHERE ids.id IS NULL LIMIT 1
     `).get(), 'BACKUP_DATABASE_INTEGRITY', `备份数据库缺少与现有${label}同项目的身份记录`);
   }
+  const readVersion = db.prepare('SELECT value FROM mapping_versions WHERE project_id=? AND domain=? AND id=? AND version_id=?');
   const projects = db.prepare('SELECT id,name,version_id AS versionId,revision FROM mapping_projects').iterate() as Iterable<Project>;
   for (const project of projects) {
+    const videoReferences: VideoRecordReferences = {
+      readVersion: (domain, id, versionId) => {
+        const row = readVersion.get(project.id, domain, id, versionId) as { value: string } | undefined;
+        return row && JSON.parse(row.value);
+      },
+      hasIdentity: id => Boolean(videoIdentity?.get(project.id, id)),
+    };
+    const history = readHistory.get(project.id) as { value: string } | undefined;
+    if (history) {
+      const stack = JSON.parse(history.value) as History;
+      for (const direction of ['undo', 'redo'] as const) {
+        for (const [index, action] of stack[direction].entries()) {
+          requireThat(action.session === '', 'BACKUP_SESSIONS', '备份历史含会话身份记录');
+          if (action.label !== 'video.create' && !Object.hasOwn(action, 'videoChange')) {
+            for (const change of action.assetChanges ?? []) verifyAssetBytes(change.after);
+            continue;
+          }
+          const parsed = VideoCreateHistoryImportCheck.safeParse(action);
+          requireThat(videoIdentity && parsed.success,
+            'BACKUP_DATABASE_INTEGRITY', '备份的可执行视频历史缺少身份表或创建记录无效');
+          const { target, changedIds, videoChange } = parsed.data;
+          const failures: PackageFailure[] = [];
+          const path = `mapping.history.${direction}[${index}].videoChange.after`;
+          verifyVideoRecord(videoChange.after, path, failures, videoReferences);
+          requireThat(failures.length === 0, 'BACKUP_DATABASE_INTEGRITY',
+            `备份的可执行视频历史含不可重放的记录（${failures[0]?.path ?? ''}）。`);
+          const video = videoChange.after as CanvasVideo;
+          requireThat(target.id === video.id && changedIds[0] === video.id && changedIds[1] === video.item.id,
+            'BACKUP_DATABASE_INTEGRITY', '备份的可执行视频历史与视频创建动作的身份不一致');
+        }
+      }
+    }
     const verification: VerificationReference[] = [];
     const bindings = new Map<string, VerificationBinding>();
     for (const row of db.prepare(`SELECT id,version_id AS versionId,value FROM mapping_versions WHERE project_id=? AND domain='verificationOrigin'`)
@@ -153,11 +192,12 @@ function checkSnapshot(db: Database.Database) {
     }
     // Use the normal read path so structurally valid SQLite files still have
     // to open as projects, including blocks above SQLite JSON's nesting limit.
-    const state = readProjectState(db, project);
+    const state = readProjectState(db, project, { beforeVideos });
     const failures: PackageFailure[] = [];
     const projection = { ...state };
     verifyProjectRecords(projection, failures);
     verifyConnectorTargets(projection, failures);
+    (state.videos ?? []).forEach((value, index) => verifyVideoRecord(value, `mapping.videos[${index}]`, failures, videoReferences));
     requireThat(failures.length === 0, 'BACKUP_DATABASE_INTEGRITY',
       `备份数据库含不可读取的项目记录（${failures[0]?.path ?? ''}）。`);
     for (const card of state.cards) {
@@ -241,8 +281,20 @@ export function checkWorkspaceRestore(source: Database.Database, path: string) {
     // the restored workspace installs it without assigning paths to old projects.
     const beforeBindings = !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='mapping_project_directories'").get();
     const beforeChatLayout = !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='workspace_chat_layout'").get();
-    requireThat((!beforeBindings || beforeChatLayout) && workspaceSchema(db) === workspaceSchema(source, beforeBindings, beforeChatLayout), 'BACKUP_DATABASE_FORMAT', '备份数据库结构与当前版本不兼容');
-    checkSnapshot(db);
+    const beforeVideos = !db.prepare("SELECT 1 FROM sqlite_schema WHERE name IN ('mapping_videos', 'mapping_video_ids')").get();
+    requireThat((!beforeBindings || beforeChatLayout) &&
+      workspaceSchema(db) === workspaceSchema(source, beforeBindings, beforeChatLayout, beforeVideos),
+      'BACKUP_DATABASE_FORMAT', '备份数据库结构与当前版本不兼容');
+    if (beforeVideos) {
+      requireThat(!db.prepare("SELECT 1 FROM mapping_versions WHERE domain='video' LIMIT 1").get(),
+        'BACKUP_DATABASE_INTEGRITY', '备份数据库含视频版本但缺少视频记录表');
+      for (const table of ['mapping_changes', 'mapping_receipts']) {
+        for (const row of db.prepare(`SELECT receipt FROM ${table}`).iterate() as Iterable<{ receipt: string }>)
+          requireThat(!hasVideoChangeEvidence(JSON.parse(row.receipt)),
+            'BACKUP_DATABASE_INTEGRITY', '备份数据库含视频回执但缺少视频记录表');
+      }
+    }
+    checkSnapshot(db, beforeVideos);
   } finally {
     db.close();
   }

@@ -213,8 +213,8 @@ it('附着索引与契约、工具描述中的视图名一致', () => {
   const mcp = readFileSync(new URL('../src/mapping/compact-mcp.ts', import.meta.url), 'utf8');
   const described = [...mcp.matchAll(/view: z\.enum\(\[([^\]]+)\]\)/g)].map(match => [...match[1]!.matchAll(/'([^']+)'/g)].map(item => item[1]));
   expect(new Set(contractViews)).toEqual(new Set(described[0]));
-  const indexNames = ['index', 'tags', 'text-index', 'shape-index', 'stroke-index', 'image-index', 'connector-index', 'group-index', 'frame-index', 'containment', 'attachment-index'];
-  const descriptions = [...mcp.matchAll(/description:\s*\n?\s*'([^']+)'/g)].map(match => match[1]!).filter(text => text.includes('十一个视图'));
+  const indexNames = ['index', 'tags', 'text-index', 'shape-index', 'stroke-index', 'image-index', 'video-index', 'connector-index', 'group-index', 'frame-index', 'containment', 'attachment-index'];
+  const descriptions = [...mcp.matchAll(/description:\s*\n?\s*'([^']+)'/g)].map(match => match[1]!).filter(text => text.includes('十二个视图'));
   expect(descriptions).toHaveLength(2);
   expect(descriptions.every(text => indexNames.every(name => text.includes(name)))).toBe(true);
   const f = fixture();

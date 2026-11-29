@@ -1,3 +1,5 @@
+import { readVideos } from './video.js';
+import type { CanvasVideo } from './video-contracts.js';
 import { readGroups, readContainment } from './group.js';
 import { readAttachments } from './attachment.js';
 import { readFrames } from './frame.js';
@@ -46,6 +48,7 @@ type Snapshot = {
   connectors: ConnectorIndex[];
   knownConnectorIds: Set<string>;
   images: ImageIndex[];
+  videos: CanvasVideo[];
   knownImageIds: Set<string>;
   strokes: StrokeIndex[];
   knownStrokeIds: Set<string>;
@@ -130,10 +133,11 @@ export class CompactMaps {
         const { items: strokes, knownIds: strokeIds } = strokeIndex(this.db, query.projectId);
         const { items: images, knownIds: imageIds } = imageIndex(this.db, query.projectId);
         const { items: connectors, knownIds: connectorIds } = connectorIndex(this.db, query.projectId);
+        const videos = readVideos(this.db, query.projectId);
         const frames = readFrames(this.db, query.projectId);
         const groups = readGroups(this.db, query.projectId), containment = readContainment(this.db, query.projectId);
         const attachments = readAttachments(this.db, query.projectId).flatMap(value => value.target ? [{ id: value.id, versionId: value.versionId, targetItemId: value.target.itemId }] : []);
-        const bytes = Buffer.byteLength(JSON.stringify({ frames, groups, containment, attachments, project, cards, identities, tags, texts, textIds, shapes, shapeIds, strokes, strokeIds, images, imageIds, connectors, connectorIds }), 'utf8');
+        const bytes = Buffer.byteLength(JSON.stringify({ frames, groups, containment, attachments, project, cards, identities, tags, texts, textIds, shapes, shapeIds, strokes, strokeIds, images, imageIds, videos, connectors, connectorIds }), 'utf8');
         const retainedBytes = [...this.snapshots.values()].reduce(
           (sum, value) => sum + value.bytes,
           0,
@@ -147,6 +151,7 @@ export class CompactMaps {
         state = {
           frames, groups, containment, attachments,
           connectors, knownConnectorIds: new Set(connectorIds),
+          videos,
           images, knownImageIds: new Set(imageIds),
           strokes, knownStrokeIds: new Set(strokeIds),
           shapes, knownShapeIds: new Set(shapeIds),
@@ -215,6 +220,7 @@ export class CompactMaps {
       items = value ? strokeDetail(this.db, query.projectId, value) : [];
       if (!value) availability = state.knownStrokeIds.has(query.strokeId) ? 'deleted' : 'not_found';
     }
+    else if (query.view === 'video-index') { items = state.videos; fidelity = 'video-index'; }
     else if (query.view === 'shape-index') { items = state.shapes; fidelity = 'shape-index'; }
     else if (query.view === 'shape-detail') {
       const value = state.shapes.find(item => item.id === query.shapeId);
@@ -287,7 +293,7 @@ export class CompactMaps {
     const start = this.pages.offset(query.cursor, token, view);
     return this.pages.page(
       {
-        scope: { types: query.view === 'attachment-index' ? ['text', 'shape', 'stroke', 'image'] : query.view === 'frame-index' ? ['frame'] : query.view === 'group-index' || query.view === 'containment' ? ['group'] : query.view === 'connector-index' || query.view === 'connector-detail' ? ['connector'] : query.view === 'image-index' || query.view === 'image-detail' ? ['image'] : query.view === 'stroke-index' || query.view === 'stroke-detail' ? ['stroke'] : query.view === 'shape-index' || query.view === 'shape-detail' ? ['shape'] : query.view === 'text-index' || query.view === 'text-detail' ? ['text'] : ['thought'], relations: query.view === 'attachment-index' ? 'attachments' : query.view === 'frame-index' || query.view === 'group-index' || query.view === 'containment' ? 'containment' : query.view === 'connector-index' || query.view === 'connector-detail' ? 'connectors' : 'not_implemented', order: 'creation_ordinal' },
+        scope: { types: query.view === 'attachment-index' ? ['text', 'shape', 'stroke', 'image'] : query.view === 'frame-index' ? ['frame'] : query.view === 'group-index' || query.view === 'containment' ? ['group'] : query.view === 'connector-index' || query.view === 'connector-detail' ? ['connector'] : query.view === 'video-index' ? ['video'] : query.view === 'image-index' || query.view === 'image-detail' ? ['image'] : query.view === 'stroke-index' || query.view === 'stroke-detail' ? ['stroke'] : query.view === 'shape-index' || query.view === 'shape-detail' ? ['shape'] : query.view === 'text-index' || query.view === 'text-detail' ? ['text'] : ['thought'], relations: query.view === 'attachment-index' ? 'attachments' : query.view === 'frame-index' || query.view === 'group-index' || query.view === 'containment' ? 'containment' : query.view === 'connector-index' || query.view === 'connector-detail' ? 'connectors' : 'not_implemented', order: 'creation_ordinal' },
         project: state.project,
         snapshot: token,
         revision: state.project.revision,

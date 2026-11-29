@@ -24,6 +24,8 @@ import type { CutStateView } from './cut-contracts.js';
 import { duplicateCanvas } from './snapshot-duplicate.js';
 import { nextCreatedOrder } from './created-order.js';
 import { createStroke, deleteStroke } from './stroke.js';
+import { createVideo } from './video.js';
+import type { VideoVersion } from './video-contracts.js';
 import { createShape, deleteShape, editShape, moveShape, readShapes, transformShape } from './shape.js';
 import type { ShapeVersion } from './shape-contracts.js';
 import type { StrokeVersion } from './stroke-contracts.js';
@@ -209,6 +211,7 @@ export class Mapping {
   read(query: VersionQuery & { domain: 'tag' }, actor: Principal): Tag;
   read(query: VersionQuery & { domain: 'cardTags' }, actor: Principal): NonNullable<Card['cardTags']>;
   read(query: VersionQuery & { domain: 'attachments' }, actor: Principal): NonNullable<Card['attachments']>;
+  read(query: VersionQuery & { domain: 'video' }, actor: Principal): VideoVersion;
   read(query: VersionQuery & { domain: 'shape' }, actor: Principal): ShapeVersion;
   read(query: VersionQuery & { domain: 'stroke' }, actor: Principal): StrokeVersion;
   read(query: VersionQuery & { domain: 'image' }, actor: Principal): ImageVersion;
@@ -216,7 +219,7 @@ export class Mapping {
   read(query: VersionQuery & { domain: 'group' }, actor: Principal): GroupRecord;
   read(query: VersionQuery & { domain: 'containment' }, actor: Principal): Containment;
   read(query: VersionQuery & { domain: 'frame' }, actor: Principal): FrameRecord;
-  read(query: VersionQuery, actor: Principal): Card['body'] | Card['item'] | Card['appearance'] | Tag | NonNullable<Card['cardTags']> | NonNullable<Card['attachments']> | ShapeVersion | StrokeVersion | ImageVersion | CanvasConnector | GroupRecord | Containment | FrameRecord;
+  read(query: VersionQuery, actor: Principal): Card['body'] | Card['item'] | Card['appearance'] | Tag | NonNullable<Card['cardTags']> | NonNullable<Card['attachments']> | ShapeVersion | StrokeVersion | ImageVersion | VideoVersion | CanvasConnector | GroupRecord | Containment | FrameRecord;
   read(
     query: ReadQuery,
     actor: Principal,
@@ -235,6 +238,7 @@ export class Mapping {
     | ShapeVersion
     | StrokeVersion
     | ImageVersion
+    | VideoVersion
     | CanvasConnector
     | GroupRecord
     | Containment
@@ -398,7 +402,7 @@ export class Mapping {
         if (
           command.type === 'project.directory.bind' ||
           command.type === 'project.create' ||
-          command.type === 'project.import' ||
+          command.type === 'project.import' || command.type === 'video.create' ||
           command.type === 'organize.add' || command.type === 'chat.candidate.add' ||
           isSearchStateCommand(command) ||
           command.type === 'history.undo' ||
@@ -518,6 +522,7 @@ export class Mapping {
         let assetChanges: Change['assetChanges'];
         let textChange: Change['textChange'];
         let shapeChange: Change['shapeChange'];
+        let videoChange: Change['videoChange'];
         let strokeChange: Change['strokeChange'];
         let strokeChanges: Change['strokeChanges'];
         let imageChange: Change['imageChange'];
@@ -671,6 +676,14 @@ export class Mapping {
             ({ cardLifecycleChanges, textChanges, shapeChanges, imageChanges, strokeChanges, connectorChanges, groupChanges, frameChanges, containmentChanges, changedIds, tagChanges, assetChanges } = command.type === 'canvas.duplicate' ? duplicateCanvas(this.db, command) : pasteCanvas(this.db, command));
           after = null; revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
+        } else if (command.type === 'video.create') {
+          const project = this.project(command.projectId);
+          const video = createVideo(this.db, command, project.revision);
+          videoChange = { before: null, after: video };
+          after = null;
+          changedIds = [video.id, video.item.id];
+          revision = project.revision + 1;
+          this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
         } else if (command.type === 'shape.create' || command.type === 'shape.edit' || command.type === 'shape.move' || command.type === 'shape.delete' || command.type === 'shape.transform') {
           const project = this.project(command.projectId);
           let incident: NonNullable<Change['connectorChanges']> = [];
@@ -735,6 +748,7 @@ export class Mapping {
           textChange = travel.textChange;
           textChanges = travel.textChanges;
           shapeChange = travel.shapeChange;
+          videoChange = travel.videoChange;
           strokeChange = travel.strokeChange;
           strokeChanges = travel.strokeChanges;
           imageChange = travel.imageChange;
@@ -1246,6 +1260,7 @@ export class Mapping {
           ...(groupChanges?.some(change => !change.after) ? { deletedIds: groupChanges.filter(change => !change.after).flatMap(change => [change.before!.id, change.before!.itemId]) } : {}),
           ...(connectorChanges?.some(change => !change.after) ? { deletedIds: connectorChanges.filter(change => !change.after).map(change => change.before!.id) } : {}),
           ...(connectorChanges ? { connectorVersions: Object.fromEntries(connectorChanges.filter(change => change.after).map(change => [change.after!.id, change.after!.versionId])) } : {}),
+          ...(videoChange?.after ? { videoVersions: { video: videoChange.after.versionId, pose: videoChange.after.item.versionId } } : {}),
           ...(imageChange?.after ? { imageVersions: { image: imageChange.after.versionId, pose: imageChange.after.item.versionId } } : {}),
           ...(strokeChange?.after ? { strokeVersions: { stroke: strokeChange.after.versionId, pose: strokeChange.after.item.versionId } } : {}),
           ...(shapeChange?.after ? { shapeVersions: { shape: shapeChange.after.versionId, pose: shapeChange.after.item.versionId } } : {}),
@@ -1279,6 +1294,7 @@ export class Mapping {
           ...(containmentChanges ? { containmentChanges } : {}),
           ...(connectorChanges ? { connectorChanges } : {}),
           ...(imageChange ? { imageChange } : {}),
+          ...(videoChange ? { videoChange } : {}),
           ...(imageChanges ? { imageChanges } : {}),
           ...(tagChange ? { tagChange } : {}),
           ...(tagChanges?.length ? { tagChanges } : {}),

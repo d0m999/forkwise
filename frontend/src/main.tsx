@@ -9,6 +9,7 @@ import { pasteJournal, pasteNotCommitted, type PasteAttempt } from "./paste-reco
 import type { CopyRef } from "./canvas-snapshot";
 import { nextPaste, pasteTranslation, type PasteSequence } from "./canvas-snapshot-geometry";
 import { SnapshotMenu } from "./snapshot-menu";
+import { AddVideoLink, CanvasVideoNode, videoNodes } from "./canvas-video";
 import { CanvasToolButton } from "./canvas-tool-button";
 import { ExportMenu } from "./export-menu";
 import { ImportPackage, importDialogOpen } from "./import-package";
@@ -376,7 +377,7 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
     </article>
   );
 }
-const nodeTypes = { thought: ThoughtCard, canvasText: CanvasTextNode, canvasShape: CanvasShapeNode, canvasStroke: CanvasStrokeNode, canvasImage: CanvasImageNode };
+const nodeTypes = { canvasVideo: CanvasVideoNode, thought: ThoughtCard, canvasText: CanvasTextNode, canvasShape: CanvasShapeNode, canvasStroke: CanvasStrokeNode, canvasImage: CanvasImageNode };
 type SelectionIntent = { projectId: string; generation: number };
 function deletesCard(action: HistoryAction, cardId: string) {
   return action.deletedCardIds?.includes(cardId) || action.label === 'thought.delete' && action.target.id === cardId;
@@ -395,6 +396,8 @@ function matchesFailedDraft(draft: Draft | undefined, failure: DraftSaveFailure)
 function failureMessage(error: unknown) {
   return error instanceof Error ? error.message : "本机服务暂时不可用";
 }
+const CREATORS_WITH_PENDING_ACTION = new Set<Command["type"]>(["thought.create", "shape.create", "stroke.create", "video.create"]);
+
 function isShapePlacementOrAttachment(command: Command) {
   return command.type === "shape.create" || command.type === "attachment.attach" || command.type === "attachment.detach";
 }
@@ -2263,6 +2266,8 @@ function Workspace() {
     } catch (e) {
       // 只有“还没拿到回执”的拒绝才是提交侧结果；之后的读取失败已经不代表没提交。
       if (!executed) options?.onRejected?.(e, retrying ? 'replay' : 'first');
+      const permissionDenied = e instanceof MappingError &&
+        ["UNAUTHORIZED", "PROJECT_FORBIDDEN", "UNTRUSTED_PRINCIPAL"].includes(e.code);
       if (command.type === "card.attachment.add") {
         if (executed) {
           if (previousAttachmentAdd()) return settlePreviousSave();
@@ -2270,8 +2275,6 @@ function Workspace() {
           if (!rereadingAttachment) setStatus(ATTACHMENT_READ_FAILED);
           return false;
         }
-        const permissionDenied = e instanceof MappingError &&
-          ["UNAUTHORIZED", "PROJECT_FORBIDDEN", "UNTRUSTED_PRINCIPAL"].includes(e.code);
         // 授权先于幂等回执读取。重放时的权限拒绝不能确认首次写入结果。
         const rejected = e instanceof MappingError &&
           (["VERSION_CONFLICT", "INVALID_ATTACHMENT", "NOT_FOUND"].includes(e.code) ||
@@ -2292,8 +2295,11 @@ function Workspace() {
         if (!previousAttachmentAdd()) fail(e);
         return false;
       }
-      if ((structural || ['thought.create', 'shape.create', 'stroke.create'].includes(command.type)) && !executed && !pending.rejected && e instanceof MappingError &&
-        ['VERSION_CONFLICT', 'NOT_FOUND', 'UNAUTHORIZED', 'PROJECT_FORBIDDEN', 'UNTRUSTED_PRINCIPAL'].includes(e.code)) {
+      // 视频命令重放先经过权限检查，拒绝不代表首次写入失败。
+      const videoReplayDenied = command.type === "video.create" && retrying && permissionDenied;
+      if ((structural || CREATORS_WITH_PENDING_ACTION.has(command.type)) && !executed && !pending.rejected &&
+        !videoReplayDenied && e instanceof MappingError &&
+        (permissionDenied || ['VERSION_CONFLICT', 'NOT_FOUND'].includes(e.code))) {
         pending.rejected = e.message;
         try { await refresh(command.projectId); } catch { /* Comparison retries retain the definite rejection and original request. */ }
         pending.onSettled?.();
@@ -2349,7 +2355,7 @@ function Workspace() {
         return;
       }
       setError('');
-      setStatus(['thought.create', 'shape.create', 'stroke.create'].includes(pending.command.type)
+      setStatus(CREATORS_WITH_PENDING_ACTION.has(pending.command.type)
         ? '已放弃本次创建，可重新放置' : pending.command.type === 'text.delete'
         ? '已保留当前保存状态，请重新明确删除' : pending.command.type.startsWith('frame.')
           ? '已保留当前保存状态，请重新明确分区操作' : '已保留当前保存状态，请重新明确组合操作');
@@ -2504,7 +2510,7 @@ function Workspace() {
     breakBodyGroup();
     if (!(await shapeMove.flush()) || !(await connectorLabel.finish()) || !(await shapeText.finish()) || !(await texts.finish()) || !(await appearance.flush()) || !(await cardLayout.flush()) || !(await pose.flush()) || !(await flush())) return;
     if (epoch !== editorEpoch.current || canvasSelection.generation() !== generation || authority.current?.project.id !== projectId ||
-      ![...(authority.current.shapes ?? []), ...(authority.current.images ?? [])].some(item => item.item.id === itemId)) return;
+      ![...(authority.current.shapes ?? []), ...(authority.current.images ?? []), ...(authority.current.videos ?? [])].some(item => item.item.id === itemId)) return;
     clearConnectorSelection(extend);
     setEditing(null); titleGroup.current = null; awaitBodySelection.current = false;
     if (extend || authority.current.groups?.some(group => group.memberItemIds.includes(itemId))) canvasSelection.choose(itemId, extend);
@@ -2667,6 +2673,35 @@ function Workspace() {
       if (current.groups?.some(group => group.memberItemIds.includes(itemId))) canvasSelection.choose(itemId, extend);
       else setSelection(previous => extend ? [...new Set([...previous, itemId])] : [itemId]);
     } else if (!extend) setSelection([]);
+  }
+  async function addVideo(url: string): Promise<boolean> {
+    const current = authority.current;
+    const canvas = document.querySelector(".canvas .react-flow");
+    if (!current || !canvas || workspaceRevoked.current) return false;
+    const projectId = current.project.id;
+    const box = canvas.getBoundingClientRect();
+    const dock = canvas.closest(".canvas")?.querySelector(".canvas-tool-dock")?.getBoundingClientRect();
+    const bottom = dock && dock.top > box.top + 16 ? Math.min(box.bottom, dock.top - 8) : box.bottom;
+    const center = flow.screenToFlowPosition({ x: box.left + box.width / 2, y: (box.top + bottom) / 2 }, { snapToGrid: false });
+    const edge = flow.screenToFlowPosition({ x: box.right - 8, y: bottom }, { snapToGrid: false });
+    const width = 272, height = 172, stepX = 28, stepY = 44;
+    let x = center.x - width / 2, y = center.y - height / 2;
+    const occupied = new Set(current.videos?.map(({ item }) => `${item.pose.x}:${item.pose.y}`));
+    // 用完屏幕内的偏移时，新的独立对象叠放在最后一个可见位置。
+    while (occupied.has(`${x}:${y}`) && x + width + stepX <= edge.x && y + height + stepY <= edge.y) {
+      x += stepX;
+      y += stepY;
+    }
+    const command = {
+      type: "video.create", commandId: crypto.randomUUID(), projectId, expected: null,
+      payload: { id: crypto.randomUUID(), url, pose: { x, y, width, height } },
+    } as const;
+    const saved = await action(command, undefined, {
+      beforeSubmit: (_attemptStart, actionEpoch) => !workspaceRevoked.current &&
+        authority.current?.project.id === projectId && editorEpoch.current === actionEpoch,
+    });
+    // On an unconfirmed write the existing retry controls own this same command.
+    return saved === true || pendingAction.current?.command === command;
   }
   async function createShape(x: number, y: number) {
     const placement = shapePlacement.current;
@@ -3825,7 +3860,7 @@ function Workspace() {
   const projectCreationUnavailable = workspaceAccess === 'revoked' || guideAccess === 'denied';
   const projectCreationBlocked = busy || historyBlocked || projectCreationUnavailable;
   const showNoProjects = workspaceAccess === 'ready' && !state && !projects.length && guideAccess !== 'denied';
-  const showEmptyCanvas = state && !spatialItems(state).length && !state.frames?.length &&
+  const showEmptyCanvas = state && !spatialItems(state).length && !state.videos?.length && !state.frames?.length &&
     !state.groups?.length && !state.connectors?.length && !textNodes.length;
   const showingPlacement = placing || texts.placing || frameTool || shapePreset || strokeDraw.mode || connectorCreate.mode;
   const selectedCardCanConnect = !showingPlacement && !panTool && !editing && !attachmentPick && !connectorLabel.session &&
@@ -4329,7 +4364,7 @@ function Workspace() {
               "controls.zoomOut.ariaLabel": "缩小",
               "controls.fitView.ariaLabel": "适应画布",
             }}
-            nodes={orderCanvas([...nodes, ...textNodes, ...imageNodes(state.images ?? [], state.project.id, selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || composition.current || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode || !!shapeText.session || texts.geometryBlocked, imageGeometry, (value, dx, dy) => { if (canvasMove.start(value.item.id)) canvasMove.finish({ x: value.item.pose.x + dx, y: value.item.pose.y + dy }); }, singleItemId, memberAction, annotationAction, layerProps), ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, annotationAction, layerProps), ...strokeNodes(state.strokes ?? [], selection, (id, extend) => void chooseStrokeItem(id, extend), value => void removeStroke(value), busy || historyBlocked || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode, singleItemId, memberAction, annotationAction, itemId => !!state.groups?.some(group => group.memberItemIds.includes(itemId)) || (flowSelection.includes(itemId) && flowSelection.length > 1))].map(node => groupGeometry.project({ ...node,
+            nodes={orderCanvas([...nodes, ...textNodes, ...videoNodes(state.videos ?? [], id => void chooseCanvasItem(id, false), busy || historyBlocked || !!pendingAction.current || panTool || !!strokeDraw.mode), ...imageNodes(state.images ?? [], state.project.id, selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || composition.current || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode || !!shapeText.session || texts.geometryBlocked, imageGeometry, (value, dx, dy) => { if (canvasMove.start(value.item.id)) canvasMove.finish({ x: value.item.pose.x + dx, y: value.item.pose.y + dy }); }, singleItemId, memberAction, annotationAction, layerProps), ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, annotationAction, layerProps), ...strokeNodes(state.strokes ?? [], selection, (id, extend) => void chooseStrokeItem(id, extend), value => void removeStroke(value), busy || historyBlocked || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode, singleItemId, memberAction, annotationAction, itemId => !!state.groups?.some(group => group.memberItemIds.includes(itemId)) || (flowSelection.includes(itemId) && flowSelection.length > 1))].map(node => groupGeometry.project({ ...node,
               // A captured connector keeps shape interaction locked, but its hit test must still see foreground shapes.
               ...(connectorCreate.pointerActive && node.type === 'canvasShape' && { style: { ...node.style, pointerEvents: 'auto' } }),
               selected: exportVisual ? false : flowSelection.includes(node.id), position: frameMove.positions[node.id] ?? canvasMove.positions[node.id] ?? shapeMove.positions[node.id] ?? attachmentPreview[node.id] ?? node.position, draggable: node.draggable !== false && !groupGeometry.active && !strokeDraw.mode && !busy && !historyBlocked && !panTool && !placing && !shapePreset && !texts.placing && !texts.geometryBlocked && !shapeText.session && !connectorLabel.session && !shapeMove.pending })), state, selection, { temporaryRaise: raiseSelectedCards })}
@@ -4597,6 +4632,8 @@ function Workspace() {
             }} />
             <StrokeTools active={strokeDraw.mode} disabled={busy || historyBlocked || strokeDraw.drawing} choose={chooseStroke} />
             <CanvasToolButton label="图片" disabled={busy || historyBlocked || imageInput.pending || strokeDraw.drawing} onClick={() => imageFile.current?.click()} />
+            <AddVideoLink key={state.project.id} disabled={busy || historyBlocked || !!pendingAction.current || strokeDraw.hasPending() || connectorCreate.hasPending()}
+              add={addVideo} />
             <input ref={imageFile} type="file" hidden accept="image/jpeg,image/png,image/webp,image/gif,image/svg+xml"
               onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void imageInput.begin(file); }} />
             <div className="canvas-tool-feedback">
@@ -4904,7 +4941,7 @@ function Workspace() {
         {!boardDraftFailure && draftSaveFailure}
         {saveFailure && !boardSaveFailure && saveFailure}
         {saveFailure && currentProjectPending?.rejected && <button disabled={busy} onClick={() => void abandonStructure(currentProjectPending)}>
-          {['thought.create', 'shape.create', 'stroke.create'].includes(currentProjectPending.command.type) ? '放弃本次创建' : currentProjectPending.command.type === 'text.delete' ? '放弃本次删除' : currentProjectPending.command.type.startsWith('frame.') ? '放弃本次分区操作' : '放弃本次组合操作'}
+          {CREATORS_WITH_PENDING_ACTION.has(currentProjectPending.command.type) ? '放弃本次创建' : currentProjectPending.command.type === 'text.delete' ? '放弃本次删除' : currentProjectPending.command.type.startsWith('frame.') ? '放弃本次分区操作' : '放弃本次组合操作'}
         </button>}
       </div>
       </div>

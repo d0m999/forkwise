@@ -19,7 +19,7 @@ v1 用 `.strict()` 描述既有研究归档，把画布字段塞进 v1 会让旧
 | 键 | 内容 |
 | --- | --- |
 | `project` | `id`、`name`、`versionId`、`revision` |
-| `cards` / `texts` / `shapes` / `strokes` / `images` / `connectors` / `frames` / `groups` / `containment` / `attachments` / `tags` | 当前行原文解析后的对象 |
+| `cards` / `texts` / `shapes` / `strokes` / `images` / `videos` / `connectors` / `frames` / `groups` / `containment` / `attachments` / `tags` | 当前行原文解析后的对象 |
 | `assets` | `mapping_assets` 行原文，含 base64 字节 |
 | `versions` | `domain`、`id`、`versionId`、`value` |
 | `history` | 撤销栈原文，去掉 `SECRET_KEYS` 键 |
@@ -27,8 +27,8 @@ v1 用 `.strict()` 描述既有研究归档，把画布字段塞进 v1 会让旧
 | `archive` | 导入项目带出的旧历史归档（`history`、`changes`）；普通项目为 `null` |
 | `editTimes` | `cardId`、`editedAt`；按变更回执与导入时沿用的时间算出的原编辑时间 |
 | `membership` | 由 `containment` 算出的分区成员（帧按 `id`，组按 `itemId`） |
-| `stack` | 卡片、文本、图形、笔迹、图片按 `item.createdOrder` 叠放 |
-| `stored` | 上述十一个集合与 `versions` 的 `json` 原文，与解析值逐条对应 |
+| `stack` | 卡片、文本、图形、笔迹、图片和视频按 `item.createdOrder` 叠放 |
+| `stored` | 上述十二个集合与 `versions` 的 `json` 原文，与解析值逐条对应 |
 
 查询顺序固定：带 `mapping_*_ids` 的结构按其 `rowid`，其余按自身 `rowid`，标签按 `id`。`stack` 以 `createdOrder`、`kind`、`id` 依次排序。`assets` 同时保留 base64 与 `resources/` 字节，是为了既满足「原件按原结构保留」又满足「资源可随包实际读取」，代价是媒体字节在包内出现两次。
 
@@ -48,7 +48,9 @@ v1 用 `.strict()` 描述既有研究归档，把画布字段塞进 v1 会让旧
 
 `npx --no-install --prefix backend tsx scripts/verify-package.ts <path>`。缺路径退出码 2，有失败退出码 1，通过为 0；每行失败是 `代码 路径 expected=… actual=…`。
 
-检查项：容器与清单形状、`format` / `schemaVersion`、`mapping.project` 与顶层身份一致、十一个集合与 `versions` 的 `stored` 逐条对应、`membership` 与 `stack` 重算一致、资源字段与 `id` 唯一、路径形状与 `sha256` 后缀绑定、文件存在与哈希、`assetId` / `requiredAssetIds` / 连线端点 / 容器成员与父级 / 附着目标的引用闭合、文字/形状/笔迹/图片 `content` 的已知字段、归属链无环、`archive` / `editTimes` 的形状、`research` 的 v1 形状与项目 ID、`SECRET_KEYS` 扫描、跨项目 ID 扫描。#47 起跨项目检查收窄为顶层 `projectId`、`mapping.project.id`、`research.project.id` 与变更回执 `projectId`；历史归档和未知内容里的旧项目号按原文保留，见 [ADR 0032](0032-isolated-package-import.md)。
+检查项：容器与清单形状、`format` / `schemaVersion`、`mapping.project` 与顶层身份一致、十二个集合与 `versions` 的 `stored` 逐条对应、`membership` 与 `stack` 重算一致、资源字段与 `id` 唯一、路径形状与 `sha256` 后缀绑定、文件存在与哈希、`assetId` / `requiredAssetIds` / 连线端点 / 容器成员与父级 / 附着目标的引用闭合、文字/形状/笔迹/图片/视频 `content` 的已知字段、归属链无环、`archive` / `editTimes` 的形状、`research` 的 v1 形状与项目 ID、`SECRET_KEYS` 扫描、跨项目 ID 扫描。#47 起跨项目检查收窄为顶层 `projectId`、`mapping.project.id`、`research.project.id` 与变更回执 `projectId`；历史归档和未知内容里的旧项目号按原文保留，见 [ADR 0032](0032-isolated-package-import.md)。
+
+视频的两份当前集合 `mapping.videos` 和 `mapping.stored.videos` 必须成对存在。真正早于视频支持的 v2 项目包可以同时省略两键，前提是版本、撤销与重做记录、当前变更回执和叠放顺序也没有视频记录。只缺一键、类型不符或省略了有视频记录的集合，校验拒绝。当前每个视频的内容和摆放必须与其 `video`、`pose` 版本一致。隔离导入重分配视频内容 ID，保留摆放 ID 和版本 ID，导入后的可执行历史从空栈开始，遵循 [ADR 0032](0032-isolated-package-import.md)。
 
 `extensions.forkwiseOrganize` 存在时检查归档分组、任务、输入、输出、尝试历史和用量的已知字段。验证、导入预览与提交共用此检查，形状错误返回 `ORGANIZE_ARCHIVE_FIELD` 和对应字段路径。允许历史结果中的空候选和空缺口，归档内的额外键及未知扩展均原样保留。
 

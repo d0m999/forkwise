@@ -207,9 +207,9 @@
   bottom: calc(var(--canvas-corner-bottom) + 54px);
 }
 
-/* The board can narrow the live canvas to 480px on a desktop window. */
+/* Leave room for the creation dock to wrap to two rows beside the board. */
 .workspace:has(.canvas.with-editor) {
-  --canvas-corner-bottom: 94px;
+  --canvas-corner-bottom: calc(var(--canvas-dock-bottom) + 2 * var(--canvas-tool-size) + var(--canvas-tool-gap) + 20px);
   --canvas-tool-size: 34px;
   --canvas-tool-gap: 2px;
 }
@@ -235,4 +235,40 @@
   .canvas-tool-divider {
     display: none;
   }
+}
+
+.canvas-video-placeholder {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  justify-items: center;
+  gap: 7px;
+  padding: 14px;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--workspace-line);
+  border-radius: 10px;
+  background: var(--card-color-ffffff);
+  color: var(--workspace-ink);
+  cursor: pointer;
+}
+
+.canvas-video-placeholder[aria-pressed="true"] {
+  outline: 2px solid var(--drawing-selection-color);
+  outline-offset: 3px;
+}
+
+.canvas-video-url {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.canvas-video-placeholder small {
+  color: var(--workspace-muted);
 }

@@ -5,12 +5,12 @@ import { buildFullPackage } from './full-package.js';
 import { inspectPackage, isRecord, type PackageFailure, type VerifiedPackage } from './package-verify.js';
 
 type Json = Record<string, unknown>;
-type Kind = 'card' | 'text' | 'shape' | 'stroke' | 'image' | 'connector' | 'frame' | 'group' | 'tag';
+type Kind = 'card' | 'text' | 'shape' | 'stroke' | 'image' | 'video' | 'connector' | 'frame' | 'group' | 'tag';
 
-type CollectionName = 'cards' | 'texts' | 'shapes' | 'strokes' | 'images' | 'connectors' | 'frames' | 'groups' | 'containment' | 'attachments' | 'tags';
+type CollectionName = 'cards' | 'texts' | 'shapes' | 'strokes' | 'images' | 'videos' | 'connectors' | 'frames' | 'groups' | 'containment' | 'attachments' | 'tags';
 
 const KIND_COLLECTION: Record<Kind, CollectionName> = {
-  card: 'cards', text: 'texts', shape: 'shapes', stroke: 'strokes', image: 'images',
+  card: 'cards', text: 'texts', shape: 'shapes', stroke: 'strokes', image: 'images', video: 'videos',
   connector: 'connectors', frame: 'frames', group: 'groups', tag: 'tags',
 };
 
@@ -18,6 +18,7 @@ const KIND_TABLES: Record<Exclude<Kind, 'tag'>, { ids: string; rows: string }> =
   card: { ids: 'mapping_card_ids', rows: 'mapping_cards' },
   text: { ids: 'mapping_text_ids', rows: 'mapping_texts' },
   shape: { ids: 'mapping_shape_ids', rows: 'mapping_shapes' },
+  video: { ids: 'mapping_video_ids', rows: 'mapping_videos' },
   stroke: { ids: 'mapping_stroke_ids', rows: 'mapping_strokes' },
   image: { ids: 'mapping_image_ids', rows: 'mapping_images' },
   connector: { ids: 'mapping_connector_ids', rows: 'mapping_connectors' },
@@ -27,7 +28,7 @@ const KIND_TABLES: Record<Exclude<Kind, 'tag'>, { ids: string; rows: string }> =
 
 const VERSION_KIND: Record<string, Kind> = {
   verificationOrigin: 'card',
-  tag: 'tag', shape: 'shape', stroke: 'stroke', image: 'image',
+  tag: 'tag', shape: 'shape', stroke: 'stroke', image: 'image', video: 'video',
   connector: 'connector', group: 'group', frame: 'frame', text: 'text',
 };
 
@@ -37,6 +38,7 @@ export interface ImportCounts {
   shapes: number;
   strokes: number;
   images: number;
+  videos: number;
   connectors: number;
   frames: number;
   groups: number;
@@ -99,6 +101,7 @@ export function previewImport(base64: string): ImportPreview {
     shapes: arrayOf(mapping, 'shapes').length,
     strokes: arrayOf(mapping, 'strokes').length,
     images: arrayOf(mapping, 'images').length,
+    videos: arrayOf(mapping, 'videos').length,
     connectors: arrayOf(mapping, 'connectors').length,
     frames: arrayOf(mapping, 'frames').length,
     groups: arrayOf(mapping, 'groups').length,
@@ -163,7 +166,7 @@ function collectIdentities(mapping: Json): IdentityMaps {
     }
   }
   const itemIds = new Set<string>();
-  for (const name of ['cards', 'texts', 'shapes', 'strokes', 'images'] as const) {
+  for (const name of ['cards', 'texts', 'shapes', 'strokes', 'images', 'videos'] as const) {
     for (const value of arrayOf(mapping, name)) {
       if (!value || typeof value !== 'object') continue;
       const item = (value as Json).item;
@@ -317,7 +320,7 @@ export function importPackage(db: Database.Database, request: ImportRequest): { 
     insertId(KIND_TABLES.card.ids, String(card.id));
     rowStatements.get(KIND_TABLES.card.rows)!.run(String(card.id), request.projectId, JSON.stringify(card));
   }
-  for (const kind of ['text', 'shape', 'stroke', 'image', 'connector', 'frame', 'group'] as const) {
+  for (const kind of ['text', 'shape', 'stroke', 'image', 'video', 'connector', 'frame', 'group'] as const) {
     const tables = KIND_TABLES[kind];
     for (const value of arrayOf(mapping, KIND_COLLECTION[kind])) {
       const record = rewriteRecord(kind, value as Json, ids);
@@ -369,7 +372,7 @@ export function importPackage(db: Database.Database, request: ImportRequest): { 
     closureFailures = [...closure.failures];
     if (closure.ok) {
       const current = closure.manifest.mapping as Json;
-      for (const name of ['cards', 'texts', 'shapes', 'strokes', 'images', 'connectors', 'frames', 'groups', 'containment', 'attachments', 'tags', 'versions'] as const) {
+      for (const name of ['cards', 'texts', 'shapes', 'strokes', 'images', 'videos', 'connectors', 'frames', 'groups', 'containment', 'attachments', 'tags', 'versions'] as const) {
         const expected = arrayOf(mapping, name).length;
         const actual = arrayOf(current, name).length;
         if (expected !== actual)

@@ -3,6 +3,7 @@ import { DomainError } from '../domain/errors.js';
 import { assetHash } from './media.js';
 import { SECRET_KEYS } from './secret-keys.js';
 import { contentEditTimes } from './search-edits.js';
+import { VIDEO_ROWS_BY_IDENTITY } from './video.js';
 import { writeZip } from './zip-store.js';
 import type { OrganizeTask } from './organize-contracts.js';
 
@@ -11,6 +12,7 @@ const RECORD_QUERIES = {
   texts: 'SELECT value FROM mapping_texts WHERE project_id=? ORDER BY rowid',
   shapes: 'SELECT value FROM mapping_shapes WHERE project_id=? ORDER BY rowid',
   strokes: 'SELECT value FROM mapping_strokes WHERE project_id=? ORDER BY rowid',
+  videos: VIDEO_ROWS_BY_IDENTITY,
   images: 'SELECT value FROM mapping_images WHERE project_id=? ORDER BY rowid',
   connectors: 'SELECT c.value AS value FROM mapping_connectors c JOIN mapping_connector_ids i ON i.id=c.id WHERE c.project_id=? ORDER BY i.rowid',
   frames: 'SELECT f.value AS value FROM mapping_frames f JOIN mapping_frame_ids i ON i.id=f.id WHERE f.project_id=? ORDER BY i.rowid',
@@ -48,6 +50,7 @@ function stackOf(mapping: {
   shapes?: unknown[];
   strokes?: unknown[];
   images?: unknown[];
+  videos?: unknown[];
 }): { kind: string; id: string; createdOrder: number | null }[] {
   const rows: { kind: string; id: string; createdOrder: number | null }[] = [];
   const take = (kind: string, values: unknown[] | undefined) => {
@@ -69,6 +72,7 @@ function stackOf(mapping: {
   take('shape', mapping.shapes);
   take('stroke', mapping.strokes);
   take('image', mapping.images);
+  take('video', mapping.videos);
   rows.sort((left, right) => {
     const leftOrder = left.createdOrder ?? Number.MAX_SAFE_INTEGER;
     const rightOrder = right.createdOrder ?? Number.MAX_SAFE_INTEGER;
