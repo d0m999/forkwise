@@ -40,6 +40,18 @@ function verifyDownload(path: string) {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
 
+async function importExtendedVideoPackage(page: Page, origin: string, sourceId: string, name: string, path: string,
+  poseExtension?: Record<string, unknown>) {
+  const archive = await page.request.get(`${origin}/api/mapping/projects/${sourceId}/export.package`);
+  expect(archive.status()).toBe(200);
+  writeFileSync(path, extendVideoPackage(await archive.body(), poseExtension));
+  const packageSha256 = verifyDownload(path);
+  await importPackage(page, path, name, 1);
+  const projects: { id: string; name: string }[] = await (await page.request.get(`${origin}/api/mapping/projects`)).json();
+  const projectId = projects.find(project => project.name === name)!.id;
+  return { projectId, packageSha256 };
+}
+
 async function isolateClipboard(page: Page, headed: boolean) {
   if (!headed) {
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -498,15 +510,8 @@ test('合法项目包的扩展跨视频剪贴板和缩放，并可正常组合�
   await execute('connector.create', { id: 'legacy-line', path: 'straight',
     start: { kind: 'bound', itemId: sourceVideo.item.id, side: 'left' }, end: { kind: 'bound', itemId: first.item.id, side: 'right' } });
   const source = await workspace.state();
-  const archive = await page.request.get(`${workspace.origin}/api/mapping/projects/${sourceId}/export.package`);
-  expect(archive.status()).toBe(200);
-  const path = testInfo.outputPath('video-with-extensions.zip');
-  writeFileSync(path, extendVideoPackage(await archive.body()));
-  const packageSha256 = verifyDownload(path);
-  const name = '带扩展的卡片和视频';
-  await importPackage(page, path, name, 1);
-  const projects: { id: string; name: string }[] = await (await page.request.get(`${workspace.origin}/api/mapping/projects`)).json();
-  const importedId = projects.find(project => project.name === name)!.id;
+  const { projectId: importedId, packageSha256 } = await importExtendedVideoPackage(page, workspace.origin, sourceId,
+    '带扩展的卡片和视频', testInfo.outputPath('video-with-extensions.zip'));
   const read = async (id = importedId): Promise<ProjectState> => (await page.request.get(`${workspace.origin}/api/mapping/projects/${id}`)).json();
   const state = await read();
   const card = state.cards.find(value => value.item.id === first.item.id)!;
@@ -632,46 +637,82 @@ test('窄幅旧视频可拖动并拉大，对角、视频身份与重开后的�
   expect((await workspace.state()).videos).toEqual(saved);
 });
 
-test('两个窗口编辑视频尺寸时保留未保存和已保存位姿，刷新后仍可处理', async ({ page, workspace }) => {
-  await addVideo(page, url);
-  const { project: { id: projectId }, videos: [video] = [] } = await workspace.state();
-  const initial = video!.item.pose;
-  const winner = { ...initial, x: initial.x + 15, width: 340, height: 206.5 };
-  const other = await page.context().newPage();
-  await workspace.open(other);
-  await page.bringToFront();
-  const node = page.locator(`[data-id="${video!.item.id}"]`);
-  await node.getByRole('button', { name: '哔哩哔哩视频链接', exact: true }).click();
-  const handle = node.getByRole('button', { name: '调整视频尺寸：右下', exact: true });
-  const box = (await handle.boundingBox())!;
-  const x = box.x + box.width / 2, y = box.y + box.height / 2;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await workspace.execute(other, { type: 'video.resize', commandId: crypto.randomUUID(), projectId,
-    expected: video!.item.versionId, payload: { id: video!.id, pose: winner } });
-  const rejected = page.waitForResponse(response => response.url().endsWith('/api/mapping/execute') &&
-    response.request().postDataJSON()?.type === 'video.resize');
-  await page.mouse.move(x + 72, y + 36, { steps: 5 });
-  await page.mouse.up();
-  const response = await rejected;
-  expect(response.status()).toBe(409);
-  const attempted = response.request().postDataJSON().payload.pose;
-  const panel = page.getByRole('region', { name: '视频缩放保存冲突' });
-  await expect(panel).toBeVisible({ timeout: 2000 });
-  for (const [column, pose] of [initial, attempted, winner].entries()) {
-    const cell = panel.locator('tbody').getByRole('cell').nth(column + 1);
-    await expect(cell).toContainText(`${pose.x}, ${pose.y}`);
-    await expect(cell).toContainText(`${pose.width}`);
-    await expect(cell).toContainText(`${pose.height}`);
-  }
-  expect((await workspace.state()).videos![0]!.item.pose).toEqual(winner);
-  await page.reload();
-  await button(page, '恢复视频缩放').click();
-  await expect(panel).toBeVisible();
-  await expect(panel.locator('tbody').getByRole('cell').nth(2)).toContainText(`${attempted.width}`);
-  await panel.getByRole('button', { name: '放弃本次视频缩放，保留已保存布局' }).click();
-  await expect(panel).toHaveCount(0);
-  const saved = (await workspace.state()).videos![0]!;
-  expect(saved.item.pose).toEqual(winner);
-  await other.close();
-});
+for (const [type, name, rotation] of [['video.resize', '视频缩放', '90deg'], ['canvas.move', '混合移动', null]] as const) {
+  test(`导入位姿扩展的${name}遇到两窗口冲突，刷新后仍可安全处理`, async ({ page, workspace }, testInfo) => {
+    const card = await seedConnectorCard(page, workspace, 'conflict-card', 180, 155);
+    const { project: { id: sourceId } } = await workspace.state();
+    await workspace.execute(page, { type: 'video.create', commandId: crypto.randomUUID(), projectId: sourceId, expected: null,
+      payload: { id: 'conflict-video', url, pose: { x: 660, y: 175, width: 272, height: 172 } } });
+    const { projectId, packageSha256 } = await importExtendedVideoPackage(page, workspace.origin, sourceId,
+      `导入${name}冲突`, testInfo.outputPath('rotation-extension.zip'), { rotation });
+    const read = async (): Promise<ProjectState> => (await page.request.get(`${workspace.origin}/api/mapping/projects/${projectId}`)).json();
+    const initial = await read(), video = initial.videos![0]!, pose = video.item.pose;
+    const winner = { x: pose.x + 15, y: pose.y, width: 340, height: 206.5 };
+    const extension = { ...videoPoseExtension, rotation };
+    expect(pose).toMatchObject(extension);
+    const other = await page.context().newPage();
+    await workspace.open(other);
+    await page.bringToFront();
+    const node = page.locator(`[data-id="${video.item.id}"]`);
+    await node.getByRole('button', { name: '哔哩哔哩视频链接', exact: true }).click();
+    if (type === 'canvas.move') {
+      await page.locator(`[data-id="${card.item.id}"] article.thought-card`).click({ modifiers: ['Shift'] });
+      await expect(page.locator('.react-flow__node.selected')).toHaveCount(2);
+    }
+    const handle = type === 'video.resize' ? node.getByRole('button', { name: '调整视频尺寸：右下', exact: true })
+      : node.locator('.canvas-video-title');
+    const box = (await handle.boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 18, y + 10, { steps: 3 });
+    await workspace.execute(other, { type: 'video.resize', commandId: crypto.randomUUID(), projectId,
+      expected: video.item.versionId, payload: { id: video.id, pose: winner } });
+    const commands: string[] = [];
+    page.on('request', request => {
+      if (request.url().endsWith('/api/mapping/execute') && request.postDataJSON()?.type === type) commands.push(request.postDataJSON().commandId);
+    });
+    const rejected = page.waitForResponse(response => response.url().endsWith('/api/mapping/execute') &&
+      response.request().postDataJSON()?.type === type);
+    await page.mouse.move(x + 72, y + 36, { steps: 5 });
+    await page.mouse.up();
+    const response = await rejected;
+    expect(response.status()).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'VERSION_CONFLICT' });
+    const command = response.request().postDataJSON();
+    const attempted = type === 'video.resize' ? command.payload.pose
+      : command.payload.targets.find((target: { itemId: string }) => target.itemId === video.item.id);
+    const panel = page.getByRole('region', { name: `${name}保存冲突` });
+    async function compare() {
+      const rows = panel.locator('tbody').getByRole('row');
+      await expect(rows).toHaveCount(type === 'video.resize' ? 1 : 2);
+      const videoRow = rows.filter({ hasText: '视频' });
+      for (const [column, value] of [pose, attempted, winner].entries()) {
+        const cell = videoRow.getByRole('cell').nth(column + 1);
+        await expect(cell).toContainText(`${value.x}, ${value.y}`);
+        if (type === 'video.resize') await expect(cell).toContainText(`${value.width} × ${value.height}`);
+      }
+    }
+    await compare();
+    const readDrafts = () => page.evaluate(() => Object.keys(localStorage)
+      .filter(key => key.startsWith('forkwise:canvas-move-conflict:v1:')).map(key => JSON.parse(localStorage.getItem(key)!)));
+    expect(await readDrafts()).toMatchObject([{ schema: 2, value: { command, targets: expect.arrayContaining([
+      expect.objectContaining({ kind: 'video', itemId: video.item.id, pose }),
+    ]) } }]);
+    const saved = await read();
+    expect(saved.videos![0]!.item.pose).toEqual({ ...winner, ...extension });
+    expect(saved.cards).toEqual(initial.cards);
+    await page.reload();
+    const recovery = button(page, type === 'video.resize' ? '恢复视频缩放' : '恢复混合移动草稿');
+    await expect(recovery).toBeVisible({ timeout: 3000 });
+    await recovery.click();
+    await compare();
+    await panel.getByRole('button', { name: type === 'video.resize' ? '放弃本次视频缩放，保留已保存布局' : '放弃本次混合移动，保留已保存位置' }).click();
+    await expect(panel).toHaveCount(0);
+    expect(await readDrafts()).toEqual([]);
+    expect(await read()).toEqual(saved);
+    expect(commands).toEqual([command.commandId]);
+    await other.close();
+    console.log(JSON.stringify({ packageSha256, projectId, kind: type, rotation, status: response.status(), recoveredAndAbandoned: true }));
+  });
+}

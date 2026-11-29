@@ -6,7 +6,7 @@ export const cardExtension = { kind: 'video', unknownCardField: { keep: true } }
 export const videoExtension = { title: false, body: false, vendorExtension: { nested: [1, '内容'] } };
 export const videoPoseExtension = { vendorLayout: { nested: [2, '位置'] } };
 
-export function extendVideoPackage(bytes: Buffer) {
+export function extendVideoPackage(bytes: Buffer, poseExtension: Record<string, unknown> = {}) {
   const entry = 'forkwise-project.json';
   const entries = readZip(bytes);
   type Stored = { json: string };
@@ -20,7 +20,7 @@ export function extendVideoPackage(bytes: Buffer) {
   const card = Object.assign(cards[0]!, cardExtension);
   stored.cards[0]!.json = JSON.stringify(card);
   const video = Object.assign(videos![0]!, videoExtension);
-  video.item = { ...video.item, versionId: randomUUID(), pose: { ...video.item.pose, ...videoPoseExtension } };
+  video.item = { ...video.item, versionId: randomUUID(), pose: { ...video.item.pose, ...videoPoseExtension, ...poseExtension } };
   stored.videos[0]!.json = JSON.stringify(video);
   // The existing pose version still identifies the original command and its archived history.
   const pose = { domain: 'pose', id: video.item.id, versionId: video.item.versionId };

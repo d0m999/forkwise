@@ -46,7 +46,8 @@ export function useCanvasMoveConflict(publish: (state: ProjectState) => void) {
         if (!targets.every(target => ['card', 'text', 'shape', 'image', 'stroke', 'video'].includes(target.kind) &&
           typeof target.id === 'string' && typeof target.itemId === 'string' && poses[target.itemId] === target.poseVersionId && point(target) &&
           (target.pose === null || point(target.pose) && Number.isFinite(target.pose.width) && Number.isFinite(target.pose.height) &&
-            (target.pose.rotation === undefined || Number.isFinite(target.pose.rotation))))) continue;
+            // Imported video poses may carry rotation as an opaque extension.
+            (target.kind === 'video' || target.pose.rotation === undefined || Number.isFinite(target.pose.rotation))))) continue;
         if (command.type === 'canvas.move' && !targets.every((target, i) => {
           const original = command.payload.targets[i];
           return original && target.kind === original.kind && target.id === original.id && target.itemId === original.itemId && target.x === original.x && target.y === original.y;
