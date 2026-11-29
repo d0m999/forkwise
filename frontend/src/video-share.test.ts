@@ -23,6 +23,9 @@ describe('单网址视频分享', () => {
     [`打开(YouTube:<${youtube}>)`, youtube],
     [`【YouTube:原版】${youtube}`, youtube],
     [`[YouTube:原版](${youtube})`, youtube],
+    [`【视频来源 YouTube:原版】${youtube}`, youtube],
+    [`[视频来源 YouTube:原版](${youtube})`, youtube],
+    [`[Director's:原版](${youtube})`, youtube],
     ['打开(https://media.example.com/v/(trailer)for(https://video.example/clip).mp4?t=75)查看',
       'https://media.example.com/v/(trailer)for(https://video.example/clip).mp4?t=75'],
   ])('在两个入口保留 %s 的地址原字节', (text, expected) => {
@@ -53,6 +56,10 @@ describe('单网址视频分享', () => {
     `${youtube} mailto:desk@example.com`,
     `${youtube} urn:example:original`,
     `mailto:desk@example.com ${youtube}`,
+    `<mailto:desk@example.com> ${youtube}`,
+    `[mailto:desk@example.com] ${youtube}`,
+    `${youtube} <mailto:desk@example.com>`,
+    `${youtube} [mailto:desk@example.com]`,
     `(${youtube.split('?')[0]}#t=75)/(${other})`,
     `(${youtube.split('?')[0]}#t=75)/(${other}?q=filter)&keep=one)`,
   ])('两个入口都拒绝明示的多个地址 %s', text => {
@@ -167,6 +174,21 @@ describe('单网址视频分享', () => {
       }
       expect(extractVideoShare(raw + punctuation, 'explicit')?.originalUrl).toBe(raw + punctuation);
     }
+    for (const punctuation of [';', ':']) {
+      expect(extractVideoShare(`推荐：${raw}${punctuation}点击播放`)?.originalUrl).toBe(raw);
+      expect(extractVideoShare(`推荐：${raw}${punctuation}点击播放`, 'explicit')?.originalUrl).toBe(raw);
+    }
+  });
+
+  it.each([
+    'return=预览：https://example.com/clip&t=75',
+    'return=预览；备用视频【https://example.com/clip】&t=75',
+    'return=【标签，https://example.com/clip】&t=75',
+  ])('原样保留包装中由首地址查询字段继续拥有的内嵌地址 %s', query => {
+    const raw = 'https://youtu.be/M7lc1UVf-VE?' + query;
+    expect(extractVideoShare(`分享 <${raw}>`)?.originalUrl).toBe(raw);
+    expect(extractVideoShare(`分享 <${raw}>`, 'explicit')?.originalUrl).toBe(raw);
+    expect(videoLinkContent(raw).startSeconds).toBe(75);
   });
 
   it('仅在 YouTube 的已知 si 字段和明确提示前识别句尾', () => {

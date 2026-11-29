@@ -64,6 +64,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   const hostedDouyin = 'https://www.douyin.com/video/' + longId + '?from=web';
   const encodedPart = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=%32';
   const opaqueAsciiQuery = youtube + '&q=clip。';
+  const nestedReturn = 'https://youtu.be/M7lc1UVf-VE?return=预览；备用视频【https://example.com/clip】&t=75';
   const samples = [
     [youtube + '。', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     ['视频见 https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&t=1m15s.',
@@ -77,12 +78,15 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [youtube + ', 点击播放', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [encodedPart + ', 点击播放', encodedPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
     [youtube + '; 点击播放', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`推荐：${youtube};点击播放`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [encodedPart + '： 点击播放', encodedPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
     ['https://www.douyin.com/video/' + longId + ': 点击播放',
       'https://www.douyin.com/video/' + longId, '抖音', longId, null, null],
     [`推荐：${opaqueAsciiQuery} 点击查看详情`, opaqueAsciiQuery, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`分享「${hostedDouyin}」。 点击播放`, hostedDouyin, '抖音', longId, null, null],
     [`【YouTube:原版】${youtube}`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`【视频来源 YouTube:原版】${youtube}`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`分享 <${nestedReturn}>`, nestedReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [av, av, '哔哩哔哩', 'av' + longId, 76, 4],
     [`复制打开抖音，看看这条视频「${douyin}」！`, douyin, '抖音', longId, 75, null],
     [share, bv, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
@@ -133,6 +137,8 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     `主视频：${youtube}；备选【高清】:${other}`,
     `主视频：${youtube}；🔗备用→:${other}`,
     `（${youtube}；备用视频【${other}】）`,
+    `<mailto:desk@example.com> ${youtube}`,
+    `${youtube} [mailto:desk@example.com]`,
     'microsoft-edge:' + youtube,
     `https://youtu.be/M7lc1UVf-VE?t=%37%35;${other}`,
     `分享 ${youtube}&return=https://example.com/callback?q=two#p!，查看`,
