@@ -173,7 +173,8 @@ function independentAddress(raw: string, wrapperClose: string | null, explicit: 
       const asciiListSeparator = /[,;]/u.test(boundaryMark);
       const valueStart = owner[index]! - 1;
       const valueClose = closerByOpener.get(valueStart);
-      if (valueClose !== undefined && boundary >= valueStart && index < valueClose && /[&#]/u.test(raw[valueClose + 1] ?? '')) continue;
+      if (valueClose !== undefined && boundary >= valueStart && index < valueClose &&
+          (valueClose === raw.length - 1 || /[&#]/u.test(raw[valueClose + 1]!))) continue;
       const pairedLabels = firstLabel && listLabel && alternateAddressLabel.test(raw.slice(boundary + 1, index));
       // Adjacent wrapped addresses can both belong to the same URI field.
       if (asciiListSeparator && listLabel && !listLabel.marker && !pairedLabels && paired.has(boundary - 1) &&
@@ -195,8 +196,10 @@ function independentAddress(raw: string, wrapperClose: string | null, explicit: 
       const first = parseVideoUrl(left);
       if (!first) continue;
       const complete = hasCompleteFinalVideoParameter(first) || hasFinalVideoShareToken(first);
+      const labelClose = closerByOpener.get(boundary);
+      const enclosedLabel = labelClose !== undefined && index < labelClose;
       const afterKnownField = complete && !literal && !hardWrapper && listLabel &&
-        ((listLabel.marker && (asciiListSeparator || boundaryMark === '：')) ||
+        ((listLabel.marker && (asciiListSeparator || boundaryMark === '：' || enclosedLabel)) ||
           (firstLabel && asciiListSeparator && listLabel.wrapper));
       const separateListItem = labeledOrWrappedItem || afterKnownField;
       const resumesField = wrapperClose && /^[^?#&]*&[^?&#=]+=/u.test(raw.slice(index));
@@ -264,22 +267,28 @@ function bareEnd(text: string, start: number, end: number, scanEnd: number, mode
 
 function attachedShareNote(text: string, start: number, addressEnd: number) {
   const raw = text.slice(start, start + MAX_VIDEO_URL_LENGTH);
-  for (const [close, open] of scanWrappers(raw).paired) {
+  const closerByOpener = new Map(Array.from(scanWrappers(raw).paired, ([close, open]) => [open, close]));
+  for (const [open, close] of closerByOpener) {
     if (start + open >= addressEnd) continue;
-    const note = raw.slice(open + 1, close);
+    const before = raw.slice(0, open);
+    const url = parseVideoUrl(before);
+    if (!url || !isDirectVideoAddress(url) || (/[?#]/u.test(before) &&
+        !hasCompleteFinalVideoParameter(url) && !hasFinalVideoShareToken(url, 'observed'))) continue;
+
+    let noteClose = close;
+    for (let nextClose = closerByOpener.get(noteClose + 1); nextClose !== undefined; nextClose = closerByOpener.get(noteClose + 1)) {
+      noteClose = nextClose;
+    }
+    const note = raw.slice(open + 1, noteClose);
     if (!/\p{L}/u.test(note) || addressScheme.test(note) || separateOpaqueAddress.test(note)) continue;
 
-    let after = close + 1;
+    let after = noteClose + 1;
     while (openingFor.has(raw[after] ?? '')) after++;
     const tail = raw.slice(after);
-    if (queryTail.test(tail)) continue;
-    if (after === close + 1 && tail && !/\s/u.test(tail[0]!) && !sentenceMark.test(tail[0]!)) continue;
-
-    const url = parseVideoUrl(raw.slice(0, open));
-    if (url && isDirectVideoAddress(url) &&
-        (hasCompleteFinalVideoParameter(url) || hasFinalVideoShareToken(url, 'observed'))) {
-      return { end: start + open, url };
-    }
+    if (queryTail.test(tail.replace(/^[,;]+/u, ''))) continue;
+    if (after === noteClose + 1 && tail && !/\s/u.test(tail[0]!) && !sentenceMark.test(tail[0]!) &&
+        !sharePrompt.test(tail)) continue;
+    return { end: start + open, url };
   }
   return null;
 }
