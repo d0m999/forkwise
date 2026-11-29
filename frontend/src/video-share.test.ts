@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest';
+import { isDirectVideoAddress, parseVideoUrl, videoLinkContent } from '../../backend/src/mapping/video-link';
+import { extractVideoShare } from './video-share';
+
+const youtube = 'https://youtu.be/M7lc1UVf-VE?t=75&si=abc';
+const other = 'https://youtu.be/dQw4w9WgXcQ';
+const bili = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&start_progress=75000';
+const longId = '7189199917703859514';
+
+describe('单网址视频分享', () => {
+  it.each([
+    [youtube, youtube],
+    [`复制这条分享：${youtube} ，打开 YouTube`, youtube],
+    [`打开（${bili}&title=（剪辑）。`, bili + '&title=（剪辑'],
+    [`打开(${youtube}&q=tag)en/US&filter:clip=(take)查看`, youtube + '&q=tag)en/US&filter:clip=(take'],
+    [`打开'${youtube}&q=tag'en&label='phone' 查看`, youtube + "&q=tag'en&label='phone"],
+    [`打开(${youtube}&q=filter)(${other})&keep=one)查看`, youtube + `&q=filter)(${other})&keep=one`],
+    [`（主视频：https://youtu.be/M7lc1UVf-VE?q=share;备用：${other}）&t=75）查看`,
+      `https://youtu.be/M7lc1UVf-VE?q=share;备用：${other}）&t=75`],
+    [`「${bili}&return=https://example.com/callback%3Fq%3Dtwo#sources/https://example.com/feed」`,
+      bili + '&return=https://example.com/callback%3Fq%3Dtwo#sources/https://example.com/feed'],
+  ])('在两个入口保留 %s 的地址原字节', (text, expected) => {
+    expect(extractVideoShare(text)?.originalUrl).toBe(expected);
+    expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(expected);
+  });
+
+  it.each([
+    ` ${youtube}\n${other} `,
+    `主视频：${youtube};备用：${other}`,
+    `（主视频：${youtube}；备用：${other}?q=filter）&t=30）查看`,
+    `(${youtube})，(${other}?q=filter)&t=30 )`,
+    `(${youtube})/(${other})`,
+    `(${youtube}),(${other}?t=30)`,
+    `(${youtube})。(${other}?q=filter)&t=30 )`,
+    `<${youtube}；备用：${other}>`,
+  ])('两个入口都拒绝明示的多个地址 %s', text => {
+    expect(extractVideoShare(text)).toBeNull();
+    expect(extractVideoShare(text, 'explicit')).toBeNull();
+  });
+
+  it('裸字符串含附着协议且边界不明确时只支持显式地址输入', () => {
+    const ambiguous = youtube + '备用' + other;
+    expect(extractVideoShare(ambiguous)).toBeNull();
+    expect(extractVideoShare(ambiguous, 'explicit')?.originalUrl).toBe(ambiguous);
+    const semicolon = `${youtube};${other}`;
+    expect(extractVideoShare(`<${semicolon}>`)).toBeNull();
+    expect(extractVideoShare(`<${semicolon}>`, 'explicit')?.originalUrl).toBe(semicolon);
+  });
+
+  it('按确定的视频字段识别句尾并保留自定义字段的末尾标点', () => {
+    const address = 'https://youtu.be/M7lc1UVf-VE?t=75';
+    const pathOnly = 'https://youtu.be/M7lc1UVf-VE';
+    expect(extractVideoShare(address + '。')?.originalUrl).toBe(address);
+    expect(extractVideoShare('视频见 ' + pathOnly + '.')?.originalUrl).toBe(pathOnly);
+    expect(extractVideoShare(address + '。', 'explicit')?.originalUrl).toBe(address + '。');
+    expect(extractVideoShare('打开 ' + youtube + '。 查看')?.originalUrl).toBe(youtube + '。');
+    expect(extractVideoShare('打开 ' + address + '&q=猫，狗。 查看')?.originalUrl).toBe(address + '&q=猫，狗。');
+  });
+});
+
+describe('无需联网即可判断的视频地址', () => {
+  it.each([
+    [youtube, 'M7lc1UVf-VE', 75, null],
+    ['https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&t=1m15s', 'M7lc1UVf-VE', 75, null],
+    ['https://m.youtube.com/shorts/M7lc1UVf-VE', 'M7lc1UVf-VE', null, null],
+    ['https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=19', 'M7lc1UVf-VE', 19, null],
+    ['https://www.youtube.com/live/M7lc1UVf-VE#t=20', 'M7lc1UVf-VE', 20, null],
+    [bili, 'BV1xx411c7mD', 75, 2],
+    [`https://www.bilibili.com/video/av${longId}/?p=4&t=22`, 'av' + longId, 22, 4],
+    [`https://player.bilibili.com/player.html?aid=${longId}&p=3`, 'av' + longId, null, 3],
+    [`https://www.douyin.com/video/${longId}#t=1m15s`, longId, 75, null],
+    [`https://www.iesdouyin.com/share/video/${longId}/?from=web`, longId, null, null],
+  ])('识别 %s 并保留内容 ID、起点、分 P 和原链接', (raw, contentId, startSeconds, part) => {
+    expect(isDirectVideoAddress(parseVideoUrl(raw)!)).toBe(true);
+    expect(videoLinkContent(raw)).toMatchObject({ originalUrl: raw, contentId, startSeconds, part });
+  });
+
+  it.each([
+    'https://www.youtube.com/playlist?list=PLexample',
+    'https://www.youtube.com/watch?v=short',
+    'https://youtu.be.evil.example/M7lc1UVf-VE',
+    'https://www.youtube-nocookie.com/watch?v=M7lc1UVf-VE',
+    'https://www.bilibili.com/video/BV1xx411c7mD/comments',
+    'https://player.bilibili.com/feed?bvid=BV1xx411c7mD',
+    'https://b23.tv/video/BV1xx411c7mD',
+    `https://v.douyin.com/share/video/${longId}/`,
+    `https://www.douyin.com/video/${longId}/comments`,
+    `https://www.douyin.com/note/${longId}`,
+    `https://www.douyin.com/discover?modal_id=${longId}`,
+    'https://www.xiaohongshu.com/explore/698c6fae000000001a021826',
+    'https://example.com/video/M7lc1UVf-VE',
+  ])('普通画布粘贴不能把 %s 自动确认为视频', raw => {
+    expect(isDirectVideoAddress(parseVideoUrl(raw)!)).toBe(false);
+    expect(extractVideoShare(raw, 'explicit')?.originalUrl).toBe(raw);
+  });
+});

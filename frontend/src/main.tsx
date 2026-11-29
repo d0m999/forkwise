@@ -1,7 +1,9 @@
 import { parseCardReference } from '../../backend/src/mapping/card-reference';
 import { chatImageLayout } from './chat-image-layout';
 import { captureSpatial, frameCandidate, frameCreationParent, spatialItems } from '../../backend/src/mapping/frame-spatial';
-import { canvasPlainText } from "./canvas-paste";
+import { isDirectVideoAddress } from "../../backend/src/mapping/video-link";
+import { canvasPasteAllowed, canvasPlainText } from "./canvas-paste";
+import { extractVideoShare } from "./video-share";
 import { CANVAS_CLIPBOARD_TYPE, canCopySelection, canCutSelection, captureClipboard, clipboardAssetIds, clipboardCenter, clipboardLibrary, copiedSelection, duplicatePlan, parseClipboard, pastePlan, restoredCopyRefs } from "./canvas-snapshot";
 import { captureCutCommand } from "../../backend/src/mapping/cut-command";
 import { cutJournal } from "./cut-recovery";
@@ -3117,10 +3119,10 @@ function Workspace() {
       : flow.screenToFlowPosition({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
     return { drop, dropKey: pastePointer.current.inside ? `${drop.x}:${drop.y}` : "outside", viewportKey: `${viewport.x}:${viewport.y}:${viewport.zoom}` };
   }
-  async function pasteSnapshot(raw: string) {
+  async function pasteSnapshot(raw: string, projectId = authority.current?.project.id) {
     if (!(await prepareSnapshot())) return;
     const current = authority.current;
-    if (!current) return;
+    if (!current || current.project.id !== projectId) return;
     let document: ReturnType<typeof parseClipboard>;
     try { document = parseClipboard(raw); }
     catch (error) { fail(error instanceof Error ? error : new Error("无法读取这份画布剪贴板，原内容未改变")); return; }
@@ -3171,6 +3173,11 @@ function Workspace() {
   async function pastePlainText(text: string) {
     const current = authority.current;
     if (!current || !text) return;
+    const share = extractVideoShare(text);
+    if (share && isDirectVideoAddress(share.url)) {
+      await addVideo(share.originalUrl);
+      return;
+    }
     const canvas = document.querySelector(".canvas .react-flow");
     const box = canvas instanceof HTMLElement ? canvas.getBoundingClientRect() : null;
     const point = box ? flow.screenToFlowPosition({ x: box.left + box.width / 2, y: box.top + box.height / 2 }) : { x: 0, y: 0 };
@@ -3206,7 +3213,9 @@ function Workspace() {
       if (key === "x") void cutSelection(); else if (key === "c") void copySelection(); else void duplicateSelection();
     };
     const paste = (event: ClipboardEvent) => {
-      if (!canvasVisible || backupDialog.current?.open || editing(event.target) || busy || historyBlocked || composition.current || pendingAction.current) return;
+      if (!canvasVisible || backupDialog.current?.open || !canvasPasteAllowed(event) || busy || historyBlocked || composition.current || pendingAction.current) return;
+      const projectId = authority.current?.project.id;
+      if (!projectId) return;
       const data = event.clipboardData;
       const raw = data?.getData(CANVAS_CLIPBOARD_TYPE);
       if (raw) { event.preventDefault(); event.stopPropagation(); void pasteSnapshot(raw); return; }
@@ -3220,11 +3229,12 @@ function Workspace() {
           const items = await navigator.clipboard.read();
           const item = items.find(value => value.types.includes(CANVAS_CLIPBOARD_TYPE));
           if (item && await navigator.clipboard.readText() === text) {
-            await pasteSnapshot(await (await item.getType(CANVAS_CLIPBOARD_TYPE)).text());
+            const snapshot = await (await item.getType(CANVAS_CLIPBOARD_TYPE)).text();
+            if (authority.current?.project.id === projectId) await pasteSnapshot(snapshot, projectId);
             return;
           }
-        } catch { /* The event text remains the plain-text card. */ }
-        await pastePlainText(text);
+        } catch { /* Route the original event text if the async clipboard read is unavailable. */ }
+        if (authority.current?.project.id === projectId) await pastePlainText(text);
       })();
     };
     window.addEventListener("keydown", keydown, true);
@@ -4212,15 +4222,12 @@ function Workspace() {
           })();
         }}
         onPaste={event => {
-          if (busy || historyBlocked || composition.current || pendingAction.current || !state) return;
+          if (!canvasVisible || backupDialog.current?.open || busy || historyBlocked || composition.current || pendingAction.current || !state) return;
           if (imageInput.paste(event)) return;
           const text = canvasPlainText(event);
           if (text === null) return;
           event.preventDefault();
-          const rect = event.currentTarget.querySelector('.react-flow')!.getBoundingClientRect();
-          const point = flow.screenToFlowPosition({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
-          void action({ commandId: crypto.randomUUID(), projectId: state.project.id, type: 'thought.create', expected: null,
-            payload: { id: crypto.randomUUID(), title: '', text, x: point.x - 140, y: point.y - 80 } });
+          void pastePlainText(text);
         }}
         onClickCapture={(event) => {
           if (attachmentPick && state?.project.id === attachmentPick.projectId && annotationTargetAvailable()) {

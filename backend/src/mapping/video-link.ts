@@ -43,6 +43,39 @@ function bilibiliPlayerPage({ hostname, pathname }: URL) {
   return hostname === 'player.bilibili.com' && !bilibiliPathId(pathname);
 }
 
+function youtubeContentId(url: URL) {
+  const { hostname, pathname, searchParams } = url;
+  const id = hostname === 'youtu.be' ? pathname.match(/^\/([^/]+)\/?$/)?.[1]
+    : youtubeWatchPage(url) ? searchParams.get('v') : pathname.match(/^\/(?:embed|shorts|live)\/([^/]+)\/?$/)?.[1];
+  return id && youtubeId.test(id) ? id : null;
+}
+
+function bilibiliContentId(url: URL) {
+  const { pathname, searchParams } = url;
+  const id = bilibiliPathId(pathname)
+    ?? (bilibiliPlayerPage(url) ? searchParams.get('bvid') ?? ('av' + (searchParams.get('aid') ?? '')) : '');
+  return bilibiliId.test(id) ? id : null;
+}
+
+const douyinVideoPath = /^\/(?:share\/)?video\/(\d+)(?:\/|$)/;
+
+export function isDirectVideoAddress(url: URL): boolean {
+  const { hostname, pathname, port } = url;
+  if (port) return false;
+  if (youtubeHosts.includes(hostname)) {
+    if (hostname.endsWith('youtube-nocookie.com') && !pathname.startsWith('/embed/')) return false;
+    return youtubeContentId(url) !== null;
+  }
+  if (bilibiliHosts.includes(hostname) && hostname !== 'b23.tv') {
+    const videoPage = hostname === 'player.bilibili.com'
+      ? pathname === '/player.html'
+      : /^\/video\/[^/]+\/?$/.test(pathname);
+    return videoPage && bilibiliContentId(url) !== null;
+  }
+  return douyinHosts.includes(hostname) && hostname !== 'v.douyin.com' &&
+    /^\/(?:share\/)?video\/\d+\/?$/.test(pathname);
+}
+
 function parsePart(value: string) {
   const part = Number(value);
   return /^\d+$/.test(value) && Number.isSafeInteger(part) && part > 0 ? part : null;
@@ -64,17 +97,13 @@ export function videoLinkContent(originalUrl: string) {
     startSeconds,
   };
   if (youtubeHosts.includes(host)) {
-    const id = host === 'youtu.be' ? pathname.match(/^\/([^/]+)\/?$/)?.[1]
-      : youtubeWatchPage(url) ? searchParams.get('v') : pathname.match(/^\/(?:embed|shorts|live)\/([^/]+)\/?$/)?.[1];
-    return { ...fields, site: 'YouTube', contentId: id && youtubeId.test(id) ? id : null };
+    return { ...fields, site: 'YouTube', contentId: youtubeContentId(url) };
   }
   if (bilibiliHosts.includes(host)) {
-    const id = bilibiliPathId(pathname)
-      ?? (bilibiliPlayerPage(url) ? searchParams.get('bvid') ?? ('av' + (searchParams.get('aid') ?? '')) : '');
-    return { ...fields, site: '哔哩哔哩', contentId: bilibiliId.test(id) ? id : null, part: parsePart(searchParams.get('p') ?? '') };
+    return { ...fields, site: '哔哩哔哩', contentId: bilibiliContentId(url), part: parsePart(searchParams.get('p') ?? '') };
   }
   if (douyinHosts.includes(host)) {
-    const id = pathname.match(/^\/(?:share\/)?video\/(\d+)(?:\/|$)/)?.[1];
+    const id = pathname.match(douyinVideoPath)?.[1];
     return { ...fields, site: '抖音', contentId: id ?? null };
   }
   return { ...fields, site: xiaohongshuHosts.includes(host) ? '小红书' : host.replace(/^www\./, '') };

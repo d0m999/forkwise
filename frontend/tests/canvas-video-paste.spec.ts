@@ -1,0 +1,272 @@
+import type { Locator, Page } from '@playwright/test';
+import { CANVAS_CLIPBOARD_TYPE } from '../src/canvas-snapshot';
+import { createTestProject } from './project-fixture';
+import { expect, place, test } from './writing-board-fixture';
+
+const youtube = 'https://youtu.be/M7lc1UVf-VE?t=75';
+const other = 'https://youtu.be/dQw4w9WgXcQ';
+const bv = 'https://www.bilibili.com/video/BV1xx411c7mD/?share_source=note）en&p=2&start_progress=75000&title=（剪辑';
+const longId = '7189199917703859514';
+const av = 'https://www.bilibili.com/video/av' + longId + '/?p=4&t=76&share_source=copy_web';
+const douyin = 'https://www.douyin.com/video/' + longId + '?share_token=clip%2Fone#t=1m15s';
+const videoNodes = (page: Page) => page.locator('.react-flow__node-canvasVideo');
+const saved = (page: Page) => expect(page.locator('.save-state').getByRole('status', { includeHidden: true })).toHaveText('已保存到本机');
+
+function deliver(target: Locator, payload: { text: string; html?: string; custom?: string; file?: { name: string; type: string; text: string } }) {
+  return target.evaluate((element, { text, html, custom, file, canvasType }) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', text);
+    if (html) data.setData('text/html', html);
+    if (custom) data.setData(canvasType, custom);
+    if (file) data.items.add(new File([file.text], file.name, { type: file.type }));
+    const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true });
+    element.dispatchEvent(event);
+    return { prevented: event.defaultPrevented, trusted: event.isTrusted, types: data.types };
+  }, { ...payload, canvasType: CANVAS_CLIPBOARD_TYPE });
+}
+
+async function makeTextPaste(page: Page, headed: boolean) {
+  if (headed) {
+    await page.evaluate(() => Object.defineProperty(navigator.clipboard, 'read', { configurable: true, value: async () => [] }));
+    return async (text: string) => {
+      const result = await deliver(page.locator('.react-flow__pane'), { text });
+      expect(result).toMatchObject({ prevented: true, trusted: false, types: ['text/plain'] });
+    };
+  }
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  return async (text: string) => {
+    await page.evaluate(async value => {
+      await navigator.clipboard.writeText(value);
+      Reflect.set(window, '__videoPaste', new Promise(resolve => window.addEventListener('paste', event => resolve({
+        text: event.clipboardData?.getData('text/plain'), trusted: event.isTrusted,
+      }), { once: true, capture: true })));
+    }, text);
+    await page.locator('.canvas').press('Meta+v');
+    expect(await page.evaluate(() => Reflect.get(window, '__videoPaste'))).toEqual({ text, trusted: true });
+  };
+}
+
+test('画布粘贴三站分享，独立身份在撤销、重做和同库重开后可读回', async ({ page, workspace }, info) => {
+  const headed = info.project.use.headless === false;
+  const textPaste = await makeTextPaste(page, headed);
+  const external: string[] = [];
+  await page.route(url => /^https?:$/.test(url.protocol) && url.origin !== workspace.origin, route => {
+    external.push(route.request().url()); return route.abort();
+  });
+  const how = headed ? 'isolated DataTransfer and page-local async clipboard read' : 'Chromium memory clipboard and trusted keyboard paste';
+  const build = await (await page.request.get(workspace.origin + '/api/workspace/backup')).json();
+  const share = `9.12 复制这条视频分享：（${bv}）。打开哔哩哔哩查看`;
+  const samples = [
+    [youtube + '。', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    ['视频见 https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&t=1m15s.',
+      'https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&t=1m15s', 'YouTube', 'M7lc1UVf-VE', 75, null],
+    ['https://www.youtube.com/shorts/M7lc1UVf-VE', 'https://www.youtube.com/shorts/M7lc1UVf-VE', 'YouTube', 'M7lc1UVf-VE', null, null],
+    ['https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=35',
+      'https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=35', 'YouTube', 'M7lc1UVf-VE', 35, null],
+    [av, av, '哔哩哔哩', 'av' + longId, 76, 4],
+    [`复制打开抖音，看看这条视频「${douyin}」！`, douyin, '抖音', longId, 75, null],
+    [share, bv, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
+    [share, bv, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
+  ] as const;
+
+  for (const [index, [text, originalUrl, site, contentId, startSeconds, part]] of samples.entries()) {
+    await textPaste(text);
+    await expect(videoNodes(page)).toHaveCount(index + 1);
+    await saved(page);
+    const value = (await workspace.state()).videos!.at(-1)!;
+    expect(value.content).toEqual({ originalUrl, site, contentId, startSeconds, part, title: null, coverAssetId: null });
+    await expect(videoNodes(page).locator(`[title=${JSON.stringify(originalUrl)}]`).last()).toHaveText(originalUrl);
+  }
+  const state = await workspace.state();
+  const videos = state.videos!;
+  expect(state.cards).toEqual([]);
+  expect(new Set(videos.map(value => value.id)).size).toBe(samples.length);
+  expect(new Set(videos.map(value => value.item.id)).size).toBe(samples.length);
+  const history = await (await page.request.get(workspace.origin + '/api/mapping/projects/' + state.project.id + '/history')).json();
+  expect(history.undo.map((row: { label: string }) => row.label)).toEqual(samples.map(() => 'video.create'));
+
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(videoNodes(page)).toHaveCount(samples.length - 1);
+  expect((await workspace.state()).videos!.map(value => [value.id, value.item.id])).toEqual(videos.slice(0, -1).map(value => [value.id, value.item.id]));
+  await page.getByRole('button', { name: '重做', exact: true }).click();
+  await expect(videoNodes(page)).toHaveCount(samples.length);
+  const identity = (values: typeof videos) => values.map(({ id, item, content }) => ({ id, itemId: item.id, pose: item.pose, content }));
+  expect(identity((await workspace.state()).videos!)).toEqual(identity(videos));
+
+  await workspace.restart();
+  await workspace.open(page);
+  await expect(videoNodes(page)).toHaveCount(samples.length);
+  await expect(videoNodes(page).getByText(bv, { exact: true })).toHaveCount(2);
+  expect(identity((await workspace.state()).videos!)).toEqual(identity(videos));
+  expect(external).toEqual([]);
+  await info.attach('video-paste-reopen', { body: JSON.stringify({ how, build: build.version, projectId: state.project.id,
+    identities: identity(videos), externalRequests: external.length }), contentType: 'application/json' });
+  if (headed) await info.attach('video-paste-reopen-canvas', { body: await page.screenshot(), contentType: 'image/png' });
+});
+
+test('多地址及待识别链接保留原文，显式输入接受单分享并拒绝双地址', async ({ page, workspace }, info) => {
+  const textPaste = await makeTextPaste(page, info.project.use.headless === false);
+  const notes = [
+    `  主视频：${youtube}&si=abc；备用：${other}?q=filter）&t=30\n仍待研究  `,
+    `(${youtube})。(${other}?q=filter)&t=30 )`,
+    'https://example.com/video/M7lc1UVf-VE',
+    'https://b23.tv/video/BV1xx411c7mD',
+    `https://v.douyin.com/share/video/${longId}/`,
+    'https://player.bilibili.com/feed?bvid=BV1xx411c7mD',
+    'https://www.xiaohongshu.com/explore/698c6fae000000001a021826',
+  ];
+  for (const [index, text] of notes.entries()) {
+    await textPaste(text);
+    await expect.poll(async () => (await workspace.state()).cards.length).toBe(index + 1);
+    const state = await workspace.state();
+    expect(state.cards.at(-1)!.body.blocks.map(block => block.text).join('\n')).toBe(text);
+    expect(state.videos).toEqual([]);
+    await saved(page);
+  }
+  await page.getByRole('button', { name: '添加视频链接', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '添加视频链接' });
+  const input = dialog.getByLabel('视频链接');
+  const submit = dialog.getByRole('button', { name: '添加', exact: true });
+  await input.fill(notes[0]!);
+  await submit.click();
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(videoNodes(page)).toHaveCount(0);
+  const unknown = 'https://example.com/watch?q=source%23tag&return=https://example.net/callback';
+  await input.fill(`查看这条分享「${unknown}」`);
+  await submit.click();
+  await expect(dialog).toBeHidden();
+  await expect(videoNodes(page)).toHaveCount(1);
+  expect((await workspace.state()).videos![0]!.content.originalUrl).toBe(unknown);
+});
+
+test('画布快照、图片、富文本和编辑焦点保持粘贴优先级', async ({ page, workspace }, info) => {
+  const headed = info.project.use.headless === false;
+  const textPaste = await makeTextPaste(page, headed);
+  const pane = page.locator('.react-flow__pane');
+  const projectId = (await workspace.state()).project.id;
+  await place(page, '原卡用于快照', 90, 110);
+  const cardItem = (await workspace.state()).cards[0]!.item.id;
+  const card = page.locator(`.react-flow__node-thought[data-id="${cardItem}"]`);
+  await page.evaluate(() => {
+    let items: ClipboardItem[] = [];
+    Object.defineProperties(navigator.clipboard, {
+      read: { configurable: true, value: async () => items },
+      write: { configurable: true, value: async (next: ClipboardItem[]) => { items = next; } },
+    });
+  });
+  await page.getByRole('button', { name: '原卡用于快照', exact: true }).click();
+  await page.getByRole('button', { name: '复制', exact: true }).click();
+  await page.getByRole('menuitem', { name: '复制到剪贴板', exact: true }).click();
+  const raw = await page.evaluate(async type => {
+    const item = (await navigator.clipboard.read()).find(value => value.types.includes(type));
+    return item && (await item.getType(type)).text();
+  }, CANVAS_CLIPBOARD_TYPE);
+  expect(raw).toBeTruthy();
+  expect(await deliver(pane, { text: youtube, custom: raw! })).toMatchObject({ prevented: true });
+  await expect(page.getByRole('button', { name: '原卡用于快照', exact: true })).toHaveCount(2);
+  await saved(page);
+  expect((await workspace.state()).cards).toHaveLength(2);
+  await expect(videoNodes(page)).toHaveCount(0);
+
+  // The custom MIME can be unavailable on the event itself. Match the text before using the async snapshot.
+  await page.evaluate(({ type, raw, text }) => {
+    const item = new ClipboardItem({ [type]: new Blob([raw], { type }) });
+    Object.defineProperties(navigator.clipboard, {
+      read: { configurable: true, value: async () => [item] },
+      readText: { configurable: true, value: async () => text },
+    });
+  }, { type: CANVAS_CLIPBOARD_TYPE, raw: raw!, text: youtube });
+  expect(await deliver(pane, { text: youtube })).toMatchObject({ prevented: true });
+  await expect(page.getByRole('button', { name: '原卡用于快照', exact: true })).toHaveCount(3);
+  await saved(page);
+  await expect(videoNodes(page)).toHaveCount(0);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(navigator.clipboard, 'read');
+    Reflect.deleteProperty(navigator.clipboard, 'readText');
+    Reflect.deleteProperty(navigator.clipboard, 'write');
+    // Subsequent plain synthetic events should not query the host system clipboard.
+    Object.defineProperty(navigator.clipboard, 'read', { configurable: true, value: async () => [] });
+  });
+
+  expect(await deliver(pane, { text: youtube, html: '<strong>富文本有视频字样</strong>' })).toMatchObject({ prevented: false });
+  expect(await deliver(pane, { text: youtube, file: { name: '资料.pdf', type: 'application/pdf', text: '测试文件' } }))
+    .toMatchObject({ prevented: false });
+  expect((await workspace.state()).cards).toHaveLength(3);
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="green"/></svg>';
+  expect(await deliver(pane, { text: youtube, file: { name: '优先图片.svg', type: 'image/svg+xml', text: svg } }))
+    .toMatchObject({ prevented: true });
+  await expect(page.getByRole('img', { name: '优先图片.svg', exact: true })).toBeVisible();
+  await saved(page);
+
+  await card.getByRole('button', { name: '原卡用于快照', exact: true }).dblclick();
+  const title = page.getByRole('textbox', { name: '卡片标题', exact: true });
+  await title.focus();
+  // An event aimed at the canvas must still defer to the editing active element.
+  expect(await deliver(pane, { text: youtube })).toMatchObject({ prevented: false });
+  if (!headed) {
+    await page.evaluate(value => navigator.clipboard.writeText(value), youtube);
+    await title.press('Meta+a');
+    await title.press('Meta+v');
+    await expect(title).toHaveValue(youtube);
+  }
+  await title.press('Escape');
+  await card.getByRole('button', { name: '编辑正文', exact: true }).click();
+  const body = page.getByRole('textbox', { name: '卡片正文', exact: true });
+  await body.click();
+  await deliver(body, { text: youtube, html: `<p><strong>${youtube}</strong></p>` });
+  await expect(body).toContainText(youtube);
+  await expect(body.locator('strong')).toHaveText(youtube);
+  await page.getByRole('button', { name: '关闭正文', exact: true }).click();
+  await saved(page);
+
+  const chatStatus = (url: URL) => url.pathname === '/api/agent-chat/status';
+  await page.route(chatStatus, route => route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  await chat.getByRole('button', { name: '新建对话' }).click();
+  const message = chat.getByRole('textbox', { name: '消息' });
+  await message.focus();
+  expect(await deliver(pane, { text: youtube })).toMatchObject({ prevented: false });
+  if (!headed) {
+    await page.evaluate(value => navigator.clipboard.writeText(value), youtube);
+    await message.press('Meta+v');
+    await expect(message).toHaveValue(youtube);
+  } else {
+    expect(await deliver(message, { text: youtube })).toMatchObject({ prevented: false });
+  }
+  const beforeVideo = await workspace.state();
+  expect(beforeVideo.project.id).toBe(projectId);
+  expect(beforeVideo.cards).toHaveLength(3);
+  expect(beforeVideo.images).toHaveLength(1);
+  expect(beforeVideo.videos).toEqual([]);
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  await textPaste(youtube);
+  await expect(videoNodes(page)).toHaveCount(1);
+});
+
+test('剪贴板探测期间切换研究时，晚到的普通文本不写到另一研究', async ({ page, workspace }) => {
+  const pane = page.locator('.react-flow__pane');
+  const before = await workspace.state();
+  const clipboard = await page.evaluateHandle(() => {
+    let calls = 0;
+    let release!: (items: ClipboardItem[]) => void;
+    const pending = new Promise<ClipboardItem[]>(resolve => { release = resolve; });
+    Object.defineProperty(navigator.clipboard, 'read', { value: () => { calls++; return pending; } });
+    return { calls: () => calls, release: () => release([]) };
+  });
+  expect(await deliver(pane, { text: youtube })).toMatchObject({ prevented: true });
+  expect(await clipboard.evaluate(value => value.calls())).toBe(1);
+  await createTestProject(page, '探测期间切换的研究');
+  const newId = new URL(page.url()).searchParams.get('project')!;
+  expect(newId).not.toBe(before.project.id);
+  await clipboard.evaluate(value => value.release());
+  // A second genuine input after the project switch proves the prior async path resumed.
+  expect(await deliver(pane, { text: '新研究的普通文字' })).toMatchObject({ prevented: true });
+  await expect.poll(async () => {
+    const response = await page.request.get(workspace.origin + '/api/mapping/projects/' + newId);
+    return (await response.json()).cards.map((card: { body: { blocks: { text: string }[] } }) => card.body.blocks[0]?.text);
+  }).toEqual(['新研究的普通文字']);
+  await saved(page);
+  await expect(videoNodes(page)).toHaveCount(0);
+  expect(await workspace.state()).toEqual(before);
+});

@@ -1,8 +1,9 @@
 import type { ClipboardEvent } from 'react';
 
-export function canvasPasteAllowed(event: ClipboardEvent<HTMLElement>): boolean {
+export function canvasPasteAllowed(event: Pick<Event, 'defaultPrevented' | 'target'>): boolean {
   const editing = (element: EventTarget | null) => element instanceof Element &&
-    (!!element.closest('input, textarea') || element instanceof HTMLElement && element.isContentEditable);
+    (!!element.closest('.agent-chat, [data-chat-layout-control], .body-editor, input, textarea, dialog, [role=dialog], [role=menu]') ||
+      element instanceof HTMLElement && element.isContentEditable);
   return !event.defaultPrevented && !editing(event.target) && !editing(document.activeElement);
 }
 export function canvasPlainText(event: ClipboardEvent<HTMLElement>): string | null {

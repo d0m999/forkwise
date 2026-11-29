@@ -94,7 +94,6 @@ test('显式添加的视频独立于卡片，刷新、重启和完整项目包�
   const second = 'https://youtu.be/dQw4w9WgXcQ';
   const firstUrl = 'https://youtu.be/M7lc1UVf-VE?t=75';
   for (const invalidInput of [
-    `打开分享 ${url} 查看`,
     `${url}\n${second}`,
     `${firstUrl}<${second}>`,
     `${firstUrl}备用<${second}>`,

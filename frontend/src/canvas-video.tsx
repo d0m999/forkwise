@@ -2,11 +2,11 @@ import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Node, NodeProps } from '@xyflow/react';
 import type { CanvasVideo } from '../../backend/src/mapping/video-contracts';
-import { parseVideoUrl } from '../../backend/src/mapping/video-link';
 import { CanvasToolButton } from './canvas-tool-button';
 import { LayerMenu, type LayerMenuProps } from './layer-menu';
 import { useNearbyCanvasControls } from './nearby-canvas-controls';
 import { VIDEO_TITLE_HEIGHT, videoCorners, type useVideoResize } from './video-resize';
+import { extractVideoShare } from './video-share';
 
 export function AddVideoLink({ add, disabled }: { add: (url: string) => Promise<boolean>; disabled: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -17,15 +17,15 @@ export function AddVideoLink({ add, disabled }: { add: (url: string) => Promise<
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (disabled || waiting) return;
-    const url = input.trim();
-    if (!parseVideoUrl(url)) {
+    const share = extractVideoShare(input, 'explicit');
+    if (!share) {
       setError('请输入一个有效的 HTTP(S) 视频链接。');
       return;
     }
     setError('');
     setWaiting(true);
     try {
-      if (await add(url)) dialog.current?.close();
+      if (await add(share.originalUrl)) dialog.current?.close();
       else setError('暂时无法添加，请完成当前操作后重试。');
     } finally {
       setWaiting(false);
