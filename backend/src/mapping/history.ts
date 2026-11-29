@@ -6,7 +6,8 @@ import { restoreConnector } from './connector.js';
 import { restoreImage } from './image.js';
 import { restoreText } from './text.js';
 import { restoreVideo } from './video.js';
-import { isCanvasVideo } from './video-contracts.js';
+import type { CanvasText } from './text-contracts.js';
+import type { CanvasStroke } from './stroke-contracts.js';
 import { videoHistoryFailure } from './video-history-verify.js';
 import { restoreShape } from './shape.js';
 import { restoreStroke } from './stroke.js';
@@ -120,6 +121,19 @@ export function readHistory(db: Database.Database, project: Project): ProjectHis
     redo: stack.redo.map(summary),
   };
 }
+
+function historyTarget<T extends { id: string }>(value: T | null | undefined, title: (value: T) => string) {
+  return value ? { id: value.id, title: title(value) } : undefined;
+}
+
+function textTitle(value: CanvasText) {
+  return value.content.runs.map(run => run.text).join('');
+}
+
+function strokeTitle(value: CanvasStroke) {
+  return value.content.penKind === 'highlighter' ? '荧光笔' : '笔迹';
+}
+
 export function recordAction(
   db: Database.Database,
   command: Command,
@@ -159,9 +173,15 @@ export function recordAction(
     return finishAction();
   }
   if (command.type === 'canvas.duplicate' || command.type === 'canvas.paste' || command.type === 'canvas.paste-cut') {
-    const created = change.cardLifecycleChanges?.[0]?.after ?? change.textChanges?.[0]?.after ?? change.shapeChanges?.[0]?.after ?? change.imageChanges?.[0]?.after ?? change.videoChanges?.[0]?.after ?? change.strokeChanges?.[0]?.after ?? change.connectorChanges?.[0]?.after;
-    const title = !created ? '副本' : isCanvasVideo(created) ? created.content.site : 'title' in created ? created.title : created.kind === 'text' ? created.content.runs.map(run => run.text).join('') : created.kind === 'shape' ? created.content.shortText || '形状' : created.kind === 'stroke' ? created.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' : created.kind === 'image' ? '图片' : '连线';
-    stack.undo.push({ session, lastRevision: change.revision, id: command.commandId, label: command.type, target: { id: created?.id ?? command.commandId, title }, actor: change.actor, before: null, after: null, ...(change.cut ? { cut: change.cut } : {}), cardLifecycleChanges: change.cardLifecycleChanges, textChanges: change.textChanges, shapeChanges: change.shapeChanges, imageChanges: change.imageChanges, ...(change.videoChanges?.length ? { videoChanges: change.videoChanges } : {}), strokeChanges: change.strokeChanges, connectorChanges: change.connectorChanges, groupChanges: change.groupChanges, frameChanges: change.frameChanges, containmentChanges: change.containmentChanges, ...(change.attachmentChanges?.length ? { attachmentChanges: change.attachmentChanges } : {}), changedIds: change.changedIds, ...(change.tagChanges?.length ? { tagChanges: change.tagChanges } : {}), ...(change.assetChanges?.length ? { assetChanges: change.assetChanges } : {}) });
+    const target = historyTarget(change.cardLifecycleChanges?.[0]?.after, card => card.title)
+      ?? historyTarget(change.textChanges?.[0]?.after, textTitle)
+      ?? historyTarget(change.shapeChanges?.[0]?.after, shape => shape.content.shortText || '形状')
+      ?? historyTarget(change.imageChanges?.[0]?.after, () => '图片')
+      ?? historyTarget(change.videoChanges?.[0]?.after, video => video.content.site)
+      ?? historyTarget(change.strokeChanges?.[0]?.after, strokeTitle)
+      ?? historyTarget(change.connectorChanges?.[0]?.after, () => '连线')
+      ?? { id: command.commandId, title: '副本' };
+    stack.undo.push({ session, lastRevision: change.revision, id: command.commandId, label: command.type, target, actor: change.actor, before: null, after: null, ...(change.cut ? { cut: change.cut } : {}), cardLifecycleChanges: change.cardLifecycleChanges, textChanges: change.textChanges, shapeChanges: change.shapeChanges, imageChanges: change.imageChanges, ...(change.videoChanges?.length ? { videoChanges: change.videoChanges } : {}), strokeChanges: change.strokeChanges, connectorChanges: change.connectorChanges, groupChanges: change.groupChanges, frameChanges: change.frameChanges, containmentChanges: change.containmentChanges, ...(change.attachmentChanges?.length ? { attachmentChanges: change.attachmentChanges } : {}), changedIds: change.changedIds, ...(change.tagChanges?.length ? { tagChanges: change.tagChanges } : {}), ...(change.assetChanges?.length ? { assetChanges: change.assetChanges } : {}) });
     return finishAction();
   }
   if (command.type === 'canvas.delete-selection' || (change.groupChanges || change.containmentChanges) && !change.textChange && command.type !== 'thought.create' && command.type !== 'organize.add' && command.type !== 'chat.candidate.add') {
@@ -172,11 +192,15 @@ export function recordAction(
       : change.strokeChange?.before ? { id: change.strokeChange.before.id, title: change.strokeChange.before.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' }
       : { id: value?.id ?? command.commandId, title: '组合' };
     if (command.type === 'canvas.delete-selection') {
-      const groupId = command.payload.groupIds[0], deleted = (change.cardLifecycleChanges?.[0]?.before ?? change.textChanges?.[0]?.before ??
-        change.shapeChanges?.[0]?.before ?? change.imageChanges?.[0]?.before ?? change.videoChanges?.[0]?.before ?? change.strokeChanges?.[0]?.before)!;
-      selected = groupId ? { id: groupId, title: '组合' } : !deleted ? { id: command.commandId, title: '移除外框或连线' } : { id: deleted.id, title: isCanvasVideo(deleted) ? deleted.content.site : 'body' in deleted ? deleted.title
-        : deleted.kind === 'text' ? '独立文字' : deleted.kind === 'shape' ? deleted.content.shortText || '形状'
-        : deleted.kind === 'stroke' ? deleted.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' : '图片' };
+      const groupId = command.payload.groupIds[0];
+      selected = groupId ? { id: groupId, title: '组合' }
+        : historyTarget(change.cardLifecycleChanges?.[0]?.before, card => card.title)
+        ?? historyTarget(change.textChanges?.[0]?.before, () => '独立文字')
+        ?? historyTarget(change.shapeChanges?.[0]?.before, shape => shape.content.shortText || '形状')
+        ?? historyTarget(change.imageChanges?.[0]?.before, () => '图片')
+        ?? historyTarget(change.videoChanges?.[0]?.before, video => video.content.site)
+        ?? historyTarget(change.strokeChanges?.[0]?.before, strokeTitle)
+        ?? { id: command.commandId, title: '移除外框或连线' };
     }
     stack.undo.push({ ...change, session, lastRevision: change.revision, id: command.commandId, label: command.type, target: selected });
     return finishAction();
@@ -225,12 +249,25 @@ export function recordAction(
     return finishAction();
   }
   if (command.type === 'group.scale' || command.type === 'group.rotate90' || command.type === 'canvas.move' || command.type === 'group.move' || command.type === 'canvas.move-selection' || command.type === 'canvas.layer' || command.type === 'video.resize') {
-    const changed = [...(change.cardChanges ?? []), ...(change.textChanges ?? []), ...(change.shapeChanges ?? []), ...(change.imageChanges ?? []), ...(change.strokeChanges ?? []), ...(change.videoChanges ?? [])];
-    const target = command.type === 'canvas.layer'
-      ? command.payload.itemIds.map(id => changed.find(value => value.after?.item.id === id)?.after).find(Boolean) ?? changed[0]?.after
-      : changed[0]?.after;
-    if (!target) return;
-    stack.undo.push({ session, lastRevision: change.revision, id: command.commandId, label: command.type, target: { id: target.id, title: isCanvasVideo(target) ? target.content.site : 'title' in target ? target.title : target.kind === 'shape' ? target.content.shortText : target.kind === 'text' ? target.content.runs.map(run => run.text).join('') : target.kind === 'stroke' ? target.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' : '图片' }, actor: change.actor, before: null, after: null, cardChanges: change.cardChanges ?? [], textChanges: change.textChanges ?? [], shapeChanges: change.shapeChanges ?? [], imageChanges: change.imageChanges ?? [], ...(change.videoChanges?.length ? { videoChanges: change.videoChanges } : {}), strokeChanges: change.strokeChanges ?? [], changedIds: change.changedIds });
+    const changed = [
+      ...(change.cardChanges ?? []).map(({ after }) => ({ kind: 'card' as const, after })),
+      ...(change.textChanges ?? []).map(({ after }) => ({ kind: 'text' as const, after })),
+      ...(change.shapeChanges ?? []).map(({ after }) => ({ kind: 'shape' as const, after })),
+      ...(change.imageChanges ?? []).map(({ after }) => ({ kind: 'image' as const, after })),
+      ...(change.strokeChanges ?? []).map(({ after }) => ({ kind: 'stroke' as const, after })),
+      ...(change.videoChanges ?? []).map(({ after }) => ({ kind: 'video' as const, after })),
+    ];
+    const selected = command.type === 'canvas.layer'
+      ? command.payload.itemIds.map(id => changed.find(value => value.after?.item.id === id)).find(Boolean) ?? changed[0]
+      : changed[0];
+    if (!selected?.after) return;
+    const title = selected.kind === 'card' ? selected.after.title
+      : selected.kind === 'text' ? textTitle(selected.after)
+      : selected.kind === 'shape' ? selected.after.content.shortText
+      : selected.kind === 'stroke' ? strokeTitle(selected.after)
+      : selected.kind === 'video' ? selected.after.content.site
+      : '图片';
+    stack.undo.push({ session, lastRevision: change.revision, id: command.commandId, label: command.type, target: { id: selected.after.id, title }, actor: change.actor, before: null, after: null, cardChanges: change.cardChanges ?? [], textChanges: change.textChanges ?? [], shapeChanges: change.shapeChanges ?? [], imageChanges: change.imageChanges ?? [], ...(change.videoChanges?.length ? { videoChanges: change.videoChanges } : {}), strokeChanges: change.strokeChanges ?? [], changedIds: change.changedIds });
     return finishAction();
   }
   if (change.textChange) {

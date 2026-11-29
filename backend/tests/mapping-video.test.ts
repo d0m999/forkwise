@@ -9,6 +9,7 @@ import { checkWorkspaceRestore, writeWorkspaceSnapshot } from '../src/mapping/wo
 import { readZip, writeZip } from '../src/mapping/zip-store.js';
 import { captureOptionalContainerEndpoints } from '../src/mapping/container-endpoints.js';
 import { CanvasClipboardSchema } from '../src/mapping/snapshot-contracts.js';
+import { cardExtension, extendVideoPackage, videoExtension, videoPoseExtension } from './video-package-fixture.js';
 
 afterEach(closeCompactFixtures);
 
@@ -892,4 +893,122 @@ it('合法项目包的未知视频顶层字段跨导入、几何历史、复制�
     const stored = table.stored.videos.map((row: { json: string }) => JSON.parse(row.json));
     expect(stored.find((row: { id: string }) => row.id === imported.id)).toMatchObject(extension);
   } finally { reopened.close(); }
+});
+
+it.each(['layer', 'move', 'delete', 'duplicate', 'paste', 'resize'] as const)('合法包的卡片和视频扩展经过 %s 及历史旅行', operation => {
+  const { mapping, human, create } = compactFixture();
+  const importedId = 'imported';
+  const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>
+    mapping.execute({ commandId: crypto.randomUUID(), projectId, type, expected, payload }, human);
+  const read = (projectId: string) => mapping.read({ type: 'project', projectId }, human);
+  const history = (projectId: string) => mapping.read({ type: 'history', projectId }, human);
+  create('card');
+  run('p', 'video.create', null, { id: 'video', url: 'https://youtu.be/dQw4w9WgXcQ', pose: { x: 230, y: 120, width: 272, height: 172 } });
+  const { cards: [sourceCard], videos: [sourceVideo] = [] } = read('p');
+  run('p', 'connector.create', null, { id: 'line', path: 'straight',
+    start: { kind: 'bound', itemId: sourceVideo!.item.id, side: 'right' }, end: { kind: 'bound', itemId: sourceCard!.item.id, side: 'left' } });
+  if (operation === 'layer') run('p', 'canvas.layer', {
+    [sourceCard!.item.id]: sourceCard!.item.versionId, [sourceVideo!.item.id]: sourceVideo!.item.versionId,
+  }, { itemIds: [sourceVideo!.item.id], operation: 'back' });
+  const source = read('p'), sourceHistory = history('p'), exportedAt = '2026-11-29T12:00:00Z';
+  const bytes = extendVideoPackage(mapping.fullPackage('p', human, exportedAt));
+  expect(verifyPackage(bytes)).toEqual([]);
+  run(importedId, 'project.import', null, { name: '导入扩展', base64: bytes.toString('base64') });
+  const current = () => read(importedId);
+  const { cards: [card], videos: [video] = [], connectors: [line] = [] } = current();
+  const cardId = card!.item.id, videoId = video!.item.id;
+  const poseVersions = { [cardId]: card!.item.versionId, [videoId]: video!.item.versionId };
+  const cardVersion = { thought: card!.versionId, body: card!.body.versionId, pose: card!.item.versionId, appearance: null, cardTags: null };
+  const expectOriginal = (cardPose = card!.item.pose, videoPose = video!.item.pose) => {
+    expect(current().cards.find(value => value.item.id === cardId)).toMatchObject({ ...cardExtension, id: card!.id,
+      title: card!.title, body: { id: card!.body.id, blocks: card!.body.blocks }, item: { id: cardId, pose: cardPose } });
+    expect(current().videos!.find(value => value.item.id === videoId)).toMatchObject({ ...videoExtension, id: video!.id,
+      content: video!.content, item: { id: videoId, pose: { ...videoPose, ...videoPoseExtension } } });
+    expect(current().connectors!.find(value => value.id === line!.id)).toMatchObject({ start: line!.start, end: line!.end });
+  };
+  expectOriginal();
+  let expectedTarget = { id: card!.id, title: card!.title };
+  let expectApplied: () => void;
+  switch (operation) {
+    case 'layer': {
+      run(importedId, 'canvas.layer', poseVersions, { itemIds: [cardId], operation: 'back' });
+      expectApplied = () => {
+        expectOriginal();
+        const { cards: [layeredCard], videos: [layeredVideo] = [] } = current();
+        expect(layeredCard!.item.createdOrder).toBe(1);
+        expect(layeredVideo!.item.createdOrder).toBe(2);
+        expect(layeredCard!.item.versionId).not.toBe(card!.item.versionId);
+        expect(layeredVideo!.item.versionId).not.toBe(video!.item.versionId);
+      };
+      break;
+    }
+    case 'move': {
+      const cardPose = { ...card!.item.pose, x: 55, y: 82 }, videoPose = { ...video!.item.pose, x: 275, y: 182 };
+      run(importedId, 'canvas.move', poseVersions, { targets: [
+        { kind: 'card', id: card!.id, itemId: cardId, x: cardPose.x, y: cardPose.y },
+        { kind: 'video', id: video!.id, itemId: videoId, x: videoPose.x, y: videoPose.y },
+      ] });
+      expectApplied = () => expectOriginal(cardPose, videoPose);
+      break;
+    }
+    case 'delete': {
+      run(importedId, 'canvas.delete-selection', { groups: {}, containment: { [cardId]: null, [videoId]: null },
+        connectors: { [line!.id]: line!.versionId }, items: { [cardId]: { kind: 'card', ...cardVersion },
+          [videoId]: { kind: 'video', video: video!.versionId, pose: video!.item.versionId } } },
+      { groupIds: [], directItemIds: [cardId, videoId] });
+      expectApplied = () => expect(current()).toMatchObject({ cards: [], videos: [], connectors: [] });
+      break;
+    }
+    case 'duplicate': {
+      run(importedId, 'canvas.duplicate', { cards: { [card!.id]: cardVersion }, texts: {}, shapes: {}, images: {}, strokes: {}, anchors: {},
+        videos: { [video!.id]: { content: video!.versionId, pose: video!.item.versionId } }, connectors: { [line!.id]: line!.versionId } },
+      { objects: [{ kind: 'card', id: card!.id, copyId: 'card-copy' }, { kind: 'video', id: video!.id, copyId: 'video-copy' }],
+        connectors: [{ id: line!.id, copyId: 'line-copy' }] });
+      expectApplied = () => {
+        expectOriginal();
+        const copy = current().videos!.find(value => value.id === 'video-copy')!;
+        const cardCopy = current().cards.find(value => value.id === 'card-copy')!;
+        expect(copy.item.pose).toMatchObject(videoPoseExtension);
+        expect(cardCopy.title).toBe(card!.title);
+        expect(current().connectors!.find(value => value.id === 'line-copy')).toMatchObject({
+          start: { kind: 'bound', itemId: copy.item.id }, end: { kind: 'bound', itemId: cardCopy.item.id } });
+      };
+      expectedTarget = { id: 'card-copy', title: card!.title };
+      break;
+    }
+    case 'paste': {
+      const object = { kind: 'video', stack: 1, content: video!.content, pose: video!.item.pose };
+      run(importedId, 'canvas.paste', null, { translation: { x: 30, y: 40 }, objects: [{ ...object, copyId: 'video-copy' }], connectors: [] });
+      const clipboard = CanvasClipboardSchema.parse({ kind: 'forkwise-canvas-snapshot', version: 1,
+        objects: [{ ...object, sourceId: video!.id, itemId: videoId }], connectors: [] });
+      expect(clipboard.objects[0]!.pose).toEqual(object.pose);
+      expectApplied = () => {
+        expectOriginal();
+        const copy = current().videos!.find(value => value.id === 'video-copy')!;
+        expect(copy.item.pose).toEqual({ ...video!.item.pose, x: video!.item.pose.x + 30, y: video!.item.pose.y + 40 });
+      };
+      expectedTarget = { id: 'video-copy', title: video!.content.site };
+      break;
+    }
+    case 'resize': {
+      const pose = { x: 230, y: 120, width: 408, height: 241 };
+      expect(() => run(importedId, 'video.resize', video!.item.versionId, { id: video!.id, pose: { ...pose, ...videoPoseExtension } })).toThrow();
+      run(importedId, 'video.resize', video!.item.versionId, { id: video!.id, pose });
+      expectApplied = () => expectOriginal(card!.item.pose, pose);
+      expectedTarget = { id: video!.id, title: video!.content.site };
+      break;
+    }
+  }
+  expectApplied();
+  expect(history(importedId).undo.at(-1)?.target).toEqual(expectedTarget);
+  run(importedId, 'history.undo', current().project.revision, {});
+  expectOriginal();
+  expect(current().cards[0]!.item.createdOrder).toBe(card!.item.createdOrder);
+  expect(current().videos![0]!.item.createdOrder).toBe(video!.item.createdOrder);
+  expect(current().connectors).toHaveLength(1);
+  run(importedId, 'history.redo', current().project.revision, {});
+  expectApplied();
+  expect(verifyPackage(mapping.fullPackage(importedId, human, exportedAt))).toEqual([]);
+  expect(read('p')).toEqual(source);
+  expect(history('p')).toEqual(sourceHistory);
 });

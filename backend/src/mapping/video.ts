@@ -74,7 +74,7 @@ export function resizeVideo(db: Database.Database, { projectId, expected, payloa
   const { x, y, width, height } = before.item.pose;
   const pose = payload.pose;
   if (x === pose.x && y === pose.y && width === pose.width && height === pose.height) return null;
-  return writeVideoPose(db, projectId, before, pose);
+  return writeVideoPose(db, projectId, before, { ...before.item.pose, ...pose });
 }
 
 export function writeVideoPose(db: Database.Database, projectId: string, before: CanvasVideo,

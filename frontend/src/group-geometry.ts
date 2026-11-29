@@ -29,7 +29,8 @@ export function useGroupGeometry(options: Options) {
   const ids = options.state ? selectedItemIds(options.state, options.selection) : [];
   const targets = options.state ? canvasItems(options.state).filter(v => ids.includes(v.item.id)) : [];
   const grouped = options.selection.targets.some(t => t.kind === 'group');
-  const scalable = grouped && targets.length > 0 && targets.every(v => !('kind' in v) || v.kind !== 'stroke' && v.kind !== 'video');
+  const includesVideo = options.state?.videos?.some(value => ids.includes(value.item.id)) ?? false;
+  const scalable = grouped && targets.length > 0 && !includesVideo && targets.every(v => !('kind' in v) || v.kind !== 'stroke');
   const rotatable = grouped && targets.length > 0 && targets.every(v => 'kind' in v && v.kind === 'image');
   function clear() {
     cleanup.current?.(); cleanup.current = null; session.current = null;

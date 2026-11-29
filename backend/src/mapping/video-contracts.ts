@@ -3,12 +3,14 @@ import { parseVideoUrl } from './video-link.js';
 
 const Id = z.string().min(1).max(160);
 const VideoUrl = z.string().refine(value => parseVideoUrl(value) !== null, '请输入有效的 HTTP(S) 视频链接');
-export const VideoPose = z.strictObject({
+const VideoPoseFields = {
   x: z.number().finite(),
   y: z.number().finite(),
   width: z.number().finite().positive(),
   height: z.number().finite().positive(),
-});
+};
+const VideoPose = z.strictObject(VideoPoseFields);
+export const VideoSnapshotPose = z.looseObject(VideoPoseFields);
 
 const VideoContentFields = {
   originalUrl: VideoUrl,
@@ -112,7 +114,3 @@ export interface CanvasVideo {
 }
 export type VideoVersion = Pick<CanvasVideo, 'id' | 'versionId' | 'content'>;
 export type VideoChange = { before: CanvasVideo | null; after: CanvasVideo | null };
-
-export function isCanvasVideo(value: object): value is CanvasVideo {
-  return 'kind' in value && value.kind === 'video';
-}

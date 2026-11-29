@@ -7,7 +7,7 @@ import { ImageContentSchema, ImagePoseSchema } from './image-contracts.js';
 import { TITLE_COLORS } from './presentation-values.js';
 import { ShapeContentSchema, ShapePoseSchema } from './shape-contracts.js';
 import { StrokeContentSchema, StrokePoseSchema } from './stroke-contracts.js';
-import { VideoSnapshotContent, VideoPose } from './video-contracts.js';
+import { VideoSnapshotContent, VideoSnapshotPose } from './video-contracts.js';
 import { TextContentSchema, TextPoseSchema } from './text-contracts.js';
 import { OrganizeOrigin } from './organize-contracts.js';
 import { VerificationCopySource } from './verification-contracts.js';
@@ -41,7 +41,7 @@ const PasteEnd = z.discriminatedUnion('kind', [
 ]);
 const VideoPasteObject = z.object({
   kind: z.literal('video'), copyId: Id, stack: z.number().finite(),
-  content: VideoSnapshotContent, pose: VideoPose,
+  content: VideoSnapshotContent, pose: VideoSnapshotPose,
 }).strict();
 export const PasteObject = z.discriminatedUnion('kind', [
   z.object({

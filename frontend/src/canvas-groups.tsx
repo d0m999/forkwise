@@ -15,7 +15,7 @@ export function CanvasGroups({ state, selection, positions, geometry, blocked, c
 }) {
   const items = canvasItems(state), ids = selectedItemIds(state, selection);
   const selected = items.filter(v => ids.includes(v.item.id));
-  const includesVideo = selected.some(value => 'kind' in value && value.kind === 'video');
+  const includesVideo = state.videos?.some(value => ids.includes(value.item.id)) ?? false;
   const poses = selected.map(v => ({ ...v.item.pose, ...positions[v.item.id] }));
   const left = Math.min(...poses.map(p => p.x)), top = Math.min(...poses.map(p => p.y));
   const right = Math.max(...poses.map(p => p.x + p.width)), bottom = Math.max(...poses.map(p => p.y + p.height));

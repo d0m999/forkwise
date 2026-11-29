@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import type { ProjectState } from '../src/api';
 import { readZip } from '../../backend/src/mapping/zip-store';
+import { cardExtension, extendVideoPackage, videoExtension, videoPoseExtension } from '../../backend/tests/video-package-fixture';
 import { connectorGesture, connectorSurfaceBox, connectorSvgEnds, seedConnectorCard } from './connector-ui-fixture';
 import { CANVAS_CLIPBOARD_TYPE } from '../src/canvas-snapshot';
 import { createTestProject } from './project-fixture';
@@ -37,6 +38,34 @@ async function importPackage(page: Page, path: string, name: string, videoCount:
 function verifyDownload(path: string) {
   execFileSync(resolve('../backend/node_modules/.bin/tsx'), [resolve('../scripts/verify-package.ts'), path], { encoding: 'utf8' });
   return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+async function isolateClipboard(page: Page, headed: boolean) {
+  if (!headed) {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    return 'chromium-memory';
+  }
+  // Keep the Mac system pasteboard outside the fixture while using real ClipboardItem objects.
+  await page.evaluate(() => {
+    let items: ClipboardItem[] = [];
+    Object.defineProperties(navigator.clipboard, {
+      read: { value: async () => items },
+      write: { value: async (next: ClipboardItem[]) => { items = next; } },
+    });
+  });
+  return 'page-memory';
+}
+
+function readCanvasClipboard(page: Page) {
+  return page.evaluate(async type => {
+    try {
+      const item = (await navigator.clipboard.read()).find(value => value.types.includes(type));
+      return item ? JSON.parse(await (await item.getType(type)).text()) : null;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'InvalidStateError') return null;
+      throw error;
+    }
+  }, CANVAS_CLIPBOARD_TYPE);
 }
 
 test('显式添加的视频独立于卡片，刷新、重启和完整项目包往返后保持位置', async ({ page, workspace, browser }) => {
@@ -271,15 +300,6 @@ test('正式画布移动、四角缩放、叠放并复制连线视频，删除�
     await button(page, '复制').click();
     await page.getByRole('menuitem', { name: label, exact: true }).click();
   }
-  const clip = async () => page.evaluate(async type => {
-    try {
-      const item = (await navigator.clipboard.read()).find(value => value.types.includes(type));
-      return item ? JSON.parse(await (await item.getType(type)).text()) : null;
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'InvalidStateError') return null;
-      throw error;
-    }
-  }, CANVAS_CLIPBOARD_TYPE);
 
   await addVideo(page, url);
   const original = (await stateOf()).videos![0]!;
@@ -372,22 +392,11 @@ test('正式画布移动、四角缩放、叠放并复制连线视频，删除�
   await travel('撤销');
   expect((await stateOf()).videos).toEqual([untouched]);
 
-  const clipboardStorage = testInfo.project.use.headless === false ? 'page-memory' : 'chromium-memory';
-  if (clipboardStorage === 'page-memory') {
-    // The headed test uses the real ClipboardItem and production copy/paste paths,
-    // with a per-page store to keep the Mac system pasteboard outside the fixture.
-    await page.evaluate(() => {
-      let items: ClipboardItem[] = [];
-      Object.defineProperties(navigator.clipboard, {
-        read: { value: async () => items },
-        write: { value: async (next: ClipboardItem[]) => { items = next; } },
-      });
-    });
-  } else await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const clipboardStorage = await isolateClipboard(page, testInfo.project.use.headless === false);
   await videoButton(original.item.id).click({ position: { x: 30, y: 60 } });
   await cardNode.locator('article.thought-card').click({ position: { x: 35, y: 50 }, modifiers: ['Shift'] });
   await copyMenu('复制到剪贴板');
-  await expect.poll(clip).toMatchObject({
+  await expect.poll(() => readCanvasClipboard(page)).toMatchObject({
     objects: expect.arrayContaining([expect.objectContaining({ kind: 'video', itemId: original.item.id, content: original.content }), expect.objectContaining({ kind: 'card', itemId: card.item.id })]),
     connectors: [expect.objectContaining({ start: line.start, end: line.end })],
   });
@@ -477,6 +486,103 @@ test('正式画布移动、四角缩放、叠放并复制连线视频，删除�
   console.log(JSON.stringify({ candidateBuild: build.version, chrome: browser.version(), clipboardStorage, packageSha256, sourceId, importedId,
     placed: beforeImport.videos?.map(value => ({ id: value.id, itemId: value.item.id, pose: value.item.pose, order: value.item.createdOrder })),
     connectors: beforeImport.connectors, importedWrites: true, sourceUndoRedo: true }));
+});
+
+test('合法项目包的扩展跨视频剪贴板和缩放，并可正常组合普通卡片', async ({ page, workspace }, testInfo) => {
+  const first = await seedConnectorCard(page, workspace, 'legacy-card', 150, 155);
+  const second = await seedConnectorCard(page, workspace, 'companion-card', 440, 220);
+  const { project: { id: sourceId } } = await workspace.state();
+  const execute = (type: string, payload: unknown) => workspace.execute(page, { commandId: crypto.randomUUID(), projectId: sourceId, type, expected: null, payload });
+  await execute('video.create', { id: 'legacy-video', url, pose: { x: 750, y: 175, width: 272, height: 172 } });
+  const sourceVideo = (await workspace.state()).videos![0]!;
+  await execute('connector.create', { id: 'legacy-line', path: 'straight',
+    start: { kind: 'bound', itemId: sourceVideo.item.id, side: 'left' }, end: { kind: 'bound', itemId: first.item.id, side: 'right' } });
+  const source = await workspace.state();
+  const archive = await page.request.get(`${workspace.origin}/api/mapping/projects/${sourceId}/export.package`);
+  expect(archive.status()).toBe(200);
+  const path = testInfo.outputPath('video-with-extensions.zip');
+  writeFileSync(path, extendVideoPackage(await archive.body()));
+  const packageSha256 = verifyDownload(path);
+  const name = '带扩展的卡片和视频';
+  await importPackage(page, path, name, 1);
+  const projects: { id: string; name: string }[] = await (await page.request.get(`${workspace.origin}/api/mapping/projects`)).json();
+  const importedId = projects.find(project => project.name === name)!.id;
+  const read = async (id = importedId): Promise<ProjectState> => (await page.request.get(`${workspace.origin}/api/mapping/projects/${id}`)).json();
+  const state = await read();
+  const card = state.cards.find(value => value.item.id === first.item.id)!;
+  const video = state.videos![0]!, line = state.connectors![0]!;
+  expect(card).toMatchObject(cardExtension);
+  expect(video).toMatchObject({ ...videoExtension, item: { id: sourceVideo.item.id, pose: videoPoseExtension } });
+  const node = (itemId: string) => page.locator(`.react-flow__node[data-id="${itemId}"]`);
+  const videoButton = node(video.item.id).getByRole('button', { name: '哔哩哔哩视频链接', exact: true });
+  const article = (itemId: string) => node(itemId).locator('article.thought-card');
+  const status = page.locator('.save-state').getByRole('status', { includeHidden: true });
+  const response = (type: string) => page.waitForResponse(r => r.url().endsWith('/api/mapping/execute') && r.request().postDataJSON()?.type === type, { timeout: 10000 });
+  async function menu(name: string) {
+    await button(page, '复制').click();
+    await page.getByRole('menuitem', { name, exact: true }).click();
+  }
+  async function drag(handle: Locator, type: string) {
+    const box = (await handle.boundingBox())!, x = box.x + box.width / 2, y = box.y + box.height / 2;
+    const saved = response(type);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 52, y + 34, { steps: 6 });
+    await page.mouse.up();
+    expect((await saved).status()).toBe(200);
+    await expect(status).toHaveText('已保存到本机');
+  }
+
+  const clipboardStorage = await isolateClipboard(page, testInfo.project.use.headless === false);
+  await videoButton.click({ position: { x: 40, y: 60 } });
+  await article(card.item.id).click({ position: { x: 28, y: 35 }, modifiers: ['Shift'] });
+  await expect(page.getByRole('toolbar', { name: '组合操作', exact: true })).toBeVisible();
+  await expect(button(page, '组合所选对象')).toHaveCount(0);
+  await expect(button(page, '创建分区')).toHaveCount(0);
+  await menu('复制到剪贴板');
+  await expect.poll(() => readCanvasClipboard(page)).toMatchObject({ objects: expect.arrayContaining([
+    expect.objectContaining({ kind: 'video', itemId: video.item.id, pose: video.item.pose }),
+    expect.objectContaining({ kind: 'card', itemId: card.item.id }),
+  ]) });
+  await page.mouse.move(1020, 630);
+  const paste = response('canvas.paste');
+  await menu('粘贴');
+  expect((await paste).status()).toBe(200);
+  await expect(status).toHaveText('已保存到本机');
+  const pasted = await read();
+  const videoCopy = pasted.videos!.find(value => value.id !== video.id)!;
+  const cardCopy = pasted.cards.find(value => !state.cards.some(original => original.id === value.id))!;
+  expect(videoCopy).toMatchObject({ content: video.content, item: { pose: videoPoseExtension } });
+  expect(pasted.connectors!.find(value => value.id !== line.id)).toMatchObject({
+    start: { ...line.start, itemId: videoCopy.item.id }, end: { ...line.end, itemId: cardCopy.item.id },
+  });
+
+  await page.keyboard.press('Escape');
+  await videoButton.click({ position: { x: 40, y: 60 } });
+  await drag(node(video.item.id).getByRole('button', { name: '调整视频尺寸：右下', exact: true }), 'video.resize');
+  const resized = (await read()).videos!.find(value => value.id === video.id)!;
+  expect(resized.item.pose.width).toBeGreaterThan(video.item.pose.width);
+  expect(resized).toMatchObject({ ...videoExtension, content: video.content, item: { id: video.item.id, pose: videoPoseExtension } });
+
+  await article(card.item.id).click({ position: { x: 28, y: 35 } });
+  await article(second.item.id).click({ position: { x: 28, y: 35 }, modifiers: ['Shift'] });
+  await expect(button(page, '创建分区')).toBeVisible();
+  const group = response('group.create');
+  await button(page, '组合所选对象').click();
+  expect((await group).status()).toBe(200);
+  await drag(button(page, '调整组合尺寸：右下'), 'group.scale');
+  const scaled = await read();
+  expect(scaled.groups![0]!.memberItemIds).toEqual(expect.arrayContaining([card.item.id, second.item.id]));
+  const scaledCard = scaled.cards.find(value => value.id === card.id)!;
+  expect(scaledCard).toMatchObject(cardExtension);
+  expect(scaledCard.item.pose.width).toBeGreaterThan(card.item.pose.width);
+  expect(scaled.videos!.find(value => value.id === video.id)).toEqual(resized);
+  expect(scaled.connectors!.find(value => value.id === line.id)).toEqual(line);
+  await workspace.restart();
+  await workspace.open(page);
+  expect(await read()).toEqual(scaled);
+  expect(await read(sourceId)).toEqual(source);
+  console.log(JSON.stringify({ extendedVideoPackage: packageSha256, sourceId, importedId, clipboardStorage, resized: resized.item.pose, groupScale: scaled.groups![0]!.id }));
 });
 
 test('窄幅旧视频可拖动并拉大，对角、视频身份与重开后的尺寸保持', async ({ page, workspace }) => {
