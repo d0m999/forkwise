@@ -648,3 +648,127 @@ it('视频的快照、备份与重放保留未知内容及同一动作中的分�
   expect(read().videos![0]!.content).toEqual(content);
   expect(read().cards[0]!.attachments!.items[0]!.assetId).toBe(assetId);
 });
+
+it('混合卡片视频历史须有完整原摆放，备份拒绝坏记录并保留合法测量及媒体完成', async () => {
+  const { mapping, directory, human, create } = compactFixture();
+  const projectId = 'p';
+  const run = (command: Record<string, unknown>) => mapping.execute({ commandId: crypto.randomUUID(), projectId, ...command }, human);
+  const read = () => mapping.read({ type: 'project', projectId }, human);
+  create('card');
+  const base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+  run({ type: 'asset.save', expected: null, payload: { id: 'photo', name: 'photo.png', mime: 'image/png', base64 } });
+  run({ type: 'body.edit', expected: read().cards[0]!.body.versionId, payload: { id: 'card',
+    blocks: [{ id: 'photo-task', type: 'imageTask', name: 'photo.png', mime: 'image/png', base64, byteLength: Buffer.from(base64, 'base64').length,
+      width: 40, height: 20, ticket: 'finish-photo', status: 'queued' }] } });
+  run({ type: 'video.create', expected: null, payload: { id: 'video', url: 'https://youtu.be/dQw4w9WgXcQ',
+    pose: { x: 220, y: 210, width: 272, height: 172 } } });
+  const { cards: [card], videos: [video] = [] } = read();
+  const move = run({ type: 'canvas.move', expected: { [card!.item.id]: card!.item.versionId, [video!.item.id]: video!.item.versionId },
+    payload: { targets: [
+      { kind: 'card', id: card!.id, itemId: card!.item.id, x: 20, y: 30 },
+      { kind: 'video', id: video!.id, itemId: video!.item.id, x: 280, y: 190 },
+    ] } });
+  const moved = read().cards[0]!;
+  run({ type: 'card.layout', expected: { thought: moved.versionId, body: moved.body.versionId, pose: moved.item.versionId, appearance: null },
+    payload: { id: moved.id, necessaryHeight: 74 } });
+  run({ type: 'media.finish', expected: 'finish-photo', payload: { id: moved.id, blockId: 'photo-task', assetId: 'photo' } });
+  const measured = read();
+  expect(measured.cards[0]!.body.blocks[0]).toMatchObject({ type: 'image', assetId: 'photo' });
+  const db = new Database(join(directory, 'workspace.sqlite'), { readonly: true, fileMustExist: true });
+  try {
+    const snapshot = (name: string) => {
+      const folder = join(directory, name);
+      mkdirSync(folder, { mode: 0o700 });
+      return { folder, path: join(folder, 'workspace.sqlite') };
+    };
+    const good = snapshot('good-history'), bad = snapshot('bad-history');
+    await writeWorkspaceSnapshot(db, good.path);
+    await writeWorkspaceSnapshot(db, bad.path);
+    const damaged = new Database(bad.path, { fileMustExist: true });
+    try {
+      const history = JSON.parse(String(damaged.prepare('SELECT value FROM mapping_history WHERE project_id=?').pluck().get(projectId)));
+      const action = history.undo.at(-1);
+      expect(action.id).toBe(move.commandId);
+      expect(action.lastRevision).toBeGreaterThan(move.revision);
+      expect(action.cardChanges[0].before.body.versionId).not.toBe(card!.body.versionId);
+      const write = damaged.prepare('UPDATE mapping_history SET value=? WHERE project_id=?');
+      const videoChanges = action.videoChanges;
+      delete action.videoChanges;
+      write.run(JSON.stringify(history), projectId);
+      expect(() => checkWorkspaceRestore(db, bad.path)).toThrow(expect.objectContaining({ code: 'BACKUP_DATABASE_INTEGRITY' }));
+      action.videoChanges = videoChanges;
+      const originalItem = structuredClone(action.cardChanges[0].before.item);
+      action.cardChanges[0].before.item.pose.x += 10;
+      write.run(JSON.stringify(history), projectId);
+      expect(() => checkWorkspaceRestore(db, bad.path)).toThrow(expect.objectContaining({
+        code: 'BACKUP_DATABASE_INTEGRITY', message: expect.stringContaining('cardChanges[0].before.item'),
+      }));
+      action.cardChanges[0].before.item = originalItem;
+      delete action.cardChanges[0].before.item;
+      write.run(JSON.stringify(history), projectId);
+    } finally { damaged.close(); }
+    expect(() => checkWorkspaceRestore(db, bad.path)).toThrow(expect.objectContaining({
+      code: 'BACKUP_DATABASE_INTEGRITY', message: expect.stringContaining('cardChanges[0].before.item'),
+    }));
+    expect(() => checkWorkspaceRestore(db, good.path)).not.toThrow();
+    for (const [folder, corrupt] of [[good.folder, false], [bad.folder, true]] as const) {
+      const restored = openMapping(folder);
+      try {
+        const actor = restored.access.authenticate(restored.access.issue('human', ['*']));
+        const state = () => restored.read({ type: 'project', projectId }, actor);
+        const undo = () => restored.execute({ type: 'history.undo', commandId: crypto.randomUUID(), projectId,
+          expected: state().project.revision, payload: {} }, actor);
+        if (corrupt) {
+          expect(undo).toThrow(expect.objectContaining({ code: 'HISTORY_CORRUPT' }));
+          expect(state()).toEqual(measured);
+        } else {
+          undo();
+          expect(state().cards[0]!.item.pose).toMatchObject({ x: card!.item.pose.x, y: card!.item.pose.y });
+          expect(state().cards[0]!.body.blocks).toEqual(measured.cards[0]!.body.blocks);
+          expect(state().videos![0]!.item.pose).toEqual(video!.item.pose);
+        }
+      } finally { restored.close(); }
+    }
+  } finally { db.close(); }
+});
+
+it.each([{ shortText: false }, { runs: 0 }])('视频扩展字段 %j 原样保留，几何历史用站点作标题并可备份往返', async extension => {
+  const { mapping, directory, human, create } = compactFixture();
+  const projectId = 'p';
+  const run = (command: Record<string, unknown>) => mapping.execute({ commandId: crypto.randomUUID(), projectId, ...command }, human);
+  const read = () => mapping.read({ type: 'project', projectId }, human);
+  create('card');
+  const content = { originalUrl: 'https://youtu.be/dQw4w9WgXcQ?t=42', site: 'YouTube', contentId: 'dQw4w9WgXcQ',
+    part: null, startSeconds: 42, title: null, coverAssetId: null, ...extension };
+  const pose = { x: 220, y: 210, width: 272, height: 172 };
+  run({ type: 'canvas.paste', expected: null, payload: { translation: { x: 0, y: 0 }, connectors: [],
+    objects: [{ kind: 'video', copyId: 'video', stack: 1, content, pose }] } });
+  const video = () => read().videos![0]!;
+  run({ type: 'canvas.move', expected: { [video().item.id]: video().item.versionId }, payload: { targets: [{
+    kind: 'video', id: video().id, itemId: video().item.id, x: 250, y: 240,
+  }] } });
+  const moved = video();
+  run({ type: 'video.resize', expected: moved.item.versionId,
+    payload: { id: moved.id, pose: { ...moved.item.pose, width: 408, height: 241 } } });
+  const resized = video(), card = read().cards[0]!;
+  run({ type: 'canvas.layer', expected: { [card.item.id]: card.item.versionId, [resized.item.id]: resized.item.versionId },
+    payload: { itemIds: [resized.item.id], operation: 'back' } });
+  const labels = mapping.read({ type: 'history', projectId }, human).undo.slice(-4);
+  expect(labels.map(action => action.target.title)).toEqual(Array(4).fill('YouTube'));
+  const latest = video();
+  for (let step = 0; step < 3; step++) run({ type: 'history.undo', expected: read().project.revision, payload: {} });
+  expect(video()).toMatchObject({ content, item: { pose } });
+  for (let step = 0; step < 3; step++) run({ type: 'history.redo', expected: read().project.revision, payload: {} });
+  expect(video()).toMatchObject({ content, item: { pose: latest.item.pose, createdOrder: latest.item.createdOrder } });
+  const folder = join(directory, 'restored-extension');
+  mkdirSync(folder, { mode: 0o700 });
+  const path = join(folder, 'workspace.sqlite');
+  const db = new Database(join(directory, 'workspace.sqlite'), { readonly: true, fileMustExist: true });
+  try { await writeWorkspaceSnapshot(db, path); expect(() => checkWorkspaceRestore(db, path)).not.toThrow(); }
+  finally { db.close(); }
+  const restored = openMapping(folder);
+  try {
+    const actor = restored.access.authenticate(restored.access.issue('human', ['*']));
+    expect(restored.read({ type: 'project', projectId }, actor).videos).toEqual([video()]);
+  } finally { restored.close(); }
+});

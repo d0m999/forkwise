@@ -103,10 +103,6 @@ export const VideoHistoryBatch = z.discriminatedUnion('label', [
   }),
 ]);
 
-export function hasVideoBatchHistory(action: { label?: string | undefined }) {
-  return action.label === 'video.resize' || Object.hasOwn(action, 'videoChanges');
-}
-
 export interface CanvasVideo {
   kind: 'video';
   id: string;

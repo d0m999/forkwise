@@ -12,7 +12,8 @@ import { OrganizeArchiveImportCheck } from './organize-archive.js';
 import type { OrganizeTask } from './organize-contracts.js';
 import { VerificationBinding } from './verification-contracts.js';
 import { invalidVerificationReferences, verificationReferences, type VerificationReference } from './verification-evidence.js';
-import { hasVideoBatchHistory, VideoCreateHistoryImportCheck, VideoHistoryBatch, type CanvasVideo } from './video-contracts.js';
+import { VideoCreateHistoryImportCheck, type CanvasVideo } from './video-contracts.js';
+import { videoHistoryFailure } from './video-history-verify.js';
 import { matchesVerificationBinding, verificationBindingVersion } from './versions.js';
 import { readProjectState } from './project-state.js';
 import { WORKSPACE_APPLICATION_ID, WORKSPACE_DATABASE_VERSION } from './workspace-storage-contract.js';
@@ -162,33 +163,8 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
       for (const direction of ['undo', 'redo'] as const) {
         for (const [index, action] of stack[direction].entries()) {
           requireThat(action.session === '', 'BACKUP_SESSIONS', '备份历史含会话身份记录');
-          if (hasVideoBatchHistory(action)) {
-            const parsed = VideoHistoryBatch.safeParse(action);
-            requireThat(videoIdentity && parsed.success,
-              'BACKUP_DATABASE_INTEGRITY', '备份的可执行视频历史缺少身份表或批量操作记录无效');
-            for (const change of action.assetChanges ?? []) verifyAssetBytes(change.after);
-            const { videoChanges, label, changedIds } = parsed.data;
-            const ids = new Set<string>();
-            for (const [changeIndex, change] of videoChanges.entries()) {
-              const failures: PackageFailure[] = [];
-              const path = `mapping.history.${direction}[${index}].videoChanges[${changeIndex}]`;
-              if (change.before !== null) verifyVideoRecord(change.before, `${path}.before`, failures, videoReferences);
-              if (change.after !== null) verifyVideoRecord(change.after, `${path}.after`, failures, videoReferences);
-              requireThat(failures.length === 0, 'BACKUP_DATABASE_INTEGRITY',
-                `备份的可执行视频历史含不可重放的记录（${failures[0]?.path ?? ''}）。`);
-              const before = change.before as CanvasVideo | null, after = change.after as CanvasVideo | null;
-              const video = after ?? before;
-              const valid = label === 'canvas.paste' || label === 'canvas.duplicate' ? before === null && after !== null
-                : label === 'canvas.delete-selection' ? before !== null && after === null
-                : before && after && before.id === after.id && before.item.id === after.item.id &&
-                  before.versionId === after.versionId && before.item.versionId !== after.item.versionId;
-              requireThat(valid && video && !ids.has(video.id) && changedIds.includes(video.item.id) &&
-                (before && after || changedIds.includes(video.id)),
-                'BACKUP_DATABASE_INTEGRITY', `备份的可执行视频历史与批量动作的身份不一致（${path}）。`);
-              ids.add(video.id);
-            }
-            continue;
-          }
+          const failure = videoHistoryFailure(db, project.id, action, `mapping.history.${direction}[${index}]`);
+          requireThat(!failure, 'BACKUP_DATABASE_INTEGRITY', `备份的可执行视频历史含不可重放的记录（${failure}）。`);
           if (action.label !== 'video.create' && !Object.hasOwn(action, 'videoChange')) {
             for (const change of action.assetChanges ?? []) verifyAssetBytes(change.after);
             continue;

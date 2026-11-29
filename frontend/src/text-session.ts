@@ -1,6 +1,6 @@
 import { captureSpatial } from '../../backend/src/mapping/frame-spatial';
 import { useTextConflicts } from "./text-conflict";
-import { useCanvasMoveConflict, type CanvasMoveIntent } from "./canvas-move-conflict";
+import { hasCanvasGeometryConflict, useCanvasMoveConflict, type CanvasMoveIntent } from "./canvas-move-conflict";
 import { useTextCreate } from "./text-create";
 import { useTextFormats } from "./text-format-save";
 import { useEffect, useRef, useState } from "react";
@@ -37,7 +37,7 @@ export function useCanvasTexts(
       if (stateRef.current?.project.id === value.project.id) publish(value);
     },
     async (command, preparation, intent) => {
-      if (command.type === "canvas.move" || command.type === 'canvas.move-selection' || command.type === 'video.resize') {
+      if (hasCanvasGeometryConflict(command)) {
         await mixedConflict.open(command, intent);
         return true;
       }

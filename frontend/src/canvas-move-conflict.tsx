@@ -3,6 +3,9 @@ import { api, type Command, type ProjectState } from "./api";
 import { MappingCommand } from "../../backend/src/mapping/contracts";
 
 type GeometryCommand = Extract<Command, { type: 'canvas.move' | 'canvas.move-selection' | 'video.resize' }>;
+export function hasCanvasGeometryConflict(command: Command): command is GeometryCommand {
+  return command.type === 'canvas.move' || command.type === 'canvas.move-selection' || command.type === 'video.resize';
+}
 type Point = { x: number; y: number };
 type Size = { width: number; height: number };
 export type CanvasMoveIntent = { targets: {
@@ -29,7 +32,7 @@ export function useCanvasMoveConflict(publish: (state: ProjectState) => void) {
       try {
         const record = JSON.parse(localStorage.getItem(name)!);
         const parsed = MappingCommand.safeParse(record.value?.command);
-        if (!parsed.success || (parsed.data.type !== 'canvas.move' && parsed.data.type !== 'canvas.move-selection' && parsed.data.type !== 'video.resize')) continue;
+        if (!parsed.success || !hasCanvasGeometryConflict(parsed.data)) continue;
         const command = parsed.data, saved = record.value.saved;
         // Legacy records contain destinations and saved comparisons, but no
         // original Pose. Preserve that absence rather than inventing one.
