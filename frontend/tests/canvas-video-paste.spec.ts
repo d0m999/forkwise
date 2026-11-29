@@ -69,6 +69,8 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   const bareReturn = 'https://youtu.be/M7lc1UVf-VE?return=预览：https://example.com/clip?q=123&t=75';
   const parenthesizedReturn = 'https://youtu.be/M7lc1UVf-VE?return=preview(origin:https://example.com/clip?token=abc)&t=75';
   const mailReturn = youtube + '&return=(mailto:?subject=Video)';
+  const dataReturn = youtube + '&return=data:text/plain,url:https://example.com/clip';
+  const shareToken = 'https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku';
   const samples = [
     [youtube + '。', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     ['视频见 https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&t=1m15s.',
@@ -95,6 +97,8 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [bareReturn, bareReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`分享 <${parenthesizedReturn}>`, parenthesizedReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [mailReturn, mailReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [dataReturn, dataReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`视频：${shareToken}，打开 YouTube 观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [av, av, '哔哩哔哩', 'av' + longId, 76, 4],
     [`复制打开抖音，看看这条视频「${douyin}」！`, douyin, '抖音', longId, 75, null],
     [share, bv, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
@@ -155,6 +159,8 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     `分享（主视频：${youtube}；ftp://example.com/notes.pdf）`,
     `分享（主视频：${av}&vd_source=abc；另一个链接${other}）`,
     '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接：【https://example.com/clip】&t=75）',
+    '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接【https://example.com/clip】&t=75）',
+    '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接：https://example.com/clip&t=75）',
     '分享（主视频：https://youtu.be/M7lc1UVf-VE?t=75；另一个链接https://example.com/clip）',
     'microsoft-edge:' + youtube,
     `https://youtu.be/M7lc1UVf-VE?t=%37%35;${other}`,

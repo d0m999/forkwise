@@ -73,6 +73,8 @@ describe('单网址视频分享', () => {
     `分享（主视频：${youtube}；另一个链接${other}）`,
     `分享（主视频：${youtube.split('?')[0]}；另一个链接${other}）`,
     '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接：【https://example.com/clip】&t=75）',
+    '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接【https://example.com/clip】&t=75）',
+    '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接：https://example.com/clip&t=75）',
     `(${youtube.split('?')[0]}#t=75)/(${other})`,
     `(${youtube.split('?')[0]}#t=75)/(${other}?q=filter)&keep=one)`,
   ])('两个入口都拒绝明示的多个地址 %s', text => {
@@ -248,6 +250,21 @@ describe('单网址视频分享', () => {
     }
   });
 
+  it.each([
+    'data:text/plain,url:https://example.com/clip',
+    'file:///research/source:https://example.com/clip',
+    'urn:example:source,link:https://example.com/clip',
+  ])('保留字段值内的不透明地址及其同一值中的协议 %s', field => {
+    const raw = youtube + '&return=' + field;
+    for (const text of [raw, `分享 <${raw}>`]) {
+      expect(extractVideoShare(text)?.originalUrl).toBe(raw);
+      expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(raw);
+    }
+    const two = `分享（主视频：${raw}；备用链接：${other}）`;
+    expect(extractVideoShare(two)).toBeNull();
+    expect(extractVideoShare(two, 'explicit')).toBeNull();
+  });
+
   it('ASCII 单词内的伪协议不计为第二条地址', () => {
     const share = `视频 <${youtube}>，contactmailto:desk@example.com and inlineblob:null/7af23baf-02e8-46a0-b7f7-b098a0ce0bc1`;
     expect(extractVideoShare(share)?.originalUrl).toBe(youtube);
@@ -281,6 +298,10 @@ describe('单网址视频分享', () => {
 
   it('仅在 YouTube 的已知 si 字段和明确提示前识别句尾', () => {
     expect(extractVideoShare(youtube + '。 点击查看详情')?.originalUrl).toBe(youtube);
+    const shareToken = 'https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku';
+    const share = `视频：${shareToken}，打开 YouTube 观看`;
+    expect(extractVideoShare(share)?.originalUrl).toBe(shareToken);
+    expect(extractVideoShare(share, 'explicit')?.originalUrl).toBe(shareToken);
     const unrelated = bili + '&si=abc。';
     expect(extractVideoShare(unrelated + ' 点击查看详情')?.originalUrl).toBe(unrelated);
   });
