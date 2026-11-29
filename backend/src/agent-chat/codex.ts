@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, normalize, sep } from 'node:path';
+import { dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
 import { DomainError } from '../domain/errors.js';
@@ -60,8 +60,18 @@ export async function findChatModel(list: (params: object) => Promise<unknown>, 
 
 export function codexBinary(): string {
   if (process.env.FORKWISE_CODEX_BINARY) return process.env.FORKWISE_CODEX_BINARY;
-  const common = [join(homedir(), '.local', 'bin', 'codex'), '/opt/homebrew/bin/codex', '/usr/local/bin/codex'];
-  return common.find(existsSync) ?? 'codex';
+  const home = homedir();
+  const userLauncher = join(home, '.local', 'bin', 'codex');
+  const binary = [userLauncher, '/opt/homebrew/bin/codex', '/usr/local/bin/codex'].find(existsSync) ?? 'codex';
+  if (process.platform === 'darwin' && binary === userLauncher) {
+    // The standalone app-server re-execs itself to read project instructions.
+    // Its read-only sandbox can start the installed binary at its resolved path.
+    try {
+      if (resolve(dirname(binary), readlinkSync(binary)) === join(home, '.codex', 'packages', 'standalone', 'current', 'bin', 'codex'))
+        return realpathSync(binary);
+    } catch { /* A regular launcher or an installation in transition uses the discovered path. */ }
+  }
+  return binary;
 }
 
 // A stock macOS read-only Codex can still read project files without prompting.

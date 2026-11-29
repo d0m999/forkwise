@@ -11,12 +11,12 @@ import { createReadStream, mkdirSync, mkdtempSync, readFileSync, readdirSync, re
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, relative, resolve } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
 import WebSocket from 'ws';
 import { AgentChat, openAgentChatDirectory } from '../src/agent-chat/chat.js';
-import { CodexConnection } from '../src/agent-chat/codex.js';
+import { codexBinary, CodexConnection } from '../src/agent-chat/codex.js';
 import { inspectProjectDirectory } from '../src/mapping/project-directory.js';
 import { nativeUnixShell } from '../src/agent-chat/rollout-context.js';
 
@@ -67,6 +67,29 @@ async function respond(res: ServerResponse, turn: number, quotaPercent?: number,
 }
 
 type TerminalFrame = { id?: number; method?: string; result?: unknown; params?: unknown };
+
+it.skipIf(process.platform !== 'darwin')('只解析自动发现的官方 standalone 链接，保留自定义启动脚本和显式入口', () => {
+  const home = mkdtempSync(join(realpathSync(tmpdir()), 'fw-codex-discovery-'));
+  onTestFinished(() => { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('FORKWISE_CODEX_BINARY', undefined);
+  const bin = join(home, '.local', 'bin');
+  const installed = join(home, '.codex', 'packages', 'standalone', 'current', 'bin');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(installed, { recursive: true });
+  const launcher = join(bin, 'codex'), target = join(installed, 'codex');
+  writeFileSync(target, '', { mode: 0o700 });
+  symlinkSync(target, launcher);
+  expect(codexBinary()).toBe(target);
+  vi.stubEnv('FORKWISE_CODEX_BINARY', launcher);
+  expect(codexBinary()).toBe(launcher);
+  vi.stubEnv('FORKWISE_CODEX_BINARY', undefined);
+  rmSync(launcher);
+  const custom = join(home, 'custom-codex');
+  writeFileSync(custom, '#!/bin/sh\n', { mode: 0o700 });
+  symlinkSync(custom, launcher);
+  expect(codexBinary()).toBe(launcher);
+});
 
 async function connectTerminal(chat: AgentChat, id: string) {
   const { command } = await chat.terminal(id);
@@ -126,6 +149,7 @@ type Scenario = {
   immediate?: boolean;
   hostedQuestion?: boolean;
   normalHost?: boolean;
+  userInstall?: boolean;
   candidate?: boolean;
   materialGate?: boolean;
   image?: boolean;
@@ -146,7 +170,7 @@ it.skipIf(!binary).each<Scenario>([
   { name: '原生图片历史字节被改写',image:true,alterRecording: value=>
     value.replace('"type":"input_image","image_url":"data:image/png;base64,','"type":"input_image","image_url":"data:image/png;base64,AAAA') },
   { name: '两个原生会话并行输出', streaming: true, immediate: true },
-  { name: '正常宿主派生只读配置', normalHost: true },
+  { name: '用户目录安装 Codex 的无项目派生只读会话', normalHost: true, userInstall: true },
   { name: '正常宿主受控终端恢复', normalHost: true, terminal: 'high' },
   { name: '正常宿主 Terra 计划模式', normalHost: true, model: 'gpt-6.1-terra', plan: true },
   { name: '计划模式交互输入', model: 'gpt-6.1-terra', plan: true, interactive: true },
@@ -209,6 +233,17 @@ it.skipIf(!binary).each<Scenario>([
   vi.stubEnv('SHELL', scenario.parentShell === 'absent' ? undefined : scenario.parentShell === 'different' ? otherShell : shell);
   for (const [name, value] of Object.entries({ HOME: home, CODEX_HOME: native, CODEX_SQLITE_HOME: sqlite, TMPDIR: tmp,
     FORKWISE_CODEX_BINARY: codexTarget })) vi.stubEnv(name, value);
+  if (scenario.userInstall) {
+    const bin = join(home, '.local', 'bin');
+    const packages = join(home, '.codex', 'packages', 'standalone');
+    const release = join(packages, 'releases', 'fixture', 'bin');
+    mkdirSync(bin, { recursive: true, mode: 0o700 });
+    mkdirSync(release, { recursive: true, mode: 0o700 });
+    symlinkSync(resolve(binary!), join(release, 'codex'));
+    symlinkSync(join('releases', 'fixture'), join(packages, 'current'));
+    symlinkSync(relative(bin, join(packages, 'current', 'bin', 'codex')), join(bin, 'codex'));
+    vi.stubEnv('FORKWISE_CODEX_BINARY', undefined);
+  }
   for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY']) {
     const value = name === 'NO_PROXY' ? '127.0.0.1' : 'http://127.0.0.1:1';
     vi.stubEnv(name, value);
@@ -291,6 +326,11 @@ enabled = false
       return stale.read;
     }
     const result = await call.call(this, method, params);
+    if (scenario.userInstall && (method === 'thread/start' || method === 'thread/resume')) {
+      expect(result).toMatchObject({ approvalPolicy: 'on-request', approvalsReviewer: 'user', instructionSources: [],
+        sandbox: { type: 'readOnly', networkAccess: false },
+        activePermissionProfile: { id: 'ephemeral' in params ? ':read-only' : 'forkwise-private-chat', extends: null } });
+    }
     if (method === 'thread/start' && scenario.unspecifiedEffort) {
       expect(result).toMatchObject({ reasoningEffort: null });
     }
@@ -416,6 +456,7 @@ enabled = false
   const { id } = chat.create(projectId);
   if (selectedImage && reader) chat.changeCards(id,'p',{pinImages:[selectedImage.item.id]},reader);
   const first = await chat.send(id, '合成问题 1', projectId, undefined, scenario.model, scenario.plan,reader);
+  if (scenario.userInstall && process.platform === 'darwin') expect(codexBinary()).toBe(codexTarget);
   if (!scenario.terminal && !scenario.unknownCode) release();
   if (scenario.candidate) {
     await expect.poll(async ()=>(await chat.get(id,'p')).busy,{timeout:10000}).toBe(false);
