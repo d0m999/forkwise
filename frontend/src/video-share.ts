@@ -3,17 +3,19 @@ import {
 } from '../../backend/src/mapping/video-link';
 
 const wrappers = new Map([
-  ['(', ')'], ['[', ']'], ['（', '）'], ['【', '】'], ['<', '>'], ['「', '」'],
+  ['(', ')'], ['[', ']'], ['（', '）'], ['［', '］'], ['【', '】'], ['<', '>'], ['「', '」'],
   ['『', '』'], ['《', '》'], ['〈', '〉'], ['“', '”'], ['‘', '’'], ['"', '"'], ["'", "'"],
 ]);
 const openingFor = new Map(Array.from(wrappers, ([open, close]) => [close, open]));
 const protocol = /https?:\/\//i;
 const addressScheme = /(^|[^a-z\d+.-])([a-z][a-z\d+.-]*:\/\/|(?:view-source|blob|data|file|mailto|urn):)/i;
+const owningScheme = /(?:^|[^a-z\d+.-])[a-z][a-z\d+.-]*:/i;
 const proseMark = /[，。！？；、]/u;
 const queryTail = /^(?:[?&#=%]|[\w./-][\w./~!$'+,;:()\[\]-]*(?=[?&#=]))/u;
 const listSeparator = /[/,;!?.，；、。！？]/u;
-const wrappedListBridge = /([)）\]】>」』》〉”’"'])([,;，。！？；、]|\/(?=[\p{L}\p{N}]))[\p{L}\p{M}\p{N} ._:-：]*[(（[【<「『“‘"']+[\p{L}\p{M}\p{N} ._:-：]*$/u;
+const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？；、]|\/(?=[\p{L}\p{N}]))[\p{L}\p{M}\p{N} ._:-：]*[(（[［【<「『“‘"']+[\p{L}\p{M}\p{N} ._:-：]*$/u;
 const sharePrompt = /^(?:(?:然后|再|请|快来|接着)[:：]?)?(?:点击|点此|打开|查看|观看|播放)/u;
+const promptMark = new RegExp(proseMark.source + '(?=' + sharePrompt.source.slice(1) + ')', 'u');
 
 function openWrappers(prefix: string, paired?: Set<number>) {
   const closers: string[] = [];
@@ -50,12 +52,12 @@ function labeledBoundary(raw: string, from: number, end: number) {
       continue;
     }
     if (groups.length > 0) {
-      hasLabel ||= /[\p{L}\p{N}]/u.test(character);
+      hasLabel ||= /\S/u.test(character);
       continue;
     }
     if (listSeparator.test(character) || wrappers.has(character)) return hasLabel ? cursor : null;
-    if (!/[\p{L}\p{N}\p{M}_ -]/u.test(character)) return null;
-    hasLabel ||= /[\p{L}\p{N}]/u.test(character);
+    if (/[?&#=%:：\p{Cc}]/u.test(character)) return null;
+    hasLabel ||= /\S/u.test(character);
   }
   return null;
 }
@@ -78,7 +80,8 @@ function continuesWrappedAddress(tail: string, close: string, paired: boolean, a
   if (!paired && !Array.from(openers).every(character => wrappers.has(character))) return false;
   if (!paired && bridge === '/' + bridge.at(-1)) {
     const left = parseVideoUrl(address);
-    if (left && ((!left.search && !left.hash) || hasCompleteFinalVideoParameter(left) || hasFinalYouTubeShareToken(left))) return false;
+    if (left && !/[?&#=]$/u.test(address) &&
+        (!/[?#]/u.test(address) || hasCompleteFinalVideoParameter(left) || hasFinalYouTubeShareToken(left))) return false;
   }
   const right = tail.slice(next);
   if (address.includes('#') && bridge.startsWith('/') && right.includes('/' + bridge.at(-1))) return true;
@@ -170,8 +173,10 @@ function independentAddress(raw: string, wrapped: boolean, explicitAddress: bool
     const separator = raw[index - 1]!;
     if (proseMark.test(separator)) return true;
     if (explicitAddress || (separator !== ';' && separator !== ',')) continue;
-    const before = parseVideoUrl(raw.slice(0, index - 1));
-    if (before && !before.hash && (!before.search ||
+    const beforeRaw = raw.slice(0, index - 1);
+    if (/[?&#=]$/u.test(beforeRaw)) continue;
+    const before = parseVideoUrl(beforeRaw);
+    if (before && (!/[?#]/u.test(beforeRaw) ||
       (isDirectVideoAddress(before) && (hasCompleteFinalVideoParameter(before) || hasFinalYouTubeShareToken(before))))) return true;
   }
   return false;
@@ -180,24 +185,38 @@ function independentAddress(raw: string, wrapped: boolean, explicitAddress: bool
 function bareEnd(text: string, start: number, end: number, scanEnd: number, mode: 'clipboard' | 'explicit') {
   const token = text.slice(start, scanEnd);
   const followingText = text.slice(end).trimStart();
-  for (const { index } of token.matchAll(/[，。！？；、]|[.!?]$/gu)) {
+  const lastDelimiter = Math.max(...Array.from('?&#=', delimiter => token.lastIndexOf(delimiter)));
+  const tail = token.slice(lastDelimiter + 1);
+  const firstMark = tail.search(proseMark);
+  const instructionMark = tail.search(promptMark);
+  const candidates = new Set<number>();
+  if (firstMark >= 0) candidates.add(lastDelimiter + 1 + firstMark);
+  if (instructionMark >= 0) candidates.add(lastDelimiter + 1 + instructionMark);
+  if (scanEnd === end && /[,.!?，。！？；、]$/u.test(token)) candidates.add(token.length - 1);
+
+  for (const index of candidates) {
     const suffix = token.slice(index + 1);
-    // Keep punctuation in a URI that visibly continues with another field.
-    if (/[?&#=]/u.test(suffix)) continue;
     const prosePunctuation = proseMark.test(token[index]!);
     if (!prosePunctuation && (scanEnd < end || (start === 0 && end === text.length))) continue;
     const raw = token.slice(0, index);
+    // URL may hide a written empty query, fragment or field separator.
+    if (/[?&#=]$/u.test(raw)) continue;
     const before = parseVideoUrl(raw);
     if (!before) continue;
     const direct = isDirectVideoAddress(before);
     const prompt = suffix || followingText;
-    const followedByPrompt = start > 0 && prosePunctuation && sharePrompt.test(prompt);
-    if (!before.search && !before.hash && (direct || followedByPrompt)) return start + index;
+    const separatedPrompt = !suffix && end < text.length && sharePrompt.test(prompt);
+    const attachedPrompt = start > 0 && prosePunctuation && sharePrompt.test(suffix);
+    if (!/[?#]/u.test(raw) && (direct || separatedPrompt || attachedPrompt)) return start + index;
     if (!direct) continue;
-    const shareTokenWithInstruction = followedByPrompt && /\p{Script=Han}{3}/u.test(prompt) && hasFinalYouTubeShareToken(before);
-    if (hasCompleteFinalVideoParameter(before) || shareTokenWithInstruction) return start + index;
+    if (hasCompleteFinalVideoParameter(before)) return start + index;
+    const queryField = raw.slice(Math.max(raw.lastIndexOf('?'), raw.lastIndexOf('&')) + 1);
+    const compactField = !raw.includes('#') && /^[\w.-]+=[\w.~%-]+$/u.test(queryField) &&
+      /^[\w.~-]+$/u.test(new URLSearchParams(queryField).values().next().value ?? '');
+    const followingInstruction = attachedPrompt && /^(?:然后|再|请|快来|接着)/u.test(prompt);
+    if (prosePunctuation && compactField && (separatedPrompt || followingInstruction)) return start + index;
     // A section label can contain the same punctuation as an attached share prompt.
-    if (mode === 'clipboard' && before.hash && followedByPrompt) return null;
+    if (mode === 'clipboard' && before.hash && (separatedPrompt || attachedPrompt)) return null;
   }
   return end;
 }
@@ -208,6 +227,9 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (!scheme || !protocol.test(scheme[2]!)) return null;
   const start = scheme.index + scheme[1]!.length;
   if (/[\p{Script=Latin}\p{N}_]/u.test(text[start - 1] ?? '')) return null;
+  let tokenStart = start;
+  while (tokenStart > 0 && !/\s/u.test(text[tokenStart - 1]!)) tokenStart--;
+  if (owningScheme.test(text.slice(tokenStart, start))) return null;
 
   const whitespace = text.slice(start).search(/\s/u);
   const end = whitespace < 0 ? text.length : start + whitespace;

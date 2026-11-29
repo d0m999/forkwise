@@ -37,6 +37,9 @@ describe('单网址视频分享', () => {
     `主视频：${youtube}！备用：${other}?p=2`,
     `主视频：${youtube}；备用[HD]:${other}?p=2`,
     `主视频：${youtube}；备选【高清】:${other}`,
+    `主视频：${youtube}；备选［高清］:${other}`,
+    `主视频：${youtube}；*备用*:${other}`,
+    `主视频：${youtube}；🔗备用→:${other}`,
     `主视频：${youtube}；备用链接（高清，带字幕）:${other}`,
     `上一条：${youtube}（另一条视频：${other}）`,
     `(${youtube.split('?')[0]}#t=75)/(${other})`,
@@ -61,7 +64,8 @@ describe('单网址视频分享', () => {
     expect(extractVideoShare(address + '。')?.originalUrl).toBe(address);
     expect(extractVideoShare('视频见 ' + pathOnly + '.')?.originalUrl).toBe(pathOnly);
     expect(extractVideoShare(address + '。', 'explicit')?.originalUrl).toBe(address + '。');
-    expect(extractVideoShare('打开 ' + youtube + '。 查看')?.originalUrl).toBe(youtube + '。');
+    expect(extractVideoShare('打开 ' + youtube + '。 查看')?.originalUrl).toBe(youtube);
+    expect(extractVideoShare('打开 ' + youtube + '。 附注')?.originalUrl).toBe(youtube + '。');
     expect(extractVideoShare('打开 ' + address + '&q=猫，狗。 查看')?.originalUrl).toBe(address + '&q=猫，狗。');
     const encoded = pathOnly + '?t=%37%35';
     expect(extractVideoShare('分享 ' + encoded + '。')?.originalUrl).toBe(encoded);
@@ -79,10 +83,13 @@ describe('单网址视频分享', () => {
   });
 
   it('原始 token 的协议必须是 HTTP 或 HTTPS', () => {
-    for (const raw of ['ftp://archive.example/snapshots/' + youtube, 'blob:' + youtube, 'view-source:' + youtube]) {
+    for (const outer of ['ftp://archive.example/snapshots/', 'blob:', 'view-source:', 'microsoft-edge:', 'feed:', 'custom:resource/']) {
+      const raw = outer + youtube;
       expect(extractVideoShare(raw)).toBeNull();
       expect(extractVideoShare(raw, 'explicit')).toBeNull();
+      expect(extractVideoShare('打开 ' + raw)).toBeNull();
     }
+    expect(extractVideoShare('Video: ' + youtube)?.originalUrl).toBe(youtube);
     const https = 'https://archive.example/snapshots/' + youtube;
     expect(extractVideoShare(https, 'explicit')?.originalUrl).toBe(https);
   });
@@ -119,6 +126,47 @@ describe('单网址视频分享', () => {
     const manyClosers = youtube + '&q=' + ')'.repeat(4000);
     const wrapped = '('.repeat(32000) + manyClosers + ')'.repeat(32000);
     expect(extractVideoShare(wrapped)?.originalUrl).toBe(manyClosers);
+    const punctuation = 'https://youtu.be/M7lc1UVf-VE?q=' + '甲，'.repeat(2000);
+    expect(extractVideoShare(punctuation)?.originalUrl).toBe(punctuation);
+  });
+
+  it('保留空查询、空片段和字段间分隔符后的原始 URI 字节', () => {
+    const path = 'https://youtu.be/M7lc1UVf-VE';
+    for (const suffix of ['#，第一章', '?，标签', '?t=75&。标签']) {
+      const raw = path + suffix;
+      expect(extractVideoShare(raw)?.originalUrl).toBe(raw);
+      expect(extractVideoShare(raw, 'explicit')?.originalUrl).toBe(raw);
+    }
+    expect(extractVideoShare(path + '#t=75;' + other)).toBeNull();
+    const opaque = path + '#source=clip;' + other;
+    expect(extractVideoShare(opaque)?.originalUrl).toBe(opaque);
+  });
+
+  it.each([
+    ['https://youtu.be/M7lc1UVf-VE?t=75', ','],
+    ['https://www.bilibili.com/video/BV1xx411c7mD/?p=2', ','],
+    [`https://www.douyin.com/video/${longId}`, ','],
+    [`https://www.douyin.com/video/${longId}?from=web`, '。'],
+    [bili + '&vd_source=abcd%31', '。'],
+    [youtube, '。'],
+  ])('在明确分隔的外注前剥离 %s 后的标点 %s', (raw, punctuation) => {
+    for (const prefix of ['', '推荐：']) {
+      const text = prefix + raw + punctuation + ' 点击播放';
+      expect(extractVideoShare(text)?.originalUrl).toBe(raw);
+      expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(raw);
+    }
+    expect(extractVideoShare(raw + punctuation, 'explicit')?.originalUrl).toBe(raw + punctuation);
+  });
+
+  it('识别未知站的明确外注并保留带实际文字的参数', () => {
+    const raw = 'https://example.com/article';
+    expect(extractVideoShare(raw + '。 点击查看详情', 'explicit')?.originalUrl).toBe(raw);
+    const withTitle = youtube + '&title=片段。';
+    expect(extractVideoShare(withTitle + ' 点击查看详情')?.originalUrl).toBe(withTitle);
+    const encodedQuery = youtube + '&q=%E4%B8%AD。';
+    expect(extractVideoShare(encodedQuery + ' 点击查看详情')?.originalUrl).toBe(encodedQuery);
+    const withPeriod = bili + '&share_source=sample.';
+    expect(extractVideoShare('查看 ' + withPeriod + ' 查看')?.originalUrl).toBe(withPeriod);
   });
 });
 
