@@ -6,6 +6,8 @@ const youtube = 'https://youtu.be/M7lc1UVf-VE?t=75&si=abc';
 const other = 'https://youtu.be/dQw4w9WgXcQ';
 const bili = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&start_progress=75000';
 const longId = '7189199917703859514';
+const youtubeTracked = 'https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku';
+const biliTracked = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=75&vd_source=0123456789abcdef0123456789abcdef';
 
 describe('单网址视频分享', () => {
   it.each([
@@ -80,6 +82,12 @@ describe('单网址视频分享', () => {
     `分享（主视频：${youtube}&return=data:text/plain,url:https://example.com/clip;备用链接：【${other}】）`,
     `分享（主视频：${youtube}&return=file:/notes;备用链接：${other}）`,
     `分享（主视频：${youtube}&return=data:text/plain,url:https://example.com/clip,备用链接：【${other}】）`,
+    `视频：${biliTracked}；备用链接=${other}`,
+    `视频：${biliTracked};${other}`,
+    `视频：${biliTracked},${other}`,
+    `(${biliTracked})/(${other}?q=filter)&keep=one)`,
+    `视频：https://youtu.be/M7lc1UVf-VE?from=web；备用链接=【${other}】`,
+    `视频：${youtubeTracked}&return=mailto:?subject=Video;Backup:https://example.com/clip`,
     `(${youtube.split('?')[0]}#t=75)/(${other})`,
     `(${youtube.split('?')[0]}#t=75)/(${other}?q=filter)&keep=one)`,
   ])('两个入口都拒绝明示的多个地址 %s', text => {
@@ -313,8 +321,8 @@ describe('单网址视频分享', () => {
   });
 
   it.each([
-    ['https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku', '打开YouTube观看'],
-    [bili.replace('start_progress=75000', 't=75') + '&vd_source=0123456789abcdef0123456789abcdef', '打开 哔哩哔哩 观看'],
+    [youtubeTracked, '打开YouTube观看'],
+    [biliTracked, '打开 哔哩哔哩 观看'],
   ])('明确分享提示与有效的末尾跟踪参数分开 %s', (raw, prompt) => {
     const pasted = `${raw}，${prompt}`;
     expect(extractVideoShare(pasted)?.originalUrl).toBe(raw);
@@ -323,6 +331,28 @@ describe('单网址视频分享', () => {
     expect(extractVideoShare(urlWithLiteralSuffix, 'explicit')?.originalUrl).toBe(urlWithLiteralSuffix);
     const unknown = raw.replace(/[&](si|vd_source)=/u, '&q=');
     expect(extractVideoShare(unknown + '，打开观看')?.originalUrl).toBe(unknown + '，打开观看');
+  });
+
+  it.each([youtubeTracked, biliTracked])('保留分享跟踪参数并移除前缀文案中的句号 %s', raw => {
+    for (const suffix of ['。', '。 推荐收藏']) {
+      const share = `视频：${raw}${suffix}`;
+      expect(extractVideoShare(share)?.originalUrl).toBe(raw);
+      expect(extractVideoShare(share, 'explicit')?.originalUrl).toBe(raw);
+    }
+    expect(extractVideoShare(raw + '。', 'explicit')?.originalUrl).toBe(raw + '。');
+  });
+
+  it('按外层地址范围原样保留 data 内容和显式输入的 mailto 内容', () => {
+    const data = youtubeTracked + '&return=data:text/plain,content;caption:(https://example.com/clip)';
+    const mail = youtubeTracked + '&return=mailto:?subject=Video;Backup:https://example.com/clip';
+    for (const text of [data, `视频：${data}`, `视频 <${data}>`]) {
+      expect(extractVideoShare(text)?.originalUrl).toBe(data);
+      expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(data);
+    }
+    for (const text of [mail, `视频 <${mail}>`]) {
+      expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(mail);
+    }
+    expect(extractVideoShare(`视频：${youtube}。 附注`)?.originalUrl).toBe(youtube + '。');
   });
 
   it.each([

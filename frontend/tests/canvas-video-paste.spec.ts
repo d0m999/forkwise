@@ -6,6 +6,7 @@ import { expect, place, test } from './writing-board-fixture';
 const youtube = 'https://youtu.be/M7lc1UVf-VE?t=75';
 const other = 'https://youtu.be/dQw4w9WgXcQ';
 const bv = 'https://www.bilibili.com/video/BV1xx411c7mD/?share_source=note）en&p=2&start_progress=75000&title=（剪辑';
+const biliShareToken = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=75&vd_source=0123456789abcdef0123456789abcdef';
 const longId = '7189199917703859514';
 const av = 'https://www.bilibili.com/video/av' + longId + '/?p=4&t=76&share_source=copy_web';
 const douyin = 'https://www.douyin.com/video/' + longId + '?share_token=clip%2Fone#t=1m15s';
@@ -70,8 +71,8 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   const parenthesizedReturn = 'https://youtu.be/M7lc1UVf-VE?return=preview(origin:https://example.com/clip?token=abc)&t=75';
   const mailReturn = youtube + '&return=(mailto:?subject=Video)';
   const dataReturn = youtube + '&return=data:text/plain,url:https://example.com/clip';
+  const captionReturn = youtube + '&return=data:text/plain,content;caption:(https://example.com/clip)';
   const shareToken = 'https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku';
-  const biliShareToken = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=75&vd_source=0123456789abcdef0123456789abcdef';
   const samples = [
     [youtube + '。', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     ['视频见 https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&t=1m15s.',
@@ -99,9 +100,12 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`分享 <${parenthesizedReturn}>`, parenthesizedReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [mailReturn, mailReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [dataReturn, dataReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`视频：${captionReturn}`, captionReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${shareToken}，打开 YouTube 观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`${shareToken}，打开YouTube观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${biliShareToken}，打开 哔哩哔哩 观看`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
+    [`视频：${biliShareToken}。`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
+    [`视频：${biliShareToken}。 推荐收藏`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [av, av, '哔哩哔哩', 'av' + longId, 76, 4],
     [`复制打开抖音，看看这条视频「${douyin}」！`, douyin, '抖音', longId, 75, null],
     [share, bv, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
@@ -169,6 +173,10 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接：https://example.com/clip&t=75）',
     alternateWithoutMarker,
     `视频：${youtube}；备用链接=https://example.com/clip`,
+    `视频：${biliShareToken}；备用链接=${other}`,
+    `视频：${biliShareToken};${other}`,
+    `视频：https://youtu.be/M7lc1UVf-VE?from=web；备用链接=【${douyin}】`,
+    `视频：${youtube}&return=mailto:?subject=Video;Backup:https://example.com/clip`,
     '分享（主视频：https://youtu.be/M7lc1UVf-VE?t=75；另一个链接https://example.com/clip）',
     'microsoft-edge:' + youtube,
     `https://youtu.be/M7lc1UVf-VE?t=%37%35;${other}`,
