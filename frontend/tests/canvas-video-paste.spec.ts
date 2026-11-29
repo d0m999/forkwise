@@ -63,6 +63,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   const unrelatedParameter = youtube + '&p=2。';
   const hostedDouyin = 'https://www.douyin.com/video/' + longId + '?from=web';
   const encodedPart = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=%32';
+  const opaqueAsciiQuery = youtube + '&q=clip。';
   const samples = [
     [youtube + '。', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     ['视频见 https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&t=1m15s.',
@@ -75,7 +76,13 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [unrelatedParameter, unrelatedParameter, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [youtube + ', 点击播放', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [encodedPart + ', 点击播放', encodedPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
-    [hostedDouyin + '。 点击播放', hostedDouyin, '抖音', longId, null, null],
+    [youtube + '; 点击播放', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [encodedPart + '： 点击播放', encodedPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
+    ['https://www.douyin.com/video/' + longId + ': 点击播放',
+      'https://www.douyin.com/video/' + longId, '抖音', longId, null, null],
+    [`推荐：${opaqueAsciiQuery} 点击查看详情`, opaqueAsciiQuery, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`分享「${hostedDouyin}」。 点击播放`, hostedDouyin, '抖音', longId, null, null],
+    [`【YouTube:原版】${youtube}`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [av, av, '哔哩哔哩', 'av' + longId, 76, 4],
     [`复制打开抖音，看看这条视频「${douyin}」！`, douyin, '抖音', longId, 75, null],
     [share, bv, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
@@ -125,6 +132,8 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     `主视频：${youtube}。备用[HD]:${other}?p=2`,
     `主视频：${youtube}；备选【高清】:${other}`,
     `主视频：${youtube}；🔗备用→:${other}`,
+    `（${youtube}；备用视频【${other}】）`,
+    'microsoft-edge:' + youtube,
     `https://youtu.be/M7lc1UVf-VE?t=%37%35;${other}`,
     `分享 ${youtube}&return=https://example.com/callback?q=two#p!，查看`,
     'ftp://archive.example/snapshots/' + youtube,
@@ -162,6 +171,12 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
   await expect(dialog).toBeHidden();
   await expect(videoNodes(page)).toHaveCount(2);
   expect((await workspace.state()).videos![1]!.content.originalUrl).toBe('https://example.com/article');
+  await page.getByRole('button', { name: '添加视频链接', exact: true }).click();
+  await input.fill(`打开(YouTube:<${youtube}>)`);
+  await submit.click();
+  await expect(dialog).toBeHidden();
+  await expect(videoNodes(page)).toHaveCount(3);
+  expect((await workspace.state()).videos![2]!.content.originalUrl).toBe(youtube);
 });
 
 test('画布快照、图片、富文本和编辑焦点保持粘贴优先级', async ({ page, workspace }, info) => {

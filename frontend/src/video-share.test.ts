@@ -19,6 +19,12 @@ describe('单网址视频分享', () => {
       `https://youtu.be/M7lc1UVf-VE?q=share;备用：${other}）&t=75`],
     [`「${bili}&return=https://example.com/callback%3Fq%3Dtwo#sources/https://example.com/feed」`,
       bili + '&return=https://example.com/callback%3Fq%3Dtwo#sources/https://example.com/feed'],
+    [`YouTube:<${youtube}>`, youtube],
+    [`打开(YouTube:<${youtube}>)`, youtube],
+    [`【YouTube:原版】${youtube}`, youtube],
+    [`[YouTube:原版](${youtube})`, youtube],
+    ['打开(https://media.example.com/v/(trailer)for(https://video.example/clip).mp4?t=75)查看',
+      'https://media.example.com/v/(trailer)for(https://video.example/clip).mp4?t=75'],
   ])('在两个入口保留 %s 的地址原字节', (text, expected) => {
     expect(extractVideoShare(text)?.originalUrl).toBe(expected);
     expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(expected);
@@ -42,6 +48,11 @@ describe('单网址视频分享', () => {
     `主视频：${youtube}；🔗备用→:${other}`,
     `主视频：${youtube}；备用链接（高清，带字幕）:${other}`,
     `上一条：${youtube}（另一条视频：${other}）`,
+    `（${youtube}；备用视频【${other}】）`,
+    `（${youtube}；【${other}】）`,
+    `${youtube} mailto:desk@example.com`,
+    `${youtube} urn:example:original`,
+    `mailto:desk@example.com ${youtube}`,
     `(${youtube.split('?')[0]}#t=75)/(${other})`,
     `(${youtube.split('?')[0]}#t=75)/(${other}?q=filter)&keep=one)`,
   ])('两个入口都拒绝明示的多个地址 %s', text => {
@@ -83,7 +94,8 @@ describe('单网址视频分享', () => {
   });
 
   it('原始 token 的协议必须是 HTTP 或 HTTPS', () => {
-    for (const outer of ['ftp://archive.example/snapshots/', 'blob:', 'view-source:', 'microsoft-edge:', 'feed:', 'custom:resource/']) {
+    for (const outer of ['ftp://archive.example/snapshots/', 'blob:', 'view-source:', 'microsoft-edge:', 'feed:',
+      'custom:resource/', 'custom:resource/(版本)/']) {
       const raw = outer + youtube;
       expect(extractVideoShare(raw)).toBeNull();
       expect(extractVideoShare(raw, 'explicit')).toBeNull();
@@ -143,19 +155,37 @@ describe('单网址视频分享', () => {
   });
 
   it.each([
-    ['https://youtu.be/M7lc1UVf-VE?t=75', ','],
-    ['https://www.bilibili.com/video/BV1xx411c7mD/?p=2', ','],
-    [`https://www.douyin.com/video/${longId}`, ','],
-    [`https://www.douyin.com/video/${longId}?from=web`, '。'],
-    [bili + '&vd_source=abcd%31', '。'],
-    [youtube, '。'],
-  ])('在明确分隔的外注前剥离 %s 后的标点 %s', (raw, punctuation) => {
-    for (const prefix of ['', '推荐：']) {
-      const text = prefix + raw + punctuation + ' 点击播放';
-      expect(extractVideoShare(text)?.originalUrl).toBe(raw);
-      expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(raw);
+    'https://youtu.be/M7lc1UVf-VE?t=75',
+    'https://www.bilibili.com/video/BV1xx411c7mD/?p=2',
+    `https://www.douyin.com/video/${longId}`,
+  ])('在明确分隔的外注前剥离已知地址 %s 的句尾标点', raw => {
+    for (const punctuation of [',', ';', '；', ':', '：']) {
+      for (const prefix of ['', '推荐：']) {
+        const text = prefix + raw + punctuation + ' 点击播放';
+        expect(extractVideoShare(text)?.originalUrl).toBe(raw);
+        expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(raw);
+      }
+      expect(extractVideoShare(raw + punctuation, 'explicit')?.originalUrl).toBe(raw + punctuation);
     }
-    expect(extractVideoShare(raw + punctuation, 'explicit')?.originalUrl).toBe(raw + punctuation);
+  });
+
+  it('仅在 YouTube 的已知 si 字段和明确提示前识别句尾', () => {
+    expect(extractVideoShare(youtube + '。 点击查看详情')?.originalUrl).toBe(youtube);
+    const unrelated = bili + '&si=abc。';
+    expect(extractVideoShare(unrelated + ' 点击查看详情')?.originalUrl).toBe(unrelated);
+  });
+
+  it.each([
+    youtube + '&q=clip',
+    `https://www.douyin.com/video/${longId}?from=web`,
+    bili + '&vd_source=abcd%31',
+  ])('标点没有明确包在地址外时保留 %s 的不透明尾字段', raw => {
+    for (const text of [`推荐：${raw}。然后点击播放`, `推荐：${raw}。 点击查看详情`]) {
+      const expected = text.includes('。然后') ? raw + '。然后点击播放' : raw + '。';
+      expect(extractVideoShare(text)?.originalUrl).toBe(expected);
+      expect(extractVideoShare(text, 'explicit')?.originalUrl).toBe(expected);
+    }
+    expect(extractVideoShare(`推荐「${raw}」。 点击查看详情`)?.originalUrl).toBe(raw);
   });
 
   it('识别未知站的明确外注并保留带实际文字的参数', () => {
