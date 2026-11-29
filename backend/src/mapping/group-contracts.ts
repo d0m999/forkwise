@@ -9,6 +9,7 @@ export const DeleteMember = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('text'), text: Id, pose: Id }).strict(),
   z.object({ kind: z.literal('shape'), shape: Id, pose: Id }).strict(),
   z.object({ kind: z.literal('image'), image: Id, pose: Id }).strict(),
+  z.object({ kind: z.literal('video'), video: Id, pose: Id }).strict(),
   z.object({ kind: z.literal('stroke'), stroke: Id, pose: Id }).strict(),
 ]);
 export const GroupCommands = z.discriminatedUnion('type', [

@@ -7,7 +7,7 @@ import type { CanvasMoveIntent } from './canvas-move-conflict';
 import type { DerivedPoseAcknowledgements } from './derived-pose-acknowledgements';
 type Point = { x: number; y: number };
 type Target = {
-  kind: "card" | "text" | "shape" | "image" | "stroke";
+  kind: "card" | "text" | "shape" | "image" | "stroke" | "video";
   id: string;
   item: { id: string; versionId: string; pose: Point & { width: number; height: number; rotation?: number } };
 };
@@ -60,13 +60,14 @@ export function useCanvasMove(
         item: shape.item,
       })),
       ...(snapshot.images ?? []).map(image => ({ kind: 'image' as const, id: image.id, item: image.item })),
+      ...(snapshot.videos ?? []).map(video => ({ kind: 'video' as const, id: video.id, item: video.item })),
       ...(snapshot.strokes ?? []).map(stroke => ({ kind: 'stroke' as const, id: stroke.id, item: stroke.item })),
     ].filter((value) => ids.includes(value.item.id)).map(value => ({ ...value, item: structuredClone(value.item) }));
     const anchor = targets.find((value) => value.item.id === id);
     const grouped = selected.targets.some(t => t.kind === 'group') || targets.some(t => snapshot.groups?.some(group => group.memberItemIds.includes(t.item.id)));
     if (
       !anchor ||
-      (!grouped && targets.length < 2 && anchor.kind !== 'image') ||
+      (!grouped && targets.length < 2 && anchor.kind !== 'image' && anchor.kind !== 'video') ||
       targets.length !== ids.length ||
       (!grouped && !targets.some((value) => value.kind !== 'card'))
     )

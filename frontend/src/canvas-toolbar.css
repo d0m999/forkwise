@@ -242,22 +242,53 @@
   height: 100%;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  align-content: center;
-  justify-items: center;
-  gap: 7px;
-  padding: 14px;
+  padding: 0;
   box-sizing: border-box;
   overflow: hidden;
-  border: 1px solid var(--workspace-line);
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--workspace-line);
   border-radius: 10px;
   background: var(--card-color-ffffff);
   color: var(--workspace-ink);
   cursor: pointer;
 }
 
+.canvas-video-title {
+  align-content: center;
+  padding-inline: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--workspace-line);
+  cursor: grab;
+  touch-action: none;
+}
+
+.canvas-video-picture {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  justify-items: center;
+  gap: 7px;
+  padding-inline: 10px;
+  overflow: hidden;
+}
+
 .canvas-video-placeholder[aria-pressed="true"] {
   outline: 2px solid var(--drawing-selection-color);
   outline-offset: 3px;
+}
+
+.video-resize {
+  position: absolute;
+  z-index: 10;
+  width: var(--image-handle-size);
+  height: var(--image-handle-size);
+  padding: 0;
+  transform: translate(-50%, -50%);
+  background: var(--card-color-ffffff);
+  border: var(--text-tool-stroke) solid var(--canvas-selection-color);
+  touch-action: none;
 }
 
 .canvas-video-url {

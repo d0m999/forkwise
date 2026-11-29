@@ -16,7 +16,7 @@ import type { CanvasConnector } from './connector-contracts.js';
 import { createConnector, reconnectConnector, changeConnectorPath, moveConnector, styleConnector, reverseConnectors, labelConnector, deleteConnector, prepareIncidentConnectorDeletion, applyIncidentConnectorDeletion } from './connector.js';
 import { cropImage, createImage, readImages, transformImage, rotateImage, deleteImage } from './image.js';
 import type { ImageVersion } from './image-contracts.js';
-import { moveCanvas } from './canvas-move.js';
+import { canvasMoveTables, moveCanvas } from './canvas-move.js';
 import { layerCanvas } from './layer-order.js';
 import { pasteCanvas } from './snapshot.js';
 import { cutCanvas, freezeOuterEnds, pasteCut, readCutState, recordCut } from './cut.js';
@@ -24,7 +24,7 @@ import type { CutStateView } from './cut-contracts.js';
 import { duplicateCanvas } from './snapshot-duplicate.js';
 import { nextCreatedOrder } from './created-order.js';
 import { createStroke, deleteStroke } from './stroke.js';
-import { createVideo } from './video.js';
+import { createVideo, resizeVideo } from './video.js';
 import type { VideoVersion } from './video-contracts.js';
 import { createShape, deleteShape, editShape, moveShape, readShapes, transformShape } from './shape.js';
 import type { ShapeVersion } from './shape-contracts.js';
@@ -402,7 +402,8 @@ export class Mapping {
         if (
           command.type === 'project.directory.bind' ||
           command.type === 'project.create' ||
-          command.type === 'project.import' || command.type === 'video.create' ||
+          command.type === 'project.import' || command.type === 'video.create' || command.type === 'video.resize' ||
+          (command.type === 'canvas.duplicate' || command.type === 'canvas.paste') && command.payload.objects.some(object => object.kind === 'video') ||
           command.type === 'organize.add' || command.type === 'chat.candidate.add' ||
           isSearchStateCommand(command) ||
           command.type === 'history.undo' ||
@@ -523,6 +524,7 @@ export class Mapping {
         let textChange: Change['textChange'];
         let shapeChange: Change['shapeChange'];
         let videoChange: Change['videoChange'];
+        let videoChanges: Change['videoChanges'];
         let strokeChange: Change['strokeChange'];
         let strokeChanges: Change['strokeChanges'];
         let imageChange: Change['imageChange'];
@@ -574,7 +576,7 @@ export class Mapping {
             // 剪切记录与对象移除、版本、历史、changefeed 同事务提交。
             cut = recordCut(this.db, command.projectId, command.payload.cutId, project.revision + 1);
           } else
-            ({ frameChanges, groupChanges, containmentChanges, cardLifecycleChanges, textChanges, shapeChanges, imageChanges, strokeChanges, connectorChanges, attachmentChanges, changedIds } = command.type === 'canvas.delete-selection' ? deleteSelection(this.db, command) : deleteGroup(this.db, command));
+            ({ frameChanges, groupChanges, containmentChanges, cardLifecycleChanges, textChanges, shapeChanges, imageChanges, videoChanges, strokeChanges, connectorChanges, attachmentChanges, changedIds } = command.type === 'canvas.delete-selection' ? deleteSelection(this.db, command) : deleteGroup(this.db, command));
           after = null; revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
         } else if (command.type === 'group.create' || command.type === 'group.add-members' || command.type === 'group.remove-member' || command.type === 'group.ungroup') {
@@ -640,7 +642,8 @@ export class Mapping {
             const motions: { itemId: string; dx: number; dy: number }[] = [];
             const moving = new Map<string, { dx: number; dy: number }>();
             for (const target of command.payload.targets) {
-              const table = target.kind === 'card' ? 'mapping_cards' : target.kind === 'text' ? 'mapping_texts' : target.kind === 'shape' ? 'mapping_shapes' : target.kind === 'image' ? 'mapping_images' : 'mapping_strokes';
+              if (target.kind === 'video') continue;
+              const table = canvasMoveTables[target.kind];
               const row = this.db.prepare(`SELECT value FROM ${table} WHERE id=? AND project_id=?`).get(target.id, command.projectId) as { value: string } | undefined;
               if (!row) continue;
               const value = JSON.parse(row.value) as { item: { pose: { x: number; y: number } } };
@@ -649,20 +652,20 @@ export class Mapping {
               if (target.kind !== 'card') moving.set(target.itemId, { dx, dy });
             }
             const followed = followCardMotions(this.db, command.projectId, command.commandId, motions, moving, command.followers, command.expectedFollowers);
-            ({ cardChanges, textChanges, shapeChanges, imageChanges, strokeChanges, changedIds } = moveCanvas(this.db, command));
+            ({ cardChanges, textChanges, shapeChanges, imageChanges, videoChanges, strokeChanges, changedIds } = moveCanvas(this.db, command));
             if (followed.textChanges.length) textChanges = [...(textChanges ?? []), ...followed.textChanges];
             if (followed.shapeChanges.length) shapeChanges = [...(shapeChanges ?? []), ...followed.shapeChanges];
             if (followed.imageChanges.length) imageChanges = [...(imageChanges ?? []), ...followed.imageChanges];
             if (followed.strokeChanges.length) strokeChanges = [...(strokeChanges ?? []), ...followed.strokeChanges];
             changedIds = [...new Set([...changedIds, ...followed.changedIds])];
           } else
-            ({ cardChanges, textChanges, shapeChanges, imageChanges, strokeChanges, changedIds } = command.type === 'canvas.move-selection' ? moveSelection(this.db, command) : moveGroup(this.db, command));
+            ({ cardChanges, textChanges, shapeChanges, imageChanges, videoChanges, strokeChanges, changedIds } = command.type === 'canvas.move-selection' ? moveSelection(this.db, command) : moveGroup(this.db, command));
           if (!changedIds.length) return unchanged(project.revision);
           after = null; revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
         } else if (command.type === 'canvas.layer') {
           const project = this.project(command.projectId);
-          ({ cardChanges, textChanges, shapeChanges, imageChanges, changedIds } = layerCanvas(this.db, command));
+          ({ cardChanges, textChanges, shapeChanges, imageChanges, videoChanges, changedIds } = layerCanvas(this.db, command));
           if (!changedIds.length) return unchanged(project.revision);
           after = null; revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
@@ -673,7 +676,7 @@ export class Mapping {
             ({ cardLifecycleChanges, textChanges, shapeChanges, imageChanges, strokeChanges, connectorChanges, groupChanges, frameChanges, containmentChanges, attachmentChanges, changedIds } = restored);
             cut = restored.cut;
           } else
-            ({ cardLifecycleChanges, textChanges, shapeChanges, imageChanges, strokeChanges, connectorChanges, groupChanges, frameChanges, containmentChanges, changedIds, tagChanges, assetChanges } = command.type === 'canvas.duplicate' ? duplicateCanvas(this.db, command) : pasteCanvas(this.db, command));
+            ({ cardLifecycleChanges, textChanges, shapeChanges, imageChanges, videoChanges, strokeChanges, connectorChanges, groupChanges, frameChanges, containmentChanges, changedIds, tagChanges, assetChanges } = command.type === 'canvas.duplicate' ? duplicateCanvas(this.db, command) : pasteCanvas(this.db, command));
           after = null; revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
         } else if (command.type === 'video.create') {
@@ -682,6 +685,15 @@ export class Mapping {
           videoChange = { before: null, after: video };
           after = null;
           changedIds = [video.id, video.item.id];
+          revision = project.revision + 1;
+          this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
+        } else if (command.type === 'video.resize') {
+          const project = this.project(command.projectId);
+          const result = resizeVideo(this.db, command);
+          if (!result) return unchanged(project.revision);
+          videoChanges = [result];
+          after = null;
+          changedIds = [result.after.item.id];
           revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
         } else if (command.type === 'shape.create' || command.type === 'shape.edit' || command.type === 'shape.move' || command.type === 'shape.delete' || command.type === 'shape.transform') {
@@ -749,6 +761,7 @@ export class Mapping {
           textChanges = travel.textChanges;
           shapeChange = travel.shapeChange;
           videoChange = travel.videoChange;
+          videoChanges = travel.videoChanges;
           strokeChange = travel.strokeChange;
           strokeChanges = travel.strokeChanges;
           imageChange = travel.imageChange;
@@ -1236,7 +1249,7 @@ export class Mapping {
         }
         if (after && 'body' in after) retainCardVersions(this.db, command.projectId, after);
         for (const c of cardChanges ?? []) retainCardVersions(this.db, command.projectId, c.after);
-        const structuralOutcome = (frameChanges || command.type === 'canvas.delete-selection' || command.type === 'canvas.cut' || command.type === 'canvas.paste-cut' || groupChanges || containmentChanges) ? groupOutcome({ before, after, frameChanges, groupChanges: groupChanges ?? [], containmentChanges: containmentChanges ?? [], cardLifecycleChanges: cardLifecycleChanges ?? [], textChange, shapeChange, imageChange, strokeChange, textChanges, shapeChanges, imageChanges, strokeChanges, connectorChanges, changedIds } as Partial<Change>) : null;
+        const structuralOutcome = (frameChanges || command.type === 'canvas.delete-selection' || command.type === 'canvas.cut' || command.type === 'canvas.paste-cut' || groupChanges || containmentChanges) ? groupOutcome({ before, after, frameChanges, groupChanges: groupChanges ?? [], containmentChanges: containmentChanges ?? [], cardLifecycleChanges: cardLifecycleChanges ?? [], textChange, shapeChange, imageChange, strokeChange, textChanges, shapeChanges, imageChanges, videoChanges, strokeChanges, connectorChanges, changedIds } as Partial<Change>) : null;
         if (structuralOutcome) changedIds = structuralOutcome.changedIds;
         const movedPoses = command.type === 'frame.move'
           ? [
@@ -1244,8 +1257,8 @@ export class Mapping {
               ...[...(cardChanges ?? []), ...(textChanges ?? []), ...(shapeChanges ?? []), ...(imageChanges ?? []), ...(strokeChanges ?? [])]
                 .flatMap(({ before, after }) => before && after && before.item.versionId !== after.item.versionId ? [[after.item.id, after.item.versionId]] : []),
             ]
-          : command.type === 'canvas.move' || command.type === 'group.move' || command.type === 'canvas.move-selection' || command.type === 'canvas.layer'
-            ? [...(cardChanges ?? []), ...(textChanges ?? []), ...(shapeChanges ?? []), ...(imageChanges ?? []), ...(strokeChanges ?? [])]
+          : command.type === 'canvas.move' || command.type === 'group.move' || command.type === 'canvas.move-selection' || command.type === 'canvas.layer' || command.type === 'video.resize'
+            ? [...(cardChanges ?? []), ...(textChanges ?? []), ...(shapeChanges ?? []), ...(imageChanges ?? []), ...(strokeChanges ?? []), ...(videoChanges ?? [])]
               .flatMap(({ before, after }) => before && after && before.item.versionId !== after.item.versionId
                 ? [[after.item.id, after.item.versionId]] : []) : [];
         const receipt = {
@@ -1295,6 +1308,7 @@ export class Mapping {
           ...(connectorChanges ? { connectorChanges } : {}),
           ...(imageChange ? { imageChange } : {}),
           ...(videoChange ? { videoChange } : {}),
+          ...(videoChanges?.length ? { videoChanges } : {}),
           ...(imageChanges ? { imageChanges } : {}),
           ...(tagChange ? { tagChange } : {}),
           ...(tagChanges?.length ? { tagChanges } : {}),

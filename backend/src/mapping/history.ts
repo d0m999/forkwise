@@ -45,6 +45,7 @@ interface StoredAction extends HistoryAction {
   imageChanges?: Change['imageChanges'];
   imageChange?: Change['imageChange'];
   videoChange?: Change['videoChange'];
+  videoChanges?: Change['videoChanges'];
   strokeChange?: Change['strokeChange'];
   strokeChanges?: Change['strokeChanges'];
   shapeChange?: Change['shapeChange'];
@@ -156,9 +157,9 @@ export function recordAction(
     return finishAction();
   }
   if (command.type === 'canvas.duplicate' || command.type === 'canvas.paste' || command.type === 'canvas.paste-cut') {
-    const created = change.cardLifecycleChanges?.[0]?.after ?? change.textChanges?.[0]?.after ?? change.shapeChanges?.[0]?.after ?? change.imageChanges?.[0]?.after ?? change.strokeChanges?.[0]?.after ?? change.connectorChanges?.[0]?.after;
-    const title = !created ? '副本' : 'title' in created ? created.title : created.kind === 'text' ? created.content.runs.map(run => run.text).join('') : created.kind === 'shape' ? created.content.shortText || '形状' : created.kind === 'stroke' ? created.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' : created.kind === 'image' ? '图片' : '连线';
-    stack.undo.push({ session, lastRevision: change.revision, id: command.commandId, label: command.type, target: { id: created?.id ?? command.commandId, title }, actor: change.actor, before: null, after: null, ...(change.cut ? { cut: change.cut } : {}), cardLifecycleChanges: change.cardLifecycleChanges, textChanges: change.textChanges, shapeChanges: change.shapeChanges, imageChanges: change.imageChanges, strokeChanges: change.strokeChanges, connectorChanges: change.connectorChanges, groupChanges: change.groupChanges, frameChanges: change.frameChanges, containmentChanges: change.containmentChanges, ...(change.attachmentChanges?.length ? { attachmentChanges: change.attachmentChanges } : {}), changedIds: change.changedIds, ...(change.tagChanges?.length ? { tagChanges: change.tagChanges } : {}), ...(change.assetChanges?.length ? { assetChanges: change.assetChanges } : {}) });
+    const created = change.cardLifecycleChanges?.[0]?.after ?? change.textChanges?.[0]?.after ?? change.shapeChanges?.[0]?.after ?? change.imageChanges?.[0]?.after ?? change.videoChanges?.[0]?.after ?? change.strokeChanges?.[0]?.after ?? change.connectorChanges?.[0]?.after;
+    const title = !created ? '副本' : 'title' in created ? created.title : created.kind === 'text' ? created.content.runs.map(run => run.text).join('') : created.kind === 'shape' ? created.content.shortText || '形状' : created.kind === 'stroke' ? created.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' : created.kind === 'image' ? '图片' : created.kind === 'video' ? created.content.site : '连线';
+    stack.undo.push({ session, lastRevision: change.revision, id: command.commandId, label: command.type, target: { id: created?.id ?? command.commandId, title }, actor: change.actor, before: null, after: null, ...(change.cut ? { cut: change.cut } : {}), cardLifecycleChanges: change.cardLifecycleChanges, textChanges: change.textChanges, shapeChanges: change.shapeChanges, imageChanges: change.imageChanges, ...(change.videoChanges?.length ? { videoChanges: change.videoChanges } : {}), strokeChanges: change.strokeChanges, connectorChanges: change.connectorChanges, groupChanges: change.groupChanges, frameChanges: change.frameChanges, containmentChanges: change.containmentChanges, ...(change.attachmentChanges?.length ? { attachmentChanges: change.attachmentChanges } : {}), changedIds: change.changedIds, ...(change.tagChanges?.length ? { tagChanges: change.tagChanges } : {}), ...(change.assetChanges?.length ? { assetChanges: change.assetChanges } : {}) });
     return finishAction();
   }
   if (command.type === 'canvas.delete-selection' || (change.groupChanges || change.containmentChanges) && !change.textChange && command.type !== 'thought.create' && command.type !== 'organize.add' && command.type !== 'chat.candidate.add') {
@@ -170,10 +171,10 @@ export function recordAction(
       : { id: value?.id ?? command.commandId, title: '组合' };
     if (command.type === 'canvas.delete-selection') {
       const groupId = command.payload.groupIds[0], deleted = (change.cardLifecycleChanges?.[0]?.before ?? change.textChanges?.[0]?.before ??
-        change.shapeChanges?.[0]?.before ?? change.imageChanges?.[0]?.before ?? change.strokeChanges?.[0]?.before)!;
+        change.shapeChanges?.[0]?.before ?? change.imageChanges?.[0]?.before ?? change.videoChanges?.[0]?.before ?? change.strokeChanges?.[0]?.before)!;
       selected = groupId ? { id: groupId, title: '组合' } : !deleted ? { id: command.commandId, title: '移除外框或连线' } : { id: deleted.id, title: 'body' in deleted ? deleted.title
         : deleted.kind === 'text' ? '独立文字' : deleted.kind === 'shape' ? deleted.content.shortText || '形状'
-        : deleted.kind === 'stroke' ? deleted.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' : '图片' };
+        : deleted.kind === 'stroke' ? deleted.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' : deleted.kind === 'video' ? deleted.content.site : '图片' };
     }
     stack.undo.push({ ...change, session, lastRevision: change.revision, id: command.commandId, label: command.type, target: selected });
     return finishAction();
@@ -221,13 +222,13 @@ export function recordAction(
       shapeChange: change.shapeChange, ...(change.connectorChanges?.length ? { connectorChanges: change.connectorChanges } : {}), ...(change.attachmentChanges?.length ? { attachmentChanges: change.attachmentChanges } : {}), changedIds: change.changedIds });
     return finishAction();
   }
-  if (command.type === 'group.scale' || command.type === 'group.rotate90' || command.type === 'canvas.move' || command.type === 'group.move' || command.type === 'canvas.move-selection' || command.type === 'canvas.layer') {
-    const changed = [...(change.cardChanges ?? []), ...(change.textChanges ?? []), ...(change.shapeChanges ?? []), ...(change.imageChanges ?? []), ...(change.strokeChanges ?? [])];
+  if (command.type === 'group.scale' || command.type === 'group.rotate90' || command.type === 'canvas.move' || command.type === 'group.move' || command.type === 'canvas.move-selection' || command.type === 'canvas.layer' || command.type === 'video.resize') {
+    const changed = [...(change.cardChanges ?? []), ...(change.textChanges ?? []), ...(change.shapeChanges ?? []), ...(change.imageChanges ?? []), ...(change.strokeChanges ?? []), ...(change.videoChanges ?? [])];
     const target = command.type === 'canvas.layer'
       ? command.payload.itemIds.map(id => changed.find(value => value.after?.item.id === id)?.after).find(Boolean) ?? changed[0]?.after
-      : change.cardChanges?.[0]?.after ?? change.textChanges?.[0]?.after ?? change.shapeChanges?.[0]?.after ?? change.imageChanges?.[0]?.after ?? change.strokeChanges?.[0]?.after;
+      : changed[0]?.after;
     if (!target) return;
-    stack.undo.push({ session, lastRevision: change.revision, id: command.commandId, label: command.type, target: { id: target.id, title: 'title' in target ? target.title : 'shortText' in target.content ? target.content.shortText : 'runs' in target.content ? target.content.runs.map(run => run.text).join('') : 'penKind' in target.content ? target.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' : '图片' }, actor: change.actor, before: null, after: null, cardChanges: change.cardChanges ?? [], textChanges: change.textChanges ?? [], shapeChanges: change.shapeChanges ?? [], imageChanges: change.imageChanges ?? [], strokeChanges: change.strokeChanges ?? [], changedIds: change.changedIds });
+    stack.undo.push({ session, lastRevision: change.revision, id: command.commandId, label: command.type, target: { id: target.id, title: 'title' in target ? target.title : 'shortText' in target.content ? target.content.shortText : 'runs' in target.content ? target.content.runs.map(run => run.text).join('') : 'penKind' in target.content ? target.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' : target.kind === 'video' ? target.content.site : '图片' }, actor: change.actor, before: null, after: null, cardChanges: change.cardChanges ?? [], textChanges: change.textChanges ?? [], shapeChanges: change.shapeChanges ?? [], imageChanges: change.imageChanges ?? [], ...(change.videoChanges?.length ? { videoChanges: change.videoChanges } : {}), strokeChanges: change.strokeChanges ?? [], changedIds: change.changedIds });
     return finishAction();
   }
   if (change.textChange) {
@@ -362,7 +363,7 @@ function restorePasteLibrary(db: Database.Database, projectId: string, action: S
   for (const change of action.assetChanges ?? []) restoreAsset(db, projectId, change, type);
 }
 type RestoredAction = Pick<Change, 'before' | 'after' | 'changedIds'> & {
-  [K in 'frameChanges' | 'cardLifecycleChanges' | 'groupChanges' | 'containmentChanges' | 'connectorChanges' | 'cardChanges' | 'tagChange' | 'textChange' | 'textChanges' | 'shapeChange' | 'shapeChanges' | 'strokeChange' | 'strokeChanges' | 'videoChange' | 'imageChange' | 'imageChanges']?: Change[K] | undefined;
+  [K in 'frameChanges' | 'cardLifecycleChanges' | 'groupChanges' | 'containmentChanges' | 'connectorChanges' | 'cardChanges' | 'tagChange' | 'textChange' | 'textChanges' | 'shapeChange' | 'shapeChanges' | 'strokeChange' | 'strokeChanges' | 'videoChange' | 'videoChanges' | 'imageChange' | 'imageChanges']?: Change[K] | undefined;
 } & {
   deletedIds: string[];
 };
@@ -417,7 +418,7 @@ function restoreHistoryAction(
     if (type === 'history.undo') restorePasteLibrary(db, project.id, action, type);
     return restored;
   }
-  if (action.label === 'canvas.delete-selection' || action.groupChanges || action.containmentChanges) {
+  if (action.label === 'canvas.delete-selection' || action.groupChanges || action.containmentChanges || action.videoChanges?.length) {
     return restoreGroupAction(db, project.id, action, type);
   }
   if (action.connectorChanges?.length && !action.before && !action.after && !action.textChange && !action.shapeChange && !action.imageChange) {

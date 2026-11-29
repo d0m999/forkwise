@@ -5,7 +5,7 @@ import { MappingCommand } from "../../backend/src/mapping/contracts";
 type Move = Extract<Command, { type: 'canvas.move' | 'canvas.move-selection' }>;
 type Point = { x: number; y: number };
 export type CanvasMoveIntent = { targets: {
-  kind: 'card' | 'text' | 'shape' | 'image' | 'stroke';
+  kind: 'card' | 'text' | 'shape' | 'image' | 'stroke' | 'video';
   id: string; itemId: string; poseVersionId: string;
   pose: (Point & { width: number; height: number; rotation?: number }) | null;
   x: number; y: number;
@@ -38,7 +38,7 @@ export function useCanvasMoveConflict(publish: (state: ProjectState) => void) {
         if (!Array.isArray(targets) || !Array.isArray(saved) || saved.length !== targets.length || !targets.length) continue;
         const poses = command.type === 'canvas.move' ? command.expected : command.expected.poses;
         if (Object.keys(poses).length !== targets.length || new Set(targets.map(target => target.itemId)).size !== targets.length) continue;
-        if (!targets.every(target => ['card', 'text', 'shape', 'image', 'stroke'].includes(target.kind) &&
+        if (!targets.every(target => ['card', 'text', 'shape', 'image', 'stroke', 'video'].includes(target.kind) &&
           typeof target.id === 'string' && typeof target.itemId === 'string' && poses[target.itemId] === target.poseVersionId && point(target) &&
           (target.pose === null || point(target.pose) && Number.isFinite(target.pose.width) && Number.isFinite(target.pose.height) &&
             (target.pose.rotation === undefined || Number.isFinite(target.pose.rotation))))) continue;
@@ -68,7 +68,7 @@ export function useCanvasMoveConflict(publish: (state: ProjectState) => void) {
       if (identity.current !== owner) return false;
       const saved = record.targets.map(target => {
         const object = (target.kind === 'card' ? latest.cards : target.kind === 'shape' ? latest.shapes :
-          target.kind === 'image' ? latest.images : target.kind === 'stroke' ? latest.strokes : latest.texts)?.find(item => item.id === target.id && item.item.id === target.itemId);
+          target.kind === 'image' ? latest.images : target.kind === 'stroke' ? latest.strokes : target.kind === 'video' ? latest.videos : latest.texts)?.find(item => item.id === target.id && item.item.id === target.itemId);
         return { itemId: target.itemId, position: object ? { x: object.item.pose.x, y: object.item.pose.y } : null };
       });
       store({ ...record, saved });

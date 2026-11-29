@@ -12,8 +12,10 @@ import { readImages } from './image.js';
 import { readStrokes } from './stroke.js';
 import { retainCardVersions } from './versions.js';
 import { nextLayerOrder } from './layer-algorithm.js';
+import type { CanvasVideo, VideoChange } from './video-contracts.js';
+import { readVideos, writeVideoPose } from './video.js';
 
-type StackValue = Card | CanvasText | CanvasShape | CanvasImage | CanvasStroke;
+type StackValue = Card | CanvasText | CanvasShape | CanvasImage | CanvasStroke | CanvasVideo;
 type Pose = { x: number; y: number; width: number; height: number };
 
 function readStack(db: Database.Database, projectId: string): StackValue[] {
@@ -30,6 +32,7 @@ function readStack(db: Database.Database, projectId: string): StackValue[] {
     ...readShapes(db, projectId),
     ...readImages(db, projectId),
     ...readStrokes(db, projectId),
+    ...readVideos(db, projectId),
   ];
   return values.sort((a, b) => (a.item.createdOrder ?? 0) - (b.item.createdOrder ?? 0));
 }
@@ -51,7 +54,7 @@ export function layerCanvas(
   for (const id of itemIds) {
     const value = byId.get(id);
     requireThat(value, 'NOT_FOUND', '层级对象不存在于当前项目', 404);
-    requireThat(kindOf(value) !== 'stroke', 'INVALID_COMMAND', '层级调整仅支持卡片、形状、独立文字和图片', 400);
+    requireThat(kindOf(value) !== 'stroke', 'INVALID_COMMAND', '笔迹不支持层级调整', 400);
     selected.add(id);
   }
   requireThat(
@@ -74,18 +77,24 @@ export function layerCanvas(
     command.payload.operation,
   );
   if (contentOrder.every((id, index) => id === contentValues[index]!.item.id))
-    return { cardChanges: [], textChanges: [], shapeChanges: [], imageChanges: [], changedIds: [] };
+    return { cardChanges: [], textChanges: [], shapeChanges: [], imageChanges: [], videoChanges: [], changedIds: [] };
   const ids = contentOrder;
   const ordinals = new Map(ids.map((id, index) => [id, index + 1])),
     cardChanges: { before: Card; after: Card }[] = [],
     textChanges: { before: CanvasText; after: CanvasText }[] = [],
     shapeChanges: { before: CanvasShape; after: CanvasShape }[] = [],
     imageChanges: { before: CanvasImage; after: CanvasImage }[] = [],
+    videoChanges: VideoChange[] = [],
     changedIds: string[] = [];
   for (const id of ids) {
     const before = byId.get(id)!,
       createdOrder = ordinals.get(id)!;
     if ((before.item.createdOrder ?? 0) === createdOrder) continue;
+    if ('kind' in before && before.kind === 'video') {
+      videoChanges.push(writeVideoPose(db, command.projectId, before, before.item.pose, createdOrder));
+      changedIds.push(id);
+      continue;
+    }
     const after = {
       ...before,
       item: { ...before.item, createdOrder, versionId: randomUUID() },
@@ -118,5 +127,5 @@ export function layerCanvas(
     else continue;
     changedIds.push(after.item.id);
   }
-  return { cardChanges, textChanges, shapeChanges, imageChanges, changedIds };
+  return { cardChanges, textChanges, shapeChanges, imageChanges, videoChanges, changedIds };
 }

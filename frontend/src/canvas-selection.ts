@@ -6,7 +6,7 @@ export type CanvasSelection = { targets: SelectionTarget[]; enteredGroupId: stri
 type SelectionChangeSource = 'intent' | 'projection';
 const empty: CanvasSelection = { targets: [], enteredGroupId: null };
 export function canvasItems(state: ProjectState) {
-  return [...state.cards, ...(state.texts ?? []), ...(state.shapes ?? []), ...(state.images ?? []), ...(state.strokes ?? [])]
+  return [...state.cards, ...(state.texts ?? []), ...(state.shapes ?? []), ...(state.images ?? []), ...(state.videos ?? []), ...(state.strokes ?? [])]
     .sort((a, b) => (a.item.createdOrder ?? 0) - (b.item.createdOrder ?? 0));
 }
 export function selectedItemIds(state: ProjectState, selection: CanvasSelection) {
@@ -17,9 +17,6 @@ function normalize(state: ProjectState, value: CanvasSelection): CanvasSelection
   const groups = new Set(value.targets.filter(t => t.kind === 'group').map(t => t.id));
   const covered = new Set(state.groups?.filter(g => groups.has(g.id)).flatMap(g => g.memberItemIds));
   const live = new Set(canvasItems(state).map(v => v.item.id)), seen = new Set<string>();
-  // 视频当前只参加直接单选，其他工具继续沿用已有对象集合。
-  if (value.targets.length === 1)
-    for (const video of state.videos ?? []) live.add(video.item.id);
   return { enteredGroupId: state.groups?.some(g => g.id === value.enteredGroupId) ? value.enteredGroupId : null,
     targets: value.targets.filter(t => {
       const key = t.kind === 'group' ? 'g:' + t.id : 'i:' + t.itemId;

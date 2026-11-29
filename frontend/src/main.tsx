@@ -10,6 +10,7 @@ import type { CopyRef } from "./canvas-snapshot";
 import { nextPaste, pasteTranslation, type PasteSequence } from "./canvas-snapshot-geometry";
 import { SnapshotMenu } from "./snapshot-menu";
 import { AddVideoLink, CanvasVideoNode, videoNodes } from "./canvas-video";
+import { useVideoResize } from "./video-resize";
 import { CanvasToolButton } from "./canvas-tool-button";
 import { ExportMenu } from "./export-menu";
 import { ImportPackage, importDialogOpen } from "./import-package";
@@ -132,7 +133,7 @@ const brandMark = new URL('../../assets/brand/forkwise-basic-kit/01-logos/logo-m
 
 // 结构类命令的读已过期失败靠一次刷新收敛：命令集与错误码集中在这里，新增错误码不必改条件里的长行。
 const ATTACHMENT_READ_FAILED = "附件已保存，列表读取失败";
-const STALE_READ_COMMANDS = new Set(['attachment.attach', 'attachment.detach', 'connector.reconnect', 'connector.path', 'connector.move', 'connector.delete', 'connector.style', 'connector.reverse', 'connector.label', 'canvas.layer', 'canvas.duplicate', 'canvas.paste', 'canvas.cut', 'canvas.paste-cut']);
+const STALE_READ_COMMANDS = new Set(['attachment.attach', 'attachment.detach', 'connector.reconnect', 'connector.path', 'connector.move', 'connector.delete', 'connector.style', 'connector.reverse', 'connector.label', 'video.resize', 'canvas.layer', 'canvas.duplicate', 'canvas.paste', 'canvas.cut', 'canvas.paste-cut']);
 const STALE_READ_CODES = new Set(['VERSION_CONFLICT', 'NOT_FOUND', 'ID_CONFLICT', 'CUT_STATE_CONFLICT', 'CUT_NOT_FOUND', 'CUT_RESTORE_MISSING', 'CUT_OUTER_CHANGED', 'CUT_OUTER_UNKNOWN']);
 // 一次提交的附加回调集中在具名选项里，避免位置参数与 undefined 占位。
 // persist 必须在真正发送前落盘最终命令；重试同一请求时沿用同一份 options，否则成功回执不会清理恢复记录。
@@ -1547,6 +1548,7 @@ function Workspace() {
     canvasSelection.cancelDrag();
     shapeMove.cancel();
     imageGeometry.cancel();
+    videoResize.cancel();
     resize.cancel();
     moving.current = null;
     bypass.current = false;
@@ -1588,7 +1590,7 @@ function Workspace() {
     const cancel = () => cancelGesture();
     const released = () => canvasMove.endArmedPointer();
     const lostCapture = (event: PointerEvent) => {
-      if (event.target instanceof Element && event.target.closest('.image-crop')) return;
+      if (event.target instanceof Element && event.target.closest('.image-crop, .video-resize')) return;
       cancel();
     };
     const hidden = () => {
@@ -1608,7 +1610,7 @@ function Workspace() {
       )
         return;
       setShapePreset(null);
-      if (frameDrag.current || groupGeometry.hasGesture() || connectorEdit.hasGesture() || connectorCreate.hasGesture() || strokeDraw.hasGesture() || pose.dragging || texts.hasMove() || canvasMove.dragging || canvasMove.hasPointerGesture() || frameMove.hasGesture() || shapeMove.dragging || imageGeometry.dragging || marqueeSelection.hasGesture()) {
+      if (frameDrag.current || groupGeometry.hasGesture() || connectorEdit.hasGesture() || connectorCreate.hasGesture() || strokeDraw.hasGesture() || pose.dragging || texts.hasMove() || canvasMove.dragging || canvasMove.hasPointerGesture() || frameMove.hasGesture() || shapeMove.dragging || imageGeometry.dragging || videoResize.hasGesture() || marqueeSelection.hasGesture()) {
         event.preventDefault();
         cancel();
         return;
@@ -2983,9 +2985,12 @@ function Workspace() {
       if (selected.targets.length === 1 && target?.kind === 'item') {
         const card = authority.current?.cards.find(value => value.item.id === target.itemId);
         const text = authority.current?.texts?.find(value => value.item.id === target.itemId);
-        if (!card && !text) return;
+        const video = authority.current?.videos?.some(value => value.item.id === target.itemId);
+        if (!card && !text && !video) return;
         event.preventDefault(); event.stopPropagation();
-        if (card) void removeCard(card.id); else if (text) void removeText(text.id);
+        if (card) void removeCard(card.id);
+        else if (text) void removeText(text.id);
+        else void deleteSelectedCanvas();
         return;
       }
       event.preventDefault(); event.stopPropagation(); void deleteSelectedCanvas();
@@ -3057,7 +3062,7 @@ function Workspace() {
     const current = authority.current;
     if (!current) return;
     const captured = captureClipboard(current, canvasSelection.current(), selectedConnectors, selectedFrameIds);
-    if (!captured) return;
+    if (!captured || captured.document.objects.some(value => value.kind === 'video')) return;
     let document = captured.document;
     try {
       const assets = await Promise.all(clipboardAssetIds(document).map(id => api.asset(current.project.id, id)));
@@ -3273,6 +3278,10 @@ function Workspace() {
     if (!(await shapeMove.flush())) throw new Error("请先确认形状布局保存，整组移动意图仍保留");
     return prepare();
   }, done, intent, discard), previewPoseAcks);
+  const videoResize = useVideoResize(state?.project.id, () => flow.getZoom(), (projectId, video, resized) => action({
+    type: 'video.resize', commandId: crypto.randomUUID(), projectId, expected: video.item.versionId,
+    payload: { id: video.id, pose: resized },
+  }));
   const frameMove = useFrameMove({ state, blocked: busy || historyBlocked || composition.current || !!pendingAction.current,
     point: client => flow.screenToFlowPosition(client, { snapToGrid: false }),
     execute: async (command, done, snapshot) => {
@@ -3316,9 +3325,12 @@ function Workspace() {
   async function createSelectedGroup(addToExisting = false) {
     const snapshot = authority.current;
     if (!snapshot || busy || historyBlocked || composition.current || pendingAction.current) return;
-    const addition = addToExisting ? groupMemberAddition(snapshot,canvasSelection.current()) : null;
+    const selected = canvasSelection.current();
+    const itemIds = selectedItemIds(snapshot, selected);
+    if (snapshot.videos?.some(video => itemIds.includes(video.item.id))) return;
+    const addition = addToExisting ? groupMemberAddition(snapshot, selected) : null;
     if (addToExisting && !addition) return;
-    const intent = addition ? {...addition,commandId:crypto.randomUUID()} : createGroupCommand(snapshot,canvasSelection.current());
+    const intent = addition ? {...addition,commandId:crypto.randomUUID()} : createGroupCommand(snapshot, selected);
     const generation = canvasSelection.generation();
     await action(intent, () => {
       canvasSelection.set({ targets: [{ kind: 'group', id: intent.payload.id }], enteredGroupId: null });
@@ -3829,13 +3841,13 @@ function Workspace() {
     if (!current || current.snapshot !== snapshotId) return false;
     if (pendingAction.current || saving.current || unconfirmed.current || closedDrafts.current.length || Object.keys(drafts.current).length || composition.current || frameDrag.current) return false;
     if (pose.hasPending() || shapeMove.hasPending() || texts.hasPending() || texts.hasMove() || shapeText.hasPending() || !!shapeText.currentSession()) return false;
-    if (appearance.hasPending() || cardLayout.hasPending() || canvasMove.hasPointerGesture() || frameMove.hasGesture() || groupGeometry.hasGesture() || marqueeSelection.hasGesture()) return false;
+    if (appearance.hasPending() || cardLayout.hasPending() || canvasMove.hasPointerGesture() || videoResize.hasGesture() || frameMove.hasGesture() || groupGeometry.hasGesture() || marqueeSelection.hasGesture()) return false;
     if (strokeDraw.hasPending() || connectorCreate.hasPending() || connectorEdit.hasPending() || connectorLabel.hasPending() || !!connectorLabel.currentSession() || frameDraft.current || labelPositionPreview.current.size > 0) return false;
     return !imageGeometry.hasPending(current.project.id) && !imageInput.hasPending(current.project.id) && imageGeometry.cropping?.projectId !== current.project.id;
   }
   const exportBlocked = !state || busy || historyBlocked || saveStatus !== '已保存到本机' || !!pendingAction.current ||
     shapeMove.pending || shapeMove.dragging || !!shapeText.session || texts.hasPending() || pose.pending || pose.dragging ||
-    appearance.pending || cardLayout.pending || canvasMove.dragging || frameMove.hasGesture() || frameDrafting || strokeDraw.hasPending() ||
+    appearance.pending || cardLayout.pending || canvasMove.dragging || !!videoResize.preview || frameMove.hasGesture() || frameDrafting || strokeDraw.hasPending() ||
     connectorCreate.hasPending() || connectorEdit.hasPending() || imageGeometry.hasPending(state.project.id) ||
     imageInput.hasPending(state.project.id) || imageGeometry.cropping?.projectId === state.project.id || mediaQueue.hasUnconfirmed;
   const hasRecovery = recoveries.some(
@@ -3860,15 +3872,24 @@ function Workspace() {
   const projectCreationUnavailable = workspaceAccess === 'revoked' || guideAccess === 'denied';
   const projectCreationBlocked = busy || historyBlocked || projectCreationUnavailable;
   const showNoProjects = workspaceAccess === 'ready' && !state && !projects.length && guideAccess !== 'denied';
+  const canvasVideos = videoNodes(state?.videos ?? [], {
+    choose: (id, extend) => void chooseCanvasItem(id, extend),
+    remove: id => { if (isDirectItem(id)) void deleteSelectedCanvas(); },
+    singleItemId,
+    layer: layerProps,
+    resize: videoResize,
+    blocked: busy || historyBlocked || composition.current || !!pendingAction.current || panTool || !!strokeDraw.mode ||
+      placing || !!shapePreset || texts.placing || frameTool || !!shapeText.session || !!connectorLabel.session,
+  });
   const showEmptyCanvas = state && !spatialItems(state).length && !state.videos?.length && !state.frames?.length &&
     !state.groups?.length && !state.connectors?.length && !textNodes.length;
   const showingPlacement = placing || texts.placing || frameTool || shapePreset || strokeDraw.mode || connectorCreate.mode;
-  const selectedCardCanConnect = !showingPlacement && !panTool && !editing && !attachmentPick && !connectorLabel.session &&
+  const selectedItemCanConnect = !showingPlacement && !panTool && !editing && !attachmentPick && !connectorLabel.session &&
     !imageGeometry.cropping && !connectorCreationBlocked() && !historyBlocked &&
-    state?.cards.some(card => card.item.id === exclusiveItemId);
+    (state?.cards.some(card => card.item.id === exclusiveItemId) || state?.videos?.some(video => video.item.id === exclusiveItemId));
   const connectorEntries = exportVisual || connectorEdit.keyboardMoving ? [] :
     connectorCreate.mode || connectorCreate.keyboardActive || connectorEdit.keyboardEndpoint ? connectorTargets.values :
-    selectedCardCanConnect ? connectorTargets.values.filter(value => !value.targetKind && value.itemId === exclusiveItemId) : [];
+    selectedItemCanConnect ? connectorTargets.values.filter(value => !value.targetKind && value.itemId === exclusiveItemId) : [];
   const connectorDraft = connectorCreate.draft?.projectId === state?.project.id ? connectorCreate.draft : null;
   const draftEnd = connectorDraft?.endEndpoint;
   const draftStart = connectorDraft?.startEndpoint;
@@ -4331,7 +4352,9 @@ function Workspace() {
             const captured = canvasSelection.capture(hit, event.shiftKey);
             if (captured) {
               const member = captured.state.containment?.find(v => v.id === hit)?.parent?.kind === 'group';
-              frameDropSnapshot.current = member && !captured.selection.targets.some(v => v.kind === 'group') ? null : captured.state;
+              const movingItems = selectedItemIds(captured.state, captured.selection);
+              const canDropInFrame = movingItems.some(id => !captured.state.videos?.some(video => video.item.id === id));
+              frameDropSnapshot.current = canDropInFrame && (!member || captured.selection.targets.some(v => v.kind === 'group')) ? captured.state : null;
               canvasMove.arm(hit, captured.state, captured.selection,
               flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }, { snapToGrid: false }),
               { x: event.clientX, y: event.clientY });
@@ -4364,7 +4387,7 @@ function Workspace() {
               "controls.zoomOut.ariaLabel": "缩小",
               "controls.fitView.ariaLabel": "适应画布",
             }}
-            nodes={orderCanvas([...nodes, ...textNodes, ...videoNodes(state.videos ?? [], id => void chooseCanvasItem(id, false), busy || historyBlocked || !!pendingAction.current || panTool || !!strokeDraw.mode), ...imageNodes(state.images ?? [], state.project.id, selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || composition.current || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode || !!shapeText.session || texts.geometryBlocked, imageGeometry, (value, dx, dy) => { if (canvasMove.start(value.item.id)) canvasMove.finish({ x: value.item.pose.x + dx, y: value.item.pose.y + dy }); }, singleItemId, memberAction, annotationAction, layerProps), ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, annotationAction, layerProps), ...strokeNodes(state.strokes ?? [], selection, (id, extend) => void chooseStrokeItem(id, extend), value => void removeStroke(value), busy || historyBlocked || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode, singleItemId, memberAction, annotationAction, itemId => !!state.groups?.some(group => group.memberItemIds.includes(itemId)) || (flowSelection.includes(itemId) && flowSelection.length > 1))].map(node => groupGeometry.project({ ...node,
+            nodes={orderCanvas([...nodes, ...textNodes, ...canvasVideos, ...imageNodes(state.images ?? [], state.project.id, selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || composition.current || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode || !!shapeText.session || texts.geometryBlocked, imageGeometry, (value, dx, dy) => { if (canvasMove.start(value.item.id)) canvasMove.finish({ x: value.item.pose.x + dx, y: value.item.pose.y + dy }); }, singleItemId, memberAction, annotationAction, layerProps), ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, annotationAction, layerProps), ...strokeNodes(state.strokes ?? [], selection, (id, extend) => void chooseStrokeItem(id, extend), value => void removeStroke(value), busy || historyBlocked || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode, singleItemId, memberAction, annotationAction, itemId => !!state.groups?.some(group => group.memberItemIds.includes(itemId)) || (flowSelection.includes(itemId) && flowSelection.length > 1))].map(node => groupGeometry.project({ ...node,
               // A captured connector keeps shape interaction locked, but its hit test must still see foreground shapes.
               ...(connectorCreate.pointerActive && node.type === 'canvasShape' && { style: { ...node.style, pointerEvents: 'auto' } }),
               selected: exportVisual ? false : flowSelection.includes(node.id), position: frameMove.positions[node.id] ?? canvasMove.positions[node.id] ?? shapeMove.positions[node.id] ?? attachmentPreview[node.id] ?? node.position, draggable: node.draggable !== false && !groupGeometry.active && !strokeDraw.mode && !busy && !historyBlocked && !panTool && !placing && !shapePreset && !texts.placing && !texts.geometryBlocked && !shapeText.session && !connectorLabel.session && !shapeMove.pending })), state, selection, { temporaryRaise: raiseSelectedCards })}

@@ -3,7 +3,7 @@ import { parseVideoUrl } from './video-link.js';
 
 const Id = z.string().min(1).max(160);
 const VideoUrl = z.string().refine(value => parseVideoUrl(value) !== null, '请输入有效的 HTTP(S) 视频链接');
-const VideoPose = z.strictObject({
+export const VideoPose = z.strictObject({
   x: z.number().finite(),
   y: z.number().finite(),
   width: z.number().finite().positive(),
@@ -29,6 +29,13 @@ export const VideoCreateCommand = z.strictObject({
 });
 export type VideoCreate = z.infer<typeof VideoCreateCommand>;
 
+export const VideoResizeCommand = VideoCreateCommand.extend({
+  type: z.literal('video.resize'),
+  expected: Id,
+  payload: z.strictObject({ id: Id, pose: VideoPose }),
+});
+export type VideoResize = z.infer<typeof VideoResizeCommand>;
+
 // Mirrors recordAction for a video creation. Other action fields can dispatch
 // undo/redo to a different handler even when videoChange itself is intact.
 export const VideoCreateHistoryImportCheck = z.strictObject({
@@ -43,6 +50,15 @@ export const VideoCreateHistoryImportCheck = z.strictObject({
   videoChange: z.strictObject({ before: z.null(), after: z.unknown() }),
   changedIds: z.tuple([Id, Id]),
 });
+
+export const VideoHistoryBatch = z.object({
+  label: z.enum(['canvas.move', 'canvas.move-selection', 'canvas.layer', 'video.resize', 'canvas.duplicate', 'canvas.paste', 'canvas.delete-selection']),
+  before: z.null(),
+  after: z.null(),
+  videoChange: z.never().optional(),
+  videoChanges: z.array(z.strictObject({ before: z.unknown(), after: z.unknown() })).min(1),
+  changedIds: z.array(Id),
+}).refine(action => action.label !== 'video.resize' || action.videoChanges.length === 1);
 
 export interface CanvasVideo {
   kind: 'video';

@@ -17,6 +17,7 @@ type Located =
   | { kind: 'card'; value: ProjectState['cards'][number] }
   | { kind: 'text'; value: NonNullable<ProjectState['texts']>[number] }
   | { kind: 'shape'; value: NonNullable<ProjectState['shapes']>[number] }
+  | { kind: 'video'; value: NonNullable<ProjectState['videos']>[number] }
   | { kind: 'image'; value: NonNullable<ProjectState['images']>[number] }
   | { kind: 'stroke'; value: NonNullable<ProjectState['strokes']>[number] };
 export type CopyRef = { kind: Kind; copyId: string };
@@ -27,7 +28,8 @@ function located(state: ProjectState): Located[] {
     ...(state.texts ?? []).map(value => ({ kind: 'text' as const, value })),
     ...(state.shapes ?? []).map(value => ({ kind: 'shape' as const, value })),
     ...(state.images ?? []).map(value => ({ kind: 'image' as const, value })),
-    ...(state.strokes ?? []).map(value => ({ kind: 'stroke' as const, value }))];
+    ...(state.strokes ?? []).map(value => ({ kind: 'stroke' as const, value })),
+    ...(state.videos ?? []).map(value => ({ kind: 'video' as const, value }))];
 }
 function picked(state: ProjectState, selection: CanvasSelection, connectorIds: string[], frameIds: string[]) {
   const scope = snapshotScope(state, [...selection.targets.flatMap(target => target.kind === 'group'
@@ -55,7 +57,7 @@ export function canCopySelection(state: ProjectState | null, selection: CanvasSe
 export function canCutSelection(state: ProjectState | null, selection: CanvasSelection, connectorIds: string[], frameIds: string[] = []) {
   if (!state) return false;
   const source = picked(state, selection, connectorIds, frameIds);
-  return !!source && source.objects.length + source.groups.length + source.frames.length > 0;
+  return !!source && source.objects.every(value => value.kind !== 'video') && source.objects.length + source.groups.length + source.frames.length > 0;
 }
 export function duplicatePlan(state: ProjectState, selection: CanvasSelection, connectorIds: string[], frameIds: string[] = []): Plan | null {
   const source = picked(state, selection, connectorIds, frameIds);
@@ -75,6 +77,7 @@ export function duplicatePlan(state: ProjectState, selection: CanvasSelection, c
       cards: Object.fromEntries(of('card').map(v => { const card = (v as Extract<Located, { kind: 'card' }>).value; return [card.id, { thought: card.versionId, body: card.body.versionId, pose: card.item.versionId, appearance: card.appearance?.versionId ?? null, cardTags: card.cardTags?.versionId ?? null }]; })),
       texts: Object.fromEntries(of('text').map(v => [v.value.id, pairVersion(v as Exclude<Located, { kind: 'card' }>)])),
       shapes: Object.fromEntries(of('shape').map(v => [v.value.id, pairVersion(v as Exclude<Located, { kind: 'card' }>)])),
+      ...(of('video').length ? { videos: Object.fromEntries(of('video').map(v => [v.value.id, pairVersion(v as Exclude<Located, { kind: 'card' }>)])) } : {}),
       images: Object.fromEntries(of('image').map(v => [v.value.id, pairVersion(v as Exclude<Located, { kind: 'card' }>)])),
       strokes: Object.fromEntries(of('stroke').map(v => [v.value.id, pairVersion(v as Exclude<Located, { kind: 'card' }>)])),
       ...(tree.version ? { groups: Object.fromEntries(source.groups.map(v => [v.id, v.versionId])), frames: Object.fromEntries(source.frames.map(v => [v.id, v.versionId])),
@@ -114,7 +117,7 @@ export function captureClipboard(state: ProjectState, selection: CanvasSelection
   return { document, text: clipboardText(document), scope };
 }
 export function clipboardText(document: CanvasClipboardDocument) {
-  const text = document.objects.map(v => v.kind === 'card' ? v.title : v.kind === 'text' ? v.content.runs.map(run => run.text).join('') : v.kind === 'shape' ? v.content.shortText : v.kind === 'image' ? '图片' : v.kind === 'stroke' ? '笔迹' : v.kind === 'frame' ? v.name : '组合')
+  const text = document.objects.map(v => v.kind === 'card' ? v.title : v.kind === 'text' ? v.content.runs.map(run => run.text).join('') : v.kind === 'shape' ? v.content.shortText : v.kind === 'image' ? '图片' : v.kind === 'video' ? v.content.originalUrl : v.kind === 'stroke' ? '笔迹' : v.kind === 'frame' ? v.name : '组合')
     .concat(document.connectors.map(line => line.label?.text ?? '连线')).filter(Boolean);
   return text.join('\n') || '画布对象';
 }

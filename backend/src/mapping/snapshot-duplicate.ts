@@ -26,6 +26,7 @@ export function duplicateCanvas(db: Database.Database, command: Duplicate): Snap
     ...state.shapes.map(source => ({ kind: 'shape' as const, source })),
     ...state.images.map(source => ({ kind: 'image' as const, source })),
     ...state.strokes.map(source => ({ kind: 'stroke' as const, source })),
+    ...state.videos.map(source => ({ kind: 'video' as const, source })),
   ];
   const canvasId = (ref: Duplicate['payload']['objects'][number]) => ref.kind === 'frame' ? state.frames.find(v => v.id === ref.id)?.id
     : ref.kind === 'group' ? state.groups.find(v => v.id === ref.id)?.itemId : ordinary.find(v => v.kind === ref.kind && v.source.id === ref.id)?.source.item.id;
@@ -45,17 +46,18 @@ export function duplicateCanvas(db: Database.Database, command: Duplicate): Snap
   exact(groups.map(v => v.id), expected.groups ?? {}); exact(frames.map(v => v.id), expected.frames ?? {});
   requireThat(groups.every(v => expected.groups![v.id] === v.versionId) && frames.every(v => expected.frames![v.id] === v.versionId),
     'VERSION_CONFLICT', '复制容器已更新，请重新读取', 409);
-  for (const kind of ['card', 'text', 'shape', 'image', 'stroke'] as const) {
+  for (const kind of ['card', 'text', 'shape', 'image', 'stroke', 'video'] as const) {
     const values = selectedOrdinary.filter(v => v.kind === kind);
-    exact(values.map(v => v.source.id), expected[kind === 'card' ? 'cards' : `${kind}s` as 'texts' | 'shapes' | 'images' | 'strokes']);
+    const versions = kind === 'card' ? expected.cards : expected[`${kind}s`] ?? {};
+    exact(values.map(v => v.source.id), versions);
     for (const { source } of values) {
       if ('body' in source) {
         const v = expected.cards[source.id]!;
         requireThat(v.thought === source.versionId && v.body === source.body.versionId && v.pose === source.item.versionId &&
           v.appearance === (source.appearance?.versionId ?? null) && v.cardTags === (source.cardTags?.versionId ?? null), 'VERSION_CONFLICT', '复制依据已更新，请重新读取', 409);
       } else {
-        const v = expected[`${kind}s` as 'texts'][source.id]!;
-        requireThat(v.content === source.versionId && v.pose === source.item.versionId, 'VERSION_CONFLICT', '复制依据已更新，请重新读取', 409);
+        const v = expected[`${source.kind}s`]?.[source.id];
+        requireThat(v?.content === source.versionId && v.pose === source.item.versionId, 'VERSION_CONFLICT', '复制依据已更新，请重新读取', 409);
       }
     }
   }

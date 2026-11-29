@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import { requireThat } from '../domain/errors.js';
 import type { ConnectorEndpoint } from './connector-contracts.js';
 
-const targetTables = ['mapping_cards', 'mapping_shapes', 'mapping_texts', 'mapping_images'];
+const targetTables = ['mapping_cards', 'mapping_shapes', 'mapping_texts', 'mapping_images', 'mapping_videos'];
 
 export function requireConnectorEndpoint(db: Database.Database, projectId: string, endpoint: ConnectorEndpoint) {
   if (endpoint.kind === 'free') return;

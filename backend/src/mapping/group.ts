@@ -7,6 +7,7 @@ import type { CanvasGroup, Containment, ContainmentChange, GroupChange, GroupCom
 import { readTexts } from './text.js';
 import { readShapes } from './shape.js';
 import { readImages } from './image.js';
+import { readVideos } from './video.js';
 import { readStrokes } from './stroke.js';
 import { moveCanvas } from './canvas-move.js';
 import { followMemberMotions, rejectAttachedMembers } from './attachment.js';
@@ -35,6 +36,10 @@ export function groupItems(db: Database.Database, projectId: string) {
     ...readImages(db, projectId).map(value => ({ kind: 'image' as const, value })),
     ...readStrokes(db, projectId).map(value => ({ kind: 'stroke' as const, value })),
   ].sort((a, b) => (a.value.item.createdOrder ?? 0) - (b.value.item.createdOrder ?? 0));
+}
+
+export function selectionItems(db: Database.Database, projectId: string) {
+  return [...groupItems(db, projectId), ...readVideos(db, projectId).map(value => ({ kind: 'video' as const, value }))];
 }
 
 export function readGroups(db: Database.Database, projectId: string): CanvasGroup[] {
@@ -200,7 +205,7 @@ export function moveGroup(db: Database.Database, command: Extract<GroupCommand, 
 export function moveSelection(db: Database.Database, command: Extract<GroupCommand, { type: 'canvas.move-selection' }>) {
   const members = selectionMembers(db, command.projectId, command.payload, command.expected);
   const { dx, dy } = command.payload;
-  const followed = followMemberMotions(db, command.projectId, command.commandId, members, dx, dy, command.followers, command.expectedFollowers);
+  const followed = followMemberMotions(db, command.projectId, command.commandId, members.filter(member => member.kind !== 'video'), dx, dy, command.followers, command.expectedFollowers);
   const moved = moveCanvas(db, { commandId: command.commandId, projectId: command.projectId, type: 'canvas.move', expected: command.expected.poses,
     payload: { targets: members.map(({ kind, value }) => ({ kind, id: value.id, itemId: value.item.id, x: value.item.pose.x + dx, y: value.item.pose.y + dy })) } });
   return { ...moved, textChanges: [...moved.textChanges, ...followed.textChanges], shapeChanges: [...moved.shapeChanges, ...followed.shapeChanges], imageChanges: [...moved.imageChanges, ...followed.imageChanges], strokeChanges: [...moved.strokeChanges, ...followed.strokeChanges], changedIds: [...new Set([...moved.changedIds, ...followed.changedIds])] };
@@ -225,7 +230,7 @@ export function selectionMembers(db: Database.Database, projectId: string,
   }
   requireThat(Object.keys(expected.containment).length === ids.size && [...ids].every(id => Object.hasOwn(expected.containment, id)),
     'EXPECTED_DOMAINS', '须校验全部选中对象的归属版本', 400);
-  const members = groupItems(db, projectId).filter(value => ids.has(value.value.item.id));
+  const members = selectionItems(db, projectId).filter(value => ids.has(value.value.item.id));
   requireThat(members.length === ids.size, 'NOT_FOUND', '选中对象不存在于当前项目', 404);
   return members;
 }

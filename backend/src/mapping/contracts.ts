@@ -14,7 +14,7 @@ import { CardAttachmentCommands, type CardAttachmentSet } from './card-attachmen
 import { TextCommands, type CanvasText, type TextChange } from './text-contracts.js';
 import { StrokeCreateCommand, StrokeDeleteCommand, type CanvasStroke, type StrokeChange } from './stroke-contracts.js';
 import { ShapeCreateCommand, ShapeEditCommand, ShapeMoveCommand, ShapeDeleteCommand, ShapeTransformCommand, type CanvasShape, type ShapeChange } from './shape-contracts.js';
-import { VideoCreateCommand, type CanvasVideo, type VideoChange } from './video-contracts.js';
+import { VideoCreateCommand, VideoResizeCommand, type CanvasVideo, type VideoChange } from './video-contracts.js';
 import { z } from 'zod';
 import { TITLE_COLORS } from './presentation-values.js';
 import { bodyText } from './body-text.js';
@@ -72,7 +72,7 @@ export const MappingCommand = z.discriminatedUnion('type', [
   ...GroupCommands.options,
   ...ConnectorCommands.options,
   ...ImageCommands.options,
-  VideoCreateCommand,
+  VideoCreateCommand, VideoResizeCommand,
   StrokeCreateCommand,
   StrokeDeleteCommand,
   ShapeCreateCommand,
@@ -123,7 +123,7 @@ export const MappingCommand = z.discriminatedUnion('type', [
         .strict(),
     })
     .strict(),
-  z.object({ ...Envelope, ...FollowerFields, type: z.literal('canvas.move'), expected: z.record(Id, Id), payload: z.object({ targets: z.array(z.object({ kind: z.enum(['card', 'text', 'shape', 'image', 'stroke']), id: Id, itemId: Id, x: z.number().finite(), y: z.number().finite() }).strict()).min(1) }).strict() }).strict(),
+  z.object({ ...Envelope, ...FollowerFields, type: z.literal('canvas.move'), expected: z.record(Id, Id), payload: z.object({ targets: z.array(z.object({ kind: z.enum(['card', 'text', 'shape', 'image', 'stroke', 'video']), id: Id, itemId: Id, x: z.number().finite(), y: z.number().finite() }).strict()).min(1) }).strict() }).strict(),
   z
     .object({
       ...Envelope,
@@ -382,6 +382,7 @@ export interface Change extends Receipt {
   imageChanges?: ImageChange[];
   imageChange?: ImageChange;
   videoChange?: VideoChange;
+  videoChanges?: VideoChange[];
   strokeChange?: StrokeChange;
   strokeChanges?: StrokeChange[];
   shapeChange?: ShapeChange;

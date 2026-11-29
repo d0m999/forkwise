@@ -15,6 +15,7 @@ export function CanvasGroups({ state, selection, positions, geometry, blocked, c
 }) {
   const items = canvasItems(state), ids = selectedItemIds(state, selection);
   const selected = items.filter(v => ids.includes(v.item.id));
+  const includesVideo = selected.some(value => 'kind' in value && value.kind === 'video');
   const poses = selected.map(v => ({ ...v.item.pose, ...positions[v.item.id] }));
   const left = Math.min(...poses.map(p => p.x)), top = Math.min(...poses.map(p => p.y));
   const right = Math.max(...poses.map(p => p.x + p.width)), bottom = Math.max(...poses.map(p => p.y + p.height));
@@ -52,8 +53,8 @@ export function CanvasGroups({ state, selection, positions, geometry, blocked, c
         onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
       <strong className="canvas-group-count">{groupId ? '组合' : '已选'} {groupId ? selected.length + ' 个成员' : selection.targets.length + ' 项'}</strong>
       {addMembers && <button disabled={blocked} onClick={addMembers}>加入此组合</button>}
-      {selection.targets.length > 1 && <><button disabled={blocked} onClick={create}>组合所选对象</button><span>不含连线</span></>}
-      {selection.targets.length > 0 && (() => {
+      {!includesVideo && selection.targets.length > 1 && <><button disabled={blocked} onClick={create}>组合所选对象</button><span>不含连线</span></>}
+      {!includesVideo && selection.targets.length > 0 && (() => {
         const parents = selection.targets.map(target => {
           const id = target.kind === 'item' ? target.itemId : state.groups?.find(g => g.id === target.id)?.itemId;
           return state.containment?.find(v => v.id === id)?.parent ?? null;

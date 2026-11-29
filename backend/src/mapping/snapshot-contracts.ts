@@ -7,6 +7,7 @@ import { ImageContentSchema, ImagePoseSchema } from './image-contracts.js';
 import { TITLE_COLORS } from './presentation-values.js';
 import { ShapeContentSchema, ShapePoseSchema } from './shape-contracts.js';
 import { StrokeContentSchema, StrokePoseSchema } from './stroke-contracts.js';
+import { VideoContentImportCheck, VideoPose } from './video-contracts.js';
 import { TextContentSchema, TextPoseSchema } from './text-contracts.js';
 import { OrganizeOrigin } from './organize-contracts.js';
 import { VerificationCopySource } from './verification-contracts.js';
@@ -20,7 +21,7 @@ const CardVersions = z.object({
 }).strict();
 const Pair = z.object({ content: Id, pose: Id }).strict();
 const CopyRef = z.object({
-  kind: z.enum(['card', 'text', 'shape', 'image', 'stroke', 'group', 'frame']),
+  kind: z.enum(['card', 'text', 'shape', 'image', 'stroke', 'group', 'frame', 'video']),
   id: Id,
   copyId: Id,
 }).strict();
@@ -38,6 +39,10 @@ const PasteEnd = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('free'), point: Point }).strict(),
   z.object({ kind: z.literal('bound'), copyId: Id, side: Side, targetKind: z.enum(['item', 'group', 'frame']).optional() }).strict(),
 ]);
+const VideoPasteObject = z.object({
+  kind: z.literal('video'), copyId: Id, stack: z.number().finite(),
+  content: VideoContentImportCheck, pose: VideoPose,
+}).strict();
 export const PasteObject = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('card'), copyId: Id, stack: z.number().finite(),
@@ -69,6 +74,7 @@ export const PasteObject = z.discriminatedUnion('kind', [
   }).strict(),
   z.object({ kind: z.literal('group'), copyId: Id, stack: z.number().finite(), pose: TextPoseSchema }).strict(),
   z.object({ kind: z.literal('frame'), copyId: Id, stack: z.number().finite(), name: z.string().trim().min(1).max(240), background: z.string().nullable(), pose: TextPoseSchema }).strict(),
+  VideoPasteObject,
 ]);
 const Tree = { version: z.literal(2).optional(), roots: z.array(Id).max(200).optional(), containment: z.array(z.object({ copyId: Id, parentCopyId: Id }).strict()).max(200).optional() };
 // 标签与资产按快照对象的数量级设上限；卡片附件数组与卡片字段本身一致，不另设总数上限。
@@ -93,6 +99,7 @@ export const CanvasDuplicateCommand = z.object({
     texts: z.record(Id, Pair),
     shapes: z.record(Id, Pair),
     images: z.record(Id, Pair),
+    videos: z.record(Id, Pair).optional(),
     strokes: z.record(Id, Pair),
     connectors: z.record(Id, Id),
     anchors: z.record(z.string().min(1).max(166), Id),
@@ -128,7 +135,7 @@ function validateSnapshotTree(value: TreeInput, ctx: z.RefinementCtx) {
   if (roots.size !== value.roots.length || value.roots.some(id => !objects.has(id))) fail('快照根不存在或重复');
   for (const edge of value.containment) {
     const node = objects.get(edge.copyId), parent = objects.get(edge.parentCopyId);
-    if (!node || !parent || !['group', 'frame'].includes(parent.kind) || parent.kind === 'group' && ['group', 'frame'].includes(node.kind) || parents.has(edge.copyId) || roots.has(edge.copyId)) fail('快照归属不闭合或非单父');
+    if (!node || node.kind === 'video' || !parent || !['group', 'frame'].includes(parent.kind) || parent.kind === 'group' && ['group', 'frame'].includes(node.kind) || parents.has(edge.copyId) || roots.has(edge.copyId)) fail('快照归属不闭合或非单父');
     parents.set(edge.copyId, edge.parentCopyId);
   }
   for (const id of objects.keys()) {
@@ -163,6 +170,7 @@ const FrozenObject = z.discriminatedUnion('kind', [
   PasteObject.options[4].omit({ copyId: true }).extend(Identity),
   PasteObject.options[5].omit({ copyId: true }).extend(Identity),
   PasteObject.options[6].omit({ copyId: true }).extend(Identity),
+  VideoPasteObject.omit({ copyId: true }).extend(Identity),
 ]);
 const FrozenEnd = z.discriminatedUnion('kind', [
   PasteEnd.options[0],

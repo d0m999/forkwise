@@ -44,8 +44,8 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function hasVideoChangeEvidence(receipt: unknown) {
-  return isRecord(receipt) && (Object.hasOwn(receipt, 'videoChange') || Object.hasOwn(receipt, 'videoVersions') ||
-    (isRecord(receipt.historyTarget) && receipt.historyTarget.label === 'video.create'));
+  return isRecord(receipt) && (Object.hasOwn(receipt, 'videoChange') || Object.hasOwn(receipt, 'videoChanges') || Object.hasOwn(receipt, 'videoVersions') ||
+    (isRecord(receipt.historyTarget) && ['video.create', 'video.resize'].includes(String(receipt.historyTarget.label))));
 }
 
 function deepEqual(left: unknown, right: unknown): boolean {
@@ -350,7 +350,7 @@ export function verifyProjectRecords(mapping: Record<string, unknown>, failures:
 function projectTargetIds(mapping: Record<string, unknown>) {
   const item = new Set<string>();
   const itemKinds = new Map<string, string>();
-  for (const name of ['cards', 'texts', 'shapes', 'strokes', 'images'] as const) {
+  for (const name of ['cards', 'texts', 'shapes', 'strokes', 'images', 'videos'] as const) {
     for (const value of list(mapping, name)) {
       const canvasItem = isRecord(value) ? value.item : undefined;
       if (isRecord(canvasItem) && typeof canvasItem.id === 'string') {
@@ -475,7 +475,7 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
       const history = isRecord(map.history) ? map.history : {};
       const hasVideoVersions = [...versions, ...(versionStored ?? [])].some(value => isRecord(value) && value.domain === 'video');
       const hasVideoHistory = [...list(history, 'undo'), ...list(history, 'redo')].some(value =>
-        isRecord(value) && (value.label === 'video.create' || Object.hasOwn(value, 'videoChange')));
+        isRecord(value) && (value.label === 'video.create' || value.label === 'video.resize' || Object.hasOwn(value, 'videoChange') || Object.hasOwn(value, 'videoChanges')));
       const hasVideoChanges = list(map, 'changes').some(value => isRecord(value) && hasVideoChangeEvidence(value.receipt));
       if (!hasVideoVersions && !hasVideoHistory && !hasVideoChanges) continue;
     }
@@ -717,7 +717,7 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
   verifyConnectorTargets(map, failures, targets);
   list(map, 'containment').forEach((row, index) => {
     if (!isRecord(row)) return;
-    if (typeof row.id === 'string' && !endpointIds.has(row.id)) fail(failures, 'REFERENCE', `mapping.containment[${index}].id`, 'known member', row.id);
+    if (typeof row.id === 'string' && (!endpointIds.has(row.id) || itemKinds.get(row.id) === 'videos')) fail(failures, 'REFERENCE', `mapping.containment[${index}].id`, 'known member', row.id);
     if (!isRecord(row.parent)) return;
     const parent = row.parent;
     const ids = parent.kind === 'frame' ? frameIds : parent.kind === 'group' ? groupItemIds : new Set<string>();
@@ -756,7 +756,7 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
   list(map, 'attachments').forEach((row,index) => {
     if (!isRecord(row) || typeof row.id !== 'string' || !isRecord(row.target) || typeof row.target.itemId !== 'string') return;
     const id = row.id, target = row.target.itemId, path = `mapping.attachments[${index}]`;
-    if (!itemIds.has(id) || itemKinds.get(id) === 'cards' || contained.has(id))
+    if (!itemIds.has(id) || itemKinds.get(id) === 'cards' || itemKinds.get(id) === 'videos' || contained.has(id))
       fail(failures,'REFERENCE',path+'.id','uncontained annotation',id);
     if (itemKinds.get(target) !== 'cards' && itemKinds.get(target) !== 'images')
       fail(failures,'REFERENCE',path+'.target.itemId','card or image placement',target);

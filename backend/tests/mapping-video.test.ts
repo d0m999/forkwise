@@ -350,3 +350,168 @@ it('工作台备份缺少视频表时，真实撤销回执能识别新版备份'
     } finally { damaged.close(); }
   } finally { source.close(); }
 });
+
+it('视频几何与混合叠放只写摆放版本，混合删选一次恢复视频、卡片和普通连线', () => {
+  const { mapping, human, create } = compactFixture();
+  const projectId = 'p';
+  const read = () => mapping.read({ type: 'project', projectId }, human);
+  const travel = (type: 'history.undo' | 'history.redo') => mapping.execute(
+    { commandId: crypto.randomUUID(), projectId, type, expected: read().project.revision, payload: {} }, human);
+  const pose = { x: 60, y: 70, width: 272, height: 172 };
+  create('card');
+  mapping.execute({ commandId: 'create-video', projectId, type: 'video.create', expected: null,
+    payload: { id: 'video', url: 'https://youtu.be/dQw4w9WgXcQ?t=42', pose } }, human);
+  const before = read(), card = before.cards[0]!, video = before.videos![0]!;
+  const moved = mapping.execute({ type: 'canvas.move', commandId: 'move-both', projectId,
+    expected: { [card.item.id]: card.item.versionId, [video.item.id]: video.item.versionId },
+    payload: { targets: [
+      { kind: 'card', id: card.id, itemId: card.item.id, x: 90, y: 80 },
+      { kind: 'video', id: video.id, itemId: video.item.id, x: 180, y: 165 },
+    ] } }, human);
+  const movedVideo = read().videos![0]!;
+  expect(moved.itemPoseVersions?.[video.item.id]).toBe(movedVideo.item.versionId);
+  expect(movedVideo.versionId).toBe(video.versionId);
+  const delta = mapping.observe({ projectId, afterRevision: before.project.revision }, human).changes[0]!;
+  expect(delta.domains).toEqual(expect.arrayContaining([{ domain: 'pose', id: video.item.id }, { domain: 'pose', id: card.item.id }]));
+  expect(delta.domains).not.toContainEqual({ domain: 'video', id: video.id });
+  travel('history.undo');
+  expect(read().cards[0]!.item.pose).toEqual(card.item.pose);
+  expect(read().videos![0]).toMatchObject({ versionId: video.versionId, item: { id: video.item.id, pose } });
+  travel('history.redo');
+  expect(read().videos![0]!.item.pose).toEqual(movedVideo.item.pose);
+
+  const resized = { ...movedVideo.item.pose, width: 408, height: 241 };
+  mapping.execute({ type: 'video.resize', commandId: 'resize', projectId,
+    expected: read().videos![0]!.item.versionId, payload: { id: video.id, pose: resized } }, human);
+  travel('history.undo');
+  expect(read().videos![0]!.item.pose).toEqual(movedVideo.item.pose);
+  travel('history.redo');
+  const ready = read(), readyVideo = ready.videos![0]!, readyCard = ready.cards[0]!;
+  expect(readyVideo).toMatchObject({ versionId: video.versionId, item: { id: video.item.id, pose: resized } });
+  mapping.execute({ type: 'canvas.layer', commandId: 'place-behind', projectId,
+    expected: { [card.item.id]: readyCard.item.versionId, [video.item.id]: readyVideo.item.versionId },
+    payload: { itemIds: [video.item.id], operation: 'back' } }, human);
+  expect(read().videos![0]!.item.createdOrder).toBeLessThan(read().cards[0]!.item.createdOrder!);
+  travel('history.undo');
+  expect(read().videos![0]!.item.createdOrder).toBeGreaterThan(read().cards[0]!.item.createdOrder!);
+  travel('history.redo');
+  const line = { id: 'video-card', path: 'straight', start: { kind: 'bound', itemId: video.item.id, side: 'left' },
+    end: { kind: 'bound', itemId: card.item.id, side: 'right' } };
+  mapping.execute({ type: 'connector.create', commandId: 'connect', projectId, expected: null, payload: line }, human);
+  const live = read(), connected = live.connectors![0]!, placed = live.videos![0]!, selected = live.cards[0]!;
+  expect(verifyPackage(mapping.fullPackage(projectId, human, '2026-11-29T08:00:00Z'))).toEqual([]);
+
+  const deletion = mapping.execute({ type: 'canvas.delete-selection', commandId: 'delete-both', projectId,
+    expected: { groups: {}, containment: { [selected.item.id]: null, [placed.item.id]: null }, connectors: { [line.id]: connected.versionId },
+      items: {
+        [placed.item.id]: { kind: 'video', video: placed.versionId, pose: placed.item.versionId },
+        [selected.item.id]: { kind: 'card', thought: selected.versionId, body: selected.body.versionId, pose: selected.item.versionId,
+          appearance: selected.appearance?.versionId ?? null, cardTags: selected.cardTags?.versionId ?? null },
+      } },
+    payload: { groupIds: [], directItemIds: [selected.item.id, placed.item.id] } }, human);
+  expect(deletion.deletedIds).toEqual(expect.arrayContaining([video.id, video.item.id, connected.id, card.id, card.item.id]));
+  expect(read()).toMatchObject({ videos: [], cards: [], connectors: [] });
+  travel('history.undo');
+  const restored = read();
+  expect(restored.videos![0]).toMatchObject({ id: video.id, content: video.content, item: { id: video.item.id, pose: resized, createdOrder: placed.item.createdOrder } });
+  expect(restored.cards[0]).toMatchObject({ id: card.id, item: { id: card.item.id, pose: selected.item.pose } });
+  expect(restored.connectors![0]).toMatchObject(line);
+  travel('history.redo');
+  expect(read()).toMatchObject({ videos: [], cards: [], connectors: [] });
+});
+
+it('复制视频需本人授权，备份可重放批量视频历史并拒绝损坏的姿态快照', async () => {
+  const { directory, mapping, human, agent } = compactFixture();
+  const projectId = 'p', pose = { x: 50, y: 50, width: 272, height: 172 };
+  const read = () => mapping.read({ type: 'project', projectId }, human);
+  mapping.execute({ type: 'video.create', commandId: 'create', projectId, expected: null,
+    payload: { id: 'video', url: 'https://www.bilibili.com/video/BV1xx411c7mD/?p=3&t=75', pose } }, human);
+  const video = read().videos![0]!;
+  const duplicate = { type: 'canvas.duplicate', commandId: 'duplicate', projectId,
+    expected: { cards: {}, texts: {}, shapes: {}, images: {}, strokes: {}, connectors: {}, anchors: {},
+      videos: { [video.id]: { content: video.versionId, pose: video.item.versionId } } },
+    payload: { objects: [{ kind: 'video', id: video.id, copyId: 'copy' }], connectors: [] } };
+  const paste = { type: 'canvas.paste', commandId: 'paste', projectId, expected: null,
+    payload: { objects: [{ kind: 'video', copyId: 'pasted', stack: 1, content: video.content, pose }],
+      translation: { x: 90, y: 100 }, connectors: [] } };
+  for (const command of [duplicate, paste]) expect(() => mapping.execute(command, agent)).toThrow();
+  expect(read().videos).toEqual([video]);
+  mapping.execute(duplicate, human);
+  mapping.execute(paste, human);
+  const [original, copied, pasted] = read().videos!;
+  expect(new Set([original!.item.id, copied!.item.id, pasted!.item.id]).size).toBe(3);
+  expect(copied).toMatchObject({ id: 'copy', content: video.content });
+  expect(pasted).toMatchObject({ id: 'pasted', content: video.content, item: { pose: { ...pose, x: 140, y: 150 } } });
+  mapping.execute({ type: 'video.resize', commandId: 'resize', projectId, expected: copied!.item.versionId,
+    payload: { id: copied!.id, pose: { ...copied!.item.pose, width: 408, height: 241 } } }, human);
+  const sourceDb = new Database(join(directory, 'workspace.sqlite'), { readonly: true, fileMustExist: true });
+  const destination = join(directory, 'restored-videos');
+  mkdirSync(destination, { mode: 0o700 });
+  const path = join(destination, 'workspace.sqlite');
+  try {
+    await writeWorkspaceSnapshot(sourceDb, path);
+    expect(() => checkWorkspaceRestore(sourceDb, path)).not.toThrow();
+    const corruptPath = join(directory, 'corrupt-video-history.sqlite');
+    await writeWorkspaceSnapshot(sourceDb, corruptPath);
+    const db = new Database(corruptPath, { fileMustExist: true });
+    try {
+      const stack = JSON.parse(String(db.prepare('SELECT value FROM mapping_history WHERE project_id=?').pluck().get(projectId)));
+      stack.undo.at(-1).videoChanges[0].before.item.pose.x += 50;
+      db.prepare('UPDATE mapping_history SET value=? WHERE project_id=?').run(JSON.stringify(stack), projectId);
+    } finally { db.close(); }
+    expect(() => checkWorkspaceRestore(sourceDb, corruptPath)).toThrow(expect.objectContaining({
+      code: 'BACKUP_DATABASE_INTEGRITY', message: expect.stringContaining('videoChanges[0].before.item'),
+    }));
+    const restored = openMapping(destination);
+    try {
+      const actor = restored.access.authenticate(restored.access.issue('human', ['*']));
+      const height = () => restored.read({ type: 'project', projectId }, actor).videos![1]!.item.pose.height;
+      expect(height()).toBe(241);
+      for (const [type, expected] of [['history.undo', 172], ['history.redo', 241]] as const) {
+        const { revision } = restored.read({ type: 'project', projectId }, actor).project;
+        restored.execute({ type, commandId: crypto.randomUUID(), projectId, expected: revision, payload: {} }, actor);
+        expect(height()).toBe(expected);
+      }
+    } finally { restored.close(); }
+  } finally { sourceDb.close(); }
+});
+
+it('复制选中连线时把未选视频端点冻结为世界坐标，复制两个端点时重绑副本', () => {
+  const { mapping, human, create } = compactFixture();
+  const projectId = 'p', pose = { x: 540, y: 210, width: 272, height: 172 };
+  const read = () => mapping.read({ type: 'project', projectId }, human);
+  create('card');
+  mapping.execute({ type: 'video.create', commandId: 'video', projectId, expected: null,
+    payload: { id: 'video', url: 'https://youtu.be/dQw4w9WgXcQ?t=42', pose } }, human);
+  const state = read(), card = state.cards[0]!, video = state.videos![0]!;
+  const start = { kind: 'bound', itemId: card.item.id, side: 'right' };
+  const end = { kind: 'bound', itemId: video.item.id, side: 'left' };
+  const lineCommand = { type: 'connector.create', commandId: 'line', projectId, expected: null,
+    payload: { id: 'line', path: 'straight', start, end } };
+  mapping.execute(lineCommand, human);
+  const line = read().connectors![0]!;
+  const base = { cards: { [card.id]: { thought: card.versionId, body: card.body.versionId, pose: card.item.versionId,
+    appearance: null, cardTags: null } }, texts: {}, shapes: {}, images: {}, strokes: {}, connectors: { [line.id]: line.versionId } };
+  mapping.execute({ type: 'canvas.duplicate', commandId: 'duplicate-card-line', projectId,
+    expected: { ...base, anchors: { ['item:' + video.item.id]: video.item.versionId } },
+    payload: { objects: [{ kind: 'card', id: card.id, copyId: 'card-mixed' }], connectors: [{ id: line.id, copyId: 'line-free' }] } }, human);
+  const mixed = read(), cardCopy = mixed.cards.find(value => value.id === 'card-mixed')!;
+  expect(mixed.connectors!.find(value => value.id === 'line-free')).toMatchObject({
+    start: { ...start, itemId: cardCopy.item.id }, end: { kind: 'free', point: { x: pose.x + 24, y: pose.y + pose.height / 2 + 24 } },
+  });
+  mapping.execute({ type: 'canvas.duplicate', commandId: 'duplicate-both', projectId,
+    expected: { ...base, videos: { [video.id]: { content: video.versionId, pose: video.item.versionId } }, anchors: {} },
+    payload: { objects: [{ kind: 'card', id: card.id, copyId: 'new-card' }, { kind: 'video', id: video.id, copyId: 'new-video' }],
+      connectors: [{ id: line.id, copyId: 'new-line' }] } }, human);
+  const full = read();
+  expect(full.connectors!.find(value => value.id === 'new-line')).toMatchObject({
+    start: { ...start, itemId: full.cards.find(value => value.id === 'new-card')!.item.id },
+    end: { ...end, itemId: full.videos!.find(value => value.id === 'new-video')!.item.id },
+  });
+  expect(full.connectors!.find(value => value.id === line.id)).toEqual(line);
+  mapping.execute({ type: 'project.create', commandId: 'foreign-project', projectId: 'foreign', expected: null,
+    payload: { name: '隔离项目' } }, human);
+  expect(() => mapping.execute({ ...lineCommand, projectId: 'foreign', commandId: 'foreign-endpoint', payload: {
+    ...lineCommand.payload, id: 'foreign-line', start: { kind: 'free', point: { x: 0, y: 0 } },
+  } }, human)).toThrow(expect.objectContaining({ code: 'INVALID_ENDPOINT' }));
+});

@@ -2,9 +2,11 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import type { ProjectState } from '../src/api';
 import { readZip } from '../../backend/src/mapping/zip-store';
+import { connectorGesture, connectorSurfaceBox, connectorSvgEnds, seedConnectorCard } from './connector-ui-fixture';
+import { CANVAS_CLIPBOARD_TYPE } from '../src/canvas-snapshot';
 import { createTestProject } from './project-fixture';
 import { test, expect } from './writing-board-fixture';
 
@@ -91,7 +93,7 @@ test('显式添加的视频独立于卡片，刷新、重启和完整项目包�
       originalUrl: url, site: '哔哩哔哩', contentId: 'BV1xx411c7mD', part: 2, startSeconds: 75, title: null, coverAssetId: null,
     });
   }
-  const first = page.locator(`[data-id="${videos[0]!.item.id}"]`).getByRole('button');
+  const first = page.locator(`[data-id="${videos[0]!.item.id}"]`).getByRole('button', { name: '哔哩哔哩视频链接', exact: true });
   await first.focus();
   await first.press('Enter');
   await expect(first).toHaveAttribute('aria-pressed', 'true');
@@ -236,4 +238,223 @@ test('从旧版本实际导出的无视频项目包仍可校验并隔离导入',
   await expect(page.locator(videoNode)).toHaveCount(0);
   await expect(page.locator('.react-flow__node').getByText('旧版兼容测试卡', { exact: true })).toBeVisible();
   console.log(JSON.stringify({ verifiedLegacyPackageSha256: sha256, videoCount: 0 }));
+});
+
+test('正式画布移动、四角缩放、叠放并复制连线视频，删除可撤销且能隔离导入', async ({ page, workspace, browser }, testInfo) => {
+  const card = await seedConnectorCard(page, workspace, 'video-neighbor', 650, 330);
+  const { project: { id: sourceId } } = await workspace.state();
+  const stateOf = async (id = sourceId): Promise<ProjectState> =>
+    (await page.request.get(workspace.origin + '/api/mapping/projects/' + id)).json();
+  const historyOf = async (id = sourceId) => (await page.request.get(workspace.origin + '/api/mapping/projects/' + id + '/history')).json();
+  const status = () => expect(page.locator('.save-state').getByRole('status', { includeHidden: true })).toHaveText('已保存到本机');
+  const node = (itemId: string) => page.locator(`.react-flow__node[data-id="${itemId}"]`);
+  const videoButton = (itemId: string) => node(itemId).getByRole('button', { name: '哔哩哔哩视频链接', exact: true });
+  const savedVideo = async (id: string, projectId?: string) => (await stateOf(projectId)).videos!.find(value => value.id === id)!;
+  const saved = (type: string) => page.waitForResponse(response =>
+    response.url().endsWith('/api/mapping/execute') && response.request().postDataJSON()?.type === type);
+  const finish = async (response: ReturnType<typeof saved>) => { expect((await response).status()).toBe(200); await status(); };
+  async function drag(handle: Locator, dx: number, dy: number, type: string) {
+    const box = (await handle.boundingBox())!, x = box.x + box.width / 2, y = box.y + box.height / 2;
+    const response = saved(type);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 6 });
+    await page.mouse.up();
+    await finish(response);
+  }
+  async function travel(direction: '撤销' | '重做') {
+    const response = saved(direction === '撤销' ? 'history.undo' : 'history.redo');
+    await button(page, direction).click();
+    await finish(response);
+  }
+  async function copyMenu(label: string) {
+    await button(page, '复制').click();
+    await page.getByRole('menuitem', { name: label, exact: true }).click();
+  }
+  const clip = async () => page.evaluate(async type => {
+    try {
+      const item = (await navigator.clipboard.read()).find(value => value.types.includes(type));
+      return item ? JSON.parse(await (await item.getType(type)).text()) : null;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'InvalidStateError') return null;
+      throw error;
+    }
+  }, CANVAS_CLIPBOARD_TYPE);
+
+  await addVideo(page, url);
+  const original = (await stateOf()).videos![0]!;
+  const video = node(original.item.id);
+  await videoButton(original.item.id).click({ position: { x: 35, y: 60 } });
+  await expect(videoButton(original.item.id)).toHaveAttribute('aria-pressed', 'true');
+  const operations = page.getByRole('toolbar', { name: '视频操作' });
+  await expect(operations).toBeVisible();
+  await drag(video.locator('.canvas-video-title'), -118, -62, 'canvas.move');
+  const moved = await savedVideo(original.id);
+  expect(moved.item.pose).toMatchObject({ x: original.item.pose.x - 118, y: original.item.pose.y - 62 });
+  expect(moved.versionId).toBe(original.versionId);
+
+  for (const [corner, dx, dy] of [['左上', -24, -12], ['右上', 24, -12], ['左下', -24, 12], ['右下', 24, 12]] as const) {
+    const before = (await savedVideo(original.id)).item.pose;
+    const title = video.locator('.canvas-video-title');
+    const picture = video.locator('.canvas-video-picture');
+    const pictureBefore = (await picture.boundingBox())!;
+    await drag(video.getByRole('button', { name: '调整视频尺寸：' + corner }), dx, dy, 'video.resize');
+    const { item: { pose }, versionId } = await savedVideo(original.id);
+    expect(pose.width).toBeGreaterThan(before.width);
+    expect(pose.width / (pose.height - 34)).toBeCloseTo(before.width / (before.height - 34), 8);
+    expect(corner.startsWith('左') ? pose.x + pose.width : pose.x).toBeCloseTo(corner.startsWith('左') ? before.x + before.width : before.x, 8);
+    expect(corner.endsWith('上') ? pose.y + pose.height : pose.y).toBeCloseTo(corner.endsWith('上') ? before.y + before.height : before.y, 8);
+    expect(versionId).toBe(original.versionId);
+    expect((await title.boundingBox())!.height).toBe(34);
+    const pictureAfter = (await picture.boundingBox())!;
+    expect(pictureAfter.width / pictureAfter.height).toBeCloseTo(pictureBefore.width / pictureBefore.height, 2);
+  }
+
+  const cardNode = node(card.item.id);
+  async function expectBehind() {
+    expect(Number(await video.evaluate(element => getComputedStyle(element).zIndex)))
+      .toBeLessThan(Number(await cardNode.evaluate(element => getComputedStyle(element).zIndex)));
+    const cardBox = (await cardNode.boundingBox())!, videoBox = (await video.boundingBox())!;
+    const x = Math.max(cardBox.x, videoBox.x) + 8, y = Math.max(cardBox.y, videoBox.y) + 8;
+    expect(x).toBeLessThan(Math.min(cardBox.x + cardBox.width, videoBox.x + videoBox.width));
+    expect(y).toBeLessThan(Math.min(cardBox.y + cardBox.height, videoBox.y + videoBox.height));
+    expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest<HTMLElement>('.react-flow__node')?.dataset.id, { x, y })).toBe(card.item.id);
+  }
+  await operations.getByRole('button', { name: '层级' }).click();
+  const layer = saved('canvas.layer');
+  await page.getByRole('menuitem', { name: '置底', exact: true }).click();
+  await finish(layer);
+  await expectBehind();
+  const positioned = await savedVideo(original.id);
+  await page.reload();
+  await status();
+  await expectBehind();
+  expect(await savedVideo(original.id)).toEqual(positioned);
+
+  const videoBox = await connectorSurfaceBox(page, original.item.id, '.canvas-video-placeholder');
+  const cardBox = await connectorSurfaceBox(page, card.item.id);
+  const start = { x: videoBox.x, y: videoBox.y + videoBox.height / 2 };
+  const end = { x: cardBox.x + cardBox.width, y: cardBox.y + cardBox.height / 2 };
+  const line = await connectorGesture(page, workspace, start, end, {
+    start: { kind: 'bound', itemId: original.item.id, side: 'left' },
+    end: { kind: 'bound', itemId: card.item.id, side: 'right' }, screenStart: start, screenEnd: end,
+  });
+  const pathUnder = (id: string) => page.locator(`.canvas-connector[data-connector-id="${id}"] > path`);
+  await button(page, '选择').click();
+  const oldEnds = await connectorSvgEnds(pathUnder(line.id));
+  await drag(video.locator('.canvas-video-title'), -36, 18, 'canvas.move');
+  await expect.poll(() => connectorSvgEnds(pathUnder(line.id))).toEqual({
+    start: { x: oldEnds.start.x - 36, y: oldEnds.start.y + 18 }, end: oldEnds.end,
+  });
+  expect((await stateOf()).connectors).toEqual([line]);
+
+  await videoButton(original.item.id).click({ position: { x: 30, y: 60 } });
+  const duplicate = saved('canvas.duplicate');
+  await copyMenu('复制副本');
+  await finish(duplicate);
+  const duplicateVideo = (await stateOf()).videos!.find(value => value.id !== original.id)!;
+  expect(duplicateVideo.item.id).not.toBe(original.item.id);
+  expect(duplicateVideo.content).toEqual(original.content);
+  expect((await stateOf()).connectors).toEqual([line]);
+  const untouched = await savedVideo(original.id);
+  await drag(node(duplicateVideo.item.id).locator('.canvas-video-title'), 25, -30, 'canvas.move');
+  expect(await savedVideo(original.id)).toEqual(untouched);
+  await travel('撤销');
+  await travel('撤销');
+  expect((await stateOf()).videos).toEqual([untouched]);
+
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await videoButton(original.item.id).click({ position: { x: 30, y: 60 } });
+  await cardNode.locator('article.thought-card').click({ position: { x: 35, y: 50 }, modifiers: ['Shift'] });
+  await copyMenu('复制到剪贴板');
+  await expect.poll(clip).toMatchObject({
+    objects: expect.arrayContaining([expect.objectContaining({ kind: 'video', itemId: original.item.id, content: original.content }), expect.objectContaining({ kind: 'card', itemId: card.item.id })]),
+    connectors: [expect.objectContaining({ start: line.start, end: line.end })],
+  });
+  await page.mouse.move(1080, 550);
+  const paste = saved('canvas.paste');
+  await copyMenu('粘贴');
+  await finish(paste);
+  const copied = await stateOf();
+  const copy = copied.videos!.find(value => value.id !== original.id)!;
+  const copyCard = copied.cards.find(value => value.id !== card.id)!;
+  const copyLine = copied.connectors!.find(value => value.id !== line.id)!;
+  expect(copy.item.id).not.toBe(original.item.id);
+  expect(copy.content).toEqual(original.content);
+  expect(copy.item.pose).not.toEqual(untouched.item.pose);
+  expect(copyLine).toMatchObject({
+    start: { ...line.start, itemId: copy.item.id }, end: { ...line.end, itemId: copyCard.item.id },
+  });
+
+  await page.keyboard.press('Escape');
+  await videoButton(original.item.id).click({ position: { x: 30, y: 60 } });
+  const deletion = saved('canvas.delete-selection');
+  await operations.getByRole('button', { name: '删除视频' }).click();
+  await finish(deletion);
+  await expect(video).toHaveCount(0);
+  await expect(pathUnder(line.id)).toHaveCount(0);
+  expect((await stateOf()).connectors).toEqual([copyLine]);
+  await travel('撤销');
+  await expect(video).toBeVisible();
+  expect((await savedVideo(original.id)).item).toMatchObject({ id: original.item.id, pose: untouched.item.pose, createdOrder: untouched.item.createdOrder });
+  expect((await stateOf()).connectors).toEqual(expect.arrayContaining([expect.objectContaining({ id: line.id, start: line.start, end: line.end }), copyLine]));
+  await travel('重做');
+  await expect(video).toHaveCount(0);
+  await travel('撤销');
+  await expect(video).toBeVisible();
+
+  await workspace.restart();
+  await workspace.open(page);
+  const beforeImport = await stateOf();
+  const oldHistory = await historyOf();
+  await expect(page.locator(videoNode)).toHaveCount(2);
+  await expect(pathUnder(line.id)).toBeVisible();
+  await expect(pathUnder(copyLine.id)).toBeVisible();
+  expect((await savedVideo(original.id)).item.pose).toEqual(untouched.item.pose);
+  expect((await savedVideo(copy.id)).item.pose).toEqual(copy.item.pose);
+  await expectBehind();
+  await page.screenshot({ path: testInfo.outputPath('source-after-restart.png') });
+
+  const download = page.waitForEvent('download');
+  await button(page, '导出').click();
+  await page.getByRole('menuitem', { name: '下载完整项目包（ZIP）', exact: true }).click();
+  const path = (await (await download).path())!;
+  const packageSha256 = verifyDownload(path);
+  const manifest = JSON.parse(readZip(readFileSync(path)).get('forkwise-project.json')!.toString('utf8'));
+  expect(manifest.mapping.videos).toEqual(beforeImport.videos);
+  await importPackage(page, path, '视频安排隔离导入', 2);
+  await expect(page.locator(videoNode)).toHaveCount(2);
+  const projects: { id: string; name: string }[] = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json();
+  const importedId = projects.find(project => project.name === '视频安排隔离导入')!.id;
+  expect(importedId).not.toBe(sourceId);
+  const imported = await stateOf(importedId);
+  for (const source of beforeImport.videos!) {
+    const importedVideo = imported.videos!.find(value => value.item.id === source.item.id)!;
+    expect(importedVideo.id).not.toBe(source.id);
+    expect(importedVideo).toEqual({ ...source, id: importedVideo.id });
+    await expect(node(importedVideo.item.id)).toBeVisible();
+  }
+  for (const source of beforeImport.connectors!) {
+    const importedLine = imported.connectors!.find(value => JSON.stringify(value.start) === JSON.stringify(source.start))!;
+    expect(importedLine.id).not.toBe(source.id);
+    expect(importedLine).toEqual({ ...source, id: importedLine.id });
+    await expect(pathUnder(importedLine.id)).toBeVisible();
+  }
+  expect(await historyOf(importedId)).toMatchObject({ undo: [], redo: [] });
+  await page.screenshot({ path: testInfo.outputPath('isolated-import.png') });
+  const importedOriginal = imported.videos!.find(value => value.item.id === original.item.id)!;
+  await drag(video.locator('.canvas-video-title'), -20, -15, 'canvas.move');
+  expect((await savedVideo(importedOriginal.id, importedId)).item.pose).not.toEqual(importedOriginal.item.pose);
+  expect(await stateOf()).toEqual(beforeImport);
+  expect(await historyOf()).toEqual(oldHistory);
+  await page.getByRole('tab', { name: '未命名研究', exact: true }).click();
+  await travel('重做');
+  await expect(video).toHaveCount(0);
+  await travel('撤销');
+  await expect(video).toBeVisible();
+  expect((await savedVideo(original.id)).item.pose).toEqual(untouched.item.pose);
+  const build = await (await page.request.get(workspace.origin + '/api/workspace/backup')).json();
+  console.log(JSON.stringify({ candidateBuild: build.version, chrome: browser.version(), packageSha256, sourceId, importedId,
+    placed: beforeImport.videos?.map(value => ({ id: value.id, itemId: value.item.id, pose: value.item.pose, order: value.item.createdOrder })),
+    connectors: beforeImport.connectors, importedWrites: true, sourceUndoRedo: true }));
 });

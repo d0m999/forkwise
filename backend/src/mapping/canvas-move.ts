@@ -10,6 +10,13 @@ import { writeText } from './text.js';
 import { moveShape } from './shape.js';
 import { transformImage } from './image.js';
 import type { CanvasImage, ImageChange } from './image-contracts.js';
+import type { CanvasVideo, VideoChange } from './video-contracts.js';
+import { writeVideoPose } from './video.js';
+
+export const canvasMoveTables = {
+  card: 'mapping_cards', text: 'mapping_texts', shape: 'mapping_shapes',
+  image: 'mapping_images', stroke: 'mapping_strokes', video: 'mapping_videos',
+} satisfies Record<Extract<Command, { type: 'canvas.move' }>['payload']['targets'][number]['kind'], string>;
 
 export function moveCanvas(
   db: Database.Database,
@@ -33,16 +40,11 @@ export function moveCanvas(
   const validated = targets.map((target) => {
     const row = db
       .prepare(
-        target.kind === 'card'
-          ? 'SELECT value FROM mapping_cards WHERE id=? AND project_id=?'
-          : target.kind === 'text'
-            ? 'SELECT value FROM mapping_texts WHERE id=? AND project_id=?'
-            : target.kind === 'shape' ? 'SELECT value FROM mapping_shapes WHERE id=? AND project_id=?'
-              : target.kind === 'image' ? 'SELECT value FROM mapping_images WHERE id=? AND project_id=?' : 'SELECT value FROM mapping_strokes WHERE id=? AND project_id=?',
+        `SELECT value FROM ${canvasMoveTables[target.kind]} WHERE id=? AND project_id=?`,
       )
       .get(target.id, command.projectId) as { value: string } | undefined;
     requireThat(row, 'NOT_FOUND', '移动对象不存在于当前项目', 404);
-    const value = JSON.parse(row.value) as Card | CanvasText | CanvasShape | CanvasImage | CanvasStroke;
+    const value = JSON.parse(row.value) as Card | CanvasText | CanvasShape | CanvasImage | CanvasStroke | CanvasVideo;
     requireThat(
       value.item.id === target.itemId && value.item.versionId === command.expected[target.itemId],
       'VERSION_CONFLICT',
@@ -56,6 +58,7 @@ export function moveCanvas(
   const textChanges: { before: CanvasText; after: CanvasText }[] = [];
   const shapeChanges: { before: CanvasShape; after: CanvasShape }[] = [];
   const imageChanges: ImageChange[] = [];
+  const videoChanges: VideoChange[] = [];
   for (const { target, value } of validated) {
     if (target.x === value.item.pose.x && target.y === value.item.pose.y) continue;
     if (target.kind === 'stroke') {
@@ -66,6 +69,9 @@ export function moveCanvas(
       imageChanges.push(transformImage(db, { commandId: command.commandId, projectId: command.projectId,
         type: 'image.transform', expected: { image: image.versionId, pose: image.item.versionId },
         payload: { id: image.id, pose: { ...pose, x: target.x, y: target.y } } })!);
+    } else if (target.kind === 'video') {
+      const video = value as CanvasVideo;
+      videoChanges.push(writeVideoPose(db, command.projectId, video, { ...video.item.pose, x: target.x, y: target.y }));
     } else if (target.kind === 'text') {
       const change = writeText(db, {
         commandId: command.commandId,
@@ -108,6 +114,7 @@ export function moveCanvas(
     textChanges,
     shapeChanges,
     imageChanges,
-    changedIds: [...cardChanges, ...textChanges, ...shapeChanges, ...imageChanges, ...strokeChanges].map((change) => change.after!.item.id),
+    videoChanges,
+    changedIds: [...cardChanges, ...textChanges, ...shapeChanges, ...imageChanges, ...strokeChanges, ...videoChanges].map((change) => change.after!.item.id),
   };
 }

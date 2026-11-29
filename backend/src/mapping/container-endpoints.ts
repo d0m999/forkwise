@@ -27,10 +27,10 @@ export type ContainerEndpointDependencies = z.infer<typeof ContainerEndpointExpe
 export type EndpointState = {
   groups?: CanvasGroup[]; frames?: CanvasFrame[]; containment?: Containment[]; connectors?: CanvasConnector[];
   cards: { item: { id: string; versionId: string; pose: Box } }[];
-  texts?: EndpointState['cards']; shapes?: EndpointState['cards']; images?: EndpointState['cards']; strokes?: EndpointState['cards'];
+  texts?: EndpointState['cards']; shapes?: EndpointState['cards']; images?: EndpointState['cards']; videos?: EndpointState['cards']; strokes?: EndpointState['cards'];
 };
 function ownedItems(state: EndpointState) {
-  return [...state.cards, ...(state.texts ?? []), ...(state.shapes ?? []), ...(state.images ?? []), ...(state.strokes ?? [])];
+  return [...state.cards, ...(state.texts ?? []), ...(state.shapes ?? []), ...(state.images ?? []), ...(state.videos ?? []), ...(state.strokes ?? [])];
 }
 export function endpointBounds(state: EndpointState, endpoint: Extract<ConnectorEndpoint, { kind: 'bound' }>): Box | null {
   if (endpoint.targetKind === 'frame') return state.frames?.find(frame => frame.id === endpoint.itemId)?.pose ?? null;
