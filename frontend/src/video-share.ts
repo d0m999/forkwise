@@ -21,17 +21,14 @@ const jumpMarkers = new Set([
 ]);
 const jumpTime = /(?:[1-9]\d*:)?[0-5]\d:[0-5]\d/u;
 const linkify = new LinkifyIt({ fuzzyLink: true, fuzzyEmail: false, fuzzyIP: true }).tlds(tlds);
-const networkStart = /https?:\/\/|(?<![\w+./-])(?:ftp:\/\/|mailto:|\/\/(?=[\p{L}\p{N}\[])|(?<ip>(?:\d{1,3}\.){3}\d{1,3}(?![\d.])|\[[\da-f:.]*:[\da-f:.]*\]))/giu;
+const networkStart = /https?:\/\/|(?<![\w+./-])(?:ftp:\/\/|mailto:|\/\/(?=[\p{L}\p{N}\[])|(?<ip>(?:\d{1,3}\.){3}\d{1,3}(?![\d.])|\[[\da-f:.]*:[\da-f:.]*\])(?=(?::\d+)?\/))/giu;
 const labelColon = /:(?=[\p{L}\p{N}])/gu;
 const clearBareAddress = /(?:^www\.|[/?#]|:\d)/iu;
 const relativeDecimal = /^\/\/\d+(?:\.\d+)?(?:$|[/?#])/u;
 const nestedValuePrefix = /^(?:\p{Ps}(?:[\p{L}][\p{L}\p{N}_.+-]*(?:=|[:：](?!\/\/)))?|')/u;
 const encodedNetworkStart = /^(https?|ftp)%3a%2f%2f/iu;
-const youtubeShareTail = /(?:^|&)si=[\w-]{16}([,;\p{Script=Han}][^&]*)/u;
-const bilibiliShareTail = /(?:^|&)share_source=copy_web([,;\p{Script=Han}][^&]*)/u;
-// Unescaped punctuation immediately after the known, final native token may
-// introduce a pasted note. Other auxiliary values remain part of the URL.
-const copiedBilibiliNote = /^[^?#]+\?(?:[^&#]*&)*share_source=copy_web[，。！？；、]\p{Script=Han}[^&#]*$/u;
+const nestedAddressBoundary = /(?:[/,]|[?&;][\p{L}\p{N}_.%~-]+=)$/u;
+const copiedNote = /^[，。！？；、]\p{Script=Han}/u;
 
 function addressSpans(text: string) {
   const ends = new Map<number, number>();
@@ -66,17 +63,37 @@ function titleHasAddress(title: string) {
   return addressSpans(title).length > 0 || addressSpans(title.replace(labelColon, ' ')).length > 0;
 }
 
+function copiedNoteAfterToken(site: string, name: string, value: string) {
+  const token = site === 'YouTube' && name === 'si' ? /^[\w-]{16}/u.exec(value)?.[0] :
+    site === '哔哩哔哩' && name === 'share_source' && value.startsWith('copy_web') ? 'copy_web' : undefined;
+  if (!token) return false;
+  const tail = value.slice(token.length);
+  return copiedNote.test(tail) || (/^\p{Script=Han}/u.test(tail) && addressSpans(tail).length > 0);
+}
+
 function hasIndependentAddress(originalUrl: string, site: string) {
   const query = originalUrl.indexOf('?');
   const fragment = originalUrl.indexOf('#');
+  const addresses = new Map(addressSpans(originalUrl));
   if (query >= 0 && (fragment < 0 || query < fragment)) {
     const rawQuery = originalUrl.slice(query + 1, fragment < 0 ? undefined : fragment);
-    const shareTail = (site === 'YouTube' ? youtubeShareTail : bilibiliShareTail).exec(rawQuery)?.[1];
-    if (shareTail && addressSpans(shareTail).length) return true;
+    // Scan each original value too: the outer URL match can consume a bare
+    // address following a short scalar value such as a tracking token.
+    for (const { index, 0: field, 1: name, 2: value } of rawQuery.matchAll(/(?:^|&)([^=&]+)=([^&]*)/gu)) {
+      if (copiedNoteAfterToken(site, name!, value!)) return true;
+      const valueStart = query + 1 + index + field.length - value!.length;
+      for (const match of linkify.match(value!) ?? []) {
+        if (!match.schema && (!clearBareAddress.test(match.raw.split(/[?#]/u, 1)[0]!) ||
+            /%(?:[\da-f])?$/iu.test(value!.slice(0, match.index)))) continue;
+        const offset = valueStart + match.index;
+        addresses.set(offset, Math.max(addresses.get(offset) ?? 0, valueStart + match.lastIndex));
+      }
+    }
   }
   let ownedThrough = 0;
-  for (const [index, end] of addressSpans(originalUrl)) {
-    if (index === 0 || index < ownedThrough) continue;
+  for (const [index, end] of Array.from(addresses).sort(([left], [right]) => left - right)) {
+    const before = originalUrl.slice(0, index);
+    if (index === 0 || (index < ownedThrough && nestedAddressBoundary.test(before))) continue;
     if (fragment >= 0 && index > fragment) {
       if (/[#/=]/u.test(originalUrl[index - 1]!)) {
         ownedThrough = end;
@@ -92,16 +109,20 @@ function hasIndependentAddress(originalUrl: string, site: string) {
           ownedThrough = end;
           continue;
         }
-        const valueStart = index - beforeAddress.length;
-        const value = originalUrl.slice(valueStart);
-        const expanded = value.replace(encodedNetworkStart, '$1://');
-        const owner = linkify.match(expanded)?.[0];
-        if (owner?.index === 0 && (owner.schema || clearBareAddress.test(owner.raw))) {
-          const ownerEnd = valueStart + owner.lastIndex + value.length - expanded.length;
-          // A literal comma can connect the next item in an encoded URL value.
-          const encodedList = expanded !== value && originalUrl.slice(ownerEnd, index) === ',';
-          if (index < ownerEnd || encodedList) {
-            ownedThrough = Math.max(ownerEnd, end);
+        let prefix = beforeAddress;
+        if (encodedNetworkStart.test(prefix)) {
+          try {
+            prefix = decodeURIComponent(prefix);
+          } catch {
+            return true;
+          }
+        }
+        if (nestedAddressBoundary.test(prefix)) {
+          const owner = linkify.match(prefix + originalUrl.slice(index))?.[0];
+          const encodedList = prefix !== beforeAddress && prefix.slice(owner?.lastIndex) === ',';
+          if (owner?.index === 0 && (owner.schema || clearBareAddress.test(owner.raw)) &&
+              (prefix.length < owner.lastIndex || encodedList)) {
+            ownedThrough = Math.max(end, index + owner.lastIndex - prefix.length);
             continue;
           }
         }
@@ -118,7 +139,6 @@ export function extractVideoShare(input: string) {
   const originalUrl = share?.url ?? text;
   const link = readDirectVideoLink(originalUrl);
   if (!link || hasIndependentAddress(originalUrl, link.content.site)) return null;
-  if (!share && link.content.site === '哔哩哔哩' && copiedBilibiliNote.test(originalUrl)) return null;
   if (share) {
     const { searchParams } = link.url;
     const sources = searchParams.getAll('share_source');

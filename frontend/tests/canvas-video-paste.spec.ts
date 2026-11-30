@@ -15,6 +15,9 @@ const separatedShares = [`${youtubeCopy}、${biliShareUrl}`, `${biliShareUrl}、
 const shareWithSource = youtubeCopy + '。另见https://www.sec.gov/edgar/search';
 const shareWithBareSource = youtubeCopy + '。另见www.sec.gov/edgar/search';
 const shareAfterClosedValue = youtubeCopy + '&return=(https://example.org/doc)。另见https://www.sec.gov/edgar/search';
+const trackedBilibiliNote = biliShareUrl + '&vd_source=0123456789abcdef0123456789abcdef,另见www.sec.gov/edgar';
+const relativeValueNote = youtubeCopy + '&ref=//intranet/docs,另见https://www.sec.gov';
+const versionLink = youtube + '&utm_content=version:1.2.3.4';
 const titledIntranetSource = `【资料：//intranet:8443/report】 ${biliShareUrl}`;
 const biliPreciseUrl = biliShareUrl + '&t=75';
 const biliPreciseShare = `【【系列】测试视频（第 2 集）】 【精准空降到 01:15】${biliPreciseUrl}`;
@@ -79,6 +82,7 @@ test('画布粘贴两站分享，独立身份在撤销、重做和同库重开�
     [youtubeShare, youtubeShare, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [encoded, encoded, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [nested, nested, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [versionLink, versionLink, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [bili, bili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [av, av, '哔哩哔哩', avId, 76, 4],
     [biliShare, biliShareUrl, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
@@ -131,6 +135,9 @@ test('普通说明、多网址及暂未识别的分享在画布保留完整原�
     shareWithSource,
     shareWithBareSource,
     shareAfterClosedValue,
+    trackedBilibiliNote,
+    relativeValueNote,
+    youtubeCopy + '。看完标注',
     titledIntranetSource,
     `这是周会材料：${youtubeShare}\n请先看这段。`,
     `[观看视频](${youtube} "周会材料")`,
@@ -169,7 +176,7 @@ test('显式添加与粘贴使用相同分享格式，其他输入留在对话�
   const input = dialog.getByLabel('视频链接');
   const submit = dialog.getByRole('button', { name: '添加', exact: true });
   for (const text of [`周会材料：${youtube}`, `[观看视频](${bili})`, `${biliPreciseShare}\n${article}`, ...separatedShares, shareWithSource,
-    shareWithBareSource, shareAfterClosedValue, titledIntranetSource, biliAppShare, article]) {
+    shareWithBareSource, shareAfterClosedValue, trackedBilibiliNote, relativeValueNote, titledIntranetSource, biliAppShare, article]) {
     await input.fill(text);
     await submit.click();
     await expect(dialog.getByRole('alert')).toHaveText(linkError);
@@ -178,6 +185,7 @@ test('显式添加与粘贴使用相同分享格式，其他输入留在对话�
   }
   for (const [index, [text, originalUrl, startSeconds, part]] of ([
     [youtubeShare, youtubeShare, 75, null],
+    [versionLink, versionLink, 75, null],
     [biliShare, biliShareUrl, null, 2],
     [biliDivisionShare, biliShareUrl, null, 2],
     [biliPreciseShare, biliPreciseUrl, 75, 2],
