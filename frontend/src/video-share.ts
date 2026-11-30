@@ -35,6 +35,7 @@ const firstAddressLabel = /(?:(主)(?:视频|链接|地址)|(main|primary)(?:\s+
 const addressListLabel = /(?:(?:两|多|[2-9]|[1-9]\d+)(?:条|个)(?:视频|链接|地址)|(?:视频|链接|地址)列表)\s*[:：]?\s*$/u;
 const alternateAddressLabel = /^(?:(?:备用|备选|另一个)(?:视频)?(?:链接|地址)?|(?:backup|alternate)(?:\s+(?:video|link|address))?)(?=\s*(?:[:：=(（[［【]|$))/iu;
 const brandLabel = /(?<![\p{Script=Latin}\d+_.-])(YouTube|Bilibili|哔哩哔哩|Douyin|抖音)[:：]\s*$/iu;
+const proseWords = new Intl.Segmenter(undefined, { granularity: 'word' });
 
 type AddressContext = 'primary' | 'description' | 'list' | null;
 
@@ -230,25 +231,39 @@ function wrappedEnd(text: string, start: number, end: number, scanEnd: number, c
   return null;
 }
 
-function separateNote(before: string, quoted: string, after: string, marked: boolean) {
+function hasProseWords(text: string, minimum: number) {
+  let words = 0;
+  for (const word of proseWords.segment(text)) {
+    if (word.isWordLike && /\p{L}/u.test(word.segment) && ++words === minimum) return true;
+  }
+  return false;
+}
+
+function separateNote(before: string, quoted: string, after: string, marked: boolean, attachedField = false) {
   if (newLine.test(before)) return true;
   const note = before.trim();
   const startsWithGap = /^\s/u.test(before);
   if ((!startsWithGap && !sentenceMark.test(note[0] ?? '')) || !/\p{L}/u.test(note)) return false;
   const endsWithGap = /\s$/u.test(before);
-  const beginsSentence = /^(?:[。！？]|[.!?]\s+)/u.test(note);
-  const afterQuote = after.trimStart()[0] ?? '';
-  const rightBoundary = sentenceMark.test(afterQuote) || wrappers.has(afterQuote);
-  const followingProse = /^\p{L}/u.test(shareProse(after));
+  const beginsSentence = /^(?:[。！？；]|[.!?;]\s+)/u.test(note);
+  const beginsList = listMark.test(note[0]!);
+  const localPhrase = attachedField && (beginsSentence || beginsList) && hasProseWords(note, 2);
+  const afterQuote = after.trimStart();
+  const rightBoundary = !attachedField && (sentenceMark.test(afterQuote[0] ?? '') || wrappers.has(afterQuote[0] ?? ''));
+  const followingProse = !attachedField && /^\p{L}/u.test(shareProse(after));
   const last = note.length - 1;
   const closesNote = openingFor.has(note[last]!) && scanWrappers(note).paired.has(last);
-  const spacedProse = startsWithGap && (!closesNote || rightBoundary);
+  const pairedAsides = closesNote && wrappers.has(afterQuote[0] ?? '') &&
+    Array.from(scanWrappers(afterQuote).paired.values()).includes(0);
+  // A short label between spaces can still be the value of an unfinished literal field.
+  const spacedProse = startsWithGap && endsWithGap && (!closesNote || rightBoundary) &&
+    (!marked || !attachedField || hasProseWords(note, 3));
   return /[:：]$/u.test(note) ||
-    (endsWithGap && (spacedProse || listMark.test(note[0]!) || beginsSentence || rightBoundary)) ||
-    (listMark.test(note[0]!) && rightBoundary && !continuesQuery(quoted, true)) ||
+    (endsWithGap && (spacedProse || rightBoundary || localPhrase || (!attachedField && (beginsList || beginsSentence)))) ||
+    (beginsList && rightBoundary && !continuesQuery(quoted, true)) ||
     (sentenceMark.test(note[0]!) && followingProse) ||
-    (beginsSentence && (!marked || rightBoundary)) || (closesNote && (!marked || rightBoundary)) ||
-    (!marked && terminalSentenceMark(note) !== null);
+    (beginsSentence && (localPhrase || (!attachedField && (!marked || rightBoundary)))) ||
+    (closesNote && (!marked || rightBoundary || pairedAsides)) || (!marked && !attachedField && terminalSentenceMark(note) !== null);
 }
 
 function quotedAddressClose(text: string, start: number, open: number, closers: string[], marked: boolean): number | null | undefined {
@@ -288,8 +303,7 @@ function quotedAddressClose(text: string, start: number, open: number, closers: 
   const adjacent = /^\S+/u.exec(resumed)?.[0] ?? '';
   const resumesField = continuesQuery(adjacent, true) && (adjacent.startsWith('%') || lastUriContinuation(adjacent) >= 0);
   const attachedField = /^\S/u.test(afterValueClose) && resumesField;
-  const noteTail = attachedField && /^\s/u.test(tail) ? '' : tail;
-  if (noteClose >= 0 || separateNote(beforeValueClose, resumed, noteTail, marked)) return close;
+  if (noteClose >= 0 || separateNote(beforeValueClose, resumed, tail, marked, attachedField)) return close;
   if (!resumed) return enclosingClose;
   const hasValue = /\S/u.test(beforeValueClose);
   const inline = /^\S/u.test(afterValueClose) && (!/^\s/u.test(beforeValueClose) || /^[^\p{L}\p{N}]/u.test(adjacent));
