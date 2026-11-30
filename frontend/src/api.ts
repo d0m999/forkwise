@@ -94,6 +94,9 @@ export const api = {
   searchState: (projectId: string) => request<SearchStateView>(`/projects/${encodeURIComponent(projectId)}/search-state`),
   search: (projectId: string, query: Omit<SearchQuery, "type" | "projectId">) =>
     request<SearchResult>(`/projects/${encodeURIComponent(projectId)}/search`, query),
+  videoCopyPose: (projectId: string, itemId: string, versionId: string) =>
+    request<import('../../backend/src/mapping/video-contracts').CanvasVideo['item']['pose']>(
+      `/projects/${encodeURIComponent(projectId)}/video-copy-pose/${encodeURIComponent(itemId)}/${encodeURIComponent(versionId)}`),
   asset: readMediaAsset,
   // 图片消费方只走这里：尺寸在读取边界判一次，调用方拿到的是有尺寸的原件视图。
   imageAsset: async (projectId: string, id: string): Promise<ImageAsset> => {

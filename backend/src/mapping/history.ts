@@ -463,7 +463,7 @@ function executableVideoAction(db: Database.Database, projectId: string, action:
     if (!terminal || 'video' in terminal) {
       const content = terminal ? terminal.video.content : basis.content;
       const project = (side: CanvasVideo | null) => side && { ...side, content, item: {
-        ...side.item, pose: side.content.aspect ? side.item.pose : fittedVideoPose(db, projectId, side.item, content.aspect),
+        ...side.item, pose: side.content.aspect ? side.item.pose : fittedVideoPose(db, projectId, side.item, content),
       } };
       const projected = { before: project(pair.before), after: project(pair.after) };
       if (pair === action.videoChange) next.videoChange = projected;

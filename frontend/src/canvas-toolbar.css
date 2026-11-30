@@ -279,8 +279,19 @@
 
 .canvas-video-picture:has(.canvas-video-cover) {
   display: block;
+  position: relative;
   padding: 0;
   background: #151515;
+}
+
+.canvas-video-placeholder .canvas-video-watch-hint {
+  position: absolute;
+  bottom: 5px;
+  left: 5px;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: #202124;
+  color: white;
 }
 
 .canvas-video-cover {

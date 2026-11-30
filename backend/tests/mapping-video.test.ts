@@ -126,6 +126,15 @@ it('v2 兼容双缺省旧包并拒绝损坏的视频集合、共享摆放身份�
     payload: { id: 'video', url: 'https://youtu.be/dQw4w9WgXcQ?t=42', pose: { x: 60, y: 70, width: 272, height: 172 } } }, human);
   const bytes = exported();
   expect(verifyPackage(bytes)).toEqual([]);
+  const invalidManual = change(bytes, map => {
+    map.videos[0].item.pose.manualSize = 'false';
+    map.stored.videos[0].json = JSON.stringify(map.videos[0]);
+  });
+  expect(verifyPackage(invalidManual)).toContainEqual(expect.objectContaining({ path: 'mapping.videos[0].item.pose.manualSize' }));
+  const source = mapping.read({ type: 'project', projectId }, human).videos![0]!;
+  expect(CanvasClipboardSchema.safeParse({ kind: 'forkwise-canvas-snapshot', version: 1, connectors: [],
+    objects: [{ sourceId: source.id, itemId: source.item.id, kind: 'video', stack: 0, content: source.content,
+      pose: { ...source.item.pose, manualSize: 'false' } }] }).success).toBe(false);
   for (const evidence of ['versions', 'history', 'videoChange', 'videoVersions']) {
     const missingCollections = change(bytes, map => {
       delete map.videos;
@@ -239,6 +248,8 @@ it('旧工作台备份可重开，新备份校验视频表以及当前内容和�
       const rejected = (path: string) => expect(() => checkWorkspaceRestore(source, corruptPath)).toThrow(
         expect.objectContaining({ code: 'BACKUP_DATABASE_INTEGRITY', message: expect.stringContaining(path) }),
       );
+      update.run(JSON.stringify({ ...video, item: { ...video.item, pose: { ...video.item.pose, manualSize: 'false' } } }), video.id);
+      rejected('mapping.videos[0].item.pose.manualSize');
       update.run(JSON.stringify({ ...video, versionId: 'missing-video-version' }), video.id);
       rejected('mapping.videos[0].versionId');
       update.run(JSON.stringify({ ...video, content: { ...video.content, originalUrl: video.content.originalUrl + '?t=15' } }), video.id);

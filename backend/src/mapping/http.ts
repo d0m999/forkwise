@@ -449,6 +449,8 @@ export function createWorkspaceApp(
       ),
     ),
   );
+  app.get('/api/mapping/projects/:id/video-copy-pose/:itemId/:versionId', c =>
+    c.json(mapping.videoClipboardPose(c.req.param('id'), c.req.param('itemId'), c.req.param('versionId'), c.get('principal'))));
   app.get('/api/mapping/projects/:id/versions/:domain/:objectId/:versionId', (c) =>
     c.json(
       mapping.read(

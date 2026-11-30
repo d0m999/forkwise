@@ -13,11 +13,40 @@ function metadataSite(content: CanvasVideo['content']) {
   return null;
 }
 
+// Parse each link and its parameters together so commas in URIs or quoted text
+// cannot transfer a relation or its anchor to a different resource (RFC 8288).
+function licensesImage(header: string, image: URL) {
+  const target = /\s*<([^>]*)>\s*/y;
+  const parameter = /;\s*([!#$%&'*+.^_\x60|~\w-]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([!#$%&'*+.^_\x60|~\w-]+)))?\s*/y;
+  let pos = 0, licensed = false;
+  while (pos < header.length) {
+    target.lastIndex = pos;
+    const link = target.exec(header);
+    if (!link) return false;
+    pos = target.lastIndex;
+    const params = new Map<string, string>();
+    while (header[pos] === ';') {
+      parameter.lastIndex = pos;
+      const pair = parameter.exec(header);
+      if (!pair) return false;
+      const key = pair[1]!.toLowerCase();
+      if (!params.has(key)) params.set(key, pair[2]?.replace(/\\(.)/g, '$1') ?? pair[3] ?? '');
+      pos = parameter.lastIndex;
+    }
+    const anchor = params.get('anchor');
+    if (URL.parse(link[1]!, image)?.href === CoverLicense &&
+        params.get('rel')?.toLowerCase().split(/\s+/).includes('license') &&
+        (anchor === undefined || URL.parse(anchor, image)?.href === image.href)) licensed = true;
+    if (pos < header.length && header[pos++] !== ',') return false;
+  }
+  return licensed;
+}
+
 export async function fetchVideoMetadata(content: CanvasVideo['content'], field: MetadataField, signal: AbortSignal,
-  transport: BilibiliTransport = publicRequest): Promise<{ result: MetadataResult; preview?: MetadataResult['cover'] }> {
+  transport: BilibiliTransport = publicRequest): Promise<{ result: MetadataResult; preview?: MetadataResult['cover']; unsupported?: true }> {
   const site = metadataSite(content), id = content.contentId;
   const result: MetadataResult = {};
-  if (!site || !id) return { result };
+  if (!site || !id) return { result, unsupported: true };
   const wantsTitle = !content.title && (field === 'missing' || field === 'title');
   const wantsCover = !content.coverAssetId && (field === 'missing' || field === 'cover');
   const wantsAspect = !content.aspect && (field === 'missing' || field === 'aspect');
@@ -75,7 +104,7 @@ export async function fetchVideoMetadata(content: CanvasVideo['content'], field:
       const cover = { mime, base64: bytes.toString('base64') };
       // The license must apply to this exact image, never to the page or the video.
       const licenseLink = image.headers.get('link')?.trim() ?? '';
-      const licensed = /^<([^>]+)>\s*;\s*rel=(?:"license"|license)$/iu.exec(licenseLink)?.[1] === CoverLicense;
+      const licensed = licensesImage(licenseLink, url);
       if (licensed && !/(?:^|,)\s*no-store\b/i.test(image.headers.get('cache-control') ?? '')) result.cover = cover;
       return { result, preview: cover };
     } finally { image.close(); }

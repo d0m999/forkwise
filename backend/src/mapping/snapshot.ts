@@ -80,9 +80,13 @@ function remapBlocks(blocks: Block[]): Block[] {
     return next;
   });
 }
-function requireAssets(db: Database.Database, projectId: string, assetIds: string[]) {
-  for (const id of new Set(assetIds)) readAsset(db, projectId, id);
+function snapshotAssetIds(objects: Paste['payload']['objects']) {
+  return [...new Set([
+    ...objects.flatMap(value => value.kind === 'image' ? [value.content.assetId] : value.kind === 'video' && value.content.coverAssetId ? [value.content.coverAssetId] : []),
+    ...objects.flatMap(value => value.kind === 'card' ? [...imageAssetIds(value.blocks as Block[]), ...(value.attachments?.map(item => item.assetId) ?? [])] : []),
+  ])];
 }
+
 function requireTags(db: Database.Database, projectId: string, cards: string[][]) {
   requireThat(cards.every(ids => new Set(ids).size === ids.length), 'INVALID_TAGS', '标签关联不能重复', 400);
   const tagIds = [...new Set(cards.flat())];
@@ -175,14 +179,11 @@ function adoptLibrary(db: Database.Database, projectId: string, payload: Paste['
     tagChanges.push({ before: null, after: created });
   }
   const assetMap = new Map<string, string>();
-  const referencedAssetIds = [...new Set([
-    ...payload.objects.flatMap(value => value.kind === 'image' ? [value.content.assetId] : value.kind === 'video' && value.content.coverAssetId ? [value.content.coverAssetId] : []),
-    ...payload.objects.flatMap(value => value.kind === 'card' ? [...imageAssetIds(value.blocks as Block[]), ...(value.attachments?.map(item => item.assetId) ?? [])] : []),
-  ])];
+  const referencedAssetIds = snapshotAssetIds(payload.objects);
   for (const id of referencedAssetIds) {
     const row = db.prepare('SELECT value FROM mapping_assets WHERE project_id=? AND id=?').get(projectId, id) as { value: string } | undefined;
     const entry = library.assets.find(asset => asset.id === id);
-    // 没有冻结内容可比对：目标已有就沿用，否则保留原引用，由 requireAssets 明确报告缺失。
+    // 没有冻结内容可比对：目标已有就沿用，否则保留原引用，由 readAsset 明确报告缺失。
     if (!entry) {
       if (row) assetMap.set(id, id);
       continue;
@@ -238,10 +239,7 @@ export function pasteCanvas(db: Database.Database, command: Paste): SnapshotWrit
   for (const id of copyIds) claim(db, id);
   const tagIds = payload.objects.flatMap(value => value.kind === 'card' && value.tagIds ? [value.tagIds] : []);
   requireTags(db, projectId, tagIds);
-  requireAssets(db, projectId, [
-    ...payload.objects.flatMap(value => value.kind === 'image' ? [value.content.assetId] : value.kind === 'video' && value.content.coverAssetId ? [value.content.coverAssetId] : []),
-    ...payload.objects.flatMap(value => value.kind === 'card' ? [...imageAssetIds(value.blocks as Block[]), ...(value.attachments?.map(item => item.assetId) ?? [])] : []),
-  ]);
+  for (const id of snapshotAssetIds(payload.objects)) readAsset(db, projectId, id);
   for (const value of payload.objects) if (value.kind === 'card')
     requireThat(bodyText({ blocks: value.blocks as Block[] }).length <= 200000, 'INVALID_COMMAND', '正文文字不能超过200000', 400);
   const ranked = payload.objects.filter(v => v.kind !== 'group' && v.kind !== 'frame').map((value, index) => ({ value, index }))

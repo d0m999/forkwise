@@ -382,6 +382,7 @@ export interface Change extends Receipt {
   connectorChanges?: ConnectorChange[];
   imageChanges?: ImageChange[];
   imageChange?: ImageChange;
+  metadataStartPose?: string;
   videoChange?: VideoChange;
   videoChanges?: VideoChange[];
   strokeChange?: StrokeChange;

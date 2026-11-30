@@ -45,17 +45,29 @@ it.each(['move', 'resize'] as const)('等待期间 %s 后按最新中心和手�
   expect(after.content).toMatchObject({ title: '两段视频', aspect: { width: 360, height: 640 }, coverAssetId: null, part: 2, startSeconds: 75 });
   expect(after.item.pose.x + after.item.pose.width / 2).toBe(placed.x + placed.width / 2);
   expect(after.item.pose.y + after.item.pose.height / 2).toBe(placed.y + placed.height / 2);
-  if (action === 'move') expect(after.item.pose.height).toBe(514);
-  else expect(after.item.pose).toEqual(placed);
+  expect(after.item.pose).toEqual(placed);
   expect(mapping.read({ type: 'history', projectId: 'p' }, human).undo.map(a => a.label)).toEqual(['video.create', action === 'resize' ? 'video.resize' : 'canvas.move']);
   travel('undo');
-  expect(video().item.pose).toEqual({ ...pose, height: 514, y: -147 });
+  expect(video().item.pose).toEqual(action === 'move' ? pose : { ...pose, height: 514, y: -147 });
   travel('undo');
   expect(state().videos).toEqual([]);
   travel('redo');
   expect(video().content).toEqual(after.content);
   travel('redo');
   expect(video().item.pose).toEqual(after.item.pose);
+});
+
+it('旧包中的非支持站点在手动请求后也保持原内容和版本', async () => {
+  let calls = 0;
+  const { mapping, human } = compactFixture({ metadataTransport: async () => { calls++; return reply({}); } });
+  const content = { ...readDirectVideoLink(url)!.content, site: '抖音', contentId: '12345', originalUrl: 'https://www.douyin.com/video/12345' };
+  mapping.execute({ type: 'canvas.paste', expected: null, commandId: 'paste', projectId: 'p', payload: {
+    translation: { x: 0, y: 0 }, connectors: [], objects: [{ copyId: 'v', stack: 0, kind: 'video', content, pose }] } }, human);
+  const read = () => mapping.read({ type: 'project', projectId: 'p' }, human);
+  const before = read();
+  expect(await mapping.resolveVideoMetadata(command(before.videos![0]!.versionId), human, signal)).toEqual({});
+  expect(read()).toEqual(before);
+  expect(calls).toBe(0);
 });
 
 it.each(['retry', 'delete-undo'] as const)('排队中的旧结果在 %s 后送达仍丢弃', async scenario => {
@@ -113,6 +125,26 @@ it('跨项目粘贴保存的封面会重映射；撤销后备份能以冻结字�
   run('dest', 'history.redo', state().project.revision, {});
   expect(state().videos![0]!.content).toEqual(copy.content);
   expect(get('dest', key)).toMatchObject({ base64: asset.base64 });
+});
+
+it.each([
+  ['多个 Link 和关系', '<author>; rel=author, <' + CoverLicense + '>; type="text/html"; rel="alternate license"', '', true],
+  ['引号逗号和转义', '<x>; title="x,\\"y"; rel=author, <' + CoverLicense + '>; rel=License; anchor="abcd.png"', '', true],
+  ['其他上下文', '<' + CoverLicense + '>; rel=license; anchor="/author"', '', false],
+  ['其他目标', '<x>; rel=license, <' + CoverLicense + '>; rel=alternate', '', false],
+  ['描述文字', '<x>; title="see, <' + CoverLicense + '>; rel=license"', '', false],
+  ['禁止存储', '<' + CoverLicense + '>; rel=license', 'public, no-store', false],
+] as const)('%s 的许可按图片上下文决定是否保存', async (_scenario, link, cache, saved) => {
+  const picture = 'https://i0.hdslb.com/bfs/archive/abcd.png';
+  const { preview, result } = await fetchVideoMetadata(readDirectVideoLink(url)!.content, 'cover', signal, async target => {
+    if (target.href !== picture) return reply({ code: 0, data: { bvid: id, state: 0, pic: picture, pages: [{ page: 2 }] } });
+    const image = reply('bytes', 'image/png');
+    image.headers.set('link', link);
+    image.headers.set('cache-control', cache);
+    return image;
+  });
+  expect(preview).toBeDefined();
+  expect(result.cover).toEqual(saved ? preview : undefined);
 });
 
 it('两站限制页不取得默认标题或封面，YouTube 不以播放器或缩略图比例代替正片', async () => {

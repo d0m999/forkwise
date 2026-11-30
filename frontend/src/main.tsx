@@ -3044,6 +3044,11 @@ function Workspace() {
     if (!captured) return;
     let document = captured.document;
     try {
+      document.objects = await Promise.all(document.objects.map(async object => {
+        if (object.kind !== 'video' || object.pose.manualSize) return object;
+        const source = current.videos!.find(video => video.item.id === object.itemId)!;
+        return { ...object, pose: await api.videoCopyPose(current.project.id, object.itemId, source.item.versionId) };
+      }));
       const assets = await Promise.all(clipboardAssetIds(document).map(id => api.asset(current.project.id, id)));
       const library = clipboardLibrary(current, document, assets);
       if (library) document = { ...document, library };

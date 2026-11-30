@@ -8,7 +8,7 @@ import { VerificationBinding, VerificationOrigin } from './verification-contract
 import { invalidVerificationReferences, verificationReferences, type VerificationReference } from './verification-evidence.js';
 import { matchesVerificationBinding, verificationBindingVersion } from './versions.js';
 import { SECRET_KEYS } from './secret-keys.js';
-import { isVideoCoverAsset, VideoContentImportCheck } from './video-contracts.js';
+import { isVideoCoverAsset, VideoSnapshotPose, VideoContentImportCheck } from './video-contracts.js';
 import { ShapeContentImportCheck } from './shape-contracts.js';
 import { StrokeContentImportCheck } from './stroke-contracts.js';
 import { TextContentImportCheck } from './text-contracts.js';
@@ -176,6 +176,8 @@ export function verifyVideoRecord(value: unknown, path: string, failures: Packag
     fail(failures, 'RECORD_FIELD', `${path}.item.createdOrder`, 'positive safe integer', order);
   requireContent(failures, `${path}.content`, value.content, VideoContentImportCheck);
   requireItem(failures, `${path}.item`, value.item);
+  if (isRecord(value.item) && isRecord(value.item.pose) && !VideoSnapshotPose.shape.manualSize.safeParse(value.item.pose.manualSize).success)
+    fail(failures, 'RECORD_FIELD', `${path}.item.pose.manualSize`, 'true or absent', value.item.pose.manualSize);
   if (references.hasIdentity && typeof value.id === 'string' && !references.hasIdentity(value.id))
     fail(failures, 'REFERENCE', `${path}.id`, 'video identity in project', 'missing');
 

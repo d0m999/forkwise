@@ -118,9 +118,9 @@ export function recognizeVideo(db: Database.Database, command: VideoRecognition,
   return { before, after };
 }
 
-export function fittedVideoPose(db: Database.Database, projectId: string, item: CanvasVideo['item'], aspect: CanvasVideo['content']['aspect']) {
+export function videoCopyPose(db: Database.Database, projectId: string, item: Pick<CanvasVideo['item'], 'id' | 'pose'>) {
   const { pose } = item;
-  if (!aspect || pose.manualSize) return pose;
+  if (pose.manualSize) return pose;
   // Before the manual-size flag, resize actions already recorded both frames.
   // Package import retains these changes in the archive with the same CanvasItem ID.
   const legacyResize = db.prepare(`WITH changes(receipt) AS (
@@ -134,7 +134,13 @@ export function fittedVideoPose(db: Database.Database, projectId: string, item: 
       AND json_extract(pair.value,'$.after.item.pose.width')=? AND json_extract(pair.value,'$.after.item.pose.height')=?
       AND (json_extract(pair.value,'$.before.item.pose.width')!=? OR json_extract(pair.value,'$.before.item.pose.height')!=?)
     LIMIT 1`).get(projectId, projectId, item.id, pose.width, pose.height, pose.width, pose.height);
-  if (legacyResize) return pose;
+  return legacyResize ? { ...pose, manualSize: true as const } : pose;
+}
+
+export function fittedVideoPose(db: Database.Database, projectId: string, item: CanvasVideo['item'], content: CanvasVideo['content']) {
+  const { pose } = item;
+  const { aspect, preserveFrame } = content;
+  if (!aspect || preserveFrame || videoCopyPose(db, projectId, item).manualSize) return pose;
   const height = pose.width * aspect.height / aspect.width + VIDEO_TITLE_HEIGHT;
   return { ...pose, y: pose.y + (pose.height - height) / 2, height };
 }
@@ -143,9 +149,12 @@ export function completeVideoMetadata(db: Database.Database, command: VideoMetad
   const { projectId } = command;
   const before = findVideo(db, projectId, command.payload.id);
   if (!before || before.versionId !== command.expected) return null;
-  const content = { ...before.content };
+  const content = { ...before.content, metadataAttempted: true as const };
   if (result.title && !content.title) content.title = result.title;
-  if (result.aspect && !content.aspect) content.aspect = result.aspect;
+  if (result.aspect && !content.aspect) {
+    content.aspect = result.aspect;
+    if (result.movedFromPose) content.preserveFrame = true;
+  }
   if (result.cover && !content.coverAssetId) {
     const id = randomUUID();
     try {
@@ -159,8 +168,7 @@ export function completeVideoMetadata(db: Database.Database, command: VideoMetad
     }
   }
   if (JSON.stringify(content) === JSON.stringify(before.content)) return null;
-  content.metadataAttempted = true;
-  const pose = !before.content.aspect && content.aspect ? fittedVideoPose(db, projectId, before.item, content.aspect) : before.item.pose;
+  const pose = !before.content.aspect && content.aspect ? fittedVideoPose(db, projectId, before.item, content) : before.item.pose;
   const item = pose.height === before.item.pose.height ? before.item : { ...before.item, pose, versionId: randomUUID() };
   const after = { ...before, versionId: randomUUID(), content, item };
   db.prepare('UPDATE mapping_videos SET value=? WHERE id=? AND project_id=?').run(JSON.stringify(after), after.id, projectId);
@@ -173,7 +181,17 @@ export function completeVideoMetadata(db: Database.Database, command: VideoMetad
 export function resizeVideo(db: Database.Database, { projectId, expected, payload }: VideoResize) {
   const before = findVideo(db, projectId, payload.id);
   requireThat(before, 'NOT_FOUND', '视频不存在于当前项目', 404);
-  requireThat(before.item.versionId === expected, 'VERSION_CONFLICT', '视频布局已更新，请重新读取', 409);
+  // A single automatic aspect fit can land between pointer-down and pointer-up.
+  // Any intervening user pose has a different before/after pair and keeps its conflict.
+  if (before.item.versionId !== expected) {
+    const fitted = db.prepare(`SELECT 1 FROM mapping_changes c JOIN mapping_receipts r
+      ON r.project_id=c.project_id AND r.command_id=json_extract(c.receipt,'$.commandId')
+      WHERE c.project_id=? AND json_extract(r.request,'$.type')='video.metadata'
+        AND json_extract(c.receipt,'$.videoChange.before.id')=?
+        AND json_extract(c.receipt,'$.videoChange.before.item.versionId')=?
+        AND json_extract(c.receipt,'$.videoChange.after.item.versionId')=? LIMIT 1`).get(projectId, before.id, expected, before.item.versionId);
+    requireThat(fitted, 'VERSION_CONFLICT', '视频布局已更新，请重新读取', 409);
+  }
   const { x, y, width, height } = before.item.pose;
   const pose = payload.pose;
   if (x === pose.x && y === pose.y && width === pose.width && height === pose.height) return null;

@@ -193,13 +193,19 @@ export function CanvasVideoNode({ data, selected }: NodeProps<Node<VideoData>>) 
         <span className="canvas-video-url" title={originalUrl}>{title ?? originalUrl}</span>
       </span>
       <span className="canvas-video-picture nodrag">
-        {showPicture ? <img className="canvas-video-cover" src={picture} alt={title ? title + '的封面' : '视频封面'} onError={() => setBroken(picture)} title={stored ? '已保存封面' : '仅本次预览，离线和导出使用占位'} /> : <>\n        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-          <rect x="3" y="5" width="18" height="14" rx="3" />
-          <path d="m10 9 5 3-5 3Z" />
-        </svg>
-        <small aria-live="polite">{shortLink?.state === 'pending' ? (requestStatus === 'failed' ? '识别未完成，请重新识别'
-          : requestStatus !== 'running' ? '待识别链接，可手动识别' : explained ? '正在识别链接，确认后请再次双击观看' : '正在识别链接')
-          : fallback ? reasonText[fallback.reason] : shortLink?.state === 'confirmed' ? '已确认视频，双击打开观看' : title || data.exporting ? '暂无已保存封面' : '标题和封面暂未获取'}</small></>}
+        {showPicture ? <>
+          <img className="canvas-video-cover" src={picture} alt={title ? title + '的封面' : '视频封面'}
+            onError={() => setBroken(picture)} title={stored ? '已保存封面' : '仅本次预览，离线和导出使用占位'} />
+          {shortLink?.state === 'confirmed' && !data.exporting && <small className="canvas-video-watch-hint">已确认视频，双击打开观看</small>}
+        </> : <>
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="3" />
+            <path d="m10 9 5 3-5 3Z" />
+          </svg>
+          <small aria-live="polite">{data.exporting ? '暂无已保存封面' : shortLink?.state === 'pending' ? (requestStatus === 'failed' ? '识别未完成，请重新识别'
+            : requestStatus !== 'running' ? '待识别链接，可手动识别' : explained ? '正在识别链接，确认后请再次双击观看' : '正在识别链接')
+            : fallback ? reasonText[fallback.reason] : shortLink?.state === 'confirmed' ? '已确认视频，双击打开观看' : title ? '暂无已保存封面' : '标题和封面暂未获取'}</small>
+        </>}
       </span>
     </button>
     {fallback && <a className="canvas-short-original nodrag nopan" href={originalUrl} target="_blank" rel="noopener noreferrer"

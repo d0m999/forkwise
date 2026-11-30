@@ -5,7 +5,7 @@ import { CANVAS_CLIPBOARD_TYPE } from '../src/canvas-snapshot';
 import { createTestProject } from './project-fixture';
 import { expect, place, test } from './writing-board-fixture';
 
-test.use({ metadataTransport: 'unavailable' });
+test.use({ metadataTransport: 'offline' });
 
 const youtube = 'https://youtu.be/M7lc1UVf-VE?t=75';
 const youtubeShare = youtube + '&si=QqipewDsWGYCPwku';

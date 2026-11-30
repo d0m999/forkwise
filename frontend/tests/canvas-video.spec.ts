@@ -12,7 +12,7 @@ import { CANVAS_CLIPBOARD_TYPE } from '../src/canvas-snapshot';
 import { createTestProject, projectFixtureHome } from './project-fixture';
 import { test, expect } from './writing-board-fixture';
 
-test.use({ metadataTransport: 'unavailable' });
+test.use({ metadataTransport: 'offline' });
 
 test.describe('逐项补齐', () => {
   test.use({ metadataTransport: true });
@@ -47,6 +47,104 @@ test.describe('逐项补齐', () => {
     expect(final.project.id).toBe(source);
     expect(final.videos![0]).toMatchObject({ id: first.id, item: manual.item, content: { title: '竖屏分 P', aspect: { width: 360, height: 640 } } });
   });
+  for (const gesture of ['移动', '角点拖拽'] as const) test(`仅${gesture}时收到正片比例，保留用户外框`, async ({ page, workspace }) => {
+    await addVideo(page, 'https://www.bilibili.com/video/BV1xx411c7mE/?p=2');
+    const home = projectFixtureHome(workspace.directory);
+    await expect.poll(() => existsSync(join(home, 'metadata-start-1'))).toBe(true);
+    const read = async () => (await workspace.state()).videos![0]!;
+    const first = await read();
+    const node = page.locator('.react-flow__node-canvasVideo');
+    const title = node.locator('.canvas-video-title');
+    await title.click();
+    const target = gesture === '移动' ? title : node.getByRole('button', { name: '调整视频尺寸：右下' });
+    const box = (await target.boundingBox())!, x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 40, y + 20, { steps: 8 });
+    if (gesture === '移动') {
+      await page.mouse.up();
+      await expect.poll(async () => (await read()).item.pose.x).toBe(first.item.pose.x + 40);
+    }
+    const placed = await read();
+    writeFileSync(join(home, 'metadata-release-1'), '');
+    await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
+    if (gesture === '移动') expect((await read()).item).toEqual(placed.item);
+    else {
+      expect((await read()).item.pose.height).toBeGreaterThan(first.item.pose.height * 2);
+      await page.mouse.up();
+      await expect.poll(async () => (await read()).item.pose.manualSize).toBe(true);
+      const { width, height, x, y } = (await read()).item.pose;
+      expect(width).toBeGreaterThan(first.item.pose.width);
+      expect(width / (height - 34)).toBeCloseTo(first.item.pose.width / (first.item.pose.height - 34), 8);
+      expect({ x, y }).toEqual({ x: first.item.pose.x, y: first.item.pose.y });
+    }
+  });
+
+  test('受限结果落库后切回或同库重启只会在手动重试时再次读取', async ({ page, workspace }) => {
+    const home = projectFixtureHome(workspace.directory);
+    const countPath = join(home, 'restricted-attempts');
+    await createTestProject(page, '项目 B');
+    await page.getByRole('tab', { name: '未命名研究', exact: true }).click();
+    await addVideo(page, 'https://www.bilibili.com/video/BV1xx411c7mF/');
+    const read = async () => (await workspace.state()).videos![0]!;
+    await expect.poll(async () => (await read()).content.metadataAttempted).toBe(true);
+    const unavailable = await read();
+    expect(unavailable.content).toMatchObject({ title: null, coverAssetId: null });
+    await page.getByRole('tab', { name: '项目 B', exact: true }).click();
+    await page.getByRole('tab', { name: '未命名研究', exact: true }).click();
+    await expect(page.locator('.canvas-video-title')).toBeVisible();
+    await workspace.restart(); await workspace.open(page);
+    await expect(page.locator('.canvas-video-title')).toBeVisible();
+    expect(await read()).toEqual(unavailable);
+    expect(readFileSync(countPath, 'utf8')).toBe('1');
+    await page.locator('.canvas-video-title').click();
+    await button(page, '重试标题').click();
+    await expect.poll(async () => (await read()).content.title).toBe('竖屏分 P');
+    expect(readFileSync(countPath, 'utf8')).toBe('2');
+  });
+
+  test('旧包无标志的手调视频，经画布副本和剪贴板复制后独立补齐比例', async ({ page, workspace }, info) => {
+    const offline = '**/api/mapping/video/metadata';
+    await page.route(offline, route => route.abort('internetdisconnected'));
+    await seedConnectorCard(page, workspace, 'neighbor', 80, 180);
+    const sourceId = (await workspace.state()).project.id;
+    const link = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2';
+    const pose = { x: 550, y: 260, width: 272, height: 172 };
+    await workspace.execute(page, { type: 'video.create', projectId: sourceId, commandId: 'create', expected: null, payload: { id: 'legacy', url: link, pose } });
+    const first = (await workspace.state()).videos![0]!;
+    await workspace.execute(page, { type: 'video.resize', projectId: sourceId, commandId: 'resize', expected: first.item.versionId,
+      payload: { id: first.id, pose: { ...pose, width: 300, height: 210 } } });
+    const { projectId } = await importExtendedVideoPackage(page, workspace.origin, sourceId, '旧版手调视频', info.outputPath('old-size.zip'), { beforeManualFlag: true });
+    const read = async () => (await (await page.request.get(workspace.origin + '/api/mapping/projects/' + projectId)).json() as ProjectState).videos!;
+    const [original] = await read();
+    expect(original!.item.pose.manualSize).toBeUndefined();
+    const node = (itemId: string) => page.locator(`.react-flow__node[data-id="${itemId}"] .canvas-video-title`);
+    await isolateClipboard(page, info.project.use.headless === false);
+    await node(original!.item.id).click();
+    const menu = async (label: string) => {
+      await button(page, '复制').click();
+      await page.getByRole('menuitem', { name: label, exact: true }).click();
+    };
+    await menu('复制到剪贴板');
+    await expect.poll(() => readCanvasClipboard(page)).toMatchObject({ objects: [{ pose: { manualSize: true, ...videoPoseExtension } }] });
+    await menu('复制副本');
+    await expect.poll(async () => (await read()).length).toBe(2);
+    await page.mouse.move(950, 550);
+    await menu('粘贴');
+    await expect.poll(async () => (await read()).length).toBe(3);
+    const copies = (await read()).filter(v => v.id !== original!.id);
+    await page.unroute(offline);
+    for (const copy of copies) {
+      expect(copy.item.pose).toMatchObject({ width: 300, height: 210, manualSize: true, ...videoPoseExtension });
+      // Copies overlap by design. Select each via its own title's visible edge.
+      await node(copy.item.id).click({ position: { x: 4, y: 5 } });
+      await button(page, '重试比例').click();
+      await expect.poll(async () => (await read()).find(v => v.id === copy.id)?.content.aspect).toEqual({ width: 360, height: 640 });
+      expect((await read()).find(v => v.id === copy.id)?.item).toEqual(copy.item);
+    }
+    expect((await read()).find(v => v.id === original!.id)).toEqual(original);
+  });
+
   test('标题先到、封面重试成功，静态图、同库重启和隔离项目包保留同一原件', async ({ page, workspace, browser }, info) => {
     const original = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=75';
     const sourceId = (await workspace.state()).project.id;
@@ -54,7 +152,9 @@ test.describe('逐项补齐', () => {
     const node = page.locator('.react-flow__node-canvasVideo');
     await expect(node.getByText('竖屏分 P')).toBeVisible();
     await expect(node.getByText('暂无已保存封面')).toBeVisible();
+    expect(await node.textContent()).not.toContain('\\n');
     const first = (await workspace.state()).videos![0]!;
+    expect(first.item.pose.width / (first.item.pose.height - 34)).toBeCloseTo(360 / 640, 8);
     expect(first.content).toMatchObject({ title: '竖屏分 P', coverAssetId: null, part: 2, startSeconds: 75, aspect: { width: 360, height: 640 } });
     async function pinkPixels() {
       await button(page, '导出').click();
@@ -111,9 +211,9 @@ test.describe('逐项补齐', () => {
 
 test.describe('两站公开元数据实测', () => {
   test.use({ metadataTransport: false });
-  test('正式工作台从两站公开直链读取本机可达的逐项元数据', async ({ page, workspace }, info) => {
-    test.skip(process.env.FORKWISE_LIVE_VIDEO_METADATA !== '1', '逐站实测须显式启用公开网络');
-    for (const sample of ['https://youtu.be/M7lc1UVf-VE?t=75', 'https://www.bilibili.com/video/BV1B7411m7LV/?t=45']) {
+  for (const [site, sample] of [['YouTube', 'https://youtu.be/M7lc1UVf-VE?t=75'], ['哔哩哔哩', 'https://www.bilibili.com/video/BV1B7411m7LV/?t=45']] as const)
+    test(`正式工作台从 ${site} 公开样本读取标题和可解码的封面`, async ({ page, workspace }, info) => {
+      test.skip(process.env.FORKWISE_LIVE_VIDEO_METADATA !== '1', '逐站实测须显式启用公开网络');
       const wait = page.waitForResponse(response => response.url().endsWith('/api/mapping/video/metadata'));
       await addVideo(page, sample);
       const response = await wait;
@@ -126,8 +226,12 @@ test.describe('两站公开元数据实测', () => {
         aspect: video.content.aspect ?? null, previewDisplayed: !!preview, savedCover: !!video.content.coverAssetId };
       console.log('公开元数据实测', JSON.stringify(reading));
       await info.attach(video.content.site + '公开元数据', { body: JSON.stringify(reading), contentType: 'application/json' });
-    }
-  });
+      test.skip(!reading.title && !preview && !reading.savedCover && !reading.aspect, '本机网络未验证该站样本');
+      expect(reading.title?.trim()).toBeTruthy();
+      expect(!!preview || reading.savedCover).toBe(true);
+      if (site === '哔哩哔哩') expect(reading.aspect).toEqual({ width: 1920, height: 1080 });
+      else expect(reading.aspect).toBeNull();
+    });
 });
 
 const url = "https://www.bilibili.com/video/BV1xx411c7mD/?p=2&start_progress=75000&share_source=copy_web&q=O'Reilly(tag)&filter[]=unpaired)&label=%3C预告👩‍💻%3E#sources/https://example.com/feed%23clip!";
@@ -676,6 +780,7 @@ test('合法项目包的扩展跨视频剪贴板和缩放，并可正常组合�
   const videoCopy = pasted.videos!.find(value => value.id !== video.id)!;
   const cardCopy = pasted.cards.find(value => !state.cards.some(original => original.id === value.id))!;
   expect(videoCopy).toMatchObject({ content: video.content, item: { pose: videoPoseExtension } });
+  expect(videoCopy.item.pose.manualSize).toBeUndefined();
   expect(pasted.connectors!.find(value => value.id !== line.id)).toMatchObject({
     start: { ...line.start, itemId: videoCopy.item.id }, end: { ...line.end, itemId: cardCopy.item.id },
   });
@@ -822,7 +927,7 @@ for (const [type, name, rotation] of [['video.resize', '视频缩放', '90deg'],
       ...(type === 'canvas.move' ? [expect.objectContaining({ kind: 'card', itemId: card.item.id, pose: initial.cards[0]!.item.pose })] : []),
     ]) } }]);
     const saved = await read();
-    expect(saved.videos![0]!.item.pose).toEqual({ ...winner, ...extension });
+    expect(saved.videos![0]!.item.pose).toEqual({ ...winner, ...extension, manualSize: true });
     expect(saved.cards).toEqual(initial.cards);
     await page.reload();
     const recovery = button(page, type === 'video.resize' ? '恢复视频缩放' : '恢复混合移动草稿');

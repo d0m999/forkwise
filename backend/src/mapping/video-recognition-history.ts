@@ -44,16 +44,21 @@ export function recognitionResult(db: Database.Database, projectId: string, orig
   if (command.type === 'video.metadata') {
     if (!after || change.after !== null || after.id !== before.id || !after.content.metadataAttempted) return;
     verifyVideoRecord(after, 'after', failures, { readVersion });
-    const { title, coverAssetId, coverLicense, aspect, metadataAttempted, ...identity } = after.content;
+    const { title, coverAssetId, coverLicense, aspect, preserveFrame, metadataAttempted, ...identity } = after.content;
     const was = before.content;
-    const { title: oldTitle, coverAssetId: oldCover, coverLicense: oldLicense, aspect: oldAspect, metadataAttempted: attempted, ...oldIdentity } = was;
+    const { title: oldTitle, coverAssetId: oldCover, coverLicense: oldLicense, aspect: oldAspect, preserveFrame: earlierMove, metadataAttempted: attempted, ...oldIdentity } = was;
     const field = command.payload.field;
     const canFill = (name: string) => field === 'missing' || field === name;
     if (failures.length || !isDeepStrictEqual(identity, oldIdentity) ||
         (oldTitle || !canFill('title')) && title !== oldTitle ||
         (oldCover || !canFill('cover')) && (oldCover !== coverAssetId || oldLicense !== coverLicense) ||
-        (oldAspect || !canFill('aspect')) && !isDeepStrictEqual(oldAspect, aspect)) return;
-    const pose = !oldAspect && aspect ? fittedVideoPose(db, projectId, before.item, aspect) : before.item.pose;
+        (oldAspect || !canFill('aspect')) && (!isDeepStrictEqual(oldAspect, aspect) || earlierMove !== preserveFrame)) return;
+    if (!oldAspect && preserveFrame) {
+      if (!change.metadataStartPose) return;
+      const start = readVersion('pose', before.item.id, change.metadataStartPose)?.pose;
+      if (!start || start.x === before.item.pose.x && start.y === before.item.pose.y) return;
+    }
+    const pose = !oldAspect && aspect ? fittedVideoPose(db, projectId, before.item, after.content) : before.item.pose;
     const poseChanged = !isDeepStrictEqual(pose, before.item.pose);
     const ids = [before.id, ...(poseChanged ? [before.item.id] : []), ...(!oldCover && coverAssetId ? [coverAssetId] : [])];
     if (!isDeepStrictEqual(after.item, { ...before.item, pose, versionId: after.item.versionId }) ||

@@ -27,7 +27,7 @@ import { createStroke, deleteStroke } from './stroke.js';
 import { resolveBilibiliShortLink, type BilibiliTransport } from './bilibili-short-link.js';
 import { fetchVideoMetadata } from './video-metadata.js';
 import { VideoMetadataCommand, VideoResolveCommand, type MetadataResult, type ShortLinkResult } from './video-contracts.js';
-import { completeVideoMetadata, createVideo, resizeVideo, findVideo, recognizeVideo } from './video.js';
+import { completeVideoMetadata, createVideo, resizeVideo, findVideo, recognizeVideo, videoCopyPose } from './video.js';
 import type { VideoVersion } from './video-contracts.js';
 import { createShape, deleteShape, editShape, moveShape, readShapes, transformShape } from './shape.js';
 import type { ShapeVersion } from './shape-contracts.js';
@@ -323,6 +323,11 @@ export class Mapping {
     })();
   }
 
+  videoClipboardPose(projectId: string, itemId: string, versionId: string, actor: Principal) {
+    const item = this.read({ type: 'version', domain: 'pose', projectId, id: itemId, versionId }, actor);
+    return videoCopyPose(this.db, projectId, item);
+  }
+
   fullPackage(projectId: string, actor: Principal, exportedAt: string, research?: unknown): Buffer {
     return this.db.transaction(() => {
       this.access.validate(actor);
@@ -415,7 +420,11 @@ export class Mapping {
     try {
       const metadata = await fetchVideoMetadata(video.content, command.payload.field, lifetime, this.options.metadataTransport);
       lifetime.throwIfAborted();
-      if (findVideo(this.db, command.projectId, video.id)?.versionId !== command.expected) return {};
+      if (metadata.unsupported) return {};
+      const live = findVideo(this.db, command.projectId, video.id);
+      if (!live || live.versionId !== command.expected) return {};
+      if (metadata.result.aspect && (live.item.pose.x !== video.item.pose.x || live.item.pose.y !== video.item.pose.y))
+        metadata.result.movedFromPose = video.item.versionId;
       this.execute(command, actor, undefined, undefined, metadata.result);
       const current = findVideo(this.db, command.projectId, video.id)!;
       return { versionId: current.versionId, ...(!current.content.coverAssetId && metadata.preview ? { preview: metadata.preview } : {}) };
@@ -1387,6 +1396,7 @@ export class Mapping {
           ...(connectorChanges ? { connectorChanges } : {}),
           ...(imageChange ? { imageChange } : {}),
           ...(videoChange ? { videoChange } : {}),
+          ...(metadata?.movedFromPose ? { metadataStartPose: metadata.movedFromPose } : {}),
           ...(videoChanges?.length ? { videoChanges } : {}),
           ...(imageChanges ? { imageChanges } : {}),
           ...(tagChange ? { tagChange } : {}),

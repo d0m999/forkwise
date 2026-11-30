@@ -7,11 +7,12 @@ export const videoExtension = { title: false, body: false, vendorExtension: { ne
 export const videoPoseExtension = { vendorLayout: { nested: [2, '位置'] } };
 
 export interface VideoPackageExtensions {
+  beforeManualFlag?: boolean;
   cardPose?: Record<string, unknown>;
   videoPose?: Record<string, unknown>;
 }
 
-export function extendVideoPackage(bytes: Buffer, { cardPose, videoPose }: VideoPackageExtensions = {}) {
+export function extendVideoPackage(bytes: Buffer, { cardPose, videoPose, beforeManualFlag }: VideoPackageExtensions = {}) {
   const entry = 'forkwise-project.json';
   const entries = readZip(bytes);
   type Stored = { json: string };
@@ -36,6 +37,16 @@ export function extendVideoPackage(bytes: Buffer, { cardPose, videoPose }: Video
   const video = Object.assign(videos![0]!, videoExtension);
   video.item = extendPose(video.item, { ...videoPoseExtension, ...videoPose });
   stored.videos[0]!.json = JSON.stringify(video);
-  entries.set(entry, Buffer.from(JSON.stringify(manifest)));
+  // Recreate the older wire format in the live record, immutable versions and
+  // archived changes, including the byte-preserving stored JSON representations.
+  const oldPose = (key: string, value: unknown): unknown => {
+    if (key === 'json' && typeof value === 'string') return JSON.stringify(JSON.parse(value), oldPose);
+    if (value && typeof value === 'object' && 'id' in value && value.id === video.item.id && 'pose' in value) {
+      const { manualSize: _flag, ...pose } = value.pose as typeof video.item.pose;
+      return { ...value, pose };
+    }
+    return value;
+  };
+  entries.set(entry, Buffer.from(JSON.stringify(manifest, beforeManualFlag ? oldPose : undefined)));
   return writeZip([...entries].map(([name, data]) => ({ name, data })));
 }

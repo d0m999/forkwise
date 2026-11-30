@@ -44,10 +44,12 @@ const VideoContentFields = {
   coverAssetId: Id.nullable(),
   coverLicense: z.literal(CoverLicense).optional(),
   aspect: VideoAspect.optional(),
+  preserveFrame: z.literal(true).optional(),
   metadataAttempted: z.literal(true).optional(),
 };
 type BaseContent = z.infer<z.ZodObject<typeof VideoContentFields>>;
 function validShortLinkContent(content: BaseContent) {
+  if (content.preserveFrame && !content.aspect) return false;
   if (Boolean(content.coverAssetId) !== Boolean(content.coverLicense)) return false;
   if (!content.shortLink) return true; // Pre-existing direct and historical video records.
   return content.site === '哔哩哔哩' && !!readBilibiliShortLink(content.originalUrl) &&
@@ -81,7 +83,7 @@ export const VideoMetadataCommand = VideoResolveCommand.extend({
 });
 export type VideoMetadata = z.infer<typeof VideoMetadataCommand>;
 export type MetadataField = VideoMetadata['payload']['field'];
-export type MetadataResult = { title?: string; aspect?: z.infer<typeof VideoAspect>;
+export type MetadataResult = { movedFromPose?: string; title?: string; aspect?: z.infer<typeof VideoAspect>;
   cover?: { mime: typeof coverMimeTypes[number]; base64: string } };
 export type VideoRecognition = z.infer<typeof VideoResolveCommand> | z.infer<typeof VideoRetryCommand>;
 
