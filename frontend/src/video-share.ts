@@ -1,4 +1,4 @@
-import { LinkifyIt } from 'linkify-it';
+import { LinkifyIt, type Match } from 'linkify-it';
 import tlds from 'tlds' with { type: 'json' };
 import {
   hasCompleteFinalVideoParameter, hasFinalVideoShareToken, isDirectVideoAddress,
@@ -7,10 +7,11 @@ import {
 import { closingIndex, openWrappers, wrappers } from './video-share-delimiters';
 
 const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
+const uriAddressOrigins = new RegExp(schemeAddress.source + '|=', 'giu');
 const bareLinks = new LinkifyIt({ fuzzyLink: true, fuzzyEmail: false }).tlds(tlds);
 const possibleLinkSeparators = /\.{3,}|[／｜,;]|=/gu;
-const labelledListItem = /[,;][\p{L}\p{N}_-]+=/gu;
-const numberedLabel = /(?:^|[^\p{L}\p{N}_-])([\p{L}_-]+)(\d+)=\s*$/u;
+const labelledListItem = /[,;][\p{L}\p{N}_-]+[=:：]/gu;
+const numberedLabel = /(?:^|[^\p{L}\p{N}_-])[\p{L}_-]+([0-9０-９]+)[=:：]\s*$/u;
 const relativeAddressAfterLabel = /(?:(?<==)|(?<=:)(?<![a-z\d+.-]:))\/\//giu;
 const sameLineProse = /^[\t\p{Zs}]+\S/u;
 const http = /^https?:\/\//i;
@@ -53,22 +54,26 @@ function* bareLinkPositions(text: string, offset: number) {
   }
 }
 
-function numberedAssignment(text: string) {
-  const marker = numberedLabel.exec(text);
-  return marker ? { name: marker[1]!.toLowerCase(), number: marker[2]!.replace(/^0+(?=\d)/u, '') } : null;
+function addressAtStart(text: string) {
+  const match = bareLinks.matchAtStart(text) ?? bareLinks.match(text)?.[0];
+  // Fuzzy matches can include assignment text before the actual authority.
+  if (match?.schema === '' && /^[^/?#]*=/u.test(match.raw)) return null;
+  return match?.index === 0 && ['', '//', 'http:', 'https:'].includes(match.schema) ? match : null;
 }
 
-function embeddedAddressEnd(raw: string, start: number, firstItem: ReturnType<typeof numberedAssignment>) {
-  const match = bareLinks.matchAtStart(raw.slice(start));
-  if (!match) return start;
-  // A matching numbered item can end the nested URL. An ordinary assignment
+function itemNumber(text: string) {
+  return numberedLabel.exec(text)?.[1]?.normalize('NFKC').replace(/^0+(?=\d)/u, '') ?? null;
+}
+
+function embeddedAddressEnd(raw: string, start: number, match: Match, firstNumber: string | null) {
+  // A second numbered item can end the nested URL. An ordinary assignment
   // inside the nested path may contain letters from any language.
-  if (firstItem) {
+  if (firstNumber !== null) {
     for (const item of match.raw.matchAll(labelledListItem)) {
-      const nextItem = numberedAssignment(item[0]);
-      if (nextItem?.name !== firstItem.name || nextItem.number === firstItem.number) continue;
+      const number = itemNumber(item[0]);
+      if (number === null || number === firstNumber) continue;
       const value = raw.slice(start + item.index + item[0].length);
-      if (bareLinks.match(value)?.[0]?.index === 0) return start + item.index;
+      if (addressAtStart(value)) return start + item.index;
     }
   }
   return start + match.lastIndex;
@@ -76,37 +81,45 @@ function embeddedAddressEnd(raw: string, start: number, firstItem: ReturnType<ty
 
 function* independentAddressPositions(text: string, sourcePrefix?: string) {
   const insideAddress = sourcePrefix !== undefined;
-  const firstItem = insideAddress ? numberedAssignment(sourcePrefix) : null;
+  const firstNumber = insideAddress ? itemNumber(sourcePrefix) : null;
   const nestedAddresses: { start: number; end: number }[] = [];
   const inNestedAddress = (index: number) =>
-    nestedAddresses.some(range => index > range.start && index < range.end);
+    nestedAddresses.some(range => index >= range.start && index < range.end);
   const isIndependent = (index: number) =>
     !insideAddress || (index > 0 && !inNestedAddress(index) && !uriOwnsPosition(text, index));
-  for (const scheme of text.matchAll(schemeAddress)) {
+  for (const origin of text.matchAll(insideAddress ? uriAddressOrigins : schemeAddress)) {
     if (!insideAddress) {
-      yield scheme.index;
+      yield origin.index;
       continue;
     }
-    if (scheme.index === 0 || inNestedAddress(scheme.index)) continue;
-    if (!uriOwnsPosition(text, scheme.index)) {
-      yield scheme.index;
+    const assigned = origin[0] === '=';
+    const index = origin.index + (assigned ? 1 : 0);
+    if (index === 0 || inNestedAddress(index)) continue;
+    if (!uriOwnsPosition(text, index)) {
+      if (!assigned) yield index;
       continue;
     }
-    if (http.test(scheme[0])) {
-      nestedAddresses.push({ start: scheme.index, end: embeddedAddressEnd(text, scheme.index, firstItem) });
+    if (assigned || http.test(origin[0])) {
+      const link = addressAtStart(text.slice(index));
+      if (link) nestedAddresses.push({ start: index, end: embeddedAddressEnd(text, index, link, firstNumber) });
     }
   }
 
   // A separator inside an owned URL keeps its URI meaning. In the surrounding
-  // URI, a comma or semicolon only opens a new candidate range when there is
-  // a complete video field or an assignment marking the following item.
+  // URI, the preceding field or the shape of the next item can make a comma
+  // or semicolon a candidate boundary.
   let start = 0;
   for (const separator of text.matchAll(possibleLinkSeparators)) {
     const index = separator.index;
     const after = index + separator[0].length;
     if (inNestedAddress(index)) continue;
-    const needsCompleteField = separator[0] === '=' ||
-      (insideAddress && /^[,;]$/u.test(separator[0]) && !field.test(text.slice(after)));
+    let needsCompleteField = separator[0] === '=';
+    if (insideAddress && /^[,;]$/u.test(separator[0])) {
+      const next = text.slice(after);
+      const link = addressAtStart(next);
+      needsCompleteField = !field.test(next) &&
+        (!link || (link.schema === '' && !/^www\./iu.test(link.raw) && !link.raw.includes('/')));
+    }
     if (needsCompleteField && !endsWithKnownVideoField(text.slice(0, index))) continue;
     for (const candidate of bareLinkPositions(text.slice(start, index), start)) {
       if (isIndependent(candidate)) yield candidate;
