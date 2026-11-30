@@ -45,6 +45,8 @@ const quotedExampleInOuterAside = `url="${youtube}&return="（参数示例："&l
 const quotedExampleAfterExplanation = `url="${youtube}&return=" 补充说明，以下仅为参数示例 "&lang=zh"`;
 const quotedExampleAfterShortExplanation = `url="${youtube}&return=" 下面这一项是参数示例 "&lang=zh"`;
 const quotedExampleWithinExplanation = `url="${youtube}&return=pre"；文档中的"&lang=zh"表示界面语言，而本条视频链接已经完整。`;
+const quotedExampleWithinUnpunctuatedExplanation = `url="${youtube}&return=annual-report"。查看"附注"以了解详情`;
+const quotedCopyExample = `url="${youtube}"，点击"复制链接"后可发给同事`;
 const quotedDescription = `"${youtube} 这是我们周会上提到的片段，请先看完再讨论。"`;
 const quotedNestedDescription = `"(${youtube}) 这是周会材料"`;
 const quotedWithContext = `"文章里转发的是 (${youtube}) 这是周会材料"`;
@@ -238,6 +240,8 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [quotedExampleAfterExplanation, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedExampleAfterShortExplanation, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedExampleWithinExplanation, youtube + '&return=pre', 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [quotedExampleWithinUnpunctuatedExplanation, youtube + '&return=annual-report', 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [quotedCopyExample, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return="\n以上为完整视频链接，备注里提到英文空字符串 ""。`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return=" 备注中举了一个参数例子 "&lang=zh"。`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`url="${youtube}&return="\n"&lang=zh"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -535,6 +539,8 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     [quotedExampleAfterExplanation, youtube + '&return=', 75],
     [quotedExampleAfterShortExplanation, youtube + '&return=', 75],
     [quotedExampleWithinExplanation, youtube + '&return=pre', 75],
+    [quotedExampleWithinUnpunctuatedExplanation, youtube + '&return=annual-report', 75],
+    [quotedCopyExample, youtube, 75],
     [quotedDecoratedTopicLine, youtube, 75],
     [quotedTopicDate, youtube, 75],
     [quotedTopicEmoji, youtube, 75],

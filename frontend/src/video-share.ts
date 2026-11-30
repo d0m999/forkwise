@@ -239,14 +239,14 @@ function separateNote(before: string, quoted: string, after: string, marked: boo
   const beginsSentence = /^(?:[。！？]|[.!?]\s+)/u.test(note);
   const afterQuote = after.trimStart()[0] ?? '';
   const rightBoundary = sentenceMark.test(afterQuote) || wrappers.has(afterQuote);
-  const followingSentence = /^\p{L}/u.test(shareProse(after)) && terminalSentenceMark(after.trimEnd()) !== null;
+  const followingProse = /^\p{L}/u.test(shareProse(after));
   const last = note.length - 1;
   const closesNote = openingFor.has(note[last]!) && scanWrappers(note).paired.has(last);
   const spacedProse = startsWithGap && (!closesNote || rightBoundary);
   return /[:：]$/u.test(note) ||
     (endsWithGap && (spacedProse || listMark.test(note[0]!) || beginsSentence || rightBoundary)) ||
     (listMark.test(note[0]!) && rightBoundary && !continuesQuery(quoted, true)) ||
-    (sentenceMark.test(note[0]!) && followingSentence) ||
+    (sentenceMark.test(note[0]!) && followingProse) ||
     (beginsSentence && (!marked || rightBoundary)) || (closesNote && (!marked || rightBoundary)) ||
     (!marked && terminalSentenceMark(note) !== null);
 }

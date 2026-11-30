@@ -726,6 +726,8 @@ describe('单网址视频分享', () => {
         [`url="${raw}&return=pre"；文档中的"&lang=zh"表示界面语言，而本条视频链接已经完整。`, `${raw}&return=pre`],
         [`点击"${raw}"，选择"复制链接"。`, raw],
         [`url="${raw}"，选择"复制链接"。`, raw],
+        [`url="${raw}&return=annual-report"。查看"附注"以了解详情`, `${raw}&return=annual-report`],
+        [`url="${raw}"，点击"复制链接"后可发给同事`, raw],
         [`url="https://www.youtube.com/watch?v=M7lc1UVf-VE&t=75&return="。参数示例是"&lang=zh"。`,
           'https://www.youtube.com/watch?v=M7lc1UVf-VE&t=75&return='],
         [`url="${raw}&return="（参数示例："&lang=zh"）`, `${raw}&return=`],
