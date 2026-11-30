@@ -238,7 +238,7 @@ test.describe('可控 B 站逐跳响应', () => {
     const state = await workspace.state(), card = state.cards.find(c => c.id !== neighbor.id)!;
     const start = { kind: 'bound', itemId: card.item.id, side: 'right' };
     const end = { kind: 'bound', itemId: neighbor.item.id, side: 'left' };
-    await workspace.execute(page, { type: 'connector.create', projectId: state.project.id, commandId: 'draw-line', expected: null,
+    const created = await workspace.execute(page, { type: 'connector.create', projectId: state.project.id, commandId: 'draw-line', expected: null,
       payload: { id: 'line', path: 'straight', start, end } });
     const other = await page.context().newPage();
     try {
@@ -264,7 +264,30 @@ test.describe('可控 B 站逐跳响应', () => {
       await expect(restore).toBeEnabled();
       await restore.click();
       await expect.poll(async () => (await workspace.state()).cards.find(c => c.id === card.id)?.body.blocks).toEqual(card.body.blocks);
-      await other.getByRole('button', { name: '重做', exact: true }).click();
+      const redo = async () => {
+        const response = other.waitForResponse(r => r.url() === workspace.origin + '/api/mapping/execute' &&
+          r.request().postDataJSON().type === 'history.redo');
+        await other.getByRole('button', { name: '重做', exact: true }).click();
+        return response;
+      };
+      let response = await redo();
+      if (response.status() === 409) {
+        // Restoring the editor can commit card.layout after the peer reads history.
+        expect(await response.json()).toMatchObject({ code: 'VERSION_CONFLICT' });
+        const project = workspace.origin + '/api/mapping/projects/' + state.project.id;
+        const history = await other.request.get(project + '/history');
+        expect(history.status()).toBe(200);
+        const timeline = await history.json();
+        expect(timeline.revision).toBeGreaterThan(response.request().postDataJSON().expected);
+        expect(timeline.redo.at(-1)).toMatchObject({ id: 'draw-line', label: 'connector.create', target: { id: 'line' } });
+        const original = await other.request.get(project + '/versions/connector/line/' + created.connectorVersions.line);
+        expect(original.status()).toBe(200);
+        expect(await original.json()).toMatchObject({ id: 'line', versionId: created.connectorVersions.line, start, end });
+        console.log('重新读取连线重做目标', { expected: response.request().postDataJSON().expected, revision: timeline.revision, actionId: 'draw-line' });
+        response = await redo();
+      }
+      expect(response.status()).toBe(200);
+      expect(await response.json()).toMatchObject({ historyTarget: { id: 'line', label: 'connector.create' } });
       await expect.poll(async () => (await workspace.state()).connectors?.[0]).toMatchObject({ id: 'line', start, end });
       if (reopen) await expect(page.getByRole('button', { name: '恢复草稿', exact: true })).toBeVisible();
       else await expect(editor.locator('a')).toHaveAttribute('href', short + 'Profile');
