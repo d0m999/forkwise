@@ -10,7 +10,7 @@ import { pasteJournal, pasteNotCommitted, type PasteAttempt } from "./paste-reco
 import type { CopyRef } from "./canvas-snapshot";
 import { nextPaste, pasteTranslation, type PasteSequence } from "./canvas-snapshot-geometry";
 import { SnapshotMenu } from "./snapshot-menu";
-import { AddVideoLink, CanvasVideoNode, useShortLinkRequests, videoNodes } from "./canvas-video";
+import { AddVideoLink, CanvasVideoNode, useShortLinkRequests, useVideoMetadata, videoNodes } from "./canvas-video";
 import { useVideoResize, VIDEO_DEFAULT_SIZE } from "./video-resize";
 import { CanvasToolButton } from "./canvas-tool-button";
 import { ExportMenu } from "./export-menu";
@@ -413,6 +413,7 @@ function draftKey(projectId: string, cardId: string, field: Draft["field"]) {
 }
 function Workspace() {
   const [state, setState] = useState<ProjectState | null>(null);
+  const videoMetadata = useVideoMetadata(state?.project.id, state?.videos);
   const linkRequests = useShortLinkRequests(state?.project.id, state?.videos);
   const projectTabs = useRef<HTMLDivElement>(null);
   const [workspaceAccess, setWorkspaceAccess] = useState<'loading' | 'ready' | 'revoked'>('loading');
@@ -3899,6 +3900,7 @@ function Workspace() {
   const projectCreationBlocked = busy || historyBlocked || projectCreationUnavailable;
   const showNoProjects = workspaceAccess === 'ready' && !state && !projects.length && guideAccess !== 'denied';
   const canvasVideos = videoNodes(state?.videos ?? [], {
+    projectId: state?.project.id ?? '', exporting: !!exportVisual, metadata: videoMetadata,
     requestStatus: linkRequests.status,
     retry: video => {
       if (!state) return;

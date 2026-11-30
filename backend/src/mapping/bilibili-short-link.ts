@@ -27,7 +27,7 @@ export interface SiteResponse {
 }
 export type BilibiliTransport = (url: URL, signal: AbortSignal) => Promise<SiteResponse>;
 
-const publicRequest: BilibiliTransport = (url, signal) => new Promise((resolve, reject) => {
+export const publicRequest: BilibiliTransport = (url, signal) => new Promise((resolve, reject) => {
   // Resolve and check the actual socket address. TLS still verifies the original hostname.
   const req = get(url, { signal, agent: false, family: 4, maxHeaderSize: 32 * 1024,
     headers: { 'accept-encoding': 'gzip, deflate, br', 'user-agent': 'Mozilla/5.0 (compatible; Forkwise)' },
@@ -40,14 +40,14 @@ const publicRequest: BilibiliTransport = (url, signal) => new Promise((resolve, 
     },
   }, res => {
     const headers = new Headers();
-    for (const field of ['location', 'content-type', 'content-encoding', 'content-length'])
+    for (const field of ['location', 'content-type', 'content-encoding', 'content-length', 'link', 'cache-control'])
       if (typeof res.headers[field] === 'string') headers.set(field, res.headers[field]);
     resolve({ status: res.statusCode!, headers, body: res, close: () => res.destroy() });
   });
   req.on('error', reject);
 });
 
-async function readPage(response: SiteResponse) {
+export async function readSiteBytes(response: SiteResponse, maxBytes: number) {
   if (Number(response.headers.get('content-length')) > maxBytes) throw new RangeError();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -58,10 +58,10 @@ async function readPage(response: SiteResponse) {
   }
   const raw = Buffer.concat(chunks, size);
   const encoding = response.headers.get('content-encoding');
-  if (!encoding || encoding === 'identity') return raw.toString('utf8');
+  if (!encoding || encoding === 'identity') return raw;
   const decompress = { gzip: gunzipSync, br: brotliDecompressSync, deflate: inflateSync }[encoding];
   if (!decompress) throw new Error('Unsupported content encoding');
-  return decompress(raw, { maxOutputLength: maxBytes }).toString('utf8');
+  return decompress(raw, { maxOutputLength: maxBytes });
 }
 
 function siteFailure(code: number): ShortLinkResult {
@@ -109,7 +109,7 @@ export async function resolveBilibiliShortLink(originalUrl: string, signal: Abor
         if (landing || mediaType === 'application/json') {
           if (mediaType !== 'application/json') return { reason: 'unknown' };
           // aid may exceed Number.MAX_SAFE_INTEGER. Keep the exact numeric token.
-          const result = JSON.parse(await readPage(response), (key, value, context?: { source?: string }) =>
+          const result = JSON.parse((await readSiteBytes(response, maxBytes)).toString('utf8'), (key, value, context?: { source?: string }) =>
             key === 'aid' && typeof value === 'number' ? context?.source : value);
           if (result?.code !== 0) return siteFailure(result?.code);
           const video = result.data;
@@ -120,7 +120,7 @@ export async function resolveBilibiliShortLink(originalUrl: string, signal: Abor
             startSeconds: original.content.startSeconds ?? landing.startSeconds };
         }
         if (mediaType !== 'text/html') return { reason: 'unknown' };
-        const { document } = parseHTML(await readPage(response));
+        const { document } = parseHTML((await readSiteBytes(response, maxBytes)).toString('utf8'));
         const scripts = [...document.querySelectorAll('script[src]')].map(script => URL.parse(script.getAttribute('src') ?? '', url))
           .filter(script => script?.hostname === 's1.hdslb.com').map(script => script!.pathname);
         // Normal video pages also load risk-captcha-sdk/CaptchaLoader.js.

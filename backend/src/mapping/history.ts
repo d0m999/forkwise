@@ -7,7 +7,7 @@ import { restoreGroups } from './group.js';
 import { restoreConnector } from './connector.js';
 import { restoreImage } from './image.js';
 import { restoreText } from './text.js';
-import { restoreVideo } from './video.js';
+import { fittedVideoPose, restoreVideo } from './video.js';
 import type { CanvasText } from './text-contracts.js';
 import type { CanvasStroke } from './stroke-contracts.js';
 import { videoHistoryFailure } from './video-history-verify.js';
@@ -462,7 +462,10 @@ function executableVideoAction(db: Database.Database, projectId: string, action:
     const terminal = command && recognitionResult(db, projectId, basis, command);
     if (!terminal || 'video' in terminal) {
       const content = terminal ? terminal.video.content : basis.content;
-      const projected = { before: pair.before && { ...pair.before, content }, after: pair.after && { ...pair.after, content } };
+      const project = (side: CanvasVideo | null) => side && { ...side, content, item: {
+        ...side.item, pose: side.content.aspect ? side.item.pose : fittedVideoPose(db, projectId, side.item, content.aspect),
+      } };
+      const projected = { before: project(pair.before), after: project(pair.after) };
       if (pair === action.videoChange) next.videoChange = projected;
       else (next.videoChanges ??= []).push(projected);
       continue;

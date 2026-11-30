@@ -14,6 +14,7 @@ import type { CanvasStroke } from './stroke-contracts.js';
 import type { CanvasText } from './text-contracts.js';
 import { readImages } from './image.js';
 import { readVideos, saveNewVideo } from './video.js';
+import { isVideoCoverAsset } from './video-contracts.js';
 import type { CanvasVideo } from './video-contracts.js';
 import { readShapes } from './shape.js';
 import { readStrokes } from './stroke.js';
@@ -175,7 +176,7 @@ function adoptLibrary(db: Database.Database, projectId: string, payload: Paste['
   }
   const assetMap = new Map<string, string>();
   const referencedAssetIds = [...new Set([
-    ...payload.objects.flatMap(value => value.kind === 'image' ? [value.content.assetId] : []),
+    ...payload.objects.flatMap(value => value.kind === 'image' ? [value.content.assetId] : value.kind === 'video' && value.content.coverAssetId ? [value.content.coverAssetId] : []),
     ...payload.objects.flatMap(value => value.kind === 'card' ? [...imageAssetIds(value.blocks as Block[]), ...(value.attachments?.map(item => item.assetId) ?? [])] : []),
   ])];
   for (const id of referencedAssetIds) {
@@ -216,6 +217,8 @@ function adoptLibrary(db: Database.Database, projectId: string, payload: Paste['
         const nextId = assetMap.get(item.assetId);
         if (nextId) item.assetId = nextId;
       }
+    } else if (value.kind === 'video' && value.content.coverAssetId) {
+      value.content.coverAssetId = assetMap.get(value.content.coverAssetId) ?? value.content.coverAssetId;
     } else if (value.kind === 'image') {
       const nextId = assetMap.get(value.content.assetId);
       if (nextId) value.content = { ...value.content, assetId: nextId };
@@ -236,7 +239,7 @@ export function pasteCanvas(db: Database.Database, command: Paste): SnapshotWrit
   const tagIds = payload.objects.flatMap(value => value.kind === 'card' && value.tagIds ? [value.tagIds] : []);
   requireTags(db, projectId, tagIds);
   requireAssets(db, projectId, [
-    ...payload.objects.flatMap(value => value.kind === 'image' ? [value.content.assetId] : []),
+    ...payload.objects.flatMap(value => value.kind === 'image' ? [value.content.assetId] : value.kind === 'video' && value.content.coverAssetId ? [value.content.coverAssetId] : []),
     ...payload.objects.flatMap(value => value.kind === 'card' ? [...imageAssetIds(value.blocks as Block[]), ...(value.attachments?.map(item => item.assetId) ?? [])] : []),
   ]);
   for (const value of payload.objects) if (value.kind === 'card')
@@ -297,6 +300,7 @@ export function pasteCanvas(db: Database.Database, command: Paste): SnapshotWrit
       itemIds.set(value.copyId, after.item.id);
       imageChanges.push({ before: null, after });
     } else if (value.kind === 'video') {
+      if (value.content.coverAssetId) requireThat(isVideoCoverAsset(readAsset(db, projectId, value.content.coverAssetId)), 'INVALID_IMAGE', '视频封面须引用本项目图片');
       const after: CanvasVideo = { id: value.copyId, kind: 'video', versionId: randomUUID(), content: structuredClone(value.content),
         item: { id: randomUUID(), versionId: randomUUID(), createdOrder, pose: shift(value.pose, translation.x, translation.y) } };
       itemIds.set(value.copyId, after.item.id);

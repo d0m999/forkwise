@@ -27,11 +27,12 @@ export type Workspace = {
   installOriginalTagColor: (id: string, color: string) => Promise<void>;
   installOriginalShapeItem: (id: string, itemId: string) => Promise<void>;
 };
-export const test = base.extend<{ workspace: Workspace; bilibiliTransport: boolean; verificationTransport: boolean | 'denied-retry' | 'gaps-on-retry'; workspaceStartsEmpty: boolean }>({
+export const test = base.extend<{ workspace: Workspace; metadataTransport: boolean | 'unavailable'; bilibiliTransport: boolean; verificationTransport: boolean | 'denied-retry' | 'gaps-on-retry'; workspaceStartsEmpty: boolean }>({
+  metadataTransport: [false, { option: true }],
   bilibiliTransport: [false, { option: true }],
   verificationTransport: [false, { option: true }],
   workspaceStartsEmpty: [false, { option: true }],
-  workspace: async ({ page, verificationTransport, bilibiliTransport, workspaceStartsEmpty }, use, testInfo) => {
+  workspace: async ({ page, verificationTransport, metadataTransport, bilibiliTransport, workspaceStartsEmpty }, use, testInfo) => {
     const directory = mkdtempSync(join(tmpdir(), "forkwise-issue10-"));
     const evidence = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
     const record = (event: Record<string, unknown>) => {
@@ -50,7 +51,7 @@ export const test = base.extend<{ workspace: Workspace; bilibiliTransport: boole
       }
     }
     async function start() {
-      const entry = bilibiliTransport ? "tests/fixtures/bilibili-transport.mjs" : verificationTransport ? "tests/fixtures/verification-transport.mjs" : "dist/src/workspace-server.js";
+      const entry = metadataTransport ? "tests/fixtures/video-metadata-transport.mjs" : bilibiliTransport ? "tests/fixtures/bilibili-transport.mjs" : verificationTransport ? "tests/fixtures/verification-transport.mjs" : "dist/src/workspace-server.js";
       server = spawn(process.execPath, [entry], {
         cwd: resolve("../backend"),
         env: {
@@ -58,6 +59,7 @@ export const test = base.extend<{ workspace: Workspace; bilibiliTransport: boole
           OPENAI_API_KEY: undefined,
           FORKWISE_OPENAI_ORGANIZE_QUALIFICATION: undefined,
           SEC_USER_AGENT: undefined,
+          FORKWISE_METADATA_FIXTURE: metadataTransport ? String(metadataTransport) : undefined,
           FORKWISE_BILIBILI_FIXTURE_DIR: bilibiliTransport ? projectFixtureHome(directory) : undefined,
           FORKWISE_TEST_SEC_RETRY_SCENARIO: typeof verificationTransport === 'string' ? verificationTransport : undefined,
           HOME: projectFixtureHome(directory),

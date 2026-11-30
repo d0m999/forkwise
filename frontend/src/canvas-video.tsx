@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Node, NodeProps } from '@xyflow/react';
-import type { CanvasVideo } from '../../backend/src/mapping/video-contracts';
+import type { CanvasVideo, MetadataField } from '../../backend/src/mapping/video-contracts';
 import { CanvasToolButton } from './canvas-tool-button';
 import { LayerMenu, type LayerMenuProps } from './layer-menu';
 import { useNearbyCanvasControls } from './nearby-canvas-controls';
@@ -91,12 +91,56 @@ export function useShortLinkRequests(projectId: string | undefined, videos: Canv
   return { start, status };
 }
 
+type MetadataRead = { projectId: string; id: string; versionId: string; controller: AbortController; pending: boolean; preview?: string; resultVersion?: string };
+
+export function useVideoMetadata(projectId: string | undefined, videos: CanvasVideo[] | undefined) {
+  const reads = useRef(new Map<string, MetadataRead>());
+  const [, redraw] = useState(0);
+  function start(projectId: string, video: CanvasVideo, field: MetadataField) {
+    const previous = reads.current.get(video.id);
+    previous?.controller.abort();
+    const read: MetadataRead = { projectId, id: video.id, versionId: video.versionId, controller: new AbortController(), pending: true,
+      ...(previous?.projectId === projectId && previous.resultVersion === video.versionId ? { preview: previous.preview } : {}) };
+    reads.current.set(video.id, read);
+    redraw(n => n + 1);
+    void api.videoMetadata(projectId, video.id, video.versionId, field, read.controller.signal).then(response => {
+      if (response.versionId) read.resultVersion = response.versionId;
+      if (response.preview) read.preview = 'data:' + response.preview.mime + ';base64,' + response.preview.base64;
+    }).catch(() => {}).finally(() => {
+      if (reads.current.get(video.id) !== read) return;
+      read.pending = false;
+      redraw(n => n + 1);
+    });
+  }
+  useEffect(() => {
+    for (const [id, read] of reads.current) {
+      if (read.projectId === projectId && videos?.some(v => v.id === id)) continue;
+      read.controller.abort();
+      reads.current.delete(id);
+    }
+    if (projectId) for (const video of videos ?? []) {
+      const { contentId, metadataAttempted, site, shortLink } = video.content;
+      if (contentId && !metadataAttempted && (!shortLink || shortLink.state === 'confirmed') && ['YouTube', '哔哩哔哩'].includes(site) &&
+          reads.current.get(video.id)?.versionId !== video.versionId) start(projectId, video, 'missing');
+    }
+  }, [projectId, videos]);
+  useEffect(() => () => { for (const read of reads.current.values()) read.controller.abort(); reads.current.clear(); }, []);
+  function current(video: CanvasVideo) {
+    const read = reads.current.get(video.id);
+    return read?.projectId === projectId && (read?.versionId === video.versionId || read?.resultVersion === video.versionId) ? read : undefined;
+  }
+  return { start, current };
+}
+
 const reasonText = {
   'non-video': '此链接指向非视频页面', unavailable: '原链接已失效', restricted: '站点限制访问',
   timeout: '站点响应超时', destination: '短链跳转到不支持的地址', limit: '站点响应超出识别上限', unknown: '暂时无法确认视频',
 };
 
 type VideoNodeActions = {
+  projectId: string;
+  exporting: boolean;
+  metadata: ReturnType<typeof useVideoMetadata>;
   requestStatus: (video: CanvasVideo) => RequestStatus | undefined;
   retry: (value: CanvasVideo) => void;
   choose: (id: string, extend: boolean) => void;
@@ -110,6 +154,13 @@ type VideoData = VideoNodeActions & { value: CanvasVideo };
 
 export function CanvasVideoNode({ data, selected }: NodeProps<Node<VideoData>>) {
   const { originalUrl, site, shortLink } = data.value.content;
+  const { title, coverAssetId, aspect, contentId } = data.value.content;
+  const read = data.metadata.current(data.value);
+  const [broken, setBroken] = useState('');
+  const stored = coverAssetId ? `/api/mapping/projects/${encodeURIComponent(data.projectId)}/assets/${encodeURIComponent(coverAssetId)}/content` : undefined;
+  const picture = stored ?? (!data.exporting ? read?.preview : undefined);
+  const showPicture = picture && picture !== broken;
+  const supported = !!contentId && ['YouTube', '哔哩哔哩'].includes(site) && (!shortLink || shortLink.state === 'confirmed');
   const requestStatus = data.requestStatus(data.value);
   const fallback = shortLink?.state === 'original-page' ? shortLink : null;
   const [explained, setExplained] = useState(false);
@@ -139,16 +190,16 @@ export function CanvasVideoNode({ data, selected }: NodeProps<Node<VideoData>>) 
       }} style={{ gridTemplateRows: `${VIDEO_TITLE_HEIGHT}px minmax(0, 1fr)` }}>
       <span className="canvas-video-title">
         <strong>{site}</strong>
-        <span className="canvas-video-url" title={originalUrl}>{originalUrl}</span>
+        <span className="canvas-video-url" title={originalUrl}>{title ?? originalUrl}</span>
       </span>
       <span className="canvas-video-picture nodrag">
-        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+        {showPicture ? <img className="canvas-video-cover" src={picture} alt={title ? title + '的封面' : '视频封面'} onError={() => setBroken(picture)} title={stored ? '已保存封面' : '仅本次预览，离线和导出使用占位'} /> : <>\n        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
           <rect x="3" y="5" width="18" height="14" rx="3" />
           <path d="m10 9 5 3-5 3Z" />
         </svg>
         <small aria-live="polite">{shortLink?.state === 'pending' ? (requestStatus === 'failed' ? '识别未完成，请重新识别'
           : requestStatus !== 'running' ? '待识别链接，可手动识别' : explained ? '正在识别链接，确认后请再次双击观看' : '正在识别链接')
-          : fallback ? reasonText[fallback.reason] : shortLink?.state === 'confirmed' ? '已确认视频，双击打开观看' : '标题和封面暂未获取'}</small>
+          : fallback ? reasonText[fallback.reason] : shortLink?.state === 'confirmed' ? '已确认视频，双击打开观看' : title || data.exporting ? '暂无已保存封面' : '标题和封面暂未获取'}</small></>}
       </span>
     </button>
     {fallback && <a className="canvas-short-original nodrag nopan" href={originalUrl} target="_blank" rel="noopener noreferrer"
@@ -168,6 +219,9 @@ export function CanvasVideoNode({ data, selected }: NodeProps<Node<VideoData>>) 
       <button type="button" disabled={data.blocked} onClick={() => data.remove(data.value.item.id)}>删除视频</button>
       {shortLink && shortLink.state !== 'confirmed' && <button type="button" disabled={data.blocked}
         onClick={() => data.retry(data.value)}>重新识别</button>}
+      {supported && ([['title', '标题', title], ['cover', '封面', coverAssetId], ['aspect', '比例', aspect]] as const).map(([field, label, value]) =>
+        !value && (field !== 'aspect' || site !== 'YouTube') && <button key={field} type="button" disabled={data.blocked} aria-busy={read?.pending}
+          onClick={() => data.metadata.start(data.projectId, data.value, field)}>重试{label}</button>)}
       {data.layer && <LayerMenu {...data.layer} placePopup={placePopup} />}
     </div>, portal)}
   </>;

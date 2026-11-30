@@ -1,6 +1,8 @@
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import { requireThat } from '../domain/errors.js';
+import { CoverLicense, VIDEO_TITLE_HEIGHT, type MetadataResult, type VideoMetadata } from './video-contracts.js';
+import { saveAsset } from './media.js';
+import { DomainError, requireThat } from '../domain/errors.js';
 import type { Card } from './contracts.js';
 import { insertCard } from './versions.js';
 import { nextCreatedOrder } from './created-order.js';
@@ -116,6 +118,58 @@ export function recognizeVideo(db: Database.Database, command: VideoRecognition,
   return { before, after };
 }
 
+export function fittedVideoPose(db: Database.Database, projectId: string, item: CanvasVideo['item'], aspect: CanvasVideo['content']['aspect']) {
+  const { pose } = item;
+  if (!aspect || pose.manualSize) return pose;
+  // Before the manual-size flag, resize actions already recorded both frames.
+  // Package import retains these changes in the archive with the same CanvasItem ID.
+  const legacyResize = db.prepare(`WITH changes(receipt) AS (
+    SELECT receipt FROM mapping_changes WHERE project_id=?
+    UNION ALL SELECT json_extract(entry.value,'$.receipt') FROM mapping_import_archive,
+      json_each(mapping_import_archive.changes) AS entry WHERE project_id=?
+  ) SELECT 1 FROM changes, json_each(receipt,'$.videoChanges') AS pair
+    WHERE json_type(receipt,'$.historyTarget') IS NULL
+      AND json_extract(pair.value,'$.after.item.id')=?
+      AND json_type(pair.value,'$.after.item.pose.manualSize') IS NULL
+      AND json_extract(pair.value,'$.after.item.pose.width')=? AND json_extract(pair.value,'$.after.item.pose.height')=?
+      AND (json_extract(pair.value,'$.before.item.pose.width')!=? OR json_extract(pair.value,'$.before.item.pose.height')!=?)
+    LIMIT 1`).get(projectId, projectId, item.id, pose.width, pose.height, pose.width, pose.height);
+  if (legacyResize) return pose;
+  const height = pose.width * aspect.height / aspect.width + VIDEO_TITLE_HEIGHT;
+  return { ...pose, y: pose.y + (pose.height - height) / 2, height };
+}
+
+export function completeVideoMetadata(db: Database.Database, command: VideoMetadata, result: MetadataResult) {
+  const { projectId } = command;
+  const before = findVideo(db, projectId, command.payload.id);
+  if (!before || before.versionId !== command.expected) return null;
+  const content = { ...before.content };
+  if (result.title && !content.title) content.title = result.title;
+  if (result.aspect && !content.aspect) content.aspect = result.aspect;
+  if (result.cover && !content.coverAssetId) {
+    const id = randomUUID();
+    try {
+      saveAsset(db, { type: 'asset.save', projectId, commandId: command.commandId, expected: null, payload: {
+        id, name: '视频封面.' + result.cover.mime.split('/')[1], ...result.cover,
+      } });
+      content.coverAssetId = id;
+      content.coverLicense = CoverLicense;
+    } catch (error) {
+      if (!(error instanceof DomainError) || error.code !== 'INVALID_IMAGE') throw error;
+    }
+  }
+  if (JSON.stringify(content) === JSON.stringify(before.content)) return null;
+  content.metadataAttempted = true;
+  const pose = !before.content.aspect && content.aspect ? fittedVideoPose(db, projectId, before.item, content.aspect) : before.item.pose;
+  const item = pose.height === before.item.pose.height ? before.item : { ...before.item, pose, versionId: randomUUID() };
+  const after = { ...before, versionId: randomUUID(), content, item };
+  db.prepare('UPDATE mapping_videos SET value=? WHERE id=? AND project_id=?').run(JSON.stringify(after), after.id, projectId);
+  const version = db.prepare('INSERT INTO mapping_versions VALUES(?,?,?,?,?)');
+  version.run(projectId, 'video', after.id, after.versionId, JSON.stringify({ id: after.id, versionId: after.versionId, content }));
+  if (item !== before.item) version.run(projectId, 'pose', item.id, item.versionId, JSON.stringify(item));
+  return { before, after };
+}
+
 export function resizeVideo(db: Database.Database, { projectId, expected, payload }: VideoResize) {
   const before = findVideo(db, projectId, payload.id);
   requireThat(before, 'NOT_FOUND', '视频不存在于当前项目', 404);
@@ -123,7 +177,7 @@ export function resizeVideo(db: Database.Database, { projectId, expected, payloa
   const { x, y, width, height } = before.item.pose;
   const pose = payload.pose;
   if (x === pose.x && y === pose.y && width === pose.width && height === pose.height) return null;
-  return writeVideoPose(db, projectId, before, { ...before.item.pose, ...pose });
+  return writeVideoPose(db, projectId, before, { ...before.item.pose, ...pose, manualSize: true });
 }
 
 export function writeVideoPose(db: Database.Database, projectId: string, before: CanvasVideo,

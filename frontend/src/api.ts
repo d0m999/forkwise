@@ -68,6 +68,9 @@ function organizePath(projectId: string) {
   return `/projects/${encodeURIComponent(projectId)}/organize`;
 }
 export const api = {
+  videoMetadata: (projectId: string, id: string, expected: string, field: import('../../backend/src/mapping/video-contracts').MetadataField, signal: AbortSignal) =>
+    request<{ versionId?: string; preview?: { mime: string; base64: string } }>('/video/metadata',
+      { type: 'video.metadata', commandId: crypto.randomUUID(), projectId, expected, payload: { id, field } }, false, signal),
   resolveVideo: (projectId: string, id: string, expected: string, signal: AbortSignal) =>
     request('/video/resolve', { type: 'video.resolve', commandId: crypto.randomUUID(), projectId, expected, payload: { id } }, false, signal),
   cardPdfs: (projectId:string, cardId:string) => request<import('../../backend/src/agent-chat/pdf-context').PdfChip[]>(

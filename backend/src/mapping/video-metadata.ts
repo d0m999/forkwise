@@ -1,0 +1,86 @@
+import { readBilibiliShortLink, readDirectVideoLink } from './video-link.js';
+import { parseHTML } from 'linkedom';
+import { publicRequest, readSiteBytes, type BilibiliTransport } from './bilibili-short-link.js';
+import { CoverLicense, VideoAspect, coverMimeTypes, type CanvasVideo, type MetadataField, type MetadataResult } from './video-contracts.js';
+
+function metadataSite(content: CanvasVideo['content']) {
+  const id = content.contentId;
+  if (!id || content.shortLink && content.shortLink.state !== 'confirmed') return null;
+  const link = content.shortLink ? readBilibiliShortLink(content.originalUrl) : readDirectVideoLink(content.originalUrl);
+  if (!link || link.content.site !== content.site || !content.shortLink && link.content.contentId !== id) return null;
+  if (content.site === 'YouTube' && /^[\w-]{11}$/u.test(id)) return 'youtube';
+  if (content.site === '哔哩哔哩' && /^(?:BV[\da-zA-Z]{10}|av\d+)$/u.test(id)) return 'bilibili';
+  return null;
+}
+
+export async function fetchVideoMetadata(content: CanvasVideo['content'], field: MetadataField, signal: AbortSignal,
+  transport: BilibiliTransport = publicRequest): Promise<{ result: MetadataResult; preview?: MetadataResult['cover'] }> {
+  const site = metadataSite(content), id = content.contentId;
+  const result: MetadataResult = {};
+  if (!site || !id) return { result };
+  const wantsTitle = !content.title && (field === 'missing' || field === 'title');
+  const wantsCover = !content.coverAssetId && (field === 'missing' || field === 'cover');
+  const wantsAspect = !content.aspect && (field === 'missing' || field === 'aspect');
+  if (!(wantsTitle || wantsCover || wantsAspect && site === 'bilibili')) return { result };
+  const lifetime = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+  // Each request uses its exact official endpoint or the video-specific media path.
+  // Redirects are deliberately not followed. An unconfirmed destination supplies no metadata.
+  const endpoint = new URL(site === 'youtube' ? 'https://www.youtube.com/oembed' : 'https://api.bilibili.com/x/web-interface/view');
+  if (site === 'youtube') {
+    endpoint.searchParams.set('url', 'https://www.youtube.com/watch?v=' + id);
+    endpoint.searchParams.set('format', 'json');
+  } else endpoint.searchParams.set(id.startsWith('av') ? 'aid' : 'bvid', id.startsWith('av') ? id.slice(2) : id);
+  try {
+    const response = await transport(endpoint, lifetime);
+    let title: unknown, picture: unknown;
+    try {
+      if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/json') return { result };
+      const data = JSON.parse((await readSiteBytes(response, 1024 * 1024)).toString('utf8'),
+        (key, value, context?: { source?: string }) => key === 'aid' && typeof value === 'number' ? context?.source : value);
+      if (site === 'youtube') {
+        if (data?.type !== 'video' || data.provider_name !== 'YouTube' || typeof data.html !== 'string') return { result };
+        const frame = parseHTML(data.html).document.querySelector('iframe')?.getAttribute('src');
+        const src = frame && URL.parse(frame);
+        if (!src || src.origin !== 'https://www.youtube.com' || src.pathname !== '/embed/' + id) return { result };
+        title = data.title;
+        picture = data.thumbnail_url;
+        // oEmbed sizes the iframe and thumbnail. Neither measures the original video.
+      } else {
+        const video = data?.data;
+        if (data?.code !== 0 || video?.state !== 0 || id !== (id.startsWith('av') ? 'av' + video.aid : video.bvid) ||
+            !Array.isArray(video.pages) || !video.pages.length) return { result };
+        const part = content.part ?? 1;
+        const page = video.pages.find((p: { page?: number } | null) => p?.page === part);
+        title = video.title;
+        picture = video.pic;
+        const dimension = page?.dimension ?? (part === 1 && video.pages.length === 1 ? video.dimension : null);
+        const aspect = VideoAspect.safeParse({ width: dimension?.width, height: dimension?.height });
+        if (wantsAspect && aspect.success && [undefined, 0, 1].includes(dimension.rotate))
+          result.aspect = dimension.rotate === 1 ? { width: aspect.data.height, height: aspect.data.width } : aspect.data;
+      }
+    } finally { response.close(); }
+    if (wantsTitle && typeof title === 'string' && title.trim() && title.trim().length <= 1000) result.title = title.trim();
+    if (!wantsCover || typeof picture !== 'string') return { result };
+    const url = URL.parse(picture);
+    if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port) return { result };
+    url.protocol = 'https:';
+    if (site === 'youtube' ? url.hostname !== 'i.ytimg.com' || !url.pathname.startsWith('/vi/' + id + '/') && !url.pathname.startsWith('/vi_webp/' + id + '/')
+      : !/^i[012]\.hdslb\.com$/u.test(url.hostname) || !/^\/bfs\/archive\/[\da-f]+\.(?:jpg|jpeg|webp|png)$/iu.test(url.pathname)) return { result };
+    const image = await transport(url, lifetime);
+    try {
+      const mime = coverMimeTypes.find(type => type === image.headers.get('content-type')?.split(';')[0]?.trim());
+      if (image.status !== 200 || !mime) return { result };
+      const bytes = await readSiteBytes(image, 512 * 1024);
+      if (!bytes.length) return { result };
+      const cover = { mime, base64: bytes.toString('base64') };
+      // The license must apply to this exact image, never to the page or the video.
+      const licenseLink = image.headers.get('link')?.trim() ?? '';
+      const licensed = /^<([^>]+)>\s*;\s*rel=(?:"license"|license)$/iu.exec(licenseLink)?.[1] === CoverLicense;
+      if (licensed && !/(?:^|,)\s*no-store\b/i.test(image.headers.get('cache-control') ?? '')) result.cover = cover;
+      return { result, preview: cover };
+    } finally { image.close(); }
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return { result };
+  }
+}

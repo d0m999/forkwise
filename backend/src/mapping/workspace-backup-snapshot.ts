@@ -4,7 +4,8 @@ import { createReadStream } from 'node:fs';
 import { chmod, stat } from 'node:fs/promises';
 import { requireThat } from '../domain/errors.js';
 import { isRestrictedCanvasImage } from '../services/redact-canvas.js';
-import type { AssetChange, Project } from './contracts.js';
+import { actionVideos, recognitionResult } from './video-recognition-history.js';
+import type { AssetChange, Change, Project } from './contracts.js';
 import { assetHash, readAsset, verifyAssetBytes } from './media.js';
 import { validImage } from './media-blocks.js';
 import { hasVideoChangeEvidence, isRecord, verifyConnectorTargets, verifyProjectRecords, verifyVideoRecord, type PackageFailure, type VideoRecordReferences } from './package-verify.js';
@@ -12,7 +13,7 @@ import { OrganizeArchiveImportCheck } from './organize-archive.js';
 import type { OrganizeTask } from './organize-contracts.js';
 import { VerificationBinding } from './verification-contracts.js';
 import { invalidVerificationReferences, verificationReferences, type VerificationReference } from './verification-evidence.js';
-import { VideoCreateHistoryImportCheck, type CanvasVideo } from './video-contracts.js';
+import { isVideoCoverAsset, VideoCreateHistoryImportCheck, type CanvasVideo } from './video-contracts.js';
 import { videoHistoryFailure } from './video-history-verify.js';
 import { matchesVerificationBinding, verificationBindingVersion } from './versions.js';
 import { readProjectState } from './project-state.js';
@@ -22,7 +23,9 @@ type HistoryAction = {
   session: string;
   assetChanges?: AssetChange[];
   label?: string;
-  videoChanges?: unknown;
+  videoChanges?: Change['videoChanges'];
+  videoChange?: Change['videoChange'];
+  videoResults?: Record<string, string>;
 };
 type History = Record<'undo' | 'redo', HistoryAction[]>;
 
@@ -160,11 +163,23 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
     const history = readHistory.get(project.id) as { value: string } | undefined;
     if (history) {
       const stack = JSON.parse(history.value) as History;
+      const redoAssets = new Map(stack.redo.flatMap(action => (action.assetChanges ?? []).map(pair => [pair.after.id, pair.after] as const)));
       for (const direction of ['undo', 'redo'] as const) {
         for (const [index, action] of stack[direction].entries()) {
           requireThat(action.session === '', 'BACKUP_SESSIONS', '备份历史含会话身份记录');
           const failure = videoHistoryFailure(db, project.id, action, `mapping.history.${direction}[${index}]`);
           requireThat(!failure, 'BACKUP_DATABASE_INTEGRITY', `备份的可执行视频历史含不可重放的记录（${failure}）。`);
+          for (const pair of actionVideos(action)) {
+            const basis = pair?.after ?? pair?.before;
+            if (!basis?.content) continue;
+            const commandId = action.videoResults?.[basis.id];
+            const result = commandId ? recognitionResult(db, project.id, basis, commandId) : undefined;
+            const cover = result ? ('video' in result ? result.video.content.coverAssetId : null) : basis.content.coverAssetId;
+            if (cover) {
+              const asset = hasAsset.get(project.id, cover) ? readAsset(db, project.id, cover) : redoAssets.get(cover);
+              requireThat(isVideoCoverAsset(asset), 'BACKUP_ASSET_MISSING', '备份缺少视频历史恢复所需的项目封面');
+            }
+          }
           if (action.label !== 'video.create' && !Object.hasOwn(action, 'videoChange')) {
             for (const change of action.assetChanges ?? []) verifyAssetBytes(change.after);
             continue;
@@ -213,6 +228,11 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
         requireThat(!card.aiOrigin && matchesVerificationBinding(bound, card.verificationOrigin, card.title, card.body.blocks),
           'BACKUP_VERIFICATION_EVIDENCE', '备份中当前卡片的查证原文与冻结版本不一致');
       }
+    }
+    for (const video of state.videos ?? []) if (video.content.coverAssetId) {
+      requireAsset(project.id, video.content.coverAssetId);
+      requireThat(isVideoCoverAsset(readAsset(db, project.id, video.content.coverAssetId)),
+        'BACKUP_ASSET_MISSING', '视频封面须引用本项目图片');
     }
     for (const image of state.images ?? []) requireAsset(project.id, image.content.assetId);
     for (const row of db.prepare('SELECT id,task FROM mapping_organize_tasks WHERE project_id=?')

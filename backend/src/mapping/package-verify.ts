@@ -8,7 +8,7 @@ import { VerificationBinding, VerificationOrigin } from './verification-contract
 import { invalidVerificationReferences, verificationReferences, type VerificationReference } from './verification-evidence.js';
 import { matchesVerificationBinding, verificationBindingVersion } from './versions.js';
 import { SECRET_KEYS } from './secret-keys.js';
-import { VideoContentImportCheck } from './video-contracts.js';
+import { isVideoCoverAsset, VideoContentImportCheck } from './video-contracts.js';
 import { ShapeContentImportCheck } from './shape-contracts.js';
 import { StrokeContentImportCheck } from './stroke-contracts.js';
 import { TextContentImportCheck } from './text-contracts.js';
@@ -676,6 +676,11 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
   verifyAssets(map, resources.filter(isRecord), files, failures);
   // 引用必须落在 mapping.assets 的行上：导入只为资产行入库，原件字节可以只在 ZIP 里。
   const assetRows = new Map(list(map, 'assets').flatMap((value) => (isRecord(value) && typeof value.id === 'string' ? [[value.id, value] as const] : [])));
+  list(map, 'videos').forEach((video, index) => {
+    if (!isRecord(video) || !isRecord(video.content) || typeof video.content.coverAssetId !== 'string') return;
+    if (!isVideoCoverAsset(assetRows.get(video.content.coverAssetId)))
+      fail(failures, 'REFERENCE', `mapping.videos[${index}].content.coverAssetId`, 'project cover image', video.content.coverAssetId);
+  });
   const requireAsset = (id: unknown, path: string) => {
     if (typeof id !== 'string' || !id) return;
     if (!assetRows.has(id)) fail(failures, 'REFERENCE', path, `asset ${id}`, 'missing');

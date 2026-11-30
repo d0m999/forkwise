@@ -11,7 +11,7 @@ let serial = 0;
 function reply(status, fields, body = '') {
   return { status, headers: new Headers(fields), body: (async function* () { yield Buffer.from(body); })(), close() {} };
 }
-await startWorkspace({ bilibiliTransport: async (url, signal) => {
+await startWorkspace({ metadataTransport: async () => reply(404), bilibiliTransport: async (url, signal) => {
   if (url.hostname === 'b23.tv') {
     const sample = url.pathname.slice(1);
     if (sample.startsWith('Gate')) {

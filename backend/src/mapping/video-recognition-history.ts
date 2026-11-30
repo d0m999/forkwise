@@ -1,7 +1,8 @@
 import type Database from 'better-sqlite3';
 import { isDeepStrictEqual } from 'node:util';
 import { isRecord, verifyProjectRecords, verifyVideoRecord, type PackageFailure } from './package-verify.js';
-import { ShortLinkReason, VideoResolveCommand, VideoRetryCommand, type CanvasVideo } from './video-contracts.js';
+import { fittedVideoPose } from './video.js';
+import { ShortLinkReason, VideoMetadataCommand, VideoResolveCommand, VideoRetryCommand, type CanvasVideo } from './video-contracts.js';
 import type { Card, Change, Receipt } from './contracts.js';
 
 type RecognitionResult = { video: CanvasVideo } | { card: Card };
@@ -18,7 +19,7 @@ export function recognitionResult(db: Database.Database, projectId: string, orig
     .get(projectId, commandId) as { request: string; receipt: string } | undefined;
   if (!row) return;
   const raw = JSON.parse(row.request);
-  const parsed = (raw?.type === 'video.retry' ? VideoRetryCommand : VideoResolveCommand).safeParse(raw);
+  const parsed = (raw?.type === 'video.metadata' ? VideoMetadataCommand : raw?.type === 'video.retry' ? VideoRetryCommand : VideoResolveCommand).safeParse(raw);
   if (!parsed.success) return;
   const command = parsed.data, receipt: Receipt = JSON.parse(row.receipt);
   if (command.commandId !== commandId || receipt.commandId !== commandId || command.projectId !== projectId ||
@@ -39,7 +40,28 @@ export function recognitionResult(db: Database.Database, projectId: string, orig
   const failures: PackageFailure[] = [];
   verifyVideoRecord(before, 'before', failures, { readVersion });
   if (failures.length || before.id !== original.id || before.item.id !== original.item.id || before.versionId !== command.expected ||
-      before.content.originalUrl !== original.content.originalUrl || !before.content.shortLink ||
+      before.content.originalUrl !== original.content.originalUrl) return;
+  if (command.type === 'video.metadata') {
+    if (!after || change.after !== null || after.id !== before.id || !after.content.metadataAttempted) return;
+    verifyVideoRecord(after, 'after', failures, { readVersion });
+    const { title, coverAssetId, coverLicense, aspect, metadataAttempted, ...identity } = after.content;
+    const was = before.content;
+    const { title: oldTitle, coverAssetId: oldCover, coverLicense: oldLicense, aspect: oldAspect, metadataAttempted: attempted, ...oldIdentity } = was;
+    const field = command.payload.field;
+    const canFill = (name: string) => field === 'missing' || field === name;
+    if (failures.length || !isDeepStrictEqual(identity, oldIdentity) ||
+        (oldTitle || !canFill('title')) && title !== oldTitle ||
+        (oldCover || !canFill('cover')) && (oldCover !== coverAssetId || oldLicense !== coverLicense) ||
+        (oldAspect || !canFill('aspect')) && !isDeepStrictEqual(oldAspect, aspect)) return;
+    const pose = !oldAspect && aspect ? fittedVideoPose(db, projectId, before.item, aspect) : before.item.pose;
+    const poseChanged = !isDeepStrictEqual(pose, before.item.pose);
+    const ids = [before.id, ...(poseChanged ? [before.item.id] : []), ...(!oldCover && coverAssetId ? [coverAssetId] : [])];
+    if (!isDeepStrictEqual(after.item, { ...before.item, pose, versionId: after.item.versionId }) ||
+        poseChanged !== (after.item.versionId !== before.item.versionId) || !isDeepStrictEqual(receipt.changedIds, ids) ||
+        !isDeepStrictEqual(receipt.videoVersions, { video: after.versionId, pose: after.item.versionId }) || receipt.deletedIds || change.deletedIds) return;
+    return { video: after };
+  }
+  if (!before.content.shortLink ||
       command.type === 'video.resolve' && before.content.shortLink.state !== 'pending') return;
   if (after) {
     verifyVideoRecord(after, 'after', failures, { readVersion });
@@ -72,11 +94,11 @@ export function recognitionHistoryFailure(db: Database.Database, projectId: stri
   // A missing or replaced pointer must not silently restore the pre-recognition video.
   for (const pair of pairs) {
     const basis = isRecord(pair) && (pair.after ?? pair.before);
-    if (!isRecord(basis) || !isRecord(basis.content) || !basis.content.shortLink) continue;
+    if (!isRecord(basis) || !isRecord(basis.content)) continue;
     if (!isRecord(basis.item) || typeof basis.id !== 'string' || typeof action.id !== 'string') return path;
     const latest = db.prepare(`SELECT r.command_id FROM mapping_receipts origin JOIN mapping_receipts r ON r.project_id=origin.project_id
       WHERE origin.project_id=? AND origin.command_id=? AND json_extract(r.request,'$.payload.id')=?
-        AND json_extract(r.request,'$.type') IN ('video.resolve','video.retry')
+        AND json_extract(r.request,'$.type') IN ('video.resolve','video.retry','video.metadata')
         AND json_extract(r.receipt,'$.revision') > json_extract(origin.receipt,'$.revision')
         AND (json_type(r.receipt,'$.videoVersions')='object' OR json_type(r.receipt,'$.versions')='object')
       ORDER BY json_extract(r.receipt,'$.revision') DESC LIMIT 1`).pluck().get(projectId, action.id, basis.id);

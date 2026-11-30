@@ -124,6 +124,7 @@ export function clipboardText(document: CanvasClipboardDocument) {
 export function clipboardAssetIds(document: CanvasClipboardDocument): string[] {
   return [...new Set(document.objects.flatMap(value => {
     if (value.kind === 'image') return [value.content.assetId];
+    if (value.kind === 'video' && value.content.coverAssetId) return [value.content.coverAssetId];
     if (value.kind === 'card') return [...value.blocks.flatMap(block => block.type === 'image' && typeof block.assetId === 'string' ? [block.assetId] : []), ...(value.attachments?.map(item => item.assetId) ?? [])];
     return [];
   }))];

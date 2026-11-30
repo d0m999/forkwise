@@ -1,7 +1,8 @@
 import { useRef, useState, type PointerEvent } from 'react';
 import type { CanvasVideo } from '../../backend/src/mapping/video-contracts';
 
-export const VIDEO_TITLE_HEIGHT = 34;
+import { VIDEO_TITLE_HEIGHT } from '../../backend/src/mapping/video-contracts';
+export { VIDEO_TITLE_HEIGHT };
 export const VIDEO_DEFAULT_SIZE = { width: 272, height: 172 };
 export const videoCorners = { nw: '左上', ne: '右上', sw: '左下', se: '右下' } as const;
 type Corner = keyof typeof videoCorners;
