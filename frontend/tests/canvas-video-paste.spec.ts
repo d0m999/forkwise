@@ -61,6 +61,7 @@ test('画布粘贴两站分享，独立身份在撤销、重做和同库重开�
   const build = await (await page.request.get(workspace.origin + '/api/workspace/backup')).json();
   const share = `【研究片段-哔哩哔哩】 ${biliShare}，打开哔哩哔哩观看`;
   const embedded = youtube + '&return=(preview:https://example.com/clip?token=abc)&lang=zh';
+  const encoded = youtube + '&return=https%3A%2F%2Fexample.org%2Fcallback%3Fsection%3D2';
   const samples = [
     [youtube, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`请看这段：${youtubeShare}。打开 YouTube 观看`, youtubeShare, 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -70,6 +71,7 @@ test('画布粘贴两站分享，独立身份在撤销、重做和同库重开�
     [`视频：${youtube}&feature=youtu.be。复制链接，然后打开 YouTube 播放。`, youtube + '&feature=youtu.be',
       'YouTube', 'M7lc1UVf-VE', 75, null],
     [`来源：<${embedded}> 研究会上看`, embedded, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [encoded, encoded, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [youtube + '&utm_source=blog.www.example.org', youtube + '&utm_source=blog.www.example.org', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [bili, bili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`视频：${bili}&is_story_h5=false。复制链接后打开哔哩哔哩观看。`, bili + '&is_story_h5=false',
@@ -131,6 +133,8 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
     `视频：${youtube}&lang=zh：备用：www.example.org/video`,
     `视频：${bili}（备用：www.example.org/video?clip=2）`,
     `视频：<${biliShare}（备用：www.example.org/video?clip=2）>`,
+    `视频：${biliShare}=https://example.org/video?clip=2`,
+    `视频：${youtubeShare}：www.example.org/video?clip=2`,
     `<${youtube}>；备份=www.bilibili.com/video/BV1xx411c7mD`,
     `来源：<${youtube}（备用：www.example.org/video?clip=2）>`,
     `视频：${bili}\n参考：example.org`,
@@ -146,6 +150,8 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
     `视频：${youtube}&lang=zh。✅已看`,
     `视频：${youtube}&lang=zh。 ✅已看`,
     `视频：${youtube}&lang=zh.✅已看`,
+    `视频：${youtube}&lang=zh,see you`,
+    `资料：${bili}&lang=zh,review tomorrow`,
     `${youtube}（解说版）`,
     youtube + '。看完标注',
     youtube + '。2分钟后讨论',
@@ -186,6 +192,7 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
     [`资料清单（视频：${bili}，供参考）`, bili, 75, 2],
     [`来源：<${bili}&ref=https://m.www.example.com/page>`, bili + '&ref=https://m.www.example.com/page', 75, 2],
     [`来源：<${youtube}&ref=source=bilibili.com/video/BV1xx411c7mD>`, youtube + '&ref=source=bilibili.com/video/BV1xx411c7mD', 75, null],
+    [`来源：<${bili}&ref=https://example.com/?url=www.other.org>`, bili + '&ref=https://example.com/?url=www.other.org', 75, 2],
     [`来源：<${youtube}&ref=(备用：www.example.org/video?clip=2)>`, youtube + '&ref=(备用：www.example.org/video?clip=2)', 75, null],
     [`【研究片段-哔哩哔哩】 ${biliShare}，打开哔哩哔哩观看`, biliShare, 75, 2],
   ] as const).entries()) {

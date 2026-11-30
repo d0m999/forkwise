@@ -8,6 +8,7 @@ import { closingIndex, openWrappers, wrappers } from './video-share-delimiters';
 
 const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
 const bareLinks = new LinkifyIt({ fuzzyLink: true, fuzzyEmail: false }).tlds(tlds);
+const possibleLinkSeparators = /\.{3,}|[／｜]|=/gu;
 const http = /^https?:\/\//i;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
 const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：=]?)?$/u;
@@ -27,19 +28,33 @@ function supportedVideo(raw: string) {
   return site === 'YouTube' || site === '哔哩哔哩' ? url : null;
 }
 
+function endsWithKnownVideoField(raw: string) {
+  const url = supportedVideo(raw);
+  return !!url && (hasCompleteFinalVideoParameter(url) || hasFinalVideoShareToken(url, 'observed'));
+}
+
 function continuesAddress(suffix: string) {
   const tail = suffix.trimStart();
   return continuation.test(tail) || laterField.test(tail);
 }
 
+function* bareLinkPositions(text: string, offset: number) {
+  for (const link of bareLinks.match(text) ?? []) {
+    if (link.schema === '' || link.schema === '//') yield offset + link.index;
+  }
+}
+
 function* addressPositions(text: string) {
   for (const scheme of text.matchAll(schemeAddress)) yield scheme.index;
-  // Expose candidates that would otherwise be consumed by an earlier match.
-  // Keeping the detection text the same length preserves the original offsets.
-  const detectionText = text.replace(/=|\.{3,}/gu, separator => ' '.repeat(separator.length));
-  for (const link of bareLinks.match(detectionText) ?? []) {
-    if (link.schema === '' || link.schema === '//') yield link.index;
+  // Scan original ranges. An equals sign stays with the URI unless the
+  // preceding content already ends with a complete, known video field.
+  let start = 0;
+  for (const separator of text.matchAll(possibleLinkSeparators)) {
+    if (separator[0] === '=' && !endsWithKnownVideoField(text.slice(0, separator.index))) continue;
+    yield* bareLinkPositions(text.slice(start, separator.index), start);
+    start = separator.index + separator[0].length;
   }
+  yield* bareLinkPositions(text.slice(start), start);
 }
 
 function uriOwnsPosition(raw: string, index: number) {
@@ -57,15 +72,16 @@ function uriOwnsPosition(raw: string, index: number) {
   for (const assignment of fields.reverse()) {
     const valueStart = component + 1 + assignment.index + assignment[0].length;
     const valuePrefix = raw.slice(valueStart, index);
-    if (!valuePrefix || /[:：=]$/u.test(valuePrefix) && fieldLabel.test(valuePrefix)) return true;
+    if (!valuePrefix) return true;
+    if (/[:：=]$/u.test(valuePrefix) && fieldLabel.test(valuePrefix)) {
+      return !endsWithKnownVideoField(raw.slice(0, index - 1));
+    }
     const open = valuePrefix.search(/[([（【［「『]/u);
     if (open < 0 || !fieldLabel.test(valuePrefix.slice(0, open))) continue;
     const opener = raw[valueStart + open]!;
     const end = closingIndex(raw, valueStart + open + 1, opener, wrappers.get(opener)!);
     if (end > index) {
-      const beforeGroup = supportedVideo(raw.slice(0, valueStart + open));
-      return !beforeGroup || (!hasCompleteFinalVideoParameter(beforeGroup) &&
-        !hasFinalVideoShareToken(beforeGroup, 'observed'));
+      return !endsWithKnownVideoField(raw.slice(0, valueStart + open).replace(/[:：=]$/u, ''));
     }
   }
   return false;
@@ -113,7 +129,8 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
       return nextClause && !hasContext && !prompted ? null : cut;
     }
     const hasProseTail = !mark[0].startsWith('?') && after.length > 0 &&
-      (/[^\x00-\x7f]/u.test(mark[0] + after[0]) || (atEnd && /\s/u.test(text[afterMark]!)));
+      (/[^\x00-\x7f]/u.test(mark[0] + after[0]) ||
+       (/\s/u.test(text[end] ?? '') && (atEnd || mark[0] !== '.')));
     if (prompted ||
         (hasContext && hasProseTail && !uriOwnsPosition(token.slice(0, MAX_VIDEO_URL_LENGTH), mark.index))) return null;
   }
