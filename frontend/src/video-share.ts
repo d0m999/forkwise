@@ -9,16 +9,18 @@ import { closingIndex, openWrappers, wrappers } from './video-share-delimiters';
 const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
 const uriAddressOrigins = new RegExp(schemeAddress.source + '|=', 'giu');
 const bareLinks = new LinkifyIt({ fuzzyLink: true, fuzzyEmail: false }).tlds(tlds);
-const possibleLinkSeparators = /\.{3,}|[／｜,;]|=/gu;
+const possibleLinkSeparators = /\.{3,}|[／｜,;=＝]/gu;
 const labelledListItem = /[,;][\p{L}\p{N}_-]+[=:：＝]/gu;
 const trailingItemLabel = /(?:^|[^\p{L}\p{N}_-])([\p{L}\p{N}_-]+)[=:：＝]\s*$/u;
 const numberedColumn = /^([\p{L}_-]+)(\d+)$/u;
+const ordinalColumn = /^(\d+)号([\p{L}_-]+)$/u;
+const videoHeading = /^(?:视频(?:地址|链接)?|video)$/u;
 const videoColumns = new Set(['视频', '参考', 'video', 'reference']);
 const itemRoles = new Map<string, 'primary' | 'backup'>([
   ['主视频', 'primary'], ['main', 'primary'], ['备份', 'backup'], ['backup', 'backup'],
   ['备用', 'backup'], ['备用视频', 'backup'],
 ]);
-const relativeAddressAfterLabel = /(?:(?<==)|(?<=:)(?<![a-z\d+.-]:))\/\//giu;
+const relativeAddressAfterLabel = /(?:(?<=[=＝：])|(?<=:)(?<![a-z\d+.-]:))\/\//giu;
 const sameLineProse = /^[\t\p{Zs}]+\S/u;
 const http = /^https?:\/\//i;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
@@ -67,60 +69,67 @@ function addressAtStart(text: string) {
   return match?.index === 0 && ['', '//', 'http:', 'https:'].includes(match.schema) ? match : null;
 }
 
-type ShareItem = { kind: 'numbered'; column: string; number: string } | { kind: 'primary' | 'backup' };
+type ShareItem = { kind: 'numbered'; column: string; number: string } | { kind: 'primary' | 'backup' | 'video' };
 
 function shareItem(text: string): ShareItem | null {
   const label = trailingItemLabel.exec(text)?.[1]?.normalize('NFKC').toLowerCase();
   if (!label) return null;
   const numbered = numberedColumn.exec(label);
   if (numbered) return { kind: 'numbered', column: numbered[1]!, number: numbered[2]!.replace(/^0+(?=\d)/u, '') };
+  const ordinal = ordinalColumn.exec(label);
+  if (ordinal) return { kind: 'numbered', column: ordinal[2]!, number: ordinal[1]!.replace(/^0+(?=\d)/u, '') };
+  if (videoHeading.test(label)) return { kind: 'video' };
   const kind = itemRoles.get(label);
   return kind ? { kind } : null;
 }
 
 function itemAddress(value: string) {
   let text = value;
+  let offset = 0;
   while (text) {
     const open = text[0]!;
     const closer = wrappers.get(open);
-    if (!closer) return addressAtStart(text);
+    if (!closer) {
+      const address = addressAtStart(text);
+      return address && { address, offset };
+    }
     const end = closingIndex(text, 1, open, closer);
     if (end < 0) return null;
     text = text.slice(1, end);
+    offset++;
   }
   return null;
 }
 
-function embeddedAddressEnd(raw: string, start: number, match: Match, firstItem: ShareItem | null) {
-  // An explicitly paired item can end the nested URL. An isolated assignment
-  // inside the nested path remains part of that URL.
-  if (firstItem) {
-    for (const item of match.raw.matchAll(labelledListItem)) {
-      const nextItem = shareItem(item[0]);
-      if (!nextItem) continue;
-      const paired = firstItem.kind === 'numbered'
-        ? nextItem.kind === 'numbered' && nextItem.number !== firstItem.number
-        : nextItem.kind !== 'numbered' && nextItem.kind !== firstItem.kind;
-      if (!paired) continue;
-      const value = raw.slice(start + item.index + item[0].length);
-      const address = itemAddress(value);
-      if (!address) continue;
-      if (firstItem.kind === 'numbered' && nextItem.kind === 'numbered' &&
-          firstItem.column !== nextItem.column &&
-          !(videoColumns.has(firstItem.column) && videoColumns.has(nextItem.column))) {
-        const explicit = address.schema === '' ? 'https://' + address.raw
-          : address.schema === '//' ? 'https:' + address.raw : address.raw;
-        if (!supportedVideo(explicit)) continue;
-      }
-      return start + item.index;
+function followingShareAddress(raw: string, start: number, match: Match, firstItem: ShareItem) {
+  const explicitVideo = firstItem.kind === 'primary' || firstItem.kind === 'video' ||
+    (firstItem.kind === 'numbered' && videoHeading.test(firstItem.column));
+  const nested = raw.slice(start);
+  for (const item of match.raw.matchAll(labelledListItem)) {
+    const group = uriOwnership(nested, item.index);
+    if (group && group.end !== null) continue;
+    const nextItem = shareItem(item[0]);
+    const numberedPair = firstItem.kind === 'numbered' && nextItem?.kind === 'numbered' &&
+      firstItem.number !== nextItem.number;
+    if (!explicitVideo && !numberedPair && !(firstItem.kind === 'backup' && nextItem?.kind === 'primary')) continue;
+    const valueStart = start + item.index + item[0].length;
+    const value = itemAddress(raw.slice(valueStart));
+    if (!value) continue;
+    if (!explicitVideo && numberedPair && firstItem.column !== nextItem.column &&
+        !(videoColumns.has(firstItem.column) && videoColumns.has(nextItem.column))) {
+      const { address } = value;
+      const explicit = address.schema === '' ? 'https://' + address.raw
+        : address.schema === '//' ? 'https:' + address.raw : address.raw;
+      if (!supportedVideo(explicit)) continue;
     }
+    return valueStart + value.offset;
   }
-  return start + match.lastIndex;
+  return null;
 }
 
-function* independentAddressPositions(text: string, sourcePrefix?: string) {
-  const insideAddress = sourcePrefix !== undefined;
-  const firstItem = insideAddress ? shareItem(sourcePrefix) : null;
+function* independentAddressPositions(text: string, source?: { prefix: string; soft: boolean }) {
+  const insideAddress = !!source;
+  const firstItem = source ? shareItem(source.prefix) : null;
   const nestedAddresses: { start: number; end: number }[] = [];
   const inNestedAddress = (index: number) =>
     nestedAddresses.some(range => index >= range.start && index < range.end);
@@ -142,8 +151,14 @@ function* independentAddressPositions(text: string, sourcePrefix?: string) {
     if (assigned || http.test(origin[0])) {
       const link = addressAtStart(text.slice(index));
       if (link) {
-        const end = ownership.end === null ? embeddedAddressEnd(text, index, link, firstItem)
-          : Math.min(ownership.end, index + link.lastIndex);
+        if (ownership.end === null && firstItem) {
+          const following = followingShareAddress(text, index, link, firstItem);
+          if (following !== null) {
+            yield following;
+            return;
+          }
+        }
+        const end = Math.min(ownership.end ?? text.length, index + link.lastIndex);
         nestedAddresses.push({ start: index, end });
       }
     }
@@ -157,13 +172,15 @@ function* independentAddressPositions(text: string, sourcePrefix?: string) {
     const index = separator.index;
     const after = index + separator[0].length;
     if (inNestedAddress(index)) continue;
-    let needsCompleteField = separator[0] === '=';
+    let needsCompleteField = /^[=＝]$/u.test(separator[0]);
     if (insideAddress && /^[,;]$/u.test(separator[0])) {
       const next = text.slice(after);
       const link = addressAtStart(next);
       const authorityAndPath = link?.raw.split(/[?#]/u, 1)[0] ?? '';
+      const queryInProse = source?.soft && link && authorityAndPath.length < link.raw.length;
       needsCompleteField = !field.test(next) &&
-        (!link || (link.schema === '' && !/^www\./iu.test(authorityAndPath) && !authorityAndPath.includes('/')));
+        (!link || (link.schema === '' && !/^www\./iu.test(authorityAndPath) &&
+          !authorityAndPath.includes('/') && !queryInProse));
     }
     if (needsCompleteField && !endsWithKnownVideoField(text.slice(0, index))) continue;
     for (const candidate of bareLinkPositions(text.slice(start, index), start)) {
@@ -310,7 +327,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     if (prefix.slice(scope.index + 1, labelEnd).trim()) break;
     labelEnd = scope.index;
   }
-  if (!independentAddressPositions(originalUrl, prefix.slice(0, labelEnd)).next().done) return null;
+  if (!independentAddressPositions(originalUrl, { prefix: prefix.slice(0, labelEnd), soft: !literal && !wholeInput }).next().done) return null;
 
   let suffixStart = envelope ? scopeEnd + 1 : end;
   if (envelope) {
