@@ -17,7 +17,7 @@ it('视频创建的固定快照、内容与姿态版本、幂等回执和撤销�
   const { mapping, human, agent } = compactFixture();
   const projectId = 'p';
   const old = mapping.read({ type: 'map', projectId, view: 'index' }, human);
-  const url = 'https://www.bilibili.com/video/av7492939551695375668/?p=2#t=1m15s&return=https://example.com/feed%23clip';
+  const url = 'https://www.bilibili.com/en/video/av7492939551695375668/?p=2&share_source=sample!#t=1m15s&return=https://example.com/feed%23clip';
   const pose = { x: 23, y: -4, width: 272, height: 172 };
   const command = { commandId: 'create-video', projectId, type: 'video.create', expected: null, payload: { id: 'video', url, pose } };
   const receipt = mapping.execute(command, human);

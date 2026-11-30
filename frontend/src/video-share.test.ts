@@ -24,6 +24,8 @@ it.each([
   [`https://www.youtube.com/live/${videoId}#t=20`, 'YouTube', videoId, 20, null],
   [biliShare, '哔哩哔哩', biliId, 75, 2],
   [`https://m.bilibili.com/video/av${avId}/?p=4&t=22`, '哔哩哔哩', 'av' + avId, 22, 4],
+  [`https://www.bilibili.com/en/video/${biliId}/?p=2&t=75&share_source=sample!`, '哔哩哔哩', biliId, 75, 2],
+  [`https://www.bilibili.com/zh-Hant/video/av${avId}/?p=4&t=22`, '哔哩哔哩', 'av' + avId, 22, 4],
   [`https://player.bilibili.com/player.html?aid=${avId}&p=3`, '哔哩哔哩', 'av' + avId, null, 3],
   [`https://player.bilibili.com/player.html?bvid=${biliId}&t=30`, '哔哩哔哩', biliId, 30, null],
 ])('读取两站直链 %s 的原始地址、视频 ID、起播点和分 P', (originalUrl, site, contentId, startSeconds, part) => {
@@ -40,6 +42,10 @@ it.each([
   youtube + '&utm_source=blog.www.example.org',
   youtube + '&ref=https://m.www.example.com/page',
   youtube + '&title=第一部分。章节：二',
+  youtube + '&si=test.with~punctuation!&feature=fixture!',
+  bili + '&share_source=sample!&vd_source=opaque%2Fvalue',
+  bili + '&share_source=copy_web%EF%BC%8C说明',
+  bili + '&return=https://example.org/?share_source=copy_web，说明',
   biliShare + "&q=O'Reilly(tag)&filter[]=unpaired)&label=%3C预告👩‍💻%3E#sources/https://example.com/feed%23clip!",
 ])('逐字保留合法直链的参数、标点和嵌套地址 %s', originalUrl => {
   expect(extractVideoShare(originalUrl)).toEqual({ originalUrl });
@@ -51,11 +57,32 @@ it.each([
 it.each([
   [`${biliWebTitle} ${biliWebUrl}`, biliWebUrl, null],
   [`${biliWebTitle} ${biliWebUrl}${biliWebTracking}`, biliWebUrl + biliWebTracking, null],
+  [`${biliWebTitle} ${biliWebUrl.replace('/video/', '/en/video/')}`, biliWebUrl.replace('/video/', '/en/video/'), null],
   [`${biliWebTitle} 【精准空降到 01:15】${biliWebUrl}&t=75`, biliWebUrl + '&t=75', 75],
   [`${biliWebTitle} 【精準空降到 1:02:03】${biliWebUrl}&t=3723`, biliWebUrl + '&t=3723', 3723],
 ])('保留哔哩哔哩网页原生分享地址 %s 及精准空降时间', (input, originalUrl, startSeconds) => {
   expect(extractVideoShare(input)).toEqual({ originalUrl });
   expect(videoLinkContent(originalUrl)).toMatchObject({ originalUrl, startSeconds, part: 2 });
+});
+
+it.each([
+  ['ar', '\u200f【الهبوط الدقيق إلى 01:15】'],
+  ['en', '【Precision jump to 01:15】'],
+  ['es', '【Aterrizaje preciso en 01:15】'],
+  ['id', '【Lompat tepat ke 01:15】'],
+  ['ja', '【正確に01:15にジャンプ】'],
+  ['ms', '【Lompat tepat ke 01:15】'],
+  ['pt', '【Pouso preciso em 01:15】'],
+  ['ru', '【Точный прыжок на 01:15】'],
+  ['th', '【กระโดดตรงไปที่ 01:15】'],
+  ['tr', '【Tam zamanlı atlama 01:15】'],
+  ['vi', '【Nhảy chính xác đến 01:15】'],
+  ['zh-Hans', '【精准空降到 01:15】'],
+  ['zh-Hant', '【精準空降到 01:15】'],
+])('读取 %s 站点路径和官方精准空降标记', (locale, marker) => {
+  const originalUrl = biliWebUrl.replace('/video/', `/${locale}/video/`) + '&t=75';
+  expect(extractVideoShare(`${biliWebTitle} ${marker}${originalUrl}`)).toEqual({ originalUrl });
+  expect(videoLinkContent(originalUrl)).toMatchObject({ originalUrl, contentId: biliId, startSeconds: 75, part: 2 });
 });
 
 it.each([
@@ -93,6 +120,12 @@ it.each([
   `${biliWebTitle} 【精准空降到 01:16】${biliWebUrl}&t=75`,
   `${biliWebTitle} 【精准空降到 01:15】${biliWebUrl}`,
   `【参考 https://example.org/video】 ${biliWebUrl}`,
+  `【另见 www.sec.gov/edgar/search】 ${biliWebUrl}`,
+  `【另见 ftp://ftp.gnu.org/gnu/】 ${biliWebUrl}`,
+  `【网址:sec.gov:443】 ${biliWebUrl}`,
+  `${biliWebTitle} 【正確に01:16にジャンプ】${biliWebUrl}&t=75`,
+  `${biliWebTitle} 【Jump to 01:15】${biliWebUrl}&t=75`,
+  `${biliWebTitle} ${biliWebUrl.replace('/video/', '/fr/video/')}`,
   `${biliWebTitle} ${biliWebUrl}\n补充：待研究`,
   youtube + '&return=malformed%GG',
   `https://www.douyin.com/video/${avId}?t=75`,

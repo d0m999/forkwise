@@ -11,6 +11,8 @@ const biliShareUrl = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&share_sou
 const biliShare = `【【系列】测试视频（第 2 集）】 ${biliShareUrl}`;
 const biliPreciseUrl = biliShareUrl + '&t=75';
 const biliPreciseShare = `【【系列】测试视频（第 2 集）】 【精准空降到 01:15】${biliPreciseUrl}`;
+const biliJapaneseUrl = biliPreciseUrl.replace('/video/', '/ja/video/');
+const biliJapaneseShare = `【【シリーズ】テスト動画】 【正確に01:15にジャンプ】${biliJapaneseUrl}`;
 const biliAppShare = '【【官方 MV】Never Gonna Give You Up - Rick Astley-哔哩哔哩】 https://b23.tv/5x4wy5f';
 const linkError = '请粘贴 YouTube 或哔哩哔哩的视频直链，或含直链的原生分享文案。';
 const avId = 'av7189199917703859514';
@@ -73,6 +75,7 @@ test('画布粘贴两站分享，独立身份在撤销、重做和同库重开�
     [bili, bili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [av, av, '哔哩哔哩', avId, 76, 4],
     [biliShare, biliShareUrl, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
+    [biliJapaneseShare, biliJapaneseUrl, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [biliPreciseShare, biliPreciseUrl, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [biliPreciseShare, biliPreciseUrl, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
   ] as const;
@@ -126,6 +129,8 @@ test('普通说明、多网址及暂未识别的分享在画布保留完整原�
     `视频：${youtube}。起播参数（?t=42）`,
     '视频：https://www.youtube.com/watch?v=fNk_zzaMoSs 播放列表参数 &list=PLZHQObOWTQDNU6R1_67000Dx_ZCJB-3pi&index=1',
     `${biliPreciseShare}\n${article}`,
+    `【另见 www.sec.gov/edgar/search】 ${biliShareUrl}`,
+    `【另见 ftp://ftp.gnu.org/gnu/】 ${biliShareUrl}`,
     biliAppShare,
     'https://www.douyin.com/video/7189199917703859514?t=75',
     'https://www.xiaohongshu.com/explore/698c6fae000000001a021826',

@@ -31,17 +31,18 @@ const xiaohongshuHosts = ['xiaohongshu.com', 'www.xiaohongshu.com', 'm.xiaohongs
 
 const youtubeId = /^[\w-]{11}$/;
 const bilibiliId = /^(?:BV[\da-zA-Z]{10}|av\d+)$/;
+// Language paths used by the Bilibili web player's archiveLink.
+const bilibiliLocales = new Set(['en', 'th', 'vi', 'id', 'ja', 'zh-hant', 'zh-hans', 'ar', 'pt', 'es', 'tr', 'ru', 'ms']);
+const bilibiliVideoPath = /^\/(?:(?<locale>[^/]+)\/)?video\/(?<id>BV[\da-zA-Z]{10}|av\d+)(?<suffix>\/.*)?$/u;
 
 function youtubeWatchPage({ hostname, pathname }: URL) {
   return pathname === '/watch' && hostname !== 'youtu.be' && youtubeHosts.includes(hostname);
 }
 
-function bilibiliPathId(pathname: string) {
-  return pathname.match(/^\/video\/(BV[\da-zA-Z]{10}|av\d+)(?:\/|$)/)?.[1];
-}
-
-function bilibiliPlayerPage({ hostname, pathname }: URL) {
-  return hostname === 'player.bilibili.com' && !bilibiliPathId(pathname);
+function bilibiliPath(pathname: string) {
+  const path = bilibiliVideoPath.exec(pathname)?.groups;
+  if (path?.locale && !bilibiliLocales.has(path.locale.toLowerCase())) return undefined;
+  return path;
 }
 
 function youtubeContentId(url: URL) {
@@ -51,39 +52,36 @@ function youtubeContentId(url: URL) {
   return id && youtubeId.test(id) ? id : null;
 }
 
-function bilibiliContentId(url: URL) {
-  const { pathname, searchParams } = url;
-  const id = bilibiliPathId(pathname)
-    ?? (bilibiliPlayerPage(url) ? searchParams.get('bvid') ?? ('av' + (searchParams.get('aid') ?? '')) : '');
+function bilibiliContentId({ hostname, searchParams }: URL, pathId: string | undefined) {
+  const id = pathId ?? (hostname === 'player.bilibili.com' ? searchParams.get('bvid') ?? ('av' + (searchParams.get('aid') ?? '')) : '');
   return bilibiliId.test(id) ? id : null;
 }
 
 const douyinVideoPath = /^\/(?:share\/)?video\/(\d+)(?:\/|$)/;
 
-export function isDirectVideoAddress(url: URL): boolean {
-  const { hostname, pathname, port, searchParams, hash } = url;
-  if (port) return false;
+export function readDirectVideoLink(originalUrl: string, url = parseVideoUrl(originalUrl)) {
+  if (!url || url.port) return null;
+  const { hostname, pathname, searchParams, hash } = url;
   const timestamps = [...searchParams.getAll('t'), ...searchParams.getAll('start'), ...new URLSearchParams(hash.slice(1)).getAll('t')];
-  // A note glued to a known playback or share field invalidates the candidate.
-  if (timestamps.some(value => parseStartSeconds(value) === null)) return false;
+  if (timestamps.some(value => parseStartSeconds(value) === null)) return null;
+  const path = bilibiliPath(pathname);
+  const content = readVideoContent(originalUrl, url, path?.id);
+  if (!content.contentId) return null;
   if (youtubeHosts.includes(hostname)) {
-    if (hostname.endsWith('youtube-nocookie.com') && !pathname.startsWith('/embed/')) return false;
-    return youtubeContentId(url) !== null &&
-      [...searchParams.getAll('si'), ...searchParams.getAll('list')].every(value => /^[\w-]+$/u.test(value)) &&
-      searchParams.getAll('feature').every(value => /^[\w.-]+$/u.test(value)) &&
-      searchParams.getAll('index').every(value => /^\d+$/u.test(value));
+    if (hostname.endsWith('youtube-nocookie.com') && !pathname.startsWith('/embed/')) return null;
+    if (searchParams.getAll('list').some(value => !/^[\w-]+$/u.test(value)) ||
+        searchParams.getAll('index').some(value => !/^\d+$/u.test(value))) return null;
+    return { url, content };
   }
   if (bilibiliHosts.includes(hostname) && hostname !== 'b23.tv') {
     const videoPage = hostname === 'player.bilibili.com'
       ? pathname === '/player.html'
-      : /^\/video\/[^/]+\/?$/.test(pathname);
-    return videoPage && bilibiliContentId(url) !== null &&
-      searchParams.getAll('p').every(value => parsePart(value) !== null) &&
-      searchParams.getAll('start_progress').every(value => parseStartProgress(value) !== null) &&
-      searchParams.getAll('vd_source').every(value => /^[\da-f]{32}$/iu.test(value)) &&
-      searchParams.getAll('share_source').every(value => /^[\w-]+$/u.test(value));
+      : !!path && (!path.suffix || path.suffix === '/');
+    if (!videoPage || searchParams.getAll('p').some(value => parsePart(value) === null) ||
+        searchParams.getAll('start_progress').some(value => parseStartProgress(value) === null)) return null;
+    return { url, content };
   }
-  return false;
+  return null;
 }
 
 function parsePart(value: string) {
@@ -104,8 +102,7 @@ function videoLinkSite({ hostname }: URL) {
   return null;
 }
 
-export function videoLinkContent(originalUrl: string) {
-  const url = new URL(originalUrl);
+function readVideoContent(originalUrl: string, url: URL, bilibiliIdFromPath: string | undefined) {
   const { hostname: host, pathname, searchParams, hash } = url;
   const site = videoLinkSite(url);
   const start = searchParams.get('t') ?? searchParams.get('start') ?? new URLSearchParams(hash.slice(1)).get('t');
@@ -119,11 +116,16 @@ export function videoLinkContent(originalUrl: string) {
     return { ...fields, site, contentId: youtubeContentId(url) };
   }
   if (site === '哔哩哔哩') {
-    return { ...fields, site, contentId: bilibiliContentId(url), part: parsePart(searchParams.get('p') ?? '') };
+    return { ...fields, site, contentId: bilibiliContentId(url, bilibiliIdFromPath), part: parsePart(searchParams.get('p') ?? '') };
   }
   if (site === '抖音') {
     const id = pathname.match(douyinVideoPath)?.[1];
     return { ...fields, site, contentId: id ?? null };
   }
   return { ...fields, site: site ?? host.replace(/^www\./, '') };
+}
+
+export function videoLinkContent(originalUrl: string) {
+  const url = new URL(originalUrl);
+  return readVideoContent(originalUrl, url, bilibiliPath(url.pathname)?.id);
 }
