@@ -1,3 +1,4 @@
+import { MAX_HISTORY_ACTIONS } from './history-contracts.js';
 import { actionVideos, recognitionResult } from './video-recognition-history.js';
 import type { CanvasVideo } from './video-contracts.js';
 import { restoreCard } from './card-history.js';
@@ -149,7 +150,7 @@ export function recordAction(
   if (command.type === 'project.create' || command.type === 'project.import') return;
   const stack = load(db, command.projectId);
   const finishAction = () => {
-    stack.undo = stack.undo.slice(-40);
+    stack.undo = stack.undo.slice(-MAX_HISTORY_ACTIONS);
     stack.redo = [];
     save(db, command.projectId, stack);
   };

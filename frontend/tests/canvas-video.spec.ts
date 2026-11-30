@@ -196,6 +196,41 @@ test.describe('逐项补齐', () => {
     }
   });
 
+  test('同一个 #90 原包的全部移动、缩放、分叉与不可判方向的版本', async ({ page, workspace }) => {
+    const directory = process.env.FORKWISE_LEGACY_VIDEO_BRANCH_DIR;
+    test.skip(!directory, '使用 #90 原版导出的多动作分叉样本');
+    const path = join(directory!, 'layout-branches.zip');
+    const hash = verifyDownload(path);
+    const archive = JSON.parse(readZip(readFileSync(path)).get('forkwise-project.json')!.toString());
+    const audit = JSON.parse(readFileSync(join(directory!, 'branch-versions.json'), 'utf8')) as {
+      scenario: string; itemId: string; samples: { version: string; pose: Record<string, unknown> }[];
+    }[];
+    await importPackage(page, path, '旧版摆放分叉', audit.length);
+    const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as { name: string; id: string }[];
+    const id = projects.find(row => row.name === '旧版摆放分叉')!.id;
+    const endpoint = workspace.origin + '/api/mapping/projects/' + id;
+    const read = async () => (await (await page.request.get(endpoint)).json()) as ProjectState;
+    for (const { scenario, itemId, samples } of audit) {
+      for (const [index, sample] of samples.entries()) {
+        const response = await page.request.get(endpoint + '/video-copy-pose/' + itemId + '/' + sample.version);
+        expect(response.status()).toBe(200);
+        const pose = await response.json();
+        expect(pose, scenario + ' ' + index).toEqual(sample.pose);
+        if (scenario === 'width' && index === 4) {
+          const original = (archive.mapping as ProjectState).videos!.find(video => video.item.id === itemId)!;
+          await workspace.execute(page, { commandId: 'paste-historical', projectId: id, type: 'canvas.paste', expected: null,
+            payload: { translation: { x: 280, y: 0 }, connectors: [], objects: [
+              { kind: 'video', copyId: 'detached', stack: 1, content: original.content, pose }] } });
+        }
+      }
+    }
+    await page.reload();
+    const detached = async () => (await read()).videos!.find(video => video.id === 'detached')!;
+    await expect.poll(async () => (await detached()).content.aspect).toEqual({ width: 360, height: 640 });
+    expect((await detached()).item.pose).toEqual({ x: 680, y: 83, width: 270, height: 514 });
+    console.log('原版布局分叉', { sha256: hash, scenarios: audit.map(row => row.scenario), versions: audit.reduce((n, row) => n + row.samples.length, 0) });
+  });
+
   test('旧包无标志的手调视频，经画布副本和剪贴板复制后独立补齐比例', async ({ page, workspace }, info) => {
     const offline = '**/api/mapping/video/metadata';
     await page.route(offline, route => route.abort('internetdisconnected'));

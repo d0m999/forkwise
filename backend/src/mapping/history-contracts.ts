@@ -1,4 +1,6 @@
 import type { Change } from './contracts.js';
+export const MAX_HISTORY_ACTIONS = 40;
+
 export interface HistoryAction {
   deletedCardIds?: string[];
   restoredCardIds?: string[];

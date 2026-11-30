@@ -241,6 +241,42 @@ it.each(['resize-position', 'resize-size'] as const)('旧版 %s 的创建、撤�
   }
 });
 
+it.each(['width', 'height', 'position'] as const)('两次旧版 %s 按不同外框递进，中间版本的撤销方向可复核', async field => {
+  const { mapping, human, create } = compactFixture({ metadataTransport: async () => bili() });
+  const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>
+    mapping.execute({ commandId: crypto.randomUUID(), projectId, type, expected, payload }, human);
+  const state = () => mapping.read({ type: 'project', projectId: 'p' }, human);
+  const read = () => state().videos![0]!;
+  create('card');
+  run('p', 'video.create', null, { id: 'v', url, pose });
+  const original = read().item;
+  const offsets = field === 'width' ? [50, 110] : field === 'height' ? [40, 70] : [40, 90];
+  for (const offset of offsets) {
+    const video = read();
+    if (field === 'position') run('p', 'canvas.move', { [video.item.id]: video.item.versionId }, { targets: [
+      { kind: 'video', id: video.id, itemId: video.item.id, x: pose.x + offset, y: pose.y + offset }] });
+    else run('p', 'video.resize', video.item.versionId, { id: video.id, pose: { ...pose, [field]: pose[field] + offset } });
+  }
+  run('p', 'history.undo', state().project.revision, {});
+  const once = read().item;
+  run('p', 'history.undo', state().project.revision, {});
+  const twice = read().item;
+  if (field === 'height') for (let i = 0; i < 41; i++) create('later-' + i);
+  else run('p', 'history.redo', state().project.revision, {});
+  const bytes = extendVideoPackage(mapping.fullPackage('p', human, '2026-12-01T00:00:00Z'), { beforeManualFlag: true });
+  run('import', 'project.import', null, { name: '递进外框', base64: bytes.toString('base64') });
+  const video = mapping.read({ type: 'project', projectId: 'import' }, human).videos![0]!;
+  const copy = (version: string) => mapping.videoClipboardPose('import', video.item.id, version, human);
+  expect(copy(original.versionId)).toEqual(original.pose);
+  expect(copy(once.versionId)).toMatchObject(field === 'position' ? { manualPosition: true } : { manualSize: true });
+  expect(copy(twice.versionId)).toEqual(pose);
+  run('import', 'canvas.paste', null, { translation: { x: 0, y: 0 }, connectors: [], objects: [
+    { kind: 'video', copyId: 'detached', stack: 1, content: video.content, pose: copy(twice.versionId) }] });
+  const detached = () => mapping.read({ type: 'project', projectId: 'import' }, human).videos!.find(v => v.id === 'detached')!;
+  await mapping.resolveVideoMetadata({ ...command(detached().versionId), projectId: 'import', payload: { id: 'detached', field: 'aspect' } }, human, signal);
+  expect(detached().item.pose).toEqual({ ...pose, y: -147, height: 514 });
+});
+
 it('双代旧包在导入边界保留本代手调与历史版本，继续转出时原始归档不变', async () => {
   const { mapping, human, create, directory } = compactFixture({ metadataTransport: async () => bili() });
   const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>

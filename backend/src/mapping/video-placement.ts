@@ -1,3 +1,4 @@
+import { MAX_HISTORY_ACTIONS } from './history-contracts.js';
 import type Database from 'better-sqlite3';
 import type { CanvasVideo, VideoPlacementArchive } from './video-contracts.js';
 
@@ -6,7 +7,7 @@ type Action = 'move' | 'resize';
 type Placement = Action | 'auto' | 'keep';
 type LegacyAction = {
   source: number; item: string; revision: number; before: string | null; after: string | null;
-  operation: Action | null; legacy: number; travel: Action | null; label: string | null; oldestUndo: number | null; retained: 'undo' | 'redo' | null;
+  oldFrame: string; newFrame: string; operation: Action | null; legacy: number; travel: Action | null; label: string | null; oldestUndo: number | null; retained: 'undo' | 'redo' | null;
 };
 type Timeline = { current: Placement; versions: Map<string, Placement> };
 
@@ -33,6 +34,8 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
       SELECT source, receipt, pair -> '$.before.item' AS old, pair -> '$.after.item' AS new FROM pairs
       WHERE coalesce(pair ->> '$.after.item.id', pair ->> '$.before.item.id')=@id OR @id IS NULL
     ) SELECT frames.source, coalesce(new ->> '$.id',old ->> '$.id') AS item, receipt ->> '$.revision' AS revision, old ->> '$.versionId' AS before, new ->> '$.versionId' AS after,
+      json_array(old ->> '$.pose.x',old ->> '$.pose.y',old ->> '$.pose.width',old ->> '$.pose.height') AS oldFrame,
+      json_array(new ->> '$.pose.x',new ->> '$.pose.y',new ->> '$.pose.width',new ->> '$.pose.height') AS newFrame,
       CASE receipt ->> '$.historyTarget.label' WHEN 'video.resize' THEN 'resize' WHEN 'canvas.move' THEN 'move'
         WHEN 'canvas.move-selection' THEN 'move' WHEN 'group.move' THEN 'move' END AS travel, retained.side AS retained, oldest.revision AS oldestUndo,
       CASE WHEN old IS NOT NULL AND new IS NOT NULL AND json_type(receipt,'$.videoChanges')='array'
@@ -51,57 +54,100 @@ function combine(a: Placement, b: Placement): Placement {
   return a === 'keep' || b === 'keep' ? 'keep' : 'auto';
 }
 
-// At a travel receipt without a direction, the number of applied layout actions
-// can advance or retreat one step between zero and the length of its branch.
-// A single resize therefore has an exact 1 -> 0 -> 1 history. Two adjacent moves
-// can still have ambiguous directions once their original stack entries expire.
-function placementStates(steps: LegacyAction[], only?: Action): Placement[] {
-  const lastTravel = steps.findLastIndex(step => step.travel && (!only || step.travel === only));
-  let leastApplied = 0, mostApplied = 0, branchLength = 0;
-  const kinds = new Set<Action>();
-  const states: Placement[] = [];
-  let state: Placement = 'auto', retained: Placement = 'auto';
-  for (const [index, step] of steps.entries()) {
+type ClassifiedAction = { kind: Action | null; known: boolean };
+type Cursor = { base: Placement; undo: number[]; redo: number[]; incomplete: boolean };
+type ReplayFrame = Cursor & { parents: number[] };
+
+// Match a travel only against a legal stack head, checking both ends of the
+// original command in the requested direction. Repeated coordinates elsewhere
+// in the archive are irrelevant. A new layout always discards the redo branch.
+function replayLayoutStep(steps: LegacyAction[], index: number, kinds: ClassifiedAction[], frontier: ReplayFrame[]): ReplayFrame[] {
+  const step = steps[index]!;
+  const next = new Map<string, ReplayFrame>();
+  const matches = new Set<number>();
+  const add = (cursor: Cursor, parent: number) => {
+    const key = JSON.stringify([cursor.base, cursor.incomplete, cursor.undo, cursor.redo]);
+    const existing = next.get(key);
+    if (existing) existing.parents.push(parent);
+    else next.set(key, { ...cursor, parents: [parent] });
+  };
+  for (const [parent, cursor] of frontier.entries()) {
     if (step.operation) {
-      if (!only || step.operation === only) {
-        kinds.add(step.operation);
-        leastApplied++;
-        mostApplied++;
-        state = combine(state, step.operation);
-        if (index < lastTravel) {
-          if (step.retained === 'undo') retained = combine(retained, step.operation);
-          else if (!step.retained && step.revision < (step.oldestUndo ?? Infinity)) retained = combine(retained, 'keep');
-        }
+      const undo = [...cursor.undo, index];
+      const base = undo.length > MAX_HISTORY_ACTIONS ? combine(cursor.base, kinds[undo.shift()!]!.kind!) : cursor.base;
+      add({ ...cursor, base, undo, redo: [] }, parent);
+    } else if (step.travel) {
+      let matched = false;
+      for (const side of ['undo', 'redo'] as const) {
+        const top = cursor[side].at(-1);
+        if (top === undefined) continue;
+        const original = steps[top]!;
+        if (kinds[top]!.known && kinds[top]!.kind !== step.travel) continue;
+        const undoing = side === 'undo';
+        if (step.oldFrame !== (undoing ? original.newFrame : original.oldFrame) ||
+            step.newFrame !== (undoing ? original.oldFrame : original.newFrame)) continue;
+        matched = true;
+        matches.add(top);
+        add({ ...cursor, undo: undoing ? cursor.undo.slice(0, -1) : [...cursor.undo, top],
+          redo: undoing ? [...cursor.redo, top] : cursor.redo.slice(0, -1) }, parent);
       }
-      // Starting a new action abandons the redo branch.
-      branchLength = mostApplied;
-    } else if (step.travel && (!only || step.travel === only) && branchLength) {
-      leastApplied = leastApplied === 0 ? 1 : leastApplied - 1;
-      mostApplied = mostApplied === branchLength ? mostApplied - 1 : mostApplied + 1;
-      state = mostApplied === 0 ? 'auto' : leastApplied > 0 && kinds.size === 1 ? kinds.values().next().value! : 'keep';
-      if (index === lastTravel) {
-        // Stack IDs identify original commands, unlike historyTarget.id. A
-        // missing command before the retained prefix may have been evicted.
-        if (retained !== 'keep') state = retained;
-        else if (state !== 'auto') state = combine(state, retained);
-      }
-    }
-    states.push(state);
+      if (!matched && cursor.incomplete)
+        add({ base: 'keep', incomplete: true, undo: [], redo: [] }, parent);
+    } else add(cursor, parent);
   }
-  return states;
+  // An archive with indistinguishable paths beyond the bounded source stack
+  // keeps its geometry. Do not search arbitrary old frames for a matching end.
+  if (next.size === 0 || next.size > MAX_HISTORY_ACTIONS) {
+    return [{ base: 'keep', incomplete: true, undo: [], redo: [], parents: frontier.map((_, parent) => parent) }];
+  }
+  const result = [...next.values()];
+  if (step.travel && matches.size === 1 && !result.some(cursor => cursor.incomplete))
+    kinds[matches.values().next().value!] = { kind: step.travel, known: true };
+  return result;
 }
 
 function applyLayer(timeline: Timeline, steps: LegacyAction[]) {
-  const base = timeline.current;
-  // A retained resize label proves an x/y-only resize. Once the label is lost,
-  // a resize travel might address that same unlabelled position change. Count
-  // all placements together in that case instead of guessing its command type.
-  const uncertainKind = steps.some(step => step.operation === 'move' && !step.label) && steps.some(step => step.travel === 'resize');
-  const positions = placementStates(steps, uncertainKind ? undefined : 'move');
-  const sizes = uncertainKind ? [] : placementStates(steps, 'resize');
+  if (!steps.length) return;
+  const initial: ReplayFrame = { base: timeline.current, undo: [], redo: [], incomplete: false, parents: [] };
+  let frontier = [initial];
+  const frames: ReplayFrame[][] = [];
+  const kinds = steps.map(step => ({ kind: step.operation, known: !!step.label || step.operation === 'resize' }));
+  for (const index of steps.keys()) {
+    frontier = replayLayoutStep(steps, index, kinds, frontier);
+    frames.push(frontier);
+  }
+
+  const originals = steps.flatMap((step, index) => step.operation ? [index] : []);
+  let possible = frontier.flatMap((cursor, index) => {
+    if (cursor.incomplete) return [index];
+    const undo = new Set(cursor.undo), redo = new Set(cursor.redo);
+    // Original stack IDs prove the terminal side. A command inside the retained
+    // undo prefix can only disappear when its redo branch was abandoned.
+    const fits = originals.every(id => {
+      const step = steps[id]!;
+      if (step.retained === 'undo') return undo.has(id);
+      if (step.retained === 'redo') return redo.has(id);
+      return !undo.has(id) || step.revision < (step.oldestUndo ?? Infinity);
+    });
+    return fits ? [index] : [];
+  });
+  if (!possible.length) possible = frontier.map((_, index) => index);
+  const outcomes: Placement[] = [];
+  for (let index = frames.length - 1; index >= 0; index--) {
+    const parents = new Set<number>(), states = new Set<Placement>();
+    for (const id of possible) {
+      const cursor = frames[index]![id]!;
+      let state = cursor.base;
+      for (const action of cursor.undo) state = combine(state, kinds[action]!.kind!);
+      states.add(state);
+      for (const parent of cursor.parents) parents.add(parent);
+    }
+    outcomes[index] = states.size === 1 ? states.values().next().value! : 'keep';
+    possible = [...parents];
+  }
   for (const [index, step] of steps.entries()) {
     if (step.before && !timeline.versions.has(step.before)) timeline.versions.set(step.before, timeline.current);
-    timeline.current = combine(base, combine(positions[index]!, sizes[index] ?? 'auto'));
+    timeline.current = outcomes[index]!;
     if (step.after && step.after !== step.before) timeline.versions.set(step.after, timeline.current);
   }
 }
