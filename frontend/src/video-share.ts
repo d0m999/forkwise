@@ -21,6 +21,7 @@ const assignedQueryField = /^[^\s?&#<>"()（）]+[?&#][^\s?&#=<>"()（）]+=/u;
 const uriFields = /[?&]([^\s?&#=<>"|｜／]+)(=|(?=$|[&#]))/gu;
 const uriFlagName = /[\p{L}\p{N}]|%[\da-f]{2}/iu;
 const assignedFragment = /^[^\s?&#=<>"|｜／]+=/u;
+const attachedUriAssignment = /(?<!\s)[?&#][^\s?&#=<>"|｜／]+=/u;
 const uriFieldBeforeClose = /[?&#][^\s?&#=<>"|]+=[^\s&#<>"]*$/u;
 const topicSeparator = /[|｜／,，、\s]/u;
 const followingTopic = /^(?:#\S|[|｜／/]\s*\S)/u;
@@ -35,8 +36,8 @@ const firstAddressLabel = /(?:(主)(?:视频|链接|地址)|(main|primary)(?:\s+
 const addressListLabel = /(?:(?:两|多|[2-9]|[1-9]\d+)(?:条|个)(?:视频|链接|地址)|(?:视频|链接|地址)列表)\s*[:：]?\s*$/u;
 const alternateAddressLabel = /^(?:(?:备用|备选|另一个)(?:视频)?(?:链接|地址)?|(?:backup|alternate)(?:\s+(?:video|link|address))?)(?=\s*(?:[:：=(（[［【]|$))/iu;
 const brandLabel = /(?<![\p{Script=Latin}\d+_.-])(YouTube|Bilibili|哔哩哔哩|Douyin|抖音)[:：]\s*$/iu;
-const exampleIntroduction = /(?:参数(?:示例|例子)(?:是|见|如下)?|\b(?:parameter|(?:quoted\s+)?field)(?:\s+is\s+an?)?\s+example(?:\s+(?:is|follows))?)\s*[:：]?$/iu;
-const exampleReference = /(?:^|[。！？；.!?;]\s*)文档中的$/u;
+const exampleIntroduction = /(?:参数(?:示例|例子)(?:是|为|见|如下)?|\b(?:example\s+(?:parameter|field)|(?:parameter|(?:quoted\s+)?field)(?:\s+is\s+an?)?\s+example)(?:\s+(?:is|follows))?)\s*[:：]?$/iu;
+const exampleReference = /(?:(?:文档|指南|手册)[中里]的?|(?:^|[，。！？；,.!?;]\s*)请注意[:：]?)$/u;
 
 type AddressContext = 'primary' | 'description' | 'list' | null;
 
@@ -263,6 +264,64 @@ function separateNote(before: string, quoted: string, after: string, marked: boo
     (closesNote && (!marked || rightBoundary)) || (!marked && terminalSentenceMark(note) !== null);
 }
 
+type QuotedAddressBoundary = { close: number; noteEnd?: number };
+
+function quotedFieldBoundary(text: string, close: number, marked: boolean, paired: ReadonlyMap<number, number>): QuotedAddressBoundary | null {
+  const valueClose = text.indexOf('"', close + 1);
+  if (valueClose < 0) return { close };
+  const enclosingClose = text.indexOf('"', valueClose + 1);
+  const beforeValueClose = text.slice(close + 1, valueClose);
+  if (enclosingClose < 0) return separateNote(beforeValueClose, '', '', marked) ? { close } : null;
+
+  let noteClose = -1;
+  for (const [closer, opener] of paired) {
+    if (opener > close && opener < valueClose && closer > enclosingClose) noteClose = closer;
+  }
+  const noteEnd = Math.max(enclosingClose, noteClose);
+  const tail = text.slice(noteEnd + 1);
+  const afterValueClose = text.slice(valueClose + 1, enclosingClose);
+  const resumed = afterValueClose.trim();
+  const adjacent = /^\S+/u.exec(resumed)?.[0] ?? '';
+  const resumesField = continuesQuery(adjacent, true) && (adjacent.startsWith('%') || lastUriContinuation(adjacent) >= 0);
+  const attachedField = /^\S/u.test(afterValueClose) && resumesField;
+  if (noteClose >= 0 || separateNote(beforeValueClose, resumed, tail, marked, attachedField)) return { close, noteEnd };
+  if (!resumed) return { close: enclosingClose };
+  const hasValue = /\S/u.test(beforeValueClose);
+  const inline = /^\S/u.test(afterValueClose) && (!/^\s/u.test(beforeValueClose) || /^[^\p{L}\p{N}]/u.test(adjacent));
+  const resumesAddress = (marked && hasValue) || inline || (/[./]/u.test(adjacent) && continuesVideoPath(adjacent)) || resumesField;
+  if (resumesAddress) return { close: enclosingClose };
+  // A gap followed by its own paired quote can carry ordinary text after a literal empty field.
+  return /^\s+$/u.test(beforeValueClose) ? { close, noteEnd } : null;
+}
+
+function hasAdjacentQuotedContinuation(tail: string) {
+  return /^[?&#=%][^\s"<>]/u.test(tail) || (!queryStart.test(tail) && continuesQuery(tail, true));
+}
+
+function noteContinuesAddress(text: string, start: number, paired: ReadonlyMap<number, number>) {
+  const lineBreak = text.slice(start).search(/[\r\n\u2028\u2029]/u);
+  const limit = lineBreak < 0 ? text.length : start + lineBreak;
+  const closerByOpener = new Map(Array.from(paired, ([close, open]) => [open, close]));
+  for (const span of text.slice(start, limit).matchAll(/(?<![\\`])(`+)(?!`)[^`]+\1(?!`)/gu)) {
+    const opener = start + span.index;
+    closerByOpener.set(opener, opener + span[0].length - 1);
+  }
+
+  let from = start;
+  for (let index = start; index <= limit; index++) {
+    const closer = closerByOpener.get(index);
+    const independent = closer !== undefined && closer < limit;
+    if (!independent && index !== limit && text[index] !== '"') continue;
+    const visible = text.slice(from, index);
+    if (attachedUriAssignment.test(visible) || (from === start && hasAdjacentQuotedContinuation(visible))) return true;
+    // A terminal line or unpaired quote can end the URI. Skip complete independent quotations.
+    if (!independent) return false;
+    from = closer + 1;
+    index = closer;
+  }
+  return false;
+}
+
 function quotedAddressClose(text: string, start: number, open: number, closers: string[], marked: boolean): number | null | undefined {
   const { paired } = scanWrappers(text);
   let close = -1;
@@ -277,37 +336,17 @@ function quotedAddressClose(text: string, start: number, open: number, closers: 
     if (!ending) return undefined;
     close = ending.after - 1;
   }
-  if (!uriFieldBeforeClose.test(text.slice(start, close))) return close;
-  const valueClose = text.indexOf('"', close + 1);
-  if (valueClose < 0) return close;
-  const enclosingClose = text.indexOf('"', valueClose + 1);
-  const beforeValueClose = text.slice(close + 1, valueClose);
-  if (enclosingClose < 0) return separateNote(beforeValueClose, '', '', marked) ? close : null;
 
-  // An enclosing note owns its quoted example only when the original address does not resume after it.
-  let noteClose = -1;
-  for (const [closer, opener] of paired) {
-    if (opener > close && opener < valueClose && closer > enclosingClose) noteClose = closer;
+  const boundary = uriFieldBeforeClose.test(text.slice(start, close)) ? quotedFieldBoundary(text, close, marked, paired) : { close };
+  if (!boundary) return null;
+  // The first candidate can have an attached field even when there is no later quote.
+  if (hasAdjacentQuotedContinuation(text.slice(close + 1))) return null;
+  if (boundary.noteEnd !== undefined) {
+    if (noteContinuesAddress(text, boundary.noteEnd + 1, paired)) return null;
+  } else if (boundary.close !== close && hasAdjacentQuotedContinuation(text.slice(boundary.close + 1))) {
+    return null;
   }
-  const exampleEnd = Math.max(enclosingClose, noteClose);
-  const tail = text.slice(exampleEnd + 1);
-  if (/^[?&#=%]/u.test(tail) || continuesQuery(tail, true)) {
-    const resumedClose = text.indexOf('"', exampleEnd + 1);
-    return resumedClose < 0 ? null : resumedClose;
-  }
-  const afterValueClose = text.slice(valueClose + 1, enclosingClose);
-  const resumed = afterValueClose.trim();
-  const adjacent = /^\S+/u.exec(resumed)?.[0] ?? '';
-  const resumesField = continuesQuery(adjacent, true) && (adjacent.startsWith('%') || lastUriContinuation(adjacent) >= 0);
-  const attachedField = /^\S/u.test(afterValueClose) && resumesField;
-  if (noteClose >= 0 || separateNote(beforeValueClose, resumed, tail, marked, attachedField)) return close;
-  if (!resumed) return enclosingClose;
-  const hasValue = /\S/u.test(beforeValueClose);
-  const inline = /^\S/u.test(afterValueClose) && (!/^\s/u.test(beforeValueClose) || /^[^\p{L}\p{N}]/u.test(adjacent));
-  const resumesAddress = (marked && hasValue) || inline || (/[./]/u.test(adjacent) && continuesVideoPath(adjacent)) || resumesField;
-  if (resumesAddress) return enclosingClose;
-  // A gap followed by its own paired quote can carry ordinary text after a literal empty field.
-  return /^\s+$/u.test(beforeValueClose) ? close : null;
+  return boundary.close;
 }
 
 function fieldOwnership(raw: string, closerByOpener: ReadonlyMap<number, number>) {

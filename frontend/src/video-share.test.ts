@@ -683,6 +683,43 @@ describe('单网址视频分享', () => {
     },
   );
 
+  it.each([
+    [youtube, '&t=90'],
+    [bili, '&start_progress=90000'],
+    [`https://www.douyin.com/video/${longId}?share_token=clip`, '#t=90'],
+  ])('直双引号续参按原文范围判断 %s', (raw, field) => {
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      const address = raw + '&return=';
+      const reference = '。文档中的 "&lang=zh" 表示界面语言。';
+      for (const text of [
+        `url="${raw}"${field}`,
+        `url="${address}"${field}`,
+        `url="${address}"${reference}${field}"`,
+        `url="${address}"${reference}${field}`,
+        `url="${address}"。参数示例是 "&lang=zh" 附注。${field}"`,
+        `url="${address}"${reference}另一个参数示例是 "&lang=zh"。${field}"`,
+        `url="${address}"${reference}说明。\`${field}"`,
+      ]) {
+        expect.soft(extractVideoShare(text, mode), text).toBeNull();
+      }
+      for (const note of [
+        '。参数示例为 "&lang=zh"。',
+        '. Example parameter: "&lang=zh".',
+        '。这里是说明，请注意 "&lang=zh" 表示界面语言。',
+        '。这里是说明。帮助文档中的 "&lang=zh" 表示界面语言。',
+        reference + '另一个参数示例是 "&t=90"。',
+        reference + '标签 #语言=中文。',
+        reference + '另一个代码示例为 `&t=90`。',
+        reference + '另一个代码示例为 ``#t=90``。',
+        reference + '\n另一行。#语言=中文',
+      ]) {
+        const text = `url="${address}"${note}`;
+        expect.soft(extractVideoShare(text, mode)?.originalUrl, text).toBe(address);
+      }
+      expect(extractVideoShare(`url="${raw}${field}"`, mode)?.originalUrl).toBe(raw + field);
+    }
+  });
+
   it.each(['硬边界', '引用说明'])('直双引号按内容区分 %s', kind => {
     const raw = 'https://youtu.be/M7lc1UVf-VE?t=75';
     const literal = raw + '。请立即播放';

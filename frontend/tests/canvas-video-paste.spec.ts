@@ -41,6 +41,9 @@ const ambiguousQuotedFields = [
   `url="${youtube}&return=" Paris, France "&t=90"`,
   `url="${biliPart}&return=" 上海，中国 "&t=90"`,
   `url="${douyinPath}?share_token=clip&return=pre"。draft"&t=90"这是刚复制的链接，请打开。`,
+  `url="${biliPart}"&start_progress=90000`,
+  'url="https://youtu.be/M7lc1UVf-VE?return="&t=90',
+  `url="${youtube}&return="。文档中的 "&lang=zh" 表示界面语言。&t=90"`,
 ];
 const rawQuotedFieldWithTitle = `url="${youtube}&return=" Annual financial report "&lang=zh"`;
 const rawQuotedFieldContinuedAfterMark = `url="${youtube}&return="。draft"&lang=zh"。&t=75"`;
@@ -54,6 +57,13 @@ const quotedExampleAfterExplanation = `url="${youtube}&return=" 补充说明，�
 const quotedExampleAfterShortExplanation = `url="${youtube}&return=" 下面这一项是参数示例 "&lang=zh"`;
 const quotedExampleWithinExplanation = `url="${youtube}&return=pre"；文档中的"&lang=zh"表示界面语言，而本条视频链接已经完整。`;
 const quotedExampleWithoutComma = `url="${youtube}&return="。文档中的 "&lang=zh" 表示界面语言。`;
+const quotedParameterExamples = [
+  `url="${youtube}&return="。参数示例为 "&lang=zh"。`,
+  `url="${youtube}&return=". Example parameter: "&lang=zh".`,
+  `url="${youtube}&return="。这里是说明，请注意 "&lang=zh" 表示界面语言。`,
+  `url="${youtube}&return="。这里是说明。帮助文档中的 "&lang=zh" 表示界面语言。`,
+  `${quotedExampleWithoutComma}另一个参数示例是 "&t=90"。`,
+];
 const quotedExampleWithinUnpunctuatedExplanation = `url="${youtube}&return=annual-report"。查看"附注"以了解详情`;
 const quotedExampleBeforeSpacedPeriod = `url="${youtube}&return="。参数示例是"&lang=zh" 。`;
 const quotedCopyExample = `url="${youtube}"，点击"复制链接"后可发给同事`;
@@ -251,6 +261,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [quotedExampleAfterShortExplanation, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedExampleWithinExplanation, youtube + '&return=pre', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedExampleWithoutComma, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
+    ...quotedParameterExamples.map(share => [share, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null] as const),
     [quotedExampleWithinUnpunctuatedExplanation, youtube + '&return=annual-report', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedExampleBeforeSpacedPeriod, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedCopyExample, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -557,6 +568,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     [quotedExampleAfterShortExplanation, youtube + '&return=', 75],
     [quotedExampleWithinExplanation, youtube + '&return=pre', 75],
     [quotedExampleWithoutComma, youtube + '&return=', 75],
+    ...quotedParameterExamples.map(share => [share, youtube + '&return=', 75] as const),
     [quotedExampleWithinUnpunctuatedExplanation, youtube + '&return=annual-report', 75],
     [quotedExampleBeforeSpacedPeriod, youtube + '&return=', 75],
     [quotedCopyExample, youtube, 75],
