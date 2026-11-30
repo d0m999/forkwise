@@ -8,6 +8,7 @@ const bili = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&start_progress=75
 const biliShare = bili + '&share_source=copy_web';
 const longId = '7189199917703859514';
 const other = 'https://example.com/article?chapter=1';
+const nestedGroup = '&ref=https://example.org/oauth/authorize?items=（one）';
 const modes = ['clipboard', 'explicit'] as const;
 
 describe.each(modes)('视频分享 %s', mode => {
@@ -70,6 +71,9 @@ describe.each(modes)('视频分享 %s', mode => {
       youtube + `&ref=https://example.org/clip?items=（one;视频2=${bili}）`],
     [`视频1：<${bili}&ref=https://example.org/oauth/authorize?client_id=1;redirect_uri=https://example.net/callback>`,
       bili + '&ref=https://example.org/oauth/authorize?client_id=1;redirect_uri=https://example.net/callback'],
+    ...[youtube, bili].flatMap(url => [
+      ';redirect_uri=https://example.net/callback', ';mirror=//cdn.example.net/video',
+    ].map(field => [`视频1：<${url}${nestedGroup}${field}>`, url + nestedGroup + field])),
     [`视频：<${youtube}&ref=https://example.org/clip;镜像=//cdn.example.net/video>`,
       youtube + '&ref=https://example.org/clip;镜像=//cdn.example.net/video'],
     [`参见：${youtube}&lang=en-US,zh-CN\n请先看原链接`, youtube + '&lang=en-US,zh-CN'],
@@ -159,6 +163,13 @@ describe.each(modes)('视频分享 %s', mode => {
     `视频1：${youtube}&ref=https://example.org/clip;配套资料2=https://www.iana.org/domains/example`,
     `链接1：${youtube}&ref=https://example.org/clip;配套资料2=https://www.iana.org/domains/example`,
     `备用视频：${bili}&ref=https://example.org/clip;视频2=${youtube}`,
+    `主视频：${youtube}&ref=https://example.org/clip;配套资料=https://www.iana.org/domains/example`,
+    `视频1：${bili}&ref=https://example.org/clip;配套资料=https://www.iana.org/domains/example`,
+    `视频1：${youtube}&ref=https://example.org/clip;视频1=${bili}`,
+    `参考视频：${bili}&ref=https://example.org/clip;主视频=${youtube}`,
+    `视频1：<${youtube}&ref=https://example.org/clip;资料2=https://www.bilibili.com/read/cv12345678>`,
+    `Video1: <${bili}&ref=https://example.org/clip;Article2=https://www.sec.gov/edgar/search/>`,
+    `视频1：<${bili}${nestedGroup};视频2=${youtube}>`,
     `视频1：<${youtube}&ref=https://example.org/clip?items=（镜像;视频2=${bili}）;视频2=www.iana.org/domains/example>`,
     `视频1=${youtube}&ref=https://example.org/clip;资料2=https://www.bilibili.com/read/cv12345678`,
     `主视频：${youtube}&ref=https://example.org/clip;备选视频=${bili}`,

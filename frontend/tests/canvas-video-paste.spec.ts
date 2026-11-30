@@ -63,6 +63,7 @@ test('画布粘贴两站分享，独立身份在撤销、重做和同库重开�
   const embedded = youtube + '&return=(preview:https://example.com/clip?token=abc)&lang=zh';
   const encoded = youtube + '&return=https%3A%2F%2Fexample.org%2Fcallback%3Fsection%3D2';
   const callback = youtube + '&ref=https://example.org/a,b?redirect=//www.other.org/path';
+  const pairedCallback = youtube + '&ref=https://example.org/oauth/authorize?items=（one）;redirect_uri=https://example.net/callback';
   const samples = [
     [youtube, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`请看这段：${youtubeShare}。打开 YouTube 观看`, youtubeShare, 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -75,6 +76,7 @@ test('画布粘贴两站分享，独立身份在撤销、重做和同库重开�
     [`来源：<${embedded}> 研究会上看`, embedded, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [encoded, encoded, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [callback, callback, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`视频1：<${pairedCallback}>`, pairedCallback, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [youtube + '&utm_source=blog.www.example.org', youtube + '&utm_source=blog.www.example.org', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [bili, bili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`视频：${bili}&is_story_h5=false。复制链接后打开哔哩哔哩观看。`, bili + '&is_story_h5=false',
@@ -136,6 +138,12 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
     `视频1：${bili}&ref=https://example.org/clip;配套资料2=https://www.iana.org/domains/example`,
     `链接1：${bili}&ref=https://example.org/clip;配套资料2=https://www.iana.org/domains/example`,
     `备用视频：${youtube}&ref=https://example.org/clip;视频2=${bili}`,
+    `主视频：${youtube}&ref=https://example.org/clip;配套资料=https://www.iana.org/domains/example`,
+    `视频1：${bili}&ref=https://example.org/clip;视频1=${youtube}`,
+    `参考视频：${youtube}&ref=https://example.org/clip;主视频=${bili}`,
+    `视频1：<${youtube}&ref=https://example.org/clip;资料2=${article}>`,
+    `Video1: <${bili}&ref=https://example.org/clip;Article2=https://www.sec.gov/edgar/search/>`,
+    `视频1：<${bili}&ref=https://example.org/oauth/authorize?items=（one）;视频2=${youtube}>`,
     `资料：${youtube}&lang=zh,example.org?folder=/share`,
     `视频：${bili}&ref=(https://example.org/a),www.bilibili.com/video/BV1xx411c7mD?p=2`,
     `<${youtube},www.example.org>`,
@@ -229,6 +237,10 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
       bili + `&ref=https://example.org/clip?items=（one;视频2=${youtube}）`, 75, 2],
     [`视频1：<${youtube}&ref=https://example.org/oauth/authorize?client_id=1;redirect_uri=https://example.net/callback>`,
       youtube + '&ref=https://example.org/oauth/authorize?client_id=1;redirect_uri=https://example.net/callback', 75, null],
+    [`视频1：<${bili}&ref=https://example.org/oauth/authorize?items=（one）;mirror=//cdn.example.net/video>`,
+      bili + '&ref=https://example.org/oauth/authorize?items=（one）;mirror=//cdn.example.net/video', 75, 2],
+    [`来源1：<${bili}&ref=https://example.org/assets;mirror2=https://cdn.example.net/file>`,
+      bili + '&ref=https://example.org/assets;mirror2=https://cdn.example.net/file', 75, 2],
     [`来源：<${bili}&ref=//www.example.org/notes>`, bili + '&ref=//www.example.org/notes', 75, 2],
     [`来源：<${bili}&ref=https://m.www.example.com/page>`, bili + '&ref=https://m.www.example.com/page', 75, 2],
     [`来源：<${youtube}&ref=source=bilibili.com/video/BV1xx411c7mD>`, youtube + '&ref=source=bilibili.com/video/BV1xx411c7mD', 75, null],

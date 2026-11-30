@@ -14,9 +14,9 @@ const labelledListItem = /[,;][\p{L}\p{N}_-]+[=:：＝]/gu;
 const trailingItemLabel = /(?:^|[^\p{L}\p{N}_-])([\p{L}\p{N}_-]+)[=:：＝]\s*$/u;
 const numberedColumn = /^([\p{L}_-]+)(\d+)$/u;
 const ordinalColumn = /^(\d+)号([\p{L}_-]+)$/u;
-const videoHeading = /^(?:视频(?:地址|链接)?|video)$/u;
+const videoHeading = /^(?:视频(?:地址|链接)?|参考视频|video)$/u;
 const backupHeading = /^(?:备(?:份|用|选)(?:视频|地址|链接)?|backup)$/u;
-const referenceHeading = /^(?:参考(?:视频|资料|地址|链接)?|reference)$/u;
+const referenceHeading = /^(?:参考(?:资料|地址|链接)?|reference)$/u;
 const videoColumns = new Set(['视频', '参考', 'video', 'reference']);
 const relativeAddressAfterLabel = /(?:(?<=[=＝：])|(?<=:)(?<![a-z\d+.-]:))\/\//giu;
 const sameLineProse = /^[\t\p{Zs}]+\S/u;
@@ -101,14 +101,22 @@ function itemAddress(value: string) {
 }
 
 function nestedAddressEnd(raw: string, start: number, match: Match) {
-  const end = start + match.lastIndex;
-  const open = raw[end] ?? '';
-  const close = wrappers.get(open);
-  // Link detection can stop at a full-width opener in an assigned value.
-  // The extension must start at that value and have its own matching closer.
-  if (!close || raw[end - 1] !== '=' || !uriOwnership(raw.slice(start), end - start)) return end;
-  const pairedEnd = closingIndex(raw, end + 1, open, close);
-  return pairedEnd < 0 ? end : pairedEnd + 1;
+  const nested = raw.slice(start);
+  let candidate = nested;
+  let end = match.lastIndex;
+  while (end < nested.length) {
+    const open = nested[end]!;
+    const close = wrappers.get(open);
+    if (!close || nested[end - 1] !== '=' || !uriOwnership(nested, end)) break;
+    const pairedEnd = closingIndex(nested, end + 1, open, close);
+    if (pairedEnd < 0) break;
+    const afterGroup = pairedEnd + 1;
+    // Retry the same address across the verified group with unchanged indices.
+    // Column detection and the saved address still use the source text.
+    candidate = candidate.slice(0, end) + 'a'.repeat(afterGroup - end) + candidate.slice(afterGroup);
+    end = Math.max(afterGroup, addressAtStart(candidate)?.lastIndex ?? 0);
+  }
+  return start + end;
 }
 
 function followingShareAddress(raw: string, start: number, end: number, firstItem: ShareItem, soft: boolean) {
@@ -120,15 +128,16 @@ function followingShareAddress(raw: string, start: number, end: number, firstIte
     const group = uriOwnership(nested, item.index);
     if (group && group.end !== null) continue;
     const nextItem = shareItem(item[0]);
-    if (!nextItem) continue;
     const numberedPair = firstItem.kind === 'numbered' && nextItem?.kind === 'numbered' &&
       firstItem.number !== nextItem.number;
     if (!explicitVideo && !numberedPair) continue;
-    if (firstItem.kind === 'numbered' && nextItem.kind === 'numbered' && !numberedPair) continue;
+    // A wrapped literal needs a recognized label or a distinct numbered column.
+    if (!soft && (!nextItem ||
+        (firstItem.kind === 'numbered' && nextItem.kind === 'numbered' && !numberedPair))) continue;
     const valueStart = start + item.index + item[0].length;
     const value = itemAddress(raw.slice(valueStart));
     if (!value) continue;
-    if (!soft && nextItem.kind === 'numbered' &&
+    if (!soft && nextItem?.kind === 'numbered' && !(explicitVideo && numberedPair) &&
         !(firstItem.kind === 'numbered' && firstItem.column === nextItem.column) &&
         !videoColumns.has(nextItem.column) && !videoHeading.test(nextItem.column)) {
       const { address } = value;
