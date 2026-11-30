@@ -711,6 +711,8 @@ describe('单网址视频分享', () => {
         [`url="${raw}&return=" 文件（补充说明） "&lang=zh"`, null],
         [`url="${raw}&return="Annual report"&lang=zh"`, null],
         [`url="${raw}&return=" Annual report "&lang=zh"`, null],
+        [`url="${raw}&return=" Annual financial report "&lang=zh"`, null],
+        [`url="${raw}&return="。Annual financial report"&lang=zh"`, null],
         [`url="${raw}&return=" Annual report"&lang=zh"。这是附注`, null],
         [`url="${raw}&return=" 年报预览 "&lang=zh"]&t=92"`, null],
         [`url="${raw}&return=%22。draft%22&lang=zh"`, `${raw}&return=%22。draft%22&lang=zh`],

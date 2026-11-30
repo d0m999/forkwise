@@ -37,6 +37,7 @@ const rawQuotedFieldContinuedBracket = 'url="https://www.youtube.com/watch?v=M7l
 const rawQuotedFieldWithPrefix = `url="${youtube}&return=pre"[draft"&lang=zh"]&t=92"`;
 const rawQuotedFieldBeforeClosingProse = 'url="https://youtu.be/M7lc1UVf-VE?return=pre"。draft"&t=90" 这是刚复制的链接';
 const rawQuotedFieldBeforePunctuatedProse = 'url="https://youtu.be/M7lc1UVf-VE?return=pre"。draft"&t=90"。这是刚复制的链接';
+const rawQuotedFieldWithTitle = `url="${youtube}&return=" Annual financial report "&lang=zh"`;
 const rawQuotedFieldContinuedAfterMark = `url="${youtube}&return="。draft"&lang=zh"。&t=75"`;
 const rawQuotedFieldAmbiguousAside = `url="${youtube}&return=" 文件（补充说明） "&lang=zh"`;
 const quotedEmptyFieldAndExample = `原链接是 "${youtube}&return="，参数示例见 "&lang=zh 表示界面语言"`;
@@ -439,6 +440,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     rawQuotedFieldWithPrefix,
     rawQuotedFieldBeforeClosingProse,
     rawQuotedFieldBeforePunctuatedProse,
+    rawQuotedFieldWithTitle,
     rawQuotedFieldContinuedAfterMark,
     rawQuotedFieldAmbiguousAside,
     `分享（视频：${youtube}。请立即播放，有声音吗?；备用：${other}）`,
@@ -494,7 +496,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     rawQuotedFieldInlineTail, rawQuotedFieldUnicodeTail, rawQuotedFieldPlusTail, rawQuotedFieldLooksLikeProse,
     rawQuotedFieldLooksLikeNote, rawQuotedFieldMalformedTail, rawQuotedFieldWithAside,
     rawQuotedFieldLeadingMark, rawQuotedFieldSpacedTail, rawQuotedFieldContinuedBracket, rawQuotedFieldWithPrefix, rawQuotedFieldBeforeClosingProse,
-    rawQuotedFieldBeforePunctuatedProse, rawQuotedFieldContinuedAfterMark, rawQuotedFieldAmbiguousAside]) {
+    rawQuotedFieldBeforePunctuatedProse, rawQuotedFieldWithTitle, rawQuotedFieldContinuedAfterMark, rawQuotedFieldAmbiguousAside]) {
     await input.fill(note);
     await submit.click();
     await expect(dialog.getByRole('alert')).toBeVisible();
