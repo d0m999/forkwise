@@ -695,8 +695,13 @@ describe('单网址视频分享', () => {
         `url="${raw}"${field}`,
         ...['%GG', '%zz', '&=bad', '?=bad', '.mp4&t=90', '/playlist?t=90', 'portal=share&lang=zh']
           .map(continuation => `url="${raw}"${continuation}`),
+        ...['。draft&t=90', '。draft&lang=zh', '；draft&t=90', '。紧贴&t=90']
+          .map(continuation => `url="${raw}"${continuation}`),
         `url="${address}"${field}`,
         `url="${address}"${reference}${field}"`,
+        `url="${address}"${reference}${field}（起点）"`,
+        `url="${address}"${reference} ${field}&note=two words"`,
+        `url="${address}"${reference}${field}（开始） 附注"`,
         ...[' ', '   ', '\t', '\u00a0'].map(gap => `url="${address}"${reference}${gap}${field}"`),
         `url="${address}"${reference}${field}`,
         `url="${address}"。参数示例是 "&lang=zh" 附注。${field}"`,
@@ -723,9 +728,50 @@ describe('单网址视频分享', () => {
         const text = `url="${address}"${note}`;
         expect.soft(extractVideoShare(text, mode)?.originalUrl, text).toBe(address);
       }
-      const question = `url="${raw}"。下一步是什么? 点击播放。`;
-      expect.soft(extractVideoShare(question, mode)?.originalUrl, question).toBe(raw);
+      for (const note of ['。M&A=并购。', '。说明：M&A=并购。', '。下一步是什么?点击播放。', '，分辨率=高清。', '。下一步是什么? 点击播放。']) {
+        const text = `url="${raw}"${note}`;
+        expect.soft(extractVideoShare(text, mode)?.originalUrl, text).toBe(raw);
+      }
       expect(extractVideoShare(`url="${raw}${field}"`, mode)?.originalUrl).toBe(raw + field);
+    }
+  });
+
+  it.each([
+    ['https://youtu.be/M7lc1UVf-VE?t=75', 75, null],
+    ['https://www.bilibili.com/video/BV1xx411c7mD/?p=2', null, 2],
+    [`https://www.douyin.com/video/${longId}?t=75`, 75, null],
+  ] as const)('裸分享先识别完整参数前缀，再区分播放正文 %s', (raw, startSeconds, part) => {
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      for (const [label, note] of [
+        ['【视频】', '。下一步是什么?点击播放。'],
+        ['视频：', '。点击播放?是的！'],
+      ]) {
+        const text = label + raw + note;
+        const result = extractVideoShare(text, mode);
+        expect.soft(result?.originalUrl, text).toBe(raw);
+        if (result) expect.soft(videoLinkContent(result.originalUrl), text).toMatchObject({ startSeconds, part });
+      }
+      for (const tail of ['。立即播放?autoplay', '。立即播放&语言=中文', '。立即播放#t=90', '&title=片段。播放说明']) {
+        const literal = raw + tail;
+        expect.soft(extractVideoShare('视频：' + literal, mode)?.originalUrl, literal).toBe(literal);
+      }
+      expect(extractVideoShare(`url="${raw}。点击播放?是的！"`, mode)?.originalUrl).toBe(raw + '。点击播放?是的！');
+    }
+  });
+
+  it('全角斜线分隔明确主备项或多地址，保留在已配对查询值内的地址', () => {
+    const primary = 'https://youtu.be/M7lc1UVf-VE?t=75';
+    const alternate = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2';
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      for (const text of [
+        `主视频：${primary}／备用视频：${alternate}`,
+        `两条视频：${primary}／（${alternate}）`,
+        `两条视频：${primary}／${alternate}`,
+      ]) {
+        expect.soft(extractVideoShare(text, mode), text).toBeNull();
+      }
+      const embedded = primary + '&return=(镜像／https://example.com/clip)&lang=zh';
+      expect(extractVideoShare('视频：' + embedded, mode)?.originalUrl).toBe(embedded);
     }
   });
 

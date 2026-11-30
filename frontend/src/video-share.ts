@@ -89,7 +89,9 @@ function consumeAddressLabels(text: string, from = 0, end = text.length, pairedO
 }
 
 type AddressLabel = { index: number; marker: ':' | '=' | null; wrapper: string | null };
-function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: ReadonlyMap<number, number>): AddressLabel | null {
+function labeledBoundary(
+  raw: string, from: number, end: number, pairedOpeners: ReadonlyMap<number, number>, firstLabel: AddressContext,
+): AddressLabel | null {
   let cursor = end - 1;
   while (cursor >= from && /\s/u.test(raw[cursor]!)) cursor--;
   let wrapper = pairedOpeners.has(cursor) ? raw[cursor]! : null;
@@ -120,6 +122,10 @@ function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: 
     if (groups.length > 0) {
       hasLabel ||= /\S/u.test(character);
       continue;
+    }
+    if (character === '／' && (firstLabel === 'list' ||
+        (firstLabel === 'primary' && marker === ':' && alternateAddressLabel.test(raw.slice(cursor + 1, end))))) {
+      return { index: cursor, marker, wrapper };
     }
     if (listSeparator.test(character) || wrappers.has(character)) {
       if (marker) return hasLabel ? { index: cursor, marker, wrapper } : null;
@@ -296,7 +302,11 @@ function quotedFieldBoundary(text: string, close: number, marked: boolean, paire
 function hasAdjacentQuotedContinuation(tail: string) {
   const token = /^[^\s"<>]+/u.exec(tail)?.[0] ?? '';
   const marker = token.search(/[?&#=%]/u);
-  if (marker < 0 || (marker > 0 && !continuesQuery(token, true))) return false;
+  if (marker < 0) return false;
+  const prefix = token.slice(0, marker);
+  const completeNote = /^[，。！？；、：]/u.test(prefix) &&
+    /[\p{L}\p{N}]/u.test(prefix) && /[。！？]$/u.test(token);
+  if (marker > 0 && (completeNote || !continuesQuery(token, true))) return false;
   const continuation = token.slice(marker);
   // Malformed encodings or assignments can still belong to the untrimmed source URI.
   return /^(?:[%=].|[?&#]=)/u.test(continuation) || lastUriContinuation(continuation) >= 0;
@@ -315,10 +325,12 @@ function noteContinuesAddress(text: string, start: number, paired: ReadonlyMap<n
     codeEnds.set(run.length, opener + run.length - 1);
   }
 
+  const visibleRanges: { start: number; end: number }[] = [];
   let from = start;
   for (let index = start; index <= limit; index++) {
     const closer = closerByOpener.get(index);
     if (closer !== undefined && closer < limit) {
+      visibleRanges.push({ start: from, end: index });
       // A complete same-level quotation or code span has its own parameter text.
       from = closer + 1;
       index = closer;
@@ -326,12 +338,23 @@ function noteContinuesAddress(text: string, start: number, paired: ReadonlyMap<n
     }
     if (index !== limit && text[index] !== '"') continue;
     if (/[?&#=%]/u.test(text[start] ?? '') && hasAdjacentQuotedContinuation(text.slice(start, index))) return true;
+    if (index < limit) {
+      // A possible outer close anchors fields found before later asides or within a spaced value.
+      visibleRanges.push({ start: from, end: index });
+      for (const range of visibleRanges) {
+        const segment = text.slice(range.start, range.end);
+        for (const field of segment.matchAll(/(?:^|(?<=[\t\p{Zs}，。！？；、：.!?;`]))[?&#][^\s"<>]*/gu)) {
+          if (hasAdjacentQuotedContinuation(field[0])) return true;
+        }
+      }
+      return false;
+    }
+
     const visible = text.slice(from, index).trimEnd();
     const token = /(?<!\S)\S+$/u.exec(visible);
     if (!token) return false;
-    // An outer close anchors the last token. Otherwise a field must attach to the last clause.
-    const field = index < limit ? token[0].search(/[?&#]/u)
-      : token[0].search(/(?<=[。！？；.!?;])[?&#]/u);
+    // Without an outer close, only a field attached at the final clause boundary can resume the URI.
+    const field = token[0].search(/(?<=[。！？；.!?;])[?&#]/u);
     return (field >= 0 && hasAdjacentQuotedContinuation(token[0].slice(field))) ||
       (token.index === 0 && hasAdjacentQuotedContinuation(token[0]));
   }
@@ -419,7 +442,7 @@ function independentAddress(raw: string, wrapperClose: string | null, hardWrappe
     const inOpaqueValue = owner[index] === opaqueOwner;
     const wrappedItem = !literal && wrappedListBridge.exec(raw.slice(from, index));
     const foundWrapper = wrappedItem ? from + wrappedItem.index : -1;
-    const label = labeledBoundary(raw, from, index, closerByOpener);
+    const label = labeledBoundary(raw, from, index, closerByOpener, firstLabel);
     const separator = raw[index - 1]!;
     const closedLeft = foundWrapper >= 0 && !paired.has(foundWrapper);
     const boundary = closedLeft ? foundWrapper
@@ -469,8 +492,8 @@ function independentAddress(raw: string, wrapperClose: string | null, hardWrappe
       const afterKnownField = complete && !literal && !hardWrapper && listLabel &&
         ((listLabel.marker && (asciiListSeparator || boundaryMark === '：' || enclosedLabel)) ||
           (firstLabel && asciiListSeparator && listLabel.wrapper));
-      const declaredListItem = firstLabel === 'list' && (listMark.test(boundaryMark) || asciiListSeparator);
-      const separateListItem = labeledOrWrappedItem || afterKnownField || declaredListItem;
+      const declaredListItem = firstLabel === 'list' && (listMark.test(boundaryMark) || asciiListSeparator || boundaryMark === '／');
+      const separateListItem = labeledOrWrappedItem || afterKnownField || declaredListItem || (boundaryMark === '／' && pairedLabels);
       const resumesField = wrapperClose && /^[^?#&]*&[^?&#=]+=/u.test(raw.slice(index));
       if (!complete && asciiListSeparator && !closedLeft && resumesField) {
         const nextField = raw.indexOf('&', index);
@@ -504,6 +527,28 @@ function addressEndBeforeProse(text: string, start: number, end: number, scanEnd
   const tail = token.slice(lastDelimiter + 1);
   const firstMark = tail.search(listMark);
   const lastContinuation = lastUriContinuation(token, followingText);
+
+  if (!wrapped && token.includes('?')) {
+    // A question in the prose can look like a flag. Keep written fields and fragments as URI evidence.
+    let lastWritten = token.lastIndexOf('#');
+    for (const field of token.matchAll(uriFields)) {
+      if (field[2] || /^[\w.%~-]+(?=$|[，。！？；、：])/u.test(field[1]!)) {
+        lastWritten = Math.max(lastWritten, field.index);
+      }
+    }
+    const mark = /[。！？]/u.exec(token.slice(lastWritten + 1));
+    const index = mark ? lastWritten + 1 + mark.index : -1;
+    if (index >= 0 && index < lastContinuation) {
+      const suffix = token.slice(index + 1);
+      if (suffix.includes('?') && suffix.split(/[?。！？]/u).some(clause => sharePrompt.test(shareProse(clause)))) {
+        const before = parseVideoUrl(token.slice(0, index));
+        if (before && isDirectVideoAddress(before) && hasCompleteFinalVideoParameter(before)) {
+          return { end: start + index, url: before };
+        }
+      }
+    }
+  }
+
   const candidates = new Set<number>();
   if (firstMark >= 0) candidates.add(lastDelimiter + 1 + firstMark);
   for (const lead of token.matchAll(proseDecorations)) {
