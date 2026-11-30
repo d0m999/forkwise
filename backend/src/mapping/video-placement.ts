@@ -48,7 +48,7 @@ function deletionEffect(receipt: string) {
   return 'unknown';
 }
 
-function readSteps(db: Database.Database, projectId: string, itemId: string | null, extra: string | null) {
+function readSteps(db: Database.Database, projectId: string, itemId: string | null, extra: string | null, declared?: { source: number; head: number }) {
   // A retained research action proves finishAction ran (layout measurements
   // can be retained without clearing redo). When its label has expired, v90
   // still explicitly records user pose writes and creation of cards or videos. Short-link
@@ -115,7 +115,7 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
   };
   const steps: LegacyAction[] = [];
   const incompleteSources = new Set<number>();
-  let source = -1, revision = -1, forcedUndo = false;
+  let source = -1, revision = -1, declaredSourceHead = 0, forcedUndo = false;
   let lastClear: number | null = null;
   let lastUndoTarget: string | null = null;
   let evidence: LegacyRedoEvidence | undefined;
@@ -132,6 +132,7 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
       }
       source = step.source;
       revision = step.revision;
+      if (declared?.source === source) declaredSourceHead = revision;
       forcedUndo = false;
       let clear = !!clearsRedo;
       if (!clear && target && evidence) {
@@ -152,6 +153,9 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
     }
     if (step.item !== null) steps.push({ ...step, item: step.item, lastClear, forcedUndo });
   }
+  // The manifest supplies the endpoint only for its own generation. An
+  // archived inner generation has no independently declared head.
+  if (declared && declared.head !== declaredSourceHead) incompleteSources.add(declared.source);
   return { steps, incompleteSources };
 }
 
@@ -285,9 +289,12 @@ function timelineFor(steps: LegacyAction[], incompleteSources: Set<number>, save
 // Before the current generation's executable stack is dropped, retain only the
 // resolved placements, keyed by the stable CanvasItem and immutable pose IDs.
 export function retainImportedVideoPlacements(db: Database.Database, projectId: string,
-  items: Item[], history: unknown, changes: unknown, previous: VideoPlacementArchive = []): VideoPlacementArchive {
+  items: Item[], history: unknown, changes: unknown, hasArchive: boolean, head: number,
+  previous: VideoPlacementArchive = []): VideoPlacementArchive {
   const byItem = new Map<string, LegacyAction[]>();
-  const { steps: events, incompleteSources } = readSteps(db, projectId, null, JSON.stringify({ history, changes }));
+  const source = hasArchive ? 1 : 0;
+  const extra = hasArchive ? JSON.stringify({ history, changes }) : null;
+  const { steps: events, incompleteSources } = readSteps(db, projectId, null, extra, { source, head });
   for (const step of events) {
     const rows = byItem.get(step.item);
     if (rows) rows.push(step);
@@ -295,16 +302,18 @@ export function retainImportedVideoPlacements(db: Database.Database, projectId: 
   }
   const saved = new Map(previous.map(row => [row.itemId, row]));
   const live = new Map(items.map(item => [item.id, item.versionId]));
-  if (incompleteSources.has(1)) {
-    for (const itemId of live.keys()) if (!byItem.has(itemId)) byItem.set(itemId, []);
-  }
+  for (const itemId of live.keys()) if (!byItem.has(itemId)) byItem.set(itemId, []);
   for (const [itemId, steps] of byItem) {
-    if (!incompleteSources.has(1) && !steps.some(step => step.source === 1 && step.legacy &&
-      (step.operation || step.travel || (step.before && step.before === step.after)))) continue;
     const timeline = timelineFor(steps, incompleteSources, saved.get(itemId));
-    const last = steps.at(-1)!;
-    const currentVersionId = live.get(itemId) ?? last.after ?? last.before!;
-    timeline.versions.set(currentVersionId, timeline.versions.get(currentVersionId) ?? timeline.fallback);
+    const last = steps.at(-1);
+    const currentVersionId = live.get(itemId) ?? last?.after ?? last?.before;
+    if (!currentVersionId) continue;
+    // A complete original export or a recorded layout in this generation can
+    // carry its placement through a vendor extension. An import receipt alone
+    // says nothing about intermediate generations dropped by the old exporter.
+    const hasLocalLayout = steps.some(step => step.source === source && (step.operation || step.travel));
+    const fallback = hasArchive && !hasLocalLayout ? 'keep' : timeline.fallback;
+    timeline.versions.set(currentVersionId, timeline.versions.get(currentVersionId) ?? fallback);
     saved.set(itemId, { ...saved.get(itemId), itemId, currentVersionId, versions: [...timeline.versions] });
   }
   return [...saved.values()];
@@ -320,7 +329,7 @@ export function videoCopyPose(db: Database.Database, projectId: string, item: It
   if (!state) {
     const { steps, incompleteSources } = readSteps(db, projectId, item.id, null);
     const timeline = timelineFor(steps, incompleteSources, saved);
-    state = timeline.versions.get(item.versionId) ?? timeline.fallback;
+    state = timeline.versions.get(item.versionId) ?? (saved ? 'keep' : timeline.fallback);
   }
   if (state === 'resize') return { ...pose, manualSize: true };
   if (state === 'move') return { ...pose, manualPosition: true };

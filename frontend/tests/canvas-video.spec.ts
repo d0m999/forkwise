@@ -343,6 +343,33 @@ test.describe('逐项补齐', () => {
     }
   });
 
+  for (const group of ['修订范围', '第三代原包']) {
+    test('旧视频的摆放来源覆盖' + group, async ({ page, workspace }) => {
+      const directory = process.env.FORKWISE_LEGACY_VIDEO_REVISIONS_DIR;
+      test.skip(!directory, '使用 #90 的完整代际原包和只删修订的对照');
+      type Sample = { input: string; itemId: string; poseVersion: string; variant: string; generation: string };
+      const matrix = JSON.parse(readFileSync(join(directory!, 'inputs.json'), 'utf8')) as Sample[];
+      const third = JSON.parse(readFileSync(join(directory!, 'third-version.json'), 'utf8'));
+      const samples = group === '修订范围' ? matrix : [{ ...third, generation: 'third', variant: 'roundtrip', input: 'r14-revisions/third.zip' } as Sample];
+      for (const sample of samples) {
+        const name = sample.generation + '-' + sample.variant;
+        const path = join(directory!, '..', sample.input), hash = verifyDownload(path);
+        await importPackage(page, path, name, 1);
+        const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as { name: string; id: string }[];
+        const project = workspace.origin + '/api/mapping/projects/' + projects.find(row => row.name === name)!.id;
+        const read = async () => ((await (await page.request.get(project)).json()) as ProjectState).videos![0]!;
+        await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
+        const pose = { x: group === '修订范围' ? 470 : 80, y: group === '修订范围' ? 320 : 90, width: 270, height: 180 };
+        expect((await read()).item.pose, name).toEqual(pose);
+        const response = await page.request.get(project + '/video-copy-pose/' + sample.itemId + '/' + sample.poseVersion);
+        expect(response.status()).toBe(200);
+        const known = ['complete', 'head'].includes(sample.variant);
+        expect(await response.json(), name).toEqual({ ...pose, ...(known ? { manualSize: true } : { keepFrame: true }) });
+        console.log('旧包修订与代际', { name, sha256: hash, height: 180 });
+      }
+    });
+  }
+
   test('旧包无标志的手调视频，经画布副本和剪贴板复制后独立补齐比例', async ({ page, workspace }, info) => {
     const offline = '**/api/mapping/video/metadata';
     await page.route(offline, route => route.abort('internetdisconnected'));

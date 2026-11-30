@@ -351,9 +351,8 @@ export function importPackage(db: Database.Database, request: ImportRequest): { 
   const research = rewriteResearch(manifest.research, request.projectId);
   const extensions = manifest.extensions as Json;
   // 旧包带来的历史归档原样转存；只有首次导入才把包内的活历史当作归档。
-  const archive = isRecord(mapping.archive)
-    ? { history: mapping.archive.history, changes: mapping.archive.changes }
-    : { history: mapping.history ?? { undo: [], redo: [] }, changes: mapping.changes ?? [] };
+  const earlier = isRecord(mapping.archive) ? mapping.archive : null;
+  const archive = earlier ?? { history: mapping.history ?? { undo: [], redo: [] }, changes: mapping.changes ?? [] };
   db.prepare('INSERT INTO mapping_import_archive VALUES(?,?,?,?,?)').run(
     request.projectId,
     JSON.stringify(research),
@@ -361,10 +360,10 @@ export function importPackage(db: Database.Database, request: ImportRequest): { 
     JSON.stringify(archive.changes),
     JSON.stringify(extensions),
   );
-  if (isRecord(mapping.archive) && arrayOf(mapping, 'changes').length) {
-    const videos = arrayOf(mapping, 'videos') as CanvasVideo[];
+  const videos = arrayOf(mapping, 'videos') as CanvasVideo[];
+  if (videos.length || earlier) {
     const placement = retainImportedVideoPlacements(db, request.projectId, videos.map(video => video.item),
-      mapping.history, mapping.changes, extensions.forkwiseVideoPlacement as VideoPlacementArchive | undefined);
+      mapping.history, mapping.changes, !!earlier, manifest.revision as number, extensions.forkwiseVideoPlacement as VideoPlacementArchive | undefined);
     if (placement.length) db.prepare('UPDATE mapping_import_archive SET extensions=? WHERE project_id=?')
       .run(JSON.stringify({ ...extensions, forkwiseVideoPlacement: placement }), request.projectId);
   }

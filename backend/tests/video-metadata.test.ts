@@ -213,7 +213,7 @@ it.each([
   }
 });
 
-it.each(['resize-position', 'resize-size', 'missing-resize'] as const)('旧版 %s 的创建、撤销和重做版本分别保留当时的摆放依据', async shape => {
+it.each(['resize-position', 'resize-size', 'missing-resize', 'missing-redo', 'empty-history'] as const)('旧版 %s 的创建、撤销和重做版本分别保留当时的摆放依据', async shape => {
   const { mapping, human, create } = compactFixture({ metadataTransport: async () => bili() });
   const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>
     mapping.execute({ commandId: crypto.randomUUID(), type, projectId, expected, payload }, human);
@@ -230,9 +230,11 @@ it.each(['resize-position', 'resize-size', 'missing-resize'] as const)('旧版 %
     if (redo) run('p', 'history.redo', state('p').project.revision, {});
     let bytes = extendVideoPackage(mapping.fullPackage('p', human, '2026-12-01T00:00:00Z'), { beforeManualFlag: true });
     const missing = shape === 'missing-resize';
-    if (missing) {
+    const missingRedo = redo && shape === 'missing-redo', empty = shape === 'empty-history';
+    if (missing || missingRedo || empty) {
       const entries = readZip(bytes), manifest = JSON.parse(entries.get('forkwise-project.json')!.toString());
-      manifest.mapping.changes = manifest.mapping.changes.filter((row: { revision: number }) => row.revision !== 4);
+      const removed = missing ? 4 : manifest.revision;
+      manifest.mapping.changes = manifest.mapping.changes.filter((row: { revision: number }) => !empty && row.revision !== removed);
       entries.set('forkwise-project.json', Buffer.from(JSON.stringify(manifest)));
       bytes = writeZip([...entries].map(([name, data]) => ({ name, data })));
     }
@@ -240,12 +242,12 @@ it.each(['resize-position', 'resize-size', 'missing-resize'] as const)('旧版 %
     run(target, 'project.import', null, { name: '历史版本', base64: bytes.toString('base64') });
     const video = state(target).videos![0]!;
     const clip = (id: string) => mapping.videoClipboardPose(target, video.item.id, id, human);
-    expect(clip(original.item.versionId)).toEqual(pose);
-    expect(clip(resized.item.versionId)).toEqual({ ...changed, ...(missing ? { keepFrame: true } : { manualSize: true }) });
-    expect(clip(undone.item.versionId)).toEqual({ ...pose, ...(missing ? { keepFrame: true } : {}) });
-    expect(clip(video.item.versionId)).toEqual({ ...video.item.pose, ...(missing ? { keepFrame: true } : redo ? { manualSize: true } : {}) });
+    expect(clip(original.item.versionId)).toEqual(empty ? { ...pose, keepFrame: true } : pose);
+    expect(clip(resized.item.versionId)).toEqual({ ...changed, ...(missing || empty ? { keepFrame: true } : { manualSize: true }) });
+    expect(clip(undone.item.versionId)).toEqual({ ...pose, ...(missing || empty ? { keepFrame: true } : {}) });
+    expect(clip(video.item.versionId)).toEqual({ ...video.item.pose, ...(missing || missingRedo || empty ? { keepFrame: true } : redo ? { manualSize: true } : {}) });
     await mapping.resolveVideoMetadata({ ...command(video.versionId), projectId: target, payload: { id: video.id, field: 'aspect' } }, human, signal);
-    expect(state(target).videos![0]!.item.pose).toEqual(redo || missing ? video.item.pose : { ...video.item.pose, y: -147, height: 514 });
+    expect(state(target).videos![0]!.item.pose).toEqual(redo || missing || empty ? video.item.pose : { ...video.item.pose, y: -147, height: 514 });
   }
 });
 
