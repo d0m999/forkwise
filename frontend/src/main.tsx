@@ -384,6 +384,10 @@ type SelectionIntent = { projectId: string; generation: number };
 function deletesCard(action: HistoryAction, cardId: string) {
   return action.deletedCardIds?.includes(cardId) || action.label === 'thought.delete' && action.target.id === cardId;
 }
+function redoRestoresCard(action: HistoryAction, cardId: string) {
+  return action.restoredCardIds?.includes(cardId) || action.target.id === cardId &&
+    ["thought.create", "organize.add", "chat.candidate.add", "thought.delete"].includes(action.label);
+}
 type CardSaveOwner = Pick<Draft, "projectId" | "cardId" | "field"> & { commandId: string };
 type DraftSaveFailure = { message: string; owner: CardSaveOwner; generation: number; commandRejected: boolean };
 
@@ -693,7 +697,7 @@ function Workspace() {
         const deletion = [...timeline.undo].reverse().find(a => deletesCard(a, saved.cardId));
         const target = deletion ?? timeline.redo.at(-1);
         const eligible = timeline.revision === latest.project.revision && target &&
-          (deletion ? timeline.undo.at(-1)?.id === target.id : target.target.id === saved.cardId && ["thought.create", "organize.add", "chat.candidate.add", "thought.delete"].includes(target.label));
+          (deletion ? timeline.undo.at(-1)?.id === target.id : redoRestoresCard(target, saved.cardId));
         setDeletedRecovery({
           projectId: saved.projectId,
           cardId: saved.cardId,
@@ -1081,7 +1085,7 @@ function Workspace() {
         if (
           !binding.removalActionId &&
           timeline?.revision === value.project.revision &&
-          removed && (deletion || ["thought.create", "organize.add", "chat.candidate.add", "thought.delete"].includes(removed.label) && removed.target.id === binding.card.id)
+          removed && (deletion || redoRestoresCard(removed, binding.card.id))
         )
           { binding.removalActionId = removed.id; binding.restoreDirection = deletion ? "undo" : "redo"; }
         if (composition.current) compose(false);
@@ -2215,7 +2219,7 @@ function Workspace() {
     if (savingOwner) setSavingBodyAction(savingOwner);
     setBusy(true);
     if (!previousProject() && !rereadingAttachment) setStatus("正在保存…");
-    let executed = !!pending.receipt;
+    let accepted = pending.receipt;
     const settlePreviousSave = () => {
       pendingAction.current = null;
       setPreviousProjectFeedback(current => current?.commandId === command.commandId ? null : current);
@@ -2236,12 +2240,11 @@ function Workspace() {
         return false;
       }
       if (command.type === "stroke.create") { strokeJournal.write(command); scanStrokeRecoveries(); }
-      if (!executed) {
-        const receipt = await api.execute(command);
+      if (!accepted) {
+        accepted = await api.execute(command);
         // 服务端已受理：先清恢复记录；随后画面读取失败只需重读，不再重放请求。
         try { options?.onCommitted?.(); } catch { /* 清理失败时保留记录，下次按原 commandId 幂等重放 */ }
-        if (structural || command.type === "card.attachment.add") pending.receipt = receipt;
-        executed = true;
+        if (structural || command.type === "card.attachment.add") pending.receipt = accepted;
       }
       if (command.projectId !== authority.current?.project.id) {
         if (previousProject()) return settlePreviousSave();
@@ -2263,17 +2266,22 @@ function Workspace() {
         setAttachmentResult(current => current?.projectId === command.projectId ? null : current);
         setPreviousProjectFeedback(current => current?.commandId === command.commandId ? null : current);
       }
+      if ((command.type === 'video.create' || command.type === 'video.retry') && accepted?.videoVersions &&
+          authority.current?.project.id === command.projectId) {
+        const version = accepted.videoVersions.video;
+        linkRequests.start(command.projectId, authority.current.videos?.find(v => v.id === command.payload.id && v.versionId === version));
+      }
       pending.onSettled?.();
       if (!pending.selectionIntent || authority.current?.project.id === pending.selectionIntent.projectId &&
         canvasSelection.generation() === pending.selectionIntent.generation) pending.onDone?.();
       return true;
     } catch (e) {
       // 只有“还没拿到回执”的拒绝才是提交侧结果；之后的读取失败已经不代表没提交。
-      if (!executed) options?.onRejected?.(e, retrying ? 'replay' : 'first');
+      if (!accepted) options?.onRejected?.(e, retrying ? 'replay' : 'first');
       const permissionDenied = e instanceof MappingError &&
         ["UNAUTHORIZED", "PROJECT_FORBIDDEN", "UNTRUSTED_PRINCIPAL"].includes(e.code);
       if (command.type === "card.attachment.add") {
-        if (executed) {
+        if (accepted) {
           if (previousAttachmentAdd()) return settlePreviousSave();
           pending.attachmentReadFailed = true;
           if (!rereadingAttachment) setStatus(ATTACHMENT_READ_FAILED);
@@ -2301,14 +2309,14 @@ function Workspace() {
       }
       // 视频命令重放先经过权限检查，拒绝不代表首次写入失败。
       const videoReplayDenied = command.type === "video.create" && retrying && permissionDenied;
-      if ((structural || CREATORS_WITH_PENDING_ACTION.has(command.type)) && !executed && !pending.rejected &&
+      if ((structural || CREATORS_WITH_PENDING_ACTION.has(command.type)) && !accepted && !pending.rejected &&
         !videoReplayDenied && e instanceof MappingError &&
         (permissionDenied || ['VERSION_CONFLICT', 'NOT_FOUND'].includes(e.code))) {
         pending.rejected = e.message;
         try { await refresh(command.projectId); } catch { /* Comparison retries retain the definite rejection and original request. */ }
         pending.onSettled?.();
       }
-      if (!executed && e instanceof MappingError &&
+      if (!accepted && e instanceof MappingError &&
         ((STALE_READ_COMMANDS.has(command.type) && STALE_READ_CODES.has(e.code)) ||
           (command.type === 'connector.reconnect' && e.code === 'INVALID_ENDPOINT') ||
           (command.type === 'attachment.attach' && e.status === 400 && e.code === 'INVALID_COMMAND'))) {
@@ -2701,10 +2709,7 @@ function Workspace() {
       type: "video.create", commandId: crypto.randomUUID(), projectId, expected: null,
       payload: { id: crypto.randomUUID(), url: share.originalUrl, intent, ...(share.markerSeconds === undefined ? {} : { markerSeconds: share.markerSeconds }), pose: { x, y, width, height } },
     } as const;
-    const saved = await action(command, () => {
-      const project = authority.current;
-      if (project?.project.id === projectId) linkRequests.start(projectId, project.videos?.find(v => v.id === command.payload.id));
-    }, {
+    const saved = await action(command, undefined, {
       beforeSubmit: (_attemptStart, actionEpoch) => !workspaceRevoked.current &&
         authority.current?.project.id === projectId && editorEpoch.current === actionEpoch,
     });
@@ -3899,10 +3904,7 @@ function Workspace() {
       if (!state) return;
       const projectId = state.project.id;
       void action({ type: 'video.retry', commandId: crypto.randomUUID(), projectId,
-        expected: video.versionId, payload: { id: video.id } }, () => {
-        const project = authority.current;
-        if (project?.project.id === projectId) linkRequests.start(projectId, project.videos?.find(v => v.id === video.id));
-      });
+        expected: video.versionId, payload: { id: video.id } });
     },
     choose: (id, extend) => void chooseCanvasItem(id, extend),
     remove: id => { if (isDirectItem(id)) void deleteSelectedCanvas(); },

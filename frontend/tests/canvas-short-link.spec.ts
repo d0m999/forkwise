@@ -196,6 +196,81 @@ test.describe('可控 B 站逐跳响应', () => {
     await expect(page.getByText('已确认视频，双击打开观看')).toBeVisible();
   });
 
+  test('两个窗口用同一旧版本重试，只有取得新版本回执的窗口发起识别', async ({ page, workspace }) => {
+    const projectId = (await workspace.state()).project.id, home = projectFixtureHome(workspace.directory);
+    await workspace.execute(page, { type: 'video.create', projectId, commandId: 'pending-create', expected: null,
+      payload: { id: 'v', url: short + 'Gate', pose: { x: 100, y: 100, width: 300, height: 180 } } });
+    const other = await page.context().newPage();
+    await workspace.open(other);
+    const old = (await workspace.state()).videos![0]!.versionId;
+    let release!: () => void;
+    const gate = new Promise<void>(done => { release = done; });
+    let otherResolve = 0;
+    other.on('request', r => { if (r.url().endsWith('/video/resolve')) otherResolve++; });
+    await other.route('**/api/mapping/execute', async route => {
+      if (route.request().postDataJSON()?.type === 'video.retry') await gate;
+      await route.continue();
+    });
+    try {
+      for (const tab of [other, page]) await tab.getByRole('button', { name: '哔哩哔哩视频链接' }).click();
+      const pending = other.waitForRequest(r => r.url().endsWith('/execute') && r.postDataJSON()?.type === 'video.retry');
+      await other.getByRole('button', { name: '重新识别', exact: true }).click();
+      expect((await pending).postDataJSON().expected).toBe(old);
+      await page.getByRole('button', { name: '重新识别', exact: true }).click();
+      await expect.poll(() => existsSync(join(home, 'site-started-1'))).toBe(true);
+      const noop = other.waitForResponse(r => r.url().endsWith('/execute') && r.request().postDataJSON()?.type === 'video.retry');
+      release();
+      expect(await (await noop).json()).toMatchObject({ changedIds: [] });
+      await expect(other.getByRole('status')).toHaveText('已保存到本机');
+      await expect(other.getByText('待识别链接，可手动识别')).toBeVisible();
+      writeFileSync(join(home, 'site-release-1'), '');
+      await expect(other.getByText('已确认视频，双击打开观看')).toBeVisible();
+      expect(otherResolve).toBe(0);
+      expect(existsSync(join(home, 'site-started-2'))).toBe(false);
+    } finally { release(); await other.close(); }
+  });
+
+  for (const reopen of [false, true]) test(`另一窗口撤销链接卡创建后，${reopen ? '重开草稿恢复区' : '已打开写字板'}能找回同一正文与连线`, async ({ page, workspace }) => {
+    const neighbor = await seedConnectorCard(page, workspace, 'neighbor', 650, 330);
+    await paste(page, short + 'Profile');
+    const node = page.locator('.thought-card').filter({ hasText: short + 'Profile' });
+    await expect(node).toBeVisible();
+    const state = await workspace.state(), card = state.cards.find(c => c.id !== neighbor.id)!;
+    const start = { kind: 'bound', itemId: card.item.id, side: 'right' };
+    const end = { kind: 'bound', itemId: neighbor.item.id, side: 'left' };
+    await workspace.execute(page, { type: 'connector.create', projectId: state.project.id, commandId: 'draw-line', expected: null,
+      payload: { id: 'line', path: 'straight', start, end } });
+    const other = await page.context().newPage();
+    try {
+      await workspace.open(other);
+      await node.getByRole('button', { name: '编辑正文' }).click();
+      const editor = page.getByRole('textbox', { name: '卡片正文' });
+      await expect(editor.locator('a')).toHaveAttribute('href', short + 'Profile');
+      if (reopen) {
+        await page.route('**/api/mapping/execute', route => route.request().postDataJSON()?.type === 'body.edit' ? route.abort('failed') : route.continue());
+        await editor.press('End'); await editor.press('Enter'); await page.keyboard.insertText('本机待恢复段落');
+        await page.getByRole('button', { name: '关闭正文' }).click();
+        await expect(page.getByRole('status')).toHaveText('保存未完成');
+      }
+      await other.getByRole('button', { name: '撤销', exact: true }).click();
+      await expect.poll(async () => (await workspace.state()).connectors).toEqual([]);
+      await other.getByRole('button', { name: '撤销', exact: true }).click();
+      await expect.poll(async () => (await workspace.state()).cards.map(c => c.id)).toEqual([neighbor.id]);
+      if (reopen) {
+        await page.reload();
+        await page.getByRole('button', { name: '恢复草稿', exact: true }).click();
+      } else await expect(editor).toHaveText(short + 'Profile');
+      const restore = page.getByLabel('已删除卡片').getByRole('button', { name: '撤销删除', exact: true });
+      await expect(restore).toBeEnabled();
+      await restore.click();
+      await expect.poll(async () => (await workspace.state()).cards.find(c => c.id === card.id)?.body.blocks).toEqual(card.body.blocks);
+      await other.getByRole('button', { name: '重做', exact: true }).click();
+      await expect.poll(async () => (await workspace.state()).connectors?.[0]).toMatchObject({ id: 'line', start, end });
+      if (reopen) await expect(page.getByRole('button', { name: '恢复草稿', exact: true })).toBeVisible();
+      else await expect(editor.locator('a')).toHaveAttribute('href', short + 'Profile');
+    } finally { await other.close(); }
+  });
+
 });
 
 test('公开 B 站 App 分享、直播间和失效短链从正式画布读回', async ({ page, workspace }) => {

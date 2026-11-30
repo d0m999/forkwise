@@ -40,6 +40,8 @@ it.each([
   ['失效短链', [json('{"code":-404,"message":"啥都木有"}')], { reason: 'unavailable' }],
   ['身份不符', [redirect(landing), html(), json(detail.replace(id, 'BV1xx411c7mD'))], { reason: 'unknown' }],
   ['页面和 API 不同视频', [redirect(landing), html(page.replace(id, 'BV1xx411c7mD')), json()], { reason: 'unknown' }],
+  ['官站已下架稿件', [redirect('https://www.bilibili.com/video/av1/'), html('<script>window.__INITIAL_STATE__={"error":{"code":404,"trueCode":62002,"message":"稿件不可见"}};(function(){})();</script>')], { reason: 'unavailable' }],
+  ['普通脚本文字不能判断稿件下架', [redirect('https://www.bilibili.com/video/av1/'), html('<script>const other={"error":{"code":404,"trueCode":62002}};</script>')], { reason: 'unknown' }],
   ['200 错误页', [redirect(landing), html('<title>视频</title>')], { reason: 'unknown' }],
   ['业务错误页', [redirect(landing), html(), json('{"code":-403,"data":null}')], { reason: 'restricted' }],
   ['非视频外跳', [redirect('https://example.org/other')], { reason: 'destination' }],
@@ -66,6 +68,8 @@ const script = (module: string) => '<script src="//s1.hdslb.com/' + module + '">
 it.each([
   ['https://www.bilibili.com/', '<link rel="canonical" href="https://www.bilibili.com/">' + script('laputa-home/index.js')],
   ['https://m.bilibili.com/', '<link rel="canonical" href="https://m.bilibili.com/">' + script('mobile-home/index.js')],
+  ['https://space.bilibili.com/2/upload/video', script('fresh-space/index.js')],
+  ['https://space.bilibili.com/2/favlist', script('fresh-space/index.js')],
   ['https://space.bilibili.com/1024/dynamic', script('fresh-space/index.js')],
   ['https://m.bilibili.com/space/1024', script('fresh-space/index.js')],
   ['https://t.bilibili.com/1024', script('dyn-detail/index.js')],
@@ -304,15 +308,17 @@ it.each(['confirmed', 'card'] as const)('撤销创建后的备份重做 %s 不�
     if (terminal === 'card') return response(404);
     return url.hostname === 'b23.tv' ? redirect(landing) : url.hostname === 'api.bilibili.com' ? json() : html();
   };
-  const { mapping, human, directory } = compactFixture({ bilibiliTransport });
+  const { mapping, human, directory, create } = compactFixture({ bilibiliTransport });
   const projectId = 'p', read = () => mapping.read({ type: 'project', projectId }, human);
+  if (terminal === 'card') create('neighbor', '独立卡片');
   mapping.execute({ type: 'video.create', commandId: 'create', projectId, expected: null, payload: {
     id: 'v', url: source, intent: 'paste', pose: { x: 12, y: 13, width: 300, height: 180 },
   } }, human);
   await mapping.resolveShortLink({ type: 'video.resolve', commandId: 'result', projectId,
     expected: read().videos![0]!.versionId, payload: { id: 'v' } }, human, new AbortController().signal);
   const settled = read();
-  const version = terminal === 'card' ? settled.cards[0]!.body.versionId : settled.videos![0]!.versionId;
+  const card = settled.cards.find(c => c.id !== 'neighbor');
+  const version = terminal === 'card' ? card!.body.versionId : settled.videos![0]!.versionId;
   mapping.execute({ type: 'history.undo', commandId: 'undo', projectId, expected: settled.project.revision, payload: {} }, human);
   const restore = join(directory, 'restored');
   mkdirSync(restore, { mode: 0o700 });
@@ -321,14 +327,19 @@ it.each(['confirmed', 'card'] as const)('撤销创建后的备份重做 %s 不�
   try {
     await writeWorkspaceSnapshot(db, path);
     expect(() => checkWorkspaceRestore(db, path)).not.toThrow();
-    for (const damage of ['receipt', 'reference', 'version']) {
+    for (const damage of ['receipt', 'reference', 'version', ...(card ? ['video-id', 'card-id', 'body-id', 'item-id'] : [])]) {
       const damaged = join(directory, damage + '.sqlite');
       await writeWorkspaceSnapshot(db, damaged);
       const snapshot = new Database(damaged, { fileMustExist: true });
       try {
         if (damage === 'receipt') snapshot.prepare("DELETE FROM mapping_receipts WHERE command_id='result'").run();
         else if (damage === 'reference') snapshot.prepare("UPDATE mapping_history SET value=json_remove(value,'$.redo[0].videoResults') WHERE project_id='p'").run();
-        else {
+        else if (card && damage.endsWith('-id')) {
+          const offset = ['video-id', 'card-id', 'body-id', 'item-id'].indexOf(damage);
+          const field = '$.changedIds[' + offset + ']';
+          for (const table of ['mapping_receipts', 'mapping_changes'])
+            snapshot.prepare(`UPDATE ${table} SET receipt=json_set(receipt,?,'neighbor') WHERE json_extract(receipt,'$.commandId')='result'`).run(field);
+        } else {
           const trigger = String(snapshot.prepare("SELECT sql FROM sqlite_schema WHERE name='mapping_versions_no_delete'").pluck().get());
           snapshot.exec('DROP TRIGGER mapping_versions_no_delete');
           snapshot.prepare('DELETE FROM mapping_versions WHERE version_id=?').run(version);
@@ -345,7 +356,8 @@ it.each(['confirmed', 'card'] as const)('撤销创建后的备份重做 %s 不�
       restored.execute({ type: 'history.redo', commandId: 'redo', projectId, expected: read().project.revision, payload: {} }, actor);
       if (terminal === 'card') {
         expect(read().videos).toEqual([]);
-        expect(read().cards[0]).toMatchObject({ id: settled.cards[0]!.id, body: { blocks: settled.cards[0]!.body.blocks } });
+        expect(read().cards.find(c => c.id === card!.id)).toMatchObject({ body: { blocks: card!.body.blocks } });
+        expect(read().cards.find(c => c.id === 'neighbor')).toEqual(settled.cards.find(c => c.id === 'neighbor'));
       } else expect(read().videos![0]!.content).toEqual(settled.videos![0]!.content);
       expect(visits).toHaveLength(count);
     } finally { restored.close(); }

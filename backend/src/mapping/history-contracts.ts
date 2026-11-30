@@ -1,6 +1,7 @@
 import type { Change } from './contracts.js';
 export interface HistoryAction {
   deletedCardIds?: string[];
+  restoredCardIds?: string[];
   id: string;
   label: string;
   target: { id: string; title: string };

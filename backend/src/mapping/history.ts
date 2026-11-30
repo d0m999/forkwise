@@ -113,15 +113,18 @@ export function canRestoreAnyCard(db: Database.Database, projectId: string, card
 
 export function readHistory(db: Database.Database, project: Project): ProjectHistory {
   const stack = load(db, project.id);
-  const summary = (action: StoredAction): HistoryAction => {
-    const deletedCardIds = [...new Set(restorableCardIds(action, 'undo'))];
+  const summary = (action: StoredAction, direction: 'undo' | 'redo'): HistoryAction => {
+    const projected = action.videoResults && actionVideos(action).some(pair => !pair.before || !pair.after)
+      ? executableVideoAction(db, project.id, action) : action;
+    const deletedCardIds = [...new Set(restorableCardIds(projected, 'undo'))];
+    const restoredCardIds = direction === 'redo' && projected !== action ? restorableCardIds(projected, 'redo') : [];
     return { id: action.id, label: action.label, target: action.target, actor: action.actor,
-      ...(deletedCardIds.length ? { deletedCardIds } : {}) };
+      ...(deletedCardIds.length ? { deletedCardIds } : {}), ...(restoredCardIds.length ? { restoredCardIds } : {}) };
   };
   return {
     revision: project.revision,
-    undo: stack.undo.map(summary),
-    redo: stack.redo.map(summary),
+    undo: stack.undo.map(action => summary(action, 'undo')),
+    redo: stack.redo.map(action => summary(action, 'redo')),
   };
 }
 

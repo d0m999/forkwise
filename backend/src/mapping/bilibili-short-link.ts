@@ -130,8 +130,8 @@ export async function resolveBilibiliShortLink(originalUrl: string, signal: Abor
         const canonicalHref = document.querySelector('link[rel="canonical"]')?.getAttribute('href');
         const home = web && url.pathname === '/' && (canonicalHref === 'https://www.bilibili.com/' || canonicalHref === 'https://m.bilibili.com/') &&
           scripts.some(path => path.includes('/laputa-home/') || path.includes('/mobile-home/'));
-        const space = (url.hostname === 'space.bilibili.com' && /^\/\d+(?:\/(?:dynamic|video))?\/?$/u.test(url.pathname) ||
-          url.hostname === 'm.bilibili.com' && /^\/space\/\d+\/?$/u.test(url.pathname)) && scripts.some(path => path.includes('/fresh-space/'));
+        const space = (url.hostname === 'space.bilibili.com' && /^\/\d+(?:\/|$)/u.test(url.pathname) ||
+          url.hostname === 'm.bilibili.com' && /^\/space\/\d+(?:\/|$)/u.test(url.pathname)) && scripts.some(path => path.includes('/fresh-space/'));
         const dynamic = (url.hostname === 't.bilibili.com' && /^\/\d+\/?$/u.test(url.pathname) ||
           web && /^\/(?:opus|dynamic)\/\d+\/?$/u.test(url.pathname)) && scripts.some(path => path.includes('/dyn-detail/') || path.includes('/opus/'));
         const live = url.hostname === 'live.bilibili.com' && /^\/\d+\/?$/u.test(url.pathname) &&
@@ -141,7 +141,17 @@ export async function resolveBilibiliShortLink(originalUrl: string, signal: Abor
         if (!web) return { reason: 'unknown' };
         const page = readDirectVideoLink(url.href, url);
         if (!page?.content.contentId) return { reason: 'unknown' };
-        if (!document.querySelector('meta[property="og:type"][content^="video."]')) return { reason: 'unknown' };
+        if (!document.querySelector('meta[property="og:type"][content^="video."]')) {
+          // The official video error page embeds JSON before its script-removal callback.
+          for (const script of document.querySelectorAll('script:not([src])')) {
+            const state = /^\s*window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*\})\s*(?:;\s*(?:\(function\b|$)|$)/u.exec(script.textContent ?? '');
+            if (state) {
+              const error = JSON.parse(state[1]!).error;
+              if (error && Number.isInteger(error.code)) return siteFailure(error.trueCode ?? error.code);
+            }
+          }
+          return { reason: 'unknown' };
+        }
         const canonical = readDirectVideoLink(document.querySelector('meta[property="og:url"]')?.getAttribute('content') ?? '');
         if (canonical?.content.site !== '哔哩哔哩' || !canonical.content.contentId) return { reason: 'unknown' };
         const id = page.content.contentId;

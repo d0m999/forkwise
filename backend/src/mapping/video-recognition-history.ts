@@ -53,6 +53,8 @@ export function recognitionResult(db: Database.Database, projectId: string, orig
   if (command.type !== 'video.resolve' || before.content.shortLink.intent !== 'paste' || !card || !('body' in card)) return;
   verifyProjectRecords({ cards: [card] }, failures);
   if (failures.length || card.item.id !== original.item.id || card.item.createdOrder !== before.item.createdOrder || !isDeepStrictEqual(card.item.pose, before.item.pose) ||
+      !isDeepStrictEqual(receipt.changedIds, [before.id, card.id, card.body.id, card.item.id]) ||
+      !isDeepStrictEqual(receipt.deletedIds, [before.id]) || !isDeepStrictEqual(change.deletedIds, receipt.deletedIds) ||
       !ShortLinkReason.safeParse(receipt.shortLinkReason).success || change.shortLinkReason !== receipt.shortLinkReason ||
       !isDeepStrictEqual(receipt.versions, { thought: card.versionId, body: card.body.versionId, pose: card.item.versionId }) ||
       !isDeepStrictEqual(readVersion('body', card.body.id, card.body.versionId), card.body) ||
