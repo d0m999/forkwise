@@ -4,11 +4,10 @@ import {
 } from '../../backend/src/mapping/video-link';
 import { closingIndex, openWrappers, wrappers } from './video-share-delimiters';
 
-const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/u;
-// Scheme-less candidates need a host boundary. A dot can introduce a scheme
-// in prose, while a dot inside an authority cannot introduce a second host.
-const bareAddress = /(?<![a-z\d_./@-])(?:www\.(?:[a-z\d-]+\.)+[a-z]{2,}\b|(?:[a-z\d-]+\.)*(?:youtu\.be|youtube(?:-nocookie)?\.com|bilibili\.com)(?=(?<videoPath>\/[^\s<>"'()（）\[\]【】。，！？；、]+)))/u;
-const address = new RegExp(schemeAddress.source + '|' + bareAddress.source, 'giu');
+const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
+// A host with a path, or a www host, is a second address only in surrounding
+// text. Find it from a prose delimiter, including an optional ellipsis.
+const bareAddress = /(?:^|[\s<>"'“”‘’「」『』《》()（）\[\]【】,;:!?，。；：！？、])(?:\.{2,})?(?:www\.(?:[a-z\d-]+\.)+[a-z]{2,}\b|(?:[a-z\d-]+\.)+[a-z]{2,}\/)/iu;
 const http = /^https?:\/\//i;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
 const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：]?)?$/u;
@@ -17,6 +16,7 @@ const scopeLabel = /^\s*[\p{L}\p{N} _-]{1,30}[:：]\s*$/u;
 const continuation = /^(?:[。！？；，、：,;!]\s*)*(?:[?&#=/%\\]|\.[\p{Script=Latin}\d]|[-_+][\p{L}\p{N}])/u;
 const laterField = /^(?:[^\s<>"']*|[^\r\n。！？；]*\s)[?&#][\p{L}\p{N}_.%~\[\]:-]+=/u;
 const sentenceMarks = /[。！？；，、：,.!?;:]+/gu;
+const columnDividers = /[／｜]/gu;
 const noteOpeners = /[（【]/gu;
 const playPrompt = /^(?:请|立即|现在|然后|再|先|快来|推荐|继续|直接|[👉▶️]|\s)*(?:点击|点此|打开|查看|观看|播放|收藏)(?=$|[\s。！？；，、,.!?;（））]|此处|这里|链接|这条|视频|原视频|播放|观看|详情|YouTube|Bilibili|哔哩哔哩|App)/iu;
 const copyPrompt = /^复制(?:\s*(?:这条|此|该)?(?:视频)?链接)?\s*(?:，|,|；|;|后|然后|再|\s)*打开\s*(YouTube|Bilibili|哔哩哔哩)(?=$|[\s。！？；，、,.!?;）)]|观看|播放|搜索)/iu;
@@ -28,14 +28,6 @@ function supportedVideo(raw: string) {
   return site === 'YouTube' || site === '哔哩哔哩' ? url : null;
 }
 
-function* addressMatches(text: string) {
-  for (const match of text.matchAll(address)) {
-    const path = match.groups?.videoPath;
-    if (path && !supportedVideo('https://' + match[0] + path)) continue;
-    yield match;
-  }
-}
-
 function continuesAddress(suffix: string) {
   const tail = suffix.trimStart();
   return continuation.test(tail) || laterField.test(tail);
@@ -44,7 +36,7 @@ function continuesAddress(suffix: string) {
 function hasIndependentAddress(raw: string) {
   const query = raw.indexOf('?');
   const fragment = raw.indexOf('#');
-  for (const next of addressMatches(raw)) {
+  for (const next of raw.matchAll(schemeAddress)) {
     if (next.index === 0) continue;
     const inFragment = fragment >= 0 && fragment < next.index;
     const component = inFragment ? fragment : query;
@@ -79,9 +71,18 @@ function hasIndependentAddress(raw: string) {
 
 function attachedEnd(text: string, start: number, end: number, hasContext: boolean, explicitLiteral: boolean) {
   const token = text.slice(start, end);
+  const columns = Array.from(token.matchAll(columnDividers));
+  for (const [index, divider] of columns.entries()) {
+    const column = token.slice(divider.index + 1, columns[index + 1]?.index);
+    if (bareAddress.test(column) && openWrappers(token.slice(0, divider.index)).length === 0) return null;
+  }
+  const intactUrl = supportedVideo(token);
+  if (intactUrl && hasCompleteFinalVideoParameter(intactUrl)) return end;
   for (const mark of token.matchAll(sentenceMarks)) {
     if (mark.index <= 8) continue;
     if (mark.index > MAX_VIDEO_URL_LENGTH) break;
+    // A dot between digits may still belong to a fractional playback value.
+    if (mark[0] === '.' && /\d\.\d/u.test(token.slice(mark.index - 1, mark.index + 2))) continue;
     const cut = start + mark.index;
     const afterMark = cut + mark[0].length;
     const attached = text.slice(afterMark, end);
@@ -89,7 +90,7 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
     const copied = copyPrompt.exec(after);
     const prompted = !!copied || playPrompt.test(after);
     const sentenceEnd = afterMark === end && (hasContext || /^[。！？]+$/u.test(mark[0]));
-    const nextClause = /[。！？；，]/u.test(mark[0]) && /^\p{L}/u.test(attached);
+    const nextClause = !mark[0].startsWith('?') && /^[\p{L}\p{N}]/u.test(attached);
     if (!prompted && !sentenceEnd && !nextClause) continue;
     // Keep a continuous encoded or parameterized token intact.
     if (/%|[?&#=]/u.test(attached) || continuesAddress(after)) continue;
@@ -133,10 +134,11 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
 
 export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' = 'clipboard') {
   const text = input.trim();
-  const first = addressMatches(text).next().value;
+  const first = text.matchAll(schemeAddress).next().value;
   if (!first || !http.test(first[0])) return null;
   const start = first.index;
   const prefix = text.slice(0, start);
+  if (bareAddress.test(prefix)) return null;
   const scopes = openWrappers(prefix);
   const envelope = scopes.at(-1);
   const literal = !!envelope && !prefix.slice(envelope.index + 1).trim();
@@ -172,6 +174,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const afterToken = text.slice(tokenEnd, scopeEnd);
   if (continuesAddress(afterToken) || (envelope && continuesAddress(suffix))) return null;
   if (!literal && end === tokenEnd && field.test(afterToken.trimStart())) return null;
-  if (!addressMatches(text.slice(end)).next().done) return null;
+  const trailingText = text.slice(end);
+  if (bareAddress.test(trailingText) || !trailingText.matchAll(schemeAddress).next().done) return null;
   return { originalUrl };
 }
