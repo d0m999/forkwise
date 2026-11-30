@@ -11,7 +11,8 @@ const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"
 const uriAddressOrigins = new RegExp(schemeAddress.source + '|=', 'giu');
 const bareLinks = new LinkifyIt({ fuzzyLink: true, fuzzyEmail: false }).tlds(tlds);
 const possibleLinkSeparators = /\.{3,}|[／｜,;=＝]/gu;
-const shareListItem = /[,;](?:([\p{L}\p{N}_-]+)[=:：＝])?/gu;
+const shareSeparator = /[,;]/u;
+const shareListItem = new RegExp(shareSeparator.source + /(?:([\p{L}\p{N}_-]+)[=:：＝])?/u.source, 'gu');
 const trailingItemLabel = /(?:^|[^\p{L}\p{N}_-])([\p{L}\p{N}_-]+)[=:：＝]\s*$/u;
 const numberedColumn = /^([\p{L}_-]+)\d+$/u;
 const ordinalColumn = /^\d+号([\p{L}_-]+)$/u;
@@ -24,7 +25,7 @@ const sameLineProse = /^[\t\p{Zs}]+\S/u;
 const http = /^https?:\/\//i;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
 const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：=]?)?$/u;
-const nestedFieldAssignment = /;((?:[\p{L}\p{N}_.~\[\]:-]|%[\da-f]{2})+)=/giu;
+const nestedFieldAssignment = new RegExp(shareSeparator.source + /((?:[\p{L}\p{N}_.~\[\]:-]|%[\da-f]{2})+)=/u.source, 'giu');
 const fragmentPath = /^(?:[\p{L}\p{N}_.~-]+\/)+$/u;
 const scopeLabel = /^\s*[\p{L}\p{N} _-]{1,30}[:：]\s*$/u;
 const continuation = /^(?:[。！？；，、：,;!]\s*)*(?:[?&#=/%\\]|\.[\p{Script=Latin}\d]|[-_+][\p{L}\p{N}])/u;
@@ -104,6 +105,12 @@ function itemAddress(value: string) {
   return { address, offset };
 }
 
+function markdownAddresses(text: string) {
+  return markdownTargets(text).map(target => ({
+    ...target, value: itemAddress(decodeString(text.slice(target.start, target.end))),
+  }));
+}
+
 function isShareColumn(firstItem: ShareItem | null, nextItem: ShareItem, address: Match | null, prose: boolean) {
   if (!firstItem) return !!nextItem.kind;
   const numberedPair = firstItem.numbered && nextItem.numbered;
@@ -135,7 +142,7 @@ function nestedAddressEnd(raw: string, start: number, match: Match) {
   return start + end;
 }
 
-type MarkdownRange = { valueStart: number; start: number; end: number };
+type MarkdownRange = { valueStart: number; start: number; end: number; value: ReturnType<typeof itemAddress> };
 type ShareSource = { prefix: string; soft: boolean; markdown: readonly MarkdownRange[] };
 
 function nestedOwnsMarkdown(nested: string, valueStart: number, targetEnd: number, lexicalEnd: number,
@@ -193,9 +200,7 @@ function* independentAddressPositions(text: string, source?: ShareSource) {
   const insideAddress = !!source;
   const label = source && trailingItemLabel.exec(source.prefix)?.[1];
   const firstItem = label ? shareItem(label) : null;
-  const markdown = source?.markdown.map(target => ({
-    ...target, value: itemAddress(decodeString(text.slice(target.start, target.end))),
-  })) ?? [];
+  const markdown = source?.markdown ?? [];
   const ownedMarkdown = new Set(markdown.filter(target => uriOwnership(text, target.valueStart)));
   const nestedAddresses = Array.from(ownedMarkdown, target => ({ start: target.valueStart, end: target.end }));
   const inNestedAddress = (index: number) =>
@@ -255,7 +260,7 @@ function* independentAddressPositions(text: string, source?: ShareSource) {
     const after = index + separator[0].length;
     if (inNestedAddress(index)) continue;
     let needsCompleteField = /^[=＝]$/u.test(separator[0]);
-    if (insideAddress && /^[,;]$/u.test(separator[0])) {
+    if (insideAddress && shareSeparator.test(separator[0])) {
       const next = text.slice(after);
       const link = addressAtStart(next);
       const authorityAndPath = link?.raw.split(/[?#]/u, 1)[0] ?? '';
@@ -389,7 +394,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const start = first.index;
   const prefix = text.slice(0, start);
   if (!independentAddressPositions(prefix).next().done) return null;
-  const targets = markdownTargets(text);
+  const targets = markdownAddresses(text);
   const markdown = targets.find(target => target.start === start);
   const scopes = openWrappers(markdown ? text.slice(0, markdown.labelStart) : prefix);
   if (markdown) scopes.push({ index: markdown.open, open: '(', close: ')' });
@@ -413,13 +418,20 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     labelEnd = scope.index;
   }
   const soft = !literal && !wholeInput;
-  let embeddedMarkdown = targets
-    .filter(target => target.valueStart > start && target.end <= end)
-    .map(target => ({ valueStart: target.valueStart - start, start: target.start - start, end: target.end - start }));
+  const embeddedMarkdown: MarkdownRange[] = [];
+  for (const target of targets) {
+    if (target === markdown) continue;
+    if (target.valueStart > start && target.end <= end) {
+      embeddedMarkdown.push({ valueStart: target.valueStart - start, start: target.start - start,
+        end: target.end - start, value: target.value });
+    } else if (target.value) {
+      return null;
+    }
+  }
   // A Markdown autolink hides its internals. In a literal address, only use
   // those recovered targets to establish which values the URI already owns.
-  if (literal && !embeddedMarkdown.length) embeddedMarkdown = markdownTargets(originalUrl);
-  if (!independentAddressPositions(originalUrl, { prefix: prefix.slice(0, labelEnd), soft, markdown: embeddedMarkdown }).next().done) return null;
+  const addressMarkdown = literal && !embeddedMarkdown.length ? markdownAddresses(originalUrl) : embeddedMarkdown;
+  if (!independentAddressPositions(originalUrl, { prefix: prefix.slice(0, labelEnd), soft, markdown: addressMarkdown }).next().done) return null;
 
   let suffixStart = envelope ? scopeEnd + 1 : end;
   if (envelope) {

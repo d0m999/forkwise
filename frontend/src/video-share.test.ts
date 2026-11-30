@@ -38,6 +38,8 @@ describe.each(modes)('视频分享 %s', mode => {
     [`[观看视频](${youtube} "周会材料")`, youtube],
     [`[观看视频](<${bili}> '周会材料')`, bili],
     [`[观看视频](${bili} (周会材料))`, bili],
+    [`视频：${youtube}\n[附录](#appendix)`, youtube],
+    [`[附录](#appendix)\n视频：${bili}`, bili],
     [String.raw`[看\[视频](${youtube} "周会\"材料")`, youtube],
     [String.raw`[看(视频](<${bili}> 'Bob\'s presentation')`, bili],
     [`打开(YouTube:<${youtube}>)`, youtube],
@@ -113,6 +115,10 @@ describe.each(modes)('视频分享 %s', mode => {
       'm%69rror2=[Article](https://www.sec.gov/a)',
     ].map(field => {
       const originalUrl = youtube + '&ref=https://example.org/a?x=1;' + field;
+      return [`视频1：${originalUrl}`, originalUrl];
+    }),
+    ...[',redirect_uri=([报告](https://www.sec.gov/a))', ',m%69rror2=（[报告](https://www.sec.gov/a)）'].map(field => {
+      const originalUrl = bili + '&ref=https://example.org/a?x=1' + field;
       return [`视频1：${originalUrl}`, originalUrl];
     }),
     [`视频1：${youtube}&ref=ftp://example.org/a#mirror2=[资料](https://www.sec.gov/a)`,
@@ -258,6 +264,10 @@ describe.each(modes)('视频分享 %s', mode => {
     ...['URL', 'Link'].map(label =>
       `${label}1: ${youtube}&ref=https://example.org/a?x=1;${label}2=[Article](https://www.sec.gov/a)`),
     `Video1: ${youtube}&ref=https://example.org/a?x=1;URL2=[Clip](${bili})`,
+    `Video1: ${youtube}&ref=https://example.org/a?x=1,URL2=[Clip](${bili})`,
+    `Video: ${youtube}\nArticle: [Report](https&colon;//www&#46;sec&#46;gov/a)`,
+    `Article: [Report](https&#58;//www&period;sec&period;gov/a)\nVideo: <${bili}>`,
+    `[视频](${youtube} "资料")\nArticle: [Report](https&#x3A;//www.sec.gov/a)`,
     ...['&colon;', '&#58;', '&#x3A;', String.raw`\:`].map(colon =>
       `Video1: ${bili}&ref=https://example.org/a?x=1;**Source2**:[Article](https${colon}//www.sec.gov/a)`),
     `视频1=${youtube}&ref=https://example.org/clip;原文2=https://www.sec.gov/edgar/search/`,
