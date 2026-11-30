@@ -277,7 +277,9 @@ it.each(['width', 'height', 'position'] as const)('两次旧版 %s 按不同外�
   expect(detached().item.pose).toEqual({ ...pose, y: -147, height: 514 });
 });
 
-it.each(['new-card', 'new-video', 'other-video', 'title', 'body', 'card-layout', 'metadata', 'noop'] as const)('跨对象 %s 后只按有证据的项目操作清除旧视频 redo', async event => {
+it.each(['new-card', 'new-video', 'other-video', 'title', 'body', 'card-layout', 'metadata', 'noop',
+  'repeat-title', 'repeat-body', 'repeat-tag', 'repeat-other-video', 'repeat-card-layout', 'repeat-noop'])('跨对象 %s 后只按有证据的项目操作清除旧视频 redo', async scenario => {
+  const event = scenario.replace(/^repeat-/, '');
   const { mapping, human, create } = compactFixture({ metadataTransport: async () => bili() });
   const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>
     mapping.execute({ commandId: crypto.randomUUID(), projectId, type, expected, payload }, human);
@@ -287,7 +289,12 @@ it.each(['new-card', 'new-video', 'other-video', 'title', 'body', 'card-layout',
   for (const id of ['v', 'other']) run('p', 'video.create', null, { id, url, pose });
   for (const width of [320, 270]) run('p', 'video.resize', read('v').item.versionId, { id: 'v', pose: { ...pose, width } });
   run('p', 'history.undo', state().project.revision, {});
-  const clears = event === 'new-card' || event === 'new-video' || event === 'other-video' || event === 'title' || event === 'body';
+  if (scenario.startsWith('repeat-')) {
+    run('p', 'history.redo', state().project.revision, {});
+    run('p', 'history.undo', state().project.revision, {});
+  }
+  const clears = ['new-card', 'new-video', 'other-video', 'title', 'body', 'tag'].includes(event);
+  if (event === 'tag') run('p', 'tag.create', null, { id: 'tag-event', name: '跨对象标签' });
   if (event === 'new-card') create('branch');
   if (event === 'new-video') run('p', 'video.create', null, { id: 'branch', url, pose });
   if (event === 'other-video') run('p', 'video.resize', read('other').item.versionId, { id: 'other', pose: { ...pose, width: 410 } });

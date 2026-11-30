@@ -45,17 +45,20 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
       FROM logs LEFT JOIN retained ON retained.source=logs.source AND retained.id=receipt ->> '$.commandId'
     ), targets AS (
       SELECT source, lastClear, receipt ->> '$.revision' AS revision,
-        CASE WHEN receipt ->> '$.historyTarget.label' != 'thought.delete'
-          THEN json_array(receipt ->> '$.historyTarget.label', receipt ->> '$.historyTarget.id') END AS target
+        json_array(receipt ->> '$.historyTarget.label', receipt ->> '$.historyTarget.id') AS target,
+        receipt ->> '$.historyTarget.label' = 'thought.delete' AS possibleOriginal
       FROM projectHistory WHERE json_type(receipt,'$.historyTarget')='object' AND receipt ->> '$.revision' > lastClear
     ), preceding AS (
-      SELECT *, lag(target,1,'') OVER (PARTITION BY source,lastClear ORDER BY revision) AS previous FROM targets
+      SELECT *, lag(target) OVER (PARTITION BY source,lastClear ORDER BY revision) AS previous,
+        row_number() OVER (PARTITION BY source,lastClear,target ORDER BY revision) AS occurrence FROM targets
     ), directions AS (
-      -- After a proven clear, redo is empty. Each definite undo leaves its target on
-      -- top; another target can only be undone. A repeated key or a possible original
-      -- thought.delete ends that proof until the next clear.
-      SELECT source, revision, min(CASE WHEN target != previous THEN 1 ELSE 0 END)
-        OVER (PARTITION BY source,lastClear ORDER BY revision) AS forcedUndo FROM preceding
+      -- A target absent since the last clear cannot be on redo. Its first travel
+      -- proves undo even after earlier ambiguity. A different target then also
+      -- proves undo until a repeated key or a possible original deletion.
+      SELECT source, revision,
+        max(CASE WHEN occurrence=1 AND NOT possibleOriginal THEN revision ELSE 0 END) OVER timeline >
+        max(CASE WHEN target=previous OR possibleOriginal THEN revision ELSE 0 END) OVER timeline AS forcedUndo
+      FROM preceding WINDOW timeline AS (PARTITION BY source,lastClear ORDER BY revision)
     ), pairs AS (
       SELECT projectHistory.*, p.value AS pair FROM projectHistory, json_each(receipt,'$.videoChanges') p
       UNION ALL SELECT projectHistory.*, receipt -> '$.videoChange' FROM projectHistory WHERE json_type(receipt,'$.videoChange')='object'
