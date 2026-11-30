@@ -42,7 +42,7 @@ export function extendVideoPackage(bytes: Buffer, { cardPose, videoPose, beforeM
   const oldPose = (key: string, value: unknown): unknown => {
     if (key === 'json' && typeof value === 'string') return JSON.stringify(JSON.parse(value), oldPose);
     if (value && typeof value === 'object' && 'id' in value && value.id === video.item.id && 'pose' in value) {
-      const { manualSize: _flag, ...pose } = value.pose as typeof video.item.pose;
+      const { manualSize: _sizeFlag, manualPosition: _positionFlag, ...pose } = value.pose as typeof video.item.pose;
       return { ...value, pose };
     }
     return value;

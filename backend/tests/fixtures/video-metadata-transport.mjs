@@ -11,7 +11,7 @@ brush.fillStyle = '#ec1377';
 brush.fillRect(0, 0, 32, 18);
 const png = canvas.toBuffer('image/png');
 const picture = 'https://i0.hdslb.com/bfs/archive/abcd.png';
-let covers = 0, gates = 0;
+let covers = 0, gates = 0, titleOnlyAttempts = 0;
 function reply(status, fields = {}, body = '') {
   return { status, headers: new Headers(fields), body: (async function* () { yield Buffer.from(body); })(), close() {} };
 }
@@ -32,10 +32,10 @@ await startWorkspace({ metadataTransport: async (url, signal) => {
     writeFileSync(count, String(attempt));
     if (attempt === 1) return reply(403, { 'content-type': 'text/html' }, 'restricted');
   }
-  if (url.hostname === 'api.bilibili.com' && ['BV1xx411c7mD', 'BV1xx411c7mE', 'BV1xx411c7mF'].includes(id))
+  if (url.hostname === 'api.bilibili.com' && ['BV1xx411c7mD', 'BV1xx411c7mE', 'BV1xx411c7mF', 'BV1xx411c7mG'].includes(id))
     return reply(200, { 'content-type': 'application/json' }, JSON.stringify({ code: 0, data: {
       bvid: id, state: 0, title: '竖屏分 P', pic: picture,
-      pages: [{ page: 1, dimension: { width: 1920, height: 1080 } }, { page: 2, dimension: { width: 360, height: 640 } }],
+      pages: id === 'BV1xx411c7mG' && ++titleOnlyAttempts === 1 ? [{ page: 1 }, { page: 2 }] : [{ page: 1, dimension: { width: 1920, height: 1080 } }, { page: 2, dimension: { width: 360, height: 640 } }],
     } }));
   if (url.href === picture && ++covers > 1) return reply(200, {
     'content-type': 'image/png', link: '<https://creativecommons.org/publicdomain/zero/1.0/>; rel="license"',

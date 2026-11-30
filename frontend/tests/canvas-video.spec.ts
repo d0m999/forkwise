@@ -47,7 +47,8 @@ test.describe('逐项补齐', () => {
     expect(final.project.id).toBe(source);
     expect(final.videos![0]).toMatchObject({ id: first.id, item: manual.item, content: { title: '竖屏分 P', aspect: { width: 360, height: 640 } } });
   });
-  for (const gesture of ['移动', '角点拖拽'] as const) test(`仅${gesture}时收到正片比例，保留用户外框`, async ({ page, workspace }) => {
+  for (const gesture of ['移动已松手', '单选移动中', '混选移动中', '角点拖拽'] as const) test(`${gesture}时收到正片比例，保留用户外框`, async ({ page, workspace }) => {
+    const card = gesture === '混选移动中' ? await seedConnectorCard(page, workspace, 'mixed', 160, 180) : null;
     await addVideo(page, 'https://www.bilibili.com/video/BV1xx411c7mE/?p=2');
     const home = projectFixtureHome(workspace.directory);
     await expect.poll(() => existsSync(join(home, 'metadata-start-1'))).toBe(true);
@@ -56,20 +57,37 @@ test.describe('逐项补齐', () => {
     const node = page.locator('.react-flow__node-canvasVideo');
     const title = node.locator('.canvas-video-title');
     await title.click();
-    const target = gesture === '移动' ? title : node.getByRole('button', { name: '调整视频尺寸：右下' });
+    if (card) {
+      await page.locator(`[data-id="${card.item.id}"] article.thought-card`).click({ position: { x: 24, y: 24 }, modifiers: ['Shift'] });
+      await expect(page.locator('.react-flow__node.selected')).toHaveCount(2);
+    }
+    const target = gesture === '角点拖拽' ? node.getByRole('button', { name: '调整视频尺寸：右下' }) : title;
     const box = (await target.boundingBox())!, x = box.x + box.width / 2, y = box.y + box.height / 2;
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + 40, y + 20, { steps: 8 });
-    if (gesture === '移动') {
+    if (gesture === '移动已松手') {
       await page.mouse.up();
       await expect.poll(async () => (await read()).item.pose.x).toBe(first.item.pose.x + 40);
     }
     const placed = await read();
     writeFileSync(join(home, 'metadata-release-1'), '');
     await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
-    if (gesture === '移动') expect((await read()).item).toEqual(placed.item);
-    else {
+    if (gesture === '移动已松手') expect((await read()).item).toEqual(placed.item);
+    else if (gesture !== '角点拖拽') {
+      const fitted = (await read()).item.pose;
+      expect(fitted.height).toBeGreaterThan(first.item.pose.height * 2);
+      const saved = page.waitForResponse(r => r.url().endsWith('/api/mapping/execute') && r.request().postDataJSON().type === 'canvas.move');
+      await page.mouse.up();
+      expect((await saved).status()).toBe(200);
+      const moved = (await read()).item.pose;
+      expect(moved).toMatchObject({ ...first.item.pose, x: first.item.pose.x + 40, y: first.item.pose.y + 20, manualPosition: true });
+      if (card) expect((await workspace.state()).cards[0]!.item.pose).toMatchObject({ x: card.item.pose.x + 40, y: card.item.pose.y + 20 });
+      await button(page, '撤销').click();
+      await expect.poll(async () => (await read()).item.pose).toEqual(fitted);
+      await button(page, '重做').click();
+      await expect.poll(async () => (await read()).item.pose).toEqual(moved);
+    } else {
       expect((await read()).item.pose.height).toBeGreaterThan(first.item.pose.height * 2);
       await page.mouse.up();
       await expect.poll(async () => (await read()).item.pose.manualSize).toBe(true);
@@ -78,6 +96,23 @@ test.describe('逐项补齐', () => {
       expect(width / (height - 34)).toBeCloseTo(first.item.pose.width / (first.item.pose.height - 34), 8);
       expect({ x, y }).toEqual({ x: first.item.pose.x, y: first.item.pose.y });
     }
+  });
+
+  test('首次只取得标题，移动后单独重试比例仍保留外框', async ({ page, workspace }) => {
+    await addVideo(page, 'https://www.bilibili.com/video/BV1xx411c7mG/?p=2');
+    const node = page.locator('.react-flow__node-canvasVideo'), title = node.locator('.canvas-video-title');
+    await expect(title).toContainText('竖屏分 P');
+    const read = async () => (await workspace.state()).videos![0]!;
+    const first = await read();
+    expect(first.content.aspect).toBeUndefined();
+    const box = (await title.boundingBox())!, x = box.x + 30, y = box.y + box.height / 2;
+    await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + 60, y + 28, { steps: 6 }); await page.mouse.up();
+    await expect.poll(async () => (await read()).item.pose.x).toBe(first.item.pose.x + 60);
+    const moved = await read();
+    await title.click();
+    await button(page, '重试比例').click();
+    await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
+    expect((await read()).item).toEqual(moved.item);
   });
 
   test('受限结果落库后切回或同库重启只会在手动重试时再次读取', async ({ page, workspace }) => {

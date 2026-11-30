@@ -27,7 +27,7 @@ import { createStroke, deleteStroke } from './stroke.js';
 import { resolveBilibiliShortLink, type BilibiliTransport } from './bilibili-short-link.js';
 import { fetchVideoMetadata } from './video-metadata.js';
 import { VideoMetadataCommand, VideoResolveCommand, type MetadataResult, type ShortLinkResult } from './video-contracts.js';
-import { completeVideoMetadata, createVideo, resizeVideo, findVideo, recognizeVideo, videoCopyPose } from './video.js';
+import { completeVideoMetadata, createVideo, resizeVideo, findVideo, recognizeVideo, videoCopyPose, legacyVideoPlacement } from './video.js';
 import type { VideoVersion } from './video-contracts.js';
 import { createShape, deleteShape, editShape, moveShape, readShapes, transformShape } from './shape.js';
 import type { ShapeVersion } from './shape-contracts.js';
@@ -423,8 +423,11 @@ export class Mapping {
       if (metadata.unsupported) return {};
       const live = findVideo(this.db, command.projectId, video.id);
       if (!live || live.versionId !== command.expected) return {};
-      if (metadata.result.aspect && (live.item.pose.x !== video.item.pose.x || live.item.pose.y !== video.item.pose.y))
-        metadata.result.movedFromPose = video.item.versionId;
+      if (metadata.result.aspect && !live.item.pose.manualPosition) {
+        const moved = live.item.pose.x !== video.item.pose.x || live.item.pose.y !== video.item.pose.y;
+        const origin = moved ? video.item.versionId : legacyVideoPlacement(this.db, command.projectId, live.item).movedFrom;
+        if (origin) metadata.result.movedFromPose = origin;
+      }
       this.execute(command, actor, undefined, undefined, metadata.result);
       const current = findVideo(this.db, command.projectId, video.id)!;
       return { versionId: current.versionId, ...(!current.content.coverAssetId && metadata.preview ? { preview: metadata.preview } : {}) };

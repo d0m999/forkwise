@@ -118,29 +118,40 @@ export function recognizeVideo(db: Database.Database, command: VideoRecognition,
   return { before, after };
 }
 
+// Older projects recorded user moves and resizes before either ownership flag
+// existed. Package import retains those changes under the same CanvasItem ID.
+export function legacyVideoPlacement(db: Database.Database, projectId: string, item: Pick<CanvasVideo['item'], 'id' | 'pose'>) {
+  return db.prepare(`WITH changes(receipt) AS (
+      SELECT receipt FROM mapping_changes WHERE project_id=@projectId
+      UNION ALL SELECT entry.value -> '$.receipt' FROM mapping_import_archive,
+        json_each(mapping_import_archive.changes) AS entry WHERE project_id=@projectId
+    ), frames AS (
+      SELECT pair.value -> '$.before.item.pose' AS old, pair.value -> '$.after.item.pose' AS new,
+        pair.value ->> '$.before.item.versionId' AS basis FROM changes, json_each(receipt,'$.videoChanges') AS pair
+      WHERE json_type(receipt,'$.historyTarget') IS NULL AND pair.value ->> '$.after.item.id'=@id
+        AND json_type(pair.value,'$.after.item.pose.manualPosition') IS NULL
+    ) SELECT
+      MAX(new ->> '$.width'=@width AND new ->> '$.height'=@height AND json_type(new,'$.manualSize') IS NULL
+        AND (old ->> '$.width'!=@width OR old ->> '$.height'!=@height)) AS resized,
+      MAX(CASE WHEN new ->> '$.x'=@x AND new ->> '$.y'=@y AND (old ->> '$.x'!=@x OR old ->> '$.y'!=@y)
+        AND old ->> '$.width'=new ->> '$.width' AND old ->> '$.height'=new ->> '$.height' THEN basis END) AS movedFrom
+    FROM frames`).get({ projectId, id: item.id, x: item.pose.x, y: item.pose.y, width: item.pose.width, height: item.pose.height }) as
+    { resized: number | null; movedFrom: string | null };
+}
+
 export function videoCopyPose(db: Database.Database, projectId: string, item: Pick<CanvasVideo['item'], 'id' | 'pose'>) {
   const { pose } = item;
   if (pose.manualSize) return pose;
-  // Before the manual-size flag, resize actions already recorded both frames.
-  // Package import retains these changes in the archive with the same CanvasItem ID.
-  const legacyResize = db.prepare(`WITH changes(receipt) AS (
-    SELECT receipt FROM mapping_changes WHERE project_id=?
-    UNION ALL SELECT json_extract(entry.value,'$.receipt') FROM mapping_import_archive,
-      json_each(mapping_import_archive.changes) AS entry WHERE project_id=?
-  ) SELECT 1 FROM changes, json_each(receipt,'$.videoChanges') AS pair
-    WHERE json_type(receipt,'$.historyTarget') IS NULL
-      AND json_extract(pair.value,'$.after.item.id')=?
-      AND json_type(pair.value,'$.after.item.pose.manualSize') IS NULL
-      AND json_extract(pair.value,'$.after.item.pose.width')=? AND json_extract(pair.value,'$.after.item.pose.height')=?
-      AND (json_extract(pair.value,'$.before.item.pose.width')!=? OR json_extract(pair.value,'$.before.item.pose.height')!=?)
-    LIMIT 1`).get(projectId, projectId, item.id, pose.width, pose.height, pose.width, pose.height);
-  return legacyResize ? { ...pose, manualSize: true as const } : pose;
+  const legacy = legacyVideoPlacement(db, projectId, item);
+  if (legacy.resized) return { ...pose, manualSize: true as const };
+  if (!pose.manualPosition && legacy.movedFrom) return { ...pose, manualPosition: true as const };
+  return pose;
 }
 
 export function fittedVideoPose(db: Database.Database, projectId: string, item: CanvasVideo['item'], content: CanvasVideo['content']) {
   const { pose } = item;
   const { aspect, preserveFrame } = content;
-  if (!aspect || preserveFrame || videoCopyPose(db, projectId, item).manualSize) return pose;
+  if (!aspect || preserveFrame || pose.manualPosition || videoCopyPose(db, projectId, item).manualSize) return pose;
   const height = pose.width * aspect.height / aspect.width + VIDEO_TITLE_HEIGHT;
   return { ...pose, y: pose.y + (pose.height - height) / 2, height };
 }
@@ -153,7 +164,7 @@ export function completeVideoMetadata(db: Database.Database, command: VideoMetad
   if (result.title && !content.title) content.title = result.title;
   if (result.aspect && !content.aspect) {
     content.aspect = result.aspect;
-    if (result.movedFromPose) content.preserveFrame = true;
+    if (before.item.pose.manualPosition || result.movedFromPose) content.preserveFrame = true;
   }
   if (result.cover && !content.coverAssetId) {
     const id = randomUUID();
@@ -178,24 +189,30 @@ export function completeVideoMetadata(db: Database.Database, command: VideoMetad
   return { before, after };
 }
 
+// Accept the original gesture frame only across a single, committed automatic fit.
+// A user move, resize, deletion or history restore breaks this exact version pair.
+export function videoGesturePose(db: Database.Database, projectId: string, video: CanvasVideo, expected: string) {
+  if (video.item.versionId === expected) return video.item.pose;
+  const pose = db.prepare(`SELECT json_extract(c.receipt,'$.videoChange.before.item.pose')
+    FROM mapping_changes c JOIN mapping_receipts r
+      ON r.project_id=c.project_id AND r.command_id=json_extract(c.receipt,'$.commandId')
+    WHERE c.project_id=? AND json_extract(r.request,'$.type')='video.metadata'
+      AND json_extract(c.receipt,'$.videoChange.before.id')=?
+      AND json_extract(c.receipt,'$.videoChange.before.item.versionId')=?
+      AND json_extract(c.receipt,'$.videoChange.after.item.versionId')=? LIMIT 1`).pluck().get(projectId, video.id, expected, video.item.versionId);
+  requireThat(typeof pose === 'string', 'VERSION_CONFLICT', '视频布局已更新，请重新读取', 409);
+  return JSON.parse(pose) as CanvasVideo['item']['pose'];
+}
+
 export function resizeVideo(db: Database.Database, { projectId, expected, payload }: VideoResize) {
   const before = findVideo(db, projectId, payload.id);
   requireThat(before, 'NOT_FOUND', '视频不存在于当前项目', 404);
-  // A single automatic aspect fit can land between pointer-down and pointer-up.
-  // Any intervening user pose has a different before/after pair and keeps its conflict.
-  if (before.item.versionId !== expected) {
-    const fitted = db.prepare(`SELECT 1 FROM mapping_changes c JOIN mapping_receipts r
-      ON r.project_id=c.project_id AND r.command_id=json_extract(c.receipt,'$.commandId')
-      WHERE c.project_id=? AND json_extract(r.request,'$.type')='video.metadata'
-        AND json_extract(c.receipt,'$.videoChange.before.id')=?
-        AND json_extract(c.receipt,'$.videoChange.before.item.versionId')=?
-        AND json_extract(c.receipt,'$.videoChange.after.item.versionId')=? LIMIT 1`).get(projectId, before.id, expected, before.item.versionId);
-    requireThat(fitted, 'VERSION_CONFLICT', '视频布局已更新，请重新读取', 409);
-  }
+  videoGesturePose(db, projectId, before, expected);
   const { x, y, width, height } = before.item.pose;
   const pose = payload.pose;
   if (x === pose.x && y === pose.y && width === pose.width && height === pose.height) return null;
-  return writeVideoPose(db, projectId, before, { ...before.item.pose, ...pose, manualSize: true });
+  return writeVideoPose(db, projectId, before, { ...before.item.pose, x: pose.x, y: pose.y,
+    width: pose.width, height: pose.height, manualSize: true });
 }
 
 export function writeVideoPose(db: Database.Database, projectId: string, before: CanvasVideo,

@@ -2,11 +2,12 @@ import Database from 'better-sqlite3';
 import { createCanvas } from '@napi-rs/canvas';
 import { join } from 'node:path';
 import { checkWorkspaceRestore, writeWorkspaceSnapshot } from '../src/mapping/workspace-backup-snapshot.js';
-import { CoverLicense } from '../src/mapping/video-contracts.js';
+import { CoverLicense, VideoContentImportCheck, VideoSnapshotContent } from '../src/mapping/video-contracts.js';
 import { afterEach, expect, it } from 'vitest';
 import { closeCompactFixtures, compactFixture } from './compact-fixture.js';
 import { fetchVideoMetadata } from '../src/mapping/video-metadata.js';
 import type { BilibiliTransport } from '../src/mapping/bilibili-short-link.js';
+import { extendVideoPackage } from './video-package-fixture.js';
 import { readDirectVideoLink } from '../src/mapping/video-link.js';
 
 afterEach(closeCompactFixtures);
@@ -55,6 +56,89 @@ it.each(['move', 'resize'] as const)('等待期间 %s 后按最新中心和手�
   expect(video().content).toEqual(after.content);
   travel('redo');
   expect(video().item.pose).toEqual(after.item.pose);
+});
+
+it.each(['canvas.move', 'canvas.move-selection'] as const)('仅标题成功后 %s，下一请求补齐比例仍保留摆放和撤销', async type => {
+  const { mapping, human } = compactFixture({ metadataTransport: async () => bili() });
+  const run = (type: string, expected: unknown, payload: unknown) => mapping.execute({ commandId: crypto.randomUUID(), type, expected, projectId: 'p', payload }, human);
+  const state = () => mapping.read({ type: 'project', projectId: 'p' }, human);
+  const read = () => state().videos![0]!;
+  run('video.create', null, { id: 'v', url, pose });
+  await mapping.resolveVideoMetadata(command(read().versionId, 'title'), human, signal);
+  const first = read(), item = first.item;
+  expect(first.content.aspect).toBeUndefined();
+  const targets = [{ kind: 'video', id: first.id, itemId: item.id, x: pose.x + 50, y: pose.y + 20 }];
+  if (type === 'canvas.move') run(type, { [item.id]: item.versionId }, { targets });
+  else run(type, { groups: {}, containment: { [item.id]: null }, poses: { [item.id]: item.versionId } },
+    { groupIds: [], directItemIds: [item.id], dx: 50, dy: 20 });
+  const moved = read().item;
+  await mapping.resolveVideoMetadata(command(read().versionId, 'aspect'), human, signal);
+  expect(read().item).toEqual(moved);
+  expect(read().content).toMatchObject({ title: '两段视频', aspect: { width: 360, height: 640 } });
+  run('history.undo', state().project.revision, {});
+  expect(read().item.pose).toEqual(pose);
+  run('history.redo', state().project.revision, {});
+  expect(read().item.pose).toEqual(moved.pose);
+});
+
+it('直链的外框或封面许可不一致时指出相应字段', () => {
+  const direct = readDirectVideoLink(url)!.content;
+  for (const schema of [VideoContentImportCheck, VideoSnapshotContent]) {
+    for (const [field, patch] of [['preserveFrame', { preserveFrame: true }], ['coverLicense', { coverAssetId: 'cover' }]] as const) {
+      const parsed = schema.safeParse({ ...direct, ...patch });
+      expect(parsed.error?.issues.map(issue => issue.path)).toEqual([[field]]);
+    }
+  }
+});
+
+it('笔迹等复合选择的相对移动使用按下时视频外框，与卡片共同撤销、重做', async () => {
+  const { mapping, human, create, directory } = compactFixture({ metadataTransport: async () => bili() });
+  const run = (type: string, expected: unknown, payload: unknown) => mapping.execute({ commandId: crypto.randomUUID(), type, expected, projectId: 'p', payload }, human);
+  const state = () => mapping.read({ type: 'project', projectId: 'p' }, human);
+  create('card');
+  run('video.create', null, { id: 'v', url, pose });
+  const start = state(), card = start.cards[0]!, video = start.videos![0]!;
+  await mapping.resolveVideoMetadata(command(video.versionId), human, signal);
+  const fitted = state().videos![0]!.item.pose;
+  expect(fitted.height).toBe(514);
+  run('canvas.move-selection', { groups: {}, containment: { [card.item.id]: null, [video.item.id]: null },
+    poses: { [card.item.id]: card.item.versionId, [video.item.id]: video.item.versionId } },
+    { groupIds: [], directItemIds: [card.item.id, video.item.id], dx: 25, dy: 15 });
+  const final = state(), moved = { ...pose, x: pose.x + 25, y: pose.y + 15, manualPosition: true };
+  expect(final.videos![0]!.item.pose).toEqual(moved);
+  expect(final.cards[0]!.item.pose).toEqual({ ...card.item.pose, x: card.item.pose.x + 25, y: card.item.pose.y + 15 });
+  run('history.undo', final.project.revision, {});
+  expect(state().videos![0]!.item.pose).toEqual(fitted);
+  expect(state().cards[0]!.item.pose).toEqual(card.item.pose);
+  run('history.redo', state().project.revision, {});
+  expect(state().videos![0]!.item.pose).toEqual(moved);
+  const db = new Database(join(directory, 'workspace.sqlite'), { readonly: true, fileMustExist: true });
+  try {
+    const path = join(directory, 'gesture.sqlite');
+    await writeWorkspaceSnapshot(db, path);
+    expect(() => checkWorkspaceRestore(db, path)).not.toThrow();
+  } finally { db.close(); }
+});
+
+it('导入旧版已移动的视频时按原摆放历史保护外框', async () => {
+  const { mapping, human, create } = compactFixture({ metadataTransport: async () => bili() });
+  const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>
+    mapping.execute({ commandId: crypto.randomUUID(), type, expected, projectId, payload }, human);
+  const read = (projectId: string) => mapping.read({ type: 'project', projectId }, human).videos![0]!;
+  create('card');
+  run('p', 'video.create', null, { id: 'v', url, pose });
+  const first = read('p');
+  run('p', 'canvas.move', { [first.item.id]: first.item.versionId }, { targets: [
+    { kind: 'video', id: first.id, itemId: first.item.id, x: 120, y: 80 }] });
+  const bytes = extendVideoPackage(mapping.fullPackage('p', human, '2026-12-01T00:00:00Z'), { beforeManualFlag: true });
+  run('imported', 'project.import', null, { name: '旧项目', base64: bytes.toString('base64') });
+  const imported = read('imported');
+  expect(imported.item.pose.manualPosition).toBeUndefined();
+  expect(mapping.videoClipboardPose('imported', imported.item.id, imported.item.versionId, human)).toMatchObject({ manualPosition: true });
+  await mapping.resolveVideoMetadata({ ...command(imported.versionId), projectId: 'imported',
+    payload: { id: imported.id, field: 'missing' } }, human, signal);
+  expect(read('imported').item).toEqual(imported.item);
+  expect(read('imported').content).toMatchObject({ title: '两段视频', aspect: { width: 360, height: 640 }, preserveFrame: true });
 });
 
 it('旧包中的非支持站点在手动请求后也保持原内容和版本', async () => {

@@ -176,8 +176,10 @@ export function verifyVideoRecord(value: unknown, path: string, failures: Packag
     fail(failures, 'RECORD_FIELD', `${path}.item.createdOrder`, 'positive safe integer', order);
   requireContent(failures, `${path}.content`, value.content, VideoContentImportCheck);
   requireItem(failures, `${path}.item`, value.item);
-  if (isRecord(value.item) && isRecord(value.item.pose) && !VideoSnapshotPose.shape.manualSize.safeParse(value.item.pose.manualSize).success)
-    fail(failures, 'RECORD_FIELD', `${path}.item.pose.manualSize`, 'true or absent', value.item.pose.manualSize);
+  if (isRecord(value.item) && isRecord(value.item.pose)) for (const field of ['manualSize', 'manualPosition'] as const) {
+    if (!VideoSnapshotPose.shape[field].safeParse(value.item.pose[field]).success)
+      fail(failures, 'RECORD_FIELD', `${path}.item.pose.${field}`, 'true or absent', value.item.pose[field]);
+  }
   if (references.hasIdentity && typeof value.id === 'string' && !references.hasIdentity(value.id))
     fail(failures, 'REFERENCE', `${path}.id`, 'video identity in project', 'missing');
 

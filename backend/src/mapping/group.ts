@@ -207,7 +207,7 @@ export function moveSelection(db: Database.Database, command: Extract<GroupComma
   const { dx, dy } = command.payload;
   const followed = followMemberMotions(db, command.projectId, command.commandId, members.filter(member => member.kind !== 'video'), dx, dy, command.followers, command.expectedFollowers);
   const moved = moveCanvas(db, { commandId: command.commandId, projectId: command.projectId, type: 'canvas.move', expected: command.expected.poses,
-    payload: { targets: members.map(({ kind, value }) => ({ kind, id: value.id, itemId: value.item.id, x: value.item.pose.x + dx, y: value.item.pose.y + dy })) } });
+    payload: { targets: members.map(({ kind, value }) => ({ kind, id: value.id, itemId: value.item.id, x: value.item.pose.x + dx, y: value.item.pose.y + dy })) } }, { dx, dy });
   return { ...moved, textChanges: [...moved.textChanges, ...followed.textChanges], shapeChanges: [...moved.shapeChanges, ...followed.shapeChanges], imageChanges: [...moved.imageChanges, ...followed.imageChanges], strokeChanges: [...moved.strokeChanges, ...followed.strokeChanges], changedIds: [...new Set([...moved.changedIds, ...followed.changedIds])] };
 }
 

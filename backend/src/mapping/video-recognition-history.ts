@@ -53,7 +53,7 @@ export function recognitionResult(db: Database.Database, projectId: string, orig
         (oldTitle || !canFill('title')) && title !== oldTitle ||
         (oldCover || !canFill('cover')) && (oldCover !== coverAssetId || oldLicense !== coverLicense) ||
         (oldAspect || !canFill('aspect')) && (!isDeepStrictEqual(oldAspect, aspect) || earlierMove !== preserveFrame)) return;
-    if (!oldAspect && preserveFrame) {
+    if (!oldAspect && preserveFrame && !before.item.pose.manualPosition) {
       if (!change.metadataStartPose) return;
       const start = readVersion('pose', before.item.id, change.metadataStartPose)?.pose;
       if (!start || start.x === before.item.pose.x && start.y === before.item.pose.y) return;
