@@ -285,13 +285,15 @@ function quotedAddressClose(text: string, start: number, open: number, closers: 
   }
   const afterValueClose = text.slice(valueClose + 1, enclosingClose);
   const resumed = afterValueClose.trim();
-  if (noteClose >= 0 || separateNote(beforeValueClose, resumed, tail, marked)) return close;
+  const adjacent = /^\S+/u.exec(resumed)?.[0] ?? '';
+  const resumesField = continuesQuery(adjacent, true) && (adjacent.startsWith('%') || lastUriContinuation(adjacent) >= 0);
+  const attachedField = /^\S/u.test(afterValueClose) && resumesField;
+  const noteTail = attachedField && /^\s/u.test(tail) ? '' : tail;
+  if (noteClose >= 0 || separateNote(beforeValueClose, resumed, noteTail, marked)) return close;
   if (!resumed) return enclosingClose;
-  const adjacent = /^\S+/u.exec(resumed)![0];
   const hasValue = /\S/u.test(beforeValueClose);
   const inline = /^\S/u.test(afterValueClose) && (!/^\s/u.test(beforeValueClose) || /^[^\p{L}\p{N}]/u.test(adjacent));
-  const resumesAddress = (marked && hasValue) || inline || (/[./]/u.test(adjacent) && continuesVideoPath(adjacent)) ||
-    (continuesQuery(adjacent, true) && (adjacent.startsWith('%') || lastUriContinuation(adjacent) >= 0));
+  const resumesAddress = (marked && hasValue) || inline || (/[./]/u.test(adjacent) && continuesVideoPath(adjacent)) || resumesField;
   if (resumesAddress) return enclosingClose;
   // A gap followed by its own paired quote can carry ordinary text after a literal empty field.
   return /^\s+$/u.test(beforeValueClose) ? close : null;
