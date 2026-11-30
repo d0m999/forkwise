@@ -107,7 +107,7 @@ test('显式添加的视频独立于卡片，刷新、重启和完整项目包�
   ]) {
     await input.fill(invalidInput);
     await submit.click();
-    await expect(videoDialog.getByText('请输入一个有效的 HTTP(S) 视频链接。')).toBeVisible();
+    await expect(videoDialog.getByText('请粘贴 YouTube 或哔哩哔哩的视频直链')).toBeVisible();
     await expect(nodes).toHaveCount(0);
     expect(await stateOf(sourceId)).toEqual(before);
   }

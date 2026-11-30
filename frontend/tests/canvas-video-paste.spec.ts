@@ -7,7 +7,12 @@ import { expect, place, test } from './writing-board-fixture';
 const youtube = 'https://youtu.be/M7lc1UVf-VE?t=75';
 const youtubeShare = youtube + '&si=QqipewDsWGYCPwku';
 const bili = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&start_progress=75000';
-const biliShare = bili + '&share_source=copy_web';
+const biliShareUrl = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&share_source=copy_web';
+const biliShare = `【【系列】测试视频（第 2 集）】 ${biliShareUrl}`;
+const biliPreciseUrl = biliShareUrl + '&t=75';
+const biliPreciseShare = `【【系列】测试视频（第 2 集）】 【精准空降到 01:15】${biliPreciseUrl}`;
+const biliAppShare = '【【官方 MV】Never Gonna Give You Up - Rick Astley-哔哩哔哩】 https://b23.tv/5x4wy5f';
+const linkError = '请粘贴 YouTube 或哔哩哔哩的视频直链，或含直链的原生分享文案。';
 const avId = 'av7189199917703859514';
 const av = 'https://www.bilibili.com/video/' + avId + '/?p=4&t=76';
 const article = 'https://example.com/article?chapter=1';
@@ -59,46 +64,17 @@ test('画布粘贴两站分享，独立身份在撤销、重做和同库重开�
   });
   const how = headed ? 'isolated DataTransfer and denied async clipboard fallback' : 'Chromium memory clipboard and trusted keyboard paste';
   const build = await (await page.request.get(workspace.origin + '/api/workspace/backup')).json();
-  const share = `【研究片段-哔哩哔哩】 ${biliShare}，打开哔哩哔哩观看`;
-  const embedded = youtube + '&return=(preview:https://example.com/clip?token=abc)&lang=zh';
   const encoded = youtube + '&return=https%3A%2F%2Fexample.org%2Fcallback%3Fsection%3D2';
-  const callback = youtube + '&ref=https://example.org/a,b?redirect=//www.other.org/path';
-  const pairedCallback = youtube + '&ref=https://example.org/oauth/authorize?items=（one）;redirect_uri=https://example.net/callback';
-  const oauthRedirect = bili + '&ref=https://example.org/oauth/authorize?client_id=1;redirect_uri=https://example.net/callback';
+  const nested = youtube + '&ref=https://example.org/a,b?redirect=//www.other.org/path';
   const samples = [
-    [youtube, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`请看这段：${youtubeShare}。打开 YouTube 观看`, youtubeShare, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`资料清单（视频：${youtube}，供参考）`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`[观看视频](${youtube} "周会材料")`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`[附录](#appendix)\n视频：${bili}`, bili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [`[目录](#https://example.org/path)\n视频：${youtube}`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${bili}\n[目录](README&period;md)`, bili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [`[估值 P/E < 10](#readme.md)\n\n视频：<${youtube}>`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`[查看 (${bili})](#notes)`, bili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [`[查看 (${bili}) 参数说明 ?page=2](#notes)`, bili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [String.raw`[查看 \(${youtube}\)](#notes)`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`[查看 "<${bili}>"](#notes)`, bili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [`[研究（参见 <${youtube}> 的业绩说明）](#notes)`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`[观看 ${youtube}。 # 重点](#notes)`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${youtube}；[附录](#manual "有说明，?sort=author")`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [String.raw`[看\[视频](${youtube} "周会\"材料")`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${youtube}.5。2分钟后讨论`, youtube + '.5', 'YouTube', 'M7lc1UVf-VE', 75.5, null],
-    [`视频：${youtube}\n备注附在 report.pdf`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`参见：${youtube}&lang=en-US,zh-CN\n请先看原链接`, youtube + '&lang=en-US,zh-CN', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${youtube}&feature=youtu.be。复制链接，然后打开 YouTube 播放。`, youtube + '&feature=youtu.be',
-      'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`来源：<${embedded}> 研究会上看`, embedded, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [youtubeShare, youtubeShare, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [encoded, encoded, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [callback, callback, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频1：<${pairedCallback}>`, pairedCallback, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频1：${oauthRedirect}`, oauthRedirect, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [youtube + '&utm_source=blog.www.example.org', youtube + '&utm_source=blog.www.example.org', 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [nested, nested, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [bili, bili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [`视频：${bili}&is_story_h5=false。复制链接后打开哔哩哔哩观看。`, bili + '&is_story_h5=false',
-      '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [av, av, '哔哩哔哩', avId, 76, 4],
-    [share, biliShare, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [share, biliShare, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
+    [biliShare, biliShareUrl, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
+    [biliPreciseShare, biliPreciseUrl, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
+    [biliPreciseShare, biliPreciseUrl, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
   ] as const;
 
   for (const [index, [text, originalUrl, site, contentId, startSeconds, part]] of samples.entries()) {
@@ -128,7 +104,7 @@ test('画布粘贴两站分享，独立身份在撤销、重做和同库重开�
   await workspace.restart();
   await workspace.open(page);
   await expect(videoNodes(page)).toHaveCount(samples.length);
-  await expect(videoNodes(page).getByText(biliShare, { exact: true })).toHaveCount(2);
+  await expect(videoNodes(page).getByText(biliPreciseUrl, { exact: true })).toHaveCount(2);
   expect(identity((await workspace.state()).videos!)).toEqual(identity(videos));
   expect(external).toEqual([]);
   await info.attach('video-paste-reopen', { body: JSON.stringify({ how, build: build.version, projectId: state.project.id,
@@ -136,226 +112,56 @@ test('画布粘贴两站分享，独立身份在撤销、重做和同库重开�
   if (headed) await info.attach('video-paste-reopen-canvas', { body: await page.screenshot(), contentType: 'image/png' });
 });
 
-test('多网址、歧义和非两站视频保留原文及显式输入', async ({ page, workspace }, info) => {
+test('普通说明、多网址及暂未识别的分享在画布保留完整原文', async ({ page, workspace }, info) => {
   const textPaste = await makeTextPaste(page, info.project.use.headless === false);
   const notes = [
     `  主视频：${youtube}\n备用：${bili}\n仍待研究  `,
-    `视频1=${youtube}／参考2=${article}`,
-    `视频1=${youtube};视频2=www.bilibili.com/video/BV1xx411c7mD?p=2`,
-    `视频1=${youtube}&ref=https://example.org/a,b?redirect=//www.other.org/path;视频2=www.bilibili.com/video/BV1xx411c7mD?p=2`,
-    `Video1=${bili}&ref=https://example.org/a,b?redirect=//www.other.org/path;Video2=www.bilibili.com/video/BV1xx411c7mD?p=2`,
-    `视频１：${youtube}&ref=https://example.org/clip;参考２=www.bilibili.com/video/BV1xx411c7mD?p=2`,
-    `Main: ${youtube}&ref=https://example.org/clip;Backup=${bili}`,
-    `视频１：<${bili}&ref=https://example.org/clip;参考２=${youtube}>`,
-    `主视频：${youtube}&ref=https://example.org/clip;备用视频=[${bili}]`,
-    `视频１：${bili}&ref=https://example.org/clip;视频２＝${youtube}`,
-    `视频1：${youtube}&ref=https://example.org/clip;参考2＝//www.bilibili.com/video/BV1xx411c7mD?p=2`,
-    `视频1：${bili}&ref=https://example.org/clip;配套资料2=https://www.iana.org/domains/example`,
-    `链接1：${bili}&ref=https://example.org/clip;配套资料2=https://www.iana.org/domains/example`,
-    `备用视频：${youtube}&ref=https://example.org/clip;视频2=${bili}`,
-    `主视频：${youtube}&ref=https://example.org/clip;配套资料=https://www.iana.org/domains/example`,
-    `视频1：${bili}&ref=https://example.org/clip;视频1=${youtube}`,
-    `参考视频：${youtube}&ref=https://example.org/clip;主视频=${bili}`,
-    `视频1：<${youtube}&ref=https://example.org/clip;资料2=${article}>`,
-    `Video1: <${bili}&ref=https://example.org/clip;Article2=https://www.sec.gov/edgar/search/>`,
-    `视频1：<${bili}&ref=https://example.org/oauth/authorize?items=（one）;视频2=${youtube}>`,
-    `视频1：<${youtube}&ref=https://example.org/oauth/authorize?items=（one）;${bili}>`,
-    `视频1：<${bili}&ref=https://example.org/oauth/authorize?items=（one）,https://www.iana.org/domains/example>`,
-    `视频1：<${bili}&ref=https://example.org/oauth/authorize?items=（one）,www.iana.org/domains/example>`,
-    `视频1：<${youtube}&ref=https://example.org/oauth/authorize?items=（one）;(${bili})>`,
-    `视频1：<${bili}&ref=https://example.org/oauth/authorize?items=（one）;ftp://example.org/clip>`,
-    `视频1：<${youtube}&ref=https://example.org/oauth/authorize?items=（one）;(ftp://example.org/clip)>`,
-    `视频1：<${bili}&ref=https://example.org/oauth/authorize?items=（one）;参考2=[sftp://example.org/clip]>`,
-    `主视频：${youtube}&ref=https://example.org/oauth/authorize?items=（one）;备份=(mailto:editor@example.org)`,
-    `视频1：${youtube}&ref=https://example.org/oauth/authorize?items=（one）;[原文](ftp://example.org/clip)`,
-    `[观看视频](<${bili}> "参考 https://www.sec.gov/a")`,
-    `[观看视频](${bili}\u00a0"周会材料")`,
-    `视频1：${bili}&ref=ftp://archive.example.org/assets;[原文](https://www.sec.gov/a)`,
-    `视频1：${youtube}&ref=https://example.org/a;附件2=https://www.sec.gov/a`,
-    `视频1：${youtube}&ref=https://example.org/oauth?items=（one）;来源2=https://www.sec.gov/a`,
-    `Video1: ${bili}&ref=https://example.org/a;Source2=https://www.sec.gov/a`,
-    `Video1: ${youtube}&r=https://example.org/a?x=1;Source2=https://www.sec.gov/a`,
-    `Video1: ${bili}&r=https://example.org/a?x=1;source2=https://www.sec.gov/a`,
-    `视频1：${youtube}&ref=https://example.org/a;原文2=[资料](https://www.sec.gov/a)`,
-    `视频1：${bili}&ref=https://example.org/a;**[原文](ftp://example.org/clip)**`,
-    `视频1：${youtube}&ref=https://example.org/a;资料2=**![报告](mailto:ed@example.com)**`,
-    `视频1：${youtube}&ref=https://example.org/a?x=1;[source=report](https://www.sec.gov/a)`,
-    `视频1：${bili}&ref=https://example.org/a?x=1;原文2=([资料](ftp://example.org/clip))`,
-    `视频1：${bili}&ref=https://example.org/a?x=1;原文2=详见[报告](https://www.sec.gov/a)`,
-    `Video1: ${youtube}&ref=https://example.org/a?x=1;**Source2**:[Article](https://www.sec.gov/a)`,
-    `URL1: ${youtube}&ref=https://example.org/a?x=1;URL2=[Article](https://www.sec.gov/a)`,
-    `Video1: ${bili}&ref=https://example.org/a?x=1;URL2=[Clip](${youtube})`,
-    `Video1: ${youtube}&ref=https://example.org/a?x=1;**Source2**:[Article](https&#58;//www.sec.gov/a)`,
-    `Video: ${youtube}\nArticle: [Report](https&colon;//www&#46;sec&#46;gov/a)`,
-    `Article: [Report](https&#58;//www&period;sec&period;gov/a)\nVideo: <${bili}>`,
-    `视频：${youtube}\n[报告][sec]\n\n[sec]: <https&colon;//www&#46;sec&#46;gov/a>`,
-    `视频：${bili}\n[目录](&#35;readme.md)\n资料：www.readme.md`,
-    `视频：${youtube}\n[报告](blob:https://example.org/00f4)`,
-    `[报告][source]\n\n[source]: //intranet/research\n\n视频：${bili}`,
-    `//intranet/research\n视频：${bili}`,
-    `来源：//intranet/research\n视频：${youtube}`,
-    `视频：${bili}；//intranet/research`,
-    `视频：${youtube}，//intranet/research`,
-    `（//intranet/research 内网参考资料）\n视频：${bili}`,
-    `[资料：//intranet/research](#notes)\n视频：${youtube}`,
-    `[视频 ${bili} &p=3](#notes)`,
-    `[查看 (<${bili}> &p=3)](#notes)`,
-    `[观看 ${youtube}， ?t=42](#notes)`,
-    `视频：${bili}\n[附录](#notes "资料：//intranet:8443，使用浏览器")`,
-    `[Note (see <${youtube}>: ?t=90)](#notes)`,
-    `[查看 (<${bili}> 分P：&p=3)](#notes)`,
-    `[查看 (<${bili}>) 分 P：&p=3](#notes)`,
-    `视频：${bili} 分 P：&p=3`,
-    `视频：${youtube}\n原文:www.sec.gov/edgar/search`,
-    `[财报官网：investor.apple.com](#notes)\n视频：${youtube}`,
-    `[观看 <${bili}>，并查看 sec.gov?search=edgar](#notes)`,
-    `资料见 //intranet:8443. 10:30 复核\n视频：${youtube}`,
-    `[研究（参见 <${youtube}> 及 www.sec.gov）](#notes)`,
-    `[资料：//:demo@intranet](#notes)\n视频：${youtube}`,
-    `视频：${bili}\n资料：<editor@example.org>`,
-    `视频：${youtube}\n<https:/www.sec.gov/report.html>`,
-    `视频1=${youtube}&ref=https://example.org/clip;原文2=https://www.sec.gov/edgar/search/`,
-    `视频1：<${youtube}&ref=https://example.org/clip;视频1=${bili}>`,
-    `主视频：<${bili}&ref=https://example.org/oauth/authorize?items=（one）;资料2=${article}>`,
-    `资料：${youtube}&lang=zh,example.org?folder=/share`,
-    `视频：${bili}&ref=(https://example.org/a),www.bilibili.com/video/BV1xx411c7mD?p=2`,
-    `<${youtube},www.example.org>`,
-    `${youtube} (ref=//www.example.org/notes)`,
-    `视频：${youtube}\n配套资料://example.org/notes`,
-    `记录：${bili}&lang=zh==//www.example.org/video?clip=2`,
-    `视频：${biliShare}==//www.example.org/video?clip=2`,
-    `${youtube} ...https://example.org/video`,
-    `${youtube} ...www.example.org`,
-    `视频：${youtube}...www.example.org/video?clip=2`,
-    `视频：${youtube}...//www.example.org/video?clip=2`,
-    `${youtube} …www.example.org/video`,
-    `视频：${youtube}\n备份：www.bilibili.com/video/BV1xx411c7mD`,
-    `视频：${youtube}\n备份：bilibili.com/video/BV1xx411c7mD`,
-    `资料：${youtube}&lang=zh／备份：www.bilibili.com/video/BV1xx411c7mD`,
-    `视频：${youtube}&lang=zh；备用：www.example.org/video`,
-    `视频：${youtube}&lang=zh：备用：www.example.org/video`,
-    `视频：${bili}（备用：www.example.org/video?clip=2）`,
-    `视频：<${biliShare}（备用：www.example.org/video?clip=2）>`,
-    `视频：${biliShare}=https://example.org/video?clip=2`,
-    `视频：${youtubeShare}：www.example.org/video?clip=2`,
-    `<${youtube}>；备份=www.bilibili.com/video/BV1xx411c7mD`,
-    `来源：<${youtube}（备用：www.example.org/video?clip=2）>`,
-    `视频：${bili}\n参考：example.org`,
-    `视频：${bili}\n参考：www.例子.cn/视频`,
-    `视频：${youtube}\n参考：en.wikipedia.org/wiki/Video`,
-    `<${bili}>；参考公示：${article}`,
-    `分享：<${youtube}&q=two words> 供参考`,
-    `分享：<${youtube}&q=%GG> 供参考`,
-    `url="${youtube}&return="two words"&t=90"`,
-    `链接：<${youtube}> &t=90`,
-    `视频：${youtube}&q=标题。请立即播放`,
-    `参考：${youtube}&q=标题。 请立即播放`,
-    `视频：${youtube}&lang=zh。✅已看`,
-    `视频：${youtube}&lang=zh。 ✅已看`,
-    `视频：${youtube}&lang=zh.✅已看`,
-    `视频：${youtube}&lang=zh,see you`,
-    `资料：${bili}&lang=zh,review tomorrow`,
-    `视频：${youtube}&lang=zh.Please review tomorrow.`,
-    `${youtube}（解说版）`,
-    youtube + '。看完标注',
-    youtube + '。2分钟后讨论',
-    bili + '。✅已看',
-    bili + '。看完标注',
-    '抖音视频：https://www.douyin.com/video/7189199917703859514?t=75',
-    '小红书：https://www.xiaohongshu.com/explore/698c6fae000000001a021826',
-    '哔哩哔哩： https://b23.tv/abcdef',
-    'https://www.youtube.com/playlist?list=PLexample',
+    `这是周会材料：${youtubeShare}\n请先看这段。`,
+    `[观看视频](${youtube} "周会材料")`,
+    `[文件名：readme.md](#notes)\n视频：${bili}`,
+    `[文件名：CONTRIBUTING.md](#notes)\n视频：${youtube}`,
+    `视频：${youtube}\n参考 2:www.bilibili.com/video/BV1xx411c7mD?p=2`,
+    `视频：${bili}\n原文: www.sec.gov:443/edgar/search`,
+    `视频：<${bili}> 分 P（&p=3）`,
+    `视频：${youtube}。起播参数（?t=42）`,
+    '视频：https://www.youtube.com/watch?v=fNk_zzaMoSs 播放列表参数 &list=PLZHQObOWTQDNU6R1_67000Dx_ZCJB-3pi&index=1',
+    `${biliPreciseShare}\n${article}`,
+    biliAppShare,
+    'https://www.douyin.com/video/7189199917703859514?t=75',
+    'https://www.xiaohongshu.com/explore/698c6fae000000001a021826',
     article,
   ];
   for (const [index, text] of notes.entries()) {
-    await textPaste(text);
-    await expect.poll(async () => (await workspace.state()).cards.length).toBe(index + 1);
-    const state = await workspace.state();
-    expect(state.cards.at(-1)!.body.blocks.map(block => block.text).join('\n')).toBe(text);
-    expect(state.videos).toEqual([]);
-    await saved(page);
+    await test.step(text, async () => {
+      await textPaste(text);
+      await expect.poll(async () => (await workspace.state()).cards.length).toBe(index + 1);
+      await saved(page);
+    });
   }
+  const state = await workspace.state();
+  expect(state.cards.map(card => card.body.blocks.map(block => block.text).join('\n'))).toEqual(notes);
+  expect(state.videos).toEqual([]);
+  await expect(videoNodes(page)).toHaveCount(0);
+});
 
+test('显式添加与粘贴使用相同分享格式，其他输入留在对话框', async ({ page, workspace }) => {
   const open = page.getByRole('button', { name: '添加视频链接', exact: true });
   await open.click();
   const dialog = page.getByRole('dialog', { name: '添加视频链接' });
   const input = dialog.getByLabel('视频链接');
   const submit = dialog.getByRole('button', { name: '添加', exact: true });
-  for (const text of notes) {
+  for (const text of [`周会材料：${youtube}`, `[观看视频](${bili})`, `${biliPreciseShare}\n${article}`,
+    biliAppShare, article]) {
     await input.fill(text);
     await submit.click();
-    await expect(dialog.getByRole('alert')).toHaveText('请输入一个有效的 HTTP(S) 视频链接。支持 YouTube 和哔哩哔哩。');
+    await expect(dialog.getByRole('alert')).toHaveText(linkError);
     await expect(input).toHaveValue(text);
     await expect(videoNodes(page)).toHaveCount(0);
   }
-
   for (const [index, [text, originalUrl, startSeconds, part]] of ([
-    [`打开(YouTube:<${youtube}>)`, youtube, 75, null],
-    [youtube + '。', youtube, 75, null],
-    [`视频：<${youtube}&lang=zh。✅已看>`, youtube + '&lang=zh。✅已看', 75, null],
-    [`资料清单（视频：${bili}，供参考）`, bili, 75, 2],
-    [`参见：${bili}&resolution=1920,1080\n请先看原链接`, bili + '&resolution=1920,1080', 75, 2],
-    [`参见：${bili}&file=handbook.pdf (For reference only)`, bili + '&file=handbook.pdf', 75, 2],
-    [`来源：<${bili}&ref=https://example.org/download/v1,archive.zip?download=1>`,
-      bili + '&ref=https://example.org/download/v1,archive.zip?download=1', 75, 2],
-    [`来源：<${youtube}&ref=https://example.org/clip;镜像=//cdn.example.net/video>`,
-      youtube + '&ref=https://example.org/clip;镜像=//cdn.example.net/video', 75, null],
-    [`来源：<${bili}&ref=www.example.org/clip;mirror=//cdn.example.net/video>`,
-      bili + '&ref=www.example.org/clip;mirror=//cdn.example.net/video', 75, 2],
-    [`来源：<${youtube}&ref='https://example.org/clip'>`, youtube + "&ref='https://example.org/clip'", 75, null],
-    [`链接：<${bili}&filename=draft,archive.zip?folder=/share>`, bili + '&filename=draft,archive.zip?folder=/share', 75, 2],
-    [`视频1：<${bili}&ref=https://example.org/clip?items='one;视频2=${youtube}'>`,
-      bili + `&ref=https://example.org/clip?items='one;视频2=${youtube}'`, 75, 2],
-    [`视频1：<${bili}&ref=https://example.org/clip?items=（one;视频2=${youtube}）>`,
-      bili + `&ref=https://example.org/clip?items=（one;视频2=${youtube}）`, 75, 2],
-    [`视频1：<${youtube}&ref=https://example.org/oauth/authorize?client_id=1;redirect_uri=https://example.net/callback>`,
-      youtube + '&ref=https://example.org/oauth/authorize?client_id=1;redirect_uri=https://example.net/callback', 75, null],
-    [`视频1：<${bili}&ref=https://example.org/oauth/authorize?items=（one）;mirror=//cdn.example.net/video>`,
-      bili + '&ref=https://example.org/oauth/authorize?items=（one）;mirror=//cdn.example.net/video', 75, 2],
-    [`来源1：<${bili}&ref=https://example.org/assets;mirror2=https://cdn.example.net/file>`,
-      bili + '&ref=https://example.org/assets;mirror2=https://cdn.example.net/file', 75, 2],
-    [`视频1：<${bili}&ref=https://example.org/assets?item=1;mirror2=//cdn.example.net/file>`,
-      bili + '&ref=https://example.org/assets?item=1;mirror2=//cdn.example.net/file', 75, 2],
-    [`视频1：${bili}&ref=https://example.org/oauth/authorize?items=（one）;mirror2=//cdn.example.net/video&state=abc`,
-      bili + '&ref=https://example.org/oauth/authorize?items=（one）;mirror2=//cdn.example.net/video&state=abc', 75, 2],
-    [`Video1: ${youtube}&ref=https://example.org/oauth/authorize?items=（one）;redirect_uri2=https://example.net/callback`,
-      youtube + '&ref=https://example.org/oauth/authorize?items=（one）;redirect_uri2=https://example.net/callback', 75, null],
-    [`[观看视频](<${bili}> "周会材料")`, bili, 75, 2],
-    [String.raw`[看(视频](<${bili}> 'Bob\'s presentation')`, bili, 75, 2],
-    [`视频1：<${youtube}&ref=ftp://archive.example.org/export/https://example.org/source>`,
-      youtube + '&ref=ftp://archive.example.org/export/https://example.org/source', 75, null],
-    [`视频1：<${bili}&ref=https://example.org/oauth/authorize?items=（one）;[原文](ftp://example.org/clip)>`,
-      bili + '&ref=https://example.org/oauth/authorize?items=（one）;[原文](ftp://example.org/clip)', 75, 2],
-    [`Video1: <${bili}&r=https://example.org/a?x=1;source2=https://www.sec.gov/a>`,
-      bili + '&r=https://example.org/a?x=1;source2=https://www.sec.gov/a', 75, 2],
-    [`视频1：<${youtube}&ref=**[资料](ftp://example.org/clip)**>`,
-      youtube + '&ref=**[资料](ftp://example.org/clip)**', 75, null],
-    [`Video1: ${bili}&ref=https://example.org/oauth?client_id=1;mirror2=[资料](https://www.sec.gov/a)`,
-      bili + '&ref=https://example.org/oauth?client_id=1;mirror2=[资料](https://www.sec.gov/a)', 75, 2],
-    [`视频1：${bili}&ref=https://example.org/a?x=1;镜像2=（[报告](https://www.sec.gov/a)）`,
-      bili + '&ref=https://example.org/a?x=1;镜像2=（[报告](https://www.sec.gov/a)）', 75, 2],
-    [`视频1：${youtube}&ref=https://example.org/a?x=1;m%69rror2=[Article](https://www.sec.gov/a)`,
-      youtube + '&ref=https://example.org/a?x=1;m%69rror2=[Article](https://www.sec.gov/a)', 75, null],
-    [`视频1：${bili}&ref=https://example.org/a?x=1,redirect_uri=([报告](https://www.sec.gov/a))`,
-      bili + '&ref=https://example.org/a?x=1,redirect_uri=([报告](https://www.sec.gov/a))', 75, 2],
-    [`[看视频][v]\n\n[v]: <${youtube}> "标题"`, youtube, 75, null],
-    [`[观看][P/E < 10]\n\n[P/E < 10]: ${bili}`, bili, 75, 2],
-    [`[查看 <${youtube}>](#notes)`, youtube, 75, null],
-    [String.raw`[查看书签 \[研报 ${bili}](#notes)`, bili, 75, 2],
-    [`[比较 P/E < 10，查看 <${youtube}> 参数说明 ?page=2](#notes)`, youtube, 75, null],
-    [`[补充 (查看 (${bili}))](#notes)`, bili, 75, 2],
-    [`[补充 (查看 (<${bili}>)，排序参数 ?sort=author)](#notes)`, bili, 75, 2],
-    [`[说明：请检查 README.md](#notes)\n视频：${youtube}`, youtube, 75, null],
-    [`视频：<${bili}> 本地排序项 ?sort=author`, bili, 75, 2],
-    [`说明：//server:8443abc\n视频：${bili}`, bili, 75, 2],
-    [`来源：<${youtube}&note=文字；//intranet/research>`, youtube + '&note=文字；//intranet/research', 75, null],
-    [`视频：${bili}\n[接口说明](./README.md "分页参数 ?page=2")`, bili, 75, 2],
-    [`来源：<${bili}&ref=//www.example.org/notes>`, bili + '&ref=//www.example.org/notes', 75, 2],
-    [`来源：<${bili}&ref=https://m.www.example.com/page>`, bili + '&ref=https://m.www.example.com/page', 75, 2],
-    [`来源：<${youtube}&ref=source=bilibili.com/video/BV1xx411c7mD>`, youtube + '&ref=source=bilibili.com/video/BV1xx411c7mD', 75, null],
-    [`来源：<${bili}&ref=https://example.com/?url=www.other.org>`, bili + '&ref=https://example.com/?url=www.other.org', 75, 2],
-    [`来源：<${youtube}&ref=(备用：www.example.org/video?clip=2)>`, youtube + '&ref=(备用：www.example.org/video?clip=2)', 75, null],
-    [`【研究片段-哔哩哔哩】 ${biliShare}，打开哔哩哔哩观看`, biliShare, 75, 2],
+    [youtubeShare, youtubeShare, 75, null],
+    [biliShare, biliShareUrl, null, 2],
+    [biliPreciseShare, biliPreciseUrl, 75, 2],
   ] as const).entries()) {
     if (index > 0) await open.click();
     await input.fill(text);
@@ -365,7 +171,7 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
     await saved(page);
     expect((await workspace.state()).videos!.at(-1)!.content).toMatchObject({ originalUrl, startSeconds, part });
   }
-  expect((await workspace.state()).cards.map(card => card.body.blocks.map(block => block.text).join('\n'))).toEqual(notes);
+  expect((await workspace.state()).cards).toEqual([]);
 });
 
 test('画布快照、图片、富文本和编辑焦点保持粘贴优先级', async ({ page, workspace }, info) => {

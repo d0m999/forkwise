@@ -1,7 +1,7 @@
 const httpAuthority = /^https?:\/\/[^/?#]+/i;
 const invalidUrlCharacters = /[\s<>"\\^`{|}\p{Cc}\p{Cs}\p{Noncharacter_Code_Point}]/u;
 const malformedPercentEscape = /%(?![\da-f]{2})/i;
-export const MAX_VIDEO_URL_LENGTH = 4096;
+const MAX_VIDEO_URL_LENGTH = 4096;
 
 export function parseVideoUrl(value: string) {
   // Check the spelling we store before URL.parse can normalize it.
@@ -30,7 +30,6 @@ const douyinHosts = ['douyin.com', 'www.douyin.com', 'iesdouyin.com', 'www.iesdo
 const xiaohongshuHosts = ['xiaohongshu.com', 'www.xiaohongshu.com', 'm.xiaohongshu.com', 'xhslink.com', 'www.xhslink.com', 'xhslink.cn', 'www.xhslink.cn'];
 
 const youtubeId = /^[\w-]{11}$/;
-const youtubePlaylistId = /^(?:PL[\w-]+|RD[\w-]{11}|RDMM)$/u;
 const bilibiliId = /^(?:BV[\da-zA-Z]{10}|av\d+)$/;
 
 function youtubeWatchPage({ hostname, pathname }: URL) {
@@ -62,20 +61,29 @@ function bilibiliContentId(url: URL) {
 const douyinVideoPath = /^\/(?:share\/)?video\/(\d+)(?:\/|$)/;
 
 export function isDirectVideoAddress(url: URL): boolean {
-  const { hostname, pathname, port } = url;
+  const { hostname, pathname, port, searchParams, hash } = url;
   if (port) return false;
+  const timestamps = [...searchParams.getAll('t'), ...searchParams.getAll('start'), ...new URLSearchParams(hash.slice(1)).getAll('t')];
+  // A note glued to a known playback or share field invalidates the candidate.
+  if (timestamps.some(value => parseStartSeconds(value) === null)) return false;
   if (youtubeHosts.includes(hostname)) {
     if (hostname.endsWith('youtube-nocookie.com') && !pathname.startsWith('/embed/')) return false;
-    return youtubeContentId(url) !== null;
+    return youtubeContentId(url) !== null &&
+      [...searchParams.getAll('si'), ...searchParams.getAll('list')].every(value => /^[\w-]+$/u.test(value)) &&
+      searchParams.getAll('feature').every(value => /^[\w.-]+$/u.test(value)) &&
+      searchParams.getAll('index').every(value => /^\d+$/u.test(value));
   }
   if (bilibiliHosts.includes(hostname) && hostname !== 'b23.tv') {
     const videoPage = hostname === 'player.bilibili.com'
       ? pathname === '/player.html'
       : /^\/video\/[^/]+\/?$/.test(pathname);
-    return videoPage && bilibiliContentId(url) !== null;
+    return videoPage && bilibiliContentId(url) !== null &&
+      searchParams.getAll('p').every(value => parsePart(value) !== null) &&
+      searchParams.getAll('start_progress').every(value => parseStartProgress(value) !== null) &&
+      searchParams.getAll('vd_source').every(value => /^[\da-f]{32}$/iu.test(value)) &&
+      searchParams.getAll('share_source').every(value => /^[\w-]+$/u.test(value));
   }
-  return douyinHosts.includes(hostname) && hostname !== 'v.douyin.com' &&
-    /^\/(?:share\/)?video\/\d+\/?$/.test(pathname);
+  return false;
 }
 
 function parsePart(value: string) {
@@ -88,62 +96,7 @@ function parseStartProgress(value: string) {
   return /^\d+$/.test(value) && Number.isFinite(seconds) ? seconds : null;
 }
 
-function videoStart({ hostname, searchParams, hash }: URL) {
-  const t = searchParams.get('t');
-  const start = searchParams.get('start');
-  const fragment = new URLSearchParams(hash.slice(1)).get('t');
-  const value = t ?? start ?? fragment;
-  if (!value && bilibiliHosts.includes(hostname)) {
-    return { source: 'query', name: 'start_progress', seconds: parseStartProgress(searchParams.get('start_progress') ?? '') };
-  }
-  const source = t !== null || start !== null ? 'query' : 'fragment';
-  return { source, name: t === null && start !== null ? 'start' : 't', seconds: parseStartSeconds(value) };
-}
-
-export function hasCompleteFinalVideoParameter(url: URL): boolean {
-  const { hostname, searchParams, hash } = url;
-  const source = hash ? 'fragment' : 'query';
-  const parameters = Array.from(hash ? new URLSearchParams(hash.slice(1)) : searchParams);
-  const field = parameters.at(-1);
-  if (!field || parameters.findIndex(([name]) => name === field[0]) !== parameters.length - 1) return false;
-
-  const [name, value] = field;
-  const start = videoStart(url);
-  if (name === start.name && source === start.source && start.seconds !== null) return true;
-  if (source !== 'query') return false;
-  if (name === 'v' && youtubeWatchPage(url)) return youtubeId.test(value);
-  if (name === 'p' && bilibiliHosts.includes(hostname)) return parsePart(value) !== null;
-  if (bilibiliPlayerPage(url)) {
-    const idParameter = searchParams.has('bvid') ? 'bvid' : 'aid';
-    return name === idParameter && bilibiliContentId(url) !== null;
-  }
-  return false;
-}
-
-function hasFinalQueryToken({ hash, searchParams }: URL, name: string, format: RegExp): boolean {
-  if (hash) return false;
-  const field = Array.from(searchParams).at(-1);
-  return field?.[0] === name && searchParams.getAll(name).length === 1 && format.test(field[1]);
-}
-
-export function hasFinalVideoShareToken(url: URL, format: 'observed' | 'recognizedWithPrompt'): boolean {
-  const withPrompt = format === 'recognizedWithPrompt';
-  if (youtubeHosts.includes(url.hostname)) {
-    if (hasFinalQueryToken(url, 'si', withPrompt ? /^[\w-]+$/u : /^[\w-]{16}$/u) ||
-        hasFinalQueryToken(url, 'list', youtubePlaylistId) ||
-        (withPrompt && hasFinalQueryToken(url, 'feature', /^(?:shared|youtu\.be)$/u))) return true;
-    const lists = url.searchParams.getAll('list');
-    return lists.length === 1 && youtubePlaylistId.test(lists[0]!) && hasFinalQueryToken(url, 'index', /^[1-9]\d*$/u);
-  }
-  if (bilibiliHosts.includes(url.hostname)) {
-    return hasFinalQueryToken(url, 'vd_source', /^[\da-f]{32}$/iu) ||
-      hasFinalQueryToken(url, 'share_source', /^copy_web$/u) ||
-      (withPrompt && hasFinalQueryToken(url, 'is_story_h5', /^false$/u));
-  }
-  return false;
-}
-
-export function videoLinkSite({ hostname }: URL) {
+function videoLinkSite({ hostname }: URL) {
   if (youtubeHosts.includes(hostname)) return 'YouTube';
   if (bilibiliHosts.includes(hostname)) return '哔哩哔哩';
   if (douyinHosts.includes(hostname)) return '抖音';
@@ -153,11 +106,14 @@ export function videoLinkSite({ hostname }: URL) {
 
 export function videoLinkContent(originalUrl: string) {
   const url = new URL(originalUrl);
-  const { hostname: host, pathname, searchParams } = url;
+  const { hostname: host, pathname, searchParams, hash } = url;
   const site = videoLinkSite(url);
+  const start = searchParams.get('t') ?? searchParams.get('start') ?? new URLSearchParams(hash.slice(1)).get('t');
+  const startSeconds = !start && site === '哔哩哔哩'
+    ? parseStartProgress(searchParams.get('start_progress') ?? '') : parseStartSeconds(start);
   const fields = {
     originalUrl, title: null, coverAssetId: null, contentId: null as string | null, part: null as number | null,
-    startSeconds: videoStart(url).seconds,
+    startSeconds,
   };
   if (site === 'YouTube') {
     return { ...fields, site, contentId: youtubeContentId(url) };

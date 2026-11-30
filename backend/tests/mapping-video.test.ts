@@ -17,14 +17,14 @@ it('视频创建的固定快照、内容与姿态版本、幂等回执和撤销�
   const { mapping, human, agent } = compactFixture();
   const projectId = 'p';
   const old = mapping.read({ type: 'map', projectId, view: 'index' }, human);
-  const url = 'https://www.douyin.com/video/7492939551695375668?share_source=sample#t=1m15s&return=https://example.com/feed%23clip';
+  const url = 'https://www.bilibili.com/video/av7492939551695375668/?p=2#t=1m15s&return=https://example.com/feed%23clip';
   const pose = { x: 23, y: -4, width: 272, height: 172 };
   const command = { commandId: 'create-video', projectId, type: 'video.create', expected: null, payload: { id: 'video', url, pose } };
   const receipt = mapping.execute(command, human);
   const read = () => mapping.read({ type: 'project', projectId }, human);
   const video = read().videos![0]!;
   expect(video.content).toEqual({
-    originalUrl: url, site: '抖音', contentId: '7492939551695375668', part: null, startSeconds: 75, title: null, coverAssetId: null,
+    originalUrl: url, site: '哔哩哔哩', contentId: 'av7492939551695375668', part: 2, startSeconds: 75, title: null, coverAssetId: null,
   });
   expect(video.item.pose).toEqual(pose);
   expect(receipt.changedIds).toEqual([video.id, video.item.id]);
@@ -75,6 +75,23 @@ it.each([
   }));
   expect(read()).toEqual(before);
   expect(history()).toEqual(beforeHistory);
+});
+
+it.each([
+  'https://www.douyin.com/video/7492939551695375668',
+  'https://www.xiaohongshu.com/explore/698c6fae000000001a021826',
+  'https://b23.tv/5x4wy5f',
+  'https://example.org/video',
+])('新建视频拒绝暂未支持的地址 %s，项目与历史保持原样', url => {
+  const { mapping, human } = compactFixture();
+  const projectId = 'p';
+  const before = mapping.read({ type: 'project', projectId }, human);
+  const history = mapping.read({ type: 'history', projectId }, human);
+  expect(() => mapping.execute({ type: 'video.create', commandId: 'create-video', projectId, expected: null,
+    payload: { id: 'video', url, pose: { x: 60, y: 70, width: 272, height: 172 } } }, human))
+    .toThrow(expect.objectContaining({ code: 'VIDEO_LINK_UNSUPPORTED' }));
+  expect(mapping.read({ type: 'project', projectId }, human)).toEqual(before);
+  expect(mapping.read({ type: 'history', projectId }, human)).toEqual(history);
 });
 
 it('v2 兼容双缺省旧包并拒绝损坏的视频集合、共享摆放身份和版本闭合', () => {

@@ -17,9 +17,9 @@ export function AddVideoLink({ add, disabled }: { add: (url: string) => Promise<
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (disabled || waiting) return;
-    const share = extractVideoShare(input, 'explicit');
+    const share = extractVideoShare(input);
     if (!share) {
-      setError('请输入一个有效的 HTTP(S) 视频链接。支持 YouTube 和哔哩哔哩。');
+      setError('请粘贴 YouTube 或哔哩哔哩的视频直链，或含直链的原生分享文案。');
       return;
     }
     setError('');

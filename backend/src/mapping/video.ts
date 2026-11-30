@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { requireThat } from '../domain/errors.js';
 import { nextCreatedOrder } from './created-order.js';
 import type { CanvasVideo, VideoChange, VideoCreate, VideoResize } from './video-contracts.js';
-import { videoLinkContent } from './video-link.js';
+import { isDirectVideoAddress, videoLinkContent } from './video-link.js';
 
 export function initializeVideos(db: Database.Database) {
   db.exec(`CREATE TABLE IF NOT EXISTS mapping_videos(id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES mapping_projects(id), value TEXT NOT NULL);
@@ -24,6 +24,10 @@ export function readVideos(db: Database.Database, projectId: string): CanvasVide
 
 export function createVideo(db: Database.Database, command: VideoCreate, revision: number): CanvasVideo {
   const { projectId, payload } = command;
+  // Apply the new-input policy after the receipt lookup. Historical snapshots and
+  // already committed commands keep their original content.
+  requireThat(isDirectVideoAddress(new URL(payload.url)),
+    'VIDEO_LINK_UNSUPPORTED', '请提供 YouTube 或哔哩哔哩的视频直链', 422);
   const video: CanvasVideo = {
     kind: 'video',
     id: payload.id,
