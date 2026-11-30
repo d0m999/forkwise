@@ -21,7 +21,7 @@ const assignedQueryField = /^[^\s?&#<>"()（）]+[?&#][^\s?&#=<>"()（）]+=/u;
 const uriFields = /[?&]([^\s?&#=<>"|｜／]+)(=|(?=$|[&#]))/gu;
 const uriFlagName = /[\p{L}\p{N}]|%[\da-f]{2}/iu;
 const assignedFragment = /^[^\s?&#=<>"|｜／]+=/u;
-const openUriField = /[?&#][^\s?&#=]+=$/u;
+const uriFieldBeforeClose = /[?&#][^\s?&#=<>"|]+=[^\s&#<>"]*$/u;
 const topicSeparator = /[|｜／,，、\s]/u;
 const followingTopic = /^(?:#\S|[|｜／/]\s*\S)/u;
 const newLine = /^[^\S\r\n]*[\r\n]/u;
@@ -230,7 +230,7 @@ function wrappedEnd(text: string, start: number, end: number, scanEnd: number, c
   return null;
 }
 
-function separateNote(before: string, after: string, marked: boolean) {
+function separateNote(before: string, quoted: string, after: string, marked: boolean) {
   if (newLine.test(before)) return true;
   const note = before.trim();
   const startsWithGap = /^\s/u.test(before);
@@ -239,10 +239,14 @@ function separateNote(before: string, after: string, marked: boolean) {
   const beginsSentence = /^(?:[。！？]|[.!?]\s+)/u.test(note);
   const afterQuote = after.trimStart()[0] ?? '';
   const rightBoundary = sentenceMark.test(afterQuote) || wrappers.has(afterQuote);
+  const followingSentence = /^\p{L}/u.test(shareProse(after)) && terminalSentenceMark(after.trimEnd()) !== null;
   const last = note.length - 1;
   const closesNote = openingFor.has(note[last]!) && scanWrappers(note).paired.has(last);
+  const spacedProse = startsWithGap && (!closesNote || rightBoundary);
   return /[:：]$/u.test(note) ||
-    (endsWithGap && (startsWithGap || listMark.test(note[0]!) || beginsSentence || rightBoundary)) ||
+    (endsWithGap && (spacedProse || listMark.test(note[0]!) || beginsSentence || rightBoundary)) ||
+    (listMark.test(note[0]!) && rightBoundary && !continuesQuery(quoted, true)) ||
+    (sentenceMark.test(note[0]!) && followingSentence) ||
     (beginsSentence && (!marked || rightBoundary)) || (closesNote && (!marked || rightBoundary)) ||
     (!marked && terminalSentenceMark(note) !== null);
 }
@@ -261,28 +265,27 @@ function quotedAddressClose(text: string, start: number, open: number, closers: 
     if (!ending) return undefined;
     close = ending.after - 1;
   }
-  if (!openUriField.test(text.slice(start, close))) return close;
+  if (!uriFieldBeforeClose.test(text.slice(start, close))) return close;
   const valueClose = text.indexOf('"', close + 1);
   if (valueClose < 0) return close;
   const enclosingClose = text.indexOf('"', valueClose + 1);
   const beforeValueClose = text.slice(close + 1, valueClose);
-  if (enclosingClose < 0) return separateNote(beforeValueClose, '', marked) ? close : null;
+  if (enclosingClose < 0) return separateNote(beforeValueClose, '', '', marked) ? close : null;
 
   // An enclosing note owns its quoted example only when the original address does not resume after it.
   let noteClose = -1;
   for (const [closer, opener] of paired) {
     if (opener > close && opener < valueClose && closer > enclosingClose) noteClose = closer;
   }
-  if (noteClose >= 0) {
-    const tail = text.slice(noteClose + 1);
-    if (!/^[?&#=%]/u.test(tail) && !continuesQuery(tail, true)) return close;
-    const resumedClose = text.indexOf('"', noteClose + 1);
+  const exampleEnd = Math.max(enclosingClose, noteClose);
+  const tail = text.slice(exampleEnd + 1);
+  if (/^[?&#=%]/u.test(tail) || continuesQuery(tail, true)) {
+    const resumedClose = text.indexOf('"', exampleEnd + 1);
     return resumedClose < 0 ? null : resumedClose;
   }
-
-  if (separateNote(beforeValueClose, text.slice(enclosingClose + 1), marked)) return close;
   const afterValueClose = text.slice(valueClose + 1, enclosingClose);
   const resumed = afterValueClose.trim();
+  if (noteClose >= 0 || separateNote(beforeValueClose, resumed, tail, marked)) return close;
   if (!resumed) return enclosingClose;
   const adjacent = /^\S+/u.exec(resumed)![0];
   const hasValue = /\S/u.test(beforeValueClose);
