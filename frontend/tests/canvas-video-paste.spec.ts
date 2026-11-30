@@ -6,9 +6,13 @@ import { expect, place, test } from './writing-board-fixture';
 
 const youtube = 'https://youtu.be/M7lc1UVf-VE?t=75';
 const youtubeShare = youtube + '&si=QqipewDsWGYCPwku';
+const youtubeCopy = 'https://youtu.be/fNk_zzaMoSs?si=sHaR3T0k3nABCD12';
 const bili = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&start_progress=75000';
 const biliShareUrl = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&share_source=copy_web';
 const biliShare = `【【系列】测试视频（第 2 集）】 ${biliShareUrl}`;
+const biliDivisionShare = `【Python 的 9//2 为什么等于 4？】 ${biliShareUrl}`;
+const separatedShares = [`${youtubeCopy}、${biliShareUrl}`, `${biliShareUrl}、${youtubeCopy}`];
+const shareWithSource = youtubeCopy + '。另见https://www.sec.gov/edgar/search';
 const biliPreciseUrl = biliShareUrl + '&t=75';
 const biliPreciseShare = `【【系列】测试视频（第 2 集）】 【精准空降到 01:15】${biliPreciseUrl}`;
 const biliJapaneseUrl = biliPreciseUrl.replace('/video/', '/ja/video/');
@@ -75,6 +79,7 @@ test('画布粘贴两站分享，独立身份在撤销、重做和同库重开�
     [bili, bili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [av, av, '哔哩哔哩', avId, 76, 4],
     [biliShare, biliShareUrl, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
+    [biliDivisionShare, biliShareUrl, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
     [biliJapaneseShare, biliJapaneseUrl, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [biliPreciseShare, biliPreciseUrl, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [biliPreciseShare, biliPreciseUrl, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
@@ -119,6 +124,8 @@ test('普通说明、多网址及暂未识别的分享在画布保留完整原�
   const textPaste = await makeTextPaste(page, info.project.use.headless === false);
   const notes = [
     `  主视频：${youtube}\n备用：${bili}\n仍待研究  `,
+    ...separatedShares,
+    shareWithSource,
     `这是周会材料：${youtubeShare}\n请先看这段。`,
     `[观看视频](${youtube} "周会材料")`,
     `[文件名：readme.md](#notes)\n视频：${bili}`,
@@ -155,7 +162,7 @@ test('显式添加与粘贴使用相同分享格式，其他输入留在对话�
   const dialog = page.getByRole('dialog', { name: '添加视频链接' });
   const input = dialog.getByLabel('视频链接');
   const submit = dialog.getByRole('button', { name: '添加', exact: true });
-  for (const text of [`周会材料：${youtube}`, `[观看视频](${bili})`, `${biliPreciseShare}\n${article}`,
+  for (const text of [`周会材料：${youtube}`, `[观看视频](${bili})`, `${biliPreciseShare}\n${article}`, ...separatedShares, shareWithSource,
     biliAppShare, article]) {
     await input.fill(text);
     await submit.click();
@@ -166,6 +173,7 @@ test('显式添加与粘贴使用相同分享格式，其他输入留在对话�
   for (const [index, [text, originalUrl, startSeconds, part]] of ([
     [youtubeShare, youtubeShare, 75, null],
     [biliShare, biliShareUrl, null, 2],
+    [biliDivisionShare, biliShareUrl, null, 2],
     [biliPreciseShare, biliPreciseUrl, 75, 2],
   ] as const).entries()) {
     if (index > 0) await open.click();

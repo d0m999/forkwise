@@ -12,6 +12,7 @@ const avId = '7189199917703859514';
 const biliWebUrl = 'https://www.bilibili.com/video/' + biliId + '/?p=2&share_source=copy_web';
 const biliWebTracking = '&vd_source=0123456789abcdef0123456789abcdef';
 const biliWebTitle = '【【系列】测试视频（第 2 集）】';
+const youtubeCopy = 'https://youtu.be/fNk_zzaMoSs?si=sHaR3T0k3nABCD12';
 
 it.each([
   [youtube, 'YouTube', videoId, 75, null],
@@ -46,6 +47,17 @@ it.each([
   bili + '&share_source=sample!&vd_source=opaque%2Fvalue',
   bili + '&share_source=copy_web%EF%BC%8C说明',
   bili + '&return=https://example.org/?share_source=copy_web，说明',
+  youtubeCopy + '&return=' + biliWebUrl,
+  biliWebUrl + '&return=' + youtubeCopy,
+  youtubeCopy + '&return=(preview:' + biliWebUrl + ')',
+  youtubeCopy + '&ref=(mirror=//cdn.example.org/notes;part=2)',
+  biliWebUrl + '&ref=(sftp://example.org/clip)',
+  youtubeCopy + '&return=\'' + biliWebUrl + '\'',
+  youtubeCopy + '&return=https://example.org/a,https://example.org/b',
+  youtubeCopy + '&return=www.example.org/a,https://example.org/b',
+  youtubeCopy + '&return=https%3A%2F%2Fexample.org,https://example.org/b',
+  youtubeCopy + '&filename=draft,archive.zip',
+  youtubeCopy + '#sources/https://example.org/chapter,https://example.org/notes',
   biliShare + "&q=O'Reilly(tag)&filter[]=unpaired)&label=%3C预告👩‍💻%3E#sources/https://example.com/feed%23clip!",
 ])('逐字保留合法直链的参数、标点和嵌套地址 %s', originalUrl => {
   expect(extractVideoShare(originalUrl)).toEqual({ originalUrl });
@@ -56,6 +68,9 @@ it.each([
 // https://s1.hdslb.com/bfs/static/jinkela/video/video.1c844672f6c28a9d90567bb0d4993ae0069bda16.js
 it.each([
   [`${biliWebTitle} ${biliWebUrl}`, biliWebUrl, null],
+  [`【Python 的 9//2 为什么等于 4？】 ${biliWebUrl}`, biliWebUrl, null],
+  [`【Python 整除：a//b 和 17 //5】 ${biliWebUrl}`, biliWebUrl, null],
+  [`【Python 整除：9 //2.0】 ${biliWebUrl}`, biliWebUrl, null],
   [`${biliWebTitle} ${biliWebUrl}${biliWebTracking}`, biliWebUrl + biliWebTracking, null],
   [`${biliWebTitle} ${biliWebUrl.replace('/video/', '/en/video/')}`, biliWebUrl.replace('/video/', '/en/video/'), null],
   [`${biliWebTitle} 【精准空降到 01:15】${biliWebUrl}&t=75`, biliWebUrl + '&t=75', 75],
@@ -111,6 +126,14 @@ it.each([
   `视频：<${bili}> 本地排序项 ?sort=author`,
   `  主视频：${youtube}\n备用：${bili}\n仍待研究  `,
   `${youtube} https://example.org/video`,
+  ...['、', '，', ',', '；', ';', '：', ''].flatMap(separator => [
+    youtubeCopy + separator + biliWebUrl,
+    biliWebUrl + separator + youtubeCopy,
+  ]),
+  youtubeCopy + '。另见https://www.sec.gov/edgar/search',
+  biliWebUrl + '。另见https://www.sec.gov/edgar/search',
+  youtubeCopy + '。另见//www.sec.gov/edgar/search',
+  `${biliWebTitle} ${biliWebUrl}、${youtubeCopy}`,
   youtube + '。看完标注',
   youtubeShare + '。打开 YouTube',
   biliShare + '，打开哔哩哔哩观看',
@@ -122,6 +145,8 @@ it.each([
   `【参考 https://example.org/video】 ${biliWebUrl}`,
   `【另见 www.sec.gov/edgar/search】 ${biliWebUrl}`,
   `【另见 ftp://ftp.gnu.org/gnu/】 ${biliWebUrl}`,
+  `【另见 //www.sec.gov/edgar/search】 ${biliWebUrl}`,
+  `【另见 //192.0.2.1/docs】 ${biliWebUrl}`,
   `【网址:sec.gov:443】 ${biliWebUrl}`,
   `${biliWebTitle} 【正確に01:16にジャンプ】${biliWebUrl}&t=75`,
   `${biliWebTitle} 【Jump to 01:15】${biliWebUrl}&t=75`,
