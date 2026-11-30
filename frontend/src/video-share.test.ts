@@ -46,6 +46,8 @@ it.each([
   youtube + '&si=test.with~punctuation!&feature=fixture!',
   bili + '&share_source=sample!&vd_source=opaque%2Fvalue',
   bili + '&share_source=copy_web%EF%BC%8C说明',
+  biliWebUrl + biliWebTracking + '%E3%80%82%E7%9C%8B%E5%AE%8C%E6%A0%87%E6%B3%A8',
+  youtubeCopy + '&custom=0123456789abcdef0123456789abcdef。看完标注',
   bili + '&return=https://example.org/?share_source=copy_web，说明',
   youtubeCopy + '&return=' + biliWebUrl,
   biliWebUrl + '&return=' + youtubeCopy,
@@ -88,6 +90,19 @@ it.each([
 ])('保留哔哩哔哩网页原生分享地址 %s 及精准空降时间', (input, originalUrl, startSeconds) => {
   expect(extractVideoShare(input)).toEqual({ originalUrl });
   expect(videoLinkContent(originalUrl)).toMatchObject({ originalUrl, startSeconds, part: 2 });
+});
+
+it.each([
+  ['YouTube si', youtubeCopy, youtubeCopy],
+  ['哔哩哔哩 share_source 直链', biliWebUrl, biliWebUrl],
+  ['哔哩哔哩 share_source 原生文案', `${biliWebTitle} ${biliWebUrl}`, biliWebUrl],
+  ['哔哩哔哩 vd_source 直链', biliWebUrl + biliWebTracking, biliWebUrl + biliWebTracking],
+  ['哔哩哔哩 vd_source 原生文案', `${biliWebTitle} ${biliWebUrl}${biliWebTracking}`, biliWebUrl + biliWebTracking],
+])('保留完整的 %s，附带官网或说明时交给入口保留全文', (_name, input, originalUrl) => {
+  expect(extractVideoShare(input)).toEqual({ originalUrl });
+  for (const note of [',另见www.sec.gov', '；另见sec.gov', '。看完标注', ';看完标注']) {
+    expect(extractVideoShare(input + note), note).toBeNull();
+  }
 });
 
 it.each([

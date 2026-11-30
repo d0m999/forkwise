@@ -28,7 +28,13 @@ const relativeDecimal = /^\/\/\d+(?:\.\d+)?(?:$|[/?#])/u;
 const nestedValuePrefix = /^(?:\p{Ps}(?:[\p{L}][\p{L}\p{N}_.+-]*(?:=|[:：](?!\/\/)))?|')/u;
 const encodedNetworkStart = /^(https?|ftp)%3a%2f%2f/iu;
 const nestedAddressBoundary = /(?:[/,]|[?&;][\p{L}\p{N}_.%~-]+=)$/u;
-const copiedNote = /^[，。！？；、]\p{Script=Han}/u;
+const bilibiliTrackingToken = /^[\da-f]{32}/iu;
+const copiedTokens = new Map([
+  ['YouTube:si', /^[\w-]{16}/u],
+  ['哔哩哔哩:share_source', /^copy_web/u],
+  ['哔哩哔哩:vd_source', bilibiliTrackingToken],
+]);
+const notePunctuation = /^[,.!?;:，。！？；、：]+/u;
 
 function addressSpans(text: string) {
   const ends = new Map<number, number>();
@@ -64,11 +70,15 @@ function titleHasAddress(title: string) {
 }
 
 function copiedNoteAfterToken(site: string, name: string, value: string) {
-  const token = site === 'YouTube' && name === 'si' ? /^[\w-]{16}/u.exec(value)?.[0] :
-    site === '哔哩哔哩' && name === 'share_source' && value.startsWith('copy_web') ? 'copy_web' : undefined;
+  const token = copiedTokens.get(`${site}:${name}`)?.exec(value)?.[0];
   if (!token) return false;
   const tail = value.slice(token.length);
-  return copiedNote.test(tail) || (/^\p{Script=Han}/u.test(tail) && addressSpans(tail).length > 0);
+  // The official token has already ended, so a bare address here does not
+  // need a path to distinguish it from another part of the parameter value.
+  const note = tail.replace(notePunctuation, '');
+  const hasChineseText = /^\p{Script=Han}/u.test(note);
+  if (note !== tail) return hasChineseText || addressSpans(note).length > 0;
+  return hasChineseText && addressSpans(note).length > 0;
 }
 
 function hasIndependentAddress(originalUrl: string, site: string) {
@@ -144,7 +154,7 @@ export function extractVideoShare(input: string) {
     const sources = searchParams.getAll('share_source');
     const title = share.title!;
     if (sources.length !== 1 || sources[0] !== 'copy_web' ||
-        searchParams.getAll('vd_source').some(value => !/^[\da-f]{32}$/iu.test(value)) ||
+        searchParams.getAll('vd_source').some(value => bilibiliTrackingToken.exec(value)?.[0] !== value) ||
         titleHasAddress(title)) return null;
     if (share.marker) {
       const timestamp = jumpTime.exec(share.marker)?.[0];
