@@ -21,6 +21,7 @@ const assignedQueryField = /^[^\s?&#<>"()（）]+[?&#][^\s?&#=<>"()（）]+=/u;
 const uriFields = /[?&]([^\s?&#=<>"|｜／]+)(=|(?=$|[&#]))/gu;
 const uriFlagName = /[\p{L}\p{N}]|%[\da-f]{2}/iu;
 const assignedFragment = /^[^\s?&#=<>"|｜／]+=/u;
+const openUriField = /[?&#][^\s?&#=]+=$/u;
 const topicSeparator = /[|｜／,，、\s]/u;
 const followingTopic = /^(?:[|｜／/]\s*)?#\S/u;
 const listSeparator = /[/,;!?.，；、。！？：｜]/u;
@@ -139,12 +140,17 @@ function lastUriContinuation(token: string, followingText = '') {
     if (field[2] || uriFlagName.test(field[1]!)) lastField = field.index;
   }
   const fragment = token.indexOf('#');
-  if (fragment <= lastField || fragment !== token.lastIndexOf('#')) return lastField;
+  if (fragment <= lastField || fragment !== token.lastIndexOf('#') || followingTopic.test(followingText)) return lastField;
   const fragmentText = token.slice(fragment + 1);
   // A written fragment assignment identifies URI content even after punctuation.
   if (assignedFragment.test(fragmentText) || (/^\S/u.test(fragmentText) &&
-      !topicSeparator.test(token[fragment - 1] ?? '') && !followingTopic.test(followingText))) return fragment;
+      !topicSeparator.test(token[fragment - 1] ?? ''))) return fragment;
   return lastField;
+}
+
+function startsUriContinuation(tail: string) {
+  const adjacent = /^\S+/u.exec(tail.trimStart())?.[0] ?? '';
+  return queryStart.test(adjacent) && (adjacent.startsWith('%') || lastUriContinuation(adjacent) >= 0);
 }
 
 function continuesVideoPath(tail: string) {
@@ -209,12 +215,26 @@ function wrappedEnd(text: string, start: number, end: number, scanEnd: number, c
 }
 
 function quotedAddressClose(text: string, start: number, open: number, closers: string[]) {
-  for (const [close, opener] of scanWrappers(text).paired) {
-    if (opener === open) return close;
+  let close = -1;
+  for (const [closer, opener] of scanWrappers(text).paired) {
+    if (opener !== open) continue;
+    close = closer;
+    break;
   }
-  // Soft marks inside a literal URI can be unpaired. Match the open wrappers outside the URI.
-  const ending = closingCandidates(text, start, text.length, text.length, closers)[0];
-  return ending ? ending.after - 1 : -1;
+  if (close < 0) {
+    // Soft marks inside a literal URI can be unpaired. Match the open wrappers outside the URI.
+    const ending = closingCandidates(text, start, text.length, text.length, closers)[0];
+    if (!ending) return -1;
+    close = ending.after - 1;
+  }
+  if (!openUriField.test(text.slice(start, close))) return close;
+  // A written quote value can interrupt the outer match. Keep its bytes in the URI for validation.
+  const valueClose = text.indexOf('"', close + 1);
+  if (valueClose < 0) return close;
+  const enclosingClose = text.indexOf('"', valueClose + 1);
+  if (enclosingClose < 0) return close;
+  const resumed = text.slice(valueClose + 1, enclosingClose);
+  return !resumed || startsUriContinuation(resumed) ? enclosingClose : close;
 }
 
 function fieldOwnership(raw: string, closerByOpener: ReadonlyMap<number, number>) {
@@ -448,45 +468,45 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (separateOpaqueAddress.test(prefix)) return null;
   let innerOpen = start;
   let directlyWrapped = true;
-  const hardLayer = openWrappers.findIndex(({ close, open }) => {
+  const hasAngle = closers.includes('>');
+  const scopeLayer = openWrappers.findIndex(({ close, open }) => {
     directlyWrapped &&= !/\S/u.test(prefix.slice(open + 1, innerOpen));
     innerOpen = open;
-    return close === '>' || (directlyWrapped && close === '"');
+    return close === '>' || (close === '"' && (directlyWrapped || !hasAngle));
   });
-  const hardScope = openWrappers[hardLayer];
+  const scope = openWrappers[scopeLayer];
+  const scopeClose = scope?.close === '>' ? text.indexOf('>', start)
+    : scope ? quotedAddressClose(text, start, scope.open, closers.slice(0, scopeLayer + 1)) : -1;
   let softClosers = closers;
+  let narrativeEnd: number | null = null;
   let hardEnd: number | null = null;
-  const hardClose = hardScope?.close === '>' ? text.indexOf('>', start)
-    : hardScope ? quotedAddressClose(text, start, hardScope.open, closers.slice(0, hardLayer + 1)) : -1;
-  if (hardScope && hardClose >= 0) {
-    let bounded = text.slice(start, hardClose).trimEnd();
-    for (let layer = hardLayer - 1; layer >= 0 && bounded.endsWith(closers[layer]!); layer--) {
+  if (scope && scopeClose >= 0) {
+    let bounded = text.slice(start, scopeClose).trimEnd();
+    for (let layer = scopeLayer - 1; layer >= 0 && bounded.endsWith(closers[layer]!); layer--) {
       bounded = bounded.slice(0, -1).trimEnd();
     }
     const gap = bounded.search(/\s/u);
-    if (gap < 0) {
-      if (hardScope.close === '"' && /[?&#][^\s?&#=]+=$/u.test(bounded)) {
-        const following = text.slice(hardClose + 1);
-        const quotedValue = /^[^\s"]+"(?=[?&#])/u.exec(following);
-        if (quotedValue && lastUriContinuation(following.slice(quotedValue[0].length)) >= 0) return null;
-      }
-      hardEnd = start + bounded.length;
+    if (scope.close === '"' && (!directlyWrapped || gap >= 0)) {
+      const marked = /=\s*$/u.test(prefix.slice(0, scope.open));
+      if (directlyWrapped && (marked || bounded.slice(0, gap).includes('"') || startsUriContinuation(bounded.slice(gap)))) return null;
+      narrativeEnd = scopeClose;
+      softClosers = closers.slice(0, scopeLayer);
     } else {
-      const marked = /=\s*$/u.test(prefix.slice(0, hardScope.open));
-      if (hardScope.close === '>' || marked || lastUriContinuation(bounded.slice(gap).trimStart()) >= 0) return null;
-      softClosers = closers.slice(0, hardLayer);
+      if (gap >= 0) return null;
+      hardEnd = start + bounded.length;
     }
   }
 
-  const whitespace = text.slice(start).search(/\s/u);
-  const end = whitespace < 0 ? text.length : start + whitespace;
+  const range = narrativeEnd ?? text.length;
+  const whitespace = text.slice(start, range).search(/\s/u);
+  const end = whitespace < 0 ? range : start + whitespace;
   const scanEnd = Math.min(end, start + MAX_VIDEO_URL_LENGTH);
   const wrapped = hardEnd ?? wrappedEnd(text, start, end, scanEnd, softClosers);
   const hardWrapper = hardEnd !== null;
-  const wrapperClose = wrapped === null ? null : hardWrapper ? hardScope!.close : softClosers[0]!;
+  const wrapperClose = wrapped === null ? null : hardWrapper ? scope!.close : softClosers[0]!;
   const rangeEnd = wrapped ?? end;
   const addressEnd = hardWrapper ? rangeEnd
-    : addressEndBeforeProse(text, start, rangeEnd, Math.min(rangeEnd, start + MAX_VIDEO_URL_LENGTH), mode, wrapped !== null);
+    : addressEndBeforeProse(text, start, rangeEnd, Math.min(rangeEnd, start + MAX_VIDEO_URL_LENGTH), mode, wrapped !== null || narrativeEnd !== null);
   if (addressEnd === null) return null;
   const exact = start === 0 && end === text.length && end === scanEnd;
   const wholeUrl = exact && mode === 'explicit' ? parseVideoUrl(text) : null;

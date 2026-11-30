@@ -666,7 +666,14 @@ describe('单网址视频分享', () => {
         [`url="${raw} 这是周会材料"`, null],
         [`Source:"(${raw}&return="foo"&t=90)"`, null],
         [`Source:"${raw}&return="foo"&t=90"`, null],
+        ...['', ' ', ' two words', 'foo'].flatMap(value => [
+          [`Source:"${raw}&return="${value}""`, null],
+          [`Source:"${raw}&return="${value}"&lang=zh"`, null],
+        ] as const),
         [`Source:"(${raw}&return=%22foo%22&t=90)"`, `${raw}&return=%22foo%22&t=90`],
+        [`Source:"${raw}&return=%22foo%22"`, `${raw}&return=%22foo%22`],
+        [`Source:"${raw}&return=" "另一个段落"`, `${raw}&return=`],
+        [`Source:"${raw}&return="`, `${raw}&return=`],
         [`Source:"${escaped}" 请查看`, escaped],
         [`Source:"(${escaped})" 请查看`, escaped],
         [`分享（Source:"${escaped}" 请查看）`, escaped],
@@ -678,6 +685,10 @@ describe('单网址视频分享', () => {
         [`"${raw} 这是我们周会上提到的片段，请先看完再讨论。"`, raw],
         [`同事在周报里写道:"${raw}.5 这是我们周会上提到的片段，请先看完再讨论。"`, `${raw}.5`],
         [`"(${raw}) 这是周会材料"`, raw],
+        [`"文章里转发的是 (${raw}) 这是周会材料"`, raw],
+        [`朋友转发说:"${raw} 链接里的「?t=75」是起播点。"`, raw],
+        [`"${raw} 这段是周会材料，请在笔记里搜索 #项目=估值"`, raw],
+        [`"(${raw}&si=abc)portal=share&lang=zh) 这是周会材料"`, `${raw}&si=abc)portal=share&lang=zh`],
       ] as const)) {
         expect(extractVideoShare(text, mode)?.originalUrl ?? null, text).toBe(expected);
       }
@@ -788,7 +799,8 @@ describe('单网址视频分享', () => {
 
   it.each(['。请立即播放，有声音吗?', '。请立即播放，有声音吗?!', '。打开App观看|#投研', '。打开App观看｜#投研',
     '。打开App观看，#投研|#视频', '。打开App观看#投研#估值', '。打开App观看，#投研  #估值',
-    '。打开App观看#投研 | #视频', '。打开App观看#投研 / #视频'])('明确的播放说明可以用标点和话题收尾 %s', note => {
+    '。打开App观看#投研 | #视频', '。打开App观看#投研 / #视频',
+    '。打开App观看，#话题=投研 | #视频'])('明确的播放说明可以用标点和话题收尾 %s', note => {
     for (const raw of ['https://youtu.be/M7lc1UVf-VE?t=75', 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2',
       'https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM&index=2']) {
       for (const mode of ['clipboard', 'explicit'] as const) {
