@@ -1,3 +1,5 @@
+import { LinkifyIt } from 'linkify-it';
+import tlds from 'tlds' with { type: 'json' };
 import {
   hasCompleteFinalVideoParameter, hasFinalVideoShareToken, isDirectVideoAddress,
   MAX_VIDEO_URL_LENGTH, parseVideoUrl, videoLinkSite,
@@ -5,13 +7,10 @@ import {
 import { closingIndex, openWrappers, wrappers } from './video-share-delimiters';
 
 const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
-// Discover a bare host from a prose boundary. The optional label and
-// ellipsis are outside the host and do not establish URI field ownership.
-const bareAddress = /(?:^|(?<=\.\.\.)|(?<=[\s\p{P}\p{S}])(?<![./_@=%+?&#-]))(?<proseLead>(?:[\p{L}\p{N}_-]+=\s*)?(?:\.{2,})?)(?:[a-z\d-]+\.)+[a-z]{2,}(?![\w-]|\.[a-z\d-])/iu;
-const possibleAddresses = new RegExp(schemeAddress.source + '|' + bareAddress.source, 'giu');
+const bareLinks = new LinkifyIt({ fuzzyLink: true, fuzzyEmail: false }).tlds(tlds);
 const http = /^https?:\/\//i;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
-const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：]?)?$/u;
+const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：=]?)?$/u;
 const fragmentPath = /^(?:[\p{L}\p{N}_.~-]+\/)+$/u;
 const scopeLabel = /^\s*[\p{L}\p{N} _-]{1,30}[:：]\s*$/u;
 const continuation = /^(?:[。！？；，、：,;!]\s*)*(?:[?&#=/%\\]|\.[\p{Script=Latin}\d]|[-_+][\p{L}\p{N}])/u;
@@ -33,6 +32,16 @@ function continuesAddress(suffix: string) {
   return continuation.test(tail) || laterField.test(tail);
 }
 
+function* addressPositions(text: string) {
+  for (const scheme of text.matchAll(schemeAddress)) yield scheme.index;
+  // Expose candidates that would otherwise be consumed by an earlier match.
+  // Keeping the detection text the same length preserves the original offsets.
+  const detectionText = text.replace(/=|\.{3,}/gu, separator => ' '.repeat(separator.length));
+  for (const link of bareLinks.match(detectionText) ?? []) {
+    if (link.schema === '' || link.schema === '//') yield link.index;
+  }
+}
+
 function uriOwnsPosition(raw: string, index: number) {
   const query = raw.indexOf('?');
   const fragment = raw.indexOf('#');
@@ -48,12 +57,16 @@ function uriOwnsPosition(raw: string, index: number) {
   for (const assignment of fields.reverse()) {
     const valueStart = component + 1 + assignment.index + assignment[0].length;
     const valuePrefix = raw.slice(valueStart, index);
-    if (!valuePrefix || (valuePrefix.endsWith(':') || valuePrefix.endsWith('：')) && fieldLabel.test(valuePrefix)) return true;
+    if (!valuePrefix || /[:：=]$/u.test(valuePrefix) && fieldLabel.test(valuePrefix)) return true;
     const open = valuePrefix.search(/[([（【［「『]/u);
     if (open < 0 || !fieldLabel.test(valuePrefix.slice(0, open))) continue;
     const opener = raw[valueStart + open]!;
     const end = closingIndex(raw, valueStart + open + 1, opener, wrappers.get(opener)!);
-    if (end > index) return true;
+    if (end > index) {
+      const beforeGroup = supportedVideo(raw.slice(0, valueStart + open));
+      return !beforeGroup || (!hasCompleteFinalVideoParameter(beforeGroup) &&
+        !hasFinalVideoShareToken(beforeGroup, 'observed'));
+    }
   }
   return false;
 }
@@ -99,9 +112,10 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
         hasFinalVideoShareToken(url, matchesCopy ? 'recognizedWithPrompt' : 'observed')) {
       return nextClause && !hasContext && !prompted ? null : cut;
     }
+    const hasProseTail = !mark[0].startsWith('?') && after.length > 0 &&
+      (/[^\x00-\x7f]/u.test(mark[0] + after[0]) || (atEnd && /\s/u.test(text[afterMark]!)));
     if (prompted ||
-        (hasContext && nextClause && /[^\x00-\x7f]/u.test(mark[0]) &&
-         !uriOwnsPosition(token.slice(0, MAX_VIDEO_URL_LENGTH), mark.index))) return null;
+        (hasContext && hasProseTail && !uriOwnsPosition(token.slice(0, MAX_VIDEO_URL_LENGTH), mark.index))) return null;
   }
 
   for (const match of token.matchAll(noteOpeners)) {
@@ -132,7 +146,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (!first || !http.test(first[0])) return null;
   const start = first.index;
   const prefix = text.slice(0, start);
-  if (bareAddress.test(prefix)) return null;
+  if (!addressPositions(prefix).next().done) return null;
   const scopes = openWrappers(prefix);
   const envelope = scopes.at(-1);
   const literal = !!envelope && !prefix.slice(envelope.index + 1).trim();
@@ -147,8 +161,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (end === null || end - start > MAX_VIDEO_URL_LENGTH) return null;
   const originalUrl = text.slice(start, end);
   if (!supportedVideo(originalUrl)) return null;
-  for (const candidate of originalUrl.matchAll(possibleAddresses)) {
-    const index = candidate.index + (candidate.groups?.proseLead?.length ?? 0);
+  for (const index of addressPositions(originalUrl)) {
     if (index > 0 && !uriOwnsPosition(originalUrl, index)) return null;
   }
 
@@ -173,6 +186,6 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (continuesAddress(afterToken) || (envelope && continuesAddress(suffix))) return null;
   if (!literal && end === tokenEnd && field.test(afterToken.trimStart())) return null;
   const trailingText = text.slice(end);
-  if (!trailingText.matchAll(possibleAddresses).next().done) return null;
+  if (!addressPositions(trailingText).next().done) return null;
   return { originalUrl };
 }
