@@ -30,6 +30,7 @@ const douyinHosts = ['douyin.com', 'www.douyin.com', 'iesdouyin.com', 'www.iesdo
 const xiaohongshuHosts = ['xiaohongshu.com', 'www.xiaohongshu.com', 'm.xiaohongshu.com', 'xhslink.com', 'www.xhslink.com', 'xhslink.cn', 'www.xhslink.cn'];
 
 const youtubeId = /^[\w-]{11}$/;
+const youtubePlaylistId = /^(?:PL[\w-]+|RD[\w-]{11})$/u;
 const bilibiliId = /^(?:BV[\da-zA-Z]{10}|av\d+)$/;
 
 function youtubeWatchPage({ hostname, pathname }: URL) {
@@ -127,8 +128,11 @@ function hasFinalQueryToken({ hash, searchParams }: URL, name: string, format: R
 
 export function hasFinalVideoShareToken(url: URL, format: 'recognized' | 'observed' = 'recognized'): boolean {
   if (youtubeHosts.includes(url.hostname)) {
-    return hasFinalQueryToken(url, 'si', format === 'observed' ? /^[\w-]{16}$/u : /^[\w-]+$/u) ||
-      (format === 'recognized' && hasFinalQueryToken(url, 'list', /^PL[\w-]+$/u));
+    if (hasFinalQueryToken(url, 'si', format === 'observed' ? /^[\w-]{16}$/u : /^[\w-]+$/u) ||
+        hasFinalQueryToken(url, 'list', youtubePlaylistId) ||
+        (format === 'recognized' && hasFinalQueryToken(url, 'feature', /^shared$/u))) return true;
+    const lists = url.searchParams.getAll('list');
+    return lists.length === 1 && youtubePlaylistId.test(lists[0]!) && hasFinalQueryToken(url, 'index', /^[1-9]\d*$/u);
   }
   return bilibiliHosts.includes(url.hostname) &&
     (hasFinalQueryToken(url, 'vd_source', /^[\da-f]{32}$/iu) || hasFinalQueryToken(url, 'share_source', /^copy_web$/u));

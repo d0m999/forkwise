@@ -94,6 +94,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   const closedField = 'https://youtu.be/M7lc1UVf-VE?si=abc)portal=share&t=90';
   const closedPlaylist = youtube + '&si=abc)portal=share&list=PL123&lang=zh';
   const playlist = 'https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample';
+  const radioList = 'https://www.youtube.com/watch?v=M7lc1UVf-VE&list=RDM7lc1UVf-VE';
   const annotatedFeature = youtube + '&feature=shared';
   const sources = 'https://youtu.be/M7lc1UVf-VE?sources=[https://example.com/clip];[https://example.org/alt]&t=75';
   const shareToken = 'https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku';
@@ -133,6 +134,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`视频：${archiveTail}`, archiveTail, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`分享 <${mirrorReturn}>`, mirrorReturn, 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`分享（${embeddedAlternate}）`, embeddedAlternate, 'YouTube', 'M7lc1UVf-VE', 90, null],
+    [`分享（主视频：${embeddedAlternate}）`, embeddedAlternate, 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`视频：${continuedNote}`, continuedNote, 'YouTube', 'M7lc1UVf-VE', null, null],
     [`分享（视频：${continuedTrack}）`, continuedTrack, 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`分享（视频：${continuedField}）`, continuedField, 'YouTube', 'M7lc1UVf-VE', 90, null],
@@ -149,6 +151,8 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`分享 (${closedField}&t=120)`, closedField + '&t=120', 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`分享 (${closedPlaylist})`, closedPlaylist, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${playlist}。 点击播放`, playlist, 'YouTube', 'M7lc1UVf-VE', null, null],
+    [`视频：${radioList}。立即播放`, radioList, 'YouTube', 'M7lc1UVf-VE', null, null],
+    [`视频：${playlist}&index=2。 立即播放`, playlist + '&index=2', 'YouTube', 'M7lc1UVf-VE', null, null],
     [`分享（视频：${sources}）`, sources, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${shareToken}，打开 YouTube 观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`${shareToken}，打开YouTube观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -269,10 +273,12 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     `视频列表：YouTube：${youtube}&feature=shared;${biliShareToken}`,
     `两条视频（链接：YouTube：${youtube}&feature=shared;${biliShareToken}）`,
     `视频列表：YouTube：<链接：『${youtube}&feature=shared;${biliShareToken}』>`,
+    `视频列表:YouTube:<链接:『${youtube}&feature=shared;${biliShareToken}』>`,
     `视频列表：<https://b23.tv/abc?share_source=copy_web;${biliShareToken}>`,
     `视频：${youtube}｜备用链接【${biliShareToken}】`,
     `分享（主视频：${youtube}&feature=shared(备用视频：${other})）`,
     `分享（主视频：https://youtu.be/M7lc1UVf-VE?feature=shared[备用视频链接：${biliPart}]&t=90）`,
+    `主视频：https://youtu.be/M7lc1UVf-VE?feature=shared[备用视频链接：Bilibili：${biliPart}]&t=90`,
     `分享（视频：${youtube}&feature=shared[备用视频：${other}]）`,
     `分享（${youtube}&feature=shared(备用视频链接：${other})）`,
     '视频：https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku【中文字幕 含片段】&t=90',

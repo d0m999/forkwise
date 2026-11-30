@@ -25,9 +25,15 @@ const promptMark = new RegExp(sentenceMark.source + '(?=' + sharePrompt.source.s
 const firstAddressLabel = /(?:(主)(?:视频|链接|地址)|(main|primary)(?:\s+(?:video|link|address))?|视频|链接|地址|video|link|address)\s*[:：]\s*$/iu;
 const addressListLabel = /(?:(?:两|多|[2-9]|[1-9]\d+)(?:条|个)(?:视频|链接|地址)|(?:视频|链接|地址)列表)\s*[:：]?\s*$/u;
 const alternateAddressLabel = /^(?:(?:备用|备选|另一个)(?:视频)?(?:链接|地址)?|(?:backup|alternate)(?:\s+(?:video|link|address))?)(?=\s*(?:[:：=(（[［【]|$))/iu;
-const brandLabel = /(?<![\p{Script=Latin}\d+_.:-])(YouTube|Bilibili|哔哩哔哩|Douyin|抖音)[:：]\s*$/iu;
+const brandLabel = /(?<![\p{Script=Latin}\d+_.-])(YouTube|Bilibili|哔哩哔哩|Douyin|抖音)[:：]\s*$/iu;
 
 type AddressContext = 'primary' | 'description' | 'list' | null;
+
+function trailingItemLabel(text: string) {
+  const match = firstAddressLabel.exec(text);
+  const preceding = text[(match?.index ?? 0) - 1] ?? '';
+  return match && (!preceding || wrappers.has(preceding) || /[\s:：]/u.test(preceding)) ? match : null;
+}
 
 function addressContext(prefix: string): AddressContext {
   let remaining = prefix.trimEnd();
@@ -40,9 +46,8 @@ function addressContext(prefix: string): AddressContext {
     }
     if (addressListLabel.test(remaining)) return 'list';
 
-    const item = firstAddressLabel.exec(remaining);
-    const beforeItem = remaining[(item?.index ?? 0) - 1] ?? '';
-    if (item && (!beforeItem || wrappers.has(beforeItem) || /[\s:：]/u.test(beforeItem))) {
+    const item = trailingItemLabel(remaining);
+    if (item) {
       if (item[1] || item[2]) description = 'primary';
       else description ??= 'description';
       remaining = remaining.slice(0, item.index).trimEnd();
@@ -61,6 +66,15 @@ function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: 
   while (cursor >= from && /\s/u.test(raw[cursor]!)) cursor--;
   const wrapper = pairedOpeners.has(cursor) ? raw[cursor]! : null;
   while (cursor >= from && (wrappers.has(raw[cursor]!) || /\s/u.test(raw[cursor]!))) cursor--;
+  // A recognized item or site tag can follow the actual alternate label.
+  for (;;) {
+    const beforeAddress = raw.slice(from, cursor + 1);
+    const qualifier = trailingItemLabel(beforeAddress) ?? brandLabel.exec(beforeAddress);
+    if (!qualifier) break;
+    const beforeQualifier = from + qualifier.index - 1;
+    if (!/[:：=]/u.test(raw[beforeQualifier] ?? '')) break;
+    cursor = beforeQualifier;
+  }
   const terminal = raw[cursor];
   const marker = terminal === ':' || terminal === '：' ? ':' : terminal === '=' ? '=' : null;
   if (marker) cursor--;
@@ -254,7 +268,7 @@ function independentAddress(raw: string, wrapperClose: string | null, explicit: 
           ((hardWrapper && dividerValueClose === raw.length - 1) || continuesQuery(raw.slice(dividerValueClose + 1), true))) continue;
       const labelClose = closerByOpener.get(boundary);
       const enclosedLabel = labelClose !== undefined && index < labelClose;
-      const declaredAlternate = !hardWrapper && (firstLabel === 'primary' || firstLabel === 'list') && alternateLabel;
+      const declaredAlternate = !hardWrapper && firstLabel === 'list' && alternateLabel;
       // A wrapper can be part of a literal field value, including after an unwrapped prefix.
       if (enclosedLabel && !complete && !declaredAlternate && wrappedValue[index] && owner[index] === owner[boundary] &&
           /[(['"]/u.test(boundaryMark) && (continuesQuery(raw.slice(labelClose + 1), true) ||
