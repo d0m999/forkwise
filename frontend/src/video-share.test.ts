@@ -672,6 +672,8 @@ describe('单网址视频分享', () => {
           [`url="${raw}&return="${value}" "`, null],
           [`url="${raw}&return="${value}".mp4&lang=zh"`, null],
           [`url="${raw}&return="${value}".mp4"`, null],
+          [`url="${raw}&return="${value}"-final.mp4"`, null],
+          [`url="${raw}&return="${value}"_final.mp4"`, null],
           [`url="${raw}&return="${value}"&lang=zh X"`, null],
         ] as const),
         [`Source:"(${raw}&return=%22foo%22&t=90)"`, `${raw}&return=%22foo%22&t=90`],
@@ -679,6 +681,9 @@ describe('单网址视频分享', () => {
         [`Source:"${raw}&return=" "另一个段落"`, `${raw}&return=`],
         [`Source:"${raw}&return=" 备注："&lang=zh 是语言示例"`, `${raw}&return=`],
         [`Source:"${raw}&return=" 备注："&lang=zh"`, `${raw}&return=`],
+        [`原链接是 "${raw}&return="，参数示例见 "&lang=zh 表示界面语言"`, `${raw}&return=`],
+        [`Source:"${raw}&return="\n以上为完整视频链接，备注里提到英文空字符串 ""。`, `${raw}&return=`],
+        [`Source:"${raw}&return=" 备注中举了一个参数例子 "&lang=zh"。`, `${raw}&return=`],
         [`url="${raw}&return="\n"&lang=zh"`, `${raw}&return=`],
         [`Source:"${raw}&return="`, `${raw}&return=`],
         [`Source:"${escaped}" 请查看`, escaped],
@@ -699,6 +704,7 @@ describe('单网址视频分享', () => {
         [`"${raw} #投研 #视频"`, raw],
         [`"${raw}\n#投研 | 本周必看"`, raw],
         [`朋友说:"${raw}\n#周会｜本周必看"`, raw],
+        [`朋友说:"${raw}\n#投研\n本周必看"`, raw],
         [`朋友说:"https://www.bilibili.com/video/BV1xx411c7mD/?p=2\n#周会｜本周必看"`, 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2'],
         [`朋友说:"https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM&index=2\n#周会|本周必看"`,
           'https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM&index=2'],
@@ -832,7 +838,8 @@ describe('单网址视频分享', () => {
     const raw = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2。请立即播放，#t=90';
     for (const mode of ['clipboard', 'explicit'] as const) {
       for (const text of [`视频：${raw}`, `分享（视频：${raw}）`, `视频：${raw} | #视频`, `分享（视频：${raw} | #视频）`,
-        `视频：${raw}。 | #视频`, `分享（视频：${raw}。 | #视频）`]) {
+        `视频：${raw}。 | #视频`, `分享（视频：${raw}。 | #视频）`,
+        `视频：${raw}？！ | #视频`, `分享（视频：${raw}?! | #视频）`]) {
         const share = extractVideoShare(text, mode);
         expect(share?.originalUrl).toBe(raw);
         expect(videoLinkContent(share!.originalUrl).startSeconds).toBe(90);

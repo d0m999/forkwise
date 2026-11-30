@@ -24,6 +24,7 @@ const assignedFragment = /^[^\s?&#=<>"|｜／]+=/u;
 const openUriField = /[?&#][^\s?&#=]+=$/u;
 const topicSeparator = /[|｜／,，、\s]/u;
 const followingTopic = /^(?:#\S|[|｜／/]\s*\S)/u;
+const newLine = /^[^\S\r\n]*[\r\n]/u;
 const listSeparator = /[/,;!?.，；、。！？：｜]/u;
 const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？；、｜]|\/(?=[\p{L}\p{N}]))[\p{L}\p{M}\p{N} ._:-：]*[(（[［【<「『“‘"']+[\p{L}\p{M}\p{N} ._:-：]*$/u;
 const sharePrompt = /^(?:(?:然后|再|先|请|快来|接着|立即)[:：]?\s*)*(?:点击|点此|打开|查看|观看|播放|收藏)/u;
@@ -135,7 +136,9 @@ function shareProse(tail: string) {
 }
 
 function terminalSentenceMark(text: string) {
-  return sentenceMark.test(text.at(-1) ?? '') ? text.length - 1 : null;
+  let start = text.length;
+  while (start > 0 && sentenceMark.test(text[start - 1]!)) start--;
+  return start === text.length ? null : start;
 }
 
 function lastUriContinuation(token: string, followingText = '', addressPrefix = '') {
@@ -145,7 +148,8 @@ function lastUriContinuation(token: string, followingText = '', addressPrefix = 
   }
   const fragment = token.indexOf('#');
   if (fragment <= lastField || fragment !== token.lastIndexOf('#')) return lastField;
-  if (followingTopic.test(followingText)) {
+  const following = followingText.trimStart();
+  if (followingTopic.test(following) || (newLine.test(followingText) && /^[\p{L}\p{N}]/u.test(following))) {
     const mark = terminalSentenceMark(token);
     const address = parseVideoUrl(addressPrefix + (mark === null ? token : token.slice(0, mark)));
     return address && hasCompleteFinalVideoParameter(address) ? fragment : lastField;
@@ -162,7 +166,7 @@ function startsUriContinuation(tail: string, addressPrefix: string) {
   // A topic next to a caption can meet its column separator without an intervening space.
   const adjacent = /^(?:#[^\s|｜／]*|\S+)/u.exec(text)?.[0] ?? '';
   return queryStart.test(adjacent) && (adjacent.startsWith('%') ||
-    lastUriContinuation(adjacent, text.slice(adjacent.length).trimStart(), addressPrefix) >= 0);
+    lastUriContinuation(adjacent, text.slice(adjacent.length), addressPrefix) >= 0);
 }
 
 function continuesVideoPath(tail: string) {
@@ -245,13 +249,18 @@ function quotedAddressClose(text: string, start: number, open: number, closers: 
   if (valueClose < 0) return close;
   const enclosingClose = text.indexOf('"', valueClose + 1);
   if (enclosingClose < 0) return close;
+  const beforeValueClose = text.slice(close + 1, valueClose);
+  const note = beforeValueClose.trim();
+  const startsWithGap = /^\s/u.test(beforeValueClose);
+  const afterQuote = text.slice(enclosingClose + 1).trimStart();
+  const introducesExample = /\s$/u.test(beforeValueClose) && /\p{L}/u.test(note) &&
+    (sentenceMark.test(note[0] ?? '') || (startsWithGap && sentenceMark.test(afterQuote[0] ?? '')));
+  if (newLine.test(beforeValueClose) || introducesExample ||
+      (startsWithGap && /^\p{L}/u.test(note) && terminalSentenceMark(note) !== null)) return close;
   const resumed = text.slice(valueClose + 1, enclosingClose).trim();
   if (!resumed) return enclosingClose;
-  const beforeValueClose = text.slice(close + 1, valueClose);
-  if (/^[^\S\r\n]*[\r\n]/u.test(beforeValueClose) ||
-      (/^\s+\p{L}/u.test(beforeValueClose) && terminalSentenceMark(beforeValueClose.trimEnd()) !== null)) return close;
   const adjacent = /^\S+/u.exec(resumed)![0];
-  const resumesAddress = (/^[./]/u.test(adjacent) && continuesVideoPath(adjacent)) ||
+  const resumesAddress = (/[./]/u.test(adjacent) && continuesVideoPath(adjacent)) ||
     (continuesQuery(adjacent, true) && (adjacent.startsWith('%') || lastUriContinuation(adjacent) >= 0));
   return resumesAddress ? enclosingClose : close;
 }
@@ -418,7 +427,8 @@ function addressEndBeforeProse(text: string, start: number, end: number, scanEnd
     const before = parseVideoUrl(raw);
     if (!before) continue;
     const direct = isDirectVideoAddress(before);
-    const separatedPrompt = !suffix && end < text.length && sharePrompt.test(shareProse(followingText));
+    const endsAtSentence = !suffix || index === terminal;
+    const separatedPrompt = endsAtSentence && end < text.length && sharePrompt.test(shareProse(followingText));
     const instruction = separatedPrompt || attachedPrompt;
     if (wrapped && !instruction) continue;
     if (!/[?#]/u.test(raw) && (direct || separatedPrompt || attachedPrompt) &&
@@ -427,7 +437,7 @@ function addressEndBeforeProse(text: string, start: number, end: number, scanEnd
     if (hasCompleteFinalVideoParameter(before)) return start + index;
     const mark = token[index]!;
     const endsSentence = scanEnd === end && (/[。！？]/u.test(mark) ||
-      (!suffix && (start > 0 || followingText) && /[.!?]/u.test(mark)));
+      (endsAtSentence && (start > 0 || followingText) && /[.!?]/u.test(mark)));
     if ((instruction || endsSentence) && hasFinalVideoShareToken(before, instruction ? 'recognized' : 'observed')) return start + index;
     // A section label can contain the same punctuation as an attached share prompt.
     if (!wrapped && mode === 'clipboard' && before.hash && (separatedPrompt || (start > 0 && attachedPrompt))) return null;
