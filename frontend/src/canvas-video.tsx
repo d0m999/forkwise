@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Node, NodeProps } from '@xyflow/react';
 import type { CanvasVideo } from '../../backend/src/mapping/video-contracts';
@@ -6,9 +6,10 @@ import { CanvasToolButton } from './canvas-tool-button';
 import { LayerMenu, type LayerMenuProps } from './layer-menu';
 import { useNearbyCanvasControls } from './nearby-canvas-controls';
 import { VIDEO_TITLE_HEIGHT, videoCorners, type useVideoResize } from './video-resize';
-import { extractVideoShare } from './video-share';
+import { api } from './api';
+import { extractVideoShare, type VideoShare } from './video-share';
 
-export function AddVideoLink({ add, disabled }: { add: (url: string) => Promise<boolean>; disabled: boolean }) {
+export function AddVideoLink({ add, disabled }: { add: (share: VideoShare) => Promise<boolean>; disabled: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [input, setInput] = useState('');
   const [error, setError] = useState('');
@@ -19,13 +20,13 @@ export function AddVideoLink({ add, disabled }: { add: (url: string) => Promise<
     if (disabled || waiting) return;
     const share = extractVideoShare(input);
     if (!share) {
-      setError('请粘贴 YouTube 或哔哩哔哩的视频直链，或含直链的原生分享文案。');
+      setError('请粘贴 YouTube 或哔哩哔哩的视频直链、B 站短链，或两站的原生分享文案。');
       return;
     }
     setError('');
     setWaiting(true);
     try {
-      if (await add(share.originalUrl)) dialog.current?.close();
+      if (await add(share)) dialog.current?.close();
       else setError('暂时无法添加，请完成当前操作后重试。');
     } finally {
       setWaiting(false);
@@ -56,7 +57,26 @@ export function AddVideoLink({ add, disabled }: { add: (url: string) => Promise<
   </>;
 }
 
+// A request belongs to a mounted project, object and content version. Moving a
+// node keeps it alive. Deletion, project changes and retries retire its signal.
+export function ShortLinkRequest({ projectId, id, versionId }: { projectId: string; id: string; versionId: string }) {
+  useEffect(() => {
+    const controller = new AbortController();
+    // The workspace's revision synchronizer publishes the committed result.
+    // If local transport fails the pending object still has its retry control.
+    void api.resolveVideo(projectId, id, versionId, controller.signal).catch(() => {});
+    return () => controller.abort();
+  }, [projectId, id, versionId]);
+  return null;
+}
+
+const reasonText = {
+  'non-video': '此链接指向非视频页面', unavailable: '原链接已失效', restricted: '站点限制访问',
+  timeout: '站点响应超时', destination: '短链跳转到不支持的地址', limit: '站点响应超出识别上限', unknown: '暂时无法确认视频',
+};
+
 type VideoNodeActions = {
+  retry: (value: CanvasVideo) => void;
   choose: (id: string, extend: boolean) => void;
   remove: (id: string) => void;
   resize: ReturnType<typeof useVideoResize>;
@@ -67,7 +87,11 @@ type VideoNodeActions = {
 type VideoData = VideoNodeActions & { value: CanvasVideo };
 
 export function CanvasVideoNode({ data, selected }: NodeProps<Node<VideoData>>) {
-  const { originalUrl, site } = data.value.content;
+  const { originalUrl, site, shortLink } = data.value.content;
+  const ordinary = shortLink?.state === 'link';
+  const fallback = shortLink?.state === 'link' || shortLink?.state === 'original-page' ? shortLink : null;
+  const [explained, setExplained] = useState(false);
+  const label = ordinary ? '普通链接' : site + '视频链接';
   const anchor = useRef<HTMLButtonElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
   const showTools = selected && data.singleItemId === data.value.item.id;
@@ -76,35 +100,45 @@ export function CanvasVideoNode({ data, selected }: NodeProps<Node<VideoData>>) 
   const { positions, placePopup } = useNearbyCanvasControls(anchor, toolbar, undefined, showTools && !!portal);
   return <>
     <button ref={anchor} type="button" className="canvas-video-placeholder nopan" aria-pressed={selected}
-      aria-label={site + '视频链接'} disabled={data.blocked} onClick={event => {
+      aria-label={label} disabled={data.blocked}
+      onDoubleClick={event => {
+        event.stopPropagation();
+        if (shortLink?.state === 'pending') setExplained(true);
+        else if (shortLink?.state === 'confirmed') window.open(originalUrl, '_blank', 'noopener,noreferrer');
+      }} onClick={event => {
         event.stopPropagation();
         data.choose(data.value.item.id, event.shiftKey);
       }} style={{ gridTemplateRows: `${VIDEO_TITLE_HEIGHT}px minmax(0, 1fr)` }}>
       <span className="canvas-video-title">
-        <strong>{site}</strong>
+        <strong>{ordinary ? '普通链接' : site}</strong>
         <span className="canvas-video-url" title={originalUrl}>{originalUrl}</span>
       </span>
       <span className="canvas-video-picture nodrag">
-        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+        {!ordinary && <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
           <rect x="3" y="5" width="18" height="14" rx="3" />
           <path d="m10 9 5 3-5 3Z" />
-        </svg>
-        <small>标题和封面暂未获取</small>
+        </svg>}
+        <small aria-live="polite">{shortLink?.state === 'pending' ? (explained ? '正在识别链接，确认后请再次双击观看' : '正在识别链接')
+          : fallback ? reasonText[fallback.reason] : shortLink?.state === 'confirmed' ? '已确认视频，双击打开观看' : '标题和封面暂未获取'}</small>
       </span>
     </button>
-    {showTools && Object.entries(videoCorners).map(([corner, label]) =>
+    {fallback && <a className="canvas-short-original nodrag nopan" href={originalUrl} target="_blank" rel="noopener noreferrer"
+      onClick={event => event.stopPropagation()}>{ordinary ? '打开链接' : '打开原页'}</a>}
+    {showTools && Object.entries(videoCorners).map(([corner, cornerLabel]) =>
       <button type="button" key={corner} className="video-resize image-resize nodrag nopan"
-        aria-label={'调整视频尺寸：' + label} aria-disabled={data.blocked}
+        aria-label={(ordinary ? '调整链接尺寸：' : '调整视频尺寸：') + cornerLabel} aria-disabled={data.blocked}
         onPointerDown={event => { if (!data.blocked) data.resize.start(event, data.value, corner as keyof typeof videoCorners); }}
         onPointerMove={data.resize.move} onPointerUp={data.resize.finish} onLostPointerCapture={data.resize.cancel}
         onClick={event => event.stopPropagation()}
         style={{ left: corner.endsWith('w') ? 0 : '100%', top: corner.startsWith('n') ? 0 : '100%',
           cursor: corner === 'nw' || corner === 'se' ? 'nwse-resize' : 'nesw-resize' }} />)}
-    {showTools && portal && createPortal(<div ref={toolbar} role="toolbar" aria-label="视频操作"
+    {showTools && portal && createPortal(<div ref={toolbar} role="toolbar" aria-label={ordinary ? '链接操作' : '视频操作'}
       className="canvas-group-tools card-floating nodrag nopan"
       style={{ ...positions?.toolbar, maxWidth: positions?.maxWidth, visibility: positions ? undefined : 'hidden' }}
       onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
-      <button type="button" disabled={data.blocked} onClick={() => data.remove(data.value.item.id)}>删除视频</button>
+      <button type="button" disabled={data.blocked} onClick={() => data.remove(data.value.item.id)}>{ordinary ? '删除链接' : '删除视频'}</button>
+      {shortLink && shortLink.state !== 'confirmed' && <button type="button" disabled={data.blocked}
+        onClick={() => data.retry(data.value)}>重新识别</button>}
       {data.layer && <LayerMenu {...data.layer} placePopup={placePopup} />}
     </div>, portal)}
   </>;
@@ -116,7 +150,7 @@ export function videoNodes(videos: CanvasVideo[], actions: VideoNodeActions): No
       ? actions.resize.preview.pose : value.item.pose;
     return {
       id: value.item.id,
-      type: 'canvasVideo',
+      type: value.content.shortLink?.state === 'link' ? 'canvasLink' : 'canvasVideo',
       position: { x, y },
       initialWidth: width,
       initialHeight: height,

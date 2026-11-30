@@ -37,6 +37,7 @@ export async function startWorkspace(host: {
   allowSyntheticDirectory?: (directory: ProjectDirectory) => boolean;
   openAIChat?: OpenAIChatProvider;
   verificationSource?: VerificationSource;
+  bilibiliTransport?: CommitOptions['bilibiliTransport'];
 } = {}) {
   const openAIChatKey = process.env.FORKWISE_OPENAI_CHAT_API_KEY;
   const organizeApiKey = process.env.OPENAI_API_KEY;
@@ -125,6 +126,7 @@ export async function startWorkspace(host: {
   }
   const mapping = openMapping(directory, {
     ...organizeConfig,
+    ...(host.bilibiliTransport ? { bilibiliTransport: host.bilibiliTransport } : {}),
     verificationSource: verificationSource ?? { blockedReason: SEC_UNCONFIGURED },
     defaultProjectParent: resolve(homedir(), 'Documents', '见岔'),
     workspaceBackup: {

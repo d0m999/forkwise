@@ -80,7 +80,7 @@ it.each([
 it.each([
   'https://www.douyin.com/video/7492939551695375668',
   'https://www.xiaohongshu.com/explore/698c6fae000000001a021826',
-  'https://b23.tv/5x4wy5f',
+  'https://b23.tv/not/a/shortlink',
   'https://example.org/video',
 ])('新建视频拒绝暂未支持的地址 %s，项目与历史保持原样', url => {
   const { mapping, human } = compactFixture();

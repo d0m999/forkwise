@@ -1,10 +1,12 @@
 import { LinkifyIt } from 'linkify-it';
 import tlds from 'tlds' with { type: 'json' };
-import { readDirectVideoLink } from '../../backend/src/mapping/video-link';
+import { readBilibiliShortLink, readDirectVideoLink } from '../../backend/src/mapping/video-link';
 
 // Bilibili's handleShareLink emits: 【title】 + space + optional marker + URL.
 // These are the distinct messageJumpToTimestamp strings in that player bundle.
 const bilibiliShare = /^【(?<title>[^\r\n]+)】 (?<marker>\u200f?【[^】\r\n]+】)?(?<url>https:\/\/www\.bilibili\.com\/\S+)$/u;
+// Bilibili's mobile share response wraps the title and its site suffix.
+const bilibiliAppShare = /^【(?<title>[^\r\n]+)-哔哩哔哩】(?:【视频标记点 (?<time>(?:[1-9]\d*:)?[0-5]\d:[0-5]\d)】)? (?<url>https:\/\/b23\.tv\/\S+)$/u;
 const jumpMarkers = new Set([
   '\u200f【الهبوط الدقيق إلى {$0}】',
   '【Precision jump to {$0}】',
@@ -139,11 +141,14 @@ function hasIndependentAddress(originalUrl: string, site: string) {
   return false;
 }
 
-export function extractVideoShare(input: string) {
+export type VideoShare = { originalUrl: string; markerSeconds?: number };
+export function extractVideoShare(input: string): VideoShare | null {
   const text = input.trim();
+  const mobile = bilibiliAppShare.exec(text)?.groups;
+  if (mobile && titleHasAddress(mobile.title!)) return null;
   const share = bilibiliShare.exec(text)?.groups;
-  const originalUrl = share?.url ?? text;
-  const link = readDirectVideoLink(originalUrl);
+  const originalUrl = mobile?.url ?? share?.url ?? text;
+  const link = readDirectVideoLink(originalUrl) ?? readBilibiliShortLink(originalUrl);
   if (!link || hasIndependentAddress(originalUrl, link.content.site)) return null;
   if (share) {
     const { searchParams } = link.url;
@@ -159,6 +164,11 @@ export function extractVideoShare(input: string) {
       const times = searchParams.getAll('t');
       if (times.length !== 1 || times[0] !== String(seconds)) return null;
     }
+  }
+  if (mobile?.time) {
+    const markerSeconds = mobile.time.split(':').reduce((seconds, unit) => seconds * 60 + Number(unit), 0);
+    if (!Number.isSafeInteger(markerSeconds) || link.content.startSeconds !== null && link.content.startSeconds !== markerSeconds) return null;
+    return { originalUrl, markerSeconds };
   }
   return { originalUrl };
 }

@@ -1,4 +1,5 @@
-import type { Locator, Page } from '@playwright/test';
+import { deliver, makeTextPaste } from './video-paste-fixture';
+import type { Page } from '@playwright/test';
 import type { ProjectHistory } from '../../backend/src/mapping/history-contracts';
 import { CANVAS_CLIPBOARD_TYPE } from '../src/canvas-snapshot';
 import { createTestProject } from './project-fixture';
@@ -27,48 +28,12 @@ const biliPreciseShare = `【【系列】测试视频（第 2 集）】 【精�
 const biliJapaneseUrl = biliPreciseUrl.replace('/video/', '/ja/video/');
 const biliJapaneseShare = `【【シリーズ】テスト動画】 【正確に01:15にジャンプ】${biliJapaneseUrl}`;
 const biliAppShare = '【【官方 MV】Never Gonna Give You Up - Rick Astley-哔哩哔哩】 https://b23.tv/5x4wy5f';
-const linkError = '请粘贴 YouTube 或哔哩哔哩的视频直链，或含直链的原生分享文案。';
+const linkError = '请粘贴 YouTube 或哔哩哔哩的视频直链、B 站短链，或两站的原生分享文案。';
 const avId = 'av7189199917703859514';
 const av = 'https://www.bilibili.com/video/' + avId + '/?p=4&t=76';
 const article = 'https://example.com/article?chapter=1';
 const videoNodes = (page: Page) => page.locator('.react-flow__node-canvasVideo');
 const saved = (page: Page) => expect(page.locator('.save-state').getByRole('status', { includeHidden: true })).toHaveText('已保存到本机');
-
-function deliver(target: Locator, payload: { text: string; html?: string; custom?: string; file?: { name: string; type: string; text: string } }) {
-  return target.evaluate((element, { text, html, custom, file, canvasType }) => {
-    const data = new DataTransfer();
-    data.setData('text/plain', text);
-    if (html) data.setData('text/html', html);
-    if (custom) data.setData(canvasType, custom);
-    if (file) data.items.add(new File([file.text], file.name, { type: file.type }));
-    const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true });
-    element.dispatchEvent(event);
-    return { prevented: event.defaultPrevented, trusted: event.isTrusted, types: data.types };
-  }, { ...payload, canvasType: CANVAS_CLIPBOARD_TYPE });
-}
-
-async function makeTextPaste(page: Page, headed: boolean) {
-  if (headed) {
-    await page.evaluate(() => Object.defineProperty(navigator.clipboard, 'read', {
-      configurable: true, value: async () => { throw new DOMException('fixture clipboard read unavailable', 'NotAllowedError'); },
-    }));
-    return async (text: string) => {
-      const result = await deliver(page.locator('.react-flow__pane'), { text });
-      expect(result).toMatchObject({ prevented: true, trusted: false, types: ['text/plain'] });
-    };
-  }
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-  return async (text: string) => {
-    await page.evaluate(async value => {
-      await navigator.clipboard.writeText(value);
-      Reflect.set(window, '__videoPaste', new Promise(resolve => window.addEventListener('paste', event => resolve({
-        text: event.clipboardData?.getData('text/plain'), trusted: event.isTrusted,
-      }), { once: true, capture: true })));
-    }, text);
-    await page.locator('.canvas').press('Meta+v');
-    expect(await page.evaluate(() => Reflect.get(window, '__videoPaste'))).toEqual({ text, trusted: true });
-  };
-}
 
 test('画布粘贴两站分享，独立身份在撤销、重做和同库重开后可读回', async ({ page, workspace }, info) => {
   const headed = info.project.use.headless === false;
@@ -154,7 +119,7 @@ test('普通说明、多网址及暂未识别的分享在画布保留完整原�
     `${biliPreciseShare}\n${article}`,
     `【另见 www.sec.gov/edgar/search】 ${biliShareUrl}`,
     `【另见 ftp://ftp.gnu.org/gnu/】 ${biliShareUrl}`,
-    biliAppShare,
+    biliAppShare + " 我的笔记",
     'https://www.douyin.com/video/7189199917703859514?t=75',
     'https://www.xiaohongshu.com/explore/698c6fae000000001a021826',
     article,
@@ -179,7 +144,7 @@ test('显式添加与粘贴使用相同分享格式，其他输入留在对话�
   const input = dialog.getByLabel('视频链接');
   const submit = dialog.getByRole('button', { name: '添加', exact: true });
   for (const text of [`周会材料：${youtube}`, `[观看视频](${bili})`, `${biliPreciseShare}\n${article}`, ...separatedShares, shareWithSource,
-    shareWithBareSource, shareAfterClosedValue, ...copiedTokenNotes, relativeValueNote, titledIntranetSource, biliAppShare, article]) {
+    shareWithBareSource, shareAfterClosedValue, ...copiedTokenNotes, relativeValueNote, titledIntranetSource, biliAppShare + " 我的笔记", article]) {
     await input.fill(text);
     await submit.click();
     await expect(dialog.getByRole('alert')).toHaveText(linkError);

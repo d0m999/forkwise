@@ -14,7 +14,7 @@ import { CardAttachmentCommands, type CardAttachmentSet } from './card-attachmen
 import { TextCommands, type CanvasText, type TextChange } from './text-contracts.js';
 import { StrokeCreateCommand, StrokeDeleteCommand, type CanvasStroke, type StrokeChange } from './stroke-contracts.js';
 import { ShapeCreateCommand, ShapeEditCommand, ShapeMoveCommand, ShapeDeleteCommand, ShapeTransformCommand, type CanvasShape, type ShapeChange } from './shape-contracts.js';
-import { VideoCreateCommand, VideoResizeCommand, type CanvasVideo, type VideoChange } from './video-contracts.js';
+import { VideoCreateCommand, VideoResizeCommand, VideoResolveCommand, VideoRetryCommand, type CanvasVideo, type VideoChange } from './video-contracts.js';
 import { z } from 'zod';
 import { TITLE_COLORS } from './presentation-values.js';
 import { bodyText } from './body-text.js';
@@ -72,7 +72,7 @@ export const MappingCommand = z.discriminatedUnion('type', [
   ...GroupCommands.options,
   ...ConnectorCommands.options,
   ...ImageCommands.options,
-  VideoCreateCommand, VideoResizeCommand,
+  VideoCreateCommand, VideoResizeCommand, VideoResolveCommand, VideoRetryCommand,
   StrokeCreateCommand,
   StrokeDeleteCommand,
   ShapeCreateCommand,

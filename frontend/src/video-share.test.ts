@@ -206,8 +206,8 @@ it.each([
   youtube + '&return=malformed%GG',
   `https://www.douyin.com/video/${avId}?t=75`,
   'https://www.xiaohongshu.com/explore/698c6fae000000001a021826',
-  'https://b23.tv/5x4wy5f',
-  '【【官方 MV】Never Gonna Give You Up - Rick Astley-哔哩哔哩】 https://b23.tv/5x4wy5f',
+  '普通笔记 https://b23.tv/5x4wy5f',
+  '【参考 www.sec.gov-哔哩哔哩】 https://b23.tv/5x4wy5f',
   'https://www.bilibili.com/read/cv12345678',
   'https://www.youtube.com/playlist?list=PLexample',
   'https://example.org/video',
@@ -220,4 +220,13 @@ it.each([
   `https://player.bilibili.com/feed?bvid=${biliId}`,
 ])('交给入口完整保留说明、笔记、歧义或非直链输入 %s', input => {
   expect(extractVideoShare(input)).toBeNull();
+});
+
+it.each(['https://b23.tv/5x4wy5f', '【【官方 MV】Never Gonna Give You Up - Rick Astley-哔哩哔哩】 https://b23.tv/5x4wy5f'])(
+  '接收待识别的短链和移动端原生分享 %s', input => expect(extractVideoShare(input)).toEqual({ originalUrl: 'https://b23.tv/5x4wy5f' }));
+
+it('保留 App 标记点，拒绝与明示起点冲突的文案', () => {
+  const sample = '【LOSER｜俄语翻唱｜Sati Akura-哔哩哔哩】【视频标记点 00:15】 https://b23.tv/F996Mn3';
+  expect(extractVideoShare(sample)).toEqual({ originalUrl: 'https://b23.tv/F996Mn3', markerSeconds: 15 });
+  expect(extractVideoShare(sample + '?t=30')).toBeNull();
 });

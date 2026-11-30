@@ -84,6 +84,15 @@ export function readDirectVideoLink(originalUrl: string, url = parseVideoUrl(ori
   return null;
 }
 
+export function readBilibiliShortLink(originalUrl: string, url = parseVideoUrl(originalUrl)) {
+  if (!url || url.hostname !== 'b23.tv' || url.port || !/^\/[A-Za-z0-9]+\/?$/u.test(url.pathname)) return null;
+  const { searchParams } = url;
+  if ([...searchParams.getAll('t'), ...searchParams.getAll('start'), ...new URLSearchParams(url.hash.slice(1)).getAll('t')]
+    .some(value => parseStartSeconds(value) === null) || searchParams.getAll('p').some(value => parsePart(value) === null) ||
+      searchParams.getAll('start_progress').some(value => parseStartProgress(value) === null)) return null;
+  return { url, content: readVideoContent(originalUrl, url, undefined) };
+}
+
 function parsePart(value: string) {
   const part = Number(value);
   return /^\d+$/.test(value) && Number.isSafeInteger(part) && part > 0 ? part : null;

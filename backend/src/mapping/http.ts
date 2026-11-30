@@ -123,6 +123,11 @@ export function createWorkspaceApp(
     mapping.saveWorkspaceGuide(preference, c.get('principal'));
     return c.body(null, 204);
   });
+  app.post('/api/mapping/video/resolve', async c => {
+    const signal = shutdown ? AbortSignal.any([shutdown, c.req.raw.signal]) : c.req.raw.signal;
+    await mapping.resolveShortLink(await c.req.json(), c.get('principal'), signal);
+    return c.json({ done: true });
+  });
   app.post('/api/mapping/project-directory/choose', async c => {
     const actor = c.get('principal');
     mapping.access.human(actor);

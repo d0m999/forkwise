@@ -2,8 +2,8 @@ import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { requireThat } from '../domain/errors.js';
 import { nextCreatedOrder } from './created-order.js';
-import type { CanvasVideo, VideoChange, VideoCreate, VideoResize } from './video-contracts.js';
-import { readDirectVideoLink } from './video-link.js';
+import type { CanvasVideo, VideoChange, VideoCreate, VideoResize, VideoRecognition, ShortLinkResult } from './video-contracts.js';
+import { readBilibiliShortLink, readDirectVideoLink } from './video-link.js';
 
 export function initializeVideos(db: Database.Database) {
   db.exec(`CREATE TABLE IF NOT EXISTS mapping_videos(id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES mapping_projects(id), value TEXT NOT NULL);
@@ -26,14 +26,18 @@ export function createVideo(db: Database.Database, command: VideoCreate, revisio
   const { projectId, payload } = command;
   // Apply the new-input policy after the receipt lookup. Historical snapshots and
   // already committed commands keep their original content.
-  const link = readDirectVideoLink(payload.url, new URL(payload.url));
+  const url = new URL(payload.url);
+  const direct = readDirectVideoLink(payload.url, url);
+  const link = direct ?? readBilibiliShortLink(payload.url, url);
   requireThat(link,
-    'VIDEO_LINK_UNSUPPORTED', '请提供 YouTube 或哔哩哔哩的视频直链', 422);
+    'VIDEO_LINK_UNSUPPORTED', '请提供 YouTube 或哔哩哔哩的视频直链或 B 站短链', 422);
+  requireThat(payload.markerSeconds === undefined || !direct && (link.content.startSeconds === null || link.content.startSeconds === payload.markerSeconds),
+    'INVALID_SHARE_MARKER', '标记时间须与 B 站短链一致', 422);
   const video: CanvasVideo = {
     kind: 'video',
     id: payload.id,
     versionId: randomUUID(),
-    content: link.content,
+    content: direct ? direct.content : { ...link.content, startSeconds: payload.markerSeconds ?? link.content.startSeconds, shortLink: { state: 'pending', intent: payload.intent ?? 'explicit' } },
     item: { id: randomUUID(), versionId: randomUUID(), createdOrder: nextCreatedOrder(db, projectId, revision), pose: payload.pose },
   };
   saveNewVideo(db, projectId, video);
@@ -54,6 +58,16 @@ export function restoreVideo(
     return writeVideoPose(db, projectId, before, desired.item.pose, desired.item.createdOrder);
   }
   const after = desired ? { ...desired, versionId: randomUUID(), item: { ...desired.item, versionId: randomUUID() } } : null;
+  if (after?.content.shortLink) {
+    // Recreate the latest settled content from this identity's committed recognition.
+    // The original creation/geometry history remains immutable.
+    const row = db.prepare(`SELECT v.value FROM mapping_receipts r JOIN mapping_versions v
+      ON v.project_id=r.project_id AND v.domain='video' AND v.id=?
+        AND v.version_id=json_extract(r.receipt,'$.videoVersions.video')
+      WHERE r.project_id=? AND (instr(r.request,'"type":"video.resolve"') OR instr(r.request,'"type":"video.retry"'))
+      ORDER BY json_extract(r.receipt,'$.revision') DESC LIMIT 1`).get(identity, projectId) as { value: string } | undefined;
+    if (row) after.content = JSON.parse(row.value).content;
+  }
   if (after) insertVideo(db, projectId, after);
   else db.prepare('DELETE FROM mapping_videos WHERE id=? AND project_id=?').run(identity, projectId);
   return { before, after };
@@ -66,10 +80,38 @@ export function saveNewVideo(db: Database.Database, projectId: string, video: Ca
   insertVideo(db, projectId, video);
 }
 
-function findVideo(db: Database.Database, projectId: string, id: string): CanvasVideo | null {
+export function findVideo(db: Database.Database, projectId: string, id: string): CanvasVideo | null {
   const row = db.prepare('SELECT value FROM mapping_videos WHERE id=? AND project_id=?')
     .get(id, projectId) as { value: string } | undefined;
   return row ? JSON.parse(row.value) : null;
+}
+
+export function recognizeVideo(db: Database.Database, command: VideoRecognition, result?: ShortLinkResult) {
+  const { projectId, expected, payload } = command;
+  const before = findVideo(db, projectId, payload.id);
+  if (!before || before.versionId !== expected) return null;
+  const short = before.content.shortLink;
+  requireThat(short && readBilibiliShortLink(before.content.originalUrl), 'NOT_SHORT_LINK', '此对象没有可识别的 B 站短链', 422);
+  const { intent } = short;
+  const content = { ...before.content };
+  if (command.type === 'video.retry') {
+    requireThat(short.state !== 'confirmed', 'VIDEO_CONFIRMED', '该视频已确认', 409);
+    content.shortLink = { state: 'pending', intent };
+  } else {
+    requireThat(short.state === 'pending' && result, 'RECOGNITION_REQUIRED', '请从正在识别的短链获取站点结果', 409);
+    if ('reason' in result) {
+      content.shortLink = intent === 'paste' ? { state: 'link', intent, reason: result.reason }
+        : { state: 'original-page', intent, reason: result.reason };
+    } else {
+      Object.assign(content, result, { startSeconds: content.startSeconds ?? result.startSeconds });
+      content.shortLink = { state: 'confirmed', intent };
+    }
+  }
+  const after = { ...before, versionId: randomUUID(), content };
+  db.prepare('UPDATE mapping_videos SET value=? WHERE id=? AND project_id=?').run(JSON.stringify(after), after.id, projectId);
+  db.prepare('INSERT INTO mapping_versions VALUES(?,?,?,?,?)').run(projectId, 'video', after.id, after.versionId,
+    JSON.stringify({ id: after.id, versionId: after.versionId, content }));
+  return { before, after };
 }
 
 export function resizeVideo(db: Database.Database, { projectId, expected, payload }: VideoResize) {

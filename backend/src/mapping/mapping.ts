@@ -24,7 +24,9 @@ import type { CutStateView } from './cut-contracts.js';
 import { duplicateCanvas } from './snapshot-duplicate.js';
 import { nextCreatedOrder } from './created-order.js';
 import { createStroke, deleteStroke } from './stroke.js';
-import { createVideo, resizeVideo } from './video.js';
+import { resolveBilibiliShortLink, type BilibiliTransport } from './bilibili-short-link.js';
+import { VideoResolveCommand, type ShortLinkResult } from './video-contracts.js';
+import { createVideo, resizeVideo, findVideo, recognizeVideo } from './video.js';
 import type { VideoVersion } from './video-contracts.js';
 import { createShape, deleteShape, editShape, moveShape, readShapes, transformShape } from './shape.js';
 import type { ShapeVersion } from './shape-contracts.js';
@@ -99,6 +101,7 @@ export interface CommitOptions {
   organizeModel?: OrganizeModel;
   organizeBlockedReason?: string;
   verificationSource?: VerificationSource;
+  bilibiliTransport?: BilibiliTransport;
   workspaceBackup?: WorkspaceBackupSettings;
   // Local asset I/O seam for hosts and fault tests; never accepted from HTTP.
   searchAssetReader?: SearchAssetReader;
@@ -375,7 +378,20 @@ export class Mapping {
     return this.execute(command,actor,await resolve());
   }
 
-  execute(input: unknown, actor: Principal, candidate?: {text:string; origin:ChatCandidateOrigin}): Receipt {
+  async resolveShortLink(input: unknown, actor: Principal, signal: AbortSignal) {
+    const command = VideoResolveCommand.parse(input);
+    const capabilities = this.access.validate(actor);
+    this.access.human(actor);
+    this.access.project(actor, command.projectId);
+    this.access.mappingWrite(actor, command.projectId, capabilities);
+    const video = findVideo(this.db, command.projectId, command.payload.id);
+    if (!video || video.versionId !== command.expected || video.content.shortLink?.state !== 'pending') return;
+    const result = await resolveBilibiliShortLink(video.content.originalUrl, signal, this.options.bilibiliTransport);
+    signal.throwIfAborted();
+    this.execute(command, actor, undefined, result);
+  }
+
+  execute(input: unknown, actor: Principal, candidate?: {text:string; origin:ChatCandidateOrigin}, recognition?: ShortLinkResult): Receipt {
     return this.db
       .transaction(() => {
         // Re-read the session row once per execute: project, edit and layout
@@ -402,7 +418,7 @@ export class Mapping {
         if (
           command.type === 'project.directory.bind' ||
           command.type === 'project.create' ||
-          command.type === 'project.import' || command.type === 'video.create' || command.type === 'video.resize' ||
+          command.type === 'project.import' || command.type === 'video.resolve' || command.type === 'video.retry' || command.type === 'video.create' || command.type === 'video.resize' ||
           (command.type === 'canvas.duplicate' || command.type === 'canvas.paste') && command.payload.objects.some(object => object.kind === 'video') ||
           command.type === 'organize.add' || command.type === 'chat.candidate.add' ||
           isSearchStateCommand(command) ||
@@ -410,6 +426,8 @@ export class Mapping {
           command.type === 'history.redo'
         )
           this.access.human(actor);
+        if (command.type === 'video.resolve')
+          requireThat(recognition, 'RECOGNITION_REQUIRED', '请从本机站点识别入口获取结果', 403);
         if (command.type === 'chat.candidate.add') {
           const {payload} = command;
           requireThat(candidate && candidate.origin.projectId === command.projectId && candidate.origin.conversationId === payload.conversationId &&
@@ -490,7 +508,7 @@ export class Mapping {
         if (command.type === 'body.edit')
           for (const id of command.payload.requiredAssetIds ?? []) readAsset(this.db, command.projectId, id);
         const unchanged = (revision: number): Receipt => {
-          if (command.type !== 'card.layout' && command.type !== 'text.layout') interruptGroup(this.db, command, actor.tokenHash);
+          if (command.type !== 'card.layout' && command.type !== 'text.layout' && command.type !== 'video.resolve' && command.type !== 'video.retry') interruptGroup(this.db, command, actor.tokenHash);
           const receipt = {
             commandId: command.commandId,
             projectId: command.projectId,
@@ -685,6 +703,15 @@ export class Mapping {
           videoChange = { before: null, after: video };
           after = null;
           changedIds = [video.id, video.item.id];
+          revision = project.revision + 1;
+          this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
+        } else if (command.type === 'video.resolve' || command.type === 'video.retry') {
+          const project = this.project(command.projectId);
+          const result = recognizeVideo(this.db, command, recognition);
+          if (!result) return unchanged(project.revision);
+          videoChange = result;
+          after = null;
+          changedIds = [result.after.id];
           revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
         } else if (command.type === 'video.resize') {
@@ -1330,7 +1357,7 @@ export class Mapping {
           writtenAt: new Date().toISOString(),
         };
         this.options.checkpoint?.('versions', structuredClone(change));
-        if (!travel && command.type!=='media.finish' && command.type!=='media.fail' && command.type!=='media.retry') recordAction(this.db, command, change, actor.tokenHash);
+        if (!travel && command.type !== 'video.resolve' && command.type !== 'video.retry' && command.type!=='media.finish' && command.type!=='media.fail' && command.type!=='media.retry') recordAction(this.db, command, change, actor.tokenHash);
         this.db
           .prepare('INSERT INTO mapping_changes VALUES(?,?,?)')
           .run(command.projectId, revision, JSON.stringify(change));

@@ -34,10 +34,11 @@ export class MappingError extends Error {
     super(message);
   }
 }
-async function request<T>(path: string, body?: unknown, keepalive = false): Promise<T> {
+async function request<T>(path: string, body?: unknown, keepalive = false, signal?: AbortSignal): Promise<T> {
   const response = await fetch("/api/mapping" + path, {
     credentials: "same-origin",
     keepalive,
+    ...(signal ? { signal } : {}),
     ...(body === undefined
       ? {}
       : {
@@ -67,6 +68,8 @@ function organizePath(projectId: string) {
   return `/projects/${encodeURIComponent(projectId)}/organize`;
 }
 export const api = {
+  resolveVideo: (projectId: string, id: string, expected: string, signal: AbortSignal) =>
+    request('/video/resolve', { type: 'video.resolve', commandId: crypto.randomUUID(), projectId, expected, payload: { id } }, false, signal),
   cardPdfs: (projectId:string, cardId:string) => request<import('../../backend/src/agent-chat/pdf-context').PdfChip[]>(
     `/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(cardId)}/pdfs`),
   chooseProjectDirectory: (projectId?: string) => request<{ path: string | null }>("/project-directory/choose", { projectId }),

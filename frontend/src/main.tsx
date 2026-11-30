@@ -2,7 +2,7 @@ import { parseCardReference } from '../../backend/src/mapping/card-reference';
 import { chatImageLayout } from './chat-image-layout';
 import { captureSpatial, frameCandidate, frameCreationParent, spatialItems } from '../../backend/src/mapping/frame-spatial';
 import { canvasPasteAllowed, canvasPlainText } from "./canvas-paste";
-import { extractVideoShare } from "./video-share";
+import { extractVideoShare, type VideoShare } from "./video-share";
 import { CANVAS_CLIPBOARD_TYPE, canCopySelection, canCutSelection, captureClipboard, clipboardAssetIds, clipboardCenter, clipboardLibrary, copiedSelection, duplicatePlan, parseClipboard, pastePlan, restoredCopyRefs } from "./canvas-snapshot";
 import { captureCutCommand } from "../../backend/src/mapping/cut-command";
 import { cutJournal } from "./cut-recovery";
@@ -10,7 +10,7 @@ import { pasteJournal, pasteNotCommitted, type PasteAttempt } from "./paste-reco
 import type { CopyRef } from "./canvas-snapshot";
 import { nextPaste, pasteTranslation, type PasteSequence } from "./canvas-snapshot-geometry";
 import { SnapshotMenu } from "./snapshot-menu";
-import { AddVideoLink, CanvasVideoNode, videoNodes } from "./canvas-video";
+import { AddVideoLink, CanvasVideoNode, ShortLinkRequest, videoNodes } from "./canvas-video";
 import { useVideoResize, VIDEO_DEFAULT_SIZE } from "./video-resize";
 import { CanvasToolButton } from "./canvas-tool-button";
 import { ExportMenu } from "./export-menu";
@@ -379,7 +379,7 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
     </article>
   );
 }
-const nodeTypes = { canvasVideo: CanvasVideoNode, thought: ThoughtCard, canvasText: CanvasTextNode, canvasShape: CanvasShapeNode, canvasStroke: CanvasStrokeNode, canvasImage: CanvasImageNode };
+const nodeTypes = { canvasVideo: CanvasVideoNode, canvasLink: CanvasVideoNode, thought: ThoughtCard, canvasText: CanvasTextNode, canvasShape: CanvasShapeNode, canvasStroke: CanvasStrokeNode, canvasImage: CanvasImageNode };
 type SelectionIntent = { projectId: string; generation: number };
 function deletesCard(action: HistoryAction, cardId: string) {
   return action.deletedCardIds?.includes(cardId) || action.label === 'thought.delete' && action.target.id === cardId;
@@ -2677,7 +2677,7 @@ function Workspace() {
       else setSelection(previous => extend ? [...new Set([...previous, itemId])] : [itemId]);
     } else if (!extend) setSelection([]);
   }
-  async function addVideo(url: string): Promise<boolean> {
+  async function addVideo(share: VideoShare, intent: "explicit" | "paste" = "explicit"): Promise<boolean> {
     const current = authority.current;
     const canvas = document.querySelector(".canvas .react-flow");
     if (!current || !canvas || workspaceRevoked.current) return false;
@@ -2698,7 +2698,7 @@ function Workspace() {
     }
     const command = {
       type: "video.create", commandId: crypto.randomUUID(), projectId, expected: null,
-      payload: { id: crypto.randomUUID(), url, pose: { x, y, width, height } },
+      payload: { id: crypto.randomUUID(), url: share.originalUrl, intent, ...(share.markerSeconds === undefined ? {} : { markerSeconds: share.markerSeconds }), pose: { x, y, width, height } },
     } as const;
     const saved = await action(command, undefined, {
       beforeSubmit: (_attemptStart, actionEpoch) => !workspaceRevoked.current &&
@@ -3174,7 +3174,7 @@ function Workspace() {
     if (!current || !text) return;
     const share = extractVideoShare(text);
     if (share) {
-      await addVideo(share.originalUrl);
+      await addVideo(share, "paste");
       return;
     }
     const canvas = document.querySelector(".canvas .react-flow");
@@ -3890,6 +3890,10 @@ function Workspace() {
   const projectCreationBlocked = busy || historyBlocked || projectCreationUnavailable;
   const showNoProjects = workspaceAccess === 'ready' && !state && !projects.length && guideAccess !== 'denied';
   const canvasVideos = videoNodes(state?.videos ?? [], {
+    retry: video => {
+      if (state) void action({ type: 'video.retry', commandId: crypto.randomUUID(), projectId: state.project.id,
+        expected: video.versionId, payload: { id: video.id } });
+    },
     choose: (id, extend) => void chooseCanvasItem(id, extend),
     remove: id => { if (isDirectItem(id)) void deleteSelectedCanvas(); },
     singleItemId,
@@ -4171,6 +4175,9 @@ function Workspace() {
       <div ref={setCanvasTools} data-workspace-tools="canvas" hidden={!canvasVisible} inert={!canvasVisible} />
       <div ref={setBoardTools} data-workspace-tools="board" hidden={!boardVisible} inert={!boardVisible} />
       <WorkspacePortal.Provider value={canvasTools}>
+      {state?.videos?.filter(video => video.content.shortLink?.state === 'pending').map(video =>
+        <ShortLinkRequest key={JSON.stringify([state.project.id, video.id, video.versionId])}
+          projectId={state.project.id} id={video.id} versionId={video.versionId} />)}
       <div className="workspace-main" inert={!layout.mainVisible}>
       <main
         id="project-canvas"

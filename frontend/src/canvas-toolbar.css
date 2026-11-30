@@ -306,3 +306,11 @@
 .canvas-video-placeholder small {
   color: var(--workspace-muted);
 }
+
+.canvas-short-original {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--workspace-ink);
+}
