@@ -20,8 +20,8 @@ const queryContinuation = /^(?:[\p{P}\p{S}][^\s?&#=<>"()（）]*(?=[?&#=]|%[\da-
 const assignedQueryField = /^[^\s?&#<>"()（）]+[?&#][^\s?&#=<>"()（）]+=/u;
 const listSeparator = /[/,;!?.，；、。！？：｜]/u;
 const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？；、｜]|\/(?=[\p{L}\p{N}]))[\p{L}\p{M}\p{N} ._:-：]*[(（[［【<「『“‘"']+[\p{L}\p{M}\p{N} ._:-：]*$/u;
-const sharePrompt = /^(?:(?:然后|再|先|请|快来|接着|立即)[:：]?)?(?:点击|点此|打开|查看|观看|播放|收藏)/u;
-const promptMark = new RegExp(sentenceMark.source + '(?=' + sharePrompt.source.slice(1) + ')', 'u');
+const sharePrompt = /^(?:(?:然后|再|先|请|快来|接着|立即)[:：]?\s*)*(?:点击|点此|打开|查看|观看|播放|收藏)/u;
+const promptMark = new RegExp(sentenceMark.source + '(?=\\s*' + sharePrompt.source.slice(1) + ')', 'u');
 const firstAddressLabel = /(?:(主)(?:视频|链接|地址)|(main|primary)(?:\s+(?:video|link|address))?|视频|链接|地址|video|link|address)\s*[:：]\s*$/iu;
 const addressListLabel = /(?:(?:两|多|[2-9]|[1-9]\d+)(?:条|个)(?:视频|链接|地址)|(?:视频|链接|地址)列表)\s*[:：]?\s*$/u;
 const alternateAddressLabel = /^(?:(?:备用|备选|另一个)(?:视频)?(?:链接|地址)?|(?:backup|alternate)(?:\s+(?:video|link|address))?)(?=\s*(?:[:：=(（[［【]|$))/iu;
@@ -74,7 +74,7 @@ function consumeAddressLabels(text: string, from = 0, end = text.length, pairedO
     if (!ownershipBroken && brand[0].endsWith(':')) ownerBrand ??= brand[1]!;
     before = from + brand.index;
   }
-  return { before, context, ownerBrand, wrapper };
+  return { before, context, ownerBrand, wrapper, ownershipBroken };
 }
 
 type AddressLabel = { index: number; marker: ':' | '=' | null; wrapper: string | null };
@@ -320,7 +320,7 @@ function independentAddress(raw: string, wrapperClose: string | null, explicit: 
   return false;
 }
 
-function bareEnd(text: string, start: number, end: number, scanEnd: number, mode: 'clipboard' | 'explicit') {
+function addressEndBeforeProse(text: string, start: number, end: number, scanEnd: number, mode: 'clipboard' | 'explicit', wrapped: boolean) {
   const token = text.slice(start, scanEnd);
   const followingText = text.slice(end).trimStart();
   const lastDelimiter = Math.max(...Array.from('?&#=', delimiter => token.lastIndexOf(delimiter)));
@@ -334,7 +334,7 @@ function bareEnd(text: string, start: number, end: number, scanEnd: number, mode
 
   for (const index of candidates) {
     const suffix = token.slice(index + 1);
-    const attachedPrompt = sharePrompt.test(suffix);
+    const attachedPrompt = sharePrompt.test(suffix.trimStart());
     if (!listMark.test(token[index]!) && !attachedPrompt && (scanEnd < end || (start === 0 && end === text.length))) continue;
     const raw = token.slice(0, index);
     // URL may hide a written empty query, fragment or field separator.
@@ -343,6 +343,7 @@ function bareEnd(text: string, start: number, end: number, scanEnd: number, mode
     if (!before) continue;
     const direct = isDirectVideoAddress(before);
     const separatedPrompt = !suffix && end < text.length && sharePrompt.test(followingText);
+    if (wrapped && !attachedPrompt && !separatedPrompt) continue;
     if (!/[?#]/u.test(raw) && (direct || separatedPrompt || attachedPrompt) &&
         !continuesVideoPath(token.slice(index))) return start + index;
     if (!direct) continue;
@@ -353,7 +354,7 @@ function bareEnd(text: string, start: number, end: number, scanEnd: number, mode
       (!suffix && (start > 0 || followingText) && /[.!?]/u.test(mark)));
     if ((instruction || endsSentence) && hasFinalVideoShareToken(before, instruction ? 'recognized' : 'observed')) return start + index;
     // A section label can contain the same punctuation as an attached share prompt.
-    if (mode === 'clipboard' && before.hash && (separatedPrompt || (start > 0 && attachedPrompt))) return null;
+    if (!wrapped && mode === 'clipboard' && before.hash && (separatedPrompt || (start > 0 && attachedPrompt))) return null;
   }
   return end;
 }
@@ -406,7 +407,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const prefix = text.slice(0, start);
   const { closers } = scanWrappers(prefix);
   const labels = consumeAddressLabels(prefix);
-  if (scanWrappers(prefix.slice(0, labels.before), true).addressOwned) return null;
+  if (!labels.ownershipBroken && scanWrappers(prefix.slice(0, labels.before), true).addressOwned) return null;
   if (separateOpaqueAddress.test(prefix)) return null;
   const hardLayer = closers.indexOf('>');
   const hardClose = hardLayer < 0 ? -1 : text.indexOf('>', start);
@@ -422,11 +423,13 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const end = whitespace < 0 ? text.length : start + whitespace;
   const scanEnd = Math.min(end, start + MAX_VIDEO_URL_LENGTH);
   const wrapped = wrappedEnd(text, start, end, scanEnd, closers);
-  const addressEnd = wrapped ?? bareEnd(text, start, end, scanEnd, mode);
+  const wrapperClose = wrapped === null ? null : hardClose >= 0 ? '>' : closers[0]!;
+  const rangeEnd = wrapped ?? end;
+  const addressEnd = wrapperClose === '>' ? rangeEnd
+    : addressEndBeforeProse(text, start, rangeEnd, Math.min(rangeEnd, start + MAX_VIDEO_URL_LENGTH), mode, wrapped !== null);
   if (addressEnd === null) return null;
   const exact = start === 0 && end === text.length && end === scanEnd;
   const wholeUrl = exact && mode === 'explicit' ? parseVideoUrl(text) : null;
-  const wrapperClose = wrapped === null ? null : hardClose >= 0 ? '>' : closers[0]!;
   if (addressEnd - start > MAX_VIDEO_URL_LENGTH) return null;
   const note = wholeUrl || wrapperClose === '>' ? undefined : attachedShareNote(text, start, addressEnd);
   if (note === null) return null;

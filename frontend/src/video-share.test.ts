@@ -208,6 +208,9 @@ describe('单网址视频分享', () => {
       expect(extractVideoShare(`custom:Video:YouTube:${youtubeTracked}`, mode)).toBeNull();
       expect(extractVideoShare(`view-source:YouTube:链接:${youtubeTracked}`, mode)).toBeNull();
       expect(extractVideoShare(`Video:YouTube:${biliTracked}`, mode)).toBeNull();
+      for (const text of [`Watch:<${youtubeTracked}>`, `Source:"${youtubeTracked}"`, `Source: ${youtubeTracked}`]) {
+        expect(extractVideoShare(text, mode)?.originalUrl, text).toBe(youtubeTracked);
+      }
     }
   });
 
@@ -720,6 +723,30 @@ describe('单网址视频分享', () => {
       }
     }
     expect(extractVideoShare(mix + '&index=2。', 'explicit')?.originalUrl).toBe(mix + '&index=2。');
+  });
+
+  it.each([
+    ['https://youtu.be/M7lc1UVf-VE?t=75', 75, null],
+    ['https://www.bilibili.com/video/BV1xx411c7mD/?p=2', null, 2],
+    ['https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM&index=2', null, null],
+  ])('裸链与软包装共用已知字段后的播放说明边界 %s', (raw, startSeconds, part) => {
+    for (const tail of ['。立即播放', '。请立即播放', '.请立即播放', '。 请立即播放']) {
+      for (const mode of ['clipboard', 'explicit'] as const) {
+        for (const text of [`视频：${raw}${tail}`, `分享（视频：${raw}${tail}）`, `分享「${raw}${tail}」`]) {
+          const share = extractVideoShare(text, mode);
+          expect(share?.originalUrl, text).toBe(raw);
+          expect(videoLinkContent(share!.originalUrl)).toMatchObject({ startSeconds, part });
+        }
+      }
+    }
+    const literal = raw + '。请立即播放';
+    expect(extractVideoShare(literal, 'explicit')?.originalUrl).toBe(literal);
+    expect(extractVideoShare(`Watch:<${literal}>`, 'explicit')?.originalUrl).toBe(literal);
+    expect(extractVideoShare(`Watch:<${literal}>`)?.originalUrl).toBe(literal);
+    const unknown = raw + '&q=标题。请立即播放';
+    expect(extractVideoShare(`分享（视频：${unknown}）`)?.originalUrl).toBe(unknown);
+    const continued = raw + '。立即播放&lang=zh';
+    expect(extractVideoShare(`分享（视频：${continued}）`)?.originalUrl).toBe(continued);
   });
 
   it('裸标点后的连续路径和观看说明按同一规则分开', () => {

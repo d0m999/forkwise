@@ -96,6 +96,8 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   const playlist = 'https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample';
   const radioList = 'https://www.youtube.com/watch?v=M7lc1UVf-VE&list=RDM7lc1UVf-VE';
   const mix = 'https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM';
+  const hardShareText = youtube + '。请立即播放';
+  const opaqueShareText = youtube + '&q=标题。请立即播放';
   const annotatedFeature = youtube + '&feature=shared';
   const sources = 'https://youtu.be/M7lc1UVf-VE?sources=[https://example.com/clip];[https://example.org/alt]&t=75';
   const shareToken = 'https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku';
@@ -164,6 +166,13 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`YouTube:${shareToken}`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`YouTube:链接:${shareToken}`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Video: YouTube: ${shareToken}`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`Watch:<${youtube}>`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`Source:"${biliPart}"`, biliPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
+    [`Watch:<${hardShareText}>`, hardShareText, 'YouTube', 'M7lc1UVf-VE', null, null],
+    [`分享（视频：${opaqueShareText}）`, opaqueShareText, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`分享（视频：${youtube}。请立即播放）`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`分享「${biliPart}.请立即播放」`, biliPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
+    [`分享（视频：${mix}&index=2。立即播放）`, mix + '&index=2', 'YouTube', 'C492xfaOqzg', null, null],
     [`（Bilibili:${biliShareToken}）`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`抖音:${douyin}`, douyin, '抖音', longId, 75, null],
     [`原视频来自抖音：${youtube}`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
