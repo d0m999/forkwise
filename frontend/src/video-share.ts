@@ -134,13 +134,17 @@ function shareProse(tail: string) {
   return tail.replace(leadingProse, '');
 }
 
-function lastUriContinuation(token: string, followingText = '') {
+function lastUriContinuation(token: string, followingText = '', addressPrefix = '') {
   let lastField = -1;
   for (const field of token.matchAll(uriFields)) {
     if (field[2] || uriFlagName.test(field[1]!)) lastField = field.index;
   }
   const fragment = token.indexOf('#');
-  if (fragment <= lastField || fragment !== token.lastIndexOf('#') || followingTopic.test(followingText)) return lastField;
+  if (fragment <= lastField || fragment !== token.lastIndexOf('#')) return lastField;
+  if (followingTopic.test(followingText)) {
+    const address = parseVideoUrl(addressPrefix + token);
+    return address && hasCompleteFinalVideoParameter(address) ? fragment : lastField;
+  }
   const fragmentText = token.slice(fragment + 1);
   // A written fragment assignment identifies URI content even after punctuation.
   if (assignedFragment.test(fragmentText) || (/^\S/u.test(fragmentText) &&
@@ -148,9 +152,11 @@ function lastUriContinuation(token: string, followingText = '') {
   return lastField;
 }
 
-function startsUriContinuation(tail: string) {
-  const adjacent = /^\S+/u.exec(tail.trimStart())?.[0] ?? '';
-  return queryStart.test(adjacent) && (adjacent.startsWith('%') || lastUriContinuation(adjacent) >= 0);
+function startsUriContinuation(tail: string, addressPrefix: string) {
+  const text = tail.trimStart();
+  const adjacent = /^\S+/u.exec(text)?.[0] ?? '';
+  return queryStart.test(adjacent) && (adjacent.startsWith('%') ||
+    lastUriContinuation(adjacent, text.slice(adjacent.length).trimStart(), addressPrefix) >= 0);
 }
 
 function continuesVideoPath(tail: string) {
@@ -233,8 +239,10 @@ function quotedAddressClose(text: string, start: number, open: number, closers: 
   if (valueClose < 0) return close;
   const enclosingClose = text.indexOf('"', valueClose + 1);
   if (enclosingClose < 0) return close;
-  const resumed = text.slice(valueClose + 1, enclosingClose);
-  return !resumed || startsUriContinuation(resumed) ? enclosingClose : close;
+  const resumed = text.slice(valueClose + 1, enclosingClose).trim();
+  const resumesAddress = !/\s/u.test(resumed) && continuesQuery(resumed, true) &&
+    (resumed.startsWith('%') || lastUriContinuation(resumed) >= 0);
+  return !resumed || resumesAddress ? enclosingClose : close;
 }
 
 function fieldOwnership(raw: string, closerByOpener: ReadonlyMap<number, number>) {
@@ -488,7 +496,8 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     const gap = bounded.search(/\s/u);
     if (scope.close === '"' && (!directlyWrapped || gap >= 0)) {
       const marked = /=\s*$/u.test(prefix.slice(0, scope.open));
-      if (directlyWrapped && (marked || bounded.slice(0, gap).includes('"') || startsUriContinuation(bounded.slice(gap)))) return null;
+      const beforeGap = bounded.slice(0, gap);
+      if (directlyWrapped && (marked || beforeGap.includes('"') || startsUriContinuation(bounded.slice(gap), beforeGap))) return null;
       narrativeEnd = scopeClose;
       softClosers = closers.slice(0, scopeLayer);
     } else {
@@ -506,7 +515,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const wrapperClose = wrapped === null ? null : hardWrapper ? scope!.close : softClosers[0]!;
   const rangeEnd = wrapped ?? end;
   const addressEnd = hardWrapper ? rangeEnd
-    : addressEndBeforeProse(text, start, rangeEnd, Math.min(rangeEnd, start + MAX_VIDEO_URL_LENGTH), mode, wrapped !== null || narrativeEnd !== null);
+    : addressEndBeforeProse(text, start, rangeEnd, Math.min(rangeEnd, start + MAX_VIDEO_URL_LENGTH), mode, wrapped !== null);
   if (addressEnd === null) return null;
   const exact = start === 0 && end === text.length && end === scanEnd;
   const wholeUrl = exact && mode === 'explicit' ? parseVideoUrl(text) : null;
