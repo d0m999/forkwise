@@ -7,7 +7,7 @@ import { closingIndex, openWrappers, wrappers } from './video-share-delimiters';
 const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
 // Discover a bare host from a prose boundary. The optional label and
 // ellipsis are outside the host and do not establish URI field ownership.
-const bareAddress = /(?:^|(?<=[\s\p{P}\p{S}])(?<![./_@=%+?&#-]))(?<proseLead>(?:[\p{L}\p{N}_-]+=\s*)?(?:\.{2,})?)(?:www\.(?:[a-z\d-]+\.)+[a-z]{2,}\b|(?:[a-z\d-]+\.)+[a-z]{2,}\/)/iu;
+const bareAddress = /(?:^|(?<=\.\.\.)|(?<=[\s\p{P}\p{S}])(?<![./_@=%+?&#-]))(?<proseLead>(?:[\p{L}\p{N}_-]+=\s*)?(?:\.{2,})?)(?:[a-z\d-]+\.)+[a-z]{2,}(?![\w-]|\.[a-z\d-])/iu;
 const possibleAddresses = new RegExp(schemeAddress.source + '|' + bareAddress.source, 'giu');
 const http = /^https?:\/\//i;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
@@ -33,10 +33,10 @@ function continuesAddress(suffix: string) {
   return continuation.test(tail) || laterField.test(tail);
 }
 
-function hasIndependentAddress(raw: string, literal: boolean) {
+function hasIndependentAddress(raw: string) {
   const query = raw.indexOf('?');
   const fragment = raw.indexOf('#');
-  for (const next of raw.matchAll(literal ? schemeAddress : possibleAddresses)) {
+  for (const next of raw.matchAll(possibleAddresses)) {
     const index = next.index + (next.groups?.proseLead?.length ?? 0);
     if (index === 0) continue;
     const inFragment = fragment >= 0 && fragment < index;
@@ -156,7 +156,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     : attachedEnd(text, start, tokenEnd, !wholeInput, mode === 'explicit' && wholeInput);
   if (end === null || end - start > MAX_VIDEO_URL_LENGTH) return null;
   const originalUrl = text.slice(start, end);
-  if (!supportedVideo(originalUrl) || hasIndependentAddress(originalUrl, literal)) return null;
+  if (!supportedVideo(originalUrl) || hasIndependentAddress(originalUrl)) return null;
 
   let suffixStart = envelope ? scopeEnd + 1 : end;
   if (envelope) {

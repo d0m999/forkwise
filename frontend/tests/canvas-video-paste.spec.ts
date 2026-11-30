@@ -120,6 +120,7 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
     `视频1=${youtube}／参考2=${article}`,
     `${youtube} ...https://example.org/video`,
     `${youtube} ...www.example.org`,
+    `视频：${youtube}...www.example.org/video?clip=2`,
     `${youtube} …www.example.org/video`,
     `视频：${youtube}\n备份：www.bilibili.com/video/BV1xx411c7mD`,
     `视频：${youtube}\n备份：bilibili.com/video/BV1xx411c7mD`,
@@ -128,6 +129,8 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
     `视频：${youtube}&lang=zh：备用：www.example.org/video`,
     `视频：${bili}（备用：www.example.org/video?clip=2）`,
     `<${youtube}>；备份=www.bilibili.com/video/BV1xx411c7mD`,
+    `来源：<${youtube}（备用：www.example.org/video?clip=2）>`,
+    `视频：${bili}\n参考：example.org`,
     `视频：${youtube}\n参考：en.wikipedia.org/wiki/Video`,
     `<${bili}>；参考公示：${article}`,
     `分享：<${youtube}&q=two words> 供参考`,
@@ -175,6 +178,7 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
     [`资料清单（视频：${bili}，供参考）`, bili, 75, 2],
     [`来源：<${bili}&ref=https://m.www.example.com/page>`, bili + '&ref=https://m.www.example.com/page', 75, 2],
     [`来源：<${youtube}&ref=source=bilibili.com/video/BV1xx411c7mD>`, youtube + '&ref=source=bilibili.com/video/BV1xx411c7mD', 75, null],
+    [`来源：<${youtube}&ref=(备用：www.example.org/video?clip=2)>`, youtube + '&ref=(备用：www.example.org/video?clip=2)', 75, null],
     [`【研究片段-哔哩哔哩】 ${biliShare}，打开哔哩哔哩观看`, biliShare, 75, 2],
   ] as const).entries()) {
     if (index > 0) await open.click();
