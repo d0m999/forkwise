@@ -9,7 +9,8 @@ import { closingIndex, openWrappers, wrappers } from './video-share-delimiters';
 const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
 const bareLinks = new LinkifyIt({ fuzzyLink: true, fuzzyEmail: false }).tlds(tlds);
 const possibleLinkSeparators = /\.{3,}|[／｜,;]|=/gu;
-const labelledListItem = /[,;]([\p{L}\p{N}_-]+)=/gu;
+const labelledListItem = /[,;][\p{L}\p{N}_-]+=/gu;
+const numberedLabel = /(?:^|[^\p{L}\p{N}_-])([\p{L}_-]+)(\d+)=\s*$/u;
 const relativeAddressAfterLabel = /(?:(?<==)|(?<=:)(?<![a-z\d+.-]:))\/\//giu;
 const sameLineProse = /^[\t\p{Zs}]+\S/u;
 const http = /^https?:\/\//i;
@@ -52,20 +53,30 @@ function* bareLinkPositions(text: string, offset: number) {
   }
 }
 
-function embeddedAddressEnd(raw: string, start: number) {
+function numberedAssignment(text: string) {
+  const marker = numberedLabel.exec(text);
+  return marker ? { name: marker[1]!.toLowerCase(), number: marker[2]!.replace(/^0+(?=\d)/u, '') } : null;
+}
+
+function embeddedAddressEnd(raw: string, start: number, firstItem: ReturnType<typeof numberedAssignment>) {
   const match = bareLinks.matchAtStart(raw.slice(start));
   if (!match) return start;
-  // An explicit prose label with another address can end a nested URL even
-  // when the link detector includes that text in the URL's path or query.
-  for (const item of match.raw.matchAll(labelledListItem)) {
-    if (!/[^\x00-\x7f]/u.test(item[1]!)) continue;
-    const value = raw.slice(start + item.index + item[0].length);
-    if (bareLinks.match(value)?.[0]?.index === 0) return start + item.index;
+  // A matching numbered item can end the nested URL. An ordinary assignment
+  // inside the nested path may contain letters from any language.
+  if (firstItem) {
+    for (const item of match.raw.matchAll(labelledListItem)) {
+      const nextItem = numberedAssignment(item[0]);
+      if (nextItem?.name !== firstItem.name || nextItem.number === firstItem.number) continue;
+      const value = raw.slice(start + item.index + item[0].length);
+      if (bareLinks.match(value)?.[0]?.index === 0) return start + item.index;
+    }
   }
   return start + match.lastIndex;
 }
 
-function* independentAddressPositions(text: string, insideAddress = false) {
+function* independentAddressPositions(text: string, sourcePrefix?: string) {
+  const insideAddress = sourcePrefix !== undefined;
+  const firstItem = insideAddress ? numberedAssignment(sourcePrefix) : null;
   const nestedAddresses: { start: number; end: number }[] = [];
   const inNestedAddress = (index: number) =>
     nestedAddresses.some(range => index > range.start && index < range.end);
@@ -82,7 +93,7 @@ function* independentAddressPositions(text: string, insideAddress = false) {
       continue;
     }
     if (http.test(scheme[0])) {
-      nestedAddresses.push({ start: scheme.index, end: embeddedAddressEnd(text, scheme.index) });
+      nestedAddresses.push({ start: scheme.index, end: embeddedAddressEnd(text, scheme.index, firstItem) });
     }
   }
 
@@ -234,7 +245,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     : attachedEnd(text, start, tokenEnd, !wholeInput, mode === 'explicit' && wholeInput);
   if (end === null || end - start > MAX_VIDEO_URL_LENGTH) return null;
   const originalUrl = text.slice(start, end);
-  if (!supportedVideo(originalUrl) || !independentAddressPositions(originalUrl, true).next().done) return null;
+  if (!supportedVideo(originalUrl) || !independentAddressPositions(originalUrl, prefix).next().done) return null;
 
   let suffixStart = envelope ? scopeEnd + 1 : end;
   if (envelope) {
