@@ -126,13 +126,12 @@ function hasFinalQueryToken({ hash, searchParams }: URL, name: string, format: R
   return field?.[0] === name && searchParams.getAll(name).length === 1 && format.test(field[1]);
 }
 
-export function hasFinalVideoShareToken(url: URL, format: 'recognized' | 'observed' | 'recognizedWithPrompt' = 'recognized'): boolean {
+export function hasFinalVideoShareToken(url: URL, format: 'observed' | 'recognizedWithPrompt'): boolean {
   const withPrompt = format === 'recognizedWithPrompt';
   if (youtubeHosts.includes(url.hostname)) {
-    if (hasFinalQueryToken(url, 'si', format === 'observed' ? /^[\w-]{16}$/u : /^[\w-]+$/u) ||
+    if (hasFinalQueryToken(url, 'si', withPrompt ? /^[\w-]+$/u : /^[\w-]{16}$/u) ||
         hasFinalQueryToken(url, 'list', youtubePlaylistId) ||
-        (format !== 'observed' && hasFinalQueryToken(url, 'feature', /^shared$/u)) ||
-        (withPrompt && hasFinalQueryToken(url, 'feature', /^youtu\.be$/u))) return true;
+        (withPrompt && hasFinalQueryToken(url, 'feature', /^(?:shared|youtu\.be)$/u))) return true;
     const lists = url.searchParams.getAll('list');
     return lists.length === 1 && youtubePlaylistId.test(lists[0]!) && hasFinalQueryToken(url, 'index', /^[1-9]\d*$/u);
   }
@@ -141,7 +140,7 @@ export function hasFinalVideoShareToken(url: URL, format: 'recognized' | 'observ
       hasFinalQueryToken(url, 'share_source', /^copy_web$/u) ||
       (withPrompt && hasFinalQueryToken(url, 'is_story_h5', /^false$/u));
   }
-  return withPrompt && douyinHosts.includes(url.hostname) && hasFinalQueryToken(url, 'from_aid', /^6383$/u);
+  return false;
 }
 
 export function videoLinkSite({ hostname }: URL) {

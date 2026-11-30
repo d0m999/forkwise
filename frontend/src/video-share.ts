@@ -5,9 +5,9 @@ import {
 import { closingIndex, openWrappers, wrappers } from './video-share-delimiters';
 
 const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
-// A host with a path, or a www host, is a second address only in surrounding
-// text. Find it from a prose delimiter, including an optional ellipsis.
-const bareAddress = /(?:^|[\s<>"'“”‘’「」『』《》()（）\[\]【】,;:!?，。；：！？、])(?:\.{2,})?(?:www\.(?:[a-z\d-]+\.)+[a-z]{2,}\b|(?:[a-z\d-]+\.)+[a-z]{2,}\/)/iu;
+// Bare hosts count only from a boundary in surrounding text. Keep URI
+// component punctuation out of that boundary, including dots within a host.
+const bareAddress = /(?:^|(?<=[\s\p{P}\p{S}])(?<![./_@=%+?&#-]))(?:[\p{L}\p{N}_-]+=\s*)?(?:\.{2,})?(?:www\.(?:[a-z\d-]+\.)+[a-z]{2,}\b|(?:[a-z\d-]+\.)+[a-z]{2,}\/)/iu;
 const http = /^https?:\/\//i;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
 const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：]?)?$/u;
@@ -16,7 +16,7 @@ const scopeLabel = /^\s*[\p{L}\p{N} _-]{1,30}[:：]\s*$/u;
 const continuation = /^(?:[。！？；，、：,;!]\s*)*(?:[?&#=/%\\]|\.[\p{Script=Latin}\d]|[-_+][\p{L}\p{N}])/u;
 const laterField = /^(?:[^\s<>"']*|[^\r\n。！？；]*\s)[?&#][\p{L}\p{N}_.%~\[\]:-]+=/u;
 const sentenceMarks = /[。！？；，、：,.!?;:]+/gu;
-const columnDividers = /[／｜]/gu;
+const inlineDividers = /[／｜。；，、！？,;]+|\.{2,}|…+/gu;
 const noteOpeners = /[（【]/gu;
 const playPrompt = /^(?:请|立即|现在|然后|再|先|快来|推荐|继续|直接|[👉▶️]|\s)*(?:点击|点此|打开|查看|观看|播放|收藏)(?=$|[\s。！？；，、,.!?;（））]|此处|这里|链接|这条|视频|原视频|播放|观看|详情|YouTube|Bilibili|哔哩哔哩|App)/iu;
 const copyPrompt = /^复制(?:\s*(?:这条|此|该)?(?:视频)?链接)?\s*(?:，|,|；|;|后|然后|再|\s)*打开\s*(YouTube|Bilibili|哔哩哔哩)(?=$|[\s。！？；，、,.!?;）)]|观看|播放|搜索)/iu;
@@ -71,10 +71,10 @@ function hasIndependentAddress(raw: string) {
 
 function attachedEnd(text: string, start: number, end: number, hasContext: boolean, explicitLiteral: boolean) {
   const token = text.slice(start, end);
-  const columns = Array.from(token.matchAll(columnDividers));
-  for (const [index, divider] of columns.entries()) {
-    const column = token.slice(divider.index + 1, columns[index + 1]?.index);
-    if (bareAddress.test(column) && openWrappers(token.slice(0, divider.index)).length === 0) return null;
+  const dividers = Array.from(token.matchAll(inlineDividers));
+  for (const [index, divider] of dividers.entries()) {
+    const following = token.slice(divider.index + divider[0].length, dividers[index + 1]?.index);
+    if (bareAddress.test(following) && openWrappers(token.slice(0, divider.index)).length === 0) return null;
   }
   const intactUrl = supportedVideo(token);
   if (intactUrl && hasCompleteFinalVideoParameter(intactUrl)) return end;
@@ -90,7 +90,7 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
     const copied = copyPrompt.exec(after);
     const prompted = !!copied || playPrompt.test(after);
     const sentenceEnd = afterMark === end && (hasContext || /^[。！？]+$/u.test(mark[0]));
-    const nextClause = !mark[0].startsWith('?') && /^[\p{L}\p{N}]/u.test(attached);
+    const nextClause = !mark[0].startsWith('?') && attached.length > 0;
     if (!prompted && !sentenceEnd && !nextClause) continue;
     // Keep a continuous encoded or parameterized token intact.
     if (/%|[?&#=]/u.test(attached) || continuesAddress(after)) continue;
