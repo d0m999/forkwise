@@ -135,6 +135,28 @@ describe('单网址视频分享', () => {
     }
   });
 
+  it.each([
+    youtubeTracked,
+    'https://youtu.be/M7lc1UVf-VE?t=75&feature=shared',
+    'https://youtu.be/M7lc1UVf-VE',
+  ])('全角分栏识别带标签与直接出现的第二网址 %s', first => {
+    for (const second of [biliTracked, `备用链接【${biliTracked}】`, `参考：${biliTracked}`, `【${biliTracked}】`]) {
+      for (const text of [`视频：${first}｜${second}`, `两条视频（${first}｜${second}）`]) {
+        expect(extractVideoShare(text), text).toBeNull();
+        expect(extractVideoShare(text, 'explicit'), text).toBeNull();
+      }
+    }
+    const opaque = first.includes('?') ? first + '&q=词｜备注' : first + '?q=词｜备注';
+    expect(extractVideoShare(`视频：${opaque}`)?.originalUrl).toBe(opaque);
+  });
+
+  it.each(['(', '['])('主视频和备用链接的外部标签可分清 %s 包装的第二地址', open => {
+    const close = open === '(' ? ')' : ']';
+    const text = `分享（主视频：https://youtu.be/M7lc1UVf-VE?t=75&feature=shared${open}备用视频：${other}${close}）`;
+    expect(extractVideoShare(text)).toBeNull();
+    expect(extractVideoShare(text, 'explicit')).toBeNull();
+  });
+
   it('裸字符串含附着协议且边界不明确时只支持显式地址输入', () => {
     const ambiguous = youtube + '备用' + other;
     expect(extractVideoShare(ambiguous)).toBeNull();
@@ -445,6 +467,7 @@ describe('单网址视频分享', () => {
       `${primary}&return=(archive;备用链接=${link})`,
       `${primary}&return=(archive;备用链接=${link})&lang=zh`,
       `${primary}&return=archive[uri=${link}]`,
+      `${primary}&return=archive[uri=${link}];lang=zh`,
       `https://youtu.be/M7lc1UVf-VE?return=预览：${link}&t=75`,
       `${primary}&q=one;presentation=(${link})`,
     ];
@@ -496,7 +519,7 @@ describe('单网址视频分享', () => {
   it('括号后的真实参数与完整路径保留原样', () => {
     const primary = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）';
     for (const mode of ['clipboard', 'explicit'] as const) {
-      for (const separator of [',', ';', '，', '；', '。', '！', '!', '；lang=zh', '；language[cc]=zh', ';language[cc:locale]=zh']) {
+      for (const separator of [',', ';', '，', '；', '。', '！', '!', '；lang=zh', '；language[cc]=zh', ';language[cc:locale]=zh', '语言=zh']) {
         const raw = `${primary}${separator}&t=90`;
         for (const text of [`视频：${raw}`, `分享（视频：${raw}）`]) {
           expect(extractVideoShare(text, mode)?.originalUrl, text).toBe(raw);
@@ -504,7 +527,7 @@ describe('单网址视频分享', () => {
         }
       }
       for (const suffix of ['(trailer).mp4', '(trailer)clip', '(trailer)', '(trailer)épisode.mp4', '（预告）正片.mp4',
-        '(trailer)e\u0301pisode.mp4', '（预告）full+audio.mp4', '（预告）/正片']) {
+        '(trailer)e\u0301pisode.mp4', '（预告）full+audio.mp4', '（预告）/正片', '（预告）正片/2', '（预告）full+audio/2']) {
         const path = 'https://youtu.be/M7lc1UVf-VE' + suffix;
         for (const text of [`视频：${path}`, `视频：${path} 点击查看`, `分享（视频：${path}）查看`]) {
           const address = extractVideoShare(text, mode);
@@ -526,6 +549,26 @@ describe('单网址视频分享', () => {
       }
       const opaque = raw + '【字幕预览】';
       expect(extractVideoShare(`视频：${opaque}`, mode)?.originalUrl).toBe(opaque);
+    }
+  });
+
+  it('括注的外部百分号和实际 URI 百分号转义分开判断', () => {
+    const raw = 'https://youtu.be/M7lc1UVf-VE?t=75';
+    const escaped = raw + '（字幕）%21&t=90';
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      for (const text of [`视频：${raw}（字幕）！100%推荐观看`, `分享（视频：${raw}（字幕）！100%推荐观看）`]) {
+        expect(extractVideoShare(text, mode)?.originalUrl).toBe(raw);
+      }
+      expect(extractVideoShare(`视频：${escaped}`, mode)?.originalUrl).toBe(escaped);
+    }
+  });
+
+  it('括注内空白后还有 URI 参数时，拒绝存入半个地址', () => {
+    const raw = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku【中文字幕 含片段】&t=90';
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      for (const text of [`视频：${raw}`, `分享（视频：${raw}）`, `分享 <${raw}>`]) {
+        expect(extractVideoShare(text, mode), text).toBeNull();
+      }
     }
   });
 

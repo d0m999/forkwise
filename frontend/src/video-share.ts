@@ -13,11 +13,12 @@ const opaqueScheme = /mailto:(?=[^\s<>@"\[\]:,;]+@[^\s<>"\[\],;]+|\?[^\s?&#=<>":
 const separateOpaqueAddress = new RegExp(schemeBoundary + '(?:' + opaqueScheme.source + ')', 'iu');
 const startsOpaqueAddress = new RegExp('^(?:' + opaqueScheme.source + ')', 'iu');
 const candidateAddresses = new RegExp(schemeBoundary + '(?:' + hierarchicalScheme.source + '|' + opaqueScheme.source + ')', 'giu');
-const listMark = /[，。！？；、]/u;
+const listMark = /[，。！？；、｜]/u;
 const sentenceMark = /[,:;.!?，。！？；、：]/u;
-const queryTail = /^(?:[?&#=%]|[\p{P}\p{S}][^\s?&#=<>"()（）]*(?=[?&#=%])|[\w./-][\w./~!$'+,;:()\[\]-]*(?=[?&#=]))/u;
+const queryStart = /^(?:[?&#=]|%[\da-f]{2})/iu;
+const queryContinuation = /^(?:[\p{P}\p{S}][^\s?&#=<>"()（）]*(?=[?&#=]|%[\da-f]{2})|[\p{L}\p{N}][^\s?&#=<>"()（）]*=|[\w./-][\w./~!$'+,;:()\[\]-]*(?=[?&#=]))/iu;
 const listSeparator = /[/,;!?.，；、。！？：｜]/u;
-const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？；、]|\/(?=[\p{L}\p{N}]))[\p{L}\p{M}\p{N} ._:-：]*[(（[［【<「『“‘"']+[\p{L}\p{M}\p{N} ._:-：]*$/u;
+const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？；、｜]|\/(?=[\p{L}\p{N}]))[\p{L}\p{M}\p{N} ._:-：]*[(（[［【<「『“‘"']+[\p{L}\p{M}\p{N} ._:-：]*$/u;
 const sharePrompt = /^(?:(?:然后|再|先|请|快来|接着)[:：]?)?(?:点击|点此|打开|查看|观看|播放|收藏)/u;
 const promptMark = new RegExp(sentenceMark.source + '(?=' + sharePrompt.source.slice(1) + ')', 'u');
 const firstAddressLabel = /(?:^|[\s(（[［【])(?:(主)(?:视频|链接|地址)|(main|primary)(?:\s+(?:video|link|address))?|视频|链接|地址|video|link|address)\s*[:：]\s*$/iu;
@@ -64,16 +65,20 @@ function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: 
 
 function continuesVideoPath(tail: string) {
   const token = /^[^\s?&#<>"()（）\]］】」』》〉”’]+/u.exec(tail)?.[0] ?? '';
-  return /^\/[^/]/u.test(token) || /\.[\p{L}\p{M}\p{N}]+(?=$|[\p{P}\p{S}])/u.test(token) ||
+  return /\/[^/]/u.test(token) || /\.[\p{L}\p{M}\p{N}]+(?=$|[\p{P}\p{S}])/u.test(token) ||
     (/^[\w./~%-]+(?=$|[\s)）\]］】>」』》〉”’])/u.test(tail) && !/^[.!?]+(?=$|[\s)）\]])/u.test(tail));
+}
+
+function continuesQuery(tail: string) {
+  return queryStart.test(tail) || queryContinuation.test(tail);
 }
 
 // A raw closer can precede more of the URI, including an enclosed value with its own URL.
 function continuesWrappedAddress(tail: string, close: string, paired: boolean, address: string) {
-  if (tail.startsWith(close) || /^[?&#=%]/u.test(tail)) return true;
+  if (tail.startsWith(close) || queryStart.test(tail)) return true;
   const next = tail.search(protocol);
   if (next < 0) {
-    if (queryTail.test(tail) || (paired && !/[?#]/u.test(address) && continuesVideoPath(tail))) return true;
+    if (continuesQuery(tail) || (paired && !/[?#]/u.test(address) && continuesVideoPath(tail))) return true;
     if (!/^\p{Script=Han}[^?&#=]*&[^=]+=/u.test(tail)) return false;
     const full = parseVideoUrl(address + close + tail.slice(0, tail.lastIndexOf(close)));
     return !!full && hasCompleteFinalVideoParameter(full);
@@ -81,7 +86,7 @@ function continuesWrappedAddress(tail: string, close: string, paired: boolean, a
   if (next === 0 && (address.includes('#') || (close === "'" && address.endsWith('=')))) return true;
   const bridge = tail.slice(0, next);
   const rightClose = wrappers.get(bridge.at(-1) ?? '');
-  if (!rightClose) return queryTail.test(tail);
+  if (!rightClose) return continuesQuery(tail);
   const openers = bridge.replace(/^\/(?:[\w.-]+\/)*/, '');
   if (!paired && !Array.from(openers).every(character => wrappers.has(character))) return false;
   if (!paired && bridge === '/' + bridge.at(-1)) {
@@ -93,7 +98,7 @@ function continuesWrappedAddress(tail: string, close: string, paired: boolean, a
   if (address.includes('#') && bridge.startsWith('/') && right.includes('/' + bridge.at(-1))) return true;
   for (let index = right.indexOf(rightClose); index >= 0; index = right.indexOf(rightClose, index + 1)) {
     const after = right.slice(index + 1);
-    if (after.startsWith(close) || queryTail.test(after)) return true;
+    if (after.startsWith(close) || continuesQuery(after)) return true;
   }
   return false;
 }
@@ -181,7 +186,7 @@ function independentAddress(raw: string, wrapperClose: string | null, explicit: 
       const valueStart = owner[index]! - 1;
       const valueClose = closerByOpener.get(valueStart);
       if (valueClose !== undefined && boundary >= valueStart && index < valueClose &&
-          (valueClose === raw.length - 1 || /[&#]/u.test(raw[valueClose + 1]!))) continue;
+          (valueClose === raw.length - 1 || continuesQuery(raw.slice(valueClose + 1)))) continue;
       const pairedLabels = firstLabel && listLabel && alternateAddressLabel.test(raw.slice(boundary + 1, index));
       // Adjacent wrapped addresses can both belong to the same URI field.
       if (asciiListSeparator && listLabel && !listLabel.marker && !pairedLabels && paired.has(boundary - 1) &&
@@ -190,7 +195,7 @@ function independentAddress(raw: string, wrapperClose: string | null, explicit: 
       const ownWrapper = listLabel?.wrapper && !/[(']/u.test(listLabel.wrapper);
       const labeledOrWrappedItem = listLabel && (hardWrapper
         ? listMark.test(boundaryMark) && listLabel.marker === ':' && listLabel.wrapper
-        : listMark.test(boundaryMark) || boundaryMark === '｜' || (asciiListSeparator && (pairedLabels || ownWrapper) && !literal));
+        : listMark.test(boundaryMark) || (asciiListSeparator && (pairedLabels || ownWrapper) && !literal));
       // The comma before a data URI payload always belongs to the field.
       // A raw slash cannot be part of a mailto header value (RFC 6068).
       const opaqueListItem = inOpaqueValue && !hardWrapper && !literal && boundary > dataSeparator &&
@@ -207,7 +212,8 @@ function independentAddress(raw: string, wrapperClose: string | null, explicit: 
       const enclosedLabel = labelClose !== undefined && index < labelClose;
       // A wrapper can be part of a literal field value, including after an unwrapped prefix.
       if (enclosedLabel && !complete && wrappedValue[index] && owner[index] === owner[boundary] &&
-          /[(['"]/u.test(boundaryMark) && (labelClose === raw.length - 1 || /[&#]/u.test(raw[labelClose + 1]!))) continue;
+          !(firstLabel === 'primary' && pairedLabels) && /[(['"]/u.test(boundaryMark) &&
+          (labelClose === raw.length - 1 || continuesQuery(raw.slice(labelClose + 1)))) continue;
       if (enclosedLabel && !hardWrapper && (!literal || complete)) return true;
       const afterKnownField = complete && !literal && !hardWrapper && listLabel &&
         ((listLabel.marker && (asciiListSeparator || boundaryMark === '：' || enclosedLabel)) ||
@@ -300,7 +306,11 @@ function attachedShareNote(text: string, start: number, addressEnd: number) {
     let after = noteClose + 1;
     while (openingFor.has(raw[after] ?? '')) after++;
     const tail = raw.slice(after);
-    if (queryTail.test(tail)) continue;
+    if (continuesQuery(tail)) {
+      // A URI continuation beyond whitespace inside the note cannot be retained as one URL.
+      if (addressEnd <= start + noteClose && /\s/u.test(note)) return null;
+      continue;
+    }
     const prose = tail.replace(/^[\s\p{P}\p{S}\p{N}]+/u, '');
     if (!complete && (addressEnd > start + noteClose || !/\s/u.test(note))) continue;
     if (after === noteClose + 1 && tail) {
@@ -309,7 +319,7 @@ function attachedShareNote(text: string, start: number, addressEnd: number) {
     }
     return { end: start + open, url };
   }
-  return null;
+  return undefined;
 }
 
 export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' = 'clipboard') {
@@ -334,7 +344,9 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const wholeUrl = exact && mode === 'explicit' ? parseVideoUrl(text) : null;
   const wrapperClose = wrapped === null ? null : closers[0]!;
   if (addressEnd - start > MAX_VIDEO_URL_LENGTH) return null;
-  const note = wholeUrl || wrapperClose === '>' ? null : attachedShareNote(text, start, addressEnd);
+  if (wrapperClose === '>' && text.slice(addressEnd, text.indexOf('>', addressEnd)).trim()) return null;
+  const note = wholeUrl || wrapperClose === '>' ? undefined : attachedShareNote(text, start, addressEnd);
+  if (note === null) return null;
   const chosenEnd = wholeUrl ? end : note?.end ?? addressEnd;
   const suffix = text.slice(chosenEnd);
   if (addressScheme.test(suffix) || separateOpaqueAddress.test(suffix)) return null;
