@@ -24,13 +24,13 @@ const relativeAddressAfterLabel = /(?:(?<=[=＝：])|(?<=:)(?<![a-z\d+.-]:))\/\/
 const sameLineProse = /^[\t\p{Zs}]+\S/u;
 const http = /https?:\/\//i;
 const uriSchemePrefix = /^[A-Za-z][A-Za-z\d+.-]*:/u;
-const bareNetworkAddress = /(?<!\S)\/\/[^\s<>"']+/gu;
+const bareNetworkAddress = /\/\/[^\s<>"']+/gu;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
 const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：=]?)?$/u;
 const nestedFieldAssignment = new RegExp(shareSeparator.source + /((?:[\p{L}\p{N}_.~\[\]:-]|%[\da-f]{2})+)=/u.source, 'giu');
 const fragmentPath = /^(?:[\p{L}\p{N}_.~-]+\/)+$/u;
 const scopeLabel = /^\s*[\p{L}\p{N} _-]{1,30}[:：]\s*$/u;
-const continuation = /^(?:[。！？；，、：,;!]\s*)*(?:[?&#=/%\\]|\.[\p{Script=Latin}\d]|[-_+][\p{L}\p{N}])/u;
+const continuation = /^(?:[。！？；，、：,;!]\s*)*(?:(?!\/\/(?:\s|$))[?&#=/%\\]|\.[\p{Script=Latin}\d]|[-_+][\p{L}\p{N}])/u;
 const laterField = /^(?:[^\s<>"']*|[^\r\n。！？；]*\s)[?&#][\p{L}\p{N}_.%~\[\]:-]+=/u;
 const sentenceMarks = /[。！？；，、：,.!?;:]+/gu;
 const noteOpeners = /[（【]/gu;
@@ -64,12 +64,22 @@ function* bareLinkPositions(text: string, offset: number, outsideAddress: boolea
   }
   // Check the actual relative prefix where the library's general scan may
   // miss it. A lexical match for the primary URL cannot establish ownership.
+  const labelAddresses = new Set<number>();
   for (const relative of text.matchAll(relativeAddressAfterLabel)) {
+    labelAddresses.add(relative.index);
     if (bareLinks.matchAtStart(text.slice(relative.index))?.schema === '//') yield offset + relative.index;
   }
   if (outsideAddress) {
     for (const relative of text.matchAll(bareNetworkAddress)) {
-      if (isNetworkAddress(relative[0])) yield offset + relative.index;
+      const previous = text[relative.index - 1];
+      if (!previous || /\s/u.test(previous) || labelAddresses.has(relative.index)) {
+        if (isNetworkAddress(relative[0])) yield offset + relative.index;
+        continue;
+      }
+      const close = wrappers.get(previous);
+      if (!close) continue;
+      const end = closingIndex(text, relative.index, previous, close);
+      if (end >= 0 && isNetworkAddress(text.slice(relative.index, end))) yield offset + relative.index;
     }
   }
 }
@@ -122,14 +132,15 @@ function addressValue(text: string) {
 }
 
 function markdownAddresses(text: string) {
-  const { targets, prose, identifiers } = markdownParts(text);
+  const { targets, prose, identifiers, escapes } = markdownParts(text);
   const destinations = targets.map(target => {
-    const destination = decodeString(text.slice(target.start, target.end));
+    const raw = text.slice(target.start, target.end);
+    const destination = target.email ? 'mailto:' + raw : decodeString(raw);
     const external = uriSchemePrefix.test(destination) || isNetworkAddress(destination);
     const value = external ? { address: addressAtStart(destination) } : null;
     return { ...target, value };
   });
-  return { destinations, prose, identifiers };
+  return { destinations, prose, identifiers, escapes };
 }
 
 function maskAddressRanges(text: string, ranges: readonly { start: number; end: number }[]) {
@@ -423,7 +434,7 @@ function attachedEnd(text: string, scan: string, start: number, end: number, has
 export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' = 'clipboard') {
   const text = input.trim();
   if (!http.test(text)) return null;
-  const { destinations, prose, identifiers } = markdownAddresses(text);
+  const { destinations, prose, identifiers, escapes } = markdownAddresses(text);
   const scan = maskAddressRanges(text, [...identifiers, ...destinations.filter(target => !target.value)]);
   const bareScan = maskAddressRanges(scan, prose);
   const first = scan.matchAll(schemeAddress).next().value;
@@ -434,20 +445,26 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const markdown = destinations.find(target => target.start === start);
   const resource = markdown?.resource;
   const visible = resource ? undefined : prose.filter(range => range.start <= start && start < range.end).at(-1);
-  const candidateScan = visible
-    ? bareScan.slice(0, visible.start) + scan.slice(visible.start, visible.end) + bareScan.slice(visible.end)
-    : bareScan;
-  const scopes = openWrappers(candidateScan.slice(0, resource?.labelStart ?? start));
+  const visibleText = visible ? maskAddressRanges(scan, escapes).slice(0, visible.end) : text;
+  const scopes = openWrappers(bareScan.slice(0, resource?.labelStart ?? start));
+  if (visible) {
+    for (const scope of openWrappers(visibleText.slice(visible.start, start))) {
+      if (closingIndex(visibleText, start, scope.open, scope.close) >= 0) {
+        scopes.push({ ...scope, index: visible.start + scope.index });
+      }
+    }
+  }
   if (resource) scopes.push({ index: resource.open, open: '(', close: ')' });
   const envelope = scopes.at(-1);
   const literal = !!markdown || (!!envelope && !prefix.slice(envelope.index + 1).trim());
-  const scopeText = visible && envelope && envelope.index >= visible.start ? scan.slice(0, visible.end) : text;
+  const scopeText = visible && envelope && envelope.index >= visible.start ? visibleText : text;
   const scopeEnd = resource?.close ?? (envelope ? closingIndex(scopeText, start, envelope.open, envelope.close) : text.length);
   if (scopeEnd < 0) return null;
 
   const whitespace = text.slice(start, scopeEnd).search(/\s/u);
   const tokenEnd = whitespace < 0 ? scopeEnd : start + whitespace;
   const wholeInput = start === 0 && tokenEnd === text.length;
+  const candidateScan = visible ? bareScan.slice(0, start) + scan.slice(start, tokenEnd) + bareScan.slice(tokenEnd) : bareScan;
   const end = markdown?.end ?? (literal ? scopeEnd
     : attachedEnd(text, candidateScan, start, tokenEnd, !wholeInput, mode === 'explicit' && wholeInput));
   if (end === null || end - start > MAX_VIDEO_URL_LENGTH) return null;
@@ -480,13 +497,14 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     for (let layer = scopes.length - 2; layer >= 0; layer--) {
       const outer = scopes[layer]!;
       const gap = prefix.slice(outer.index + 1, scopes[layer + 1]!.index);
-      const remaining = text.slice(suffixStart).trimStart();
       const inVisibleText = visible && outer.index >= visible.start;
+      const scopeSource = inVisibleText ? visibleText : text;
+      const remaining = scopeSource.slice(suffixStart).trimStart();
       if (!remaining.startsWith(outer.close)) {
         if (inVisibleText || !gap.trim() || scopeLabel.test(gap)) return null;
         break;
       }
-      suffixStart = text.length - remaining.length + outer.close.length;
+      suffixStart = scopeSource.length - remaining.length + outer.close.length;
       if (inVisibleText && suffixStart > visible.end) return null;
     }
   }
@@ -494,8 +512,8 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (envelope && (/^[\p{Script=Latin}\d"'”’)>\]]/u.test(suffix) ||
       (envelope.open === '"' && originalUrl.endsWith('=') && /^\s+[^。！？；，、,.!?;]*"/u.test(suffix)))) return null;
 
-  const afterToken = candidateScan.slice(tokenEnd, scopeEnd);
-  if ((!markdown && continuesAddress(afterToken)) || (envelope && continuesAddress(candidateScan.slice(suffixStart)))) return null;
+  const afterToken = bareScan.slice(tokenEnd, scopeEnd);
+  if ((!markdown && continuesAddress(afterToken)) || (envelope && continuesAddress(bareScan.slice(suffixStart)))) return null;
   if (!literal && end === tokenEnd && field.test(afterToken.trimStart())) return null;
   const trailingText = scan.slice(end);
   if (!independentAddressPositions(trailingText, undefined, bareScan.slice(end)).next().done) return null;

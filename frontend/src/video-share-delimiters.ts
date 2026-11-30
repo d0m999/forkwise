@@ -1,5 +1,7 @@
 import { parse, postprocess, preprocess } from 'micromark';
 
+const possibleAutolink = /<(?:[A-Za-z][A-Za-z\d+.-]{1,31}:[^\u0000-\u0020<>]*|[^\s<>@]+@[^\s<>@]+)>/u;
+
 export const wrappers = new Map([
   ['(', ')'], ['[', ']'], ['（', '）'], ['［', '］'], ['【', '】'], ['<', '>'], ['「', '」'],
   ['『', '』'], ['《', '》'], ['〈', '〉'], ['“', '”'], ['‘', '’'], ['"', '"'], ["'", "'"],
@@ -38,11 +40,12 @@ export function closingIndex(text: string, start: number, open: string, close: s
 }
 
 export function markdownParts(text: string) {
-  const targets: { valueStart: number; start: number; end: number;
+  const targets: { valueStart: number; start: number; end: number; email?: true;
     resource?: { labelStart: number; open: number; close: number } }[] = [];
   const prose: { start: number; end: number }[] = [];
   const identifiers: { start: number; end: number }[] = [];
-  if (!text.includes('](') && !text.includes(']:') && !text.includes('<')) return { targets, prose, identifiers };
+  const escapes: { start: number; end: number }[] = [];
+  if (!text.includes('](') && !text.includes(']:') && !possibleAutolink.test(text)) return { targets, prose, identifiers, escapes };
 
   const containers: { labelStart: number; valueStart: number; resource?: { open: number; close: number } }[] = [];
   const emphasis: { start: number; contentStart?: number }[] = [];
@@ -58,6 +61,10 @@ export function markdownParts(text: string) {
       if (token.type === 'link' || token.type === 'image') containers.pop();
       continue;
     }
+    if (token.type === 'autolinkEmail') {
+      targets.push({ valueStart: token.start.offset, start: token.start.offset, end: token.end.offset, email: true });
+      continue;
+    }
     if (token.type === 'definitionDestinationString' || token.type === 'autolinkProtocol') {
       targets.push({ valueStart: token.start.offset, start: token.start.offset, end: token.end.offset });
       continue;
@@ -68,6 +75,10 @@ export function markdownParts(text: string) {
     }
     if (token.type === 'referenceString' || token.type === 'definitionLabelString') {
       identifiers.push({ start: token.start.offset, end: token.end.offset });
+      continue;
+    }
+    if (token.type === 'characterEscape') {
+      escapes.push({ start: token.start.offset, end: token.end.offset });
       continue;
     }
     if (token.type === 'emphasisText' || token.type === 'strongText') {
@@ -94,5 +105,5 @@ export function markdownParts(text: string) {
         resource: { labelStart: container.labelStart, ...container.resource } });
     }
   }
-  return { targets, prose, identifiers };
+  return { targets, prose, identifiers, escapes };
 }
