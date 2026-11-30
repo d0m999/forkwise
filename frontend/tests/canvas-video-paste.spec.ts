@@ -128,6 +128,8 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
     `视频1=${youtube}&ref=https://example.org/a,b?redirect=//www.other.org/path;视频2=www.bilibili.com/video/BV1xx411c7mD?p=2`,
     `Video1=${bili}&ref=https://example.org/a,b?redirect=//www.other.org/path;Video2=www.bilibili.com/video/BV1xx411c7mD?p=2`,
     `视频１：${youtube}&ref=https://example.org/clip;参考２=www.bilibili.com/video/BV1xx411c7mD?p=2`,
+    `Main: ${youtube}&ref=https://example.org/clip;Backup=${bili}`,
+    `视频１：<${bili}&ref=https://example.org/clip;参考２=${youtube}>`,
     `视频：${bili}&ref=(https://example.org/a),www.bilibili.com/video/BV1xx411c7mD?p=2`,
     `<${youtube},www.example.org>`,
     `${youtube} (ref=//www.example.org/notes)`,
