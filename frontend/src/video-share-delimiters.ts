@@ -38,24 +38,45 @@ export function closingIndex(text: string, start: number, open: string, close: s
 }
 
 export function markdownTargets(text: string) {
-  const targets: { labelStart: number; open: number; start: number; end: number; close: number }[] = [];
+  const targets: { labelStart: number; valueStart: number; open: number; start: number; end: number; close: number }[] = [];
   if (!text.includes('](')) return targets;
 
-  const containers: { labelStart: number; resource?: { open: number; close: number } }[] = [];
+  const containers: { labelStart: number; valueStart: number; resource?: { open: number; close: number } }[] = [];
+  const emphasis: { start: number; contentStart?: number }[] = [];
   // Use source offsets only. Rendering would normalize the address we need to preserve.
   const events = postprocess(parse().document().write(preprocess()(text, undefined, true)));
   for (const [phase, token] of events) {
+    if (token.type === 'emphasis' || token.type === 'strong') {
+      if (phase === 'enter') emphasis.push({ start: token.start.offset });
+      else emphasis.pop();
+      continue;
+    }
+    if (phase !== 'enter') {
+      if (token.type === 'link' || token.type === 'image') containers.pop();
+      continue;
+    }
+    if (token.type === 'emphasisText' || token.type === 'strongText') {
+      emphasis.at(-1)!.contentStart = token.start.offset;
+      continue;
+    }
     if (token.type === 'link' || token.type === 'image') {
-      if (phase === 'enter') containers.push({ labelStart: token.start.offset });
-      else containers.pop();
+      const labelStart = token.start.offset;
+      let valueStart = labelStart;
+      for (let index = emphasis.length - 1; index >= 0; index--) {
+        const wrapper = emphasis[index]!;
+        if (wrapper.contentStart !== valueStart) break;
+        valueStart = wrapper.start;
+      }
+      containers.push({ labelStart, valueStart });
       continue;
     }
     const container = containers.at(-1);
-    if (!container || phase !== 'enter') continue;
+    if (!container) continue;
     if (token.type === 'resource') {
       container.resource = { open: token.start.offset, close: token.end.offset - 1 };
     } else if (token.type === 'resourceDestinationString' && container.resource) {
-      targets.push({ labelStart: container.labelStart, ...container.resource, start: token.start.offset, end: token.end.offset });
+      targets.push({ labelStart: container.labelStart, valueStart: container.valueStart, ...container.resource,
+        start: token.start.offset, end: token.end.offset });
     }
   }
   return targets;

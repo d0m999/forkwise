@@ -93,10 +93,14 @@ describe.each(modes)('视频分享 %s', mode => {
       youtube + nestedGroup + ';redirect_uri2=https://example.net/callback'],
     [`视频1：${bili}${nestedGroup};镜像2=//cdn.example.net/video`,
       bili + nestedGroup + ';镜像2=//cdn.example.net/video'],
-    ...['Video1: ', 'Video1: <'].map(prefix => {
-      const originalUrl = youtube + '&ref=https://example.org/oauth?client_id=1;source2=https://cdn.example.net/file';
-      return [prefix + originalUrl + (prefix.endsWith('<') ? '>' : ''), originalUrl];
-    }),
+    [`Video1: <${youtube}&ref=https://example.org/oauth?client_id=1;source2=https://cdn.example.net/file>`,
+      youtube + '&ref=https://example.org/oauth?client_id=1;source2=https://cdn.example.net/file'],
+    [`Video1: ${bili}&ref=(https://example.org/a?x=1;Source2=https://www.sec.gov/a)`,
+      bili + '&ref=(https://example.org/a?x=1;Source2=https://www.sec.gov/a)'],
+    [`视频1：<${bili}&ref=https://example.org/a;原文2=**[资料](ftp://example.org/clip)**>`,
+      bili + '&ref=https://example.org/a;原文2=**[资料](ftp://example.org/clip)**'],
+    [`视频1：${youtube}&ref=(https://example.org/a;资料2=![报告](https://www.sec.gov/a))`,
+      youtube + '&ref=(https://example.org/a;资料2=![报告](https://www.sec.gov/a))'],
     [`视频1：<${youtube}${nestedGroup};[原文](ftp://example.org/clip)>`,
       youtube + nestedGroup + ';[原文](ftp://example.org/clip)'],
     [`视频1：<${bili}&ref=ftp://archive.example.org/assets;[原文](https://www.sec.gov/a)>`,
@@ -224,6 +228,13 @@ describe.each(modes)('视频分享 %s', mode => {
       `视频1：${bili}&ref=https://example.org/a?x=1;${label}=https://www.sec.gov/a`,
     ]),
     `Video1: ${bili}&ref=https://example.org/a;Source2=https://www.sec.gov/a`,
+    ...['Source2', 'source2'].map(label =>
+      `Video1: ${youtube}&r=https://example.org/a?x=1;${label}=https://www.sec.gov/a`),
+    `视频1：${youtube}&ref=https://example.org/a;原文2=[资料](https://www.sec.gov/a)`,
+    `视频1：${bili}&ref=https://example.org/a;**[原文](ftp://example.org/clip)**`,
+    `视频1：${bili}&ref=https://example.org/a;***[原文](ftp://example.org/clip)***`,
+    `视频1：${youtube}&ref=https://example.org/a;原文2=**[资料](mailto:ed@example.com)**`,
+    `视频1：${bili}&ref=https://example.org/a;资料2=![报告](https://www.sec.gov/a)`,
     `视频1=${youtube}&ref=https://example.org/clip;原文2=https://www.sec.gov/edgar/search/`,
     `视频1：${bili}&ref=https://example.org/clip;原文2=https://www.sec.gov/edgar/search/`,
     `视频1：<${youtube}&ref=https://example.org/clip;视频1=${bili}>`,
