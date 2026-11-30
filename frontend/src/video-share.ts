@@ -4,7 +4,7 @@ import {
   hasCompleteFinalVideoParameter, hasFinalVideoShareToken, isDirectVideoAddress,
   MAX_VIDEO_URL_LENGTH, parseVideoUrl, videoLinkSite,
 } from '../../backend/src/mapping/video-link';
-import { closingIndex, openWrappers, wrappers } from './video-share-delimiters';
+import { closingIndex, markdownTarget, openWrappers, wrappers } from './video-share-delimiters';
 
 const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
 const uriAddressOrigins = new RegExp(schemeAddress.source + '|=', 'giu');
@@ -14,6 +14,7 @@ const shareListItem = /[,;](?:([\p{L}\p{N}_-]+)[=:：＝])?/gu;
 const trailingItemLabel = /(?:^|[^\p{L}\p{N}_-])([\p{L}\p{N}_-]+)[=:：＝]\s*$/u;
 const numberedColumn = /^([\p{L}_-]+)\d+$/u;
 const ordinalColumn = /^\d+号([\p{L}_-]+)$/u;
+const hanColumn = /^\p{Script=Han}+$/u;
 const videoHeading = /^(?:视频(?:地址|链接)?|主视频|参考视频|备(?:份|用|选)(?:视频|地址|链接)?|video|main|backup)$/u;
 const referenceHeading = /^(?:参考(?:资料|地址|链接)?|(?:配套)?资料|原文|文章|reference|article)$/u;
 const relativeAddressAfterLabel = /(?:(?<=[=＝：])|(?<=:)(?<![a-z\d+.-]:))\/\//giu;
@@ -62,7 +63,7 @@ function addressAtStart(text: string) {
   const match = bareLinks.matchAtStart(text) ?? bareLinks.match(text)?.[0];
   // Fuzzy matches can include assignment text before the actual authority.
   if (match?.schema === '' && /^[^/?#]*=/u.test(match.raw)) return null;
-  return match?.index === 0 && ['', '//', 'http:', 'https:'].includes(match.schema) ? match : null;
+  return match?.index === 0 ? match : null;
 }
 
 type ShareItem = { column: string; numbered: boolean; kind: 'video' | 'reference' | null };
@@ -113,8 +114,9 @@ function nestedAddressEnd(raw: string, start: number, match: Match) {
   return start + end;
 }
 
-function followingShareAddress(raw: string, start: number, end: number, firstItem: ShareItem | null) {
+function followingShareAddress(raw: string, start: number, end: number, firstItem: ShareItem | null, soft: boolean) {
   const nested = raw.slice(start);
+  const componentStart = nested.search(/[?#]/u);
   for (const item of nested.matchAll(shareListItem)) {
     const index = item.index;
     if (start + index > end) break;
@@ -126,8 +128,11 @@ function followingShareAddress(raw: string, start: number, end: number, firstIte
     if (uriOwnership(nested, index - 1)?.end === index - 1) {
       const next = nested.slice(index + 1);
       if (!field.test(next)) {
-        const value = itemAddress(next);
-        if (value) return start + index + 1 + value.offset;
+        const labelEnd = soft && next.startsWith('[') ? closingIndex(next, 1, '[', ']') : -1;
+        const target = labelEnd > 0 ? markdownTarget(next, labelEnd + 1) : null;
+        const offset = target?.start ?? 0;
+        const value = itemAddress(next.slice(offset, target?.end));
+        if (value) return start + index + 1 + offset + value.offset;
       }
     }
     if (!label || !firstItem) continue;
@@ -138,7 +143,11 @@ function followingShareAddress(raw: string, start: number, end: number, firstIte
     const valueStart = index + item[0].length;
     const value = itemAddress(nested.slice(valueStart));
     if (!value) continue;
-    if (!nextItem.kind && !(numberedPair && firstItem.column === nextItem.column)) {
+    // Two prose headings can establish columns before an embedded URI's own query or fragment.
+    const prosePair = soft && (componentStart < 0 || index < componentStart) &&
+      ((hanColumn.test(firstItem.column) && hanColumn.test(nextItem.column)) ||
+        (firstItem.kind === 'video' && nextItem.column === 'source'));
+    if (!nextItem.kind && !(numberedPair && (firstItem.column === nextItem.column || prosePair))) {
       const { address } = value;
       if (!address) continue;
       const explicit = address.schema === '' ? 'https://' + address.raw
@@ -177,7 +186,7 @@ function* independentAddressPositions(text: string, source?: { prefix: string; s
       if (link) {
         const end = Math.min(ownership.end ?? text.length, nestedAddressEnd(text, index, link));
         if (ownership.end === null) {
-          const following = followingShareAddress(text, index, end, firstItem);
+          const following = followingShareAddress(text, index, end, firstItem, source?.soft ?? false);
           if (following !== null) {
             yield following;
             return;
@@ -332,16 +341,22 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const prefix = text.slice(0, start);
   if (!independentAddressPositions(prefix).next().done) return null;
   const scopes = openWrappers(prefix);
-  const envelope = scopes.at(-1);
-  const literal = !!envelope && !prefix.slice(envelope.index + 1).trim();
-  const scopeEnd = envelope ? closingIndex(text, start, envelope.open, envelope.close) : text.length;
+  const lastScope = scopes.length - 1;
+  const linkScope = scopes[lastScope]?.open === '<' ? lastScope - 1 : lastScope;
+  const linkEnvelope = scopes[linkScope];
+  const target = linkEnvelope?.open === '(' ? markdownTarget(text, linkEnvelope.index) : null;
+  const markdown = target?.start === start ? target : null;
+  const envelopeIndex = markdown ? linkScope : lastScope;
+  const envelope = scopes[envelopeIndex];
+  const literal = !!envelope && (!!markdown || !prefix.slice(envelope.index + 1).trim());
+  const scopeEnd = markdown?.close ?? (envelope ? closingIndex(text, start, envelope.open, envelope.close) : text.length);
   if (scopeEnd < 0) return null;
 
   const whitespace = text.slice(start, scopeEnd).search(/\s/u);
   const tokenEnd = whitespace < 0 ? scopeEnd : start + whitespace;
   const wholeInput = start === 0 && tokenEnd === text.length;
-  const end = literal ? scopeEnd
-    : attachedEnd(text, start, tokenEnd, !wholeInput, mode === 'explicit' && wholeInput);
+  const end = markdown?.end ?? (literal ? scopeEnd
+    : attachedEnd(text, start, tokenEnd, !wholeInput, mode === 'explicit' && wholeInput));
   if (end === null || end - start > MAX_VIDEO_URL_LENGTH) return null;
   const originalUrl = text.slice(start, end);
   if (!supportedVideo(originalUrl)) return null;
@@ -355,7 +370,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
 
   let suffixStart = envelope ? scopeEnd + 1 : end;
   if (envelope) {
-    for (let layer = scopes.length - 2; layer >= 0; layer--) {
+    for (let layer = envelopeIndex - 1; layer >= 0; layer--) {
       const outer = scopes[layer]!;
       const gap = prefix.slice(outer.index + 1, scopes[layer + 1]!.index);
       const remaining = text.slice(suffixStart).trimStart();
@@ -371,7 +386,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
       (envelope.open === '"' && originalUrl.endsWith('=') && /^\s+[^。！？；，、,.!?;]*"/u.test(suffix)))) return null;
 
   const afterToken = text.slice(tokenEnd, scopeEnd);
-  if (continuesAddress(afterToken) || (envelope && continuesAddress(suffix))) return null;
+  if ((!markdown && continuesAddress(afterToken)) || (envelope && continuesAddress(suffix))) return null;
   if (!literal && end === tokenEnd && field.test(afterToken.trimStart())) return null;
   const trailingText = text.slice(end);
   if (!independentAddressPositions(trailingText).next().done) return null;

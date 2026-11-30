@@ -35,6 +35,9 @@ describe.each(modes)('视频分享 %s', mode => {
     [`这是周会材料：${youtubeShare}\n请先看这段。`, youtubeShare],
     [`【研究片段-哔哩哔哩】 ${biliShare}`, biliShare],
     [`来源："${youtubeShare}"（供参考）`, youtubeShare],
+    [`[观看视频](${youtube} "周会材料")`, youtube],
+    [`[观看视频](<${bili}> '周会材料')`, bili],
+    [`[观看视频](${bili} (周会材料))`, bili],
     [`打开(YouTube:<${youtube}>)`, youtube],
     [`链接：<${biliShare}&note=first%20part> 请观看`, biliShare + '&note=first%20part'],
     [`请看这段：${youtube}。立即播放`, youtube],
@@ -86,6 +89,19 @@ describe.each(modes)('视频分享 %s', mode => {
       bili + nestedGroup + ';mirror2=//cdn.example.net/video&state=abc'],
     [`Video1: ${youtube}${nestedGroup};redirect_uri2=https://example.net/callback`,
       youtube + nestedGroup + ';redirect_uri2=https://example.net/callback'],
+    [`视频1：${bili}${nestedGroup};镜像2=//cdn.example.net/video`,
+      bili + nestedGroup + ';镜像2=//cdn.example.net/video'],
+    ...['Video1: ', 'Video1: <'].map(prefix => {
+      const originalUrl = youtube + '&ref=https://example.org/oauth?client_id=1;source2=https://cdn.example.net/file';
+      return [prefix + originalUrl + (prefix.endsWith('<') ? '>' : ''), originalUrl];
+    }),
+    [`视频1：<${youtube}${nestedGroup};[原文](ftp://example.org/clip)>`,
+      youtube + nestedGroup + ';[原文](ftp://example.org/clip)'],
+    ...[
+      '&ref=ftp://archive.example.org/assets?next=ftp://example.org/clip',
+      '&ref=ftp://archive.example.org/assets?items=(one;mirror=ftp://example.org/clip)',
+      '&ref=ftp://archive.example.org/export/https://example.org/source',
+    ].map(query => [`视频1：<${bili}${query}>`, bili + query]),
     [`视频：<${youtube}&ref=https://example.org/clip;镜像=//cdn.example.net/video>`,
       youtube + '&ref=https://example.org/clip;镜像=//cdn.example.net/video'],
     [`参见：${youtube}&lang=en-US,zh-CN\n请先看原链接`, youtube + '&lang=en-US,zh-CN'],
@@ -191,6 +207,12 @@ describe.each(modes)('视频分享 %s', mode => {
     `视频1：<${youtube}${nestedGroup};(ftp://example.org/clip)>`,
     `视频1：<${bili}${nestedGroup};参考2=[sftp://example.org/clip]>`,
     `主视频：${youtube}${nestedGroup};备份=(mailto:editor@example.org)`,
+    `视频1：${youtube}${nestedGroup};[原文](ftp://example.org/clip)`,
+    `[观看视频](${bili} "参考 https://www.sec.gov/a")`,
+    `[观看视频](<${youtube}> "参考 https://www.sec.gov/a")`,
+    ...['来源2', '链接2', '附件2', '原文地址2'].map(label =>
+      `视频1：${youtube}&ref=https://example.org/a;${label}=https://www.sec.gov/a`),
+    `Video1: ${bili}&ref=https://example.org/a;Source2=https://www.sec.gov/a`,
     `视频1=${youtube}&ref=https://example.org/clip;原文2=https://www.sec.gov/edgar/search/`,
     `视频1：${bili}&ref=https://example.org/clip;原文2=https://www.sec.gov/edgar/search/`,
     `视频1：<${youtube}&ref=https://example.org/clip;视频1=${bili}>`,
