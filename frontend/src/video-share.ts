@@ -33,39 +33,27 @@ function continuesAddress(suffix: string) {
   return continuation.test(tail) || laterField.test(tail);
 }
 
-function hasIndependentAddress(raw: string) {
+function uriOwnsPosition(raw: string, index: number) {
   const query = raw.indexOf('?');
   const fragment = raw.indexOf('#');
-  for (const next of raw.matchAll(possibleAddresses)) {
-    const index = next.index + (next.groups?.proseLead?.length ?? 0);
-    if (index === 0) continue;
-    const inFragment = fragment >= 0 && fragment < index;
-    const component = inFragment ? fragment : query;
-    if (component < 0 || component >= index) return true;
+  const inFragment = fragment >= 0 && fragment < index;
+  const component = inFragment ? fragment : query;
+  if (component < 0 || component >= index) return false;
 
-    const before = raw.slice(component + 1, index);
-    if (inFragment && fragmentPath.test(before)) continue;
-    // An address can be a query value or be inside a group that starts in that value.
-    // Punctuation alone does not establish ownership of another address.
-    const fields = Array.from(before.matchAll(/(?:^|&)([\p{L}\p{N}_.%~\[\]:-]+=)/gu));
-    let owned = false;
-    for (const assignment of fields.reverse()) {
-      const valueStart = component + 1 + assignment.index + assignment[0].length;
-      const valuePrefix = raw.slice(valueStart, index);
-      if (!valuePrefix || (valuePrefix.endsWith(':') || valuePrefix.endsWith('：')) && fieldLabel.test(valuePrefix)) {
-        owned = true;
-        break;
-      }
-      const open = valuePrefix.search(/[([（【［「『]/u);
-      if (open < 0 || !fieldLabel.test(valuePrefix.slice(0, open))) continue;
-      const opener = raw[valueStart + open]!;
-      const end = closingIndex(raw, valueStart + open + 1, opener, wrappers.get(opener)!);
-      if (end > index) {
-        owned = true;
-        break;
-      }
-    }
-    if (!owned) return true;
+  const before = raw.slice(component + 1, index);
+  if (inFragment && fragmentPath.test(before)) return true;
+  // An assigned value can contain an address or a group. The group establishes
+  // the range of any prose punctuation inside the value.
+  const fields = Array.from(before.matchAll(/(?:^|&)([\p{L}\p{N}_.%~\[\]:-]+=)/gu));
+  for (const assignment of fields.reverse()) {
+    const valueStart = component + 1 + assignment.index + assignment[0].length;
+    const valuePrefix = raw.slice(valueStart, index);
+    if (!valuePrefix || (valuePrefix.endsWith(':') || valuePrefix.endsWith('：')) && fieldLabel.test(valuePrefix)) return true;
+    const open = valuePrefix.search(/[([（【［「『]/u);
+    if (open < 0 || !fieldLabel.test(valuePrefix.slice(0, open))) continue;
+    const opener = raw[valueStart + open]!;
+    const end = closingIndex(raw, valueStart + open + 1, opener, wrappers.get(opener)!);
+    if (end > index) return true;
   }
   return false;
 }
@@ -111,7 +99,9 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
         hasFinalVideoShareToken(url, matchesCopy ? 'recognizedWithPrompt' : 'observed')) {
       return nextClause && !hasContext && !prompted ? null : cut;
     }
-    if (prompted) return null;
+    if (prompted ||
+        (hasContext && nextClause && /[^\x00-\x7f]/u.test(mark[0]) &&
+         !uriOwnsPosition(token.slice(0, MAX_VIDEO_URL_LENGTH), mark.index))) return null;
   }
 
   for (const match of token.matchAll(noteOpeners)) {
@@ -156,7 +146,11 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     : attachedEnd(text, start, tokenEnd, !wholeInput, mode === 'explicit' && wholeInput);
   if (end === null || end - start > MAX_VIDEO_URL_LENGTH) return null;
   const originalUrl = text.slice(start, end);
-  if (!supportedVideo(originalUrl) || hasIndependentAddress(originalUrl)) return null;
+  if (!supportedVideo(originalUrl)) return null;
+  for (const candidate of originalUrl.matchAll(possibleAddresses)) {
+    const index = candidate.index + (candidate.groups?.proseLead?.length ?? 0);
+    if (index > 0 && !uriOwnsPosition(originalUrl, index)) return null;
+  }
 
   let suffixStart = envelope ? scopeEnd + 1 : end;
   if (envelope) {

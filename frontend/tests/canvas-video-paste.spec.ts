@@ -139,6 +139,7 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
     `链接：<${youtube}> &t=90`,
     `视频：${youtube}&q=标题。请立即播放`,
     `参考：${youtube}&q=标题。 请立即播放`,
+    `视频：${youtube}&lang=zh。✅已看`,
     `${youtube}（解说版）`,
     youtube + '。看完标注',
     youtube + '。2分钟后讨论',
@@ -175,6 +176,7 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
   for (const [index, [text, originalUrl, startSeconds, part]] of ([
     [`打开(YouTube:<${youtube}>)`, youtube, 75, null],
     [youtube + '。', youtube, 75, null],
+    [`视频：<${youtube}&lang=zh。✅已看>`, youtube + '&lang=zh。✅已看', 75, null],
     [`资料清单（视频：${bili}，供参考）`, bili, 75, 2],
     [`来源：<${bili}&ref=https://m.www.example.com/page>`, bili + '&ref=https://m.www.example.com/page', 75, 2],
     [`来源：<${youtube}&ref=source=bilibili.com/video/BV1xx411c7mD>`, youtube + '&ref=source=bilibili.com/video/BV1xx411c7mD', 75, null],

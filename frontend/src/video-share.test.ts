@@ -51,6 +51,9 @@ describe.each(modes)('视频分享 %s', mode => {
     [`视频：${bili}&is_story_h5=false。复制链接后打开哔哩哔哩观看。`, bili + '&is_story_h5=false'],
     [`推荐：${biliShare}（中文字幕 含片段），打开观看`, biliShare],
     [`分享（视频：${youtube}。请继续播放）`, youtube],
+    [`视频：<${youtube}&lang=zh。✅已看>`, youtube + '&lang=zh。✅已看'],
+    [`视频：${youtube}&ref=(说明；备份：www.example.org/video)`, youtube + '&ref=(说明；备份：www.example.org/video)'],
+    [`视频：${youtube}&label=chapter.2`, youtube + '&label=chapter.2'],
   ])('从边界清楚的说明保留原地址 %s', (text, originalUrl) => {
     expect(extractVideoShare(text, mode)?.originalUrl).toBe(originalUrl);
   });
@@ -155,6 +158,8 @@ describe.each(modes)('视频分享 %s', mode => {
     'https://www.bilibili.com/video/BV1xx411c7mD/?p=2：第二段留到下周',
     `视频：${youtube}&q=标题。请立即播放`,
     `参考：${youtube}&q=标题。 请立即播放`,
+    `视频：${youtube}&lang=zh。✅已看`,
+    `资料：${bili}&title=片段；下次讨论`,
     `视频1：${youtube}/reference2:${other}`,
     `视频：${youtube}。点击播放?继续%GG`,
     `https://www.douyin.com/video/${longId}?t=75`,
