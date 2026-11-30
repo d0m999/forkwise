@@ -127,7 +127,8 @@ function hasFinalQueryToken({ hash, searchParams }: URL, name: string, format: R
 
 export function hasFinalVideoShareToken(url: URL, format: 'recognized' | 'observed' = 'recognized'): boolean {
   if (youtubeHosts.includes(url.hostname)) {
-    return hasFinalQueryToken(url, 'si', format === 'observed' ? /^[\w-]{16}$/u : /^[\w-]+$/u);
+    return hasFinalQueryToken(url, 'si', format === 'observed' ? /^[\w-]{16}$/u : /^[\w-]+$/u) ||
+      (format === 'recognized' && hasFinalQueryToken(url, 'list', /^PL[\w-]+$/u));
   }
   return bilibiliHosts.includes(url.hostname) &&
     (hasFinalQueryToken(url, 'vd_source', /^[\da-f]{32}$/iu) || hasFinalQueryToken(url, 'share_source', /^copy_web$/u));
@@ -141,24 +142,19 @@ export function videoLinkSite({ hostname }: URL) {
   return null;
 }
 
-export function videoPlaybackParameters(url: URL) {
-  const part = bilibiliHosts.includes(url.hostname) ? parsePart(url.searchParams.get('p') ?? '') : null;
-  return { startSeconds: videoStart(url).seconds, part };
-}
-
 export function videoLinkContent(originalUrl: string) {
   const url = new URL(originalUrl);
-  const { hostname: host, pathname } = url;
+  const { hostname: host, pathname, searchParams } = url;
   const site = videoLinkSite(url);
-  const { part, startSeconds } = videoPlaybackParameters(url);
   const fields = {
-    originalUrl, title: null, coverAssetId: null, contentId: null as string | null, part, startSeconds,
+    originalUrl, title: null, coverAssetId: null, contentId: null as string | null, part: null as number | null,
+    startSeconds: videoStart(url).seconds,
   };
   if (site === 'YouTube') {
     return { ...fields, site, contentId: youtubeContentId(url) };
   }
   if (site === '哔哩哔哩') {
-    return { ...fields, site, contentId: bilibiliContentId(url) };
+    return { ...fields, site, contentId: bilibiliContentId(url), part: parsePart(searchParams.get('p') ?? '') };
   }
   if (site === '抖音') {
     const id = pathname.match(douyinVideoPath)?.[1];

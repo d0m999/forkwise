@@ -12,6 +12,7 @@ const longId = '7189199917703859514';
 const av = 'https://www.bilibili.com/video/av' + longId + '/?p=4&t=76&share_source=copy_web';
 const douyinPath = 'https://www.douyin.com/video/' + longId;
 const douyin = douyinPath + '?share_token=clip%2Fone#t=1m15s';
+const biliPart = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2';
 const videoNodes = (page: Page) => page.locator('.react-flow__node-canvasVideo');
 const saved = (page: Page) => expect(page.locator('.save-state').getByRole('status', { includeHidden: true })).toHaveText('已保存到本机');
 
@@ -80,7 +81,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   const archiveReturn = youtube + '&return=archive[uri=https://example.com/clip]';
   const archiveTail = archiveReturn + ';lang=zh';
   const mirrorReturn = 'https://youtu.be/M7lc1UVf-VE?return=preview｜镜像：【https://example.com/clip】&t=90';
-  const embeddedAlternate = `https://youtu.be/M7lc1UVf-VE?desc=demo[备用视频链接：${biliShareToken}]&t=90`;
+  const embeddedAlternate = `https://youtu.be/M7lc1UVf-VE?desc=demo[备用视频链接：${biliPart}]&t=90`;
   const continuedNote = youtube + '（章节）;lang=zh&cc_load_policy=1';
   const continuedTrack = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）；lang=zh&t=90';
   const continuedField = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）；language[cc]=zh&t=90';
@@ -91,10 +92,11 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   const escapedTail = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）%21&t=90';
   const escapedSpace = 'https://youtu.be/M7lc1UVf-VE?si=abc%20def&t=90';
   const closedField = 'https://youtu.be/M7lc1UVf-VE?si=abc)portal=share&t=90';
+  const closedPlaylist = youtube + '&si=abc)portal=share&list=PL123&lang=zh';
+  const playlist = 'https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample';
   const annotatedFeature = youtube + '&feature=shared';
   const sources = 'https://youtu.be/M7lc1UVf-VE?sources=[https://example.com/clip];[https://example.org/alt]&t=75';
   const shareToken = 'https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku';
-  const biliPart = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2';
   const samples = [
     [youtube + '。', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     ['视频见 https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&t=1m15s.',
@@ -144,6 +146,9 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`分享 (${closedField})`, closedField, 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`分享 (${closedField}&lang=zh)`, closedField + '&lang=zh', 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`分享 (${closedField}#chapter)`, closedField + '#chapter', 'YouTube', 'M7lc1UVf-VE', 90, null],
+    [`分享 (${closedField}&t=120)`, closedField + '&t=120', 'YouTube', 'M7lc1UVf-VE', 90, null],
+    [`分享 (${closedPlaylist})`, closedPlaylist, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`视频：${playlist}。 点击播放`, playlist, 'YouTube', 'M7lc1UVf-VE', null, null],
     [`分享（视频：${sources}）`, sources, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${shareToken}，打开 YouTube 观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`${shareToken}，打开YouTube观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -262,9 +267,12 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     `两条视频（「链接：${youtube}&feature=shared;${biliShareToken}」）`,
     `链接列表：<链接：${youtube}&feature=shared;参考视频：[${biliShareToken}]>`,
     `视频列表：YouTube：${youtube}&feature=shared;${biliShareToken}`,
+    `两条视频（链接：YouTube：${youtube}&feature=shared;${biliShareToken}）`,
+    `视频列表：YouTube：<链接：『${youtube}&feature=shared;${biliShareToken}』>`,
     `视频列表：<https://b23.tv/abc?share_source=copy_web;${biliShareToken}>`,
     `视频：${youtube}｜备用链接【${biliShareToken}】`,
     `分享（主视频：${youtube}&feature=shared(备用视频：${other})）`,
+    `分享（主视频：https://youtu.be/M7lc1UVf-VE?feature=shared[备用视频链接：${biliPart}]&t=90）`,
     `分享（视频：${youtube}&feature=shared[备用视频：${other}]）`,
     `分享（${youtube}&feature=shared(备用视频链接：${other})）`,
     '视频：https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku【中文字幕 含片段】&t=90',

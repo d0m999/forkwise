@@ -169,10 +169,20 @@ describe('单网址视频分享', () => {
       `两条视频（「链接：${primary};${biliTracked}」）`, `视频列表：YouTube：${primary};${biliTracked}`,
       `链接列表：<链接：${primary};参考视频：[${biliTracked}]>`,
       `视频列表：<https://b23.tv/abc?share_source=copy_web;${biliTracked}>`,
+      `两条视频（链接：YouTube：${primary};${biliTracked}）`,
+      `两条视频（YouTube：链接：${primary};${biliTracked}）`,
+      `视频列表：YouTube：<链接：『${primary};${biliTracked}』>`,
       `两条视频（${primary}｜https://example.com/clip&t=90）`]) {
       expect(extractVideoShare(text), text).toBeNull();
       expect(extractVideoShare(text, 'explicit'), text).toBeNull();
     }
+  });
+
+  it('外部的主视频和备用视频标签不被尾部 URI 字段覆盖', () => {
+    const alternate = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2';
+    const share = `分享（主视频：https://youtu.be/M7lc1UVf-VE?feature=shared[备用视频链接：${alternate}]&t=90）`;
+    expect(extractVideoShare(share)).toBeNull();
+    expect(extractVideoShare(share, 'explicit')).toBeNull();
   });
 
   it('裸字符串含附着协议且边界不明确时只支持显式地址输入', () => {
@@ -486,7 +496,7 @@ describe('单网址视频分享', () => {
       `${primary}&return=(archive;备用链接=${link})&lang=zh`,
       `${primary}&return=archive[uri=${link}]`,
       `${primary}&return=archive[uri=${link}];lang=zh`,
-      `https://youtu.be/M7lc1UVf-VE?desc=demo[备用视频链接：${biliTracked}]&t=90`,
+      'https://youtu.be/M7lc1UVf-VE?desc=demo[备用视频链接：https://www.bilibili.com/video/BV1xx411c7mD/?p=2]&t=90',
       `https://youtu.be/M7lc1UVf-VE?return=预览：${link}&t=75`,
       `${primary}&q=one;presentation=(${link})`,
     ];
@@ -645,13 +655,27 @@ describe('单网址视频分享', () => {
 
   it('有后续字段和外部闭符时，原始闭括号仍属于地址', () => {
     for (const mode of ['clipboard', 'explicit'] as const) {
-      for (const suffix of ['', '&lang=zh', '#chapter']) {
+      for (const suffix of ['', '&lang=zh', '#chapter', '&t=120']) {
         const raw = 'https://youtu.be/M7lc1UVf-VE?si=abc)portal=share&t=90' + suffix;
         const share = extractVideoShare(`分享 (${raw})`, mode);
         expect(share?.originalUrl).toBe(raw);
         expect(videoLinkContent(share!.originalUrl).startSeconds).toBe(90);
       }
+      const list = 'https://youtu.be/M7lc1UVf-VE?t=75&si=abc)portal=share&list=PL123&lang=zh';
+      const share = extractVideoShare(`分享 (${list})`, mode);
+      expect(share?.originalUrl).toBe(list);
+      expect(videoLinkContent(share!.originalUrl).startSeconds).toBe(75);
     }
+  });
+
+  it('已知 YouTube 播放列表字段和明确播放说明分开', () => {
+    const raw = 'https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample';
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      expect(extractVideoShare(`视频：${raw}。 点击播放`, mode)?.originalUrl).toBe(raw);
+      const unread = raw.replace('list=PLexample', 'list=generic');
+      expect(extractVideoShare(`视频：${unread}。 点击播放`, mode)?.originalUrl).toBe(unread + '。');
+    }
+    expect(extractVideoShare(raw + '。', 'explicit')?.originalUrl).toBe(raw + '。');
   });
 
   it('裸标点后的连续路径和观看说明按同一规则分开', () => {
