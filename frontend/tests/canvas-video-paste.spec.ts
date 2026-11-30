@@ -62,6 +62,7 @@ test('画布粘贴两站分享，独立身份在撤销、重做和同库重开�
   const share = `【研究片段-哔哩哔哩】 ${biliShare}，打开哔哩哔哩观看`;
   const embedded = youtube + '&return=(preview:https://example.com/clip?token=abc)&lang=zh';
   const encoded = youtube + '&return=https%3A%2F%2Fexample.org%2Fcallback%3Fsection%3D2';
+  const callback = youtube + '&ref=https://example.org/a,b?redirect=//www.other.org/path';
   const samples = [
     [youtube, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`请看这段：${youtubeShare}。打开 YouTube 观看`, youtubeShare, 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -73,6 +74,7 @@ test('画布粘贴两站分享，独立身份在撤销、重做和同库重开�
       'YouTube', 'M7lc1UVf-VE', 75, null],
     [`来源：<${embedded}> 研究会上看`, embedded, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [encoded, encoded, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [callback, callback, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [youtube + '&utm_source=blog.www.example.org', youtube + '&utm_source=blog.www.example.org', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [bili, bili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`视频：${bili}&is_story_h5=false。复制链接后打开哔哩哔哩观看。`, bili + '&is_story_h5=false',
@@ -123,8 +125,11 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
     `  主视频：${youtube}\n备用：${bili}\n仍待研究  `,
     `视频1=${youtube}／参考2=${article}`,
     `视频1=${youtube};视频2=www.bilibili.com/video/BV1xx411c7mD?p=2`,
+    `视频1=${youtube}&ref=https://example.org/a,b?redirect=//www.other.org/path;视频2=www.bilibili.com/video/BV1xx411c7mD?p=2`,
     `<${youtube},www.example.org>`,
     `${youtube} (ref=//www.example.org/notes)`,
+    `视频：${youtube}\n配套资料://example.org/notes`,
+    `记录：${bili}&lang=zh==//www.example.org/video?clip=2`,
     `视频：${biliShare}==//www.example.org/video?clip=2`,
     `${youtube} ...https://example.org/video`,
     `${youtube} ...www.example.org`,
@@ -197,6 +202,9 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
     [`视频：<${youtube}&lang=zh。✅已看>`, youtube + '&lang=zh。✅已看', 75, null],
     [`资料清单（视频：${bili}，供参考）`, bili, 75, 2],
     [`参见：${bili}&resolution=1920,1080\n请先看原链接`, bili + '&resolution=1920,1080', 75, 2],
+    [`参见：${bili}&file=handbook.pdf (For reference only)`, bili + '&file=handbook.pdf', 75, 2],
+    [`来源：<${bili}&ref=https://example.org/download/v1,archive.zip?download=1>`,
+      bili + '&ref=https://example.org/download/v1,archive.zip?download=1', 75, 2],
     [`来源：<${bili}&ref=//www.example.org/notes>`, bili + '&ref=//www.example.org/notes', 75, 2],
     [`来源：<${bili}&ref=https://m.www.example.com/page>`, bili + '&ref=https://m.www.example.com/page', 75, 2],
     [`来源：<${youtube}&ref=source=bilibili.com/video/BV1xx411c7mD>`, youtube + '&ref=source=bilibili.com/video/BV1xx411c7mD', 75, null],

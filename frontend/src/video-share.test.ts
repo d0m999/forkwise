@@ -57,6 +57,8 @@ describe.each(modes)('视频分享 %s', mode => {
     [`参见：${youtube}&lang=en-US,zh-CN\n请先看原链接`, youtube + '&lang=en-US,zh-CN'],
     [`参见：${bili}&resolution=1920,1080 \t\n请先看原链接`, bili + '&resolution=1920,1080'],
     [`视频：${youtube}\n备注附在 report.pdf`, youtube],
+    [`参见：${youtube}&file=handbook.pdf （供参考）`, youtube + '&file=handbook.pdf'],
+    [`参见：${bili}&file=handbook.pdf (For reference only)`, bili + '&file=handbook.pdf'],
   ])('从边界清楚的说明保留原地址 %s', (text, originalUrl) => {
     expect(extractVideoShare(text, mode)?.originalUrl).toBe(originalUrl);
   });
@@ -74,6 +76,15 @@ describe.each(modes)('视频分享 %s', mode => {
     youtube + '&ref=source=bilibili.com/video/BV1xx411c7mD',
     youtube + '&ref=//www.example.org/notes',
     bili + '&ref=(mirror=//www.example.org/notes)',
+    ...[
+      '&ref=https://example.org/a,b?redirect=//www.other.org/path',
+      '&ref=https://example.org/a;b?redirect=www.other.org/path',
+      '&ref=https://example.org/clip;mirror=%2F%2Fcdn.example.net/video',
+      '&ref=https://example.org/clip;mirror=//cdn.example.net/video',
+      '&ref=https://example.org/download/v1,archive.zip?download=1',
+      '&ref=(mirror=//cdn.example.org/notes;part=2)',
+      '&filename=draft,archive.zip',
+    ].flatMap(query => [youtube + query, bili + query]),
     ...[
       '&return=https%3A%2F%2Fexample.org%2Fcallback%3Fsection%3D2',
       '&utm_source=linked%20from%20example.org',
@@ -109,12 +120,17 @@ describe.each(modes)('视频分享 %s', mode => {
     `视频1=${youtube};视频2=www.bilibili.com/video/BV1xx411c7mD?p=2`,
     `视频1=${youtube},视频2=www.bilibili.com/video/BV1xx411c7mD?p=2`,
     `主视频：${youtube}&lang=zh;备份=www.bilibili.com/video/BV1xx411c7mD`,
+    `视频1=${youtube}&ref=https://example.org/a,b?redirect=//www.other.org/path;视频2=www.bilibili.com/video/BV1xx411c7mD?p=2`,
     `参考网页：${other}。视频：${youtube}`,
     `${youtube} ...https://example.org/video`,
     `${youtube} ...www.example.org`,
     `视频：${youtube}...www.example.org/video?clip=2`,
     `视频：${youtube}...//www.example.org/video?clip=2`,
     `${youtube} (ref=//www.example.org/notes)`,
+    `视频：${youtube}\n配套资料://example.org/notes`,
+    `参见：${bili}&file=handbook.pdf (For reference only) //example.org/notes`,
+    `记录：${youtube}&lang=zh==//www.example.org/video?clip=2`,
+    `记录：${bili}&lang=zh==//www.example.org/video?clip=2`,
     `视频：${youtube}==//www.example.org/video?clip=2`,
     `视频：${youtubeShare}==//www.example.org/video?clip=2`,
     `视频：${biliShare}==//www.example.org/video?clip=2`,

@@ -9,7 +9,8 @@ import { closingIndex, openWrappers, wrappers } from './video-share-delimiters';
 const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
 const bareLinks = new LinkifyIt({ fuzzyLink: true, fuzzyEmail: false }).tlds(tlds);
 const possibleLinkSeparators = /\.{3,}|[／｜,;]|=/gu;
-const assignedRelativeAddress = /(?<==)\/\//gu;
+const labelledListItem = /[,;]([\p{L}\p{N}_-]+)=/gu;
+const relativeAddressAfterLabel = /(?:(?<==)|(?<=:)(?<![a-z\d+.-]:))\/\//giu;
 const sameLineProse = /^[\t\p{Zs}]+\S/u;
 const http = /^https?:\/\//i;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
@@ -41,31 +42,69 @@ function continuesAddress(suffix: string) {
 }
 
 function* bareLinkPositions(text: string, offset: number) {
-  const matches = bareLinks.match(text) ?? [];
-  for (const link of matches) {
+  for (const link of bareLinks.match(text) ?? []) {
     if (link.schema === '' || link.schema === '//') yield offset + link.index;
   }
-  // The general scan may not start a protocol-relative URL after an equals
-  // sign. Check the literal slashes without reopening a URL already matched.
-  let next = 0;
-  for (const relative of text.matchAll(assignedRelativeAddress)) {
-    while (matches[next] && matches[next]!.lastIndex <= relative.index) next++;
-    if (matches[next] && matches[next]!.index <= relative.index) continue;
+  // Check the actual relative prefix where the library's general scan may
+  // miss it. A lexical match for the primary URL cannot establish ownership.
+  for (const relative of text.matchAll(relativeAddressAfterLabel)) {
     if (bareLinks.matchAtStart(text.slice(relative.index))?.schema === '//') yield offset + relative.index;
   }
 }
 
-function* addressPositions(text: string) {
-  for (const scheme of text.matchAll(schemeAddress)) yield scheme.index;
-  // Scan original ranges. An equals sign stays with the URI unless the
-  // preceding content already ends with a complete, known video field.
+function embeddedAddressEnd(raw: string, start: number) {
+  const match = bareLinks.matchAtStart(raw.slice(start));
+  if (!match) return start;
+  // An explicit prose label with another address can end a nested URL even
+  // when the link detector includes that text in the URL's path or query.
+  for (const item of match.raw.matchAll(labelledListItem)) {
+    if (!/[^\x00-\x7f]/u.test(item[1]!)) continue;
+    const value = raw.slice(start + item.index + item[0].length);
+    if (bareLinks.match(value)?.[0]?.index === 0) return start + item.index;
+  }
+  return start + match.lastIndex;
+}
+
+function* independentAddressPositions(text: string, insideAddress = false) {
+  const nestedAddresses: { start: number; end: number }[] = [];
+  const inNestedAddress = (index: number) =>
+    nestedAddresses.some(range => index > range.start && index < range.end);
+  const isIndependent = (index: number) =>
+    !insideAddress || (index > 0 && !inNestedAddress(index) && !uriOwnsPosition(text, index));
+  for (const scheme of text.matchAll(schemeAddress)) {
+    if (!insideAddress) {
+      yield scheme.index;
+      continue;
+    }
+    if (scheme.index === 0 || inNestedAddress(scheme.index)) continue;
+    if (!uriOwnsPosition(text, scheme.index)) {
+      yield scheme.index;
+      continue;
+    }
+    if (http.test(scheme[0])) {
+      nestedAddresses.push({ start: scheme.index, end: embeddedAddressEnd(text, scheme.index) });
+    }
+  }
+
+  // A separator inside an owned URL keeps its URI meaning. In the surrounding
+  // URI, a comma or semicolon only opens a new candidate range when there is
+  // a complete video field or an assignment marking the following item.
   let start = 0;
   for (const separator of text.matchAll(possibleLinkSeparators)) {
-    if (separator[0] === '=' && !endsWithKnownVideoField(text.slice(0, separator.index))) continue;
-    yield* bareLinkPositions(text.slice(start, separator.index), start);
-    start = separator.index + separator[0].length;
+    const index = separator.index;
+    const after = index + separator[0].length;
+    if (inNestedAddress(index)) continue;
+    const needsCompleteField = separator[0] === '=' ||
+      (insideAddress && /^[,;]$/u.test(separator[0]) && !field.test(text.slice(after)));
+    if (needsCompleteField && !endsWithKnownVideoField(text.slice(0, index))) continue;
+    for (const candidate of bareLinkPositions(text.slice(start, index), start)) {
+      if (isIndependent(candidate)) yield candidate;
+    }
+    start = after;
   }
-  yield* bareLinkPositions(text.slice(start), start);
+  for (const candidate of bareLinkPositions(text.slice(start), start)) {
+    if (isIndependent(candidate)) yield candidate;
+  }
 }
 
 function uriOwnsPosition(raw: string, index: number) {
@@ -102,7 +141,11 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
   const token = text.slice(start, end);
   const intactUrl = supportedVideo(token);
   if (intactUrl && hasCompleteFinalVideoParameter(intactUrl)) return end;
-  const hasSameLineProse = sameLineProse.test(text.slice(end));
+  const rest = text.slice(end);
+  const note = rest.trimStart();
+  const close = wrappers.get(note[0] ?? '');
+  const separateNote = close && closingIndex(note, 1, note[0]!, close) > 0;
+  const hasSameLineProse = !separateNote && sameLineProse.test(rest);
   // A later marker may establish the last field, such as feature=youtu.be
   // before a confirmed copy prompt.
   let ambiguousTail = false;
@@ -177,7 +220,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (!first || !http.test(first[0])) return null;
   const start = first.index;
   const prefix = text.slice(0, start);
-  if (!addressPositions(prefix).next().done) return null;
+  if (!independentAddressPositions(prefix).next().done) return null;
   const scopes = openWrappers(prefix);
   const envelope = scopes.at(-1);
   const literal = !!envelope && !prefix.slice(envelope.index + 1).trim();
@@ -191,10 +234,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     : attachedEnd(text, start, tokenEnd, !wholeInput, mode === 'explicit' && wholeInput);
   if (end === null || end - start > MAX_VIDEO_URL_LENGTH) return null;
   const originalUrl = text.slice(start, end);
-  if (!supportedVideo(originalUrl)) return null;
-  for (const index of addressPositions(originalUrl)) {
-    if (index > 0 && !uriOwnsPosition(originalUrl, index)) return null;
-  }
+  if (!supportedVideo(originalUrl) || !independentAddressPositions(originalUrl, true).next().done) return null;
 
   let suffixStart = envelope ? scopeEnd + 1 : end;
   if (envelope) {
@@ -217,6 +257,6 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (continuesAddress(afterToken) || (envelope && continuesAddress(suffix))) return null;
   if (!literal && end === tokenEnd && field.test(afterToken.trimStart())) return null;
   const trailingText = text.slice(end);
-  if (!addressPositions(trailingText).next().done) return null;
+  if (!independentAddressPositions(trailingText).next().done) return null;
   return { originalUrl };
 }
