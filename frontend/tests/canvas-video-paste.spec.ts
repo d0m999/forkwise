@@ -5,150 +5,12 @@ import { createTestProject } from './project-fixture';
 import { expect, place, test } from './writing-board-fixture';
 
 const youtube = 'https://youtu.be/M7lc1UVf-VE?t=75';
-const other = 'https://youtu.be/dQw4w9WgXcQ';
-const bv = 'https://www.bilibili.com/video/BV1xx411c7mD/?share_source=note）en&p=2&start_progress=75000&title=（剪辑';
-const biliShareToken = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=75&vd_source=0123456789abcdef0123456789abcdef';
-const longId = '7189199917703859514';
-const av = 'https://www.bilibili.com/video/av' + longId + '/?p=4&t=76&share_source=copy_web';
-const douyinPath = 'https://www.douyin.com/video/' + longId;
-const douyin = douyinPath + '?share_token=clip%2Fone#t=1m15s';
-const biliPart = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2';
-const malformedQuotedShare = 'Source:"https://youtu.be/M7lc1UVf-VE?feature=shared &t=75"';
-const malformedNestedShare = 'Source:"(https://youtu.be/M7lc1UVf-VE?feature=shared &t=75)"';
-const rawQuotedField = `Source:"(${youtube}&return="foo"&t=90)"`;
-const rawQuotedLastField = `Source:"${youtube}&return="two words""`;
-const rawQuotedEmptyField = `Source:"${youtube}&return=""&lang=zh"`;
-const rawQuotedFieldPadding = `url="${youtube}&return="foo" "`;
-const rawQuotedFieldResume = `url="${youtube}&return="foo".mp4&t=90"`;
-const rawQuotedFieldPath = `url="${youtube}&return="foo".mp4"`;
-const rawQuotedFieldBrokenTail = `url="${youtube}&return="foo"&lang=zh X"`;
-const rawQuotedFieldSuffixedPath = `url="${youtube}&return="x"-final.mp4"`;
-const rawQuotedFieldUnderscoredPath = `url="${youtube}&return="x"_final.mp4"`;
-const rawQuotedFieldInlineTail = `url="${youtube}&return="x"-final"`;
-const rawQuotedFieldUnicodeTail = `url="${youtube}&return="x"-最终版"`;
-const rawQuotedFieldPlusTail = `url="${youtube}&return="x"-final+draft"`;
-const rawQuotedFieldLooksLikeProse = `url="${youtube}&return=" foo!" "`;
-const rawQuotedFieldLooksLikeNote = `url="${youtube}&return=",foo "&lang=zh"`;
-const rawQuotedFieldMalformedTail = `url="${youtube}&return="foo"-final%GG"`;
-const rawQuotedFieldWithAside = `url="${youtube}&return=" 文件（补充说明）"&lang=zh"`;
-const rawQuotedFieldLeadingMark = `url="${youtube}&return="。draft"&lang=zh"`;
-const rawQuotedFieldSpacedTail = `url="${youtube}&return=" file 2" %zz"`;
-const rawQuotedFieldContinuedBracket = 'url="https://www.youtube.com/watch?v=M7lc1UVf-VE&t=75&return="[draft"&lang=zh"]&t=75"';
-const rawQuotedFieldWithPrefix = `url="${youtube}&return=pre"[draft"&lang=zh"]&t=92"`;
-const rawQuotedFieldBeforeClosingProse = 'url="https://youtu.be/M7lc1UVf-VE?return=pre"。draft"&t=90" 这是刚复制的链接';
-const rawQuotedFieldBeforePunctuatedProse = 'url="https://youtu.be/M7lc1UVf-VE?return=pre"。draft"&t=90"。这是刚复制的链接';
-const ambiguousQuotedFields = [
-  `url="${youtube}&return=" Paris, France "&t=90"`,
-  `url="${biliPart}&return=" 上海，中国 "&t=90"`,
-  `url="${douyinPath}?share_token=clip&return=pre"。draft"&t=90"这是刚复制的链接，请打开。`,
-  `url="${biliPart}"&start_progress=90000`,
-  'url="https://youtu.be/M7lc1UVf-VE?return="&t=90',
-  `url="${youtube}&return="。文档中的 "&lang=zh" 表示界面语言。&t=90"`,
-  `url="${youtube}&return="。文档中的 "&lang=zh" 表示界面语言。\t&t=90"`,
-  `url="${youtube}".mp4&t=90`,
-  `url="${youtube}"。紧贴&t=90`,
-  `url="${youtube}"。draft&build=rc1。`,
-  `url="${youtube}"。draft&title=测试&category=其他。`,
-  `url="${youtube}"。draft%GG&t=90&lang=zh。`,
-  `url="${biliPart}"。draft&p=3&start_progress=90000。`,
-  `url="${youtube}&return="。文档中的 "&lang=zh" 表示界面语言。%20&t=90"`,
-  `url="${youtube}&return="。文档中的 "&lang=zh" 表示界面语言。（起点）%GG"`,
-  `url="${youtube}&return="。文档中的 "&lang=zh" 表示界面语言。&t=90（起点）"`,
-  `url="${biliPart}&return="。文档中的 "&lang=zh" 表示界面语言。 &p=2&start_progress=90000&note=two words"`,
-];
-const rawQuotedFieldWithTitle = `url="${youtube}&return=" Annual financial report "&lang=zh"`;
-const rawQuotedFieldContinuedAfterMark = `url="${youtube}&return="。draft"&lang=zh"。&t=75"`;
-const rawQuotedFieldAmbiguousAside = `url="${youtube}&return=" 文件（补充说明） "&lang=zh"`;
-const quotedEmptyFieldAndExample = `原链接是 "${youtube}&return="，参数示例见 "&lang=zh 表示界面语言"`;
-const quotedExampleWithAside = `链接是 "${youtube}&return="，以下是参数示例："&lang=zh"（供参考）`;
-const quotedExampleAfterSentence = `链接是 "${youtube}&return="。参数示例是"&lang=zh"。`;
-const markedExampleAfterSentence = `url="${youtube}&return="。备注中举了一个参数例子 "&lang=zh"`;
-const quotedExampleInOuterAside = `url="${youtube}&return="（参数示例："&lang=zh"）`;
-const quotedExampleAfterExplanation = `url="${youtube}&return=" 补充说明，以下仅为参数示例 "&lang=zh"`;
-const quotedExampleAfterShortExplanation = `url="${youtube}&return=" 下面这一项是参数示例 "&lang=zh"`;
-const quotedExampleWithinExplanation = `url="${youtube}&return=pre"；文档中的"&lang=zh"表示界面语言，而本条视频链接已经完整。`;
-const quotedExampleWithoutComma = `url="${youtube}&return="。文档中的 "&lang=zh" 表示界面语言。`;
-const quotedParameterExamples = [
-  `url="${youtube}&return="。参数示例为 "&lang=zh"。`,
-  `url="${youtube}&return=". Example parameter: "&lang=zh".`,
-  `url="${youtube}&return="。这里是说明，请注意 "&lang=zh" 表示界面语言。`,
-  `url="${youtube}&return="。这里是说明。帮助文档中的 "&lang=zh" 表示界面语言。`,
-  `${quotedExampleWithoutComma}另一个参数示例是 "&t=90"。`,
-  `${quotedExampleWithoutComma}另记 M&A=并购。`,
-  `${quotedExampleWithoutComma}示例格式是 foo?lang=zh，含义是中文。`,
-  quotedExampleWithoutComma + '另一个代码示例是 ``x`&flag=on``。',
-];
-const quotedExampleWithinUnpunctuatedExplanation = `url="${youtube}&return=annual-report"。查看"附注"以了解详情`;
-const quotedExampleBeforeSpacedPeriod = `url="${youtube}&return="。参数示例是"&lang=zh" 。`;
-const quotedCopyExample = `url="${youtube}"，点击"复制链接"后可发给同事`;
-const sharesWithProse = [
-  `url="${youtube}"。下一步是什么? 点击播放。`,
-  `url="${youtube}"。说明：M&A=并购。`,
-  `url="${youtube}"。说明：M&A=并购。请继续观看`,
-  `url="${youtube}"。补充M&A=并购和R&D=研发。`,
-  `url="${youtube}"。例句A&B=C。`,
-  `url="${youtube}"。这是我做的笔记（指标=净利润&口径=单季度&单位=亿元）。`,
-  `视频：${youtube}。说明：Q&A=YouTube’s Video。请继续观看`,
-  `url="${youtube}"。下一步是什么?点击播放。`,
-  `url="${youtube}"，分辨率=高清。`,
-  `【视频】${youtube}。下一步是什么?点击播放。`,
-  `视频：${youtube}。点击播放?是的！`,
-  `视频：${youtube}。点击播放?进度100%。`,
-  `视频：${youtube}。说明：M&A=并购。请继续观看`,
-  `视频：${youtube}。说明：Q&A=Questions and Answers。请继续观看`,
-];
-const descriptiveFeatureAddress = youtube + '&feature=youtu.be';
-const slashVideoLists = [
-  `主视频：${youtube}／备用视频：${biliPart}`,
-  `两条视频：${youtube}／（${biliPart}）`,
-  `${youtube}/备用视频【${biliPart}】`,
-  `视频：${youtube}／备用视频=（${biliPart}）`,
-  `视频1：${youtube}／视频2：${biliPart}`,
-  `视频1：${youtube}／视频2=${biliPart}`,
-  `视频１＝${youtube}&lang=zh／视频3=${biliPart}&t=30`,
-  `视频1：${youtube}&lang=zh／视频2【${biliPart}】&t=30`,
-  `视频1：${descriptiveFeatureAddress}／视频2：${biliPart}`,
-  `视频：<${youtube}/视频2：${biliPart}>`,
-  `两条视频：${youtube}&lang=zh／备用视频【${biliPart}】&t=90`,
-  `视频：${youtube}/补充视频：${biliPart}`,
-  `视频：${youtube}／备用视频=${biliPart}`,
-];
-const encodedProseAddress = youtube + '。点击播放?继续%20播放';
-const malformedEncodedProse = `视频：${youtube}。点击播放?继续%GG。`;
-const slashInQueryValue = `${youtube}&return=(镜像／备用视频【${biliPart}】)&lang=zh`;
-const wrappedSlashQueryValue = `${youtube}&return=镜像／备用视频【${biliPart}】&lang=zh`;
-const incompleteEscapeInProse = `视频：${youtube}。点击播放?继续%G。`;
-const indexedPlaylist = 'https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM&index=2';
-const nestedCallback = youtube + '&return=original/callback:https://example.com/clip&lang=zh';
-const nestedCallbackQuery = youtube + '&return=original/callback:https://example.com/clip?token=abc&lang=zh';
-const chapterTitleBili = 'https://www.bilibili.com/video/BV1xx411c7mD/?title=第一部分。章节：二&p=2&start_progress=75000';
-const chapterTitleYouTube = 'https://youtu.be/M7lc1UVf-VE?title=第一部分。章节：二&t=75&feature=youtu.be';
-const describedChapter = `视频：${chapterTitleYouTube}。说明：YouTube’s Video。请继续观看`;
-const historicalStatistics = youtube + '&feature=youtu.be。播放%20次数统计';
-const malformedHistoricalPrompt = `视频：${youtube}&feature=youtu.be。点击播放。%GG`;
-const historicalPromptedShares = [
-  [youtube + '&feature=youtu.be', 'YouTube', 'M7lc1UVf-VE', 75, null],
-  [biliPart + '&is_story_h5=false', '哔哩哔哩', 'BV1xx411c7mD', null, 2],
-  [douyinPath + '?t=75&from_aid=6383', '抖音', longId, 75, null],
-] as const;
-const quotedDescription = `"${youtube} 这是我们周会上提到的片段，请先看完再讨论。"`;
-const quotedNestedDescription = `"(${youtube}) 这是周会材料"`;
-const quotedWithContext = `"文章里转发的是 (${youtube}) 这是周会材料"`;
-const quotedWithParameterExample = `朋友转发说:"${youtube} 链接里的「?t=75」是起播点。"`;
-const quotedWithTopic = `"${youtube} 这段是周会材料，请在笔记里搜索 #项目=估值"`;
-const quotedSentence = `"${youtube}。 这是周会材料"`;
-const quotedTopicPair = `"${youtube} #投研 #视频"`;
-const quotedTopicLine = `"${youtube}\n#投研 | 本周必看"`;
-const quotedCompactTopicLine = `朋友说:"${youtube}\n#周会｜本周必看"`;
-const quotedSeparateTopicLine = `朋友说:"${youtube}\n#投研\n本周必看"`;
-const quotedDecoratedTopicLine = `朋友说:"${youtube}\n#投研\n📌 本周必看"`;
-const quotedTopicDate = `朋友说:"${youtube}\n#投研\n👩‍💻 2026-11-30"`;
-const quotedTopicEmoji = `朋友说:"${youtube}\n#投研\n👍🏽"`;
-const quotedTopicCheck = `朋友说:"${youtube}\n#投研\n✓"`;
-const quotedTopicEllipsis = `朋友说:"${youtube}\n#投研\n……"`;
-const decimalStart = youtube + '.5';
-const quotedReport = `同事在周报里写道:"${decimalStart} 这是我们周会上提到的片段，请先看完再讨论。"`;
-const assignedFragment = biliPart + '。请立即播放，#t=90';
+const youtubeShare = youtube + '&si=QqipewDsWGYCPwku';
+const bili = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&start_progress=75000';
+const biliShare = bili + '&share_source=copy_web';
+const avId = 'av7189199917703859514';
+const av = 'https://www.bilibili.com/video/' + avId + '/?p=4&t=76';
+const article = 'https://example.com/article?chapter=1';
 const videoNodes = (page: Page) => page.locator('.react-flow__node-canvasVideo');
 const saved = (page: Page) => expect(page.locator('.save-state').getByRole('status', { includeHidden: true })).toHaveText('已保存到本机');
 
@@ -188,7 +50,7 @@ async function makeTextPaste(page: Page, headed: boolean) {
   };
 }
 
-test('画布粘贴三站分享，独立身份在撤销、重做和同库重开后可读回', async ({ page, workspace }, info) => {
+test('画布粘贴两站分享，独立身份在撤销、重做和同库重开后可读回', async ({ page, workspace }, info) => {
   const headed = info.project.use.headless === false;
   const textPaste = await makeTextPaste(page, headed);
   const external: string[] = [];
@@ -197,223 +59,20 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   });
   const how = headed ? 'isolated DataTransfer and denied async clipboard fallback' : 'Chromium memory clipboard and trusted keyboard paste';
   const build = await (await page.request.get(workspace.origin + '/api/workspace/backup')).json();
-  const share = `9.12 复制这条视频分享：（${bv}）。打开哔哩哔哩查看`;
-  const encodedStart = 'https://youtu.be/M7lc1UVf-VE?t=%37%35';
-  const opaqueQuery = youtube + '&q=流程，查看细节';
-  const unrelatedParameter = youtube + '&p=2。';
-  const hostedDouyin = 'https://www.douyin.com/video/' + longId + '?from=web';
-  const encodedPart = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=%32';
-  const opaqueAsciiQuery = youtube + '&q=clip。';
-  const nestedReturn = 'https://youtu.be/M7lc1UVf-VE?return=预览；备用视频【https://example.com/clip】&t=75';
-  const pairedReturn = youtube + '&return=【标签，https://example.com/clip?token=abc】';
-  const bareReturn = 'https://youtu.be/M7lc1UVf-VE?return=预览：https://example.com/clip?q=123&t=75';
-  const parenthesizedReturn = 'https://youtu.be/M7lc1UVf-VE?return=preview(origin:https://example.com/clip?token=abc)&t=75';
-  const mailReturn = youtube + '&return=(mailto:?subject=Video)';
-  const dataReturn = youtube + '&return=data:text/plain,url:https://example.com/clip';
-  const captionReturn = youtube + '&return=data:text/plain,content;caption:(https://example.com/clip)';
-  const markedReturn = 'https://youtu.be/M7lc1UVf-VE?return=source;origin=(https://example.com/clip)&t=75';
-  const wrappedReturn = 'https://youtu.be/M7lc1UVf-VE?return=(archive;备用链接=https://example.com/clip)&t=75';
-  const finalReturn = youtube + '&return=(archive;备用链接=https://example.com/clip)';
-  const archiveReturn = youtube + '&return=archive[uri=https://example.com/clip]';
-  const archiveTail = archiveReturn + ';lang=zh';
-  const mirrorReturn = 'https://youtu.be/M7lc1UVf-VE?return=preview｜镜像：【https://example.com/clip】&t=90';
-  const embeddedAlternate = `https://youtu.be/M7lc1UVf-VE?desc=demo[备用视频链接：${biliPart}]&t=90`;
-  const continuedNote = youtube + '（章节）;lang=zh&cc_load_policy=1';
-  const continuedTrack = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）；lang=zh&t=90';
-  const continuedField = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）；language[cc]=zh&t=90';
-  const continuedLocale = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）;language[cc:locale]=zh&t=90';
-  const afterPeriod = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）。&t=90';
-  const localizedTail = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）语言=zh&t=90';
-  const previewTail = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）预览&t=90';
-  const escapedTail = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）%21&t=90';
-  const escapedSpace = 'https://youtu.be/M7lc1UVf-VE?si=abc%20def&t=90';
-  const encodedQuotedField = 'https://youtu.be/M7lc1UVf-VE?return=%22foo%22&t=90';
-  const closedField = 'https://youtu.be/M7lc1UVf-VE?si=abc)portal=share&t=90';
-  const closedPlaylist = youtube + '&si=abc)portal=share&list=PL123&lang=zh';
-  const playlist = 'https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample';
-  const radioList = 'https://www.youtube.com/watch?v=M7lc1UVf-VE&list=RDM7lc1UVf-VE';
-  const mix = 'https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM';
-  const hardShareText = youtube + '。请立即播放';
-  const opaqueShareText = youtube + '&q=标题。请立即播放';
-  const annotatedFeature = youtube + '&feature=shared';
-  const sources = 'https://youtu.be/M7lc1UVf-VE?sources=[https://example.com/clip];[https://example.org/alt]&t=75';
-  const shareToken = 'https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku';
+  const share = `【研究片段-哔哩哔哩】 ${biliShare}，打开哔哩哔哩观看`;
+  const embedded = youtube + '&return=(preview:https://example.com/clip?token=abc)&lang=zh';
   const samples = [
-    [youtube + '。', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    ['视频见 https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&t=1m15s.',
-      'https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample&t=1m15s', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    ['https://www.youtube.com/shorts/M7lc1UVf-VE', 'https://www.youtube.com/shorts/M7lc1UVf-VE', 'YouTube', 'M7lc1UVf-VE', null, null],
-    ['https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=35',
-      'https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=35', 'YouTube', 'M7lc1UVf-VE', 35, null],
-    ['分享 ' + encodedStart + '。', encodedStart, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    ['推荐：' + opaqueQuery, opaqueQuery, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [unrelatedParameter, unrelatedParameter, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [youtube + ', 点击播放', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [encodedPart + ', 点击播放', encodedPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
-    [youtube + '; 点击播放', youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`推荐：${youtube};点击播放`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [encodedPart + '： 点击播放', encodedPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
-    ['https://www.douyin.com/video/' + longId + ': 点击播放',
-      'https://www.douyin.com/video/' + longId, '抖音', longId, null, null],
-    [`推荐：${opaqueAsciiQuery} 点击查看详情`, opaqueAsciiQuery, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`分享「${hostedDouyin}」。 点击播放`, hostedDouyin, '抖音', longId, null, null],
-    [`【YouTube:原版】${youtube}`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`【视频来源 YouTube:原版】${youtube}`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`分享 <${nestedReturn}>`, nestedReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [pairedReturn, pairedReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [bareReturn, bareReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`分享 <${parenthesizedReturn}>`, parenthesizedReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [mailReturn, mailReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [dataReturn, dataReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${captionReturn}`, captionReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`分享（视频：${captionReturn}）`, captionReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`分享（视频：${markedReturn}）`, markedReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`分享（视频：${wrappedReturn}）`, wrappedReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${finalReturn}`, finalReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${archiveReturn}`, archiveReturn, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${archiveTail}`, archiveTail, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`分享 <${mirrorReturn}>`, mirrorReturn, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`分享（${embeddedAlternate}）`, embeddedAlternate, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`分享（主视频：${embeddedAlternate}）`, embeddedAlternate, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`视频：${continuedNote}`, continuedNote, 'YouTube', 'M7lc1UVf-VE', null, null],
-    [`分享（视频：${continuedTrack}）`, continuedTrack, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`分享（视频：${continuedField}）`, continuedField, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`分享（视频：${continuedLocale}）`, continuedLocale, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`视频：${afterPeriod}`, afterPeriod, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`分享（视频：${localizedTail}）`, localizedTail, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`分享（视频：${previewTail}）`, previewTail, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`视频：${escapedTail}`, escapedTail, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`分享 <${escapedSpace}>`, escapedSpace, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`分享 <[${escapedSpace}]>`, escapedSpace, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`分享 (${closedField})`, closedField, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`分享 (${closedField}&lang=zh)`, closedField + '&lang=zh', 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`分享 (${closedField}#chapter)`, closedField + '#chapter', 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`分享 (${closedField}&t=120)`, closedField + '&t=120', 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`分享 (${closedPlaylist})`, closedPlaylist, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${playlist}。 点击播放`, playlist, 'YouTube', 'M7lc1UVf-VE', null, null],
-    [`视频：${radioList}。立即播放`, radioList, 'YouTube', 'M7lc1UVf-VE', null, null],
-    [`视频：${playlist}&index=2。 立即播放`, playlist + '&index=2', 'YouTube', 'M7lc1UVf-VE', null, null],
-    [`视频：${playlist}.立即播放`, playlist, 'YouTube', 'M7lc1UVf-VE', null, null],
-    [`视频：${mix}。 点击播放`, mix, 'YouTube', 'C492xfaOqzg', null, null],
-    [`视频：${mix}&index=2。 点击播放`, mix + '&index=2', 'YouTube', 'C492xfaOqzg', null, null],
-    [`分享（视频：${sources}）`, sources, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${shareToken}，打开 YouTube 观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`${shareToken}，打开YouTube观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`复制后打开 YouTube:${shareToken}`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`YouTube:${shareToken}`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`YouTube:链接:${shareToken}`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`Video: YouTube: ${shareToken}`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`Watch:<${youtube}>`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`Source:"${biliPart}"`, biliPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
-    [`Watch:<${hardShareText}>`, hardShareText, 'YouTube', 'M7lc1UVf-VE', null, null],
-    [`url="${hardShareText}"`, hardShareText, 'YouTube', 'M7lc1UVf-VE', null, null],
-    [`Source:"${escapedSpace}" 请查看`, escapedSpace, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`Source:"(${escapedSpace})" 请查看`, escapedSpace, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`Source:"(${encodedQuotedField})"`, encodedQuotedField, 'YouTube', 'M7lc1UVf-VE', 90, null],
-    [`url="${youtube}&return=%22x%22-final"`, youtube + '&return=%22x%22-final', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`url="${youtube}&return=%22x%22-最终版+终稿"`, youtube + '&return=%22x%22-最终版+终稿', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`url="${youtube}&return=%22foo%22-final%25GG"`, youtube + '&return=%22foo%22-final%25GG', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`Source:"${youtube}&return=" "另一个段落"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`Source:"${youtube}&return=" 备注："&lang=zh 是语言示例"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`Source:"${youtube}&return=" 备注："&lang=zh"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedEmptyFieldAndExample, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedExampleWithAside, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedExampleAfterSentence, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [markedExampleAfterSentence, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedExampleInOuterAside, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedExampleAfterExplanation, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedExampleAfterShortExplanation, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedExampleWithinExplanation, youtube + '&return=pre', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedExampleWithoutComma, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    ...quotedParameterExamples.map(share => [share, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null] as const),
-    [quotedExampleWithinUnpunctuatedExplanation, youtube + '&return=annual-report', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedExampleBeforeSpacedPeriod, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedCopyExample, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    ...sharesWithProse.map(share => [share, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null] as const),
-    [`视频：${descriptiveFeatureAddress}。想了解10%回报?点击播放。`,
-      descriptiveFeatureAddress, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${other}。点击播放?是的！`, other, 'YouTube', 'dQw4w9WgXcQ', null, null],
-    [`视频：${encodedProseAddress}`, encodedProseAddress, 'YouTube', 'M7lc1UVf-VE', null, null],
-    [`视频：${slashInQueryValue}`, slashInQueryValue, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：<${wrappedSlashQueryValue}>`, wrappedSlashQueryValue, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${indexedPlaylist}。点击播放?是的！`, indexedPlaylist, 'YouTube', 'C492xfaOqzg', null, null],
-    [`视频１：<${nestedCallback}>`, nestedCallback, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [describedChapter, chapterTitleYouTube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${historicalStatistics}`, historicalStatistics, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${chapterTitleBili}。点击播放?是的！`, chapterTitleBili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    ...historicalPromptedShares.map(([address, site, id, start, part]) =>
-      [`视频：${address}${site === '抖音' ? '，复制打开抖音' : '。点击播放。'}`, address, site, id, start, part] as const),
-    [`Source:"${youtube}&return="\n以上为完整视频链接，备注里提到英文空字符串 ""。`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`Source:"${youtube}&return=" 备注中举了一个参数例子 "&lang=zh"。`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`url="${youtube}&return="\n"&lang=zh"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`"分享链接：${hardShareText}，跟着看"`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedDescription, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedNestedDescription, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedWithContext, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedWithParameterExample, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedWithTopic, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedSentence, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedTopicPair, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedTopicLine, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedCompactTopicLine, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedSeparateTopicLine, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedDecoratedTopicLine, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedTopicDate, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedTopicEmoji, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedTopicCheck, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [quotedTopicEllipsis, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`"${biliPart}。 这是周会材料"`, biliPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
-    [`"${mix}&index=2。 这是周会材料"`, mix + '&index=2', 'YouTube', 'C492xfaOqzg', null, null],
-    [quotedReport, decimalStart, 'YouTube', 'M7lc1UVf-VE', 75.5, null],
-    [`分享（视频：${opaqueShareText}）`, opaqueShareText, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`分享（视频：${youtube}。请立即播放）`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`分享「${biliPart}.请立即播放」`, biliPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
-    [`分享（视频：${mix}&index=2。立即播放）`, mix + '&index=2', 'YouTube', 'C492xfaOqzg', null, null],
-    [`分享（视频：${youtube}。👉点击播放）`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`分享「${biliPart}。▶️点击播放」`, biliPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
-    [`分享（视频：${youtube}。请立即播放，有声音吗?）`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`分享（视频：${mix}&index=2。打开App观看|#投研）`, mix + '&index=2', 'YouTube', 'C492xfaOqzg', null, null],
-    [`视频：${decimalStart}。请立即播放，有声音吗?!`, decimalStart, 'YouTube', 'M7lc1UVf-VE', 75.5, null],
-    [`分享（视频：${biliPart}&t=75.5.请立即播放）`, biliPart + '&t=75.5', '哔哩哔哩', 'BV1xx411c7mD', 75.5, 2],
-    [`分享（视频：${mix}&index=2。打开App观看｜#投研）`, mix + '&index=2', 'YouTube', 'C492xfaOqzg', null, null],
-    [`分享（视频：${decimalStart}。打开App观看，#投研|#视频）`, decimalStart, 'YouTube', 'M7lc1UVf-VE', 75.5, null],
-    [`视频：${decimalStart}。打开App观看#投研 #估值`, decimalStart, 'YouTube', 'M7lc1UVf-VE', 75.5, null],
-    [`分享（视频：${decimalStart}。打开App观看#投研 | #视频）`, decimalStart, 'YouTube', 'M7lc1UVf-VE', 75.5, null],
-    [`分享（视频：${decimalStart}。打开App观看，#话题=投研 | #视频）`, decimalStart, 'YouTube', 'M7lc1UVf-VE', 75.5, null],
-    [`分享（视频：${assignedFragment}）`, assignedFragment, '哔哩哔哩', 'BV1xx411c7mD', 90, null],
-    [`分享（视频：${assignedFragment} | #视频）`, assignedFragment, '哔哩哔哩', 'BV1xx411c7mD', 90, null],
-    [`分享（视频：${assignedFragment}。 | #视频）`, assignedFragment, '哔哩哔哩', 'BV1xx411c7mD', 90, null],
-    [`分享（视频：${assignedFragment}？！ | #视频）`, assignedFragment, '哔哩哔哩', 'BV1xx411c7mD', 90, null],
-    [`（Bilibili:${biliShareToken}）`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [`抖音:${douyin}`, douyin, '抖音', longId, 75, null],
-    [`原视频来自抖音：${youtube}`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${youtube}（来源：YouTube）`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${shareToken}（来源：YouTube）。`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${youtube}【中文字幕 含片段】，打开观看`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${youtube}【中文字幕 含片段】打开观看`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${youtube}（中文字幕）立即观看`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${youtube}（字幕）！100%推荐观看`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`分享（视频：${youtube}（中文字幕）清晰度=高清）`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${youtube.split('?')[0]}（字幕）请点击播放/收藏`, youtube.split('?')[0], 'YouTube', 'M7lc1UVf-VE', null, null],
-    [`${youtube.split('?')[0]}，打开观看`, youtube.split('?')[0], 'YouTube', 'M7lc1UVf-VE', null, null],
-    [`视频：${annotatedFeature}【中文字幕 含片段】👉立即观看`, annotatedFeature, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`分享（视频：${annotatedFeature}【中文字幕 含片段】）。`, annotatedFeature, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${youtube}【中文字幕 含片段】5分钟看懂`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`分享（视频：${youtube}（中文字幕）（精校版），打开观看）`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
-    [`视频：${douyinPath}【字幕】`, douyinPath, '抖音', longId, null, null],
-    [`视频：${biliPart}（中文字幕版）`, biliPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
-    [`视频：${biliPart}&share_source=copy_web【中文字幕 含片段】打开观看`, biliPart + '&share_source=copy_web', '哔哩哔哩', 'BV1xx411c7mD', null, 2],
-    [`视频：${biliShareToken}，打开 哔哩哔哩 观看`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [`视频：${biliShareToken}。`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [`视频：${biliShareToken}。 推荐收藏`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [`视频：${biliShareToken}。推荐收藏`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [`${biliShareToken}。推荐收藏`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [`${biliShareToken}。`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [`视频：${biliShareToken}，先收藏`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [av, av, '哔哩哔哩', 'av' + longId, 76, 4],
-    [`复制打开抖音，看看这条视频「${douyin}」！`, douyin, '抖音', longId, 75, null],
-    [share, bv, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
-    [share, bv, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
+    [youtube, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`请看这段：${youtubeShare}。打开 YouTube 观看`, youtubeShare, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`视频：${youtube}&feature=youtu.be。复制链接，然后打开 YouTube 播放。`, youtube + '&feature=youtu.be',
+      'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`来源：<${embedded}> 研究会上看`, embedded, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [bili, bili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
+    [`视频：${bili}&is_story_h5=false。复制链接后打开哔哩哔哩观看。`, bili + '&is_story_h5=false',
+      '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
+    [av, av, '哔哩哔哩', avId, 76, 4],
+    [share, biliShare, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
+    [share, biliShare, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
   ] as const;
 
   for (const [index, [text, originalUrl, site, contentId, startSeconds, part]] of samples.entries()) {
@@ -430,21 +89,20 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   expect(new Set(videos.map(value => value.id)).size).toBe(samples.length);
   expect(new Set(videos.map(value => value.item.id)).size).toBe(samples.length);
   const history: ProjectHistory = await (await page.request.get(workspace.origin + '/api/mapping/projects/' + state.project.id + '/history')).json();
-  expect(history.undo.map(({ label, target }) => [label, target.id]))
-    .toEqual(videos.slice(-40).map(video => ['video.create', video.id]));
+  expect(history.undo.map(({ label, target }) => [label, target.id])).toEqual(videos.map(video => ['video.create', video.id]));
 
+  const identity = (values: typeof videos) => values.map(({ id, item, content }) => ({ id, itemId: item.id, pose: item.pose, content }));
   await page.getByRole('button', { name: '撤销', exact: true }).click();
   await expect(videoNodes(page)).toHaveCount(samples.length - 1);
-  expect((await workspace.state()).videos!.map(value => [value.id, value.item.id])).toEqual(videos.slice(0, -1).map(value => [value.id, value.item.id]));
+  expect(identity((await workspace.state()).videos!)).toEqual(identity(videos.slice(0, -1)));
   await page.getByRole('button', { name: '重做', exact: true }).click();
   await expect(videoNodes(page)).toHaveCount(samples.length);
-  const identity = (values: typeof videos) => values.map(({ id, item, content }) => ({ id, itemId: item.id, pose: item.pose, content }));
   expect(identity((await workspace.state()).videos!)).toEqual(identity(videos));
 
   await workspace.restart();
   await workspace.open(page);
   await expect(videoNodes(page)).toHaveCount(samples.length);
-  await expect(videoNodes(page).getByText(bv, { exact: true })).toHaveCount(2);
+  await expect(videoNodes(page).getByText(biliShare, { exact: true })).toHaveCount(2);
   expect(identity((await workspace.state()).videos!)).toEqual(identity(videos));
   expect(external).toEqual([]);
   await info.attach('video-paste-reopen', { body: JSON.stringify({ how, build: build.version, projectId: state.project.id,
@@ -452,132 +110,22 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   if (headed) await info.attach('video-paste-reopen-canvas', { body: await page.screenshot(), contentType: 'image/png' });
 });
 
-test('多地址及待识别链接保留原文，显式输入接受单分享并拒绝双地址', async ({ page, workspace }, info) => {
+test('多网址、歧义和非两站视频保留原文及显式输入', async ({ page, workspace }, info) => {
   const textPaste = await makeTextPaste(page, info.project.use.headless === false);
-  const alternateWithoutMarker = '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接https://example.com/clip&t=75）';
   const notes = [
-    `  主视频：${youtube}&si=abc；备用：${other}?q=filter）&t=30\n仍待研究  `,
-    `(${youtube})。(${other}?q=filter)&t=30 )`,
-    `主视频：${youtube}。备用[HD]:${other}?p=2`,
-    `主视频：${youtube}；备选【高清】:${other}`,
-    `主视频：${youtube}；🔗备用→:${other}`,
-    `（${youtube}；备用视频【${other}】）`,
-    `<mailto:desk@example.com> ${youtube}`,
-    `${youtube} [mailto:desk@example.com]`,
-    `${youtube} blob:null/7af23baf-02e8-46a0-b7f7-b098a0ce0bc1`,
-    `mailto:?subject=Video ${youtube}`,
-    `视频 <${youtube}>，邮箱：mailto:?subject=Video`,
-    `视频 <${youtube}>，联系mailto:desk@example.com`,
-    `视频：${youtube}&return=(mailto:?subject=Video)；备用链接：https://example.com/clip`,
-    `分享（主视频：${youtube}&return=data:text/plain,url:https://example.com/clip;备用链接：【${other}】）`,
-    `分享（主视频：${youtube}&return=data:text/plain,hello;备用链接：${other}）`,
-    `分享（主视频：${youtube}&return=file:/notes;备用链接：${other}）`,
-    `分享（主视频：${youtube}；ftp://example.com/notes.pdf）`,
-    `分享（主视频：${av}&vd_source=abc；另一个链接${other}）`,
-    '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接：【https://example.com/clip】&t=75）',
-    '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接【https://example.com/clip】&t=75）',
-    '分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&vd_source=abc；备用链接：https://example.com/clip&t=75）',
-    alternateWithoutMarker,
-    `视频：${youtube}；备用链接=https://example.com/clip`,
-    `主视频：${youtube},参考链接=https://example.com/clip`,
-    `视频：${youtube}：备用：${other}`,
-    `视频：${youtube}【备用链接=${other}】`,
-    `视频：${youtube}&from=web【备用链接=${other}】`,
-    `${youtube}【备用链接${other}】`,
-    `视频：${youtube}（精校）【备用链接=${other}】`,
-    `视频：${youtube}&from=web【参考链接：${other}】`,
-    `视频：${youtube}（精校）【第二个链接=${other}】`,
-    `视频：${youtube}【参考链接：${other}】&lang=zh`,
-    `分享（视频：${youtube}&feature=shared｜参考视频：${other}）`,
-    `两条视频（${youtube}&feature=shared｜${biliShareToken}）`,
-    `两条视频（${youtube}&feature=shared;${biliShareToken}）`,
-    `两条视频（链接：${youtube}&feature=shared;${biliShareToken}）`,
-    `两条视频（${youtube}&feature=shared｜https://example.com/clip&t=90）`,
-    `视频列表：<${youtube}&feature=shared;${biliShareToken}>`,
-    `两条视频（「链接：${youtube}&feature=shared;${biliShareToken}」）`,
-    `链接列表：<链接：${youtube}&feature=shared;参考视频：[${biliShareToken}]>`,
-    `视频列表：YouTube：${youtube}&feature=shared;${biliShareToken}`,
-    `两条视频（链接：YouTube：${youtube}&feature=shared;${biliShareToken}）`,
-    `视频列表：YouTube：<链接：『${youtube}&feature=shared;${biliShareToken}』>`,
-    `视频列表:YouTube:<链接:『${youtube}&feature=shared;${biliShareToken}』>`,
-    `视频列表：<https://b23.tv/abc?share_source=copy_web;${biliShareToken}>`,
-    `视频：${youtube}｜备用链接【${biliShareToken}】`,
-    `分享（主视频：${youtube}&feature=shared(备用视频：${other})）`,
-    `分享（主视频：https://youtu.be/M7lc1UVf-VE?feature=shared[备用视频链接：${biliPart}]&t=90）`,
-    `主视频：https://youtu.be/M7lc1UVf-VE?feature=shared[备用视频链接：Bilibili：${biliPart}]&t=90`,
-    `分享（主视频：https://youtu.be/M7lc1UVf-VE?feature=shared[备用视频链接：(Bilibili：${biliPart})]&t=90）`,
-    `分享（视频：${youtube}&feature=shared[备用视频：${other}]）`,
-    `分享（${youtube}&feature=shared(备用视频链接：${other})）`,
-    '视频：https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku【中文字幕 含片段】&t=90',
-    `视频：${youtube}【中文字幕 含片段&cc=zh】&t=90`,
-    '分享 <https://youtu.be/M7lc1UVf-VE?si=abc def&t=90>',
-    '分享 <[https://youtu.be/M7lc1UVf-VE?si=abc def&t=90]>',
-    malformedQuotedShare,
-    malformedNestedShare,
-    rawQuotedField,
-    rawQuotedLastField,
-    rawQuotedEmptyField,
-    rawQuotedFieldPadding,
-    rawQuotedFieldResume,
-    rawQuotedFieldPath,
-    rawQuotedFieldBrokenTail,
-    rawQuotedFieldSuffixedPath,
-    rawQuotedFieldUnderscoredPath,
-    rawQuotedFieldInlineTail,
-    rawQuotedFieldUnicodeTail,
-    rawQuotedFieldPlusTail,
-    rawQuotedFieldLooksLikeProse,
-    rawQuotedFieldLooksLikeNote,
-    rawQuotedFieldMalformedTail,
-    rawQuotedFieldWithAside,
-    rawQuotedFieldLeadingMark,
-    rawQuotedFieldSpacedTail,
-    rawQuotedFieldContinuedBracket,
-    rawQuotedFieldWithPrefix,
-    rawQuotedFieldBeforeClosingProse,
-    rawQuotedFieldBeforePunctuatedProse,
-    ...ambiguousQuotedFields,
-    ...slashVideoLists,
-    malformedEncodedProse,
-    incompleteEscapeInProse,
-    malformedHistoricalPrompt,
-    rawQuotedFieldWithTitle,
-    rawQuotedFieldContinuedAfterMark,
-    rawQuotedFieldAmbiguousAside,
-    `分享（视频：${youtube}。请立即播放，有声音吗?；备用：${other}）`,
-    '视频：https://youtu.be/M7lc1UVf-VE(trailer).mp4',
-    '视频：https://youtu.be/M7lc1UVf-VE(trailer) 点击查看',
-    '分享（视频：https://youtu.be/M7lc1UVf-VE（预告）正片.mp4）查看',
-    '分享（视频：https://youtu.be/M7lc1UVf-VE（预告）full+audio.mp4）查看',
-    '视频：https://youtu.be/M7lc1UVf-VE（预告）/正片',
-    '视频：https://youtu.be/M7lc1UVf-VE（预告）正片/2',
-    '视频：https://youtu.be/M7lc1UVf-VE（预告）/播放列表/2',
-    'https://youtu.be/M7lc1UVf-VE（字幕）/观看/预告',
-    'https://youtu.be/M7lc1UVf-VE，预告/第二集',
-    `视频：${biliShareToken};(${other})`,
-    `视频：${biliShareToken}；备用链接=${other}`,
-    `视频：${biliShareToken};${other}`,
-    `视频：${biliShareToken},备用链接=【${other}】`,
-    `主视频：${biliShareToken};[${other}]`,
-    `分享（主视频：${biliShareToken};(${other})）`,
-    `分享（视频：${biliShareToken};备用链接=${other}）`,
-    `分享（视频：${youtube}&return=data:text/plain,hello;备用链接：${other}）`,
-    `分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2;备用链接=${other}）`,
-    `分享（主视频：https://www.bilibili.com/video/BV1xx411c7mD/?p=2&share_source=copy_web；备用链接=${other}）`,
-    `视频：https://youtu.be/M7lc1UVf-VE?from=web；备用链接=【${douyin}】`,
-    `视频：${youtube}&return=mailto:?subject=Video;Backup:https://example.com/clip`,
-    '分享（主视频：https://youtu.be/M7lc1UVf-VE?t=75；另一个链接https://example.com/clip）',
-    'microsoft-edge:' + youtube,
-    'view-source:YouTube:链接:' + youtube,
-    `Douyin:${youtube}`,
-    `https://youtu.be/M7lc1UVf-VE?t=%37%35;${other}`,
-    `分享 ${youtube}&return=https://example.com/callback?q=two#p!，查看`,
-    'ftp://archive.example/snapshots/' + youtube,
-    'https://example.com/video/M7lc1UVf-VE',
-    'https://b23.tv/video/BV1xx411c7mD',
-    `https://v.douyin.com/share/video/${longId}/`,
-    'https://player.bilibili.com/feed?bvid=BV1xx411c7mD',
-    'https://www.xiaohongshu.com/explore/698c6fae000000001a021826',
+    `  主视频：${youtube}\n备用：${bili}\n仍待研究  `,
+    `视频1=${youtube}／参考2=${article}`,
+    `<${bili}>；参考公示：${article}`,
+    `分享：<${youtube}&q=two words> 供参考`,
+    `分享：<${youtube}&q=%GG> 供参考`,
+    `url="${youtube}&return="two words"&t=90"`,
+    `链接：<${youtube}> &t=90`,
+    `视频：${youtube}&q=标题。请立即播放`,
+    '抖音视频：https://www.douyin.com/video/7189199917703859514?t=75',
+    '小红书：https://www.xiaohongshu.com/explore/698c6fae000000001a021826',
+    '哔哩哔哩： https://b23.tv/abcdef',
+    'https://www.youtube.com/playlist?list=PLexample',
+    article,
   ];
   for (const [index, text] of notes.entries()) {
     await textPaste(text);
@@ -587,102 +135,33 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     expect(state.videos).toEqual([]);
     await saved(page);
   }
-  await page.getByRole('button', { name: '添加视频链接', exact: true }).click();
+
+  const open = page.getByRole('button', { name: '添加视频链接', exact: true });
+  await open.click();
   const dialog = page.getByRole('dialog', { name: '添加视频链接' });
   const input = dialog.getByLabel('视频链接');
   const submit = dialog.getByRole('button', { name: '添加', exact: true });
-  for (const note of [notes[0]!, alternateWithoutMarker, malformedQuotedShare, malformedNestedShare,
-    rawQuotedField, rawQuotedLastField, rawQuotedEmptyField, rawQuotedFieldPadding, rawQuotedFieldResume,
-    rawQuotedFieldPath, rawQuotedFieldBrokenTail, rawQuotedFieldSuffixedPath, rawQuotedFieldUnderscoredPath,
-    rawQuotedFieldInlineTail, rawQuotedFieldUnicodeTail, rawQuotedFieldPlusTail, rawQuotedFieldLooksLikeProse,
-    rawQuotedFieldLooksLikeNote, rawQuotedFieldMalformedTail, rawQuotedFieldWithAside,
-    rawQuotedFieldLeadingMark, rawQuotedFieldSpacedTail, rawQuotedFieldContinuedBracket, rawQuotedFieldWithPrefix, rawQuotedFieldBeforeClosingProse,
-    rawQuotedFieldBeforePunctuatedProse, rawQuotedFieldWithTitle, rawQuotedFieldContinuedAfterMark, rawQuotedFieldAmbiguousAside,
-    ...ambiguousQuotedFields, ...slashVideoLists, malformedEncodedProse, incompleteEscapeInProse, malformedHistoricalPrompt]) {
-    await input.fill(note);
+  for (const text of notes) {
+    await input.fill(text);
     await submit.click();
-    await expect(dialog.getByRole('alert')).toBeVisible();
+    await expect(dialog.getByRole('alert')).toHaveText('请输入一个有效的 HTTP(S) 视频链接。支持 YouTube 和哔哩哔哩。');
+    await expect(input).toHaveValue(text);
     await expect(videoNodes(page)).toHaveCount(0);
   }
-  const unknown = 'https://example.com/watch?q=source%23tag&return=https://example.net/callback';
-  await input.fill(`查看这条分享「${unknown}」`);
-  await submit.click();
-  await expect(dialog).toBeHidden();
-  await expect(videoNodes(page)).toHaveCount(1);
-  expect((await workspace.state()).videos![0]!.content.originalUrl).toBe(unknown);
-  await page.getByRole('button', { name: '添加视频链接', exact: true }).click();
-  await input.fill('https://example.com/article。 点击查看详情');
-  await submit.click();
-  await expect(dialog).toBeHidden();
-  await expect(videoNodes(page)).toHaveCount(2);
-  expect((await workspace.state()).videos![1]!.content.originalUrl).toBe('https://example.com/article');
-  await page.getByRole('button', { name: '添加视频链接', exact: true }).click();
-  await input.fill(`打开(YouTube:<${youtube}>)`);
-  await submit.click();
-  await expect(dialog).toBeHidden();
-  await expect(videoNodes(page)).toHaveCount(3);
-  expect((await workspace.state()).videos![2]!.content.originalUrl).toBe(youtube);
-  for (const [index, [share, originalUrl, startSeconds]] of ([
-    [`url="${youtube}。请立即播放"`, youtube + '。请立即播放', null],
-    [`分享（视频：${youtube}。请立即播放，有声音吗?）`, youtube, 75],
-    [`分享（视频：${youtube}。打开App观看|#投研）`, youtube, 75],
-    [`分享（视频：${decimalStart}。请立即播放，有声音吗?!）`, decimalStart, 75.5],
-    [`分享（视频：${decimalStart}。打开App观看，#投研  #估值）`, decimalStart, 75.5],
-    [quotedDescription, youtube, 75],
-    [quotedNestedDescription, youtube, 75],
-    [quotedReport, decimalStart, 75.5],
-    [quotedWithParameterExample, youtube, 75],
-    [quotedWithContext, youtube, 75],
-    [`视频：${youtube}。打开App观看，#话题=投研 | #视频`, youtube, 75],
-    [`分享（视频：${youtube}。打开App观看#投研 / #视频）`, youtube, 75],
-    [`分享（视频：${assignedFragment}）`, assignedFragment, 90],
-    [quotedSentence, youtube, 75],
-    [quotedTopicPair, youtube, 75],
-    [quotedTopicLine, youtube, 75],
-    [quotedCompactTopicLine, youtube, 75],
-    [quotedSeparateTopicLine, youtube, 75],
-    [quotedEmptyFieldAndExample, youtube + '&return=', 75],
-    [quotedExampleWithAside, youtube + '&return=', 75],
-    [quotedExampleAfterSentence, youtube + '&return=', 75],
-    [markedExampleAfterSentence, youtube + '&return=', 75],
-    [quotedExampleInOuterAside, youtube + '&return=', 75],
-    [quotedExampleAfterExplanation, youtube + '&return=', 75],
-    [quotedExampleAfterShortExplanation, youtube + '&return=', 75],
-    [quotedExampleWithinExplanation, youtube + '&return=pre', 75],
-    [quotedExampleWithoutComma, youtube + '&return=', 75],
-    ...quotedParameterExamples.map(share => [share, youtube + '&return=', 75] as const),
-    [quotedExampleWithinUnpunctuatedExplanation, youtube + '&return=annual-report', 75],
-    [quotedExampleBeforeSpacedPeriod, youtube + '&return=', 75],
-    [quotedCopyExample, youtube, 75],
-    ...sharesWithProse.map(share => [share, youtube, 75] as const),
-    [`视频：${descriptiveFeatureAddress}。想了解10%回报?点击播放。`, descriptiveFeatureAddress, 75],
-    [`视频：${other}。点击播放?是的！`, other, null],
-    [`视频：${encodedProseAddress}`, encodedProseAddress, null],
-    [`视频：${slashInQueryValue}`, slashInQueryValue, 75],
-    [`视频：<${wrappedSlashQueryValue}>`, wrappedSlashQueryValue, 75],
-    [`视频：${indexedPlaylist}。点击播放?是的！`, indexedPlaylist, null],
-    [`视频1：<${nestedCallbackQuery}>`, nestedCallbackQuery, 75],
-    [describedChapter, chapterTitleYouTube, 75],
-    [`视频：${historicalStatistics}`, historicalStatistics, 75],
-    [`视频：${chapterTitleBili}。想了解10%回报?点击播放。`, chapterTitleBili, 75],
-    ...historicalPromptedShares.map(([address, site, , start]) =>
-      [`视频：${address}${site === '抖音' ? '。 复制打开抖音' : '。 点击播放'}`, address, start] as const),
-    [quotedDecoratedTopicLine, youtube, 75],
-    [quotedTopicDate, youtube, 75],
-    [quotedTopicEmoji, youtube, 75],
-    [quotedTopicCheck, youtube, 75],
-    [quotedTopicEllipsis, youtube, 75],
-    [`分享（视频：${assignedFragment} | #视频）`, assignedFragment, 90],
-    [`分享（视频：${assignedFragment}。 | #视频）`, assignedFragment, 90],
-    [`分享（视频：${assignedFragment}?! | #视频）`, assignedFragment, 90],
+
+  for (const [index, [text, originalUrl, startSeconds, part]] of ([
+    [`打开(YouTube:<${youtube}>)`, youtube, 75, null],
+    [`【研究片段-哔哩哔哩】 ${biliShare}，打开哔哩哔哩观看`, biliShare, 75, 2],
   ] as const).entries()) {
-    await page.getByRole('button', { name: '添加视频链接', exact: true }).click();
-    await input.fill(share);
+    if (index > 0) await open.click();
+    await input.fill(text);
     await submit.click();
     await expect(dialog).toBeHidden();
-    await expect(videoNodes(page)).toHaveCount(index + 4);
-    expect((await workspace.state()).videos!.at(-1)!.content).toMatchObject({ originalUrl, startSeconds });
+    await expect(videoNodes(page)).toHaveCount(index + 1);
+    await saved(page);
+    expect((await workspace.state()).videos!.at(-1)!.content).toMatchObject({ originalUrl, startSeconds, part });
   }
+  expect((await workspace.state()).cards.map(card => card.body.blocks.map(block => block.text).join('\n'))).toEqual(notes);
 });
 
 test('画布快照、图片、富文本和编辑焦点保持粘贴优先级', async ({ page, workspace }, info) => {

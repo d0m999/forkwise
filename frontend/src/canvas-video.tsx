@@ -19,7 +19,7 @@ export function AddVideoLink({ add, disabled }: { add: (url: string) => Promise<
     if (disabled || waiting) return;
     const share = extractVideoShare(input, 'explicit');
     if (!share) {
-      setError('请输入一个有效的 HTTP(S) 视频链接。');
+      setError('请输入一个有效的 HTTP(S) 视频链接。支持 YouTube 和哔哩哔哩。');
       return;
     }
     setError('');
