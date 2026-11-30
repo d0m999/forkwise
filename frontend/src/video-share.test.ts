@@ -695,11 +695,19 @@ describe('单网址视频分享', () => {
         `url="${raw}"${field}`,
         ...['%GG', '%zz', '&=bad', '?=bad', '.mp4&t=90', '/playlist?t=90', 'portal=share&lang=zh']
           .map(continuation => `url="${raw}"${continuation}`),
-        ...['。draft&t=90', '。draft&lang=zh', '；draft&t=90', '。紧贴&t=90']
+        ...['。draft&t=90', '。draft&lang=zh', '；draft&t=90', '。紧贴&t=90', '。draft&lang=zh 说明', '。draft&lang=zh\t说明']
           .map(continuation => `url="${raw}"${continuation}`),
+        `url="${raw}"。draft${field}。`,
+        `url="${raw}"。draft${field}&lang=zh。`,
+        `url="${raw}"。draft&note=预告：正片${field}。`,
+        `url="${raw}"。draft%GG${field}。`,
+        `url="${raw}"。draft&device=mobile&lang=zh。`,
+        `url="${raw}"。draft&p=3&start_progress=90000。`,
         `url="${address}"${field}`,
         `url="${address}"${reference}${field}"`,
         `url="${address}"${reference}${field}（起点）"`,
+        `url="${address}"${reference}%20${field}"`,
+        `url="${address}"${reference}（起点）%GG"`,
         `url="${address}"${reference} ${field}&note=two words"`,
         `url="${address}"${reference}${field}（开始） 附注"`,
         ...[' ', '   ', '\t', '\u00a0'].map(gap => `url="${address}"${reference}${gap}${field}"`),
@@ -723,12 +731,18 @@ describe('单网址视频分享', () => {
         reference + '另记 M&A=并购。',
         reference + '示例格式是 foo?lang=zh，含义是中文。',
         reference + '标签 #语言=中文，再补一句。',
+        reference + '另一个例子为 "%20"，代码示例为 `%GG`。',
+        reference + '另一个例子为 "%20"，代码示例为 `%GG`。"',
         reference + '\n另一行。#语言=中文',
       ]) {
         const text = `url="${address}"${note}`;
         expect.soft(extractVideoShare(text, mode)?.originalUrl, text).toBe(address);
       }
-      for (const note of ['。M&A=并购。', '。说明：M&A=并购。', '。下一步是什么?点击播放。', '，分辨率=高清。', '。下一步是什么? 点击播放。']) {
+      for (const note of [
+        '。M&A=并购。', '。说明：M&A=并购。', '。说明：M&A=并购。请继续观看',
+        '。说明:例子foo&a=一&b=二。请继续观看',
+        '。下一步是什么?点击播放。', '，分辨率=高清。', '。下一步是什么? 点击播放。',
+      ]) {
         const text = `url="${raw}"${note}`;
         expect.soft(extractVideoShare(text, mode)?.originalUrl, text).toBe(raw);
       }
@@ -756,22 +770,34 @@ describe('单网址视频分享', () => {
         expect.soft(extractVideoShare('视频：' + literal, mode)?.originalUrl, literal).toBe(literal);
       }
       expect(extractVideoShare(`url="${raw}。点击播放?是的！"`, mode)?.originalUrl).toBe(raw + '。点击播放?是的！');
+      expect.soft(extractVideoShare('视频：' + raw + '。点击播放?继续%GG。', mode)).toBeNull();
+      const encoded = raw + '。点击播放?继续%20播放';
+      expect.soft(extractVideoShare('视频：' + encoded, mode)?.originalUrl).toBe(encoded);
+      const path = raw.split('?')[0]!;
+      expect.soft(extractVideoShare('视频：' + path + '。点击播放?是的！', mode)?.originalUrl).toBe(path);
     }
   });
 
-  it('全角斜线分隔明确主备项或多地址，保留在已配对查询值内的地址', () => {
+  it.each(['/', '／'])('斜线分隔明确备用项或多地址，保留配对查询值 %s', divider => {
     const primary = 'https://youtu.be/M7lc1UVf-VE?t=75';
     const alternate = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2';
     for (const mode of ['clipboard', 'explicit'] as const) {
-      for (const text of [
-        `主视频：${primary}／备用视频：${alternate}`,
-        `两条视频：${primary}／（${alternate}）`,
-        `两条视频：${primary}／${alternate}`,
-      ]) {
+      for (const prefix of ['', '视频：', '主视频：', '两条视频：']) {
+        for (const item of [`备用视频：${alternate}`, `备用视频【${alternate}】`, `备用视频=（${alternate}）`]) {
+          const text = prefix + primary + divider + item;
+          expect.soft(extractVideoShare(text, mode), text).toBeNull();
+        }
+        for (const field of [`镜像${divider}备用视频【${alternate}】`, `镜像${divider}key=(${alternate})`]) {
+          const embedded = primary + `&return=(${field})&lang=zh`;
+          expect.soft(extractVideoShare(prefix + embedded, mode)?.originalUrl, embedded).toBe(embedded);
+        }
+      }
+      for (const item of [alternate, `（${alternate}）`]) {
+        const text = '两条视频：' + primary + divider + item;
         expect.soft(extractVideoShare(text, mode), text).toBeNull();
       }
-      const embedded = primary + '&return=(镜像／https://example.com/clip)&lang=zh';
-      expect(extractVideoShare('视频：' + embedded, mode)?.originalUrl).toBe(embedded);
+      const ambiguous = primary + `&return=镜像${divider}key=(${alternate})&lang=zh`;
+      expect.soft(extractVideoShare('视频：' + ambiguous, mode)?.originalUrl, ambiguous).toBe(ambiguous);
     }
   });
 
