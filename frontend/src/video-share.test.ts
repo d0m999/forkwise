@@ -671,11 +671,15 @@ describe('单网址视频分享', () => {
           [`Source:"${raw}&return="${value}"&lang=zh"`, null],
           [`url="${raw}&return="${value}" "`, null],
           [`url="${raw}&return="${value}".mp4&lang=zh"`, null],
+          [`url="${raw}&return="${value}".mp4"`, null],
+          [`url="${raw}&return="${value}"&lang=zh X"`, null],
         ] as const),
         [`Source:"(${raw}&return=%22foo%22&t=90)"`, `${raw}&return=%22foo%22&t=90`],
         [`Source:"${raw}&return=%22foo%22"`, `${raw}&return=%22foo%22`],
         [`Source:"${raw}&return=" "另一个段落"`, `${raw}&return=`],
         [`Source:"${raw}&return=" 备注："&lang=zh 是语言示例"`, `${raw}&return=`],
+        [`Source:"${raw}&return=" 备注："&lang=zh"`, `${raw}&return=`],
+        [`url="${raw}&return="\n"&lang=zh"`, `${raw}&return=`],
         [`Source:"${raw}&return="`, `${raw}&return=`],
         [`Source:"${escaped}" 请查看`, escaped],
         [`Source:"(${escaped})" 请查看`, escaped],
@@ -693,6 +697,7 @@ describe('单网址视频分享', () => {
         [`"${raw} 这段是周会材料，请在笔记里搜索 #项目=估值"`, raw],
         [`"${raw}。 这是周会材料"`, raw],
         [`"${raw} #投研 #视频"`, raw],
+        [`"${raw}\n#投研 | 本周必看"`, raw],
         [`"${raw} &autoplay"`, null],
         [`"https://www.bilibili.com/video/BV1xx411c7mD/?p=2 #t=90 #视频"`, null],
         [`"(${raw}&si=abc)portal=share&lang=zh) 这是周会材料"`, `${raw}&si=abc)portal=share&lang=zh`],
@@ -821,7 +826,8 @@ describe('单网址视频分享', () => {
   it('带赋值的唯一 URI 片段保留原字节和播放起点', () => {
     const raw = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2。请立即播放，#t=90';
     for (const mode of ['clipboard', 'explicit'] as const) {
-      for (const text of [`视频：${raw}`, `分享（视频：${raw}）`, `视频：${raw} | #视频`, `分享（视频：${raw} | #视频）`]) {
+      for (const text of [`视频：${raw}`, `分享（视频：${raw}）`, `视频：${raw} | #视频`, `分享（视频：${raw} | #视频）`,
+        `视频：${raw}。 | #视频`, `分享（视频：${raw}。 | #视频）`]) {
         const share = extractVideoShare(text, mode);
         expect(share?.originalUrl).toBe(raw);
         expect(videoLinkContent(share!.originalUrl).startSeconds).toBe(90);

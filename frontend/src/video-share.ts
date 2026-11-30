@@ -23,7 +23,7 @@ const uriFlagName = /[\p{L}\p{N}]|%[\da-f]{2}/iu;
 const assignedFragment = /^[^\s?&#=<>"|｜／]+=/u;
 const openUriField = /[?&#][^\s?&#=]+=$/u;
 const topicSeparator = /[|｜／,，、\s]/u;
-const followingTopic = /^(?:[|｜／/]\s*)?#\S/u;
+const followingTopic = /^(?:#\S|[|｜／/]\s*\S)/u;
 const listSeparator = /[/,;!?.，；、。！？：｜]/u;
 const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？；、｜]|\/(?=[\p{L}\p{N}]))[\p{L}\p{M}\p{N} ._:-：]*[(（[［【<「『“‘"']+[\p{L}\p{M}\p{N} ._:-：]*$/u;
 const sharePrompt = /^(?:(?:然后|再|先|请|快来|接着|立即)[:：]?\s*)*(?:点击|点此|打开|查看|观看|播放|收藏)/u;
@@ -134,6 +134,10 @@ function shareProse(tail: string) {
   return tail.replace(leadingProse, '');
 }
 
+function terminalSentenceMark(text: string) {
+  return sentenceMark.test(text.at(-1) ?? '') ? text.length - 1 : null;
+}
+
 function lastUriContinuation(token: string, followingText = '', addressPrefix = '') {
   let lastField = -1;
   for (const field of token.matchAll(uriFields)) {
@@ -142,7 +146,8 @@ function lastUriContinuation(token: string, followingText = '', addressPrefix = 
   const fragment = token.indexOf('#');
   if (fragment <= lastField || fragment !== token.lastIndexOf('#')) return lastField;
   if (followingTopic.test(followingText)) {
-    const address = parseVideoUrl(addressPrefix + token);
+    const mark = terminalSentenceMark(token);
+    const address = parseVideoUrl(addressPrefix + (mark === null ? token : token.slice(0, mark)));
     return address && hasCompleteFinalVideoParameter(address) ? fragment : lastField;
   }
   const fragmentText = token.slice(fragment + 1);
@@ -240,9 +245,14 @@ function quotedAddressClose(text: string, start: number, open: number, closers: 
   const enclosingClose = text.indexOf('"', valueClose + 1);
   if (enclosingClose < 0) return close;
   const resumed = text.slice(valueClose + 1, enclosingClose).trim();
-  const resumesAddress = !/\s/u.test(resumed) && continuesQuery(resumed, true) &&
-    (resumed.startsWith('%') || lastUriContinuation(resumed) >= 0);
-  return !resumed || resumesAddress ? enclosingClose : close;
+  if (!resumed) return enclosingClose;
+  const beforeValueClose = text.slice(close + 1, valueClose);
+  if (/^[^\S\r\n]*[\r\n]/u.test(beforeValueClose) ||
+      (/^\s+\p{L}/u.test(beforeValueClose) && terminalSentenceMark(beforeValueClose.trimEnd()) !== null)) return close;
+  const adjacent = /^\S+/u.exec(resumed)![0];
+  const resumesAddress = (/^[./]/u.test(adjacent) && continuesVideoPath(adjacent)) ||
+    (continuesQuery(adjacent, true) && (adjacent.startsWith('%') || lastUriContinuation(adjacent) >= 0));
+  return resumesAddress ? enclosingClose : close;
 }
 
 function fieldOwnership(raw: string, closerByOpener: ReadonlyMap<number, number>) {
@@ -394,7 +404,8 @@ function addressEndBeforeProse(text: string, start: number, end: number, scanEnd
     candidates.add(index);
     break;
   }
-  if (scanEnd === end && sentenceMark.test(token.at(-1) ?? '')) candidates.add(token.length - 1);
+  const terminal = terminalSentenceMark(token);
+  if (scanEnd === end && terminal !== null) candidates.add(terminal);
 
   for (const index of [...candidates].sort((left, right) => left - right)) {
     const suffix = token.slice(index + 1);
@@ -483,6 +494,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     return close === '>' || (close === '"' && (directlyWrapped || !hasAngle));
   });
   const scope = openWrappers[scopeLayer];
+  const marked = scope?.close === '"' && /=\s*$/u.test(prefix.slice(0, scope.open));
   const scopeClose = scope?.close === '>' ? text.indexOf('>', start)
     : scope ? quotedAddressClose(text, start, scope.open, closers.slice(0, scopeLayer + 1)) : -1;
   let softClosers = closers;
@@ -495,7 +507,6 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     }
     const gap = bounded.search(/\s/u);
     if (scope.close === '"' && (!directlyWrapped || gap >= 0)) {
-      const marked = /=\s*$/u.test(prefix.slice(0, scope.open));
       const beforeGap = bounded.slice(0, gap);
       if (directlyWrapped && (marked || beforeGap.includes('"') || startsUriContinuation(bounded.slice(gap), beforeGap))) return null;
       narrativeEnd = scopeClose;

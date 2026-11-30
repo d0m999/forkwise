@@ -20,6 +20,8 @@ const rawQuotedLastField = `Source:"${youtube}&return="two words""`;
 const rawQuotedEmptyField = `Source:"${youtube}&return=""&lang=zh"`;
 const rawQuotedFieldPadding = `url="${youtube}&return="foo" "`;
 const rawQuotedFieldResume = `url="${youtube}&return="foo".mp4&t=90"`;
+const rawQuotedFieldPath = `url="${youtube}&return="foo".mp4"`;
+const rawQuotedFieldBrokenTail = `url="${youtube}&return="foo"&lang=zh X"`;
 const quotedDescription = `"${youtube} 这是我们周会上提到的片段，请先看完再讨论。"`;
 const quotedNestedDescription = `"(${youtube}) 这是周会材料"`;
 const quotedWithContext = `"文章里转发的是 (${youtube}) 这是周会材料"`;
@@ -27,6 +29,7 @@ const quotedWithParameterExample = `朋友转发说:"${youtube} 链接里的「?
 const quotedWithTopic = `"${youtube} 这段是周会材料，请在笔记里搜索 #项目=估值"`;
 const quotedSentence = `"${youtube}。 这是周会材料"`;
 const quotedTopicPair = `"${youtube} #投研 #视频"`;
+const quotedTopicLine = `"${youtube}\n#投研 | 本周必看"`;
 const decimalStart = youtube + '.5';
 const quotedReport = `同事在周报里写道:"${decimalStart} 这是我们周会上提到的片段，请先看完再讨论。"`;
 const assignedFragment = biliPart + '。请立即播放，#t=90';
@@ -193,6 +196,8 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`Source:"(${encodedQuotedField})"`, encodedQuotedField, 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`Source:"${youtube}&return=" "另一个段落"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return=" 备注："&lang=zh 是语言示例"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`Source:"${youtube}&return=" 备注："&lang=zh"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`url="${youtube}&return="\n"&lang=zh"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`"分享链接：${hardShareText}，跟着看"`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedDescription, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedNestedDescription, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -201,6 +206,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [quotedWithTopic, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedSentence, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedTopicPair, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [quotedTopicLine, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`"${biliPart}。 这是周会材料"`, biliPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
     [`"${mix}&index=2。 这是周会材料"`, mix + '&index=2', 'YouTube', 'C492xfaOqzg', null, null],
     [quotedReport, decimalStart, 'YouTube', 'M7lc1UVf-VE', 75.5, null],
@@ -221,6 +227,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`分享（视频：${decimalStart}。打开App观看，#话题=投研 | #视频）`, decimalStart, 'YouTube', 'M7lc1UVf-VE', 75.5, null],
     [`分享（视频：${assignedFragment}）`, assignedFragment, '哔哩哔哩', 'BV1xx411c7mD', 90, null],
     [`分享（视频：${assignedFragment} | #视频）`, assignedFragment, '哔哩哔哩', 'BV1xx411c7mD', 90, null],
+    [`分享（视频：${assignedFragment}。 | #视频）`, assignedFragment, '哔哩哔哩', 'BV1xx411c7mD', 90, null],
     [`（Bilibili:${biliShareToken}）`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`抖音:${douyin}`, douyin, '抖音', longId, 75, null],
     [`原视频来自抖音：${youtube}`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -356,6 +363,8 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     rawQuotedEmptyField,
     rawQuotedFieldPadding,
     rawQuotedFieldResume,
+    rawQuotedFieldPath,
+    rawQuotedFieldBrokenTail,
     `分享（视频：${youtube}。请立即播放，有声音吗?；备用：${other}）`,
     '视频：https://youtu.be/M7lc1UVf-VE(trailer).mp4',
     '视频：https://youtu.be/M7lc1UVf-VE(trailer) 点击查看',
@@ -404,7 +413,8 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
   const input = dialog.getByLabel('视频链接');
   const submit = dialog.getByRole('button', { name: '添加', exact: true });
   for (const note of [notes[0]!, alternateWithoutMarker, malformedQuotedShare, malformedNestedShare,
-    rawQuotedField, rawQuotedLastField, rawQuotedEmptyField, rawQuotedFieldPadding, rawQuotedFieldResume]) {
+    rawQuotedField, rawQuotedLastField, rawQuotedEmptyField, rawQuotedFieldPadding, rawQuotedFieldResume,
+    rawQuotedFieldPath, rawQuotedFieldBrokenTail]) {
     await input.fill(note);
     await submit.click();
     await expect(dialog.getByRole('alert')).toBeVisible();
@@ -444,7 +454,9 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     [`分享（视频：${assignedFragment}）`, assignedFragment, 90],
     [quotedSentence, youtube, 75],
     [quotedTopicPair, youtube, 75],
+    [quotedTopicLine, youtube, 75],
     [`分享（视频：${assignedFragment} | #视频）`, assignedFragment, 90],
+    [`分享（视频：${assignedFragment}。 | #视频）`, assignedFragment, 90],
   ] as const).entries()) {
     await page.getByRole('button', { name: '添加视频链接', exact: true }).click();
     await input.fill(share);
