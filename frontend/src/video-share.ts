@@ -21,7 +21,6 @@ const assignedQueryField = /^[^\s?&#<>"()（）]+[?&#][^\s?&#=<>"()（）]+=/u;
 const uriFields = /[?&]([^\s?&#=<>"|｜／]+)(=|(?=$|[&#]))/gu;
 const uriFlagName = /[\p{L}\p{N}]|%[\da-f]{2}/iu;
 const assignedFragment = /^[^\s?&#=<>"|｜／]+=/u;
-const attachedUriAssignment = /(?<!\s)[?&#][^\s?&#=<>"|｜／]+=/u;
 const uriFieldBeforeClose = /[?&#][^\s?&#=<>"|]+=[^\s&#<>"]*$/u;
 const topicSeparator = /[|｜／,，、\s]/u;
 const followingTopic = /^(?:#\S|[|｜／/]\s*\S)/u;
@@ -295,29 +294,46 @@ function quotedFieldBoundary(text: string, close: number, marked: boolean, paire
 }
 
 function hasAdjacentQuotedContinuation(tail: string) {
-  return /^[?&#=%][^\s"<>]/u.test(tail) || (!queryStart.test(tail) && continuesQuery(tail, true));
+  const token = /^[^\s"<>]+/u.exec(tail)?.[0] ?? '';
+  const marker = token.search(/[?&#=%]/u);
+  if (marker < 0 || (marker > 0 && !continuesQuery(token, true))) return false;
+  const continuation = token.slice(marker);
+  // Malformed encodings or assignments can still belong to the untrimmed source URI.
+  return /^(?:[%=].|[?&#]=)/u.test(continuation) || lastUriContinuation(continuation) >= 0;
 }
 
 function noteContinuesAddress(text: string, start: number, paired: ReadonlyMap<number, number>) {
   const lineBreak = text.slice(start).search(/[\r\n\u2028\u2029]/u);
   const limit = lineBreak < 0 ? text.length : start + lineBreak;
   const closerByOpener = new Map(Array.from(paired, ([close, open]) => [open, close]));
-  for (const span of text.slice(start, limit).matchAll(/(?<![\\`])(`+)(?!`)[^`]+\1(?!`)/gu)) {
-    const opener = start + span.index;
-    closerByOpener.set(opener, opener + span[0].length - 1);
+  const codeEnds = new Map<number, number>();
+  // A CommonMark code span closes at the next backtick run of the same length.
+  for (const { 0: run, index } of Array.from(text.slice(start, limit).matchAll(/`+/gu)).reverse()) {
+    const opener = start + index;
+    const end = codeEnds.get(run.length);
+    if (end !== undefined && text[opener - 1] !== '\\') closerByOpener.set(opener, end);
+    codeEnds.set(run.length, opener + run.length - 1);
   }
 
   let from = start;
   for (let index = start; index <= limit; index++) {
     const closer = closerByOpener.get(index);
-    const independent = closer !== undefined && closer < limit;
-    if (!independent && index !== limit && text[index] !== '"') continue;
-    const visible = text.slice(from, index);
-    if (attachedUriAssignment.test(visible) || (from === start && hasAdjacentQuotedContinuation(visible))) return true;
-    // A terminal line or unpaired quote can end the URI. Skip complete independent quotations.
-    if (!independent) return false;
-    from = closer + 1;
-    index = closer;
+    if (closer !== undefined && closer < limit) {
+      // A complete same-level quotation or code span has its own parameter text.
+      from = closer + 1;
+      index = closer;
+      continue;
+    }
+    if (index !== limit && text[index] !== '"') continue;
+    if (/[?&#=%]/u.test(text[start] ?? '') && hasAdjacentQuotedContinuation(text.slice(start, index))) return true;
+    const visible = text.slice(from, index).trimEnd();
+    const token = /(?<!\S)\S+$/u.exec(visible);
+    if (!token) return false;
+    // An outer close anchors the last token. Otherwise a field must attach to the last clause.
+    const field = index < limit ? token[0].search(/[?&#]/u)
+      : token[0].search(/(?<=[。！？；.!?;])[?&#]/u);
+    return (field >= 0 && hasAdjacentQuotedContinuation(token[0].slice(field))) ||
+      (token.index === 0 && hasAdjacentQuotedContinuation(token[0]));
   }
   return false;
 }

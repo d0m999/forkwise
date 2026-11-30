@@ -693,8 +693,11 @@ describe('单网址视频分享', () => {
       const reference = '。文档中的 "&lang=zh" 表示界面语言。';
       for (const text of [
         `url="${raw}"${field}`,
+        ...['%GG', '%zz', '&=bad', '?=bad', '.mp4&t=90', '/playlist?t=90', 'portal=share&lang=zh']
+          .map(continuation => `url="${raw}"${continuation}`),
         `url="${address}"${field}`,
         `url="${address}"${reference}${field}"`,
+        ...[' ', '   ', '\t', '\u00a0'].map(gap => `url="${address}"${reference}${gap}${field}"`),
         `url="${address}"${reference}${field}`,
         `url="${address}"。参数示例是 "&lang=zh" 附注。${field}"`,
         `url="${address}"${reference}另一个参数示例是 "&lang=zh"。${field}"`,
@@ -711,11 +714,17 @@ describe('单网址视频分享', () => {
         reference + '标签 #语言=中文。',
         reference + '另一个代码示例为 `&t=90`。',
         reference + '另一个代码示例为 ``#t=90``。',
+        reference + '另一个代码示例是 ``x`&flag=on``。',
+        reference + '另记 M&A=并购。',
+        reference + '示例格式是 foo?lang=zh，含义是中文。',
+        reference + '标签 #语言=中文，再补一句。',
         reference + '\n另一行。#语言=中文',
       ]) {
         const text = `url="${address}"${note}`;
         expect.soft(extractVideoShare(text, mode)?.originalUrl, text).toBe(address);
       }
+      const question = `url="${raw}"。下一步是什么? 点击播放。`;
+      expect.soft(extractVideoShare(question, mode)?.originalUrl, question).toBe(raw);
       expect(extractVideoShare(`url="${raw}${field}"`, mode)?.originalUrl).toBe(raw + field);
     }
   });

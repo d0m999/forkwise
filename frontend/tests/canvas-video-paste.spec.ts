@@ -44,6 +44,8 @@ const ambiguousQuotedFields = [
   `url="${biliPart}"&start_progress=90000`,
   'url="https://youtu.be/M7lc1UVf-VE?return="&t=90',
   `url="${youtube}&return="。文档中的 "&lang=zh" 表示界面语言。&t=90"`,
+  `url="${youtube}&return="。文档中的 "&lang=zh" 表示界面语言。\t&t=90"`,
+  `url="${youtube}".mp4&t=90`,
 ];
 const rawQuotedFieldWithTitle = `url="${youtube}&return=" Annual financial report "&lang=zh"`;
 const rawQuotedFieldContinuedAfterMark = `url="${youtube}&return="。draft"&lang=zh"。&t=75"`;
@@ -63,10 +65,14 @@ const quotedParameterExamples = [
   `url="${youtube}&return="。这里是说明，请注意 "&lang=zh" 表示界面语言。`,
   `url="${youtube}&return="。这里是说明。帮助文档中的 "&lang=zh" 表示界面语言。`,
   `${quotedExampleWithoutComma}另一个参数示例是 "&t=90"。`,
+  `${quotedExampleWithoutComma}另记 M&A=并购。`,
+  `${quotedExampleWithoutComma}示例格式是 foo?lang=zh，含义是中文。`,
+  quotedExampleWithoutComma + '另一个代码示例是 ``x`&flag=on``。',
 ];
 const quotedExampleWithinUnpunctuatedExplanation = `url="${youtube}&return=annual-report"。查看"附注"以了解详情`;
 const quotedExampleBeforeSpacedPeriod = `url="${youtube}&return="。参数示例是"&lang=zh" 。`;
 const quotedCopyExample = `url="${youtube}"，点击"复制链接"后可发给同事`;
+const quotedLinkBeforeQuestion = `url="${youtube}"。下一步是什么? 点击播放。`;
 const quotedDescription = `"${youtube} 这是我们周会上提到的片段，请先看完再讨论。"`;
 const quotedNestedDescription = `"(${youtube}) 这是周会材料"`;
 const quotedWithContext = `"文章里转发的是 (${youtube}) 这是周会材料"`;
@@ -265,6 +271,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [quotedExampleWithinUnpunctuatedExplanation, youtube + '&return=annual-report', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedExampleBeforeSpacedPeriod, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedCopyExample, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [quotedLinkBeforeQuestion, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return="\n以上为完整视频链接，备注里提到英文空字符串 ""。`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return=" 备注中举了一个参数例子 "&lang=zh"。`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`url="${youtube}&return="\n"&lang=zh"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -572,6 +579,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     [quotedExampleWithinUnpunctuatedExplanation, youtube + '&return=annual-report', 75],
     [quotedExampleBeforeSpacedPeriod, youtube + '&return=', 75],
     [quotedCopyExample, youtube, 75],
+    [quotedLinkBeforeQuestion, youtube, 75],
     [quotedDecoratedTopicLine, youtube, 75],
     [quotedTopicDate, youtube, 75],
     [quotedTopicEmoji, youtube, 75],
