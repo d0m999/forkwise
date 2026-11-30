@@ -80,6 +80,12 @@ describe.each(modes)('视频分享 %s', mode => {
       const originalUrl = bili + '&ref=https://example.org/assets?item=1;mirror2=' + scheme + 'cdn.example.net/file';
       return [`视频1：<${originalUrl}>`, originalUrl];
     }),
+    [`视频1：<${youtube}${nestedGroup};mirror=ftp://example.org/clip>`,
+      youtube + nestedGroup + ';mirror=ftp://example.org/clip'],
+    [`视频1：${bili}${nestedGroup};mirror2=//cdn.example.net/video&state=abc`,
+      bili + nestedGroup + ';mirror2=//cdn.example.net/video&state=abc'],
+    [`Video1: ${youtube}${nestedGroup};redirect_uri2=https://example.net/callback`,
+      youtube + nestedGroup + ';redirect_uri2=https://example.net/callback'],
     [`视频：<${youtube}&ref=https://example.org/clip;镜像=//cdn.example.net/video>`,
       youtube + '&ref=https://example.org/clip;镜像=//cdn.example.net/video'],
     [`参见：${youtube}&lang=en-US,zh-CN\n请先看原链接`, youtube + '&lang=en-US,zh-CN'],
@@ -182,6 +188,9 @@ describe.each(modes)('视频分享 %s', mode => {
     `视频1：<${bili}${nestedGroup},www.iana.org/domains/example>`,
     `视频1：<${youtube}${nestedGroup};(${bili})>`,
     `视频1：<${bili}${nestedGroup};ftp://example.org/clip>`,
+    `视频1：<${youtube}${nestedGroup};(ftp://example.org/clip)>`,
+    `视频1：<${bili}${nestedGroup};参考2=[sftp://example.org/clip]>`,
+    `主视频：${youtube}${nestedGroup};备份=(mailto:editor@example.org)`,
     `视频1=${youtube}&ref=https://example.org/clip;原文2=https://www.sec.gov/edgar/search/`,
     `视频1：${bili}&ref=https://example.org/clip;原文2=https://www.sec.gov/edgar/search/`,
     `视频1：<${youtube}&ref=https://example.org/clip;视频1=${bili}>`,

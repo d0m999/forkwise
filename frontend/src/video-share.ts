@@ -15,7 +15,7 @@ const trailingItemLabel = /(?:^|[^\p{L}\p{N}_-])([\p{L}\p{N}_-]+)[=:：＝]\s*$/
 const numberedColumn = /^([\p{L}_-]+)\d+$/u;
 const ordinalColumn = /^\d+号([\p{L}_-]+)$/u;
 const videoHeading = /^(?:视频(?:地址|链接)?|主视频|参考视频|备(?:份|用|选)(?:视频|地址|链接)?|video|main|backup)$/u;
-const referenceHeading = /^(?:参考(?:资料|地址|链接)?|(?:配套)?资料|文章|reference|article)$/u;
+const referenceHeading = /^(?:参考(?:资料|地址|链接)?|(?:配套)?资料|原文|文章|reference|article)$/u;
 const relativeAddressAfterLabel = /(?:(?<=[=＝：])|(?<=:)(?<![a-z\d+.-]:))\/\//giu;
 const sameLineProse = /^[\t\p{Zs}]+\S/u;
 const http = /^https?:\/\//i;
@@ -83,7 +83,8 @@ function itemAddress(value: string) {
     const closer = wrappers.get(open);
     if (!closer) {
       const address = addressAtStart(text);
-      return address && { address, offset };
+      if (!address && text.matchAll(schemeAddress).next().value?.index !== 0) return null;
+      return { address, offset };
     }
     const end = closingIndex(text, 1, open, closer);
     if (end < 0) return null;
@@ -112,7 +113,7 @@ function nestedAddressEnd(raw: string, start: number, match: Match) {
   return start + end;
 }
 
-function followingShareAddress(raw: string, start: number, end: number, firstItem: ShareItem | null, soft: boolean) {
+function followingShareAddress(raw: string, start: number, end: number, firstItem: ShareItem | null) {
   const nested = raw.slice(start);
   for (const item of nested.matchAll(shareListItem)) {
     const index = item.index;
@@ -127,7 +128,6 @@ function followingShareAddress(raw: string, start: number, end: number, firstIte
       if (!field.test(next)) {
         const value = itemAddress(next);
         if (value) return start + index + 1 + value.offset;
-        if (next.matchAll(schemeAddress).next().value?.index === 0) return start + index + 1;
       }
     }
     if (!label || !firstItem) continue;
@@ -138,8 +138,9 @@ function followingShareAddress(raw: string, start: number, end: number, firstIte
     const valueStart = index + item[0].length;
     const value = itemAddress(nested.slice(valueStart));
     if (!value) continue;
-    if (!nextItem.kind && !(numberedPair && (soft || firstItem.column === nextItem.column))) {
+    if (!nextItem.kind && !(numberedPair && firstItem.column === nextItem.column)) {
       const { address } = value;
+      if (!address) continue;
       const explicit = address.schema === '' ? 'https://' + address.raw
         : address.schema === '//' ? 'https:' + address.raw : address.raw;
       if (!supportedVideo(explicit)) continue;
@@ -176,7 +177,7 @@ function* independentAddressPositions(text: string, source?: { prefix: string; s
       if (link) {
         const end = Math.min(ownership.end ?? text.length, nestedAddressEnd(text, index, link));
         if (ownership.end === null) {
-          const following = followingShareAddress(text, index, end, firstItem, source?.soft ?? false);
+          const following = followingShareAddress(text, index, end, firstItem);
           if (following !== null) {
             yield following;
             return;
