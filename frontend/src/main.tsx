@@ -1,7 +1,6 @@
 import { parseCardReference } from '../../backend/src/mapping/card-reference';
 import { chatImageLayout } from './chat-image-layout';
 import { captureSpatial, frameCandidate, frameCreationParent, spatialItems } from '../../backend/src/mapping/frame-spatial';
-import { isDirectVideoAddress } from "../../backend/src/mapping/video-link";
 import { canvasPasteAllowed, canvasPlainText } from "./canvas-paste";
 import { extractVideoShare } from "./video-share";
 import { CANVAS_CLIPBOARD_TYPE, canCopySelection, canCutSelection, captureClipboard, clipboardAssetIds, clipboardCenter, clipboardLibrary, copiedSelection, duplicatePlan, parseClipboard, pastePlan, restoredCopyRefs } from "./canvas-snapshot";
@@ -3174,7 +3173,7 @@ function Workspace() {
     const current = authority.current;
     if (!current || !text) return;
     const share = extractVideoShare(text);
-    if (share && isDirectVideoAddress(share.url)) {
+    if (share) {
       await addVideo(share.originalUrl);
       return;
     }

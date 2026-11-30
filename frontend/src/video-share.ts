@@ -4,7 +4,9 @@ import {
 } from '../../backend/src/mapping/video-link';
 import { closingIndex, openWrappers, wrappers } from './video-share-delimiters';
 
-const address = /(?<![a-z\d+._-])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
+// A scheme-less www address counts when checking for a second link. The slash
+// boundary avoids also matching the host of a URL whose scheme was just found.
+const address = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|(?<!\/)www\.(?:[a-z\d-]+\.)+[a-z]{2,}\b|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
 const http = /^https?:\/\//i;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
 const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：]?)?$/u;
@@ -77,7 +79,7 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
     const copied = copyPrompt.exec(after);
     const prompted = !!copied || playPrompt.test(after);
     const sentenceEnd = afterMark === end && (hasContext || /^[。！？]+$/u.test(mark[0]));
-    const nextClause = /[。！？]/u.test(mark[0]) && /^\p{L}/u.test(attached);
+    const nextClause = hasContext && /[。！？；，]/u.test(mark[0]) && /^\p{L}/u.test(attached);
     if (!prompted && !sentenceEnd && !nextClause) continue;
     // Keep a continuous encoded or parameterized token intact.
     if (/%|[?&#=]/u.test(attached) || continuesAddress(after)) continue;
@@ -92,7 +94,7 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
     if (copied && !matchesCopy && attached) return null;
     if (!/[?#]/u.test(raw) || hasCompleteFinalVideoParameter(url) ||
         hasFinalVideoShareToken(url, matchesCopy ? 'recognizedWithPrompt' : 'observed')) return cut;
-    if (prompted && attached) return null;
+    if (prompted) return null;
   }
 
   for (const match of token.matchAll(noteOpeners)) {
@@ -110,7 +112,9 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
       if (close >= end) return null;
       continue;
     }
-    if (/\p{L}/u.test(note)) return open;
+    if (/\p{L}/u.test(note)) {
+      return start === 0 && close + 1 === text.length ? null : open;
+    }
   }
   return end;
 }
@@ -134,8 +138,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     : attachedEnd(text, start, tokenEnd, !wholeInput, mode === 'explicit' && wholeInput);
   if (end === null || end - start > MAX_VIDEO_URL_LENGTH) return null;
   const originalUrl = text.slice(start, end);
-  const url = supportedVideo(originalUrl);
-  if (!url || hasIndependentAddress(originalUrl)) return null;
+  if (!supportedVideo(originalUrl) || hasIndependentAddress(originalUrl)) return null;
 
   let suffixStart = envelope ? scopeEnd + 1 : end;
   if (envelope) {
@@ -158,5 +161,5 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (continuesAddress(afterToken) || (envelope && continuesAddress(suffix))) return null;
   if (!literal && end === tokenEnd && field.test(afterToken.trimStart())) return null;
   if (!text.slice(end).matchAll(address).next().done) return null;
-  return { originalUrl, url };
+  return { originalUrl };
 }

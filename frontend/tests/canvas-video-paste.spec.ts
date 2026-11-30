@@ -64,6 +64,7 @@ test('画布粘贴两站分享，独立身份在撤销、重做和同库重开�
   const samples = [
     [youtube, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`请看这段：${youtubeShare}。打开 YouTube 观看`, youtubeShare, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`资料清单（视频：${youtube}，供参考）`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${youtube}&feature=youtu.be。复制链接，然后打开 YouTube 播放。`, youtube + '&feature=youtu.be',
       'YouTube', 'M7lc1UVf-VE', 75, null],
     [`来源：<${embedded}> 研究会上看`, embedded, 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -115,12 +116,16 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
   const notes = [
     `  主视频：${youtube}\n备用：${bili}\n仍待研究  `,
     `视频1=${youtube}／参考2=${article}`,
+    `${youtube} ...https://example.org/video`,
+    `视频：${youtube}\n备份：www.bilibili.com/video/BV1xx411c7mD`,
     `<${bili}>；参考公示：${article}`,
     `分享：<${youtube}&q=two words> 供参考`,
     `分享：<${youtube}&q=%GG> 供参考`,
     `url="${youtube}&return="two words"&t=90"`,
     `链接：<${youtube}> &t=90`,
     `视频：${youtube}&q=标题。请立即播放`,
+    `参考：${youtube}&q=标题。 请立即播放`,
+    `${youtube}（解说版）`,
     '抖音视频：https://www.douyin.com/video/7189199917703859514?t=75',
     '小红书：https://www.xiaohongshu.com/explore/698c6fae000000001a021826',
     '哔哩哔哩： https://b23.tv/abcdef',
@@ -151,6 +156,7 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
 
   for (const [index, [text, originalUrl, startSeconds, part]] of ([
     [`打开(YouTube:<${youtube}>)`, youtube, 75, null],
+    [`资料清单（视频：${bili}，供参考）`, bili, 75, 2],
     [`【研究片段-哔哩哔哩】 ${biliShare}，打开哔哩哔哩观看`, biliShare, 75, 2],
   ] as const).entries()) {
     if (index > 0) await open.click();
