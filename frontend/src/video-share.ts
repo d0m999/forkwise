@@ -8,7 +8,9 @@ import { closingIndex, openWrappers, wrappers } from './video-share-delimiters';
 
 const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
 const bareLinks = new LinkifyIt({ fuzzyLink: true, fuzzyEmail: false }).tlds(tlds);
-const possibleLinkSeparators = /\.{3,}|[／｜]|=/gu;
+const possibleLinkSeparators = /\.{3,}|[／｜,;]|=/gu;
+const assignedRelativeAddress = /(?<==)\/\//gu;
+const sameLineProse = /^[\t\p{Zs}]+\S/u;
 const http = /^https?:\/\//i;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
 const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：=]?)?$/u;
@@ -39,8 +41,17 @@ function continuesAddress(suffix: string) {
 }
 
 function* bareLinkPositions(text: string, offset: number) {
-  for (const link of bareLinks.match(text) ?? []) {
+  const matches = bareLinks.match(text) ?? [];
+  for (const link of matches) {
     if (link.schema === '' || link.schema === '//') yield offset + link.index;
+  }
+  // The general scan may not start a protocol-relative URL after an equals
+  // sign. Check the literal slashes without reopening a URL already matched.
+  let next = 0;
+  for (const relative of text.matchAll(assignedRelativeAddress)) {
+    while (matches[next] && matches[next]!.lastIndex <= relative.index) next++;
+    if (matches[next] && matches[next]!.index <= relative.index) continue;
+    if (bareLinks.matchAtStart(text.slice(relative.index))?.schema === '//') yield offset + relative.index;
   }
 }
 
@@ -91,6 +102,10 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
   const token = text.slice(start, end);
   const intactUrl = supportedVideo(token);
   if (intactUrl && hasCompleteFinalVideoParameter(intactUrl)) return end;
+  const hasSameLineProse = sameLineProse.test(text.slice(end));
+  // A later marker may establish the last field, such as feature=youtu.be
+  // before a confirmed copy prompt.
+  let ambiguousTail = false;
   for (const mark of token.matchAll(sentenceMarks)) {
     if (mark.index <= 8) continue;
     if (mark.index > MAX_VIDEO_URL_LENGTH) break;
@@ -128,11 +143,10 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
         hasFinalVideoShareToken(url, matchesCopy ? 'recognizedWithPrompt' : 'observed')) {
       return nextClause && !hasContext && !prompted ? null : cut;
     }
-    const hasProseTail = !mark[0].startsWith('?') && after.length > 0 &&
-      (/[^\x00-\x7f]/u.test(mark[0] + after[0]) ||
-       (/\s/u.test(text[end] ?? '') && (atEnd || mark[0] !== '.')));
+    const hasProseTail = !mark[0].startsWith('?') &&
+      (hasSameLineProse || (attached.length > 0 && /[^\x00-\x7f]/u.test(mark[0] + attached[0])));
     if (prompted ||
-        (hasContext && hasProseTail && !uriOwnsPosition(token.slice(0, MAX_VIDEO_URL_LENGTH), mark.index))) return null;
+        (hasContext && hasProseTail && !uriOwnsPosition(token.slice(0, MAX_VIDEO_URL_LENGTH), mark.index))) ambiguousTail = true;
   }
 
   for (const match of token.matchAll(noteOpeners)) {
@@ -154,7 +168,7 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
       return start === 0 && close + 1 === text.length ? null : open;
     }
   }
-  return end;
+  return ambiguousTail ? null : end;
 }
 
 export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' = 'clipboard') {
