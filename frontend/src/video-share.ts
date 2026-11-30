@@ -29,12 +29,12 @@ const nestedValuePrefix = /^(?:\p{Ps}(?:[\p{L}][\p{L}\p{N}_.+-]*(?:=|[:：](?!\/
 const encodedNetworkStart = /^(https?|ftp)%3a%2f%2f/iu;
 const nestedAddressBoundary = /(?:[/,]|[?&;][\p{L}\p{N}_.%~-]+=)$/u;
 const bilibiliTrackingToken = /^[\da-f]{32}/iu;
+const shareTokenSuffix = /^[\w-]*[^%\w-]/u;
 const copiedTokens = new Map([
-  ['YouTube:si', /^[\w-]{16}/u],
-  ['哔哩哔哩:share_source', /^copy_web/u],
-  ['哔哩哔哩:vd_source', bilibiliTrackingToken],
+  ['YouTube:si', { token: /^[\w-]{16}/u, rawSuffix: shareTokenSuffix }],
+  ['哔哩哔哩:share_source', { token: /^copy_web/u, rawSuffix: shareTokenSuffix }],
+  ['哔哩哔哩:vd_source', { token: bilibiliTrackingToken, rawSuffix: /^[\da-f]*[^%\da-f]/iu }],
 ]);
-const notePunctuation = /^[,.!?;:，。！？；、：]+/u;
 
 function addressSpans(text: string) {
   const ends = new Map<number, number>();
@@ -69,16 +69,12 @@ function titleHasAddress(title: string) {
   return addressSpans(title).length > 0 || addressSpans(title.replace(labelColon, ' ')).length > 0;
 }
 
-function copiedNoteAfterToken(site: string, name: string, value: string) {
-  const token = copiedTokens.get(`${site}:${name}`)?.exec(value)?.[0];
-  if (!token) return false;
-  const tail = value.slice(token.length);
-  // The official token has already ended, so a bare address here does not
-  // need a path to distinguish it from another part of the parameter value.
-  const note = tail.replace(notePunctuation, '');
-  const hasChineseText = /^\p{Script=Han}/u.test(note);
-  if (note !== tail) return hasChineseText || addressSpans(note).length > 0;
-  return hasChineseText && addressSpans(note).length > 0;
+function hasUnexpectedCopiedTokenSuffix(site: string, name: string, value: string) {
+  const rule = copiedTokens.get(`${site}:${name}`);
+  const token = rule?.token.exec(value)?.[0];
+  // A percent escape at the boundary is explicit parameter data. The URL
+  // parser has already verified the escape's spelling.
+  return !!rule && !!token && rule.rawSuffix.test(value.slice(token.length));
 }
 
 function hasIndependentAddress(originalUrl: string, site: string) {
@@ -90,7 +86,7 @@ function hasIndependentAddress(originalUrl: string, site: string) {
     // Scan each original value too: the outer URL match can consume a bare
     // address following a short scalar value such as a tracking token.
     for (const { index, 0: field, 1: name, 2: value } of rawQuery.matchAll(/(?:^|&)([^=&]+)=([^&]*)/gu)) {
-      if (copiedNoteAfterToken(site, name!, value!)) return true;
+      if (hasUnexpectedCopiedTokenSuffix(site, name!, value!)) return true;
       const valueStart = query + 1 + index + field.length - value!.length;
       for (const match of linkify.match(value!) ?? []) {
         if (!match.schema && (!clearBareAddress.test(match.raw.split(/[?#]/u, 1)[0]!) ||

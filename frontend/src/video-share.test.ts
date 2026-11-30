@@ -46,6 +46,8 @@ it.each([
   youtube + '&si=test.with~punctuation!&feature=fixture!',
   bili + '&share_source=sample!&vd_source=opaque%2Fvalue',
   bili + '&share_source=copy_web%EF%BC%8C说明',
+  biliWebUrl + biliWebTracking + 'aF09',
+  youtubeCopy + '-extra',
   biliWebUrl + biliWebTracking + '%E3%80%82%E7%9C%8B%E5%AE%8C%E6%A0%87%E6%B3%A8',
   youtubeCopy + '&custom=0123456789abcdef0123456789abcdef。看完标注',
   bili + '&return=https://example.org/?share_source=copy_web，说明',
@@ -100,7 +102,13 @@ it.each([
   ['哔哩哔哩 vd_source 原生文案', `${biliWebTitle} ${biliWebUrl}${biliWebTracking}`, biliWebUrl + biliWebTracking],
 ])('保留完整的 %s，附带官网或说明时交给入口保留全文', (_name, input, originalUrl) => {
   expect(extractVideoShare(input)).toEqual({ originalUrl });
-  for (const note of [',另见www.sec.gov', '；另见sec.gov', '。看完标注', ';看完标注']) {
+  expect(extractVideoShare(input + '&utm_content=version:1.2.3.4')).toEqual({
+    originalUrl: originalUrl + '&utm_content=version:1.2.3.4',
+  });
+  for (const note of [
+    ',另见www.sec.gov', '；另见sec.gov', '。看完标注', ';看完标注',
+    '。12月复盘时用', '。TODO：补笔记', '（看完补笔记）', '(review)', '[メモ]', '【ملاحظة】', '()', '。', '。%E6%B3%A8',
+  ]) {
     expect(extractVideoShare(input + note), note).toBeNull();
   }
 });

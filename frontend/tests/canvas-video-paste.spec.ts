@@ -17,7 +17,8 @@ const shareWithBareSource = youtubeCopy + '。另见www.sec.gov/edgar/search';
 const shareAfterClosedValue = youtubeCopy + '&return=(https://example.org/doc)。另见https://www.sec.gov/edgar/search';
 const trackedBilibiliUrl = biliShareUrl + '&vd_source=0123456789abcdef0123456789abcdef';
 const copiedTokenNotes = [youtubeCopy + ',另见www.sec.gov', trackedBilibiliUrl + ',另见www.sec.gov',
-  trackedBilibiliUrl + '。看完标注', `【测试视频】 ${trackedBilibiliUrl}。看完标注`];
+  trackedBilibiliUrl + '。看完标注', `【测试视频】 ${trackedBilibiliUrl}。看完标注`,
+  youtubeCopy + '。12月复盘时用', biliShareUrl + '。TODO：补笔记', trackedBilibiliUrl + '（看完补笔记）'];
 const relativeValueNote = youtubeCopy + '&ref=//intranet/docs,另见https://www.sec.gov';
 const versionLink = youtube + '&utm_content=version:1.2.3.4';
 const titledIntranetSource = `【资料：//intranet:8443/report】 ${biliShareUrl}`;
