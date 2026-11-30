@@ -8,6 +8,9 @@ import { closeCompactFixtures, compactFixture } from './compact-fixture.js';
 import { fetchVideoMetadata } from '../src/mapping/video-metadata.js';
 import type { BilibiliTransport } from '../src/mapping/bilibili-short-link.js';
 import { extendVideoPackage, videoPoseExtension } from './video-package-fixture.js';
+import { readZip, writeZip } from '../src/mapping/zip-store.js';
+import { previewImport } from '../src/mapping/package-import.js';
+import { inspectPackage } from '../src/mapping/package-verify.js';
 import { readDirectVideoLink } from '../src/mapping/video-link.js';
 
 afterEach(closeCompactFixtures);
@@ -207,6 +210,91 @@ it.each([
       expect(() => checkWorkspaceRestore(db, path)).not.toThrow();
     } finally { db.close(); }
   }
+});
+
+it.each(['resize-position', 'resize-size'] as const)('旧版 %s 的创建、撤销和重做版本分别保留当时的摆放依据', async shape => {
+  const { mapping, human, create } = compactFixture({ metadataTransport: async () => bili() });
+  const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>
+    mapping.execute({ commandId: crypto.randomUUID(), type, projectId, expected, payload }, human);
+  const state = (projectId: string) => mapping.read({ type: 'project', projectId }, human);
+  create('card');
+  run('p', 'video.create', null, { id: 'v', url, pose });
+  const original = state('p').videos![0]!;
+  const changed = shape === 'resize-position' ? { ...pose, x: 80, y: 90 } : { ...pose, width: 360, height: 250 };
+  run('p', 'video.resize', original.item.versionId, { id: original.id, pose: changed });
+  const resized = state('p').videos![0]!;
+  run('p', 'history.undo', state('p').project.revision, {});
+  const undone = state('p').videos![0]!;
+  for (const redo of [false, true]) {
+    if (redo) run('p', 'history.redo', state('p').project.revision, {});
+    const bytes = extendVideoPackage(mapping.fullPackage('p', human, '2026-12-01T00:00:00Z'), { beforeManualFlag: true });
+    const target = 'copy-' + redo;
+    run(target, 'project.import', null, { name: '历史版本', base64: bytes.toString('base64') });
+    const video = state(target).videos![0]!;
+    const clip = (id: string) => mapping.videoClipboardPose(target, video.item.id, id, human);
+    expect(clip(original.item.versionId)).toEqual(pose);
+    expect(clip(resized.item.versionId)).toEqual({ ...changed, manualSize: true });
+    expect(clip(undone.item.versionId)).toEqual(pose);
+    expect(clip(video.item.versionId)).toEqual({ ...video.item.pose, ...(redo ? { manualSize: true } : {}) });
+    await mapping.resolveVideoMetadata({ ...command(video.versionId), projectId: target, payload: { id: video.id, field: 'aspect' } }, human, signal);
+    expect(state(target).videos![0]!.item.pose).toEqual(redo ? video.item.pose : { ...video.item.pose, y: -147, height: 514 });
+  }
+});
+
+it('双代旧包在导入边界保留本代手调与历史版本，继续转出时原始归档不变', async () => {
+  const { mapping, human, create, directory } = compactFixture({ metadataTransport: async () => bili() });
+  const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>
+    mapping.execute({ commandId: crypto.randomUUID(), type, projectId, expected, payload }, human);
+  const state = (projectId: string) => mapping.read({ type: 'project', projectId }, human);
+  const pack = (projectId: string) => mapping.fullPackage(projectId, human, '2026-12-01T00:00:00Z');
+  const importAs = (projectId: string, bytes: Buffer) => run(projectId, 'project.import', null, { name: projectId, base64: bytes.toString('base64') });
+  create('card');
+  run('p', 'video.create', null, { id: 'v', url, pose });
+  importAs('generation-one', extendVideoPackage(pack('p'), { beforeManualFlag: true }));
+  const first = state('generation-one').videos![0]!;
+  run('generation-one', 'video.resize', first.item.versionId, { id: first.id, pose: { ...pose, width: 360, height: 250 } });
+  const resized = state('generation-one').videos![0]!;
+  const legacy = extendVideoPackage(pack('generation-one'), { beforeManualFlag: true });
+  const manifest = (bytes: Buffer) => JSON.parse(readZip(bytes).get('forkwise-project.json')!.toString('utf8'));
+  const source = manifest(legacy);
+  expect(source.mapping.history.undo.at(-1).label).toBe('video.resize');
+  const old = source.mapping.archive;
+  expect(old.changes.length).toBeGreaterThan(0);
+  const extension = { title: '保留', nested: [null, 'forkwiseVideoPlacement'] };
+  const withManifest = (bytes: Buffer, change: (data: ReturnType<typeof manifest>) => void) => {
+    const entries = readZip(bytes), data = manifest(bytes);
+    change(data);
+    entries.set('forkwise-project.json', Buffer.from(JSON.stringify(data)));
+    return writeZip([...entries].map(([name, data]) => ({ name, data })));
+  };
+  let bytes = withManifest(legacy, data => { data.extensions.otherVendor = extension; });
+  for (const projectId of ['generation-two', 'generation-three']) {
+    importAs(projectId, bytes);
+    const video = state(projectId).videos![0]!;
+    expect(mapping.videoClipboardPose(projectId, video.item.id, first.item.versionId, human)).toEqual(first.item.pose);
+    expect(mapping.videoClipboardPose(projectId, video.item.id, resized.item.versionId, human)).toEqual({ ...resized.item.pose, manualSize: true });
+    expect(mapping.videoClipboardPose(projectId, video.item.id, video.item.versionId, human)).toMatchObject({ manualSize: true, ...videoPoseExtension });
+    bytes = pack(projectId);
+    const exported = manifest(bytes);
+    expect(exported.mapping.archive).toEqual(old);
+    expect(exported.extensions.otherVendor).toEqual(extension);
+    expect(previewImport(bytes.toString('base64')).gaps.find(gap => gap.includes('不解释这些扩展'))).toBe('本版不解释这些扩展：otherVendor。扩展内容原样保留。');
+    const poses = (data: typeof source) => data.mapping.versions.filter((version: { domain: string }) => version.domain === 'pose');
+    expect(poses(exported)).toHaveLength(poses(source).length);
+    expect(poses(exported)).toEqual(expect.arrayContaining(poses(source)));
+    expect(inspectPackage(withManifest(bytes, data => { data.extensions.forkwiseVideoPlacement[0].versions[0][0] = 'missing'; })).failures)
+      .toContainEqual(expect.objectContaining({ code: 'VIDEO_PLACEMENT' }));
+    expect(manifest(bytes).mapping.history).toEqual({ undo: [], redo: [] });
+    await mapping.resolveVideoMetadata({ ...command(video.versionId), projectId, payload: { id: video.id, field: 'aspect' } }, human, signal);
+    expect(state(projectId).videos![0]!.item).toEqual(video.item);
+  }
+  expect(state('generation-one').videos![0]).toEqual(resized);
+  const db = new Database(join(directory, 'workspace.sqlite'), { readonly: true });
+  try {
+    const path = join(directory, 'two-generations.sqlite');
+    await writeWorkspaceSnapshot(db, path);
+    expect(() => checkWorkspaceRestore(db, path)).not.toThrow();
+  } finally { db.close(); }
 });
 
 it('旧包中的非支持站点在手动请求后也保持原内容和版本', async () => {

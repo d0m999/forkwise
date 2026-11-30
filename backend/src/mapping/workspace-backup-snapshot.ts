@@ -8,7 +8,7 @@ import { actionVideos, recognitionResult } from './video-recognition-history.js'
 import type { AssetChange, Change, Project } from './contracts.js';
 import { assetHash, readAsset, verifyAssetBytes } from './media.js';
 import { validImage } from './media-blocks.js';
-import { hasVideoChangeEvidence, isRecord, verifyConnectorTargets, verifyProjectRecords, verifyVideoRecord, type PackageFailure, type VideoRecordReferences } from './package-verify.js';
+import { hasVideoChangeEvidence, isRecord, verifyConnectorTargets, verifyProjectRecords, verifyVideoPlacementArchive, verifyVideoRecord, type PackageFailure, type VideoRecordReferences } from './package-verify.js';
 import { OrganizeArchiveImportCheck } from './organize-archive.js';
 import type { OrganizeTask } from './organize-contracts.js';
 import { VerificationBinding } from './verification-contracts.js';
@@ -245,6 +245,8 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
       const research: unknown = JSON.parse(archived.research);
       if (isRecord(research)) checkArchivedResearch(research);
       const extensions: unknown = JSON.parse(archived.extensions);
+      verifyVideoPlacementArchive(isRecord(extensions) ? extensions.forkwiseVideoPlacement : undefined, videoReferences, failures);
+      requireThat(failures.length === 0, 'BACKUP_DATABASE_INTEGRITY', '备份中的视频摆放依据与布局版本不一致');
       if (isRecord(extensions) && extensions.forkwiseOrganize !== undefined) {
         const parsed = OrganizeArchiveImportCheck.safeParse(extensions.forkwiseOrganize);
         requireThat(parsed.success, 'BACKUP_VERIFICATION_EVIDENCE', '备份中的查证或整理归档格式无效');

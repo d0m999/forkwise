@@ -169,6 +169,33 @@ test.describe('逐项补齐', () => {
     await expect(page.locator(videoNode)).toHaveCSS('height', (redos ? 180 : 514) + 'px');
   });
 
+  test('正式导入 #90 原版导出的手调、撤销、重做和双代项目包', async ({ page, workspace }) => {
+    const directory = process.env.FORKWISE_LEGACY_VIDEO_LAYOUT_DIR;
+    test.skip(!directory, '使用 #90 原版导出的摆放历史样本');
+    const ids = JSON.parse(readFileSync(join(directory!, 'versions.json'), 'utf8')) as Record<string, string>;
+    for (const [sample, height] of [['undo', 514], ['redo', 180], ['second-generation', 250]] as const) {
+      const path = join(directory!, sample + '.zip');
+      const hash = verifyDownload(path);
+      await importPackage(page, path, sample, 1);
+      const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as { name: string; id: string }[];
+      const endpoint = workspace.origin + '/api/mapping/projects/' + projects.find(row => row.name === sample)!.id;
+      const read = async () => ((await (await page.request.get(endpoint)).json()) as ProjectState).videos![0]!;
+      await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
+      const video = await read();
+      expect(video.item.pose.height).toBe(height);
+      await expect(page.locator(videoNode)).toHaveCSS('height', height + 'px');
+      if (sample === 'redo') {
+        for (const [stage, version] of Object.entries(ids)) {
+          const response = await page.request.get(endpoint + '/video-copy-pose/' + video.item.id + '/' + version);
+          expect(response.status()).toBe(200);
+          expect(await response.json()).toEqual(stage === 'changed' ? { x: 470, y: 320, width: 270, height: 180, manualSize: true }
+            : { x: 400, y: 250, width: 270, height: 180 });
+        }
+      }
+      console.log('原版摆放样本', { sample, sha256: hash, pose: video.item.pose });
+    }
+  });
+
   test('旧包无标志的手调视频，经画布副本和剪贴板复制后独立补齐比例', async ({ page, workspace }, info) => {
     const offline = '**/api/mapping/video/metadata';
     await page.route(offline, route => route.abort('internetdisconnected'));

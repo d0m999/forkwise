@@ -1,6 +1,8 @@
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { DomainError } from '../domain/errors.js';
+import { retainImportedVideoPlacements } from './video-placement.js';
+import type { CanvasVideo, VideoPlacementArchive } from './video-contracts.js';
 import { buildFullPackage } from './full-package.js';
 import { inspectPackage, isRecord, type PackageFailure, type VerifiedPackage } from './package-verify.js';
 
@@ -130,7 +132,8 @@ export function previewImport(base64: string): ImportPreview {
       gaps.push(`包内还带有更早的历史归档（${archivedChanges} 条变更、${archivedUndo + archivedRedo} 条撤销记录），只作为不可执行的归档保留。`);
   }
   const extensionKeys = Object.keys(extensions);
-  if (extensionKeys.length) gaps.push(`本版不解释这些扩展：${extensionKeys.join('、')}。扩展内容原样保留。`);
+  const unknownExtensions = extensionKeys.filter(key => key !== 'forkwiseVideoPlacement');
+  if (unknownExtensions.length) gaps.push(`本版不解释这些扩展：${unknownExtensions.join('、')}。扩展内容原样保留。`);
   const undo = Array.isArray(history.undo) ? history.undo.length : 0;
   const redo = Array.isArray(history.redo) ? history.redo.length : 0;
   if (undo + redo > 0) gaps.push(`包内撤销记录 ${undo + redo} 条不恢复为可继续撤销的步骤；新项目的可执行历史从空栈开始。`);
@@ -346,7 +349,7 @@ export function importPackage(db: Database.Database, request: ImportRequest): { 
   }
 
   const research = rewriteResearch(manifest.research, request.projectId);
-  const extensions = manifest.extensions ?? {};
+  const extensions = manifest.extensions as Json;
   // 旧包带来的历史归档原样转存；只有首次导入才把包内的活历史当作归档。
   const archive = isRecord(mapping.archive)
     ? { history: mapping.archive.history, changes: mapping.archive.changes }
@@ -358,6 +361,13 @@ export function importPackage(db: Database.Database, request: ImportRequest): { 
     JSON.stringify(archive.changes),
     JSON.stringify(extensions),
   );
+  if (isRecord(mapping.archive) && arrayOf(mapping, 'changes').length) {
+    const videos = arrayOf(mapping, 'videos') as CanvasVideo[];
+    const placement = retainImportedVideoPlacements(db, request.projectId, videos.map(video => video.item),
+      mapping.history, mapping.changes, extensions.forkwiseVideoPlacement as VideoPlacementArchive | undefined);
+    if (placement.length) db.prepare('UPDATE mapping_import_archive SET extensions=? WHERE project_id=?')
+      .run(JSON.stringify({ ...extensions, forkwiseVideoPlacement: placement }), request.projectId);
+  }
   const editTimes = db.prepare('INSERT INTO mapping_import_edit_times VALUES(?,?,?)');
   // 形状已由 inspectPackage 的 EDIT_TIMES 检查保证；只按新卡号落库，已删除的卡不再保留时间（ADR 0032）。
   for (const row of arrayOf(mapping, 'editTimes') as { cardId: string; editedAt: string }[]) {

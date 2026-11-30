@@ -8,7 +8,7 @@ import { VerificationBinding, VerificationOrigin } from './verification-contract
 import { invalidVerificationReferences, verificationReferences, type VerificationReference } from './verification-evidence.js';
 import { matchesVerificationBinding, verificationBindingVersion } from './versions.js';
 import { SECRET_KEYS } from './secret-keys.js';
-import { isVideoCoverAsset, VideoSnapshotPose, VideoContentImportCheck } from './video-contracts.js';
+import { isVideoCoverAsset, VideoPlacementArchive, VideoSnapshotPose, VideoContentImportCheck } from './video-contracts.js';
 import { ShapeContentImportCheck } from './shape-contracts.js';
 import { StrokeContentImportCheck } from './stroke-contracts.js';
 import { TextContentImportCheck } from './text-contracts.js';
@@ -164,6 +164,24 @@ function requireItem(failures: PackageFailure[], path: string, value: unknown, r
 export interface VideoRecordReferences {
   readVersion: (domain: 'video' | 'pose', id: string, versionId: string) => unknown;
   hasIdentity?: (id: string) => boolean;
+}
+
+export function verifyVideoPlacementArchive(value: unknown, references: VideoRecordReferences, failures: PackageFailure[]) {
+  if (value === undefined) return;
+  const path = 'extensions.forkwiseVideoPlacement';
+  const parsed = VideoPlacementArchive.safeParse(value);
+  if (!parsed.success) {
+    fail(failures, 'VIDEO_PLACEMENT', path, 'video placement versions', parsed.error.issues[0]?.path);
+    return;
+  }
+  const items = new Set<string>();
+  for (const [index, row] of parsed.data.entries()) {
+    const ids = new Set(row.versions.map(([id]) => id));
+    if (items.has(row.itemId) || ids.size !== row.versions.length || !ids.has(row.currentVersionId) ||
+        [...ids].some(id => !references.readVersion('pose', row.itemId, id)))
+      fail(failures, 'VIDEO_PLACEMENT', path + '[' + index + ']', 'distinct placements bound to this item and its immutable pose versions', row.itemId);
+    items.add(row.itemId);
+  }
 }
 
 export function verifyVideoRecord(value: unknown, path: string, failures: PackageFailure[], references: VideoRecordReferences) {
@@ -633,6 +651,7 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
   const videoReferences: VideoRecordReferences = {
     readVersion: (domain, id, versionId) => versionValues.get(`${domain}\u0000${id}\u0000${versionId}`),
   };
+  verifyVideoPlacementArchive(extensions?.forkwiseVideoPlacement, videoReferences, failures);
   list(map, 'videos').forEach((value, index) => verifyVideoRecord(value, `mapping.videos[${index}]`, failures, videoReferences));
   for (const [name, domain] of [['connectors', 'connector'], ['frames', 'frame'], ['groups', 'group'], ['tags', 'tag']] as const) {
     list(map, name).forEach((value, index) => {

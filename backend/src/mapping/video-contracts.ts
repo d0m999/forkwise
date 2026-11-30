@@ -11,6 +11,11 @@ const VideoPoseFields = {
 };
 const VideoPose = z.strictObject(VideoPoseFields);
 export const VideoSnapshotPose = z.looseObject({ ...VideoPoseFields, manualSize: z.literal(true).optional(), manualPosition: z.literal(true).optional(), keepFrame: z.literal(true).optional() });
+const LegacyPlacement = z.enum(['auto', 'move', 'resize', 'keep']);
+export const VideoPlacementArchive = z.array(z.looseObject({
+  itemId: Id, currentVersionId: Id, versions: z.array(z.tuple([Id, LegacyPlacement])),
+}));
+export type VideoPlacementArchive = z.infer<typeof VideoPlacementArchive>;
 export const VIDEO_TITLE_HEIGHT = 34;
 export const VideoAspect = z.strictObject({ width: z.int().positive().max(65535), height: z.int().positive().max(65535) });
 export const coverMimeTypes = ['image/jpeg', 'image/png', 'image/webp'] as const;
