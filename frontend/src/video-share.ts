@@ -28,8 +28,9 @@ const newLine = /^[^\S\r\n]*[\r\n]/u;
 const listSeparator = /[/,;!?.，；、。！？：｜]/u;
 const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？；、｜]|\/(?=[\p{L}\p{N}]))[\p{L}\p{M}\p{N} ._:-：]*[(（[［【<「『“‘"']+[\p{L}\p{M}\p{N} ._:-：]*$/u;
 const sharePrompt = /^(?:(?:然后|再|先|请|快来|接着|立即)[:：]?\s*)*(?:点击|点此|打开|查看|观看|播放|收藏)/u;
-const proseDecoration = /[\s\p{P}\p{S}\p{Variation_Selector}]/u;
+const proseDecoration = /(?:[0-9#*][\uFE0E\uFE0F]?\u20E3|[\s\p{P}\p{S}\p{Variation_Selector}\p{Join_Control}])/u;
 const proseDecorations = new RegExp(proseDecoration.source + '+', 'gu');
+const leadingDecoration = new RegExp('^' + proseDecoration.source + '+', 'u');
 const leadingProse = new RegExp('^(?:' + proseDecoration.source + '|\\p{N})+', 'u');
 const firstAddressLabel = /(?:(主)(?:视频|链接|地址)|(main|primary)(?:\s+(?:video|link|address))?|视频|链接|地址|video|link|address)\s*[:：]\s*$/iu;
 const addressListLabel = /(?:(?:两|多|[2-9]|[1-9]\d+)(?:条|个)(?:视频|链接|地址)|(?:视频|链接|地址)列表)\s*[:：]?\s*$/u;
@@ -149,7 +150,8 @@ function lastUriContinuation(token: string, followingText = '', addressPrefix = 
   const fragment = token.indexOf('#');
   if (fragment <= lastField || fragment !== token.lastIndexOf('#')) return lastField;
   const following = followingText.trimStart();
-  if (followingTopic.test(following) || (newLine.test(followingText) && /^\p{L}/u.test(shareProse(following)))) {
+  if (followingTopic.test(following) || (newLine.test(followingText) &&
+      /^[\p{L}\p{N}]/u.test(following.replace(leadingDecoration, '')))) {
     const mark = terminalSentenceMark(token);
     const address = parseVideoUrl(addressPrefix + (mark === null ? token : token.slice(0, mark)));
     return address && hasCompleteFinalVideoParameter(address) ? fragment : lastField;
@@ -262,15 +264,16 @@ function quotedAddressClose(text: string, start: number, open: number, closers: 
     const closesNote = openingFor.has(note[last]!) && scanWrappers(note).paired.has(last);
     const endsWithGap = /\s$/u.test(beforeValueClose);
     const followingQuote = text.slice(enclosingClose + 1).trimStart()[0] ?? '';
+    const beginsSentence = /^(?:[。！？]|[.!?]\s+)/u.test(note);
     const separatedExample = endsWithGap && (sentenceMark.test(followingQuote) || wrappers.has(followingQuote) ||
       (listMark.test(note[0]!) && /\s/u.test(resumed)));
-    if (closesNote || /[:：]$/u.test(note) || separatedExample ||
-        (!marked && (endsWithGap || terminalSentenceMark(note) !== null))) return close;
+    if (/[:：]$/u.test(note) || separatedExample || (closesNote && wrappers.has(followingQuote)) ||
+        (!marked && (beginsSentence || closesNote || endsWithGap || terminalSentenceMark(note) !== null))) return close;
   }
   if (!resumed) return enclosingClose;
   const adjacent = /^\S+/u.exec(resumed)![0];
   const inline = /^\S/u.test(afterValueClose) && (!startsWithGap || (marked && note.length > 0) || /^[^\p{L}\p{N}]/u.test(adjacent));
-  const resumesAddress = ((inline || /[./]/u.test(adjacent)) && parseVideoUrl(addressPrefix + adjacent)) ||
+  const resumesAddress = inline || (/[./]/u.test(adjacent) && continuesVideoPath(adjacent)) ||
     (continuesQuery(adjacent, true) && (adjacent.startsWith('%') || lastUriContinuation(adjacent) >= 0));
   return resumesAddress ? enclosingClose : close;
 }
