@@ -165,6 +165,10 @@ describe('单网址视频分享', () => {
     const primary = 'https://youtu.be/M7lc1UVf-VE?t=75&feature=shared';
     for (const text of [`两条视频（${primary};${biliTracked}）`, `两条视频（链接：${primary};${biliTracked}）`,
       `视频列表：<${primary};${biliTracked}>`, `视频列表：<[链接：${primary};${biliTracked}]>`,
+      `两条视频「${primary};${biliTracked}」`, `两条视频《链接：${primary};${biliTracked}》`,
+      `两条视频（「链接：${primary};${biliTracked}」）`, `视频列表：YouTube：${primary};${biliTracked}`,
+      `链接列表：<链接：${primary};参考视频：[${biliTracked}]>`,
+      `视频列表：<https://b23.tv/abc?share_source=copy_web;${biliTracked}>`,
       `两条视频（${primary}｜https://example.com/clip&t=90）`]) {
       expect(extractVideoShare(text), text).toBeNull();
       expect(extractVideoShare(text, 'explicit'), text).toBeNull();
@@ -482,6 +486,7 @@ describe('单网址视频分享', () => {
       `${primary}&return=(archive;备用链接=${link})&lang=zh`,
       `${primary}&return=archive[uri=${link}]`,
       `${primary}&return=archive[uri=${link}];lang=zh`,
+      `https://youtu.be/M7lc1UVf-VE?desc=demo[备用视频链接：${biliTracked}]&t=90`,
       `https://youtu.be/M7lc1UVf-VE?return=预览：${link}&t=75`,
       `${primary}&q=one;presentation=(${link})`,
     ];
@@ -639,12 +644,27 @@ describe('单网址视频分享', () => {
   });
 
   it('有后续字段和外部闭符时，原始闭括号仍属于地址', () => {
-    const raw = 'https://youtu.be/M7lc1UVf-VE?si=abc)portal=share&t=90';
     for (const mode of ['clipboard', 'explicit'] as const) {
-      const share = extractVideoShare(`分享 (${raw})`, mode);
-      expect(share?.originalUrl).toBe(raw);
-      expect(videoLinkContent(share!.originalUrl).startSeconds).toBe(90);
+      for (const suffix of ['', '&lang=zh', '#chapter']) {
+        const raw = 'https://youtu.be/M7lc1UVf-VE?si=abc)portal=share&t=90' + suffix;
+        const share = extractVideoShare(`分享 (${raw})`, mode);
+        expect(share?.originalUrl).toBe(raw);
+        expect(videoLinkContent(share!.originalUrl).startSeconds).toBe(90);
+      }
     }
+  });
+
+  it('裸标点后的连续路径和观看说明按同一规则分开', () => {
+    const primary = 'https://youtu.be/M7lc1UVf-VE';
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      const raw = primary + '，预告/第二集';
+      const share = extractVideoShare(`视频：${raw}`, mode);
+      expect(share?.originalUrl).toBe(raw);
+      expect(isDirectVideoAddress(share!.url)).toBe(false);
+      expect(extractVideoShare(`视频：${primary}，打开观看`, mode)?.originalUrl).toBe(primary);
+    }
+    expect(extractVideoShare(primary + '，预告/第二集')?.originalUrl).toBe(primary + '，预告/第二集');
+    expect(extractVideoShare(primary + '，打开观看')?.originalUrl).toBe(primary);
   });
 
   it.each([

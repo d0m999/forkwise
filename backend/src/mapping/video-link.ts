@@ -141,19 +141,24 @@ export function videoLinkSite({ hostname }: URL) {
   return null;
 }
 
+export function videoPlaybackParameters(url: URL) {
+  const part = bilibiliHosts.includes(url.hostname) ? parsePart(url.searchParams.get('p') ?? '') : null;
+  return { startSeconds: videoStart(url).seconds, part };
+}
+
 export function videoLinkContent(originalUrl: string) {
   const url = new URL(originalUrl);
-  const { hostname: host, pathname, searchParams } = url;
+  const { hostname: host, pathname } = url;
   const site = videoLinkSite(url);
+  const { part, startSeconds } = videoPlaybackParameters(url);
   const fields = {
-    originalUrl, title: null, coverAssetId: null, contentId: null as string | null, part: null as number | null,
-    startSeconds: videoStart(url).seconds,
+    originalUrl, title: null, coverAssetId: null, contentId: null as string | null, part, startSeconds,
   };
   if (site === 'YouTube') {
     return { ...fields, site, contentId: youtubeContentId(url) };
   }
   if (site === '哔哩哔哩') {
-    return { ...fields, site, contentId: bilibiliContentId(url), part: parsePart(searchParams.get('p') ?? '') };
+    return { ...fields, site, contentId: bilibiliContentId(url) };
   }
   if (site === '抖音') {
     const id = pathname.match(douyinVideoPath)?.[1];
