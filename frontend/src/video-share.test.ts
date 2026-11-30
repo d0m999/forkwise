@@ -698,8 +698,13 @@ describe('单网址视频分享', () => {
         [`"${raw}。 这是周会材料"`, raw],
         [`"${raw} #投研 #视频"`, raw],
         [`"${raw}\n#投研 | 本周必看"`, raw],
+        [`朋友说:"${raw}\n#周会｜本周必看"`, raw],
+        [`朋友说:"https://www.bilibili.com/video/BV1xx411c7mD/?p=2\n#周会｜本周必看"`, 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2'],
+        [`朋友说:"https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM&index=2\n#周会|本周必看"`,
+          'https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM&index=2'],
         [`"${raw} &autoplay"`, null],
         [`"https://www.bilibili.com/video/BV1xx411c7mD/?p=2 #t=90 #视频"`, null],
+        [`"https://www.bilibili.com/video/BV1xx411c7mD/?p=2\n#t=90｜本周必看"`, null],
         [`"(${raw}&si=abc)portal=share&lang=zh) 这是周会材料"`, `${raw}&si=abc)portal=share&lang=zh`],
       ] as const)) {
         expect(extractVideoShare(text, mode)?.originalUrl ?? null, text).toBe(expected);

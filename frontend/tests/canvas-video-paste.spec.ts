@@ -30,6 +30,7 @@ const quotedWithTopic = `"${youtube} 这段是周会材料，请在笔记里搜�
 const quotedSentence = `"${youtube}。 这是周会材料"`;
 const quotedTopicPair = `"${youtube} #投研 #视频"`;
 const quotedTopicLine = `"${youtube}\n#投研 | 本周必看"`;
+const quotedCompactTopicLine = `朋友说:"${youtube}\n#周会｜本周必看"`;
 const decimalStart = youtube + '.5';
 const quotedReport = `同事在周报里写道:"${decimalStart} 这是我们周会上提到的片段，请先看完再讨论。"`;
 const assignedFragment = biliPart + '。请立即播放，#t=90';
@@ -207,6 +208,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [quotedSentence, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedTopicPair, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedTopicLine, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [quotedCompactTopicLine, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`"${biliPart}。 这是周会材料"`, biliPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
     [`"${mix}&index=2。 这是周会材料"`, mix + '&index=2', 'YouTube', 'C492xfaOqzg', null, null],
     [quotedReport, decimalStart, 'YouTube', 'M7lc1UVf-VE', 75.5, null],
@@ -455,6 +457,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     [quotedSentence, youtube, 75],
     [quotedTopicPair, youtube, 75],
     [quotedTopicLine, youtube, 75],
+    [quotedCompactTopicLine, youtube, 75],
     [`分享（视频：${assignedFragment} | #视频）`, assignedFragment, 90],
     [`分享（视频：${assignedFragment}。 | #视频）`, assignedFragment, 90],
   ] as const).entries()) {

@@ -159,7 +159,8 @@ function lastUriContinuation(token: string, followingText = '', addressPrefix = 
 
 function startsUriContinuation(tail: string, addressPrefix: string) {
   const text = tail.trimStart();
-  const adjacent = /^\S+/u.exec(text)?.[0] ?? '';
+  // A topic next to a caption can meet its column separator without an intervening space.
+  const adjacent = /^(?:#[^\s|｜／]*|\S+)/u.exec(text)?.[0] ?? '';
   return queryStart.test(adjacent) && (adjacent.startsWith('%') ||
     lastUriContinuation(adjacent, text.slice(adjacent.length).trimStart(), addressPrefix) >= 0);
 }
