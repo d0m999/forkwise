@@ -20,7 +20,9 @@ const queryContinuation = /^(?:[\p{P}\p{S}][^\s?&#=<>"()（）]*(?=[?&#=]|%[\da-
 const assignedQueryField = /^[^\s?&#<>"()（）]+[?&#][^\s?&#=<>"()（）]+=/u;
 const uriFields = /[?&]([^\s?&#=<>"|｜／]+)(=|(?=$|[&#]))/gu;
 const uriFlagName = /[\p{L}\p{N}]|%[\da-f]{2}/iu;
+const assignedFragment = /^[^\s?&#=<>"|｜／]+=/u;
 const topicSeparator = /[|｜／,，、\s]/u;
+const followingTopic = /^(?:[|｜／/]\s*)?#\S/u;
 const listSeparator = /[/,;!?.，；、。！？：｜]/u;
 const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？；、｜]|\/(?=[\p{L}\p{N}]))[\p{L}\p{M}\p{N} ._:-：]*[(（[［【<「『“‘"']+[\p{L}\p{M}\p{N} ._:-：]*$/u;
 const sharePrompt = /^(?:(?:然后|再|先|请|快来|接着|立即)[:：]?\s*)*(?:点击|点此|打开|查看|观看|播放|收藏)/u;
@@ -137,9 +139,11 @@ function lastUriContinuation(token: string, followingText = '') {
     if (field[2] || uriFlagName.test(field[1]!)) lastField = field.index;
   }
   const fragment = token.indexOf('#');
-  // A single attached fragment can be part of the URI. Share topics can follow separators or another topic.
-  if (fragment > lastField && fragment === token.lastIndexOf('#') && /\S/u.test(token[fragment + 1] ?? '') &&
-      !topicSeparator.test(token[fragment - 1] ?? '') && !/^#\S/u.test(followingText)) return fragment;
+  if (fragment <= lastField || fragment !== token.lastIndexOf('#')) return lastField;
+  const fragmentText = token.slice(fragment + 1);
+  // A written fragment assignment identifies URI content even after punctuation.
+  if (assignedFragment.test(fragmentText) || (/^\S/u.test(fragmentText) &&
+      !topicSeparator.test(token[fragment - 1] ?? '') && !followingTopic.test(followingText))) return fragment;
   return lastField;
 }
 
@@ -202,6 +206,15 @@ function wrappedEnd(text: string, start: number, end: number, scanEnd: number, c
     return paired && position > 0 && closers[1] === "'" ? index + 1 : index;
   }
   return null;
+}
+
+function quotedAddressClose(text: string, start: number, open: number, closers: string[]) {
+  for (const [close, opener] of scanWrappers(text).paired) {
+    if (opener === open) return close;
+  }
+  // Soft marks inside a literal URI can be unpaired. Match the open wrappers outside the URI.
+  const ending = closingCandidates(text, start, text.length, text.length, closers)[0];
+  return ending ? ending.after - 1 : -1;
 }
 
 function fieldOwnership(raw: string, closerByOpener: ReadonlyMap<number, number>) {
@@ -441,8 +454,10 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     return close === '>' || (directlyWrapped && close === '"');
   });
   const hardScope = openWrappers[hardLayer];
-  const hardClose = hardScope ? text.indexOf(hardScope.close, start) : -1;
+  let softClosers = closers;
   let hardEnd: number | null = null;
+  const hardClose = hardScope?.close === '>' ? text.indexOf('>', start)
+    : hardScope ? quotedAddressClose(text, start, hardScope.open, closers.slice(0, hardLayer + 1)) : -1;
   if (hardScope && hardClose >= 0) {
     let bounded = text.slice(start, hardClose).trimEnd();
     for (let layer = hardLayer - 1; layer >= 0 && bounded.endsWith(closers[layer]!); layer--) {
@@ -450,19 +465,25 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     }
     const gap = bounded.search(/\s/u);
     if (gap < 0) {
+      if (hardScope.close === '"' && /[?&#][^\s?&#=]+=$/u.test(bounded)) {
+        const following = text.slice(hardClose + 1);
+        const quotedValue = /^[^\s"]+"(?=[?&#])/u.exec(following);
+        if (quotedValue && lastUriContinuation(following.slice(quotedValue[0].length)) >= 0) return null;
+      }
       hardEnd = start + bounded.length;
     } else {
-      const marked = /[:：=]\s*$/u.test(prefix.slice(0, hardScope.open));
+      const marked = /=\s*$/u.test(prefix.slice(0, hardScope.open));
       if (hardScope.close === '>' || marked || lastUriContinuation(bounded.slice(gap).trimStart()) >= 0) return null;
+      softClosers = closers.slice(0, hardLayer);
     }
   }
 
   const whitespace = text.slice(start).search(/\s/u);
   const end = whitespace < 0 ? text.length : start + whitespace;
   const scanEnd = Math.min(end, start + MAX_VIDEO_URL_LENGTH);
-  const wrapped = hardEnd ?? wrappedEnd(text, start, end, scanEnd, closers);
+  const wrapped = hardEnd ?? wrappedEnd(text, start, end, scanEnd, softClosers);
   const hardWrapper = hardEnd !== null;
-  const wrapperClose = wrapped === null ? null : hardWrapper ? hardScope!.close : closers[0]!;
+  const wrapperClose = wrapped === null ? null : hardWrapper ? hardScope!.close : softClosers[0]!;
   const rangeEnd = wrapped ?? end;
   const addressEnd = hardWrapper ? rangeEnd
     : addressEndBeforeProse(text, start, rangeEnd, Math.min(rangeEnd, start + MAX_VIDEO_URL_LENGTH), mode, wrapped !== null);

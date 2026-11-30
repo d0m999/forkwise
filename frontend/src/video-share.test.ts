@@ -663,6 +663,10 @@ describe('单网址视频分享', () => {
         [`Source:"${malformed}"`, null],
         [`Source:"(${malformed})"`, null],
         [`"${raw} &t=90"`, null],
+        [`url="${raw} 这是周会材料"`, null],
+        [`Source:"(${raw}&return="foo"&t=90)"`, null],
+        [`Source:"${raw}&return="foo"&t=90"`, null],
+        [`Source:"(${raw}&return=%22foo%22&t=90)"`, `${raw}&return=%22foo%22&t=90`],
         [`Source:"${escaped}" 请查看`, escaped],
         [`Source:"(${escaped})" 请查看`, escaped],
         [`分享（Source:"${escaped}" 请查看）`, escaped],
@@ -672,6 +676,8 @@ describe('单网址视频分享', () => {
       ] as const : [
         [`"分享链接：${literal}，跟着看"`, raw],
         [`"${raw} 这是我们周会上提到的片段，请先看完再讨论。"`, raw],
+        [`同事在周报里写道:"${raw}.5 这是我们周会上提到的片段，请先看完再讨论。"`, `${raw}.5`],
+        [`"(${raw}) 这是周会材料"`, raw],
       ] as const)) {
         expect(extractVideoShare(text, mode)?.originalUrl ?? null, text).toBe(expected);
       }
@@ -781,13 +787,25 @@ describe('单网址视频分享', () => {
   });
 
   it.each(['。请立即播放，有声音吗?', '。请立即播放，有声音吗?!', '。打开App观看|#投研', '。打开App观看｜#投研',
-    '。打开App观看，#投研|#视频', '。打开App观看#投研#估值', '。打开App观看，#投研  #估值'])('明确的播放说明可以用标点和话题收尾 %s', note => {
+    '。打开App观看，#投研|#视频', '。打开App观看#投研#估值', '。打开App观看，#投研  #估值',
+    '。打开App观看#投研 | #视频', '。打开App观看#投研 / #视频'])('明确的播放说明可以用标点和话题收尾 %s', note => {
     for (const raw of ['https://youtu.be/M7lc1UVf-VE?t=75', 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2',
       'https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM&index=2']) {
       for (const mode of ['clipboard', 'explicit'] as const) {
         expect(extractVideoShare(`视频：${raw}${note}`, mode)?.originalUrl).toBe(raw);
         expect(extractVideoShare(`分享（视频：${raw}${note}）`, mode)?.originalUrl).toBe(raw);
         expect(extractVideoShare(`分享（视频：${raw}${note}；备用：${other}）`, mode)).toBeNull();
+      }
+    }
+  });
+
+  it('带赋值的唯一 URI 片段保留原字节和播放起点', () => {
+    const raw = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2。请立即播放，#t=90';
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      for (const text of [`视频：${raw}`, `分享（视频：${raw}）`]) {
+        const share = extractVideoShare(text, mode);
+        expect(share?.originalUrl).toBe(raw);
+        expect(videoLinkContent(share!.originalUrl).startSeconds).toBe(90);
       }
     }
   });
