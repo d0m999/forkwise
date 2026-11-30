@@ -308,6 +308,16 @@ function quotedFieldBoundary(text: string, close: number, marked: boolean, paire
   return /^\s+$/u.test(beforeValueClose) ? { close, noteEnd } : null;
 }
 
+function writtenUriAssignments(text: string) {
+  return [...text.matchAll(uriAssignments)].filter(field => {
+    if (field[1] !== '&' || !/^[A-Z]$/u.test(field[2]!)) return true;
+    let begin = field.index;
+    while (/[A-Z]/u.test(text[begin - 1] ?? '')) begin--;
+    // A single capital after an ampersand can complete an uppercase word in prose.
+    return begin === field.index || /[A-Za-z\d_]/u.test(text[begin - 1] ?? '');
+  });
+}
+
 function asciiUriAssignment(field: RegExpMatchArray) {
   return /^(?:[A-Za-z\d_.-]|%[\da-fA-F]{2})+$/u.test(field[2]!) && /^[\x21-\x7e]*$/u.test(field[3]!);
 }
@@ -322,8 +332,9 @@ function hasAdjacentQuotedContinuation(tail: string, address = '') {
     if (clauseEnd < clause.length) {
       token = token.slice(0, clauseEnd + 1);
       // Inside a bounded sentence, recognisable URI fields can still extend the original address.
-      const fields = [...token.matchAll(uriAssignments)];
-      if (fields.some(asciiUriAssignment) || (fields.length > 0 && /%(?![\da-f]{2})/iu.test(token))) return true;
+      const fields = writtenUriAssignments(token);
+      if (fields.length > 1 || fields.some(asciiUriAssignment) ||
+          (fields.length > 0 && /%(?![\da-f]{2})/iu.test(token))) return true;
       const owner = fields.length > 0 ? parseVideoUrl(address) : null;
       if (!owner || !isDirectVideoAddress(owner)) return false;
       return fields.some(field => {
@@ -516,7 +527,7 @@ function independentAddress(
         // A value may have text before the enclosing group or before the nested address's wrapper.
         for (const [closer, opener] of paired) {
           if (opener >= valueStart && opener < index && index < closer && owner[opener] === owner[index] &&
-              (opener <= boundary || raw[opener] === listLabel.wrapper)) fieldEnd = Math.max(fieldEnd, closer);
+              (opener <= boundary || (firstLabel !== 'list' && raw[opener] === listLabel.wrapper))) fieldEnd = Math.max(fieldEnd, closer);
         }
         if (fieldEnd >= 0 && startsUriContinuation(raw.slice(fieldEnd + 1), raw.slice(0, fieldEnd + 1))) continue;
       }
@@ -524,9 +535,7 @@ function independentAddress(
         const expectedClose = range.kind === 'narrative' ? range.closers[0] : undefined;
         const closedFirst = left.at(-1) === expectedClose && !paired.has(boundary - 1);
         const firstAddress = closedFirst ? parseVideoUrl(left.slice(0, -1)) : first;
-        if (hardWrapper || !firstAddress || !isDirectVideoAddress(firstAddress) ||
-            (!closedFirst && /[?#]/u.test(left) && !hasCompleteFinalVideoParameter(firstAddress) &&
-              !hasFinalVideoShareToken(firstAddress, 'observed'))) continue;
+        if (!firstAddress || !isDirectVideoAddress(firstAddress)) continue;
       }
       const dividerValueClose = closerByOpener.get(index - 1);
       if (boundaryMark === '｜' && !complete && firstLabel !== 'list' && !pairedLabels && wrappedValue[index] &&
@@ -580,16 +589,18 @@ function addressEndBeforeProse(text: string, start: number, end: number, scanEnd
   const lastContinuation = lastUriContinuation(token, followingText);
 
   if (!wrapped) {
-    // A written label after the sentence boundary can own otherwise ambiguous assignment-like prose.
+    // A label outside the address can own its same-line explanation past lexical whitespace.
     const labeled = /[。！？][\p{L}\p{M}\p{N}_-]{1,16}[:：]/u.exec(token);
-    let proseStart = labeled?.index ?? -1;
+    let proseStart = -1;
+    let prose = '';
     if (labeled) {
-      const note = token.slice(labeled.index + labeled[0].length);
-      const fields = [...note.matchAll(uriAssignments)];
-      if (note.includes('#') || fields.some(field => asciiUriAssignment(field) ||
-          field.index === 0 || sentenceMark.test(note[field.index - 1]!))) proseStart = -1;
-    }
-    if (proseStart < 0 && token.includes('?')) {
+      const noteStart = start + labeled.index + labeled[0].length;
+      const note = /^(?:[^\r\n\u2028\u2029"'“”‘’「」『』《》〈〉<>`]|(?<=[\p{Script=Latin}\d])')*/u.exec(text.slice(noteStart))![0];
+      if (!note.includes('#') && writtenUriAssignments(note).length === 0) {
+        proseStart = labeled.index;
+        prose = note;
+      }
+    } else if (token.includes('?')) {
       // A question in the prose can look like a flag. Keep written fields and fragments as URI evidence.
       let lastWritten = token.lastIndexOf('#');
       for (const field of token.matchAll(uriFields)) {
@@ -597,15 +608,20 @@ function addressEndBeforeProse(text: string, start: number, end: number, scanEnd
       }
       const mark = /[。！？]/u.exec(token.slice(lastWritten + 1));
       const index = mark ? lastWritten + 1 + mark.index : -1;
-      if (index >= 0 && index < lastContinuation && token.indexOf('?', index + 1) >= 0) proseStart = index;
+      if (index >= 0 && index < lastContinuation && token.indexOf('?', index + 1) >= 0) {
+        proseStart = index;
+        prose = token.slice(index + 1);
+      }
     }
-    if (proseStart >= 0) {
-      const suffix = token.slice(proseStart + 1);
-      if (!percentEscapeShape.test(suffix) && suffix.split(/[:：?。！？]/u).some(clause => sharePrompt.test(shareProse(clause)))) {
-        const raw = token.slice(0, proseStart);
-        const before = parseVideoUrl(raw);
-        if (before && isDirectVideoAddress(before) && (!/[?#]/u.test(raw) ||
-            hasCompleteFinalVideoParameter(before) || hasFinalVideoShareToken(before, 'observed'))) {
+    if (proseStart >= 0 && !percentEscapeShape.test(prose) &&
+        prose.split(/[:：?。！？]/u).some(clause => sharePrompt.test(shareProse(clause)))) {
+      const raw = token.slice(0, proseStart);
+      const before = parseVideoUrl(raw);
+      if (before && isDirectVideoAddress(before)) {
+        const lastField = [...raw.matchAll(uriAssignments)].at(-1);
+        const completeAssignment = lastField && lastField.index + lastField[0].length === raw.length && asciiUriAssignment(lastField);
+        if (!/[?#]/u.test(raw) || completeAssignment ||
+            hasCompleteFinalVideoParameter(before) || hasFinalVideoShareToken(before, 'observed')) {
           return { end: start + proseStart, url: before };
         }
       }

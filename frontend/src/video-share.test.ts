@@ -702,6 +702,7 @@ describe('单网址视频分享', () => {
         `url="${raw}"。draft&note=预告：正片${field}。`,
         `url="${raw}"。draft%GG${field}。`,
         `url="${raw}"。draft&device=mobile&lang=zh。`,
+        `url="${raw}"。draft&title=测试&category=其他。`,
         ...['si=ABCDEFGHIJKLMNOP', 'lang=zh', 'build=rc1', '%62uild=%72c1'].map(assignment => `url="${raw}"。draft&${assignment}。`),
         `url="${raw}"。draft&p=3&start_progress=90000。`,
         `url="${address}"${field}`,
@@ -742,6 +743,7 @@ describe('单网址视频分享', () => {
       for (const note of [
         '。M&A=并购。', '。说明：M&A=并购。', '。说明：M&A=并购。请继续观看',
         '。补充M&A=并购和R&D=研发。',
+        '。例句A&B=C。',
         '。说明:例子foo&a=一&b=二。请继续观看',
         '。下一步是什么?点击播放。', '，分辨率=高清。', '。下一步是什么? 点击播放。',
       ]) {
@@ -764,12 +766,19 @@ describe('单网址视频分享', () => {
         ['视频：', '。点击播放?进度100%。'],
         ['视频：', '。想了解10%回报?点击播放。'],
         ['视频：', '。说明：M&A=并购。请继续观看'],
+        ['视频：', '。说明：Q&A=Questions and Answers。请继续观看'],
       ]) {
         const text = label + raw + note;
         const result = extractVideoShare(text, mode);
         expect.soft(result?.originalUrl, text).toBe(raw);
         if (result) expect.soft(videoLinkContent(result.originalUrl), text).toMatchObject({ startSeconds, part });
       }
+      const labeled = '视频：' + raw + '。说明：Q&A=Questions and Answers。';
+      for (const ending of ['', '\n请继续观看', '“请继续观看”', "'请继续观看'"]) {
+        expect.soft(extractVideoShare(labeled + ending, mode)?.originalUrl, labeled + ending).not.toBe(raw);
+      }
+      const apostrophe = "视频：" + raw + "。说明：Q&A=Today's Answers。请继续观看";
+      expect.soft(extractVideoShare(apostrophe, mode)?.originalUrl, apostrophe).toBe(raw);
       for (const tail of ['。立即播放?autoplay', '。立即播放&语言=中文', '。立即播放#t=90', '&title=片段。播放说明']) {
         const literal = raw + tail;
         expect.soft(extractVideoShare('视频：' + literal, mode)?.originalUrl, literal).toBe(literal);
@@ -779,6 +788,13 @@ describe('单网址视频分享', () => {
         const malformed = '视频：' + raw + '。点击播放?继续' + escape + '。';
         expect.soft(extractVideoShare(malformed, mode), malformed).toBeNull();
       }
+      const unknown = raw + '&feature=youtu.be';
+      const questionAfterUnknown = '视频：' + unknown + '。想了解10%回报?点击播放。';
+      expect.soft(extractVideoShare(questionAfterUnknown, mode)?.originalUrl, questionAfterUnknown).toBe(unknown);
+      const fieldProse = raw + '。draft:clip&title=第2%集。点击播放';
+      expect.soft(extractVideoShare('视频：' + fieldProse, mode), fieldProse).toBeNull();
+      const encodedField = fieldProse.replace('%集', '%20集');
+      expect.soft(extractVideoShare('视频：' + encodedField, mode)?.originalUrl, encodedField).toBe(encodedField);
       const encoded = raw + '。点击播放?继续%20播放';
       expect.soft(extractVideoShare('视频：' + encoded, mode)?.originalUrl).toBe(encoded);
       const path = raw.split('?')[0]!;
@@ -802,6 +818,11 @@ describe('单网址视频分享', () => {
       }
       for (const text of [
         `视频1：${primary}${divider}视频2：${alternate}`,
+        `视频1：${primary}&feature=youtu.be${divider}视频2：${alternate}`,
+        `视频：${primary}&lang=zh${divider}补充视频：${alternate}`,
+        `视频：<${primary}${divider}视频2：${alternate}>`,
+        `视频：${primary}&lang=zh${divider}备用视频=${alternate}`,
+        `两条视频：${primary}&lang=zh${divider}备用视频【${alternate}】&t=90`,
         `视频：${primary}${divider}补充视频：${alternate}`,
         `视频：${primary}${divider}补充视频【${alternate}】`,
         `视频：${primary}${divider}备用视频=${alternate}`,
