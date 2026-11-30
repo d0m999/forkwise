@@ -68,6 +68,7 @@ test('画布粘贴两站分享，独立身份在撤销、重做和同库重开�
     [`视频：${youtube}&feature=youtu.be。复制链接，然后打开 YouTube 播放。`, youtube + '&feature=youtu.be',
       'YouTube', 'M7lc1UVf-VE', 75, null],
     [`来源：<${embedded}> 研究会上看`, embedded, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [youtube + '&utm_source=blog.www.example.org', youtube + '&utm_source=blog.www.example.org', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [bili, bili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`视频：${bili}&is_story_h5=false。复制链接后打开哔哩哔哩观看。`, bili + '&is_story_h5=false',
       '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
@@ -118,6 +119,7 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
     `视频1=${youtube}／参考2=${article}`,
     `${youtube} ...https://example.org/video`,
     `视频：${youtube}\n备份：www.bilibili.com/video/BV1xx411c7mD`,
+    `视频：${youtube}\n备份：bilibili.com/video/BV1xx411c7mD`,
     `<${bili}>；参考公示：${article}`,
     `分享：<${youtube}&q=two words> 供参考`,
     `分享：<${youtube}&q=%GG> 供参考`,
@@ -126,6 +128,8 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
     `视频：${youtube}&q=标题。请立即播放`,
     `参考：${youtube}&q=标题。 请立即播放`,
     `${youtube}（解说版）`,
+    youtube + '。看完标注',
+    bili + '。看完标注',
     '抖音视频：https://www.douyin.com/video/7189199917703859514?t=75',
     '小红书：https://www.xiaohongshu.com/explore/698c6fae000000001a021826',
     '哔哩哔哩： https://b23.tv/abcdef',
@@ -157,6 +161,7 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
   for (const [index, [text, originalUrl, startSeconds, part]] of ([
     [`打开(YouTube:<${youtube}>)`, youtube, 75, null],
     [`资料清单（视频：${bili}，供参考）`, bili, 75, 2],
+    [`来源：<${bili}&ref=https://m.www.example.com/page>`, bili + '&ref=https://m.www.example.com/page', 75, 2],
     [`【研究片段-哔哩哔哩】 ${biliShare}，打开哔哩哔哩观看`, biliShare, 75, 2],
   ] as const).entries()) {
     if (index > 0) await open.click();

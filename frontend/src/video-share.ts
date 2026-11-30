@@ -4,9 +4,11 @@ import {
 } from '../../backend/src/mapping/video-link';
 import { closingIndex, openWrappers, wrappers } from './video-share-delimiters';
 
-// A scheme-less www address counts when checking for a second link. The slash
-// boundary avoids also matching the host of a URL whose scheme was just found.
-const address = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|(?<!\/)www\.(?:[a-z\d-]+\.)+[a-z]{2,}\b|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
+const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/u;
+// Scheme-less candidates need a host boundary. A dot can introduce a scheme
+// in prose, while a dot inside an authority cannot introduce a second host.
+const bareAddress = /(?<![a-z\d_./@-])(?:www\.(?:[a-z\d-]+\.)+[a-z]{2,}\b|(?:[a-z\d-]+\.)*(?:youtu\.be|youtube(?:-nocookie)?\.com|bilibili\.com)(?=(?<videoPath>\/[^\s<>"'()（）\[\]【】。，！？；、]+)))/u;
+const address = new RegExp(schemeAddress.source + '|' + bareAddress.source, 'giu');
 const http = /^https?:\/\//i;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
 const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：]?)?$/u;
@@ -26,6 +28,14 @@ function supportedVideo(raw: string) {
   return site === 'YouTube' || site === '哔哩哔哩' ? url : null;
 }
 
+function* addressMatches(text: string) {
+  for (const match of text.matchAll(address)) {
+    const path = match.groups?.videoPath;
+    if (path && !supportedVideo('https://' + match[0] + path)) continue;
+    yield match;
+  }
+}
+
 function continuesAddress(suffix: string) {
   const tail = suffix.trimStart();
   return continuation.test(tail) || laterField.test(tail);
@@ -34,7 +44,7 @@ function continuesAddress(suffix: string) {
 function hasIndependentAddress(raw: string) {
   const query = raw.indexOf('?');
   const fragment = raw.indexOf('#');
-  for (const next of raw.matchAll(address)) {
+  for (const next of addressMatches(raw)) {
     if (next.index === 0) continue;
     const inFragment = fragment >= 0 && fragment < next.index;
     const component = inFragment ? fragment : query;
@@ -79,7 +89,7 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
     const copied = copyPrompt.exec(after);
     const prompted = !!copied || playPrompt.test(after);
     const sentenceEnd = afterMark === end && (hasContext || /^[。！？]+$/u.test(mark[0]));
-    const nextClause = hasContext && /[。！？；，]/u.test(mark[0]) && /^\p{L}/u.test(attached);
+    const nextClause = /[。！？；，]/u.test(mark[0]) && /^\p{L}/u.test(attached);
     if (!prompted && !sentenceEnd && !nextClause) continue;
     // Keep a continuous encoded or parameterized token intact.
     if (/%|[?&#=]/u.test(attached) || continuesAddress(after)) continue;
@@ -93,7 +103,9 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
       : !!platform && videoLinkSite(url) === '哔哩哔哩';
     if (copied && !matchesCopy && attached) return null;
     if (!/[?#]/u.test(raw) || hasCompleteFinalVideoParameter(url) ||
-        hasFinalVideoShareToken(url, matchesCopy ? 'recognizedWithPrompt' : 'observed')) return cut;
+        hasFinalVideoShareToken(url, matchesCopy ? 'recognizedWithPrompt' : 'observed')) {
+      return nextClause && !hasContext && !prompted ? null : cut;
+    }
     if (prompted) return null;
   }
 
@@ -121,7 +133,7 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
 
 export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' = 'clipboard') {
   const text = input.trim();
-  const first = text.matchAll(address).next().value;
+  const first = addressMatches(text).next().value;
   if (!first || !http.test(first[0])) return null;
   const start = first.index;
   const prefix = text.slice(0, start);
@@ -160,6 +172,6 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const afterToken = text.slice(tokenEnd, scopeEnd);
   if (continuesAddress(afterToken) || (envelope && continuesAddress(suffix))) return null;
   if (!literal && end === tokenEnd && field.test(afterToken.trimStart())) return null;
-  if (!text.slice(end).matchAll(address).next().done) return null;
+  if (!addressMatches(text.slice(end)).next().done) return null;
   return { originalUrl };
 }
