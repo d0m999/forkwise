@@ -41,7 +41,11 @@ const exampleIntroduction = /(?:参数(?:示例|例子)(?:是|为|见|如下)?|\
 const exampleReference = /(?:(?:文档|指南|手册)[中里]的?|(?:^|[，。！？；,.!?;]\s*)请注意[:：]?)$/u;
 
 type AddressContext = 'primary' | 'description' | 'list' | null;
-type AddressOrdinal = { stem: string; number: number };
+type AddressOrdinal = { stem: string; number: string };
+
+function normalizeOrdinal(number: string) {
+  return number.replace(/[０-９]/gu, digit => String(digit.charCodeAt(0) - 0xff10)).replace(/^0+(?=\d)/u, '');
+}
 
 function trailingItemLabel(text: string) {
   const match = firstAddressLabel.exec(text);
@@ -77,9 +81,9 @@ function consumeAddressLabels(text: string, from = 0, end = text.length, pairedO
       break;
     }
 
-    const numbered = /(?<![\p{L}\p{M}\p{N}_])([\p{L}\p{M}]+)([1-9]\d*)\s*[:：]\s*$/u.exec(remaining);
+    const numbered = /(?<![\p{L}\p{M}\p{N}_])([\p{L}\p{M}]+)([0-9０-９]+)\s*[:：=＝]\s*$/u.exec(remaining);
     if (numbered) {
-      ordinal ??= { stem: numbered[1]!, number: Number(numbered[2]) };
+      ordinal ??= { stem: numbered[1]!, number: normalizeOrdinal(numbered[2]!) };
       before = from + numbered.index;
       continue;
     }
@@ -117,6 +121,7 @@ function labeledBoundary(
   }
   const terminal = raw[cursor];
   const marker = terminal === ':' || terminal === '：' ? ':' : terminal === '=' ? '=' : null;
+  const ordinalAssignment = terminal === '＝';
   const labelEnd = marker ? cursor : cursor + 1;
   if (marker) cursor--;
   let hasLabel = false;
@@ -138,10 +143,11 @@ function labeledBoundary(
     }
     if (character === '/' || character === '／') {
       const rightLabel = raw.slice(cursor + 1, labelEnd);
-      if (firstOrdinal && Number.isSafeInteger(firstOrdinal.number) && (marker || wrapper)) {
-        const rightOrdinal = /^([\p{L}\p{M}]+)([1-9]\d*)$/u.exec(rightLabel);
-        if (rightOrdinal && rightOrdinal[1] === firstOrdinal.stem && Number(rightOrdinal[2]) === firstOrdinal.number + 1) {
-          return { index: cursor, marker, wrapper, slash: 'numbered' };
+      if (firstOrdinal && (marker || wrapper || ordinalAssignment)) {
+        const ordinalLabel = ordinalAssignment ? rightLabel.slice(0, -1) : rightLabel;
+        const rightOrdinal = /^([\p{L}\p{M}]+)([0-9０-９]+)$/u.exec(ordinalLabel);
+        if (rightOrdinal && rightOrdinal[1] === firstOrdinal.stem && normalizeOrdinal(rightOrdinal[2]!) !== firstOrdinal.number) {
+          return { index: cursor, marker: ordinalAssignment ? '=' : marker, wrapper, slash: 'numbered' };
         }
       }
       const alternate = alternateAddressLabel.test(raw.slice(cursor + 1, end));
@@ -167,6 +173,21 @@ function labeledBoundary(
 
 function shareProse(tail: string) {
   return tail.replace(leadingProse, '');
+}
+
+function hasConfirmedPlaybackPrompt(tail: string, address: URL) {
+  const text = tail.trimStart();
+  const boundary = /[。！？；，、\r\n\u2028\u2029]|[,.!?;](?=\s|$)/u.exec(text);
+  if (boundary && !/\s/u.test(boundary[0]) && /^[。！？；，、,.!?;]*%/u.test(text.slice(boundary.index + 1))) return false;
+  const clause = text.slice(0, boundary?.index ?? text.length).trimEnd();
+  const copying = /^复制(?:后|然后)?\s*打开\s*/u.exec(clause);
+  const action = copying ?? sharePrompt.exec(clause);
+  if (!action) return false;
+  const target = clause.slice(action[0].length).trim();
+  if (!copying && /^(?:(?:播放|观看|打开)\s*)?(?:(?:原|这|这个|该|此|本)?(?:视频|链接))?$/u.test(target)) return true;
+  const site = videoLinkSite(address);
+  const platform = target.replace(/(?:播放|观看)$/u, '').trim().toLowerCase();
+  return platform !== '' && (platform === site?.toLowerCase() || (platform === 'bilibili' && site === '哔哩哔哩'));
 }
 
 function terminalSentenceMark(text: string) {
@@ -573,7 +594,7 @@ function independentAddress(
         }
         if (fieldEnd >= 0 && startsUriContinuation(raw.slice(fieldEnd + 1), raw.slice(0, fieldEnd + 1))) continue;
       }
-      if (listLabel?.slash === 'labeled' && boundaryMark === '/' && firstLabel !== 'list' && !firstOrdinal &&
+      if (listLabel?.slash === 'labeled' && boundaryMark === '/' && firstLabel !== 'list' &&
           valueStart >= 0 && owner[index] === owner[boundary] && !listLabel.wrapper &&
           /^[A-Za-z\d._~%/-]+$/u.test(raw.slice(valueStart, boundary)) &&
           /^[A-Za-z\d._~%-]+:$/u.test(raw.slice(boundary + 1, index))) {
@@ -643,15 +664,32 @@ function addressEndBeforeProse(text: string, start: number, end: number, scanEnd
 
   if (!wrapped) {
     // A label outside the address can own its same-line explanation past lexical whitespace.
-    const labeled = /[。！？][\p{L}\p{M}\p{N}_-]{1,16}[:：]/u.exec(token);
+    const proseLabel = /[。！？][\p{L}\p{M}\p{N}_-]{1,16}[:：]/u;
+    const labeled = proseLabel.exec(token);
+    let labelBarrier = labeled?.index ?? -1;
     let proseStart = -1;
     let prose = '';
     if (labeled) {
-      const noteStart = start + labeled.index + labeled[0].length;
-      const note = /^(?:[^\r\n\u2028\u2029"'“”‘’「」『』《》〈〉<>`]|(?<=[\p{Script=Latin}\d])['’])*/u.exec(text.slice(noteStart))![0];
-      if (!note.includes('#') && writtenUriAssignments(note).length === 0) {
+      const noteStart = labeled.index + labeled[0].length;
+      const note = /^(?:[^\r\n\u2028\u2029"'“”‘’「」『』《》〈〉<>`]|(?<=[\p{Script=Latin}\d])['’])*/u.exec(text.slice(start + noteStart))![0];
+      let lastWritten = Math.max(note.lastIndexOf('#'), writtenUriAssignments(note).at(-1)?.index ?? -1);
+      for (const flag of note.matchAll(uriFields)) {
+        if (!flag[2] && /^[\w.%~-]+(?=$|[，。！？；、：])/u.test(flag[1]!)) lastWritten = Math.max(flag.index, lastWritten);
+      }
+      if (lastWritten < 0) {
         proseStart = labeled.index;
         prose = note;
+      } else {
+        labelBarrier = noteStart + lastWritten;
+        // A label inside a URI value cannot own the later address fields or a subsequent note.
+        const later = proseLabel.exec(note.slice(lastWritten + 1));
+        if (later) {
+          const at = lastWritten + 1 + later.index;
+          if (noteStart + at < token.length) {
+            proseStart = noteStart + at;
+            prose = note.slice(at + later[0].length);
+          }
+        }
       }
     }
     if (proseStart < 0 && token.includes('?')) {
@@ -662,7 +700,7 @@ function addressEndBeforeProse(text: string, start: number, end: number, scanEnd
       }
       const mark = /[。！？]/u.exec(token.slice(lastWritten + 1));
       const index = mark ? lastWritten + 1 + mark.index : -1;
-      if (index > (labeled?.index ?? -1) && index < lastContinuation && token.indexOf('?', index + 1) >= 0) {
+      if (index > labelBarrier && index < lastContinuation && token.indexOf('?', index + 1) >= 0) {
         proseStart = index;
         prose = token.slice(index + 1);
       }
@@ -708,7 +746,9 @@ function addressEndBeforeProse(text: string, start: number, end: number, scanEnd
     const endsAtSentence = !suffix || index === terminal;
     const separatedPrompt = endsAtSentence && end < text.length && sharePrompt.test(shareProse(followingText));
     const instruction = separatedPrompt || attachedPrompt;
-    if (wrapped && !instruction) continue;
+    const confirmedPrompt = hasConfirmedPlaybackPrompt(suffix, before) ||
+      (endsAtSentence && end < text.length && hasConfirmedPlaybackPrompt(followingText, before));
+    if (wrapped && !instruction && !confirmedPrompt) continue;
     if (!/[?#]/u.test(raw) && (direct || separatedPrompt || attachedPrompt) &&
         !continuesVideoPath(token.slice(index))) return { end: start + index, url: direct ? before : null };
     if (!direct) continue;
@@ -716,7 +756,8 @@ function addressEndBeforeProse(text: string, start: number, end: number, scanEnd
     const mark = token[index]!;
     const endsSentence = scanEnd === end && (/[。！？]/u.test(mark) ||
       (endsAtSentence && (start > 0 || followingText) && /[.!?]/u.test(mark)));
-    if ((instruction || endsSentence) && hasFinalVideoShareToken(before, instruction ? 'recognizedWithPrompt' : 'observed')) {
+    const format = confirmedPrompt ? 'recognizedWithPrompt' : instruction ? 'recognized' : 'observed';
+    if ((confirmedPrompt || instruction || endsSentence) && hasFinalVideoShareToken(before, format)) {
       return { end: start + index, url: before };
     }
     // A section label can contain the same punctuation as an attached share prompt.

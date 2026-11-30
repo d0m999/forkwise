@@ -105,6 +105,7 @@ const slashVideoLists = [
   `视频：${youtube}／备用视频=（${biliPart}）`,
   `视频1：${youtube}／视频2：${biliPart}`,
   `视频1：${youtube}／视频2=${biliPart}`,
+  `视频１＝${youtube}&lang=zh／视频3=${biliPart}&t=30`,
   `视频1：${youtube}&lang=zh／视频2【${biliPart}】&t=30`,
   `视频1：${descriptiveFeatureAddress}／视频2：${biliPart}`,
   `视频：<${youtube}/视频2：${biliPart}>`,
@@ -121,6 +122,10 @@ const indexedPlaylist = 'https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM&i
 const nestedCallback = youtube + '&return=original/callback:https://example.com/clip&lang=zh';
 const nestedCallbackQuery = youtube + '&return=original/callback:https://example.com/clip?token=abc&lang=zh';
 const chapterTitleBili = 'https://www.bilibili.com/video/BV1xx411c7mD/?title=第一部分。章节：二&p=2&start_progress=75000';
+const chapterTitleYouTube = 'https://youtu.be/M7lc1UVf-VE?title=第一部分。章节：二&t=75&feature=youtu.be';
+const describedChapter = `视频：${chapterTitleYouTube}。说明：YouTube’s Video。请继续观看`;
+const historicalStatistics = youtube + '&feature=youtu.be。播放%20次数统计';
+const malformedHistoricalPrompt = `视频：${youtube}&feature=youtu.be。点击播放。%GG`;
 const historicalPromptedShares = [
   [youtube + '&feature=youtu.be', 'YouTube', 'M7lc1UVf-VE', 75, null],
   [biliPart + '&is_story_h5=false', '哔哩哔哩', 'BV1xx411c7mD', null, 2],
@@ -332,10 +337,12 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`视频：${slashInQueryValue}`, slashInQueryValue, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：<${wrappedSlashQueryValue}>`, wrappedSlashQueryValue, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${indexedPlaylist}。点击播放?是的！`, indexedPlaylist, 'YouTube', 'C492xfaOqzg', null, null],
-    [nestedCallback, nestedCallback, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`视频１：<${nestedCallback}>`, nestedCallback, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [describedChapter, chapterTitleYouTube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`视频：${historicalStatistics}`, historicalStatistics, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${chapterTitleBili}。点击播放?是的！`, chapterTitleBili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     ...historicalPromptedShares.map(([address, site, id, start, part]) =>
-      [`视频：${address}。点击播放。`, address, site, id, start, part] as const),
+      [`视频：${address}${site === '抖音' ? '，复制打开抖音' : '。点击播放。'}`, address, site, id, start, part] as const),
     [`Source:"${youtube}&return="\n以上为完整视频链接，备注里提到英文空字符串 ""。`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return=" 备注中举了一个参数例子 "&lang=zh"。`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`url="${youtube}&return="\n"&lang=zh"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -533,6 +540,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     ...slashVideoLists,
     malformedEncodedProse,
     incompleteEscapeInProse,
+    malformedHistoricalPrompt,
     rawQuotedFieldWithTitle,
     rawQuotedFieldContinuedAfterMark,
     rawQuotedFieldAmbiguousAside,
@@ -590,7 +598,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     rawQuotedFieldLooksLikeNote, rawQuotedFieldMalformedTail, rawQuotedFieldWithAside,
     rawQuotedFieldLeadingMark, rawQuotedFieldSpacedTail, rawQuotedFieldContinuedBracket, rawQuotedFieldWithPrefix, rawQuotedFieldBeforeClosingProse,
     rawQuotedFieldBeforePunctuatedProse, rawQuotedFieldWithTitle, rawQuotedFieldContinuedAfterMark, rawQuotedFieldAmbiguousAside,
-    ...ambiguousQuotedFields, ...slashVideoLists, malformedEncodedProse, incompleteEscapeInProse]) {
+    ...ambiguousQuotedFields, ...slashVideoLists, malformedEncodedProse, incompleteEscapeInProse, malformedHistoricalPrompt]) {
     await input.fill(note);
     await submit.click();
     await expect(dialog.getByRole('alert')).toBeVisible();
@@ -653,9 +661,12 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     [`视频：${slashInQueryValue}`, slashInQueryValue, 75],
     [`视频：<${wrappedSlashQueryValue}>`, wrappedSlashQueryValue, 75],
     [`视频：${indexedPlaylist}。点击播放?是的！`, indexedPlaylist, null],
-    [`视频：<${nestedCallbackQuery}>`, nestedCallbackQuery, 75],
+    [`视频1：<${nestedCallbackQuery}>`, nestedCallbackQuery, 75],
+    [describedChapter, chapterTitleYouTube, 75],
+    [`视频：${historicalStatistics}`, historicalStatistics, 75],
     [`视频：${chapterTitleBili}。想了解10%回报?点击播放。`, chapterTitleBili, 75],
-    ...historicalPromptedShares.map(([address, , , start]) => [`视频：${address}。 点击播放`, address, start] as const),
+    ...historicalPromptedShares.map(([address, site, , start]) =>
+      [`视频：${address}${site === '抖音' ? '。 复制打开抖音' : '。 点击播放'}`, address, start] as const),
     [quotedDecoratedTopicLine, youtube, 75],
     [quotedTopicDate, youtube, 75],
     [quotedTopicEmoji, youtube, 75],

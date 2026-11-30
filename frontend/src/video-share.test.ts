@@ -791,6 +791,9 @@ describe('单网址视频分享', () => {
         const text = '视频：' + withChapterLabel + caption;
         expect.soft(extractVideoShare(text, mode)?.originalUrl, text).toBe(withChapterLabel);
       }
+      const featureAfterChapter = withChapterLabel + '&feature=youtu.be';
+      const labeledAfterFeature = '视频：' + featureAfterChapter + '。说明：YouTube’s Video。请继续观看';
+      expect.soft(extractVideoShare(labeledAfterFeature, mode)?.originalUrl, labeledAfterFeature).toBe(featureAfterChapter);
       for (const tail of ['。立即播放?autoplay', '。立即播放&语言=中文', '。立即播放#t=90', '&title=片段。播放说明']) {
         const literal = raw + tail;
         expect.soft(extractVideoShare('视频：' + literal, mode)?.originalUrl, literal).toBe(literal);
@@ -830,6 +833,12 @@ describe('单网址视频分享', () => {
       for (const text of [
         `视频1：${primary}${divider}视频2：${alternate}`,
         `视频1：${primary}${divider}视频2=${alternate}`,
+        `视频1=${primary}${divider}视频2=${alternate}`,
+        `视频１：${primary}${divider}视频２=${alternate}&t=30`,
+        `视频１＝${primary}${divider}视频2=${alternate}`,
+        `视频1：${primary}${divider}视频３＝${alternate}&t=30`,
+        `视频1：${primary}&lang=zh${divider}视频3=${alternate}`,
+        `视频1：${primary}&lang=zh${divider}视频3【${alternate}】&t=30`,
         `视频1：${primary}&lang=zh${divider}视频2【${alternate}】&t=30`,
         `视频1：${primary}&feature=youtu.be${divider}视频2：${alternate}`,
         `视频：${primary}&lang=zh${divider}补充视频：${alternate}`,
@@ -867,6 +876,10 @@ describe('单网址视频分享', () => {
           expect.soft(extractVideoShare(text, mode)?.originalUrl, text).toBe(address);
         }
       }
+      const callbackWithField = callback + '&lang=zh';
+      for (const text of [`视频1：<${callbackWithField}>`, `视频１：${callbackWithField}`]) {
+        expect.soft(extractVideoShare(text, mode)?.originalUrl, text).toBe(callbackWithField);
+      }
       for (const text of [`视频：${callback}`, `${callback} 这是说明`]) {
         expect.soft(extractVideoShare(text, mode), text).toBeNull();
       }
@@ -880,8 +893,23 @@ describe('单网址视频分享', () => {
   ])('明确播放说明保留已确认平台分享字段 %s', (raw, key, value, unknown) => {
     const address = raw + '&' + key + '=' + value;
     for (const mode of ['clipboard', 'explicit'] as const) {
-      for (const note of ['。点击播放。', '。 点击播放']) {
+      for (const note of ['。点击播放。', '。点击播放', '。 点击播放']) {
         expect.soft(extractVideoShare('视频：' + address + note, mode)?.originalUrl).toBe(address);
+      }
+      for (const note of ['。点击率=14%25', '。播放次数统计', '。播放%20次数统计']) {
+        const literal = address + note;
+        expect.soft(extractVideoShare('视频：' + literal, mode)?.originalUrl, literal).toBe(literal);
+      }
+      expect.soft(extractVideoShare('视频：' + address + '。点击播放%GG', mode)).toBeNull();
+      const encodedTail = address + '。点击播放。%20';
+      expect.soft(extractVideoShare('视频：' + encodedTail, mode)?.originalUrl).toBe(encodedTail);
+      expect.soft(extractVideoShare('视频：' + address + '。点击播放。%GG', mode)).toBeNull();
+      expect.soft(extractVideoShare('视频：' + address + '。点击播放。进度100%。', mode)?.originalUrl).toBe(address);
+      expect.soft(extractVideoShare('视频：' + address + '。 点击播放\n%另一段说明', mode)?.originalUrl).toBe(address);
+      for (const note of ['，复制打开抖音', '。 复制打开抖音']) {
+        const result = extractVideoShare('视频：' + address + note, mode)?.originalUrl;
+        if (key === 'from_aid') expect.soft(result).toBe(address);
+        else if (!note.includes(' ')) expect.soft(result).toBe(address + note);
       }
       expect.soft(extractVideoShare('视频：' + address + '。附注', mode)?.originalUrl).toBe(address + '。附注');
       for (const suffix of ['&' + key + '=' + unknown, '&' + key + '=' + value + '&' + key + '=' + value]) {
