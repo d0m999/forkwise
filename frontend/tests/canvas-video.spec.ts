@@ -272,6 +272,27 @@ test.describe('逐项补齐', () => {
     console.log('原版跨对象重做', { sha256: hash, heights: samples.map(s => [s.sample, s.height]) });
   });
 
+  test('完整旧包和仅缺一条正文撤销的合成包都保留不确定的视频外框', async ({ page, workspace }) => {
+    const directory = process.env.FORKWISE_LEGACY_VIDEO_GAP_DIR;
+    test.skip(!directory, '使用 #90 完整项目及删除一条回执的独立对照');
+    const sample = JSON.parse(readFileSync(join(directory!, 'version.json'), 'utf8'));
+    for (const name of ['complete', 'missing-revision']) {
+      const path = join(directory!, name + '.zip');
+      const hash = verifyDownload(path);
+      await importPackage(page, path, name, 1);
+      const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as { name: string; id: string }[];
+      const project = workspace.origin + '/api/mapping/projects/' + projects.find(row => row.name === name)!.id;
+      const response = await page.request.get(project + '/video-copy-pose/' + sample.itemId + '/' + sample.poseVersion);
+      expect(response.status()).toBe(200);
+      expect(await response.json(), name).toEqual(sample.expectedPose);
+      const read = async () => ((await (await page.request.get(project)).json()) as ProjectState).videos![0]!;
+      await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
+      expect((await read()).item.pose).toMatchObject({ x: 10, y: 20, width: 270, height: 180 });
+      await expect(page.locator(videoNode)).toHaveCSS('height', '180px');
+      console.log('旧包修订连续性', { name, sha256: hash, height: 180 });
+    }
+  });
+
   test('旧包无标志的手调视频，经画布副本和剪贴板复制后独立补齐比例', async ({ page, workspace }, info) => {
     const offline = '**/api/mapping/video/metadata';
     await page.route(offline, route => route.abort('internetdisconnected'));

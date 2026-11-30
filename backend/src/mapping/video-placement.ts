@@ -6,17 +6,41 @@ type Item = Pick<CanvasVideo['item'], 'id' | 'versionId' | 'pose'>;
 type Action = 'move' | 'resize';
 type Placement = Action | 'auto' | 'keep';
 type LegacyAction = {
-  source: number; item: string; revision: number; lastClear: number | null; forcedUndo: number | null; before: string | null; after: string | null;
+  source: number; item: string; revision: number; lastClear: number | null; forcedUndo: boolean; before: string | null; after: string | null;
   oldFrame: string; newFrame: string; operation: Action | null; legacy: number; travel: Action | null; label: string | null; oldestUndo: number | null; retained: 'undo' | 'redo' | null;
 };
 type Timeline = { current: Placement; versions: Map<string, Placement> };
+
+type Prefix = { parent: Prefix | null; key: string | null; children: Map<string, Prefix>; endings: Set<string> };
+
+// A redo of K needs an earlier undo of K whose intervening travels cancel in
+// equal adjacent pairs. Equal reduced prefixes identify exactly those suffixes.
+export class LegacyRedoEvidence {
+  private head: Prefix = { parent: null, key: null, children: new Map(), endings: new Set() };
+
+  travel(key: string): boolean {
+    const prior = this.head;
+    const undoOnly = !prior.endings.has(key);
+    if (prior.key === key) this.head = prior.parent!;
+    else {
+      let child = prior.children.get(key);
+      if (!child) {
+        child = { parent: prior, key, children: new Map(), endings: new Set() };
+        prior.children.set(key, child);
+      }
+      this.head = child;
+    }
+    this.head.endings.add(key);
+    return undoOnly;
+  }
+}
 
 function readSteps(db: Database.Database, projectId: string, itemId: string | null, extra: string | null) {
   // A retained research action proves finishAction ran (layout measurements
   // can be retained without clearing redo). When its label has expired, v90
   // still explicitly records user pose writes and creation of cards or videos. Short-link
   // fallback can also create a card, but carries a videoChange receipt.
-  return db.prepare(`WITH logs(source, receipt) AS (
+  const query = db.prepare(`WITH logs(source, receipt) AS (
       SELECT 1, receipt FROM mapping_changes WHERE project_id=@project
       UNION ALL SELECT 0, entry.value -> '$.receipt' FROM mapping_import_archive,
         json_each(mapping_import_archive.changes) AS entry WHERE project_id=@project
@@ -33,39 +57,29 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
         ON logs.source=stacks.source AND logs.receipt ->> '$.commandId'=stacks.stack ->> '$.undo[0].id'
     ), projectHistory AS (
       SELECT logs.source, receipt, retained.side, retained.label,
-        MAX(CASE WHEN retained.label NOT IN ('card.layout','text.layout')
+        CASE WHEN retained.label NOT IN ('card.layout','text.layout')
           OR (json_type(receipt,'$.historyTarget') IS NULL AND (
             EXISTS (SELECT 1 FROM json_each(receipt,'$.itemPoseVersions'))
             OR (json_type(receipt,'$.videoChange.before')='null' AND json_type(receipt,'$.videoChange.after')='object')
             OR (json_type(receipt,'$.videoChange') IS NULL AND json_type(receipt,'$.after.body')='object' AND (
               json_type(receipt,'$.before')='null' OR (receipt ->> '$.before.id'=receipt ->> '$.after.id'
                 AND receipt ->> '$.before.title' != receipt ->> '$.after.title')))
-          )) THEN receipt ->> '$.revision' END)
-        OVER (PARTITION BY logs.source ORDER BY receipt ->> '$.revision') AS lastClear
+          )) THEN 1 ELSE 0 END AS clearsRedo
       FROM logs LEFT JOIN retained ON retained.source=logs.source AND retained.id=receipt ->> '$.commandId'
-    ), targets AS (
-      SELECT source, lastClear, receipt ->> '$.revision' AS revision,
-        json_array(receipt ->> '$.historyTarget.label', receipt ->> '$.historyTarget.id') AS target,
-        receipt ->> '$.historyTarget.label' = 'thought.delete' AS possibleOriginal
-      FROM projectHistory WHERE json_type(receipt,'$.historyTarget')='object' AND receipt ->> '$.revision' > lastClear
-    ), preceding AS (
-      SELECT *, lag(target) OVER (PARTITION BY source,lastClear ORDER BY revision) AS previous,
-        row_number() OVER (PARTITION BY source,lastClear,target ORDER BY revision) AS occurrence FROM targets
-    ), directions AS (
-      -- A target absent since the last clear cannot be on redo. Its first travel
-      -- proves undo even after earlier ambiguity. A different target then also
-      -- proves undo until a repeated key or a possible original deletion.
-      SELECT source, revision,
-        max(CASE WHEN occurrence=1 AND NOT possibleOriginal THEN revision ELSE 0 END) OVER timeline >
-        max(CASE WHEN target=previous OR possibleOriginal THEN revision ELSE 0 END) OVER timeline AS forcedUndo
-      FROM preceding WINDOW timeline AS (PARTITION BY source,lastClear ORDER BY revision)
-    ), pairs AS (
-      SELECT projectHistory.*, p.value AS pair FROM projectHistory, json_each(receipt,'$.videoChanges') p
-      UNION ALL SELECT projectHistory.*, receipt -> '$.videoChange' FROM projectHistory WHERE json_type(receipt,'$.videoChange')='object'
     ), frames AS (
-      SELECT source, receipt, side, label, lastClear, pair -> '$.before.item' AS old, pair -> '$.after.item' AS new FROM pairs
-      WHERE coalesce(pair ->> '$.after.item.id', pair ->> '$.before.item.id')=@id OR @id IS NULL
-    ) SELECT frames.source, lastClear, directions.forcedUndo, coalesce(new ->> '$.id',old ->> '$.id') AS item, receipt ->> '$.revision' AS revision, old ->> '$.versionId' AS before, new ->> '$.versionId' AS after,
+      -- Keep one row even for a receipt without a selected video. Gaps and
+      -- travels of other objects constrain project-wide redo direction.
+      SELECT projectHistory.*, pair.value -> '$.before.item' AS old, pair.value -> '$.after.item' AS new
+      FROM projectHistory LEFT JOIN json_each(CASE WHEN json_type(receipt,'$.videoChange')='object'
+        THEN json_insert(coalesce(receipt -> '$.videoChanges','[]'),'$[#]',receipt -> '$.videoChange')
+        ELSE receipt -> '$.videoChanges' END) pair
+      ON @id IS NULL OR coalesce(pair.value ->> '$.after.item.id',pair.value ->> '$.before.item.id')=@id
+    ) SELECT frames.source, clearsRedo,
+      CASE WHEN json_type(receipt,'$.historyTarget')='object'
+        THEN json_array(receipt ->> '$.historyTarget.label',receipt ->> '$.historyTarget.id') END AS target,
+      receipt ->> '$.historyTarget.label'='thought.delete' AS possibleOriginal,
+      coalesce(new ->> '$.id',old ->> '$.id') AS item, receipt ->> '$.revision' AS revision,
+      old ->> '$.versionId' AS before, new ->> '$.versionId' AS after,
       json_array(old ->> '$.pose.x',old ->> '$.pose.y',old ->> '$.pose.width',old ->> '$.pose.height') AS oldFrame,
       json_array(new ->> '$.pose.x',new ->> '$.pose.y',new ->> '$.pose.width',new ->> '$.pose.height') AS newFrame,
       CASE receipt ->> '$.historyTarget.label' WHEN 'video.resize' THEN 'resize' WHEN 'canvas.move' THEN 'move'
@@ -77,8 +91,32 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
       END AS operation, json_type(new,'$.pose.manualPosition') IS NULL AND json_type(new,'$.pose.manualSize') IS NULL AS legacy,
       frames.label FROM frames
       LEFT JOIN oldest ON oldest.source=frames.source
-      LEFT JOIN directions ON directions.source=frames.source AND directions.revision=receipt ->> '$.revision'
-      ORDER BY frames.source, receipt ->> '$.revision'`).all({ project: projectId, id: itemId, extra }) as LegacyAction[];
+      ORDER BY frames.source, receipt ->> '$.revision'`);
+  type ProjectRow = Omit<LegacyAction, 'item' | 'forcedUndo' | 'lastClear'> & {
+    item: string | null; clearsRedo: number; target: string | null; possibleOriginal: number | null;
+  };
+  const steps: LegacyAction[] = [];
+  let source = -1, revision = -1, forcedUndo = false;
+  let lastClear: number | null = null;
+  let evidence: LegacyRedoEvidence | undefined;
+  for (const row of query.iterate({ project: projectId, id: itemId, extra }) as Iterable<ProjectRow>) {
+    if (source !== row.source || revision !== row.revision) {
+      if (source !== row.source || revision + 1 !== row.revision) {
+        evidence = undefined;
+        lastClear = null;
+      }
+      source = row.source;
+      revision = row.revision;
+      forcedUndo = false;
+      if (row.clearsRedo) {
+        evidence = new LegacyRedoEvidence();
+        lastClear = revision;
+      } else if (row.possibleOriginal) evidence = undefined;
+      else if (row.target && evidence) forcedUndo = evidence.travel(row.target);
+    }
+    if (row.item !== null) steps.push({ ...row, item: row.item, lastClear, forcedUndo });
+  }
+  return steps;
 }
 
 function combine(a: Placement, b: Placement): Placement {
