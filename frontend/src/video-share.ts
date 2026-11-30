@@ -5,7 +5,7 @@ import {
   hasCompleteFinalVideoParameter, hasFinalVideoShareToken, isDirectVideoAddress,
   MAX_VIDEO_URL_LENGTH, parseVideoUrl, videoLinkSite,
 } from '../../backend/src/mapping/video-link';
-import { closingIndex, markdownTargets, openWrappers, wrappers } from './video-share-delimiters';
+import { closingIndex, markdownParts, openWrappers, wrappers } from './video-share-delimiters';
 
 const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
 const uriAddressOrigins = new RegExp(schemeAddress.source + '|=', 'giu');
@@ -22,7 +22,8 @@ const referenceHeading = /^(?:参考(?:资料|地址|链接)?|(?:配套)?资料|
 const numberedProseReference = /^(?:来源|链接|附件|原文地址|source)$/u;
 const relativeAddressAfterLabel = /(?:(?<=[=＝：])|(?<=:)(?<![a-z\d+.-]:))\/\//giu;
 const sameLineProse = /^[\t\p{Zs}]+\S/u;
-const http = /^https?:\/\//i;
+const http = /https?:\/\//i;
+const absoluteMarkdownAddress = /^(?:[A-Za-z][A-Za-z\d+.-]*:|\/\/[^\s/?#])/u;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
 const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：=]?)?$/u;
 const nestedFieldAssignment = new RegExp(shareSeparator.source + /((?:[\p{L}\p{N}_.~\[\]:-]|%[\da-f]{2})+)=/u.source, 'giu');
@@ -111,23 +112,24 @@ function addressValue(text: string) {
 }
 
 function markdownAddresses(text: string) {
-  return markdownTargets(text).map(target => {
-    const address = addressValue(decodeString(text.slice(target.start, target.end)));
-    // A Markdown destination without a scheme or authority is a relative reference.
-    const value = address?.address?.schema === '' ? null : address;
+  const { targets, prose, identifiers } = markdownParts(text);
+  const destinations = targets.map(target => {
+    const destination = decodeString(text.slice(target.start, target.end));
+    const value = absoluteMarkdownAddress.test(destination) ? { address: addressAtStart(destination) } : null;
     return { ...target, value };
   });
+  return { destinations, prose, identifiers };
 }
 
-function markdownAddressScan(text: string, targets: ReturnType<typeof markdownAddresses>) {
-  const local = targets.filter(target => !target.value).sort((a, b) => a.start - b.start);
-  if (!local.length) return text;
+function maskAddressRanges(text: string, ranges: readonly { start: number; end: number }[]) {
+  if (!ranges.length) return text;
   const spans: string[] = [];
   let start = 0;
-  for (const target of local) {
-    // Only the relative destination is omitted. Keep all source coordinates.
-    spans.push(text.slice(start, target.start), ' '.repeat(target.end - target.start));
-    start = target.end;
+  for (const range of [...ranges].sort((a, b) => a.start - b.start)) {
+    if (range.end <= start) continue;
+    const from = Math.max(start, range.start);
+    spans.push(text.slice(start, from), ' '.repeat(range.end - from));
+    start = range.end;
   }
   return spans.join('') + text.slice(start);
 }
@@ -217,7 +219,7 @@ function followingShareAddress(raw: string, start: number, end: number, firstIte
   return null;
 }
 
-function* independentAddressPositions(text: string, source?: ShareSource) {
+function* independentAddressPositions(text: string, source?: ShareSource, bareText = text) {
   const insideAddress = !!source;
   const label = source && trailingItemLabel.exec(source.prefix)?.[1];
   const firstItem = label ? shareItem(label) : null;
@@ -241,7 +243,7 @@ function* independentAddressPositions(text: string, source?: ShareSource) {
       if (!assigned) yield index;
       continue;
     }
-    if (assigned || http.test(origin[0])) {
+    if (assigned || http.exec(origin[0])?.index === 0) {
       const link = addressAtStart(text.slice(index));
       if (link) {
         const scopeEnd = ownership.end ?? text.length;
@@ -276,7 +278,7 @@ function* independentAddressPositions(text: string, source?: ShareSource) {
   // URI, the preceding field or the shape of the next item can make a comma
   // or semicolon a candidate boundary.
   let start = 0;
-  for (const separator of text.matchAll(possibleLinkSeparators)) {
+  for (const separator of bareText.matchAll(possibleLinkSeparators)) {
     const index = separator.index;
     const after = index + separator[0].length;
     if (inNestedAddress(index)) continue;
@@ -291,12 +293,12 @@ function* independentAddressPositions(text: string, source?: ShareSource) {
           !authorityAndPath.includes('/') && !queryInProse));
     }
     if (needsCompleteField && !endsWithKnownVideoField(text.slice(0, index))) continue;
-    for (const candidate of bareLinkPositions(text.slice(start, index), start)) {
+    for (const candidate of bareLinkPositions(bareText.slice(start, index), start)) {
       if (isIndependent(candidate)) yield candidate;
     }
     start = after;
   }
-  for (const candidate of bareLinkPositions(text.slice(start), start)) {
+  for (const candidate of bareLinkPositions(bareText.slice(start), start)) {
     if (isIndependent(candidate)) yield candidate;
   }
 }
@@ -410,16 +412,18 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
 
 export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' = 'clipboard') {
   const text = input.trim();
-  const targets = markdownAddresses(text);
-  const scan = markdownAddressScan(text, targets);
+  if (!http.test(text)) return null;
+  const { destinations, prose, identifiers } = markdownAddresses(text);
+  const scan = maskAddressRanges(text, [...identifiers, ...destinations.filter(target => !target.value)]);
+  const bareScan = maskAddressRanges(scan, prose);
   const first = scan.matchAll(schemeAddress).next().value;
-  if (!first || !http.test(first[0])) return null;
+  if (!first || http.exec(first[0])?.index !== 0) return null;
   const start = first.index;
   const prefix = text.slice(0, start);
-  if (!independentAddressPositions(scan.slice(0, start)).next().done) return null;
-  const markdown = targets.find(target => target.start === start);
+  if (!independentAddressPositions(scan.slice(0, start), undefined, bareScan.slice(0, start)).next().done) return null;
+  const markdown = destinations.find(target => target.start === start);
   const resource = markdown?.resource;
-  const scopes = openWrappers(scan.slice(0, resource?.labelStart ?? start));
+  const scopes = openWrappers(bareScan.slice(0, resource?.labelStart ?? start));
   if (resource) scopes.push({ index: resource.open, open: '(', close: ')' });
   const envelope = scopes.at(-1);
   const literal = !!markdown || (!!envelope && !prefix.slice(envelope.index + 1).trim());
@@ -442,7 +446,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   }
   const soft = !literal && !wholeInput;
   const embeddedMarkdown: MarkdownRange[] = [];
-  for (const target of targets) {
+  for (const target of destinations) {
     if (target === markdown) continue;
     if (target.valueStart > start && target.end <= end) {
       embeddedMarkdown.push({ valueStart: target.valueStart - start, start: target.start - start,
@@ -453,7 +457,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   }
   // A Markdown autolink hides its internals. In a literal address, only use
   // those recovered targets to establish which values the URI already owns.
-  const addressMarkdown = literal && !embeddedMarkdown.length ? markdownAddresses(originalUrl) : embeddedMarkdown;
+  const addressMarkdown = literal && !embeddedMarkdown.length ? markdownAddresses(originalUrl).destinations : embeddedMarkdown;
   if (!independentAddressPositions(originalUrl, { prefix: prefix.slice(0, labelEnd), soft, markdown: addressMarkdown }).next().done) return null;
 
   let suffixStart = envelope ? scopeEnd + 1 : end;
@@ -473,10 +477,10 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (envelope && (/^[\p{Script=Latin}\d"'”’)>\]]/u.test(suffix) ||
       (envelope.open === '"' && originalUrl.endsWith('=') && /^\s+[^。！？；，、,.!?;]*"/u.test(suffix)))) return null;
 
-  const afterToken = text.slice(tokenEnd, scopeEnd);
-  if ((!markdown && continuesAddress(afterToken)) || (envelope && continuesAddress(suffix))) return null;
+  const afterToken = scan.slice(tokenEnd, scopeEnd);
+  if ((!markdown && continuesAddress(afterToken)) || (envelope && continuesAddress(scan.slice(suffixStart)))) return null;
   if (!literal && end === tokenEnd && field.test(afterToken.trimStart())) return null;
   const trailingText = scan.slice(end);
-  if (!independentAddressPositions(trailingText).next().done) return null;
+  if (!independentAddressPositions(trailingText, undefined, bareScan.slice(end)).next().done) return null;
   return { originalUrl };
 }

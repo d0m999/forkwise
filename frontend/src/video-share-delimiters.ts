@@ -37,10 +37,12 @@ export function closingIndex(text: string, start: number, open: string, close: s
   return -1;
 }
 
-export function markdownTargets(text: string) {
+export function markdownParts(text: string) {
   const targets: { valueStart: number; start: number; end: number;
     resource?: { labelStart: number; open: number; close: number } }[] = [];
-  if (!text.includes('](') && !text.includes(']:')) return targets;
+  const prose: { start: number; end: number }[] = [];
+  const identifiers: { start: number; end: number }[] = [];
+  if (!text.includes('](') && !text.includes(']:')) return { targets, prose, identifiers };
 
   const containers: { labelStart: number; valueStart: number; resource?: { open: number; close: number } }[] = [];
   const emphasis: { start: number; contentStart?: number }[] = [];
@@ -58,6 +60,14 @@ export function markdownTargets(text: string) {
     }
     if (token.type === 'definitionDestinationString') {
       targets.push({ valueStart: token.start.offset, start: token.start.offset, end: token.end.offset });
+      continue;
+    }
+    if (token.type === 'labelText' || token.type === 'resourceTitleString' || token.type === 'definitionTitleString') {
+      prose.push({ start: token.start.offset, end: token.end.offset });
+      continue;
+    }
+    if (token.type === 'referenceString' || token.type === 'definitionLabelString') {
+      identifiers.push({ start: token.start.offset, end: token.end.offset });
       continue;
     }
     if (token.type === 'emphasisText' || token.type === 'strongText') {
@@ -84,5 +94,5 @@ export function markdownTargets(text: string) {
         resource: { labelStart: container.labelStart, ...container.resource } });
     }
   }
-  return targets;
+  return { targets, prose, identifiers };
 }
