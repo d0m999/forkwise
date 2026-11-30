@@ -1,4 +1,5 @@
 import { LinkifyIt, type Match } from 'linkify-it';
+import { decodeString } from 'micromark-util-decode-string';
 import tlds from 'tlds' with { type: 'json' };
 import {
   hasCompleteFinalVideoParameter, hasFinalVideoShareToken, isDirectVideoAddress,
@@ -23,7 +24,7 @@ const sameLineProse = /^[\t\p{Zs}]+\S/u;
 const http = /^https?:\/\//i;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
 const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：=]?)?$/u;
-const nestedMachineField = /;([A-Za-z_][A-Za-z0-9_.-]*)=$/u;
+const nestedFieldAssignment = /;((?:[\p{L}\p{N}_.~\[\]:-]|%[\da-f]{2})+)=/giu;
 const fragmentPath = /^(?:[\p{L}\p{N}_.~-]+\/)+$/u;
 const scopeLabel = /^\s*[\p{L}\p{N} _-]{1,30}[:：]\s*$/u;
 const continuation = /^(?:[。！？；，、：,;!]\s*)*(?:[?&#=/%\\]|\.[\p{Script=Latin}\d]|[-_+][\p{L}\p{N}])/u;
@@ -79,23 +80,40 @@ function shareItem(label: string, soft?: boolean): ShareItem | null {
   return kind || numbered ? { column, numbered: !!numbered, kind } : null;
 }
 
-function itemAddress(value: string) {
+function unwrapItemValue(value: string, stopAt = Infinity) {
   let text = value;
   let offset = 0;
-  while (text) {
+  while (text && offset < stopAt) {
     const open = text[0]!;
     const closer = wrappers.get(open);
-    if (!closer) {
-      const address = addressAtStart(text);
-      if (!address && text.matchAll(schemeAddress).next().value?.index !== 0) return null;
-      return { address, offset };
-    }
+    if (!closer) break;
     const end = closingIndex(text, 1, open, closer);
     if (end < 0) return null;
     text = text.slice(1, end);
     offset++;
   }
-  return null;
+  return text ? { text, offset } : null;
+}
+
+function itemAddress(value: string) {
+  const unwrapped = unwrapItemValue(value);
+  if (!unwrapped) return null;
+  const { text, offset } = unwrapped;
+  const address = addressAtStart(text);
+  if (!address && text.matchAll(schemeAddress).next().value?.index !== 0) return null;
+  return { address, offset };
+}
+
+function isShareColumn(firstItem: ShareItem | null, nextItem: ShareItem, address: Match | null, prose: boolean) {
+  if (!firstItem) return !!nextItem.kind;
+  const numberedPair = firstItem.numbered && nextItem.numbered;
+  if (firstItem.kind !== 'video' && !numberedPair) return false;
+  const prosePair = prose && hanColumn.test(firstItem.column) && hanColumn.test(nextItem.column);
+  if (nextItem.kind || (numberedPair && (firstItem.column === nextItem.column || prosePair))) return true;
+  if (!address) return false;
+  const explicit = address.schema === '' ? 'https://' + address.raw
+    : address.schema === '//' ? 'https:' + address.raw : address.raw;
+  return !!supportedVideo(explicit);
 }
 
 function nestedAddressEnd(raw: string, start: number, match: Match) {
@@ -120,6 +138,28 @@ function nestedAddressEnd(raw: string, start: number, match: Match) {
 type MarkdownRange = { valueStart: number; start: number; end: number };
 type ShareSource = { prefix: string; soft: boolean; markdown: readonly MarkdownRange[] };
 
+function nestedOwnsMarkdown(nested: string, valueStart: number, targetEnd: number, lexicalEnd: number,
+    firstItem: ShareItem | null, address: Match | null, soft: boolean) {
+  const ownership = uriOwnership(nested, valueStart);
+  if (ownership && targetEnd <= (ownership.end ?? lexicalEnd)) return true;
+
+  const prefix = nested.slice(0, valueStart);
+  const component = prefix.search(/[?#]/u);
+  if (component < 0) return false;
+  const assignment = Array.from(prefix.matchAll(nestedFieldAssignment)).at(-1);
+  if (!assignment || assignment.index <= component) return false;
+  const assignedStart = assignment.index + assignment[0].length;
+  if (assignedStart > lexicalEnd) return false;
+  const nextItem = shareItem(assignment[1]!, soft);
+  if (nextItem && isShareColumn(firstItem, nextItem, address, false)) return false;
+
+  const wrappersLength = valueStart - assignedStart;
+  const value = unwrapItemValue(nested.slice(assignedStart), wrappersLength);
+  // Only a balanced assigned wrapper can extend past the lexical URI boundary.
+  return !!value && value.offset === wrappersLength && value.text.length >= targetEnd - valueStart &&
+    (wrappersLength > 0 || targetEnd <= lexicalEnd);
+}
+
 function followingShareAddress(raw: string, start: number, end: number, firstItem: ShareItem | null, soft: boolean) {
   const nested = raw.slice(start);
   const componentStart = nested.search(/[?#]/u);
@@ -139,22 +179,12 @@ function followingShareAddress(raw: string, start: number, end: number, firstIte
     if (!label || !firstItem) continue;
     const nextItem = shareItem(label, soft);
     if (!nextItem) continue;
-    const numberedPair = firstItem.numbered && nextItem.numbered;
-    if (firstItem.kind !== 'video' && !numberedPair) continue;
     const valueStart = start + index + item[0].length;
     const value = itemAddress(raw.slice(valueStart));
-    if (!value) continue;
     // Two prose headings can establish columns before an embedded URI's own query or fragment.
-    const prosePair = soft && (componentStart < 0 || index < componentStart) &&
-      hanColumn.test(firstItem.column) && hanColumn.test(nextItem.column);
-    if (!nextItem.kind && !(numberedPair && (firstItem.column === nextItem.column || prosePair))) {
-      const { address } = value;
-      if (!address) continue;
-      const explicit = address.schema === '' ? 'https://' + address.raw
-        : address.schema === '//' ? 'https:' + address.raw : address.raw;
-      if (!supportedVideo(explicit)) continue;
+    if (value && isShareColumn(firstItem, nextItem, value.address, soft && (componentStart < 0 || index < componentStart))) {
+      return valueStart + value.offset;
     }
-    return valueStart + value.offset;
   }
   return null;
 }
@@ -163,7 +193,10 @@ function* independentAddressPositions(text: string, source?: ShareSource) {
   const insideAddress = !!source;
   const label = source && trailingItemLabel.exec(source.prefix)?.[1];
   const firstItem = label ? shareItem(label) : null;
-  const ownedMarkdown = new Set(source?.markdown.filter(target => uriOwnership(text, target.valueStart)));
+  const markdown = source?.markdown.map(target => ({
+    ...target, value: itemAddress(decodeString(text.slice(target.start, target.end))),
+  })) ?? [];
+  const ownedMarkdown = new Set(markdown.filter(target => uriOwnership(text, target.valueStart)));
   const nestedAddresses = Array.from(ownedMarkdown, target => ({ start: target.valueStart, end: target.end }));
   const inNestedAddress = (index: number) =>
     nestedAddresses.some(range => index >= range.start && index < range.end);
@@ -185,12 +218,21 @@ function* independentAddressPositions(text: string, source?: ShareSource) {
     if (assigned || http.test(origin[0])) {
       const link = addressAtStart(text.slice(index));
       if (link) {
-        const end = Math.min(ownership.end ?? text.length, nestedAddressEnd(text, index, link));
+        const scopeEnd = ownership.end ?? text.length;
+        const end = Math.min(scopeEnd, nestedAddressEnd(text, index, link));
         if (ownership.end === null) {
           const following = followingShareAddress(text, index, end, firstItem, source?.soft ?? false);
           if (following !== null) {
             yield following;
             return;
+          }
+        }
+        for (const target of markdown) {
+          if (!target.value || ownedMarkdown.has(target) || target.valueStart <= index || target.end > scopeEnd) continue;
+          if (nestedOwnsMarkdown(text.slice(index, scopeEnd), target.valueStart - index, target.end - index, end - index,
+              firstItem, target.value.address, source?.soft ?? false)) {
+            ownedMarkdown.add(target);
+            nestedAddresses.push({ start: target.valueStart, end: target.end });
           }
         }
         nestedAddresses.push({ start: index, end });
@@ -199,19 +241,8 @@ function* independentAddressPositions(text: string, source?: ShareSource) {
   }
 
   if (source?.soft) {
-    for (const target of source.markdown) {
-      if (ownedMarkdown.has(target) || !itemAddress(text.slice(target.start, target.end))) continue;
-      const belongsToNestedAddress = nestedAddresses.some(range => {
-        if (target.valueStart < range.start || target.end > range.end) return false;
-        const nested = text.slice(range.start, range.end);
-        const valueStart = target.valueStart - range.start;
-        if (uriOwnership(nested, valueStart)) return true;
-        // A machine field can continue the query of an already recognized nested URI.
-        const before = nested.slice(0, valueStart);
-        const fieldName = nestedMachineField.exec(before)?.[1];
-        return !!fieldName && /[?#]/u.test(before) && !shareItem(fieldName, true)?.kind;
-      });
-      if (!belongsToNestedAddress) yield target.start;
+    for (const target of markdown) {
+      if (target.value && !ownedMarkdown.has(target)) yield target.start;
     }
   }
 

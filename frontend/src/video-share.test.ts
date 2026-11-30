@@ -106,6 +106,15 @@ describe.each(modes)('视频分享 %s', mode => {
       youtube + '&ref=**[资料](ftp://example.org/clip)**'],
     [`Video1: ${bili}&ref=https://example.org/oauth?client_id=1;mirror2=[资料](https://www.sec.gov/a)`,
       bili + '&ref=https://example.org/oauth?client_id=1;mirror2=[资料](https://www.sec.gov/a)'],
+    ...[
+      'mirror2=([报告](https://www.sec.gov/a))',
+      "mirror2='**[报告](https://www.sec.gov/a)**'",
+      '镜像2=（[报告](https://www.sec.gov/a)）',
+      'm%69rror2=[Article](https://www.sec.gov/a)',
+    ].map(field => {
+      const originalUrl = youtube + '&ref=https://example.org/a?x=1;' + field;
+      return [`视频1：${originalUrl}`, originalUrl];
+    }),
     [`视频1：${youtube}&ref=ftp://example.org/a#mirror2=[资料](https://www.sec.gov/a)`,
       youtube + '&ref=ftp://example.org/a#mirror2=[资料](https://www.sec.gov/a)'],
     [`视频1：<${youtube}${nestedGroup};[原文](ftp://example.org/clip)>`,
@@ -246,6 +255,11 @@ describe.each(modes)('视频分享 %s', mode => {
     `视频1：${bili}&ref=https://example.org/a?x=1;原文2=([资料](ftp://example.org/clip))`,
     `视频1：${youtube}&ref=https://example.org/a?x=1;原文2=详见[报告](https://www.sec.gov/a)`,
     `Video1: ${bili}&ref=https://example.org/a?x=1;**Source2**:[Article](https://www.sec.gov/a)`,
+    ...['URL', 'Link'].map(label =>
+      `${label}1: ${youtube}&ref=https://example.org/a?x=1;${label}2=[Article](https://www.sec.gov/a)`),
+    `Video1: ${youtube}&ref=https://example.org/a?x=1;URL2=[Clip](${bili})`,
+    ...['&colon;', '&#58;', '&#x3A;', String.raw`\:`].map(colon =>
+      `Video1: ${bili}&ref=https://example.org/a?x=1;**Source2**:[Article](https${colon}//www.sec.gov/a)`),
     `视频1=${youtube}&ref=https://example.org/clip;原文2=https://www.sec.gov/edgar/search/`,
     `视频1：${bili}&ref=https://example.org/clip;原文2=https://www.sec.gov/edgar/search/`,
     `视频1：<${youtube}&ref=https://example.org/clip;视频1=${bili}>`,
