@@ -317,6 +317,32 @@ test.describe('逐项补齐', () => {
     }
   });
 
+  test('短链确认沿用旧姿态时只按该版本的来源决定摆放', async ({ page, workspace }) => {
+    const directory = process.env.FORKWISE_LEGACY_VIDEO_CARRIED_DIR;
+    test.skip(!directory, '使用 #90 单代和二代短链确认原包及缺少第二次调框的对照');
+    for (const generation of ['p', 'second']) {
+      const versions = JSON.parse(readFileSync(join(directory!, generation + '-versions.json'), 'utf8'));
+      for (const kind of ['complete', 'gap', 'snapshot']) {
+        const name = generation + '-' + kind, path = join(directory!, name + '.zip');
+        const hash = verifyDownload(path);
+        await importPackage(page, path, name, 1);
+        const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as { name: string; id: string }[];
+        const project = workspace.origin + '/api/mapping/projects/' + projects.find(row => row.name === name)!.id;
+        const read = async () => ((await (await page.request.get(project)).json()) as ProjectState).videos![0]!;
+        await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
+        expect((await read()).item.pose, name).toEqual({ x: 80, y: 90, width: 270, height: 180 });
+        for (const stage of ['created', 'first', 'undone', 'second']) {
+          const response = await page.request.get(project + '/video-copy-pose/' + versions.itemId + '/' + versions[stage]);
+          expect(response.status()).toBe(200);
+          const expected = stage === 'second' ? { x: 80, y: 90, width: 270, height: 180, ...(kind === 'complete' ? { manualSize: true } : { keepFrame: true }) }
+            : { x: 10, y: 20, width: stage === 'first' ? 320 : 270, height: 180, ...(stage === 'first' ? { manualSize: true } : {}) };
+          expect(await response.json(), name + ' ' + stage).toEqual(expected);
+        }
+        console.log('旧包沿用的姿态版本', { name, sha256: hash, height: 180 });
+      }
+    }
+  });
+
   test('旧包无标志的手调视频，经画布副本和剪贴板复制后独立补齐比例', async ({ page, workspace }, info) => {
     const offline = '**/api/mapping/video/metadata';
     await page.route(offline, route => route.abort('internetdisconnected'));

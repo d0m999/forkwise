@@ -65,6 +65,10 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
     ), retained(source, id, side, label) AS (
       SELECT source, value ->> '$.id', 'undo', value ->> '$.label' FROM stacks, json_each(stack,'$.undo')
       UNION ALL SELECT source, value ->> '$.id', 'redo', value ->> '$.label' FROM stacks, json_each(stack,'$.redo')
+    ), missingReceipts AS (
+      SELECT DISTINCT retained.source FROM retained LEFT JOIN logs
+        ON logs.source=retained.source AND logs.receipt ->> '$.commandId'=retained.id
+      WHERE logs.receipt IS NULL
     ), oldest AS (
       SELECT logs.source, logs.receipt ->> '$.revision' AS revision FROM stacks JOIN logs
         ON logs.source=stacks.source AND logs.receipt ->> '$.commandId'=stacks.stack ->> '$.undo[0].id'
@@ -87,7 +91,7 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
         THEN json_insert(coalesce(receipt -> '$.videoChanges','[]'),'$[#]',receipt -> '$.videoChange')
         ELSE receipt -> '$.videoChanges' END) pair
       ON @id IS NULL OR coalesce(pair.value ->> '$.after.item.id',pair.value ->> '$.before.item.id')=@id
-    ) SELECT frames.source, clearsRedo,
+    ) SELECT frames.source, clearsRedo, missingReceipts.source IS NOT NULL AS missingReceipt,
       CASE WHEN json_type(receipt,'$.historyTarget')='object'
         THEN json_array(receipt ->> '$.historyTarget.label',receipt ->> '$.historyTarget.id') END AS target,
       CASE WHEN receipt ->> '$.historyTarget.label'='thought.delete' THEN receipt END AS deletion,
@@ -103,20 +107,25 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
           WHEN old ->> '$.pose.x' != new ->> '$.pose.x' OR old ->> '$.pose.y' != new ->> '$.pose.y' THEN 'move' END
       END AS operation, json_type(new,'$.pose.manualPosition') IS NULL AND json_type(new,'$.pose.manualSize') IS NULL AS legacy,
       frames.label FROM frames
+      LEFT JOIN missingReceipts ON missingReceipts.source=frames.source
       LEFT JOIN oldest ON oldest.source=frames.source
       ORDER BY frames.source, receipt ->> '$.revision'`);
   type ProjectRow = Omit<LegacyAction, 'item' | 'forcedUndo' | 'lastClear'> & {
-    item: string | null; clearsRedo: number; target: string | null; deletion: string | null;
+    item: string | null; missingReceipt: number; clearsRedo: number; target: string | null; deletion: string | null;
   };
   const steps: LegacyAction[] = [];
+  const incompleteSources = new Set<number>();
   let source = -1, revision = -1, forcedUndo = false;
   let lastClear: number | null = null;
   let lastUndoTarget: string | null = null;
   let evidence: LegacyRedoEvidence | undefined;
   for (const row of query.iterate({ project: projectId, id: itemId, extra }) as Iterable<ProjectRow>) {
-    const { clearsRedo, target, deletion, ...step } = row;
+    const { clearsRedo, target, deletion, missingReceipt, ...step } = row;
     if (source !== step.source || revision !== step.revision) {
-      if (source !== step.source || revision + 1 !== step.revision) {
+      const expected = source === step.source ? revision + 1 : 1;
+      const gap = step.revision !== expected;
+      if (missingReceipt || gap) incompleteSources.add(step.source);
+      if (source !== step.source || gap) {
         evidence = undefined;
         lastClear = null;
         lastUndoTarget = null;
@@ -143,7 +152,7 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
     }
     if (step.item !== null) steps.push({ ...step, item: step.item, lastClear, forcedUndo });
   }
-  return steps;
+  return { steps, incompleteSources };
 }
 
 function combine(a: Placement, b: Placement): Placement {
@@ -207,7 +216,7 @@ function replayLayoutStep(steps: LegacyAction[], index: number, kinds: Classifie
   return result;
 }
 
-function applyLayer(timeline: Timeline, steps: LegacyAction[]) {
+function applyLayer(timeline: Timeline, steps: LegacyAction[], incomplete: boolean) {
   if (!steps.length) return;
   const initial: ReplayFrame = { base: timeline.current, undo: [], redo: [], incomplete: false, parents: [] };
   let frontier = [initial];
@@ -247,21 +256,29 @@ function applyLayer(timeline: Timeline, steps: LegacyAction[]) {
     possible = [...parents];
   }
   for (const [index, step] of steps.entries()) {
-    if (step.before && !timeline.versions.has(step.before)) timeline.versions.set(step.before, step.travel ? 'keep' : timeline.current);
-    timeline.current = outcomes[index]!;
-    if (step.after && step.after !== step.before) timeline.versions.set(step.after, timeline.current);
+    // A before-image observes an immutable version. Only a creation or a
+    // transition to a different version can establish its placement.
+    if (step.before && !timeline.versions.has(step.before)) {
+      const unproven = incomplete || step.travel || step.before === step.after;
+      timeline.versions.set(step.before, unproven ? 'keep' : timeline.current);
+    }
+    if (step.after && step.after === step.before) timeline.current = timeline.versions.get(step.after)!;
+    else {
+      timeline.current = outcomes[index]!;
+      if (step.after) timeline.versions.set(step.after, timeline.current);
+    }
   }
 }
 
-function timelineFor(steps: LegacyAction[], saved?: VideoPlacementArchive[number]): Timeline {
+function timelineFor(steps: LegacyAction[], incompleteSources: Set<number>, saved?: VideoPlacementArchive[number]) {
   const timeline: Timeline = { current: 'auto', versions: new Map() };
-  applyLayer(timeline, steps.filter(step => step.source === 0));
+  applyLayer(timeline, steps.filter(step => step.source === 0), incompleteSources.has(0));
   if (saved) {
     for (const [version, placement] of saved.versions) timeline.versions.set(version, placement);
     timeline.current = timeline.versions.get(saved.currentVersionId) ?? 'auto';
   }
-  applyLayer(timeline, steps.filter(step => step.source === 1));
-  return timeline;
+  applyLayer(timeline, steps.filter(step => step.source === 1), incompleteSources.has(1));
+  return { versions: timeline.versions, fallback: incompleteSources.size ? 'keep' as const : timeline.current };
 }
 
 // The general import archive deliberately keeps the first generation verbatim.
@@ -270,19 +287,24 @@ function timelineFor(steps: LegacyAction[], saved?: VideoPlacementArchive[number
 export function retainImportedVideoPlacements(db: Database.Database, projectId: string,
   items: Item[], history: unknown, changes: unknown, previous: VideoPlacementArchive = []): VideoPlacementArchive {
   const byItem = new Map<string, LegacyAction[]>();
-  for (const step of readSteps(db, projectId, null, JSON.stringify({ history, changes }))) {
+  const { steps: events, incompleteSources } = readSteps(db, projectId, null, JSON.stringify({ history, changes }));
+  for (const step of events) {
     const rows = byItem.get(step.item);
     if (rows) rows.push(step);
     else byItem.set(step.item, [step]);
   }
   const saved = new Map(previous.map(row => [row.itemId, row]));
   const live = new Map(items.map(item => [item.id, item.versionId]));
+  if (incompleteSources.has(1)) {
+    for (const itemId of live.keys()) if (!byItem.has(itemId)) byItem.set(itemId, []);
+  }
   for (const [itemId, steps] of byItem) {
-    if (!steps.some(step => step.source === 1 && (step.operation || step.travel) && step.legacy)) continue;
-    const timeline = timelineFor(steps, saved.get(itemId));
+    if (!incompleteSources.has(1) && !steps.some(step => step.source === 1 && step.legacy &&
+      (step.operation || step.travel || (step.before && step.before === step.after)))) continue;
+    const timeline = timelineFor(steps, incompleteSources, saved.get(itemId));
     const last = steps.at(-1)!;
     const currentVersionId = live.get(itemId) ?? last.after ?? last.before!;
-    timeline.versions.set(currentVersionId, timeline.versions.get(currentVersionId) ?? timeline.current);
+    timeline.versions.set(currentVersionId, timeline.versions.get(currentVersionId) ?? timeline.fallback);
     saved.set(itemId, { ...saved.get(itemId), itemId, currentVersionId, versions: [...timeline.versions] });
   }
   return [...saved.values()];
@@ -296,10 +318,9 @@ export function videoCopyPose(db: Database.Database, projectId: string, item: It
   const saved = row && JSON.parse(row.value) as VideoPlacementArchive[number];
   let state = saved?.versions.find(([version]) => version === item.versionId)?.[1];
   if (!state) {
-    const steps = readSteps(db, projectId, item.id, null);
-    if (!saved && !steps.some(step => (step.operation || step.travel) && step.legacy)) return pose;
-    const timeline = timelineFor(steps, saved);
-    state = timeline.versions.get(item.versionId) ?? timeline.current;
+    const { steps, incompleteSources } = readSteps(db, projectId, item.id, null);
+    const timeline = timelineFor(steps, incompleteSources, saved);
+    state = timeline.versions.get(item.versionId) ?? timeline.fallback;
   }
   if (state === 'resize') return { ...pose, manualSize: true };
   if (state === 'move') return { ...pose, manualPosition: true };

@@ -389,6 +389,47 @@ it('缺一条正文撤销的旧包不能把下次正文重做认作撤销', asyn
   }
 });
 
+it.each(['auto', 'resize', 'missing', 'snapshot'])('旧包仅沿用姿态版本时按该版本的来源处理 %s', async kind => {
+  const { mapping, human, create } = compactFixture({ metadataTransport: async () => bili(), bilibiliTransport: async target => {
+    if (target.hostname === 'b23.tv') return { ...reply('', 'text/plain', 302), headers: new Headers({ location: url }) };
+    if (target.hostname === 'api.bilibili.com') return bili();
+    return { ...reply(null, 'text/html'), body: (async function* () {
+      yield Buffer.from('<meta property="og:type" content="video.other"><meta property="og:url" content="' + url + '">');
+    })() };
+  } });
+  const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>
+    mapping.execute({ commandId: crypto.randomUUID(), projectId, type, expected, payload }, human);
+  const state = (projectId: string) => mapping.read({ type: 'project', projectId }, human);
+  const read = () => state('p').videos![0]!;
+  create('neighbor');
+  run('p', 'video.create', null, { id: 'v', url: 'https://b23.tv/mE1QfjS', intent: 'paste', pose });
+  const movedFrame = { ...pose, x: 80, y: 90 };
+  run('p', 'video.resize', read().item.versionId, { id: 'v', pose: movedFrame });
+  const proven = read().item.versionId;
+  run('p', 'history.undo', state('p').project.revision, {});
+  const resize = kind === 'auto' ? undefined : run('p', 'video.resize', read().item.versionId, { id: 'v', pose: movedFrame });
+  const carried = read().item.versionId;
+  await mapping.resolveShortLink({ type: 'video.resolve', commandId: 'recognize', projectId: 'p', expected: read().versionId,
+    payload: { id: 'v' } }, human, signal);
+  expect(read().content.shortLink?.state).toBe('confirmed');
+  expect(read().item.versionId).toBe(carried);
+  let bytes = extendVideoPackage(mapping.fullPackage('p', human, '2026-12-01T00:00:00Z'), { beforeManualFlag: true });
+  if (kind === 'missing' || kind === 'snapshot') {
+    const entries = readZip(bytes), manifest = JSON.parse(entries.get('forkwise-project.json')!.toString());
+    manifest.mapping.changes = manifest.mapping.changes.filter((row: { revision: number; receipt: { commandId: string } }) =>
+      row.revision !== resize!.revision && !(kind === 'snapshot' && row.receipt.commandId === 'recognize'));
+    entries.set('forkwise-project.json', Buffer.from(JSON.stringify(manifest)));
+    bytes = writeZip([...entries].map(([name, data]) => ({ name, data })));
+  }
+  run('copy', 'project.import', null, { name: '复制', base64: bytes.toString('base64') });
+  const video = state('copy').videos![0]!;
+  expect(mapping.videoClipboardPose('copy', video.item.id, proven, human)).toEqual({ ...movedFrame, manualSize: true });
+  expect(mapping.videoClipboardPose('copy', video.item.id, carried, human)).toEqual(kind === 'auto' ? pose
+    : { ...movedFrame, ...(kind === 'resize' ? { manualSize: true } : { keepFrame: true }) });
+  await mapping.resolveVideoMetadata({ ...command(video.versionId), projectId: 'copy', payload: { id: video.id, field: 'aspect' } }, human, signal);
+  expect(state('copy').videos![0]!.item.pose).toEqual(kind === 'auto' ? { ...video.item.pose, y: -147, height: 514 } : video.item.pose);
+});
+
 it('双代旧包在导入边界保留本代手调与历史版本，继续转出时原始归档不变', async () => {
   const { mapping, human, create, directory } = compactFixture({ metadataTransport: async () => bili() });
   const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>
