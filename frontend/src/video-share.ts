@@ -151,7 +151,7 @@ function lastUriContinuation(token: string, followingText = '', addressPrefix = 
   if (fragment <= lastField || fragment !== token.lastIndexOf('#')) return lastField;
   const following = followingText.trimStart();
   const visibleLine = newLine.test(followingText) && (/^[\p{L}\p{N}]/u.test(following.replace(leadingDecoration, '')) ||
-    /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20E3]/u.test(following));
+    /[\p{So}\p{Extended_Pictographic}\u20E3]/u.test(following));
   if (followingTopic.test(following) || visibleLine) {
     const mark = terminalSentenceMark(token);
     const address = parseVideoUrl(addressPrefix + (mark === null ? token : token.slice(0, mark)));
@@ -270,8 +270,9 @@ function quotedAddressClose(text: string, start: number, open: number, closers: 
     const endsWithGap = /\s$/u.test(beforeValueClose);
     const followingQuote = text.slice(enclosingClose + 1).trimStart()[0] ?? '';
     const beginsSentence = /^(?:[。！？]|[.!?]\s+)/u.test(note);
+    const separateClauses = startsWithGap && /[\p{L}\p{N}](?:[，；。！？]\s*|[,;.!?]\s+)[\p{L}\p{N}]/u.test(note);
     const separatedExample = endsWithGap && (beginsSentence || listMark.test(note[0]!) ||
-      sentenceMark.test(followingQuote) || wrappers.has(followingQuote));
+      separateClauses || sentenceMark.test(followingQuote) || wrappers.has(followingQuote));
     if (/[:：]$/u.test(note) || separatedExample || (closesNote && wrappers.has(followingQuote)) ||
         (!marked && (beginsSentence || closesNote || endsWithGap || terminalSentenceMark(note) !== null))) return close;
   }
