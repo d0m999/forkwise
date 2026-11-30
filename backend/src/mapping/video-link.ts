@@ -30,7 +30,7 @@ const douyinHosts = ['douyin.com', 'www.douyin.com', 'iesdouyin.com', 'www.iesdo
 const xiaohongshuHosts = ['xiaohongshu.com', 'www.xiaohongshu.com', 'm.xiaohongshu.com', 'xhslink.com', 'www.xhslink.com', 'xhslink.cn', 'www.xhslink.cn'];
 
 const youtubeId = /^[\w-]{11}$/;
-const youtubePlaylistId = /^(?:PL[\w-]+|RD[\w-]{11})$/u;
+const youtubePlaylistId = /^(?:PL[\w-]+|RD[\w-]{11}|RDMM)$/u;
 const bilibiliId = /^(?:BV[\da-zA-Z]{10}|av\d+)$/;
 
 function youtubeWatchPage({ hostname, pathname }: URL) {

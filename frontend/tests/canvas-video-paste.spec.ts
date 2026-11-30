@@ -95,6 +95,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   const closedPlaylist = youtube + '&si=abc)portal=share&list=PL123&lang=zh';
   const playlist = 'https://www.youtube.com/watch?v=M7lc1UVf-VE&list=PLexample';
   const radioList = 'https://www.youtube.com/watch?v=M7lc1UVf-VE&list=RDM7lc1UVf-VE';
+  const mix = 'https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM';
   const annotatedFeature = youtube + '&feature=shared';
   const sources = 'https://youtu.be/M7lc1UVf-VE?sources=[https://example.com/clip];[https://example.org/alt]&t=75';
   const shareToken = 'https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku';
@@ -153,11 +154,16 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`视频：${playlist}。 点击播放`, playlist, 'YouTube', 'M7lc1UVf-VE', null, null],
     [`视频：${radioList}。立即播放`, radioList, 'YouTube', 'M7lc1UVf-VE', null, null],
     [`视频：${playlist}&index=2。 立即播放`, playlist + '&index=2', 'YouTube', 'M7lc1UVf-VE', null, null],
+    [`视频：${playlist}.立即播放`, playlist, 'YouTube', 'M7lc1UVf-VE', null, null],
+    [`视频：${mix}。 点击播放`, mix, 'YouTube', 'C492xfaOqzg', null, null],
+    [`视频：${mix}&index=2。 点击播放`, mix + '&index=2', 'YouTube', 'C492xfaOqzg', null, null],
     [`分享（视频：${sources}）`, sources, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${shareToken}，打开 YouTube 观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`${shareToken}，打开YouTube观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`复制后打开 YouTube:${shareToken}`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`YouTube:${shareToken}`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`YouTube:链接:${shareToken}`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`Video: YouTube: ${shareToken}`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`（Bilibili:${biliShareToken}）`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`抖音:${douyin}`, douyin, '抖音', longId, 75, null],
     [`原视频来自抖音：${youtube}`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -279,6 +285,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     `分享（主视频：${youtube}&feature=shared(备用视频：${other})）`,
     `分享（主视频：https://youtu.be/M7lc1UVf-VE?feature=shared[备用视频链接：${biliPart}]&t=90）`,
     `主视频：https://youtu.be/M7lc1UVf-VE?feature=shared[备用视频链接：Bilibili：${biliPart}]&t=90`,
+    `分享（主视频：https://youtu.be/M7lc1UVf-VE?feature=shared[备用视频链接：(Bilibili：${biliPart})]&t=90）`,
     `分享（视频：${youtube}&feature=shared[备用视频：${other}]）`,
     `分享（${youtube}&feature=shared(备用视频链接：${other})）`,
     '视频：https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku【中文字幕 含片段】&t=90',
@@ -308,6 +315,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     `视频：${youtube}&return=mailto:?subject=Video;Backup:https://example.com/clip`,
     '分享（主视频：https://youtu.be/M7lc1UVf-VE?t=75；另一个链接https://example.com/clip）',
     'microsoft-edge:' + youtube,
+    'view-source:YouTube:链接:' + youtube,
     `Douyin:${youtube}`,
     `https://youtu.be/M7lc1UVf-VE?t=%37%35;${other}`,
     `分享 ${youtube}&return=https://example.com/callback?q=two#p!，查看`,

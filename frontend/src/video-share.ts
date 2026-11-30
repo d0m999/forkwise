@@ -20,7 +20,7 @@ const queryContinuation = /^(?:[\p{P}\p{S}][^\s?&#=<>"()（）]*(?=[?&#=]|%[\da-
 const assignedQueryField = /^[^\s?&#<>"()（）]+[?&#][^\s?&#=<>"()（）]+=/u;
 const listSeparator = /[/,;!?.，；、。！？：｜]/u;
 const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？；、｜]|\/(?=[\p{L}\p{N}]))[\p{L}\p{M}\p{N} ._:-：]*[(（[［【<「『“‘"']+[\p{L}\p{M}\p{N} ._:-：]*$/u;
-const sharePrompt = /^(?:(?:然后|再|先|请|快来|接着)[:：]?)?(?:点击|点此|打开|查看|观看|播放|收藏)/u;
+const sharePrompt = /^(?:(?:然后|再|先|请|快来|接着|立即)[:：]?)?(?:点击|点此|打开|查看|观看|播放|收藏)/u;
 const promptMark = new RegExp(sentenceMark.source + '(?=' + sharePrompt.source.slice(1) + ')', 'u');
 const firstAddressLabel = /(?:(主)(?:视频|链接|地址)|(main|primary)(?:\s+(?:video|link|address))?|视频|链接|地址|video|link|address)\s*[:：]\s*$/iu;
 const addressListLabel = /(?:(?:两|多|[2-9]|[1-9]\d+)(?:条|个)(?:视频|链接|地址)|(?:视频|链接|地址)列表)\s*[:：]?\s*$/u;
@@ -35,45 +35,60 @@ function trailingItemLabel(text: string) {
   return match && (!preceding || wrappers.has(preceding) || /[\s:：]/u.test(preceding)) ? match : null;
 }
 
-function addressContext(prefix: string): AddressContext {
-  let remaining = prefix.trimEnd();
-  let description: AddressContext = null;
-  while (remaining) {
-    const opener = remaining.at(-1)!;
-    if (wrappers.has(opener)) {
-      remaining = remaining.slice(0, -1).trimEnd();
+function consumeAddressLabels(text: string, from = 0, end = text.length, pairedOpeners?: ReadonlyMap<number, number>) {
+  let before = end;
+  let context: AddressContext = null;
+  let wrapper: string | null = null;
+  let ownerBrand: string | null = null;
+  let ownershipBroken = false;
+  while (before > from) {
+    let trimmed = before;
+    while (trimmed > from && /\s/u.test(text[trimmed - 1]!)) trimmed--;
+    ownershipBroken ||= trimmed < before;
+
+    const openerIndex = trimmed - 1;
+    const opener = text[openerIndex] ?? '';
+    if (openerIndex >= from && wrappers.has(opener) &&
+        (!pairedOpeners || (pairedOpeners.get(openerIndex) ?? -1) > end)) {
+      wrapper ??= opener;
+      ownershipBroken ||= opener === '<' || opener === '"';
+      before = openerIndex;
       continue;
     }
-    if (addressListLabel.test(remaining)) return 'list';
+
+    const remaining = text.slice(from, trimmed);
+    if (addressListLabel.test(remaining)) {
+      context = 'list';
+      break;
+    }
 
     const item = trailingItemLabel(remaining);
     if (item) {
-      if (item[1] || item[2]) description = 'primary';
-      else description ??= 'description';
-      remaining = remaining.slice(0, item.index).trimEnd();
+      if (item[1] || item[2]) context = 'primary';
+      else context ??= 'description';
+      before = from + item.index;
       continue;
     }
     const brand = brandLabel.exec(remaining);
     if (!brand) break;
-    remaining = remaining.slice(0, brand.index).trimEnd();
+    if (!ownershipBroken && brand[0].endsWith(':')) ownerBrand ??= brand[1]!;
+    before = from + brand.index;
   }
-  return description;
+  return { before, context, ownerBrand, wrapper };
 }
 
 type AddressLabel = { index: number; marker: ':' | '=' | null; wrapper: string | null };
 function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: ReadonlyMap<number, number>): AddressLabel | null {
   let cursor = end - 1;
   while (cursor >= from && /\s/u.test(raw[cursor]!)) cursor--;
-  const wrapper = pairedOpeners.has(cursor) ? raw[cursor]! : null;
+  let wrapper = pairedOpeners.has(cursor) ? raw[cursor]! : null;
   while (cursor >= from && (wrappers.has(raw[cursor]!) || /\s/u.test(raw[cursor]!))) cursor--;
-  // A recognized item or site tag can follow the actual alternate label.
-  for (;;) {
-    const beforeAddress = raw.slice(from, cursor + 1);
-    const qualifier = trailingItemLabel(beforeAddress) ?? brandLabel.exec(beforeAddress);
-    if (!qualifier) break;
-    const beforeQualifier = from + qualifier.index - 1;
-    if (!/[:：=]/u.test(raw[beforeQualifier] ?? '')) break;
+  const trailing = consumeAddressLabels(raw, from, end, pairedOpeners);
+  let beforeQualifier = trailing.before - 1;
+  while (beforeQualifier >= from && /\s/u.test(raw[beforeQualifier]!)) beforeQualifier--;
+  if (beforeQualifier >= from && /[:：=]/u.test(raw[beforeQualifier]!)) {
     cursor = beforeQualifier;
+    wrapper ??= trailing.wrapper;
   }
   const terminal = raw[cursor];
   const marker = terminal === ':' || terminal === '：' ? ':' : terminal === '=' ? '=' : null;
@@ -389,9 +404,9 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const start = scheme.index;
   if (/[\p{Script=Latin}\p{N}_]/u.test(text[start - 1] ?? '')) return null;
   const prefix = text.slice(0, start);
-  const { addressOwned, closers } = scanWrappers(prefix, true);
-  const brand = addressOwned ? brandLabel.exec(prefix) : null;
-  if (addressOwned && (!brand || scanWrappers(prefix.slice(0, brand.index), true).addressOwned)) return null;
+  const { closers } = scanWrappers(prefix);
+  const labels = consumeAddressLabels(prefix);
+  if (scanWrappers(prefix.slice(0, labels.before), true).addressOwned) return null;
   if (separateOpaqueAddress.test(prefix)) return null;
   const hardLayer = closers.indexOf('>');
   const hardClose = hardLayer < 0 ? -1 : text.indexOf('>', start);
@@ -419,11 +434,11 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const suffix = text.slice(chosenEnd);
   if (addressScheme.test(suffix) || separateOpaqueAddress.test(suffix)) return null;
   const originalUrl = text.slice(start, chosenEnd);
-  if (independentAddress(originalUrl, wrapperClose, mode === 'explicit', wholeUrl !== null, addressContext(prefix))) return null;
+  if (independentAddress(originalUrl, wrapperClose, mode === 'explicit', wholeUrl !== null, labels.context)) return null;
   const url = wholeUrl ?? note?.url ?? parseVideoUrl(originalUrl);
   if (!url) return null;
-  if (brand) {
-    const label = brand[1]!.toLowerCase();
+  if (labels.ownerBrand) {
+    const label = labels.ownerBrand.toLowerCase();
     const expected = label === 'youtube' ? 'YouTube'
       : label === 'bilibili' ? '哔哩哔哩' : label === 'douyin' ? '抖音' : label;
     if (videoLinkSite(url) !== expected) return null;

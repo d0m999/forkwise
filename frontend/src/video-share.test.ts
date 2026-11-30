@@ -181,17 +181,33 @@ describe('单网址视频分享', () => {
 
   it('外部的主视频和备用视频标签不被尾部 URI 字段覆盖', () => {
     const alternate = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2';
-    for (const label of ['', 'Bilibili：', 'Bilibili:', '链接：Bilibili：']) {
-      const share = `分享（主视频：https://youtu.be/M7lc1UVf-VE?feature=shared[备用视频链接：${label}${alternate}]&t=90）`;
+    for (const item of [alternate, `Bilibili：${alternate}`, `Bilibili:${alternate}`, `链接：Bilibili：${alternate}`,
+      `(Bilibili：${alternate})`, `（Bilibili：${alternate}）`, `(链接:Bilibili:${alternate})`, `(链接: Bilibili: ${alternate})`]) {
+      const share = `分享（主视频：https://youtu.be/M7lc1UVf-VE?feature=shared[备用视频链接：${item}]&t=90）`;
       expect(extractVideoShare(share), share).toBeNull();
       expect(extractVideoShare(share, 'explicit'), share).toBeNull();
     }
     for (const mode of ['clipboard', 'explicit'] as const) {
       for (const field of ['desc=demo', 'feature=custom']) {
-        const owned = `https://youtu.be/M7lc1UVf-VE?${field}[备用视频链接：Bilibili：${alternate}]&t=90`;
-        expect(extractVideoShare(`分享（主视频：${owned}）`, mode)?.originalUrl).toBe(owned);
+        for (const item of [`Bilibili：${alternate}`, `(Bilibili：${alternate})`]) {
+          const owned = `https://youtu.be/M7lc1UVf-VE?${field}[备用视频链接：${item}]&t=90`;
+          expect(extractVideoShare(`分享（主视频：${owned}）`, mode)?.originalUrl).toBe(owned);
+        }
       }
       expect(extractVideoShare(`custom:YouTube:${youtubeTracked}`, mode)).toBeNull();
+    }
+  });
+
+  it('消费首项叠标签后再验证非 HTTP 前缀', () => {
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      for (const label of ['YouTube:链接:', 'Video:YouTube:', 'YouTube：链接：', 'Video：YouTube：',
+        'YouTube: 链接: ', 'Video: YouTube: ', 'Video: (YouTube:']) {
+        const text = label.endsWith('(YouTube:') ? `${label}${youtubeTracked})` : label + youtubeTracked;
+        expect(extractVideoShare(text, mode)?.originalUrl, text).toBe(youtubeTracked);
+      }
+      expect(extractVideoShare(`custom:Video:YouTube:${youtubeTracked}`, mode)).toBeNull();
+      expect(extractVideoShare(`view-source:YouTube:链接:${youtubeTracked}`, mode)).toBeNull();
+      expect(extractVideoShare(`Video:YouTube:${biliTracked}`, mode)).toBeNull();
     }
   });
 
@@ -683,16 +699,27 @@ describe('单网址视频分享', () => {
     for (const mode of ['clipboard', 'explicit'] as const) {
       for (const fields of ['list=PLexample', 'list=RDM7lc1UVf-VE', 'list=PLexample&index=2']) {
         const raw = video + fields;
-        for (const tail of ['。 点击播放', '。立即播放', '。 立即播放']) {
+        for (const tail of ['。 点击播放', '。立即播放', '。 立即播放', '.立即播放', ',立即播放', '，立即播放']) {
           expect(extractVideoShare(`视频：${raw}${tail}`, mode)?.originalUrl).toBe(raw);
         }
         expect(extractVideoShare(raw + '。', 'explicit')?.originalUrl).toBe(raw + '。');
       }
-      for (const fields of ['list=generic', 'list=generic&index=2', 'list=RDabc', 'list=PLexample&index=bad', 'q=PLexample', 'index=2']) {
+      for (const fields of ['list=generic', 'list=generic&index=2', 'list=RDabc', 'list=RDMM2', 'list=PLexample&index=bad', 'q=PLexample', 'index=2']) {
         const unread = video + fields;
         expect(extractVideoShare(`视频：${unread}。 点击播放`, mode)?.originalUrl).toBe(unread + '。');
       }
     }
+  });
+
+  it('已知 Mix 播放列表的 index 原样保留', () => {
+    const mix = 'https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM';
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      for (const raw of [mix, mix + '&index=2']) {
+        expect(extractVideoShare(`视频：${raw}。 点击播放`, mode)?.originalUrl).toBe(raw);
+        expect(extractVideoShare(`视频：${raw}.立即播放`, mode)?.originalUrl).toBe(raw);
+      }
+    }
+    expect(extractVideoShare(mix + '&index=2。', 'explicit')?.originalUrl).toBe(mix + '&index=2。');
   });
 
   it('裸标点后的连续路径和观看说明按同一规则分开', () => {
