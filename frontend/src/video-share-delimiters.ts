@@ -7,14 +7,15 @@ export const wrappers = new Map([
   ['『', '』'], ['《', '》'], ['〈', '〉'], ['“', '”'], ['‘', '’'], ['"', '"'], ["'", "'"],
 ]);
 
-export function openWrappers(prefix: string) {
+export function openWrappers(prefix: string, onClose?: (open: number, close: number) => void) {
   const stack: { index: number; open: string; close: string }[] = [];
   for (let index = 0; index < prefix.length; index++) {
     const open = prefix[index]!;
     if (open === "'" && /[\p{Script=Latin}\d]/u.test(prefix[index - 1] ?? '') &&
         /[\p{Script=Latin}\d]/u.test(prefix[index + 1] ?? '')) continue;
     if (stack.at(-1)?.close === open) {
-      stack.pop();
+      const paired = stack.pop()!;
+      onClose?.(paired.index, index);
       continue;
     }
     const close = wrappers.get(open);

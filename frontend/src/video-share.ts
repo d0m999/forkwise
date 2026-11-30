@@ -25,6 +25,7 @@ const sameLineProse = /^[\t\p{Zs}]+\S/u;
 const http = /https?:\/\//i;
 const uriSchemePrefix = /^[A-Za-z][A-Za-z\d+.-]*:/u;
 const bareNetworkOrigin = /\/{2,}(?=[^\s<>"'])/gu;
+const wrapperMarks = new Set([...wrappers.keys(), ...wrappers.values()]);
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
 const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：=]?)?$/u;
 const nestedFieldAssignment = new RegExp(shareSeparator.source + /((?:[\p{L}\p{N}_.~\[\]:-]|%[\da-f]{2})+)=/u.source, 'giu');
@@ -69,29 +70,37 @@ function* bareLinkPositions(text: string, offset: number) {
   }
 }
 
-function* networkLinkPositions(text: string) {
+function* networkLinkPositions(text: string, insideAddress: boolean) {
   const labelAddresses = new Set(Array.from(text.matchAll(relativeAddressAfterLabel), match => match.index));
-  const networkToken = /[^\s<>"']+/uy;
+  const sentenceEnds = new Map(Array.from(text.matchAll(sentenceMarks), match => [match.index + match[0].length, match.index]));
+  const ipLiteral = /\[[\da-f:.]+\](?::\d+)?/iy;
+  let paired: Set<number> | undefined;
   for (const relative of text.matchAll(bareNetworkOrigin)) {
     const previous = text[relative.index - 1];
-    const separated = !previous || /[\s；]/u.test(previous) || labelAddresses.has(relative.index);
+    const separator = previous !== ':' ? sentenceEnds.get(relative.index) : undefined;
+    const before = insideAddress && separator !== undefined ? text.slice(0, separator) : null;
+    const sentenceBreak = separator !== undefined && (before === null || endsWithKnownVideoField(before) ||
+      (!/[?#]/u.test(before) && !!supportedVideo(before)));
+    const separated = !previous || /\s/u.test(previous) || labelAddresses.has(relative.index) || sentenceBreak;
     const close = previous ? wrappers.get(previous) : undefined;
     if (!separated && !close) continue;
-    networkToken.lastIndex = relative.index;
-    const token = networkToken.exec(text)![0];
-    if (!close || separated) {
-      if (isNetworkAddress(token)) yield relative.index;
-      continue;
+    if (!separated) {
+      if (!paired) {
+        paired = new Set();
+        openWrappers(text, open => paired!.add(open));
+      }
+      if (!paired.has(relative.index - 1)) continue;
     }
-    const end = closingIndex(token, 0, previous!, close);
-    if (end >= 0) {
-      if (isNetworkAddress(token.slice(0, end))) yield relative.index;
-      continue;
+    // Read only the authority. Paths and surrounding prose cannot establish it.
+    const authority = relative.index + relative[0].length;
+    let end = authority;
+    if (text[end] === '[') {
+      ipLiteral.lastIndex = end;
+      if (ipLiteral.exec(text)) end = ipLiteral.lastIndex;
+    } else {
+      while (text[end] && !/[\s/?#]/u.test(text[end]!) && !wrapperMarks.has(text[end]!)) end++;
     }
-    // A wrapped network address only needs the close at this token boundary.
-    let after = relative.index + token.length;
-    while (/[\t\p{Zs}]/u.test(text[after] ?? '')) after++;
-    if (text[after] === close && isNetworkAddress(token)) yield relative.index;
+    if (end > authority && isNetworkAddress(text.slice(relative.index, end))) yield relative.index;
   }
 }
 
@@ -170,7 +179,7 @@ function maskAddressRanges(text: string, ranges: readonly { start: number; end: 
 type AddressScope = ReturnType<typeof openWrappers>[number] & { openEnd?: number; end?: number; closeEnd?: number };
 
 function visibleAddressScopes(text: string, visible: { start: number; end: number },
-    escapes: readonly { start: number; end: number }[], start: number): AddressScope[] {
+    escapes: readonly { start: number; end: number }[], body: { start: number; end: number }) {
   const spans: string[] = [];
   const escapedEnds = new Map<number, number>();
   let cursor = visible.start;
@@ -181,22 +190,32 @@ function visibleAddressScopes(text: string, visible: { start: number; end: numbe
     cursor = escape.end;
   }
   const source = spans.join('') + text.slice(cursor, visible.end);
-  const body = start - visible.start;
+  const bodyStart = body.start - visible.start;
+  const bodyEnd = body.end - visible.start;
   const scopes: AddressScope[] = [];
   const nextCloser = new Map<string, number>();
-  let boundary = body;
-  for (const scope of openWrappers(source.slice(0, body)).reverse()) {
+  let boundary = bodyStart;
+  let unclosed = false;
+  for (const scope of openWrappers(source.slice(0, bodyStart)).reverse()) {
     const openEnd = escapedEnds.get(scope.index) ?? scope.index + 1;
-    const gap = source.slice(openEnd, boundary);
-    if (gap.trim() && !scopeLabel.test(gap)) break;
-    boundary = scope.index;
-    const end = closingIndex(source, nextCloser.get(scope.open) ?? body, scope.open, scope.close);
+    // A comparison angle can only be a wrapper if it touches the address or its wrapper.
+    if (scope.open === '<' && openEnd !== boundary) continue;
+    if (scope.open !== '(' && scope.open !== '（') {
+      const gap = source.slice(openEnd, boundary);
+      if (gap.trim() && !scopeLabel.test(gap)) break;
+    }
+    const end = closingIndex(source, nextCloser.get(scope.open) ?? bodyEnd, scope.open, scope.close);
     // Equal delimiters consume successive closers. A closer cannot close two scopes.
     nextCloser.set(scope.open, end < 0 ? source.length : end + 1);
-    if (end >= 0) scopes.push({ ...scope, index: visible.start + scope.index, openEnd: visible.start + openEnd,
-      end: visible.start + end, closeEnd: visible.start + (escapedEnds.get(end) ?? end + 1) });
+    if (end >= 0) {
+      scopes.push({ ...scope, index: visible.start + scope.index, openEnd: visible.start + openEnd,
+        end: visible.start + end, closeEnd: visible.start + (escapedEnds.get(end) ?? end + 1) });
+      boundary = scope.index;
+    } else if (openEnd === boundary) {
+      unclosed = true;
+    }
   }
-  return scopes.reverse();
+  return { scopes: scopes.reverse(), unclosed };
 }
 
 function isShareColumn(firstItem: ShareItem | null, nextItem: ShareItem, address: Match | null, prose: boolean) {
@@ -338,7 +357,7 @@ function* independentAddressPositions(text: string, source?: ShareSource, bareTe
       if (target.value && !ownedMarkdown.has(target)) yield target.start;
     }
   }
-  for (const candidate of networkLinkPositions(text)) {
+  for (const candidate of networkLinkPositions(text, insideAddress)) {
     if (isIndependent(candidate)) yield candidate;
   }
 
@@ -492,11 +511,17 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const resource = markdown?.resource;
   const visible = resource ? undefined : prose.filter(range => range.start <= start && start < range.end).at(-1);
   const scopes: AddressScope[] = openWrappers(bareScan.slice(0, resource?.labelStart ?? start));
+  let unclosedVisibleScope = false;
   if (visible) {
-    if (markdown && text[start - 1] === '<' && text[markdown.end] === '>') {
-      scopes.push({ index: start - 1, open: '<', close: '>', end: markdown.end, closeEnd: markdown.end + 1 });
-    } else if (!markdown) {
-      scopes.push(...visibleAddressScopes(scan, visible, escapes, start));
+    const autolink = markdown && text[start - 1] === '<' && text[markdown.end] === '>'
+      ? { index: start - 1, open: '<', close: '>', end: markdown.end, closeEnd: markdown.end + 1 }
+      : null;
+    if (autolink || !markdown) {
+      const body = autolink ? { start: autolink.index, end: autolink.closeEnd } : { start, end: start };
+      const visibleWrappers = visibleAddressScopes(scan, visible, escapes, body);
+      scopes.push(...visibleWrappers.scopes);
+      unclosedVisibleScope = visibleWrappers.unclosed;
+      if (autolink) scopes.push(autolink);
     }
   }
   if (resource) scopes.push({ index: resource.open, open: '(', close: ')' });
@@ -558,8 +583,11 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (envelope && (/^[\p{Script=Latin}\d"'”’)>\]]/u.test(suffix) ||
       (envelope.open === '"' && originalUrl.endsWith('=') && /^\s+[^。！？；，、,.!?;]*"/u.test(suffix)))) return null;
 
-  const afterToken = visible ? scan.slice(tokenEnd, Math.min(scopeEnd, visible.end)) : bareScan.slice(tokenEnd, scopeEnd);
+  const afterToken = visible && end === tokenEnd
+    ? scan.slice(tokenEnd, Math.min(scopeEnd, visible.end))
+    : bareScan.slice(tokenEnd, scopeEnd);
   if ((!markdown && continuesAddress(afterToken)) || (envelope && continuesAddress(bareScan.slice(suffixStart)))) return null;
+  if (visible && unclosedVisibleScope && continuesAddress(scan.slice(suffixStart, visible.end))) return null;
   if (!literal && end === tokenEnd && field.test(afterToken.trimStart())) return null;
   const trailingText = scan.slice(end);
   if (!independentAddressPositions(trailingText, undefined, bareScan.slice(end)).next().done) return null;
