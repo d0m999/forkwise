@@ -7,7 +7,7 @@ import { afterEach, expect, it } from 'vitest';
 import { closeCompactFixtures, compactFixture } from './compact-fixture.js';
 import { fetchVideoMetadata } from '../src/mapping/video-metadata.js';
 import type { BilibiliTransport } from '../src/mapping/bilibili-short-link.js';
-import { extendVideoPackage } from './video-package-fixture.js';
+import { extendVideoPackage, videoPoseExtension } from './video-package-fixture.js';
 import { readDirectVideoLink } from '../src/mapping/video-link.js';
 
 afterEach(closeCompactFixtures);
@@ -139,6 +139,74 @@ it('导入旧版已移动的视频时按原摆放历史保护外框', async () =
     payload: { id: imported.id, field: 'missing' } }, human, signal);
   expect(read('imported').item).toEqual(imported.item);
   expect(read('imported').content).toMatchObject({ title: '两段视频', aspect: { width: 360, height: 640 }, preserveFrame: true });
+});
+
+it('仅带 vendorLayout 且没有移动或缩放历史的旧视频按中心适配', async () => {
+  const { mapping, human, create } = compactFixture({ metadataTransport: async () => bili() });
+  create('card');
+  mapping.execute({ type: 'video.create', commandId: 'video', projectId: 'p', expected: null,
+    payload: { id: 'v', url, pose } }, human);
+  const bytes = extendVideoPackage(mapping.fullPackage('p', human, '2026-12-01T00:00:00Z'), { beforeManualFlag: true });
+  mapping.execute({ type: 'project.import', commandId: 'import', projectId: 'copy', expected: null,
+    payload: { name: '普通旧视频', base64: bytes.toString('base64') } }, human);
+  const read = () => mapping.read({ type: 'project', projectId: 'copy' }, human).videos![0]!;
+  const video = read();
+  expect(mapping.videoClipboardPose('copy', video.item.id, video.item.versionId, human)).toEqual({ ...pose, ...videoPoseExtension });
+  await mapping.resolveVideoMetadata({ ...command(video.versionId), projectId: 'copy', payload: { id: video.id, field: 'aspect' } }, human, signal);
+  expect(read().item.pose).toEqual({ ...pose, ...videoPoseExtension, height: 514, y: -147 });
+});
+
+it.each([
+  ['move', 0, 0], ['move', 1, 0], ['move', 2, 0], ['move', 0, 1], ['move', 0, 41],
+  ['resize', 0, 0], ['resize', 1, 0], ['resize', 2, 0], ['resize', 0, 1], ['resize', 0, 41],
+] as const)('旧版 %s 回到同一外框、撤销两次并重做 %i 次，后续 %i 次编辑', async (operation, redos, laterEdits) => {
+  const evict = laterEdits > 40;
+  const { mapping, human, create, directory } = compactFixture({ metadataTransport: async () => bili() });
+  const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>
+    mapping.execute({ commandId: crypto.randomUUID(), type, expected, projectId, payload }, human);
+  const state = (projectId = 'p') => mapping.read({ type: 'project', projectId }, human);
+  create('card');
+  run('p', 'video.create', null, { id: 'v', url, pose });
+  const originalPose = state().videos![0]!.item.versionId;
+  const savedVersions: string[] = [];
+  for (const next of [{ x: 80, y: 90, width: 320, height: 220 }, pose]) {
+    const video = state().videos![0]!;
+    if (operation === 'move') run('p', 'canvas.move', { [video.item.id]: video.item.versionId }, { targets: [
+      { kind: 'video', id: video.id, itemId: video.item.id, x: next.x, y: next.y }] });
+    else run('p', 'video.resize', video.item.versionId, { id: video.id, pose: { ...pose, width: next.width, height: next.height } });
+    savedVersions.push(state().videos![0]!.item.versionId);
+  }
+  for (const type of ['history.undo', 'history.undo', ...Array(redos).fill('history.redo')])
+    run('p', type, state().project.revision, {});
+  for (let index = 0; index < laterEdits; index++) create('later-' + index);
+  const bytes = extendVideoPackage(mapping.fullPackage('p', human, '2026-12-01T00:00:00Z'), { beforeManualFlag: true });
+  run('copy', 'project.import', null, { name: '按历史复原', base64: bytes.toString('base64') });
+  const video = state('copy').videos![0]!;
+  const clipboardPose = (version: string) => mapping.videoClipboardPose('copy', video.item.id, version, human);
+  expect(clipboardPose(originalPose)).toEqual(pose);
+  for (const version of savedVersions) expect(clipboardPose(version)).toMatchObject(operation === 'move' ? { manualPosition: true } : { manualSize: true });
+  const frozen = clipboardPose(video.item.versionId);
+  expect(frozen.manualPosition).toBe(redos && operation === 'move' ? true : undefined);
+  expect(frozen.manualSize).toBe(redos && operation === 'resize' ? true : undefined);
+  expect(frozen.keepFrame).toBe(evict ? true : undefined);
+  await mapping.resolveVideoMetadata({ ...command(video.versionId), projectId: 'copy', payload: { id: video.id, field: 'missing' } }, human, signal);
+  const settled = state('copy').videos![0]!;
+  expect(settled.content.aspect).toEqual({ width: 360, height: 640 });
+  expect(settled.content.preserveFrame).toBe(evict || redos && operation === 'move' ? true : undefined);
+  expect(settled.item.pose).toEqual(redos || evict ? video.item.pose : { ...video.item.pose, height: 514, y: -147 });
+  if (evict) {
+    run('copy', 'canvas.paste', null, { translation: { x: 40, y: 80 }, connectors: [], objects: [
+      { kind: 'video', copyId: 'frozen', stack: 1, content: video.content, pose: frozen }] });
+    const copy = state('copy').videos!.find(value => value.id === 'frozen')!;
+    await mapping.resolveVideoMetadata({ ...command(copy.versionId), projectId: 'copy', payload: { id: copy.id, field: 'aspect' } }, human, signal);
+    expect(state('copy').videos!.find(value => value.id === copy.id)!.item).toEqual(copy.item);
+    const db = new Database(join(directory, 'workspace.sqlite'), { readonly: true, fileMustExist: true });
+    try {
+      const path = join(directory, 'uncertain-placement.sqlite');
+      await writeWorkspaceSnapshot(db, path);
+      expect(() => checkWorkspaceRestore(db, path)).not.toThrow();
+    } finally { db.close(); }
+  }
 });
 
 it('旧包中的非支持站点在手动请求后也保持原内容和版本', async () => {

@@ -4,7 +4,7 @@ import { requireThat } from '../domain/errors.js';
 import { endpointKey, type ConnectorEndpoint } from './connector-contracts.js';
 import { captureContainerEndpoints, sidePoint } from './container-endpoints.js';
 import type { CanvasDuplicateCommand, CanvasPasteCommand } from './snapshot-contracts.js';
-import { videoCopyPose } from './video.js';
+import { videoCopyPose } from './video-placement.js';
 import { readConnectors } from './connector.js';
 import { snapshotScope } from './snapshot-tree.js';
 import { pasteCanvas, readSnapshotScene, type SnapshotWrite } from './snapshot.js';

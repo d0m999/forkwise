@@ -176,7 +176,7 @@ export function verifyVideoRecord(value: unknown, path: string, failures: Packag
     fail(failures, 'RECORD_FIELD', `${path}.item.createdOrder`, 'positive safe integer', order);
   requireContent(failures, `${path}.content`, value.content, VideoContentImportCheck);
   requireItem(failures, `${path}.item`, value.item);
-  if (isRecord(value.item) && isRecord(value.item.pose)) for (const field of ['manualSize', 'manualPosition'] as const) {
+  if (isRecord(value.item) && isRecord(value.item.pose)) for (const field of ['manualSize', 'manualPosition', 'keepFrame'] as const) {
     if (!VideoSnapshotPose.shape[field].safeParse(value.item.pose[field]).success)
       fail(failures, 'RECORD_FIELD', `${path}.item.pose.${field}`, 'true or absent', value.item.pose[field]);
   }

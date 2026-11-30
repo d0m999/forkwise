@@ -138,6 +138,37 @@ test.describe('逐项补齐', () => {
     expect(readFileSync(countPath, 'utf8')).toBe('2');
   });
 
+  for (const redos of [0, 2]) test(`旧版移动往返撤销两次、重做 ${redos} 次后导入并补齐竖屏比例`, async ({ page, workspace }, info) => {
+    const offline = '**/api/mapping/video/metadata';
+    await page.route(offline, route => route.abort('internetdisconnected'));
+    await seedConnectorCard(page, workspace, 'neighbor', 80, 180);
+    const source = (await workspace.state()).project.id;
+    const pose = { x: 400, y: 250, width: 270, height: 180 };
+    const run = (type: string, expected: unknown, payload: unknown) => workspace.execute(page, {
+      commandId: crypto.randomUUID(), projectId: source, type, expected, payload,
+    });
+    await run('video.create', null, { id: 'legacy', url: 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2', pose });
+    for (const target of [{ x: 470, y: 320 }, pose]) {
+      const video = (await workspace.state()).videos![0]!;
+      await run('canvas.move', { [video.item.id]: video.item.versionId }, {
+        targets: [{ kind: 'video', id: video.id, itemId: video.item.id, x: target.x, y: target.y }],
+      });
+    }
+    for (const type of ['history.undo', 'history.undo', ...Array(redos).fill('history.redo')])
+      await run(type, (await workspace.state()).project.revision, {});
+    const copy = await importExtendedVideoPackage(page, workspace.origin, source, '旧版移动视频', info.outputPath('history.zip'), { beforeManualFlag: true });
+    const read = async () => (await (await page.request.get(workspace.origin + '/api/mapping/projects/' + copy.projectId)).json() as ProjectState).videos![0]!;
+    const initial = await read();
+    expect(initial.item.pose).toEqual({ ...pose, ...videoPoseExtension });
+    await page.locator(videoNode + ' .canvas-video-title').click();
+    await page.unroute(offline);
+    await button(page, '重试比例').click();
+    await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
+    const after = await read();
+    expect(after.item.pose).toEqual(redos ? initial.item.pose : { ...initial.item.pose, height: 514, y: 83 });
+    await expect(page.locator(videoNode)).toHaveCSS('height', (redos ? 180 : 514) + 'px');
+  });
+
   test('旧包无标志的手调视频，经画布副本和剪贴板复制后独立补齐比例', async ({ page, workspace }, info) => {
     const offline = '**/api/mapping/video/metadata';
     await page.route(offline, route => route.abort('internetdisconnected'));

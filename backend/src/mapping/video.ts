@@ -1,3 +1,4 @@
+import { videoCopyPose } from './video-placement.js';
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { CoverLicense, VIDEO_TITLE_HEIGHT, type MetadataResult, type VideoMetadata } from './video-contracts.js';
@@ -118,40 +119,12 @@ export function recognizeVideo(db: Database.Database, command: VideoRecognition,
   return { before, after };
 }
 
-// Older projects recorded user moves and resizes before either ownership flag
-// existed. Package import retains those changes under the same CanvasItem ID.
-export function legacyVideoPlacement(db: Database.Database, projectId: string, item: Pick<CanvasVideo['item'], 'id' | 'pose'>) {
-  return db.prepare(`WITH changes(receipt) AS (
-      SELECT receipt FROM mapping_changes WHERE project_id=@projectId
-      UNION ALL SELECT entry.value -> '$.receipt' FROM mapping_import_archive,
-        json_each(mapping_import_archive.changes) AS entry WHERE project_id=@projectId
-    ), frames AS (
-      SELECT pair.value -> '$.before.item.pose' AS old, pair.value -> '$.after.item.pose' AS new,
-        pair.value ->> '$.before.item.versionId' AS basis FROM changes, json_each(receipt,'$.videoChanges') AS pair
-      WHERE json_type(receipt,'$.historyTarget') IS NULL AND pair.value ->> '$.after.item.id'=@id
-        AND json_type(pair.value,'$.after.item.pose.manualPosition') IS NULL
-    ) SELECT
-      MAX(new ->> '$.width'=@width AND new ->> '$.height'=@height AND json_type(new,'$.manualSize') IS NULL
-        AND (old ->> '$.width'!=@width OR old ->> '$.height'!=@height)) AS resized,
-      MAX(CASE WHEN new ->> '$.x'=@x AND new ->> '$.y'=@y AND (old ->> '$.x'!=@x OR old ->> '$.y'!=@y)
-        AND old ->> '$.width'=new ->> '$.width' AND old ->> '$.height'=new ->> '$.height' THEN basis END) AS movedFrom
-    FROM frames`).get({ projectId, id: item.id, x: item.pose.x, y: item.pose.y, width: item.pose.width, height: item.pose.height }) as
-    { resized: number | null; movedFrom: string | null };
-}
-
-export function videoCopyPose(db: Database.Database, projectId: string, item: Pick<CanvasVideo['item'], 'id' | 'pose'>) {
-  const { pose } = item;
-  if (pose.manualSize) return pose;
-  const legacy = legacyVideoPlacement(db, projectId, item);
-  if (legacy.resized) return { ...pose, manualSize: true as const };
-  if (!pose.manualPosition && legacy.movedFrom) return { ...pose, manualPosition: true as const };
-  return pose;
-}
-
-export function fittedVideoPose(db: Database.Database, projectId: string, item: CanvasVideo['item'], content: CanvasVideo['content']) {
+export function fittedVideoPose(db: Database.Database, projectId: string, item: CanvasVideo['item'], content: CanvasVideo['content'], placement?: CanvasVideo['item']['pose']) {
   const { pose } = item;
   const { aspect, preserveFrame } = content;
-  if (!aspect || preserveFrame || pose.manualPosition || videoCopyPose(db, projectId, item).manualSize) return pose;
+  if (!aspect || preserveFrame || pose.manualPosition) return pose;
+  const basis = placement ?? videoCopyPose(db, projectId, item);
+  if (basis.manualSize || basis.manualPosition || basis.keepFrame) return pose;
   const height = pose.width * aspect.height / aspect.width + VIDEO_TITLE_HEIGHT;
   return { ...pose, y: pose.y + (pose.height - height) / 2, height };
 }
@@ -162,9 +135,12 @@ export function completeVideoMetadata(db: Database.Database, command: VideoMetad
   if (!before || before.versionId !== command.expected) return null;
   const content = { ...before.content, metadataAttempted: true as const };
   if (result.title && !content.title) content.title = result.title;
+  let pose = before.item.pose;
   if (result.aspect && !content.aspect) {
     content.aspect = result.aspect;
-    if (before.item.pose.manualPosition || result.movedFromPose) content.preserveFrame = true;
+    const basis = videoCopyPose(db, projectId, before.item);
+    if (basis.manualPosition || basis.keepFrame || result.movedFromPose) content.preserveFrame = true;
+    pose = fittedVideoPose(db, projectId, before.item, content, basis);
   }
   if (result.cover && !content.coverAssetId) {
     const id = randomUUID();
@@ -179,7 +155,6 @@ export function completeVideoMetadata(db: Database.Database, command: VideoMetad
     }
   }
   if (JSON.stringify(content) === JSON.stringify(before.content)) return null;
-  const pose = !before.content.aspect && content.aspect ? fittedVideoPose(db, projectId, before.item, content) : before.item.pose;
   const item = pose.height === before.item.pose.height ? before.item : { ...before.item, pose, versionId: randomUUID() };
   const after = { ...before, versionId: randomUUID(), content, item };
   db.prepare('UPDATE mapping_videos SET value=? WHERE id=? AND project_id=?').run(JSON.stringify(after), after.id, projectId);

@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { isDeepStrictEqual } from 'node:util';
 import { isRecord, verifyProjectRecords, verifyVideoRecord, type PackageFailure } from './package-verify.js';
+import { videoCopyPose } from './video-placement.js';
 import { fittedVideoPose } from './video.js';
 import { ShortLinkReason, VideoMetadataCommand, VideoResolveCommand, VideoRetryCommand, type CanvasVideo } from './video-contracts.js';
 import type { Card, Change, Receipt } from './contracts.js';
@@ -54,9 +55,13 @@ export function recognitionResult(db: Database.Database, projectId: string, orig
         (oldCover || !canFill('cover')) && (oldCover !== coverAssetId || oldLicense !== coverLicense) ||
         (oldAspect || !canFill('aspect')) && (!isDeepStrictEqual(oldAspect, aspect) || earlierMove !== preserveFrame)) return;
     if (!oldAspect && preserveFrame && !before.item.pose.manualPosition) {
-      if (!change.metadataStartPose) return;
-      const start = readVersion('pose', before.item.id, change.metadataStartPose)?.pose;
-      if (!start || start.x === before.item.pose.x && start.y === before.item.pose.y) return;
+      if (change.metadataStartPose) {
+        const start = readVersion('pose', before.item.id, change.metadataStartPose)?.pose;
+        if (!start || start.x === before.item.pose.x && start.y === before.item.pose.y) return;
+      } else {
+        const basis = videoCopyPose(db, projectId, before.item);
+        if (!basis.manualPosition && !basis.keepFrame) return;
+      }
     }
     const pose = !oldAspect && aspect ? fittedVideoPose(db, projectId, before.item, after.content) : before.item.pose;
     const poseChanged = !isDeepStrictEqual(pose, before.item.pose);
