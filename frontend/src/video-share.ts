@@ -30,7 +30,6 @@ const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？
 const sharePrompt = /^(?:(?:然后|再|先|请|快来|接着|立即)[:：]?\s*)*(?:点击|点此|打开|查看|观看|播放|收藏)/u;
 const proseDecoration = /(?:[0-9#*][\uFE0E\uFE0F]?\u20E3|[\s\p{P}\p{S}\p{Variation_Selector}\p{Join_Control}])/u;
 const proseDecorations = new RegExp(proseDecoration.source + '+', 'gu');
-const leadingDecoration = new RegExp('^' + proseDecoration.source + '+', 'u');
 const leadingProse = new RegExp('^(?:' + proseDecoration.source + '|\\p{N})+', 'u');
 const firstAddressLabel = /(?:(主)(?:视频|链接|地址)|(main|primary)(?:\s+(?:video|link|address))?|视频|链接|地址|video|link|address)\s*[:：]\s*$/iu;
 const addressListLabel = /(?:(?:两|多|[2-9]|[1-9]\d+)(?:条|个)(?:视频|链接|地址)|(?:视频|链接|地址)列表)\s*[:：]?\s*$/u;
@@ -150,9 +149,7 @@ function lastUriContinuation(token: string, followingText = '', addressPrefix = 
   const fragment = token.indexOf('#');
   if (fragment <= lastField || fragment !== token.lastIndexOf('#')) return lastField;
   const following = followingText.trimStart();
-  const visibleLine = newLine.test(followingText) && (/^[\p{L}\p{N}]/u.test(following.replace(leadingDecoration, '')) ||
-    /[\p{So}\p{Extended_Pictographic}\u20E3]/u.test(following));
-  if (followingTopic.test(following) || visibleLine) {
+  if (followingTopic.test(following) || (newLine.test(followingText) && /\S/u.test(following))) {
     const mark = terminalSentenceMark(token);
     const address = parseVideoUrl(addressPrefix + (mark === null ? token : token.slice(0, mark)));
     return address && hasCompleteFinalVideoParameter(address) ? fragment : lastField;
@@ -233,7 +230,24 @@ function wrappedEnd(text: string, start: number, end: number, scanEnd: number, c
   return null;
 }
 
-function quotedAddressClose(text: string, start: number, open: number, closers: string[], marked: boolean) {
+function separateNote(before: string, after: string, marked: boolean) {
+  if (newLine.test(before)) return true;
+  const note = before.trim();
+  const startsWithGap = /^\s/u.test(before);
+  if ((!startsWithGap && !sentenceMark.test(note[0] ?? '')) || !/\p{L}/u.test(note)) return false;
+  const endsWithGap = /\s$/u.test(before);
+  const beginsSentence = /^(?:[。！？]|[.!?]\s+)/u.test(note);
+  const afterQuote = after.trimStart()[0] ?? '';
+  const rightBoundary = sentenceMark.test(afterQuote) || wrappers.has(afterQuote);
+  const last = note.length - 1;
+  const closesNote = openingFor.has(note[last]!) && scanWrappers(note).paired.has(last);
+  return /[:：]$/u.test(note) ||
+    (endsWithGap && (startsWithGap || listMark.test(note[0]!) || beginsSentence || rightBoundary)) ||
+    (beginsSentence && (!marked || rightBoundary)) || (closesNote && (!marked || rightBoundary)) ||
+    (!marked && terminalSentenceMark(note) !== null);
+}
+
+function quotedAddressClose(text: string, start: number, open: number, closers: string[], marked: boolean): number | null | undefined {
   const { paired } = scanWrappers(text);
   let close = -1;
   for (const [closer, opener] of paired) {
@@ -244,44 +258,40 @@ function quotedAddressClose(text: string, start: number, open: number, closers: 
   if (close < 0) {
     // Soft marks inside a literal URI can be unpaired. Match the open wrappers outside the URI.
     const ending = closingCandidates(text, start, text.length, text.length, closers)[0];
-    if (!ending) return -1;
+    if (!ending) return undefined;
     close = ending.after - 1;
   }
-  const addressPrefix = text.slice(start, close);
-  if (!openUriField.test(addressPrefix)) return close;
-  // A written quote value can interrupt the outer match. Keep its bytes in the URI for validation.
+  if (!openUriField.test(text.slice(start, close))) return close;
   const valueClose = text.indexOf('"', close + 1);
   if (valueClose < 0) return close;
   const enclosingClose = text.indexOf('"', valueClose + 1);
-  if (enclosingClose < 0) return close;
-  for (const [closer, opener] of paired) {
-    if (opener > close && opener < valueClose && closer > enclosingClose) return close;
-  }
   const beforeValueClose = text.slice(close + 1, valueClose);
-  const note = beforeValueClose.trim();
-  const startsWithGap = /^\s/u.test(beforeValueClose);
+  if (enclosingClose < 0) return separateNote(beforeValueClose, '', marked) ? close : null;
+
+  // An enclosing note owns its quoted example only when the original address does not resume after it.
+  let noteClose = -1;
+  for (const [closer, opener] of paired) {
+    if (opener > close && opener < valueClose && closer > enclosingClose) noteClose = closer;
+  }
+  if (noteClose >= 0) {
+    const tail = text.slice(noteClose + 1);
+    if (!/^[?&#=%]/u.test(tail) && !continuesQuery(tail, true)) return close;
+    const resumedClose = text.indexOf('"', noteClose + 1);
+    return resumedClose < 0 ? null : resumedClose;
+  }
+
+  if (separateNote(beforeValueClose, text.slice(enclosingClose + 1), marked)) return close;
   const afterValueClose = text.slice(valueClose + 1, enclosingClose);
   const resumed = afterValueClose.trim();
-  if (newLine.test(beforeValueClose)) return close;
-  const startsProse = startsWithGap || sentenceMark.test(note[0] ?? '');
-  if (startsProse && /\p{L}/u.test(note)) {
-    const last = note.length - 1;
-    const closesNote = openingFor.has(note[last]!) && scanWrappers(note).paired.has(last);
-    const endsWithGap = /\s$/u.test(beforeValueClose);
-    const followingQuote = text.slice(enclosingClose + 1).trimStart()[0] ?? '';
-    const beginsSentence = /^(?:[。！？]|[.!?]\s+)/u.test(note);
-    const separateClauses = startsWithGap && /[\p{L}\p{N}](?:[，；。！？]\s*|[,;.!?]\s+)[\p{L}\p{N}]/u.test(note);
-    const separatedExample = endsWithGap && (beginsSentence || listMark.test(note[0]!) ||
-      separateClauses || sentenceMark.test(followingQuote) || wrappers.has(followingQuote));
-    if (/[:：]$/u.test(note) || separatedExample || (closesNote && wrappers.has(followingQuote)) ||
-        (!marked && (beginsSentence || closesNote || endsWithGap || terminalSentenceMark(note) !== null))) return close;
-  }
   if (!resumed) return enclosingClose;
   const adjacent = /^\S+/u.exec(resumed)![0];
-  const inline = /^\S/u.test(afterValueClose) && (!startsWithGap || (marked && note.length > 0) || /^[^\p{L}\p{N}]/u.test(adjacent));
-  const resumesAddress = (marked && note.length > 0) || inline || (/[./]/u.test(adjacent) && continuesVideoPath(adjacent)) ||
+  const hasValue = /\S/u.test(beforeValueClose);
+  const inline = /^\S/u.test(afterValueClose) && (!/^\s/u.test(beforeValueClose) || /^[^\p{L}\p{N}]/u.test(adjacent));
+  const resumesAddress = (marked && hasValue) || inline || (/[./]/u.test(adjacent) && continuesVideoPath(adjacent)) ||
     (continuesQuery(adjacent, true) && (adjacent.startsWith('%') || lastUriContinuation(adjacent) >= 0));
-  return resumesAddress ? enclosingClose : close;
+  if (resumesAddress) return enclosingClose;
+  // A gap followed by its own paired quote can carry ordinary text after a literal empty field.
+  return /^\s+$/u.test(beforeValueClose) ? close : null;
 }
 
 function fieldOwnership(raw: string, closerByOpener: ReadonlyMap<number, number>) {
@@ -451,17 +461,19 @@ function addressEndBeforeProse(text: string, start: number, end: number, scanEnd
     const instruction = separatedPrompt || attachedPrompt;
     if (wrapped && !instruction) continue;
     if (!/[?#]/u.test(raw) && (direct || separatedPrompt || attachedPrompt) &&
-        !continuesVideoPath(token.slice(index))) return start + index;
+        !continuesVideoPath(token.slice(index))) return { end: start + index, url: direct ? before : null };
     if (!direct) continue;
-    if (hasCompleteFinalVideoParameter(before)) return start + index;
+    if (hasCompleteFinalVideoParameter(before)) return { end: start + index, url: before };
     const mark = token[index]!;
     const endsSentence = scanEnd === end && (/[。！？]/u.test(mark) ||
       (endsAtSentence && (start > 0 || followingText) && /[.!?]/u.test(mark)));
-    if ((instruction || endsSentence) && hasFinalVideoShareToken(before, instruction ? 'recognized' : 'observed')) return start + index;
+    if ((instruction || endsSentence) && hasFinalVideoShareToken(before, instruction ? 'recognized' : 'observed')) {
+      return { end: start + index, url: before };
+    }
     // A section label can contain the same punctuation as an attached share prompt.
     if (!wrapped && mode === 'clipboard' && before.hash && (separatedPrompt || (start > 0 && attachedPrompt))) return null;
   }
-  return end;
+  return { end, url: null };
 }
 
 function attachedShareNote(text: string, start: number, addressEnd: number) {
@@ -503,18 +515,11 @@ function attachedShareNote(text: string, start: number, addressEnd: number) {
   return undefined;
 }
 
-export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' = 'clipboard') {
-  const text = input.trim();
-  const scheme = addressScheme.exec(text);
-  if (!scheme || !protocol.test(scheme[0])) return null;
-  const start = scheme.index;
-  if (/[\p{Script=Latin}\p{N}_]/u.test(text[start - 1] ?? '')) return null;
-  const prefix = text.slice(0, start);
-  const { openWrappers } = scanWrappers(prefix);
+type ShareRange = { kind: 'literal'; end: number; close: string } |
+  { kind: 'narrative'; end: number; closers: string[] } | { kind: 'ambiguous' };
+
+function shareRange(text: string, start: number, prefix: string, openWrappers: ReturnType<typeof scanWrappers>['openWrappers']): ShareRange {
   const closers = openWrappers.map(scope => scope.close);
-  const labels = consumeAddressLabels(prefix);
-  if (!labels.ownershipBroken && scanWrappers(prefix.slice(0, labels.before), true).addressOwned) return null;
-  if (separateOpaqueAddress.test(prefix)) return null;
   let innerOpen = start;
   let directlyWrapped = true;
   const hasAngle = closers.includes('>');
@@ -524,52 +529,76 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     return close === '>' || (close === '"' && (directlyWrapped || !hasAngle));
   });
   const scope = openWrappers[scopeLayer];
-  const marked = scope?.close === '"' && /=\s*$/u.test(prefix.slice(0, scope.open));
-  const scopeClose = scope?.close === '>' ? text.indexOf('>', start)
-    : scope ? quotedAddressClose(text, start, scope.open, closers.slice(0, scopeLayer + 1), marked) : -1;
-  let softClosers = closers;
-  let narrativeEnd: number | null = null;
-  let hardEnd: number | null = null;
-  if (scope && scopeClose >= 0) {
-    let bounded = text.slice(start, scopeClose).trimEnd();
-    for (let layer = scopeLayer - 1; layer >= 0 && bounded.endsWith(closers[layer]!); layer--) {
-      bounded = bounded.slice(0, -1).trimEnd();
-    }
-    const gap = bounded.search(/\s/u);
-    if (scope.close === '"' && (!directlyWrapped || gap >= 0)) {
-      const beforeGap = bounded.slice(0, gap);
-      if (directlyWrapped && (marked || beforeGap.includes('"') || startsUriContinuation(bounded.slice(gap), beforeGap))) return null;
-      narrativeEnd = scopeClose;
-      softClosers = closers.slice(0, scopeLayer);
-    } else {
-      if (gap >= 0) return null;
-      hardEnd = start + bounded.length;
-    }
+  if (!scope) return { kind: 'narrative', end: text.length, closers };
+  const marked = scope.close === '"' && /=\s*$/u.test(prefix.slice(0, scope.open));
+  const scopeClose = scope.close === '>' ? text.indexOf('>', start)
+    : quotedAddressClose(text, start, scope.open, closers.slice(0, scopeLayer + 1), marked);
+  if (scopeClose === null) return { kind: 'ambiguous' };
+  if (scopeClose === undefined || scopeClose < 0) {
+    return marked ? { kind: 'ambiguous' } : { kind: 'narrative', end: text.length, closers };
   }
 
-  const range = narrativeEnd ?? text.length;
-  const whitespace = text.slice(start, range).search(/\s/u);
-  const end = whitespace < 0 ? range : start + whitespace;
+  let bounded = text.slice(start, scopeClose).trimEnd();
+  for (let layer = scopeLayer - 1; layer >= 0 && bounded.endsWith(closers[layer]!); layer--) {
+    bounded = bounded.slice(0, -1).trimEnd();
+  }
+  const gap = bounded.search(/\s/u);
+  if (scope.close === '>' || (directlyWrapped && (marked || gap < 0))) {
+    return { kind: 'literal', end: start + bounded.length, close: scope.close };
+  }
+  if (directlyWrapped) {
+    const beforeGap = bounded.slice(0, gap);
+    if (beforeGap.includes('"') || startsUriContinuation(bounded.slice(gap), beforeGap)) {
+      return { kind: 'literal', end: start + bounded.length, close: scope.close };
+    }
+  }
+  return { kind: 'narrative', end: scopeClose, closers: closers.slice(0, scopeLayer) };
+}
+
+function narrativeAddress(text: string, start: number, range: Extract<ShareRange, { kind: 'narrative' }>, mode: 'clipboard' | 'explicit') {
+  const scoped = text.slice(0, range.end);
+  const whitespace = scoped.slice(start).search(/\s/u);
+  const end = whitespace < 0 ? scoped.length : start + whitespace;
   const scanEnd = Math.min(end, start + MAX_VIDEO_URL_LENGTH);
-  const wrapped = hardEnd ?? wrappedEnd(text, start, end, scanEnd, softClosers);
-  const hardWrapper = hardEnd !== null;
-  const wrapperClose = wrapped === null ? null : hardWrapper ? scope!.close : softClosers[0]!;
-  const rangeEnd = wrapped ?? end;
-  const addressEnd = hardWrapper ? rangeEnd
-    : addressEndBeforeProse(text, start, rangeEnd, Math.min(rangeEnd, start + MAX_VIDEO_URL_LENGTH), mode, wrapped !== null);
-  if (addressEnd === null) return null;
   const exact = start === 0 && end === text.length && end === scanEnd;
-  const wholeUrl = exact && mode === 'explicit' ? parseVideoUrl(text) : null;
-  if (addressEnd - start > MAX_VIDEO_URL_LENGTH) return null;
-  const note = wholeUrl || hardWrapper ? undefined : attachedShareNote(text, start, addressEnd);
+  if (exact && mode === 'explicit') {
+    const url = parseVideoUrl(text);
+    if (url) return { end, close: null, exact: true, url };
+  }
+
+  const wrapped = wrappedEnd(scoped, start, end, scanEnd, range.closers);
+  const close = wrapped === null ? null : range.closers[0]!;
+  const rangeEnd = wrapped ?? end;
+  const candidate = addressEndBeforeProse(scoped, start, rangeEnd, Math.min(rangeEnd, start + MAX_VIDEO_URL_LENGTH), mode, wrapped !== null);
+  if (!candidate) return null;
+  if (candidate.url) return { ...candidate, close, exact: false };
+  const note = attachedShareNote(scoped, start, candidate.end);
   if (note === null) return null;
-  const chosenEnd = wholeUrl ? end : note?.end ?? addressEnd;
-  const suffix = text.slice(chosenEnd);
-  if (addressScheme.test(suffix) || separateOpaqueAddress.test(suffix)) return null;
-  const originalUrl = text.slice(start, chosenEnd);
-  if (independentAddress(originalUrl, wrapperClose, hardWrapper, mode === 'explicit', wholeUrl !== null, labels.context)) return null;
-  const url = wholeUrl ?? note?.url ?? parseVideoUrl(originalUrl);
+  return { end: note?.end ?? candidate.end, close, exact: false, url: note?.url ?? null };
+}
+
+export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' = 'clipboard') {
+  const text = input.trim();
+  const scheme = addressScheme.exec(text);
+  if (!scheme || !protocol.test(scheme[0])) return null;
+  const start = scheme.index;
+  if (/[\p{Script=Latin}\p{N}_]/u.test(text[start - 1] ?? '')) return null;
+  const prefix = text.slice(0, start);
+  const labels = consumeAddressLabels(prefix);
+  if (!labels.ownershipBroken && scanWrappers(prefix.slice(0, labels.before), true).addressOwned) return null;
+  if (separateOpaqueAddress.test(prefix)) return null;
+  const range = shareRange(text, start, prefix, scanWrappers(prefix).openWrappers);
+  if (range.kind === 'ambiguous') return null;
+  const chosen = range.kind === 'literal'
+    ? { end: range.end, close: range.close, exact: false, url: null }
+    : narrativeAddress(text, start, range, mode);
+  if (!chosen) return null;
+  const originalUrl = text.slice(start, chosen.end);
+  const url = chosen.url ?? parseVideoUrl(originalUrl);
   if (!url) return null;
+  const suffix = text.slice(chosen.end);
+  if (addressScheme.test(suffix) || separateOpaqueAddress.test(suffix)) return null;
+  if (independentAddress(originalUrl, chosen.close, range.kind === 'literal', mode === 'explicit', chosen.exact, labels.context)) return null;
   if (labels.ownerBrand) {
     const label = labels.ownerBrand.toLowerCase();
     const expected = label === 'youtube' ? 'YouTube'
