@@ -14,6 +14,9 @@ const douyinPath = 'https://www.douyin.com/video/' + longId;
 const douyin = douyinPath + '?share_token=clip%2Fone#t=1m15s';
 const biliPart = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2';
 const malformedQuotedShare = 'Source:"https://youtu.be/M7lc1UVf-VE?feature=shared &t=75"';
+const malformedNestedShare = 'Source:"(https://youtu.be/M7lc1UVf-VE?feature=shared &t=75)"';
+const quotedDescription = `"${youtube} 这是我们周会上提到的片段，请先看完再讨论。"`;
+const decimalStart = youtube + '.5';
 const videoNodes = (page: Page) => page.locator('.react-flow__node-canvasVideo');
 const saved = (page: Page) => expect(page.locator('.save-state').getByRole('status', { includeHidden: true })).toHaveText('已保存到本机');
 
@@ -172,7 +175,9 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`Watch:<${hardShareText}>`, hardShareText, 'YouTube', 'M7lc1UVf-VE', null, null],
     [`url="${hardShareText}"`, hardShareText, 'YouTube', 'M7lc1UVf-VE', null, null],
     [`Source:"${escapedSpace}" 请查看`, escapedSpace, 'YouTube', 'M7lc1UVf-VE', 90, null],
+    [`Source:"(${escapedSpace})" 请查看`, escapedSpace, 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`"分享链接：${hardShareText}，跟着看"`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [quotedDescription, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`分享（视频：${opaqueShareText}）`, opaqueShareText, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`分享（视频：${youtube}。请立即播放）`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`分享「${biliPart}.请立即播放」`, biliPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
@@ -181,6 +186,11 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`分享「${biliPart}。▶️点击播放」`, biliPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
     [`分享（视频：${youtube}。请立即播放，有声音吗?）`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`分享（视频：${mix}&index=2。打开App观看|#投研）`, mix + '&index=2', 'YouTube', 'C492xfaOqzg', null, null],
+    [`视频：${decimalStart}。请立即播放，有声音吗?!`, decimalStart, 'YouTube', 'M7lc1UVf-VE', 75.5, null],
+    [`分享（视频：${biliPart}&t=75.5.请立即播放）`, biliPart + '&t=75.5', '哔哩哔哩', 'BV1xx411c7mD', 75.5, 2],
+    [`分享（视频：${mix}&index=2。打开App观看｜#投研）`, mix + '&index=2', 'YouTube', 'C492xfaOqzg', null, null],
+    [`分享（视频：${decimalStart}。打开App观看，#投研|#视频）`, decimalStart, 'YouTube', 'M7lc1UVf-VE', 75.5, null],
+    [`视频：${decimalStart}。打开App观看#投研 #估值`, decimalStart, 'YouTube', 'M7lc1UVf-VE', 75.5, null],
     [`（Bilibili:${biliShareToken}）`, biliShareToken, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
     [`抖音:${douyin}`, douyin, '抖音', longId, 75, null],
     [`原视频来自抖音：${youtube}`, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -310,6 +320,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     '分享 <https://youtu.be/M7lc1UVf-VE?si=abc def&t=90>',
     '分享 <[https://youtu.be/M7lc1UVf-VE?si=abc def&t=90]>',
     malformedQuotedShare,
+    malformedNestedShare,
     `分享（视频：${youtube}。请立即播放，有声音吗?；备用：${other}）`,
     '视频：https://youtu.be/M7lc1UVf-VE(trailer).mp4',
     '视频：https://youtu.be/M7lc1UVf-VE(trailer) 点击查看',
@@ -357,7 +368,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
   const dialog = page.getByRole('dialog', { name: '添加视频链接' });
   const input = dialog.getByLabel('视频链接');
   const submit = dialog.getByRole('button', { name: '添加', exact: true });
-  for (const note of [notes[0]!, alternateWithoutMarker, malformedQuotedShare]) {
+  for (const note of [notes[0]!, alternateWithoutMarker, malformedQuotedShare, malformedNestedShare]) {
     await input.fill(note);
     await submit.click();
     await expect(dialog.getByRole('alert')).toBeVisible();
@@ -385,6 +396,9 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     [`url="${youtube}。请立即播放"`, youtube + '。请立即播放', null],
     [`分享（视频：${youtube}。请立即播放，有声音吗?）`, youtube, 75],
     [`分享（视频：${youtube}。打开App观看|#投研）`, youtube, 75],
+    [`分享（视频：${decimalStart}。请立即播放，有声音吗?!）`, decimalStart, 75.5],
+    [`分享（视频：${decimalStart}。打开App观看，#投研  #估值）`, decimalStart, 75.5],
+    [quotedDescription, youtube, 75],
   ] as const).entries()) {
     await page.getByRole('button', { name: '添加视频链接', exact: true }).click();
     await input.fill(share);

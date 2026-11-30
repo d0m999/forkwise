@@ -18,13 +18,15 @@ const sentenceMark = /[,:;.!?，。！？；、：]/u;
 const queryStart = /^(?:[?&#=]|%[\da-f]{2})/iu;
 const queryContinuation = /^(?:[\p{P}\p{S}][^\s?&#=<>"()（）]*(?=[?&#=]|%[\da-f]{2})|[\w./-][\w./~!$'+,;:()\[\]-]*(?=[?&#]))/iu;
 const assignedQueryField = /^[^\s?&#<>"()（）]+[?&#][^\s?&#=<>"()（）]+=/u;
-// Share text can end with a question mark or a topic separated by a literal pipe.
-const uriAfterProse = /[?&][^\s?&#=<>"|]+(?:=|(?=$|[&#]))|(?<!\|)#[^\s?&#|]/gu;
+const uriFields = /[?&]([^\s?&#=<>"|｜／]+)(=|(?=$|[&#]))/gu;
+const uriFlagName = /[\p{L}\p{N}]|%[\da-f]{2}/iu;
+const topicSeparator = /[|｜／,，、\s]/u;
 const listSeparator = /[/,;!?.，；、。！？：｜]/u;
 const wrappedListBridge = /([)）\]］】>」』》〉”’"'])([,;，。！？；、｜]|\/(?=[\p{L}\p{N}]))[\p{L}\p{M}\p{N} ._:-：]*[(（[［【<「『“‘"']+[\p{L}\p{M}\p{N} ._:-：]*$/u;
 const sharePrompt = /^(?:(?:然后|再|先|请|快来|接着|立即)[:：]?\s*)*(?:点击|点此|打开|查看|观看|播放|收藏)/u;
-const prosePrefix = /[\s\p{P}\p{S}\p{N}\p{Variation_Selector}]+/gu;
-const leadingProse = new RegExp('^' + prosePrefix.source, 'u');
+const proseDecoration = /[\s\p{P}\p{S}\p{Variation_Selector}]/u;
+const proseDecorations = new RegExp(proseDecoration.source + '+', 'gu');
+const leadingProse = new RegExp('^(?:' + proseDecoration.source + '|\\p{N})+', 'u');
 const firstAddressLabel = /(?:(主)(?:视频|链接|地址)|(main|primary)(?:\s+(?:video|link|address))?|视频|链接|地址|video|link|address)\s*[:：]\s*$/iu;
 const addressListLabel = /(?:(?:两|多|[2-9]|[1-9]\d+)(?:条|个)(?:视频|链接|地址)|(?:视频|链接|地址)列表)\s*[:：]?\s*$/u;
 const alternateAddressLabel = /^(?:(?:备用|备选|另一个)(?:视频)?(?:链接|地址)?|(?:backup|alternate)(?:\s+(?:video|link|address))?)(?=\s*(?:[:：=(（[［【]|$))/iu;
@@ -127,6 +129,18 @@ function labeledBoundary(raw: string, from: number, end: number, pairedOpeners: 
 
 function shareProse(tail: string) {
   return tail.replace(leadingProse, '');
+}
+
+function lastUriContinuation(token: string, followingText = '') {
+  let lastField = -1;
+  for (const field of token.matchAll(uriFields)) {
+    if (field[2] || uriFlagName.test(field[1]!)) lastField = field.index;
+  }
+  const fragment = token.indexOf('#');
+  // A single attached fragment can be part of the URI. Share topics can follow separators or another topic.
+  if (fragment > lastField && fragment === token.lastIndexOf('#') && /\S/u.test(token[fragment + 1] ?? '') &&
+      !topicSeparator.test(token[fragment - 1] ?? '') && !/^#\S/u.test(followingText)) return fragment;
+  return lastField;
 }
 
 function continuesVideoPath(tail: string) {
@@ -328,10 +342,10 @@ function addressEndBeforeProse(text: string, start: number, end: number, scanEnd
   const lastDelimiter = Math.max(...Array.from('?&#=', delimiter => token.lastIndexOf(delimiter)));
   const tail = token.slice(lastDelimiter + 1);
   const firstMark = tail.search(listMark);
-  const lastContinuation = Array.from(token.matchAll(uriAfterProse)).at(-1)?.index ?? -1;
+  const lastContinuation = lastUriContinuation(token, followingText);
   const candidates = new Set<number>();
   if (firstMark >= 0) candidates.add(lastDelimiter + 1 + firstMark);
-  for (const lead of token.matchAll(prosePrefix)) {
+  for (const lead of token.matchAll(proseDecorations)) {
     const mark = lead[0].search(sentenceMark);
     if (mark < 0 || !sharePrompt.test(token.slice(lead.index + lead[0].length))) continue;
     const index = lead.index + mark;
@@ -414,22 +428,33 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const start = scheme.index;
   if (/[\p{Script=Latin}\p{N}_]/u.test(text[start - 1] ?? '')) return null;
   const prefix = text.slice(0, start);
-  const { closers } = scanWrappers(prefix);
+  const { openWrappers } = scanWrappers(prefix);
+  const closers = openWrappers.map(scope => scope.close);
   const labels = consumeAddressLabels(prefix);
   if (!labels.ownershipBroken && scanWrappers(prefix.slice(0, labels.before), true).addressOwned) return null;
   if (separateOpaqueAddress.test(prefix)) return null;
-  const hardLayer = closers.findIndex((close, layer) =>
-    close === '>' || (layer === 0 && close === '"' && prefix.trimEnd().endsWith('"')));
-  const hardDelimiter = closers[hardLayer];
-  const hardClose = hardDelimiter ? text.indexOf(hardDelimiter, start) : -1;
+  let innerOpen = start;
+  let directlyWrapped = true;
+  const hardLayer = openWrappers.findIndex(({ close, open }) => {
+    directlyWrapped &&= !/\S/u.test(prefix.slice(open + 1, innerOpen));
+    innerOpen = open;
+    return close === '>' || (directlyWrapped && close === '"');
+  });
+  const hardScope = openWrappers[hardLayer];
+  const hardClose = hardScope ? text.indexOf(hardScope.close, start) : -1;
   let hardEnd: number | null = null;
-  if (hardClose >= 0) {
+  if (hardScope && hardClose >= 0) {
     let bounded = text.slice(start, hardClose).trimEnd();
     for (let layer = hardLayer - 1; layer >= 0 && bounded.endsWith(closers[layer]!); layer--) {
       bounded = bounded.slice(0, -1).trimEnd();
     }
-    if (/\s/u.test(bounded)) return null;
-    hardEnd = start + bounded.length;
+    const gap = bounded.search(/\s/u);
+    if (gap < 0) {
+      hardEnd = start + bounded.length;
+    } else {
+      const marked = /[:：=]\s*$/u.test(prefix.slice(0, hardScope.open));
+      if (hardScope.close === '>' || marked || lastUriContinuation(bounded.slice(gap).trimStart()) >= 0) return null;
+    }
   }
 
   const whitespace = text.slice(start).search(/\s/u);
@@ -437,7 +462,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const scanEnd = Math.min(end, start + MAX_VIDEO_URL_LENGTH);
   const wrapped = hardEnd ?? wrappedEnd(text, start, end, scanEnd, closers);
   const hardWrapper = hardEnd !== null;
-  const wrapperClose = wrapped === null ? null : hardWrapper ? hardDelimiter! : closers[0]!;
+  const wrapperClose = wrapped === null ? null : hardWrapper ? hardScope!.close : closers[0]!;
   const rangeEnd = wrapped ?? end;
   const addressEnd = hardWrapper ? rangeEnd
     : addressEndBeforeProse(text, start, rangeEnd, Math.min(rangeEnd, start + MAX_VIDEO_URL_LENGTH), mode, wrapped !== null);

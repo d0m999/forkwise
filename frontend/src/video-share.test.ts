@@ -652,22 +652,27 @@ describe('单网址视频分享', () => {
     }
   });
 
-  it('直双引号只在明确包住地址时保留完整 URI 边界', () => {
+  it.each(['硬边界', '引用说明'])('直双引号按内容区分 %s', kind => {
     const raw = 'https://youtu.be/M7lc1UVf-VE?t=75';
     const literal = raw + '。请立即播放';
     const escaped = raw + '&feature=shared%20clip&t=90';
     const malformed = 'https://youtu.be/M7lc1UVf-VE?feature=shared &t=75';
     for (const mode of ['clipboard', 'explicit'] as const) {
-      for (const [text, expected] of [
+      for (const [text, expected] of (kind === '硬边界' ? [
         [`url="${literal}"`, literal],
         [`Source:"${malformed}"`, null],
+        [`Source:"(${malformed})"`, null],
+        [`"${raw} &t=90"`, null],
         [`Source:"${escaped}" 请查看`, escaped],
+        [`Source:"(${escaped})" 请查看`, escaped],
         [`分享（Source:"${escaped}" 请查看）`, escaped],
         [`Source: "${raw}"`, raw],
-        [`"分享链接：${literal}，跟着看"`, raw],
         [`Source: '${raw}&q=tag'en'`, `${raw}&q=tag'en`],
         [`Source:"${raw}&q=director's-cut"`, `${raw}&q=director's-cut`],
-      ] as const) {
+      ] as const : [
+        [`"分享链接：${literal}，跟着看"`, raw],
+        [`"${raw} 这是我们周会上提到的片段，请先看完再讨论。"`, raw],
+      ] as const)) {
         expect(extractVideoShare(text, mode)?.originalUrl ?? null, text).toBe(expected);
       }
     }
@@ -748,7 +753,9 @@ describe('单网址视频分享', () => {
 
   it.each([
     ['https://youtu.be/M7lc1UVf-VE?t=75', 75, null],
+    ['https://youtu.be/M7lc1UVf-VE?t=75.5', 75.5, null],
     ['https://www.bilibili.com/video/BV1xx411c7mD/?p=2', null, 2],
+    ['https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=75.5', 75.5, 2],
     ['https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM&index=2', null, null],
   ])('裸链与软包装共用已知字段后的播放说明边界 %s', (raw, startSeconds, part) => {
     for (const tail of ['。立即播放', '。请立即播放', '.请立即播放', '。 请立即播放', '。👉点击播放', '.▶️点击播放']) {
@@ -766,13 +773,15 @@ describe('单网址视频分享', () => {
     expect(extractVideoShare(`Watch:<${literal}>`)?.originalUrl).toBe(literal);
     const unknown = raw + '&q=标题。请立即播放';
     expect(extractVideoShare(`分享（视频：${unknown}）`)?.originalUrl).toBe(unknown);
-    for (const continuation of ['&lang=zh', '?lang=zh', '&autoplay', '#scene', `&return=(archive;备用链接=${other})`]) {
+    for (const continuation of ['&lang=zh', '?lang=zh', '&autoplay', '?autoplay', '&语言=中文', '&%6Cang=zh',
+      '#chapter-1', `&return=(archive;备用链接=${other})`]) {
       const continued = raw + '。立即播放' + continuation;
       expect(extractVideoShare(`分享（视频：${continued}）`)?.originalUrl).toBe(continued);
     }
   });
 
-  it.each(['。请立即播放，有声音吗?', '。打开App观看|#投研'])('明确的播放说明可以用标点和话题收尾 %s', note => {
+  it.each(['。请立即播放，有声音吗?', '。请立即播放，有声音吗?!', '。打开App观看|#投研', '。打开App观看｜#投研',
+    '。打开App观看，#投研|#视频', '。打开App观看#投研#估值', '。打开App观看，#投研  #估值'])('明确的播放说明可以用标点和话题收尾 %s', note => {
     for (const raw of ['https://youtu.be/M7lc1UVf-VE?t=75', 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2',
       'https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM&index=2']) {
       for (const mode of ['clipboard', 'explicit'] as const) {

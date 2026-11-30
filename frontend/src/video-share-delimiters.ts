@@ -27,7 +27,7 @@ export function scanWrappers(text: string, lookForOwners = false) {
     }
   }
   return {
-    closers: scopes.slice(1).reverse().map(scope => scope.close),
+    openWrappers: scopes.slice(1).reverse(),
     paired,
     addressOwned: scopes.some(scope => scope.owner > boundary),
   };
