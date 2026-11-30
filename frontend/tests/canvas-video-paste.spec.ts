@@ -13,6 +13,9 @@ const biliShare = `【【系列】测试视频（第 2 集）】 ${biliShareUrl}
 const biliDivisionShare = `【Python 的 9//2 为什么等于 4？】 ${biliShareUrl}`;
 const separatedShares = [`${youtubeCopy}、${biliShareUrl}`, `${biliShareUrl}、${youtubeCopy}`];
 const shareWithSource = youtubeCopy + '。另见https://www.sec.gov/edgar/search';
+const shareWithBareSource = youtubeCopy + '。另见www.sec.gov/edgar/search';
+const shareAfterClosedValue = youtubeCopy + '&return=(https://example.org/doc)。另见https://www.sec.gov/edgar/search';
+const titledIntranetSource = `【资料：//intranet:8443/report】 ${biliShareUrl}`;
 const biliPreciseUrl = biliShareUrl + '&t=75';
 const biliPreciseShare = `【【系列】测试视频（第 2 集）】 【精准空降到 01:15】${biliPreciseUrl}`;
 const biliJapaneseUrl = biliPreciseUrl.replace('/video/', '/ja/video/');
@@ -126,6 +129,9 @@ test('普通说明、多网址及暂未识别的分享在画布保留完整原�
     `  主视频：${youtube}\n备用：${bili}\n仍待研究  `,
     ...separatedShares,
     shareWithSource,
+    shareWithBareSource,
+    shareAfterClosedValue,
+    titledIntranetSource,
     `这是周会材料：${youtubeShare}\n请先看这段。`,
     `[观看视频](${youtube} "周会材料")`,
     `[文件名：readme.md](#notes)\n视频：${bili}`,
@@ -163,7 +169,7 @@ test('显式添加与粘贴使用相同分享格式，其他输入留在对话�
   const input = dialog.getByLabel('视频链接');
   const submit = dialog.getByRole('button', { name: '添加', exact: true });
   for (const text of [`周会材料：${youtube}`, `[观看视频](${bili})`, `${biliPreciseShare}\n${article}`, ...separatedShares, shareWithSource,
-    biliAppShare, article]) {
+    shareWithBareSource, shareAfterClosedValue, titledIntranetSource, biliAppShare, article]) {
     await input.fill(text);
     await submit.click();
     await expect(dialog.getByRole('alert')).toHaveText(linkError);
