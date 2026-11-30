@@ -38,8 +38,9 @@ export function closingIndex(text: string, start: number, open: string, close: s
 }
 
 export function markdownTargets(text: string) {
-  const targets: { labelStart: number; valueStart: number; open: number; start: number; end: number; close: number }[] = [];
-  if (!text.includes('](')) return targets;
+  const targets: { valueStart: number; start: number; end: number;
+    resource?: { labelStart: number; open: number; close: number } }[] = [];
+  if (!text.includes('](') && !text.includes(']:')) return targets;
 
   const containers: { labelStart: number; valueStart: number; resource?: { open: number; close: number } }[] = [];
   const emphasis: { start: number; contentStart?: number }[] = [];
@@ -53,6 +54,10 @@ export function markdownTargets(text: string) {
     }
     if (phase !== 'enter') {
       if (token.type === 'link' || token.type === 'image') containers.pop();
+      continue;
+    }
+    if (token.type === 'definitionDestinationString') {
+      targets.push({ valueStart: token.start.offset, start: token.start.offset, end: token.end.offset });
       continue;
     }
     if (token.type === 'emphasisText' || token.type === 'strongText') {
@@ -75,8 +80,8 @@ export function markdownTargets(text: string) {
     if (token.type === 'resource') {
       container.resource = { open: token.start.offset, close: token.end.offset - 1 };
     } else if (token.type === 'resourceDestinationString' && container.resource) {
-      targets.push({ labelStart: container.labelStart, valueStart: container.valueStart, ...container.resource,
-        start: token.start.offset, end: token.end.offset });
+      targets.push({ valueStart: container.valueStart, start: token.start.offset, end: token.end.offset,
+        resource: { labelStart: container.labelStart, ...container.resource } });
     }
   }
   return targets;

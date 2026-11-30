@@ -100,15 +100,36 @@ function itemAddress(value: string) {
   const unwrapped = unwrapItemValue(value);
   if (!unwrapped) return null;
   const { text, offset } = unwrapped;
+  const address = addressValue(text);
+  return address && { ...address, offset };
+}
+
+function addressValue(text: string) {
   const address = addressAtStart(text);
   if (!address && text.matchAll(schemeAddress).next().value?.index !== 0) return null;
-  return { address, offset };
+  return { address };
 }
 
 function markdownAddresses(text: string) {
-  return markdownTargets(text).map(target => ({
-    ...target, value: itemAddress(decodeString(text.slice(target.start, target.end))),
-  }));
+  return markdownTargets(text).map(target => {
+    const address = addressValue(decodeString(text.slice(target.start, target.end)));
+    // A Markdown destination without a scheme or authority is a relative reference.
+    const value = address?.address?.schema === '' ? null : address;
+    return { ...target, value };
+  });
+}
+
+function markdownAddressScan(text: string, targets: ReturnType<typeof markdownAddresses>) {
+  const local = targets.filter(target => !target.value).sort((a, b) => a.start - b.start);
+  if (!local.length) return text;
+  const spans: string[] = [];
+  let start = 0;
+  for (const target of local) {
+    // Only the relative destination is omitted. Keep all source coordinates.
+    spans.push(text.slice(start, target.start), ' '.repeat(target.end - target.start));
+    start = target.end;
+  }
+  return spans.join('') + text.slice(start);
 }
 
 function isShareColumn(firstItem: ShareItem | null, nextItem: ShareItem, address: Match | null, prose: boolean) {
@@ -142,7 +163,7 @@ function nestedAddressEnd(raw: string, start: number, match: Match) {
   return start + end;
 }
 
-type MarkdownRange = { valueStart: number; start: number; end: number; value: ReturnType<typeof itemAddress> };
+type MarkdownRange = { valueStart: number; start: number; end: number; value: ReturnType<typeof addressValue> };
 type ShareSource = { prefix: string; soft: boolean; markdown: readonly MarkdownRange[] };
 
 function nestedOwnsMarkdown(nested: string, valueStart: number, targetEnd: number, lexicalEnd: number,
@@ -389,18 +410,20 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
 
 export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' = 'clipboard') {
   const text = input.trim();
-  const first = text.matchAll(schemeAddress).next().value;
+  const targets = markdownAddresses(text);
+  const scan = markdownAddressScan(text, targets);
+  const first = scan.matchAll(schemeAddress).next().value;
   if (!first || !http.test(first[0])) return null;
   const start = first.index;
   const prefix = text.slice(0, start);
-  if (!independentAddressPositions(prefix).next().done) return null;
-  const targets = markdownAddresses(text);
+  if (!independentAddressPositions(scan.slice(0, start)).next().done) return null;
   const markdown = targets.find(target => target.start === start);
-  const scopes = openWrappers(markdown ? text.slice(0, markdown.labelStart) : prefix);
-  if (markdown) scopes.push({ index: markdown.open, open: '(', close: ')' });
+  const resource = markdown?.resource;
+  const scopes = openWrappers(scan.slice(0, resource?.labelStart ?? start));
+  if (resource) scopes.push({ index: resource.open, open: '(', close: ')' });
   const envelope = scopes.at(-1);
   const literal = !!markdown || (!!envelope && !prefix.slice(envelope.index + 1).trim());
-  const scopeEnd = markdown?.close ?? (envelope ? closingIndex(text, start, envelope.open, envelope.close) : text.length);
+  const scopeEnd = resource?.close ?? (envelope ? closingIndex(text, start, envelope.open, envelope.close) : text.length);
   if (scopeEnd < 0) return null;
 
   const whitespace = text.slice(start, scopeEnd).search(/\s/u);
@@ -453,7 +476,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const afterToken = text.slice(tokenEnd, scopeEnd);
   if ((!markdown && continuesAddress(afterToken)) || (envelope && continuesAddress(suffix))) return null;
   if (!literal && end === tokenEnd && field.test(afterToken.trimStart())) return null;
-  const trailingText = text.slice(end);
+  const trailingText = scan.slice(end);
   if (!independentAddressPositions(trailingText).next().done) return null;
   return { originalUrl };
 }
