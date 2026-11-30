@@ -277,7 +277,7 @@ it.each(['width', 'height', 'position'] as const)('两次旧版 %s 按不同外�
   expect(detached().item.pose).toEqual({ ...pose, y: -147, height: 514 });
 });
 
-it.each(['new-card', 'new-video', 'other-video', 'card-layout', 'metadata', 'noop'] as const)('跨对象 %s 后只按有证据的项目操作清除旧视频 redo', async event => {
+it.each(['new-card', 'new-video', 'other-video', 'title', 'body', 'card-layout', 'metadata', 'noop'] as const)('跨对象 %s 后只按有证据的项目操作清除旧视频 redo', async event => {
   const { mapping, human, create } = compactFixture({ metadataTransport: async () => bili() });
   const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>
     mapping.execute({ commandId: crypto.randomUUID(), projectId, type, expected, payload }, human);
@@ -287,10 +287,13 @@ it.each(['new-card', 'new-video', 'other-video', 'card-layout', 'metadata', 'noo
   for (const id of ['v', 'other']) run('p', 'video.create', null, { id, url, pose });
   for (const width of [320, 270]) run('p', 'video.resize', read('v').item.versionId, { id: 'v', pose: { ...pose, width } });
   run('p', 'history.undo', state().project.revision, {});
-  const clears = event === 'new-card' || event === 'new-video' || event === 'other-video';
+  const clears = event === 'new-card' || event === 'new-video' || event === 'other-video' || event === 'title' || event === 'body';
   if (event === 'new-card') create('branch');
   if (event === 'new-video') run('p', 'video.create', null, { id: 'branch', url, pose });
   if (event === 'other-video') run('p', 'video.resize', read('other').item.versionId, { id: 'other', pose: { ...pose, width: 410 } });
+  const existing = state().cards[0]!;
+  if (event === 'title') run('p', 'thought.title', existing.versionId, { id: existing.id, title: '跨对象改题' });
+  if (event === 'body') run('p', 'body.edit', existing.body.versionId, { id: existing.id, blocks: [{ type: 'text', id: 'written', text: '新的判断' }] });
   if (clears) run('p', 'history.undo', state().project.revision, {});
   if (event === 'card-layout') {
     const card = state().cards[0]!;

@@ -6,7 +6,7 @@ type Item = Pick<CanvasVideo['item'], 'id' | 'versionId' | 'pose'>;
 type Action = 'move' | 'resize';
 type Placement = Action | 'auto' | 'keep';
 type LegacyAction = {
-  source: number; item: string; revision: number; lastClear: number | null; before: string | null; after: string | null;
+  source: number; item: string; revision: number; lastClear: number | null; forcedUndo: number | null; before: string | null; after: string | null;
   oldFrame: string; newFrame: string; operation: Action | null; legacy: number; travel: Action | null; label: string | null; oldestUndo: number | null; retained: 'undo' | 'redo' | null;
 };
 type Timeline = { current: Placement; versions: Map<string, Placement> };
@@ -37,18 +37,32 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
           OR (json_type(receipt,'$.historyTarget') IS NULL AND (
             EXISTS (SELECT 1 FROM json_each(receipt,'$.itemPoseVersions'))
             OR (json_type(receipt,'$.videoChange.before')='null' AND json_type(receipt,'$.videoChange.after')='object')
-            OR (json_type(receipt,'$.before')='null' AND json_type(receipt,'$.after.body')='object'
-              AND json_type(receipt,'$.videoChange') IS NULL)
+            OR (json_type(receipt,'$.videoChange') IS NULL AND json_type(receipt,'$.after.body')='object' AND (
+              json_type(receipt,'$.before')='null' OR (receipt ->> '$.before.id'=receipt ->> '$.after.id'
+                AND receipt ->> '$.before.title' != receipt ->> '$.after.title')))
           )) THEN receipt ->> '$.revision' END)
         OVER (PARTITION BY logs.source ORDER BY receipt ->> '$.revision') AS lastClear
       FROM logs LEFT JOIN retained ON retained.source=logs.source AND retained.id=receipt ->> '$.commandId'
+    ), targets AS (
+      SELECT source, lastClear, receipt ->> '$.revision' AS revision,
+        CASE WHEN receipt ->> '$.historyTarget.label' != 'thought.delete'
+          THEN json_array(receipt ->> '$.historyTarget.label', receipt ->> '$.historyTarget.id') END AS target
+      FROM projectHistory WHERE json_type(receipt,'$.historyTarget')='object' AND receipt ->> '$.revision' > lastClear
+    ), preceding AS (
+      SELECT *, lag(target,1,'') OVER (PARTITION BY source,lastClear ORDER BY revision) AS previous FROM targets
+    ), directions AS (
+      -- After a proven clear, redo is empty. Each definite undo leaves its target on
+      -- top; another target can only be undone. A repeated key or a possible original
+      -- thought.delete ends that proof until the next clear.
+      SELECT source, revision, min(CASE WHEN target != previous THEN 1 ELSE 0 END)
+        OVER (PARTITION BY source,lastClear ORDER BY revision) AS forcedUndo FROM preceding
     ), pairs AS (
       SELECT projectHistory.*, p.value AS pair FROM projectHistory, json_each(receipt,'$.videoChanges') p
       UNION ALL SELECT projectHistory.*, receipt -> '$.videoChange' FROM projectHistory WHERE json_type(receipt,'$.videoChange')='object'
     ), frames AS (
       SELECT source, receipt, side, label, lastClear, pair -> '$.before.item' AS old, pair -> '$.after.item' AS new FROM pairs
       WHERE coalesce(pair ->> '$.after.item.id', pair ->> '$.before.item.id')=@id OR @id IS NULL
-    ) SELECT frames.source, lastClear, coalesce(new ->> '$.id',old ->> '$.id') AS item, receipt ->> '$.revision' AS revision, old ->> '$.versionId' AS before, new ->> '$.versionId' AS after,
+    ) SELECT frames.source, lastClear, directions.forcedUndo, coalesce(new ->> '$.id',old ->> '$.id') AS item, receipt ->> '$.revision' AS revision, old ->> '$.versionId' AS before, new ->> '$.versionId' AS after,
       json_array(old ->> '$.pose.x',old ->> '$.pose.y',old ->> '$.pose.width',old ->> '$.pose.height') AS oldFrame,
       json_array(new ->> '$.pose.x',new ->> '$.pose.y',new ->> '$.pose.width',new ->> '$.pose.height') AS newFrame,
       CASE receipt ->> '$.historyTarget.label' WHEN 'video.resize' THEN 'resize' WHEN 'canvas.move' THEN 'move'
@@ -59,7 +73,9 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
           WHEN old ->> '$.pose.x' != new ->> '$.pose.x' OR old ->> '$.pose.y' != new ->> '$.pose.y' THEN 'move' END
       END AS operation, json_type(new,'$.pose.manualPosition') IS NULL AND json_type(new,'$.pose.manualSize') IS NULL AS legacy,
       frames.label FROM frames
-      LEFT JOIN oldest ON oldest.source=frames.source ORDER BY frames.source, revision`).all({ project: projectId, id: itemId, extra }) as LegacyAction[];
+      LEFT JOIN oldest ON oldest.source=frames.source
+      LEFT JOIN directions ON directions.source=frames.source AND directions.revision=receipt ->> '$.revision'
+      ORDER BY frames.source, receipt ->> '$.revision'`).all({ project: projectId, id: itemId, extra }) as LegacyAction[];
 }
 
 function combine(a: Placement, b: Placement): Placement {
@@ -95,6 +111,7 @@ function replayLayoutStep(steps: LegacyAction[], index: number, kinds: Classifie
     } else if (step.travel) {
       let matched = false;
       for (const side of ['undo', 'redo'] as const) {
+        if (step.forcedUndo && side === 'redo') continue;
         const top = cursor[side].at(-1);
         if (top === undefined) continue;
         const original = steps[top]!;
