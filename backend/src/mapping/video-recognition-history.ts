@@ -44,6 +44,7 @@ export function recognitionResult(db: Database.Database, projectId: string, orig
   if (after) {
     verifyVideoRecord(after, 'after', failures, { readVersion });
     if (failures.length || change.after !== null || after.id !== before.id || !isDeepStrictEqual(after.item, before.item) ||
+        !isDeepStrictEqual(receipt.changedIds, [before.id]) || receipt.deletedIds !== undefined || change.deletedIds !== undefined ||
         after.content.originalUrl !== before.content.originalUrl || after.content.shortLink?.intent !== before.content.shortLink.intent ||
         (command.type === 'video.retry' ? after.content.shortLink.state !== 'pending' : after.content.shortLink.state === 'pending') ||
         !isDeepStrictEqual(receipt.videoVersions, { video: after.versionId, pose: after.item.versionId })) return;
