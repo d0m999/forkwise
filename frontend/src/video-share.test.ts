@@ -744,6 +744,8 @@ describe('单网址视频分享', () => {
         '。M&A=并购。', '。说明：M&A=并购。', '。说明：M&A=并购。请继续观看',
         '。补充M&A=并购和R&D=研发。',
         '。例句A&B=C。',
+        '。这是我做的笔记（指标=净利润&口径=单季度&单位=亿元）。',
+        '。这是表格（指标=净利润&口径=单 季度&单位=亿元）。',
         '。说明:例子foo&a=一&b=二。请继续观看',
         '。下一步是什么?点击播放。', '，分辨率=高清。', '。下一步是什么? 点击播放。',
       ]) {
@@ -777,8 +779,18 @@ describe('单网址视频分享', () => {
       for (const ending of ['', '\n请继续观看', '“请继续观看”', "'请继续观看'"]) {
         expect.soft(extractVideoShare(labeled + ending, mode)?.originalUrl, labeled + ending).not.toBe(raw);
       }
-      const apostrophe = "视频：" + raw + "。说明：Q&A=Today's Answers。请继续观看";
-      expect.soft(extractVideoShare(apostrophe, mode)?.originalUrl, apostrophe).toBe(raw);
+      for (const title of ["Today's Answers", "YouTube’s Video"]) {
+        const apostrophe = '视频：' + raw + '。说明：Q&A=' + title + '。请继续观看';
+        expect.soft(extractVideoShare(apostrophe, mode)?.originalUrl, apostrophe).toBe(raw);
+      }
+      const separator = raw.indexOf('?');
+      const path = raw.slice(0, separator);
+      const playback = part === 2 ? '&p=2&start_progress=75000' : '&t=75';
+      const withChapterLabel = path + '?title=第一部分。章节：二' + playback;
+      for (const caption of ['。点击播放?是的！', '。想了解10%回报?点击播放。']) {
+        const text = '视频：' + withChapterLabel + caption;
+        expect.soft(extractVideoShare(text, mode)?.originalUrl, text).toBe(withChapterLabel);
+      }
       for (const tail of ['。立即播放?autoplay', '。立即播放&语言=中文', '。立即播放#t=90', '&title=片段。播放说明']) {
         const literal = raw + tail;
         expect.soft(extractVideoShare('视频：' + literal, mode)?.originalUrl, literal).toBe(literal);
@@ -797,7 +809,6 @@ describe('单网址视频分享', () => {
       expect.soft(extractVideoShare('视频：' + encodedField, mode)?.originalUrl, encodedField).toBe(encodedField);
       const encoded = raw + '。点击播放?继续%20播放';
       expect.soft(extractVideoShare('视频：' + encoded, mode)?.originalUrl).toBe(encoded);
-      const path = raw.split('?')[0]!;
       expect.soft(extractVideoShare('视频：' + path + '。点击播放?是的！', mode)?.originalUrl).toBe(path);
     }
   });
@@ -818,6 +829,8 @@ describe('单网址视频分享', () => {
       }
       for (const text of [
         `视频1：${primary}${divider}视频2：${alternate}`,
+        `视频1：${primary}${divider}视频2=${alternate}`,
+        `视频1：${primary}&lang=zh${divider}视频2【${alternate}】&t=30`,
         `视频1：${primary}&feature=youtu.be${divider}视频2：${alternate}`,
         `视频：${primary}&lang=zh${divider}补充视频：${alternate}`,
         `视频：<${primary}${divider}视频2：${alternate}>`,
@@ -847,6 +860,36 @@ describe('单网址视频分享', () => {
       }
       const ambiguous = primary + `&return=镜像${divider}key=(${alternate})&lang=zh`;
       expect.soft(extractVideoShare('视频：' + ambiguous, mode)?.originalUrl, ambiguous).toBe(ambiguous);
+      const callback = primary + '&return=original/callback:https://example.com/clip';
+      for (const tail of ['&lang=zh', '', '?token=abc', '?token=abc&lang=zh', '#entry']) {
+        const address = callback + tail;
+        for (const text of [address, `视频：<${address}>`, `url="${address}"`]) {
+          expect.soft(extractVideoShare(text, mode)?.originalUrl, text).toBe(address);
+        }
+      }
+      for (const text of [`视频：${callback}`, `${callback} 这是说明`]) {
+        expect.soft(extractVideoShare(text, mode), text).toBeNull();
+      }
+    }
+  });
+
+  it.each([
+    ['https://youtu.be/M7lc1UVf-VE?t=75', 'feature', 'youtu.be', 'other'],
+    ['https://www.bilibili.com/video/BV1xx411c7mD/?p=2', 'is_story_h5', 'false', 'true'],
+    [`https://www.douyin.com/video/${longId}?t=75`, 'from_aid', '6383', '6384'],
+  ])('明确播放说明保留已确认平台分享字段 %s', (raw, key, value, unknown) => {
+    const address = raw + '&' + key + '=' + value;
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      for (const note of ['。点击播放。', '。 点击播放']) {
+        expect.soft(extractVideoShare('视频：' + address + note, mode)?.originalUrl).toBe(address);
+      }
+      expect.soft(extractVideoShare('视频：' + address + '。附注', mode)?.originalUrl).toBe(address + '。附注');
+      for (const suffix of ['&' + key + '=' + unknown, '&' + key + '=' + value + '&' + key + '=' + value]) {
+        const literal = raw + suffix + '。点击播放。';
+        expect.soft(extractVideoShare('视频：' + literal, mode)?.originalUrl).toBe(literal);
+      }
+      const literal = address + ';尾部';
+      expect.soft(extractVideoShare('视频：<' + literal + '>', mode)?.originalUrl).toBe(literal);
     }
   });
 

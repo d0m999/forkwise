@@ -41,6 +41,7 @@ const exampleIntroduction = /(?:参数(?:示例|例子)(?:是|为|见|如下)?|\
 const exampleReference = /(?:(?:文档|指南|手册)[中里]的?|(?:^|[，。！？；,.!?;]\s*)请注意[:：]?)$/u;
 
 type AddressContext = 'primary' | 'description' | 'list' | null;
+type AddressOrdinal = { stem: string; number: number };
 
 function trailingItemLabel(text: string) {
   const match = firstAddressLabel.exec(text);
@@ -51,6 +52,7 @@ function trailingItemLabel(text: string) {
 function consumeAddressLabels(text: string, from = 0, end = text.length, pairedOpeners?: ReadonlyMap<number, number>) {
   let before = end;
   let context: AddressContext = null;
+  let ordinal: AddressOrdinal | null = null;
   let wrapper: string | null = null;
   let ownerBrand: string | null = null;
   let ownershipBroken = false;
@@ -75,6 +77,13 @@ function consumeAddressLabels(text: string, from = 0, end = text.length, pairedO
       break;
     }
 
+    const numbered = /(?<![\p{L}\p{M}\p{N}_])([\p{L}\p{M}]+)([1-9]\d*)\s*[:：]\s*$/u.exec(remaining);
+    if (numbered) {
+      ordinal ??= { stem: numbered[1]!, number: Number(numbered[2]) };
+      before = from + numbered.index;
+      continue;
+    }
+
     const item = trailingItemLabel(remaining);
     if (item) {
       if (item[1] || item[2]) context = 'primary';
@@ -87,12 +96,13 @@ function consumeAddressLabels(text: string, from = 0, end = text.length, pairedO
     if (!ownershipBroken && brand[0].endsWith(':')) ownerBrand ??= brand[1]!;
     before = from + brand.index;
   }
-  return { before, context, ownerBrand, wrapper, ownershipBroken };
+  return { before, context, ordinal, ownerBrand, wrapper, ownershipBroken };
 }
 
-type AddressLabel = { index: number; marker: ':' | '=' | null; wrapper: string | null; slash?: 'declared' | 'labeled' };
+type AddressLabel = { index: number; marker: ':' | '=' | null; wrapper: string | null; slash?: 'declared' | 'labeled' | 'numbered' };
 function labeledBoundary(
-  raw: string, from: number, end: number, pairedOpeners: ReadonlyMap<number, number>, firstLabel: AddressContext,
+  raw: string, from: number, end: number, pairedOpeners: ReadonlyMap<number, number>,
+  firstLabel: AddressContext, firstOrdinal: AddressOrdinal | null,
 ): AddressLabel | null {
   let cursor = end - 1;
   while (cursor >= from && /\s/u.test(raw[cursor]!)) cursor--;
@@ -127,12 +137,19 @@ function labeledBoundary(
       continue;
     }
     if (character === '/' || character === '／') {
+      const rightLabel = raw.slice(cursor + 1, labelEnd);
+      if (firstOrdinal && Number.isSafeInteger(firstOrdinal.number) && (marker || wrapper)) {
+        const rightOrdinal = /^([\p{L}\p{M}]+)([1-9]\d*)$/u.exec(rightLabel);
+        if (rightOrdinal && rightOrdinal[1] === firstOrdinal.stem && Number(rightOrdinal[2]) === firstOrdinal.number + 1) {
+          return { index: cursor, marker, wrapper, slash: 'numbered' };
+        }
+      }
       const alternate = alternateAddressLabel.test(raw.slice(cursor + 1, end));
       if ((alternate && (marker === ':' || wrapper)) || (firstLabel === 'list' && marker !== '=')) {
         return { index: cursor, marker, wrapper, slash: 'declared' };
       }
       if ((marker === ':' || (marker === '=' ? alternate : wrapper)) &&
-          /^[\p{L}\p{N}][\p{L}\p{M}\p{N}_-]{0,15}$/u.test(raw.slice(cursor + 1, labelEnd))) {
+          /^[\p{L}\p{N}][\p{L}\p{M}\p{N}_-]{0,15}$/u.test(rightLabel)) {
         return { index: cursor, marker, wrapper, slash: 'labeled' };
       }
     }
@@ -322,35 +339,59 @@ function asciiUriAssignment(field: RegExpMatchArray) {
   return /^(?:[A-Za-z\d_.-]|%[\da-fA-F]{2})+$/u.test(field[2]!) && /^[\x21-\x7e]*$/u.test(field[3]!);
 }
 
-function hasAdjacentQuotedContinuation(tail: string, address = '') {
-  let token = /^[^\s"<>]+/u.exec(tail)?.[0] ?? '';
-  if (/^[，。！？；、：]/u.test(token)) {
-    const clause = token.slice(1);
-    const sentence = clause.search(/[，。！？；、]/u);
-    const label = /^[^?&#%:：]*[:：]/u.exec(clause);
-    const clauseEnd = Math.min(sentence < 0 ? clause.length : sentence, label ? label[0].length - 1 : clause.length);
-    if (clauseEnd < clause.length) {
-      token = token.slice(0, clauseEnd + 1);
-      // Inside a bounded sentence, recognisable URI fields can still extend the original address.
-      const fields = writtenUriAssignments(token);
-      if (fields.length > 1 || fields.some(asciiUriAssignment) ||
-          (fields.length > 0 && /%(?![\da-f]{2})/iu.test(token))) return true;
-      const owner = fields.length > 0 ? parseVideoUrl(address) : null;
-      if (!owner || !isDirectVideoAddress(owner)) return false;
-      return fields.some(field => {
-        // Check each written value in isolation so an existing same-name field cannot mask it.
-        const parameter = field[2]! + '=' + field[3]!;
-        owner.search = field[1] === '#' ? '' : parameter;
-        owner.hash = field[1] === '#' ? parameter : '';
-        return hasCompleteFinalVideoParameter(owner) || hasFinalVideoShareToken(owner, 'observed');
-      });
-    }
-  }
+function adjacentUriToken(token: string) {
   const marker = token.search(/[?&#=%]/u);
   if (marker < 0 || (marker > 0 && !continuesQuery(token, true))) return false;
   const continuation = token.slice(marker);
   // Malformed encodings or assignments can still belong to the untrimmed source URI.
   return /^(?:[%=].|[?&#]=)/u.test(continuation) || lastUriContinuation(continuation) >= 0;
+}
+
+function quotedClause(tail: string) {
+  const line = /^[^\r\n\u2028\u2029]*/u.exec(tail)![0];
+  const closerByOpener = new Map(Array.from(scanWrappers(line).paired, ([close, open]) => [open, close]));
+  const parts: string[] = [];
+  let from = 0;
+  let marked = false;
+  let end = 1;
+  for (; end < line.length; end++) {
+    const character = line[end]!;
+    if (/[\s"<>]/u.test(character)) break;
+    const closer = closerByOpener.get(end);
+    if (closer !== undefined) {
+      parts.push(line.slice(from, end));
+      from = closer + 1;
+      end = closer;
+      continue;
+    }
+    if (/[，。！？；、]/u.test(character) || (!marked && /[:：]/u.test(character))) {
+      parts.push(line.slice(from, end));
+      return { parts, bounded: true };
+    }
+    marked ||= /[?&#%]/u.test(character);
+  }
+  parts.push(line.slice(from, end));
+  return { parts, bounded: false };
+}
+
+function hasAdjacentQuotedContinuation(tail: string, address = '') {
+  if (!/^[，。！？；、：]/u.test(tail)) return adjacentUriToken(/^[^\s"<>]+/u.exec(tail)?.[0] ?? '');
+  const { parts, bounded } = quotedClause(tail);
+  if (!bounded) return parts.some(adjacentUriToken);
+
+  // Only fields in the visible clause can extend the original address.
+  const fields = parts.flatMap(writtenUriAssignments);
+  if (fields.length > 1 || fields.some(asciiUriAssignment) ||
+      (fields.length > 0 && parts.some(part => /%(?![\da-f]{2})/iu.test(part)))) return true;
+  const owner = fields.length > 0 ? parseVideoUrl(address) : null;
+  if (!owner || !isDirectVideoAddress(owner)) return false;
+  return fields.some(field => {
+    // Check each written value in isolation so an existing same-name field cannot mask it.
+    const parameter = field[2]! + '=' + field[3]!;
+    owner.search = field[1] === '#' ? '' : parameter;
+    owner.hash = field[1] === '#' ? parameter : '';
+    return hasCompleteFinalVideoParameter(owner) || hasFinalVideoShareToken(owner, 'observed');
+  });
 }
 
 function noteContinuesAddress(text: string, start: number, paired: ReadonlyMap<number, number>) {
@@ -463,8 +504,9 @@ function fieldOwnership(raw: string, closerByOpener: ReadonlyMap<number, number>
 
 function independentAddress(
   raw: string, wrapperClose: string | null, range: Exclude<ShareRange, { kind: 'ambiguous' }>, explicit: boolean,
-  literal: boolean, firstLabel: AddressContext,
+  literal: boolean, labels: ReturnType<typeof consumeAddressLabels>, entireInput: boolean,
 ) {
+  const { context: firstLabel, ordinal: firstOrdinal } = labels;
   const hardWrapper = range.kind === 'literal';
   const explicitAddress = literal || (explicit && hardWrapper);
   const { paired } = scanWrappers(raw);
@@ -487,7 +529,7 @@ function independentAddress(
     const inOpaqueValue = owner[index] === opaqueOwner;
     const wrappedItem = !literal && wrappedListBridge.exec(raw.slice(from, index));
     const foundWrapper = wrappedItem ? from + wrappedItem.index : -1;
-    const label = labeledBoundary(raw, from, index, closerByOpener, firstLabel);
+    const label = labeledBoundary(raw, from, index, closerByOpener, firstLabel, firstOrdinal);
     const separator = raw[index - 1]!;
     const closedLeft = foundWrapper >= 0 && !paired.has(foundWrapper);
     const boundary = closedLeft ? foundWrapper
@@ -527,11 +569,22 @@ function independentAddress(
         // A value may have text before the enclosing group or before the nested address's wrapper.
         for (const [closer, opener] of paired) {
           if (opener >= valueStart && opener < index && index < closer && owner[opener] === owner[index] &&
-              (opener <= boundary || (firstLabel !== 'list' && raw[opener] === listLabel.wrapper))) fieldEnd = Math.max(fieldEnd, closer);
+              (opener <= boundary || (firstLabel !== 'list' && listLabel.slash !== 'numbered' && raw[opener] === listLabel.wrapper))) fieldEnd = Math.max(fieldEnd, closer);
         }
         if (fieldEnd >= 0 && startsUriContinuation(raw.slice(fieldEnd + 1), raw.slice(0, fieldEnd + 1))) continue;
       }
-      if (listLabel?.slash === 'labeled') {
+      if (listLabel?.slash === 'labeled' && boundaryMark === '/' && firstLabel !== 'list' && !firstOrdinal &&
+          valueStart >= 0 && owner[index] === owner[boundary] && !listLabel.wrapper &&
+          /^[A-Za-z\d._~%/-]+$/u.test(raw.slice(valueStart, boundary)) &&
+          /^[A-Za-z\d._~%-]+:$/u.test(raw.slice(boundary + 1, index))) {
+        if ((hardWrapper || entireInput) && parseVideoUrl(raw.slice(index))) continue;
+        const delimiter = raw.slice(index + scheme.length).search(/[?&#]/u);
+        const at = index + scheme.length + delimiter;
+        // Only a field after the nested path can resume the original URI.
+        if (delimiter >= 0 && raw[at] === '&' && parseVideoUrl(raw.slice(index, at)) &&
+            startsUriContinuation(raw.slice(at), raw.slice(0, at))) continue;
+      }
+      if (listLabel?.slash === 'labeled' || listLabel?.slash === 'numbered') {
         const expectedClose = range.kind === 'narrative' ? range.closers[0] : undefined;
         const closedFirst = left.at(-1) === expectedClose && !paired.has(boundary - 1);
         const firstAddress = closedFirst ? parseVideoUrl(left.slice(0, -1)) : first;
@@ -595,12 +648,13 @@ function addressEndBeforeProse(text: string, start: number, end: number, scanEnd
     let prose = '';
     if (labeled) {
       const noteStart = start + labeled.index + labeled[0].length;
-      const note = /^(?:[^\r\n\u2028\u2029"'“”‘’「」『』《》〈〉<>`]|(?<=[\p{Script=Latin}\d])')*/u.exec(text.slice(noteStart))![0];
+      const note = /^(?:[^\r\n\u2028\u2029"'“”‘’「」『』《》〈〉<>`]|(?<=[\p{Script=Latin}\d])['’])*/u.exec(text.slice(noteStart))![0];
       if (!note.includes('#') && writtenUriAssignments(note).length === 0) {
         proseStart = labeled.index;
         prose = note;
       }
-    } else if (token.includes('?')) {
+    }
+    if (proseStart < 0 && token.includes('?')) {
       // A question in the prose can look like a flag. Keep written fields and fragments as URI evidence.
       let lastWritten = token.lastIndexOf('#');
       for (const field of token.matchAll(uriFields)) {
@@ -608,7 +662,7 @@ function addressEndBeforeProse(text: string, start: number, end: number, scanEnd
       }
       const mark = /[。！？]/u.exec(token.slice(lastWritten + 1));
       const index = mark ? lastWritten + 1 + mark.index : -1;
-      if (index >= 0 && index < lastContinuation && token.indexOf('?', index + 1) >= 0) {
+      if (index > (labeled?.index ?? -1) && index < lastContinuation && token.indexOf('?', index + 1) >= 0) {
         proseStart = index;
         prose = token.slice(index + 1);
       }
@@ -662,7 +716,7 @@ function addressEndBeforeProse(text: string, start: number, end: number, scanEnd
     const mark = token[index]!;
     const endsSentence = scanEnd === end && (/[。！？]/u.test(mark) ||
       (endsAtSentence && (start > 0 || followingText) && /[.!?]/u.test(mark)));
-    if ((instruction || endsSentence) && hasFinalVideoShareToken(before, instruction ? 'recognized' : 'observed')) {
+    if ((instruction || endsSentence) && hasFinalVideoShareToken(before, instruction ? 'recognizedWithPrompt' : 'observed')) {
       return { end: start + index, url: before };
     }
     // A section label can contain the same punctuation as an attached share prompt.
@@ -793,7 +847,8 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (!url) return null;
   const suffix = text.slice(chosen.end);
   if (addressScheme.test(suffix) || separateOpaqueAddress.test(suffix)) return null;
-  if (independentAddress(originalUrl, chosen.close, range, mode === 'explicit', chosen.exact, labels.context)) return null;
+  const entireInput = start === 0 && chosen.end === text.length;
+  if (independentAddress(originalUrl, chosen.close, range, mode === 'explicit', chosen.exact, labels, entireInput)) return null;
   if (labels.ownerBrand) {
     const label = labels.ownerBrand.toLowerCase();
     const expected = label === 'youtube' ? 'YouTube'

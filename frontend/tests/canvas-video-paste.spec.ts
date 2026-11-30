@@ -87,6 +87,8 @@ const sharesWithProse = [
   `url="${youtube}"。说明：M&A=并购。请继续观看`,
   `url="${youtube}"。补充M&A=并购和R&D=研发。`,
   `url="${youtube}"。例句A&B=C。`,
+  `url="${youtube}"。这是我做的笔记（指标=净利润&口径=单季度&单位=亿元）。`,
+  `视频：${youtube}。说明：Q&A=YouTube’s Video。请继续观看`,
   `url="${youtube}"。下一步是什么?点击播放。`,
   `url="${youtube}"，分辨率=高清。`,
   `【视频】${youtube}。下一步是什么?点击播放。`,
@@ -102,6 +104,8 @@ const slashVideoLists = [
   `${youtube}/备用视频【${biliPart}】`,
   `视频：${youtube}／备用视频=（${biliPart}）`,
   `视频1：${youtube}／视频2：${biliPart}`,
+  `视频1：${youtube}／视频2=${biliPart}`,
+  `视频1：${youtube}&lang=zh／视频2【${biliPart}】&t=30`,
   `视频1：${descriptiveFeatureAddress}／视频2：${biliPart}`,
   `视频：<${youtube}/视频2：${biliPart}>`,
   `两条视频：${youtube}&lang=zh／备用视频【${biliPart}】&t=90`,
@@ -114,6 +118,14 @@ const slashInQueryValue = `${youtube}&return=(镜像／备用视频【${biliPart
 const wrappedSlashQueryValue = `${youtube}&return=镜像／备用视频【${biliPart}】&lang=zh`;
 const incompleteEscapeInProse = `视频：${youtube}。点击播放?继续%G。`;
 const indexedPlaylist = 'https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM&index=2';
+const nestedCallback = youtube + '&return=original/callback:https://example.com/clip&lang=zh';
+const nestedCallbackQuery = youtube + '&return=original/callback:https://example.com/clip?token=abc&lang=zh';
+const chapterTitleBili = 'https://www.bilibili.com/video/BV1xx411c7mD/?title=第一部分。章节：二&p=2&start_progress=75000';
+const historicalPromptedShares = [
+  [youtube + '&feature=youtu.be', 'YouTube', 'M7lc1UVf-VE', 75, null],
+  [biliPart + '&is_story_h5=false', '哔哩哔哩', 'BV1xx411c7mD', null, 2],
+  [douyinPath + '?t=75&from_aid=6383', '抖音', longId, 75, null],
+] as const;
 const quotedDescription = `"${youtube} 这是我们周会上提到的片段，请先看完再讨论。"`;
 const quotedNestedDescription = `"(${youtube}) 这是周会材料"`;
 const quotedWithContext = `"文章里转发的是 (${youtube}) 这是周会材料"`;
@@ -320,6 +332,10 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`视频：${slashInQueryValue}`, slashInQueryValue, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：<${wrappedSlashQueryValue}>`, wrappedSlashQueryValue, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${indexedPlaylist}。点击播放?是的！`, indexedPlaylist, 'YouTube', 'C492xfaOqzg', null, null],
+    [nestedCallback, nestedCallback, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`视频：${chapterTitleBili}。点击播放?是的！`, chapterTitleBili, '哔哩哔哩', 'BV1xx411c7mD', 75, 2],
+    ...historicalPromptedShares.map(([address, site, id, start, part]) =>
+      [`视频：${address}。点击播放。`, address, site, id, start, part] as const),
     [`Source:"${youtube}&return="\n以上为完整视频链接，备注里提到英文空字符串 ""。`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return=" 备注中举了一个参数例子 "&lang=zh"。`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`url="${youtube}&return="\n"&lang=zh"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -637,6 +653,9 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     [`视频：${slashInQueryValue}`, slashInQueryValue, 75],
     [`视频：<${wrappedSlashQueryValue}>`, wrappedSlashQueryValue, 75],
     [`视频：${indexedPlaylist}。点击播放?是的！`, indexedPlaylist, null],
+    [`视频：<${nestedCallbackQuery}>`, nestedCallbackQuery, 75],
+    [`视频：${chapterTitleBili}。想了解10%回报?点击播放。`, chapterTitleBili, 75],
+    ...historicalPromptedShares.map(([address, , , start]) => [`视频：${address}。 点击播放`, address, start] as const),
     [quotedDecoratedTopicLine, youtube, 75],
     [quotedTopicDate, youtube, 75],
     [quotedTopicEmoji, youtube, 75],
