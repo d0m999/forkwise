@@ -702,6 +702,7 @@ describe('单网址视频分享', () => {
         `url="${raw}"。draft&note=预告：正片${field}。`,
         `url="${raw}"。draft%GG${field}。`,
         `url="${raw}"。draft&device=mobile&lang=zh。`,
+        ...['si=ABCDEFGHIJKLMNOP', 'lang=zh', 'build=rc1', '%62uild=%72c1'].map(assignment => `url="${raw}"。draft&${assignment}。`),
         `url="${raw}"。draft&p=3&start_progress=90000。`,
         `url="${address}"${field}`,
         `url="${address}"${reference}${field}"`,
@@ -740,6 +741,7 @@ describe('单网址视频分享', () => {
       }
       for (const note of [
         '。M&A=并购。', '。说明：M&A=并购。', '。说明：M&A=并购。请继续观看',
+        '。补充M&A=并购和R&D=研发。',
         '。说明:例子foo&a=一&b=二。请继续观看',
         '。下一步是什么?点击播放。', '，分辨率=高清。', '。下一步是什么? 点击播放。',
       ]) {
@@ -759,6 +761,9 @@ describe('单网址视频分享', () => {
       for (const [label, note] of [
         ['【视频】', '。下一步是什么?点击播放。'],
         ['视频：', '。点击播放?是的！'],
+        ['视频：', '。点击播放?进度100%。'],
+        ['视频：', '。想了解10%回报?点击播放。'],
+        ['视频：', '。说明：M&A=并购。请继续观看'],
       ]) {
         const text = label + raw + note;
         const result = extractVideoShare(text, mode);
@@ -770,7 +775,10 @@ describe('单网址视频分享', () => {
         expect.soft(extractVideoShare('视频：' + literal, mode)?.originalUrl, literal).toBe(literal);
       }
       expect(extractVideoShare(`url="${raw}。点击播放?是的！"`, mode)?.originalUrl).toBe(raw + '。点击播放?是的！');
-      expect.soft(extractVideoShare('视频：' + raw + '。点击播放?继续%GG。', mode)).toBeNull();
+      for (const escape of ['%GG', '%G', '%2', '%']) {
+        const malformed = '视频：' + raw + '。点击播放?继续' + escape + '。';
+        expect.soft(extractVideoShare(malformed, mode), malformed).toBeNull();
+      }
       const encoded = raw + '。点击播放?继续%20播放';
       expect.soft(extractVideoShare('视频：' + encoded, mode)?.originalUrl).toBe(encoded);
       const path = raw.split('?')[0]!;
@@ -791,6 +799,26 @@ describe('单网址视频分享', () => {
           const embedded = primary + `&return=(${field})&lang=zh`;
           expect.soft(extractVideoShare(prefix + embedded, mode)?.originalUrl, embedded).toBe(embedded);
         }
+      }
+      for (const text of [
+        `视频1：${primary}${divider}视频2：${alternate}`,
+        `视频：${primary}${divider}补充视频：${alternate}`,
+        `视频：${primary}${divider}补充视频【${alternate}】`,
+        `视频：${primary}${divider}备用视频=${alternate}`,
+        `可选视频：(主视频(${primary}&si=abc)${divider}备选-高清：${alternate})`,
+      ]) {
+        expect.soft(extractVideoShare(text, mode), text).toBeNull();
+      }
+      const scopedValue = primary + `&return=镜像${divider}备用视频【${alternate}】&lang=zh`;
+      const nestedQueryOnly = scopedValue.slice(0, scopedValue.lastIndexOf('&'));
+      expect.soft(extractVideoShare(`视频：<${nestedQueryOnly}>`, mode), nestedQueryOnly).toBeNull();
+      const nestedValue = primary + `&return=prefix(镜像${divider}备用视频【${alternate}】)&lang=zh`;
+      for (const [text, expected] of [
+        [`视频：<${scopedValue}>`, scopedValue],
+        [`url="${scopedValue}"`, scopedValue],
+        [`视频：${nestedValue}`, nestedValue],
+      ] as const) {
+        expect.soft(extractVideoShare(text, mode)?.originalUrl, text).toBe(expected);
       }
       for (const item of [alternate, `（${alternate}）`]) {
         const text = '两条视频：' + primary + divider + item;
@@ -971,6 +999,15 @@ describe('单网址视频分享', () => {
       const share = extractVideoShare(`分享 (${list})`, mode);
       expect(share?.originalUrl).toBe(list);
       expect(videoLinkContent(share!.originalUrl).startSeconds).toBe(75);
+    }
+  });
+
+  it('可信的 YouTube 播放列表在中文问句前保原地址', () => {
+    const raw = 'https://www.youtube.com/watch?v=C492xfaOqzg&list=RDMM&index=2';
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      expect.soft(extractVideoShare(`视频：${raw}。点击播放?是的！`, mode)?.originalUrl).toBe(raw);
+      const uri = raw + '。立即播放?autoplay';
+      expect.soft(extractVideoShare(`视频：${uri}`, mode)?.originalUrl).toBe(uri);
     }
   });
 
