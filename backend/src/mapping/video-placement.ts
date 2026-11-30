@@ -6,12 +6,16 @@ type Item = Pick<CanvasVideo['item'], 'id' | 'versionId' | 'pose'>;
 type Action = 'move' | 'resize';
 type Placement = Action | 'auto' | 'keep';
 type LegacyAction = {
-  source: number; item: string; revision: number; before: string | null; after: string | null;
+  source: number; item: string; revision: number; lastClear: number | null; before: string | null; after: string | null;
   oldFrame: string; newFrame: string; operation: Action | null; legacy: number; travel: Action | null; label: string | null; oldestUndo: number | null; retained: 'undo' | 'redo' | null;
 };
 type Timeline = { current: Placement; versions: Map<string, Placement> };
 
 function readSteps(db: Database.Database, projectId: string, itemId: string | null, extra: string | null) {
+  // A retained research action proves finishAction ran (layout measurements
+  // can be retained without clearing redo). When its label has expired, v90
+  // still explicitly records user pose writes and creation of cards or videos. Short-link
+  // fallback can also create a card, but carries a videoChange receipt.
   return db.prepare(`WITH logs(source, receipt) AS (
       SELECT 1, receipt FROM mapping_changes WHERE project_id=@project
       UNION ALL SELECT 0, entry.value -> '$.receipt' FROM mapping_import_archive,
@@ -27,24 +31,34 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
     ), oldest AS (
       SELECT logs.source, logs.receipt ->> '$.revision' AS revision FROM stacks JOIN logs
         ON logs.source=stacks.source AND logs.receipt ->> '$.commandId'=stacks.stack ->> '$.undo[0].id'
+    ), projectHistory AS (
+      SELECT logs.source, receipt, retained.side, retained.label,
+        MAX(CASE WHEN retained.label NOT IN ('card.layout','text.layout')
+          OR (json_type(receipt,'$.historyTarget') IS NULL AND (
+            EXISTS (SELECT 1 FROM json_each(receipt,'$.itemPoseVersions'))
+            OR (json_type(receipt,'$.videoChange.before')='null' AND json_type(receipt,'$.videoChange.after')='object')
+            OR (json_type(receipt,'$.before')='null' AND json_type(receipt,'$.after.body')='object'
+              AND json_type(receipt,'$.videoChange') IS NULL)
+          )) THEN receipt ->> '$.revision' END)
+        OVER (PARTITION BY logs.source ORDER BY receipt ->> '$.revision') AS lastClear
+      FROM logs LEFT JOIN retained ON retained.source=logs.source AND retained.id=receipt ->> '$.commandId'
     ), pairs AS (
-      SELECT source, receipt, p.value AS pair FROM logs, json_each(receipt,'$.videoChanges') p
-      UNION ALL SELECT source, receipt, receipt -> '$.videoChange' FROM logs WHERE json_type(receipt,'$.videoChange')='object'
+      SELECT projectHistory.*, p.value AS pair FROM projectHistory, json_each(receipt,'$.videoChanges') p
+      UNION ALL SELECT projectHistory.*, receipt -> '$.videoChange' FROM projectHistory WHERE json_type(receipt,'$.videoChange')='object'
     ), frames AS (
-      SELECT source, receipt, pair -> '$.before.item' AS old, pair -> '$.after.item' AS new FROM pairs
+      SELECT source, receipt, side, label, lastClear, pair -> '$.before.item' AS old, pair -> '$.after.item' AS new FROM pairs
       WHERE coalesce(pair ->> '$.after.item.id', pair ->> '$.before.item.id')=@id OR @id IS NULL
-    ) SELECT frames.source, coalesce(new ->> '$.id',old ->> '$.id') AS item, receipt ->> '$.revision' AS revision, old ->> '$.versionId' AS before, new ->> '$.versionId' AS after,
+    ) SELECT frames.source, lastClear, coalesce(new ->> '$.id',old ->> '$.id') AS item, receipt ->> '$.revision' AS revision, old ->> '$.versionId' AS before, new ->> '$.versionId' AS after,
       json_array(old ->> '$.pose.x',old ->> '$.pose.y',old ->> '$.pose.width',old ->> '$.pose.height') AS oldFrame,
       json_array(new ->> '$.pose.x',new ->> '$.pose.y',new ->> '$.pose.width',new ->> '$.pose.height') AS newFrame,
       CASE receipt ->> '$.historyTarget.label' WHEN 'video.resize' THEN 'resize' WHEN 'canvas.move' THEN 'move'
-        WHEN 'canvas.move-selection' THEN 'move' WHEN 'group.move' THEN 'move' END AS travel, retained.side AS retained, oldest.revision AS oldestUndo,
+        WHEN 'canvas.move-selection' THEN 'move' WHEN 'group.move' THEN 'move' END AS travel, frames.side AS retained, oldest.revision AS oldestUndo,
       CASE WHEN old IS NOT NULL AND new IS NOT NULL AND json_type(receipt,'$.videoChanges')='array'
         AND json_type(receipt,'$.historyTarget') IS NULL THEN CASE
-          WHEN retained.label='video.resize' OR old ->> '$.pose.width' != new ->> '$.pose.width' OR old ->> '$.pose.height' != new ->> '$.pose.height' THEN 'resize'
+          WHEN frames.label='video.resize' OR old ->> '$.pose.width' != new ->> '$.pose.width' OR old ->> '$.pose.height' != new ->> '$.pose.height' THEN 'resize'
           WHEN old ->> '$.pose.x' != new ->> '$.pose.x' OR old ->> '$.pose.y' != new ->> '$.pose.y' THEN 'move' END
       END AS operation, json_type(new,'$.pose.manualPosition') IS NULL AND json_type(new,'$.pose.manualSize') IS NULL AS legacy,
-      retained.label AS label FROM frames LEFT JOIN retained
-        ON retained.source=frames.source AND retained.id=receipt ->> '$.commandId'
+      frames.label FROM frames
       LEFT JOIN oldest ON oldest.source=frames.source ORDER BY frames.source, revision`).all({ project: projectId, id: itemId, extra }) as LegacyAction[];
 }
 
@@ -71,7 +85,9 @@ function replayLayoutStep(steps: LegacyAction[], index: number, kinds: Classifie
     if (existing) existing.parents.push(parent);
     else next.set(key, { ...cursor, parents: [parent] });
   };
-  for (const [parent, cursor] of frontier.entries()) {
+  const cleared = step.lastClear !== null && step.lastClear > (steps[index - 1]?.revision ?? -1);
+  for (const [parent, prior] of frontier.entries()) {
+    const cursor = cleared && prior.redo.length ? { ...prior, redo: [] } : prior;
     if (step.operation) {
       const undo = [...cursor.undo, index];
       const base = undo.length > MAX_HISTORY_ACTIONS ? combine(cursor.base, kinds[undo.shift()!]!.kind!) : cursor.base;

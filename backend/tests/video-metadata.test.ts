@@ -277,6 +277,40 @@ it.each(['width', 'height', 'position'] as const)('两次旧版 %s 按不同外�
   expect(detached().item.pose).toEqual({ ...pose, y: -147, height: 514 });
 });
 
+it.each(['new-card', 'new-video', 'other-video', 'card-layout', 'metadata', 'noop'] as const)('跨对象 %s 后只按有证据的项目操作清除旧视频 redo', async event => {
+  const { mapping, human, create } = compactFixture({ metadataTransport: async () => bili() });
+  const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>
+    mapping.execute({ commandId: crypto.randomUUID(), projectId, type, expected, payload }, human);
+  const state = () => mapping.read({ type: 'project', projectId: 'p' }, human);
+  const read = (id: string) => state().videos!.find(v => v.id === id)!;
+  create('card');
+  for (const id of ['v', 'other']) run('p', 'video.create', null, { id, url, pose });
+  for (const width of [320, 270]) run('p', 'video.resize', read('v').item.versionId, { id: 'v', pose: { ...pose, width } });
+  run('p', 'history.undo', state().project.revision, {});
+  const clears = event === 'new-card' || event === 'new-video' || event === 'other-video';
+  if (event === 'new-card') create('branch');
+  if (event === 'new-video') run('p', 'video.create', null, { id: 'branch', url, pose });
+  if (event === 'other-video') run('p', 'video.resize', read('other').item.versionId, { id: 'other', pose: { ...pose, width: 410 } });
+  if (clears) run('p', 'history.undo', state().project.revision, {});
+  if (event === 'card-layout') {
+    const card = state().cards[0]!;
+    run('p', 'card.layout', { thought: card.versionId, body: card.body.versionId, pose: card.item.versionId, appearance: null },
+      { id: card.id, necessaryHeight: 74 });
+  }
+  if (event === 'metadata') await mapping.resolveVideoMetadata({ ...command(read('other').versionId), payload: { id: 'other', field: 'title' } }, human, signal);
+  if (event === 'noop') run('p', 'video.resize', read('other').item.versionId, { id: 'other', pose: read('other').item.pose });
+  run('p', clears ? 'history.undo' : 'history.redo', state().project.revision, {});
+  const item = read('v').item;
+  for (let i = 0; i < 41; i++) create('later-' + i);
+  const bytes = extendVideoPackage(mapping.fullPackage('p', human, '2026-12-01T00:00:00Z'), { beforeManualFlag: true, videoId: 'v' });
+  run('copy', 'project.import', null, { name: '跨对象', base64: bytes.toString('base64') });
+  const video = mapping.read({ type: 'project', projectId: 'copy' }, human).videos!.find(v => v.item.id === item.id)!;
+  expect(mapping.videoClipboardPose('copy', video.item.id, item.versionId, human)).toEqual({ ...pose, ...(clears ? {} : { keepFrame: true }) });
+  await mapping.resolveVideoMetadata({ ...command(video.versionId), projectId: 'copy', payload: { id: video.id, field: 'aspect' } }, human, signal);
+  const after = mapping.read({ type: 'project', projectId: 'copy' }, human).videos!.find(v => v.id === video.id)!;
+  expect(after.item.pose).toEqual(clears ? { ...video.item.pose, height: 514, y: -147 } : video.item.pose);
+});
+
 it('双代旧包在导入边界保留本代手调与历史版本，继续转出时原始归档不变', async () => {
   const { mapping, human, create, directory } = compactFixture({ metadataTransport: async () => bili() });
   const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>

@@ -231,6 +231,30 @@ test.describe('逐项补齐', () => {
     console.log('原版布局分叉', { sha256: hash, scenarios: audit.map(row => row.scenario), versions: audit.reduce((n, row) => n + row.samples.length, 0) });
   });
 
+  test('原版项目中的建卡和其他视频操作会清空 redo，派生测量保留方向歧义', async ({ page, workspace }) => {
+    const directory = process.env.FORKWISE_LEGACY_VIDEO_PROJECT_HISTORY_DIR;
+    test.skip(!directory, '使用 #90 原版导出的跨对象重做样本');
+    const path = join(directory!, 'global-redo.zip');
+    const hash = verifyDownload(path);
+    const samples = JSON.parse(readFileSync(join(directory!, 'global-redo-versions.json'), 'utf8')) as {
+      sample: string; itemId: string; poseVersion: string; expectedCopy: Record<string, unknown>; height: number;
+    }[];
+    await importPackage(page, path, '旧版项目重做', 5);
+    const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as { name: string; id: string }[];
+    const project = workspace.origin + '/api/mapping/projects/' + projects.find(row => row.name === '旧版项目重做')!.id;
+    const state = async () => (await (await page.request.get(project)).json()) as ProjectState;
+    for (const sample of samples) {
+      const response = await page.request.get(project + '/video-copy-pose/' + sample.itemId + '/' + sample.poseVersion);
+      expect(response.status()).toBe(200);
+      expect(await response.json(), sample.sample).toEqual(sample.expectedCopy);
+      const read = async () => (await state()).videos!.find(v => v.item.id === sample.itemId)!;
+      await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
+      expect((await read()).item.pose.height, sample.sample).toBe(sample.height);
+      await expect(page.locator(`[data-id="${sample.itemId}"]`)).toHaveCSS('height', sample.height + 'px');
+    }
+    console.log('原版跨对象重做', { sha256: hash, heights: samples.map(s => [s.sample, s.height]) });
+  });
+
   test('旧包无标志的手调视频，经画布副本和剪贴板复制后独立补齐比例', async ({ page, workspace }, info) => {
     const offline = '**/api/mapping/video/metadata';
     await page.route(offline, route => route.abort('internetdisconnected'));
