@@ -370,6 +370,48 @@ test.describe('逐项补齐', () => {
     });
   }
 
+  test('跨代移动与调框的撤销回到该视频本代的初始摆放依据', async ({ page, workspace }) => {
+    const directory = process.env.FORKWISE_LEGACY_VIDEO_BASE_DIR;
+    test.skip(!directory, '使用 #90 连续导入、编辑、撤销及重做后的原包');
+    type Pose = { x: number; y: number; width: number; height: number };
+    const samples = JSON.parse(readFileSync(join(directory!, 'samples.json'), 'utf8')) as {
+      name: string; base: string; itemId: string; finalPose: Pose; samples: { kind: string; pose: Pose; version: string }[];
+    }[];
+    for (const sample of samples) {
+      const path = join(directory!, sample.name + '.zip'), hash = verifyDownload(path);
+      await importPackage(page, path, sample.name, 1);
+      const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as { name: string; id: string }[];
+      const projectId = projects.find(row => row.name === sample.name)!.id;
+      const project = workspace.origin + '/api/mapping/projects/' + projectId;
+      const read = async () => ((await (await page.request.get(project)).json()) as ProjectState).videos![0]!;
+      await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
+      const finalPose = sample.base === 'auto' ? { ...sample.finalPose, y: 83, height: 514 } : sample.finalPose;
+      expect((await read()).item.pose).toEqual(finalPose);
+      let copyPose: Pose | undefined;
+      for (const stage of sample.samples) {
+        const response = await page.request.get(project + '/video-copy-pose/' + sample.itemId + '/' + stage.version);
+        expect(response.status()).toBe(200);
+        const flag = stage.kind === 'keep' ? { keepFrame: true } : stage.kind === 'resize' ? { manualSize: true }
+          : stage.kind === 'move' ? { manualPosition: true } : {};
+        const pose = await response.json();
+        expect(pose, sample.name + ' ' + stage.version).toEqual({ ...stage.pose, ...flag });
+        copyPose = pose;
+      }
+      const archive = JSON.parse(readZip(readFileSync(path)).get('forkwise-project.json')!.toString());
+      const original = (archive.mapping as ProjectState).videos![0]!;
+      expect(sample.samples.at(-1)!.version).toBe(original.item.versionId);
+      const copyId = 'detached-' + sample.name;
+      await workspace.execute(page, { commandId: 'paste-' + sample.name, projectId, type: 'canvas.paste', expected: null,
+        payload: { translation: { x: 280, y: 0 }, connectors: [], objects: [
+          { kind: 'video', copyId, stack: 1, content: original.content, pose: copyPose! }] } });
+      await page.reload();
+      const copy = async () => ((await (await page.request.get(project)).json()) as ProjectState).videos!.find(v => v.id === copyId)!;
+      await expect.poll(async () => (await copy()).content.aspect).toEqual({ width: 360, height: 640 });
+      expect((await copy()).item.pose).toMatchObject({ ...finalPose, x: finalPose.x + 280 });
+      console.log('旧包本代摆放基础', { name: sample.name, sha256: hash, stages: sample.samples.length, finalPose });
+    }
+  });
+
   test('旧包无标志的手调视频，经画布副本和剪贴板复制后独立补齐比例', async ({ page, workspace }, info) => {
     const offline = '**/api/mapping/video/metadata';
     await page.route(offline, route => route.abort('internetdisconnected'));

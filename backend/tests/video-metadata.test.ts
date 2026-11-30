@@ -432,6 +432,40 @@ it.each(['auto', 'resize', 'missing', 'snapshot'])('旧包仅沿用姿态版本�
   expect(state('copy').videos![0]!.item.pose).toEqual(kind === 'auto' ? { ...video.item.pose, y: -147, height: 514 } : video.item.pose);
 });
 
+it.each(['move', 'resize'])('第三代 %s 撤销后保留未随旧包传递的初始外框', async operation => {
+  const { mapping, human, create } = compactFixture({ metadataTransport: async () => bili() });
+  const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>
+    mapping.execute({ commandId: crypto.randomUUID(), projectId, type, expected, payload }, human);
+  const state = (projectId: string) => mapping.read({ type: 'project', projectId }, human);
+  const pack = (projectId: string) => mapping.fullPackage(projectId, human, '2026-12-01T00:00:00Z');
+  const importAs = (id: string, bytes: Buffer) => run(id, 'project.import', null, { name: id, base64: bytes.toString('base64') });
+  create('neighbor');
+  run('p', 'video.create', null, { id: 'v', url, pose });
+  importAs('second', pack('p'));
+  const prev = state('second').videos![0]!, base = { x: 100, y: 108, width: 405, height: 270 };
+  run('second', 'video.resize', prev.item.versionId, { id: prev.id, pose: base });
+  importAs('third', pack('second'));
+  const first = state('third').videos![0]!;
+  if (operation === 'move') run('third', 'canvas.move', { [first.item.id]: first.item.versionId },
+    { targets: [{ kind: 'video', id: first.id, itemId: first.item.id, x: 191, y: 208 }] });
+  else run('third', 'video.resize', first.item.versionId, { id: first.id, pose: { ...base, width: 380, height: 230 } });
+  const changed = state('third').videos![0]!.item;
+  run('third', 'history.undo', state('third').project.revision, {});
+  const undone = state('third').videos![0]!.item;
+  const entries = readZip(extendVideoPackage(pack('third'), { beforeManualFlag: true }));
+  const manifest = JSON.parse(entries.get('forkwise-project.json')!.toString());
+  delete manifest.extensions.forkwiseVideoPlacement;
+  entries.set('forkwise-project.json', Buffer.from(JSON.stringify(manifest)));
+  importAs('copy', writeZip([...entries].map(([name, data]) => ({ name, data }))));
+  const video = state('copy').videos![0]!;
+  const clip = (version: string) => mapping.videoClipboardPose('copy', video.item.id, version, human);
+  expect(clip(first.item.versionId)).toEqual({ ...base, keepFrame: true });
+  expect(clip(undone.versionId)).toEqual({ ...base, keepFrame: true });
+  expect(clip(changed.versionId)).toMatchObject(operation === 'move' ? { manualPosition: true } : { manualSize: true });
+  await mapping.resolveVideoMetadata({ ...command(video.versionId), projectId: 'copy', payload: { id: video.id, field: 'aspect' } }, human, signal);
+  expect(state('copy').videos![0]!.item.pose).toEqual(video.item.pose);
+});
+
 it('双代旧包在导入边界保留本代手调与历史版本，继续转出时原始归档不变', async () => {
   const { mapping, human, create, directory } = compactFixture({ metadataTransport: async () => bili() });
   const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>

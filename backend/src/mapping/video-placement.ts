@@ -6,7 +6,7 @@ type Item = Pick<CanvasVideo['item'], 'id' | 'versionId' | 'pose'>;
 type Action = 'move' | 'resize';
 type Placement = Action | 'auto' | 'keep';
 type LegacyAction = {
-  source: number; item: string; revision: number; lastClear: number | null; forcedUndo: boolean; before: string | null; after: string | null;
+  source: number; item: string; revision: number; lastClear: number | null; forcedUndo: boolean; created: boolean; before: string | null; after: string | null;
   oldFrame: string; newFrame: string; operation: Action | null; legacy: number; travel: Action | null; label: string | null; oldestUndo: number | null; retained: 'undo' | 'redo' | null;
 };
 type Timeline = { current: Placement; versions: Map<string, Placement> };
@@ -110,7 +110,7 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
       LEFT JOIN missingReceipts ON missingReceipts.source=frames.source
       LEFT JOIN oldest ON oldest.source=frames.source
       ORDER BY frames.source, receipt ->> '$.revision'`);
-  type ProjectRow = Omit<LegacyAction, 'item' | 'forcedUndo' | 'lastClear'> & {
+  type ProjectRow = Omit<LegacyAction, 'item' | 'created' | 'forcedUndo' | 'lastClear'> & {
     item: string | null; missingReceipt: number; clearsRedo: number; target: string | null; deletion: string | null;
   };
   const steps: LegacyAction[] = [];
@@ -151,7 +151,8 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
         lastUndoTarget = null;
       }
     }
-    if (step.item !== null) steps.push({ ...step, item: step.item, lastClear, forcedUndo });
+    if (step.item !== null) steps.push({ ...step, item: step.item, lastClear, forcedUndo,
+      created: step.before === null && step.after !== null && target === null });
   }
   // The manifest supplies the endpoint only for its own generation. An
   // archived inner generation has no independently declared head.
@@ -220,9 +221,13 @@ function replayLayoutStep(steps: LegacyAction[], index: number, kinds: Classifie
   return result;
 }
 
-function applyLayer(timeline: Timeline, steps: LegacyAction[], incomplete: boolean) {
-  if (!steps.length) return;
-  const initial: ReplayFrame = { base: timeline.current, undo: [], redo: [], incomplete: false, parents: [] };
+function applySegment(timeline: Timeline, steps: LegacyAction[]) {
+  const first = steps[0]!;
+  const entryVersion = first.before ?? first.after;
+  const known = entryVersion ? timeline.versions.get(entryVersion) : undefined;
+  const base = known ?? (first.created ? 'auto' : 'keep');
+  if (first.before) timeline.versions.set(first.before, base);
+  const initial: ReplayFrame = { base, undo: [], redo: [], incomplete: false, parents: [] };
   let frontier = [initial];
   const frames: ReplayFrame[][] = [];
   const kinds = steps.map(step => ({ kind: step.operation, known: !!step.label || step.operation === 'resize' }));
@@ -260,28 +265,30 @@ function applyLayer(timeline: Timeline, steps: LegacyAction[], incomplete: boole
     possible = [...parents];
   }
   for (const [index, step] of steps.entries()) {
-    // A before-image observes an immutable version. Only a creation or a
-    // transition to a different version can establish its placement.
-    if (step.before && !timeline.versions.has(step.before)) {
-      const unproven = incomplete || step.travel || step.before === step.after;
-      timeline.versions.set(step.before, unproven ? 'keep' : timeline.current);
-    }
-    if (step.after && step.after === step.before) timeline.current = timeline.versions.get(step.after)!;
-    else {
-      timeline.current = outcomes[index]!;
-      if (step.after) timeline.versions.set(step.after, timeline.current);
-    }
+    timeline.current = step.after ? timeline.versions.get(step.after) ?? outcomes[index]! : outcomes[index]!;
+    if (step.after) timeline.versions.set(step.after, timeline.current);
+  }
+}
+
+function applyLayer(timeline: Timeline, steps: LegacyAction[]) {
+  // Each new generation or break in pose-version continuity starts a new
+  // replay. Undo can only return to the basis of that particular segment.
+  let start = 0;
+  for (let end = 1; end <= steps.length; end++) {
+    if (end < steps.length && steps[end]!.before === steps[end - 1]!.after) continue;
+    applySegment(timeline, steps.slice(start, end));
+    start = end;
   }
 }
 
 function timelineFor(steps: LegacyAction[], incompleteSources: Set<number>, saved?: VideoPlacementArchive[number]) {
   const timeline: Timeline = { current: 'auto', versions: new Map() };
-  applyLayer(timeline, steps.filter(step => step.source === 0), incompleteSources.has(0));
+  applyLayer(timeline, steps.filter(step => step.source === 0));
   if (saved) {
     for (const [version, placement] of saved.versions) timeline.versions.set(version, placement);
     timeline.current = timeline.versions.get(saved.currentVersionId) ?? 'auto';
   }
-  applyLayer(timeline, steps.filter(step => step.source === 1), incompleteSources.has(1));
+  applyLayer(timeline, steps.filter(step => step.source === 1));
   return { versions: timeline.versions, fallback: incompleteSources.size ? 'keep' as const : timeline.current };
 }
 
