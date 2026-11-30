@@ -35,6 +35,19 @@ export class LegacyRedoEvidence {
   }
 }
 
+function deletionEffect(receipt: string) {
+  type Card = { id: string; body: unknown };
+  type Pair = { before: Card | null; after: Card | null };
+  const change = JSON.parse(receipt) as Pair & { historyTarget: { id: string }; cardLifecycleChanges?: Pair[] };
+  const id = change.historyTarget.id;
+  const matches = (pair: Pair) => pair.before?.id === id || pair.after?.id === id;
+  const pairs = matches(change) ? [change] : change.cardLifecycleChanges?.filter(matches);
+  const pair = pairs?.length === 1 ? pairs[0] : undefined;
+  if (pair?.before === null && pair.after?.id === id && pair.after.body) return 'restore';
+  if (pair?.after === null && pair.before?.id === id && pair.before.body) return 'remove';
+  return 'unknown';
+}
+
 function readSteps(db: Database.Database, projectId: string, itemId: string | null, extra: string | null) {
   // A retained research action proves finishAction ran (layout measurements
   // can be retained without clearing redo). When its label has expired, v90
@@ -77,7 +90,7 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
     ) SELECT frames.source, clearsRedo,
       CASE WHEN json_type(receipt,'$.historyTarget')='object'
         THEN json_array(receipt ->> '$.historyTarget.label',receipt ->> '$.historyTarget.id') END AS target,
-      receipt ->> '$.historyTarget.label'='thought.delete' AS possibleOriginal,
+      CASE WHEN receipt ->> '$.historyTarget.label'='thought.delete' THEN receipt END AS deletion,
       coalesce(new ->> '$.id',old ->> '$.id') AS item, receipt ->> '$.revision' AS revision,
       old ->> '$.versionId' AS before, new ->> '$.versionId' AS after,
       json_array(old ->> '$.pose.x',old ->> '$.pose.y',old ->> '$.pose.width',old ->> '$.pose.height') AS oldFrame,
@@ -93,28 +106,42 @@ function readSteps(db: Database.Database, projectId: string, itemId: string | nu
       LEFT JOIN oldest ON oldest.source=frames.source
       ORDER BY frames.source, receipt ->> '$.revision'`);
   type ProjectRow = Omit<LegacyAction, 'item' | 'forcedUndo' | 'lastClear'> & {
-    item: string | null; clearsRedo: number; target: string | null; possibleOriginal: number | null;
+    item: string | null; clearsRedo: number; target: string | null; deletion: string | null;
   };
   const steps: LegacyAction[] = [];
   let source = -1, revision = -1, forcedUndo = false;
   let lastClear: number | null = null;
+  let lastUndoTarget: string | null = null;
   let evidence: LegacyRedoEvidence | undefined;
   for (const row of query.iterate({ project: projectId, id: itemId, extra }) as Iterable<ProjectRow>) {
-    if (source !== row.source || revision !== row.revision) {
-      if (source !== row.source || revision + 1 !== row.revision) {
+    const { clearsRedo, target, deletion, ...step } = row;
+    if (source !== step.source || revision !== step.revision) {
+      if (source !== step.source || revision + 1 !== step.revision) {
         evidence = undefined;
         lastClear = null;
+        lastUndoTarget = null;
       }
-      source = row.source;
-      revision = row.revision;
+      source = step.source;
+      revision = step.revision;
       forcedUndo = false;
-      if (row.clearsRedo) {
+      let clear = !!clearsRedo;
+      if (!clear && target && evidence) {
+        const effect = deletion ? deletionEffect(deletion) : null;
+        const cannotRedo: boolean = evidence.travel(target) || (lastUndoTarget !== null && lastUndoTarget !== target);
+        // Removing a card can be its original delete or its redo. Restoration
+        // of the identified card is necessarily undo, so it fixes the redo top.
+        clear = effect === 'remove' && cannotRedo;
+        if (effect === 'unknown') evidence = undefined;
+        forcedUndo = effect === 'restore' || (effect === null && cannotRedo);
+        lastUndoTarget = forcedUndo ? target : null;
+      }
+      if (clear) {
         evidence = new LegacyRedoEvidence();
         lastClear = revision;
-      } else if (row.possibleOriginal) evidence = undefined;
-      else if (row.target && evidence) forcedUndo = evidence.travel(row.target);
+        lastUndoTarget = null;
+      }
     }
-    if (row.item !== null) steps.push({ ...row, item: row.item, lastClear, forcedUndo });
+    if (step.item !== null) steps.push({ ...step, item: step.item, lastClear, forcedUndo });
   }
   return steps;
 }
@@ -220,7 +247,7 @@ function applyLayer(timeline: Timeline, steps: LegacyAction[]) {
     possible = [...parents];
   }
   for (const [index, step] of steps.entries()) {
-    if (step.before && !timeline.versions.has(step.before)) timeline.versions.set(step.before, timeline.current);
+    if (step.before && !timeline.versions.has(step.before)) timeline.versions.set(step.before, step.travel ? 'keep' : timeline.current);
     timeline.current = outcomes[index]!;
     if (step.after && step.after !== step.before) timeline.versions.set(step.after, timeline.current);
   }
@@ -251,7 +278,7 @@ export function retainImportedVideoPlacements(db: Database.Database, projectId: 
   const saved = new Map(previous.map(row => [row.itemId, row]));
   const live = new Map(items.map(item => [item.id, item.versionId]));
   for (const [itemId, steps] of byItem) {
-    if (!steps.some(step => step.source === 1 && step.operation && step.legacy)) continue;
+    if (!steps.some(step => step.source === 1 && (step.operation || step.travel) && step.legacy)) continue;
     const timeline = timelineFor(steps, saved.get(itemId));
     const last = steps.at(-1)!;
     const currentVersionId = live.get(itemId) ?? last.after ?? last.before!;
@@ -270,11 +297,11 @@ export function videoCopyPose(db: Database.Database, projectId: string, item: It
   let state = saved?.versions.find(([version]) => version === item.versionId)?.[1];
   if (!state) {
     const steps = readSteps(db, projectId, item.id, null);
-    if (!saved && !steps.some(step => step.operation && step.legacy)) return pose;
+    if (!saved && !steps.some(step => (step.operation || step.travel) && step.legacy)) return pose;
     const timeline = timelineFor(steps, saved);
     state = timeline.versions.get(item.versionId) ?? timeline.current;
   }
   if (state === 'resize') return { ...pose, manualSize: true };
   if (state === 'move') return { ...pose, manualPosition: true };
-  return state === 'keep' ? { ...pose, keepFrame: true } : pose;
+  return state === 'keep' && !pose.manualPosition ? { ...pose, keepFrame: true } : pose;
 }

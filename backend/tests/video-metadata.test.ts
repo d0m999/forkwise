@@ -213,7 +213,7 @@ it.each([
   }
 });
 
-it.each(['resize-position', 'resize-size'] as const)('旧版 %s 的创建、撤销和重做版本分别保留当时的摆放依据', async shape => {
+it.each(['resize-position', 'resize-size', 'missing-resize'] as const)('旧版 %s 的创建、撤销和重做版本分别保留当时的摆放依据', async shape => {
   const { mapping, human, create } = compactFixture({ metadataTransport: async () => bili() });
   const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>
     mapping.execute({ commandId: crypto.randomUUID(), type, projectId, expected, payload }, human);
@@ -221,24 +221,31 @@ it.each(['resize-position', 'resize-size'] as const)('旧版 %s 的创建、撤�
   create('card');
   run('p', 'video.create', null, { id: 'v', url, pose });
   const original = state('p').videos![0]!;
-  const changed = shape === 'resize-position' ? { ...pose, x: 80, y: 90 } : { ...pose, width: 360, height: 250 };
+  const changed = shape !== 'resize-size' ? { ...pose, x: 80, y: 90 } : { ...pose, width: 360, height: 250 };
   run('p', 'video.resize', original.item.versionId, { id: original.id, pose: changed });
   const resized = state('p').videos![0]!;
   run('p', 'history.undo', state('p').project.revision, {});
   const undone = state('p').videos![0]!;
   for (const redo of [false, true]) {
     if (redo) run('p', 'history.redo', state('p').project.revision, {});
-    const bytes = extendVideoPackage(mapping.fullPackage('p', human, '2026-12-01T00:00:00Z'), { beforeManualFlag: true });
+    let bytes = extendVideoPackage(mapping.fullPackage('p', human, '2026-12-01T00:00:00Z'), { beforeManualFlag: true });
+    const missing = shape === 'missing-resize';
+    if (missing) {
+      const entries = readZip(bytes), manifest = JSON.parse(entries.get('forkwise-project.json')!.toString());
+      manifest.mapping.changes = manifest.mapping.changes.filter((row: { revision: number }) => row.revision !== 4);
+      entries.set('forkwise-project.json', Buffer.from(JSON.stringify(manifest)));
+      bytes = writeZip([...entries].map(([name, data]) => ({ name, data })));
+    }
     const target = 'copy-' + redo;
     run(target, 'project.import', null, { name: '历史版本', base64: bytes.toString('base64') });
     const video = state(target).videos![0]!;
     const clip = (id: string) => mapping.videoClipboardPose(target, video.item.id, id, human);
     expect(clip(original.item.versionId)).toEqual(pose);
-    expect(clip(resized.item.versionId)).toEqual({ ...changed, manualSize: true });
-    expect(clip(undone.item.versionId)).toEqual(pose);
-    expect(clip(video.item.versionId)).toEqual({ ...video.item.pose, ...(redo ? { manualSize: true } : {}) });
+    expect(clip(resized.item.versionId)).toEqual({ ...changed, ...(missing ? { keepFrame: true } : { manualSize: true }) });
+    expect(clip(undone.item.versionId)).toEqual({ ...pose, ...(missing ? { keepFrame: true } : {}) });
+    expect(clip(video.item.versionId)).toEqual({ ...video.item.pose, ...(missing ? { keepFrame: true } : redo ? { manualSize: true } : {}) });
     await mapping.resolveVideoMetadata({ ...command(video.versionId), projectId: target, payload: { id: video.id, field: 'aspect' } }, human, signal);
-    expect(state(target).videos![0]!.item.pose).toEqual(redo ? video.item.pose : { ...video.item.pose, y: -147, height: 514 });
+    expect(state(target).videos![0]!.item.pose).toEqual(redo || missing ? video.item.pose : { ...video.item.pose, y: -147, height: 514 });
   }
 });
 
@@ -303,7 +310,7 @@ it('旧版三种历史目标的短序列与所有可能的 redo 栈方向一致'
 });
 
 it.each(['new-card', 'new-video', 'other-video', 'title', 'body', 'card-layout', 'metadata', 'noop',
-  'repeat-title', 'repeat-body', 'repeat-tag', 'repeat-other-video', 'repeat-card-layout', 'repeat-noop', 'nested-body'])('跨对象 %s 后只按有证据的项目操作清除旧视频 redo', async scenario => {
+  'repeat-title', 'repeat-body', 'repeat-tag', 'repeat-other-video', 'repeat-card-layout', 'repeat-noop', 'nested-body', 'nested-delete'])('跨对象 %s 后只按有证据的项目操作清除旧视频 redo', async scenario => {
   const event = scenario.replace(/^(repeat|nested)-/, '');
   const { mapping, human, create } = compactFixture({ metadataTransport: async () => bili() });
   const run = (projectId: string, type: string, expected: unknown, payload: unknown) =>
@@ -318,16 +325,18 @@ it.each(['new-card', 'new-video', 'other-video', 'title', 'body', 'card-layout',
     run('p', 'history.redo', state().project.revision, {});
     run('p', 'history.undo', state().project.revision, {});
   }
-  const clears = ['new-card', 'new-video', 'other-video', 'title', 'body', 'tag'].includes(event);
+  const clears = ['new-card', 'new-video', 'other-video', 'title', 'body', 'tag', 'delete'].includes(event);
   if (event === 'tag') run('p', 'tag.create', null, { id: 'tag-event', name: '跨对象标签' });
   if (event === 'new-card') create('branch');
   if (event === 'new-video') run('p', 'video.create', null, { id: 'branch', url, pose });
   if (event === 'other-video') run('p', 'video.resize', read('other').item.versionId, { id: 'other', pose: { ...pose, width: 410 } });
   const existing = state().cards[0]!;
+  if (event === 'delete') run('p', 'thought.delete',
+    { thought: existing.versionId, body: existing.body.versionId, pose: existing.item.versionId, appearance: null }, { id: existing.id });
   if (event === 'title') run('p', 'thought.title', existing.versionId, { id: existing.id, title: '跨对象改题' });
   if (event === 'body') run('p', 'body.edit', existing.body.versionId, { id: existing.id, blocks: [{ type: 'text', id: 'written', text: '新的判断' }] });
   if (clears) run('p', 'history.undo', state().project.revision, {});
-  if (scenario === 'nested-body') {
+  if (scenario.startsWith('nested-')) {
     run('p', 'history.redo', state().project.revision, {});
     run('p', 'history.undo', state().project.revision, {});
   }

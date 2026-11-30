@@ -293,6 +293,30 @@ test.describe('逐项补齐', () => {
     }
   });
 
+  test('缺少原始调框的单代与二代旧包保留历史外框及创建版', async ({ page, workspace }) => {
+    const directory = process.env.FORKWISE_LEGACY_VIDEO_ORPHAN_DIR;
+    test.skip(!directory, '使用仅移除 #90 原始调框回执的对照包');
+    for (const name of ['missing-resize', 'second-missing-resize']) {
+      const path = join(directory!, name + '.zip');
+      const hash = verifyDownload(path);
+      const versions = JSON.parse(readFileSync(join(directory!, name + '-versions.json'), 'utf8'));
+      await importPackage(page, path, name, 1);
+      const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as { name: string; id: string }[];
+      const project = workspace.origin + '/api/mapping/projects/' + projects.find(row => row.name === name)!.id;
+      for (const stage of ['created', 'changed', 'current']) {
+        const response = await page.request.get(project + '/video-copy-pose/' + versions.itemId + '/' + versions[stage]);
+        expect(response.status()).toBe(200);
+        expect(await response.json(), name + ' ' + stage).toEqual(stage === 'created'
+          ? { x: 400, y: 250, width: 270, height: 180 } : { x: 470, y: 320, width: 270, height: 180, keepFrame: true });
+      }
+      const read = async () => ((await (await page.request.get(project)).json()) as ProjectState).videos![0]!;
+      await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
+      expect((await read()).item.pose).toEqual({ x: 470, y: 320, width: 270, height: 180 });
+      await expect(page.locator(videoNode)).toHaveCSS('height', '180px');
+      console.log('旧包缺失调框原写', { name, sha256: hash, height: 180 });
+    }
+  });
+
   test('旧包无标志的手调视频，经画布副本和剪贴板复制后独立补齐比例', async ({ page, workspace }, info) => {
     const offline = '**/api/mapping/video/metadata';
     await page.route(offline, route => route.abort('internetdisconnected'));
