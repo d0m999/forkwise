@@ -28,13 +28,17 @@ const bareNetworkOrigin = /\/{2,}(?=[^\s<>"'])/gu;
 const wrapperMarks = new Set([...wrappers.keys(), ...wrappers.values()]);
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
 const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：=]?)?$/u;
+const fuzzyAssignment = /^[^/?#]*=/u;
 const nestedFieldAssignment = new RegExp(shareSeparator.source + /((?:[\p{L}\p{N}_.~\[\]:-]|%[\da-f]{2})+)=/u.source, 'giu');
 const fragmentPath = /^(?:[\p{L}\p{N}_.~-]+\/)+$/u;
 const scopeLabel = /^\s*[\p{L}\p{N} _-]{1,30}[:：]\s*$/u;
-const continuationPunctuation = /^(?:[。！？；，、：,;!]\s*)*/u;
-const continuation = /^(?:(?!\/\/(?:\s|$))[?&#=/%\\]|\.[\p{Script=Latin}\d]|[-_+][\p{L}\p{N}])/u;
+const sentenceMark = /[。！？；，、：,.!?;:…‥]/u;
+const sentenceMarks = new RegExp(sentenceMark.source + '+', 'gu');
+const continuationPunctuation = new RegExp('^(?:(?:(?![?.:])' + sentenceMark.source + '|[.:](?=\\s|[?&#=]))\\s*)*', 'u');
+const continuation = /^(?:(?!(?:\/\/|#)(?:\s|$))[?&#=/%\\]|\.[\p{Script=Latin}\d]|[-_+][\p{L}\p{N}])/u;
+const playbackCue = /^(?:(?:起播(?:点|时间|参数)?|播放(?:起点|时间|参数)|分\s*p(?:参数)?)|(?:playback start|start time|playback offset|part)(?:\s+parameter)?)(?:\s*[:：]\s*|\s+)/iu;
+const playbackField = /^[?&#]?(?:t|start|start_progress|p)=/u;
 const laterField = /^(?:[^\s<>"']*|[^\r\n。！？；]*\s)[?&#][\p{L}\p{N}_.%~\[\]:-]+=/u;
-const sentenceMarks = /[。！？；，、：,.!?;:]+/gu;
 const authorityPunctuation = new RegExp('^(?![.:])' + sentenceMarks.source + '$', 'u');
 const noteOpeners = /[（【]/gu;
 const playPrompt = /^(?:请|立即|现在|然后|再|先|快来|推荐|继续|直接|[👉▶️]|\s)*(?:点击|点此|打开|查看|观看|播放|收藏)(?=$|[\s。！？；，、,.!?;（））]|此处|这里|链接|这条|视频|原视频|播放|观看|详情|YouTube|Bilibili|哔哩哔哩|App)/iu;
@@ -54,7 +58,11 @@ function endsWithKnownVideoField(raw: string) {
 
 function startsAddressContinuation(tail: string, allowAssignment = false) {
   const body = tail.replace(continuationPunctuation, '');
-  return continuation.test(body) || (allowAssignment && field.test(body));
+  if (continuation.test(body)) return true;
+  if (!allowAssignment) return false;
+  if (field.test(body)) return true;
+  const cue = playbackCue.exec(body);
+  return !!cue && playbackField.test(body.slice(cue[0].length));
 }
 
 function continuesAddress(suffix: string) {
@@ -77,11 +85,21 @@ function* bareLinkPositions(text: string, offset: number) {
   }
 }
 
+function hasDefiniteBareShape(authorityAndPath: string) {
+  return /^www\./iu.test(authorityAndPath) || authorityAndPath.includes('/');
+}
+
+function hasBareAddressInProse(text: string, prose: readonly { start: number; end: number }[], start: number, end: number) {
+  const containsAddress = (value: string) => (bareLinks.match(value) ?? []).some(link =>
+    link.schema === '' && !fuzzyAssignment.test(link.raw) && hasDefiniteBareShape(link.raw.split(/[?#]/u, 1)[0]!));
+  return prose.some(range => containsAddress(text.slice(range.start, Math.min(start, range.end))) ||
+    containsAddress(text.slice(Math.max(end, range.start), range.end)));
+}
+
 function* networkLinkPositions(text: string, insideAddress: boolean) {
   const labelAddresses = new Set(Array.from(text.matchAll(relativeAddressAfterLabel), match => match.index));
   const sentenceEnds = new Map(Array.from(text.matchAll(sentenceMarks), match => [match.index + match[0].length, match.index]));
-  const ipLiteral = /\[[\da-f:.]+\](?::\d+)?/iy;
-  const port = /:\d+/y;
+  const ipLiteral = /\[[\da-f:.]+\]/iy;
   let paired: Set<number> | undefined;
   for (const relative of text.matchAll(bareNetworkOrigin)) {
     const previous = text[relative.index - 1];
@@ -104,13 +122,11 @@ function* networkLinkPositions(text: string, insideAddress: boolean) {
     let end = authority;
     if (text[end] === '[') {
       ipLiteral.lastIndex = end;
-      if (ipLiteral.exec(text)) end = ipLiteral.lastIndex;
-    } else {
-      while (text[end] && !/[\s/?#:]/u.test(text[end]!) && !wrapperMarks.has(text[end]!) &&
-          !authorityPunctuation.test(text[end]!)) end++;
-      port.lastIndex = end;
-      if (port.exec(text)) end = port.lastIndex;
+      if (!ipLiteral.exec(text)) continue;
+      end = ipLiteral.lastIndex;
     }
+    while (text[end] && !/[\s/?#]/u.test(text[end]!) && !wrapperMarks.has(text[end]!) &&
+        !authorityPunctuation.test(text[end]!)) end++;
     if (end > authority && isNetworkAddress(text.slice(relative.index, end))) yield relative.index;
   }
 }
@@ -118,7 +134,7 @@ function* networkLinkPositions(text: string, insideAddress: boolean) {
 function addressAtStart(text: string) {
   const match = bareLinks.matchAtStart(text) ?? bareLinks.match(text)?.[0];
   // Fuzzy matches can include assignment text before the actual authority.
-  if (match?.schema === '' && /^[^/?#]*=/u.test(match.raw)) return null;
+  if (match?.schema === '' && fuzzyAssignment.test(match.raw)) return null;
   return match?.index === 0 ? match : null;
 }
 
@@ -387,8 +403,7 @@ function* independentAddressPositions(text: string, source?: ShareSource, bareTe
       const authorityAndPath = link?.raw.split(/[?#]/u, 1)[0] ?? '';
       const queryInProse = source?.soft && link && authorityAndPath.length < link.raw.length;
       needsCompleteField = !field.test(next) &&
-        (!link || (link.schema === '' && !/^www\./iu.test(authorityAndPath) &&
-          !authorityAndPath.includes('/') && !queryInProse));
+        (!link || (link.schema === '' && !hasDefiniteBareShape(authorityAndPath) && !queryInProse));
     }
     if (needsCompleteField && !endsWithKnownVideoField(text.slice(0, index))) continue;
     for (const candidate of bareLinkPositions(bareText.slice(start, index), start)) {
@@ -550,6 +565,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (end === null || end - start > MAX_VIDEO_URL_LENGTH) return null;
   const originalUrl = text.slice(start, end);
   if (!supportedVideo(originalUrl)) return null;
+  if (hasBareAddressInProse(scan, prose, start, end)) return null;
   let labelEnd = prefix.length;
   for (let layer = scopes.length - 1; layer >= 0; layer--) {
     const scope = scopes[layer]!;
