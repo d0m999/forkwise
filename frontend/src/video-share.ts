@@ -10,7 +10,7 @@ const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"
 const uriAddressOrigins = new RegExp(schemeAddress.source + '|=', 'giu');
 const bareLinks = new LinkifyIt({ fuzzyLink: true, fuzzyEmail: false }).tlds(tlds);
 const possibleLinkSeparators = /\.{3,}|[／｜,;=＝]/gu;
-const shareListItem = /[,;](?:(https?:\/\/|\/\/)|([\p{L}\p{N}_-]+)[=:：＝])/giu;
+const shareListItem = /[,;](?:([\p{L}\p{N}_-]+)[=:：＝])?/gu;
 const trailingItemLabel = /(?:^|[^\p{L}\p{N}_-])([\p{L}\p{N}_-]+)[=:：＝]\s*$/u;
 const numberedColumn = /^([\p{L}_-]+)\d+$/u;
 const ordinalColumn = /^\d+号([\p{L}_-]+)$/u;
@@ -112,30 +112,33 @@ function nestedAddressEnd(raw: string, start: number, match: Match) {
   return start + end;
 }
 
-function followingShareAddress(raw: string, start: number, end: number, firstItem: ShareItem | null) {
+function followingShareAddress(raw: string, start: number, end: number, firstItem: ShareItem | null, soft: boolean) {
   const nested = raw.slice(start);
   for (const item of nested.matchAll(shareListItem)) {
     const index = item.index;
     if (start + index > end) break;
-    const [, direct, label] = item;
-    if (!direct && !firstItem) continue;
+    const label = item[1];
     const group = uriOwnership(nested, index);
     if (group && group.end !== null) continue;
     // An unlabelled address after a closed value can be an independent item even
     // when the lexical matcher consumed the separator as part of the URI.
-    if (direct) {
-      if (uriOwnership(nested, index - 1)?.end === index - 1 && addressAtStart(nested.slice(index + 1))) {
-        return start + index + 1;
+    if (uriOwnership(nested, index - 1)?.end === index - 1) {
+      const next = nested.slice(index + 1);
+      if (!field.test(next)) {
+        const value = itemAddress(next);
+        if (value) return start + index + 1 + value.offset;
+        if (next.matchAll(schemeAddress).next().value?.index === 0) return start + index + 1;
       }
-      continue;
     }
     if (!label || !firstItem) continue;
     const nextItem = shareItem(label);
-    if (!nextItem || (firstItem.kind !== 'video' && !(firstItem.numbered && nextItem.numbered))) continue;
+    if (!nextItem) continue;
+    const numberedPair = firstItem.numbered && nextItem.numbered;
+    if (firstItem.kind !== 'video' && !numberedPair) continue;
     const valueStart = index + item[0].length;
     const value = itemAddress(nested.slice(valueStart));
     if (!value) continue;
-    if (!nextItem.kind && !(firstItem.numbered && firstItem.column === nextItem.column)) {
+    if (!nextItem.kind && !(numberedPair && (soft || firstItem.column === nextItem.column))) {
       const { address } = value;
       const explicit = address.schema === '' ? 'https://' + address.raw
         : address.schema === '//' ? 'https:' + address.raw : address.raw;
@@ -173,7 +176,7 @@ function* independentAddressPositions(text: string, source?: { prefix: string; s
       if (link) {
         const end = Math.min(ownership.end ?? text.length, nestedAddressEnd(text, index, link));
         if (ownership.end === null) {
-          const following = followingShareAddress(text, index, end, firstItem);
+          const following = followingShareAddress(text, index, end, firstItem, source?.soft ?? false);
           if (following !== null) {
             yield following;
             return;
