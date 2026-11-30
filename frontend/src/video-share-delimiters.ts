@@ -42,7 +42,7 @@ export function markdownParts(text: string) {
     resource?: { labelStart: number; open: number; close: number } }[] = [];
   const prose: { start: number; end: number }[] = [];
   const identifiers: { start: number; end: number }[] = [];
-  if (!text.includes('](') && !text.includes(']:')) return { targets, prose, identifiers };
+  if (!text.includes('](') && !text.includes(']:') && !text.includes('<')) return { targets, prose, identifiers };
 
   const containers: { labelStart: number; valueStart: number; resource?: { open: number; close: number } }[] = [];
   const emphasis: { start: number; contentStart?: number }[] = [];
@@ -58,7 +58,7 @@ export function markdownParts(text: string) {
       if (token.type === 'link' || token.type === 'image') containers.pop();
       continue;
     }
-    if (token.type === 'definitionDestinationString') {
+    if (token.type === 'definitionDestinationString' || token.type === 'autolinkProtocol') {
       targets.push({ valueStart: token.start.offset, start: token.start.offset, end: token.end.offset });
       continue;
     }

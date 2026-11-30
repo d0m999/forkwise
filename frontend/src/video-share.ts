@@ -23,7 +23,8 @@ const numberedProseReference = /^(?:来源|链接|附件|原文地址|source)$/u
 const relativeAddressAfterLabel = /(?:(?<=[=＝：])|(?<=:)(?<![a-z\d+.-]:))\/\//giu;
 const sameLineProse = /^[\t\p{Zs}]+\S/u;
 const http = /https?:\/\//i;
-const absoluteMarkdownAddress = /^(?:[A-Za-z][A-Za-z\d+.-]*:|\/\/[^\s/?#])/u;
+const uriSchemePrefix = /^[A-Za-z][A-Za-z\d+.-]*:/u;
+const bareNetworkAddress = /(?<!\S)\/\/[^\s<>"']+/gu;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
 const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：=]?)?$/u;
 const nestedFieldAssignment = new RegExp(shareSeparator.source + /((?:[\p{L}\p{N}_.~\[\]:-]|%[\da-f]{2})+)=/u.source, 'giu');
@@ -53,7 +54,11 @@ function continuesAddress(suffix: string) {
   return continuation.test(tail) || laterField.test(tail);
 }
 
-function* bareLinkPositions(text: string, offset: number) {
+function isNetworkAddress(value: string) {
+  return value.startsWith('//') && URL.canParse(value, 'https://example.invalid/');
+}
+
+function* bareLinkPositions(text: string, offset: number, outsideAddress: boolean) {
   for (const link of bareLinks.match(text) ?? []) {
     if (link.schema === '' || link.schema === '//') yield offset + link.index;
   }
@@ -61,6 +66,11 @@ function* bareLinkPositions(text: string, offset: number) {
   // miss it. A lexical match for the primary URL cannot establish ownership.
   for (const relative of text.matchAll(relativeAddressAfterLabel)) {
     if (bareLinks.matchAtStart(text.slice(relative.index))?.schema === '//') yield offset + relative.index;
+  }
+  if (outsideAddress) {
+    for (const relative of text.matchAll(bareNetworkAddress)) {
+      if (isNetworkAddress(relative[0])) yield offset + relative.index;
+    }
   }
 }
 
@@ -115,7 +125,8 @@ function markdownAddresses(text: string) {
   const { targets, prose, identifiers } = markdownParts(text);
   const destinations = targets.map(target => {
     const destination = decodeString(text.slice(target.start, target.end));
-    const value = absoluteMarkdownAddress.test(destination) ? { address: addressAtStart(destination) } : null;
+    const external = uriSchemePrefix.test(destination) || isNetworkAddress(destination);
+    const value = external ? { address: addressAtStart(destination) } : null;
     return { ...target, value };
   });
   return { destinations, prose, identifiers };
@@ -293,12 +304,12 @@ function* independentAddressPositions(text: string, source?: ShareSource, bareTe
           !authorityAndPath.includes('/') && !queryInProse));
     }
     if (needsCompleteField && !endsWithKnownVideoField(text.slice(0, index))) continue;
-    for (const candidate of bareLinkPositions(bareText.slice(start, index), start)) {
+    for (const candidate of bareLinkPositions(bareText.slice(start, index), start, !insideAddress)) {
       if (isIndependent(candidate)) yield candidate;
     }
     start = after;
   }
-  for (const candidate of bareLinkPositions(bareText.slice(start), start)) {
+  for (const candidate of bareLinkPositions(bareText.slice(start), start, !insideAddress)) {
     if (isIndependent(candidate)) yield candidate;
   }
 }
@@ -333,7 +344,7 @@ function uriOwnership(raw: string, index: number): { end: number | null } | null
   return null;
 }
 
-function attachedEnd(text: string, start: number, end: number, hasContext: boolean, explicitLiteral: boolean) {
+function attachedEnd(text: string, scan: string, start: number, end: number, hasContext: boolean, explicitLiteral: boolean) {
   const token = text.slice(start, end);
   const intactUrl = supportedVideo(token);
   if (intactUrl && hasCompleteFinalVideoParameter(intactUrl)) return end;
@@ -352,7 +363,7 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
     if (mark[0] === '.' && /\d\.\d/u.test(token.slice(mark.index - 1, mark.index + 2))) continue;
     const cut = start + mark.index;
     const afterMark = cut + mark[0].length;
-    const attached = text.slice(afterMark, end);
+    const attached = scan.slice(afterMark, end);
     const after = text.slice(afterMark).trimStart();
     const copied = copyPrompt.exec(after);
     const prompted = !!copied || playPrompt.test(after);
@@ -361,7 +372,7 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
     const nextClause = !mark[0].startsWith('?') && attached.length > 0;
     if (!prompted && !atEnd && !nextClause) continue;
     // Keep a continuous encoded or parameterized token intact.
-    if (/%|[?&#=]/u.test(attached) || continuesAddress(after)) continue;
+    if (/%|[?&#=]/u.test(attached) || continuesAddress(scan.slice(afterMark))) continue;
 
     const raw = text.slice(start, cut);
     const url = supportedVideo(raw);
@@ -398,8 +409,7 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
     const close = closingIndex(text, open + 1, match[0], wrappers.get(match[0])!);
     if (close < 0) return null;
     const note = text.slice(open + 1, close);
-    const suffix = text.slice(close + 1);
-    if (/[?&#=%]/u.test(note) || continuesAddress(suffix)) {
+    if (/[?&#=%]/u.test(scan.slice(open + 1, close)) || continuesAddress(scan.slice(close + 1))) {
       if (close >= end) return null;
       continue;
     }
@@ -423,18 +433,23 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (!independentAddressPositions(scan.slice(0, start), undefined, bareScan.slice(0, start)).next().done) return null;
   const markdown = destinations.find(target => target.start === start);
   const resource = markdown?.resource;
-  const scopes = openWrappers(bareScan.slice(0, resource?.labelStart ?? start));
+  const visible = resource ? undefined : prose.filter(range => range.start <= start && start < range.end).at(-1);
+  const candidateScan = visible
+    ? bareScan.slice(0, visible.start) + scan.slice(visible.start, visible.end) + bareScan.slice(visible.end)
+    : bareScan;
+  const scopes = openWrappers(candidateScan.slice(0, resource?.labelStart ?? start));
   if (resource) scopes.push({ index: resource.open, open: '(', close: ')' });
   const envelope = scopes.at(-1);
   const literal = !!markdown || (!!envelope && !prefix.slice(envelope.index + 1).trim());
-  const scopeEnd = resource?.close ?? (envelope ? closingIndex(text, start, envelope.open, envelope.close) : text.length);
+  const scopeText = visible && envelope && envelope.index >= visible.start ? scan.slice(0, visible.end) : text;
+  const scopeEnd = resource?.close ?? (envelope ? closingIndex(scopeText, start, envelope.open, envelope.close) : text.length);
   if (scopeEnd < 0) return null;
 
   const whitespace = text.slice(start, scopeEnd).search(/\s/u);
   const tokenEnd = whitespace < 0 ? scopeEnd : start + whitespace;
   const wholeInput = start === 0 && tokenEnd === text.length;
   const end = markdown?.end ?? (literal ? scopeEnd
-    : attachedEnd(text, start, tokenEnd, !wholeInput, mode === 'explicit' && wholeInput));
+    : attachedEnd(text, candidateScan, start, tokenEnd, !wholeInput, mode === 'explicit' && wholeInput));
   if (end === null || end - start > MAX_VIDEO_URL_LENGTH) return null;
   const originalUrl = text.slice(start, end);
   if (!supportedVideo(originalUrl)) return null;
@@ -466,19 +481,21 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
       const outer = scopes[layer]!;
       const gap = prefix.slice(outer.index + 1, scopes[layer + 1]!.index);
       const remaining = text.slice(suffixStart).trimStart();
+      const inVisibleText = visible && outer.index >= visible.start;
       if (!remaining.startsWith(outer.close)) {
-        if (!gap.trim() || scopeLabel.test(gap)) return null;
+        if (inVisibleText || !gap.trim() || scopeLabel.test(gap)) return null;
         break;
       }
       suffixStart = text.length - remaining.length + outer.close.length;
+      if (inVisibleText && suffixStart > visible.end) return null;
     }
   }
   const suffix = text.slice(suffixStart);
   if (envelope && (/^[\p{Script=Latin}\d"'”’)>\]]/u.test(suffix) ||
       (envelope.open === '"' && originalUrl.endsWith('=') && /^\s+[^。！？；，、,.!?;]*"/u.test(suffix)))) return null;
 
-  const afterToken = scan.slice(tokenEnd, scopeEnd);
-  if ((!markdown && continuesAddress(afterToken)) || (envelope && continuesAddress(scan.slice(suffixStart)))) return null;
+  const afterToken = candidateScan.slice(tokenEnd, scopeEnd);
+  if ((!markdown && continuesAddress(afterToken)) || (envelope && continuesAddress(candidateScan.slice(suffixStart)))) return null;
   if (!literal && end === tokenEnd && field.test(afterToken.trimStart())) return null;
   const trailingText = scan.slice(end);
   if (!independentAddressPositions(trailingText, undefined, bareScan.slice(end)).next().done) return null;
