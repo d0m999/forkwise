@@ -152,17 +152,23 @@ describe('单网址视频分享', () => {
 
   it.each(['(', '['])('主视频和备用链接的外部标签可分清 %s 包装的第二地址', open => {
     const close = open === '(' ? ')' : ']';
-    for (const label of ['主视频', '视频']) {
-      const text = `分享（${label}：https://youtu.be/M7lc1UVf-VE?t=75&feature=shared${open}备用视频：${other}${close}）`;
-      expect(extractVideoShare(text), text).toBeNull();
-      expect(extractVideoShare(text, 'explicit'), text).toBeNull();
+    for (const label of ['主视频：', '视频：', '']) {
+      for (const alternate of ['备用视频：', '备用视频链接：']) {
+        const text = `分享（${label}https://youtu.be/M7lc1UVf-VE?t=75&feature=shared${open}${alternate}${other}${close}）`;
+        expect(extractVideoShare(text), text).toBeNull();
+        expect(extractVideoShare(text, 'explicit'), text).toBeNull();
+      }
     }
   });
 
-  it('明确声明有多条视频时，半角分号也分开两个独立地址', () => {
-    const text = `两条视频（https://youtu.be/M7lc1UVf-VE?t=75&feature=shared;${biliTracked}）`;
-    expect(extractVideoShare(text)).toBeNull();
-    expect(extractVideoShare(text, 'explicit')).toBeNull();
+  it('明确的多地址标题覆盖第一项的包装和可选标签', () => {
+    const primary = 'https://youtu.be/M7lc1UVf-VE?t=75&feature=shared';
+    for (const text of [`两条视频（${primary};${biliTracked}）`, `两条视频（链接：${primary};${biliTracked}）`,
+      `视频列表：<${primary};${biliTracked}>`, `视频列表：<[链接：${primary};${biliTracked}]>`,
+      `两条视频（${primary}｜https://example.com/clip&t=90）`]) {
+      expect(extractVideoShare(text), text).toBeNull();
+      expect(extractVideoShare(text, 'explicit'), text).toBeNull();
+    }
   });
 
   it('裸字符串含附着协议且边界不明确时只支持显式地址输入', () => {
@@ -596,7 +602,9 @@ describe('单网址视频分享', () => {
     const escaped = primary + '%20def&t=90';
     for (const mode of ['clipboard', 'explicit'] as const) {
       expect(extractVideoShare(`分享 <${primary} def&t=90>`, mode)).toBeNull();
+      expect(extractVideoShare(`分享 <[${primary} def&t=90]>`, mode)).toBeNull();
       expect(extractVideoShare(`分享 <${escaped}>`, mode)?.originalUrl).toBe(escaped);
+      expect(extractVideoShare(`分享 <[${escaped}]>`, mode)?.originalUrl).toBe(escaped);
     }
   });
 
@@ -615,6 +623,27 @@ describe('单网址视频分享', () => {
         expect(extractVideoShare(`视频：${raw}（字幕）${tail}`, mode)?.originalUrl).toBe(raw);
         expect(extractVideoShare(`分享（视频：${raw}（字幕）${tail}）`, mode)?.originalUrl).toBe(raw);
       }
+    }
+  });
+
+  it('路径起始和明确的连续路径段不受播放词影响', () => {
+    const primary = 'https://youtu.be/M7lc1UVf-VE';
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      for (const suffix of ['（预告）/播放列表/2', '（预告）/收藏/2', '（字幕）/观看/预告', '（预告）观看/播放列表/2']) {
+        const raw = primary + suffix;
+        const share = extractVideoShare(`视频：${raw}`, mode);
+        expect(share?.originalUrl).toBe(raw);
+        expect(isDirectVideoAddress(share!.url)).toBe(false);
+      }
+    }
+  });
+
+  it('有后续字段和外部闭符时，原始闭括号仍属于地址', () => {
+    const raw = 'https://youtu.be/M7lc1UVf-VE?si=abc)portal=share&t=90';
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      const share = extractVideoShare(`分享 (${raw})`, mode);
+      expect(share?.originalUrl).toBe(raw);
+      expect(videoLinkContent(share!.originalUrl).startSeconds).toBe(90);
     }
   });
 

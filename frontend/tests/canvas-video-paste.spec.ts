@@ -89,6 +89,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
   const previewTail = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）预览&t=90';
   const escapedTail = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）%21&t=90';
   const escapedSpace = 'https://youtu.be/M7lc1UVf-VE?si=abc%20def&t=90';
+  const closedField = 'https://youtu.be/M7lc1UVf-VE?si=abc)portal=share&t=90';
   const annotatedFeature = youtube + '&feature=shared';
   const sources = 'https://youtu.be/M7lc1UVf-VE?sources=[https://example.com/clip];[https://example.org/alt]&t=75';
   const shareToken = 'https://youtu.be/M7lc1UVf-VE?t=75&si=QqipewDsWGYCPwku';
@@ -137,6 +138,8 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`分享（视频：${previewTail}）`, previewTail, 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`视频：${escapedTail}`, escapedTail, 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`分享 <${escapedSpace}>`, escapedSpace, 'YouTube', 'M7lc1UVf-VE', 90, null],
+    [`分享 <[${escapedSpace}]>`, escapedSpace, 'YouTube', 'M7lc1UVf-VE', 90, null],
+    [`分享 (${closedField})`, closedField, 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`分享（视频：${sources}）`, sources, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`视频：${shareToken}，打开 YouTube 观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`${shareToken}，打开YouTube观看`, shareToken, 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -248,18 +251,25 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     `分享（视频：${youtube}&feature=shared｜参考视频：${other}）`,
     `两条视频（${youtube}&feature=shared｜${biliShareToken}）`,
     `两条视频（${youtube}&feature=shared;${biliShareToken}）`,
+    `两条视频（链接：${youtube}&feature=shared;${biliShareToken}）`,
+    `两条视频（${youtube}&feature=shared｜https://example.com/clip&t=90）`,
+    `视频列表：<${youtube}&feature=shared;${biliShareToken}>`,
     `视频：${youtube}｜备用链接【${biliShareToken}】`,
     `分享（主视频：${youtube}&feature=shared(备用视频：${other})）`,
     `分享（视频：${youtube}&feature=shared[备用视频：${other}]）`,
+    `分享（${youtube}&feature=shared(备用视频链接：${other})）`,
     '视频：https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku【中文字幕 含片段】&t=90',
     `视频：${youtube}【中文字幕 含片段&cc=zh】&t=90`,
     '分享 <https://youtu.be/M7lc1UVf-VE?si=abc def&t=90>',
+    '分享 <[https://youtu.be/M7lc1UVf-VE?si=abc def&t=90]>',
     '视频：https://youtu.be/M7lc1UVf-VE(trailer).mp4',
     '视频：https://youtu.be/M7lc1UVf-VE(trailer) 点击查看',
     '分享（视频：https://youtu.be/M7lc1UVf-VE（预告）正片.mp4）查看',
     '分享（视频：https://youtu.be/M7lc1UVf-VE（预告）full+audio.mp4）查看',
     '视频：https://youtu.be/M7lc1UVf-VE（预告）/正片',
     '视频：https://youtu.be/M7lc1UVf-VE（预告）正片/2',
+    '视频：https://youtu.be/M7lc1UVf-VE（预告）/播放列表/2',
+    'https://youtu.be/M7lc1UVf-VE（字幕）/观看/预告',
     `视频：${biliShareToken};(${other})`,
     `视频：${biliShareToken}；备用链接=${other}`,
     `视频：${biliShareToken};${other}`,
