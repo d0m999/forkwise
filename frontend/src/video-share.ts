@@ -10,10 +10,13 @@ const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"
 const uriAddressOrigins = new RegExp(schemeAddress.source + '|=', 'giu');
 const bareLinks = new LinkifyIt({ fuzzyLink: true, fuzzyEmail: false }).tlds(tlds);
 const possibleLinkSeparators = /\.{3,}|[／｜,;]|=/gu;
-const labelledListItem = /[,;][\p{L}\p{N}_-]+[=:：]/gu;
-const trailingItemLabel = /(?:^|[^\p{L}\p{N}_-])([\p{L}\p{N}_-]+)[=:：]\s*$/u;
+const labelledListItem = /[,;][\p{L}\p{N}_-]+[=:：＝]/gu;
+const trailingItemLabel = /(?:^|[^\p{L}\p{N}_-])([\p{L}\p{N}_-]+)[=:：＝]\s*$/u;
+const numberedColumn = /^([\p{L}_-]+)(\d+)$/u;
+const videoColumns = new Set(['视频', '参考', 'video', 'reference']);
 const itemRoles = new Map<string, 'primary' | 'backup'>([
   ['主视频', 'primary'], ['main', 'primary'], ['备份', 'backup'], ['backup', 'backup'],
+  ['备用', 'backup'], ['备用视频', 'backup'],
 ]);
 const relativeAddressAfterLabel = /(?:(?<==)|(?<=:)(?<![a-z\d+.-]:))\/\//giu;
 const sameLineProse = /^[\t\p{Zs}]+\S/u;
@@ -64,15 +67,28 @@ function addressAtStart(text: string) {
   return match?.index === 0 && ['', '//', 'http:', 'https:'].includes(match.schema) ? match : null;
 }
 
-type ShareItem = { kind: 'numbered'; number: string } | { kind: 'primary' | 'backup' };
+type ShareItem = { kind: 'numbered'; column: string; number: string } | { kind: 'primary' | 'backup' };
 
 function shareItem(text: string): ShareItem | null {
-  const label = trailingItemLabel.exec(text)?.[1];
+  const label = trailingItemLabel.exec(text)?.[1]?.normalize('NFKC').toLowerCase();
   if (!label) return null;
-  const number = /[0-9０-９]+$/u.exec(label)?.[0];
-  if (number) return { kind: 'numbered', number: number.normalize('NFKC').replace(/^0+(?=\d)/u, '') };
-  const kind = itemRoles.get(label.toLowerCase());
+  const numbered = numberedColumn.exec(label);
+  if (numbered) return { kind: 'numbered', column: numbered[1]!, number: numbered[2]!.replace(/^0+(?=\d)/u, '') };
+  const kind = itemRoles.get(label);
   return kind ? { kind } : null;
+}
+
+function itemAddress(value: string) {
+  let text = value;
+  while (text) {
+    const open = text[0]!;
+    const closer = wrappers.get(open);
+    if (!closer) return addressAtStart(text);
+    const end = closingIndex(text, 1, open, closer);
+    if (end < 0) return null;
+    text = text.slice(1, end);
+  }
+  return null;
 }
 
 function embeddedAddressEnd(raw: string, start: number, match: Match, firstItem: ShareItem | null) {
@@ -87,7 +103,16 @@ function embeddedAddressEnd(raw: string, start: number, match: Match, firstItem:
         : nextItem.kind !== 'numbered' && nextItem.kind !== firstItem.kind;
       if (!paired) continue;
       const value = raw.slice(start + item.index + item[0].length);
-      if (addressAtStart(value)) return start + item.index;
+      const address = itemAddress(value);
+      if (!address) continue;
+      if (firstItem.kind === 'numbered' && nextItem.kind === 'numbered' &&
+          firstItem.column !== nextItem.column &&
+          !(videoColumns.has(firstItem.column) && videoColumns.has(nextItem.column))) {
+        const explicit = address.schema === '' ? 'https://' + address.raw
+          : address.schema === '//' ? 'https:' + address.raw : address.raw;
+        if (!supportedVideo(explicit)) continue;
+      }
+      return start + item.index;
     }
   }
   return start + match.lastIndex;
@@ -100,7 +125,7 @@ function* independentAddressPositions(text: string, sourcePrefix?: string) {
   const inNestedAddress = (index: number) =>
     nestedAddresses.some(range => index >= range.start && index < range.end);
   const isIndependent = (index: number) =>
-    !insideAddress || (index > 0 && !inNestedAddress(index) && !uriOwnsPosition(text, index));
+    !insideAddress || (index > 0 && !inNestedAddress(index) && !uriOwnership(text, index));
   for (const origin of text.matchAll(insideAddress ? uriAddressOrigins : schemeAddress)) {
     if (!insideAddress) {
       yield origin.index;
@@ -109,13 +134,18 @@ function* independentAddressPositions(text: string, sourcePrefix?: string) {
     const assigned = origin[0] === '=';
     const index = origin.index + (assigned ? 1 : 0);
     if (index === 0 || inNestedAddress(index)) continue;
-    if (!uriOwnsPosition(text, index)) {
+    const ownership = uriOwnership(text, index);
+    if (!ownership) {
       if (!assigned) yield index;
       continue;
     }
     if (assigned || http.test(origin[0])) {
       const link = addressAtStart(text.slice(index));
-      if (link) nestedAddresses.push({ start: index, end: embeddedAddressEnd(text, index, link, firstItem) });
+      if (link) {
+        const end = ownership.end === null ? embeddedAddressEnd(text, index, link, firstItem)
+          : Math.min(ownership.end, index + link.lastIndex);
+        nestedAddresses.push({ start: index, end });
+      }
     }
   }
 
@@ -131,8 +161,9 @@ function* independentAddressPositions(text: string, sourcePrefix?: string) {
     if (insideAddress && /^[,;]$/u.test(separator[0])) {
       const next = text.slice(after);
       const link = addressAtStart(next);
+      const authorityAndPath = link?.raw.split(/[?#]/u, 1)[0] ?? '';
       needsCompleteField = !field.test(next) &&
-        (!link || (link.schema === '' && !/^www\./iu.test(link.raw) && !link.raw.includes('/')));
+        (!link || (link.schema === '' && !/^www\./iu.test(authorityAndPath) && !authorityAndPath.includes('/')));
     }
     if (needsCompleteField && !endsWithKnownVideoField(text.slice(0, index))) continue;
     for (const candidate of bareLinkPositions(text.slice(start, index), start)) {
@@ -145,34 +176,34 @@ function* independentAddressPositions(text: string, sourcePrefix?: string) {
   }
 }
 
-function uriOwnsPosition(raw: string, index: number) {
+function uriOwnership(raw: string, index: number): { end: number | null } | null {
   const query = raw.indexOf('?');
   const fragment = raw.indexOf('#');
   const inFragment = fragment >= 0 && fragment < index;
   const component = inFragment ? fragment : query;
-  if (component < 0 || component >= index) return false;
+  if (component < 0 || component >= index) return null;
 
   const before = raw.slice(component + 1, index);
-  if (inFragment && fragmentPath.test(before)) return true;
+  if (inFragment && fragmentPath.test(before)) return { end: null };
   // An assigned value can contain an address or a group. The group establishes
   // the range of any prose punctuation inside the value.
   const fields = Array.from(before.matchAll(/(?:^|&)([\p{L}\p{N}_.%~\[\]:-]+=)/gu));
   for (const assignment of fields.reverse()) {
     const valueStart = component + 1 + assignment.index + assignment[0].length;
     const valuePrefix = raw.slice(valueStart, index);
-    if (!valuePrefix) return true;
+    if (!valuePrefix) return { end: null };
     if (/[:：=]$/u.test(valuePrefix) && fieldLabel.test(valuePrefix)) {
-      return !endsWithKnownVideoField(raw.slice(0, index - 1));
+      return endsWithKnownVideoField(raw.slice(0, index - 1)) ? null : { end: null };
     }
-    const open = valuePrefix.search(/[([（【［「『]/u);
+    const open = valuePrefix.split('').findIndex(character => wrappers.has(character));
     if (open < 0 || !fieldLabel.test(valuePrefix.slice(0, open))) continue;
     const opener = raw[valueStart + open]!;
     const end = closingIndex(raw, valueStart + open + 1, opener, wrappers.get(opener)!);
     if (end > index) {
-      return !endsWithKnownVideoField(raw.slice(0, valueStart + open).replace(/[:：=]$/u, ''));
+      return endsWithKnownVideoField(raw.slice(0, valueStart + open).replace(/[:：=]$/u, '')) ? null : { end };
     }
   }
-  return false;
+  return null;
 }
 
 function attachedEnd(text: string, start: number, end: number, hasContext: boolean, explicitLiteral: boolean) {
@@ -227,7 +258,7 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
     const hasProseTail = !mark[0].startsWith('?') &&
       (hasSameLineProse || (attached.length > 0 && /[^\x00-\x7f]/u.test(mark[0] + attached[0])));
     if (prompted ||
-        (hasContext && hasProseTail && !uriOwnsPosition(token.slice(0, MAX_VIDEO_URL_LENGTH), mark.index))) ambiguousTail = true;
+        (hasContext && hasProseTail && !uriOwnership(token.slice(0, MAX_VIDEO_URL_LENGTH), mark.index))) ambiguousTail = true;
   }
 
   for (const match of token.matchAll(noteOpeners)) {
