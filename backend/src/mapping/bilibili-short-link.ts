@@ -9,7 +9,7 @@ import type { ShortLinkResult } from './video-contracts.js';
 const maxBytes = 1024 * 1024;
 const maxRedirects = 5;
 const destinations = new Set(['b23.tv', 'bilibili.com', 'www.bilibili.com', 'm.bilibili.com',
-  'space.bilibili.com', 'live.bilibili.com']);
+  'space.bilibili.com', 'live.bilibili.com', 't.bilibili.com']);
 const excluded = new BlockList();
 for (const [ip, bits] of [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
@@ -120,13 +120,27 @@ export async function resolveBilibiliShortLink(originalUrl: string, signal: Abor
             startSeconds: original.content.startSeconds ?? landing.startSeconds };
         }
         if (mediaType !== 'text/html') return { reason: 'unknown' };
-        if ((url.hostname === 'space.bilibili.com' || url.hostname === 'live.bilibili.com') && /^\/\d+\/?$/u.test(url.pathname) ||
-            url.hostname === 'www.bilibili.com' && (url.pathname === '/' || /^\/read\/cv\d+\/?$/u.test(url.pathname)))
-          return { reason: 'non-video' };
-        if (!['www.bilibili.com', 'm.bilibili.com', 'bilibili.com'].includes(url.hostname)) return { reason: 'unknown' };
+        const { document } = parseHTML(await readPage(response));
+        const scripts = [...document.querySelectorAll('script[src]')].map(script => URL.parse(script.getAttribute('src') ?? '', url))
+          .filter(script => script?.hostname === 's1.hdslb.com').map(script => script!.pathname);
+        // Normal video pages also load risk-captcha-sdk/CaptchaLoader.js.
+        if (scripts.some(path => path.includes('/risk-captcha/')))
+          return { reason: 'restricted' };
+        const web = ['www.bilibili.com', 'm.bilibili.com', 'bilibili.com'].includes(url.hostname);
+        const canonicalHref = document.querySelector('link[rel="canonical"]')?.getAttribute('href');
+        const home = web && url.pathname === '/' && (canonicalHref === 'https://www.bilibili.com/' || canonicalHref === 'https://m.bilibili.com/') &&
+          scripts.some(path => path.includes('/laputa-home/') || path.includes('/mobile-home/'));
+        const space = (url.hostname === 'space.bilibili.com' && /^\/\d+(?:\/(?:dynamic|video))?\/?$/u.test(url.pathname) ||
+          url.hostname === 'm.bilibili.com' && /^\/space\/\d+\/?$/u.test(url.pathname)) && scripts.some(path => path.includes('/fresh-space/'));
+        const dynamic = (url.hostname === 't.bilibili.com' && /^\/\d+\/?$/u.test(url.pathname) ||
+          web && /^\/(?:opus|dynamic)\/\d+\/?$/u.test(url.pathname)) && scripts.some(path => path.includes('/dyn-detail/') || path.includes('/opus/'));
+        const live = url.hostname === 'live.bilibili.com' && /^\/\d+\/?$/u.test(url.pathname) &&
+          document.querySelector('meta[name="application-name"]')?.getAttribute('content') === '哔哩哔哩直播' &&
+          scripts.some(path => path.includes('/bilibili-live-player/room-player.'));
+        if (home || space || dynamic || live) return { reason: 'non-video' };
+        if (!web) return { reason: 'unknown' };
         const page = readDirectVideoLink(url.href, url);
         if (!page?.content.contentId) return { reason: 'unknown' };
-        const { document } = parseHTML(await readPage(response));
         if (!document.querySelector('meta[property="og:type"][content^="video."]')) return { reason: 'unknown' };
         const canonical = readDirectVideoLink(document.querySelector('meta[property="og:url"]')?.getAttribute('content') ?? '');
         if (canonical?.content.site !== '哔哩哔哩' || !canonical.content.contentId) return { reason: 'unknown' };

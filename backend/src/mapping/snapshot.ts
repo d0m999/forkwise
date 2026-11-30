@@ -21,7 +21,7 @@ import { readTexts } from './text.js';
 import { assetHash, readAsset, saveAsset } from './media.js';
 import { readTags, saveTag } from './tags.js';
 import type { Tag } from './contracts.js';
-import { retainCardVersions, verificationBindingVersion, verificationContentHash } from './versions.js';
+import { insertCard, verificationBindingVersion, verificationContentHash } from './versions.js';
 import type { VerificationBinding } from './verification-contracts.js';
 import { nextCreatedOrder } from './created-order.js';
 import { bodyText } from './body-text.js';
@@ -121,11 +121,6 @@ function orders(count: number, db: Database.Database, projectId: string) {
   return Array.from({ length: count }, (_, index) => first + index);
 }
 
-function insertCard(db: Database.Database, projectId: string, card: Card) {
-  db.prepare('INSERT INTO mapping_card_ids VALUES(?,?)').run(card.id, projectId);
-  db.prepare('INSERT INTO mapping_cards VALUES(?,?,?)').run(card.id, projectId, JSON.stringify(card));
-  retainCardVersions(db, projectId, card);
-}
 function insertText(db: Database.Database, projectId: string, value: CanvasText) {
   db.prepare('INSERT INTO mapping_text_ids VALUES(?,?)').run(value.id, projectId);
   db.prepare('INSERT INTO mapping_texts VALUES(?,?,?)').run(value.id, projectId, JSON.stringify(value));

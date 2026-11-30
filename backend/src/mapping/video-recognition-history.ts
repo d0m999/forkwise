@@ -1,0 +1,86 @@
+import type Database from 'better-sqlite3';
+import { isDeepStrictEqual } from 'node:util';
+import { isRecord, verifyProjectRecords, verifyVideoRecord, type PackageFailure } from './package-verify.js';
+import { ShortLinkReason, VideoResolveCommand, VideoRetryCommand, type CanvasVideo } from './video-contracts.js';
+import type { Card, Change, Receipt } from './contracts.js';
+
+type RecognitionResult = { video: CanvasVideo } | { card: Card };
+type RecognitionAction = { videoChange?: Change['videoChange']; videoChanges?: Change['videoChanges'] };
+
+export function actionVideos(action: RecognitionAction) {
+  return [...(action.videoChange ? [action.videoChange] : []), ...(action.videoChanges ?? [])];
+}
+
+// The history stack points to the exact derived command. Audit rows and immutable
+// versions must agree before a restore can depend on either the card or the video.
+export function recognitionResult(db: Database.Database, projectId: string, original: CanvasVideo, commandId: string): RecognitionResult | undefined {
+  const row = db.prepare('SELECT request,receipt FROM mapping_receipts WHERE project_id=? AND command_id=?')
+    .get(projectId, commandId) as { request: string; receipt: string } | undefined;
+  if (!row) return;
+  const raw = JSON.parse(row.request);
+  const parsed = (raw?.type === 'video.retry' ? VideoRetryCommand : VideoResolveCommand).safeParse(raw);
+  if (!parsed.success) return;
+  const command = parsed.data, receipt: Receipt = JSON.parse(row.receipt);
+  if (command.commandId !== commandId || receipt.commandId !== commandId || command.projectId !== projectId ||
+      receipt.projectId !== projectId || command.payload.id !== original.id || !Number.isSafeInteger(receipt.revision)) return;
+  const stored = db.prepare('SELECT receipt FROM mapping_changes WHERE project_id=? AND revision=?')
+    .get(projectId, receipt.revision) as { receipt: string } | undefined;
+  if (!stored) return;
+  const change: Change = JSON.parse(stored.receipt);
+  if (change.commandId !== commandId || change.projectId !== projectId || change.revision !== receipt.revision ||
+      !isDeepStrictEqual(change.changedIds, receipt.changedIds)) return;
+  const before = change.videoChange?.before, after = change.videoChange?.after;
+  if (!before) return;
+  const version = db.prepare('SELECT value FROM mapping_versions WHERE project_id=? AND domain=? AND id=? AND version_id=?');
+  const readVersion = (domain: string, id: string, versionId: string) => {
+    const row = version.get(projectId, domain, id, versionId) as { value: string } | undefined;
+    return row && JSON.parse(row.value);
+  };
+  const failures: PackageFailure[] = [];
+  verifyVideoRecord(before, 'before', failures, { readVersion });
+  if (failures.length || before.id !== original.id || before.item.id !== original.item.id || before.versionId !== command.expected ||
+      before.content.originalUrl !== original.content.originalUrl || !before.content.shortLink ||
+      command.type === 'video.resolve' && before.content.shortLink.state !== 'pending') return;
+  if (after) {
+    verifyVideoRecord(after, 'after', failures, { readVersion });
+    if (failures.length || change.after !== null || after.id !== before.id || !isDeepStrictEqual(after.item, before.item) ||
+        after.content.originalUrl !== before.content.originalUrl || after.content.shortLink?.intent !== before.content.shortLink.intent ||
+        (command.type === 'video.retry' ? after.content.shortLink.state !== 'pending' : after.content.shortLink.state === 'pending') ||
+        !isDeepStrictEqual(receipt.videoVersions, { video: after.versionId, pose: after.item.versionId })) return;
+    return { video: after };
+  }
+  const card = change.after;
+  if (command.type !== 'video.resolve' || before.content.shortLink.intent !== 'paste' || !card || !('body' in card)) return;
+  verifyProjectRecords({ cards: [card] }, failures);
+  if (failures.length || card.item.id !== original.item.id || card.item.createdOrder !== before.item.createdOrder || !isDeepStrictEqual(card.item.pose, before.item.pose) ||
+      !ShortLinkReason.safeParse(receipt.shortLinkReason).success || change.shortLinkReason !== receipt.shortLinkReason ||
+      !isDeepStrictEqual(receipt.versions, { thought: card.versionId, body: card.body.versionId, pose: card.item.versionId }) ||
+      !isDeepStrictEqual(readVersion('body', card.body.id, card.body.versionId), card.body) ||
+      !isDeepStrictEqual(readVersion('pose', card.item.id, card.item.versionId), card.item) ||
+      !db.prepare('SELECT 1 FROM mapping_card_ids WHERE project_id=? AND id=?').get(projectId, card.id)) return;
+  return { card };
+}
+
+export function recognitionHistoryFailure(db: Database.Database, projectId: string, action: Record<string, unknown>, path: string) {
+  const pairs = [...(action.videoChange ? [action.videoChange] : []), ...(Array.isArray(action.videoChanges) ? action.videoChanges : [])];
+  const references = action.videoResults ?? {};
+  if (!isRecord(references)) return path;
+  const remaining = new Set(Object.keys(references));
+  // A missing or replaced pointer must not silently restore the pre-recognition video.
+  for (const pair of pairs) {
+    const basis = isRecord(pair) && (pair.after ?? pair.before);
+    if (!isRecord(basis) || !isRecord(basis.content) || !basis.content.shortLink) continue;
+    if (!isRecord(basis.item) || typeof basis.id !== 'string' || typeof action.id !== 'string') return path;
+    const latest = db.prepare(`SELECT r.command_id FROM mapping_receipts origin JOIN mapping_receipts r ON r.project_id=origin.project_id
+      WHERE origin.project_id=? AND origin.command_id=? AND json_extract(r.request,'$.payload.id')=?
+        AND json_extract(r.request,'$.type') IN ('video.resolve','video.retry')
+        AND json_extract(r.receipt,'$.revision') > json_extract(origin.receipt,'$.revision')
+        AND (json_type(r.receipt,'$.videoVersions')='object' OR json_type(r.receipt,'$.versions')='object')
+      ORDER BY json_extract(r.receipt,'$.revision') DESC LIMIT 1`).pluck().get(projectId, action.id, basis.id);
+    const commandId = Object.hasOwn(references, basis.id) ? references[basis.id] : undefined;
+    if (commandId !== latest || commandId !== undefined && (typeof commandId !== 'string' ||
+        !recognitionResult(db, projectId, basis as unknown as CanvasVideo, commandId))) return path;
+    remaining.delete(basis.id);
+  }
+  return remaining.size ? path : null;
+}

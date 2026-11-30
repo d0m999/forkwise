@@ -1,3 +1,4 @@
+import { recognitionHistoryFailure } from './video-recognition-history.js';
 import type Database from 'better-sqlite3';
 import { isDeepStrictEqual } from 'node:util';
 import { isRecord, verifyProjectRecords, verifyVideoRecord, type PackageFailure } from './package-verify.js';
@@ -18,6 +19,8 @@ const batchLabels = new Set(['video.resize', 'canvas.move', 'canvas.move-selecti
 
 export function videoHistoryFailure(db: Database.Database, projectId: string, action: unknown, path: string): string | null {
   if (!isRecord(action)) return null;
+  const recognition = recognitionHistoryFailure(db, projectId, action, path + '.videoResults');
+  if (recognition) return recognition;
   const marked = action.label === 'video.resize' || Object.hasOwn(action, 'videoChanges');
   if (typeof action.label !== 'string') return marked ? path : null;
   if (!marked && !batchLabels.has(action.label)) return null;

@@ -14,14 +14,14 @@ export const VideoSnapshotPose = z.looseObject(VideoPoseFields);
 
 const LinkIntent = z.enum(['paste', 'explicit']);
 export const ShortLinkReason = z.enum(['non-video', 'unavailable', 'restricted', 'timeout', 'unknown', 'destination', 'limit']);
+export type ShortLinkReason = z.infer<typeof ShortLinkReason>;
 const ShortLink = z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('pending'), intent: LinkIntent }),
   z.strictObject({ state: z.literal('confirmed'), intent: LinkIntent }),
-  z.strictObject({ state: z.literal('link'), intent: z.literal('paste'), reason: ShortLinkReason }),
   z.strictObject({ state: z.literal('original-page'), intent: z.literal('explicit'), reason: ShortLinkReason }),
 ]);
 export type ShortLinkResult = { contentId: string; part: number | null; startSeconds: number | null }
-  | { reason: z.infer<typeof ShortLinkReason> };
+  | { reason: ShortLinkReason };
 
 const VideoContentFields = {
   originalUrl: VideoUrl,
@@ -67,6 +67,7 @@ export type VideoRecognition = z.infer<typeof VideoResolveCommand> | z.infer<typ
 const VideoHistoryEnvelope = z.strictObject({
   session: z.string(),
   lastRevision: z.int().positive(),
+  videoResults: z.record(Id, Id).optional(),
   id: Id,
   target: z.strictObject({ id: z.string().min(1), title: z.string() }),
   actor: z.strictObject({ id: z.string().min(1), type: z.enum(['human', 'agent', 'system']) }),

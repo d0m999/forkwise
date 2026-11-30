@@ -1,3 +1,8 @@
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
+import { openMapping } from '../src/mapping/storage.js';
+import { writeWorkspaceSnapshot, checkWorkspaceRestore } from '../src/mapping/workspace-backup-snapshot.js';
 import { gzipSync } from 'node:zlib';
 import { setTimeout as pause } from 'node:timers/promises';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -10,7 +15,7 @@ vi.mock('node:dns', async importOriginal => ({ ...await importOriginal<typeof im
 const source = 'https://b23.tv/mE1QfjS';
 const id = 'BV1WYJ46PE4S';
 const landing = 'https://www.bilibili.com/video/' + id + '/?p=2#t=75';
-const page = '<meta property="og:type" content="video.other"><meta property="og:url" content="https://www.bilibili.com/video/' + id + '/">';
+const page = '<script src="//s1.hdslb.com/bfs/seed/jinkela/risk-captcha-sdk/CaptchaLoader.js"></script><meta property="og:type" content="video.other"><meta property="og:url" content="https://www.bilibili.com/video/' + id + '/">';
 const detail = JSON.stringify({ code: 0, data: { bvid: id, state: 0, pages: [{ page: 1 }, { page: 2 }] } });
 function response(status: number, body: string | Buffer = '', headers: Record<string, string> = {}): SiteResponse {
   return { status, headers: new Headers(headers), body: (async function* () { yield Buffer.from(body); })(), close() {} };
@@ -30,7 +35,7 @@ it.each([
   ['正常', [redirect(landing), html(), json()], { contentId: id, part: 2, startSeconds: 75 }],
   ['站点返回长 AV', [redirect('https://www.bilibili.com/video/av7189199917703859514'), html(),
     json('{"code":0,"data":{"aid":7189199917703859514,"bvid":"BV1WYJ46PE4S","state":0,"pages":[{}]}}')], { contentId: 'av7189199917703859514', part: null, startSeconds: null }],
-  ['主页', [redirect('https://space.bilibili.com/1024'), html()], { reason: 'non-video' }],
+  ['个人空间', [redirect('https://space.bilibili.com/1024'), html('<script src="//s1.hdslb.com/bfs/static/shanks/fresh-space/assets/index.js"></script>')], { reason: 'non-video' }],
   ['限制', [response(412)], { reason: 'restricted' }],
   ['失效短链', [json('{"code":-404,"message":"啥都木有"}')], { reason: 'unavailable' }],
   ['身份不符', [redirect(landing), html(), json(detail.replace(id, 'BV1xx411c7mD'))], { reason: 'unknown' }],
@@ -55,6 +60,22 @@ it.each([
   expect(result).toEqual(expected);
   expect(seen).toHaveLength(input.length);
   expect(seen.every(value => !value.startsWith('https://example.org'))).toBe(true);
+});
+
+const script = (module: string) => '<script src="//s1.hdslb.com/' + module + '"></script>';
+it.each([
+  ['https://www.bilibili.com/', '<link rel="canonical" href="https://www.bilibili.com/">' + script('laputa-home/index.js')],
+  ['https://m.bilibili.com/', '<link rel="canonical" href="https://m.bilibili.com/">' + script('mobile-home/index.js')],
+  ['https://space.bilibili.com/1024/dynamic', script('fresh-space/index.js')],
+  ['https://m.bilibili.com/space/1024', script('fresh-space/index.js')],
+  ['https://t.bilibili.com/1024', script('dyn-detail/index.js')],
+  ['https://live.bilibili.com/1024', '<meta name="application-name" content="哔哩哔哩直播">' + script('bilibili-live-player/room-player.js')],
+])('同一落点 %s 须用实际页面区分非视频、限制与未知', async (url, content) => {
+  for (const [markup, reason] of [[content, 'non-video'], [script('risk-captcha/index.js'), 'restricted'],
+    ['<title>登录</title>', 'unknown'], ['<title>个人空间</title>', 'unknown']]) {
+    expect(await resolveBilibiliShortLink(source, new AbortController().signal, async hop =>
+      hop.hostname === 'b23.tv' ? redirect(url) : html(markup))).toEqual({ reason });
+  }
 });
 
 it('压缩内容也受解压后大小限制', async () => {
@@ -142,7 +163,7 @@ it('已识别内容随创建撤销重做恢复，历史、快照和项目包沿�
   expect(verifyPackage(mapping.fullPackage(projectId, human, '2026-12-01T00:00:00Z'))).toEqual([]);
 });
 
-it.each(['pending', 'link'] as const)('复制 %s 的短链保留输入与意图，两个对象独立识别', async initial => {
+it('复制待识别短链保留输入与意图，副本回退后撤销重做仍是独立链接卡片', async () => {
   const visits: string[] = [];
   const { mapping, human } = compactFixture({ bilibiliTransport: async url => { visits.push(url.href); return response(404); } });
   const projectId = 'p', signal = new AbortController().signal;
@@ -152,7 +173,6 @@ it.each(['pending', 'link'] as const)('复制 %s 的短链保留输入与意图�
   } }, human);
   const recognize = (id: string, expected: string) => mapping.resolveShortLink({ type: 'video.resolve',
     commandId: crypto.randomUUID(), projectId, expected, payload: { id } }, human, signal);
-  if (initial === 'link') await recognize('v', read().videos![0]!.versionId);
   const original = read().videos![0]!;
   mapping.execute({ type: 'canvas.duplicate', commandId: 'copy', projectId,
     expected: { cards: {}, texts: {}, shapes: {}, images: {}, strokes: {}, connectors: {}, anchors: {},
@@ -164,6 +184,170 @@ it.each(['pending', 'link'] as const)('复制 %s 的短链保留输入与意图�
   expect(copy.versionId).not.toBe(original.versionId);
   await recognize('copy', copy.versionId);
   expect(read().videos![0]).toEqual(original);
-  expect(read().videos![1]!.content.shortLink?.state).toBe('link');
+  expect(read().videos).toEqual([original]);
+  const card = read().cards[0]!;
+  expect(card.item.id).toBe(copy.item.id);
+  expect(card.body.blocks[0]).toMatchObject({ text: source, marks: [{ type: 'link', value: source }] });
+  for (const type of ['history.undo', 'history.redo']) {
+    mapping.execute({ type, commandId: type, projectId, expected: read().project.revision, payload: {} }, human);
+    expect(read().videos).toEqual([original]);
+    expect(read().cards).toHaveLength(type === 'history.undo' ? 0 : 1);
+  }
+  expect(read().cards[0]).toMatchObject({ id: card.id, body: { blocks: card.body.blocks } });
   expect(visits).toEqual([source]);
+});
+
+it('移动中的视频回退为链接卡片，混合移动、连线、复制、保存导入和创建历史维持同一摆放', async () => {
+  const visits: string[] = [];
+  const { mapping, human, create } = compactFixture({ bilibiliTransport: async url => { visits.push(url.href); return response(404); } });
+  const projectId = 'p';
+  const read = () => mapping.read({ type: 'project', projectId }, human);
+  const run = (type: string, expected: unknown, payload: unknown) => mapping.execute({
+    type, expected, payload, projectId, commandId: crypto.randomUUID(),
+  }, human);
+  const travel = (direction: string) => run('history.' + direction, read().project.revision, {});
+  create('neighbor');
+  const neighbor = read().cards[0]!, pose = { x: 11, y: 22, width: 300, height: 170 };
+  run('video.create', null, { id: 'video', url: source, intent: 'paste', pose });
+  const video = read().videos![0]!;
+  run('canvas.move', { [video.item.id]: video.item.versionId, [neighbor.item.id]: neighbor.item.versionId }, { targets: [
+    { kind: 'video', id: video.id, itemId: video.item.id, x: 115, y: 135 },
+    { kind: 'card', id: neighbor.id, itemId: neighbor.item.id, x: 5, y: 15 },
+  ] });
+  const moved = read().videos![0]!, end = { kind: 'bound', itemId: video.item.id, side: 'right' };
+  run('connector.create', null, { id: 'line', path: 'straight', start: { kind: 'bound', itemId: neighbor.item.id, side: 'left' }, end });
+  const resolved = await mapping.resolveShortLink({ type: 'video.resolve', commandId: 'resolve', projectId,
+    expected: video.versionId, payload: { id: video.id } }, human, new AbortController().signal);
+  const card = read().cards.find(c => c.item.id === video.item.id)!;
+  expect(card.item).toMatchObject({ pose: moved.item.pose, createdOrder: moved.item.createdOrder });
+  expect(read().connectors![0]!.end).toEqual(end);
+  expect(resolved).toMatchObject({ deletedIds: [video.id], changedIds: [video.id, card.id, card.body.id, video.item.id] });
+  expect(read().videos).toEqual([]);
+  const versions = { thought: card.versionId, body: card.body.versionId, pose: card.item.versionId, appearance: null, cardTags: null };
+  run('canvas.duplicate', { cards: { [card.id]: versions }, texts: {}, shapes: {}, images: {}, strokes: {}, connectors: {}, anchors: {} },
+    { objects: [{ kind: 'card', id: card.id, copyId: 'link-copy' }], connectors: [] });
+  expect(read().cards.find(c => c.id === 'link-copy')!.body.blocks[0]).toMatchObject({ text: source, marks: card.body.blocks[0]!.marks });
+  travel('undo');
+  const bytes = mapping.fullPackage(projectId, human, '2026-12-01T00:00:00Z');
+  expect(verifyPackage(bytes)).toEqual([]);
+  mapping.execute({ type: 'project.import', commandId: 'import', projectId: 'other', expected: null,
+    payload: { name: '链接副本', base64: bytes.toString('base64') } }, human);
+  const imported = mapping.read({ type: 'project', projectId: 'other' }, human);
+  expect(imported.videos).toEqual([]);
+  expect(imported.cards.some(c => c.body.blocks[0]?.text === source)).toBe(true);
+  travel('undo'); // 连线
+  travel('undo'); // 混合移动
+  const current = () => read().cards.find(c => c.id === card.id);
+  expect(current()?.item.pose).toEqual(pose);
+  expect(read().cards.find(c => c.id === neighbor.id)?.item.pose).toEqual(neighbor.item.pose);
+  const removed = travel('undo'); // 创建
+  expect(removed.deletedIds?.sort()).toEqual([card.id, card.item.id, card.body.id].sort());
+  expect(current()).toBeUndefined();
+  travel('redo');
+  expect(current()).toMatchObject({ id: card.id, item: { id: video.item.id, pose }, body: { blocks: card.body.blocks } });
+  travel('redo');
+  expect(current()?.item.pose).toEqual(moved.item.pose);
+  travel('redo');
+  expect(read().connectors![0]!.end).toEqual(end);
+  const restored = current()!;
+  run('canvas.delete-selection', { groups: {}, containment: { [restored.item.id]: null },
+    connectors: { line: read().connectors![0]!.versionId },
+    items: { [restored.item.id]: { kind: 'card', thought: restored.versionId, body: restored.body.versionId,
+      pose: restored.item.versionId, appearance: null, cardTags: null } } },
+    { groupIds: [], directItemIds: [restored.item.id] });
+  expect(current()).toBeUndefined();
+  travel('undo');
+  expect(current()?.body.blocks).toEqual(card.body.blocks);
+  expect(read().connectors![0]!.end).toEqual(end);
+  expect(visits).toEqual([source]);
+});
+
+it('识别先核对命令回执，同一输入重放与同 ID 冲突均不会访问站点', async () => {
+  const visit = vi.fn(async () => response(404));
+  const { mapping, human } = compactFixture({ bilibiliTransport: visit });
+  const projectId = 'p', signal = new AbortController().signal;
+  const read = () => mapping.read({ type: 'project', projectId }, human);
+  for (const id of ['v', 'other']) mapping.execute({ type: 'video.create', commandId: id, projectId, expected: null,
+    payload: { id, url: source, pose: { x: 1, y: 2, width: 300, height: 170 } } }, human);
+  const [v, other] = read().videos!;
+  const command = { type: 'video.resolve', commandId: 'result', projectId, expected: v!.versionId, payload: { id: v!.id } };
+  const result = await mapping.resolveShortLink(command, human, signal);
+  expect(await mapping.resolveShortLink(command, human, signal)).toEqual(result);
+  for (const expected of [v!.versionId, other!.versionId])
+    await expect(mapping.resolveShortLink({ ...command, expected, payload: { id: other!.id } }, human, signal))
+      .rejects.toMatchObject({ code: 'IDEMPOTENCY_MISMATCH' });
+  expect(visit).toHaveBeenCalledTimes(1);
+});
+
+it('识别结果在两次同组标题输入之间送达，撤销保留编辑前标题', async () => {
+  const { mapping, human, create } = compactFixture({ bilibiliTransport: async () => response(404) });
+  const projectId = 'p';
+  const read = () => mapping.read({ type: 'project', projectId }, human);
+  create('card');
+  mapping.execute({ type: 'video.create', commandId: 'v', projectId, expected: null,
+    payload: { id: 'v', url: source, pose: { x: 1, y: 2, width: 300, height: 170 } } }, human);
+  const title = (value: string) => mapping.execute({ type: 'thought.title', commandId: value, projectId,
+    editGroup: 'session-title', expected: read().cards[0]!.versionId, payload: { id: 'card', title: value } }, human);
+  title('需');
+  await mapping.resolveShortLink({ type: 'video.resolve', commandId: 'received', projectId,
+    expected: read().videos![0]!.versionId, payload: { id: 'v' } }, human, new AbortController().signal);
+  title('需求观察');
+  mapping.execute({ type: 'history.undo', commandId: 'undo', projectId, expected: read().project.revision, payload: {} }, human);
+  expect(read().cards[0]!.title).toBe('标题 card');
+  expect(read().videos![0]!.content.shortLink?.state).toBe('original-page');
+});
+
+it.each(['confirmed', 'card'] as const)('撤销创建后的备份重做 %s 不出网，拒绝缺少识别回执、引用或输出版本', async terminal => {
+  const visits: string[] = [];
+  const bilibiliTransport: BilibiliTransport = async url => {
+    visits.push(url.href);
+    if (terminal === 'card') return response(404);
+    return url.hostname === 'b23.tv' ? redirect(landing) : url.hostname === 'api.bilibili.com' ? json() : html();
+  };
+  const { mapping, human, directory } = compactFixture({ bilibiliTransport });
+  const projectId = 'p', read = () => mapping.read({ type: 'project', projectId }, human);
+  mapping.execute({ type: 'video.create', commandId: 'create', projectId, expected: null, payload: {
+    id: 'v', url: source, intent: 'paste', pose: { x: 12, y: 13, width: 300, height: 180 },
+  } }, human);
+  await mapping.resolveShortLink({ type: 'video.resolve', commandId: 'result', projectId,
+    expected: read().videos![0]!.versionId, payload: { id: 'v' } }, human, new AbortController().signal);
+  const settled = read();
+  const version = terminal === 'card' ? settled.cards[0]!.body.versionId : settled.videos![0]!.versionId;
+  mapping.execute({ type: 'history.undo', commandId: 'undo', projectId, expected: settled.project.revision, payload: {} }, human);
+  const restore = join(directory, 'restored');
+  mkdirSync(restore, { mode: 0o700 });
+  const path = join(restore, 'workspace.sqlite');
+  const db = new Database(join(directory, 'workspace.sqlite'), { readonly: true, fileMustExist: true });
+  try {
+    await writeWorkspaceSnapshot(db, path);
+    expect(() => checkWorkspaceRestore(db, path)).not.toThrow();
+    for (const damage of ['receipt', 'reference', 'version']) {
+      const damaged = join(directory, damage + '.sqlite');
+      await writeWorkspaceSnapshot(db, damaged);
+      const snapshot = new Database(damaged, { fileMustExist: true });
+      try {
+        if (damage === 'receipt') snapshot.prepare("DELETE FROM mapping_receipts WHERE command_id='result'").run();
+        else if (damage === 'reference') snapshot.prepare("UPDATE mapping_history SET value=json_remove(value,'$.redo[0].videoResults') WHERE project_id='p'").run();
+        else {
+          const trigger = String(snapshot.prepare("SELECT sql FROM sqlite_schema WHERE name='mapping_versions_no_delete'").pluck().get());
+          snapshot.exec('DROP TRIGGER mapping_versions_no_delete');
+          snapshot.prepare('DELETE FROM mapping_versions WHERE version_id=?').run(version);
+          snapshot.exec(trigger);
+        }
+      } finally { snapshot.close(); }
+      expect(() => checkWorkspaceRestore(db, damaged)).toThrow(expect.objectContaining({ code: 'BACKUP_DATABASE_INTEGRITY' }));
+    }
+    const restored = openMapping(restore, { bilibiliTransport });
+    try {
+      const actor = restored.access.authenticate(restored.access.issue('human', ['*']));
+      const read = () => restored.read({ type: 'project', projectId }, actor);
+      const count = visits.length;
+      restored.execute({ type: 'history.redo', commandId: 'redo', projectId, expected: read().project.revision, payload: {} }, actor);
+      if (terminal === 'card') {
+        expect(read().videos).toEqual([]);
+        expect(read().cards[0]).toMatchObject({ id: settled.cards[0]!.id, body: { blocks: settled.cards[0]!.body.blocks } });
+      } else expect(read().videos![0]!.content).toEqual(settled.videos![0]!.content);
+      expect(visits).toHaveLength(count);
+    } finally { restored.close(); }
+  } finally { db.close(); }
 });

@@ -52,7 +52,7 @@ import type {
   BodySlice,
   DetailChunk,
 } from './compact-contracts.js';
-import { readHistory, recordAction, travelHistory, interruptGroup } from './history.js';
+import { completeVideoHistory, readHistory, recordAction, travelHistory, interruptGroup } from './history.js';
 import { retainCardVersions } from './versions.js';
 import { writeGeometry } from './geometry.js';
 import { canonical } from '../domain/canonical.js';
@@ -384,11 +384,13 @@ export class Mapping {
     this.access.human(actor);
     this.access.project(actor, command.projectId);
     this.access.mappingWrite(actor, command.projectId, capabilities);
+    const saved = this.committedReceipt(command, actor, canonical(command));
+    if (saved) return saved;
     const video = findVideo(this.db, command.projectId, command.payload.id);
     if (!video || video.versionId !== command.expected || video.content.shortLink?.state !== 'pending') return;
     const result = await resolveBilibiliShortLink(video.content.originalUrl, signal, this.options.bilibiliTransport);
     signal.throwIfAborted();
-    this.execute(command, actor, undefined, result);
+    return this.execute(command, actor, undefined, result);
   }
 
   execute(input: unknown, actor: Principal, candidate?: {text:string; origin:ChatCandidateOrigin}, recognition?: ShortLinkResult): Receipt {
@@ -541,6 +543,7 @@ export class Mapping {
         let assetChanges: Change['assetChanges'];
         let textChange: Change['textChange'];
         let shapeChange: Change['shapeChange'];
+        let shortLinkReason: Receipt['shortLinkReason'];
         let videoChange: Change['videoChange'];
         let videoChanges: Change['videoChanges'];
         let strokeChange: Change['strokeChange'];
@@ -709,9 +712,10 @@ export class Mapping {
           const project = this.project(command.projectId);
           const result = recognizeVideo(this.db, command, recognition);
           if (!result) return unchanged(project.revision);
-          videoChange = result;
-          after = null;
-          changedIds = [result.after.id];
+          videoChange = { before: result.before, after: result.after };
+          after = result.card ?? null;
+          if (result.reason) shortLinkReason = result.reason;
+          changedIds = after ? [result.before.id, after.id, after.body.id, after.item.id] : [result.before.id];
           revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
         } else if (command.type === 'video.resize') {
@@ -1296,6 +1300,7 @@ export class Mapping {
           projectId: command.projectId,
           revision,
           changedIds,
+          ...(shortLinkReason && videoChange ? { shortLinkReason, deletedIds: [videoChange.before!.id] } : {}),
           ...(derivedPoseVersions ? { derivedPoseVersions } : {}),
           ...(movedPoses.length ? { itemPoseVersions: Object.fromEntries(movedPoses) } : {}),
           ...(command.type === 'pose.batch' && cardChanges ? { cardPoseVersions: Object.fromEntries(cardChanges.map(({ after }) => [after.item.id, after.item.versionId])) } : {}),
@@ -1357,6 +1362,8 @@ export class Mapping {
           writtenAt: new Date().toISOString(),
         };
         this.options.checkpoint?.('versions', structuredClone(change));
+        if ((command.type === 'video.resolve' || command.type === 'video.retry') && videoChange)
+          completeVideoHistory(this.db, command.projectId, videoChange.before!.id, command.commandId, revision);
         if (!travel && command.type !== 'video.resolve' && command.type !== 'video.retry' && command.type!=='media.finish' && command.type!=='media.fail' && command.type!=='media.retry') recordAction(this.db, command, change, actor.tokenHash);
         this.db
           .prepare('INSERT INTO mapping_changes VALUES(?,?,?)')

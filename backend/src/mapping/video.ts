@@ -1,6 +1,8 @@
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { requireThat } from '../domain/errors.js';
+import type { Card } from './contracts.js';
+import { insertCard } from './versions.js';
 import { nextCreatedOrder } from './created-order.js';
 import type { CanvasVideo, VideoChange, VideoCreate, VideoResize, VideoRecognition, ShortLinkResult } from './video-contracts.js';
 import { readBilibiliShortLink, readDirectVideoLink } from './video-link.js';
@@ -58,16 +60,6 @@ export function restoreVideo(
     return writeVideoPose(db, projectId, before, desired.item.pose, desired.item.createdOrder);
   }
   const after = desired ? { ...desired, versionId: randomUUID(), item: { ...desired.item, versionId: randomUUID() } } : null;
-  if (after?.content.shortLink) {
-    // Recreate the latest settled content from this identity's committed recognition.
-    // The original creation/geometry history remains immutable.
-    const row = db.prepare(`SELECT v.value FROM mapping_receipts r JOIN mapping_versions v
-      ON v.project_id=r.project_id AND v.domain='video' AND v.id=?
-        AND v.version_id=json_extract(r.receipt,'$.videoVersions.video')
-      WHERE r.project_id=? AND (instr(r.request,'"type":"video.resolve"') OR instr(r.request,'"type":"video.retry"'))
-      ORDER BY json_extract(r.receipt,'$.revision') DESC LIMIT 1`).get(identity, projectId) as { value: string } | undefined;
-    if (row) after.content = JSON.parse(row.value).content;
-  }
   if (after) insertVideo(db, projectId, after);
   else db.prepare('DELETE FROM mapping_videos WHERE id=? AND project_id=?').run(identity, projectId);
   return { before, after };
@@ -100,8 +92,18 @@ export function recognizeVideo(db: Database.Database, command: VideoRecognition,
   } else {
     requireThat(short.state === 'pending' && result, 'RECOGNITION_REQUIRED', '请从正在识别的短链获取站点结果', 409);
     if ('reason' in result) {
-      content.shortLink = intent === 'paste' ? { state: 'link', intent, reason: result.reason }
-        : { state: 'original-page', intent, reason: result.reason };
+      if (intent === 'paste') {
+        const url = content.originalUrl;
+        const card: Card = { id: randomUUID(), versionId: randomUUID(), title: '',
+          body: { id: randomUUID(), versionId: randomUUID(), blocks: [{ id: randomUUID(), type: 'text',
+            text: url, marks: [{ type: 'link', start: 0, end: url.length, value: url }] }] },
+          item: { ...before.item, versionId: randomUUID(), heightPolicy: { manualHeight: before.item.pose.height, necessaryHeight: 0, previewFloor: 0 } },
+        };
+        db.prepare('DELETE FROM mapping_videos WHERE id=? AND project_id=?').run(before.id, projectId);
+        insertCard(db, projectId, card);
+        return { before, after: null, card, reason: result.reason };
+      }
+      content.shortLink = { state: 'original-page', intent, reason: result.reason };
     } else {
       Object.assign(content, result, { startSeconds: content.startSeconds ?? result.startSeconds });
       content.shortLink = { state: 'confirmed', intent };

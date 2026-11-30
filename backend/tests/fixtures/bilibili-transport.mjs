@@ -27,7 +27,7 @@ await startWorkspace({ bilibiliTransport: async (url, signal) => {
     if (sample === 'Unknown' || sample === 'GateUnknown') return reply(302, { location: 'https://example.org/article' });
     if (sample === 'Gate' || sample === 'mE1QfjS') return reply(302, { location: landing });
   }
-  if (url.hostname === 'space.bilibili.com') return reply(200, { 'content-type': 'text/html' }, '<title>个人空间</title>');
+  if (url.hostname === 'space.bilibili.com') return reply(200, { 'content-type': 'text/html' }, '<script src="//s1.hdslb.com/bfs/static/shanks/fresh-space/assets/index.js"></script>');
   if (url.href === landing) return reply(200, { 'content-type': 'text/html' }, '<meta property="og:type" content="video.other"><meta property="og:url" content="' + landing + '">');
   if (url.hostname === 'api.bilibili.com' && url.searchParams.get('bvid') === id) return reply(200, { 'content-type': 'application/json' },
     JSON.stringify({ code: 0, data: { bvid: id, state: 0, pages: [{ page: 1 }, { page: 2 }] } }));

@@ -51,35 +51,54 @@ test.describe('可控 B 站逐跳响应', () => {
     });
     await page.getByRole('button', { name: '选择', exact: true }).click();
     writeFileSync(join(projectFixtureHome(workspace.directory), 'site-release-1'), '');
-    const finalNode = page.locator(outcome === 'link' ? '.react-flow__node-canvasLink' : '.react-flow__node-canvasVideo');
+    const finalNode = outcome === 'link'
+      ? page.locator('.react-flow__node-thought').filter({ hasText: originalUrl })
+      : page.locator('.react-flow__node-canvasVideo');
     const finalText = outcome === 'confirmed' ? '已确认视频，双击打开观看'
-      : outcome === 'link' ? '此链接指向非视频页面' : '短链跳转到不支持的地址';
-    await expect(finalNode.getByText(finalText)).toBeVisible();
-    const settled = (await workspace.state()).videos![0]!;
-    expect(settled).toMatchObject({ id: moved.id, item: moved.item, content: { originalUrl,
-      contentId: outcome === 'confirmed' ? 'BV1WYJ46PE4S' : null, shortLink: { state: outcome, intent } } });
-    if (outcome === 'confirmed') expect(settled.content).toMatchObject({ part: 2, startSeconds: 15 });
-    else await expect(finalNode.getByRole('link', { name: outcome === 'link' ? '打开链接' : '打开原页' })).toHaveAttribute('href', originalUrl);
-    expect(settled.versionId).not.toBe(moved.versionId);
+      : outcome === 'link' ? originalUrl : '短链跳转到不支持的地址';
+    await expect(finalNode.getByText(finalText, { exact: true })).toBeVisible();
+    const state = await workspace.state();
+    if (outcome === 'link') {
+      expect(state.videos).toEqual([]);
+      const card = state.cards.find(c => c.item.id === moved.item.id)!;
+      expect(card.item).toMatchObject({ pose: moved.item.pose, createdOrder: moved.item.createdOrder });
+      expect(card.body.blocks[0]).toMatchObject({ text: originalUrl, marks: [{ type: 'link', value: originalUrl }] });
+    } else {
+      const settled = state.videos![0]!;
+      expect(settled).toMatchObject({ id: moved.id, item: moved.item, content: { originalUrl,
+        contentId: outcome === 'confirmed' ? 'BV1WYJ46PE4S' : null, shortLink: { state: outcome, intent } } });
+      if (outcome === 'confirmed') expect(settled.content).toMatchObject({ part: 2, startSeconds: 15 });
+      else await expect(finalNode.getByRole('link', { name: '打开原页' })).toHaveAttribute('href', originalUrl);
+      expect(settled.versionId).not.toBe(moved.versionId);
+    }
     expect(popups).toBe(0);
     await expect(page.locator('iframe, video')).toHaveCount(0);
-    const state = await workspace.state();
     expect(state.connectors).toEqual([line]);
     await workspace.restart();
     await workspace.open(page);
-    await expect(finalNode.getByText(finalText)).toBeVisible();
+    await expect(finalNode.getByText(finalText, { exact: true })).toBeVisible();
     const reopened = await workspace.state();
     expect(reopened.videos).toEqual(state.videos);
     expect(reopened.connectors).toEqual([line]);
-    await page.context().route(originalUrl, route => route.fulfill({ status: 200, contentType: 'text/plain', body: '公开链接样本' }));
+    const target = outcome === 'confirmed' ? 'https://www.bilibili.com/video/BV1WYJ46PE4S/?p=2&t=15' : originalUrl;
+    await page.context().route(target, route => route.fulfill({ status: 200, contentType: 'text/plain', body: '公开链接样本' }));
+    if (outcome === 'link') {
+      await page.getByRole('button', { name: '搜索当前项目卡片', exact: true }).click();
+      const search = page.getByRole('dialog', { name: '搜索当前项目卡片' });
+      await search.getByRole('searchbox', { name: '关键词' }).fill(sample);
+      await expect(search.getByText('1 张卡片', { exact: true })).toBeVisible();
+      await search.getByRole('button', { name: '关闭搜索' }).click();
+      await finalNode.getByRole('button', { name: '编辑正文' }).click();
+      const editor = page.getByRole('textbox', { name: '卡片正文' });
+      await expect(editor).toHaveAttribute('aria-readonly', 'false');
+      await editor.locator('a').click();
+    }
     const opened = page.waitForEvent('popup');
     if (outcome === 'confirmed') await finalNode.locator('.canvas-video-picture').dblclick();
-    else await finalNode.getByRole('link').click();
+    else await page.getByRole('link', { name: outcome === 'link' ? '打开链接' : '打开原页', exact: true }).click();
     const tab = await opened;
-    await expect(tab).toHaveURL(originalUrl);
+    await expect(tab).toHaveURL(target);
     await tab.close();
-    console.log('短链重开', JSON.stringify({ objects: reopened.videos?.map(v => ({ id: v.id, item: v.item.id,
-      pose: v.item.pose, content: v.content })), line: { id: line.id, start: line.start, end: line.end }, popups }));
   });
 
   for (const scenario of ['撤销创建', '删除再撤销', '重新识别'] as const) test(`${scenario} 后旧请求失效，新请求保持原对象`, async ({ page, workspace }) => {
@@ -100,6 +119,10 @@ test.describe('可控 B 站逐跳响应', () => {
       await expect(node).toHaveCount(0);
       expect((await workspace.state()).videos).toEqual([]);
       await page.getByRole('button', { name: scenario === '撤销创建' ? '重做' : '撤销', exact: true }).click();
+      await expect(node.getByText('待识别链接，可手动识别')).toBeVisible();
+      expect(existsSync(join(home, 'site-started-2'))).toBe(false);
+      await node.getByRole('button', { name: '哔哩哔哩视频链接' }).click();
+      await page.getByRole('toolbar', { name: '视频操作' }).getByRole('button', { name: '重新识别' }).click();
     }
     await expect.poll(() => existsSync(join(home, 'site-started-2'))).toBe(true);
     const second = (await workspace.state()).videos![0]!;
@@ -123,12 +146,56 @@ test.describe('可控 B 站逐跳响应', () => {
     const ended = join(projectFixtureHome(workspace.directory), 'site-ended-1');
     await expect.poll(() => existsSync(ended) ? readFileSync(ended, 'utf8') : '').toBe('aborted');
     await page.getByRole('tab', { name: '未命名研究', exact: true }).click();
-    await expect(page.getByText('正在识别链接', { exact: true })).toBeVisible();
+    await expect(page.getByText('待识别链接，可手动识别')).toBeVisible();
+    expect(existsSync(join(projectFixtureHome(workspace.directory), 'site-started-2'))).toBe(false);
+    await page.getByRole('button', { name: '哔哩哔哩视频链接' }).click();
+    await page.getByRole('toolbar', { name: '视频操作' }).getByRole('button', { name: '重新识别' }).click();
     await expect.poll(() => existsSync(join(projectFixtureHome(workspace.directory), 'site-started-2'))).toBe(true);
     writeFileSync(join(projectFixtureHome(workspace.directory), 'site-release-2'), '');
     await expect(page.getByText('已确认视频，双击打开观看')).toBeVisible();
     await expect(page.locator('.react-flow__node-canvasVideo')).toHaveCount(1);
   });
+  test('本机识别传输失败后显示可恢复状态，手动重试后完成', async ({ page, workspace: _workspace }) => {
+    await page.route('**/api/mapping/video/resolve', route => route.fulfill({ status: 503, json: { message: '本机暂时不可用' } }), { times: 1 });
+    await add(page, short + 'mE1QfjS');
+    await expect(page.getByText('识别未完成，请重新识别')).toBeVisible();
+    await page.getByRole('button', { name: '哔哩哔哩视频链接' }).click();
+    await page.getByRole('toolbar', { name: '视频操作' }).getByRole('button', { name: '重新识别' }).click();
+    await expect(page.getByText('已确认视频，双击打开观看')).toBeVisible();
+  });
+
+  test('导入含待识别视频和回退链接卡的项目包，重开仍等待明确重试', async ({ page, workspace }, info) => {
+    const home = projectFixtureHome(workspace.directory);
+    await paste(page, short + 'Profile');
+    await expect(page.locator('.thought-card').getByText(short + 'Profile')).toBeVisible();
+    await add(page, short + 'Gate');
+    await expect.poll(() => existsSync(join(home, 'site-started-1'))).toBe(true);
+    const state = await workspace.state();
+    const archive = await page.request.get(new URL(page.url()).origin + '/api/mapping/projects/' + state.project.id + '/export.package');
+    expect(archive.ok()).toBe(true);
+    const path = info.outputPath('short-link.zip');
+    writeFileSync(path, await archive.body());
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: '导入项目包', exact: true }).click();
+    await (await chooser).setFiles(path);
+    const dialog = page.getByRole('dialog', { name: '导入项目包' });
+    for (const label of ['视频', '卡片'])
+      await expect(dialog.locator('.import-scope > div').filter({ has: page.getByText(label, { exact: true }) }).locator('dd')).toHaveText('1');
+    await dialog.getByLabel('新研究名称').fill('短链隔离');
+    await dialog.getByRole('button', { name: '导入为新研究' }).click();
+    await expect(page.getByRole('tab', { selected: true })).toContainText('短链隔离');
+    await expect(page.getByText('待识别链接，可手动识别')).toBeVisible();
+    expect(existsSync(join(home, 'site-started-2'))).toBe(false);
+    await page.reload();
+    await expect(page.getByText('待识别链接，可手动识别')).toBeVisible();
+    expect(existsSync(join(home, 'site-started-2'))).toBe(false);
+    await page.getByRole('button', { name: '哔哩哔哩视频链接' }).click();
+    await page.getByRole('toolbar', { name: '视频操作' }).getByRole('button', { name: '重新识别' }).click();
+    await expect.poll(() => existsSync(join(home, 'site-started-2'))).toBe(true);
+    writeFileSync(join(home, 'site-release-2'), '');
+    await expect(page.getByText('已确认视频，双击打开观看')).toBeVisible();
+  });
+
 });
 
 test('公开 B 站 App 分享、直播间和失效短链从正式画布读回', async ({ page, workspace }) => {
@@ -136,11 +203,17 @@ test('公开 B 站 App 分享、直播间和失效短链从正式画布读回', 
   await paste(page, '【【下】世界冠军之争 ｜2026公路车世锦赛-哔哩哔哩】 ' + short + 'mE1QfjS');
   await expect(page.getByText('已确认视频，双击打开观看')).toBeVisible();
   await paste(page, short + 'LkfEGVl');
-  await expect(page.getByRole('link', { name: '打开链接', exact: true })).toHaveAttribute('href', short + 'LkfEGVl');
+  await expect(page.locator('.thought-card').getByText(short + 'LkfEGVl', { exact: true })).toBeVisible();
   await add(page, short + '5x4wy5f');
   await expect(page.getByRole('link', { name: '打开原页', exact: true })).toHaveAttribute('href', short + '5x4wy5f');
+  // Historical public App share. The original short link now returns the site's unavailable result.
+  await add(page, '【LOSER｜俄语翻唱｜Sati Akura-哔哩哔哩】【视频标记点 00:15】 https://b23.tv/F996Mn3');
+  const marked = page.locator('.react-flow__node-canvasVideo').filter({ hasText: short + 'F996Mn3' });
+  await expect(marked.getByRole('link', { name: '打开原页' })).toHaveAttribute('href', short + 'F996Mn3');
   const state = await workspace.state();
   expect(state.videos?.map(v => v.content.shortLink)).toEqual([{ state: 'confirmed', intent: 'paste' },
-    { state: 'link', intent: 'paste', reason: 'non-video' }, { state: 'original-page', intent: 'explicit', reason: 'unavailable' }]);
+    { state: 'original-page', intent: 'explicit', reason: 'unavailable' }, { state: 'original-page', intent: 'explicit', reason: 'unavailable' }]);
+  expect(state.videos?.at(-1)?.content.startSeconds).toBe(15);
+  expect(state.cards[0]?.body.blocks[0]).toMatchObject({ text: short + 'LkfEGVl', marks: [{ type: 'link', value: short + 'LkfEGVl' }] });
   console.log('公开短链确认', JSON.stringify(state.videos?.map(v => v.content)));
 });

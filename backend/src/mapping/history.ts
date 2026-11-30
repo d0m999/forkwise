@@ -1,3 +1,5 @@
+import { actionVideos, recognitionResult } from './video-recognition-history.js';
+import type { CanvasVideo } from './video-contracts.js';
 import { restoreCard } from './card-history.js';
 import { restoreFrame } from './frame.js';
 import { restoreGroupAction } from './group-history.js';
@@ -40,6 +42,7 @@ function foldPoseChange<T extends { before: { id: string } | null; after: { id: 
 }
 
 interface StoredAction extends HistoryAction {
+  videoResults?: Record<string, string>;
   frameChanges?: Change['frameChanges'];
   cardLifecycleChanges?: Change['cardLifecycleChanges'];
   groupChanges?: Change['groupChanges'];
@@ -425,13 +428,54 @@ export function travelHistory(
   requireThat(!videoFailure, 'HISTORY_CORRUPT', `视频历史记录无法恢复（${videoFailure}）。`, 409);
   // 对象恢复与剪切资格同事务：任一步失败都整体回滚，不留“对象已恢复但资格未更新”。
   if (action.cut) travelCutState(db, project.id, action.cut.cutId, action.label, type);
-  const restored = restoreHistoryAction(db, project, action, type);
+  const restored = restoreHistoryAction(db, project, executableVideoAction(db, project.id, action), type);
   // 旧粘贴动作可能同时记录了附着与容器归属，按这次恢复后的归属决定能否附着。
   const attachmentChanges = restoreAttachments(db, project.id, action.attachmentChanges ?? [], type);
   (type === 'history.undo' ? stack.redo : stack.undo).push(action);
   save(db, project.id, stack);
   const changedIds = [...new Set([...restored.changedIds, ...attachmentChanges.map(change => (change.after ?? change.before!).id)])];
   return { ...restored, changedIds, attachmentChanges, target: { ...action.target, label: action.label } };
+}
+
+export function completeVideoHistory(db: Database.Database, projectId: string, videoId: string, commandId: string, revision: number) {
+  const stack = load(db, projectId);
+  for (const action of [...stack.undo, ...stack.redo]) {
+    if (actionVideos(action).some(pair => (pair.after ?? pair.before)?.id === videoId))
+      action.videoResults = { ...action.videoResults, [videoId]: commandId };
+  }
+  const latest = stack.undo.at(-1);
+  if (latest?.lastRevision === revision - 1) latest.lastRevision = revision;
+  save(db, projectId, stack);
+}
+
+function executableVideoAction(db: Database.Database, projectId: string, action: StoredAction): StoredAction {
+  if (!action.videoResults) return action;
+  const next = structuredClone(action);
+  delete next.videoChange;
+  delete next.videoChanges;
+  for (const pair of actionVideos(action)) {
+    const basis = (pair.after ?? pair.before)!;
+    const command = Object.hasOwn(action.videoResults, basis.id) ? action.videoResults[basis.id] : undefined;
+    const terminal = command && recognitionResult(db, projectId, basis, command);
+    if (!terminal || 'video' in terminal) {
+      const content = terminal ? terminal.video.content : basis.content;
+      const projected = { before: pair.before && { ...pair.before, content }, after: pair.after && { ...pair.after, content } };
+      if (pair === action.videoChange) next.videoChange = projected;
+      else (next.videoChanges ??= []).push(projected);
+      continue;
+    }
+    const { card } = terminal;
+    const at = (video: CanvasVideo): Card => ({ ...card, item: { ...card.item, pose: video.item.pose,
+      createdOrder: video.item.createdOrder, heightPolicy: { ...card.item.heightPolicy!, manualHeight: video.item.pose.height } } });
+    if (pair.before && pair.after) (next.cardChanges ??= []).push({ before: at(pair.before), after: at(pair.after) });
+    else {
+      const cards = { before: pair.before && at(pair.before), after: pair.after && at(pair.after) };
+      next.changedIds = [...new Set([...next.changedIds.filter(id => id !== basis.id), card.id, card.body.id])];
+      if (pair === action.videoChange) { next.before = cards.before; next.after = cards.after; }
+      else (next.cardLifecycleChanges ??= []).push(cards);
+    }
+  }
+  return next;
 }
 
 function restoreHistoryAction(
