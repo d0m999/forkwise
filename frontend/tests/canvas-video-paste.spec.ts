@@ -24,6 +24,7 @@ const rawQuotedFieldPath = `url="${youtube}&return="foo".mp4"`;
 const rawQuotedFieldBrokenTail = `url="${youtube}&return="foo"&lang=zh X"`;
 const rawQuotedFieldSuffixedPath = `url="${youtube}&return="x"-final.mp4"`;
 const rawQuotedFieldUnderscoredPath = `url="${youtube}&return="x"_final.mp4"`;
+const rawQuotedFieldInlineTail = `url="${youtube}&return="x"-final"`;
 const quotedEmptyFieldAndExample = `原链接是 "${youtube}&return="，参数示例见 "&lang=zh 表示界面语言"`;
 const quotedDescription = `"${youtube} 这是我们周会上提到的片段，请先看完再讨论。"`;
 const quotedNestedDescription = `"(${youtube}) 这是周会材料"`;
@@ -199,6 +200,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`Source:"${escapedSpace}" 请查看`, escapedSpace, 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`Source:"(${escapedSpace})" 请查看`, escapedSpace, 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`Source:"(${encodedQuotedField})"`, encodedQuotedField, 'YouTube', 'M7lc1UVf-VE', 90, null],
+    [`url="${youtube}&return=%22x%22-final"`, youtube + '&return=%22x%22-final', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return=" "另一个段落"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return=" 备注："&lang=zh 是语言示例"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return=" 备注："&lang=zh"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -378,6 +380,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     rawQuotedFieldBrokenTail,
     rawQuotedFieldSuffixedPath,
     rawQuotedFieldUnderscoredPath,
+    rawQuotedFieldInlineTail,
     `分享（视频：${youtube}。请立即播放，有声音吗?；备用：${other}）`,
     '视频：https://youtu.be/M7lc1UVf-VE(trailer).mp4',
     '视频：https://youtu.be/M7lc1UVf-VE(trailer) 点击查看',
@@ -427,7 +430,8 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
   const submit = dialog.getByRole('button', { name: '添加', exact: true });
   for (const note of [notes[0]!, alternateWithoutMarker, malformedQuotedShare, malformedNestedShare,
     rawQuotedField, rawQuotedLastField, rawQuotedEmptyField, rawQuotedFieldPadding, rawQuotedFieldResume,
-    rawQuotedFieldPath, rawQuotedFieldBrokenTail, rawQuotedFieldSuffixedPath, rawQuotedFieldUnderscoredPath]) {
+    rawQuotedFieldPath, rawQuotedFieldBrokenTail, rawQuotedFieldSuffixedPath, rawQuotedFieldUnderscoredPath,
+    rawQuotedFieldInlineTail]) {
     await input.fill(note);
     await submit.click();
     await expect(dialog.getByRole('alert')).toBeVisible();

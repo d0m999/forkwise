@@ -257,10 +257,12 @@ function quotedAddressClose(text: string, start: number, open: number, closers: 
     (sentenceMark.test(note[0] ?? '') || (startsWithGap && sentenceMark.test(afterQuote[0] ?? '')));
   if (newLine.test(beforeValueClose) || introducesExample ||
       (startsWithGap && /^\p{L}/u.test(note) && terminalSentenceMark(note) !== null)) return close;
-  const resumed = text.slice(valueClose + 1, enclosingClose).trim();
+  const afterValueClose = text.slice(valueClose + 1, enclosingClose);
+  const resumed = afterValueClose.trim();
   if (!resumed) return enclosingClose;
   const adjacent = /^\S+/u.exec(resumed)![0];
-  const resumesAddress = (/[./]/u.test(adjacent) && continuesVideoPath(adjacent)) ||
+  const inline = /^\S/u.test(afterValueClose) && (!startsWithGap || /^[^\p{L}\p{N}]/u.test(adjacent));
+  const resumesAddress = ((inline || /[./]/u.test(adjacent)) && continuesVideoPath(adjacent)) ||
     (continuesQuery(adjacent, true) && (adjacent.startsWith('%') || lastUriContinuation(adjacent) >= 0));
   return resumesAddress ? enclosingClose : close;
 }
