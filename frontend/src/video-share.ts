@@ -4,7 +4,7 @@ import {
   hasCompleteFinalVideoParameter, hasFinalVideoShareToken, isDirectVideoAddress,
   MAX_VIDEO_URL_LENGTH, parseVideoUrl, videoLinkSite,
 } from '../../backend/src/mapping/video-link';
-import { closingIndex, markdownTarget, openWrappers, wrappers } from './video-share-delimiters';
+import { closingIndex, markdownTargets, openWrappers, wrappers } from './video-share-delimiters';
 
 const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
 const uriAddressOrigins = new RegExp(schemeAddress.source + '|=', 'giu');
@@ -17,6 +17,7 @@ const ordinalColumn = /^\d+号([\p{L}_-]+)$/u;
 const hanColumn = /^\p{Script=Han}+$/u;
 const videoHeading = /^(?:视频(?:地址|链接)?|主视频|参考视频|备(?:份|用|选)(?:视频|地址|链接)?|video|main|backup)$/u;
 const referenceHeading = /^(?:参考(?:资料|地址|链接)?|(?:配套)?资料|原文|文章|reference|article)$/u;
+const numberedProseReference = /^(?:来源|链接|附件|原文地址)$/u;
 const relativeAddressAfterLabel = /(?:(?<=[=＝：])|(?<=:)(?<![a-z\d+.-]:))\/\//giu;
 const sameLineProse = /^[\t\p{Zs}]+\S/u;
 const http = /^https?:\/\//i;
@@ -68,11 +69,12 @@ function addressAtStart(text: string) {
 
 type ShareItem = { column: string; numbered: boolean; kind: 'video' | 'reference' | null };
 
-function shareItem(label: string): ShareItem | null {
+function shareItem(label: string, soft?: boolean): ShareItem | null {
   const normalized = label.normalize('NFKC').toLowerCase();
   const numbered = numberedColumn.exec(normalized) ?? ordinalColumn.exec(normalized);
   const column = numbered?.[1] ?? normalized;
-  const kind = videoHeading.test(column) ? 'video' : referenceHeading.test(column) ? 'reference' : null;
+  const reference = referenceHeading.test(column) || (soft && numbered && numberedProseReference.test(column));
+  const kind = videoHeading.test(column) ? 'video' : reference ? 'reference' : null;
   return kind || numbered ? { column, numbered: !!numbered, kind } : null;
 }
 
@@ -114,7 +116,9 @@ function nestedAddressEnd(raw: string, start: number, match: Match) {
   return start + end;
 }
 
-function followingShareAddress(raw: string, start: number, end: number, firstItem: ShareItem | null, soft: boolean) {
+type ShareSource = { prefix: string; soft: boolean; markdown: ReadonlyMap<number, { start: number; end: number }> };
+
+function followingShareAddress(raw: string, start: number, end: number, firstItem: ShareItem | null, source?: ShareSource) {
   const nested = raw.slice(start);
   const componentStart = nested.search(/[?#]/u);
   for (const item of nested.matchAll(shareListItem)) {
@@ -123,20 +127,22 @@ function followingShareAddress(raw: string, start: number, end: number, firstIte
     const label = item[1];
     const group = uriOwnership(nested, index);
     if (group && group.end !== null) continue;
+    const target = source?.markdown.get(start + index + 1);
+    if (target) {
+      const value = itemAddress(raw.slice(target.start, target.end));
+      if (value) return target.start + value.offset;
+    }
     // An unlabelled address after a closed value can be an independent item even
     // when the lexical matcher consumed the separator as part of the URI.
     if (uriOwnership(nested, index - 1)?.end === index - 1) {
       const next = nested.slice(index + 1);
       if (!field.test(next)) {
-        const labelEnd = soft && next.startsWith('[') ? closingIndex(next, 1, '[', ']') : -1;
-        const target = labelEnd > 0 ? markdownTarget(next, labelEnd + 1) : null;
-        const offset = target?.start ?? 0;
-        const value = itemAddress(next.slice(offset, target?.end));
-        if (value) return start + index + 1 + offset + value.offset;
+        const value = itemAddress(next);
+        if (value) return start + index + 1 + value.offset;
       }
     }
     if (!label || !firstItem) continue;
-    const nextItem = shareItem(label);
+    const nextItem = shareItem(label, source?.soft);
     if (!nextItem) continue;
     const numberedPair = firstItem.numbered && nextItem.numbered;
     if (firstItem.kind !== 'video' && !numberedPair) continue;
@@ -144,7 +150,7 @@ function followingShareAddress(raw: string, start: number, end: number, firstIte
     const value = itemAddress(nested.slice(valueStart));
     if (!value) continue;
     // Two prose headings can establish columns before an embedded URI's own query or fragment.
-    const prosePair = soft && (componentStart < 0 || index < componentStart) &&
+    const prosePair = source?.soft && (componentStart < 0 || index < componentStart) &&
       ((hanColumn.test(firstItem.column) && hanColumn.test(nextItem.column)) ||
         (firstItem.kind === 'video' && nextItem.column === 'source'));
     if (!nextItem.kind && !(numberedPair && (firstItem.column === nextItem.column || prosePair))) {
@@ -159,7 +165,7 @@ function followingShareAddress(raw: string, start: number, end: number, firstIte
   return null;
 }
 
-function* independentAddressPositions(text: string, source?: { prefix: string; soft: boolean }) {
+function* independentAddressPositions(text: string, source?: ShareSource) {
   const insideAddress = !!source;
   const label = source && trailingItemLabel.exec(source.prefix)?.[1];
   const firstItem = label ? shareItem(label) : null;
@@ -186,7 +192,7 @@ function* independentAddressPositions(text: string, source?: { prefix: string; s
       if (link) {
         const end = Math.min(ownership.end ?? text.length, nestedAddressEnd(text, index, link));
         if (ownership.end === null) {
-          const following = followingShareAddress(text, index, end, firstItem, source?.soft ?? false);
+          const following = followingShareAddress(text, index, end, firstItem, source);
           if (following !== null) {
             yield following;
             return;
@@ -340,15 +346,12 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const start = first.index;
   const prefix = text.slice(0, start);
   if (!independentAddressPositions(prefix).next().done) return null;
-  const scopes = openWrappers(prefix);
-  const lastScope = scopes.length - 1;
-  const linkScope = scopes[lastScope]?.open === '<' ? lastScope - 1 : lastScope;
-  const linkEnvelope = scopes[linkScope];
-  const target = linkEnvelope?.open === '(' ? markdownTarget(text, linkEnvelope.index) : null;
-  const markdown = target?.start === start ? target : null;
-  const envelopeIndex = markdown ? linkScope : lastScope;
-  const envelope = scopes[envelopeIndex];
-  const literal = !!envelope && (!!markdown || !prefix.slice(envelope.index + 1).trim());
+  const targets = markdownTargets(text);
+  const markdown = targets.find(target => target.start === start);
+  const scopes = openWrappers(markdown ? text.slice(0, markdown.labelStart) : prefix);
+  if (markdown) scopes.push({ index: markdown.open, open: '(', close: ')' });
+  const envelope = scopes.at(-1);
+  const literal = !!markdown || (!!envelope && !prefix.slice(envelope.index + 1).trim());
   const scopeEnd = markdown?.close ?? (envelope ? closingIndex(text, start, envelope.open, envelope.close) : text.length);
   if (scopeEnd < 0) return null;
 
@@ -366,11 +369,15 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     if (prefix.slice(scope.index + 1, labelEnd).trim()) break;
     labelEnd = scope.index;
   }
-  if (!independentAddressPositions(originalUrl, { prefix: prefix.slice(0, labelEnd), soft: !literal && !wholeInput }).next().done) return null;
+  const soft = !literal && !wholeInput;
+  const embeddedMarkdown = new Map(soft ? targets
+    .filter(target => target.labelStart > start && target.end <= end)
+    .map(target => [target.labelStart - start, { start: target.start - start, end: target.end - start }]) : []);
+  if (!independentAddressPositions(originalUrl, { prefix: prefix.slice(0, labelEnd), soft, markdown: embeddedMarkdown }).next().done) return null;
 
   let suffixStart = envelope ? scopeEnd + 1 : end;
   if (envelope) {
-    for (let layer = envelopeIndex - 1; layer >= 0; layer--) {
+    for (let layer = scopes.length - 2; layer >= 0; layer--) {
       const outer = scopes[layer]!;
       const gap = prefix.slice(outer.index + 1, scopes[layer + 1]!.index);
       const remaining = text.slice(suffixStart).trimStart();
