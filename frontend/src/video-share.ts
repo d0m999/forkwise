@@ -21,6 +21,7 @@ const videoHeading = /^(?:视频(?:地址|链接)?|主视频|参考视频|备(?:
 const referenceHeading = /^(?:参考(?:资料|地址|链接)?|(?:配套)?资料|原文|文章|reference|article)$/u;
 const numberedProseReference = /^(?:来源|链接|附件|原文地址|source)$/u;
 const relativeAddressAfterLabel = /(?:(?<=[=＝：])|(?<=:)(?<![a-z\d+.-]:))\/\//giu;
+const proseAddressLabel = /(?<![\p{L}\p{N}_.@/=&?#:-])([\p{L}_][\p{L}\p{N}_-]*)[=:：＝](?=[^\s/])/gu;
 const sameLineProse = /^[\t\p{Zs}]+\S/u;
 const http = /https?:\/\//i;
 const uriSchemePrefix = /^[A-Za-z][A-Za-z\d+.-]*:/u;
@@ -37,8 +38,10 @@ const sentenceMarks = new RegExp(sentenceMark.source + '+', 'gu');
 const continuationPunctuation = new RegExp('^(?:(?:(?![?.:])' + sentenceMark.source + '|[.:](?=\\s|[?&#=]))\\s*)*', 'u');
 const continuation = /^(?:(?!(?:\/\/|#)(?:\s|$))[?&#=/%\\]|\.[\p{Script=Latin}\d]|[-_+][\p{L}\p{N}])/u;
 const playbackCue = /^(?:(?:起播(?:点|时间|参数)?|播放(?:起点|时间|参数)|分\s*p(?:参数)?)|(?:playback start|start time|playback offset|part)(?:\s+parameter)?)(?:\s*[:：]\s*|\s+)/iu;
-const playbackField = /^[?&#]?(?:t|start|start_progress|p)=/u;
-const laterField = /^(?:[^\s<>"']*|[^\r\n。！？；]*\s)[?&#][\p{L}\p{N}_.%~\[\]:-]+=/u;
+const playbackParameter = /(?:t|start|start_progress|p)=/u;
+const playbackField = new RegExp('^[?&#]?' + playbackParameter.source, 'u');
+const attachedField = /^[^\s<>"']*[?&#][\p{L}\p{N}_.%~\[\]:-]+=/u;
+const laterPlaybackField = new RegExp(/^[^\r\n。！？；]*[^\S\r\n][?&#]/u.source + playbackParameter.source, 'u');
 const authorityPunctuation = new RegExp('^(?![.:])' + sentenceMarks.source + '$', 'u');
 const noteOpeners = /[（【]/gu;
 const playPrompt = /^(?:请|立即|现在|然后|再|先|快来|推荐|继续|直接|[👉▶️]|\s)*(?:点击|点此|打开|查看|观看|播放|收藏)(?=$|[\s。！？；，、,.!?;（））]|此处|这里|链接|这条|视频|原视频|播放|观看|详情|YouTube|Bilibili|哔哩哔哩|App)/iu;
@@ -57,26 +60,30 @@ function endsWithKnownVideoField(raw: string) {
 }
 
 function startsAddressContinuation(tail: string, allowAssignment = false) {
-  const body = tail.replace(continuationPunctuation, '');
-  if (continuation.test(body)) return true;
-  if (!allowAssignment) return false;
-  if (field.test(body)) return true;
-  const cue = playbackCue.exec(body);
-  return !!cue && playbackField.test(body.slice(cue[0].length));
+  const body = tail.trimStart().replace(continuationPunctuation, '');
+  return continuation.test(body) || (allowAssignment && field.test(body)) ||
+    playbackField.test(body.replace(playbackCue, ''));
 }
 
 function continuesAddress(suffix: string) {
   const tail = suffix.trimStart();
-  return startsAddressContinuation(tail) || laterField.test(tail);
+  return startsAddressContinuation(tail) || attachedField.test(tail) || laterPlaybackField.test(tail);
 }
 
 function isNetworkAddress(value: string) {
   return value.startsWith('//') && URL.canParse(value, 'https://example.invalid/');
 }
 
-function* bareLinkPositions(text: string, offset: number) {
-  for (const link of bareLinks.match(text) ?? []) {
-    if (link.schema === '' || link.schema === '//') yield offset + link.index;
+function* bareLinkPositions(text: string, offset: number, prose: boolean) {
+  // An independent prose label ends where its value starts. Keep the original
+  // offsets and the spelling of any address elsewhere.
+  const source = prose ? text.replace(proseAddressLabel, '$1 ') : text;
+  for (const link of bareLinks.match(source) ?? []) {
+    // A conventional README filename is local prose. Other .md hosts can be websites.
+    if (link.schema === '//' || (link.schema === '' &&
+        (!prose || (!fuzzyAssignment.test(link.raw) && link.raw !== 'README.md')))) {
+      yield offset + link.index;
+    }
   }
   // Check the actual relative prefix where the library's general scan may
   // miss it. A lexical match for the primary URL cannot establish ownership.
@@ -90,8 +97,7 @@ function hasDefiniteBareShape(authorityAndPath: string) {
 }
 
 function hasBareAddressInProse(text: string, prose: readonly { start: number; end: number }[], start: number, end: number) {
-  const containsAddress = (value: string) => (bareLinks.match(value) ?? []).some(link =>
-    link.schema === '' && !fuzzyAssignment.test(link.raw) && hasDefiniteBareShape(link.raw.split(/[?#]/u, 1)[0]!));
+  const containsAddress = (value: string) => !bareLinkPositions(value, 0, true).next().done;
   return prose.some(range => containsAddress(text.slice(range.start, Math.min(start, range.end))) ||
     containsAddress(text.slice(Math.max(end, range.start), range.end)));
 }
@@ -127,7 +133,11 @@ function* networkLinkPositions(text: string, insideAddress: boolean) {
     }
     while (text[end] && !/[\s/?#]/u.test(text[end]!) && !wrapperMarks.has(text[end]!) &&
         !authorityPunctuation.test(text[end]!)) end++;
-    if (end > authority && isNetworkAddress(text.slice(relative.index, end))) yield relative.index;
+    const address = text.slice(relative.index, end);
+    // Read a sentence-ending period separately from the authority. Leave
+    // punctuation before a path/query/fragment and invalid port text intact.
+    const bounded = /[/?#]/u.test(text[end] ?? '') ? address : address.replace(/\.+$/u, '');
+    if (isNetworkAddress(bounded)) yield relative.index;
   }
 }
 
@@ -406,12 +416,12 @@ function* independentAddressPositions(text: string, source?: ShareSource, bareTe
         (!link || (link.schema === '' && !hasDefiniteBareShape(authorityAndPath) && !queryInProse));
     }
     if (needsCompleteField && !endsWithKnownVideoField(text.slice(0, index))) continue;
-    for (const candidate of bareLinkPositions(bareText.slice(start, index), start)) {
+    for (const candidate of bareLinkPositions(bareText.slice(start, index), start, !insideAddress)) {
       if (isIndependent(candidate)) yield candidate;
     }
     start = after;
   }
-  for (const candidate of bareLinkPositions(bareText.slice(start), start)) {
+  for (const candidate of bareLinkPositions(bareText.slice(start), start, !insideAddress)) {
     if (isIndependent(candidate)) yield candidate;
   }
 }
@@ -593,7 +603,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     for (let layer = scopes.length - 2; layer >= 0; layer--) {
       const outer = scopes[layer]!;
       if (outer.end !== undefined && outer.closeEnd !== undefined) {
-        const afterAddress = scan.slice(suffixStart, outer.end).trimStart();
+        const afterAddress = scan.slice(suffixStart, outer.end);
         if (suffixStart > outer.end || startsAddressContinuation(afterAddress, true)) return null;
         suffixStart = outer.closeEnd;
         continue;
@@ -616,8 +626,8 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     : bareScan.slice(tokenEnd, scopeEnd);
   if ((!markdown && continuesAddress(afterToken)) || (envelope && continuesAddress(bareScan.slice(suffixStart)))) return null;
   if (visible && !markdown && end < tokenEnd &&
-      startsAddressContinuation(scan.slice(end, Math.min(scopeEnd, visible.end)).trimStart(), true)) return null;
-  if (visible && unclosedVisibleScope && continuesAddress(scan.slice(suffixStart, visible.end))) return null;
+      startsAddressContinuation(scan.slice(end, Math.min(scopeEnd, visible.end)), true)) return null;
+  if (visible && (envelope || unclosedVisibleScope) && continuesAddress(scan.slice(suffixStart, visible.end))) return null;
   if (!literal && end === tokenEnd && field.test(afterToken.trimStart())) return null;
   const trailingText = scan.slice(end);
   if (!independentAddressPositions(trailingText, undefined, bareScan.slice(end)).next().done) return null;
