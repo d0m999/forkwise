@@ -31,9 +31,11 @@ const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：=]?)?$/u;
 const nestedFieldAssignment = new RegExp(shareSeparator.source + /((?:[\p{L}\p{N}_.~\[\]:-]|%[\da-f]{2})+)=/u.source, 'giu');
 const fragmentPath = /^(?:[\p{L}\p{N}_.~-]+\/)+$/u;
 const scopeLabel = /^\s*[\p{L}\p{N} _-]{1,30}[:：]\s*$/u;
-const continuation = /^(?:[。！？；，、：,;!]\s*)*(?:(?!\/\/(?:\s|$))[?&#=/%\\]|\.[\p{Script=Latin}\d]|[-_+][\p{L}\p{N}])/u;
+const continuationPunctuation = /^(?:[。！？；，、：,;!]\s*)*/u;
+const continuation = /^(?:(?!\/\/(?:\s|$))[?&#=/%\\]|\.[\p{Script=Latin}\d]|[-_+][\p{L}\p{N}])/u;
 const laterField = /^(?:[^\s<>"']*|[^\r\n。！？；]*\s)[?&#][\p{L}\p{N}_.%~\[\]:-]+=/u;
 const sentenceMarks = /[。！？；，、：,.!?;:]+/gu;
+const authorityPunctuation = new RegExp('^(?![.:])' + sentenceMarks.source + '$', 'u');
 const noteOpeners = /[（【]/gu;
 const playPrompt = /^(?:请|立即|现在|然后|再|先|快来|推荐|继续|直接|[👉▶️]|\s)*(?:点击|点此|打开|查看|观看|播放|收藏)(?=$|[\s。！？；，、,.!?;（））]|此处|这里|链接|这条|视频|原视频|播放|观看|详情|YouTube|Bilibili|哔哩哔哩|App)/iu;
 const copyPrompt = /^复制(?:\s*(?:这条|此|该)?(?:视频)?链接)?\s*(?:，|,|；|;|后|然后|再|\s)*打开\s*(YouTube|Bilibili|哔哩哔哩)(?=$|[\s。！？；，、,.!?;）)]|观看|播放|搜索)/iu;
@@ -50,9 +52,14 @@ function endsWithKnownVideoField(raw: string) {
   return !!url && (hasCompleteFinalVideoParameter(url) || hasFinalVideoShareToken(url, 'observed'));
 }
 
+function startsAddressContinuation(tail: string, allowAssignment = false) {
+  const body = tail.replace(continuationPunctuation, '');
+  return continuation.test(body) || (allowAssignment && field.test(body));
+}
+
 function continuesAddress(suffix: string) {
   const tail = suffix.trimStart();
-  return continuation.test(tail) || laterField.test(tail);
+  return startsAddressContinuation(tail) || laterField.test(tail);
 }
 
 function isNetworkAddress(value: string) {
@@ -74,6 +81,7 @@ function* networkLinkPositions(text: string, insideAddress: boolean) {
   const labelAddresses = new Set(Array.from(text.matchAll(relativeAddressAfterLabel), match => match.index));
   const sentenceEnds = new Map(Array.from(text.matchAll(sentenceMarks), match => [match.index + match[0].length, match.index]));
   const ipLiteral = /\[[\da-f:.]+\](?::\d+)?/iy;
+  const port = /:\d+/y;
   let paired: Set<number> | undefined;
   for (const relative of text.matchAll(bareNetworkOrigin)) {
     const previous = text[relative.index - 1];
@@ -98,7 +106,10 @@ function* networkLinkPositions(text: string, insideAddress: boolean) {
       ipLiteral.lastIndex = end;
       if (ipLiteral.exec(text)) end = ipLiteral.lastIndex;
     } else {
-      while (text[end] && !/[\s/?#]/u.test(text[end]!) && !wrapperMarks.has(text[end]!)) end++;
+      while (text[end] && !/[\s/?#:]/u.test(text[end]!) && !wrapperMarks.has(text[end]!) &&
+          !authorityPunctuation.test(text[end]!)) end++;
+      port.lastIndex = end;
+      if (port.exec(text)) end = port.lastIndex;
     }
     if (end > authority && isNetworkAddress(text.slice(relative.index, end))) yield relative.index;
   }
@@ -566,7 +577,8 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     for (let layer = scopes.length - 2; layer >= 0; layer--) {
       const outer = scopes[layer]!;
       if (outer.end !== undefined && outer.closeEnd !== undefined) {
-        if (suffixStart > outer.end || text.slice(suffixStart, outer.end).trim()) return null;
+        const afterAddress = scan.slice(suffixStart, outer.end).trimStart();
+        if (suffixStart > outer.end || startsAddressContinuation(afterAddress, true)) return null;
         suffixStart = outer.closeEnd;
         continue;
       }
@@ -587,6 +599,8 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     ? scan.slice(tokenEnd, Math.min(scopeEnd, visible.end))
     : bareScan.slice(tokenEnd, scopeEnd);
   if ((!markdown && continuesAddress(afterToken)) || (envelope && continuesAddress(bareScan.slice(suffixStart)))) return null;
+  if (visible && !markdown && end < tokenEnd &&
+      startsAddressContinuation(scan.slice(end, Math.min(scopeEnd, visible.end)).trimStart(), true)) return null;
   if (visible && unclosedVisibleScope && continuesAddress(scan.slice(suffixStart, visible.end))) return null;
   if (!literal && end === tokenEnd && field.test(afterToken.trimStart())) return null;
   const trailingText = scan.slice(end);
