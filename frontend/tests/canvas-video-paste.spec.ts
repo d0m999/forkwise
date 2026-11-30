@@ -25,7 +25,12 @@ const rawQuotedFieldBrokenTail = `url="${youtube}&return="foo"&lang=zh X"`;
 const rawQuotedFieldSuffixedPath = `url="${youtube}&return="x"-final.mp4"`;
 const rawQuotedFieldUnderscoredPath = `url="${youtube}&return="x"_final.mp4"`;
 const rawQuotedFieldInlineTail = `url="${youtube}&return="x"-final"`;
+const rawQuotedFieldUnicodeTail = `url="${youtube}&return="x"-最终版"`;
+const rawQuotedFieldPlusTail = `url="${youtube}&return="x"-final+draft"`;
+const rawQuotedFieldLooksLikeProse = `url="${youtube}&return=" foo!" "`;
+const rawQuotedFieldLooksLikeNote = `url="${youtube}&return=",foo "&lang=zh"`;
 const quotedEmptyFieldAndExample = `原链接是 "${youtube}&return="，参数示例见 "&lang=zh 表示界面语言"`;
+const quotedExampleWithAside = `链接是 "${youtube}&return="，以下是参数示例："&lang=zh"（供参考）`;
 const quotedDescription = `"${youtube} 这是我们周会上提到的片段，请先看完再讨论。"`;
 const quotedNestedDescription = `"(${youtube}) 这是周会材料"`;
 const quotedWithContext = `"文章里转发的是 (${youtube}) 这是周会材料"`;
@@ -36,6 +41,7 @@ const quotedTopicPair = `"${youtube} #投研 #视频"`;
 const quotedTopicLine = `"${youtube}\n#投研 | 本周必看"`;
 const quotedCompactTopicLine = `朋友说:"${youtube}\n#周会｜本周必看"`;
 const quotedSeparateTopicLine = `朋友说:"${youtube}\n#投研\n本周必看"`;
+const quotedDecoratedTopicLine = `朋友说:"${youtube}\n#投研\n📌 本周必看"`;
 const decimalStart = youtube + '.5';
 const quotedReport = `同事在周报里写道:"${decimalStart} 这是我们周会上提到的片段，请先看完再讨论。"`;
 const assignedFragment = biliPart + '。请立即播放，#t=90';
@@ -201,10 +207,12 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [`Source:"(${escapedSpace})" 请查看`, escapedSpace, 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`Source:"(${encodedQuotedField})"`, encodedQuotedField, 'YouTube', 'M7lc1UVf-VE', 90, null],
     [`url="${youtube}&return=%22x%22-final"`, youtube + '&return=%22x%22-final', 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [`url="${youtube}&return=%22x%22-最终版+终稿"`, youtube + '&return=%22x%22-最终版+终稿', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return=" "另一个段落"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return=" 备注："&lang=zh 是语言示例"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return=" 备注："&lang=zh"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedEmptyFieldAndExample, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [quotedExampleWithAside, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return="\n以上为完整视频链接，备注里提到英文空字符串 ""。`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return=" 备注中举了一个参数例子 "&lang=zh"。`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`url="${youtube}&return="\n"&lang=zh"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -219,6 +227,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [quotedTopicLine, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedCompactTopicLine, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedSeparateTopicLine, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [quotedDecoratedTopicLine, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`"${biliPart}。 这是周会材料"`, biliPart, '哔哩哔哩', 'BV1xx411c7mD', null, 2],
     [`"${mix}&index=2。 这是周会材料"`, mix + '&index=2', 'YouTube', 'C492xfaOqzg', null, null],
     [quotedReport, decimalStart, 'YouTube', 'M7lc1UVf-VE', 75.5, null],
@@ -381,6 +390,10 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     rawQuotedFieldSuffixedPath,
     rawQuotedFieldUnderscoredPath,
     rawQuotedFieldInlineTail,
+    rawQuotedFieldUnicodeTail,
+    rawQuotedFieldPlusTail,
+    rawQuotedFieldLooksLikeProse,
+    rawQuotedFieldLooksLikeNote,
     `分享（视频：${youtube}。请立即播放，有声音吗?；备用：${other}）`,
     '视频：https://youtu.be/M7lc1UVf-VE(trailer).mp4',
     '视频：https://youtu.be/M7lc1UVf-VE(trailer) 点击查看',
@@ -431,7 +444,8 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
   for (const note of [notes[0]!, alternateWithoutMarker, malformedQuotedShare, malformedNestedShare,
     rawQuotedField, rawQuotedLastField, rawQuotedEmptyField, rawQuotedFieldPadding, rawQuotedFieldResume,
     rawQuotedFieldPath, rawQuotedFieldBrokenTail, rawQuotedFieldSuffixedPath, rawQuotedFieldUnderscoredPath,
-    rawQuotedFieldInlineTail]) {
+    rawQuotedFieldInlineTail, rawQuotedFieldUnicodeTail, rawQuotedFieldPlusTail, rawQuotedFieldLooksLikeProse,
+    rawQuotedFieldLooksLikeNote]) {
     await input.fill(note);
     await submit.click();
     await expect(dialog.getByRole('alert')).toBeVisible();
@@ -475,6 +489,8 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     [quotedCompactTopicLine, youtube, 75],
     [quotedSeparateTopicLine, youtube, 75],
     [quotedEmptyFieldAndExample, youtube + '&return=', 75],
+    [quotedExampleWithAside, youtube + '&return=', 75],
+    [quotedDecoratedTopicLine, youtube, 75],
     [`分享（视频：${assignedFragment} | #视频）`, assignedFragment, 90],
     [`分享（视频：${assignedFragment}。 | #视频）`, assignedFragment, 90],
     [`分享（视频：${assignedFragment}?! | #视频）`, assignedFragment, 90],

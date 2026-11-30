@@ -149,7 +149,7 @@ function lastUriContinuation(token: string, followingText = '', addressPrefix = 
   const fragment = token.indexOf('#');
   if (fragment <= lastField || fragment !== token.lastIndexOf('#')) return lastField;
   const following = followingText.trimStart();
-  if (followingTopic.test(following) || (newLine.test(followingText) && /^[\p{L}\p{N}]/u.test(following))) {
+  if (followingTopic.test(following) || (newLine.test(followingText) && /^\p{L}/u.test(shareProse(following)))) {
     const mark = terminalSentenceMark(token);
     const address = parseVideoUrl(addressPrefix + (mark === null ? token : token.slice(0, mark)));
     return address && hasCompleteFinalVideoParameter(address) ? fragment : lastField;
@@ -230,7 +230,7 @@ function wrappedEnd(text: string, start: number, end: number, scanEnd: number, c
   return null;
 }
 
-function quotedAddressClose(text: string, start: number, open: number, closers: string[]) {
+function quotedAddressClose(text: string, start: number, open: number, closers: string[], marked: boolean) {
   let close = -1;
   for (const [closer, opener] of scanWrappers(text).paired) {
     if (opener !== open) continue;
@@ -243,7 +243,8 @@ function quotedAddressClose(text: string, start: number, open: number, closers: 
     if (!ending) return -1;
     close = ending.after - 1;
   }
-  if (!openUriField.test(text.slice(start, close))) return close;
+  const addressPrefix = text.slice(start, close);
+  if (!openUriField.test(addressPrefix)) return close;
   // A written quote value can interrupt the outer match. Keep its bytes in the URI for validation.
   const valueClose = text.indexOf('"', close + 1);
   if (valueClose < 0) return close;
@@ -252,17 +253,24 @@ function quotedAddressClose(text: string, start: number, open: number, closers: 
   const beforeValueClose = text.slice(close + 1, valueClose);
   const note = beforeValueClose.trim();
   const startsWithGap = /^\s/u.test(beforeValueClose);
-  const afterQuote = text.slice(enclosingClose + 1).trimStart();
-  const introducesExample = /\s$/u.test(beforeValueClose) && /\p{L}/u.test(note) &&
-    (sentenceMark.test(note[0] ?? '') || (startsWithGap && sentenceMark.test(afterQuote[0] ?? '')));
-  if (newLine.test(beforeValueClose) || introducesExample ||
-      (startsWithGap && /^\p{L}/u.test(note) && terminalSentenceMark(note) !== null)) return close;
   const afterValueClose = text.slice(valueClose + 1, enclosingClose);
   const resumed = afterValueClose.trim();
+  if (newLine.test(beforeValueClose)) return close;
+  const startsProse = startsWithGap || sentenceMark.test(note[0] ?? '');
+  if (startsProse && /\p{L}/u.test(note)) {
+    const last = note.length - 1;
+    const closesNote = openingFor.has(note[last]!) && scanWrappers(note).paired.has(last);
+    const endsWithGap = /\s$/u.test(beforeValueClose);
+    const followingQuote = text.slice(enclosingClose + 1).trimStart()[0] ?? '';
+    const separatedExample = endsWithGap && (sentenceMark.test(followingQuote) || wrappers.has(followingQuote) ||
+      (listMark.test(note[0]!) && /\s/u.test(resumed)));
+    if (closesNote || /[:：]$/u.test(note) || separatedExample ||
+        (!marked && (endsWithGap || terminalSentenceMark(note) !== null))) return close;
+  }
   if (!resumed) return enclosingClose;
   const adjacent = /^\S+/u.exec(resumed)![0];
-  const inline = /^\S/u.test(afterValueClose) && (!startsWithGap || /^[^\p{L}\p{N}]/u.test(adjacent));
-  const resumesAddress = ((inline || /[./]/u.test(adjacent)) && continuesVideoPath(adjacent)) ||
+  const inline = /^\S/u.test(afterValueClose) && (!startsWithGap || (marked && note.length > 0) || /^[^\p{L}\p{N}]/u.test(adjacent));
+  const resumesAddress = ((inline || /[./]/u.test(adjacent)) && parseVideoUrl(addressPrefix + adjacent)) ||
     (continuesQuery(adjacent, true) && (adjacent.startsWith('%') || lastUriContinuation(adjacent) >= 0));
   return resumesAddress ? enclosingClose : close;
 }
@@ -509,7 +517,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   const scope = openWrappers[scopeLayer];
   const marked = scope?.close === '"' && /=\s*$/u.test(prefix.slice(0, scope.open));
   const scopeClose = scope?.close === '>' ? text.indexOf('>', start)
-    : scope ? quotedAddressClose(text, start, scope.open, closers.slice(0, scopeLayer + 1)) : -1;
+    : scope ? quotedAddressClose(text, start, scope.open, closers.slice(0, scopeLayer + 1), marked) : -1;
   let softClosers = closers;
   let narrativeEnd: number | null = null;
   let hardEnd: number | null = null;
