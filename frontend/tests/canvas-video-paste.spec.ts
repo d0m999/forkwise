@@ -125,6 +125,8 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
     `视频：${youtube}\n备份：bilibili.com/video/BV1xx411c7mD`,
     `资料：${youtube}&lang=zh／备份：www.bilibili.com/video/BV1xx411c7mD`,
     `视频：${youtube}&lang=zh；备用：www.example.org/video`,
+    `视频：${youtube}&lang=zh：备用：www.example.org/video`,
+    `视频：${bili}（备用：www.example.org/video?clip=2）`,
     `<${youtube}>；备份=www.bilibili.com/video/BV1xx411c7mD`,
     `视频：${youtube}\n参考：en.wikipedia.org/wiki/Video`,
     `<${bili}>；参考公示：${article}`,
@@ -169,6 +171,7 @@ test('多网址、歧义和非两站视频保留原文及显式输入', async ({
 
   for (const [index, [text, originalUrl, startSeconds, part]] of ([
     [`打开(YouTube:<${youtube}>)`, youtube, 75, null],
+    [youtube + '。', youtube, 75, null],
     [`资料清单（视频：${bili}，供参考）`, bili, 75, 2],
     [`来源：<${bili}&ref=https://m.www.example.com/page>`, bili + '&ref=https://m.www.example.com/page', 75, 2],
     [`来源：<${youtube}&ref=source=bilibili.com/video/BV1xx411c7mD>`, youtube + '&ref=source=bilibili.com/video/BV1xx411c7mD', 75, null],

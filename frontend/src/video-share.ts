@@ -5,9 +5,10 @@ import {
 import { closingIndex, openWrappers, wrappers } from './video-share-delimiters';
 
 const schemeAddress = /(?<![a-z\d+_])(?:[a-z][a-z\d+.-]*:\/\/|mailto:(?=[^\s<>@"']+@[^\s<>"']+|\?)|urn:(?=[\w-]+:[^\s<>"']+)|data:(?=[^\s<>,"']*,)|file:(?=\/)|blob:(?=null\/)|(?:view-source|microsoft-edge):(?=\S))/giu;
-// Bare hosts count only from a boundary in surrounding text. Keep URI
-// component punctuation out of that boundary, including dots within a host.
-const bareAddress = /(?:^|(?<=[\s\p{P}\p{S}])(?<![./_@=%+?&#-]))(?:[\p{L}\p{N}_-]+=\s*)?(?:\.{2,})?(?:www\.(?:[a-z\d-]+\.)+[a-z]{2,}\b|(?:[a-z\d-]+\.)+[a-z]{2,}\/)/iu;
+// Discover a bare host from a prose boundary. The optional label and
+// ellipsis are outside the host and do not establish URI field ownership.
+const bareAddress = /(?:^|(?<=[\s\p{P}\p{S}])(?<![./_@=%+?&#-]))(?<proseLead>(?:[\p{L}\p{N}_-]+=\s*)?(?:\.{2,})?)(?:www\.(?:[a-z\d-]+\.)+[a-z]{2,}\b|(?:[a-z\d-]+\.)+[a-z]{2,}\/)/iu;
+const possibleAddresses = new RegExp(schemeAddress.source + '|' + bareAddress.source, 'giu');
 const http = /^https?:\/\//i;
 const field = /^[\p{L}\p{N}_.%~\[\]:-]+=/u;
 const fieldLabel = /^(?:[\p{L}_][\p{L}\p{N}_.~-]*[:：]?)?$/u;
@@ -16,7 +17,6 @@ const scopeLabel = /^\s*[\p{L}\p{N} _-]{1,30}[:：]\s*$/u;
 const continuation = /^(?:[。！？；，、：,;!]\s*)*(?:[?&#=/%\\]|\.[\p{Script=Latin}\d]|[-_+][\p{L}\p{N}])/u;
 const laterField = /^(?:[^\s<>"']*|[^\r\n。！？；]*\s)[?&#][\p{L}\p{N}_.%~\[\]:-]+=/u;
 const sentenceMarks = /[。！？；，、：,.!?;:]+/gu;
-const inlineDividers = /[／｜。；，、！？,;]+|\.{2,}|…+/gu;
 const noteOpeners = /[（【]/gu;
 const playPrompt = /^(?:请|立即|现在|然后|再|先|快来|推荐|继续|直接|[👉▶️]|\s)*(?:点击|点此|打开|查看|观看|播放|收藏)(?=$|[\s。！？；，、,.!?;（））]|此处|这里|链接|这条|视频|原视频|播放|观看|详情|YouTube|Bilibili|哔哩哔哩|App)/iu;
 const copyPrompt = /^复制(?:\s*(?:这条|此|该)?(?:视频)?链接)?\s*(?:，|,|；|;|后|然后|再|\s)*打开\s*(YouTube|Bilibili|哔哩哔哩)(?=$|[\s。！？；，、,.!?;）)]|观看|播放|搜索)/iu;
@@ -33,24 +33,25 @@ function continuesAddress(suffix: string) {
   return continuation.test(tail) || laterField.test(tail);
 }
 
-function hasIndependentAddress(raw: string) {
+function hasIndependentAddress(raw: string, literal: boolean) {
   const query = raw.indexOf('?');
   const fragment = raw.indexOf('#');
-  for (const next of raw.matchAll(schemeAddress)) {
-    if (next.index === 0) continue;
-    const inFragment = fragment >= 0 && fragment < next.index;
+  for (const next of raw.matchAll(literal ? schemeAddress : possibleAddresses)) {
+    const index = next.index + (next.groups?.proseLead?.length ?? 0);
+    if (index === 0) continue;
+    const inFragment = fragment >= 0 && fragment < index;
     const component = inFragment ? fragment : query;
-    if (component < 0 || component >= next.index) return true;
+    if (component < 0 || component >= index) return true;
 
-    const before = raw.slice(component + 1, next.index);
+    const before = raw.slice(component + 1, index);
     if (inFragment && fragmentPath.test(before)) continue;
     // An address can be a query value or be inside a group that starts in that value.
     // Punctuation alone does not establish ownership of another address.
-    const fields = Array.from(raw.slice(component + 1, next.index).matchAll(/(?:^|&)([\p{L}\p{N}_.%~\[\]:-]+=)/gu));
+    const fields = Array.from(before.matchAll(/(?:^|&)([\p{L}\p{N}_.%~\[\]:-]+=)/gu));
     let owned = false;
     for (const assignment of fields.reverse()) {
       const valueStart = component + 1 + assignment.index + assignment[0].length;
-      const valuePrefix = raw.slice(valueStart, next.index);
+      const valuePrefix = raw.slice(valueStart, index);
       if (!valuePrefix || (valuePrefix.endsWith(':') || valuePrefix.endsWith('：')) && fieldLabel.test(valuePrefix)) {
         owned = true;
         break;
@@ -59,7 +60,7 @@ function hasIndependentAddress(raw: string) {
       if (open < 0 || !fieldLabel.test(valuePrefix.slice(0, open))) continue;
       const opener = raw[valueStart + open]!;
       const end = closingIndex(raw, valueStart + open + 1, opener, wrappers.get(opener)!);
-      if (end > next.index) {
+      if (end > index) {
         owned = true;
         break;
       }
@@ -71,11 +72,6 @@ function hasIndependentAddress(raw: string) {
 
 function attachedEnd(text: string, start: number, end: number, hasContext: boolean, explicitLiteral: boolean) {
   const token = text.slice(start, end);
-  const dividers = Array.from(token.matchAll(inlineDividers));
-  for (const [index, divider] of dividers.entries()) {
-    const following = token.slice(divider.index + divider[0].length, dividers[index + 1]?.index);
-    if (bareAddress.test(following) && openWrappers(token.slice(0, divider.index)).length === 0) return null;
-  }
   const intactUrl = supportedVideo(token);
   if (intactUrl && hasCompleteFinalVideoParameter(intactUrl)) return end;
   for (const mark of token.matchAll(sentenceMarks)) {
@@ -89,21 +85,29 @@ function attachedEnd(text: string, start: number, end: number, hasContext: boole
     const after = text.slice(afterMark).trimStart();
     const copied = copyPrompt.exec(after);
     const prompted = !!copied || playPrompt.test(after);
-    const sentenceEnd = afterMark === end && (hasContext || /^[。！？]+$/u.test(mark[0]));
+    const atEnd = afterMark === end;
+    const sentenceEnd = atEnd && (hasContext || /^[。！？]+$/u.test(mark[0]));
     const nextClause = !mark[0].startsWith('?') && attached.length > 0;
-    if (!prompted && !sentenceEnd && !nextClause) continue;
+    if (!prompted && !atEnd && !nextClause) continue;
     // Keep a continuous encoded or parameterized token intact.
     if (/%|[?&#=]/u.test(attached) || continuesAddress(after)) continue;
 
     const raw = text.slice(start, cut);
-    if (explicitLiteral && sentenceEnd && !prompted && /[?#]/u.test(raw)) continue;
     const url = supportedVideo(raw);
     if (!url) continue;
+    const hasCompleteParameter = hasCompleteFinalVideoParameter(url);
+    if (atEnd && !prompted) {
+      if (!sentenceEnd) {
+        if (hasCompleteParameter) return null;
+        continue;
+      }
+      if (explicitLiteral && !hasCompleteParameter && /[?#]/u.test(raw)) continue;
+    }
     const platform = copied?.[1]?.toLowerCase();
     const matchesCopy = platform === 'youtube' ? videoLinkSite(url) === 'YouTube'
       : !!platform && videoLinkSite(url) === '哔哩哔哩';
     if (copied && !matchesCopy && attached) return null;
-    if (!/[?#]/u.test(raw) || hasCompleteFinalVideoParameter(url) ||
+    if (!/[?#]/u.test(raw) || hasCompleteParameter ||
         hasFinalVideoShareToken(url, matchesCopy ? 'recognizedWithPrompt' : 'observed')) {
       return nextClause && !hasContext && !prompted ? null : cut;
     }
@@ -152,7 +156,7 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
     : attachedEnd(text, start, tokenEnd, !wholeInput, mode === 'explicit' && wholeInput);
   if (end === null || end - start > MAX_VIDEO_URL_LENGTH) return null;
   const originalUrl = text.slice(start, end);
-  if (!supportedVideo(originalUrl) || hasIndependentAddress(originalUrl)) return null;
+  if (!supportedVideo(originalUrl) || hasIndependentAddress(originalUrl, literal)) return null;
 
   let suffixStart = envelope ? scopeEnd + 1 : end;
   if (envelope) {
@@ -175,6 +179,6 @@ export function extractVideoShare(input: string, mode: 'clipboard' | 'explicit' 
   if (continuesAddress(afterToken) || (envelope && continuesAddress(suffix))) return null;
   if (!literal && end === tokenEnd && field.test(afterToken.trimStart())) return null;
   const trailingText = text.slice(end);
-  if (bareAddress.test(trailingText) || !trailingText.matchAll(schemeAddress).next().done) return null;
+  if (!trailingText.matchAll(possibleAddresses).next().done) return null;
   return { originalUrl };
 }
