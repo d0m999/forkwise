@@ -152,7 +152,15 @@ describe('单网址视频分享', () => {
 
   it.each(['(', '['])('主视频和备用链接的外部标签可分清 %s 包装的第二地址', open => {
     const close = open === '(' ? ')' : ']';
-    const text = `分享（主视频：https://youtu.be/M7lc1UVf-VE?t=75&feature=shared${open}备用视频：${other}${close}）`;
+    for (const label of ['主视频', '视频']) {
+      const text = `分享（${label}：https://youtu.be/M7lc1UVf-VE?t=75&feature=shared${open}备用视频：${other}${close}）`;
+      expect(extractVideoShare(text), text).toBeNull();
+      expect(extractVideoShare(text, 'explicit'), text).toBeNull();
+    }
+  });
+
+  it('明确声明有多条视频时，半角分号也分开两个独立地址', () => {
+    const text = `两条视频（https://youtu.be/M7lc1UVf-VE?t=75&feature=shared;${biliTracked}）`;
     expect(extractVideoShare(text)).toBeNull();
     expect(extractVideoShare(text, 'explicit')).toBeNull();
   });
@@ -484,6 +492,14 @@ describe('单网址视频分享', () => {
     }
   });
 
+  it.each(['镜像：', ''])('字段内的全角竖线和已配对的候选地址保留原字节 %s', label => {
+    const raw = `https://youtu.be/M7lc1UVf-VE?return=preview｜${label}【https://example.com/clip】&t=90`;
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      expect(extractVideoShare(`视频：${raw}`, mode)?.originalUrl).toBe(raw);
+      expect(extractVideoShare(`分享 <${raw}>`, mode)?.originalUrl).toBe(raw);
+    }
+  });
+
   it.each([
     ['https://youtu.be/M7lc1UVf-VE?t=75', '（来源：YouTube）', 75, null],
     ['https://www.bilibili.com/video/BV1xx411c7mD/?p=2', '（中文字幕版）', null, 2],
@@ -519,7 +535,7 @@ describe('单网址视频分享', () => {
   it('括号后的真实参数与完整路径保留原样', () => {
     const primary = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku（章节）';
     for (const mode of ['clipboard', 'explicit'] as const) {
-      for (const separator of [',', ';', '，', '；', '。', '！', '!', '；lang=zh', '；language[cc]=zh', ';language[cc:locale]=zh', '语言=zh']) {
+      for (const separator of [',', ';', '，', '；', '。', '！', '!', '；lang=zh', '；language[cc]=zh', ';language[cc:locale]=zh', '语言=zh', '预览']) {
         const raw = `${primary}${separator}&t=90`;
         for (const text of [`视频：${raw}`, `分享（视频：${raw}）`]) {
           expect(extractVideoShare(text, mode)?.originalUrl, text).toBe(raw);
@@ -564,10 +580,40 @@ describe('单网址视频分享', () => {
   });
 
   it('括注内空白后还有 URI 参数时，拒绝存入半个地址', () => {
-    const raw = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku【中文字幕 含片段】&t=90';
+    const primary = 'https://youtu.be/M7lc1UVf-VE?si=QqipewDsWGYCPwku';
     for (const mode of ['clipboard', 'explicit'] as const) {
-      for (const text of [`视频：${raw}`, `分享（视频：${raw}）`, `分享 <${raw}>`]) {
-        expect(extractVideoShare(text, mode), text).toBeNull();
+      for (const note of ['【中文字幕 含片段】', '【中文字幕 含片段&cc=zh】']) {
+        const raw = primary + note + '&t=90';
+        for (const text of [`视频：${raw}`, `分享（视频：${raw}）`, `分享 <${raw}>`]) {
+          expect(extractVideoShare(text, mode), text).toBeNull();
+        }
+      }
+    }
+  });
+
+  it('硬包装保留编码空格，并拒绝原始空格之前的半段地址', () => {
+    const primary = 'https://youtu.be/M7lc1UVf-VE?si=abc';
+    const escaped = primary + '%20def&t=90';
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      expect(extractVideoShare(`分享 <${primary} def&t=90>`, mode)).toBeNull();
+      expect(extractVideoShare(`分享 <${escaped}>`, mode)?.originalUrl).toBe(escaped);
+    }
+  });
+
+  it.each(['https://youtu.be/M7lc1UVf-VE?t=75', 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2'])('有等号的说明不改变原播放参数 %s', raw => {
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      const annotated = `${raw}（中文字幕）清晰度=高清`;
+      expect(extractVideoShare(`视频：${annotated}`, mode)?.originalUrl).toBe(raw);
+      expect(extractVideoShare(`分享（视频：${annotated}）`, mode)?.originalUrl).toBe(raw);
+    }
+  });
+
+  it('无查询的视频链接与含斜线的明确播放提示分开', () => {
+    const raw = 'https://youtu.be/M7lc1UVf-VE';
+    for (const mode of ['clipboard', 'explicit'] as const) {
+      for (const tail of ['请点击播放/收藏', '点此观看/收藏']) {
+        expect(extractVideoShare(`视频：${raw}（字幕）${tail}`, mode)?.originalUrl).toBe(raw);
+        expect(extractVideoShare(`分享（视频：${raw}（字幕）${tail}）`, mode)?.originalUrl).toBe(raw);
       }
     }
   });
