@@ -652,6 +652,37 @@ describe('单网址视频分享', () => {
     }
   });
 
+  it.each([youtube, bili, `https://www.douyin.com/video/${longId}?t=75`])(
+    '直双引号内紧贴的查询字段只由局部说明界定 %s', raw => {
+      for (const mode of ['clipboard', 'explicit'] as const) {
+        const address = raw + '&return=';
+        for (const text of [
+          `url="${address}" Paris, France "&t=90"`,
+          `url="${address}" 上海，中国 "&t=90"`,
+          `url="${address}" 参数示例，上海，中国 "&t=90"`,
+          `url="${address}" file: "&t=90"`,
+          `url="${address}pre"。draft"&t=90"这是刚复制的链接，请打开。`,
+          `url="${address}"。文档中的"&lang=zh"表示界面语言。&t=90"`,
+          `url="${address}"。文档中的"&lang=zh"\n表示界面语言。`,
+        ]) {
+          expect(extractVideoShare(text, mode), text).toBeNull();
+        }
+
+        for (const note of [
+          '。文档中的"&lang=zh"表示界面语言。',
+          '。文档中的 "&lang=zh" 表示界面语言。',
+          '。参数示例是"&lang=zh" 。',
+          ' 补充说明，以下仅为参数示例 "&lang=zh"',
+          '（参数示例："&lang=zh"）',
+          '\n"&lang=zh"',
+        ]) {
+          const text = `url="${address}"${note}`;
+          expect(extractVideoShare(text, mode)?.originalUrl, text).toBe(address);
+        }
+      }
+    },
+  );
+
   it.each(['硬边界', '引用说明'])('直双引号按内容区分 %s', kind => {
     const raw = 'https://youtu.be/M7lc1UVf-VE?t=75';
     const literal = raw + '。请立即播放';

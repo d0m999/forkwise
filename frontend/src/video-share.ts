@@ -35,8 +35,8 @@ const firstAddressLabel = /(?:(主)(?:视频|链接|地址)|(main|primary)(?:\s+
 const addressListLabel = /(?:(?:两|多|[2-9]|[1-9]\d+)(?:条|个)(?:视频|链接|地址)|(?:视频|链接|地址)列表)\s*[:：]?\s*$/u;
 const alternateAddressLabel = /^(?:(?:备用|备选|另一个)(?:视频)?(?:链接|地址)?|(?:backup|alternate)(?:\s+(?:video|link|address))?)(?=\s*(?:[:：=(（[［【]|$))/iu;
 const brandLabel = /(?<![\p{Script=Latin}\d+_.-])(YouTube|Bilibili|哔哩哔哩|Douyin|抖音)[:：]\s*$/iu;
-const proseClause = /[\p{L}\p{N}](?:[，；。！？]\s*|[,;.!?]\s+)[\p{L}\p{N}]/u;
-const exampleIntroduction = /参数(?:示例|例子)|\b(?:parameter|(?:quoted\s+)?field)\b[\p{L}\s]{1,24}\bexample(?=$|[\s:：])/iu;
+const exampleIntroduction = /(?:参数(?:示例|例子)(?:是|见|如下)?|\b(?:parameter|(?:quoted\s+)?field)(?:\s+is\s+an?)?\s+example(?:\s+(?:is|follows))?)\s*[:：]?$/iu;
+const exampleReference = /(?:^|[。！？；.!?;]\s*)文档中的$/u;
 
 type AddressContext = 'primary' | 'description' | 'list' | null;
 
@@ -237,30 +237,30 @@ function separateNote(before: string, quoted: string, after: string, marked: boo
   const note = before.trim();
   const startsWithGap = /^\s/u.test(before);
   if ((!startsWithGap && !sentenceMark.test(note[0] ?? '')) || !/\p{L}/u.test(note)) return false;
-  const endsWithGap = /\s$/u.test(before);
-  const beginsSentence = /^(?:[。！？；]|[.!?;]\s+)/u.test(note);
-  const beginsList = listMark.test(note[0]!);
-  const sameLineAfter = /^[^\r\n"]*/u.exec(after)![0];
-  // An explicit example label or a complete clause can establish the role of the following quote.
-  const localExplanation = attachedField && (exampleIntroduction.test(note) || proseClause.test(note) ||
-    (/^\p{L}/u.test(sameLineAfter) && proseClause.test(sameLineAfter)));
-  const localPhrase = (beginsSentence || beginsList) && localExplanation;
   const afterQuote = after.trimStart();
-  const rightBoundary = !attachedField && (sentenceMark.test(afterQuote[0] ?? '') || wrappers.has(afterQuote[0] ?? ''));
-  const followingProse = !attachedField && /^\p{L}/u.test(shareProse(after));
   const last = note.length - 1;
   const closesNote = openingFor.has(note[last]!) && scanWrappers(note).paired.has(last);
-  const pairedAsides = closesNote && wrappers.has(afterQuote[0] ?? '') &&
-    Array.from(scanWrappers(afterQuote).paired.values()).includes(0);
-  // Gaps around a label leave its ownership open when a URI field follows it.
-  const spacedProse = startsWithGap && endsWithGap && (!closesNote || rightBoundary) &&
-    (!marked || !attachedField || localExplanation);
+  if (attachedField) {
+    // A quote followed by URI syntax needs its own introduction, not prose beyond that quote.
+    const introduced = exampleIntroduction.test(note) || /^(?:[，。！？；,.!?;]\s*)?备注[:：]$/u.test(note);
+    const explained = exampleReference.test(note) && /^[\t\p{Zs}]*表示[\t\p{Zs}]*\p{L}/u.test(after);
+    const noteAside = closesNote && /^备注/u.test(note) && (!marked || (
+      wrappers.has(afterQuote[0] ?? '') && Array.from(scanWrappers(afterQuote).paired.values()).includes(0)
+    ));
+    return introduced || explained || noteAside;
+  }
+
+  const beginsSentence = /^(?:[。！？；]|[.!?;]\s+)/u.test(note);
+  const beginsList = listMark.test(note[0]!);
+  const rightBoundary = sentenceMark.test(afterQuote[0] ?? '') || wrappers.has(afterQuote[0] ?? '');
+  const followingProse = /^\p{L}/u.test(shareProse(after));
+  const spacedProse = startsWithGap && (!closesNote || rightBoundary);
   return /[:：]$/u.test(note) ||
-    (endsWithGap && (spacedProse || rightBoundary || localPhrase || (!attachedField && (beginsList || beginsSentence)))) ||
+    (/\s$/u.test(before) && (spacedProse || rightBoundary || beginsList || beginsSentence)) ||
     (beginsList && rightBoundary && !continuesQuery(quoted, true)) ||
     (sentenceMark.test(note[0]!) && followingProse) ||
-    (beginsSentence && (localPhrase || (!attachedField && (!marked || rightBoundary)))) ||
-    (closesNote && (!marked || rightBoundary || pairedAsides)) || (!marked && !attachedField && terminalSentenceMark(note) !== null);
+    (beginsSentence && (!marked || rightBoundary)) ||
+    (closesNote && (!marked || rightBoundary)) || (!marked && terminalSentenceMark(note) !== null);
 }
 
 function quotedAddressClose(text: string, start: number, open: number, closers: string[], marked: boolean): number | null | undefined {

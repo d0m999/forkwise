@@ -37,6 +37,11 @@ const rawQuotedFieldContinuedBracket = 'url="https://www.youtube.com/watch?v=M7l
 const rawQuotedFieldWithPrefix = `url="${youtube}&return=pre"[draft"&lang=zh"]&t=92"`;
 const rawQuotedFieldBeforeClosingProse = 'url="https://youtu.be/M7lc1UVf-VE?return=pre"。draft"&t=90" 这是刚复制的链接';
 const rawQuotedFieldBeforePunctuatedProse = 'url="https://youtu.be/M7lc1UVf-VE?return=pre"。draft"&t=90"。这是刚复制的链接';
+const ambiguousQuotedFields = [
+  `url="${youtube}&return=" Paris, France "&t=90"`,
+  `url="${biliPart}&return=" 上海，中国 "&t=90"`,
+  `url="${douyinPath}?share_token=clip&return=pre"。draft"&t=90"这是刚复制的链接，请打开。`,
+];
 const rawQuotedFieldWithTitle = `url="${youtube}&return=" Annual financial report "&lang=zh"`;
 const rawQuotedFieldContinuedAfterMark = `url="${youtube}&return="。draft"&lang=zh"。&t=75"`;
 const rawQuotedFieldAmbiguousAside = `url="${youtube}&return=" 文件（补充说明） "&lang=zh"`;
@@ -48,6 +53,7 @@ const quotedExampleInOuterAside = `url="${youtube}&return="（参数示例："&l
 const quotedExampleAfterExplanation = `url="${youtube}&return=" 补充说明，以下仅为参数示例 "&lang=zh"`;
 const quotedExampleAfterShortExplanation = `url="${youtube}&return=" 下面这一项是参数示例 "&lang=zh"`;
 const quotedExampleWithinExplanation = `url="${youtube}&return=pre"；文档中的"&lang=zh"表示界面语言，而本条视频链接已经完整。`;
+const quotedExampleWithoutComma = `url="${youtube}&return="。文档中的 "&lang=zh" 表示界面语言。`;
 const quotedExampleWithinUnpunctuatedExplanation = `url="${youtube}&return=annual-report"。查看"附注"以了解详情`;
 const quotedExampleBeforeSpacedPeriod = `url="${youtube}&return="。参数示例是"&lang=zh" 。`;
 const quotedCopyExample = `url="${youtube}"，点击"复制链接"后可发给同事`;
@@ -244,6 +250,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [quotedExampleAfterExplanation, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedExampleAfterShortExplanation, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedExampleWithinExplanation, youtube + '&return=pre', 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [quotedExampleWithoutComma, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedExampleWithinUnpunctuatedExplanation, youtube + '&return=annual-report', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedExampleBeforeSpacedPeriod, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedCopyExample, youtube, 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -440,6 +447,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     rawQuotedFieldWithPrefix,
     rawQuotedFieldBeforeClosingProse,
     rawQuotedFieldBeforePunctuatedProse,
+    ...ambiguousQuotedFields,
     rawQuotedFieldWithTitle,
     rawQuotedFieldContinuedAfterMark,
     rawQuotedFieldAmbiguousAside,
@@ -496,7 +504,8 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     rawQuotedFieldInlineTail, rawQuotedFieldUnicodeTail, rawQuotedFieldPlusTail, rawQuotedFieldLooksLikeProse,
     rawQuotedFieldLooksLikeNote, rawQuotedFieldMalformedTail, rawQuotedFieldWithAside,
     rawQuotedFieldLeadingMark, rawQuotedFieldSpacedTail, rawQuotedFieldContinuedBracket, rawQuotedFieldWithPrefix, rawQuotedFieldBeforeClosingProse,
-    rawQuotedFieldBeforePunctuatedProse, rawQuotedFieldWithTitle, rawQuotedFieldContinuedAfterMark, rawQuotedFieldAmbiguousAside]) {
+    rawQuotedFieldBeforePunctuatedProse, rawQuotedFieldWithTitle, rawQuotedFieldContinuedAfterMark, rawQuotedFieldAmbiguousAside,
+    ...ambiguousQuotedFields]) {
     await input.fill(note);
     await submit.click();
     await expect(dialog.getByRole('alert')).toBeVisible();
@@ -547,6 +556,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     [quotedExampleAfterExplanation, youtube + '&return=', 75],
     [quotedExampleAfterShortExplanation, youtube + '&return=', 75],
     [quotedExampleWithinExplanation, youtube + '&return=pre', 75],
+    [quotedExampleWithoutComma, youtube + '&return=', 75],
     [quotedExampleWithinUnpunctuatedExplanation, youtube + '&return=annual-report', 75],
     [quotedExampleBeforeSpacedPeriod, youtube + '&return=', 75],
     [quotedCopyExample, youtube, 75],
