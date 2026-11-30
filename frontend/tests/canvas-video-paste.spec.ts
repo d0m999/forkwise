@@ -34,6 +34,7 @@ const rawQuotedFieldWithAside = `url="${youtube}&return=" 文件（补充说明�
 const quotedEmptyFieldAndExample = `原链接是 "${youtube}&return="，参数示例见 "&lang=zh 表示界面语言"`;
 const quotedExampleWithAside = `链接是 "${youtube}&return="，以下是参数示例："&lang=zh"（供参考）`;
 const quotedExampleAfterSentence = `链接是 "${youtube}&return="。参数示例是"&lang=zh"。`;
+const markedExampleAfterSentence = `url="${youtube}&return="。备注中举了一个参数例子 "&lang=zh"`;
 const quotedDescription = `"${youtube} 这是我们周会上提到的片段，请先看完再讨论。"`;
 const quotedNestedDescription = `"(${youtube}) 这是周会材料"`;
 const quotedWithContext = `"文章里转发的是 (${youtube}) 这是周会材料"`;
@@ -219,6 +220,7 @@ test('画布粘贴三站分享，独立身份在撤销、重做和同库重开�
     [quotedEmptyFieldAndExample, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedExampleWithAside, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [quotedExampleAfterSentence, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
+    [markedExampleAfterSentence, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return="\n以上为完整视频链接，备注里提到英文空字符串 ""。`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`Source:"${youtube}&return=" 备注中举了一个参数例子 "&lang=zh"。`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
     [`url="${youtube}&return="\n"&lang=zh"`, youtube + '&return=', 'YouTube', 'M7lc1UVf-VE', 75, null],
@@ -500,6 +502,7 @@ test('多地址及待识别链接保留原文，显式输入接受单分享并�
     [quotedEmptyFieldAndExample, youtube + '&return=', 75],
     [quotedExampleWithAside, youtube + '&return=', 75],
     [quotedExampleAfterSentence, youtube + '&return=', 75],
+    [markedExampleAfterSentence, youtube + '&return=', 75],
     [quotedDecoratedTopicLine, youtube, 75],
     [quotedTopicDate, youtube, 75],
     [`分享（视频：${assignedFragment} | #视频）`, assignedFragment, 90],

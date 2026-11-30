@@ -267,8 +267,8 @@ function quotedAddressClose(text: string, start: number, open: number, closers: 
     const beginsSentence = /^(?:[。！？]|[.!?]\s+)/u.test(note);
     const separatedExample = endsWithGap && (sentenceMark.test(followingQuote) || wrappers.has(followingQuote) ||
       (listMark.test(note[0]!) && /\s/u.test(resumed)));
-    if (/[:：]$/u.test(note) || separatedExample || (closesNote && wrappers.has(followingQuote)) ||
-        (!marked && (beginsSentence || closesNote || endsWithGap || terminalSentenceMark(note) !== null))) return close;
+    if (beginsSentence || /[:：]$/u.test(note) || separatedExample || (closesNote && wrappers.has(followingQuote)) ||
+        (!marked && (closesNote || endsWithGap || terminalSentenceMark(note) !== null))) return close;
   }
   if (!resumed) return enclosingClose;
   const adjacent = /^\S+/u.exec(resumed)![0];

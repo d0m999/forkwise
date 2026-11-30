@@ -708,6 +708,7 @@ describe('单网址视频分享', () => {
         [`链接是 "${raw}&return="，以下是参数示例："&lang=zh"（供参考）`, `${raw}&return=`],
         [`链接是 "${raw}&return="。参数示例是"&lang=zh"。`, `${raw}&return=`],
         [`链接是 "${raw}&return="。参数示例是"&lang=zh"`, `${raw}&return=`],
+        [`url="${raw}&return="。备注中举了一个参数例子 "&lang=zh"`, `${raw}&return=`],
         [`url="${raw}&return="\n"&lang=zh"`, `${raw}&return=`],
         [`Source:"${raw}&return="`, `${raw}&return=`],
         [`Source:"${escaped}" 请查看`, escaped],
