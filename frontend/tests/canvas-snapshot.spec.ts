@@ -45,9 +45,16 @@ test("键盘与菜单完成复制副本、冻结粘贴、独立编辑和保存�
     await page.getByRole("button", { name: "市场观察", exact: true }).click();
     await page.keyboard.press("Meta+c");
     await expect.poll(async () => page.evaluate(async () => {
-      const items = await navigator.clipboard.read();
-      const item = items.find(value => value.types.includes("web application/x-forkwise-canvas"));
-      return item ? (await item.getType("web application/x-forkwise-canvas")).text() : "";
+      const type = "web application/x-forkwise-canvas";
+      try {
+        const item = (await navigator.clipboard.read()).find(value => value.types.includes(type));
+        return item ? await (await item.getType(type)).text() : "";
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "InvalidStateError" &&
+          (error.message === "Clipboard data has changed" ||
+            error.message === "Failed to execute 'getType' on 'ClipboardItem': Clipboard data has changed")) return "";
+        throw error;
+      }
     })).toContain("\"title\":\"市场观察\"");
     await page.getByRole("button", { name: "市场观察", exact: true }).dblclick();
     await page.getByLabel("卡片标题", { exact: true }).fill("需求下降");
