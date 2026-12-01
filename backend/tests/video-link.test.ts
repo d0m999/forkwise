@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { parseVideoUrl, videoLinkContent } from '../src/mapping/video-link.js';
+import { parseVideoUrl, videoLinkContent, youtubeEmbedUrl } from '../src/mapping/video-link.js';
 
 const youtube = 'https://www.youtube.com/watch?v=M7lc1UVf-VE';
 const bilibili = 'https://www.bilibili.com/video/BV1xx411c7mD/';
@@ -88,3 +88,12 @@ it.each([['75', 75], ['75s', 75], ['75.5', 75.5], ['1h15s', 3615]])(
     expect(videoLinkContent(youtube + '&start=' + start).startSeconds).toBe(seconds);
   },
 );
+
+it('YouTube 播放器仅接收支持的视频身份与整秒起点', () => {
+  const content = videoLinkContent(youtube + '&t=37.9&si=original-share-value');
+  expect(youtubeEmbedUrl(content)).toBe('https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=37');
+  expect(youtubeEmbedUrl(videoLinkContent(youtube))).toBe('https://www.youtube-nocookie.com/embed/M7lc1UVf-VE');
+  expect(youtubeEmbedUrl({ ...content, contentId: 'old-record' })).toBeNull();
+  expect(youtubeEmbedUrl({ ...content, contentId: 'abcdefghijk' })).toBeNull();
+  expect(youtubeEmbedUrl(videoLinkContent(bilibili))).toBeNull();
+});

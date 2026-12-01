@@ -84,6 +84,16 @@ export function readDirectVideoLink(originalUrl: string, url = parseVideoUrl(ori
   return null;
 }
 
+// A package may contain older, independently recorded identity fields.
+export function youtubeEmbedUrl(content: { site: string; originalUrl: string; contentId: string | null }) {
+  if (content.site !== 'YouTube') return null;
+  const direct = readDirectVideoLink(content.originalUrl)?.content;
+  if (direct?.site !== 'YouTube' || direct.contentId !== content.contentId) return null;
+  const url = new URL('https://www.youtube-nocookie.com/embed/' + direct.contentId);
+  if (direct.startSeconds !== null) url.searchParams.set('start', String(Math.floor(direct.startSeconds)));
+  return url.href;
+}
+
 export function readBilibiliShortLink(originalUrl: string, url = parseVideoUrl(originalUrl)) {
   if (!url || url.hostname !== 'b23.tv' || url.port || !/^\/[A-Za-z0-9]+\/?$/u.test(url.pathname)) return null;
   const { searchParams } = url;

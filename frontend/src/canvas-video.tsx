@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import type { Node, NodeProps } from '@xyflow/react';
+import { useViewport, type Node, type NodeProps } from '@xyflow/react';
 import type { CanvasVideo, MetadataField } from '../../backend/src/mapping/video-contracts';
+import { youtubeEmbedUrl } from '../../backend/src/mapping/video-link';
 import { CanvasToolButton } from './canvas-tool-button';
 import { LayerMenu, type LayerMenuProps } from './layer-menu';
 import { useNearbyCanvasControls } from './nearby-canvas-controls';
@@ -140,6 +141,8 @@ const reasonText = {
 type VideoNodeActions = {
   projectId: string;
   exporting: boolean;
+  viewingId: string | undefined;
+  watch: (id: string | null) => void;
   metadata: ReturnType<typeof useVideoMetadata>;
   requestStatus: (video: CanvasVideo) => RequestStatus | undefined;
   retry: (value: CanvasVideo) => void;
@@ -152,9 +155,40 @@ type VideoNodeActions = {
 };
 type VideoData = VideoNodeActions & { value: CanvasVideo };
 
+function InlineYouTube({ src, needsSpace, close }: { src: string; needsSpace: boolean; close: () => void }) {
+  const [enlarged, setEnlarged] = useState(false);
+  const { zoom } = useViewport();
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const enlargeButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => { (enlargeButton.current ?? closeButton.current)?.focus({ preventScroll: true }); }, [enlarged]);
+  useEffect(() => {
+    function escape(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== 'Escape' ||
+          (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable=true], dialog, [role=menu], [aria-expanded=true]'))) return;
+      event.preventDefault();
+      close();
+    }
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  }, [close]);
+  const prompt = needsSpace && !enlarged;
+  return <section className="canvas-video-viewer nodrag nopan nowheel" aria-label="原地观看 YouTube"
+    style={enlarged ? { minWidth: 356 / Math.min(1, zoom), minHeight: VIDEO_TITLE_HEIGHT + 200 / Math.min(1, zoom) } : undefined}
+    onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+    <header><span>YouTube</span><button type="button" ref={closeButton} onClick={close}>关闭观看</button></header>
+    {prompt ? <div className="canvas-video-enlarge"><span>当前画面太小</span>
+      <button type="button" ref={enlargeButton} onClick={() => setEnlarged(true)}>放大观看</button></div>
+      : <iframe title="YouTube 视频播放器" src={src} referrerPolicy="strict-origin"
+          sandbox="allow-scripts allow-same-origin allow-presentation" allow="encrypted-media" />}
+  </section>;
+}
+
 export function CanvasVideoNode({ data, selected }: NodeProps<Node<VideoData>>) {
   const { originalUrl, site, shortLink } = data.value.content;
   const { title, coverAssetId, aspect, contentId } = data.value.content;
+  const src = youtubeEmbedUrl(data.value.content);
+  const watching = !!src && data.viewingId === data.value.id;
+  const [needsSpace, setNeedsSpace] = useState(false);
   const read = data.metadata.current(data.value);
   const [broken, setBroken] = useState('');
   const stored = coverAssetId ? `/api/mapping/projects/${encodeURIComponent(data.projectId)}/assets/${encodeURIComponent(coverAssetId)}/content` : undefined;
@@ -167,16 +201,33 @@ export function CanvasVideoNode({ data, selected }: NodeProps<Node<VideoData>>) 
   const label = site + '视频链接';
   const anchor = useRef<HTMLButtonElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
-  const showTools = selected && data.singleItemId === data.value.item.id;
+  const showTools = !watching && selected && data.singleItemId === data.value.item.id;
   const [portal, setPortal] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => { setPortal(showTools ? anchor.current?.closest<HTMLElement>('.canvas') ?? null : null); }, [showTools]);
   const { positions, placePopup } = useNearbyCanvasControls(anchor, toolbar, undefined, showTools && !!portal);
+  function openYouTube() {
+    const picture = anchor.current?.querySelector('.canvas-video-picture');
+    if (!picture || !src) return;
+    const bounds = picture.getBoundingClientRect();
+    setNeedsSpace(Math.min(bounds.width, bounds.height, picture.clientWidth, picture.clientHeight) < 200);
+    data.choose(data.value.item.id, false);
+    data.watch(data.value.id);
+  }
   return <>
     <button ref={anchor} type="button" className="canvas-video-placeholder nopan" aria-pressed={selected}
-      aria-label={label} disabled={data.blocked}
+      aria-label={label} aria-description={src ? '双击封面或标题，或按 Enter 原地观看' : undefined}
+      disabled={data.blocked} tabIndex={watching ? -1 : undefined}
+      onKeyDown={event => {
+        if (src && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) openYouTube();
+        }
+      }}
       onDoubleClick={event => {
         event.stopPropagation();
-        if (shortLink?.state === 'pending' && requestStatus === 'running') setExplained(true);
+        if (src) openYouTube();
+        else if (shortLink?.state === 'pending' && requestStatus === 'running') setExplained(true);
         else if (shortLink?.state === 'confirmed') {
           const { contentId, part, startSeconds } = data.value.content;
           const watch = new URL('https://www.bilibili.com/video/' + contentId + '/');
@@ -208,6 +259,10 @@ export function CanvasVideoNode({ data, selected }: NodeProps<Node<VideoData>>) 
         </>}
       </span>
     </button>
+    {watching && <InlineYouTube src={src} needsSpace={needsSpace} close={() => {
+      data.watch(null);
+      anchor.current?.focus({ preventScroll: true });
+    }} />}
     {fallback && <a className="canvas-short-original nodrag nopan" href={originalUrl} target="_blank" rel="noopener noreferrer"
       onClick={event => event.stopPropagation()}>打开原页</a>}
     {showTools && Object.entries(videoCorners).map(([corner, cornerLabel]) =>

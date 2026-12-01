@@ -6,7 +6,7 @@ const EXPORT_IGNORED_CONTROLS = [
   '.react-flow__controls', '.react-flow__attribution', '.react-flow__selection', '.react-flow__nodesselection-rect',
   '.card-actions', '.move-handle', '.body-button', '.card-resize', '.tag-overflow', '.text-actions', '.text-resize', '.canvas-frame-actions',
   '.frame-resize-overlay', '.canvas-group-tools', '.connector-endpoint', '.connector-entry', '.alignment-guide',
-  '.image-crop', '.image-resize', '.shape-resize', '.canvas-gif-control', '.gif-toggle', '.shape-text-actions', '.shape-appearance-dialog',
+  '.image-crop', '.image-resize', '.shape-resize', '.canvas-gif-control', '.canvas-video-viewer', '.gif-toggle', '.shape-text-actions', '.shape-appearance-dialog',
   '.card-attachments button[aria-label^="解除 "]',
   '.card-attachments button[aria-label^="复制 "]',
   '.card-attachments button[aria-label="添加附件"]',

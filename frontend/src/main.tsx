@@ -413,6 +413,11 @@ function draftKey(projectId: string, cardId: string, field: Draft["field"]) {
 }
 function Workspace() {
   const [state, setState] = useState<ProjectState | null>(null);
+  const [videoViewing, setVideoViewing] = useState<{ projectId: string; id: string } | null>(null);
+  useEffect(() => {
+    if (videoViewing && (videoViewing.projectId !== state?.project.id ||
+        !state.videos?.some(video => video.id === videoViewing.id))) setVideoViewing(null);
+  }, [state?.project.id, state?.videos, videoViewing]);
   const videoMetadata = useVideoMetadata(state?.project.id, state?.videos);
   const linkRequests = useShortLinkRequests(state?.project.id, state?.videos);
   const projectTabs = useRef<HTMLDivElement>(null);
@@ -3904,8 +3909,11 @@ function Workspace() {
   const projectCreationUnavailable = workspaceAccess === 'revoked' || guideAccess === 'denied';
   const projectCreationBlocked = busy || historyBlocked || projectCreationUnavailable;
   const showNoProjects = workspaceAccess === 'ready' && !state && !projects.length && guideAccess !== 'denied';
+  const viewingVideoId = videoViewing && state?.project.id === videoViewing.projectId ? videoViewing.id : undefined;
   const canvasVideos = videoNodes(state?.videos ?? [], {
     projectId: state?.project.id ?? '', exporting: !!exportVisual, metadata: videoMetadata,
+    viewingId: viewingVideoId,
+    watch: id => setVideoViewing(id && state ? { projectId: state.project.id, id } : null),
     requestStatus: linkRequests.status,
     retry: video => {
       if (!state) return;
@@ -3926,7 +3934,7 @@ function Workspace() {
   const showingPlacement = placing || texts.placing || frameTool || shapePreset || strokeDraw.mode || connectorCreate.mode;
   const selectedItemCanConnect = !showingPlacement && !panTool && !editing && !attachmentPick && !connectorLabel.session &&
     !imageGeometry.cropping && !connectorCreationBlocked() && !historyBlocked &&
-    (state?.cards.some(card => card.item.id === exclusiveItemId) || state?.videos?.some(video => video.item.id === exclusiveItemId));
+    (state?.cards.some(card => card.item.id === exclusiveItemId) || state?.videos?.some(video => video.item.id === exclusiveItemId && video.id !== viewingVideoId));
   const connectorEntries = exportVisual || connectorEdit.keyboardMoving ? [] :
     connectorCreate.mode || connectorCreate.keyboardActive || connectorEdit.keyboardEndpoint ? connectorTargets.values :
     selectedItemCanConnect ? connectorTargets.values.filter(value => !value.targetKind && value.itemId === exclusiveItemId) : [];
