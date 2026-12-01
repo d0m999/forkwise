@@ -7,13 +7,15 @@ import { parseHTML } from 'linkedom';
 import { publicRequest, readSiteBytes, type BilibiliTransport } from './bilibili-short-link.js';
 import { CoverLicense, VideoAspect, coverMimeTypes, type CanvasVideo, type MetadataField, type MetadataResult } from './video-contracts.js';
 
-function metadataSite(content: CanvasVideo['content']) {
+function metadataSource(content: CanvasVideo['content']) {
   const id = content.contentId;
   if (!id || content.shortLink && content.shortLink.state !== 'confirmed') return null;
-  const link = content.shortLink ? readBilibiliShortLink(content.originalUrl) : readDirectVideoLink(content.originalUrl);
+  const direct = content.shortLink ? null : readDirectVideoLink(content.originalUrl);
+  const link = content.shortLink ? readBilibiliShortLink(content.originalUrl) : direct;
   if (!link || link.content.site !== content.site || !content.shortLink && link.content.contentId !== id) return null;
-  if (content.site === 'YouTube' && /^[\w-]{11}$/u.test(id)) return 'youtube';
-  if (content.site === '哔哩哔哩' && /^(?:BV[\da-zA-Z]{10}|av\d+)$/u.test(id)) return 'bilibili';
+  if (content.site === 'YouTube' && /^[\w-]{11}$/u.test(id)) return { site: 'youtube' as const };
+  if (content.site === '哔哩哔哩' && /^(?:BV[\da-zA-Z]{10}|av\d+)$/u.test(id))
+    return { site: 'bilibili' as const, cid: direct?.player?.cid, part: direct ? direct.content.part : content.part };
   return null;
 }
 
@@ -71,9 +73,10 @@ function licensesImage(header: string, image: URL) {
 
 export async function fetchVideoMetadata(content: CanvasVideo['content'], field: MetadataField, signal: AbortSignal,
   transport?: BilibiliTransport): Promise<{ result: MetadataResult; preview?: MetadataResult['cover']; unsupported?: true }> {
-  const site = metadataSite(content), id = content.contentId;
+  const source = metadataSource(content), id = content.contentId;
   const result: MetadataResult = {};
-  if (!site || !id) return { result, unsupported: true };
+  if (!source || !id) return { result, unsupported: true };
+  const { site } = source;
   const wantsTitle = !content.title && (field === 'missing' || field === 'title');
   const wantsCover = !content.coverAssetId && (field === 'missing' || field === 'cover');
   const wantsAspect = !content.aspect && (field === 'missing' || field === 'aspect');
@@ -93,7 +96,7 @@ export async function fetchVideoMetadata(content: CanvasVideo['content'], field:
     try {
       if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/json') return { result };
       const data = JSON.parse((await readSiteBytes(response, 1024 * 1024)).toString('utf8'),
-        (key, value, context?: { source?: string }) => key === 'aid' && typeof value === 'number' ? context?.source : value);
+        (key, value, context?: { source?: string }) => (key === 'aid' || key === 'cid') && typeof value === 'number' ? context?.source : value);
       if (site === 'youtube') {
         if (data?.type !== 'video' || data.provider_name !== 'YouTube' || typeof data.html !== 'string') return { result };
         const frame = parseHTML(data.html).document.querySelector('iframe')?.getAttribute('src');
@@ -106,11 +109,12 @@ export async function fetchVideoMetadata(content: CanvasVideo['content'], field:
         const video = data?.data;
         if (data?.code !== 0 || video?.state !== 0 || id !== (id.startsWith('av') ? 'av' + video.aid : video.bvid) ||
             !Array.isArray(video.pages) || !video.pages.length) return { result };
-        const part = content.part ?? 1;
-        const page = video.pages.find((p: { page?: number } | null) => p?.page === part);
+        const page = video.pages.find((p: { page?: number; cid?: string } | null) =>
+          source.cid ? p?.cid === source.cid : p?.page === (source.part ?? 1));
         title = video.title;
         picture = video.pic;
-        const dimension = page?.dimension ?? (part === 1 && video.pages.length === 1 ? video.dimension : null);
+        const singleFirst = video.pages.length === 1 && (source.cid ? page?.page === 1 : (source.part ?? 1) === 1);
+        const dimension = page?.dimension ?? (singleFirst ? video.dimension : null);
         const aspect = VideoAspect.safeParse({ width: dimension?.width, height: dimension?.height });
         if (wantsAspect && aspect.success && [undefined, 0, 1].includes(dimension.rotate))
           result.aspect = dimension.rotate === 1 ? { width: aspect.data.height, height: aspect.data.width } : aspect.data;

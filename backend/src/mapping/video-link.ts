@@ -71,13 +71,15 @@ function bilibiliPlayerSelection(url: URL) {
     }
   }
   const aid = params.get('aid'), bvid = params.get('bvid');
-  const cid = params.get('cid'), p = params.get('p');
+  const rawCid = params.get('cid'), p = params.get('p');
+  const cid = rawCid && Number(rawCid) ? rawCid.replace(/^0+(?=\d)/u, '') : undefined;
   const id = Number(aid) ? 'av' + aid : bvid;
-  const part = Number(p) ? p : params.get('page');
+  const rawPart = Number(p) ? p : params.get('page');
+  const part = cid ? null : parsePart(rawPart ?? '');
   // A nonzero kind selects a different player group. Without kind, episodeId selects PGC.
   const originalOnly = Boolean(Number(params.get('episodeid')) || Number(params.get('kind')) ||
-    (Number(cid) && !/^\d+$/u.test(cid!)));
-  return { id, cid: Number(cid) ? cid : undefined, part, time: params.get('t'), originalOnly };
+    (cid && !/^\d+$/u.test(cid)) || (!cid && rawPart && part === null));
+  return { id, cid, part, time: params.get('t'), originalOnly };
 }
 
 export function bilibiliOriginalPage(originalUrl: string) {
@@ -95,7 +97,7 @@ export function readDirectVideoLink(originalUrl: string, url = parseVideoUrl(ori
   const timestamps = [...times, ...searchParams.getAll('start'), ...new URLSearchParams(hash.slice(1)).getAll('t')];
   if (timestamps.some(value => parseStartSeconds(value) === null)) return null;
   const path = bilibiliPath(pathname);
-  if (player?.originalOnly || player?.part && parsePart(player.part) === null) return null;
+  if (player?.originalOnly) return null;
   const content = readVideoContent(originalUrl, url, path?.id, player);
   if (!content.contentId) return null;
   if (youtubeHosts.includes(hostname)) {
@@ -185,7 +187,7 @@ function readVideoContent(originalUrl: string, url: URL, bilibiliIdFromPath: str
   if (site === '哔哩哔哩') {
     const id = player ? player.id : bilibiliIdFromPath;
     return { ...fields, site, contentId: id && bilibiliId.test(id) && !player?.originalOnly ? id : null,
-      part: parsePart((player ? player.part : searchParams.get('p')) ?? '') };
+      part: player ? player.part : parsePart(searchParams.get('p') ?? '') };
   }
   if (site === '抖音') {
     const id = pathname.match(douyinVideoPath)?.[1];

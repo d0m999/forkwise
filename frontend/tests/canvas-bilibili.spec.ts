@@ -1,4 +1,5 @@
 import { writeFileSync } from 'node:fs';
+import type { Page } from '@playwright/test';
 import type { ProjectState } from '../../backend/src/mapping/contracts';
 import { makeTextPaste } from './video-paste-fixture';
 import { stubVideoPlayer } from './video-player-fixture';
@@ -6,11 +7,12 @@ import { test, expect } from './writing-board-fixture';
 
 test.describe('哔哩哔哩官方站点实测', () => {
   test.skip(process.env.FORKWISE_LIVE_BILIBILI !== '1', '需使用真实公开多 P 样本及 Mac 正式 Chrome');
-  for (const entry of ['视频直链', '播放器 page 参数']) test(entry + '从分享时间观看第二 P，画面与播放进度实际推进', async ({ page, workspace }, info) => {
+  for (const entry of ['视频直链', '播放器 page 参数', '播放器 CID 优先于 page']) test(entry + '从分享时间观看第二 P，画面与播放进度实际推进', async ({ page, workspace }, info) => {
     // 黑马程序员《Python零基础全套教程》P2「第一阶段-第一章-01-初识Python」。
     const bvid = 'BV1qW4y1a7fU', cid = '1572017681', duration = 416, start = 30;
     const url = entry === '视频直链' ? 'https://www.bilibili.com/video/' + bvid + '/?p=2&t=' + start
-      : 'https://player.bilibili.com/player.html?bvid=' + bvid + '&page=2&t=' + start;
+      : 'https://player.bilibili.com/player.html?bvid=' + bvid + (entry === '播放器 page 参数' ? '&page=2' : '&cid=' + cid + '&page=1') + '&t=' + start;
+    const storedPart = url.includes('&cid=') ? null : 2;
     const playedCids = new Set<string>();
     page.on('response', response => {
       const request = new URL(response.url());
@@ -23,7 +25,7 @@ test.describe('哔哩哔哩官方站点实测', () => {
     await paste(url);
     const cover = page.getByRole('button', { name: '哔哩哔哩视频链接' });
     await expect.poll(async () => (await workspace.state()).videos?.[0]?.content)
-      .toMatchObject({ site: '哔哩哔哩', originalUrl: url, contentId: bvid, part: 2, startSeconds: start, metadataAttempted: true });
+      .toMatchObject({ site: '哔哩哔哩', originalUrl: url, contentId: bvid, part: storedPart, startSeconds: start, metadataAttempted: true });
     const title = (await workspace.state()).videos![0]!.content.title;
     await cover.locator('.canvas-video-picture').dblclick();
     const viewer = page.getByRole('region', { name: '原地观看 哔哩哔哩' });
@@ -59,7 +61,7 @@ test.describe('哔哩哔哩官方站点实测', () => {
       await expect(cover).toBeFocused();
       await expect(viewer).toHaveCount(0);
     } finally {
-      writeFileSync(info.outputPath('public-playback.json'), JSON.stringify({ url, bvid, part: 2, cid, duration, start,
+      writeFileSync(info.outputPath('public-playback.json'), JSON.stringify({ url, bvid, part: 2, storedPart, cid, duration, start,
         title, playedCids: [...playedCids], samples }, null, 2));
       if (await viewer.isVisible().catch(() => false))
         await viewer.screenshot({ path: info.outputPath('player-state.png'), timeout: 3000 }).catch(() => {});
@@ -121,20 +123,24 @@ test('系列节目地址在粘贴时完整保留，显式添加时可打开原�
   expect((await workspace.state()).videos).toHaveLength(0);
 });
 
+async function importLegacyVideos(page: Page, origin: string, path: string, name: string) {
+  const picker = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: '导入项目包' }).click();
+  await (await picker).setFiles(path);
+  const dialog = page.getByRole('dialog', { name: '导入项目包' });
+  await dialog.getByLabel('新研究名称').fill(name);
+  await dialog.getByRole('button', { name: '导入为新研究' }).click();
+  await expect(page.getByRole('tab', { selected: true })).toContainText(name);
+  const projects = await (await page.request.get(origin + '/api/mapping/projects')).json() as ProjectState['project'][];
+  const id = projects.find(p => p.name === name)!.id;
+  return async (): Promise<ProjectState> => (await page.request.get(origin + '/api/mapping/projects/' + id)).json();
+}
+
 test('旧项目中播放器别名恢复分 P，身份冲突和节目保留原页', async ({ page, workspace }) => {
   const path = process.env.FORKWISE_LEGACY_BILIBILI_PLAYER_PACKAGE;
   test.skip(!path, '使用 #93 首轮候选实际导出的旧包');
-  const picker = page.waitForEvent('filechooser');
-  await page.getByRole('button', { name: '导入项目包' }).click();
-  await (await picker).setFiles(path!);
-  const dialog = page.getByRole('dialog', { name: '导入项目包' });
-  await dialog.getByLabel('新研究名称').fill('旧版播放器地址');
-  await dialog.getByRole('button', { name: '导入为新研究' }).click();
-  await expect(page.getByRole('tab', { selected: true })).toContainText('旧版播放器地址');
+  const read = await importLegacyVideos(page, workspace.origin, path!, '旧版播放器地址');
   const nodes = page.locator('.react-flow__node-canvasVideo');
-  const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as ProjectState['project'][];
-  const id = projects.find(p => p.name === '旧版播放器地址')!.id;
-  const read = async (): Promise<ProjectState> => (await page.request.get(workspace.origin + '/api/mapping/projects/' + id)).json();
   const before = (await read()).videos!;
   for (const suffix of ['episodeId=232465', 'aid=941747210']) {
     const url = before.find(v => v.content.originalUrl.endsWith(suffix))!.content.originalUrl;
@@ -155,4 +161,22 @@ test('旧项目中播放器别名恢复分 P，身份冲突和节目保留原页
   await page.getByRole('button', { name: '关闭观看' }).click();
   await expect(button).toBeFocused();
   expect((await read()).videos!.find(v => v.id === old.id)!.content.part).toBeNull();
+});
+
+test.describe('按官方分段补齐比例', () => {
+  test.use({ metadataTransport: true });
+  test('导入旧 CID 记录保留手调框，未匹配分段保持未知', async ({ page, workspace }) => {
+    const path = process.env.FORKWISE_LEGACY_BILIBILI_CID_PACKAGE;
+    test.skip(!path, '使用 #93 第二轮候选实际导出的旧包');
+    const read = await importLegacyVideos(page, workspace.origin, path!, '旧版 CID');
+    await expect.poll(async () => (await read()).videos?.every(v => v.content.metadataAttempted)).toBe(true);
+    const videos = (await read()).videos!;
+    const picked = videos.find(v => v.content.originalUrl.includes('cid=1572017681'))!;
+    const unknown = videos.find(v => v.content.originalUrl.includes('cid=999999'))!;
+    expect(picked.content).toMatchObject({ part: 1, aspect: { width: 360, height: 640 } });
+    expect(picked.item.pose).toMatchObject({ x: 100, y: 75, width: 300, height: 210, manualSize: true });
+    expect(unknown.content.part).toBe(1);
+    expect(unknown.content.aspect).toBeUndefined();
+    expect(unknown.item.pose).toMatchObject({ x: 100, y: 355, width: 280, height: 180 });
+  });
 });

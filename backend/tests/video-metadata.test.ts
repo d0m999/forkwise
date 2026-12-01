@@ -34,6 +34,24 @@ const command = (version: string, field = 'missing') => ({ type: 'video.metadata
   projectId: 'p', payload: { id: 'v', field } });
 const signal = new AbortController().signal;
 
+it('按链接实际选择的 CID 或页码补画幅，旧字段与缺失的 CID 不触发第一 P 回退', async () => {
+  const player = 'https://player.bilibili.com/player.html?bvid=' + id;
+  const cid = '9007199254740993';
+  const pages = '{"code":0,"data":{"bvid":"' + id + '","state":0,"pages":[{"page":1,"cid":9007199254740992,' +
+    '"dimension":{"width":1920,"height":1080}},{"page":2,"cid":' + cid + ',"dimension":{"width":360,"height":640}}]}}';
+  for (const [selector, oldPart] of [['&cid=' + cid + '&page=1', 1], ['&cid=' + cid, null], ['&page=2', null]] as const) {
+    const content = readDirectVideoLink(player + selector)!.content;
+    expect(content.part).toBe(selector.startsWith('&cid') ? null : 2);
+    const actual = await fetchVideoMetadata({ ...content, part: oldPart }, 'aspect', signal, async () => reply(pages));
+    expect(actual.result.aspect).toEqual({ width: 360, height: 640 });
+  }
+  const unknown = readDirectVideoLink(player + '&cid=12345&p=1')!.content;
+  const single = { code: 0, data: { bvid: id, state: 0, title: '仍可补标题', dimension: { width: 320, height: 180 },
+    pages: [{ cid: 67890, page: 1 }] } };
+  const missing = await fetchVideoMetadata(unknown, 'missing', signal, async () => reply(single));
+  expect(missing.result).toEqual({ title: '仍可补标题' });
+});
+
 it.each(['move', 'resize'] as const)('等待期间 %s 后按最新中心和手调外框投影，撤销仍是用户动作', async action => {
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
