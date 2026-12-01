@@ -14,6 +14,23 @@ export function providerFrame(page: Page, site: string) {
   return site === 'YouTube' ? frame.frameLocator('#video') : frame;
 }
 
+export async function recordPublicCover(cover: Locator, originalUrl: string, title: string | null, info: TestInfo) {
+  expect(title?.trim()).toBeTruthy();
+  const caption = cover.locator('.canvas-video-url');
+  await expect(caption).toHaveAttribute('title', originalUrl);
+  await expect(caption).toHaveText(title!);
+  const image = cover.getByRole('img', { name: title + '的封面' });
+  await expect(image).toBeVisible();
+  const decoded = await image.evaluate(async el => {
+    const picture = el as HTMLImageElement;
+    await picture.decode();
+    return { width: picture.naturalWidth, height: picture.naturalHeight, storage: picture.title };
+  });
+  expect(Math.min(decoded.width, decoded.height)).toBeGreaterThan(0);
+  await cover.screenshot({ path: info.outputPath('pasted-cover.png') });
+  writeFileSync(info.outputPath('pasted-cover.json'), JSON.stringify({ originalUrl, title, ...decoded }));
+}
+
 export async function stubVideoPlayer(page: Page, url: string) {
   if (new URL(url).hostname === 'www.youtube-nocookie.com')
     await page.route('https://www.youtube.com/iframe_api', route => route.abort());

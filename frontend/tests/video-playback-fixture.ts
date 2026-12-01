@@ -65,7 +65,7 @@ export async function controlledPlayer(page: Page) {
           event.target.dataset.lastPointerMove = String(event.timeStamp);
       });
       play.onclick = () => { play.textContent = '正在播放'; media.play().catch(error => { play.textContent = error.name; }); };
-      pause.onclick = () => media.pause();
+      pause.onclick = () => { media.pause(); play.textContent = '播放样本'; };
       temporary.onclick = () => { notify({error:5}); };
       blocked.onclick = () => { notify({error:101}); };
       buffer.onclick = () => { notify({state:3,time:0}); notify({error:5}); };

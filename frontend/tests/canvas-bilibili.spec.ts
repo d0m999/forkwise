@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import type { ProjectState } from '../../backend/src/mapping/contracts';
 import { makeTextPaste } from './video-paste-fixture';
-import { openOriginalPage, stubVideoPlayer, youtubeWidgetUrl } from './video-player-fixture';
+import { openOriginalPage, recordPublicCover, stubVideoPlayer, youtubeWidgetUrl } from './video-player-fixture';
 import { test, expect } from './writing-board-fixture';
 
 test.describe('哔哩哔哩官方站点实测', () => {
@@ -27,6 +27,7 @@ test.describe('哔哩哔哩官方站点实测', () => {
     await expect.poll(async () => (await workspace.state()).videos?.[0]?.content)
       .toMatchObject({ site: '哔哩哔哩', originalUrl: url, contentId: bvid, part: storedPart, startSeconds: start, metadataAttempted: true });
     const title = (await workspace.state()).videos![0]!.content.title;
+    if (entry === '视频直链') await recordPublicCover(cover, url, title, info);
     await cover.locator('.canvas-video-picture').dblclick();
     const viewer = page.getByRole('region', { name: '原地观看 哔哩哔哩' });
     await expect(viewer).toBeVisible();

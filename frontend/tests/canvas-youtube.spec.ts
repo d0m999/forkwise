@@ -1,7 +1,8 @@
 import { writeFileSync } from 'node:fs';
+import { makeTextPaste } from './video-paste-fixture';
 import type { Page } from '@playwright/test';
 import { test, expect } from './writing-board-fixture';
-import { openOriginalPage, playerHost, providerFrame, youtubeWidgetUrl } from './video-player-fixture';
+import { openOriginalPage, recordPublicCover, playerHost, providerFrame, youtubeWidgetUrl } from './video-player-fixture';
 
 async function addVideo(page: Page, url: string) {
   await page.getByRole('button', { name: '添加视频链接', exact: true }).click();
@@ -27,8 +28,12 @@ test.describe('YouTube 官方站点实测', () => {
         authorization: !!headers.authorization, cookie: !!headers.cookie });
     });
     const originalUrl = 'https://youtu.be/' + id + '?t=37s&feature=shared';
-    const cover = await addVideo(page, originalUrl);
-    await expect.poll(async () => (await workspace.state()).videos?.find(video => video.content.contentId === id)?.content.metadataAttempted).toBe(true);
+    const paste = await makeTextPaste(page, info.project.use.headless === false);
+    await paste(originalUrl);
+    const cover = page.getByRole('button', { name: 'YouTube视频链接' });
+    await expect.poll(async () => (await workspace.state()).videos?.[0]?.content)
+      .toMatchObject({ site: 'YouTube', originalUrl, contentId: id, startSeconds: 37, metadataAttempted: true });
+    await recordPublicCover(cover, originalUrl, (await workspace.state()).videos![0]!.content.title, info);
     const project = (await workspace.state()).project;
     const history = async () => (await page.request.get(workspace.origin + '/api/mapping/projects/' + project.id + '/history')).json();
     const beforeHistory = await history();

@@ -24,7 +24,8 @@ test.describe('可控 B 站逐跳响应', () => {
   test.use({ bilibiliTransport: true });
   for (const [sample, intent, outcome] of [
     ['Gate', 'paste', 'confirmed'], ['GateProfile', 'paste', 'link'], ['GateUnknown', 'explicit', 'original-page'],
-  ] as const) test(`待识别时移动连线，${outcome} 保留原摆放和线端，重启后可读回`, async ({ page, workspace }) => {
+    ['GateRestricted', 'explicit', 'original-page'],
+  ] as const) test(`待识别时移动连线，${sample} 的 ${outcome} 保留原摆放和线端，重启后可读回`, async ({ page, workspace }) => {
     const neighbor = await seedConnectorCard(page, workspace, 'short-neighbor', 650, 330);
     const originalUrl = short + sample;
     const input = outcome === 'confirmed' ? '【公开分享-哔哩哔哩】【视频标记点 00:15】 ' + originalUrl : originalUrl;
@@ -56,7 +57,7 @@ test.describe('可控 B 站逐跳响应', () => {
       ? page.locator('.react-flow__node-thought').filter({ hasText: originalUrl })
       : page.locator('.react-flow__node-canvasVideo');
     const finalText = outcome === 'confirmed' ? '已确认视频，双击打开观看'
-      : outcome === 'link' ? originalUrl : '短链跳转到不支持的地址';
+      : outcome === 'link' ? originalUrl : sample === 'GateRestricted' ? '站点限制访问' : '短链跳转到不支持的地址';
     await expect(finalNode.getByText(finalText, { exact: true })).toBeVisible();
     const state = await workspace.state();
     if (outcome === 'link') {
@@ -113,6 +114,51 @@ test.describe('可控 B 站逐跳响应', () => {
     const tab = await opened;
     await expect(tab).toHaveURL(originalUrl);
     await tab.close();
+  });
+
+  test('站点响应超时后普通粘贴成为链接卡，显式添加保留原页', async ({ page, workspace }, info) => {
+    const ordinary = short + 'GatePaste', explicit = short + 'GateExplicit';
+    await paste(page, ordinary);
+    await expect(page.getByText('正在识别链接', { exact: true })).toBeVisible();
+    const pasted = (await workspace.state()).videos![0]!;
+    await add(page, explicit);
+    const home = projectFixtureHome(workspace.directory);
+    await expect.poll(() => existsSync(join(home, 'site-started-2'))).toBe(true);
+    const added = (await workspace.state()).videos!.find(video => video.content.originalUrl === explicit)!;
+    const card = page.locator('.thought-card').filter({ hasText: ordinary });
+    await expect(card).toBeVisible();
+    const node = page.locator(`.react-flow__node[data-id="${added.item.id}"]`);
+    await expect(node.getByText('站点响应超时')).toBeVisible();
+    await expect(node.getByRole('link', { name: '打开原页' })).toHaveAttribute('href', explicit);
+    const state = await workspace.state();
+    expect(state.cards).toMatchObject([{ item: { id: pasted.item.id }, body: { blocks: [{ text: ordinary, marks: [{ type: 'link', value: ordinary }] }] } }]);
+    expect(state.videos).toMatchObject([{ id: added.id, content: { shortLink: { intent: 'explicit', state: 'original-page', reason: 'timeout' } } }]);
+    expect([1, 2].map(n => readFileSync(join(home, 'site-ended-' + n), 'utf8'))).toEqual(['aborted', 'aborted']);
+    await page.screenshot({ path: info.outputPath('short-link-timeout.png') });
+  });
+
+  test('旧站点请求晚到时已撤销的视频保持删除，新项目继续使用自己的对象', async ({ page, workspace }) => {
+    const home = projectFixtureHome(workspace.directory), url = short + 'GateLate';
+    await add(page, url);
+    await expect.poll(() => existsSync(join(home, 'site-started-1'))).toBe(true);
+    const source = (await workspace.state()).project.id;
+    try {
+      await page.getByRole('button', { name: '撤销', exact: true }).click();
+      await expect(page.locator('.react-flow__node-canvasVideo')).toHaveCount(0);
+      await createTestProject(page, '另一份研究');
+      await add(page, 'https://youtu.be/M7lc1UVf-VE?t=37');
+      const current = page.getByRole('button', { name: 'YouTube视频链接' });
+      await expect(current).toBeVisible();
+      writeFileSync(join(home, 'site-release-1'), '');
+      await expect.poll(() => existsSync(join(home, 'site-ended-1')) && readFileSync(join(home, 'site-ended-1'), 'utf8')).toBe('delivered-after-abort');
+      await page.reload();
+      await expect(current).toBeVisible();
+      await expect(page.locator('.react-flow__node-canvasVideo')).toHaveCount(1);
+      await page.getByRole('tab', { name: '未命名研究', exact: true }).click();
+      await expect(page.locator('.react-flow__node-canvasVideo')).toHaveCount(0);
+      const original = await (await page.request.get(workspace.origin + '/api/mapping/projects/' + source)).json();
+      expect(original.videos).toEqual([]);
+    } finally { writeFileSync(join(home, 'site-release-1'), ''); }
   });
 
   for (const scenario of ['撤销创建', '删除再撤销', '重新识别'] as const) test(`${scenario} 后旧请求失效，新请求保持原对象`, async ({ page, workspace }) => {

@@ -17,12 +17,19 @@ await startWorkspace({ metadataTransport: async () => reply(404), bilibiliTransp
     if (sample.startsWith('Gate')) {
       const request = ++serial;
       writeFileSync(join(directory, 'site-started-' + request), '');
+      if (sample === 'GateLate') {
+        // This provider delivers its redirect even after the user retires the request.
+        while (!existsSync(join(directory, 'site-release-' + request))) await pause(15);
+        writeFileSync(join(directory, 'site-ended-' + request), signal.aborted ? 'delivered-after-abort' : 'delivered');
+        return reply(302, { location: landing });
+      }
       try {
         while (!existsSync(join(directory, 'site-release-' + request))) await pause(15, undefined, { signal });
       } finally {
         writeFileSync(join(directory, 'site-ended-' + request), signal.aborted ? 'aborted' : 'delivered');
       }
     }
+    if (sample === 'GateRestricted') return reply(403);
     if (sample === 'Profile' || sample === 'GateProfile') return reply(302, { location: 'https://space.bilibili.com/1024' });
     if (sample === 'Unknown' || sample === 'GateUnknown') return reply(302, { location: 'https://example.org/article' });
     if (sample === 'Gate' || sample === 'mE1QfjS') return reply(302, { location: landing });
