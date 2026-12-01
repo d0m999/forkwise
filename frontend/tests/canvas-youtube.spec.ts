@@ -1,6 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { test, expect } from './writing-board-fixture';
+import { openOriginalPage } from './video-player-fixture';
 
 async function addVideo(page: Page, url: string) {
   await page.getByRole('button', { name: '添加视频链接', exact: true }).click();
@@ -25,7 +26,8 @@ test.describe('YouTube 官方站点实测', () => {
       requests.push({ endpoint: url.pathname + url.search, originOnly: headers.referer === workspace.origin + '/',
         authorization: !!headers.authorization, cookie: !!headers.cookie });
     });
-    const cover = await addVideo(page, 'https://youtu.be/' + id + '?t=37s');
+    const originalUrl = 'https://youtu.be/' + id + '?t=37s&feature=shared';
+    const cover = await addVideo(page, originalUrl);
     await expect.poll(async () => (await workspace.state()).videos?.find(video => video.content.contentId === id)?.content.metadataAttempted).toBe(true);
     const project = (await workspace.state()).project;
     const history = async () => (await page.request.get(workspace.origin + '/api/mapping/projects/' + project.id + '/history')).json();
@@ -71,7 +73,9 @@ test.describe('YouTube 官方站点实测', () => {
       await page.getByRole('button', { name: '放大观看' }).click();
       await expect(frame.getByRole('button', { name: /播放视频|Play video/i })).toBeVisible();
       audit.reopenedAtPlayButton = true;
-      await page.getByRole('button', { name: '关闭观看' }).click();
+      await frame.getByRole('button', { name: /播放视频|Play video/i }).click();
+      await expect.poll(async () => (await sample()).state).toBe(1);
+      await openOriginalPage(page, page.getByRole('link', { name: '打开原页' }), originalUrl, info);
       expect(await history()).toEqual(beforeHistory);
       audit.sameHistory = true;
       expect(requests).toEqual(Array(2).fill({ endpoint: '/embed/' + id + '?start=37', originOnly: true, authorization: false, cookie: false }));

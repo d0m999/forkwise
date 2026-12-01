@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { bilibiliOriginalPage, parseVideoUrl, readDirectVideoLink, videoLinkContent, videoEmbedUrl } from '../src/mapping/video-link.js';
+import { bilibiliOriginalPage, parseVideoUrl, readDirectVideoLink, videoLinkContent, videoEmbedUrl, videoOriginalSite } from '../src/mapping/video-link.js';
 
 const youtube = 'https://www.youtube.com/watch?v=M7lc1UVf-VE';
 const bilibili = 'https://www.bilibili.com/video/BV1xx411c7mD/';
@@ -42,6 +42,16 @@ it.each([
   `${youtube}\n${bilibili}`,
 ])('拒绝非单条合法 HTTP(S) 地址 %s', input => {
   expect(parseVideoUrl(input)).toBeNull();
+});
+
+it.each([
+  ['https://www.youtube.com/watch?v=M7lc1UVf-VE&t=unknown', 'YouTube'],
+  ['https://player.bilibili.com/player.html?episodeId=232465', '哔哩哔哩'],
+  ['https://www.xiaohongshu.com/explore/note', null],
+  ['https://www.youtube.com.example.org/watch?v=M7lc1UVf-VE', null],
+  ['https://www.bilibili.com:8000/video/BV1xx411c7mD/', null],
+] as const)('旧视频无法嵌入时按原地址确认两站原页 %s', (url, site) => {
+  expect(videoOriginalSite(url)).toBe(site);
 });
 
 it('沿用 4096 字符的地址长度上限', () => {

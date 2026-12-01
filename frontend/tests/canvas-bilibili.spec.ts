@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import type { ProjectState } from '../../backend/src/mapping/contracts';
 import { makeTextPaste } from './video-paste-fixture';
-import { stubVideoPlayer } from './video-player-fixture';
+import { openOriginalPage, stubVideoPlayer } from './video-player-fixture';
 import { test, expect } from './writing-board-fixture';
 
 test.describe('哔哩哔哩官方站点实测', () => {
@@ -10,7 +10,7 @@ test.describe('哔哩哔哩官方站点实测', () => {
   for (const entry of ['视频直链', '播放器 page 参数', '播放器 CID 优先于 page']) test(entry + '从分享时间观看第二 P，画面与播放进度实际推进', async ({ page, workspace }, info) => {
     // 黑马程序员《Python零基础全套教程》P2「第一阶段-第一章-01-初识Python」。
     const bvid = 'BV1qW4y1a7fU', cid = '1572017681', duration = 416, start = 30;
-    const url = entry === '视频直链' ? 'https://www.bilibili.com/video/' + bvid + '/?p=2&t=' + start
+    const url = entry === '视频直链' ? 'https://www.bilibili.com/video/' + bvid + '/?p=2&share_source=copy_web&t=' + start
       : 'https://player.bilibili.com/player.html?bvid=' + bvid + (entry === '播放器 page 参数' ? '&page=2' : '&cid=' + cid + '&page=1') + '&t=' + start;
     const storedPart = url.includes('&cid=') ? null : 2;
     const playedCids = new Set<string>();
@@ -57,7 +57,8 @@ test.describe('哔哩哔哩官方站点实测', () => {
       expect(Math.min(last.width, last.height)).toBeGreaterThan(0);
       expect(playedCids).toContain(cid);
       await viewer.screenshot({ path: info.outputPath('playing.png') });
-      await viewer.getByRole('button', { name: '关闭观看' }).click();
+      if (entry === '视频直链') await openOriginalPage(page, viewer.getByRole('link', { name: '打开原页' }), url, info, true);
+      else await viewer.getByRole('button', { name: '关闭观看' }).click();
       await expect(cover).toBeFocused();
       await expect(viewer).toHaveCount(0);
     } finally {
@@ -136,7 +137,7 @@ async function importLegacyVideos(page: Page, origin: string, path: string, name
   return async (): Promise<ProjectState> => (await page.request.get(origin + '/api/mapping/projects/' + id)).json();
 }
 
-test('旧项目中播放器别名恢复分 P，身份冲突和节目保留原页', async ({ page, workspace }) => {
+test('旧项目中播放器别名恢复分 P，身份冲突和节目保留原页', async ({ page, workspace }, info) => {
   const path = process.env.FORKWISE_LEGACY_BILIBILI_PLAYER_PACKAGE;
   test.skip(!path, '使用 #93 首轮候选实际导出的旧包');
   const read = await importLegacyVideos(page, workspace.origin, path!, '旧版播放器地址');
@@ -158,7 +159,10 @@ test('旧项目中播放器别名恢复分 P，身份冲突和节目保留原页
   await button.press('Enter');
   await page.getByRole('button', { name: '放大观看' }).click();
   await expect(page.locator('.canvas-video-viewer iframe')).toHaveAttribute('src', target);
-  await page.getByRole('button', { name: '关闭观看' }).click();
+  const otherUrl = before.find(v => v.content.originalUrl.endsWith('episodeId=232465'))!.content.originalUrl;
+  await page.context().route(otherUrl, route => route.fulfill({ contentType: 'text/plain', body: '节目原页' }));
+  const otherNode = nodes.filter({ has: page.locator('[title=' + JSON.stringify(otherUrl) + ']') });
+  await openOriginalPage(page, otherNode.getByRole('link', { name: '打开原页' }), otherUrl, info, true);
   await expect(button).toBeFocused();
   expect((await read()).videos!.find(v => v.id === old.id)!.content.part).toBeNull();
 });

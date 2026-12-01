@@ -271,6 +271,17 @@
   padding-inline: 8px;
 }
 
+.canvas-video-viewer header span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.canvas-video-viewer header a,
+.canvas-video-viewer header button {
+  flex-shrink: 0;
+}
+
 .canvas-video-viewer header button {
   padding-block: 4px;
 }

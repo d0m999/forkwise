@@ -82,6 +82,13 @@ function bilibiliPlayerSelection(url: URL) {
   return { id, cid, part, time: params.get('t'), originalOnly };
 }
 
+export function videoOriginalSite(originalUrl: string) {
+  const url = parseVideoUrl(originalUrl);
+  if (!url || url.port) return null;
+  const site = videoLinkSite(url);
+  return site === 'YouTube' || site === '哔哩哔哩' ? site : null;
+}
+
 export function bilibiliOriginalPage(originalUrl: string) {
   const url = parseVideoUrl(originalUrl);
   return url && isBilibiliPlayer(url) ? originalUrl : null;

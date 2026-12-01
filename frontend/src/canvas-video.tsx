@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 're
 import { createPortal } from 'react-dom';
 import { useStore, useViewport, type Node, type NodeProps } from '@xyflow/react';
 import type { CanvasVideo, MetadataField } from '../../backend/src/mapping/video-contracts';
-import { bilibiliOriginalPage, videoEmbedUrl } from '../../backend/src/mapping/video-link';
+import { bilibiliOriginalPage, videoEmbedUrl, videoOriginalSite } from '../../backend/src/mapping/video-link';
 import { CanvasToolButton } from './canvas-tool-button';
 import { LayerMenu, type LayerMenuProps } from './layer-menu';
 import { useNearbyCanvasControls } from './nearby-canvas-controls';
@@ -12,7 +12,15 @@ import { extractVideoShare, type VideoShare } from './video-share';
 
 const unsupportedLink = '请粘贴 YouTube 或哔哩哔哩的视频直链、B 站短链，或两站的原生分享文案。';
 
-export function AddVideoLink({ add, disabled }: { add: (share: VideoShare) => Promise<boolean>; disabled: boolean }) {
+function OriginalPageLink({ url, closeViewer, className }: { url: string; closeViewer: () => void; className?: string }) {
+  return <a href={url} className={className} target="_blank" rel="noopener noreferrer"
+    onClick={event => { event.stopPropagation(); closeViewer(); }}
+    onAuxClick={event => { if (event.button === 1) { event.stopPropagation(); closeViewer(); } }}>打开原页</a>;
+}
+
+export function AddVideoLink({ add, disabled, closeViewer }: {
+  add: (share: VideoShare) => Promise<boolean>; disabled: boolean; closeViewer: () => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [input, setInput] = useState('');
   const [error, setError] = useState('');
@@ -52,8 +60,7 @@ export function AddVideoLink({ add, disabled }: { add: (share: VideoShare) => Pr
         <label htmlFor="canvas-video-url">视频链接</label>
         <textarea id="canvas-video-url" autoFocus required rows={2} readOnly={waiting} value={input}
           onChange={event => { setInput(event.target.value); setError(''); }} />
-        {error && <p role="alert">{originalPage ? <>请在哔哩哔哩原页观看。 <a href={originalPage}
-          target="_blank" rel="noopener noreferrer">打开原页</a></> : error}</p>}
+        {error && <p role="alert">{originalPage ? <>请在哔哩哔哩原页观看。 <OriginalPageLink url={originalPage} closeViewer={closeViewer} /></> : error}</p>}
         <footer>
           <button type="button" disabled={waiting} onClick={() => dialog.current?.close()}>取消</button>
           <button type="submit" disabled={waiting || disabled || !input.trim()}>添加</button>
@@ -163,8 +170,8 @@ type VideoData = VideoNodeActions & { value: CanvasVideo };
 
 type CanvasAnchor = { x: number; y: number; width: number; height: number };
 
-function InlineVideoPlayer({ site, src, needsSpace, anchor, close }: {
-  site: string; src: string; needsSpace: boolean; anchor: CanvasAnchor; close: () => void;
+function InlineVideoPlayer({ site, src, originalUrl, needsSpace, anchor, close }: {
+  site: string; src: string; originalUrl: string; needsSpace: boolean; anchor: CanvasAnchor; close: () => void;
 }) {
   const [enlarged, setEnlarged] = useState(false);
   const viewport = useViewport();
@@ -188,7 +195,7 @@ function InlineVideoPlayer({ site, src, needsSpace, anchor, close }: {
   return createPortal(<section className="canvas-video-viewer nodrag nopan nowheel" aria-label={'原地观看 ' + site}
     style={{ left, top, width, height }}
     onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-    <header><span>{site}</span><button type="button" ref={closeButton} onClick={close}>关闭观看</button></header>
+    <header><span>{site}</span><OriginalPageLink url={originalUrl} closeViewer={close} /><button type="button" ref={closeButton} onClick={close}>关闭观看</button></header>
     {prompt ? <div className="canvas-video-enlarge"><span>{fits ? '当前画面太小' : '请放宽画布后观看'}</span>
       {fits && <button type="button" ref={enlargeButton} onClick={() => setEnlarged(true)}>放大观看</button>}</div>
       : <iframe title={site + ' 视频播放器'} src={src} referrerPolicy="strict-origin"
@@ -200,7 +207,7 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
   const { originalUrl, site, shortLink } = data.value.content;
   const { coverAssetId, aspect, contentId } = data.value.content;
   const src = videoEmbedUrl(data.value.content);
-  const originalPage = !src && bilibiliOriginalPage(originalUrl);
+  const originalPage = !src && !shortLink && videoOriginalSite(originalUrl);
   const title = originalPage ? null : data.value.content.title;
   const watching = !!src && data.viewingId === data.value.id;
   const [needsSpace, setNeedsSpace] = useState(false);
@@ -265,15 +272,14 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
           </svg>
           <small aria-live="polite">{data.exporting ? '暂无已保存封面' : shortLink?.state === 'pending' ? (requestStatus === 'failed' ? '识别未完成，请重新识别'
             : requestStatus !== 'running' ? '待识别链接，可手动识别' : explained ? '正在识别链接，确认后请再次双击观看' : '正在识别链接')
-            : originalPage ? '请在哔哩哔哩原页观看' : fallback ? reasonText[fallback.reason] : shortLink?.state === 'confirmed' ? '已确认视频，双击打开观看' : title ? '暂无已保存封面' : '标题和封面暂未获取'}</small>
+            : originalPage ? `请在${originalPage}原页观看` : fallback ? reasonText[fallback.reason] : shortLink?.state === 'confirmed' ? '已确认视频，双击打开观看' : title ? '暂无已保存封面' : '标题和封面暂未获取'}</small>
         </>}
       </span>
     </button>
-    {watching && <InlineVideoPlayer site={site} src={src} needsSpace={needsSpace} close={data.closeViewer}
+    {watching && <InlineVideoPlayer site={site} src={src} originalUrl={originalUrl} needsSpace={needsSpace} close={data.closeViewer}
       anchor={{ x: positionAbsoluteX, y: positionAbsoluteY, width: width ?? data.value.item.pose.width,
         height: height ?? data.value.item.pose.height }} />}
-    {(fallback || originalPage) && <a className="canvas-short-original nodrag nopan" href={originalUrl} target="_blank" rel="noopener noreferrer"
-      onClick={event => event.stopPropagation()}>打开原页</a>}
+    {(fallback || originalPage) && <OriginalPageLink className="canvas-short-original nodrag nopan" url={originalUrl} closeViewer={data.closeViewer} />}
     {showTools && Object.entries(videoCorners).map(([corner, cornerLabel]) =>
       <button type="button" key={corner} className="video-resize image-resize nodrag nopan"
         aria-label={'调整视频尺寸：' + cornerLabel} aria-disabled={data.blocked}
