@@ -2,13 +2,19 @@ import type { Page } from '@playwright/test';
 import { createTestProject } from './project-fixture';
 import { expect, test } from './writing-board-fixture';
 
-async function openChat(page: Page) {
+async function openChat(page: Page, conversationId?: string) {
   const toggle = page.getByRole('button', { name: 'Codex 对话', exact: true });
   const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+  const draft = panel.getByRole('textbox', { name: '消息' });
   if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
-  await expect(panel.getByRole('log')).toHaveText('新建一段对话开始聊天。');
-  await panel.getByRole('button', { name: '新建对话' }).click();
-  return { panel, draft: panel.getByRole('textbox', { name: '消息' }),
+  if (conversationId) {
+    await expect(panel.getByRole('combobox', { name: '对话列表' })).toHaveValue(conversationId);
+    await expect(draft).toBeVisible();
+  } else {
+    await expect(panel.getByRole('log')).toHaveText('新建一段对话开始聊天。');
+    await panel.getByRole('button', { name: '新建对话' }).click();
+  }
+  return { panel, draft,
     trigger: panel.getByRole('button', { name: '在提问中引用卡片' }),
     list: page.getByRole('listbox', { name: '引用项目卡片' }) };
 }
@@ -149,9 +155,23 @@ test('固定和草稿引用优先，切项目后只列目标项目候选', async
   const second = projects.find((value: { name: string }) => value.name === '另一份合成研究');
   await workspace.execute(page, { type: 'thought.create', projectId: second.id, commandId: crypto.randomUUID(), expected: null,
     payload: { id: 'foreign', title: '普通参考', text: '乙项目同名正文', x: 80, y: 180 } });
-  await page.getByRole('tab', { name: '未命名研究', exact: true }).click();
-  const { panel, draft, trigger, list } = await openChat(page);
-  const conversation = await panel.getByRole('combobox', { name: '对话列表' }).inputValue();
+  async function seedConversation(projectId: string) {
+    const response = await page.request.post(workspace.origin + '/api/agent-chat/conversations', {
+      params: { projectId }, headers: { Origin: workspace.origin }, data: {},
+    });
+    expect(response.status()).toBe(201);
+    const created = await response.json();
+    expect(created).toMatchObject({ projectId, threadId: null, id: expect.any(String) });
+    expect(created.id).not.toBe('');
+    return created.id as string;
+  }
+  const conversation = await seedConversation(project.id);
+  const secondConversation = await seedConversation(second.id);
+  expect(secondConversation).not.toBe(conversation);
+  const firstTab = page.getByRole('tab', { name: '未命名研究', exact: true });
+  await firstTab.click();
+  await expect(firstTab).toHaveAttribute('aria-selected', 'true');
+  const { panel, draft, trigger, list } = await openChat(page, conversation);
   const pinned = await page.request.post(workspace.origin + '/api/agent-chat/conversations/' + conversation + '/context', {
     params: { projectId: project.id }, headers: { Origin: workspace.origin }, data: { pin: ['c'] },
   });
@@ -165,15 +185,18 @@ test('固定和草稿引用优先，切项目后只列目标项目候选', async
   await expect(list.getByRole('option')).toHaveText(['草稿参考草稿正在使用', '固定参考固定项目材料', '普通参考甲项目正文']);
   await expect(list.getByRole('option', { name: /乙项目/ })).toHaveCount(0);
 
-  await page.getByRole('tab', { name: '另一份合成研究', exact: true }).click();
+  const secondTab = page.getByRole('tab', { name: '另一份合成研究', exact: true });
+  await secondTab.click();
+  await expect(secondTab).toHaveAttribute('aria-selected', 'true');
   await expect(list).toHaveCount(0);
-  const secondChat = await openChat(page);
+  const secondChat = await openChat(page, secondConversation);
   await secondChat.trigger.click();
   await expect(secondChat.list.getByRole('option')).toHaveText(['普通参考乙项目同名正文']);
   await secondChat.list.getByRole('option', { name: '普通参考 乙项目同名正文' }).click();
   const post = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/turns') && response.request().method() === 'POST');
   await secondChat.panel.getByRole('button', { name: '发送', exact: true }).click();
   const response = await post;
+  expect(new URL(response.url()).pathname).toBe('/api/agent-chat/conversations/' + secondConversation + '/turns');
   expect(new URL(response.url()).searchParams.get('projectId')).toBe(second.id);
   expect(response.request().postDataJSON().questionParts).toEqual([{ kind: 'card', projectId: second.id, cardId: 'foreign' }]);
 });
