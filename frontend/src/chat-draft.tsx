@@ -29,13 +29,13 @@ export function editDraft(draft: ChatDraft, edit: DraftEdit): ChatDraft {
   return { ...edit, undo: [...draft.undo, { parts, selection }].slice(-historyLimit), redo: [] };
 }
 
-export function insertDraft(draft: ChatDraft, part: DraftPart, preserveSelection = false) {
+export function insertDraft(draft: ChatDraft, parts: DraftPart[], preserveSelection = false) {
   const { anchor, focus } = draft.selection;
   const start = Math.min(anchor, focus);
   const end = preserveSelection ? start : Math.max(anchor, focus);
-  const after = start + length(part);
+  const after = parts.reduce((offset, part) => offset + length(part), start);
   return editDraft(draft, {
-    parts: [...slice(draft.parts, 0, start), part, ...slice(draft.parts, end, Infinity)],
+    parts: [...slice(draft.parts, 0, start), ...parts, ...slice(draft.parts, end, Infinity)],
     selection: { anchor: after, focus: after },
   });
 }
@@ -268,7 +268,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
     const draft = getDraft();
     const root = editor.current!;
     const selection = selectionIn(root, editorUnits(root, cards.current)) ?? draft.selection;
-    change(insertDraft({ ...draft, selection }, value));
+    change(insertDraft({ ...draft, selection }, [value]));
   }
 
   function travel(forward: boolean) {

@@ -2802,9 +2802,12 @@ function Workspace() {
   const [chatSource,setChatSource] = useState<{origin:ChatOrigin;key:string}>();
   const [cardContextToolbar, setCardContextToolbar] = useState<HTMLDivElement | null>(null);
   const [chatCardMenu, setChatCardMenu] = useState<ChatCardMenu>();
-  const selectedChatCards = state && !selectedConnectors.length && !selectedFrameIds.length &&
+  const chatCardsByItem = new Map(state && !selectedConnectors.length && !selectedFrameIds.length &&
     canvasSelection.value.targets.every(target => target.kind === 'item')
-    ? state.cards.filter(card => canvasSelection.directItemIds.includes(card.item.id)).map(card => card.id) : [];
+    ? state.cards.filter(card => selection.includes(card.item.id)).map(card => [card.item.id, card.id]) : []);
+  const selectedChatCards = [...chatCardsByItem.values()];
+  const orderedChatCards = chatCardsByItem.size > 1 && chatCardsByItem.size === selection.length
+    ? selection.map(itemId => chatCardsByItem.get(itemId)!) : [];
   const target = canvasSelection.value.targets.length === 1 ? canvasSelection.value.targets[0] : undefined;
   const selectedChatObject = selectedFrameId ? {kind:'frame' as const,id:selectedFrameId}
     : selectedConnector && !selectedFrameIds.length && !canvasSelection.value.targets.length ? {kind:'connector' as const,id:selectedConnector}
@@ -4076,7 +4079,8 @@ function Workspace() {
           if (exportBlocked || !exportCaptureIntact(state.snapshot)) throw new Error('画布有尚未保存的更改，请在保存或取消后发送图片。');
           return chatImageLayout(state.project.revision,new Set([...imageMarks].filter(([id,parent])=>ids.has(id) || ids.has(parent) && !imageMarks.has(parent)).map(([id])=>id)));
         },
-        raisedCards:raiseSelectedCards ? selection : [], images:selectedChatImages, object:selectedChatObject, selected: selectedChatCards, reveal: () => { if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane(); },
+        raisedCards:raiseSelectedCards ? selection : [], images:selectedChatImages, object:selectedChatObject, selected: selectedChatCards, orderedCards: orderedChatCards,
+        reveal: () => { if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane(); },
         sourceJump:chatSource?.origin.projectId === state?.project.id ? chatSource : undefined,
         finishJump:()=>setChatSource(undefined),
         candidatePoint: () => {

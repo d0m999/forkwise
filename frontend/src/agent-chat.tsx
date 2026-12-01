@@ -238,7 +238,7 @@ function CardQuestionMenu({ menu, close, add, blocked, explanation, conversation
     </div>, document.body);
 }
 
-type CanvasContext = { cardMenu: ChatCardMenu | undefined; closeCardMenu(): void; readCard(origin: ChatCardOrigin): CardChip | undefined; projects:ChatProject[]; selectProject:(id:string)=>Promise<boolean|undefined>; sourceJump?:{origin:ChatCandidateOrigin;key:string} | undefined; finishJump():void; candidatePoint():{x:number;y:number}; refreshCandidate(projectId:string):Promise<unknown>; openImage(source:ImageSource):Promise<void>; captureImages(targets:CanvasChip[]):ImageLayout | undefined; raisedCards:string[]; images:string[]; object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; reveal(): void; openCard: OpenChatCard };
+type CanvasContext = { cardMenu: ChatCardMenu | undefined; closeCardMenu(): void; readCard(origin: ChatCardOrigin): CardChip | undefined; projects:ChatProject[]; selectProject:(id:string)=>Promise<boolean|undefined>; sourceJump?:{origin:ChatCandidateOrigin;key:string} | undefined; finishJump():void; candidatePoint():{x:number;y:number}; refreshCandidate(projectId:string):Promise<unknown>; openImage(source:ImageSource):Promise<void>; captureImages(targets:CanvasChip[]):ImageLayout | undefined; raisedCards:string[]; images:string[]; object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; orderedCards: string[]; reveal(): void; openCard: OpenChatCard };
 export function AgentChat({ open, project, layoutControl, canvasContext }: { canvasContext: CanvasContext; open: boolean; project: ChatProject | undefined; layoutControl: React.ReactNode }) {
   const [noProjectFor, setNoProjectFor] = useState<string>();
   const [openedEntry, setOpenedEntry] = useState<Conversation>();
@@ -314,7 +314,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const editor = useRef<HTMLDivElement>(null);
   const selection = useRef(selectedId);
   selection.current = selectedId;
-  const [insertNotice, setInsertNotice] = useState<{ id: string; preserved: boolean }>();
+  const [insertNotice, setInsertNotice] = useState<{ id: string; count: number; preserved: boolean }>();
   const [insertError, setInsertError] = useState("");
   const [focusDraft, setFocusDraft] = useState<string>();
   useEffect(() => {
@@ -325,11 +325,11 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
       setFocusDraft(undefined);
     }
   }, [open, focusDraft, current, selectedId]);
-  function projectMismatch(origin: ChatCardOrigin) {
-    if (origin.project.id === projectId) return;
+  function projectMismatch(project: ChatProject) {
+    if (project.id === projectId) return;
     return projectId && targetProject
-      ? `卡片属于「${origin.project.name}」，当前对话属于「${targetProject.name}」。`
-      : `卡片属于「${origin.project.name}」，请选择该项目的对话。`;
+      ? `卡片属于「${project.name}」，当前对话属于「${targetProject.name}」。`
+      : `卡片属于「${project.name}」，请选择该项目的对话。`;
   }
   useEffect(() => {
     const menu = canvasContext.cardMenu;
@@ -354,6 +354,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const plan = !!current && !!planChoices[current.id];
   const selectedCard = canvasContext.selected.length === 1 && !canvasContext.images.length && !canvasContext.object
     ? canvasContext.selected[0] : undefined;
+  const inlineCards = selectedCard ? [selectedCard] : canvasContext.orderedCards;
   const canChooseParagraph = qualifiedOpenAIAvailable && selectedCard && current && !current.threadId && !current.qualifiedOpenAI &&
     !current.handoff && !current.busy && !current.messages.length && !current.pendingCards?.length &&
     !current.pendingObjects?.length && !pinnedCards?.length && !pinnedObjects?.length && !pinnedPdfs?.length &&
@@ -521,17 +522,21 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     finally { if (mounted.current) setPending(false); }
   }
 
-  async function addCard(origin: ChatCardOrigin) {
+  async function addCards(project: ChatProject, cardIds: string[]) {
     setInsertError("");
-    const mismatch = projectMismatch(origin);
+    const mismatch = projectMismatch(project);
     if (mismatch) {
       setInsertError(mismatch);
       return;
     }
     if (pending || current?.busy || current?.qualifiedOpenAI || offer) return;
     const initial = selectedId;
-    const valid = () => mounted.current && selection.current === initial && canvasContext.readCard(origin);
-    if (!valid()) {
+    function readCards() {
+      if (!mounted.current || selection.current !== initial) return;
+      const cards = cardIds.map(cardId => canvasContext.readCard({ project, cardId }));
+      if (cards.every(card => card !== undefined)) return cards;
+    }
+    if (!readCards()) {
       setInsertError("卡片已删除或不在当前项目。");
       return;
     }
@@ -540,24 +545,24 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
       let id = initial;
       if (!id) {
         const list = await chatRequest<{ conversations: Conversation[] }>("/conversations", "无法读取项目对话。", { projectId });
-        if (!valid()) return;
+        if (!readCards()) return;
         const first = list.conversations[0];
         const target = first ?? await chatRequest<Conversation>("/conversations", "无法新建项目对话。", { projectId, body: {} });
-        if (!valid()) return;
+        if (!readCards()) return;
         if (target.qualifiedOpenAI) throw new Error("这段对话仅供回看，请打开可编辑的项目对话。");
         id = target.id;
         setConversations(first ? list.conversations : [target]);
       } else if (!current) {
         const target = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(id)}`, "无法读取目标对话。", { projectId });
-        if (!valid()) return;
+        if (!readCards()) return;
         if (target.qualifiedOpenAI || target.busy) throw new Error("请打开可编辑的项目对话。");
       }
-      const card = valid();
-      if (!card) return;
+      const cards = readCards();
+      if (!cards) return;
       const previous = drafts.get(id) ?? emptyDraft;
-      writeDraft(id, insertDraft(previous, card, true));
+      writeDraft(id, insertDraft(previous, cards, true));
       setSelectedId(id);
-      setInsertNotice({ id, preserved: previous.selection.anchor !== previous.selection.focus });
+      setInsertNotice({ id, count: cards.length, preserved: previous.selection.anchor !== previous.selection.focus });
     } catch (error) {
       if (mounted.current) setInsertError((error as Error).message);
     } finally {
@@ -718,11 +723,11 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
 
   return (
     <>{canvasContext.toolbar && (canvasContext.selected.length > 0 || canvasContext.images.length > 0 || canvasContext.object) && createPortal(
-      <><button type="button" disabled={(!projectId && !selectedCard) || pending || current?.busy || current?.qualifiedOpenAI || !!offer}
+      <><button type="button" disabled={(!projectId && !inlineCards.length) || pending || current?.busy || current?.qualifiedOpenAI || !!offer}
         aria-disabled={!projectId || undefined} title={!projectId ? `请选择「${targetProject?.name}」的对话` : undefined}
-        onPointerDown={event => { if (selectedCard && document.activeElement?.closest(".canvas")) event.preventDefault(); }}
+        onPointerDown={event => { if (inlineCards.length && document.activeElement?.closest(".canvas")) event.preventDefault(); }}
         onClick={() => {
-          if (selectedCard && targetProject) void addCard({ project: targetProject, cardId: selectedCard });
+          if (inlineCards.length && targetProject) void addCards(targetProject, inlineCards);
           else void updateContext(canvasContext.object ? {addObject:canvasContext.object} : canvasContext.images.length ? {addImages:canvasContext.images,cards:canvasContext.selected} : {add:canvasContext.selected});
         }}>加入本次提问</button>
       <button type="button" disabled={!projectId || pending || current?.busy || current?.qualifiedOpenAI || !!offer} title={!projectId ? "请选择当前项目对话" : undefined}
@@ -732,11 +737,12 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     {canvasContext.cardMenu && canvasContext.cardMenu.project.id === targetProject?.id &&
       <CardQuestionMenu key={canvasContext.cardMenu.key} menu={canvasContext.cardMenu} conversationId={selectedId} close={canvasContext.closeCardMenu}
         blocked={pending || !!current?.busy || !!current?.qualifiedOpenAI || !!offer}
-        explanation={projectMismatch(canvasContext.cardMenu)} add={() => {
-          if (canvasContext.cardMenu) void addCard(canvasContext.cardMenu);
+        explanation={projectMismatch(canvasContext.cardMenu.project)} add={() => {
+          const menu = canvasContext.cardMenu;
+          if (menu) void addCards(menu.project, [menu.cardId]);
         }} />}
     {insertNotice?.id === selectedId && insertNotice && <div className="agent-chat-insert-notice">
-      <span role="status">已插入卡片{insertNotice.preserved ? " · 已保留原文" : ""}</span>
+      <span role="status">{insertNotice.count === 1 ? "已插入卡片" : `已插入 ${insertNotice.count} 张卡片`}{insertNotice.preserved ? " · 已保留原文" : ""}</span>
       <button type="button" onClick={() => {
         setFocusDraft(insertNotice.id);
         setInsertNotice(undefined);
