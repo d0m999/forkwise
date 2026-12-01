@@ -383,6 +383,7 @@ export interface Change extends Receipt {
   imageChanges?: ImageChange[];
   imageChange?: ImageChange;
   metadataStartPose?: string;
+  videoHistoryActionId?: string;
   videoChange?: VideoChange;
   videoChanges?: VideoChange[];
   strokeChange?: StrokeChange;

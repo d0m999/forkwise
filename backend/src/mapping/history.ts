@@ -414,6 +414,7 @@ type RestoredAction = Pick<Change, 'before' | 'after' | 'changedIds'> & {
   deletedIds: string[];
 };
 type HistoryTravel = RestoredAction & {
+  actionId: string;
   attachmentChanges: NonNullable<Change['attachmentChanges']>;
   target: HistoryAction['target'] & { label: string };
 };
@@ -438,7 +439,7 @@ export function travelHistory(
   (type === 'history.undo' ? stack.redo : stack.undo).push(action);
   save(db, project.id, stack);
   const changedIds = [...new Set([...restored.changedIds, ...attachmentChanges.map(change => (change.after ?? change.before!).id)])];
-  return { ...restored, changedIds, attachmentChanges, target: { ...action.target, label: action.label } };
+  return { ...restored, actionId: action.id, changedIds, attachmentChanges, target: { ...action.target, label: action.label } };
 }
 
 export function completeVideoHistory(db: Database.Database, projectId: string, videoId: string, commandId: string, revision: number) {
@@ -463,10 +464,12 @@ function executableVideoAction(db: Database.Database, projectId: string, action:
     const terminal = command ? recognitionResult(db, projectId, basis, command) : undefined;
     if (!terminal || 'video' in terminal) {
       const content = terminal ? terminal.video.content : basis.content;
-      const creation = type === 'history.redo' && pair.before === null && ['video.create', 'canvas.duplicate', 'canvas.paste'].includes(action.label)
-        ? action : undefined;
+      const destination = type === 'history.undo' ? pair.before : pair.after;
       const project = (side: CanvasVideo | null) => side && { ...side, content, item: {
-        ...side.item, pose: restoredVideoPose(db, projectId, side, content, creation),
+        ...side.item, pose: restoredVideoPose(db, projectId, side, content, type && side === destination ? {
+          actionId: action.id, direction: type === 'history.undo' ? 'history.redo' : 'history.undo',
+          creation: pair.before === null && type === 'history.redo' ? { label: action.label, target: action.target.id } : null,
+        } : undefined),
       } };
       const projected = { before: project(pair.before), after: project(pair.after) };
       if (pair === action.videoChange) next.videoChange = projected;

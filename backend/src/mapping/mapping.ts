@@ -1397,6 +1397,8 @@ export class Mapping {
           ...(connectorChanges ? { connectorChanges } : {}),
           ...(imageChange ? { imageChange } : {}),
           ...(videoChange ? { videoChange } : {}),
+          ...(travel && [videoChange, ...(videoChanges ?? [])].some(pair => pair?.before?.content.aspect && !pair.before.item.pose.autoFit)
+            ? { videoHistoryActionId: travel.actionId } : {}),
           ...(metadata?.movedFromPose ? { metadataStartPose: metadata.movedFromPose } : {}),
           ...(videoChanges?.length ? { videoChanges } : {}),
           ...(imageChanges ? { imageChanges } : {}),

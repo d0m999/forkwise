@@ -188,7 +188,7 @@ it.each([
 });
 
 const originalFitDatabase = process.env.FORKWISE_LEGACY_VIDEO_FIT_DATABASE;
-it.skipIf(!originalFitDatabase).each(['fit', 'move-title', 'move-cover', 'recreated', 'recreated-move', 'deleted-restored'])(
+it.skipIf(!originalFitDatabase).each(['fit', 'move-title', 'move-cover', 'recreated', 'recreated-move', 'deleted-restored', 'moved-undone', 'pasted', 'duplicated'])(
   '#92 旧库 %s 撤销重做仍保留已提交的比例、外框及后续内容', async projectId => {
     const { directory } = compactFixture();
     const restored = join(directory, 'restored');
@@ -205,12 +205,21 @@ it.skipIf(!originalFitDatabase).each(['fit', 'move-title', 'move-cover', 'recrea
       checkWorkspaceRestore(db, originalFitDatabase!);
       const human = mapping.access.authenticate(mapping.access.issue('human', ['*']));
       const state = () => mapping.read({ type: 'project', projectId }, human);
-      const first = state().videos![0]!;
-      expect(first.item.pose).toEqual({ x: 10, y: -147, width: 270, height: 514 });
+      const first = state().videos!.at(-1)!;
+      const video = () => state().videos!.find(v => v.id === first.id);
+      const start = projectId === 'duplicated' ? { x: 34, y: -123 } : { x: 10, y: -147 };
+      expect(first.item.pose).toEqual({ ...start, width: 270, height: 514 });
       const run = (type: string, expected: unknown, payload: unknown) =>
         mapping.execute({ commandId: crypto.randomUUID(), type, projectId, expected, payload }, human);
       const travel = (direction: string) => run('history.' + direction, state().project.revision, {});
-      if (projectId.includes('move')) {
+      if (projectId === 'deleted-restored' || projectId === 'moved-undone') {
+        travel('redo');
+        if (projectId === 'deleted-restored') expect(video()).toBeUndefined();
+        else expect(video()!.item.pose).toMatchObject({ x: 100, y: 120, height: 180 });
+        travel('undo');
+        expect(video()!.item.pose).toEqual(first.item.pose);
+      }
+      if (['move-title', 'move-cover', 'recreated-move'].includes(projectId)) {
         run('canvas.move', { [first.item.id]: first.item.versionId },
           { targets: [{ kind: 'video', id: first.id, itemId: first.item.id, x: 92, y: 120 }] });
         const field = projectId === 'move-cover' ? 'cover' : 'title';
@@ -222,11 +231,11 @@ it.skipIf(!originalFitDatabase).each(['fit', 'move-title', 'move-cover', 'recrea
         travel('undo');
         expect(state().videos![0]!.item.pose).toEqual(first.item.pose);
       }
-      const content = state().videos![0]!.content;
+      const content = video()!.content;
       travel('undo');
-      expect(state().videos).toEqual([]);
+      expect(video()).toBeUndefined();
       travel('redo');
-      expect(state().videos![0]).toMatchObject({ content, item: { id: first.item.id, pose: first.item.pose } });
+      expect(video()).toMatchObject({ content, item: { id: first.item.id, pose: first.item.pose } });
       const backup = join(directory, 'verified.sqlite');
       await writeWorkspaceSnapshot(db, backup);
       checkWorkspaceRestore(db, backup);
