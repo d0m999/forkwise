@@ -1,12 +1,11 @@
 import type Database from 'better-sqlite3';
 import { isDeepStrictEqual } from 'node:util';
 import { isRecord, verifyProjectRecords, verifyVideoRecord, type PackageFailure } from './package-verify.js';
-import { videoCopyPose } from './video-placement.js';
-import { fittedVideoPose } from './video.js';
+import { fallbackCardPose, fittedVideoPose } from './video.js';
 import { ShortLinkReason, VideoMetadataCommand, VideoResolveCommand, VideoRetryCommand, type CanvasVideo } from './video-contracts.js';
 import type { Card, Change, Receipt } from './contracts.js';
 
-type RecognitionResult = { video: CanvasVideo } | { card: Card };
+type RecognitionResult = { video: CanvasVideo; fittedFrom?: string } | { card: Card };
 type RecognitionAction = { videoChange?: Change['videoChange']; videoChanges?: Change['videoChanges'] };
 
 export function actionVideos(action: RecognitionAction) {
@@ -58,18 +57,20 @@ export function recognitionResult(db: Database.Database, projectId: string, orig
       if (change.metadataStartPose) {
         const start = readVersion('pose', before.item.id, change.metadataStartPose)?.pose;
         if (!start || start.x === before.item.pose.x && start.y === before.item.pose.y) return;
-      } else {
-        const basis = videoCopyPose(db, projectId, before.item);
-        if (!basis.manualPosition && !basis.keepFrame) return;
-      }
+      } else if (before.item.pose.autoFit && !before.item.pose.keepFrame) return;
     }
-    const pose = !oldAspect && aspect ? fittedVideoPose(db, projectId, before.item, after.content) : before.item.pose;
+    // Old receipts may contain a committed centre fit without today's opt-in.
+    // Verify that exact transformation only when the immutable pose version changed.
+    const newPoseVersion = after.item.versionId !== before.item.versionId;
+    const pose = !oldAspect && aspect
+      ? fittedVideoPose(before.item.pose, after.content, before.item.pose.autoFit === true || newPoseVersion)
+      : before.item.pose;
     const poseChanged = !isDeepStrictEqual(pose, before.item.pose);
     const ids = [before.id, ...(poseChanged ? [before.item.id] : []), ...(!oldCover && coverAssetId ? [coverAssetId] : [])];
     if (!isDeepStrictEqual(after.item, { ...before.item, pose, versionId: after.item.versionId }) ||
         poseChanged !== (after.item.versionId !== before.item.versionId) || !isDeepStrictEqual(receipt.changedIds, ids) ||
         !isDeepStrictEqual(receipt.videoVersions, { video: after.versionId, pose: after.item.versionId }) || receipt.deletedIds || change.deletedIds) return;
-    return { video: after };
+    return { video: after, ...(poseChanged ? { fittedFrom: before.item.versionId } : {}) };
   }
   if (!before.content.shortLink ||
       command.type === 'video.resolve' && before.content.shortLink.state !== 'pending') return;
@@ -85,7 +86,7 @@ export function recognitionResult(db: Database.Database, projectId: string, orig
   const card = change.after;
   if (command.type !== 'video.resolve' || before.content.shortLink.intent !== 'paste' || !card || !('body' in card)) return;
   verifyProjectRecords({ cards: [card] }, failures);
-  if (failures.length || card.item.id !== original.item.id || card.item.createdOrder !== before.item.createdOrder || !isDeepStrictEqual(card.item.pose, before.item.pose) ||
+  if (failures.length || card.item.id !== original.item.id || card.item.createdOrder !== before.item.createdOrder || !isDeepStrictEqual(card.item.pose, fallbackCardPose(before.item.pose)) ||
       !isDeepStrictEqual(receipt.changedIds, [before.id, card.id, card.body.id, card.item.id]) ||
       !isDeepStrictEqual(receipt.deletedIds, [before.id]) || !isDeepStrictEqual(change.deletedIds, receipt.deletedIds) ||
       !ShortLinkReason.safeParse(receipt.shortLinkReason).success || change.shortLinkReason !== receipt.shortLinkReason ||

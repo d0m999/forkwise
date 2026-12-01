@@ -1,3 +1,7 @@
+import { execFile } from 'node:child_process';
+import { Readable } from 'node:stream';
+import { promisify } from 'node:util';
+import { codexProxyEnvironment } from '../agent-chat/mac-proxy.js';
 import { readBilibiliShortLink, readDirectVideoLink } from './video-link.js';
 import { parseHTML } from 'linkedom';
 import { publicRequest, readSiteBytes, type BilibiliTransport } from './bilibili-short-link.js';
@@ -11,6 +15,33 @@ function metadataSite(content: CanvasVideo['content']) {
   if (content.site === 'YouTube' && /^[\w-]{11}$/u.test(id)) return 'youtube';
   if (content.site === '哔哩哔哩' && /^(?:BV[\da-zA-Z]{10}|av\d+)$/u.test(id)) return 'bilibili';
   return null;
+}
+
+// macOS curl verifies the origin certificate through the configured CONNECT proxy.
+const curl = promisify(execFile);
+function youtubeTransport(): BilibiliTransport {
+  const { https_proxy: proxy, no_proxy: bypass } = codexProxyEnvironment({});
+  if (!proxy) return publicRequest;
+  return async (url, signal) => {
+    if (bypass?.split(',').some(entry => url.hostname === entry ||
+        entry.startsWith('.') && (url.hostname === entry.slice(1) || url.hostname.endsWith(entry)))) return publicRequest(url, signal);
+    const limit = url.hostname === 'i.ytimg.com' ? 512 * 1024 : 1024 * 1024;
+    const headerLimit = 32 * 1024;
+    const { stdout } = await curl('/usr/bin/curl', ['-q', '--silent', '--proto', '=https', '--proxy', proxy,
+      '--http1.1', '--suppress-connect-headers', '--include', '--globoff', '--max-time', '8',
+      '--max-filesize', String(limit), '--', url.href], { env: {}, signal, encoding: 'buffer', maxBuffer: limit + headerLimit });
+    const end = stdout.indexOf('\r\n\r\n');
+    if (end < 0 || end > headerLimit) throw new Error('Invalid site response headers');
+    const [status, ...fields] = stdout.subarray(0, end).toString('latin1').split('\r\n');
+    const headers = new Headers();
+    for (const field of fields) {
+      const colon = field.indexOf(':');
+      if (colon <= 0) throw new Error('Invalid site response header');
+      headers.append(field.slice(0, colon), field.slice(colon + 1).trim());
+    }
+    const body = Readable.from([stdout.subarray(end + 4)]);
+    return { status: Number(status?.split(' ')[1]), headers, body, close: () => { body.destroy(); } };
+  };
 }
 
 // Parse each link and its parameters together so commas in URIs or quoted text
@@ -43,7 +74,7 @@ function licensesImage(header: string, image: URL) {
 }
 
 export async function fetchVideoMetadata(content: CanvasVideo['content'], field: MetadataField, signal: AbortSignal,
-  transport: BilibiliTransport = publicRequest): Promise<{ result: MetadataResult; preview?: MetadataResult['cover']; unsupported?: true }> {
+  transport?: BilibiliTransport): Promise<{ result: MetadataResult; preview?: MetadataResult['cover']; unsupported?: true }> {
   const site = metadataSite(content), id = content.contentId;
   const result: MetadataResult = {};
   if (!site || !id) return { result, unsupported: true };
@@ -60,7 +91,8 @@ export async function fetchVideoMetadata(content: CanvasVideo['content'], field:
     endpoint.searchParams.set('format', 'json');
   } else endpoint.searchParams.set(id.startsWith('av') ? 'aid' : 'bvid', id.startsWith('av') ? id.slice(2) : id);
   try {
-    const response = await transport(endpoint, lifetime);
+    const request = transport ?? (site === 'youtube' ? youtubeTransport() : publicRequest);
+    const response = await request(endpoint, lifetime);
     let title: unknown, picture: unknown;
     try {
       if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/json') return { result };
@@ -93,9 +125,14 @@ export async function fetchVideoMetadata(content: CanvasVideo['content'], field:
     const url = URL.parse(picture);
     if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port) return { result };
     url.protocol = 'https:';
-    if (site === 'youtube' ? url.hostname !== 'i.ytimg.com' || !url.pathname.startsWith('/vi/' + id + '/') && !url.pathname.startsWith('/vi_webp/' + id + '/')
-      : !/^i[012]\.hdslb\.com$/u.test(url.hostname) || !/^\/bfs\/archive\/[\da-f]+\.(?:jpg|jpeg|webp|png)$/iu.test(url.pathname)) return { result };
-    const image = await transport(url, lifetime);
+    if (site === 'youtube') {
+      const [, directory, videoId, image, ...rest] = url.pathname.split('/');
+      if (url.hostname !== 'i.ytimg.com' || !['vi', 'vi_webp'].includes(directory ?? '') || videoId !== id ||
+          rest.length || !/^[a-z0-9_-]+\.(jpg|webp|png)$/iu.test(image ?? '')) return { result };
+      url.search = '';
+      url.hash = '';
+    } else if (!/^i[012]\.hdslb\.com$/u.test(url.hostname) || !/^\/bfs\/archive\/[\da-f]+\.(?:jpg|jpeg|webp|png)$/iu.test(url.pathname)) return { result };
+    const image = await request(url, lifetime);
     try {
       const mime = coverMimeTypes.find(type => type === image.headers.get('content-type')?.split(';')[0]?.trim());
       if (image.status !== 200 || !mime) return { result };

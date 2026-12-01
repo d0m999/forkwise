@@ -223,7 +223,10 @@ it('移动中的视频回退为链接卡片，混合移动、连线、复制、�
   const resolved = await mapping.resolveShortLink({ type: 'video.resolve', commandId: 'resolve', projectId,
     expected: video.versionId, payload: { id: video.id } }, human, new AbortController().signal);
   const card = read().cards.find(c => c.item.id === video.item.id)!;
-  expect(card.item).toMatchObject({ pose: moved.item.pose, createdOrder: moved.item.createdOrder });
+  const { autoFit, ...movedCardPose } = moved.item.pose;
+  expect(autoFit).toBe(true);
+  expect(card.item.pose).toEqual(movedCardPose);
+  expect(card.item).toMatchObject({ createdOrder: moved.item.createdOrder });
   expect(read().connectors![0]!.end).toEqual(end);
   expect(resolved).toMatchObject({ deletedIds: [video.id], changedIds: [video.id, card.id, card.body.id, video.item.id] });
   expect(read().videos).toEqual([]);
@@ -250,7 +253,7 @@ it('移动中的视频回退为链接卡片，混合移动、连线、复制、�
   travel('redo');
   expect(current()).toMatchObject({ id: card.id, item: { id: video.item.id, pose }, body: { blocks: card.body.blocks } });
   travel('redo');
-  expect(current()?.item.pose).toEqual(moved.item.pose);
+  expect(current()?.item.pose).toEqual(movedCardPose);
   travel('redo');
   expect(read().connectors![0]!.end).toEqual(end);
   const restored = current()!;

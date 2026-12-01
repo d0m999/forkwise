@@ -10,7 +10,7 @@ const VideoPoseFields = {
   height: z.number().finite().positive(),
 };
 const VideoPose = z.strictObject(VideoPoseFields);
-export const VideoSnapshotPose = z.looseObject({ ...VideoPoseFields, manualSize: z.literal(true).optional(), manualPosition: z.literal(true).optional(), keepFrame: z.literal(true).optional() });
+export const VideoSnapshotPose = z.looseObject({ ...VideoPoseFields, autoFit: z.literal(true).optional(), manualSize: z.literal(true).optional(), manualPosition: z.literal(true).optional(), keepFrame: z.literal(true).optional() });
 const LegacyPlacement = z.enum(['auto', 'move', 'resize', 'keep']);
 export const VideoPlacementArchive = z.array(z.looseObject({
   itemId: Id, currentVersionId: Id, versions: z.array(z.tuple([Id, LegacyPlacement])),
@@ -80,7 +80,7 @@ export const VideoResizeCommand = VideoCreateCommand.extend({
   // Callers may round-trip known read-only pose flags. The writer derives
   // ownership from the stored frame and applies only the requested geometry.
   payload: z.strictObject({ id: Id, pose: VideoPose.extend({
-    keepFrame: VideoSnapshotPose.shape.keepFrame, manualPosition: VideoSnapshotPose.shape.manualPosition, manualSize: VideoSnapshotPose.shape.manualSize,
+    autoFit: VideoSnapshotPose.shape.autoFit, keepFrame: VideoSnapshotPose.shape.keepFrame, manualPosition: VideoSnapshotPose.shape.manualPosition, manualSize: VideoSnapshotPose.shape.manualSize,
   }) }),
 });
 export type VideoResize = z.infer<typeof VideoResizeCommand>;
@@ -169,7 +169,7 @@ export interface CanvasVideo {
   id: string;
   versionId: string;
   content: z.infer<typeof VideoContentImportCheck>;
-  item: { id: string; versionId: string; createdOrder: number; pose: z.infer<typeof VideoPose> & { manualSize?: true | undefined; manualPosition?: true | undefined; keepFrame?: true | undefined } };
+  item: { id: string; versionId: string; createdOrder: number; pose: z.infer<typeof VideoPose> & { autoFit?: true | undefined; manualSize?: true | undefined; manualPosition?: true | undefined; keepFrame?: true | undefined } };
 }
 export type VideoVersion = Pick<CanvasVideo, 'id' | 'versionId' | 'content'>;
 export type VideoChange = { before: CanvasVideo | null; after: CanvasVideo | null };

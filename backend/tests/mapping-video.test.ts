@@ -26,7 +26,7 @@ it('视频创建的固定快照、内容与姿态版本、幂等回执和撤销�
   expect(video.content).toEqual({
     originalUrl: url, site: '哔哩哔哩', contentId: 'av7492939551695375668', part: 2, startSeconds: 75, title: null, coverAssetId: null,
   });
-  expect(video.item.pose).toEqual(pose);
+  expect(video.item.pose).toEqual({ ...pose, autoFit: true });
   expect(receipt.changedIds).toEqual([video.id, video.item.id]);
   expect(receipt.videoVersions).toEqual({ video: video.versionId, pose: video.item.versionId });
   expect(mapping.execute(command, human)).toEqual(receipt);

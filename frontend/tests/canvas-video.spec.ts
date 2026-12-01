@@ -138,42 +138,14 @@ test.describe('逐项补齐', () => {
     expect(readFileSync(countPath, 'utf8')).toBe('2');
   });
 
-  for (const redos of [0, 2]) test(`旧版移动往返撤销两次、重做 ${redos} 次后导入并补齐竖屏比例`, async ({ page, workspace }, info) => {
-    const offline = '**/api/mapping/video/metadata';
-    await page.route(offline, route => route.abort('internetdisconnected'));
-    await seedConnectorCard(page, workspace, 'neighbor', 80, 180);
-    const source = (await workspace.state()).project.id;
-    const pose = { x: 400, y: 250, width: 270, height: 180 };
-    const run = (type: string, expected: unknown, payload: unknown) => workspace.execute(page, {
-      commandId: crypto.randomUUID(), projectId: source, type, expected, payload,
-    });
-    await run('video.create', null, { id: 'legacy', url: 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2', pose });
-    for (const target of [{ x: 470, y: 320 }, pose]) {
-      const video = (await workspace.state()).videos![0]!;
-      await run('canvas.move', { [video.item.id]: video.item.versionId }, {
-        targets: [{ kind: 'video', id: video.id, itemId: video.item.id, x: target.x, y: target.y }],
-      });
-    }
-    for (const type of ['history.undo', 'history.undo', ...Array(redos).fill('history.redo')])
-      await run(type, (await workspace.state()).project.revision, {});
-    const copy = await importExtendedVideoPackage(page, workspace.origin, source, '旧版移动视频', info.outputPath('history.zip'), { beforeManualFlag: true });
-    const read = async () => (await (await page.request.get(workspace.origin + '/api/mapping/projects/' + copy.projectId)).json() as ProjectState).videos![0]!;
-    const initial = await read();
-    expect(initial.item.pose).toEqual({ ...pose, ...videoPoseExtension });
-    await page.locator(videoNode + ' .canvas-video-title').click();
-    await page.unroute(offline);
-    await button(page, '重试比例').click();
-    await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
-    const after = await read();
-    expect(after.item.pose).toEqual(redos ? initial.item.pose : { ...initial.item.pose, height: 514, y: 83 });
-    await expect(page.locator(videoNode)).toHaveCSS('height', (redos ? 180 : 514) + 'px');
-  });
-
-  test('正式导入 #90 原版导出的手调、撤销、重做和双代项目包', async ({ page, workspace }) => {
+  test('正式导入 #90 的未手调、已手调和双代项目包，竖屏补齐后保留已保存外框', async ({ page, workspace }) => {
     const directory = process.env.FORKWISE_LEGACY_VIDEO_LAYOUT_DIR;
     test.skip(!directory, '使用 #90 原版导出的摆放历史样本');
-    const ids = JSON.parse(readFileSync(join(directory!, 'versions.json'), 'utf8')) as Record<string, string>;
-    for (const [sample, height] of [['undo', 514], ['redo', 180], ['second-generation', 250]] as const) {
+    for (const [sample, saved] of [
+      ['undo', { x: 400, y: 250, width: 270, height: 180 }],
+      ['redo', { x: 470, y: 320, width: 270, height: 180 }],
+      ['second-generation', { x: 400, y: 250, width: 360, height: 250 }],
+    ] as const) {
       const path = join(directory!, sample + '.zip');
       const hash = verifyDownload(path);
       await importPackage(page, path, sample, 1);
@@ -182,233 +154,9 @@ test.describe('逐项补齐', () => {
       const read = async () => ((await (await page.request.get(endpoint)).json()) as ProjectState).videos![0]!;
       await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
       const video = await read();
-      expect(video.item.pose.height).toBe(height);
-      await expect(page.locator(videoNode)).toHaveCSS('height', height + 'px');
-      if (sample === 'redo') {
-        for (const [stage, version] of Object.entries(ids)) {
-          const response = await page.request.get(endpoint + '/video-copy-pose/' + video.item.id + '/' + version);
-          expect(response.status()).toBe(200);
-          expect(await response.json()).toEqual(stage === 'changed' ? { x: 470, y: 320, width: 270, height: 180, manualSize: true }
-            : { x: 400, y: 250, width: 270, height: 180 });
-        }
-      }
+      expect(video.item.pose).toEqual(saved);
+      await expect(page.locator(videoNode)).toHaveCSS('height', saved.height + 'px');
       console.log('原版摆放样本', { sample, sha256: hash, pose: video.item.pose });
-    }
-  });
-
-  test('同一个 #90 原包的全部移动、缩放、分叉与不可判方向的版本', async ({ page, workspace }) => {
-    const directory = process.env.FORKWISE_LEGACY_VIDEO_BRANCH_DIR;
-    test.skip(!directory, '使用 #90 原版导出的多动作分叉样本');
-    const path = join(directory!, 'layout-branches.zip');
-    const hash = verifyDownload(path);
-    const archive = JSON.parse(readZip(readFileSync(path)).get('forkwise-project.json')!.toString());
-    const audit = JSON.parse(readFileSync(join(directory!, 'branch-versions.json'), 'utf8')) as {
-      scenario: string; itemId: string; samples: { version: string; pose: Record<string, unknown> }[];
-    }[];
-    await importPackage(page, path, '旧版摆放分叉', audit.length);
-    const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as { name: string; id: string }[];
-    const id = projects.find(row => row.name === '旧版摆放分叉')!.id;
-    const endpoint = workspace.origin + '/api/mapping/projects/' + id;
-    const read = async () => (await (await page.request.get(endpoint)).json()) as ProjectState;
-    for (const { scenario, itemId, samples } of audit) {
-      for (const [index, sample] of samples.entries()) {
-        const response = await page.request.get(endpoint + '/video-copy-pose/' + itemId + '/' + sample.version);
-        expect(response.status()).toBe(200);
-        const pose = await response.json();
-        expect(pose, scenario + ' ' + index).toEqual(sample.pose);
-        if (scenario === 'width' && index === 4) {
-          const original = (archive.mapping as ProjectState).videos!.find(video => video.item.id === itemId)!;
-          await workspace.execute(page, { commandId: 'paste-historical', projectId: id, type: 'canvas.paste', expected: null,
-            payload: { translation: { x: 280, y: 0 }, connectors: [], objects: [
-              { kind: 'video', copyId: 'detached', stack: 1, content: original.content, pose }] } });
-        }
-      }
-    }
-    await page.reload();
-    const detached = async () => (await read()).videos!.find(video => video.id === 'detached')!;
-    await expect.poll(async () => (await detached()).content.aspect).toEqual({ width: 360, height: 640 });
-    expect((await detached()).item.pose).toEqual({ x: 680, y: 83, width: 270, height: 514 });
-    console.log('原版布局分叉', { sha256: hash, scenarios: audit.map(row => row.scenario), versions: audit.reduce((n, row) => n + row.samples.length, 0) });
-  });
-
-  test('原版项目按跨对象撤销证据恢复视频，重开后副本保持相同摆放策略', async ({ page, workspace }) => {
-    const directory = process.env.FORKWISE_LEGACY_VIDEO_PROJECT_HISTORY_DIR;
-    test.skip(!directory, '使用 #90 原版导出的跨对象重做样本');
-    const path = join(directory!, 'global-redo.zip');
-    const hash = verifyDownload(path);
-    const samples = JSON.parse(readFileSync(join(directory!, 'global-redo-versions.json'), 'utf8')) as {
-      sample: string; itemId: string; poseVersion: string; expectedCopy: Record<string, unknown>; height: number;
-    }[];
-    const archive = JSON.parse(readZip(readFileSync(path)).get('forkwise-project.json')!.toString());
-    await importPackage(page, path, '旧版项目重做', samples.length + 1);
-    const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as { name: string; id: string }[];
-    const id = projects.find(row => row.name === '旧版项目重做')!.id;
-    await workspace.restart();
-    await workspace.open(page);
-    await page.getByRole('tab', { name: '旧版项目重做', exact: true }).click();
-    const project = workspace.origin + '/api/mapping/projects/' + id;
-    const state = async () => (await (await page.request.get(project)).json()) as ProjectState;
-    const copies = [];
-    for (const sample of samples) {
-      const response = await page.request.get(project + '/video-copy-pose/' + sample.itemId + '/' + sample.poseVersion);
-      expect(response.status()).toBe(200);
-      const pose = await response.json();
-      expect(pose, sample.sample).toEqual(sample.expectedCopy);
-      const read = async () => (await state()).videos!.find(v => v.item.id === sample.itemId)!;
-      await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
-      expect((await read()).item.pose.height, sample.sample).toBe(sample.height);
-      await expect(page.locator(`[data-id="${sample.itemId}"]`)).toHaveCSS('height', sample.height + 'px');
-      const original = (archive.mapping as ProjectState).videos!.find(video => video.item.id === sample.itemId)!;
-      copies.push({ kind: 'video', copyId: 'copy-' + sample.sample, stack: copies.length + 1, content: original.content, pose });
-    }
-    await workspace.execute(page, { commandId: 'paste-legacy-poses', projectId: id, type: 'canvas.paste', expected: null,
-      payload: { translation: { x: 280, y: 0 }, connectors: [], objects: copies } });
-    await page.reload();
-    for (const sample of samples) {
-      const copy = async () => (await state()).videos!.find(video => video.id === 'copy-' + sample.sample)!;
-      await expect.poll(async () => (await copy()).content.aspect).toEqual({ width: 360, height: 640 });
-      expect((await copy()).item.pose, sample.sample).toMatchObject({ x: 680, y: sample.height === 514 ? 83 : 250, width: 270, height: sample.height });
-    }
-    console.log('原版跨对象重做', { sha256: hash, heights: samples.map(s => [s.sample, s.height]) });
-  });
-
-  test('完整旧包和仅缺一条正文撤销的合成包都保留不确定的视频外框', async ({ page, workspace }) => {
-    const directory = process.env.FORKWISE_LEGACY_VIDEO_GAP_DIR;
-    test.skip(!directory, '使用 #90 完整项目及删除一条回执的独立对照');
-    const sample = JSON.parse(readFileSync(join(directory!, 'version.json'), 'utf8'));
-    for (const name of ['complete', 'missing-revision']) {
-      const path = join(directory!, name + '.zip');
-      const hash = verifyDownload(path);
-      await importPackage(page, path, name, 1);
-      const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as { name: string; id: string }[];
-      const project = workspace.origin + '/api/mapping/projects/' + projects.find(row => row.name === name)!.id;
-      const response = await page.request.get(project + '/video-copy-pose/' + sample.itemId + '/' + sample.poseVersion);
-      expect(response.status()).toBe(200);
-      expect(await response.json(), name).toEqual(sample.expectedPose);
-      const read = async () => ((await (await page.request.get(project)).json()) as ProjectState).videos![0]!;
-      await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
-      expect((await read()).item.pose).toMatchObject({ x: 10, y: 20, width: 270, height: 180 });
-      await expect(page.locator(videoNode)).toHaveCSS('height', '180px');
-      console.log('旧包修订连续性', { name, sha256: hash, height: 180 });
-    }
-  });
-
-  test('缺少原始调框的单代与二代旧包保留历史外框及创建版', async ({ page, workspace }) => {
-    const directory = process.env.FORKWISE_LEGACY_VIDEO_ORPHAN_DIR;
-    test.skip(!directory, '使用仅移除 #90 原始调框回执的对照包');
-    for (const name of ['missing-resize', 'second-missing-resize']) {
-      const path = join(directory!, name + '.zip');
-      const hash = verifyDownload(path);
-      const versions = JSON.parse(readFileSync(join(directory!, name + '-versions.json'), 'utf8'));
-      await importPackage(page, path, name, 1);
-      const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as { name: string; id: string }[];
-      const project = workspace.origin + '/api/mapping/projects/' + projects.find(row => row.name === name)!.id;
-      for (const stage of ['created', 'changed', 'current']) {
-        const response = await page.request.get(project + '/video-copy-pose/' + versions.itemId + '/' + versions[stage]);
-        expect(response.status()).toBe(200);
-        expect(await response.json(), name + ' ' + stage).toEqual(stage === 'created'
-          ? { x: 400, y: 250, width: 270, height: 180 } : { x: 470, y: 320, width: 270, height: 180, keepFrame: true });
-      }
-      const read = async () => ((await (await page.request.get(project)).json()) as ProjectState).videos![0]!;
-      await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
-      expect((await read()).item.pose).toEqual({ x: 470, y: 320, width: 270, height: 180 });
-      await expect(page.locator(videoNode)).toHaveCSS('height', '180px');
-      console.log('旧包缺失调框原写', { name, sha256: hash, height: 180 });
-    }
-  });
-
-  test('短链确认沿用旧姿态时只按该版本的来源决定摆放', async ({ page, workspace }) => {
-    const directory = process.env.FORKWISE_LEGACY_VIDEO_CARRIED_DIR;
-    test.skip(!directory, '使用 #90 单代和二代短链确认原包及缺少第二次调框的对照');
-    for (const generation of ['p', 'second']) {
-      const versions = JSON.parse(readFileSync(join(directory!, generation + '-versions.json'), 'utf8'));
-      for (const kind of ['complete', 'gap', 'snapshot']) {
-        const name = generation + '-' + kind, path = join(directory!, name + '.zip');
-        const hash = verifyDownload(path);
-        await importPackage(page, path, name, 1);
-        const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as { name: string; id: string }[];
-        const project = workspace.origin + '/api/mapping/projects/' + projects.find(row => row.name === name)!.id;
-        const read = async () => ((await (await page.request.get(project)).json()) as ProjectState).videos![0]!;
-        await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
-        expect((await read()).item.pose, name).toEqual({ x: 80, y: 90, width: 270, height: 180 });
-        for (const stage of ['created', 'first', 'undone', 'second']) {
-          const response = await page.request.get(project + '/video-copy-pose/' + versions.itemId + '/' + versions[stage]);
-          expect(response.status()).toBe(200);
-          const expected = stage === 'second' ? { x: 80, y: 90, width: 270, height: 180, ...(kind === 'complete' ? { manualSize: true } : { keepFrame: true }) }
-            : { x: 10, y: 20, width: stage === 'first' ? 320 : 270, height: 180, ...(stage === 'first' ? { manualSize: true } : {}) };
-          expect(await response.json(), name + ' ' + stage).toEqual(expected);
-        }
-        console.log('旧包沿用的姿态版本', { name, sha256: hash, height: 180 });
-      }
-    }
-  });
-
-  for (const group of ['修订范围', '第三代原包']) {
-    test('旧视频的摆放来源覆盖' + group, async ({ page, workspace }) => {
-      const directory = process.env.FORKWISE_LEGACY_VIDEO_REVISIONS_DIR;
-      test.skip(!directory, '使用 #90 的完整代际原包和只删修订的对照');
-      type Sample = { input: string; itemId: string; poseVersion: string; variant: string; generation: string };
-      const matrix = JSON.parse(readFileSync(join(directory!, 'inputs.json'), 'utf8')) as Sample[];
-      const third = JSON.parse(readFileSync(join(directory!, 'third-version.json'), 'utf8'));
-      const samples = group === '修订范围' ? matrix : [{ ...third, generation: 'third', variant: 'roundtrip', input: 'r14-revisions/third.zip' } as Sample];
-      for (const sample of samples) {
-        const name = sample.generation + '-' + sample.variant;
-        const path = join(directory!, '..', sample.input), hash = verifyDownload(path);
-        await importPackage(page, path, name, 1);
-        const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as { name: string; id: string }[];
-        const project = workspace.origin + '/api/mapping/projects/' + projects.find(row => row.name === name)!.id;
-        const read = async () => ((await (await page.request.get(project)).json()) as ProjectState).videos![0]!;
-        await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
-        const pose = { x: group === '修订范围' ? 470 : 80, y: group === '修订范围' ? 320 : 90, width: 270, height: 180 };
-        expect((await read()).item.pose, name).toEqual(pose);
-        const response = await page.request.get(project + '/video-copy-pose/' + sample.itemId + '/' + sample.poseVersion);
-        expect(response.status()).toBe(200);
-        const known = ['complete', 'head'].includes(sample.variant);
-        expect(await response.json(), name).toEqual({ ...pose, ...(known ? { manualSize: true } : { keepFrame: true }) });
-        console.log('旧包修订与代际', { name, sha256: hash, height: 180 });
-      }
-    });
-  }
-
-  test('跨代移动与调框的撤销回到该视频本代的初始摆放依据', async ({ page, workspace }) => {
-    const directory = process.env.FORKWISE_LEGACY_VIDEO_BASE_DIR;
-    test.skip(!directory, '使用 #90 连续导入、编辑、撤销及重做后的原包');
-    type Pose = { x: number; y: number; width: number; height: number };
-    const samples = JSON.parse(readFileSync(join(directory!, 'samples.json'), 'utf8')) as {
-      name: string; base: string; itemId: string; finalPose: Pose; samples: { kind: string; pose: Pose; version: string }[];
-    }[];
-    for (const sample of samples) {
-      const path = join(directory!, sample.name + '.zip'), hash = verifyDownload(path);
-      await importPackage(page, path, sample.name, 1);
-      const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json() as { name: string; id: string }[];
-      const projectId = projects.find(row => row.name === sample.name)!.id;
-      const project = workspace.origin + '/api/mapping/projects/' + projectId;
-      const read = async () => ((await (await page.request.get(project)).json()) as ProjectState).videos![0]!;
-      await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
-      const finalPose = sample.base === 'auto' ? { ...sample.finalPose, y: 83, height: 514 } : sample.finalPose;
-      expect((await read()).item.pose).toEqual(finalPose);
-      let copyPose: Pose | undefined;
-      for (const stage of sample.samples) {
-        const response = await page.request.get(project + '/video-copy-pose/' + sample.itemId + '/' + stage.version);
-        expect(response.status()).toBe(200);
-        const flag = stage.kind === 'keep' ? { keepFrame: true } : stage.kind === 'resize' ? { manualSize: true }
-          : stage.kind === 'move' ? { manualPosition: true } : {};
-        const pose = await response.json();
-        expect(pose, sample.name + ' ' + stage.version).toEqual({ ...stage.pose, ...flag });
-        copyPose = pose;
-      }
-      const archive = JSON.parse(readZip(readFileSync(path)).get('forkwise-project.json')!.toString());
-      const original = (archive.mapping as ProjectState).videos![0]!;
-      expect(sample.samples.at(-1)!.version).toBe(original.item.versionId);
-      const copyId = 'detached-' + sample.name;
-      await workspace.execute(page, { commandId: 'paste-' + sample.name, projectId, type: 'canvas.paste', expected: null,
-        payload: { translation: { x: 280, y: 0 }, connectors: [], objects: [
-          { kind: 'video', copyId, stack: 1, content: original.content, pose: copyPose! }] } });
-      await page.reload();
-      const copy = async () => ((await (await page.request.get(project)).json()) as ProjectState).videos!.find(v => v.id === copyId)!;
-      await expect.poll(async () => (await copy()).content.aspect).toEqual({ width: 360, height: 640 });
-      expect((await copy()).item.pose).toMatchObject({ ...finalPose, x: finalPose.x + 280 });
-      console.log('旧包本代摆放基础', { name: sample.name, sha256: hash, stages: sample.samples.length, finalPose });
     }
   });
 
@@ -427,6 +175,7 @@ test.describe('逐项补齐', () => {
     const read = async () => (await (await page.request.get(workspace.origin + '/api/mapping/projects/' + projectId)).json() as ProjectState).videos!;
     const [original] = await read();
     expect(original!.item.pose.manualSize).toBeUndefined();
+    expect(original!.item.pose.autoFit).toBeUndefined();
     const node = (itemId: string) => page.locator(`.react-flow__node[data-id="${itemId}"] .canvas-video-title`);
     await isolateClipboard(page, info.project.use.headless === false);
     await node(original!.item.id).click();
@@ -435,7 +184,7 @@ test.describe('逐项补齐', () => {
       await page.getByRole('menuitem', { name: label, exact: true }).click();
     };
     await menu('复制到剪贴板');
-    await expect.poll(() => readCanvasClipboard(page)).toMatchObject({ objects: [{ pose: { manualSize: true, ...videoPoseExtension } }] });
+    await expect.poll(async () => (await readCanvasClipboard(page))?.objects[0]?.pose).toEqual(original!.item.pose);
     await menu('复制副本');
     await expect.poll(async () => (await read()).length).toBe(2);
     await page.mouse.move(950, 550);
@@ -444,7 +193,7 @@ test.describe('逐项补齐', () => {
     const copies = (await read()).filter(v => v.id !== original!.id);
     await page.unroute(offline);
     for (const copy of copies) {
-      expect(copy.item.pose).toMatchObject({ width: 300, height: 210, manualSize: true, ...videoPoseExtension });
+      expect(copy.item.pose).toMatchObject({ width: 300, height: 210, ...videoPoseExtension });
       // Copies overlap by design. Select each via its own title's visible edge.
       await node(copy.item.id).click({ position: { x: 4, y: 5 } });
       await button(page, '重试比例').click();
@@ -530,12 +279,23 @@ test.describe('两站公开元数据实测', () => {
       const { preview } = await response.json();
       const video = (await workspace.state()).videos!.find(v => v.content.originalUrl === sample)!;
       const node = page.locator(`.react-flow__node[data-id="${video.item.id}"]`);
-      if (preview || video.content.coverAssetId) await expect.poll(() => node.locator('img').evaluateAll(imgs => imgs.some(img => (img as HTMLImageElement).naturalWidth > 0))).toBe(true);
+      const cover = node.locator('img');
+      await expect(cover).toBeVisible();
+      const decoded = await cover.evaluate(async element => {
+        const image = element as HTMLImageElement;
+        await image.decode();
+        return { width: image.naturalWidth, height: image.naturalHeight };
+      });
+      expect(decoded.width).toBeGreaterThan(0);
+      expect(decoded.height).toBeGreaterThan(0);
       const reading = { sample, site: video.content.site, contentId: video.content.contentId, title: video.content.title,
-        aspect: video.content.aspect ?? null, previewDisplayed: !!preview, savedCover: !!video.content.coverAssetId };
+        aspect: video.content.aspect ?? null, decoded, previewDisplayed: !!preview, savedCover: !!video.content.coverAssetId };
       console.log('公开元数据实测', JSON.stringify(reading));
       await info.attach(video.content.site + '公开元数据', { body: JSON.stringify(reading), contentType: 'application/json' });
-      test.skip(!reading.title && !preview && !reading.savedCover && !reading.aspect, '本机网络未验证该站样本');
+      await expect(node.locator('.canvas-video-title')).toContainText(reading.title ?? '');
+      const screenshot = info.outputPath('public-video.png');
+      await node.screenshot({ path: screenshot });
+      await info.attach(site + '同卡标题和封面', { path: screenshot, contentType: 'image/png' });
       expect(reading.title?.trim()).toBeTruthy();
       expect(!!preview || reading.savedCover).toBe(true);
       if (site === '哔哩哔哩') expect(reading.aspect).toEqual({ width: 1920, height: 1080 });
@@ -1236,7 +996,7 @@ for (const [type, name, rotation] of [['video.resize', '视频缩放', '90deg'],
       ...(type === 'canvas.move' ? [expect.objectContaining({ kind: 'card', itemId: card.item.id, pose: initial.cards[0]!.item.pose })] : []),
     ]) } }]);
     const saved = await read();
-    expect(saved.videos![0]!.item.pose).toEqual({ ...winner, ...extension, manualSize: true });
+    expect(saved.videos![0]!.item.pose).toEqual({ ...pose, ...winner, manualSize: true });
     expect(saved.cards).toEqual(initial.cards);
     await page.reload();
     const recovery = button(page, type === 'video.resize' ? '恢复视频缩放' : '恢复混合移动草稿');

@@ -4,7 +4,6 @@ import { requireThat } from '../domain/errors.js';
 import { endpointKey, type ConnectorEndpoint } from './connector-contracts.js';
 import { captureContainerEndpoints, sidePoint } from './container-endpoints.js';
 import type { CanvasDuplicateCommand, CanvasPasteCommand } from './snapshot-contracts.js';
-import { videoCopyPose } from './video-placement.js';
 import { readConnectors } from './connector.js';
 import { snapshotScope } from './snapshot-tree.js';
 import { pasteCanvas, readSnapshotScene, type SnapshotWrite } from './snapshot.js';
@@ -86,7 +85,7 @@ export function duplicateCanvas(db: Database.Database, command: Duplicate): Snap
   const copyIds = new Map(payload.objects.map(ref => [canvasId(ref)!, ref.copyId]));
   const objects: Paste['payload']['objects'] = [
     ...selectedOrdinary.map(({ kind, source }) => {
-      const base = { copyId: copyIds.get(source.item.id)!, stack: source.item.createdOrder ?? 0, pose: kind === 'video' ? videoCopyPose(db, projectId, source.item) : structuredClone(source.item.pose) };
+      const base = { copyId: copyIds.get(source.item.id)!, stack: source.item.createdOrder ?? 0, pose: structuredClone(source.item.pose) };
       if (kind === 'card') return { ...base, kind: 'card' as const, title: source.title, blocks: source.body.blocks,
         ...(source.aiOrigin ? { aiOrigin: { mode: source.aiOrigin.mode } } : {}),
         ...(source.verificationOrigin ? { verificationSource: { projectId, cardId: source.id,

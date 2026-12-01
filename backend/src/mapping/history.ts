@@ -8,7 +8,7 @@ import { restoreGroups } from './group.js';
 import { restoreConnector } from './connector.js';
 import { restoreImage } from './image.js';
 import { restoreText } from './text.js';
-import { fittedVideoPose, restoreVideo } from './video.js';
+import { fallbackCardPose, fittedVideoPose, restoreVideo } from './video.js';
 import type { CanvasText } from './text-contracts.js';
 import type { CanvasStroke } from './stroke-contracts.js';
 import { videoHistoryFailure } from './video-history-verify.js';
@@ -460,11 +460,28 @@ function executableVideoAction(db: Database.Database, projectId: string, action:
   for (const pair of actionVideos(action)) {
     const basis = (pair.after ?? pair.before)!;
     const command = Object.hasOwn(action.videoResults, basis.id) ? action.videoResults[basis.id] : undefined;
-    const terminal = command && recognitionResult(db, projectId, basis, command);
+    const terminal = command ? recognitionResult(db, projectId, basis, command) : undefined;
     if (!terminal || 'video' in terminal) {
       const content = terminal ? terminal.video.content : basis.content;
+      // A later title/cover receipt can reference the same already-fitted immutable pose.
+      // Recover its exact recorded version pair for old actions without an opt-in.
+      let fittedFrom = terminal?.fittedFrom;
+      if (terminal && !fittedFrom && content.aspect && !terminal.video.item.pose.autoFit &&
+          [pair.before, pair.after].some(side => side && !side.content.aspect)) {
+        const id = db.prepare(`SELECT receipt ->> '$.commandId' FROM mapping_changes WHERE project_id=?
+          AND receipt ->> '$.videoChange.after.item.versionId'=? AND receipt ->> '$.videoChange.after.item.id'=?
+          AND receipt ->> '$.videoChange.before.item.versionId' != receipt ->> '$.videoChange.after.item.versionId'
+          AND receipt ->> '$.videoChange.before.content.aspect' IS NULL
+          AND receipt ->> '$.videoChange.after.content.aspect' IS NOT NULL LIMIT 1`)
+          .pluck().get(projectId, terminal.video.item.versionId, terminal.video.item.id);
+        if (typeof id === 'string') {
+          const recorded = recognitionResult(db, projectId, basis, id);
+          if (recorded && 'video' in recorded) fittedFrom = recorded.fittedFrom;
+        }
+      }
       const project = (side: CanvasVideo | null) => side && { ...side, content, item: {
-        ...side.item, pose: side.content.aspect ? side.item.pose : fittedVideoPose(db, projectId, side.item, content),
+        ...side.item, pose: terminal && fittedFrom === side.item.versionId ? terminal.video.item.pose :
+          side.content.aspect ? side.item.pose : fittedVideoPose(side.item.pose, content),
       } };
       const projected = { before: project(pair.before), after: project(pair.after) };
       if (pair === action.videoChange) next.videoChange = projected;
@@ -472,7 +489,7 @@ function executableVideoAction(db: Database.Database, projectId: string, action:
       continue;
     }
     const { card } = terminal;
-    const at = (video: CanvasVideo): Card => ({ ...card, item: { ...card.item, pose: video.item.pose,
+    const at = (video: CanvasVideo): Card => ({ ...card, item: { ...card.item, pose: fallbackCardPose(video.item.pose),
       createdOrder: video.item.createdOrder, heightPolicy: { ...card.item.heightPolicy!, manualHeight: video.item.pose.height } } });
     if (pair.before && pair.after) (next.cardChanges ??= []).push({ before: at(pair.before), after: at(pair.after) });
     else {

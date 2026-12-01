@@ -1,4 +1,3 @@
-import { videoCopyPose } from './video-placement.js';
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { CoverLicense, VIDEO_TITLE_HEIGHT, type MetadataResult, type VideoMetadata } from './video-contracts.js';
@@ -43,7 +42,7 @@ export function createVideo(db: Database.Database, command: VideoCreate, revisio
     id: payload.id,
     versionId: randomUUID(),
     content: direct ? direct.content : { ...link.content, startSeconds: payload.markerSeconds ?? link.content.startSeconds, shortLink: { state: 'pending', intent: payload.intent ?? 'explicit' } },
-    item: { id: randomUUID(), versionId: randomUUID(), createdOrder: nextCreatedOrder(db, projectId, revision), pose: payload.pose },
+    item: { id: randomUUID(), versionId: randomUUID(), createdOrder: nextCreatedOrder(db, projectId, revision), pose: { ...payload.pose, autoFit: true } },
   };
   saveNewVideo(db, projectId, video);
   return video;
@@ -81,6 +80,11 @@ export function findVideo(db: Database.Database, projectId: string, id: string):
   return row ? JSON.parse(row.value) : null;
 }
 
+// The fallback is an ordinary link card. Keep its layout extensions and drop the video-only opt-in.
+export function fallbackCardPose({ autoFit: _autoFit, ...pose }: CanvasVideo['item']['pose']) {
+  return pose;
+}
+
 export function recognizeVideo(db: Database.Database, command: VideoRecognition, result?: ShortLinkResult) {
   const { projectId, expected, payload } = command;
   const before = findVideo(db, projectId, payload.id);
@@ -100,7 +104,7 @@ export function recognizeVideo(db: Database.Database, command: VideoRecognition,
         const card: Card = { id: randomUUID(), versionId: randomUUID(), title: '',
           body: { id: randomUUID(), versionId: randomUUID(), blocks: [{ id: randomUUID(), type: 'text',
             text: url, marks: [{ type: 'link', start: 0, end: url.length, value: url }] }] },
-          item: { ...before.item, versionId: randomUUID(), heightPolicy: { manualHeight: before.item.pose.height, necessaryHeight: 0, previewFloor: 0 } },
+          item: { ...before.item, pose: fallbackCardPose(before.item.pose), versionId: randomUUID(), heightPolicy: { manualHeight: before.item.pose.height, necessaryHeight: 0, previewFloor: 0 } },
         };
         db.prepare('DELETE FROM mapping_videos WHERE id=? AND project_id=?').run(before.id, projectId);
         insertCard(db, projectId, card);
@@ -119,12 +123,9 @@ export function recognizeVideo(db: Database.Database, command: VideoRecognition,
   return { before, after };
 }
 
-export function fittedVideoPose(db: Database.Database, projectId: string, item: CanvasVideo['item'], content: CanvasVideo['content'], placement?: CanvasVideo['item']['pose']) {
-  const { pose } = item;
+export function fittedVideoPose(pose: CanvasVideo['item']['pose'], content: CanvasVideo['content'], allowFit = pose.autoFit === true) {
   const { aspect, preserveFrame } = content;
-  if (!aspect || preserveFrame || pose.manualPosition) return pose;
-  const basis = placement ?? videoCopyPose(db, projectId, item);
-  if (basis.manualSize || basis.manualPosition || basis.keepFrame) return pose;
+  if (!allowFit || !aspect || preserveFrame || pose.manualSize || pose.manualPosition || pose.keepFrame) return pose;
   const height = pose.width * aspect.height / aspect.width + VIDEO_TITLE_HEIGHT;
   return { ...pose, y: pose.y + (pose.height - height) / 2, height };
 }
@@ -138,9 +139,8 @@ export function completeVideoMetadata(db: Database.Database, command: VideoMetad
   let pose = before.item.pose;
   if (result.aspect && !content.aspect) {
     content.aspect = result.aspect;
-    const basis = videoCopyPose(db, projectId, before.item);
-    if (basis.manualPosition || basis.keepFrame || result.movedFromPose) content.preserveFrame = true;
-    pose = fittedVideoPose(db, projectId, before.item, content, basis);
+    if (pose.manualPosition || pose.keepFrame || result.movedFromPose) content.preserveFrame = true;
+    pose = fittedVideoPose(pose, content);
   }
   if (result.cover && !content.coverAssetId) {
     const id = randomUUID();

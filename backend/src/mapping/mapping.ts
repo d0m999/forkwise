@@ -25,7 +25,6 @@ import { duplicateCanvas } from './snapshot-duplicate.js';
 import { nextCreatedOrder } from './created-order.js';
 import { createStroke, deleteStroke } from './stroke.js';
 import { resolveBilibiliShortLink, type BilibiliTransport } from './bilibili-short-link.js';
-import { videoCopyPose } from './video-placement.js';
 import { fetchVideoMetadata } from './video-metadata.js';
 import { VideoMetadataCommand, VideoResolveCommand, type MetadataResult, type ShortLinkResult } from './video-contracts.js';
 import { completeVideoMetadata, createVideo, resizeVideo, findVideo, recognizeVideo } from './video.js';
@@ -326,7 +325,7 @@ export class Mapping {
 
   videoClipboardPose(projectId: string, itemId: string, versionId: string, actor: Principal) {
     const item = this.read({ type: 'version', domain: 'pose', projectId, id: itemId, versionId }, actor);
-    return videoCopyPose(this.db, projectId, item);
+    return item.pose;
   }
 
   fullPackage(projectId: string, actor: Principal, exportedAt: string, research?: unknown): Buffer {

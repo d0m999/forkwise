@@ -1,8 +1,6 @@
 import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { DomainError } from '../domain/errors.js';
-import { retainImportedVideoPlacements } from './video-placement.js';
-import type { CanvasVideo, VideoPlacementArchive } from './video-contracts.js';
 import { buildFullPackage } from './full-package.js';
 import { inspectPackage, isRecord, type PackageFailure, type VerifiedPackage } from './package-verify.js';
 
@@ -360,13 +358,6 @@ export function importPackage(db: Database.Database, request: ImportRequest): { 
     JSON.stringify(archive.changes),
     JSON.stringify(extensions),
   );
-  const videos = arrayOf(mapping, 'videos') as CanvasVideo[];
-  if (videos.length || earlier) {
-    const placement = retainImportedVideoPlacements(db, request.projectId, videos.map(video => video.item),
-      mapping.history, mapping.changes, !!earlier, manifest.revision as number, extensions.forkwiseVideoPlacement as VideoPlacementArchive | undefined);
-    if (placement.length) db.prepare('UPDATE mapping_import_archive SET extensions=? WHERE project_id=?')
-      .run(JSON.stringify({ ...extensions, forkwiseVideoPlacement: placement }), request.projectId);
-  }
   const editTimes = db.prepare('INSERT INTO mapping_import_edit_times VALUES(?,?,?)');
   // 形状已由 inspectPackage 的 EDIT_TIMES 检查保证；只按新卡号落库，已删除的卡不再保留时间（ADR 0032）。
   for (const row of arrayOf(mapping, 'editTimes') as { cardId: string; editedAt: string }[]) {
