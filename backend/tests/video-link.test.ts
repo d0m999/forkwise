@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { parseVideoUrl, videoLinkContent, videoEmbedUrl } from '../src/mapping/video-link.js';
+import { bilibiliOriginalPage, parseVideoUrl, readDirectVideoLink, videoLinkContent, videoEmbedUrl } from '../src/mapping/video-link.js';
 
 const youtube = 'https://www.youtube.com/watch?v=M7lc1UVf-VE';
 const bilibili = 'https://www.bilibili.com/video/BV1xx411c7mD/';
@@ -115,3 +115,24 @@ it('只有已确认的 B 站短链可使用解析后的身份、分 P 和分享�
   expect(videoEmbedUrl(content)).toBeNull();
   expect(videoEmbedUrl({ ...content, shortLink: { state: 'pending', intent: 'paste' } })).toBeNull();
 });
+
+const officialPlayer = 'https://player.bilibili.com/player.html?';
+it.each([
+  ['BVID=BV1qW4y1a7fU&Page=2&T=30', 'bvid=BV1qW4y1a7fU&p=2&t=30'],
+  ['bvid=BV1qW4y1a7fU&p=3&page=2', 'bvid=BV1qW4y1a7fU&p=3'],
+  ['bvid=BV1qW4y1a7fU&p=0&Page=2&page=3', 'bvid=BV1qW4y1a7fU&p=2'],
+  ['bvid=BV1qW4y1a7fU&CID=1572017681&page=1', 'bvid=BV1qW4y1a7fU&cid=1572017681'],
+  ['bvid=BV1WYJ46PE4S&AID=941747210', 'aid=941747210'],
+  ['bvid=BV1qW4y1a7fU&seasonId=24388&p=2', 'bvid=BV1qW4y1a7fU&p=2'],
+])('官方播放器按原有优先级选择身份与分 P：%s', (query, expected) => {
+  const link = readDirectVideoLink(officialPlayer + query)!;
+  expect(videoEmbedUrl(link.content)).toBe(officialPlayer + expected + '&autoplay=0');
+});
+
+it.each(['episodeId=232465', 'EpisodeId=232465&episodeid=0', 'kind=1'])(
+  '带节目身份的播放器地址保留原页：%s', parameter => {
+    const url = officialPlayer + 'bvid=BV1qW4y1a7fU&' + parameter;
+    expect(readDirectVideoLink(url)).toBeNull();
+    expect(videoEmbedUrl({ ...videoLinkContent(url), contentId: 'BV1qW4y1a7fU' })).toBeNull();
+    expect(bilibiliOriginalPage(url)).toBe(url);
+  });

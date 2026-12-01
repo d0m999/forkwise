@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 're
 import { createPortal } from 'react-dom';
 import { useStore, useViewport, type Node, type NodeProps } from '@xyflow/react';
 import type { CanvasVideo, MetadataField } from '../../backend/src/mapping/video-contracts';
-import { videoEmbedUrl } from '../../backend/src/mapping/video-link';
+import { bilibiliOriginalPage, videoEmbedUrl } from '../../backend/src/mapping/video-link';
 import { CanvasToolButton } from './canvas-tool-button';
 import { LayerMenu, type LayerMenuProps } from './layer-menu';
 import { useNearbyCanvasControls } from './nearby-canvas-controls';
@@ -10,18 +10,22 @@ import { VIDEO_TITLE_HEIGHT, videoCorners, type useVideoResize } from './video-r
 import { api } from './api';
 import { extractVideoShare, type VideoShare } from './video-share';
 
+const unsupportedLink = '请粘贴 YouTube 或哔哩哔哩的视频直链、B 站短链，或两站的原生分享文案。';
+
 export function AddVideoLink({ add, disabled }: { add: (share: VideoShare) => Promise<boolean>; disabled: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [input, setInput] = useState('');
   const [error, setError] = useState('');
   const [waiting, setWaiting] = useState(false);
 
+  const originalPage = error === unsupportedLink ? bilibiliOriginalPage(input.trim()) : null;
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (disabled || waiting) return;
     const share = extractVideoShare(input);
     if (!share) {
-      setError('请粘贴 YouTube 或哔哩哔哩的视频直链、B 站短链，或两站的原生分享文案。');
+      setError(unsupportedLink);
       return;
     }
     setError('');
@@ -48,7 +52,8 @@ export function AddVideoLink({ add, disabled }: { add: (share: VideoShare) => Pr
         <label htmlFor="canvas-video-url">视频链接</label>
         <textarea id="canvas-video-url" autoFocus required rows={2} readOnly={waiting} value={input}
           onChange={event => { setInput(event.target.value); setError(''); }} />
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert">{originalPage ? <>请在哔哩哔哩原页观看。 <a href={originalPage}
+          target="_blank" rel="noopener noreferrer">打开原页</a></> : error}</p>}
         <footer>
           <button type="button" disabled={waiting} onClick={() => dialog.current?.close()}>取消</button>
           <button type="submit" disabled={waiting || disabled || !input.trim()}>添加</button>
@@ -193,16 +198,18 @@ function InlineVideoPlayer({ site, src, needsSpace, anchor, close }: {
 
 export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbsoluteY, width, height }: NodeProps<Node<VideoData>>) {
   const { originalUrl, site, shortLink } = data.value.content;
-  const { title, coverAssetId, aspect, contentId } = data.value.content;
+  const { coverAssetId, aspect, contentId } = data.value.content;
   const src = videoEmbedUrl(data.value.content);
+  const originalPage = !src && bilibiliOriginalPage(originalUrl);
+  const title = originalPage ? null : data.value.content.title;
   const watching = !!src && data.viewingId === data.value.id;
   const [needsSpace, setNeedsSpace] = useState(false);
   const read = data.metadata.current(data.value);
   const [broken, setBroken] = useState('');
   const stored = coverAssetId ? `/api/mapping/projects/${encodeURIComponent(data.projectId)}/assets/${encodeURIComponent(coverAssetId)}/content` : undefined;
   const picture = stored ?? (!data.exporting ? read?.preview : undefined);
-  const showPicture = picture && picture !== broken;
-  const supported = !!contentId && ['YouTube', '哔哩哔哩'].includes(site) && (!shortLink || shortLink.state === 'confirmed');
+  const showPicture = !originalPage && picture && picture !== broken;
+  const supported = !originalPage && !!contentId && ['YouTube', '哔哩哔哩'].includes(site) && (!shortLink || shortLink.state === 'confirmed');
   const requestStatus = data.requestStatus(data.value);
   const fallback = shortLink?.state === 'original-page' ? shortLink : null;
   const [explained, setExplained] = useState(false);
@@ -258,14 +265,14 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
           </svg>
           <small aria-live="polite">{data.exporting ? '暂无已保存封面' : shortLink?.state === 'pending' ? (requestStatus === 'failed' ? '识别未完成，请重新识别'
             : requestStatus !== 'running' ? '待识别链接，可手动识别' : explained ? '正在识别链接，确认后请再次双击观看' : '正在识别链接')
-            : fallback ? reasonText[fallback.reason] : shortLink?.state === 'confirmed' ? '已确认视频，双击打开观看' : title ? '暂无已保存封面' : '标题和封面暂未获取'}</small>
+            : originalPage ? '请在哔哩哔哩原页观看' : fallback ? reasonText[fallback.reason] : shortLink?.state === 'confirmed' ? '已确认视频，双击打开观看' : title ? '暂无已保存封面' : '标题和封面暂未获取'}</small>
         </>}
       </span>
     </button>
     {watching && <InlineVideoPlayer site={site} src={src} needsSpace={needsSpace} close={data.closeViewer}
       anchor={{ x: positionAbsoluteX, y: positionAbsoluteY, width: width ?? data.value.item.pose.width,
         height: height ?? data.value.item.pose.height }} />}
-    {fallback && <a className="canvas-short-original nodrag nopan" href={originalUrl} target="_blank" rel="noopener noreferrer"
+    {(fallback || originalPage) && <a className="canvas-short-original nodrag nopan" href={originalUrl} target="_blank" rel="noopener noreferrer"
       onClick={event => event.stopPropagation()}>打开原页</a>}
     {showTools && Object.entries(videoCorners).map(([corner, cornerLabel]) =>
       <button type="button" key={corner} className="video-resize image-resize nodrag nopan"

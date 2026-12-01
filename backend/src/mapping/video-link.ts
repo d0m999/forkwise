@@ -54,9 +54,35 @@ function youtubeContentId(url: URL) {
   return id && youtubeId.test(id) ? id : null;
 }
 
-function bilibiliContentId({ hostname, searchParams }: URL, pathId: string | undefined) {
-  const id = pathId ?? (hostname === 'player.bilibili.com' ? searchParams.get('bvid') ?? ('av' + (searchParams.get('aid') ?? '')) : '');
-  return bilibiliId.test(id) ? id : null;
+function isBilibiliPlayer(url: URL) {
+  return url.hostname === 'player.bilibili.com' && !url.port && url.pathname === '/player.html';
+}
+
+// The official desktop player reads the first literal key case-insensitively.
+// Keep identifiers as text even though the player treats zero as unspecified.
+function bilibiliPlayerSelection(url: URL) {
+  if (!isBilibiliPlayer(url)) return null;
+  const params = new Map<string, string>();
+  for (const [, key, value] of url.search.slice(1).matchAll(/(?:^|&)([a-z_]+)=([^&]*)/gi)) {
+    const name = key!.toLowerCase();
+    if (!params.has(name)) {
+      try { params.set(name, decodeURIComponent(value!)); }
+      catch { params.set(name, ''); }
+    }
+  }
+  const aid = params.get('aid'), bvid = params.get('bvid');
+  const cid = params.get('cid'), p = params.get('p');
+  const id = Number(aid) ? 'av' + aid : bvid;
+  const part = Number(p) ? p : params.get('page');
+  // A nonzero kind selects a different player group. Without kind, episodeId selects PGC.
+  const originalOnly = Boolean(Number(params.get('episodeid')) || Number(params.get('kind')) ||
+    (Number(cid) && !/^\d+$/u.test(cid!)));
+  return { id, cid: Number(cid) ? cid : undefined, part, time: params.get('t'), originalOnly };
+}
+
+export function bilibiliOriginalPage(originalUrl: string) {
+  const url = parseVideoUrl(originalUrl);
+  return url && isBilibiliPlayer(url) ? originalUrl : null;
 }
 
 const douyinVideoPath = /^\/(?:share\/)?video\/(\d+)(?:\/|$)/;
@@ -64,10 +90,13 @@ const douyinVideoPath = /^\/(?:share\/)?video\/(\d+)(?:\/|$)/;
 export function readDirectVideoLink(originalUrl: string, url = parseVideoUrl(originalUrl)) {
   if (!url || url.port) return null;
   const { hostname, pathname, searchParams, hash } = url;
-  const timestamps = [...searchParams.getAll('t'), ...searchParams.getAll('start'), ...new URLSearchParams(hash.slice(1)).getAll('t')];
+  const player = bilibiliPlayerSelection(url);
+  const times = player ? (player.time ? [player.time] : []) : searchParams.getAll('t');
+  const timestamps = [...times, ...searchParams.getAll('start'), ...new URLSearchParams(hash.slice(1)).getAll('t')];
   if (timestamps.some(value => parseStartSeconds(value) === null)) return null;
   const path = bilibiliPath(pathname);
-  const content = readVideoContent(originalUrl, url, path?.id);
+  if (player?.originalOnly || player?.part && parsePart(player.part) === null) return null;
+  const content = readVideoContent(originalUrl, url, path?.id, player);
   if (!content.contentId) return null;
   if (youtubeHosts.includes(hostname)) {
     if (hostname.endsWith('youtube-nocookie.com') && !pathname.startsWith('/embed/')) return null;
@@ -79,20 +108,21 @@ export function readDirectVideoLink(originalUrl: string, url = parseVideoUrl(ori
     const videoPage = hostname === 'player.bilibili.com'
       ? pathname === '/player.html'
       : !!path && (!path.suffix || path.suffix === '/');
-    if (!videoPage || searchParams.getAll('p').some(value => parsePart(value) === null) ||
+    if (!videoPage || !player && searchParams.getAll('p').some(value => parsePart(value) === null) ||
         searchParams.getAll('start_progress').some(value => parseStartProgress(value) === null)) return null;
-    return { url, content };
+    return { url, content, player };
   }
   return null;
 }
 
 // A package may contain older, independently recorded identity fields.
 export function videoEmbedUrl(content: Pick<CanvasVideo['content'], 'site' | 'originalUrl' | 'contentId' | 'part' | 'startSeconds' | 'shortLink'>) {
-  const { site, originalUrl, contentId, shortLink } = content;
+  const { site, originalUrl, shortLink } = content;
+  const { contentId } = content;
   if (!contentId) return null;
   const direct = shortLink ? null : readDirectVideoLink(originalUrl);
   if (shortLink) {
-    if (shortLink.state !== 'confirmed' || site !== '哔哩哔哩' || !readBilibiliShortLink(originalUrl) || !bilibiliId.test(contentId)) return null;
+    if (shortLink.state !== 'confirmed') return null;
   } else if (!direct || direct.content.site !== site || direct.content.contentId !== contentId) return null;
 
   const { startSeconds, part } = direct?.content ?? content;
@@ -104,8 +134,8 @@ export function videoEmbedUrl(content: Pick<CanvasVideo['content'], 'site' | 'or
   const url = new URL('https://player.bilibili.com/player.html');
   if (contentId.startsWith('av')) url.searchParams.set('aid', contentId.slice(2));
   else url.searchParams.set('bvid', contentId);
-  const cid = direct?.url.hostname === 'player.bilibili.com' ? direct.url.searchParams.get('cid') : null;
-  if (cid && /^\d+$/u.test(cid)) url.searchParams.set('cid', cid);
+  const cid = direct?.player?.cid;
+  if (cid) url.searchParams.set('cid', cid);
   else if (part !== null) url.searchParams.set('p', String(part));
   if (startSeconds !== null) url.searchParams.set('t', String(startSeconds));
   url.searchParams.set('autoplay', '0');
@@ -139,10 +169,10 @@ function videoLinkSite({ hostname }: URL) {
   return null;
 }
 
-function readVideoContent(originalUrl: string, url: URL, bilibiliIdFromPath: string | undefined) {
+function readVideoContent(originalUrl: string, url: URL, bilibiliIdFromPath: string | undefined, player = bilibiliPlayerSelection(url)) {
   const { hostname: host, pathname, searchParams, hash } = url;
   const site = videoLinkSite(url);
-  const start = searchParams.get('t') ?? searchParams.get('start') ?? new URLSearchParams(hash.slice(1)).get('t');
+  const start = (player ? player.time : searchParams.get('t')) ?? searchParams.get('start') ?? new URLSearchParams(hash.slice(1)).get('t');
   const startSeconds = !start && site === '哔哩哔哩'
     ? parseStartProgress(searchParams.get('start_progress') ?? '') : parseStartSeconds(start);
   const fields = {
@@ -153,7 +183,9 @@ function readVideoContent(originalUrl: string, url: URL, bilibiliIdFromPath: str
     return { ...fields, site, contentId: youtubeContentId(url) };
   }
   if (site === '哔哩哔哩') {
-    return { ...fields, site, contentId: bilibiliContentId(url, bilibiliIdFromPath), part: parsePart(searchParams.get('p') ?? '') };
+    const id = player ? player.id : bilibiliIdFromPath;
+    return { ...fields, site, contentId: id && bilibiliId.test(id) && !player?.originalOnly ? id : null,
+      part: parsePart((player ? player.part : searchParams.get('p')) ?? '') };
   }
   if (site === '抖音') {
     const id = pathname.match(douyinVideoPath)?.[1];

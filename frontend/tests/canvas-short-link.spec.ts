@@ -4,6 +4,7 @@ import type { Page } from '@playwright/test';
 import { connectorGesture, connectorSurfaceBox, seedConnectorCard } from './connector-ui-fixture';
 import { createTestProject, projectFixtureHome } from './project-fixture';
 import { makeTextPaste } from './video-paste-fixture';
+import { stubVideoPlayer } from './video-player-fixture';
 import { test, expect } from './writing-board-fixture';
 
 const short = 'https://b23.tv/';
@@ -85,10 +86,10 @@ test.describe('可控 B 站逐跳响应', () => {
     expect(reopened.connectors).toEqual([line]);
     if (outcome === 'confirmed') {
       const target = 'https://player.bilibili.com/player.html?bvid=BV1WYJ46PE4S&p=2&t=15&autoplay=0';
-      await page.route(target, route => route.fulfill({ contentType: 'text/html', body: '<button>Player</button>' }));
+      await stubVideoPlayer(page, target);
       await finalNode.locator('.canvas-video-picture').dblclick();
       await page.getByRole('button', { name: '放大观看' }).click();
-      await page.frameLocator('iframe[title="哔哩哔哩 视频播放器"]').getByRole('button', { name: 'Player' }).click();
+      await page.frameLocator('iframe[title="哔哩哔哩 视频播放器"]').getByRole('button', { name: '播放器控件' }).click();
       await page.getByRole('button', { name: '关闭观看' }).click();
       await expect(finalNode.getByRole('button', { name: '哔哩哔哩视频链接' })).toBeFocused();
       expect(popups).toBe(0);
