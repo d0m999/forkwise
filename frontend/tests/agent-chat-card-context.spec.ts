@@ -1,6 +1,32 @@
 import { createTestProject } from './project-fixture';
 import { expect, place, test } from './writing-board-fixture';
 
+test('空输入无多余零，候选命令文字带行内卡显示并发送实际材料', async ({page,workspace}) => {
+  await page.route(url=>url.pathname === '/api/agent-chat/status',route=>route.fulfill({json:{loggedIn:true,modelAvailable:true}}));
+  await page.route(url=>url.pathname.endsWith('/material-status'),route=>route.fulfill({json:{state:'ready',count:1}}));
+  await place(page,'合成财报',150,220);
+  await page.getByRole('button',{name:'Codex 对话',exact:true}).click();
+  const panel = page.getByRole('complementary',{name:'Codex 对话'});
+  await panel.getByRole('button',{name:'新建对话'}).click();
+  const draft = panel.getByRole('textbox',{name:'消息'});
+  await expect(draft).toBeVisible();
+  const nakedNumbers = await panel.locator('form.agent-chat-compose').evaluate(form=>[...form.childNodes]
+    .filter(node=>node.nodeType === Node.TEXT_NODE && node.textContent?.trim()).map(node=>node.textContent));
+  expect.soft(nakedNumbers).toEqual([]);
+  await draft.fill('把第一段加入画布');
+  await draft.press('End');
+  await expect(panel.getByText(/本次发送将使用/)).toHaveCount(0);
+  await panel.getByRole('button',{name:'在提问中引用卡片'}).click();
+  await page.getByRole('listbox',{name:'引用项目卡片'}).getByRole('option',{name:/^合成财报/}).click();
+  await expect(panel.getByText('本次发送将使用 1 份材料',{exact:true})).toBeVisible();
+  const sent = page.waitForResponse(res=>new URL(res.url()).pathname.endsWith('/turns') && res.request().method() === 'POST');
+  await panel.getByRole('button',{name:'发送',exact:true}).click();
+  const response = await sent;
+  expect(response.status()).toBe(403);
+  const {project,cards} = await workspace.state();
+  expect(response.request().postDataJSON()).toMatchObject({questionParts:['把第一段加入画布',{kind:'card',projectId:project.id,cardId:cards[0]!.id}]});
+});
+
 test('明确插卡才附带材料，项目外传被拒后保留句中引用与草稿', async ({ page, workspace }) => {
   await page.route(url => url.pathname === '/api/agent-chat/status', route =>
     route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: ['gpt-6-luna'] } }));
@@ -18,6 +44,8 @@ test('明确插卡才附带材料，项目外传被拒后保留句中引用与�
   await page.getByRole('button', { name: '加入本次提问', exact: true }).click();
   await expect(panel.getByRole('region', { name: '本次提问' })).toHaveCount(0);
   await expect(draft).toHaveText('请核对这张合成附加卡');
+  await expect(panel.getByText(/完成外传资格核验前/)).toBeVisible();
+  await expect(panel.getByText(/本次发送将使用/)).toHaveCount(0);
   await expect(send).toBeEnabled();
   const result = page.waitForResponse(res => new URL(res.url()).pathname.endsWith('/turns') && res.request().method() === 'POST');
   await send.click();

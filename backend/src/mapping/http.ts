@@ -177,6 +177,13 @@ export function createWorkspaceApp(
       const detail = await chat.get(id,projectId);
       return c.json(projectId ? {...detail,...chat.context(id,projectId,new CardReader(mapping,c.get('principal'),projectId))} : detail);
     });
+    app.post('/api/agent-chat/conversations/:id/material-status', async c => {
+      const projectId = c.get('chatProject');
+      requireThat(projectId,'PROJECT_REQUIRED','请打开当前项目的对话。',400);
+      const input = z.strictObject({model:chatModelName,cardIds:z.array(z.string().min(1).max(160)).max(257)}).parse(await c.req.json());
+      return c.json(chat.materialStatus(z.uuid().parse(c.req.param('id')),projectId,input.model,
+        new CardReader(mapping,c.get('principal'),projectId),input.cardIds));
+    });
     app.post('/api/agent-chat/conversations/:id/terminal', async (c) => {
       z.object({}).strict().parse(await c.req.json());
       const projectId = c.get('chatProject');

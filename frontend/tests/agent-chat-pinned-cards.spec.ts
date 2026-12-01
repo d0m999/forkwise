@@ -3,6 +3,14 @@ import { expect, place, test } from './writing-board-fixture';
 test('材料预览对句中三处提及与固定去重，移除和撤销分别更新可用份数', async ({page,workspace}) => {
   await page.route(url=>url.pathname === '/api/agent-chat/status',route=>
     route.fulfill({json:{loggedIn:true,modelAvailable:true}}));
+  await page.route(url=>url.pathname.endsWith('/material-status'),async route=>{
+    const url = new URL(route.request().url());
+    url.pathname = url.pathname.replace(/material-status$/,'context');
+    const context = await (await page.request.get(url.href)).json() as {pinnedCards:{cardId:string;deleted?:boolean}[]};
+    const cardIds = route.request().postDataJSON().cardIds as string[];
+    const count = new Set([...cardIds,...context.pinnedCards.filter(card=>!card.deleted).map(card=>card.cardId)]).size;
+    await route.fulfill({json:{state:'ready',count}});
+  });
   await place(page,'财报',160,240);
   await place(page,'指引',470,240);
   const state = await workspace.state(), projectId = state.project.id;

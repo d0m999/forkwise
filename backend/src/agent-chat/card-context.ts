@@ -100,8 +100,9 @@ export class CardReader {
   imagePins(ids:string[]) {
     const chips = this.imageChips(ids);
     const project = this.mapping.read({type:'project',projectId:this.projectId},this.actor);
-    return chips.map(chip => ({ ...chip, version:project.images?.find(row=>row.item.id === chip.id)?.versionId ??
-      project.attachments?.find(row=>row.id === chip.id)?.versionId }));
+    const contents = [...(project.images ?? []),...(project.texts ?? []),...(project.shapes ?? []),...(project.strokes ?? [])];
+    const versions = new Map(contents.map(row=>[row.item.id,row.versionId]));
+    return chips.map(chip => ({ ...chip, version:versions.get(chip.id) }));
   }
   async images(targets:CanvasChip[], raisedCards:string[] = [], layout?:ImageLayout) {
     const state = this.mapping.read({type:'project',projectId:this.projectId},this.actor);

@@ -28,6 +28,9 @@ import { TurnControls, type nativeAnswer } from './turn-controls.js';
 import { openAIChatAttempt, openAIChatQualification, openAIChatReceipt, type OpenAIChatProvider } from './openai-chat.js';
 
 const pendingCardReceipt = '回合已发送，正在核对附加项记录。';
+const selectionUnavailable = '本轮模型尚未获准读取画布选区。';
+const pdfUnavailable = '本轮模型尚未获准读取固定 PDF。';
+export type MaterialStatus = {state:'ready';count:number} | {state:'pending';count:number} | {state:'blocked';reason:string};
 const savedDispatches = z.array(z.object({ threadId: z.string(), before: z.string(), count: z.int().nonnegative(), predecessor: z.string().nullable(), record: cardTurn,
   textDispatch: z.object({ clientId:z.uuid(), beforeSize:z.int().nonnegative() }).optional() }));
 const savedChat = z.object({
@@ -1218,13 +1221,41 @@ export class AgentChat {
     const chat = this.find(id,projectId);
     const imageIds = [...(this.pendingObjects.get(id) ?? []),...(chat.pinnedObjects ?? [])].filter(r=>r.kind === 'image').map(r=>r.id);
     const imageChips = new Map((imageIds.length ? reader.imageChips(imageIds) : []).map(r=>[r.id,r]));
-    const projectChip = (row:CanvasChip) => {
+    const projectChip = (row:CanvasChip):CanvasChip & {deleted?:true} => {
       const current = row.kind === 'image' ? imageChips.get(row.id) : reader.selection({kind:row.kind,id:row.id},false);
       return current ? {...row,title:current.title} : {...row,deleted:true};
     };
     return { pendingCards:this.pendingCards.get(id) ?? [],pinnedCards:reader.resolvePins(chat.pinnedCards ?? []).cards,
       pinnedPdfs:reader.resolvePdfPins(chat.pinnedPdfs ?? []),pendingObjects:(this.pendingObjects.get(id) ?? []).map(projectChip),
       pinnedObjects:(chat.pinnedObjects ?? []).map(projectChip) };
+  }
+
+  materialStatus(id:string,projectId:string,model:ChatModel,reader:CardReader,inlineIds:string[]):MaterialStatus {
+    const chat = this.find(id,projectId);
+    requireThat(reader.projectId === projectId,'PROJECT_FORBIDDEN','只能核验本轮对话所属项目的材料。',403);
+    try {
+      this.inferenceDirectory(chat);
+      const {pendingCards,pinnedCards,pendingObjects,pinnedObjects,pinnedPdfs} = this.context(id,projectId,reader);
+      const deleted = new Set(pinnedCards.filter(card=>card.deleted).map(card=>card.cardId));
+      const cards = new Set([...inlineIds,...pendingCards.filter(card=>!deleted.has(card.cardId)).map(card=>card.cardId),
+        ...pinnedCards.filter(card=>!card.deleted).map(card=>card.cardId)]);
+      for (const cardId of cards) {
+        const title = reader.read(cardId,'title');
+        checkCardPermission(this.host?.allowSyntheticCard,projectId,model,{...title,sha256:hashText(JSON.stringify(title))});
+      }
+      const objects = [...new Map([...pendingObjects,...pinnedObjects].filter(object=>!object.deleted).map(object=>[object.kind+':'+object.id,object])).values()];
+      const pdfCount = pinnedPdfs.filter(pdf=>!pdf.deleted).length;
+      requireThat(!objects.some(object=>object.kind !== 'image') || this.host?.allowSyntheticSelection,
+        'CODEX_SELECTION_BLOCKED',selectionUnavailable,403);
+      requireThat(!objects.some(object=>object.kind === 'image') || this.host?.allowSyntheticImage,
+        'CODEX_IMAGE_CONTEXT_BLOCKED','本轮模型尚未获准读取这份画布图片。',403);
+      requireThat(!pdfCount || this.host?.allowSyntheticPdf,'CODEX_PDF_CONTEXT_BLOCKED',pdfUnavailable,403);
+      const count = cards.size + objects.length + pdfCount;
+      return {state:objects.length || pdfCount ? 'pending' : 'ready',count};
+    } catch (error) {
+      if (!(error instanceof DomainError)) throw error;
+      return {state:'blocked',reason:error.message};
+    }
   }
 
   pinnedPdfs(id:string, projectId:string) {
@@ -1708,9 +1739,9 @@ export class AgentChat {
     const hasImages = targets.some(t=>t.kind === 'image') || [...pendingObjects,...pinnedObjects].some(t=>t.hasImages);
     const image = hasImages ? await cards?.images(targets,raisedCards,imageLayout) : undefined;
     const withObjects = pendingObjects.length + pinnedObjects.length > 0;
-    if (withObjects) requireThat(this.host?.allowSyntheticSelection,'CODEX_SELECTION_BLOCKED','本轮模型尚未获准读取画布选区。',403);
+    if (withObjects) requireThat(this.host?.allowSyntheticSelection,'CODEX_SELECTION_BLOCKED',selectionUnavailable,403);
     const allow = this.host?.allowSyntheticCard, allowPdf = this.host?.allowSyntheticPdf;
-    if (pdfPins.length) requireThat(allowPdf, 'CODEX_PDF_CONTEXT_BLOCKED','本轮模型尚未获准读取固定 PDF。',403);
+    if (pdfPins.length) requireThat(allowPdf, 'CODEX_PDF_CONTEXT_BLOCKED',pdfUnavailable,403);
     if (!image && !withObjects && !temporary.length && !pins?.available.length && !pdfPins.length && !questionParts && !(cards && (allow || allowPdf))) {
       return fixedSnapshot.length ? {record:{questionLength:question.length,inputHash:hashText(question),attached:[],reads:[],fixedSnapshot,metadataOnly:true}} : {};
     }

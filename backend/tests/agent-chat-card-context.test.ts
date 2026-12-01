@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createCanvas } from '@napi-rs/canvas';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AgentChat, openAgentChatDirectory } from '../src/agent-chat/chat.js';
-import { CardReader, CardTurnContext, checkCardPermission, displayCardContext, findTool, hashText, readTool } from '../src/agent-chat/card-context.js';
+import { CardReader, CardTurnContext, checkCardPermission, displayCardContext, findTool, hashText, readTool, type CardPermission } from '../src/agent-chat/card-context.js';
 import { pdf } from './fixtures/pdf.js';
 import type { PdfPermission } from '../src/agent-chat/pdf-context.js';
 import { createWorkspaceApp } from '../src/mapping/http.js';
@@ -233,6 +234,73 @@ it('同一卡既在句中重复提及又固定时，实际模型输入只带一�
   const answer = {id:'selected',role:'assistant',text:'合成答案'+supplied[1]!.citation};
   context.confirm(answer);
   expect(displayCardContext(answer,context.record).sources?.map(row=>row.cardId)).toEqual(['a2']);
+});
+
+it('材料状态区分默认目录拒绝、卡片许可缺失、当前标题获准及旧标题失效', async () => {
+  const { dir,mapping,reader,token,owner } = fixture(), projectId = 'a';
+  const directory = openAgentChatDirectory(dir), origin = 'http://127.0.0.1:20179';
+  const title = reader.read('a1','title');
+  const projectDirectory = (id:string)=>mapping.projectDirectory(id);
+  const allowSyntheticCard:CardPermission = sample=>sample.version === title.version && sample.sha256 === hashText(JSON.stringify(title)) &&
+    sample.projectId === projectId && sample.model === model;
+  const allowed = {projectDirectory,allowSyntheticDirectory:()=>true,allowSyntheticCard};
+  const host = {projectDirectory};
+  async function state(hostOptions:ConstructorParameters<typeof AgentChat>[2], setContext:(chat:AgentChat,id:string)=>void = ()=>{}) {
+    const chat = new AgentChat(directory,'test',hostOptions);
+    try {
+      const entry = chat.create(projectId);
+      setContext(chat,entry.id);
+      const app = createWorkspaceApp(mapping,origin,()=>new Response(),chat);
+      const response = await app.request(origin+'/api/agent-chat/conversations/'+entry.id+'/material-status?projectId='+projectId,{
+        method:'POST',headers:{Origin:origin,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({model,cardIds:['a1','a1']}) });
+      expect(response.status).toBe(200);
+      return await response.json();
+    } finally { await chat.close(); }
+  }
+  expect(await state(host)).toMatchObject({state:'blocked',reason:expect.stringContaining('外传资格')});
+  expect(await state({projectDirectory,allowSyntheticDirectory:()=>true})).toMatchObject({state:'blocked',reason:expect.stringContaining('获准')});
+  expect(await state(allowed,(chat,id)=>chat.changeCards(id,projectId,{pin:['a1']},reader))).toEqual({state:'ready',count:1});
+  const itemIds = mapping.read({type:'project',projectId},owner).cards.map(card=>card.item.id);
+  mapping.execute({type:'group.create',projectId,commandId:randomUUID(),expected:{groups:{group:null},containment:Object.fromEntries(itemIds.map(id=>[id,null]))},
+    payload:{id:'group',itemIds}},owner);
+  const group = {kind:'group' as const,id:'group'};
+  const mixed = (chat:AgentChat,id:string) => {
+    chat.changeCards(id,projectId,{pinObject:group},reader);
+    chat.changeCards(id,projectId,{addObject:group},reader);
+  };
+  expect(await state(allowed,mixed)).toMatchObject({state:'blocked',reason:expect.stringContaining('画布选区')});
+  expect(await state({...allowed,allowSyntheticSelection:()=>true},mixed)).toEqual({state:'pending',count:2});
+  mapping.execute({type:'thought.title',projectId,commandId:randomUUID(),expected:title.version,payload:{id:'a1',title:'更新的合成标题'}},owner);
+  expect(await state(allowed)).toMatchObject({state:'blocked',reason:expect.stringContaining('获准')});
+});
+
+it('固定图片文字批注的版本随实际读取内容变化，附着关系版保持原样', async () => {
+  const { mapping,owner,reader } = fixture(), projectId = 'a';
+  const textContent = {runs:[{text:'H'}],fontSize:24,lineHeight:1.5,align:'left' as const,widthMode:'fixed' as const,width:60};
+  mapping.execute({type:'asset.save',projectId,commandId:randomUUID(),expected:null,
+    payload:{id:'pixel',name:'合成图片.png',mime:'image/png',base64:createCanvas(2,2).toBuffer('image/png').toString('base64')}},owner);
+  mapping.execute({type:'image.create',projectId,commandId:randomUUID(),expected:null,payload:{id:'plot',content:{assetId:'pixel',crop:{x:0,y:0,width:1,height:1}},
+    pose:{x:100,y:100,width:100,height:100,rotation:0}}},owner);
+  mapping.execute({type:'text.create',projectId,commandId:randomUUID(),expected:null,payload:{id:'glyph',content:textContent,pose:{x:115,y:115,width:60,height:36}}},owner);
+  const state = ()=>mapping.read({type:'project',projectId},owner);
+  const target = state().images![0]!.item, mark = state().texts![0]!;
+  mapping.execute({type:'attachment.attach',projectId,commandId:randomUUID(),expected:{attachment:null,containment:null,target:{itemId:target.id,versionId:target.versionId}},
+    payload:{itemId:mark.item.id,targetItemId:target.id}},owner);
+  const fixed = reader.imageChips([mark.item.id]);
+  async function readback() {
+    const current = state().texts![0]!;
+    const {x,y,width,height} = current.item.pose;
+    const image = await reader.images(fixed,[],{revision:state().project.revision,bounds:[{id:mark.item.id,kind:'item',x,y,width,height}],
+      lines:[{id:mark.item.id,run:0,start:0,end:1,x,y,width:18,height:24,fontSize:24}]});
+    const grant = image!.grant.annotations![0]!;
+    expect(reader.imagePins([mark.item.id])[0]?.version).toBe(grant.version);
+    return grant;
+  }
+  const first = await readback();
+  mapping.execute({type:'text.edit',projectId,commandId:randomUUID(),expected:first.version,payload:{id:mark.id,content:{...textContent,runs:[{text:'S'}]}}},owner);
+  const second = await readback();
+  expect(second.version).not.toBe(first.version);
+  expect(second.attachmentVersion).toBe(first.attachmentVersion);
 });
 
 it('同名卡按原身份固定，每轮按发送时已保存的正文读取，删除显示最后标题，撤销及重开恢复原卡', async () => {
