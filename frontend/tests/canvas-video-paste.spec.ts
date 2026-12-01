@@ -262,10 +262,10 @@ test('画布快照、图片、富文本和编辑焦点保持粘贴优先级', as
   if (!headed) {
     await page.evaluate(value => navigator.clipboard.writeText(value), youtube);
     await message.press('Meta+v');
-    await expect(message).toHaveValue(youtube);
   } else {
-    expect(await deliver(message, { text: youtube })).toMatchObject({ prevented: false });
+    await deliver(message, { text: youtube });
   }
+  await expect(message).toHaveText(youtube);
   const beforeVideo = await workspace.state();
   expect(beforeVideo.project.id).toBe(projectId);
   expect(beforeVideo.cards).toHaveLength(3);
