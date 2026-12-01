@@ -109,7 +109,24 @@ function restoreSelection(root: HTMLElement, units: EditorUnit[], selection: Dra
     }
     return [root, root.childNodes.length];
   }
-  window.getSelection()?.setBaseAndExtent(...point(selection.anchor), ...point(selection.focus));
+  const nativeSelection = window.getSelection();
+  if (!nativeSelection) return;
+  const anchor = point(selection.anchor);
+  const [node, offset] = anchor;
+  if (selection.anchor === selection.focus && node instanceof HTMLElement && node.isContentEditable &&
+      node.childNodes[offset - 1] instanceof HTMLBRElement) {
+    const next = node.childNodes[offset];
+    const emptySpan = next instanceof HTMLSpanElement && next.isContentEditable && !next.textContent ? next : undefined;
+    const card = emptySpan ? emptySpan.nextSibling : next;
+    if (card instanceof HTMLElement && card.dataset.chatCard !== undefined && card.contentEditable === "false") {
+      // Native insertion at the bare DOM boundary can land before the preceding break.
+      const target = emptySpan ?? document.createElement("span");
+      if (!emptySpan) node.insertBefore(target, card);
+      nativeSelection.collapse(target, 0);
+      return;
+    }
+  }
+  nativeSelection.setBaseAndExtent(...anchor, ...point(selection.focus));
 }
 
 export function ChatDraftEditor({ editor, draft, getDraft, change, remember, readOnly, placeholder, onSend }: {

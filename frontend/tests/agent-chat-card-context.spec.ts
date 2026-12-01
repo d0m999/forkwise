@@ -433,3 +433,56 @@ for (const { name, key, tail, cardRemains, text } of [
     } else expect(body).toMatchObject({ text });
   });
 }
+
+for (const { name, removeBreak, redo, resumeComposition, expected } of [
+  { name: '直接输入', removeBreak: false, redo: false, expected: '\nx\n' },
+  { name: 'Delete 后输入', removeBreak: true, redo: false, expected: '\nx' },
+  { name: 'Delete 撤销重做后输入', removeBreak: true, redo: true, expected: '\nx' },
+  { name: 'Delete 后切回输入区并组合输入', removeBreak: true, redo: false, resumeComposition: true, expected: '\n中文' },
+]) {
+  test(`空行紧邻句中卡片时，${name}留在原行`, async ({ page, workspace }) => {
+    await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+      route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: ['gpt-6-luna'] } }));
+    const title = '第二空行后的卡';
+    await place(page, title, 170, 165);
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+    await panel.getByRole('button', { name: '新建对话' }).click();
+    const draft = panel.getByRole('textbox', { name: '消息' });
+    await draft.focus();
+    await page.keyboard.insertText('\n\nB');
+    await page.keyboard.press('ArrowLeft');
+    await page.getByRole('button', { name: title, exact: true }).click();
+    await page.getByRole('button', { name: '加入本次提问', exact: true }).click();
+    await page.getByRole('button', { name: '去输入区' }).click();
+    await expect(draft).toBeFocused();
+    await page.keyboard.press('ArrowLeft');
+    if (removeBreak) await page.keyboard.press('Delete');
+    if (redo) {
+      await page.keyboard.press('ControlOrMeta+z');
+      await page.keyboard.press('ControlOrMeta+Shift+z');
+    }
+    expect(await draft.textContent()).toBe(title + 'B');
+    const input = resumeComposition ? '中文' : 'x';
+    if (resumeComposition) {
+      await page.keyboard.press('Tab');
+      await expect(draft).not.toBeFocused();
+      await page.keyboard.press('Shift+Tab');
+      await expect(draft).toBeFocused();
+      const cdp = await page.context().newCDPSession(page);
+      try {
+        await cdp.send('Input.imeSetComposition', { text: input, selectionStart: 2, selectionEnd: 2 });
+        await page.keyboard.insertText(input);
+      } finally {
+        await cdp.detach();
+      }
+    } else await page.keyboard.insertText(input);
+    expect(await draft.textContent()).toBe(input + title + 'B');
+    const sent = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/turns') && request.method() === 'POST');
+    await panel.getByRole('button', { name: '发送', exact: true }).click();
+    const { project, cards } = await workspace.state();
+    expect((await sent).postDataJSON().questionParts).toEqual([
+      expected, { kind: 'card', projectId: project.id, cardId: cards[0]!.id }, 'B',
+    ]);
+  });
+}
