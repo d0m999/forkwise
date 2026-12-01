@@ -68,6 +68,10 @@ test.describe('YouTube 官方站点实测', () => {
       await root.press('k', { timeout: 5000 });
       await expect.poll(async () => (await sample()).paused).toBe(true);
       const paused = await sample();
+      for (const action of ['小窗观看', '全屏观看', '返回小窗', '回到画布']) {
+        await page.getByRole('button', { name: action, exact: true }).press('Enter');
+        expect(await sample()).toMatchObject({ id, paused: true, t: paused.t });
+      }
       await page.getByRole('button', { name: '播放遇到问题？' }).press('Enter');
       const checkpoint = await page.locator('.canvas-video-recovery').innerText();
       const seconds = Number(checkpoint.match(/中断位置 (\d+) 秒/)?.[1]);

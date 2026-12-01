@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { expect, type Page } from '@playwright/test';
+import { expect, type FrameLocator, type Page } from '@playwright/test';
 import { providerFrame } from './video-player-fixture';
 
 export const yt = 'https://youtu.be/M7lc1UVf-VE?t=1';
@@ -52,7 +52,7 @@ export async function controlledPlayer(page: Page) {
   await page.route(/^https:\/\/(www\.youtube-nocookie\.com\/embed\/|player\.bilibili\.com\/player\.html)/, route =>
     route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<style>video{width:140px}button{display:block}</style>
     <video src="data:video/webm;base64,${sample}"></video>
-    <button id="play">播放样本</button><button id="temporary">临时失败</button><button id="blocked">禁止嵌入</button><button id="buffer">缓冲后失败</button><button id="begin">暂停在开头</button>
+    <button id="play">播放样本</button><button id="pause">暂停样本</button><button id="temporary">临时失败</button><button id="blocked">禁止嵌入</button><button id="buffer">缓冲后失败</button><button id="begin">暂停在开头</button>
     <script>
       const query = new URLSearchParams(location.search), media = document.querySelector('video');
       const origin = query.get('origin');
@@ -60,7 +60,9 @@ export async function controlledPlayer(page: Page) {
       media.onloadedmetadata = () => { media.currentTime = Number(query.get('start') || query.get('t') || 0); };
       media.ontimeupdate = () => notify({time:media.currentTime, state:media.ended?0:media.paused?2:1});
       media.onended = () => play.textContent = '重播';
+      play.onpointermove = event => { if (event.isTrusted) play.dataset.pointerReady = 'true'; };
       play.onclick = () => { play.textContent = '正在播放'; media.play().catch(error => { play.textContent = error.name; }); };
+      pause.onclick = () => media.pause();
       temporary.onclick = () => { notify({error:5}); };
       blocked.onclick = () => { notify({error:101}); };
       buffer.onclick = () => { notify({state:3,time:0}); notify({error:5}); };
@@ -69,8 +71,21 @@ export async function controlledPlayer(page: Page) {
   return (site: string) => providerFrame(page, site);
 }
 
+export async function playSample(frame: FrameLocator) {
+  const play = frame.getByRole('button', { name: '播放样本' });
+  // Chrome can initially route pointer events to the outer iframe even after
+  // the media is seekable. Observe a hover inside the provider before one click.
+  let x = 8;
+  await expect.poll(async () => {
+    x = x === 8 ? 12 : 8;
+    await play.hover({ position: { x, y: 8 } });
+    return play.getAttribute('data-pointer-ready');
+  }).toBe('true');
+  await play.click({ position: { x, y: 8 } });
+}
+
 export async function mediaState(page: Page) {
-  const site = await page.locator(viewer).getAttribute('aria-label') === '原地观看 YouTube' ? 'YouTube' : '哔哩哔哩';
+  const site = (await page.locator(viewer).getAttribute('aria-label'))?.endsWith(' YouTube') ? 'YouTube' : '哔哩哔哩';
   return providerFrame(page, site).locator('video').evaluate(element => {
     const media = element as HTMLVideoElement & { webkitAudioDecodedByteCount: number };
     return { t: media.currentTime, ended: media.ended, duration: media.duration, frames: media.getVideoPlaybackQuality().totalVideoFrames,

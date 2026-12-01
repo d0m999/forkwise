@@ -10,6 +10,7 @@ import { pasteJournal, pasteNotCommitted, type PasteAttempt } from "./paste-reco
 import type { CopyRef } from "./canvas-snapshot";
 import { nextPaste, pasteTranslation, type PasteSequence } from "./canvas-snapshot-geometry";
 import { SnapshotMenu } from "./snapshot-menu";
+import type { MiniPosition, VideoDisplay } from './canvas-video-player';
 import { AddVideoLink, CanvasVideoNode, useShortLinkRequests, useVideoMetadata, videoNodes } from "./canvas-video";
 import { useVideoResize, VIDEO_DEFAULT_SIZE } from "./video-resize";
 import { CanvasToolButton } from "./canvas-tool-button";
@@ -83,6 +84,7 @@ import { WritingBoard } from "./writing-board";
 import { ParagraphEditor, type TextCursor } from "./paragraph-editor";
 import type { Block, HistoryAction } from "../../backend/src/mapping/contracts";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import {
   Background,
@@ -413,9 +415,10 @@ function draftKey(projectId: string, cardId: string, field: Draft["field"]) {
 }
 function Workspace() {
   const [state, setState] = useState<ProjectState | null>(null);
-  const [videoViewing, setVideoViewing] = useState<{ projectId: string; id: string; trigger: HTMLButtonElement } | null>(null);
+  const [videoViewing, setVideoViewing] = useState<{ projectId: string; id: string; trigger: HTMLButtonElement; display: VideoDisplay } | null>(null);
+  const miniPosition = useRef<MiniPosition | null>(null);
   function closeVideoViewer() {
-    setVideoViewing(null);
+    flushSync(() => setVideoViewing(null));
     const trigger = videoViewing?.trigger;
     (trigger?.disabled ? trigger.closest<HTMLElement>('.canvas') : trigger)?.focus({ preventScroll: true });
   }
@@ -1634,7 +1637,7 @@ function Workspace() {
       }
       if (shapeText.session || connectorLabel.session || texts.nodes.some(node => node.data.editing)) return;
       const target = event.target as HTMLElement;
-      if (videoViewing && !editing && !showingPlacement && !panTool && !imageGeometry.cropping && !attachmentPick &&
+      if (videoViewing?.display.base === 'inline' && !videoViewing.display.full && !editing && !showingPlacement && !panTool && !imageGeometry.cropping && !attachmentPick &&
           !target.closest('dialog, [role=dialog], [role=menu], [aria-expanded=true]')) {
         event.preventDefault();
         closeVideoViewer();
@@ -3920,7 +3923,10 @@ function Workspace() {
   const canvasVideos = videoNodes(state?.videos ?? [], {
     projectId: state?.project.id ?? '', exporting: !!exportVisual, metadata: videoMetadata,
     viewingId: viewingVideoId,
-    watch: (id, trigger) => { if (state) setVideoViewing({ projectId: state.project.id, id, trigger }); },
+    display: videoViewing?.display ?? { base: 'inline', full: false },
+    changeDisplay: display => setVideoViewing(current => current && { ...current, display }),
+    miniPosition,
+    watch: (id, trigger) => { if (state) setVideoViewing({ projectId: state.project.id, id, trigger, display: { base: 'inline', full: false } }); },
     closeViewer: closeVideoViewer,
     requestStatus: linkRequests.status,
     retry: video => {

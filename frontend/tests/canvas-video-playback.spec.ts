@@ -3,7 +3,7 @@ import { setTimeout as sampleDelay } from 'node:timers/promises';
 import type { Page } from '@playwright/test';
 import { createTestProject } from './project-fixture';
 import { openOriginalPage } from './video-player-fixture';
-import { add, button, controlledPlayer, mediaState, viewer, watch, yt } from './video-playback-fixture';
+import { add, button, controlledPlayer, mediaState, playSample, viewer, watch, yt } from './video-playback-fixture';
 import { expect, test, type Workspace } from './writing-board-fixture';
 
 test.use({ metadataTransport: true });
@@ -27,7 +27,7 @@ test('带音轨样本切换时拆除旧声源，新视频自然结束后保留�
     const controllers = diagnostics.locator('#audio-output-controller-list .tree-item');
     await page.bringToFront();
     await watch(page, 'YouTube');
-    await frame('YouTube').getByRole('button', { name: '播放样本' }).click();
+    await playSample(frame('YouTube'));
     await expect.poll(async () => (await mediaState(page)).t).toBeGreaterThan(1.5);
     await expect(controllers).toHaveCount(1);
     const firstController = await controllers.getAttribute('data-id');
@@ -54,7 +54,7 @@ test('带音轨样本切换时拆除旧声源，新视频自然结束后保留�
     await sampleDelay(500);
     const stillPaused = await mediaState(page);
     expect(stillPaused).toMatchObject({ t: nextPaused.t, paused: true });
-    await frame('哔哩哔哩').getByRole('button', { name: '播放样本' }).click();
+    await playSample(frame('哔哩哔哩'));
     await expect(controllers).toHaveCount(1);
     const secondController = await controllers.getAttribute('data-id');
     expect(secondController).not.toBe(firstController);
@@ -89,7 +89,7 @@ test('临时失败按观测位置重试，禁嵌和无事件播放器提供键�
   await expect.poll(async () => (await workspace.state()).videos?.every(v => v.content.metadataAttempted)).toBe(true);
   const before = await history(page, workspace);
   await watch(page, 'YouTube');
-  await frame('YouTube').getByRole('button', { name: '播放样本' }).click();
+  await playSample(frame('YouTube'));
   await expect.poll(async () => (await mediaState(page)).t).toBeGreaterThan(2.5);
   await frame('YouTube').getByRole('button', { name: '临时失败' }).click();
   const panel = page.locator('.canvas-video-recovery');
@@ -112,7 +112,7 @@ test('临时失败按观测位置重试，禁嵌和无事件播放器提供键�
   await page.keyboard.press('Enter');
   await expect(button(page, 'YouTube视频链接')).toBeFocused();
   await watch(page, '哔哩哔哩');
-  await frame('哔哩哔哩').getByRole('button', { name: '播放样本' }).click();
+  await playSample(frame('哔哩哔哩'));
   await expect.poll(async () => (await mediaState(page)).t).toBeGreaterThan(8.5);
   await button(page, '播放遇到问题？').press('Enter');
   await expect(panel).toContainText('重试将从分享起点 8 秒开始');
@@ -158,7 +158,7 @@ test('播放中删除、撤销、切项目和重启，封面与连线恢复后�
   async function start() {
     await watch(page, '哔哩哔哩');
     await expect.poll(async () => (await mediaState(page)).t).toBe(8);
-    await frame('哔哩哔哩').getByRole('button', { name: '播放样本' }).click();
+    await playSample(frame('哔哩哔哩'));
     await expect.poll(async () => (await mediaState(page)).t).toBeGreaterThan(9);
   }
   await start();

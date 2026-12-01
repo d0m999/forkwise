@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Ref } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { useStore, useViewport, type Node, type NodeProps } from '@xyflow/react';
+import { type Node, type NodeProps } from '@xyflow/react';
 import type { CanvasVideo, MetadataField } from '../../backend/src/mapping/video-contracts';
 import { bilibiliOriginalPage, videoEmbedUrl, videoOriginalSite } from '../../backend/src/mapping/video-link';
 import { CanvasToolButton } from './canvas-tool-button';
@@ -8,32 +8,10 @@ import { LayerMenu, type LayerMenuProps } from './layer-menu';
 import { useNearbyCanvasControls } from './nearby-canvas-controls';
 import { VIDEO_TITLE_HEIGHT, videoCorners, type useVideoResize } from './video-resize';
 import { api } from './api';
-import { youtubePlayerOrigin, youtubePlayerPath } from '../../backend/src/mapping/video-player-origin';
+import { CanvasVideoPlayer, OriginalPageAction, type VideoDisplay, type MiniPosition } from './canvas-video-player';
 import { extractVideoShare, type VideoShare } from './video-share';
 
 const unsupportedLink = '请粘贴 YouTube 或哔哩哔哩的视频直链、B 站短链，或两站的原生分享文案。';
-
-function OriginalPageAction({ url, closeViewer, className, buttonRef }: {
-  url: string; closeViewer: (() => void) | undefined; className?: string; buttonRef?: Ref<HTMLButtonElement>;
-}) {
-  const [popupBlocked, setPopupBlocked] = useState(false);
-  if (!closeViewer) return <a href={url} className={className} target="_blank" rel="noopener noreferrer"
-    onClick={event => event.stopPropagation()}>打开原页</a>;
-
-  return <><button type="button" ref={buttonRef} className={className} title={url} onClick={event => {
-    event.stopPropagation();
-    // Obtain a tab before ending the current session. With noopener in window.open,
-    // browsers return null for both a successful handoff and a blocked popup.
-    const tab = window.open('about:blank', '_blank');
-    if (!tab) { setPopupBlocked(true); return; }
-    tab.opener = null;
-    const destination = tab.document.createElement('a');
-    destination.href = url;
-    destination.referrerPolicy = 'no-referrer';
-    destination.click();
-    closeViewer();
-  }}>打开原页</button>{popupBlocked && <small role="status">请允许打开新标签页后重试。</small>}</>;
-}
 
 export function AddVideoLink({ add, disabled, closeViewer }: {
   add: (share: VideoShare) => Promise<boolean>; disabled: boolean; closeViewer: (() => void) | undefined;
@@ -171,6 +149,9 @@ type VideoNodeActions = {
   projectId: string;
   exporting: boolean;
   viewingId: string | undefined;
+  display: VideoDisplay;
+  changeDisplay: (display: VideoDisplay) => void;
+  miniPosition: RefObject<MiniPosition | null>;
   watch: (id: string, trigger: HTMLButtonElement) => void;
   closeViewer: () => void;
   metadata: ReturnType<typeof useVideoMetadata>;
@@ -185,94 +166,6 @@ type VideoNodeActions = {
 };
 type VideoData = VideoNodeActions & { value: CanvasVideo };
 
-type CanvasAnchor = { x: number; y: number; width: number; height: number };
-
-function InlineVideoPlayer({ site, src, originalUrl, needsSpace, anchor, close }: {
-  site: string; src: string; originalUrl: string; needsSpace: boolean; anchor: CanvasAnchor; close: () => void;
-}) {
-  const [enlarged, setEnlarged] = useState(false);
-  const [problem, setProblem] = useState<'restricted' | 'interrupted' | null>(null);
-  const lastPosition = useRef<number | null>(null);
-  const [resumeAt, setResumeAt] = useState<number | null>(null);
-  const player = useRef<HTMLIFrameElement>(null);
-  const retry = useRef<HTMLButtonElement>(null);
-  const original = useRef<HTMLButtonElement>(null);
-  let address = new URL(src);
-  const youtube = site === 'YouTube';
-  const startParam = youtube ? 'start' : 't';
-  const shareStart = Number(address.searchParams.get(startParam));
-  if (resumeAt !== null) address.searchParams.set(startParam, String(resumeAt));
-  const bridgeOrigin = youtubePlayerOrigin(new URL(window.location.href));
-  if (youtube) {
-    const options = new URLSearchParams({ v: address.pathname.slice('/embed/'.length) });
-    const start = address.searchParams.get('start');
-    if (start !== null) options.set('start', start);
-    address = new URL(youtubePlayerPath, bridgeOrigin);
-    address.hash = options.toString();
-  }
-  const viewport = useViewport();
-  const pane = useStore(state => state.domNode);
-  const paneWidth = useStore(state => state.width);
-  const paneHeight = useStore(state => state.height);
-  const closeButton = useRef<HTMLButtonElement>(null);
-  const enlargeButton = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => { (enlargeButton.current ?? closeButton.current)?.focus({ preventScroll: true }); }, [enlarged]);
-  const prompt = needsSpace && !enlarged;
-  useLayoutEffect(() => {
-    if (!youtube || !player.current || prompt || problem) return;
-    const frame = player.current;
-    // Retrying replaces only the iframe. Keep this viewing session's last
-    // confirmed position until the player reports a new one or invalidates it.
-    function observe(event: MessageEvent) {
-      if (event.origin !== bridgeOrigin || event.source !== frame.contentWindow) return;
-      const message = event.data;
-      if (message?.type === 'progress' && (message.seconds === null || (Number.isSafeInteger(message.seconds) && message.seconds >= 0)))
-        lastPosition.current = message.seconds;
-      else if (message?.type === 'error' && typeof message.restricted === 'boolean')
-        setProblem(message.restricted ? 'restricted' : 'interrupted');
-    }
-    window.addEventListener('message', observe);
-    return () => window.removeEventListener('message', observe);
-  }, [bridgeOrigin, src, youtube, prompt, problem, pane]);
-  useLayoutEffect(() => {
-    if (problem) (problem === 'restricted' ? original : retry).current?.focus({ preventScroll: true });
-  }, [problem]);
-  if (!pane) return null;
-  const x = anchor.x * viewport.zoom + viewport.x, y = anchor.y * viewport.zoom + viewport.y;
-  const sourceWidth = anchor.width * viewport.zoom, sourceHeight = anchor.height * viewport.zoom;
-  const width = Math.min(paneWidth, Math.max(enlarged ? 356 : 180, sourceWidth));
-  const height = Math.min(paneHeight, Math.max(enlarged ? 200 + VIDEO_TITLE_HEIGHT : 105, sourceHeight));
-  const centerX = x + (sourceWidth - width) / 2, centerY = y + (sourceHeight - height) / 2;
-  const visible = centerX < paneWidth && centerY < paneHeight && centerX + width > 0 && centerY + height > 0;
-  const left = visible ? Math.max(0, Math.min(centerX, paneWidth - width)) : centerX;
-  const top = visible ? Math.max(0, Math.min(centerY, paneHeight - height)) : centerY;
-  const fits = paneWidth >= 200 && paneHeight >= 200 + VIDEO_TITLE_HEIGHT;
-  return createPortal(<section className="canvas-video-viewer nodrag nopan nowheel" aria-label={'原地观看 ' + site}
-    style={{ left, top, width, height }}
-    onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-    <header>
-      <span>{site}</span>
-      {!prompt && !problem && <button type="button" onClick={() => setProblem('interrupted')}>播放遇到问题？</button>}
-      <OriginalPageAction url={originalUrl} closeViewer={close} buttonRef={original} />
-      <button type="button" ref={closeButton} onClick={close}>关闭观看</button>
-    </header>
-    {prompt ? <div className="canvas-video-enlarge"><span>{fits ? '当前画面太小' : '请放宽画布后观看'}</span>
-      {fits && <button type="button" ref={enlargeButton} onClick={() => setEnlarged(true)}>放大观看</button>}</div>
-      : problem ? <div className="canvas-video-recovery">
-        {problem === 'restricted' ? <p role="status">站点禁止在工作台嵌入此视频，请打开原页观看。</p> : <>
-          <p role="status">播放遇到问题。{lastPosition.current !== null ? '重试将从最近确认的中断位置 ' + lastPosition.current + ' 秒继续。'
-            : shareStart > 0 ? '重试将从分享起点 ' + shareStart + ' 秒开始。' : '重试将从开头开始。'}</p>
-          <button type="button" ref={retry} onClick={() => {
-            setResumeAt(lastPosition.current);
-            setProblem(null);
-            closeButton.current?.focus({ preventScroll: true });
-          }}>重试播放</button>
-        </>}
-      </div> : <iframe ref={player} title={site + ' 视频播放器'} src={address.href} referrerPolicy="strict-origin"
-          sandbox="allow-scripts allow-same-origin allow-presentation" allow="encrypted-media" />}
-  </section>, pane);
-}
-
 export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbsoluteY, width, height }: NodeProps<Node<VideoData>>) {
   const { originalUrl, site, shortLink } = data.value.content;
   const { coverAssetId, aspect, contentId } = data.value.content;
@@ -281,7 +174,7 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
   const ambiguousPlayer = !src && !!bilibiliOriginalPage(originalUrl);
   const title = ambiguousPlayer ? null : data.value.content.title;
   const watching = !!src && data.viewingId === data.value.id;
-  const [needsSpace, setNeedsSpace] = useState(false);
+  const mini = watching && data.display.base === 'mini';
   const read = data.metadata.current(data.value);
   const [broken, setBroken] = useState('');
   const stored = coverAssetId ? `/api/mapping/projects/${encodeURIComponent(data.projectId)}/assets/${encodeURIComponent(coverAssetId)}/content` : undefined;
@@ -302,16 +195,13 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
     const trigger = anchor.current;
     const pane = trigger?.closest<HTMLElement>('.react-flow');
     if (!trigger || !pane || !src) return;
-    const bounds = trigger.getBoundingClientRect();
-    setNeedsSpace(Math.min(bounds.width, pane.clientWidth) < 200 ||
-      Math.min(bounds.height, pane.clientHeight) < 200 + VIDEO_TITLE_HEIGHT);
     data.choose(data.value.item.id, false);
     data.watch(data.value.id, trigger);
   }
   return <>
     <button ref={anchor} type="button" className="canvas-video-placeholder nopan" aria-pressed={selected}
       aria-label={label} aria-description={src ? '双击封面或标题，或按 Enter 原地观看' : undefined}
-      disabled={data.blocked} tabIndex={watching ? -1 : undefined}
+      disabled={data.blocked} tabIndex={watching && !mini ? -1 : undefined}
       onKeyDown={event => {
         if (src && event.key === 'Enter' && !event.nativeEvent.isComposing) {
           event.preventDefault();
@@ -332,6 +222,7 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
         <span className="canvas-video-url" title={originalUrl}>{title ?? originalUrl}</span>
       </span>
       <span className="canvas-video-picture nodrag">
+        {mini && !data.exporting && <span className="canvas-video-mini-badge">小窗观看中</span>}
         {showPicture ? <>
           <img className="canvas-video-cover" src={picture} alt={title ? title + '的封面' : '视频封面'}
             onError={() => setBroken(picture)} title={stored ? '已保存封面' : '仅本次预览，离线和导出使用占位'} />
@@ -347,7 +238,9 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
         </>}
       </span>
     </button>
-    {watching && <InlineVideoPlayer key={src} site={site} src={src} originalUrl={originalUrl} needsSpace={needsSpace} close={data.closeViewer}
+    {watching && <CanvasVideoPlayer key={src} site={site} src={src} originalUrl={originalUrl} close={data.closeViewer}
+      aspect={aspect ? aspect.width / aspect.height : 16 / 9} title={title ?? originalUrl}
+      display={data.display} changeDisplay={data.changeDisplay} miniPosition={data.miniPosition}
       anchor={{ x: positionAbsoluteX, y: positionAbsoluteY, width: width ?? data.value.item.pose.width,
         height: height ?? data.value.item.pose.height }} />}
     {(fallback || originalPage) && <OriginalPageAction className="canvas-short-original nodrag nopan" url={originalUrl} closeViewer={data.viewingId ? data.closeViewer : undefined} />}

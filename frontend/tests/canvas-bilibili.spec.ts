@@ -32,7 +32,7 @@ test.describe('哔哩哔哩官方站点实测', () => {
     await expect(viewer).toBeVisible();
     const enlarge = viewer.getByRole('button', { name: '放大观看' });
     if (await enlarge.isVisible()) await enlarge.click();
-    const frame = viewer.frameLocator('iframe');
+    const frame = page.frameLocator('iframe[title="哔哩哔哩 视频播放器"]');
     const video = frame.locator('video').first();
     const samples: { time: number; duration: number; paused: boolean; width: number; height: number; frames: number }[] = [];
     async function sample() {
@@ -57,8 +57,17 @@ test.describe('哔哩哔哩官方站点实测', () => {
       expect(Math.min(last.width, last.height)).toBeGreaterThan(0);
       expect(playedCids).toContain(cid);
       await viewer.screenshot({ path: info.outputPath('playing.png') });
-      if (entry === '视频直链') await openOriginalPage(page, viewer.getByRole('button', { name: '打开原页' }), url, info, { keyboard: true, expectedTitle: '初识Python' });
-      else await viewer.getByRole('button', { name: '关闭观看' }).click();
+      if (entry === '视频直链') {
+        for (const action of ['小窗观看', '全屏观看', '返回小窗']) {
+          await page.getByRole('button', { name: action, exact: true }).press('Enter');
+          const next = await sample();
+          expect(next).toMatchObject({ paused: false, duration: first.duration });
+          expect(next.time).toBeGreaterThanOrEqual(last.time);
+        }
+        await expect.poll(async () => (await sample()).time).toBeGreaterThan(last.time + 1);
+        await openOriginalPage(page, page.getByRole('region', { name: '小窗观看 哔哩哔哩' }).getByRole('button', { name: '打开原页' }),
+          url, info, { keyboard: true, expectedTitle: '初识Python' });
+      } else await viewer.getByRole('button', { name: '关闭观看' }).click();
       await expect(cover).toBeFocused();
       await expect(viewer).toHaveCount(0);
     } finally {
