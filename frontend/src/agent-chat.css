@@ -175,9 +175,8 @@
 .agent-chat-insert-notice {
   position: fixed;
   z-index: 35;
-  left: 50%;
-  bottom: max(20px, env(safe-area-inset-bottom));
-  transform: translateX(-50%);
+  inset-inline-start: var(--workspace-gutter);
+  top: calc(var(--workspace-topbar-height) + 12px);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -190,6 +189,11 @@
   border: 1px solid #d4d9e3;
   border-radius: 8px;
   box-shadow: 0 3px 12px #26375226;
+  pointer-events: none;
+}
+.agent-chat-insert-notice button { pointer-events: auto; }
+@media (max-width: 560px) {
+  .agent-chat-insert-notice { top: calc(var(--workspace-topbar-height) + 64px); }
 }
 
 .agent-chat-card-menu {

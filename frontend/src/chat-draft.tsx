@@ -40,57 +40,63 @@ export function insertDraft(draft: ChatDraft, part: DraftPart, preserveSelection
   });
 }
 
-function readEditor(root: Node, cards: readonly CardChip[]): DraftPart[] {
-  const parts: DraftPart[] = [];
-  function append(value: DraftPart) {
-    const previous = parts.at(-1);
-    if (typeof value === "string" && typeof previous === "string") parts[parts.length - 1] = previous + value;
-    else if (value !== "") parts.push(value);
-  }
+type EditorPoint = [node: Node, offset: number];
+type EditorUnit = { part: DraftPart; before: EditorPoint; after: EditorPoint };
+
+function editorUnits(root: Node, cards: readonly CardChip[]) {
+  const units: EditorUnit[] = [];
   function visit(parent: Node) {
-    for (const node of parent.childNodes) {
-      if (node instanceof Text) append(node.data);
-      else if (node instanceof HTMLElement) {
-        const index = node.dataset.chatCard;
-        const card = index === undefined ? undefined : cards[Number(index)];
-        if (card) append(card);
+    for (const [index, node] of Array.from(parent.childNodes).entries()) {
+      if (node instanceof Text) {
+        if (node.length) units.push({ part: node.data, before: [node, 0], after: [node, node.length] });
+      } else if (node instanceof HTMLElement) {
+        const before: EditorPoint = [parent, index];
+        const after: EditorPoint = [parent, index + 1];
+        const cardKey = node.dataset.chatCard;
+        const card = cardKey === undefined ? undefined : cards[Number(cardKey)];
+        if (card) units.push({ part: card, before, after });
         else if (node.tagName === "BR") {
-          if (node.nextSibling) append("\n");
+          if (node.nextSibling) units.push({ part: "\n", before, after });
         } else {
-          // Native line breaks can introduce block children on mobile.
-          if (node.matches("div,p") && node.previousSibling) append("\n");
+          // Native multiline text (including IME) can produce block children.
+          const previous = node.previousSibling;
+          if (node.matches("div,p") && previous && !(previous instanceof HTMLBRElement))
+            units.push({ part: "\n", before, after: [node, 0] });
           visit(node);
         }
       }
     }
   }
   visit(root);
-  return parts;
+  return units;
 }
 
-function selectionIn(root: HTMLElement, cards: readonly CardChip[]): DraftSelection | undefined {
+function selectionIn(root: HTMLElement, units: EditorUnit[]): DraftSelection | undefined {
   const selection = window.getSelection();
   if (!selection?.anchorNode || !selection.focusNode ||
     !root.contains(selection.anchorNode) || !root.contains(selection.focusNode)) return;
   function offset(node: Node, index: number) {
     const range = document.createRange();
-    range.setStart(root, 0);
-    range.setEnd(node, index);
-    return readEditor(range.cloneContents(), cards).reduce((sum, part) => sum + length(part), 0);
+    range.setStart(node, index);
+    range.collapse(true);
+    let position = 0;
+    for (const { part, before, after } of units) {
+      if (node instanceof Text && node === before[0]) return position + index;
+      if (range.comparePoint(...after) > 0) break;
+      position += length(part);
+    }
+    return position;
   }
   return { anchor: offset(selection.anchorNode, selection.anchorOffset), focus: offset(selection.focusNode, selection.focusOffset) };
 }
 
-function restoreSelection(root: HTMLElement, selection: DraftSelection) {
-  function point(position: number): [Node, number] {
-    for (const [index, node] of Array.from(root.childNodes).entries()) {
-      if (node instanceof Text) {
-        if (position <= node.length) return [node, position];
-        position -= node.length;
-      } else if (node instanceof HTMLElement && node.dataset.chatCard !== undefined) {
-        if (!position) return [root, index];
-        position--;
-      }
+function restoreSelection(root: HTMLElement, units: EditorUnit[], selection: DraftSelection) {
+  function point(position: number): EditorPoint {
+    for (const { part, before, after } of units) {
+      if (position === 0) return before;
+      const size = length(part);
+      if (position <= size) return before[0] instanceof Text ? [before[0], position] : after;
+      position -= size;
     }
     return [root, root.childNodes.length];
   }
@@ -119,16 +125,26 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
     if (!root || rendered.current === draft.parts) return;
     rendered.current = draft.parts;
     cards.current = [];
-    root.replaceChildren(...draft.parts.map(part => {
-      if (typeof part === "string") return document.createTextNode(part);
-      const chip = document.createElement("span");
-      chip.dataset.chatCard = String(cards.current.push(part) - 1);
-      chip.className = "agent-chat-inline-card";
-      chip.contentEditable = "false";
-      chip.textContent = part.title || "未命名卡片";
-      return chip;
-    }));
-    if (document.activeElement === root) restoreSelection(root, draft.selection);
+    const children: Node[] = [];
+    for (const part of draft.parts) {
+      if (typeof part === "string") {
+        for (const [index, line] of part.split("\n").entries()) {
+          if (index > 0) children.push(document.createElement("br"));
+          if (line) children.push(document.createTextNode(line));
+        }
+      } else {
+        const chip = document.createElement("span");
+        chip.dataset.chatCard = String(cards.current.push(part) - 1);
+        chip.className = "agent-chat-inline-card";
+        chip.contentEditable = "false";
+        chip.textContent = part.title || "未命名卡片";
+        children.push(chip);
+      }
+    }
+    // The last break is a DOM placeholder. It keeps the caret on the empty final line.
+    if (children.at(-1) instanceof HTMLBRElement) children.push(document.createElement("br"));
+    root.replaceChildren(...children);
+    if (document.activeElement === root) restoreSelection(root, editorUnits(root, cards.current), draft.selection);
   }, [draft, editor]);
 
   useEffect(() => {
@@ -136,7 +152,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
     if (!root) return;
     function rememberSelection() {
       if (document.activeElement !== root) return;
-      const selection = selectionIn(root!, cards.current);
+      const selection = selectionIn(root!, editorUnits(root!, cards.current));
       if (selection) latest.current.remember(selection);
     }
     function handleBeforeInput(event: InputEvent) {
@@ -148,7 +164,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
         event.preventDefault();
         changeText("\n");
       } else if (!beforeComposition.current) {
-        beforeInput.current = selectionIn(root!, cards.current);
+        beforeInput.current = selectionIn(root!, editorUnits(root!, cards.current));
       }
     }
     document.addEventListener("selectionchange", rememberSelection);
@@ -162,7 +178,8 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
   function changeText(value: string) {
     const { getDraft, change } = latest.current;
     const draft = getDraft();
-    const selection = selectionIn(editor.current!, cards.current) ?? draft.selection;
+    const root = editor.current!;
+    const selection = selectionIn(root, editorUnits(root, cards.current)) ?? draft.selection;
     change(insertDraft({ ...draft, selection }, value));
   }
 
@@ -180,8 +197,14 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
 
   function commitInput(root: HTMLDivElement) {
     const draft = getDraft();
-    const parts = readEditor(root, cards.current);
-    const selection = selectionIn(root, cards.current) ?? draft.selection;
+    const units = editorUnits(root, cards.current);
+    const parts: DraftPart[] = [];
+    for (const { part } of units) {
+      const previous = parts.at(-1);
+      if (typeof part === "string" && typeof previous === "string") parts[parts.length - 1] = previous + part;
+      else parts.push(part);
+    }
+    const selection = selectionIn(root, units) ?? draft.selection;
     const previous = beforeComposition.current ?? beforeInput.current ?? draft.selection;
     beforeComposition.current = beforeInput.current = undefined;
     if (parts.length === draft.parts.length && parts.every((part, index) => part === draft.parts[index])) {
@@ -196,13 +219,18 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
     aria-labelledby="agent-chat-message-label" aria-multiline="true" aria-readonly={readOnly} aria-placeholder={placeholder}
     data-placeholder={placeholder} data-empty={draft.parts.length === 0 || undefined}
     contentEditable={!readOnly} spellCheck={false}
-    onFocus={event => restoreSelection(event.currentTarget, getDraft().selection)}
+    onFocus={event => {
+      const root = event.currentTarget;
+      restoreSelection(root, editorUnits(root, cards.current), getDraft().selection);
+    }}
     onBlur={event => {
-      const selection = selectionIn(event.currentTarget, cards.current);
+      const root = event.currentTarget;
+      const selection = selectionIn(root, editorUnits(root, cards.current));
       if (selection) remember(selection);
     }}
     onCompositionStart={event => {
-      beforeComposition.current = selectionIn(event.currentTarget, cards.current);
+      const root = event.currentTarget;
+      beforeComposition.current = selectionIn(root, editorUnits(root, cards.current));
     }}
     onCompositionEnd={event => commitInput(event.currentTarget)}
     onInput={event => {

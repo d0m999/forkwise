@@ -275,3 +275,93 @@ test('单段授权可使用独立文字问题，句中带卡时不提供该入�
   await draft.press('ControlOrMeta+z');
   await expect(choose).toBeEnabled();
 });
+
+for (const breaks of ['', '\n', '\n\n']) {
+  test(`聊天编辑器换行后维持字和光标的顺序（${breaks.length}）`, async ({ page, workspace }) => {
+    await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+      route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: ['gpt-6-luna'] } }));
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+    await panel.getByRole('button', { name: '新建对话' }).click();
+    const draft = panel.getByRole('textbox', { name: '消息' });
+    await draft.focus();
+    if (breaks) {
+      await page.keyboard.insertText('A' + breaks + 'BCD');
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.press('Tab');
+      await expect(draft).not.toBeFocused();
+      await page.keyboard.press('Shift+Tab');
+      await expect(draft).toBeFocused();
+    } else {
+      await page.keyboard.insertText('ABC');
+      await page.keyboard.press('Enter');
+    }
+    await page.keyboard.insertText('x');
+    const sent = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/turns') && request.method() === 'POST');
+    await panel.getByRole('button', { name: '发送', exact: true }).click();
+    expect((await sent).postDataJSON()).toMatchObject({ text: breaks ? 'A' + breaks + 'BxCD' : 'ABC\nx' });
+  });
+}
+
+for (const viewport of [{ width: 1360, height: 900 }, { width: 700, height: 360 }, { width: 390, height: 500 }]) {
+  test(`收起面板时插卡提示保持画布创作工具可点击（${viewport.width}px）`, async ({ page, workspace }) => {
+    await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+      route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: ['gpt-6-luna'] } }));
+    await place(page, '画布提示用卡', 160, 155);
+    const card = page.getByRole('button', { name: '画布提示用卡', exact: true });
+    await card.click();
+    await page.setViewportSize(viewport);
+    await page.getByRole('button', { name: '加入本次提问', exact: true }).click();
+    const go = page.getByRole('button', { name: '去输入区' });
+    await expect(go).toBeVisible();
+    await expect(card).toBeFocused();
+    const dock = page.getByRole('group', { name: '创作工具' });
+    for (const name of ['分区', '卡片', '连线']) {
+      const tool = dock.getByRole('button', { name, exact: true });
+      expect(await tool.evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      }), name).toBe(true);
+    }
+    await go.click();
+    await expect(page.getByRole('textbox', { name: '消息' })).toBeFocused();
+  });
+}
+
+test('卡片两侧可保留换行，组合输入和撤销重做都沿用原光标', async ({ page, workspace }) => {
+  await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+    route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: ['gpt-6-luna'] } }));
+  await place(page, '换行之间的卡', 170, 165);
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+  await panel.getByRole('button', { name: '新建对话' }).click();
+  const draft = panel.getByRole('textbox', { name: '消息' });
+  await draft.focus();
+  await page.keyboard.insertText('AB\nCD');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await page.getByRole('button', { name: '换行之间的卡', exact: true }).click();
+  await page.getByRole('button', { name: '加入本次提问', exact: true }).click();
+  await page.getByRole('button', { name: '去输入区' }).click();
+  await expect(draft).toBeFocused();
+  await page.keyboard.press('Shift+Enter');
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send('Input.imeSetComposition', { text: '中文', selectionStart: 2, selectionEnd: 2 });
+    await page.keyboard.insertText('中文');
+  } finally {
+    await cdp.detach();
+  }
+  await expect(draft).toContainText('中文CD');
+  await draft.press('ControlOrMeta+z');
+  await expect(draft).not.toContainText('中文');
+  await draft.press('ControlOrMeta+Shift+z');
+  await expect(draft).toContainText('中文CD');
+  const sent = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/turns') && request.method() === 'POST');
+  await panel.getByRole('button', { name: '发送', exact: true }).click();
+  const { project, cards } = await workspace.state();
+  expect((await sent).postDataJSON()).toMatchObject({
+    questionParts: ['AB\n', { kind: 'card', projectId: project.id, cardId: cards[0]!.id }, '\n中文CD'],
+  });
+});
