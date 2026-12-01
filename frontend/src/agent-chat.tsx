@@ -11,6 +11,7 @@ import { ChatCardLinks, ChatQuestion, type OpenChatCard } from "./chat-card-link
 import type { CardChip, CardSource, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ChatDraftEditor, editDraft, emptyDraft, insertDraft, type ChatDraft, type DraftPart } from "./chat-draft";
+import type { ChatMentionCandidate } from "./chat-mention-picker";
 import "./agent-chat.css";
 
 const luna = "gpt-6-luna";
@@ -238,7 +239,7 @@ function CardQuestionMenu({ menu, close, add, blocked, explanation, conversation
     </div>, document.body);
 }
 
-type CanvasContext = { cardMenu: ChatCardMenu | undefined; closeCardMenu(): void; readCard(origin: ChatCardOrigin): CardChip | undefined; projects:ChatProject[]; selectProject:(id:string)=>Promise<boolean|undefined>; sourceJump?:{origin:ChatCandidateOrigin;key:string} | undefined; finishJump():void; candidatePoint():{x:number;y:number}; refreshCandidate(projectId:string):Promise<unknown>; openImage(source:ImageSource):Promise<void>; captureImages(targets:CanvasChip[]):ImageLayout | undefined; raisedCards:string[]; images:string[]; object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; orderedCards: string[]; reveal(): void; openCard: OpenChatCard };
+type CanvasContext = { cardMenu: ChatCardMenu | undefined; closeCardMenu(): void; readCard(origin: ChatCardOrigin): CardChip | undefined; readMentionCards(projectId: string): ChatMentionCandidate[]; projects:ChatProject[]; selectProject:(id:string)=>Promise<boolean|undefined>; sourceJump?:{origin:ChatCandidateOrigin;key:string} | undefined; finishJump():void; candidatePoint():{x:number;y:number}; refreshCandidate(projectId:string):Promise<unknown>; openImage(source:ImageSource):Promise<void>; captureImages(targets:CanvasChip[]):ImageLayout | undefined; raisedCards:string[]; images:string[]; object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; orderedCards: string[]; reveal(): void; openCard: OpenChatCard };
 export function AgentChat({ open, project, layoutControl, canvasContext }: { canvasContext: CanvasContext; open: boolean; project: ChatProject | undefined; layoutControl: React.ReactNode }) {
   const [noProjectFor, setNoProjectFor] = useState<string>();
   const [openedEntry, setOpenedEntry] = useState<Conversation>();
@@ -883,6 +884,14 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
             <span id="agent-chat-message-label" className="agent-chat-message-label">消息</span>
             <ChatDraftEditor key={current.id} editor={editor} draft={draft} getDraft={() => drafts.get(current.id) ?? emptyDraft}
               placeholder={qualifiedOpenAIAvailable ? "输入问题" : "输入合成测试问题"} readOnly={pending || current.busy || !!offer}
+              mentionSource={projectId && current.projectId === projectId && targetProject?.id === projectId ? {
+                readOptions: () => canvasContext.readMentionCards(projectId),
+                pinnedCardIds: (pinnedCards ?? []).filter(card => !card.deleted).map(card => card.cardId),
+                readCard: cardId => {
+                  if (mounted.current && selection.current === current.id) return canvasContext.readCard({ project: targetProject, cardId });
+                },
+              } : undefined}
+              onOpenCard={canvasContext.openCard}
               change={next => writeDraft(current.id, next)}
               remember={position => {
                 const previous = drafts.get(current.id) ?? emptyDraft;

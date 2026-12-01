@@ -1,5 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { CardChip } from "../../backend/src/agent-chat/card-context";
+import type { OpenChatCard } from "./chat-card-links";
+import { ChatMentionPicker, type ChatMentionCandidate } from "./chat-mention-picker";
 
 export type DraftPart = string | CardChip;
 type DraftSelection = { anchor: number; focus: number };
@@ -29,8 +31,8 @@ export function editDraft(draft: ChatDraft, edit: DraftEdit): ChatDraft {
   return { ...edit, undo: [...draft.undo, { parts, selection }].slice(-historyLimit), redo: [] };
 }
 
-export function insertDraft(draft: ChatDraft, parts: DraftPart[], preserveSelection = false) {
-  const { anchor, focus } = draft.selection;
+export function insertDraft(draft: ChatDraft, parts: DraftPart[], preserveSelection = false, range = draft.selection) {
+  const { anchor, focus } = range;
   const start = Math.min(anchor, focus);
   const end = preserveSelection ? start : Math.max(anchor, focus);
   const after = parts.reduce((offset, part) => offset + length(part), start);
@@ -38,6 +40,36 @@ export function insertDraft(draft: ChatDraft, parts: DraftPart[], preserveSelect
     parts: [...slice(draft.parts, 0, start), ...parts, ...slice(draft.parts, end, Infinity)],
     selection: { anchor: after, focus: after },
   });
+}
+
+type Mention = {
+  mode: "typed" | "button";
+  parts: DraftPart[];
+  selection: DraftSelection;
+  query: string;
+};
+
+type MentionSource = {
+  readOptions: () => ChatMentionCandidate[];
+  pinnedCardIds: string[];
+  readCard: (cardId: string) => CardChip | undefined;
+};
+
+function typedMention(parts: DraftPart[], selection: DraftSelection): Mention | undefined {
+  const { anchor, focus } = selection;
+  if (anchor !== focus) return;
+  let tail = "";
+  for (const part of slice(parts, 0, focus)) {
+    if (typeof part !== "string") tail = "";
+    else {
+      const line = part.lastIndexOf("\n");
+      tail = line < 0 ? tail + part : part.slice(line + 1);
+    }
+  }
+  const match = /@([^@\s]*)$/u.exec(tail);
+  if (match && !/[\w.]/u.test(tail.charAt(match.index - 1))) {
+    return { mode: "typed", parts, selection: { anchor: focus - match[0].length, focus }, query: match[1]! };
+  }
 }
 
 type EditorPoint = [node: Node, offset: number];
@@ -176,7 +208,7 @@ function cardDeletion(inputType: string, parts: DraftPart[], selection: DraftSel
   if (lineBreakBeforeCard || deleting.some(part => typeof part !== "string")) return { start, end };
 }
 
-export function ChatDraftEditor({ editor, draft, getDraft, change, remember, readOnly, placeholder, onSend }: {
+export function ChatDraftEditor({ editor, draft, getDraft, change, remember, readOnly, placeholder, onSend, mentionSource, onOpenCard }: {
   editor: RefObject<HTMLDivElement | null>;
   draft: ChatDraft;
   getDraft: () => ChatDraft;
@@ -185,13 +217,36 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
   readOnly: boolean;
   placeholder: string;
   onSend: () => void;
+  mentionSource: MentionSource | undefined;
+  onOpenCard: OpenChatCard;
 }) {
+  const composer = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const rendered = useRef<DraftPart[] | undefined>(undefined);
   const cards = useRef<CardChip[]>([]);
   const beforeInput = useRef<DraftSelection | undefined>(undefined);
   const beforeComposition = useRef<DraftSelection | undefined>(undefined);
+  const composing = useRef(false);
+  const lastCompositionEnd = useRef(-Infinity);
   const latest = useRef({ getDraft, change, remember, readOnly });
   latest.current = { getDraft, change, remember, readOnly };
+  const listId = useId();
+  const [mention, setMention] = useState<Mention>();
+  const [activeCardId, setActiveCardId] = useState<string>();
+  const [cardError, setCardError] = useState("");
+  const activeMention = !readOnly && mentionSource && mention?.parts === draft.parts ? mention : undefined;
+  const typed = activeMention?.mode === "typed";
+  const query = activeMention?.query.trim().toLocaleLowerCase() ?? "";
+  const preferred = new Set(mentionSource?.pinnedCardIds);
+  for (const part of draft.parts) if (typeof part !== "string") preferred.add(part.cardId);
+  const options = activeMention && mentionSource ? mentionSource.readOptions()
+    .filter(option => [option.title, option.summary].some(value => value.toLocaleLowerCase().includes(query)))
+    .sort((a, b) => Number(preferred.has(b.cardId)) - Number(preferred.has(a.cardId))) : [];
+  const active = options.length ? Math.max(0, options.findIndex(option => option.cardId === activeCardId)) : -1;
+
+  useLayoutEffect(() => {
+    if (mention && (readOnly || mention.parts !== draft.parts)) setMention(undefined);
+  }, [draft.parts, mention, readOnly]);
 
   useLayoutEffect(() => {
     const root = editor.current;
@@ -210,7 +265,11 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
         chip.dataset.chatCard = String(cards.current.push(part) - 1);
         chip.className = "agent-chat-inline-card";
         chip.contentEditable = "false";
-        chip.textContent = part.title || "未命名卡片";
+        chip.setAttribute("role", "button");
+        chip.tabIndex = 0;
+        const title = part.title || "未命名卡片";
+        chip.setAttribute("aria-label", `打开${title}正文`);
+        chip.textContent = title;
         children.push(chip);
       }
     }
@@ -226,7 +285,10 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
     function rememberSelection() {
       if (document.activeElement !== root) return;
       const selection = selectionIn(root!, editorUnits(root!, cards.current));
-      if (selection) latest.current.remember(selection);
+      if (!selection) return;
+      latest.current.remember(selection);
+      if (!composing.current) setMention(current => current?.mode === "typed" &&
+        (selection.anchor !== current.selection.focus || selection.focus !== current.selection.focus) ? undefined : current);
     }
     function handleBeforeInput(event: InputEvent) {
       if (latest.current.readOnly || event.isComposing) return;
@@ -283,7 +345,72 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
       : { ...previous, undo: undo.slice(0, -1), redo: [...redo, current] });
   }
 
-  function commitInput(root: HTMLDivElement) {
+  function focusDraft(position: DraftSelection) {
+    const root = editor.current;
+    if (!root) return;
+    root.focus({ preventScroll: true });
+    restoreSelection(root, editorUnits(root, cards.current), position);
+  }
+
+  function pick(cardId: string) {
+    if (!activeMention || !mentionSource) return;
+    setMention(undefined);
+    const previous = getDraft();
+    if (previous.parts !== activeMention.parts || composing.current) return;
+    const root = editor.current;
+    const position = typed && root ? selectionIn(root, editorUnits(root, cards.current)) : activeMention.selection;
+    if (!position || (typed && (position.anchor !== activeMention.selection.focus || position.focus !== activeMention.selection.focus))) return;
+    const card = mentionSource.readCard(cardId);
+    focusDraft(position);
+    if (!card) {
+      setCardError("卡片已删除或不在当前项目。");
+      return;
+    }
+    setCardError("");
+    change(insertDraft({ ...previous, selection: position }, [card], false, activeMention.selection));
+  }
+
+  function mentionKeys(event: KeyboardEvent<HTMLElement>) {
+    if (!activeMention || event.ctrlKey || event.metaKey || event.altKey) return false;
+    if (!typed && event.key === "Tab") {
+      setMention(undefined);
+      trigger.current?.focus();
+      return false;
+    }
+    if (event.shiftKey) return false;
+    if (event.key === "Escape") {
+      setMention(undefined);
+      if (!typed) focusDraft(activeMention.selection);
+    } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && options.length) {
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      setActiveCardId(options[(active + step + options.length) % options.length]?.cardId);
+    } else if (event.key === "Enter" && (options.length || !typed)) {
+      if (active >= 0) pick(options[active]!.cardId);
+    } else return false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+
+  function confirmsComposition(event: KeyboardEvent<HTMLElement>) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || composing.current) return true;
+    // Some input methods dispatch their confirming Enter after compositionend.
+    const recent = performance.now() - lastCompositionEnd.current < 40;
+    lastCompositionEnd.current = -Infinity;
+    if (!recent || event.key !== "Enter" || event.metaKey || event.ctrlKey) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+
+  function openChip(chip: HTMLElement) {
+    setMention(undefined);
+    setCardError("");
+    const card = cards.current[Number(chip.dataset.chatCard)];
+    if (card) void onOpenCard(card.reference, "body").catch((error: Error) => setCardError(error.message));
+  }
+
+  function commitInput(root: HTMLDivElement, input: string | null) {
     const draft = getDraft();
     const units = editorUnits(root, cards.current);
     const parts: DraftPart[] = [];
@@ -301,28 +428,45 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
     }
     rendered.current = parts;
     change(editDraft({ ...draft, selection: previous }, { parts, selection }));
+    if (mentionSource) {
+      const next = typedMention(parts, selection);
+      setMention(current => next && (input?.includes("@") || (current?.mode === "typed" && current.parts === draft.parts &&
+        current.selection.anchor === next.selection.anchor)) ? next : undefined);
+      setActiveCardId(undefined);
+    }
   }
 
-  return <div ref={editor} id="agent-chat-message" className="agent-chat-draft" role="textbox" tabIndex={0}
+  return <div className="agent-chat-draft-composer" ref={composer}>
+    <div ref={editor} id="agent-chat-message" className="agent-chat-draft" role="textbox" tabIndex={0}
     aria-labelledby="agent-chat-message-label" aria-multiline="true" aria-readonly={readOnly} aria-placeholder={placeholder}
+    aria-autocomplete={mentionSource ? "list" : undefined} aria-controls={typed ? listId : undefined}
+    aria-activedescendant={typed && active >= 0 ? listId + "-" + active : undefined}
     data-placeholder={placeholder} data-empty={draft.parts.length === 0 || undefined}
     contentEditable={!readOnly} spellCheck={false}
     onFocus={event => {
       const root = event.currentTarget;
-      restoreSelection(root, editorUnits(root, cards.current), getDraft().selection);
+      if (event.target === root) restoreSelection(root, editorUnits(root, cards.current), getDraft().selection);
     }}
     onBlur={event => {
       const root = event.currentTarget;
+      if (event.target !== root) return;
       const selection = selectionIn(root, editorUnits(root, cards.current));
       if (selection) remember(selection);
+      setMention(current => current?.mode === "typed" ? undefined : current);
     }}
     onCompositionStart={event => {
       const root = event.currentTarget;
+      composing.current = true;
       beforeComposition.current = selectionIn(root, editorUnits(root, cards.current));
     }}
-    onCompositionEnd={event => commitInput(event.currentTarget)}
+    onCompositionEnd={event => {
+      composing.current = false;
+      lastCompositionEnd.current = performance.now();
+      commitInput(event.currentTarget, event.data);
+    }}
     onInput={event => {
-      if (!(event.nativeEvent as InputEvent).isComposing) commitInput(event.currentTarget);
+      const input = event.nativeEvent as InputEvent;
+      if (!composing.current && !input.isComposing) commitInput(event.currentTarget, input.inputType === "insertText" ? input.data : null);
     }}
     onPaste={event => {
       if (readOnly) return;
@@ -334,8 +478,23 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
       // Pasted or dropped rich HTML cannot manufacture an inline reference.
       if (event.dataTransfer.types.includes("text/html")) event.preventDefault();
     }}
+    onMouseDown={event => {
+      if (event.button === 0 && event.target instanceof Node && isInlineCard(event.target)) event.preventDefault();
+    }}
+    onClick={event => {
+      if (event.target instanceof Node && isInlineCard(event.target)) openChip(event.target);
+    }}
     onKeyDown={event => {
-      if (readOnly || event.nativeEvent.isComposing || event.keyCode === 229 || !(event.metaKey || event.ctrlKey)) return;
+      if (confirmsComposition(event)) return;
+      const target = event.target;
+      if (target instanceof Node && isInlineCard(target)) {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          openChip(target);
+        }
+        return;
+      }
+      if (readOnly || mentionKeys(event) || !(event.metaKey || event.ctrlKey)) return;
       if (event.key === "Enter") {
         event.preventDefault();
         onSend();
@@ -343,5 +502,32 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
         event.preventDefault();
         travel(event.shiftKey || event.key.toLowerCase() === "y");
       }
-    }} />;
+    }} />
+    {mentionSource && <button type="button" ref={trigger} className="agent-chat-mention-trigger" aria-label="在提问中引用卡片"
+      aria-haspopup="listbox" aria-expanded={!!activeMention} aria-controls={activeMention ? listId : undefined}
+      disabled={readOnly} onMouseDown={event => event.preventDefault()} onClick={() => {
+        if (composing.current) return;
+        if (activeMention?.mode === "button") {
+          setMention(undefined);
+          focusDraft(activeMention.selection);
+          return;
+        }
+        const previous = getDraft();
+        const root = editor.current;
+        const selection = root && document.activeElement === root ? selectionIn(root, editorUnits(root, cards.current)) : undefined;
+        setActiveCardId(undefined);
+        setMention({ mode: "button", parts: previous.parts, selection: selection ?? previous.selection, query: "" });
+      }}>@</button>}
+    {activeMention && <ChatMentionPicker anchor={composer} listId={listId} options={options} active={active}
+      search={typed ? undefined : activeMention.query} onSearch={query => {
+        setMention({ ...activeMention, query });
+        setActiveCardId(undefined);
+      }}
+      onKeyDown={event => {
+        if (!confirmsComposition(event)) mentionKeys(event);
+      }}
+      onCompositionEnd={() => { lastCompositionEnd.current = performance.now(); }}
+      onPick={pick} onDismiss={() => setMention(undefined)} />}
+    {cardError && <p className="agent-chat-error" role="alert">{cardError}</p>}
+  </div>;
 }

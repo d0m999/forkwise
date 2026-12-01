@@ -4070,6 +4070,15 @@ function Workspace() {
           const card = current?.project.id === origin.project.id && current.cards.find(row => row.id === origin.cardId);
           if (card) return { cardId: card.id, title: card.title, reference: formatCardReference(origin.project.id, card.id) };
         },
+        readMentionCards: projectId => {
+          const current = authority.current;
+          if (current?.project.id !== projectId) return [];
+          return current.cards.map(card => {
+            const preview = bodyPreviewText(card.body).replace(/\s+/g, " ").trim();
+            const summary = preview.match(/^.{0,96}/u)![0];
+            return { cardId: card.id, title: card.title || "未命名卡片", summary: summary.length < preview.length ? summary + "…" : summary };
+          });
+        },
         pdfCard: selectedPdfCard?.attachments && {id:selectedPdfCard.id,version:selectedPdfCard.attachments.versionId},
         captureImages: targets => {
           if (!state || !targets.some(target=>target.kind === 'image' || target.kind === 'group')) return;
