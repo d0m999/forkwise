@@ -1015,7 +1015,7 @@ function Workspace() {
       if (event.isComposing || event.keyCode === 229 || composition.current)
         return;
       const target = event.target as HTMLElement;
-      if (!layout.mainVisible || backupDialog.current?.open || target.closest(
+      if (!layout.mainVisible || videoViewing?.display.full || backupDialog.current?.open || target.closest(
         ".agent-chat, [data-chat-layout-control], .link-popover, dialog.card-reference-dialog, dialog.project-search, dialog.shape-appearance-dialog, dialog.organize-dialog, dialog.attachment-copy-dialog",
       )) return;
       // 导入和改名是模态表单：打开期间画布动作历史一律不动。
@@ -1629,6 +1629,11 @@ function Workspace() {
         )
       )
         return;
+      if (videoViewing?.display.full) {
+        event.preventDefault();
+        setVideoViewing({ ...videoViewing, display: { ...videoViewing.display, full: false } });
+        return;
+      }
       setShapePreset(null);
       if (frameDrag.current || groupGeometry.hasGesture() || connectorEdit.hasGesture() || connectorCreate.hasGesture() || strokeDraw.hasGesture() || pose.dragging || texts.hasMove() || canvasMove.dragging || canvasMove.hasPointerGesture() || frameMove.hasGesture() || shapeMove.dragging || imageGeometry.dragging || videoResize.hasGesture() || marqueeSelection.hasGesture()) {
         event.preventDefault();
@@ -1637,7 +1642,7 @@ function Workspace() {
       }
       if (shapeText.session || connectorLabel.session || texts.nodes.some(node => node.data.editing)) return;
       const target = event.target as HTMLElement;
-      if (videoViewing?.display.base === 'inline' && !videoViewing.display.full && !editing && !showingPlacement && !panTool && !imageGeometry.cropping && !attachmentPick &&
+      if (videoViewing?.display.base === 'inline' && !editing && !showingPlacement && !panTool && !imageGeometry.cropping && !attachmentPick &&
           !target.closest('dialog, [role=dialog], [role=menu], [aria-expanded=true]')) {
         event.preventDefault();
         closeVideoViewer();

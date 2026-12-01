@@ -242,3 +242,74 @@ test('在小窗播放时显式打开只能原页观看的站点地址，原工�
   await expect(page.getByText('小窗观看中')).toHaveCount(0);
   expect((await workspace.state()).videos).toHaveLength(1);
 });
+
+test('从原地或小窗进入全屏时项目撤销和重做停止，退出后恢复', async ({ page, workspace }) => {
+  await controlledPlayer(page);
+  await add(page, yt);
+  await add(page, 'https://www.bilibili.com/video/av1234');
+  const bili = button(page, '哔哩哔哩视频链接');
+  await button(page, '撤销').click();
+  await expect(bili).toHaveCount(0);
+  const state = await workspace.state();
+  const history = async () => (await page.request.get(workspace.origin + '/api/mapping/projects/' + state.project.id + '/history')).json();
+  const before = await history();
+  await watch(page, 'YouTube');
+  for (const base of ['inline', 'mini']) {
+    if (base === 'mini') await button(page, '小窗观看').click();
+    await button(page, '全屏观看').click();
+    const back = button(page, base === 'mini' ? '返回小窗' : '返回画布');
+    await expect(back).toBeFocused();
+    for (const key of ['Meta+z', 'Control+y', 'Control+z', 'Meta+Shift+z']) {
+      await back.press(key);
+      await expect(back).toBeFocused();
+      expect(await history()).toEqual(before);
+    }
+    await back.click();
+  }
+  await button(page, '关闭观看').click();
+  const cover = button(page, 'YouTube视频链接');
+  await cover.press('Control+y');
+  await expect(bili).toBeVisible();
+  await cover.press('Meta+z');
+  await expect(bili).toHaveCount(0);
+  expect((await workspace.state()).videos).toHaveLength(1);
+});
+
+test('点击全屏画面外的空白后 Esc 返回进入前模式', async ({ page, workspace }) => {
+  await controlledPlayer(page);
+  await add(page, yt);
+  await watch(page, 'YouTube');
+  for (const base of ['inline', 'mini']) {
+    if (base === 'mini') await button(page, '小窗观看').click();
+    await button(page, '全屏观看').click();
+    const shell = page.locator(viewer);
+    await shell.locator('header').click({ position: { x: 450, y: 5 } });
+    await expect(shell).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(shell).toHaveAttribute('data-mode', base);
+    await expect(button(page, '全屏观看')).toBeFocused();
+  }
+  expect((await workspace.state()).videos).toHaveLength(1);
+});
+
+test('B 站默认 272×172 外框可直接播放，缩到站点下限后保留会话并恢复', async ({ page, workspace }) => {
+  const frames = await controlledPlayer(page);
+  await add(page, 'https://www.bilibili.com/video/av1234?t=2');
+  const cover = button(page, '哔哩哔哩视频链接');
+  await cover.press('Enter');
+  const shell = page.locator(viewer), frame = shell.locator('iframe');
+  const initial = await box(frame);
+  expect(initial.width).toBe(272);
+  expect(initial.height).toBe(110);
+  await expect(button(page, '放大观看')).toHaveCount(0);
+  await playSample(frames('哔哩哔哩'));
+  const media = frames('哔哩哔哩').locator('video'), handle = await media.elementHandle();
+  await button(page, '缩小').click();
+  await expect(frame).toBeHidden();
+  await expect.poll(async () => (await mediaState(page)).t).toBeGreaterThan(2.5);
+  await button(page, '放大').click();
+  await expect(frame).toBeVisible();
+  expect(await media.evaluate((el, old) => el === old, handle)).toBe(true);
+  expect((await mediaState(page)).paused).toBe(false);
+  expect((await workspace.state()).videos).toHaveLength(1);
+});

@@ -6,18 +6,18 @@ type Point = { x: number; y: number };
 export type CanvasAnchor = Point & Size;
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
-export const videoToolbarHeight = (width: number) => width < 320 ? 62 : 34;
+export const videoToolbarHeight = (width: number) => width < 320 ? 62 : VIDEO_TITLE_HEIGHT;
 
-export function inlineVideoLayout(pane: Size, anchor: CanvasAnchor, viewport: Viewport, aspect: number,
+export function inlineVideoLayout(pane: Size, anchor: CanvasAnchor, viewport: Viewport, aspect: number, minHeight: number,
   enlargedAt: number | null, showingError: boolean) {
   const sourceWidth = anchor.width * viewport.zoom, sourceHeight = anchor.height * viewport.zoom;
   const scale = enlargedAt === null ? 0 : viewport.zoom / enlargedAt;
   // Preserve the existing inline enlarge action, including a square player in narrow panes.
-  const enlargedWidth = Math.max(280, Math.ceil(200 * aspect));
+  const enlargedWidth = Math.max(280, Math.ceil(minHeight * aspect));
   let width = Math.min(pane.width, Math.max(sourceWidth, scale * enlargedWidth));
   let header = videoToolbarHeight(width);
-  let height = Math.min(pane.height, Math.max(sourceHeight, scale * (200 + header)));
-  const small = width < 200 || height - header < 200;
+  let height = Math.min(pane.height, Math.max(sourceHeight, scale * (minHeight + header)));
+  const small = width < 200 || height - header < minHeight;
   if (small || showingError) {
     width = Math.min(pane.width, Math.max(220, width));
     header = videoToolbarHeight(width);
@@ -27,7 +27,7 @@ export function inlineVideoLayout(pane: Size, anchor: CanvasAnchor, viewport: Vi
   const y = anchor.y * viewport.zoom + viewport.y + (sourceHeight - height) / 2;
   const visible = x < pane.width && y < pane.height && x + width > 0 && y + height > 0;
   return { width, height, header, small,
-    canEnlarge: pane.width >= 200 && pane.height >= 200 + videoToolbarHeight(Math.min(pane.width, Math.max(sourceWidth, enlargedWidth))),
+    canEnlarge: pane.width >= 200 && pane.height >= minHeight + videoToolbarHeight(Math.min(pane.width, Math.max(sourceWidth, enlargedWidth))),
     left: visible ? clamp(x, 0, pane.width - width) : x, top: visible ? clamp(y, 0, pane.height - height) : y };
 }
 

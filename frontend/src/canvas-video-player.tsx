@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type PointerEvent, type Ref, type Re
 import { createPortal } from 'react-dom';
 import { useStore, useViewport } from '@xyflow/react';
 import { youtubePlayerOrigin, youtubePlayerPath } from '../../backend/src/mapping/video-player-origin';
+import { VIDEO_TITLE_HEIGHT } from './video-resize';
 import { inlineVideoLayout, miniVideoLayout, videoToolbarHeight, type CanvasAnchor } from './canvas-video-layout';
 
 export function OriginalPageAction({ url, closeViewer, className, buttonRef }: {
@@ -41,6 +42,7 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
   const original = useRef<HTMLButtonElement>(null);
   let address = new URL(src);
   const youtube = site === 'YouTube';
+  const minHeight = youtube ? 200 : 100;
   const startParam = youtube ? 'start' : 't';
   const shareStart = Number(address.searchParams.get(startParam));
   if (resumeAt !== null) address.searchParams.set(startParam, String(resumeAt));
@@ -85,11 +87,11 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
   }, [pane, mode, paneWidth, paneHeight]);
 
   const size = { width: paneWidth, height: paneHeight };
-  const inline = inlineVideoLayout(size, anchor, viewport, aspect, enlargedAt, !!problem);
+  const inline = inlineVideoLayout(size, anchor, viewport, aspect, minHeight, enlargedAt, !!problem);
   const { left, top, width, height, header, small } = mode === 'mini'
-    ? miniVideoLayout(size, toolTop ?? paneHeight, aspect, youtube ? 200 : 100, position)
+    ? miniVideoLayout(size, toolTop ?? paneHeight, aspect, minHeight, position)
     : mode === 'full' ? { ...inline, header: videoToolbarHeight(window.innerWidth),
-        small: window.innerWidth < 200 || window.innerHeight - videoToolbarHeight(window.innerWidth) < (youtube ? 200 : 100) }
+        small: window.innerWidth < 200 || window.innerHeight - videoToolbarHeight(window.innerWidth) < minHeight }
     : inline;
   useLayoutEffect(() => {
     if (mode === 'mini' && toolTop !== null) {
@@ -153,14 +155,8 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
   const name = mode === 'mini' ? '小窗观看' : mode === 'full' ? '全屏观看' : '原地观看';
   const back = display.base === 'mini' ? '返回小窗' : '返回画布';
   return createPortal(<section ref={shell} className="canvas-video-viewer nodrag nopan nowheel" data-mode={mode} data-dragging={!!drag || undefined}
-    role={display.full ? 'dialog' : 'region'} aria-modal={display.full || undefined} aria-label={name + ' ' + site}
-    style={{ ...(display.full ? {} : { left, top, width, height }), gridTemplateRows: header + 'px minmax(0, 1fr)' + (mode === 'mini' ? ' 34px' : '') }}
-    onKeyDown={event => {
-      if (display.full && event.key === 'Escape' && !event.nativeEvent.isComposing) {
-        event.preventDefault(); event.stopPropagation();
-        changeDisplay({ ...display, full: false });
-      }
-    }}
+    role={display.full ? 'dialog' : 'region'} tabIndex={display.full ? -1 : undefined} aria-modal={display.full || undefined} aria-label={name + ' ' + site}
+    style={{ ...(display.full ? {} : { left, top, width, height }), gridTemplateRows: header + 'px minmax(0, 1fr)' + (mode === 'mini' ? ' ' + VIDEO_TITLE_HEIGHT + 'px' : '') }}
     onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
     <header>
       <div>

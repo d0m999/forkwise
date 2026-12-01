@@ -88,7 +88,8 @@ test.describe('可控 B 站逐跳响应', () => {
       const target = 'https://player.bilibili.com/player.html?bvid=BV1WYJ46PE4S&p=2&t=15&autoplay=0';
       await stubVideoPlayer(page, target);
       await finalNode.locator('.canvas-video-picture').dblclick();
-      await page.getByRole('button', { name: '放大观看' }).click();
+      const enlarge = page.getByRole('button', { name: '放大观看' });
+      if (await enlarge.isVisible()) await enlarge.click();
       await page.frameLocator('iframe[title="哔哩哔哩 视频播放器"]').getByRole('button', { name: '播放器控件' }).click();
       await page.getByRole('button', { name: '关闭观看' }).click();
       await expect(finalNode.getByRole('button', { name: '哔哩哔哩视频链接' })).toBeFocused();

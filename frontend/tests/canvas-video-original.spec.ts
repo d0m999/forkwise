@@ -25,7 +25,8 @@ for (const { site, url, embed: baseEmbed } of sites) {
     const response = page.waitForResponse(embed);
     const cover = page.getByRole('button', { name: site + '视频链接' });
     await cover.press('Enter');
-    await page.getByRole('button', { name: '放大观看' }).click();
+    const enlarge = page.getByRole('button', { name: '放大观看' });
+    if (await enlarge.isVisible()) await enlarge.click();
     const delivered = await response;
     if (blocked) expect(delivered.headers()['x-frame-options']).toBe('DENY');
     else {

@@ -222,7 +222,11 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
         <span className="canvas-video-url" title={originalUrl}>{title ?? originalUrl}</span>
       </span>
       <span className="canvas-video-picture nodrag">
-        {mini && !data.exporting && <span className="canvas-video-mini-badge">小窗观看中</span>}
+        {mini && !data.exporting && <span className="canvas-video-mini-badge">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2" /><rect x="11" y="11" width="8" height="6" rx="1" fill="currentColor" />
+          </svg>小窗观看中
+        </span>}
         {showPicture ? <>
           <img className="canvas-video-cover" src={picture} alt={title ? title + '的封面' : '视频封面'}
             onError={() => setBroken(picture)} title={stored ? '已保存封面' : '仅本次预览，离线和导出使用占位'} />

@@ -97,7 +97,7 @@ test.describe('两站共用一个播放器', () => {
     const frame = page.locator('.canvas-video-viewer iframe');
     await expect(frame.contentFrame().locator('#video')).toHaveAttribute('src', ytTarget);
     await bili.press('Enter');
-    await page.getByRole('button', { name: '放大观看' }).click();
+    await expect(page.getByRole('button', { name: '放大观看' })).toHaveCount(0);
     await expect(frame).toHaveCount(1);
     await expect(frame).toHaveAttribute('src', biliTarget);
     await frame.contentFrame().getByRole('button', { name: '播放器控件' }).click();
@@ -166,7 +166,8 @@ test('旧项目中播放器别名恢复分 P，身份冲突和节目保留原页
   const button = nodes.filter({ has: page.locator('[title=' + JSON.stringify(old.content.originalUrl) + ']') })
     .getByRole('button', { name: '哔哩哔哩视频链接' });
   await button.press('Enter');
-  await page.getByRole('button', { name: '放大观看' }).click();
+  const enlarge = page.getByRole('button', { name: '放大观看' });
+  if (await enlarge.isVisible()) await enlarge.click();
   await expect(page.locator('.canvas-video-viewer iframe')).toHaveAttribute('src', target);
   const otherUrl = before.find(v => v.content.originalUrl.endsWith('episodeId=232465'))!.content.originalUrl;
   await page.context().route(otherUrl, route => route.fulfill({ contentType: 'text/plain', body: '节目原页' }));

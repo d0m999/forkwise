@@ -267,8 +267,8 @@
 }
 
 .canvas-video-viewer[data-mode="mini"] {
-  border-radius: 8px;
-  box-shadow: 0 5px 20px #17272533, 0 0 0 1px var(--workspace-line);
+  border-radius: var(--search-radius-6);
+  box-shadow: var(--search-popover-shadow), 0 0 0 1px var(--workspace-line);
   overflow: hidden;
 }
 
@@ -288,12 +288,12 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 3px;
+  gap: var(--canvas-tool-gap);
 }
 
 .canvas-video-viewer header {
   position: relative;
-  padding: 2px 4px;
+  padding: 2px var(--search-space-xs);
 }
 
 .canvas-video-viewer header small[role="status"] {
@@ -307,8 +307,8 @@
 
 .canvas-video-viewer header button {
   flex-shrink: 0;
-  font-size: 12px;
-  padding: 3px 5px;
+  font-size: var(--search-font-12);
+  padding: var(--canvas-tool-gap) var(--search-space-xs);
   line-height: 1.4;
 }
 
@@ -320,7 +320,7 @@
 .canvas-video-screen {
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-  background: #151515;
+  background: var(--search-ink);
 }
 
 .canvas-video-screen > * { grid-area: 1 / 1; }
@@ -331,8 +331,8 @@
   display: grid;
   align-content: safe center;
   justify-items: center;
-  gap: 6px;
-  padding: 5px;
+  gap: var(--search-control-gap);
+  padding: var(--search-space-xs);
   background: var(--card-color-ffffff);
   text-align: center;
 }
@@ -352,22 +352,25 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: start;
-  padding-inline: 10px;
+  padding-inline: var(--search-input-inset);
   cursor: grab;
   touch-action: none;
   user-select: none;
 }
 
 .canvas-video-mini-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--search-space-xs);
   position: absolute;
-  left: 6px;
-  top: 6px;
+  left: var(--search-control-gap);
+  top: var(--search-control-gap);
   z-index: 1;
-  background: #203b31;
-  color: white;
-  padding: 4px 6px;
-  border-radius: 4px;
-  font-size: 12px;
+  background: var(--workspace-ink);
+  color: var(--search-surface);
+  padding: var(--search-space-xs) var(--search-control-gap);
+  border-radius: var(--search-radius-6);
+  font-size: var(--search-font-12);
 }
 
 .canvas-video-title {
