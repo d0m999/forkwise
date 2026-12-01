@@ -1,5 +1,5 @@
 import { expect, test } from "./writing-board-fixture";
-import { preserveClipboard } from "./clipboard-fixture";
+import { preserveClipboard, readCanvasCopySample } from "./clipboard-fixture";
 
 test("键盘与菜单完成复制副本、冻结粘贴、独立编辑和保存重开", async ({ page, workspace }, info) => {
   const projectId = (await workspace.state()).project.id;
@@ -44,18 +44,8 @@ test("键盘与菜单完成复制副本、冻结粘贴、独立编辑和保存�
     await expect(page.getByRole("button", { name: "市场观察", exact: true })).toHaveCount(1);
     await page.getByRole("button", { name: "市场观察", exact: true }).click();
     await page.keyboard.press("Meta+c");
-    await expect.poll(async () => page.evaluate(async () => {
-      const type = "web application/x-forkwise-canvas";
-      try {
-        const item = (await navigator.clipboard.read()).find(value => value.types.includes(type));
-        return item ? await (await item.getType(type)).text() : "";
-      } catch (error) {
-        if (error instanceof DOMException && error.name === "InvalidStateError" &&
-          (error.message === "Clipboard data has changed" ||
-            error.message === "Failed to execute 'getType' on 'ClipboardItem': Clipboard data has changed")) return "";
-        throw error;
-      }
-    })).toContain("\"title\":\"市场观察\"");
+    await expect.poll(async () => (await readCanvasCopySample(page)).raw)
+      .toContain("\"title\":\"市场观察\"");
     await page.getByRole("button", { name: "市场观察", exact: true }).dblclick();
     await page.getByLabel("卡片标题", { exact: true }).fill("需求下降");
     await page.getByLabel("卡片标题", { exact: true }).press("Enter");

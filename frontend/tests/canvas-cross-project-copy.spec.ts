@@ -7,6 +7,7 @@ import type { Page } from '@playwright/test';
 import { openMapping } from '../../backend/src/mapping/storage';
 import { expect, test, type Workspace } from './writing-board-fixture';
 import { type NativeCanvasClipboard, withNativeCanvasClipboard } from './container-copy-clipboard-fixture';
+import { readCanvasCopySample } from './clipboard-fixture';
 
 const YELLOW = '#f8dfc4';
 const BLUE = '#d9e7f1';
@@ -63,23 +64,18 @@ async function runCopyFlow(page: Page, workspace: Workspace, native?: NativeCanv
   mkdirSync(artifacts, { recursive: true });
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.getByRole('button', { name: '市场观察', exact: true }).click();
-  const readPageClipboard = () => page.evaluate(async () => {
-    const item = (await navigator.clipboard.read()).find(value => value.types.includes('web application/x-forkwise-canvas'));
-    return {
-      raw: item ? await (await item.getType('web application/x-forkwise-canvas')).text() : '',
-      text: await navigator.clipboard.readText(),
-    };
-  });
   const copy = () => page.keyboard.press('Meta+c');
-  let clipboard;
+  let clipboard = { raw: '', text: '' };
   if (native) {
     const raw = await native.write(await read(sourceId), 'source-card', 'copy', copy,
       [{ id: 'src-asset', name: '图.svg', mime: 'image/svg+xml', base64 }]);
     clipboard = { raw, text: '市场观察' };
   } else {
     await copy();
-    await expect.poll(async () => (await readPageClipboard()).raw).toContain('"library"');
-    clipboard = await readPageClipboard();
+    await expect.poll(async () => {
+      clipboard = await readCanvasCopySample(page, true);
+      return clipboard.raw;
+    }).toContain('"library"');
   }
   const payloadFile = native ? 'verified-native-clipboard.json' : 'browser-clipboard.json';
   const payloadPath = flowArtifact(payloadFile);

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { expect, place, test } from './writing-board-fixture';
 import type { ProjectState } from '../src/api';
+import { readCanvasCopySample } from './clipboard-fixture';
 
 test.use({ verificationTransport: true });
 
@@ -113,20 +114,9 @@ test('从卡片公开查证，审阅并下载原文，明确添加后可撤销�
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await resultCard.click();
   await page.keyboard.press('ControlOrMeta+c');
-  const readClipboard = () => page.evaluate(async () => {
-    try {
-      const item = (await navigator.clipboard.read()).find(value => value.types.includes('web application/x-forkwise-canvas'));
-      return item ? await (await item.getType('web application/x-forkwise-canvas')).text() : '';
-    } catch (error) {
-      // The async copy can replace the clipboard between read() and getType().
-      if (error instanceof DOMException && error.name === 'InvalidStateError' &&
-          error.message.includes('Clipboard data has changed')) return '';
-      throw error;
-    }
-  });
   let clipboard = '';
   await expect.poll(async () => {
-    const snapshot = await readClipboard();
+    const { raw: snapshot } = await readCanvasCopySample(page);
     if (!snapshot.includes(candidate.item.id)) return '';
     clipboard = snapshot;
     return snapshot;

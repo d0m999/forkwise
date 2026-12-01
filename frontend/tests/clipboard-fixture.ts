@@ -4,6 +4,28 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+// A copy-readback poll can take a new sample if Chrome invalidates the old item.
+export function readCanvasCopySample(page: Page, includePlainText = false) {
+  return page.evaluate(async includePlainText => {
+    const type = 'web application/x-forkwise-canvas';
+    try {
+      const item = (await navigator.clipboard.read()).find(value => value.types.includes(type));
+      if (!item) return { raw: '', text: '' };
+      return {
+        raw: await (await item.getType(type)).text(),
+        text: includePlainText ? await navigator.clipboard.readText() : '',
+      };
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'InvalidStateError' &&
+        (error.message === 'Clipboard data has changed' ||
+          error.message === "Failed to execute 'getType' on 'ClipboardItem': Clipboard data has changed")) {
+        return { raw: '', text: '' };
+      }
+      throw error;
+    }
+  }, includePlainText);
+}
+
 // This fixture uses the browser clipboard API. It never replaces that API.
 // Keep original exposed flavors in memory and restore only our last observed write.
 export async function preserveClipboard(

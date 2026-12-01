@@ -1,6 +1,7 @@
 import { expect, test } from './writing-board-fixture';
 import { createFrameCommand } from '../src/canvas-frame-commands';
 import { canvasClipboardGuard, expectedContainerClipboard } from './container-copy-clipboard-fixture';
+import { readCanvasCopySample } from './clipboard-fixture';
 
 test('真实画布剪贴板冻结整组三层Frame，源随后改写和删除仍paste原树，连续落点24px并undo/redo重开', async ({ page, workspace }, info) => {
   const projectId = (await workspace.state()).project.id;
@@ -26,10 +27,7 @@ test('真实画布剪贴板冻结整组三层Frame，源随后改写和删除仍
   const guard = await canvasClipboardGuard(page, info, projectId, expectedDocument, text, workspace.origin);
   try {
     await page.keyboard.press('Meta+c');
-    await expect.poll(async () => page.evaluate(async () => {
-      const item = (await navigator.clipboard.read()).find(v => v.types.includes('web application/x-forkwise-canvas'));
-      return item ? await (await item.getType('web application/x-forkwise-canvas')).text() : '';
-    })).toBe(raw);
+    await expect.poll(async () => (await readCanvasCopySample(page)).raw).toBe(raw);
     expect(await guard.copied()).toBe(raw);
     // Change the source after C, then remove all its containers and content via
     // public history. The saved clipboard remains the sole paste input.

@@ -1,5 +1,6 @@
 import { test, expect } from './writing-board-fixture';
 import { connectorSvgEnds, connectorWorldPoint } from './connector-ui-fixture';
+import { readCanvasCopySample } from './clipboard-fixture';
 
 test('Card与容器单端连线支持两向Shift共同选择并将副本重新绑定新Card', async ({ page, workspace }, info) => {
   const projectId = (await workspace.state()).project.id;
@@ -28,20 +29,11 @@ test('Card与容器单端连线支持两向Shift共同选择并将副本重新�
     Promise.all(item.types.map(async type => ({ type, bytes: Array.from(new Uint8Array(await (await item.getType(type)).arrayBuffer())) }))))));
   let owned = '';
   try {
-    const read = () => page.evaluate(async () => {
-      try {
-        const item = (await navigator.clipboard.read()).find(value => value.types.includes('web application/x-forkwise-canvas'));
-        return item ? await (await item.getType('web application/x-forkwise-canvas')).text() : '';
-      } catch (error) {
-        if (error instanceof DOMException && error.name === 'InvalidStateError') return '';
-        throw error;
-      }
-    });
     await cardButton.click();
     await page.getByRole('button', { name: '复制', exact: true }).click();
     await page.getByRole('menuitem', { name: '复制到剪贴板', exact: true }).click();
     await expect.poll(async () => {
-      const raw = await read(), value = JSON.parse(raw || '{}');
+      const { raw } = await readCanvasCopySample(page), value = JSON.parse(raw || '{}');
       if (value.objects?.length !== 1 || value.objects[0].itemId !== card.item.id || value.connectors?.length !== 0) return false;
       owned = raw; return true;
     }).toBe(true);
@@ -50,7 +42,7 @@ test('Card与容器单端连线支持两向Shift共同选择并将副本重新�
     await page.getByRole('button', { name: '复制', exact: true }).click();
     await page.getByRole('menuitem', { name: '复制到剪贴板', exact: true }).click();
     await expect.poll(async () => {
-      const raw = await read(), value = JSON.parse(raw || '{}');
+      const { raw } = await readCanvasCopySample(page), value = JSON.parse(raw || '{}');
       if (value.objects?.length !== 1 || value.objects[0].itemId !== card.item.id || value.connectors?.length !== 1) return false;
       owned = raw; return true;
     }).toBe(true);
@@ -282,13 +274,25 @@ for (const kind of ['group', 'frame'] as const) test(`${kind}单线真实浏览�
   try {
     await page.getByRole('button', { name: '普通连线', exact: true }).click();
     await page.keyboard.press('Meta+c');
-    const read = () => page.evaluate(async () => { const item = (await navigator.clipboard.read()).find(item => item.types.includes('web application/x-forkwise-canvas')); return item ? (await item.getType('web application/x-forkwise-canvas')).text() : ''; });
-    await expect.poll(read).toContain('forkwise-canvas-snapshot'); owned = await read();
-    const frozen = JSON.parse(owned), x = kind === 'group' ? 510 : 300;
-    expect(frozen.objects).toEqual([]);
-    expect(frozen.connectors[0].start).toEqual({ kind: 'free', point: { x, y: 210 } });
-    expect(frozen.connectors[0].end).toEqual({ kind: 'free', point: { x: 900, y: 210 } });
-    expect(owned).not.toContain(itemId);
+    const endpoints = {
+      start: { kind: 'free', point: { x: kind === 'group' ? 510 : 300, y: 210 } },
+      end: { kind: 'free', point: { x: 900, y: 210 } },
+    };
+    let copied = '';
+    await expect.poll(async () => {
+      copied = (await readCanvasCopySample(page)).raw;
+      if (!copied.includes('forkwise-canvas-snapshot')) return null;
+      const frozen = JSON.parse(copied);
+      return {
+        kind: frozen.kind,
+        objects: frozen.objects,
+        connectorCount: frozen.connectors?.length,
+        start: frozen.connectors?.[0]?.start,
+        end: frozen.connectors?.[0]?.end,
+      };
+    }).toEqual({ kind: 'forkwise-canvas-snapshot', objects: [], connectorCount: 1, ...endpoints });
+    expect(copied).not.toContain(itemId);
+    owned = copied;
     const current = await workspace.state();
     if (kind === 'group') await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'group.move', expected: { group: current.groups![0]!.versionId,
       containment: Object.fromEntries(current.containment!.map(value => [value.id, value.versionId])), poses: Object.fromEntries(current.shapes!.map(value => [value.item.id, value.item.versionId])) }, payload: { id: 'g', dx: 100, dy: 30 } });
@@ -300,8 +304,8 @@ for (const kind of ['group', 'frame'] as const) test(`${kind}单线真实浏览�
     await page.mouse.move(pane.x + 450, pane.y + 400); await page.locator('.canvas').press('Meta+v');
     await expect.poll(async () => (await workspace.state()).connectors!.length).toBe(2);
     expect(commands).toHaveLength(1);
-    expect(commands[0].payload.connectors[0].start).toEqual({ kind: 'free', point: { x, y: 210 } });
-    expect(commands[0].payload.connectors[0].end).toEqual({ kind: 'free', point: { x: 900, y: 210 } });
+    expect(commands[0].payload.connectors[0].start).toEqual(endpoints.start);
+    expect(commands[0].payload.connectors[0].end).toEqual(endpoints.end);
     const final = await workspace.state(), copy = final.connectors!.find(line => line.id !== 'source-line')!;
     expect(copy.start.kind).toBe('free'); expect(copy.end.kind).toBe('free');
     await workspace.restart(); await workspace.open(page); expect(await workspace.state()).toEqual(final);
