@@ -4,7 +4,7 @@ import type { Page } from '@playwright/test';
 import { connectorGesture, connectorSurfaceBox, seedConnectorCard } from './connector-ui-fixture';
 import { createTestProject, projectFixtureHome } from './project-fixture';
 import { makeTextPaste } from './video-paste-fixture';
-import { stubVideoPlayer } from './video-player-fixture';
+import { openOriginalPage, stubVideoPlayer } from './video-player-fixture';
 import { test, expect } from './writing-board-fixture';
 
 const short = 'https://b23.tv/';
@@ -114,6 +114,38 @@ test.describe('可控 B 站逐跳响应', () => {
     const tab = await opened;
     await expect(tab).toHaveURL(originalUrl);
     await tab.close();
+  });
+
+  test('短链成功打开原页后再次观看时不显示旧的许可提示', async ({ page, workspace: _workspace }, info) => {
+    const originalUrl = short + 'Unknown';
+    await add(page, originalUrl);
+    const fallback = page.locator('.react-flow__node-canvasVideo').filter({ hasText: originalUrl });
+    await expect(fallback.getByRole('link', { name: '打开原页' })).toHaveAttribute('href', originalUrl);
+    await page.context().route(originalUrl, route => route.fulfill({ contentType: 'text/plain', body: '原页' }));
+
+    await add(page, 'https://www.bilibili.com/video/av1234');
+    await stubVideoPlayer(page, 'https://player.bilibili.com/player.html?aid=1234&autoplay=0');
+    const cover = page.locator('.react-flow__node-canvasVideo').filter({ hasText: '/video/av1234' })
+      .getByRole('button', { name: '哔哩哔哩视频链接' });
+    const viewer = page.getByRole('region', { name: '原地观看 哔哩哔哩' });
+    await cover.press('Enter');
+    await expect(viewer.locator('iframe')).toBeVisible();
+
+    const original = fallback.getByRole('button', { name: '打开原页' });
+    const hint = fallback.getByRole('status').filter({ hasText: '请允许打开新标签页后重试' });
+    await page.evaluate(() => {
+      const open = window.open;
+      window.open = () => { window.open = open; return null; };
+    });
+    await original.press('Enter');
+    await expect(hint).toBeVisible();
+    await expect(viewer.locator('iframe')).toBeVisible();
+    await openOriginalPage(page, original, originalUrl, info, { keyboard: true });
+
+    await cover.press('Enter');
+    await expect(viewer.locator('iframe')).toBeVisible();
+    await expect(original).toBeVisible();
+    await expect(hint).toHaveCount(0);
   });
 
   test('站点响应超时后普通粘贴成为链接卡，显式添加保留原页', async ({ page, workspace }, info) => {

@@ -23,6 +23,7 @@ export function OriginalPageAction({ url, closeViewer, className, buttonRef }: {
     destination.href = url;
     destination.referrerPolicy = 'no-referrer';
     destination.click();
+    setPopupBlocked(false);
     closeViewer();
   }}>打开原页</button>{popupBlocked && <small role="status">请允许打开新标签页后重试。</small>}</>;
 }

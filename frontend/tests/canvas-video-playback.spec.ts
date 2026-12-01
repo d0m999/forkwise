@@ -143,7 +143,8 @@ for (const [code, providerMessage, explanation] of [
   await page.keyboard.press('Tab');
   await expect(button(page, '关闭观看')).toBeFocused();
   await page.keyboard.press('Shift+Tab');
-  await openOriginalPage(page, original, yt, info, { keyboard: true });
+  await expect(original).toBeFocused();
+  await openOriginalPage(page, original, yt, info, { keyboard: 'focused' });
   await expect(button(page, 'YouTube视频链接')).toBeFocused();
   expect((await workspace.state()).videos).toHaveLength(1);
 });
