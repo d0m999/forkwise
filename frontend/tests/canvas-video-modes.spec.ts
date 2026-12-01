@@ -257,8 +257,21 @@ test('从原地或小窗进入全屏时项目撤销和重做停止，退出后�
   const history = async () => (await page.request.get(workspace.origin + '/api/mapping/projects/' + state.project.id + '/history')).json();
   const before = await history();
   await watch(page, 'YouTube');
+  const { x, y, width, height } = await box(button(page, '小窗观看'));
+  // Compare the rendered label, excluding the neighboring button's focus ring.
+  const clip = { x: x + 2, y: y + 2, width: width - 4, height: height - 4 };
+  const captureControl = () => page.screenshot({ clip });
+  const inlineControl = await captureControl();
   for (const base of ['inline', 'mini']) {
-    if (base === 'mini') await button(page, '小窗观看').click();
+    if (base === 'mini') {
+      // Chrome may still display the full-screen provider after the DOM moves.
+      // Park the pointer before the button reappears, then press it once.
+      await page.mouse.move(x + width / 2, y + height / 2);
+      await expect.poll(async () => (await captureControl()).equals(inlineControl)).toBe(true);
+      await page.mouse.down();
+      await page.mouse.up();
+      await expect(page.locator(viewer)).toHaveAttribute('data-mode', 'mini');
+    }
     await button(page, '全屏观看').click();
     const back = button(page, base === 'mini' ? '返回小窗' : '返回画布');
     await expect(back).toBeFocused();
@@ -301,8 +314,21 @@ test('点击全屏画面外的空白后 Esc 返回进入前模式', async ({ pag
   await controlledPlayer(page);
   await add(page, yt);
   await watch(page, 'YouTube');
+  const { x, y, width, height } = await box(button(page, '小窗观看'));
+  // Compare the rendered label, excluding the neighboring button's focus ring.
+  const clip = { x: x + 2, y: y + 2, width: width - 4, height: height - 4 };
+  const captureControl = () => page.screenshot({ clip });
+  const inlineControl = await captureControl();
   for (const base of ['inline', 'mini']) {
-    if (base === 'mini') await button(page, '小窗观看').click();
+    if (base === 'mini') {
+      // Chrome may still display the full-screen provider after the DOM moves.
+      // Park the pointer before the button reappears, then press it once.
+      await page.mouse.move(x + width / 2, y + height / 2);
+      await expect.poll(async () => (await captureControl()).equals(inlineControl)).toBe(true);
+      await page.mouse.down();
+      await page.mouse.up();
+      await expect(page.locator(viewer)).toHaveAttribute('data-mode', 'mini');
+    }
     await button(page, '全屏观看').click();
     const shell = page.locator(viewer);
     await shell.locator('header').click({ position: { x: 450, y: 5 } });
