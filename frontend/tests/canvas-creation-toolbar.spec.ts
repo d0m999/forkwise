@@ -158,6 +158,8 @@ test('长项目导航或同步提示展开时，项目历史仍可点按和键�
 });
 
 test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文件和打开导出菜单', async ({ page, workspace }) => {
+  // Keep interception active across successive keyboard file selections.
+  page.on('filechooser', () => {});
   const { project } = await workspace.state();
   for (let index = 0; index < 30; index++) {
     await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: crypto.randomUUID(),

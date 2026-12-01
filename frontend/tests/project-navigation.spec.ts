@@ -231,6 +231,7 @@ test('1360px 缩至 760px 后继续显示活动或键盘探索中的页签', asy
       type: 'project.create', expected: null, payload: { workspaceDirectory: { mode: 'default' }, name: '横向滚动时检查可见的长项目名称' + i } });
   }
   await page.reload();
+  const workbench = page.locator('.workspace');
   const tabs = page.getByRole('tablist', { name: '研究项目' });
   await expect(tabs.getByRole('tab')).toHaveCount(10);
   const middle = tabs.getByRole('tab').nth(2);
@@ -241,13 +242,17 @@ test('1360px 缩至 760px 后继续显示活动或键盘探索中的页签', asy
   await page.locator('.react-flow__pane').click({ position: { x: 400, y: 245 } });
   await expect(middle).not.toBeFocused();
   await page.setViewportSize({ width: 760, height: 900 });
+  await expect(workbench).toHaveAttribute('data-compact-topbar', 'true');
   await expect(middle).toBeInViewport({ ratio: 1, timeout: 2000 });
 
   await page.setViewportSize({ width: 1360, height: 900 });
+  await expect(workbench).not.toHaveAttribute('data-compact-topbar', 'true');
   await middle.focus();
   await page.keyboard.press('End');
   await expect(last).toBeFocused();
+  await expect(last).toBeInViewport({ ratio: 1 });
   await page.setViewportSize({ width: 760, height: 900 });
+  await expect(workbench).toHaveAttribute('data-compact-topbar', 'true');
   await expect(last).toBeInViewport({ ratio: 1, timeout: 2000 });
   await expect(last).toBeFocused();
   await expect(middle).toHaveAttribute('aria-selected', 'true');

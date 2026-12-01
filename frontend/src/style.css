@@ -240,6 +240,9 @@ button[aria-current="true"] {
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
+  /* Leave one CSS pixel for the scroll offset Chrome rounds near an edge. */
+  padding-inline-end: 1px;
+  scroll-padding-inline: 1px;
 }
 .project-tabs > button,
 .project-nav-list > button {
