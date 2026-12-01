@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
-import { codexProxyEnvironment } from '../agent-chat/mac-proxy.js';
+import { youtubeSystemProxy } from './youtube-system-proxy.js';
 import { readBilibiliShortLink, readDirectVideoLink } from './video-link.js';
 import { parseHTML } from 'linkedom';
 import { publicRequest, readSiteBytes, type BilibiliTransport } from './bilibili-short-link.js';
@@ -19,30 +19,26 @@ function metadataSite(content: CanvasVideo['content']) {
 
 // macOS curl verifies the origin certificate through the configured CONNECT proxy.
 const curl = promisify(execFile);
-function youtubeTransport(): BilibiliTransport {
-  const { https_proxy: proxy, no_proxy: bypass } = codexProxyEnvironment({});
-  if (!proxy) return publicRequest;
-  return async (url, signal) => {
-    if (bypass?.split(',').some(entry => url.hostname === entry ||
-        entry.startsWith('.') && (url.hostname === entry.slice(1) || url.hostname.endsWith(entry)))) return publicRequest(url, signal);
-    const limit = url.hostname === 'i.ytimg.com' ? 512 * 1024 : 1024 * 1024;
-    const headerLimit = 32 * 1024;
-    const { stdout } = await curl('/usr/bin/curl', ['-q', '--silent', '--proto', '=https', '--proxy', proxy,
-      '--http1.1', '--suppress-connect-headers', '--include', '--globoff', '--max-time', '8',
-      '--max-filesize', String(limit), '--', url.href], { env: {}, signal, encoding: 'buffer', maxBuffer: limit + headerLimit });
-    const end = stdout.indexOf('\r\n\r\n');
-    if (end < 0 || end > headerLimit) throw new Error('Invalid site response headers');
-    const [status, ...fields] = stdout.subarray(0, end).toString('latin1').split('\r\n');
-    const headers = new Headers();
-    for (const field of fields) {
-      const colon = field.indexOf(':');
-      if (colon <= 0) throw new Error('Invalid site response header');
-      headers.append(field.slice(0, colon), field.slice(colon + 1).trim());
-    }
-    const body = Readable.from([stdout.subarray(end + 4)]);
-    return { status: Number(status?.split(' ')[1]), headers, body, close: () => { body.destroy(); } };
-  };
-}
+const youtubeRequest: BilibiliTransport = async (url, signal) => {
+  const proxy = await youtubeSystemProxy(url.origin, signal);
+  if (!proxy) return publicRequest(url, signal);
+  const limit = url.hostname === 'i.ytimg.com' ? 512 * 1024 : 1024 * 1024;
+  const headerLimit = 32 * 1024;
+  const { stdout } = await curl('/usr/bin/curl', ['-q', '--silent', '--proto', '=https', '--proxy', proxy,
+    '--http1.1', '--suppress-connect-headers', '--include', '--globoff', '--max-time', '8',
+    '--max-filesize', String(limit), '--', url.href], { env: {}, signal, encoding: 'buffer', maxBuffer: limit + headerLimit });
+  const end = stdout.indexOf('\r\n\r\n');
+  if (end < 0 || end > headerLimit) throw new Error('Invalid site response headers');
+  const [status, ...fields] = stdout.subarray(0, end).toString('latin1').split('\r\n');
+  const headers = new Headers();
+  for (const field of fields) {
+    const colon = field.indexOf(':');
+    if (colon <= 0) throw new Error('Invalid site response header');
+    headers.append(field.slice(0, colon), field.slice(colon + 1).trim());
+  }
+  const body = Readable.from([stdout.subarray(end + 4)]);
+  return { status: Number(status?.split(' ')[1]), headers, body, close: () => { body.destroy(); } };
+};
 
 // Parse each link and its parameters together so commas in URIs or quoted text
 // cannot transfer a relation or its anchor to a different resource (RFC 8288).
@@ -91,7 +87,7 @@ export async function fetchVideoMetadata(content: CanvasVideo['content'], field:
     endpoint.searchParams.set('format', 'json');
   } else endpoint.searchParams.set(id.startsWith('av') ? 'aid' : 'bvid', id.startsWith('av') ? id.slice(2) : id);
   try {
-    const request = transport ?? (site === 'youtube' ? youtubeTransport() : publicRequest);
+    const request = transport ?? (site === 'youtube' ? youtubeRequest : publicRequest);
     const response = await request(endpoint, lifetime);
     let title: unknown, picture: unknown;
     try {

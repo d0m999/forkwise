@@ -1,10 +1,12 @@
 import Database from 'better-sqlite3';
 import { createCanvas } from '@napi-rs/canvas';
 import { join } from 'node:path';
+import { copyFileSync, mkdirSync } from 'node:fs';
+import { openMapping } from '../src/mapping/storage.js';
 import { checkWorkspaceRestore, writeWorkspaceSnapshot } from '../src/mapping/workspace-backup-snapshot.js';
 import { CoverLicense, VideoContentImportCheck, VideoSnapshotContent } from '../src/mapping/video-contracts.js';
 import { afterEach, expect, it, vi } from 'vitest';
-import * as systemNetwork from '../src/agent-chat/mac-proxy.js';
+import * as systemNetwork from '../src/mapping/youtube-system-proxy.js';
 import * as siteNetwork from '../src/mapping/bilibili-short-link.js';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -185,6 +187,52 @@ it.each([
   } finally { db.close(); }
 });
 
+const originalFitDatabase = process.env.FORKWISE_LEGACY_VIDEO_FIT_DATABASE;
+it.skipIf(!originalFitDatabase).each(['fit', 'move-title', 'move-cover', 'recreated', 'recreated-move', 'deleted-restored'])(
+  '#92 旧库 %s 撤销重做仍保留已提交的比例、外框及后续内容', async projectId => {
+    const { directory } = compactFixture();
+    const restored = join(directory, 'restored');
+    mkdirSync(restored, { mode: 0o700 });
+    const dbPath = join(restored, 'workspace.sqlite');
+    copyFileSync(originalFitDatabase!, dbPath);
+    const image = createCanvas(16, 9).toBuffer('image/png'), picture = 'https://i0.hdslb.com/bfs/archive/abcd.png';
+    const mapping = openMapping(restored, { metadataTransport: async target => target.href === picture
+      ? { status: 200, headers: new Headers({ 'content-type': 'image/png', link: '<' + CoverLicense + '>; rel="license"' }),
+        body: (async function* () { yield image; })(), close() {} }
+      : reply({ code: 0, data: { bvid: id, state: 0, title: '后补标题', pic: picture, pages: [{ page: 1 }] } }) });
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      checkWorkspaceRestore(db, originalFitDatabase!);
+      const human = mapping.access.authenticate(mapping.access.issue('human', ['*']));
+      const state = () => mapping.read({ type: 'project', projectId }, human);
+      const first = state().videos![0]!;
+      expect(first.item.pose).toEqual({ x: 10, y: -147, width: 270, height: 514 });
+      const run = (type: string, expected: unknown, payload: unknown) =>
+        mapping.execute({ commandId: crypto.randomUUID(), type, projectId, expected, payload }, human);
+      const travel = (direction: string) => run('history.' + direction, state().project.revision, {});
+      if (projectId.includes('move')) {
+        run('canvas.move', { [first.item.id]: first.item.versionId },
+          { targets: [{ kind: 'video', id: first.id, itemId: first.item.id, x: 92, y: 120 }] });
+        const field = projectId === 'move-cover' ? 'cover' : 'title';
+        await mapping.resolveVideoMetadata({ type: 'video.metadata', projectId, commandId: crypto.randomUUID(),
+          expected: first.versionId, payload: { id: first.id, field } }, human, signal);
+        const filled = state().videos![0]!.content;
+        if (field === 'cover') expect(filled.coverLicense).toBe(CoverLicense);
+        else expect(filled.title).toBe('后补标题');
+        travel('undo');
+        expect(state().videos![0]!.item.pose).toEqual(first.item.pose);
+      }
+      const content = state().videos![0]!.content;
+      travel('undo');
+      expect(state().videos).toEqual([]);
+      travel('redo');
+      expect(state().videos![0]).toMatchObject({ content, item: { id: first.item.id, pose: first.item.pose } });
+      const backup = join(directory, 'verified.sqlite');
+      await writeWorkspaceSnapshot(db, backup);
+      checkWorkspaceRestore(db, backup);
+    } finally { db.close(); mapping.close(); }
+  });
+
 it('旧包中的非支持站点在手动请求后也保持原内容和版本', async () => {
   let calls = 0;
   const { mapping, human } = compactFixture({ metadataTransport: async () => { calls++; return reply({}); } });
@@ -276,17 +324,16 @@ it.each([
 });
 
 it('没有 HTTPS 代理、命中系统排除项和 B 站仍使用原有公开网络', async () => {
-  const settings = vi.spyOn(systemNetwork, 'codexProxyEnvironment').mockReturnValue({});
+  const settings = vi.spyOn(systemNetwork, 'youtubeSystemProxy').mockResolvedValue(undefined);
   const direct = vi.spyOn(siteNetwork, 'publicRequest').mockImplementation(async () => reply({}, 'text/html'));
   try {
     const video = readDirectVideoLink('https://youtu.be/M7lc1UVf-VE?private=project')!.content;
     await fetchVideoMetadata(video, 'missing', signal);
-    settings.mockReturnValue({ https_proxy: 'http://127.0.0.1:1', no_proxy: '.youtube.com' });
-    await fetchVideoMetadata(video, 'missing', signal);
     await fetchVideoMetadata(readDirectVideoLink(url)!.content, 'missing', signal);
-    expect(settings).toHaveBeenCalledTimes(2);
+    expect(settings).toHaveBeenCalledTimes(1);
+    expect(settings.mock.calls[0]![0]).toBe('https://www.youtube.com');
     expect(direct.mock.calls.map(([target]) => target.href)).toEqual([
-      ...Array(2).fill('https://www.youtube.com/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DM7lc1UVf-VE&format=json'),
+      'https://www.youtube.com/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DM7lc1UVf-VE&format=json',
       'https://api.bilibili.com/x/web-interface/view?bvid=' + id,
     ]);
   } finally { vi.restoreAllMocks(); }
@@ -298,7 +345,7 @@ it.skipIf(process.platform !== 'darwin')('Mac 系统代理建立官方 TLS 隧�
   proxy.on('connection', socket => sockets.add(socket));
   proxy.listen(0, '127.0.0.1');
   await once(proxy, 'listening');
-  vi.spyOn(systemNetwork, 'codexProxyEnvironment').mockReturnValue({ https_proxy: 'http://127.0.0.1:' + (proxy.address() as AddressInfo).port });
+  vi.spyOn(systemNetwork, 'youtubeSystemProxy').mockResolvedValue('http://127.0.0.1:' + (proxy.address() as AddressInfo).port);
   try {
     const ready = once(proxy, 'connect');
     const controller = new AbortController();

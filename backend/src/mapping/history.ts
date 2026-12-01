@@ -1,5 +1,5 @@
 import { MAX_HISTORY_ACTIONS } from './history-contracts.js';
-import { actionVideos, recognitionResult } from './video-recognition-history.js';
+import { actionVideos, recognitionResult, restoredVideoPose } from './video-recognition-history.js';
 import type { CanvasVideo } from './video-contracts.js';
 import { restoreCard } from './card-history.js';
 import { restoreFrame } from './frame.js';
@@ -8,7 +8,7 @@ import { restoreGroups } from './group.js';
 import { restoreConnector } from './connector.js';
 import { restoreImage } from './image.js';
 import { restoreText } from './text.js';
-import { fallbackCardPose, fittedVideoPose, restoreVideo } from './video.js';
+import { fallbackCardPose, restoreVideo } from './video.js';
 import type { CanvasText } from './text-contracts.js';
 import type { CanvasStroke } from './stroke-contracts.js';
 import { videoHistoryFailure } from './video-history-verify.js';
@@ -432,7 +432,7 @@ export function travelHistory(
   requireThat(!videoFailure, 'HISTORY_CORRUPT', `视频历史记录无法恢复（${videoFailure}）。`, 409);
   // 对象恢复与剪切资格同事务：任一步失败都整体回滚，不留“对象已恢复但资格未更新”。
   if (action.cut) travelCutState(db, project.id, action.cut.cutId, action.label, type);
-  const restored = restoreHistoryAction(db, project, executableVideoAction(db, project.id, action), type);
+  const restored = restoreHistoryAction(db, project, executableVideoAction(db, project.id, action, type), type);
   // 旧粘贴动作可能同时记录了附着与容器归属，按这次恢复后的归属决定能否附着。
   const attachmentChanges = restoreAttachments(db, project.id, action.attachmentChanges ?? [], type);
   (type === 'history.undo' ? stack.redo : stack.undo).push(action);
@@ -452,7 +452,7 @@ export function completeVideoHistory(db: Database.Database, projectId: string, v
   save(db, projectId, stack);
 }
 
-function executableVideoAction(db: Database.Database, projectId: string, action: StoredAction): StoredAction {
+function executableVideoAction(db: Database.Database, projectId: string, action: StoredAction, type?: 'history.undo' | 'history.redo'): StoredAction {
   if (!action.videoResults) return action;
   const next = structuredClone(action);
   delete next.videoChange;
@@ -463,25 +463,10 @@ function executableVideoAction(db: Database.Database, projectId: string, action:
     const terminal = command ? recognitionResult(db, projectId, basis, command) : undefined;
     if (!terminal || 'video' in terminal) {
       const content = terminal ? terminal.video.content : basis.content;
-      // A later title/cover receipt can reference the same already-fitted immutable pose.
-      // Recover its exact recorded version pair for old actions without an opt-in.
-      let fittedFrom = terminal?.fittedFrom;
-      if (terminal && !fittedFrom && content.aspect && !terminal.video.item.pose.autoFit &&
-          [pair.before, pair.after].some(side => side && !side.content.aspect)) {
-        const id = db.prepare(`SELECT receipt ->> '$.commandId' FROM mapping_changes WHERE project_id=?
-          AND receipt ->> '$.videoChange.after.item.versionId'=? AND receipt ->> '$.videoChange.after.item.id'=?
-          AND receipt ->> '$.videoChange.before.item.versionId' != receipt ->> '$.videoChange.after.item.versionId'
-          AND receipt ->> '$.videoChange.before.content.aspect' IS NULL
-          AND receipt ->> '$.videoChange.after.content.aspect' IS NOT NULL LIMIT 1`)
-          .pluck().get(projectId, terminal.video.item.versionId, terminal.video.item.id);
-        if (typeof id === 'string') {
-          const recorded = recognitionResult(db, projectId, basis, id);
-          if (recorded && 'video' in recorded) fittedFrom = recorded.fittedFrom;
-        }
-      }
+      const creation = type === 'history.redo' && pair.before === null && ['video.create', 'canvas.duplicate', 'canvas.paste'].includes(action.label)
+        ? action : undefined;
       const project = (side: CanvasVideo | null) => side && { ...side, content, item: {
-        ...side.item, pose: terminal && fittedFrom === side.item.versionId ? terminal.video.item.pose :
-          side.content.aspect ? side.item.pose : fittedVideoPose(side.item.pose, content),
+        ...side.item, pose: restoredVideoPose(db, projectId, side, content, creation),
       } };
       const projected = { before: project(pair.before), after: project(pair.after) };
       if (pair === action.videoChange) next.videoChange = projected;

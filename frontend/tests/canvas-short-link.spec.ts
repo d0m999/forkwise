@@ -61,7 +61,10 @@ test.describe('可控 B 站逐跳响应', () => {
     if (outcome === 'link') {
       expect(state.videos).toEqual([]);
       const card = state.cards.find(c => c.item.id === moved.item.id)!;
-      expect(card.item).toMatchObject({ pose: moved.item.pose, createdOrder: moved.item.createdOrder });
+      const { autoFit, ...linkPose } = moved.item.pose;
+      expect(autoFit).toBe(true);
+      expect(card.item.createdOrder).toBe(moved.item.createdOrder);
+      expect(card.item.pose).toEqual(linkPose);
       expect(card.body.blocks[0]).toMatchObject({ text: originalUrl, marks: [{ type: 'link', value: originalUrl }] });
     } else {
       const settled = state.videos![0]!;

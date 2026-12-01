@@ -26,6 +26,7 @@ test.describe('YouTube 官方站点实测', () => {
         authorization: !!headers.authorization, cookie: !!headers.cookie });
     });
     const cover = await addVideo(page, 'https://youtu.be/' + id + '?t=37s');
+    await expect.poll(async () => (await workspace.state()).videos?.find(video => video.content.contentId === id)?.content.metadataAttempted).toBe(true);
     const project = (await workspace.state()).project;
     const history = async () => (await page.request.get(workspace.origin + '/api/mapping/projects/' + project.id + '/history')).json();
     const beforeHistory = await history();

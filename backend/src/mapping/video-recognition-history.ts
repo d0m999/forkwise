@@ -97,6 +97,49 @@ export function recognitionResult(db: Database.Database, projectId: string, orig
   return { card };
 }
 
+// Recover only committed, immutable frames. A legacy frame alone carries no fit permission.
+export function restoredVideoPose(db: Database.Database, projectId: string, side: CanvasVideo, content: CanvasVideo['content'],
+  creation?: { id: string; label: string; target: { id: string } }) {
+  if (side.content.aspect || !content.aspect) return side.item.pose;
+  if (side.item.pose.autoFit) return fittedVideoPose(side.item.pose, content);
+
+  // Undoing this creation removed its globally claimed video and recorded its
+  // exact final frame. Redo uses that saved pose even if history reissued IDs.
+  if (creation) {
+    const removed = db.prepare(`SELECT pair.value -> '$.before.item' AS item, v.value AS immutable,
+        pair.value -> '$.before.content.aspect' AS aspect
+      FROM mapping_changes c JOIN mapping_receipts r ON r.project_id=c.project_id AND r.command_id=c.receipt ->> '$.commandId'
+      JOIN json_each(CASE WHEN json_type(c.receipt,'$.videoChange')='object' THEN json_array(c.receipt -> '$.videoChange')
+        ELSE c.receipt -> '$.videoChanges' END) pair
+      JOIN mapping_versions v ON v.project_id=c.project_id AND v.domain='pose' AND v.id=pair.value ->> '$.before.item.id'
+        AND v.version_id=pair.value ->> '$.before.item.versionId'
+      WHERE c.project_id=? AND r.request ->> '$.type'='history.undo'
+        AND coalesce(r.request ->> '$.payload.actionId',?)=? AND c.receipt ->> '$.historyTarget.label'=? AND c.receipt ->> '$.historyTarget.id'=?
+        AND json_type(pair.value,'$.after')='null' AND pair.value ->> '$.before.id'=? AND pair.value ->> '$.before.item.id'=?
+      ORDER BY c.revision DESC LIMIT 1`)
+      .get(projectId, creation.id, creation.id, creation.label, creation.target.id, side.id, side.item.id) as { item: string; immutable: string; aspect: string | null } | undefined;
+    if (removed?.aspect && isDeepStrictEqual(JSON.parse(removed.aspect), content.aspect)) {
+      const item = JSON.parse(removed.immutable) as CanvasVideo['item'];
+      if (isDeepStrictEqual(JSON.parse(removed.item), item)) return item.pose;
+    }
+  }
+
+  // Other historical sides can reuse only a verified metadata fit of their own
+  // input pose version, regardless of which title/cover receipt completed last.
+  const id = db.prepare(`SELECT receipt ->> '$.commandId' FROM mapping_changes
+    WHERE project_id=? AND receipt ->> '$.videoChange.before.id'=? AND receipt ->> '$.videoChange.before.item.id'=?
+      AND receipt ->> '$.videoChange.before.item.versionId'=? AND receipt ->> '$.videoChange.before.content.aspect' IS NULL
+      AND receipt ->> '$.videoChange.after.content.aspect' IS NOT NULL
+      AND receipt ->> '$.videoChange.before.item.versionId' != receipt ->> '$.videoChange.after.item.versionId' LIMIT 1`)
+    .pluck().get(projectId, side.id, side.item.id, side.item.versionId);
+  if (typeof id === 'string') {
+    const result = recognitionResult(db, projectId, side, id);
+    if (result && 'video' in result && result.fittedFrom === side.item.versionId &&
+        isDeepStrictEqual(result.video.content.aspect, content.aspect)) return result.video.item.pose;
+  }
+  return side.item.pose;
+}
+
 export function recognitionHistoryFailure(db: Database.Database, projectId: string, action: Record<string, unknown>, path: string) {
   const pairs = [...(action.videoChange ? [action.videoChange] : []), ...(Array.isArray(action.videoChanges) ? action.videoChanges : [])];
   const references = action.videoResults ?? {};
