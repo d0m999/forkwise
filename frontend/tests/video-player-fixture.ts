@@ -15,6 +15,8 @@ export function providerFrame(page: Page, site: string) {
 }
 
 export async function stubVideoPlayer(page: Page, url: string) {
+  if (new URL(url).hostname === 'www.youtube-nocookie.com')
+    await page.route('https://www.youtube.com/iframe_api', route => route.abort());
   await page.route(url, route => route.fulfill({
     contentType: 'text/html; charset=utf-8', body: '<button>播放器控件</button>',
   }));

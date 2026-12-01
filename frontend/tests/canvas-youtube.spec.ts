@@ -67,12 +67,13 @@ test.describe('YouTube 官方站点实测', () => {
       await page.locator('.canvas-video-viewer').screenshot({ path: info.outputPath('playing.png') });
       await root.press('k', { timeout: 5000 });
       await expect.poll(async () => (await sample()).paused).toBe(true);
+      const paused = await sample();
       await page.getByRole('button', { name: '播放遇到问题？' }).press('Enter');
       const checkpoint = await page.locator('.canvas-video-recovery').innerText();
       const seconds = Number(checkpoint.match(/中断位置 (\d+) 秒/)?.[1]);
-      expect(seconds).toBeGreaterThanOrEqual(Math.floor(first.t));
-      expect(seconds).toBeLessThanOrEqual(Math.ceil(last.t) + 2);
-      media.push({ checkpoint: seconds });
+      // Observations arrive every 400 ms and the retry URL accepts whole seconds.
+      expect(Math.abs(paused.t - seconds)).toBeLessThan(1.5);
+      media.push({ checkpoint: seconds, pausedAt: paused.t });
       await page.getByRole('button', { name: '重试播放' }).press('Enter');
       await frame.getByRole('button', { name: /播放视频|Play video/i }).click();
       await expect.poll(async () => (await sample()).state).toBe(1);
@@ -97,9 +98,12 @@ test.describe('YouTube 官方站点实测', () => {
       await page.getByRole('button', { name: '重试播放' }).press('Enter');
       await frame.getByRole('button', { name: /播放视频|Play video/i }).click();
       await expect.poll(async () => (await sample()).state).toBe(1);
+      const fallback = await sample();
+      expect(fallback.id).toBe(id);
+      expect(Math.abs(fallback.t - 37)).toBeLessThan(3);
+      media.push({ sdkUnavailable, fallback: 37, actual: fallback.t });
       await openOriginalPage(page, page.getByRole('button', { name: '打开原页' }), originalUrl, info, { expectedTitle: first.title });
       expect(sdkUnavailable).toBe(2);
-      media.push({ sdkUnavailable, fallback: 37 });
       expect(await history()).toEqual(beforeHistory);
       audit.sameHistory = true;
       expect(requests).toEqual([37, seconds, 37, 37].map(start => ({
@@ -116,6 +120,7 @@ test.describe('YouTube 官方站点实测', () => {
 });
 
 test.describe('可控嵌入对照', () => {
+  test.beforeEach(async ({ page }) => { await page.route('https://www.youtube.com/iframe_api', route => route.abort()); });
   test.use({ metadataTransport: 'offline' });
   for (const paneWidth of [1360, 360]) test(`在 ${paneWidth}px 窗口将半倍视频贴顶、贴右，外站获得焦点后仍可关闭`, async ({ page, workspace }) => {
     await page.setViewportSize({ width: paneWidth, height: 740 });

@@ -1,4 +1,4 @@
-import { youtubePlayerOrigin, youtubePlayerPath } from './video-player-origin.js';
+import { serveYouTubePlayer, youtubePlayerOrigin, youtubePlayerPath } from './video-player-origin.js';
 import { handoffRequest, handoffAccess } from '../agent-chat/handoff.js';
 import { candidateParagraph, candidateRequest } from './chat-candidate.js';
 import { imageLayout as imageLayoutSchema } from '../agent-chat/image-context.js';
@@ -54,16 +54,7 @@ export function createWorkspaceApp(
   const app = new Hono<{ Variables: { principal: Principal; chatProject?: string } }>();
   app.use('*', async (c, next) => {
     const host = c.req.header('host') ?? new URL(c.req.url).host;
-    if (host === playerHost) {
-      if (c.req.method !== 'GET' && c.req.method !== 'HEAD') return c.body(null, 405);
-      if (c.req.path !== youtubePlayerPath && c.req.path !== '/player/youtube.js') return c.notFound();
-      c.header('Cache-Control', 'no-store');
-      c.header('X-Content-Type-Options', 'nosniff');
-      c.header('Referrer-Policy', 'strict-origin');
-      c.header('Content-Security-Policy', "default-src 'none'; script-src 'self' https://www.youtube.com/iframe_api https://www.youtube.com/s/player/; style-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com/embed/; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors " + origin);
-      const file = staticFile(c.req.path);
-      return c.newResponse(file.body, file);
-    }
+    if (host === playerHost) return serveYouTubePlayer(c.req.method, c.req.path, origin, staticFile);
     requireThat(
       host === url.host,
       'INVALID_HOST',

@@ -258,6 +258,8 @@
   z-index: 12;
   display: grid;
   grid-template-rows: 34px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
   color: var(--workspace-ink);
   background: var(--card-color-ffffff);
   box-shadow: 0 0 0 1px var(--workspace-line);
@@ -286,6 +288,18 @@
   padding-block: 4px;
 }
 
+@container (max-width: 300px) {
+  .canvas-video-viewer header { padding-inline: 2px; }
+  .canvas-video-viewer header span { display: none; }
+  .canvas-video-viewer header button {
+    flex-shrink: 1;
+    min-width: 0;
+    font-size: var(--search-font-12);
+    padding-inline: 2px;
+    line-height: 1.2;
+  }
+}
+
 .canvas-video-enlarge {
   display: grid;
   place-content: center;
@@ -295,7 +309,7 @@
 
 .canvas-video-recovery {
   align-self: center;
-  padding: 0 12px;
+  padding: 0 var(--search-space-md);
   text-align: center;
   max-height: 100%;
   overflow: auto;

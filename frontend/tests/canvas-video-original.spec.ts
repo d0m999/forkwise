@@ -3,6 +3,7 @@ import { openOriginalPage, providerFrame, youtubeWidgetUrl } from './video-playe
 import { expect, test } from './writing-board-fixture';
 
 test.use({ metadataTransport: true });
+test.beforeEach(async ({ page }) => { await page.route('https://www.youtube.com/iframe_api', route => route.abort()); });
 
 const sites = [
   { site: 'YouTube', url: 'https://youtu.be/M7lc1UVf-VE?t=37s&feature=shared',

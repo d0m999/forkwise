@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { useStore, useViewport, type Node, type NodeProps } from '@xyflow/react';
 import type { CanvasVideo, MetadataField } from '../../backend/src/mapping/video-contracts';
@@ -13,14 +13,14 @@ import { extractVideoShare, type VideoShare } from './video-share';
 
 const unsupportedLink = '请粘贴 YouTube 或哔哩哔哩的视频直链、B 站短链，或两站的原生分享文案。';
 
-function OriginalPageAction({ url, closeViewer, className }: {
-  url: string; closeViewer: (() => void) | undefined; className?: string;
+function OriginalPageAction({ url, closeViewer, className, buttonRef }: {
+  url: string; closeViewer: (() => void) | undefined; className?: string; buttonRef?: Ref<HTMLButtonElement>;
 }) {
   const [popupBlocked, setPopupBlocked] = useState(false);
   if (!closeViewer) return <a href={url} className={className} target="_blank" rel="noopener noreferrer"
     onClick={event => event.stopPropagation()}>打开原页</a>;
 
-  return <><button type="button" className={className} title={url} onClick={event => {
+  return <><button type="button" ref={buttonRef} className={className} title={url} onClick={event => {
     event.stopPropagation();
     // Obtain a tab before ending the current session. With noopener in window.open,
     // browsers return null for both a successful handoff and a blocked popup.
@@ -196,6 +196,7 @@ function InlineVideoPlayer({ site, src, originalUrl, needsSpace, anchor, close }
   const [resumeAt, setResumeAt] = useState<number | null>(null);
   const player = useRef<HTMLIFrameElement>(null);
   const retry = useRef<HTMLButtonElement>(null);
+  const original = useRef<HTMLButtonElement>(null);
   let address = new URL(src);
   const youtube = site === 'YouTube';
   const startParam = youtube ? 'start' : 't';
@@ -233,7 +234,7 @@ function InlineVideoPlayer({ site, src, originalUrl, needsSpace, anchor, close }
     return () => window.removeEventListener('message', observe);
   }, [bridgeOrigin, src, youtube, prompt, problem, pane]);
   useLayoutEffect(() => {
-    if (problem) retry.current?.focus({ preventScroll: true });
+    if (problem) (problem === 'restricted' ? original : retry).current?.focus({ preventScroll: true });
   }, [problem]);
   if (!pane) return null;
   const x = anchor.x * viewport.zoom + viewport.x, y = anchor.y * viewport.zoom + viewport.y;
@@ -248,18 +249,24 @@ function InlineVideoPlayer({ site, src, originalUrl, needsSpace, anchor, close }
   return createPortal(<section className="canvas-video-viewer nodrag nopan nowheel" aria-label={'原地观看 ' + site}
     style={{ left, top, width, height }}
     onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-    <header><span>{site}</span>{!prompt && !problem && <button type="button" onClick={() => setProblem('interrupted')}>播放遇到问题？</button>}<OriginalPageAction url={originalUrl} closeViewer={close} /><button type="button" ref={closeButton} onClick={close}>关闭观看</button></header>
+    <header>
+      <span>{site}</span>
+      {!prompt && !problem && <button type="button" onClick={() => setProblem('interrupted')}>播放遇到问题？</button>}
+      <OriginalPageAction url={originalUrl} closeViewer={close} buttonRef={original} />
+      <button type="button" ref={closeButton} onClick={close}>关闭观看</button>
+    </header>
     {prompt ? <div className="canvas-video-enlarge"><span>{fits ? '当前画面太小' : '请放宽画布后观看'}</span>
       {fits && <button type="button" ref={enlargeButton} onClick={() => setEnlarged(true)}>放大观看</button>}</div>
       : problem ? <div className="canvas-video-recovery">
-        <p role="status">{problem === 'restricted' ? '站点禁止在工作台嵌入此视频，可打开原页观看。' : '播放遇到问题。'}
-          {lastPosition.current !== null ? '重试将从中断位置 ' + lastPosition.current + ' 秒继续。'
+        {problem === 'restricted' ? <p role="status">站点禁止在工作台嵌入此视频，请打开原页观看。</p> : <>
+          <p role="status">播放遇到问题。{lastPosition.current !== null ? '重试将从最近确认的中断位置 ' + lastPosition.current + ' 秒继续。'
             : shareStart > 0 ? '重试将从分享起点 ' + shareStart + ' 秒开始。' : '重试将从开头开始。'}</p>
-        <button type="button" ref={retry} onClick={() => {
-          setResumeAt(lastPosition.current);
-          setProblem(null);
-          closeButton.current?.focus({ preventScroll: true });
-        }}>重试播放</button>
+          <button type="button" ref={retry} onClick={() => {
+            setResumeAt(lastPosition.current);
+            setProblem(null);
+            closeButton.current?.focus({ preventScroll: true });
+          }}>重试播放</button>
+        </>}
       </div> : <iframe ref={player} title={site + ' 视频播放器'} src={address.href} referrerPolicy="strict-origin"
           sandbox="allow-scripts allow-same-origin allow-presentation" allow="encrypted-media" />}
   </section>, pane);

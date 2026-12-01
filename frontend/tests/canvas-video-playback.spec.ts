@@ -7,7 +7,11 @@ import { createTestProject } from './project-fixture';
 import { openOriginalPage, providerFrame } from './video-player-fixture';
 import { expect, test, type Workspace } from './writing-board-fixture';
 
-test.use({ metadataTransport: true });
+const defaultBackgroundFlags = ['--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'];
+test.use({ metadataTransport: true, launchOptions: {
+  ignoreDefaultArgs: defaultBackgroundFlags,
+  ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}),
+} });
 
 const yt = 'https://youtu.be/M7lc1UVf-VE?t=1';
 const bili = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=8';
@@ -36,7 +40,7 @@ async function controlledPlayer(page: Page) {
   // Substitute the two external YouTube resources, preserving the production
   // cross-origin bridge, its SDK callbacks, the real media clock and audio output.
   await page.route('https://www.youtube.com/iframe_api', route => route.fulfill({
-    contentType: 'text/javascript', body: `window.YT = {PlayerState:{PLAYING:1}, Player:class {
+    contentType: 'text/javascript', body: `window.YT = {PlayerState:{PLAYING:1,PAUSED:2}, Player:class {
       constructor(frame, {events}) {
         this.url = new URL(frame.src);
         this.time = 0; this.state = -1;
@@ -60,7 +64,7 @@ async function controlledPlayer(page: Page) {
   await page.route(/^https:\/\/(www\.youtube-nocookie\.com\/embed\/|player\.bilibili\.com\/player\.html)/, route =>
     route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<style>video{width:140px}button{display:block}</style>
     <video src="data:video/webm;base64,${sample}"></video>
-    <button id="play">播放样本</button><button id="temporary">临时失败</button><button id="blocked">禁止嵌入</button>
+    <button id="play">播放样本</button><button id="temporary">临时失败</button><button id="blocked">禁止嵌入</button><button id="buffer">缓冲后失败</button><button id="begin">暂停在开头</button>
     <script>
       const query = new URLSearchParams(location.search), media = document.querySelector('video');
       const origin = query.get('origin');
@@ -68,9 +72,11 @@ async function controlledPlayer(page: Page) {
       media.onloadedmetadata = () => { media.currentTime = Number(query.get('start') || query.get('t') || 0); };
       media.ontimeupdate = () => notify({time:media.currentTime, state:media.ended?0:media.paused?2:1});
       media.onended = () => play.textContent = '重播';
-      play.onclick = () => media.play();
+      play.onclick = () => { play.textContent = '正在播放'; media.play().catch(error => { play.textContent = error.name; }); };
       temporary.onclick = () => { notify({error:5}); };
       blocked.onclick = () => { notify({error:101}); };
+      buffer.onclick = () => { notify({state:3,time:0}); notify({error:5}); };
+      begin.onclick = () => { media.pause(); media.currentTime = 0; };
     </script>` }));
   return (site: string) => providerFrame(page, site);
 }
@@ -137,8 +143,12 @@ test('带音轨样本切换时拆除旧声源，新视频自然结束后保留�
   } finally { await diagnostics.close(); }
 });
 
-test('Mac 切到独立临时应用时播放进度、解码画面和音轨继续推进', async ({ page, workspace }, info) => {
+test('Mac 切到独立临时应用时播放进度、解码画面和音轨继续推进', async ({ page, workspace, browser }, info) => {
   test.skip(process.platform !== 'darwin' || info.project.use.headless !== false, '需要 macOS 有窗桌面');
+  const session = await browser.newBrowserCDPSession();
+  const { arguments: args } = await session.send('Browser.getBrowserCommandLine');
+  await session.detach();
+  expect(args.filter(arg => defaultBackgroundFlags.includes(arg) || arg === '--mute-audio')).toEqual([]);
   const frame = await controlledPlayer(page);
   await add(page, yt);
   const app = join(workspace.directory, 'PlaybackFocus.app');
@@ -164,7 +174,7 @@ test('Mac 切到独立临时应用时播放进度、解码画面和音轨继续�
     expect(after).toMatchObject({ muted: false, volume: 1, paused: false });
   } finally { await exited; }
   expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
-  writeFileSync(info.outputPath('mac-background.json'), JSON.stringify({ foreground: 'PlaybackFocus.app', pid, exited: true, before, after }));
+  writeFileSync(info.outputPath('mac-background.json'), JSON.stringify({ foreground: 'PlaybackFocus.app', pid, exited: true, absentChromeFlags: defaultBackgroundFlags, before, after }));
 });
 
 test('临时失败按观测位置重试，禁嵌和无事件播放器提供键盘出口', async ({ page, workspace }, info) => {
@@ -179,14 +189,17 @@ test('临时失败按观测位置重试，禁嵌和无事件播放器提供键�
   await expect.poll(async () => (await mediaState(page)).t).toBeGreaterThan(2.5);
   await frame('YouTube').getByRole('button', { name: '临时失败' }).click();
   const panel = page.locator('.canvas-video-recovery');
-  await expect(panel).toContainText(/重试将从中断位置 [2-9] 秒继续/);
+  await expect(panel).toContainText(/中断位置 [2-9] 秒继续/);
   const seconds = Number((await panel.innerText()).match(/中断位置 (\d+)/)![1]);
   await expect(button(page, '重试播放')).toBeFocused();
   await page.keyboard.press('Enter');
   await expect.poll(async () => (await mediaState(page)).t).toBe(seconds);
   await frame('YouTube').getByRole('button', { name: '禁止嵌入' }).click();
   await expect(panel).toContainText('站点禁止在工作台嵌入');
-  await page.keyboard.press('Shift+Tab');
+  await expect(panel).not.toContainText('重试');
+  await expect(button(page, '重试播放')).toHaveCount(0);
+  await expect(button(page, '打开原页')).toBeFocused();
+  await page.keyboard.press('Tab');
   await expect(button(page, '关闭观看')).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(button(page, 'YouTube视频链接')).toBeFocused();
@@ -268,4 +281,59 @@ test('播放中删除、撤销、切项目和重启，封面与连线恢复后�
   await expect(line).toBeVisible();
   await expect(page.locator(viewer)).toHaveCount(0);
   await start();
+});
+
+test('首次缓冲暂报零时从分享起点重试，播过后明确回零则保留实际开头', async ({ page, workspace }) => {
+  const frame = await controlledPlayer(page);
+  await add(page, yt);
+  await watch(page, 'YouTube');
+  const external = frame('YouTube');
+  await external.getByRole('button', { name: '缓冲后失败' }).click();
+  const panel = page.locator('.canvas-video-recovery');
+  await expect(panel).toContainText('重试将从分享起点 1 秒开始');
+  await button(page, '重试播放').press('Enter');
+  await expect.poll(async () => (await mediaState(page)).t).toBe(1);
+  await external.getByRole('button', { name: '播放样本' }).press('Enter');
+  await expect(external.getByRole('button', { name: '正在播放' })).toBeVisible();
+  await expect.poll(async () => (await mediaState(page)).t).toBeGreaterThan(2);
+  await external.getByRole('button', { name: '暂停在开头' }).click();
+  await expect.poll(async () => (await mediaState(page)).t).toBe(0);
+  await external.getByRole('button', { name: '临时失败' }).click();
+  await expect(panel).toContainText('中断位置 0 秒继续');
+  expect((await workspace.state()).videos).toHaveLength(1);
+});
+
+test('210px 画布右缘的帮助、原页和关闭完整可操作，播放器保留最小画面', async ({ page, workspace }, info) => {
+  await controlledPlayer(page);
+  await page.setViewportSize({ width: 210, height: 740 });
+  await button(page, '添加视频链接').press('Enter');
+  const dialog = page.getByRole('dialog', { name: '添加视频链接' });
+  await dialog.getByLabel('视频链接').fill(yt);
+  await dialog.getByRole('button', { name: '添加', exact: true }).press('Enter');
+  await expect(dialog).toBeHidden();
+  await watch(page, 'YouTube');
+  const pane = (await page.locator('.react-flow').boundingBox())!;
+  const shell = (await page.locator(viewer).boundingBox())!;
+  expect(pane.width).toBe(210);
+  expect(shell.x + shell.width).toBeCloseTo(pane.x + pane.width, 0);
+  const screen = (await page.locator(viewer + ' iframe').boundingBox())!;
+  expect(Math.min(screen.width, screen.height)).toBeGreaterThanOrEqual(200);
+  const controls = [];
+  for (const name of ['播放遇到问题？', '打开原页', '关闭观看']) {
+    const control = button(page, name);
+    const box = (await control.boundingBox())!;
+    controls.push({ name, box });
+  }
+  writeFileSync(info.outputPath('narrow-header.json'), JSON.stringify({ pane, shell, screen, controls }));
+  for (const { name, box } of controls) {
+    expect(box.x).toBeGreaterThanOrEqual(pane.x);
+    expect(box.x + box.width, name).toBeLessThanOrEqual(pane.x + pane.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(screen.y);
+    await button(page, name).click({ trial: true });
+  }
+  await button(page, '播放遇到问题？').click();
+  await expect(button(page, '重试播放')).toBeFocused();
+  await button(page, '关闭观看').click();
+  await expect(page.locator(viewer)).toHaveCount(0);
+  expect((await workspace.state()).videos).toHaveLength(1);
 });
