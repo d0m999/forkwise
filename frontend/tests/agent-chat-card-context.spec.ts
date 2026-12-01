@@ -434,11 +434,14 @@ for (const { name, key, tail, cardRemains, text } of [
   });
 }
 
-for (const { name, removeBreak, redo, resumeComposition, expected } of [
+for (const { name, removeBreak, redo, resumeComposition, eraseBeforeInput, expected } of [
   { name: '直接输入', removeBreak: false, redo: false, expected: '\nx\n' },
   { name: 'Delete 后输入', removeBreak: true, redo: false, expected: '\nx' },
   { name: 'Delete 撤销重做后输入', removeBreak: true, redo: true, expected: '\nx' },
   { name: 'Delete 后切回输入区并组合输入', removeBreak: true, redo: false, resumeComposition: true, expected: '\n中文' },
+  { name: '删光该行输入后再写', removeBreak: true, redo: false, eraseBeforeInput: 'direct', expected: '\nx' },
+  { name: '删光该行输入再切回后继续写', removeBreak: true, redo: false, eraseBeforeInput: 'refocus', expected: '\nx' },
+  { name: '原生删除 emoji 后删光并撤销重做', removeBreak: true, redo: false, eraseBeforeInput: 'undo', expected: '\nx' },
 ]) {
   test(`空行紧邻句中卡片时，${name}留在原行`, async ({ page, workspace }) => {
     await page.route(url => url.pathname === '/api/agent-chat/status', route =>
@@ -462,13 +465,27 @@ for (const { name, removeBreak, redo, resumeComposition, expected } of [
       await page.keyboard.press('ControlOrMeta+z');
       await page.keyboard.press('ControlOrMeta+Shift+z');
     }
+    if (eraseBeforeInput) {
+      await page.keyboard.insertText(eraseBeforeInput === 'undo' ? 'y😀' : 'y');
+      if (eraseBeforeInput === 'undo') await page.keyboard.press('Backspace');
+      expect(await draft.textContent()).toBe('y' + title + 'B');
+      await page.keyboard.press('Backspace');
+      expect(await draft.textContent()).toBe(title + 'B');
+      if (eraseBeforeInput === 'undo') {
+        await page.keyboard.press('ControlOrMeta+z');
+        expect(await draft.textContent()).toBe('y' + title + 'B');
+        await page.keyboard.press('ControlOrMeta+Shift+z');
+      }
+    }
     expect(await draft.textContent()).toBe(title + 'B');
     const input = resumeComposition ? '中文' : 'x';
-    if (resumeComposition) {
+    if (resumeComposition || eraseBeforeInput === 'refocus') {
       await page.keyboard.press('Tab');
       await expect(draft).not.toBeFocused();
       await page.keyboard.press('Shift+Tab');
       await expect(draft).toBeFocused();
+    }
+    if (resumeComposition) {
       const cdp = await page.context().newCDPSession(page);
       try {
         await cdp.send('Input.imeSetComposition', { text: input, selectionStart: 2, selectionEnd: 2 });

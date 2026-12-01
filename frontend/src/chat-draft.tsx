@@ -43,6 +43,10 @@ export function insertDraft(draft: ChatDraft, part: DraftPart, preserveSelection
 type EditorPoint = [node: Node, offset: number];
 type EditorUnit = { part: DraftPart; before: EditorPoint; after: EditorPoint; text?: Text; blockGap?: EditorPoint };
 
+function isInlineCard(node: Node | null | undefined): node is HTMLElement {
+  return node instanceof HTMLElement && node.dataset.chatCard !== undefined && node.contentEditable === "false";
+}
+
 function editorUnits(root: Node, cards: readonly CardChip[]) {
   const units: EditorUnit[] = [];
   function visit(parent: Node) {
@@ -116,17 +120,36 @@ function restoreSelection(root: HTMLElement, units: EditorUnit[], selection: Dra
   if (selection.anchor === selection.focus && node instanceof HTMLElement && node.isContentEditable &&
       node.childNodes[offset - 1] instanceof HTMLBRElement) {
     const next = node.childNodes[offset];
-    const emptySpan = next instanceof HTMLSpanElement && next.isContentEditable && !next.textContent ? next : undefined;
+    const emptySpan = next instanceof HTMLSpanElement && next.dataset.chatCaret !== undefined &&
+      next.isContentEditable && !next.textContent ? next : undefined;
     const card = emptySpan ? emptySpan.nextSibling : next;
-    if (card instanceof HTMLElement && card.dataset.chatCard !== undefined && card.contentEditable === "false") {
+    if (isInlineCard(card)) {
       // Native insertion at the bare DOM boundary can land before the preceding break.
       const target = emptySpan ?? document.createElement("span");
-      if (!emptySpan) node.insertBefore(target, card);
+      if (!emptySpan) {
+        target.dataset.chatCaret = "";
+        node.insertBefore(target, card);
+      }
       nativeSelection.collapse(target, 0);
       return;
     }
   }
   nativeSelection.setBaseAndExtent(...anchor, ...point(selection.focus));
+}
+
+function caretSpanDeletion(event: InputEvent, units: EditorUnit[]) {
+  const ranges = event.getTargetRanges();
+  if (ranges.length !== 1) return;
+  const { startContainer: text, endContainer, startOffset, endOffset } = ranges[0]!;
+  if (!(text instanceof Text) || !text.length || text !== endContainer || startOffset !== 0 || endOffset !== text.length) return;
+  const span = text.parentElement;
+  if (!(span instanceof HTMLSpanElement) || span.dataset.chatCaret === undefined || span.childNodes.length !== 1 ||
+      !(span.previousSibling instanceof HTMLBRElement) || !isInlineCard(span.nextSibling)) return;
+  // Chromium removes the span when its last text is erased and moves the caret to the preceding line.
+  const index = units.findIndex(unit => unit.text === text);
+  if (index < 0) return;
+  const start = units.slice(0, index).reduce((offset, unit) => offset + length(unit.part), 0);
+  return { start, end: start + text.length };
 }
 
 export function ChatDraftEditor({ editor, draft, getDraft, change, remember, readOnly, placeholder, onSend }: {
@@ -190,12 +213,14 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
         event.preventDefault();
         changeText("\n");
       } else if (!beforeComposition.current) {
-        const selection = selectionIn(root!, editorUnits(root!, cards.current));
+        const units = editorUnits(root!, cards.current);
+        const selection = selectionIn(root!, units);
         const backward = event.inputType === "deleteContentBackward";
         if (selection && event.cancelable && (backward || event.inputType === "deleteContentForward")) {
           const draft = latest.current.getDraft();
-          let start = Math.min(selection.anchor, selection.focus);
-          let end = Math.max(selection.anchor, selection.focus);
+          const caretDeletion = caretSpanDeletion(event, units);
+          let start = caretDeletion?.start ?? Math.min(selection.anchor, selection.focus);
+          let end = caretDeletion?.end ?? Math.max(selection.anchor, selection.focus);
           if (start === end) {
             if (backward) start = Math.max(0, start - 1);
             else end++;
@@ -204,7 +229,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
           const lineBreakBeforeCard = !backward && selection.anchor === selection.focus && deleting[0] === "\n" &&
             typeof slice(draft.parts, end, end + 1)[0] === "object";
           // Chromium can combine a line break and adjacent card when deleting either.
-          if (lineBreakBeforeCard || deleting.some(part => typeof part !== "string")) {
+          if (caretDeletion || lineBreakBeforeCard || deleting.some(part => typeof part !== "string")) {
             event.preventDefault();
             latest.current.change(editDraft({ ...draft, selection }, {
               parts: [...slice(draft.parts, 0, start), ...slice(draft.parts, end, Infinity)],
