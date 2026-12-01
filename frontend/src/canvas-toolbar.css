@@ -46,17 +46,19 @@
   [data-board-full="true"],
   :not([data-revision]),
   :has(> .project-nav, > .recovery-error, > .workspace-main > .recovery-panel)
-) .canvas-history-tools {
-  --canvas-history-tip-top: 100%;
-  --canvas-history-tip-bottom: auto;
-  position: static;
-  flex: none;
-  margin-inline-start: auto;
-  padding: 0;
-  border-color: transparent;
-  box-shadow: none;
+) {
+  & .canvas-history-tools {
+    --canvas-history-tip-top: 100%;
+    --canvas-history-tip-bottom: auto;
+    position: static;
+    flex: none;
+    margin-inline-start: auto;
+    padding: 0;
+    border-color: transparent;
+    box-shadow: none;
+  }
 
-  @media (max-width: 850px) {
+  &[data-compact-topbar] .canvas-history-tools {
     /* Anchor the hint below both header rows. */
     & .canvas-tool-button { position: static; }
     & .canvas-tool-hint { inset-inline: auto var(--workspace-gutter); }

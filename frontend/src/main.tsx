@@ -3886,6 +3886,7 @@ function Workspace() {
       data-agent-chat-open={layout.chatVisible || undefined}
       data-chat-only={!layout.mainVisible || undefined}
       data-narrow-layout={layout.narrow || undefined}
+      data-compact-topbar={layout.narrow || layout.viewport <= 850 || undefined}
       onPointerDownCapture={event => layout.interact(event.target)}
       onKeyDownCapture={event => layout.interact(event.target)}
       onInput={event => {

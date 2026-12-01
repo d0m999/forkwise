@@ -146,7 +146,7 @@ test('Stroke交接边界：Shape编辑期间越过拖动阈值没有成员预览
     }
     expect(f.commands).toEqual([]); expect(await workspace.state()).toEqual(f.before);
     await page.mouse.up(); pressed = false;
-    if (await f.editor.count()) await f.editor.press('Escape');
+    await page.keyboard.press('Escape');
     await expect(f.editor).toHaveCount(0);
     const after = await workspace.state();
     expect(after.shapes!.find(value => value.id === 'handoff-shape')!.content.shortText).toBe('拖动后保存短文');

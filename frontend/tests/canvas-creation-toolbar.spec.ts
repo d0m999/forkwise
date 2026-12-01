@@ -204,9 +204,11 @@ test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文�
     await page.keyboard.press('Tab');
     await expect(importButton).toBeFocused();
     await expect(importButton).toBeInViewport({ ratio: 1 });
-    const chooser = page.waitForEvent('filechooser');
-    await page.keyboard.press('Enter');
-    await chooser;
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.keyboard.press('Enter'),
+    ]);
+    await chooser.setFiles([]);
     await expect(importDialog).toBeVisible();
     await importDialog.getByRole('button', { name: '关闭', exact: true }).click();
 
@@ -224,6 +226,69 @@ test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文�
     expect(tipBox!.y).toBeGreaterThanOrEqual(topbarBox!.y + topbarBox!.height - 1);
     await expect(navigation).toBeVisible();
   }
+});
+
+test('从宽窗并排缩到 900px 后项目入口可点，320px 可重做，返宽恢复并排', async ({ page, workspace }) => {
+  const wide = { width: 1360, height: 700 };
+  await page.setViewportSize(wide);
+  await place(page, '并排时缩窄的研究卡片');
+  const { project } = await workspace.state();
+  for (let index = 0; index < 30; index++) {
+    await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: crypto.randomUUID(),
+      type: 'project.create', expected: null,
+      payload: { workspaceDirectory: { mode: 'default' }, name: '并排缩窄检查用长名称研究 ' + index } });
+  }
+  await page.goto(new URL('/?project=' + encodeURIComponent(project.id), workspace.origin).href);
+  await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+    route.fulfill({ json: { loggedIn: false, modelAvailable: false } }));
+
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const board = page.getByRole('complementary', { name: '写字板', exact: true });
+  const chat = page.getByRole('complementary', { name: 'Codex 对话', exact: true });
+  const main = page.getByRole('main');
+  await button('并排时缩窄的研究卡片').click();
+  await button('编辑正文').click();
+  await board.getByRole('button', { name: '与画布并排' }).click();
+  await button('Codex 对话').click();
+  await expect(chat).toBeVisible();
+  await expect(main).toBeVisible();
+  const chatPreference = async () => (await page.request.get(workspace.origin + '/api/workspace/chat-layout')).json();
+  await expect.poll(chatPreference).toMatchObject({ visible: true, mode: 'sidebar' });
+  const savedPreference = await chatPreference();
+
+  await page.setViewportSize({ width: 900, height: 500 });
+  const showMain = button('切换到主工作区');
+  const showChat = button('切换到聊天');
+  await expect(showMain.or(showChat)).toBeVisible();
+  if (await showChat.isVisible()) await showChat.click();
+  await showMain.click();
+  await expect(board).toBeVisible();
+  await expect(chat).toBeHidden();
+  await button('项目导航').click({ timeout: 4000 });
+  const navigation = page.getByRole('complementary', { name: '项目导航', exact: true });
+  await expect(navigation.getByRole('button', { name: /并排缩窄检查用长名称研究/ })).toHaveCount(30);
+  await button('新建研究').click({ timeout: 4000 });
+  const create = page.getByRole('dialog', { name: '创建项目' });
+  await expect(create).toBeVisible();
+  await create.getByRole('button', { name: '取消', exact: true }).click();
+
+  const cardTitles = async () => {
+    const state = await (await page.request.get(workspace.origin + '/api/mapping/projects/' + project.id)).json();
+    return state.cards.map((card: { title: string }) => card.title);
+  };
+  await button('撤销').click({ timeout: 4000 });
+  await expect.poll(cardTitles).toEqual([]);
+  await page.setViewportSize({ width: 320, height: 500 });
+  const redo = button('重做');
+  await expect(redo).toBeInViewport({ ratio: 1 });
+  await redo.click({ timeout: 4000 });
+  await expect.poll(cardTitles).toEqual(['并排时缩窄的研究卡片']);
+
+  await page.setViewportSize(wide);
+  await expect(main).toBeVisible();
+  await expect(board.getByRole('button', { name: '仅显示写字板', exact: true })).toBeVisible();
+  await expect(chat).toBeVisible();
+  expect(await chatPreference()).toEqual(savedPreference);
 });
 
 test('画笔保存未确认时，选择和移动保持可聚焦并标明不可操作', async ({ page, workspace }) => {
