@@ -221,7 +221,8 @@ function InlineVideoPlayer({ site, src, originalUrl, needsSpace, anchor, close }
   useLayoutEffect(() => {
     if (!youtube || !player.current || prompt || problem) return;
     const frame = player.current;
-    lastPosition.current = null;
+    // Retrying replaces only the iframe. Keep this viewing session's last
+    // confirmed position until the player reports a new one or invalidates it.
     function observe(event: MessageEvent) {
       if (event.origin !== bridgeOrigin || event.source !== frame.contentWindow) return;
       const message = event.data;
@@ -346,7 +347,7 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
         </>}
       </span>
     </button>
-    {watching && <InlineVideoPlayer site={site} src={src} originalUrl={originalUrl} needsSpace={needsSpace} close={data.closeViewer}
+    {watching && <InlineVideoPlayer key={src} site={site} src={src} originalUrl={originalUrl} needsSpace={needsSpace} close={data.closeViewer}
       anchor={{ x: positionAbsoluteX, y: positionAbsoluteY, width: width ?? data.value.item.pose.width,
         height: height ?? data.value.item.pose.height }} />}
     {(fallback || originalPage) && <OriginalPageAction className="canvas-short-original nodrag nopan" url={originalUrl} closeViewer={data.viewingId ? data.closeViewer : undefined} />}
