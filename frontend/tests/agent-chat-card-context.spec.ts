@@ -503,3 +503,81 @@ for (const { name, removeBreak, redo, resumeComposition, eraseBeforeInput, expec
     ]);
   });
 }
+
+for (const { mode, expected } of [
+  { mode: '词删除', expected: 'A\nx' },
+  { mode: '词删除后撤销重做', expected: 'A\nx' },
+  { mode: '行删除', expected: 'A\nx' },
+  { mode: '删掉落点的最后一个词', expected: 'A\none x' },
+  { mode: '跨行词删除', expected: 'Axy' },
+]) {
+  test(`浏览器${mode}后在原有位置继续写`, async ({ page, workspace }) => {
+    test.skip(process.platform !== 'darwin', '按 macOS 的浏览器原生删除快捷键验证');
+    await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+      route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: ['gpt-6-luna'] } }));
+    const title = '词删除旁边的卡';
+    await place(page, title, 170, 165);
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+    await panel.getByRole('button', { name: '新建对话' }).click();
+    const draft = panel.getByRole('textbox', { name: '消息' });
+    await draft.focus();
+    await page.keyboard.insertText('A\n\nB');
+    await page.keyboard.press('ArrowLeft');
+    await page.getByRole('button', { name: title, exact: true }).click();
+    await page.getByRole('button', { name: '加入本次提问', exact: true }).click();
+    await page.getByRole('button', { name: '去输入区' }).click();
+    await expect(draft).toBeFocused();
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('Delete');
+    const partial = mode === '删掉落点的最后一个词';
+    const crossesBreak = mode === '跨行词删除';
+    await page.keyboard.insertText(partial ? 'one two' : 'y');
+    if (crossesBreak) await page.keyboard.press('ArrowLeft');
+    await draft.evaluate(element => {
+      let ranges: { sharedText: boolean; start: number; end: number }[] = [];
+      element.addEventListener('beforeinput', event => {
+        ranges = (event as InputEvent).getTargetRanges().map(range => ({
+          sharedText: range.startContainer === range.endContainer && range.startContainer instanceof Text,
+          start: range.startOffset, end: range.endOffset,
+        }));
+      }, { capture: true, once: true });
+      element.addEventListener('beforeinput', event => {
+        const input = event as InputEvent;
+        element.setAttribute('data-test-deletion', JSON.stringify({
+          type: input.inputType, cancelable: input.cancelable, composing: input.isComposing,
+          prevented: input.defaultPrevented, ranges,
+        }));
+      }, { once: true });
+    });
+    const shortcut = mode === '行删除' ? 'Meta+Backspace' : 'Alt+Backspace';
+    await page.keyboard.press(shortcut);
+    const event = JSON.parse((await draft.getAttribute('data-test-deletion')) ?? 'null');
+    console.log('浏览器删除', shortcut, JSON.stringify(event));
+    expect(event).toMatchObject({ cancelable: true, composing: false });
+    if (mode === '行删除') expect(event.type).toMatch(/^delete(Soft|Hard)LineBackward$/);
+    else expect(event.type).toBe('deleteWordBackward');
+    if (partial || crossesBreak) {
+      expect(event.prevented).toBe(false);
+      expect(event.ranges).toMatchObject(partial
+        ? [{ sharedText: true, start: 4, end: 7 }]
+        : [{ sharedText: false }]);
+    } else {
+      expect(event.prevented).toBe(true);
+      expect(event.ranges).toEqual([{ sharedText: true, start: 0, end: 1 }]);
+    }
+    if (mode === '词删除后撤销重做') {
+      await page.keyboard.press('ControlOrMeta+z');
+      expect(await draft.textContent()).toBe('Ay' + title + 'B');
+      await page.keyboard.press('ControlOrMeta+Shift+z');
+      expect(await draft.textContent()).toBe('A' + title + 'B');
+    }
+    await page.keyboard.insertText('x');
+    const sent = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/turns') && request.method() === 'POST');
+    await panel.getByRole('button', { name: '发送', exact: true }).click();
+    const { project, cards } = await workspace.state();
+    expect((await sent).postDataJSON().questionParts).toEqual([
+      expected, { kind: 'card', projectId: project.id, cardId: cards[0]!.id }, 'B',
+    ]);
+  });
+}

@@ -137,7 +137,15 @@ function restoreSelection(root: HTMLElement, units: EditorUnit[], selection: Dra
   nativeSelection.setBaseAndExtent(...anchor, ...point(selection.focus));
 }
 
+const caretSpanDeletionTypes = new Set([
+  "deleteContentBackward", "deleteContentForward",
+  "deleteWordBackward", "deleteWordForward",
+  "deleteSoftLineBackward", "deleteSoftLineForward", "deleteEntireSoftLine",
+  "deleteHardLineBackward", "deleteHardLineForward",
+]);
+
 function caretSpanDeletion(event: InputEvent, units: EditorUnit[]) {
+  if (!caretSpanDeletionTypes.has(event.inputType)) return;
   const ranges = event.getTargetRanges();
   if (ranges.length !== 1) return;
   const { startContainer: text, endContainer, startOffset, endOffset } = ranges[0]!;
@@ -150,6 +158,22 @@ function caretSpanDeletion(event: InputEvent, units: EditorUnit[]) {
   if (index < 0) return;
   const start = units.slice(0, index).reduce((offset, unit) => offset + length(unit.part), 0);
   return { start, end: start + text.length };
+}
+
+function cardDeletion(inputType: string, parts: DraftPart[], selection: DraftSelection) {
+  const backward = inputType === "deleteContentBackward";
+  if (!backward && inputType !== "deleteContentForward") return;
+  let start = Math.min(selection.anchor, selection.focus);
+  let end = Math.max(selection.anchor, selection.focus);
+  if (start === end) {
+    if (backward) start = Math.max(0, start - 1);
+    else end++;
+  }
+  const deleting = slice(parts, start, end);
+  const lineBreakBeforeCard = !backward && selection.anchor === selection.focus && deleting[0] === "\n" &&
+    typeof slice(parts, end, end + 1)[0] === "object";
+  // Chromium can combine a line break and adjacent card when deleting either.
+  if (lineBreakBeforeCard || deleting.some(part => typeof part !== "string")) return { start, end };
 }
 
 export function ChatDraftEditor({ editor, draft, getDraft, change, remember, readOnly, placeholder, onSend }: {
@@ -215,21 +239,11 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
       } else if (!beforeComposition.current) {
         const units = editorUnits(root!, cards.current);
         const selection = selectionIn(root!, units);
-        const backward = event.inputType === "deleteContentBackward";
-        if (selection && event.cancelable && (backward || event.inputType === "deleteContentForward")) {
+        if (selection && event.cancelable) {
           const draft = latest.current.getDraft();
-          const caretDeletion = caretSpanDeletion(event, units);
-          let start = caretDeletion?.start ?? Math.min(selection.anchor, selection.focus);
-          let end = caretDeletion?.end ?? Math.max(selection.anchor, selection.focus);
-          if (start === end) {
-            if (backward) start = Math.max(0, start - 1);
-            else end++;
-          }
-          const deleting = slice(draft.parts, start, end);
-          const lineBreakBeforeCard = !backward && selection.anchor === selection.focus && deleting[0] === "\n" &&
-            typeof slice(draft.parts, end, end + 1)[0] === "object";
-          // Chromium can combine a line break and adjacent card when deleting either.
-          if (caretDeletion || lineBreakBeforeCard || deleting.some(part => typeof part !== "string")) {
+          const deletion = caretSpanDeletion(event, units) ?? cardDeletion(event.inputType, draft.parts, selection);
+          if (deletion) {
+            const { start, end } = deletion;
             event.preventDefault();
             latest.current.change(editDraft({ ...draft, selection }, {
               parts: [...slice(draft.parts, 0, start), ...slice(draft.parts, end, Infinity)],
