@@ -78,7 +78,7 @@ test('缩窄时显示最近操作区，临时切换后回宽窗仍可继续编�
   await expect(main).toBeVisible();
   await draft.press('End');
   await page.setViewportSize(narrow);
-  await expect(draft).toHaveValue('聊天草稿');
+  await expect(draft).toHaveText('聊天草稿');
   await expect(main).toBeHidden();
   await button('切换到主工作区').click();
   await page.setViewportSize(wide);
@@ -96,7 +96,7 @@ test('缩窄时显示最近操作区，临时切换后回宽窗仍可继续编�
   await expect(editor).toBeVisible();
   await expect(chat).toBeHidden();
   await button('切换到聊天').click();
-  await expect(draft).toHaveValue('聊天草稿');
+  await expect(draft).toHaveText('聊天草稿');
   await page.setViewportSize(wide);
   await button('占满内容区').click();
   await expect(editor).toBeHidden();

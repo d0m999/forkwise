@@ -1,4 +1,4 @@
-import { parseCardReference } from '../../backend/src/mapping/card-reference';
+import { formatCardReference, parseCardReference } from '../../backend/src/mapping/card-reference';
 import { chatImageLayout } from './chat-image-layout';
 import { captureSpatial, frameCandidate, frameCreationParent, spatialItems } from '../../backend/src/mapping/frame-spatial';
 import { canvasPlainText } from "./canvas-paste";
@@ -19,7 +19,7 @@ import { NewProject, type CreateProject } from "./new-project";
 import { WorkspacePortal } from "./workspace-portal";
 import { ChatDivider, useChatLayout } from "./chat-layout";
 import type { MainView } from "./writing-board";
-import { AgentChat } from "./agent-chat";
+import { AgentChat, type ChatCardMenu } from "./agent-chat";
 import type { OpenChatCard } from './chat-card-links';
 import { CardReference } from "./card-reference";
 import { WorkspaceBackup } from "./workspace-backup";
@@ -167,6 +167,7 @@ type CardData = {
   attachmentWriteBlocked: boolean;
   onCopyAttachment: (targetId: string, item: NonNullable<Card['attachments']>['items'][number]) => void;
   onCanvasChoice: () => void;
+  onChatContextMenu: (anchor: HTMLElement, x: number, y: number, keyboard: boolean) => void;
   onDelete: () => void;
   onRemoveFromGroup?: (() => void) | undefined;
   onAppearance: (value: AppearanceInput) => void;
@@ -214,7 +215,26 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
       tabIndex={-1}
       className="thought-card"
       onClickCapture={data.onCanvasChoice}
+      onMouseDownCapture={event => {
+        if (!data.editing && event.button === 2 && event.currentTarget.contains(event.target as Element)) event.preventDefault();
+      }}
+      onContextMenu={event => {
+        if (data.editing || !event.currentTarget.contains(event.target as Element)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const origin = event.target instanceof HTMLElement ? event.target.closest("button") : undefined;
+        data.onChatContextMenu(origin ?? titleButton.current ?? event.currentTarget, event.clientX, event.clientY, false);
+      }}
       onKeyDown={event => {
+        if (!data.editing && !event.nativeEvent.isComposing && event.currentTarget.contains(event.target as Element) &&
+          (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
+          event.preventDefault();
+          event.stopPropagation();
+          const origin = event.target as HTMLElement;
+          const rect = origin.getBoundingClientRect();
+          data.onChatContextMenu(origin, rect.left, rect.bottom, true);
+          return;
+        }
         if (!bridgeToolbarFocus || event.key !== "Tab" || event.defaultPrevented ||
           event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey ||
           !toolbar.current?.getClientRects().length || getComputedStyle(toolbar.current).visibility !== "visible") return;
@@ -2781,6 +2801,7 @@ function Workspace() {
   }
   const [chatSource,setChatSource] = useState<{origin:ChatOrigin;key:string}>();
   const [cardContextToolbar, setCardContextToolbar] = useState<HTMLDivElement | null>(null);
+  const [chatCardMenu, setChatCardMenu] = useState<ChatCardMenu>();
   const selectedChatCards = state && !selectedConnectors.length && !selectedFrameIds.length &&
     canvasSelection.value.targets.every(target => target.kind === 'item')
     ? state.cards.filter(card => canvasSelection.directItemIds.includes(card.item.id)).map(card => card.id) : [];
@@ -3635,6 +3656,11 @@ function Workspace() {
         })();
       },
       onCanvasChoice: () => { editorEpoch.current++; },
+      onChatContextMenu: (anchor, x, y, keyboard) => {
+        if (!layout.loaded || !state || authority.current?.project.id !== state.project.id) return;
+        if (!keyboard && !document.activeElement?.closest(".canvas")) anchor.focus({ preventScroll: true });
+        setChatCardMenu({ key: crypto.randomUUID(), project: state.project, cardId: card.id, anchor, x, y, keyboard });
+      },
       onDelete: () => void removeCard(card.id),
       onRemoveFromGroup: memberAction(card.item.id),
       onMeasure: cardLayout.measure,
@@ -4025,6 +4051,12 @@ function Workspace() {
         <button type="button" onClick={layout.retry}>重试</button>
       </div>}
       {layout.loaded && <AgentChat open={layout.chatVisible} project={state?.project} canvasContext={{ projects,selectProject:select, toolbar: cardContextToolbar, revision: state?.project.revision,
+        cardMenu: chatCardMenu, closeCardMenu: () => setChatCardMenu(undefined),
+        readCard: origin => {
+          const current = authority.current;
+          const card = current?.project.id === origin.project.id && current.cards.find(row => row.id === origin.cardId);
+          if (card) return { cardId: card.id, title: card.title, reference: formatCardReference(origin.project.id, card.id) };
+        },
         pdfCard: selectedPdfCard?.attachments && {id:selectedPdfCard.id,version:selectedPdfCard.attachments.versionId},
         captureImages: targets => {
           if (!state || !targets.some(target=>target.kind === 'image' || target.kind === 'group')) return;

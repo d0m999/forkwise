@@ -346,7 +346,7 @@ test("固定图片时有尚未确认的便签移动就保留问题，保存确�
       panel.getByText("画布有尚未保存的更改，请在保存或取消后发送图片。"),
     ).toBeVisible();
     expect(sent).toBe(0);
-    await expect(question).toHaveValue("图例是什么");
+    await expect(question).toHaveText("图例是什么");
   } finally {
     release.resolve();
   }

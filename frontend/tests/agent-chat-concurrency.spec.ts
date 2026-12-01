@@ -48,13 +48,13 @@ test('并发回答、待批准标记和未发草稿始终属于各自的对话',
   const transcript = chat.getByRole('log', { name: '对话消息' });
   await expect(chat.getByText(financials, { exact: true })).toBeVisible();
   await editor.pressSequentially('finance-report');
-  await expect(editor).toHaveValue('finance-report');
+  await expect(editor).toHaveText('finance-report');
   await chat.getByRole('button', { name: '发送', exact: true }).click();
   await expect(transcript).toContainText('财报片段甲');
   await list.selectOption(valuation);
   await expect(chat.getByText(valuation, { exact: true })).toBeVisible();
   await editor.fill('valuation');
-  await expect(editor).toHaveValue('valuation');
+  await expect(editor).toHaveText('valuation');
   await chat.getByRole('button', { name: '发送', exact: true }).click();
   await expect(transcript).toContainText('估值片段乙');
   expect(overlap).toBe(true);
@@ -72,7 +72,7 @@ test('并发回答、待批准标记和未发草稿始终属于各自的对话',
   await expect(list.locator('option', { hasText: '待批准' })).toHaveCount(1);
   await expect(list.locator('option', { hasText: '待批准' })).toHaveAttribute('value', financials);
   await expect(editor).toBeFocused();
-  await expect(editor).toHaveValue('估值草稿');
+  await expect(editor).toHaveText('估值草稿');
   await expect(chat.getByRole('button', { name: '拒绝', exact: true })).toHaveCount(0);
   await list.selectOption(financials);
   await chat.getByRole('button', { name: '拒绝', exact: true }).click();
@@ -81,7 +81,7 @@ test('并发回答、待批准标记和未发草稿始终属于各自的对话',
   expect(decisions).toEqual(['decline']);
   await list.selectOption(valuation);
   await expect(transcript).toContainText('估值最终全文');
-  await expect(editor).toHaveValue('估值草稿');
+  await expect(editor).toHaveText('估值草稿');
 });
 
 test('后台列表刷新保留原生登录检查错误，手动刷新后能恢复', async ({ page, workspace }) => {

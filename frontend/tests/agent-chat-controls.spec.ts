@@ -44,7 +44,7 @@ test('当前回合的模型选择、审批、输入和中断由所属对话处�
   await scope.selectOption('none');
   await expect(chat.getByText('新建一段对话开始聊天。')).toBeVisible();
   await scope.selectOption('current');
-  await expect(chat.getByRole('textbox', { name: '消息', exact: true })).toHaveValue('给合成标记选一种颜色');
+  await expect(chat.getByRole('textbox', { name: '消息', exact: true })).toHaveText('给合成标记选一种颜色');
   await expect(choice).toHaveValue(terra);
   await expect(chat.getByRole('checkbox', { name: '计划模式', exact: true })).toBeChecked();
   await chat.getByRole('button', { name: '发送', exact: true }).click();

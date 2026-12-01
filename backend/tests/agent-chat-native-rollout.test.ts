@@ -152,6 +152,7 @@ type Scenario = {
   userInstall?: boolean;
   candidate?: boolean;
   materialGate?: boolean;
+  inlineCard?: boolean;
   image?: boolean;
   personality?: 'none';
   unspecifiedEffort?: boolean;
@@ -165,6 +166,7 @@ type Scenario = {
 it.skipIf(!binary).each<Scenario>([
   { name: '默认设置' },
   { name:'项目卡片外传资格的首次发送、重开和换模型', materialGate:true },
+  { name:'句中引用外传资格、发送时标题与重开回读', materialGate:true, inlineCard:true },
   { name: '正常宿主只读会话本地摘录及导入历史', normalHost:true,candidate:true },
   { name: '原生图片的实际接收与续发', image:true },
   { name: '原生图片历史字节被改写',image:true,alterRecording: value=>
@@ -369,6 +371,14 @@ enabled = false
     const title = '授权标题-84', body = '未选正文-84', otherTitle = '未选卡标题-84', otherBody = '未选卡正文-84';
     for (const [id,label,content] of [['chosen',title,body],['other',otherTitle,otherBody]] as const)
       mapping.execute({projectId,commandId:randomUUID(),type:'thought.create',expected:null,payload:{id,title:label,text:content,x:20,y:30}},owner);
+    if (scenario.inlineCard) {
+      const otherProject = 'foreign';
+      const foreign = mapping.access.authenticate(mapping.access.issue('human',[otherProject]));
+      mapping.execute({projectId:otherProject,commandId:randomUUID(),type:'project.create',expected:null,
+        payload:{name:'另一合成研究',workspaceDirectory:{mode:'default'}}},foreign);
+      mapping.execute({projectId:otherProject,commandId:randomUUID(),type:'thought.create',expected:null,
+        payload:{id:'foreign-card',title,text:'另一项目同名卡正文',x:20,y:30}},foreign);
+    }
     const reader = new CardReader(mapping,owner,projectId);
     const selected = reader.read('chosen','title'), model = 'gpt-6-luna';
     const grant = {projectId,model,cardId:selected.cardId,version:selected.version,part:selected.part,sha256:hashText(JSON.stringify(selected))};
@@ -390,11 +400,14 @@ enabled = false
         headers:{origin,authorization:'Bearer '+token,'content-type':'application/json'},...(data?{body:JSON.stringify(data)}:{})});
     const created = await http('',{}); expect(created.status).toBe(201);
     const {id} = await created.json() as {id:string};
-    const send = (selectedModel:string)=>http('/'+id+'/turns',{text:'请核对所选标题',model:selectedModel});
-    expect((await http('/'+id+'/context',{add:[selected.cardId]})).status).toBe(200);
+    const quote = {kind:'card',projectId,cardId:selected.cardId};
+    const send = (selectedModel:string, continuation = false)=>http('/'+id+'/turns',scenario.inlineCard && !continuation
+      ? {questionParts:['AB',quote,'CDEF'],model:selectedModel}
+      : {text:'请核对所选标题',model:selectedModel});
+    if (!scenario.inlineCard) expect((await http('/'+id+'/context',{add:[selected.cardId]})).status).toBe(200);
     async function expectBlocked(selectedModel:string, count:number) {
       const before = checked.length;
-      const result = await send(selectedModel);
+      const result = await send(selectedModel, count > 0);
       expect(result.status).toBe(403);
       expect(await result.json()).toMatchObject({code:'CODEX_CARD_CONTEXT_BLOCKED'});
       expect(checked.slice(before)).toContainEqual({...grant,model:selectedModel});
@@ -403,7 +416,7 @@ enabled = false
       expect(starts).toBe(count);
     }
     await expectBlocked(model,0);
-    expect(await (await http('/'+id)).json()).toMatchObject({threadId:null,messages:[],pendingCards:[{cardId:'chosen'}]});
+    expect(await (await http('/'+id)).json()).toMatchObject({threadId:null,messages:[],pendingCards:scenario.inlineCard ? [] : [{cardId:'chosen'}]});
     enabled = true;
     const sent = await send(model);
     release();
@@ -413,9 +426,23 @@ enabled = false
     const history = await (await http('/'+id)).json();
     expect(history.error).toBeUndefined();
     expect(history.messages.at(-1)).toMatchObject({text:'合成标题已核对',sources:[selected]});
+    if (scenario.inlineCard) {
+      expect(history.messages[0]).toMatchObject({role:'user',text:'AB〔授权标题-84〕CDEF',
+        questionParts:['AB',{...quote,title,reference:selected.reference},'CDEF'],attached:[]});
+      const wrongProject = await http('/'+id+'/turns',{questionParts:['AB',{...quote,projectId:'other-project'},'CDEF']});
+      expect(wrongProject.status).toBe(403);
+      expect(await wrongProject.json()).toMatchObject({code:'PROJECT_FORBIDDEN'});
+      const wrongId = await http('/'+id+'/turns',{questionParts:[{...quote,cardId:'foreign-card'}]});
+      expect(wrongId.status).toBe(404);
+      expect(await wrongId.json()).toMatchObject({code:'CARD_NOT_AVAILABLE'});
+    }
     expect(materialRequests).toHaveLength(1);
     expect(materialRequests[0]!.model).toBe(model);
     expect(materialRequests[0]!.body).toContain(title);
+    if (scenario.inlineCard) {
+      expect(materialRequests[0]!.body).toContain('AB〔卡片引用 1〕CDEF');
+      expect(materialRequests[0]!.body).not.toContain('AB〔授权标题-84〕CDEF');
+    }
     for (const excluded of [body,otherTitle,otherBody]) expect(materialRequests[0]!.body).not.toContain(excluded);
     mapping.execute({projectId,commandId:randomUUID(),type:'thought.title',expected:selected.version,
       payload:{id:selected.cardId,title:'发送后才更新的标题'}},owner);

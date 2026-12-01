@@ -1,4 +1,4 @@
-import { formatPdfReference } from '../../backend/src/mapping/card-reference';
+import { formatPdfReference, parseCardReference } from '../../backend/src/mapping/card-reference';
 import { HandoffPicker, ReceivedHandoff, type HandoffView } from './chat-handoff';
 import { candidateParagraph, type AnswerReference, type ChatCandidateOrigin } from '../../backend/src/mapping/chat-candidate';
 import type { Receipt } from '../../backend/src/mapping/contracts';
@@ -7,9 +7,10 @@ import { api } from './api';
 import type { ImageLayout } from '../../backend/src/agent-chat/image-context';
 import type { PdfChip, PdfSource } from '../../backend/src/agent-chat/pdf-context';
 import { createPortal } from "react-dom";
-import { ChatCardLinks, type OpenChatCard } from "./chat-card-links";
-import type { CardChip, CardSource } from "../../backend/src/agent-chat/card-context";
+import { ChatCardLinks, ChatQuestion, type OpenChatCard } from "./chat-card-links";
+import type { CardChip, CardSource, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { ChatDraftEditor, editDraft, emptyDraft, insertDraft, type ChatDraft, type DraftPart } from "./chat-draft";
 import "./agent-chat.css";
 
 const luna = "gpt-6-luna";
@@ -18,7 +19,7 @@ type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?
 type Conversation = { projectId?: string; external?: boolean; pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null; qualifiedOpenAI?: true };
 type ExternalPage = { sessions: { threadId: string; cwd: string }[]; nextCursor: string | null };
 type ImageSource = import("../../backend/src/agent-chat/card-context").ImageSource;
-type Message = { answerRef?:AnswerReference; imageSources?:ImageSource[]; attachedObjects?:CanvasChip[]; selectionSources?:(CanvasTarget & {version:string})[]; attached?: CardChip[]; sources?: CardSource[]; pdfSources?: PdfSource[]; preview?: boolean; id: string; role: "user" | "assistant" | "tool"; text: string };
+type Message = { questionParts?: RecordedQuestionPart[]; answerRef?:AnswerReference; imageSources?:ImageSource[]; attachedObjects?:CanvasChip[]; selectionSources?:(CanvasTarget & {version:string})[]; attached?: CardChip[]; sources?: CardSource[]; pdfSources?: PdfSource[]; preview?: boolean; id: string; role: "user" | "assistant" | "tool"; text: string };
 type NativePrompt = { token: string } & (
   | { type: "command" | "file"; description: string; reason?: string; approvalAvailable: boolean; decisions?: string[] }
   | { type: "input"; questions: { id: string; header: string; question: string; isSecret?: boolean; isOther?: boolean;
@@ -186,17 +187,74 @@ function PdfPinButtons({projectId,cardId,blocked,onPin}:{projectId:string;cardId
 }
 
 type CandidateAttempt = {draft:string;requestId:string;answerRef:AnswerReference;x:number;y:number};
-type CanvasContext = { projects:ChatProject[]; selectProject:(id:string)=>Promise<boolean|undefined>; sourceJump?:{origin:ChatCandidateOrigin;key:string} | undefined; finishJump():void; candidatePoint():{x:number;y:number}; refreshCandidate(projectId:string):Promise<unknown>; openImage(source:ImageSource):Promise<void>; captureImages(targets:CanvasChip[]):ImageLayout | undefined; raisedCards:string[]; images:string[]; object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; reveal(): void; openCard: OpenChatCard };
+export type ChatCardOrigin = { project: ChatProject; cardId: string };
+export type ChatCardMenu = ChatCardOrigin & { key: string; x: number; y: number; keyboard: boolean; anchor: HTMLElement };
+
+function CardQuestionMenu({ menu, close, add, blocked, explanation, conversationId }: {
+  menu: ChatCardMenu; conversationId: string | undefined; close: () => void; add: () => void; blocked: boolean; explanation: string | undefined;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(close);
+  const openedFor = useRef(conversationId);
+  const stale = openedFor.current !== conversationId;
+  closeRef.current = close;
+  useEffect(() => {
+    if (stale) closeRef.current();
+  }, [stale]);
+  useEffect(() => {
+    if (menu.keyboard) menuRef.current?.querySelector("button")?.focus({ preventScroll: true });
+    function outside(event: PointerEvent) {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!menuRef.current?.contains(target)) closeRef.current();
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeRef.current();
+      if (menu.keyboard && menu.anchor.isConnected) menu.anchor.focus({ preventScroll: true });
+    }
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }, [menu]);
+  if (stale) return null;
+  return createPortal(
+    <div className="agent-chat-card-menu" ref={menuRef} role="menu" aria-label="卡片对话操作"
+      data-chat-layout-control style={{ left: Math.max(8, Math.min(innerWidth - 180, menu.x)), top: Math.max(8, Math.min(innerHeight - 48, menu.y)) }}
+      onPointerDown={event => event.preventDefault()}
+      onClick={event => event.stopPropagation()}>
+      <button type="button" role="menuitem" aria-disabled={blocked || !!explanation || undefined} title={explanation}
+        onClick={() => {
+          if (blocked) return;
+          close();
+          if (menu.keyboard && menu.anchor.isConnected) menu.anchor.focus({ preventScroll: true });
+          add();
+        }}>加入本次提问</button>
+      {explanation && <p>{explanation}</p>}
+    </div>, document.body);
+}
+
+type CanvasContext = { cardMenu: ChatCardMenu | undefined; closeCardMenu(): void; readCard(origin: ChatCardOrigin): CardChip | undefined; projects:ChatProject[]; selectProject:(id:string)=>Promise<boolean|undefined>; sourceJump?:{origin:ChatCandidateOrigin;key:string} | undefined; finishJump():void; candidatePoint():{x:number;y:number}; refreshCandidate(projectId:string):Promise<unknown>; openImage(source:ImageSource):Promise<void>; captureImages(targets:CanvasChip[]):ImageLayout | undefined; raisedCards:string[]; images:string[]; object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; reveal(): void; openCard: OpenChatCard };
 export function AgentChat({ open, project, layoutControl, canvasContext }: { canvasContext: CanvasContext; open: boolean; project: ChatProject | undefined; layoutControl: React.ReactNode }) {
   const [noProjectFor, setNoProjectFor] = useState<string>();
   const [openedEntry, setOpenedEntry] = useState<Conversation>();
   const lastSelection = useRef(new Map<string|undefined,string>());
   const noProject = !!project && noProjectFor === project.id;
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const drafts = useRef(new Map<string, ChatDraft>()).current;
+  const [, refreshDrafts] = useState(0);
+  function writeDraft(id: string, next: ChatDraft) {
+    const previous = drafts.get(id) ?? emptyDraft;
+    drafts.set(id, next);
+    if (previous.parts !== next.parts) refreshDrafts(value => value + 1);
+  }
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
   const [planChoices, setPlanChoices] = useState<Record<string, boolean>>({});
   const candidateAttempts = useRef(new Map<string,CandidateAttempt>());
-  const acceptedDrafts = useRef(new Map<string, string>());
+  const acceptedDrafts = useRef(new Map<string, DraftPart[]>());
   useEffect(()=>{
     if (canvasContext.sourceJump?.origin.projectId === project?.id && canvasContext.sourceJump) setNoProjectFor(undefined);
   },[canvasContext.sourceJump,project?.id]);
@@ -209,18 +267,18 @@ export function AgentChat({ open, project, layoutControl, canvasContext }: { can
       if (project) setNoProjectFor(entry.projectId ? undefined : project.id);
     }}
     modelChoices={modelChoices} setModelChoices={setModelChoices} planChoices={planChoices} setPlanChoices={setPlanChoices}
-    layoutControl={layoutControl} drafts={drafts} setDrafts={setDrafts} acceptedDrafts={acceptedDrafts.current} candidateAttempts={candidateAttempts.current}
+    layoutControl={layoutControl} drafts={drafts} writeDraft={writeDraft} acceptedDrafts={acceptedDrafts.current} candidateAttempts={candidateAttempts.current}
     scopeControl={project ? <select aria-label="对话范围" value={noProject ? "none" : "current"}
       onChange={event => { setOpenedEntry(undefined); setNoProjectFor(event.target.value === "none" ? project.id : undefined); }}>
       <option value="current">{project.name}</option><option value="none">无项目</option>
     </select> : <p>无项目</p>} />;
 }
 
-function ConversationPanel({ canvasContext, open, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, setDrafts, acceptedDrafts, candidateAttempts, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
+function ConversationPanel({ canvasContext, open, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, candidateAttempts, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
   canvasContext: CanvasContext; targetProject: ChatProject | undefined; initialSelection: string | undefined; rememberSelection:(id:string)=>void; showEntry: (entry: Conversation) => void;
   open: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: React.ReactNode;
-  drafts: Record<string, string>; setDrafts: React.Dispatch<React.SetStateAction<Record<string, string>>>;
-  acceptedDrafts: Map<string, string>; candidateAttempts:Map<string,CandidateAttempt>;
+  drafts: Map<string, ChatDraft>; writeDraft(id: string, draft: ChatDraft): void;
+  acceptedDrafts: Map<string, DraftPart[]>; candidateAttempts:Map<string,CandidateAttempt>;
   modelChoices: Record<string, string>; setModelChoices: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   planChoices: Record<string, boolean>; setPlanChoices: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
 }) {
@@ -250,7 +308,33 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const pinnedPdfs = localPins && localPins.id === selectedId && detailError ? localPins.pdfs : current?.pinnedPdfs;
   const pinnedObjects = localPins && localPins.id === selectedId && detailError ? localPins.objects : current?.pinnedObjects;
   const pinRevision = pinnedCards?.length || pinnedObjects?.length || current?.pendingObjects?.length ? canvasContext.revision : undefined;
-  const draft = selectedId ? drafts[selectedId] ?? "" : "";
+  const draft = (selectedId && drafts.get(selectedId)) || emptyDraft;
+  const question = draft.parts.filter(part => typeof part === "string").join("");
+  const hasInlineCards = draft.parts.some(part => typeof part !== "string");
+  const editor = useRef<HTMLDivElement>(null);
+  const selection = useRef(selectedId);
+  selection.current = selectedId;
+  const [insertNotice, setInsertNotice] = useState<{ id: string; preserved: boolean }>();
+  const [insertError, setInsertError] = useState("");
+  const [focusDraft, setFocusDraft] = useState<string>();
+  useEffect(() => {
+    if (!open || !focusDraft) return;
+    if (focusDraft !== selectedId) setFocusDraft(undefined);
+    else if (editor.current && current) {
+      editor.current.focus();
+      setFocusDraft(undefined);
+    }
+  }, [open, focusDraft, current, selectedId]);
+  function projectMismatch(origin: ChatCardOrigin) {
+    if (origin.project.id === projectId) return;
+    return projectId && targetProject
+      ? `卡片属于「${origin.project.name}」，当前对话属于「${targetProject.name}」。`
+      : `卡片属于「${origin.project.name}」，请选择该项目的对话。`;
+  }
+  useEffect(() => {
+    const menu = canvasContext.cardMenu;
+    if (menu && targetProject && menu.project.id !== targetProject.id) canvasContext.closeCardMenu();
+  }, [canvasContext.cardMenu, targetProject?.id, projectId]);
   const jump = canvasContext.sourceJump;
   useEffect(()=>{
     if (jump && jump.origin.projectId === projectId) setSelectedId(jump.origin.conversationId);
@@ -273,8 +357,8 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const canChooseParagraph = qualifiedOpenAIAvailable && selectedCard && current && !current.threadId && !current.qualifiedOpenAI &&
     !current.handoff && !current.busy && !current.messages.length && !current.pendingCards?.length &&
     !current.pendingObjects?.length && !pinnedCards?.length && !pinnedObjects?.length && !pinnedPdfs?.length &&
-    selectedModel === luna && !plan;
-  const offer = canChooseParagraph && openAIOffer?.id === current?.id && openAIOffer?.preview.card.cardId === selectedCard && openAIOffer?.draft === draft
+    selectedModel === luna && !plan && !hasInlineCards;
+  const offer = canChooseParagraph && openAIOffer?.id === current?.id && openAIOffer?.preview.card.cardId === selectedCard && openAIOffer?.draft === question
     ? openAIOffer : undefined;
 
   useEffect(() => {
@@ -350,7 +434,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
         } else {
           const sent = acceptedDrafts.get(result.id);
           acceptedDrafts.delete(result.id);
-          if (sent && !result.error) setDrafts(values => values[result.id] === sent ? { ...values, [result.id]: "" } : values);
+          if (sent && !result.error && drafts.get(result.id)?.parts === sent) writeDraft(result.id, emptyDraft);
         }
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -437,6 +521,50 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     finally { if (mounted.current) setPending(false); }
   }
 
+  async function addCard(origin: ChatCardOrigin) {
+    setInsertError("");
+    const mismatch = projectMismatch(origin);
+    if (mismatch) {
+      setInsertError(mismatch);
+      return;
+    }
+    if (pending || current?.busy || current?.qualifiedOpenAI || offer) return;
+    const initial = selectedId;
+    const valid = () => mounted.current && selection.current === initial && canvasContext.readCard(origin);
+    if (!valid()) {
+      setInsertError("卡片已删除或不在当前项目。");
+      return;
+    }
+    setPending(true);
+    try {
+      let id = initial;
+      if (!id) {
+        const list = await chatRequest<{ conversations: Conversation[] }>("/conversations", "无法读取项目对话。", { projectId });
+        if (!valid()) return;
+        const first = list.conversations[0];
+        const target = first ?? await chatRequest<Conversation>("/conversations", "无法新建项目对话。", { projectId, body: {} });
+        if (!valid()) return;
+        if (target.qualifiedOpenAI) throw new Error("这段对话仅供回看，请打开可编辑的项目对话。");
+        id = target.id;
+        setConversations(first ? list.conversations : [target]);
+      } else if (!current) {
+        const target = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(id)}`, "无法读取目标对话。", { projectId });
+        if (!valid()) return;
+        if (target.qualifiedOpenAI || target.busy) throw new Error("请打开可编辑的项目对话。");
+      }
+      const card = valid();
+      if (!card) return;
+      const previous = drafts.get(id) ?? emptyDraft;
+      writeDraft(id, insertDraft(previous, card, true));
+      setSelectedId(id);
+      setInsertNotice({ id, preserved: previous.selection.anchor !== previous.selection.focus });
+    } catch (error) {
+      if (mounted.current) setInsertError((error as Error).message);
+    } finally {
+      if (mounted.current) setPending(false);
+    }
+  }
+
   async function updateContext(change: { add: string[] } | { remove: string } | { pin: string[] } | { unpin: string } | {pinPdf:string} | {unpinPdf:string} | {addObject:CanvasTarget} | {pinObject:CanvasTarget} | {unpinObject:ContextTarget} | {removeObject:ContextTarget} | {addImages:string[];cards?:string[]} | {pinImages:string[];cards?:string[]}) {
     if (!projectId || pending) return;
     canvasContext.reveal();
@@ -481,10 +609,10 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     canvasContext.finishJump();
   },[open,jump,current,conversations,projectId]);
 
-  async function send(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const paragraph = projectId && candidateParagraph(draft);
-    if ((!modelAvailable && !paragraph) || !current || !draft.trim() || pending || current.busy || current.qualifiedOpenAI || offer) return;
+  async function send(event?: FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
+    const paragraph = projectId && !hasInlineCards && candidateParagraph(question);
+    if ((!modelAvailable && !paragraph) || !current || (!hasInlineCards && !question.trim()) || pending || current.busy || current.qualifiedOpenAI || offer) return;
     setPending(true);
     setActionError("");
     try {
@@ -492,29 +620,33 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
       if (projectId && paragraph) {
         let attempt = candidateAttempts.get(current.id);
         const ref = current.messages.findLast(message=>message.role === 'assistant')?.answerRef;
-        if (!ref || !attempt || attempt.draft !== draft || attempt.answerRef.messageId !== ref.messageId ||
+        if (!ref || !attempt || attempt.draft !== question || attempt.answerRef.messageId !== ref.messageId ||
             attempt.answerRef.turnId !== ref.turnId || attempt.answerRef.answerHash !== ref.answerHash) {
           if (!ref || detailError || current.error) throw new Error('请先查看一条已完成的项目回答。');
-          attempt = {draft,requestId:crypto.randomUUID(),answerRef:ref,...canvasContext.candidatePoint()};
+          attempt = {draft:question,requestId:crypto.randomUUID(),answerRef:ref,...canvasContext.candidatePoint()};
           candidateAttempts.set(current.id,attempt);
         }
         const {requestId,answerRef,x,y} = attempt;
         const receipt = await chatRequest<Receipt>(`/conversations/${encodeURIComponent(current.id)}/candidates`,
-          '暂时无法确认候选卡是否已保存，请重试。',{projectId,body:{text:draft,requestId,answerRef,x,y}});
+          '暂时无法确认候选卡是否已保存，请重试。',{projectId,body:{text:question,requestId,answerRef,x,y}});
         if (receipt.commandId !== requestId || receipt.projectId !== projectId || !receipt.versions?.thought)
           throw new Error('这次添加尚未收到匹配的画布回执，请重试。');
         await canvasContext.refreshCandidate(projectId);
         candidateAttempts.delete(current.id);
-        setDrafts(values=>values[current.id] === draft ? {...values,[current.id]:''} : values);
+        if (drafts.get(current.id)?.parts === draft.parts) writeDraft(current.id, emptyDraft);
         if (mounted.current) setAdded({conversationId:current.id,paragraph});
         return;
       }
+      const body = hasInlineCards
+        ? { questionParts: draft.parts.map((part): QuestionPart => typeof part === "string" ? part :
+            { kind: "card", projectId: parseCardReference(part.reference).projectId, cardId: part.cardId }) }
+        : { text: question };
       const imageLayout = projectId ? canvasContext.captureImages([...(current.pendingObjects ?? []),...(pinnedObjects ?? [])]) : undefined;
-      const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { text: draft, ...(imageLayout ? {imageLayout} : {}), ...(projectId && canvasContext.raisedCards.length ? {raisedCards:canvasContext.raisedCards} : {}), ...(choice || selectedModel === terra ? { model: selectedModel } : {}), ...(plan ? { plan: true } : {}) }, projectId });
+      const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { ...body, ...(imageLayout ? {imageLayout} : {}), ...(projectId && canvasContext.raisedCards.length ? {raisedCards:canvasContext.raisedCards} : {}), ...(choice || selectedModel === terra ? { model: selectedModel } : {}), ...(plan ? { plan: true } : {}) }, projectId });
       setDetail(result);
       setDetailError("");
-      if (result.busy) acceptedDrafts.set(result.id, draft);
-      else if (!result.error) setDrafts(values => ({ ...values, [result.id]: "" }));
+      if (result.busy) acceptedDrafts.set(result.id, draft.parts);
+      else if (!result.error && drafts.get(result.id)?.parts === draft.parts) writeDraft(result.id, emptyDraft);
     } catch (error) {
       setActionError((error as Error).message);
       if (paragraph && error instanceof ChatRequestError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429)
@@ -528,22 +660,22 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   }
 
   async function openAIAction() {
-    if (!canChooseParagraph || !current || !selectedCard || !draft.trim() || pending) return;
+    if (!canChooseParagraph || !current || !selectedCard || !question.trim() || pending) return;
     setPending(true);
     setActionError("");
     const path = `/conversations/${encodeURIComponent(current.id)}`;
     try {
       if (!offer) {
         const preview = await chatRequest<OpenAIPreview>(`${path}/openai-preview`, "暂时无法读取可授权段落。",
-          { projectId, body: { cardId: selectedCard, question: draft } });
-        setOpenAIOffer({ id: current.id, draft, preview });
+          { projectId, body: { cardId: selectedCard, question } });
+        setOpenAIOffer({ id: current.id, draft: question, preview });
       } else if (offer.grant) {
         const result = await chatRequest<ConversationDetail>(`${path}/openai-turn`, "暂时无法确认发送结果。",
-          { projectId, body: { grant: offer.grant, question: draft } });
+          { projectId, body: { grant: offer.grant, question } });
         setOpenAIOffer(undefined);
         setDetail(result);
         setDetailError("");
-        acceptedDrafts.set(result.id, draft);
+        acceptedDrafts.set(result.id, draft.parts);
       }
     } catch (error) {
       setOpenAIOffer(undefined);
@@ -586,13 +718,32 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
 
   return (
     <>{canvasContext.toolbar && (canvasContext.selected.length > 0 || canvasContext.images.length > 0 || canvasContext.object) && createPortal(
-      <><button type="button" disabled={!projectId || pending || current?.busy || current?.qualifiedOpenAI || !!offer}
-        title={!projectId ? "请选择当前项目对话" : undefined}
-        onClick={() => void updateContext(canvasContext.object ? {addObject:canvasContext.object} : canvasContext.images.length ? {addImages:canvasContext.images,cards:canvasContext.selected} : {add:canvasContext.selected})}>加入本次提问</button>
+      <><button type="button" disabled={(!projectId && !selectedCard) || pending || current?.busy || current?.qualifiedOpenAI || !!offer}
+        aria-disabled={!projectId || undefined} title={!projectId ? `请选择「${targetProject?.name}」的对话` : undefined}
+        onPointerDown={event => { if (selectedCard && document.activeElement?.closest(".canvas")) event.preventDefault(); }}
+        onClick={() => {
+          if (selectedCard && targetProject) void addCard({ project: targetProject, cardId: selectedCard });
+          else void updateContext(canvasContext.object ? {addObject:canvasContext.object} : canvasContext.images.length ? {addImages:canvasContext.images,cards:canvasContext.selected} : {add:canvasContext.selected});
+        }}>加入本次提问</button>
       <button type="button" disabled={!projectId || pending || current?.busy || current?.qualifiedOpenAI || !!offer} title={!projectId ? "请选择当前项目对话" : undefined}
         onClick={() => void updateContext(canvasContext.object ? {pinObject:canvasContext.object} : canvasContext.images.length ? {pinImages:canvasContext.images,cards:canvasContext.selected} : {pin:canvasContext.selected})}>固定到本对话</button>
       {projectId && canvasContext.pdfCard && <PdfPinButtons key={canvasContext.pdfCard.version} projectId={projectId}
         cardId={canvasContext.pdfCard.id} blocked={pending || !!current?.busy || !!current?.qualifiedOpenAI || !!offer} onPin={pinPdf=>void updateContext({pinPdf})} />}</>, canvasContext.toolbar)}
+    {canvasContext.cardMenu && canvasContext.cardMenu.project.id === targetProject?.id &&
+      <CardQuestionMenu key={canvasContext.cardMenu.key} menu={canvasContext.cardMenu} conversationId={selectedId} close={canvasContext.closeCardMenu}
+        blocked={pending || !!current?.busy || !!current?.qualifiedOpenAI || !!offer}
+        explanation={projectMismatch(canvasContext.cardMenu)} add={() => {
+          if (canvasContext.cardMenu) void addCard(canvasContext.cardMenu);
+        }} />}
+    {insertNotice?.id === selectedId && insertNotice && <div className="agent-chat-insert-notice">
+      <span role="status">已插入卡片{insertNotice.preserved ? " · 已保留原文" : ""}</span>
+      <button type="button" onClick={() => {
+        setFocusDraft(insertNotice.id);
+        setInsertNotice(undefined);
+        canvasContext.reveal();
+      }}>去输入区</button>
+    </div>}
+    {insertError && <p className="agent-chat-insert-notice" role="alert">{insertError}</p>}
     <aside id="agent-chat" className="agent-chat" aria-labelledby="agent-chat-title" hidden={!open}
       onKeyDown={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
       <header className="agent-chat-header">
@@ -669,12 +820,19 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
           {current?.handoff && projectId && <ReceivedHandoff key={current.id} handoff={current.handoff} change={async(item,allow)=>{
             const handoff = await chatRequest<HandoffView>('/conversations/'+current.id+'/handoff/access','材料授权未保存。',{projectId,body:{...item,allow}});
             setDetail(previous=>previous?.id === current.id ? {...previous,handoff} : previous);
-          }} insert={value=>setDrafts(values=>({...values,[current.id]:[values[current.id],value].filter(Boolean).join(' ')}))} />}
+          }} insert={value=>{
+            const previous = drafts.get(current.id) ?? emptyDraft;
+            const text = (previous.parts.length ? " " : "") + value;
+            const end = previous.parts.reduce((sum, part) => sum + (typeof part === "string" ? part.length : 1), text.length);
+            writeDraft(current.id, editDraft(previous, { parts: [...previous.parts, text], selection: { anchor: end, focus: end } }));
+          }} />}
           <div className="agent-chat-transcript" role="log" aria-label="对话消息" ref={transcript}>
             {!current && !detailError && <p className="agent-chat-muted">{selectedId ? "正在读取对话…" : conversations?.length === 0 ? "新建一段对话开始聊天。" : "正在读取对话列表…"}</p>}
             {current?.messages.map(message => <article key={message.id} tabIndex={-1} data-message-id={message.id} className="agent-chat-message" data-role={message.role}>
               <strong>{message.role === "user" ? "你" : message.role === "tool" ? "工具结果" : message.preview ? "Codex · 生成中预览" : "Codex"}</strong>
-              <p>{message.text}</p>
+              {message.questionParts
+                ? <ChatQuestion parts={message.questionParts} onOpen={canvasContext.openCard} />
+                : <p>{message.text}</p>}
               {projectId && message.answerRef && !current.busy && <HandoffPicker key={current.id+message.answerRef.turnId+message.answerRef.answerHash} text={message.text}
                 projects={canvasContext.projects.filter(row=>row.id !== projectId)} submit={async(targetProjectId,paragraph,requestId)=>{
                   const result = await chatRequest<Conversation>('/conversations/'+current.id+'/handoffs','交接未完成，请重试。',{
@@ -716,11 +874,18 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
                   onClick={()=>void updateContext({removeObject:{kind:object.kind,id:object.id}})}>移除</button></div>)}
             </section>}
             {pinRow}
-            <label htmlFor="agent-chat-message">消息</label>
-            <textarea id="agent-chat-message" rows={3} placeholder={qualifiedOpenAIAvailable ? "输入问题" : "输入合成测试问题"} value={draft} readOnly={pending || current.busy || !!offer}
-              onChange={event => { const value = event.target.value; setDrafts(values => ({ ...values, [current.id]: value })); }} />
-            {!offer && <button type="submit" className="agent-chat-primary" disabled={(!modelAvailable && !(projectId && candidateParagraph(draft))) || pending || current.busy || !draft.trim()}>发送</button>}
-            {!offer && canChooseParagraph && <button type="button" disabled={pending || !draft.trim()} onClick={() => void openAIAction()}>选择授权段落</button>}
+            <span id="agent-chat-message-label" className="agent-chat-message-label">消息</span>
+            <ChatDraftEditor key={current.id} editor={editor} draft={draft} getDraft={() => drafts.get(current.id) ?? emptyDraft}
+              placeholder={qualifiedOpenAIAvailable ? "输入问题" : "输入合成测试问题"} readOnly={pending || current.busy || !!offer}
+              change={next => writeDraft(current.id, next)}
+              remember={position => {
+                const previous = drafts.get(current.id) ?? emptyDraft;
+                if (previous.selection.anchor !== position.anchor || previous.selection.focus !== position.focus)
+                  writeDraft(current.id, { ...previous, selection: position });
+              }}
+              onSend={() => void send()} />
+            {!offer && <button type="submit" className="agent-chat-primary" disabled={(!modelAvailable && !(projectId && !hasInlineCards && candidateParagraph(question))) || pending || current.busy || (!hasInlineCards && !question.trim())}>发送</button>}
+            {!offer && canChooseParagraph && <button type="button" disabled={pending || !question.trim()} onClick={() => void openAIAction()}>选择授权段落</button>}
             {offer && canChooseParagraph && <section className="agent-chat-request" aria-label="确认材料外传">
               <p>接收方为 OpenAI API，项目 {offer.preview.projectId}，模型 {offer.preview.model}。</p>
               <p>发送你输入的问题和下方选中的一个正文段落，用于生成本轮回答。</p>

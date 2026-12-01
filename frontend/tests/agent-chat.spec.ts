@@ -83,11 +83,11 @@ test('无项目右栏复用 Codex 登录，保留失败草稿并按原生身份�
   await draft.fill('合成问题一');
   await send.click();
   await expect(chat.getByRole('alert')).toHaveText('发送暂时失败');
-  await expect(draft).toHaveValue('合成问题一');
+  await expect(draft).toHaveText('合成问题一');
   await toggle.click();
   await expect(chat).toHaveCount(0);
   await toggle.click();
-  await expect(draft).toHaveValue('合成问题一');
+  await expect(draft).toHaveText('合成问题一');
   await send.click();
   await expect(chat.getByRole('status')).toHaveText('Codex 正在处理当前回合…');
   await expect(send).toBeDisabled();
@@ -97,7 +97,7 @@ test('无项目右栏复用 Codex 登录，保留失败草稿并按原生身份�
   busy = false;
   messages.push({ id: 'assistant-1', role: 'assistant', text: '合成回答一' });
   await expect(transcript.getByText('合成回答一', { exact: true })).toBeVisible();
-  await expect(draft).toHaveValue('');
+  await expect(draft).toHaveText('');
 
   messages.push({ id: 'terminal-user', role: 'user', text: '终端追问' }, { id: 'terminal-answer', role: 'assistant', text: '终端回答' });
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
@@ -152,11 +152,11 @@ test('无项目右栏复用 Codex 登录，保留失败草稿并按原生身份�
   await conversationsList.selectOption(second.id);
   await expect(conversationsList).toHaveValue(second.id);
   await expect(draft).toBeVisible();
-  await expect(draft).toHaveValue('');
+  await expect(draft).toHaveText('');
   await expect(transcript.locator('article')).toHaveCount(0);
   await expect(chat.getByText(threadId, { exact: true })).toHaveCount(0);
   await draft.fill('保留给模型恢复后的问题');
-  await expect(draft).toHaveValue('保留给模型恢复后的问题');
+  await expect(draft).toHaveText('保留给模型恢复后的问题');
   await expect(send).toBeDisabled();
   expect(requests).not.toContain('POST /conversations/chat-2/turns');
   expect(requests).not.toContain('POST /authorization');
@@ -216,7 +216,7 @@ test('按项目隔离对话列表，真实工作目录在未放行时拦截第�
   const response = await refused;
   expect(response.status()).toBe(403);
   expect((await response.json()).code).toBe('CODEX_PROJECT_CONTEXT_BLOCKED');
-  await expect(message).toHaveValue(input);
+  await expect(message).toHaveText(input);
   await expect(chat.getByRole('log').locator('article')).toHaveCount(0);
   await create.click();
   await expect(list.locator('option')).toHaveCount(2);
@@ -232,11 +232,11 @@ test('按项目隔离对话列表，真实工作目录在未放行时拦截第�
   await expect(list.locator('option')).toHaveCount(2);
   await list.selectOption(first);
   await expect(chat.getByRole('log').locator('article')).toHaveCount(0);
-  await expect(message).toHaveValue(input);
+  await expect(message).toHaveText(input);
   const scope = chat.getByRole('combobox', { name: '对话范围' });
   await scope.selectOption({ label: '无项目' });
   await expect(list).toHaveCount(0);
   await scope.selectOption({ value: 'current' });
   await list.selectOption(first);
-  await expect(message).toHaveValue(input);
+  await expect(message).toHaveText(input);
 });

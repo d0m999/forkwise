@@ -3,9 +3,21 @@ import type { CanvasChip, CanvasTarget } from "../../backend/src/mapping/canvas-
 import type { PdfSource } from "../../backend/src/agent-chat/pdf-context";
 import { openCardAttachment } from "./card-attachments";
 import { useState } from "react";
-import type { CardChip, CardSource, ImageSource } from "../../backend/src/agent-chat/card-context";
+import type { CardChip, CardSource, ImageSource, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 
 export type OpenChatCard = (reference: string, mode: "body" | "canvas") => Promise<void>;
+
+export function ChatQuestion({ parts, onOpen }: { parts: RecordedQuestionPart[]; onOpen: OpenChatCard }) {
+  const [error, setError] = useState("");
+  return <>
+    <p>{parts.map((part, index) => typeof part === "string" ? part :
+      <button key={index} className="agent-chat-inline-card" type="button" onClick={() => {
+        setError("");
+        void onOpen(part.reference, "body").catch(failure => setError((failure as Error).message));
+      }}>{part.title || "未命名卡片"}</button>)}</p>
+    {error && <span role="alert">{error}</span>}
+  </>;
+}
 
 export function ChatCardLinks({ conversationId, imageSources, onImage, attached, sources, pdfSources, attachedObjects, selectionSources, projectId, onOpen }: { conversationId:string; imageSources:ImageSource[] | undefined; onImage(source:ImageSource):Promise<void>; attachedObjects:CanvasChip[] | undefined; selectionSources:(CanvasTarget & {version:string})[] | undefined; pdfSources: PdfSource[] | undefined; projectId:string | undefined; attached?: CardChip[]; sources?: CardSource[]; onOpen: OpenChatCard }) {
   const [expanded, setExpanded] = useState(false);

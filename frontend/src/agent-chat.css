@@ -75,11 +75,14 @@
   padding: 12px 16px;
   border-top: 1px solid #e8ebf0;
 }
-.agent-chat-compose label { font-size: 12px; color: #58677e; }
-.agent-chat-compose textarea {
+.agent-chat-compose label, .agent-chat-message-label { font-size: 12px; color: #58677e; }
+.agent-chat-draft {
   width: 100%;
-  resize: vertical;
-  min-height: 48px;
+  box-sizing: border-box;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-height: 4.5em;
   max-height: 30vh;
   padding: 8px 10px;
   line-height: 1.5;
@@ -153,3 +156,55 @@
 .chat-card-links { display: grid; gap: .3rem; margin-block: .35rem; }
 .chat-card-links > div { display: flex; align-items: baseline; gap: .35rem; flex-wrap: wrap; }
 .chat-card-links small { overflow-wrap: anywhere; }
+
+
+.agent-chat-draft[data-empty]::before {
+  content: attr(data-placeholder);
+  color: #58677e;
+  pointer-events: none;
+}
+.agent-chat-inline-card {
+  display: inline-block;
+  margin-inline: 2px;
+  padding-inline: 5px;
+  border-radius: 4px;
+  background: #e8eefc;
+  color: #264478;
+  vertical-align: baseline;
+}
+.agent-chat-insert-notice {
+  position: fixed;
+  z-index: 35;
+  left: 50%;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  margin: 0;
+  padding: 8px 12px;
+  background: #fff;
+  color: #263752;
+  border: 1px solid #d4d9e3;
+  border-radius: 8px;
+  box-shadow: 0 3px 12px #26375226;
+}
+
+.agent-chat-card-menu {
+  position: fixed;
+  z-index: 35;
+  min-width: 155px;
+  max-width: calc(100vw - 16px);
+  padding: 4px;
+  background: #fff;
+  border: 1px solid #d4d9e3;
+  border-radius: 6px;
+  box-shadow: 0 3px 12px #26375226;
+}
+.agent-chat-card-menu button {
+  display: block;
+  width: 100%;
+  text-align: start;
+}

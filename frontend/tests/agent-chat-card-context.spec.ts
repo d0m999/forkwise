@@ -1,27 +1,33 @@
 import { createTestProject } from './project-fixture';
 import { expect, place, test } from './writing-board-fixture';
 
-test('仅明确加入的卡出现在本次提问，项目外传被拒后保留草稿与附加项', async ({ page, workspace }) => {
+test('明确插卡才附带材料，项目外传被拒后保留句中引用与草稿', async ({ page, workspace }) => {
   await page.route(url => url.pathname === '/api/agent-chat/status', route =>
     route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: ['gpt-6-luna'] } }));
   await place(page, '合成附加卡', 200, 220);
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
   const panel = page.getByRole('complementary', { name: 'Codex 对话' });
   await panel.getByRole('button', { name: '新建对话' }).click();
-  await page.getByRole('button', { name: '合成附加卡', exact: true }).click();
-  await expect(panel.getByText('本次提问', { exact: true })).toBeHidden();
-  await page.getByRole('button', { name: '加入本次提问', exact: true }).click();
-  await expect(panel.getByText('本次提问', { exact: true })).toBeVisible();
-  await expect(panel.getByText('合成附加卡', { exact: true }).first()).toBeVisible();
   const draft = panel.getByRole('textbox', { name: '消息' });
-  await draft.fill('这张合成卡的标题是什么？');
-  await expect(draft).toHaveValue('这张合成卡的标题是什么？', { timeout: 2000 });
-  await expect(panel.getByRole('button', { name: '发送', exact: true })).toBeEnabled({ timeout: 2000 });
+  const send = panel.getByRole('button', { name: '发送', exact: true });
+  await expect(send).toBeDisabled();
+  await draft.fill('请核对这张');
+  await draft.press('End');
+  await page.getByRole('button', { name: '合成附加卡', exact: true }).click();
+  await expect(draft).toHaveText('请核对这张');
+  await page.getByRole('button', { name: '加入本次提问', exact: true }).click();
+  await expect(panel.getByRole('region', { name: '本次提问' })).toHaveCount(0);
+  await expect(draft).toHaveText('请核对这张合成附加卡');
+  await expect(send).toBeEnabled();
   const result = page.waitForResponse(res => new URL(res.url()).pathname.endsWith('/turns') && res.request().method() === 'POST');
-  await panel.getByRole('button', { name: '发送', exact: true }).click();
-  expect((await result).status()).toBe(403);
-  await expect(draft).toHaveValue('这张合成卡的标题是什么？');
-  await expect(panel.getByText('合成附加卡', { exact: true }).first()).toBeVisible();
+  await send.click();
+  const response = await result;
+  expect(response.status()).toBe(403);
+  const state = await workspace.state();
+  expect(response.request().postDataJSON()).toMatchObject({
+    questionParts: ['请核对这张', { kind: 'card', projectId: state.project.id, cardId: state.cards[0]!.id }],
+  });
+  await expect(draft).toHaveText('请核对这张合成附加卡');
   await expect(panel.getByRole('log').locator('article')).toHaveCount(0);
 });
 
@@ -101,4 +107,171 @@ test('从收起的聊天加入卡片时切换项目，迟到列表不会在原�
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     expect(writes).toEqual([]);
   } finally { release.resolve(); }
+});
+
+for (const backward of [false, true]) {
+  test(`从选区插卡保留 ABCDEF 中${backward ? '反选' : '正选'}的 CD，撤销重做后接着写`, async ({ page, workspace }) => {
+    await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+      route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: ['gpt-6-luna'] } }));
+    await place(page, '合成卡片', 200, 220);
+    const toggle = page.getByRole('button', { name: 'Codex 对话', exact: true });
+    await toggle.click();
+    const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+    await panel.getByRole('button', { name: '新建对话' }).click();
+    const draft = panel.getByRole('textbox', { name: '消息' });
+    await draft.fill('ABCDEF');
+    await draft.press('End');
+    for (let i = 0; i < (backward ? 2 : 4); i++) await draft.press('ArrowLeft');
+    await draft.press(backward ? 'Shift+ArrowLeft' : 'Shift+ArrowRight');
+    await draft.press(backward ? 'Shift+ArrowLeft' : 'Shift+ArrowRight');
+    const observeSelection = () => draft.evaluate(() => {
+      const selected = window.getSelection()!;
+      return { text: selected.toString(), anchor: selected.anchorOffset, focus: selected.focusOffset };
+    });
+    const originalSelection = { text: 'CD', anchor: backward ? 4 : 2, focus: backward ? 2 : 4 };
+    await expect.poll(observeSelection).toEqual(originalSelection);
+    if (!backward) await toggle.click();
+    const card = page.getByRole('button', { name: '合成卡片', exact: true });
+    await card.click();
+    await page.getByRole('button', { name: '加入本次提问', exact: true }).click();
+    await expect(card).toBeFocused();
+    await expect(toggle).toHaveAttribute('aria-expanded', String(backward));
+    await expect(page.getByText('已保留原文', { exact: false })).toBeVisible();
+    await page.getByRole('button', { name: '去输入区' }).click();
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveText('AB合成卡片CDEF');
+    await draft.press('ControlOrMeta+z');
+    await expect(draft).toHaveText('ABCDEF');
+    await expect.poll(observeSelection).toEqual(originalSelection);
+    await draft.press('ControlOrMeta+Shift+z');
+    await expect(draft).toHaveText('AB合成卡片CDEF');
+    await draft.press('x');
+    await expect(draft).toHaveText('AB合成卡片xCDEF');
+  });
+}
+
+test('收起时从实体卡片右键加卡，旧菜单换项目时不能把同名卡串入', async ({ page, workspace }) => {
+  await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+    route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: ['gpt-6-luna'] } }));
+  await place(page, '同名合成卡', 240, 220);
+  await place(page, '保留选区的卡', 540, 260);
+  const toggle = page.getByRole('button', { name: 'Codex 对话', exact: true });
+  const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+  const canvasA = page.getByRole('main', { name: '未命名研究画布' });
+  const canvasB = page.getByRole('main', { name: '另一研究画布' });
+  const card = canvasA.getByRole('button', { name: '同名合成卡', exact: true });
+  const selection = page.getByRole('button', { name: '保留选区的卡', exact: true });
+  await selection.click();
+  await expect(selection).toBeFocused();
+  await card.click({ button: 'right' });
+  const add = page.getByRole('menuitem', { name: '加入本次提问' });
+  await expect(add).toBeVisible({ timeout: 2500 });
+  await add.click();
+  await expect(selection).toBeFocused();
+  await expect(page.getByRole('toolbar', { name: '选区对话操作' })).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByText('已插入卡片', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '去输入区' }).click();
+  const draft = panel.getByRole('textbox', { name: '消息' });
+  await expect(draft).toHaveText('同名合成卡');
+  await expect(draft).toBeFocused();
+  await expect(panel.getByRole('button', { name: '发送', exact: true })).toBeEnabled();
+  await toggle.click();
+  const firstProject = page.getByRole('tab').filter({ hasText: '未命名研究' }).first();
+  await createTestProject(page, '另一研究');
+  await place(page, '同名合成卡', 240, 220);
+  await firstProject.click();
+  await expect(canvasA).toBeVisible();
+  await card.click({ button: 'right' });
+  await expect(add).toBeVisible();
+  await page.getByRole('tab').filter({ hasText: '另一研究' }).click();
+  await expect(canvasB).toBeVisible();
+  await expect(add).toBeHidden();
+  await toggle.click();
+  await panel.getByRole('button', { name: '新建对话' }).click();
+  await expect(draft).toHaveText('');
+  await panel.getByRole('combobox', { name: '对话范围' }).selectOption({ label: '无项目' });
+  await canvasB.getByRole('button', { name: '同名合成卡', exact: true }).click({ button: 'right' });
+  await expect(add).toBeDisabled();
+  await expect(page.getByRole('menu', { name: '卡片对话操作' })).toContainText('卡片属于「另一研究」，请选择该项目的对话。');
+  await panel.getByRole('combobox', { name: '对话范围' }).selectOption({ label: '另一研究' });
+  await expect(draft).toHaveText('');
+  await firstProject.click();
+  await expect(canvasA).toBeVisible();
+  await expect(draft).toHaveText('同名合成卡');
+  const list = panel.getByRole('combobox', { name: '对话列表' });
+  const firstConversation = await list.inputValue();
+  await panel.getByRole('button', { name: '新建对话' }).click();
+  await expect(list).not.toHaveValue(firstConversation);
+  const secondConversation = await list.inputValue();
+  await list.selectOption(firstConversation);
+  await expect(draft).toHaveText('同名合成卡');
+  await card.click({ button: 'right' });
+  await expect(add).toBeVisible();
+  await list.selectOption(secondConversation);
+  await expect(add).toBeHidden();
+  await expect(draft).toHaveText('');
+});
+
+test('重开仍在原句展示发送时标题并打开原卡最新正文，旧纯文字照常显示', async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  for (const [id, title, content] of [
+    ['original', '发送后改名', '原卡最新正文'],
+    ['namesake', '发送时标题', '同名替身正文'],
+  ]) {
+    await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'thought.create', expected: null,
+      payload: { id, title, text: content, x: 100, y: 180 } });
+  }
+  const chat = { id: crypto.randomUUID(), threadId: crypto.randomUUID(), projectId, model: 'gpt-6-luna' };
+  await page.route('**/api/agent-chat/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [chat], workspaceDirectory: '/synthetic' } });
+    return route.fulfill({ json: { ...chat, busy: false, messages: [
+      { id: 'legacy', role: 'user', text: '旧文字也有〔发送时标题〕' },
+      { id: 'inline', role: 'user', text: 'AB〔发送时标题〕CDEF', questionParts: [
+        'AB', { kind: 'card', projectId, cardId: 'original', title: '发送时标题', reference: 'forkwise:card/' + projectId + '/original' }, 'CDEF',
+      ] },
+    ] } });
+  });
+  const toggle = page.getByRole('button', { name: 'Codex 对话', exact: true });
+  const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+  await toggle.click();
+  await panel.getByRole('textbox', { name: '消息' }).fill('未发送草稿');
+  await workspace.restart();
+  await workspace.open(page);
+  if (!await panel.isVisible()) await toggle.click();
+  await expect(panel.getByRole('textbox', { name: '消息' })).toHaveText('');
+  const userMessages = panel.getByRole('log').locator('article');
+  await expect(userMessages.first()).toContainText('旧文字也有〔发送时标题〕');
+  await expect(userMessages.first().getByRole('button')).toHaveCount(0);
+  const question = userMessages.last();
+  await expect(question.locator('p')).toHaveText('AB发送时标题CDEF');
+  await question.getByRole('button', { name: '发送时标题' }).click();
+  await expect(page.getByLabel('卡片正文', { exact: true })).toHaveText('原卡最新正文');
+});
+
+test('单段授权可使用独立文字问题，句中带卡时不提供该入口', async ({ page, workspace }) => {
+  await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+    route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: ['gpt-6-luna'] } }));
+  await page.route(url => url.pathname === '/api/agent-chat/conversations', async route => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), qualifiedOpenAIAvailable: true } });
+  });
+  await place(page, '合成授权材料', 240, 220);
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+  await panel.getByRole('button', { name: '新建对话' }).click();
+  const draft = panel.getByRole('textbox', { name: '消息' });
+  await draft.fill('独立的合成问题');
+  await page.getByRole('button', { name: '合成授权材料', exact: true }).click();
+  const choose = panel.getByRole('button', { name: '选择授权段落' });
+  await expect(choose).toBeEnabled();
+  await page.getByRole('button', { name: '加入本次提问', exact: true }).click();
+  await expect(draft).toHaveText('独立的合成问题合成授权材料');
+  await expect(choose).toHaveCount(0);
+  await page.getByRole('button', { name: '去输入区' }).click();
+  await draft.press('ControlOrMeta+z');
+  await expect(choose).toBeEnabled();
 });

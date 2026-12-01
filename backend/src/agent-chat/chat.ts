@@ -6,7 +6,7 @@ import { canvasChip, type CanvasChip } from '../mapping/canvas-context.js';
 import { checkSelectionPermission, type SelectionPermission } from './selection-context.js';
 import { pdfChip, checkPdfPermission, type PdfPermission } from './pdf-context.js';
 import type { AnswerReference, ChatCandidateOrigin } from '../mapping/chat-candidate.js';
-import { answerParagraph, hashText, CardTurnContext, cardChip, cardTurn, changeContext, checkCardPermission, displayCardContext, type CardReader, type CardPermission, type CardTurn } from './card-context.js';
+import { answerParagraph, hashText, CardTurnContext, cardChip, cardTurn, changeContext, checkCardPermission, displayCardContext, type CardReader, type CardPermission, type CardTurn, type QuestionPart, type RecordedQuestionPart } from './card-context.js';
 import { openCardTools, type CardToolAccess, type CardToolReceipt } from './card-mcp.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -64,7 +64,7 @@ const savedChat = z.object({
   return chat;
 });
 type SavedChat = z.infer<typeof savedChat>;
-type Message = { answerRef?:AnswerReference; id: string; role: 'user' | 'assistant' | 'tool'; text: string; preview?: true };
+type Message = { questionParts?:RecordedQuestionPart[]; answerRef?:AnswerReference; id: string; role: 'user' | 'assistant' | 'tool'; text: string; preview?: true };
 const qualifiedSource = cardChip.extend({ part: z.literal('body'), version: z.string(), blockId: z.string(), start: z.int().nonnegative(), end: z.int().positive() });
 const qualifiedExchange = z.strictObject({
   question: z.object({ id: z.uuid(), text: z.string() }), source: qualifiedSource, sha256: z.string(),
@@ -1650,7 +1650,7 @@ export class AgentChat {
     }
   }
 
-  private async prepareCardTurn(chat: SavedChat, cards: CardReader | undefined, model: ChatModel, question: string, raisedCards:string[], imageLayout?:ImageLayout) {
+  private async prepareCardTurn(chat: SavedChat, cards: CardReader | undefined, model: ChatModel, question: string, raisedCards:string[], imageLayout?:ImageLayout, questionParts?:QuestionPart[]) {
     const pins = cards?.resolvePins(chat.pinnedCards ?? []);
     const deleted = new Set(pins?.cards.filter(pin => pin.deleted).map(pin => pin.cardId));
     const temporary = (this.pendingCards.get(chat.id) ?? []).filter(card => !deleted.has(card.cardId));
@@ -1666,12 +1666,12 @@ export class AgentChat {
     if (withObjects) requireThat(this.host?.allowSyntheticSelection,'CODEX_SELECTION_BLOCKED','本轮模型尚未获准读取画布选区。',403);
     const allow = this.host?.allowSyntheticCard, allowPdf = this.host?.allowSyntheticPdf;
     if (chat.pinnedPdfs?.length) requireThat(allowPdf, 'CODEX_PDF_CONTEXT_BLOCKED','本轮模型尚未获准读取固定 PDF。',403);
-    if (!image && !withObjects && !temporary.length && !pins?.available.length && !chat.pinnedPdfs?.length && !(cards && (allow || allowPdf))) return;
-    requireThat(cards && cards.projectId === chat.projectId && (allow || ((allowPdf || withObjects || image) && !temporary.length && !pins?.available.length)), 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
+    if (!image && !withObjects && !temporary.length && !pins?.available.length && !chat.pinnedPdfs?.length && !questionParts && !(cards && (allow || allowPdf))) return;
+    requireThat(cards && cards.projectId === chat.projectId && (allow || ((allowPdf || withObjects || image) && !temporary.length && !pins?.available.length && !questionParts)), 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
     const context = new CardTurnContext(cards,model,sample => this.host?.allowSyntheticCard?.(sample) === true,question,temporary,pins?.available,chat.pinnedPdfs,
       allowPdf ? sample => this.host?.allowSyntheticPdf?.(sample) === true : undefined,
       {pending:pendingObjects,pinned:pinnedObjects,allow:sample=>this.host?.allowSyntheticSelection?.(sample) === true},
-      chat.handoff ? {reader:cards.forProject(chat.handoff.sourceProjectId),handoff:chat.handoff} : undefined);
+      chat.handoff ? {reader:cards.forProject(chat.handoff.sourceProjectId),handoff:chat.handoff} : undefined, questionParts);
     if (image) {
       context.setImage(image,this.host?.allowSyntheticImage);
       const temporaryImages = pending.filter(t=>t.kind === 'image' && (image.grant.images.some(i=>i.itemId === t.id) || image.grant.annotations?.some(i=>i.itemId === t.id)));
@@ -1680,7 +1680,7 @@ export class AgentChat {
     return context;
   }
 
-  async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false, cards?: CardReader, raisedCards:string[] = [], imageLayout?:ImageLayout) {
+  async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false, cards?: CardReader, raisedCards:string[] = [], imageLayout?:ImageLayout, questionParts?:QuestionPart[]) {
     const chat = this.find(id, projectId);
     requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
     const directory = terminal?.directory ?? this.inferenceDirectory(chat);
@@ -1794,7 +1794,7 @@ export class AgentChat {
         if (!chat.checkpoint) text += '\n\n【交接说明】\n'+chat.handoff.text;
       }
       const question = text;
-      if (!terminal && chat.projectId) active.cardContext = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout);
+      if (!terminal && chat.projectId) active.cardContext = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout,questionParts);
       if (active.cardContext) {
         text = active.cardContext.input;
         const receipts: CardToolReceipt[] = active.cardToolReceipts = [];
@@ -1884,8 +1884,8 @@ export class AgentChat {
               modelProvider, originator, cliVersion, historyMode };
           }
         }
-        if (!terminal && (chat.pinnedObjects?.length || this.pendingObjects.get(id)?.length || chat.pinnedCards?.length || chat.pinnedPdfs?.length || this.pendingCards.get(id)?.length)) {
-          active.cardContext = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout);
+        if (!terminal && (chat.pinnedObjects?.length || this.pendingObjects.get(id)?.length || chat.pinnedCards?.length || chat.pinnedPdfs?.length || this.pendingCards.get(id)?.length || questionParts)) {
+          active.cardContext = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout,questionParts);
           text = active.cardContext?.input ?? question;
         }
         active.cardContext?.reauthorize();

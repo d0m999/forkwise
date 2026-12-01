@@ -2,7 +2,7 @@ import { handoffRequest, handoffAccess } from '../agent-chat/handoff.js';
 import { candidateParagraph, candidateRequest } from './chat-candidate.js';
 import { imageLayout as imageLayoutSchema } from '../agent-chat/image-context.js';
 import { parseCardReference } from './card-reference.js';
-import { CardReader, changeContext } from '../agent-chat/card-context.js';
+import { CardReader, changeContext, questionParts } from '../agent-chat/card-context.js';
 import { chatLayoutPatch } from './chat-layout.js';
 import { chooseProjectDirectory } from './project-directory.js';
 import { Hono } from 'hono';
@@ -238,11 +238,17 @@ export function createWorkspaceApp(
         payload:{conversationId,...answerRef,paragraph,x,y}},c.get('principal'),()=>chat.candidate(conversationId,projectId,answerRef,paragraph)));
     });
     app.post('/api/agent-chat/conversations/:id/turns', async (c) => {
-      const { text, model, plan, raisedCards, imageLayout } = z.object({ imageLayout:imageLayoutSchema.optional(), raisedCards:z.array(z.string().min(1).max(160)).optional(), model: chatModelName.optional(), plan: z.boolean().optional(), text: z.string().trim().min(1).max(32_000) }).strict().parse(await c.req.json());
+      const options = z.strictObject({ imageLayout: imageLayoutSchema.optional(), raisedCards: z.array(z.string().min(1).max(160)).optional(),
+        model: chatModelName.optional(), plan: z.boolean().optional() });
+      const input = z.union([options.extend({ text: z.string().trim().min(1).max(32_000) }), options.extend({ questionParts })]).parse(await c.req.json());
+      const { model, plan, raisedCards, imageLayout } = input;
       const projectId = c.get('chatProject');
+      const parts = 'questionParts' in input ? input.questionParts : undefined;
+      if (parts) requireThat(projectId && parts.every(part => typeof part === 'string' || part.projectId === projectId),
+        'PROJECT_FORBIDDEN', '只能引用本轮对话所属项目的卡片。', 403);
       const id = z.uuid().parse(c.req.param('id'));
       const reader = projectId ? new CardReader(mapping,c.get('principal'),projectId) : undefined;
-      const detail = await chat.send(id,text,projectId,undefined,model,plan,reader,raisedCards,imageLayout);
+      const detail = await chat.send(id,'text' in input ? input.text : '',projectId,undefined,model,plan,reader,raisedCards,imageLayout,parts);
       return c.json(projectId && reader ? {...detail,...chat.context(id,projectId,reader)} : detail,202);
     });
     app.post('/api/agent-chat/conversations/:id/openai-preview', async c => {
