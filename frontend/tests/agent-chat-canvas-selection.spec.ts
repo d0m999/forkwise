@@ -16,12 +16,26 @@ for (const backward of [false, true]) {
     const create = panel.getByRole('button', { name: '新建对话' });
     const list = panel.getByRole('combobox', { name: '对话列表' });
     const draft = panel.getByRole('textbox', { name: '消息' });
-    await create.click();
-    await expect(draft).toBeVisible();
-    const first = await list.inputValue();
-    await create.click();
-    await expect(list).not.toHaveValue(first);
-    const second = await list.inputValue();
+    const scope = panel.getByRole('combobox', { name: '对话范围' });
+    await expect(scope).toHaveValue('current');
+    await expect(scope.locator('option:checked')).toHaveText(project.name);
+    async function createInProject() {
+      await expect(create).toBeEnabled();
+      const posted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/agent-chat/conversations' &&
+        response.request().method() === 'POST');
+      await create.click();
+      const response = await posted;
+      expect(new URL(response.url()).searchParams.get('projectId')).toBe(project.id);
+      expect(response.status()).toBe(201);
+      const conversation = await response.json();
+      expect(conversation).toMatchObject({ id: expect.any(String), projectId: project.id });
+      await expect(list).toHaveValue(conversation.id);
+      await expect(draft).toBeVisible();
+      return conversation.id as string;
+    }
+    const first = await createInProject();
+    const second = await createInProject();
+    expect(second).not.toBe(first);
     await draft.fill('另一段草稿');
     await list.selectOption(first);
     await expect(draft).toHaveText('');
