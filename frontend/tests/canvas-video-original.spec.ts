@@ -2,7 +2,7 @@ import { makeTextPaste } from './video-paste-fixture';
 import { openOriginalPage } from './video-player-fixture';
 import { expect, test } from './writing-board-fixture';
 
-test.use({ metadataTransport: 'offline' });
+test.use({ metadataTransport: true });
 
 const sites = [
   { site: 'YouTube', url: 'https://youtu.be/M7lc1UVf-VE?t=37s&feature=shared',
@@ -19,7 +19,7 @@ for (const { site, url, embed } of sites) {
       : { status: 403, contentType: 'text/html; charset=utf-8', body: '此视频限制访问' }));
     await page.context().route(url, route => route.fulfill({ contentType: 'text/plain', body: '公开原页' }));
     await paste(url);
-    await expect.poll(async () => (await workspace.state()).videos?.length).toBe(1);
+    await expect.poll(async () => (await workspace.state()).videos?.[0]?.content.metadataAttempted).toBe(true);
     const response = page.waitForResponse(embed);
     const cover = page.getByRole('button', { name: site + '视频链接' });
     await cover.press('Enter');
@@ -30,12 +30,33 @@ for (const { site, url, embed } of sites) {
       expect(delivered.status()).toBe(403);
       await expect(page.frameLocator('.canvas-video-viewer iframe').getByText('此视频限制访问')).toBeVisible();
     }
-    const link = page.getByRole('region', { name: '原地观看 ' + site }).getByRole('link', { name: '打开原页' });
-    await openOriginalPage(page, link, url, info, blocked);
+    const link = page.getByRole('region', { name: '原地观看 ' + site }).getByRole('button', { name: '打开原页' });
+    await openOriginalPage(page, link, url, info, { keyboard: blocked });
     await expect(cover).toBeFocused();
     expect((await workspace.state()).videos?.[0]?.content.originalUrl).toBe(url);
   });
 }
+
+test('浏览器阻止新标签时保留当前观看，允许后可以再次打开', async ({ page, workspace }, info) => {
+  const { site, url, embed } = sites[0]!;
+  await page.route(embed, route => route.fulfill({ contentType: 'text/plain', body: '播放器' }));
+  await page.context().route(url, route => route.fulfill({ contentType: 'text/plain', body: '原页' }));
+  const paste = await makeTextPaste(page, info.project.use.headless === false);
+  await paste(url);
+  await expect.poll(async () => (await workspace.state()).videos?.[0]?.content.metadataAttempted).toBe(true);
+  await page.getByRole('button', { name: site + '视频链接' }).press('Enter');
+  await page.getByRole('button', { name: '放大观看' }).click();
+  const viewer = page.getByRole('region', { name: '原地观看 ' + site });
+  const original = viewer.getByRole('button', { name: '打开原页' });
+  await page.evaluate(() => {
+    const open = window.open;
+    window.open = () => { window.open = open; return null; };
+  });
+  await original.click();
+  await expect(viewer.getByRole('status')).toContainText('请允许打开新标签页');
+  await expect(viewer.locator('iframe')).toHaveAttribute('src', embed);
+  await openOriginalPage(page, original, url, info);
+});
 
 test('抖音、小红书和普通网站保留画布原文，显式添加保留输入并提示', async ({ page, workspace }, info) => {
   const paste = await makeTextPaste(page, info.project.use.headless === false);

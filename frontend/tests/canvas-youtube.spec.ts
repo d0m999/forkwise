@@ -75,7 +75,7 @@ test.describe('YouTube 官方站点实测', () => {
       audit.reopenedAtPlayButton = true;
       await frame.getByRole('button', { name: /播放视频|Play video/i }).click();
       await expect.poll(async () => (await sample()).state).toBe(1);
-      await openOriginalPage(page, page.getByRole('link', { name: '打开原页' }), originalUrl, info);
+      await openOriginalPage(page, page.getByRole('button', { name: '打开原页' }), originalUrl, info, { expectedTitle: first.title });
       expect(await history()).toEqual(beforeHistory);
       audit.sameHistory = true;
       expect(requests).toEqual(Array(2).fill({ endpoint: '/embed/' + id + '?start=37', originOnly: true, authorization: false, cookie: false }));

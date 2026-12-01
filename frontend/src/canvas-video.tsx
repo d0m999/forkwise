@@ -12,14 +12,30 @@ import { extractVideoShare, type VideoShare } from './video-share';
 
 const unsupportedLink = '请粘贴 YouTube 或哔哩哔哩的视频直链、B 站短链，或两站的原生分享文案。';
 
-function OriginalPageLink({ url, closeViewer, className }: { url: string; closeViewer: () => void; className?: string }) {
-  return <a href={url} className={className} target="_blank" rel="noopener noreferrer"
-    onClick={event => { event.stopPropagation(); closeViewer(); }}
-    onAuxClick={event => { if (event.button === 1) { event.stopPropagation(); closeViewer(); } }}>打开原页</a>;
+function OriginalPageAction({ url, closeViewer, className }: {
+  url: string; closeViewer: (() => void) | undefined; className?: string;
+}) {
+  const [popupBlocked, setPopupBlocked] = useState(false);
+  if (!closeViewer) return <a href={url} className={className} target="_blank" rel="noopener noreferrer"
+    onClick={event => event.stopPropagation()}>打开原页</a>;
+
+  return <><button type="button" className={className} title={url} onClick={event => {
+    event.stopPropagation();
+    // Obtain a tab before ending the current session. With noopener in window.open,
+    // browsers return null for both a successful handoff and a blocked popup.
+    const tab = window.open('about:blank', '_blank');
+    if (!tab) { setPopupBlocked(true); return; }
+    tab.opener = null;
+    const destination = tab.document.createElement('a');
+    destination.href = url;
+    destination.referrerPolicy = 'no-referrer';
+    destination.click();
+    closeViewer();
+  }}>打开原页</button>{popupBlocked && <small role="status">请允许打开新标签页后重试。</small>}</>;
 }
 
 export function AddVideoLink({ add, disabled, closeViewer }: {
-  add: (share: VideoShare) => Promise<boolean>; disabled: boolean; closeViewer: () => void;
+  add: (share: VideoShare) => Promise<boolean>; disabled: boolean; closeViewer: (() => void) | undefined;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [input, setInput] = useState('');
@@ -60,7 +76,7 @@ export function AddVideoLink({ add, disabled, closeViewer }: {
         <label htmlFor="canvas-video-url">视频链接</label>
         <textarea id="canvas-video-url" autoFocus required rows={2} readOnly={waiting} value={input}
           onChange={event => { setInput(event.target.value); setError(''); }} />
-        {error && <p role="alert">{originalPage ? <>请在哔哩哔哩原页观看。 <OriginalPageLink url={originalPage} closeViewer={closeViewer} /></> : error}</p>}
+        {error && <p role="alert">{originalPage ? <>请在哔哩哔哩原页观看。 <OriginalPageAction url={originalPage} closeViewer={closeViewer} /></> : error}</p>}
         <footer>
           <button type="button" disabled={waiting} onClick={() => dialog.current?.close()}>取消</button>
           <button type="submit" disabled={waiting || disabled || !input.trim()}>添加</button>
@@ -195,7 +211,7 @@ function InlineVideoPlayer({ site, src, originalUrl, needsSpace, anchor, close }
   return createPortal(<section className="canvas-video-viewer nodrag nopan nowheel" aria-label={'原地观看 ' + site}
     style={{ left, top, width, height }}
     onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-    <header><span>{site}</span><OriginalPageLink url={originalUrl} closeViewer={close} /><button type="button" ref={closeButton} onClick={close}>关闭观看</button></header>
+    <header><span>{site}</span><OriginalPageAction url={originalUrl} closeViewer={close} /><button type="button" ref={closeButton} onClick={close}>关闭观看</button></header>
     {prompt ? <div className="canvas-video-enlarge"><span>{fits ? '当前画面太小' : '请放宽画布后观看'}</span>
       {fits && <button type="button" ref={enlargeButton} onClick={() => setEnlarged(true)}>放大观看</button>}</div>
       : <iframe title={site + ' 视频播放器'} src={src} referrerPolicy="strict-origin"
@@ -208,15 +224,16 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
   const { coverAssetId, aspect, contentId } = data.value.content;
   const src = videoEmbedUrl(data.value.content);
   const originalPage = !src && !shortLink && videoOriginalSite(originalUrl);
-  const title = originalPage ? null : data.value.content.title;
+  const ambiguousPlayer = !src && !!bilibiliOriginalPage(originalUrl);
+  const title = ambiguousPlayer ? null : data.value.content.title;
   const watching = !!src && data.viewingId === data.value.id;
   const [needsSpace, setNeedsSpace] = useState(false);
   const read = data.metadata.current(data.value);
   const [broken, setBroken] = useState('');
   const stored = coverAssetId ? `/api/mapping/projects/${encodeURIComponent(data.projectId)}/assets/${encodeURIComponent(coverAssetId)}/content` : undefined;
   const picture = stored ?? (!data.exporting ? read?.preview : undefined);
-  const showPicture = !originalPage && picture && picture !== broken;
-  const supported = !originalPage && !!contentId && ['YouTube', '哔哩哔哩'].includes(site) && (!shortLink || shortLink.state === 'confirmed');
+  const showPicture = !ambiguousPlayer && picture && picture !== broken;
+  const supported = !ambiguousPlayer && !!contentId && ['YouTube', '哔哩哔哩'].includes(site) && (!shortLink || shortLink.state === 'confirmed');
   const requestStatus = data.requestStatus(data.value);
   const fallback = shortLink?.state === 'original-page' ? shortLink : null;
   const [explained, setExplained] = useState(false);
@@ -279,7 +296,7 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
     {watching && <InlineVideoPlayer site={site} src={src} originalUrl={originalUrl} needsSpace={needsSpace} close={data.closeViewer}
       anchor={{ x: positionAbsoluteX, y: positionAbsoluteY, width: width ?? data.value.item.pose.width,
         height: height ?? data.value.item.pose.height }} />}
-    {(fallback || originalPage) && <OriginalPageLink className="canvas-short-original nodrag nopan" url={originalUrl} closeViewer={data.closeViewer} />}
+    {(fallback || originalPage) && <OriginalPageAction className="canvas-short-original nodrag nopan" url={originalUrl} closeViewer={data.viewingId ? data.closeViewer : undefined} />}
     {showTools && Object.entries(videoCorners).map(([corner, cornerLabel]) =>
       <button type="button" key={corner} className="video-resize image-resize nodrag nopan"
         aria-label={'调整视频尺寸：' + cornerLabel} aria-disabled={data.blocked}

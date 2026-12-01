@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import type { ProjectState } from '../src/api';
-import { readZip } from '../../backend/src/mapping/zip-store';
+import { readZip, writeZip } from '../../backend/src/mapping/zip-store';
 import { cardExtension, extendVideoPackage, videoExtension, videoPoseExtension, type VideoPackageExtensions } from '../../backend/tests/video-package-fixture';
 import { connectorGesture, connectorSurfaceBox, connectorSvgEnds, seedConnectorCard } from './connector-ui-fixture';
 import { CANVAS_CLIPBOARD_TYPE } from '../src/canvas-snapshot';
@@ -16,6 +16,29 @@ test.use({ metadataTransport: 'offline' });
 
 test.describe('逐项补齐', () => {
   test.use({ metadataTransport: true });
+  test('旧时间参数只能打开原页时仍显示已保存的标题和封面', async ({ page, workspace }, info) => {
+    const original = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=75';
+    const legacy = original.replace('t=75', 't=unknown');
+    await addVideo(page, original);
+    const node = page.locator('.react-flow__node-canvasVideo');
+    await expect(node.locator('.canvas-video-title')).toContainText('竖屏分 P');
+    await node.locator('.canvas-video-title').click();
+    await button(page, '重试封面').click();
+    await expect(node.getByRole('img', { name: '竖屏分 P的封面' })).toBeVisible();
+    const { project } = await workspace.state();
+    const archive = await page.request.get(workspace.origin + '/api/mapping/projects/' + project.id + '/export.package');
+    const entries = readZip(await archive.body());
+    const entry = 'forkwise-project.json';
+    const manifest = entries.get(entry)!.toString('utf8').replaceAll(original, legacy);
+    entries.set(entry, Buffer.from(manifest));
+    const path = info.outputPath('legacy-time.zip');
+    writeFileSync(path, writeZip(Array.from(entries, ([name, data]) => ({ name, data }))));
+    await importPackage(page, path, '旧时间参数', 1);
+    await expect(node.getByRole('link', { name: '打开原页' })).toHaveAttribute('href', legacy);
+    await expect(node.locator('.canvas-video-title')).toContainText('竖屏分 P');
+    await expect.poll(() => node.locator('img').evaluate(img => img.naturalWidth)).toBe(32);
+  });
+
   test('切项目终止旧回包，回到同一视频手移并手调后保留最新外框', async ({ page, workspace }) => {
     const source = (await workspace.state()).project.id;
     await createTestProject(page, '空白研究 B');
