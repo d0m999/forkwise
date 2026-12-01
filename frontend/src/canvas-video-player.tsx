@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useStore, useViewport } from '@xyflow/react';
 import { youtubePlayerOrigin, youtubePlayerPath } from '../../backend/src/mapping/video-player-origin';
 import { VIDEO_TITLE_HEIGHT } from './video-resize';
-import { inlineVideoLayout, miniVideoLayout, videoToolbarHeight, type CanvasAnchor } from './canvas-video-layout';
+import { inlineVideoLayout, miniVideoLayout, videoIntersectsPane, videoToolbarHeight, type CanvasAnchor } from './canvas-video-layout';
 
 export function OriginalPageAction({ url, closeViewer, className, buttonRef }: {
   url: string; closeViewer: (() => void) | undefined; className?: string; buttonRef?: Ref<HTMLButtonElement>;
@@ -28,12 +28,13 @@ export function OriginalPageAction({ url, closeViewer, className, buttonRef }: {
 }
 
 export type VideoDisplay = { base: 'inline' | 'mini'; full: boolean };
+export type VideoModeAction = 'inline' | 'mini' | 'full' | 'exit-full';
 export type MiniPosition = { x: number; y: number };
 
 export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, title, display, changeDisplay, miniPosition, boardCoversCanvas, locate, close }: {
   site: string; src: string; originalUrl: string; anchor: CanvasAnchor; aspect: number; title: string;
   boardCoversCanvas: boolean; locate: (anchor: CanvasAnchor) => void;
-  display: VideoDisplay; changeDisplay: (next: VideoDisplay) => void; miniPosition: RefObject<MiniPosition | null>; close: () => void;
+  display: VideoDisplay; changeDisplay: (action: VideoModeAction) => void; miniPosition: RefObject<MiniPosition | null>; close: () => void;
 }) {
   const [problem, setProblem] = useState<'restricted' | 'interrupted' | null>(null);
   const lastPosition = useRef<number | null>(null);
@@ -98,12 +99,15 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
     : inline;
   const sourceLeft = viewport.x + anchor.x * viewport.zoom;
   const sourceTop = viewport.y + anchor.y * viewport.zoom;
-  const docked = mode === 'inline' && (boardCoversCanvas || sourceLeft >= paneWidth || sourceTop >= paneHeight ||
-    sourceLeft + anchor.width * viewport.zoom <= 0 || sourceTop + anchor.height * viewport.zoom <= 0);
+  const docked = mode === 'inline' && (boardCoversCanvas || !videoIntersectsPane(
+    new DOMRect(sourceLeft, sourceTop, anchor.width * viewport.zoom, anchor.height * viewport.zoom), new DOMRect(0, 0, paneWidth, paneHeight)));
+  useLayoutEffect(() => {
+    if (docked && shell.current?.contains(document.activeElement)) locateButton.current?.focus({ preventScroll: true });
+  }, [docked]);
   function returnToVideo() {
     returning.current = true;
     locate(anchor);
-    if (mode === 'mini') changeDisplay({ base: 'inline', full: false });
+    if (mode === 'mini') changeDisplay('inline');
   }
   useLayoutEffect(() => {
     if (returning.current && !docked && mode === 'inline') {
@@ -175,12 +179,18 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
   const back = display.base === 'mini' ? '返回小窗' : '返回画布';
   return createPortal(<div className="canvas-video-layer" onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
     {docked && <nav className="canvas-video-dock" aria-label="视野外视频控制">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="14" rx="3" /><path d="m10 9 5 3-5 3Z" />
+      </svg>
       <span>{boardCoversCanvas ? '视频在画布中' : '视频在视野外'}</span>
       <button type="button" ref={locateButton} onClick={returnToVideo}>定位视频</button>
-      <button type="button" aria-label="小窗观看" onClick={() => changeDisplay({ base: 'mini', full: false })}>小窗</button>
+      <button type="button" aria-label="小窗观看" onClick={() => changeDisplay('mini')}>小窗</button>
       <button type="button" aria-label="关闭观看" onClick={close}>关闭</button>
     </nav>}
     <section ref={shell} inert={docked} data-offscreen={docked || undefined} className="canvas-video-viewer nodrag nopan nowheel" data-mode={mode} data-dragging={!!drag || undefined}
+    onBlurCapture={event => {
+      if (docked && !event.relatedTarget) locateButton.current?.focus({ preventScroll: true });
+    }}
     role={display.full ? 'dialog' : 'region'} tabIndex={display.full ? -1 : undefined} aria-modal={display.full || undefined} aria-label={name + ' ' + site}
     style={{ ...(display.full ? {} : { left, top, width, height }), gridTemplateRows: header + 'px minmax(0, 1fr)' + (mode === 'mini' ? ' ' + VIDEO_TITLE_HEIGHT + 'px' : '') }}>
     {display.full && <span className="canvas-video-focus-guard" tabIndex={0} aria-hidden="true"
@@ -188,9 +198,9 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
     <header>
       <div>
         {!display.full && <button type="button" ref={miniButton} aria-label={mode === 'mini' ? '回到画布' : '小窗观看'}
-          onClick={() => mode === 'mini' ? returnToVideo() : changeDisplay({ base: 'mini', full: false })}>{mode === 'mini' ? '回到画布' : '小窗'}</button>}
+          onClick={() => mode === 'mini' ? returnToVideo() : changeDisplay('mini')}>{mode === 'mini' ? '回到画布' : '小窗'}</button>}
         <button type="button" ref={fullButton} aria-label={display.full ? back : '全屏观看'}
-          onClick={() => changeDisplay({ ...display, full: !display.full })}>{display.full ? back : '全屏'}</button>
+          onClick={() => changeDisplay(display.full ? 'exit-full' : 'full')}>{display.full ? back : '全屏'}</button>
       </div>
       <div>
         {!small && !problem && <button type="button" onClick={() => setProblem('interrupted')}>播放遇到问题？</button>}

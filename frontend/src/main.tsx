@@ -84,6 +84,7 @@ import { WritingBoard } from "./writing-board";
 import { ParagraphEditor, type TextCursor } from "./paragraph-editor";
 import type { Block, HistoryAction } from "../../backend/src/mapping/contracts";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { centeredViewport, videoIntersectsPane } from './canvas-video-layout';
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import {
@@ -420,10 +421,10 @@ function Workspace() {
   function closeVideoViewer() {
     const trigger = videoViewing?.trigger;
     const canvas = trigger?.closest<HTMLElement>('.canvas');
-    const docked = canvas?.parentElement?.querySelector('.canvas-video-dock');
+    const sourceVisible = trigger && canvas && videoIntersectsPane(trigger.getBoundingClientRect(), canvas.getBoundingClientRect());
     flushSync(() => setVideoViewing(null));
     if (trigger?.closest('[inert]')) document.querySelector<HTMLButtonElement>('.body-editor:not([inert]) .board-actions > button')?.focus({ preventScroll: true });
-    else (trigger?.disabled || docked ? canvas : trigger)?.focus({ preventScroll: true });
+    else (trigger?.disabled || !sourceVisible ? canvas : trigger)?.focus({ preventScroll: true });
   }
   useEffect(() => {
     if (videoViewing && (videoViewing.projectId !== state?.project.id ||
@@ -1634,7 +1635,7 @@ function Workspace() {
         return;
       if (videoViewing?.display.full) {
         event.preventDefault();
-        setVideoViewing({ ...videoViewing, display: { ...videoViewing.display, full: false } });
+        setVideoViewing(current => current && { ...current, display: { ...current.display, full: false } });
         return;
       }
       setShapePreset(null);
@@ -3001,7 +3002,7 @@ function Workspace() {
       if (videoViewing?.display.full || event.key !== 'Delete' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || composition.current ||
         busy || historyBlocked || pendingAction.current || shapeText.session || connectorLabel.session ||
         texts.nodes.some(node => node.data.editing) || imageGeometry.cropping ||
-        !(event.target instanceof Element) || !event.target.closest('.canvas') ||
+        !(event.target instanceof Element) || !canvasVisible || !event.target.closest('.canvas, .canvas-video-layer') ||
         event.target.closest('input, textarea, [contenteditable=true], dialog, [role=dialog], [role=menu]')) return;
       // A frame owns Delete only as the sole selection. Several frames have no batch
       // owner, so a selected line or canvas object still receives the key.
@@ -3523,7 +3524,7 @@ function Workspace() {
         event.defaultPrevented || event.isComposing || event.keyCode === 229 || composition.current ||
         busy || historyBlocked || pendingAction.current || texts.hasPending() || shapeText.session || connectorLabel.session ||
         texts.nodes.some(node => node.data.editing) || imageGeometry.cropping ||
-        !(event.target instanceof Element) || !event.target.closest('.canvas') ||
+        !(event.target instanceof Element) || !canvasVisible || !event.target.closest('.canvas, .canvas-video-layer') ||
         event.target.closest('input, textarea, [contenteditable=true], dialog, [role=dialog], [role=menu]')) return;
       if (!authority.current) return;
       const selected = canvasSelection.current(), target = selected.targets[0];
@@ -3795,11 +3796,7 @@ function Workspace() {
       const rows = target.kind === 'image' ? authority.current?.images : authority.current?.cards;
       const pose = rows?.find(row=>row.item.id === target.itemId)?.item.pose, zoom = flow.getZoom();
       if (!pose) return;
-      void flow.setViewport({
-        x: view.clientWidth / 2 - (pose.x + pose.width / 2) * zoom,
-        y: view.clientHeight / 2 - (pose.y + pose.height / 2) * zoom,
-        zoom,
-      }, { duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180 });
+      void flow.setViewport(centeredViewport(view, pose, zoom), { duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180 });
       const node = view.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(target.itemId)}"]`);
       if (target.kind === 'image') {
         const object = node?.querySelector<HTMLElement>('.canvas-image-object');
@@ -3932,18 +3929,17 @@ function Workspace() {
     projectId: state?.project.id ?? '', exporting: !!exportVisual, metadata: videoMetadata,
     viewingId: viewingVideoId,
     display: videoViewing?.display ?? { base: 'inline', full: false },
-    changeDisplay: display => setVideoViewing(current => current && { ...current, display }),
+    changeDisplay: mode => setVideoViewing(current => current && {
+      ...current, display: mode === 'full' || mode === 'exit-full'
+        ? { ...current.display, full: mode === 'full' } : { base: mode, full: false },
+    }),
     miniPosition,
     boardCoversCanvas: boardVisible && !canvasVisible,
     locateVideo: anchor => {
       if (boardVisible && !canvasVisible) flushSync(() => setMainView(narrowBoard ? "canvas" : "split"));
       const pane = canvasStore.getState().domNode;
       if (!pane) return;
-      const zoom = flow.getZoom();
-      void flow.setViewport({
-        x: pane.clientWidth / 2 - (anchor.x + anchor.width / 2) * zoom,
-        y: pane.clientHeight / 2 - (anchor.y + anchor.height / 2) * zoom, zoom,
-      });
+      void flow.setViewport(centeredViewport(pane, anchor, flow.getZoom()));
     },
     watch: (id, trigger) => { if (state) setVideoViewing({ projectId: state.project.id, id, trigger, display: { base: 'inline', full: false } }); },
     closeViewer: closeVideoViewer,

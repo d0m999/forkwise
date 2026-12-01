@@ -167,18 +167,21 @@ test.describe('可控嵌入对照', () => {
       await page.mouse.move(panX + dx, panY + dy, { steps: 5 });
       await page.mouse.up({ button: 'middle' });
     }
-    // The enlarged player still intersects the viewport as its smaller source exits.
+    // At one visible pixel the enlarged inline player still has reachable controls.
     const vertical = paneWidth === 1360;
     if (vertical) await pan(0, pane.y + 1 - placed.y - placed.height);
     else await pan(pane.x + pane.width - 1 - placed.x, 0);
-    const near = (await close.boundingBox())!;
+    await expect(player).toBeInViewport();
+    await player.click();
+    await expect(close).toBeInViewport();
+    const mediaFrame = page.locator('.canvas-video-viewer iframe'), playing = await mediaFrame.elementHandle();
     await pan(vertical ? 0 : 2, vertical ? -2 : 0);
     const outside = (await cover.boundingBox())!;
     if (vertical) expect(outside.y + outside.height).toBeLessThan(pane.y);
     else expect(outside.x).toBeGreaterThan(pane.x + pane.width);
-    const after = (await close.boundingBox())!;
-    expect(Math.abs(after.y - near.y) + Math.abs(after.x - near.x)).toBeLessThan(4);
-    await player.click();
+    await expect(page.getByRole('button', { name: '定位视频' })).toBeInViewport();
+    expect(await mediaFrame.evaluate((el, original) => el === original, playing)).toBe(true);
+    await expect(mediaFrame).toBeHidden();
     await close.click();
     await expect(page.locator('.canvas-video-viewer')).toHaveCount(0);
     expect((await workspace.state()).videos![0]!.item.pose).toEqual(before);

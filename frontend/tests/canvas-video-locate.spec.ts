@@ -1,6 +1,5 @@
 import { writeFileSync } from 'node:fs';
-import type { Page } from '@playwright/test';
-import { connectorGesture, connectorSurfaceBox } from './connector-ui-fixture';
+import type { Locator, Page } from '@playwright/test';
 import { add, button, clickSampleButton, controlledPlayer, mediaState, viewer, watch, yt } from './video-playback-fixture';
 import { expect, place, test } from './writing-board-fixture';
 
@@ -48,14 +47,12 @@ test('原对象部分可见、完全移出与接回分别保持原会话、缩�
   await add(page, yt);
   const state = await workspace.state(), video = state.videos![0]!, card = state.cards[0]!;
   const cover = button(page, 'YouTube视频链接');
-  const v = await connectorSurfaceBox(page, video.item.id, '.canvas-video-placeholder');
-  const c = await connectorSurfaceBox(page, card.item.id);
-  const start = { x: v.x, y: v.y + v.height / 2 }, end = { x: c.x + c.width, y: c.y + c.height / 2 };
-  const line = await connectorGesture(page, workspace, start, end, {
-    start: { kind: 'bound', itemId: video.item.id, side: 'left' }, end: { kind: 'bound', itemId: card.item.id, side: 'right' },
-    screenStart: start, screenEnd: end,
-  });
-  await button(page, '选择').click();
+  await workspace.execute(page, { projectId: state.project.id, type: 'connector.create', commandId: crypto.randomUUID(), expected: null,
+    payload: { id: 'video-notes', path: 'straight', start: { kind: 'bound', itemId: video.item.id, side: 'left' },
+      end: { kind: 'bound', itemId: card.item.id, side: 'right' } } });
+  await page.reload();
+  await expect(page.locator('.canvas-connector[data-connector-id="video-notes"]')).toBeVisible();
+  const lines = (await workspace.state()).connectors;
   await button(page, '放大').click();
   await expect.poll(async () => (await geometry(page)).zoom).toBeGreaterThan(1);
   await watch(page, 'YouTube');
@@ -68,14 +65,16 @@ test('原对象部分可见、完全移出与接回分别保持原会话、缩�
   const partial = await cover.boundingBox();
   expect(partial!.x).toBeCloseTo(view.width - 8, 0);
   await expect(dock).toHaveCount(0);
-  await pan(page, 16);
+  await button(page, '关闭观看').focus();
+  await resizeWindow(page, 1200);
   await expect(dock).toBeVisible();
   await expect(page.locator(viewer)).toBeHidden();
   await expect.poll(async () => (await mediaState(page)).t).toBeGreaterThan(before.t + .4);
   const outside = await mediaState(page);
   expect(outside.audioBytes).toBeGreaterThan(before.audioBytes);
   await page.screenshot({ path: info.outputPath('offscreen.png') });
-  await button(page, '定位视频').press('Enter');
+  await expect(button(page, '定位视频')).toBeFocused();
+  await page.keyboard.press('Enter');
   await centered(page, view.zoom);
   await button(page, '小窗观看').press('Enter');
   await pan(page, -100);
@@ -90,7 +89,7 @@ test('原对象部分可见、完全移出与接回分别保持原会话、缩�
   const after = await mediaState(page);
   expect(after.t).toBeGreaterThan(outside.t);
   expect(after).toMatchObject({ paused: false, muted: false, volume: 1 });
-  await pan(page, view.width - 50);
+  await pan(page, (await geometry(page)).width - 50);
   await expect(dock).toBeVisible();
   const offscreenView = await geometry(page);
   await button(page, '小窗观看').press('Enter');
@@ -98,13 +97,14 @@ test('原对象部分可见、完全移出与接回分别保持原会话、缩�
   expect(await geometry(page)).toEqual(offscreenView);
   await button(page, '回到画布').press('Enter');
   await centered(page, view.zoom);
-  await pan(page, view.width - 50);
+  await pan(page, (await geometry(page)).width - 50);
+  await button(page, '小窗观看').press('Enter');
   await button(page, '关闭观看').press('Enter');
   await expect(page.locator('main.canvas')).toBeFocused();
   expect(await geometry(page)).toEqual(offscreenView);
   await expect(page.locator(viewer + ', iframe')).toHaveCount(0);
   const final = await workspace.state();
-  expect(final.connectors).toEqual([line]);
+  expect(final.connectors).toEqual(lines);
   expect(final.videos![0]!.item).toEqual(video.item);
   writeFileSync(info.outputPath('locate.json'), JSON.stringify({ windowBounds, view, partial, offset, before, outside, after }));
 });
@@ -127,6 +127,12 @@ for (const width of [1250, 850]) test(width + 'px 真实窗口在写字板占满
     await button(page, '与画布并排').click();
     await page.getByRole('separator', { name: '调整写字板宽度' }).press('ArrowLeft');
     await expect.poll(async () => (await board.boundingBox())!.width).toBe(460);
+    await body.fill('正在输入');
+    await resizeWindow(page, 850);
+    await expect(button(page, '定位视频')).toBeVisible();
+    await expect(body).toBeFocused();
+    await resizeWindow(page, width);
+    await expect(body).toBeFocused();
     await button(page, '仅显示写字板').click();
   }
   await expect(button(page, '定位视频')).toBeVisible();
@@ -163,8 +169,59 @@ for (const width of [1250, 850]) test(width + 'px 真实窗口在写字板占满
   expect(after.t).toBeGreaterThan(before.t);
   expect(after.audioBytes).toBeGreaterThan(before.audioBytes);
   expect(after).toMatchObject({ paused: false, muted: false, volume: 1 });
+  const final = await geometry(page);
+  if (wide) await button(page, '仅显示写字板').click();
+  else await button(page, '返回写字板').click();
+  await body.focus();
+  await expect(body).toBeFocused();
   await button(page, '关闭观看').press('Enter');
+  await expect(board.getByRole('button', { name: wide ? '与画布并排' : '返回画布' })).toBeFocused();
   await expect(page.locator(viewer + ', iframe')).toHaveCount(0);
   await expect.poll(async () => (await workspace.state()).cards[0]!.body.blocks[0]!.text).toBe('边看边记，保持输入');
-  writeFileSync(info.outputPath('board-return.json'), JSON.stringify({ windowBounds, zoom, before, after, final: await geometry(page) }));
+  writeFileSync(info.outputPath('board-return.json'), JSON.stringify({ windowBounds, zoom, before, after, final }));
+});
+
+test('连续切小窗和全屏保留返回来源，工作台导航在小窗上可操作', async ({ page, workspace }, info) => {
+  await resizeWindow(page, 1250);
+  await controlledPlayer(page);
+  await add(page, yt);
+  await watch(page, 'YouTube');
+  // Deliver both actions before React Flow projects the new node data.
+  await page.locator(viewer).evaluate(shell => {
+    shell.querySelector<HTMLButtonElement>('button[aria-label="小窗观看"]')!.click();
+    shell.querySelector<HTMLButtonElement>('button[aria-label="全屏观看"]')!.click();
+  });
+  await expect(button(page, '返回小窗')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator(viewer)).toHaveAttribute('data-mode', 'mini');
+  const title = button(page, '小窗标题，拖动或使用方向键移动');
+  await title.focus();
+  for (let n = 0; n < 65; n++) await page.keyboard.press('ArrowLeft');
+  for (let n = 0; n < 30; n++) await page.keyboard.press('ArrowUp');
+  await button(page, '项目导航').click();
+  const navigation = page.getByRole('complementary', { name: '项目导航' });
+  const project = navigation.getByRole('button', { name: /未命名研究/ });
+  async function menuOverMini(item: Locator) {
+    const bounds = (await item.boundingBox())!;
+    const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+    const mini = (await page.locator(viewer).boundingBox())!;
+    expect(point.x).toBeGreaterThan(mini.x);
+    expect(point.y).toBeGreaterThan(mini.y);
+    expect(point.x).toBeLessThan(mini.x + mini.width);
+    expect(point.y).toBeLessThan(mini.y + mini.height);
+    expect(await item.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), point)).toBe(true);
+  }
+  await menuOverMini(project);
+  await page.screenshot({ path: info.outputPath('project-menu-over-mini.png') });
+  await project.click();
+  await expect(project).toBeFocused();
+  await button(page, '项目导航').click();
+  await title.focus();
+  for (let n = 0; n < 65; n++) await page.keyboard.press('ArrowRight');
+  await button(page, '导出').click();
+  const menu = page.getByRole('menu', { name: '导出当前项目' });
+  await menuOverMini(menu.getByRole('menuitem').last());
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  expect((await workspace.state()).videos).toHaveLength(1);
 });

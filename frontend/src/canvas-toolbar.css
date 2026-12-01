@@ -258,14 +258,14 @@
   inset: var(--workspace-topbar-height) calc(var(--board-width, 0px) + var(--agent-chat-width, 0px)) 0 0;
   pointer-events: none;
   overflow: clip;
-  z-index: 12;
+  z-index: 7;
 }
 
 .canvas-video-viewer[data-offscreen] { visibility: hidden; }
 
 .canvas-video-dock {
   position: absolute;
-  top: 8px;
+  top: var(--search-space-sm);
   left: 50%;
   transform: translateX(-50%);
   display: flex;

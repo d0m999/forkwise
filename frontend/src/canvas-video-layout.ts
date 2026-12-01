@@ -8,6 +8,15 @@ export type CanvasAnchor = Point & Size;
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 export const videoToolbarHeight = (width: number) => width < 320 ? 62 : VIDEO_TITLE_HEIGHT;
 
+export function centeredViewport(pane: Pick<HTMLElement, 'clientWidth' | 'clientHeight'>, anchor: CanvasAnchor, zoom: number): Viewport {
+  return { x: pane.clientWidth / 2 - (anchor.x + anchor.width / 2) * zoom,
+    y: pane.clientHeight / 2 - (anchor.y + anchor.height / 2) * zoom, zoom };
+}
+
+export function videoIntersectsPane(source: DOMRectReadOnly, pane: DOMRectReadOnly) {
+  return source.left < pane.right && source.right > pane.left && source.top < pane.bottom && source.bottom > pane.top;
+}
+
 export function inlineVideoLayout(pane: Size, anchor: CanvasAnchor, viewport: Viewport, aspect: number, minHeight: number,
   enlargedAt: number | null, showingError: boolean) {
   const sourceWidth = anchor.width * viewport.zoom, sourceHeight = anchor.height * viewport.zoom;

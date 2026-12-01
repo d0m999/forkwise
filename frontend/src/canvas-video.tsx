@@ -9,7 +9,7 @@ import { useNearbyCanvasControls } from './nearby-canvas-controls';
 import { VIDEO_TITLE_HEIGHT, videoCorners, type useVideoResize } from './video-resize';
 import { api } from './api';
 import type { CanvasAnchor } from './canvas-video-layout';
-import { CanvasVideoPlayer, OriginalPageAction, type VideoDisplay, type MiniPosition } from './canvas-video-player';
+import { CanvasVideoPlayer, OriginalPageAction, type VideoDisplay, type VideoModeAction, type MiniPosition } from './canvas-video-player';
 import { extractVideoShare, type VideoShare } from './video-share';
 
 const unsupportedLink = '请粘贴 YouTube 或哔哩哔哩的视频直链、B 站短链，或两站的原生分享文案。';
@@ -151,7 +151,7 @@ type VideoNodeActions = {
   exporting: boolean;
   viewingId: string | undefined;
   display: VideoDisplay;
-  changeDisplay: (display: VideoDisplay) => void;
+  changeDisplay: (action: VideoModeAction) => void;
   miniPosition: RefObject<MiniPosition | null>;
   boardCoversCanvas: boolean;
   locateVideo: (anchor: CanvasAnchor) => void;
