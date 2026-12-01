@@ -66,6 +66,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   failedTurn?: boolean;
   invalidPrompt?: boolean;
   rolloutMessages?: 'user' | 'both' | 'legacy' | 'pagedItems' | 'foreignUser' | 'foreignAssistant' | 'duplicateUser';
+  requireNoCardTools?: boolean;
   lifecycleMetadata?: 'native' | 'foreignAttribution' | 'foreignErrorCode';
   firstSessionHeader?: 'native' | 'foreignThread' | 'customInstructions' | 'foreignModelInstructions';
   textRollout?: 'native' | 'foreignRoot' | 'foreignInstructions' | 'foreignMetadata';
@@ -117,7 +118,8 @@ const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), report
   terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, preview, abortBeforeMessage,
   holdResume, holdStartResponse, holdPreflight, holdHistoryRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, invalidPrompt,
-  rolloutMessages, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
+  rolloutMessages, requireNoCardTools, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
+if (requireNoCardTools) assert.equal(process.env.FORKWISE_TURN_CARD_TOKEN, undefined);
 const model = expectedModel ?? ${JSON.stringify(model)};
 const nativeDefault = models.find(candidate => candidate.isDefault)?.model;
 const print = event => process.stdout.write(JSON.stringify(event) + '\\n');
@@ -338,7 +340,8 @@ for await (const line of createInterface({input: process.stdin})) {
       } else if (rolloutMessages === 'pagedItems') {
         appendRecord('2026-11-27T08:00:00Z', 'event_msg', { type: 'item_completed',
           thread_id: threadId, turn_id: turnId, completed_at_ms: 1795766400000,
-          item: { type: 'UserMessage', id: turn.items[0].id, content: params.input } });
+          item: { type: 'UserMessage', id: turn.items[0].id, content: params.input,
+            ...(clientUserMessageId ? {client_id:clientUserMessageId} : {}) } });
         appendRecord('2026-11-27T08:00:01Z', 'event_msg', { type: 'item_completed',
           thread_id: threadId, turn_id: turnId, completed_at_ms: 1795766401000,
           item: { type: 'AgentMessage', id: itemId, content: [{ type: 'Text', text: answer }] } });
@@ -2588,6 +2591,65 @@ it('卡片授权在原生打开期间撤回时停止发送；启动确认丢失�
   expect((await reopened.get(storage.id,projectId)).messages[0]).toMatchObject({text:'已受理后索引故障',attached:[{cardId:'a'}]});
 });
 
+it('只有已删除固定项时按原文发送，不启用读取工具，丢失确认按原生输入身份恢复快照', async () => {
+  mapping!.close();
+  mapping = openMapping(join(root,'workspace'),{defaultProjectParent:join(root,'projects')});
+  const owner = mapping.access.authenticate(mapping.access.issue('human',['*'])), projectId = 'metadata-only';
+  mapping.execute({type:'project.create',projectId,commandId:randomUUID(),expected:null,
+    payload:{name:'合成项目',workspaceDirectory:{mode:'default'}}},owner);
+  const cardId = 'a';
+  mapping.execute({type:'thought.create',projectId,commandId:randomUUID(),expected:null,
+    payload:{id:cardId,title:'发送时的已删财报',text:'不应外传的合成正文',x:0,y:0}},owner);
+  const reader = new CardReader(mapping,owner,projectId);
+  const host = {projectDirectory:(id:string)=>mapping!.projectDirectory(id),allowSyntheticDirectory:()=>true};
+  const chat = chats = new AgentChat(directory,'test',host);
+  const conversation = chat.create(projectId);
+  chat.changeCards(conversation.id,projectId,{pin:[cardId]},reader);
+  const identity = mapping.read({type:'card.identity',projectId,id:cardId},owner);
+  if (identity.availability !== 'available') throw new Error();
+  const row = identity.card;
+  mapping.execute({type:'thought.delete',projectId,commandId:randomUUID(),expected:{thought:row.versionId,body:row.body.versionId,
+    pose:row.item.versionId,appearance:row.appearance?.versionId ?? null,cardTags:row.cardTags?.versionId ?? null},payload:{id:cardId}},owner);
+  setFixtureModels(availableModels,{recordsDirectory:nativeHome,rolloutMessages:'pagedItems',requireNoCardTools:true});
+  const question = '同一条合成问题';
+  await expect(chat.send(conversation.id,question,projectId,undefined,undefined,false,reader.forProject('other-project')))
+    .rejects.toMatchObject({code:'CODEX_CARD_CONTEXT_BLOCKED'});
+  const first = await chat.send(conversation.id,question,projectId,undefined,undefined,false,reader);
+  const snapshot = {kind:'card',projectId,cardId,title:row.title,deleted:true};
+  expect(first.messages[0]).toMatchObject({text:question,fixedSnapshot:[snapshot]});
+  await expect.poll(async()=> (await chat.get(conversation.id,projectId)).busy).toBe(false);
+  expect((await chat.get(conversation.id,projectId)).error).toBeUndefined();
+  const call = CodexConnection.prototype.call;
+  let clientId:string | undefined;
+  const lost = vi.spyOn(CodexConnection.prototype,'call').mockImplementation(async function(this:CodexConnection,method,params) {
+    const response = await call.call(this,method,params);
+    if (method !== 'turn/start') return response;
+    const args = params as {clientUserMessageId?:string;input:unknown[]};
+    expect(args.input).toEqual([{type:'text',text:question,text_elements:[]}]);
+    clientId = args.clientUserMessageId;
+    throw new Error('合成启动确认丢失');
+  });
+  try {
+    await expect(chat.send(conversation.id,question,projectId,undefined,undefined,false,reader)).rejects.toThrow('合成启动确认丢失');
+  } finally { lost.mockRestore(); }
+  const rec = join(nativeHome,first.threadId+'.jsonl');
+  const accepted = readFileSync(rec,'utf8');
+  expect(clientId && accepted.includes(clientId)).toBe(true);
+  writeFileSync(rec,accepted.replace(clientId!,randomUUID()));
+  const userMessages = async (session:AgentChat) => (await session.get(conversation.id,projectId)).messages.filter(message=>message.role === 'user');
+  const other = await userMessages(chat);
+  expect(other.map(message=>message.text)).toEqual([question,question]);
+  expect(other[0]?.fixedSnapshot).toEqual([expect.objectContaining(snapshot)]);
+  expect(other[1]?.fixedSnapshot).toBeUndefined();
+  writeFileSync(rec,accepted);
+  chat.changeCards(conversation.id,projectId,{unpin:cardId},reader);
+  await chat.close();
+  const reopened = chats = new AgentChat(directory,'test',host);
+  expect((await userMessages(reopened)).map(message=>message.fixedSnapshot)).toEqual([
+    [expect.objectContaining(snapshot)], [expect.objectContaining(snapshot)],
+  ]);
+});
+
 it('一段会话受理后的来源记录超限，其他会话仍可创建、保存并重开', async () => {
   mapping!.close();
   mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });
@@ -2654,6 +2716,7 @@ it('删除同时固定并临时附加的卡后照常发送其他卡，撤销恢�
   expect(chat.pinnedCards(real.id,projectId,reader)[0]).toMatchObject({cardId:'left',deleted:true});
   mapping.execute({type:'history.undo',projectId,commandId:randomUUID(),expected:state().project.revision,payload:{}},owner);
   expect(chat.pinnedCards(real.id,projectId,reader)[0]).toEqual({cardId:'left',title:'left',reference:'forkwise:card/p/left'});
+  const restoredLeft = state().cards.find(card=>card.id === 'left')!;
   await chat.send(real.id,'同一问题',projectId,undefined,undefined,false,reader);
   await expect.poll(async () => (await chat.get(real.id,projectId)).busy).toBe(false);
   const journal = join(directory,'card-context-'+real.id+'.json');
@@ -2670,6 +2733,11 @@ it('删除同时固定并临时附加的卡后照常发送其他卡，撤销恢�
   expect(existsSync(journal)).toBe(true);
   expect((await chat.openExternal(threadId,projectId)).id).toBe(real.id);
   expect(chat.context(real.id,projectId,reader)).toMatchObject({pendingObjects:[],pinnedObjects:[object]});
+  chat.changeCards(real.id,projectId,{unpin:'left'},reader);
+  mapping.execute({type:'thought.title',projectId,commandId:randomUUID(),expected:restoredLeft.versionId,
+    payload:{id:'left',title:'改名后的财报'}},owner);
+  mapping.execute({type:'body.edit',projectId,commandId:randomUUID(),expected:restoredLeft.body.versionId,
+    payload:{id:'left',text:'修订后的合成正文'}},owner);
 
   const firstFailure = chat.create(projectId), unindexed = join(directory,'card-context-'+firstFailure.id+'.json');
   const repair = blockIndexWrites();
@@ -2679,6 +2747,11 @@ it('删除同时固定并临时附加的卡后照常发送其他卡，撤销恢�
   await chat.close();
   const reopened = chats = new AgentChat(directory,'test',host);
   try {
+    expect(reopened.pinnedCards(real.id,projectId,reader)).toEqual([]);
+    expect((await reopened.get(real.id,projectId)).messages.filter(message=>message.role === 'user').map(message=>message.fixedSnapshot)).toEqual([
+      [expect.objectContaining({kind:'card',projectId,cardId:'left',title:'left',deleted:true})],
+      [expect.objectContaining({kind:'card',projectId,cardId:'left',title:'left',titleVersion:restoredLeft.versionId,bodyVersion:restoredLeft.body.versionId})],
+    ]);
     expect(reopened.pinnedCards(firstFailure.id,projectId,reader)).toEqual([]);
     await reopened.remove(firstFailure.id,projectId);
     expect(existsSync(unindexed)).toBe(false);

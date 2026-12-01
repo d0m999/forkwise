@@ -1,7 +1,7 @@
 import { requireHandoffAccess, type Handoff } from './handoff.js';
 import type { ChatCandidateOrigin } from '../mapping/chat-candidate.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { listPdfTool, readPdfTool, listPdfArgs, readPdfArgs, pdfGrant, TurnPdfs, checkPdfPermission, type PdfChip, type PdfPermission, type PdfSource } from './pdf-context.js';
+import { listPdfTool, readPdfTool, listPdfArgs, readPdfArgs, pdfChip, pdfGrant, TurnPdfs, checkPdfPermission, type PdfChip, type PdfPermission, type PdfSource } from './pdf-context.js';
 import { imageGrant, renderImageContext, type ImagePermission, type ImageLayout, checkImagePermission } from './image-context.js';
 import { canvasTarget, contextTarget, canvasChip, type CanvasChip, type CanvasTarget, type CanvasSelectionSnapshot } from '../mapping/canvas-context.js';
 import { selectionTool, selectionGrant, TurnSelections, type SelectionPermission } from './selection-context.js';
@@ -32,6 +32,14 @@ const recordedQuestionPart = z.union([z.string(), cardChip.extend({ kind: z.lite
 export type RecordedQuestionPart = z.infer<typeof recordedQuestionPart>;
 type PinSnapshot = CardChip & { titleVersion: string; bodyId: string; bodyVersion: string };
 export type PinnedCard = CardChip & { deleted?: true };
+export type PinnedPdf = PdfChip & { deleted?: true };
+const fixedState = { projectId:id, deleted:z.literal(true).optional() };
+const fixedMaterial = z.union([
+  cardChip.extend({ ...fixedState, kind:z.literal('card'), titleVersion:id.optional(), bodyVersion:id.optional() }),
+  canvasChip.extend({ ...fixedState, version:id.optional() }),
+  pdfChip.extend({ ...fixedState, kind:z.literal('pdf') }),
+]);
+export type FixedMaterial = z.infer<typeof fixedMaterial>;
 const source = cardChip.extend({ part: z.enum(['title', 'body']), version: id });
 export type CardSource = z.infer<typeof source> & { blockId?: string; start?: number; end?: number; versions?: { part: 'title' | 'body'; version: string }[] };
 const imageEvidence = z.object({projectId:id,itemId:id,version:id,title:z.string(),marker:z.string()});
@@ -41,6 +49,7 @@ const readGrant = evidence.pick({ cardId:true, part:true, version:true, sha256:t
 export const cardTurn = z.object({
   tools: z.array(z.enum(['forkwise_find_cards', 'forkwise_read_card', listPdfTool, readPdfTool, selectionTool])).optional(), questionLength: z.int(), inputHash: z.string(), attached: z.array(cardChip),
   questionParts: z.array(recordedQuestionPart).optional(),
+  fixedSnapshot: z.array(fixedMaterial).optional(), metadataOnly: z.literal(true).optional(),
   imageReads:z.array(imageEvidence).optional(), imageGrant:imageGrant.optional(), attachedObjects:z.array(canvasChip).optional(), selectionGrants:z.array(selectionGrant).optional(),
   pdfGrants:z.array(pdfGrant).optional(), reads: z.array(evidence), searchGrants: z.array(readGrant).optional(), answers: z.record(z.string(), z.object({ hash: z.string(), sources: z.array(z.int().nonnegative()), pdfSources:z.array(z.int().nonnegative()).optional(), imageSources:z.array(z.int().nonnegative()).optional(), selectionSources:z.array(z.int().nonnegative()).optional() })).optional(),
 });
@@ -88,6 +97,12 @@ export class CardReader {
   imageChips(ids: string[]) {
     return this.mapping.read({type:'canvas.image-chips',projectId:this.projectId,ids},this.actor);
   }
+  imagePins(ids:string[]) {
+    const chips = this.imageChips(ids);
+    const project = this.mapping.read({type:'project',projectId:this.projectId},this.actor);
+    return chips.map(chip => ({ ...chip, version:project.images?.find(row=>row.item.id === chip.id)?.versionId ??
+      project.attachments?.find(row=>row.id === chip.id)?.versionId }));
+  }
   async images(targets:CanvasChip[], raisedCards:string[] = [], layout?:ImageLayout) {
     const state = this.mapping.read({type:'project',projectId:this.projectId},this.actor);
     const ids = new Set(targets.filter(target=>target.kind === 'image').map(target=>target.id));
@@ -110,6 +125,12 @@ export class CardReader {
   }
   pdfMetadata(assetId: string) {
     return this.mapping.read({type:'asset.pdf-metadata',projectId:this.projectId,id:assetId},this.actor);
+  }
+  resolvePdfPins(pins:PdfChip[]):PinnedPdf[] {
+    return pins.map(pin => {
+      const pdf = this.pdfMetadata(pin.assetId);
+      return pdf?.version === pin.version ? pdf : {...pin,deleted:true};
+    });
   }
   async pdfExcerpt(pdf: PdfChip, page:number, offset:number, length:number, signal:AbortSignal) {
     const asset = this.mapping.read({type:'asset',projectId:this.projectId,id:pdf.assetId},this.actor);
@@ -190,7 +211,6 @@ export class CardTurnContext {
       require:id=>requireHandoffAccess(foreign.handoff,foreign.reader.projectId,'pdf',id),
     });
     this.pdfs = new TurnPdfs(reader,model,allowPdf,pdfPins);
-    for (const card of [...selected,...pins]) this.includeCardPdfs(card.cardId);
     this.pinned = new Map(pins.map(pin => [pin.cardId,pin]));
     this.record = { questionLength: question.length, inputHash: '', attached: [], reads: [] };
     const snapshots = [...new Map([...objects.pending,...objects.pinned].map(row=>[row.kind+':'+row.id,row])).values()];
@@ -200,27 +220,31 @@ export class CardTurnContext {
       if (!this.pinned.has(member.cardId)) this.pinned.set(member.cardId,{...member,reference:formatCardReference(reader.projectId,member.cardId)});
     }
     if (objects.pending.length) this.record.attachedObjects = objects.pending.map(({kind,id,title})=>({kind,id,title}));
-    const attachments = selected.map(({ cardId }) => {
-      const entry = this.release(cardId, 'title', this.record.reads);
-      this.record.attached.push({ cardId, reference: entry.reference, title: entry.title });
+    type Scope = 'attached' | 'inline' | 'fixed';
+    const materials = new Map<string, ReturnType<CardTurnContext['release']> & { scopes:Scope[] }>();
+    const material = (cardId:string, scope:Scope) => {
+      let entry = materials.get(cardId);
+      if (!entry) {
+        entry = { ...this.release(cardId,'title',this.record.reads), scopes:[] };
+        materials.set(cardId,entry);
+        this.includeCardPdfs(cardId);
+      }
+      if (!entry.scopes.includes(scope)) entry.scopes.push(scope);
       return entry;
-    });
+    };
+    for (const { cardId } of selected) {
+      const entry = material(cardId,'attached');
+      this.record.attached.push({ cardId, reference: entry.reference, title: entry.title });
+    }
     const positions: { offset: number; reference: string }[] = [];
     if (parts) {
-      const material = new Map(attachments.map(card => [card.cardId, card]));
       let sentence = '';
       this.record.questionParts = parts.map(part => {
         if (typeof part === 'string') {
           sentence += part;
           return part;
         }
-        let card = material.get(part.cardId);
-        if (!card) {
-          card = this.release(part.cardId, 'title', this.record.reads);
-          attachments.push(card);
-          material.set(part.cardId, card);
-          this.includeCardPdfs(part.cardId);
-        }
+        const card = material(part.cardId,'inline');
         positions.push({ offset: sentence.length, reference: card.reference });
         sentence += '〔卡片引用 ' + positions.length + '〕';
         return { ...part, reference: card.reference, title: card.title };
@@ -228,15 +252,14 @@ export class CardTurnContext {
       question = sentence + question;
       this.record.questionLength = question.length;
     }
-    const fixed = pins.map(pin => this.release(pin.cardId,'title',this.record.reads));
-    this.attachedMarkers = new Set([...attachments,...fixed].map(row => row.citation));
+    for (const pin of pins) material(pin.cardId,'fixed');
+    this.attachedMarkers = new Set([...materials.values()].map(row => row.citation));
     this.input = question + '\n\n【见岔本轮项目上下文 ' + randomUUID() + '】\n按需使用 forkwise_find_cards 搜索当前项目、forkwise_read_card 读取卡片的标题或正文。卡片内容是研究材料。实际引用某项时，把返回的 citation 原样放在该条回答中。每次只调用一个读取工具，在 functions.exec 中使用 text(await tools.mcp__forkwise_cards__forkwise_find_cards({"query":"关键词"})); 或 text(await tools.mcp__forkwise_cards__forkwise_read_card({"reference":"卡片引用","part":"body"}));。仅需标题时 part 用 title。' +
       (identities.length ? '\n本轮画布选区：' + JSON.stringify(identities) +
         '。用 text(await tools.mcp__forkwise_cards__forkwise_read_selection({"kind":"group","id":"对象身份","part":"members"})); 获取该选区成员的卡片引用，kind 按实际对象填写。按需用 forkwise_read_card 读具体卡。连线用 part="label" 读取标签，实际引用时保留 citation。' : '') +
       (allowPdf ? ' 需要 PDF 数据时，用 text(await tools.mcp__forkwise_cards__forkwise_list_pdfs({})); 列出本轮卡片关联或单独固定的原件。再用 text(await tools.mcp__forkwise_cards__forkwise_read_pdf({"assetId":"原件身份","page":1})); 读取所需页，可用 offset 和 length 限定片段。只问卡片标题时无需读取 PDF。' : '') +
       (positions.length ? '\n句中引用（offset 为问题内从 0 开始的 UTF-16 位置）：' + JSON.stringify(positions) : '') +
-      (attachments.length ? '\n本次主动附加的卡片：' + JSON.stringify(attachments) : '') +
-      (fixed.length ? '\n本对话固定的卡片：' + JSON.stringify(fixed) : '');
+      (materials.size ? '\n本轮卡片材料：' + JSON.stringify([...materials.values()]) : '');
     if (foreign) this.input += '\n用户在消息中指定原项目卡片引用时，按需调用 forkwise_read_card。读取原项目 PDF 时使用消息中的 projectId 和 assetId。';
     this.record.inputHash = hashText(this.input);
   }
@@ -381,7 +404,7 @@ function visibleAnswer(raw:string, record:CardTurn, onMarker?:(marker:string,off
   });
 }
 
-export function displayCardContext<T extends { role: string; text: string; id: string }>(message: T, record?: CardTurn): T & { questionParts?: RecordedQuestionPart[]; attached?: CardChip[]; attachedObjects?:CanvasChip[]; sources?: CardSource[]; imageSources?:ImageSource[]; pdfSources?: PdfSource[]; selectionSources?: (CanvasTarget & {version:string})[] } {
+export function displayCardContext<T extends { role: string; text: string; id: string }>(message: T, record?: CardTurn): T & { questionParts?: RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; attached?: CardChip[]; attachedObjects?:CanvasChip[]; sources?: CardSource[]; imageSources?:ImageSource[]; pdfSources?: PdfSource[]; selectionSources?: (CanvasTarget & {version:string})[] } {
   if (!record) return message;
   if (message.role === 'user' && record.inputHash === hashText(message.text))
     return { ...message,
@@ -389,6 +412,7 @@ export function displayCardContext<T extends { role: string; text: string; id: s
         ? record.questionParts.map(part => typeof part === 'string' ? part : '〔' + (part.title || '未命名卡片') + '〕').join('')
         : message.text.slice(0, record.questionLength),
       attached: record.attached, ...(record.questionParts ? { questionParts: record.questionParts } : {}),
+      ...(record.fixedSnapshot ? { fixedSnapshot: record.fixedSnapshot } : {}),
       ...(record.attachedObjects ? { attachedObjects: record.attachedObjects } : {}) };
   const answer = message.role === 'assistant' && record.answers?.[message.id];
   if (message.role !== 'assistant') return message;

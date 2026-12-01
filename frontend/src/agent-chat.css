@@ -230,6 +230,11 @@
 .chat-card-links { display: grid; gap: .3rem; margin-block: .35rem; }
 .chat-card-links > div { display: flex; align-items: baseline; gap: .35rem; flex-wrap: wrap; }
 .chat-card-links small { overflow-wrap: anywhere; }
+.agent-chat-fixed summary { cursor: pointer; font-size: 12px; }
+.agent-chat-fixed summary:focus-visible { outline: 2px solid #315b9c; outline-offset: 2px; }
+.agent-chat-fixed-snapshot { display: grid; gap: .3rem; margin: .35rem 0 0; padding-inline-start: 1.2rem; }
+.agent-chat-fixed-snapshot small { display: block; color: #58677e; overflow-wrap: anywhere; }
+.agent-chat-material-preview { color: #58677e; font-size: 12px; margin: 0; }
 
 
 .agent-chat-draft[data-empty]::before {

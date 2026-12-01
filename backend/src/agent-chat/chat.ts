@@ -6,7 +6,7 @@ import { canvasChip, type CanvasChip } from '../mapping/canvas-context.js';
 import { checkSelectionPermission, type SelectionPermission } from './selection-context.js';
 import { pdfChip, checkPdfPermission, type PdfPermission } from './pdf-context.js';
 import type { AnswerReference, ChatCandidateOrigin } from '../mapping/chat-candidate.js';
-import { answerParagraph, hashText, CardTurnContext, cardChip, cardTurn, changeContext, checkCardPermission, displayCardContext, type CardReader, type CardPermission, type CardTurn, type QuestionPart, type RecordedQuestionPart } from './card-context.js';
+import { answerParagraph, hashText, CardTurnContext, cardChip, cardTurn, changeContext, checkCardPermission, displayCardContext, type CardReader, type CardPermission, type CardTurn, type FixedMaterial, type PinnedPdf, type QuestionPart, type RecordedQuestionPart } from './card-context.js';
 import { openCardTools, type CardToolAccess, type CardToolReceipt } from './card-mcp.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -28,7 +28,8 @@ import { TurnControls, type nativeAnswer } from './turn-controls.js';
 import { openAIChatAttempt, openAIChatQualification, openAIChatReceipt, type OpenAIChatProvider } from './openai-chat.js';
 
 const pendingCardReceipt = '回合已发送，正在核对附加项记录。';
-const savedDispatches = z.array(z.object({ threadId: z.string(), before: z.string(), count: z.int().nonnegative(), predecessor: z.string().nullable(), record: cardTurn }));
+const savedDispatches = z.array(z.object({ threadId: z.string(), before: z.string(), count: z.int().nonnegative(), predecessor: z.string().nullable(), record: cardTurn,
+  textDispatch: z.object({ clientId:z.uuid(), beforeSize:z.int().nonnegative() }).optional() }));
 const savedChat = z.object({
   id: z.uuid(),
   projectId: z.string().min(1).max(160).optional(),
@@ -64,7 +65,7 @@ const savedChat = z.object({
   return chat;
 });
 type SavedChat = z.infer<typeof savedChat>;
-type Message = { questionParts?:RecordedQuestionPart[]; answerRef?:AnswerReference; id: string; role: 'user' | 'assistant' | 'tool'; text: string; preview?: true };
+type Message = { questionParts?:RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; id: string; role: 'user' | 'assistant' | 'tool'; text: string; preview?: true };
 const qualifiedSource = cardChip.extend({ part: z.literal('body'), version: z.string(), blockId: z.string(), start: z.int().nonnegative(), end: z.int().positive() });
 const qualifiedExchange = z.strictObject({
   question: z.object({ id: z.uuid(), text: z.string() }), source: qualifiedSource, sha256: z.string(),
@@ -120,6 +121,7 @@ type CreatedRecording = { model: ChatModel; path: string; cwd: string; source: s
 type AgentMessage = { id: string; text: string; phase?: z.infer<typeof phase> };
 type RunningChat = {
   cardContext?: CardTurnContext | undefined;
+  cardRecord?: CardTurn | undefined;
   previousCardTools?: boolean;
   priorToolSources?: { server_name: string; tool_name: string; first_turn_id: string }[];
   cardTools?: CardToolAccess;
@@ -841,7 +843,7 @@ export class AgentChat {
   }
 
   private runningDetail(chat: SavedChat, active: RunningChat) {
-    const messages = active.question && !active.rejectedModelTurnId ? [...active.messages, displayCardContext(active.question, active.cardContext?.record)] : active.messages;
+    const messages = active.question && !active.rejectedModelTurnId ? [...active.messages, displayCardContext(active.question, active.cardRecord)] : active.messages;
     const rejection = active.rejectedModelTurnId
       ? rejectedModelMessage(active.rejectedModelTurnId === chat.rejectedModelTurnId ? chat.rejectedModelTurnStatus : undefined, active.expectedModel)
       : undefined;
@@ -1221,7 +1223,7 @@ export class AgentChat {
       return current ? {...row,title:current.title} : {...row,deleted:true};
     };
     return { pendingCards:this.pendingCards.get(id) ?? [],pinnedCards:reader.resolvePins(chat.pinnedCards ?? []).cards,
-      pinnedPdfs:chat.pinnedPdfs ?? [],pendingObjects:(this.pendingObjects.get(id) ?? []).map(projectChip),
+      pinnedPdfs:reader.resolvePdfPins(chat.pinnedPdfs ?? []),pendingObjects:(this.pendingObjects.get(id) ?? []).map(projectChip),
       pinnedObjects:(chat.pinnedObjects ?? []).map(projectChip) };
   }
 
@@ -1277,8 +1279,31 @@ export class AgentChat {
     const remaining = chat.cardDispatches.filter(dispatch => {
       if (dispatch.threadId !== history.id || history.turns.length <= dispatch.count ||
         (history.turns[dispatch.count - 1]?.id ?? null) !== dispatch.predecessor) return true;
-      const match = history.turns.slice(dispatch.count).find(turn => turn.items.some(input => input.type === 'userMessage' &&
-        matchesImageInput(input.content,dispatch.record,dispatch.record.inputHash)));
+      const inputsMatch = (turn:NativeThread['turns'][number]) => turn.items.some(input => input.type === 'userMessage' &&
+        matchesImageInput(input.content,dispatch.record,dispatch.record.inputHash));
+      let match: NativeThread['turns'][number] | undefined;
+      if (dispatch.record.metadataOnly) {
+        // Repeated plain questions have the same hash. Require the native receipt of this dispatch's client ID.
+        const turn = history.turns[dispatch.count], proof = dispatch.textDispatch;
+        if (!turn || !proof || chat.cardTurns?.[turn.id] || !inputsMatch(turn)) return true;
+        const bytes = recording(history);
+        if (bytes.length <= proof.beforeSize || digest(bytes.subarray(0,proof.beforeSize)) !== dispatch.before) return true;
+        const item = turn.items.find(input=>input.type === 'userMessage' && matchesImageInput(input.content,dispatch.record,dispatch.record.inputHash));
+        for (let offset = proof.beforeSize; offset < bytes.length;) {
+          const end = bytes.indexOf(10,offset);
+          if (end < 0) break;
+          const row = rolloutEnvelope.safeParse(parseVerifiedRolloutLine(bytes.subarray(offset,end))).data;
+          offset = end + 1;
+          if (row?.type !== 'event_msg') continue;
+          const event = eventPayload.safeParse(row.payload).data;
+          if (event?.type === 'item_completed' && event.thread_id === history.id && event.turn_id === turn.id &&
+              event.item.type === 'UserMessage' && event.item.id === item?.id && event.item.content.length === 1 &&
+              event.item.client_id === proof.clientId && hashText(event.item.content[0].text) === dispatch.record.inputHash) {
+            match = turn;
+            break;
+          }
+        }
+      } else match = history.turns.slice(dispatch.count).find(inputsMatch);
       if (!match) return true; // An idle native projection may still lag its writer.
       (chat.cardTurns ??= {})[match.id] = dispatch.record;
       if (this.attemptedObjects.get(dispatch.record) === this.pendingObjects.get(chat.id)) this.pendingObjects.delete(chat.id);
@@ -1650,25 +1675,47 @@ export class AgentChat {
     }
   }
 
-  private async prepareCardTurn(chat: SavedChat, cards: CardReader | undefined, model: ChatModel, question: string, raisedCards:string[], imageLayout?:ImageLayout, questionParts?:QuestionPart[]) {
+  private async prepareCardTurn(chat: SavedChat, cards: CardReader | undefined, model: ChatModel, question: string, raisedCards:string[], imageLayout?:ImageLayout, questionParts?:QuestionPart[]): Promise<{context?: CardTurnContext;record?:CardTurn}> {
+    const projectId = chat.projectId!;
+    const pending = this.pendingObjects.get(chat.id) ?? [];
+    if (chat.pinnedObjects?.length || pending.length)
+      requireThat(cards && cards.projectId === projectId,'CODEX_SELECTION_BLOCKED','本轮缺少当前项目的选区读取权限。',403);
+    if (cards) requireThat(cards.projectId === projectId,'CODEX_CARD_CONTEXT_BLOCKED','本轮缺少当前项目的卡片读取权限。',403);
     const pins = cards?.resolvePins(chat.pinnedCards ?? []);
     const deleted = new Set(pins?.cards.filter(pin => pin.deleted).map(pin => pin.cardId));
     const temporary = (this.pendingCards.get(chat.id) ?? []).filter(card => !deleted.has(card.cardId));
-    if (chat.pinnedObjects?.length || this.pendingObjects.get(chat.id)?.length)
-      requireThat(cards && cards.projectId === chat.projectId,'CODEX_SELECTION_BLOCKED','本轮缺少当前项目的选区读取权限。',403);
-    const pending = this.pendingObjects.get(chat.id) ?? [];
     const targets = [...pending,...(chat.pinnedObjects ?? [])];
     const resolve = (rows:CanvasChip[] = []) => rows.flatMap(row=>row.kind === 'image' ? [] : cards?.selection({kind:row.kind,id:row.id}) ?? []);
     const pendingObjects = resolve(pending), pinnedObjects = resolve(chat.pinnedObjects);
+    const fixedSnapshot:FixedMaterial[] = [];
+    if (cards) {
+      const versions = new Map(pins?.available.map(card=>[card.cardId,card]));
+      for (const row of pins?.cards ?? []) {
+        const version = versions.get(row.cardId);
+        fixedSnapshot.push({ ...row, kind:'card', projectId, ...(version && {titleVersion:version.titleVersion,bodyVersion:version.bodyVersion}) });
+      }
+      const pinnedImages = (chat.pinnedObjects ?? []).filter(row=>row.kind === 'image');
+      const images = pinnedImages.length ? cards.imagePins(pinnedImages.map(row=>row.id)) : [];
+      const objects = new Map([...pinnedObjects,...images].map(row => [row.kind+':'+row.id,row]));
+      for (const row of chat.pinnedObjects ?? []) {
+        const current = objects.get(row.kind+':'+row.id);
+        fixedSnapshot.push(current ? {...row,projectId,title:current.title,version:current.version} : {...row,projectId,deleted:true});
+      }
+    }
+    const resolvedPdfs:PinnedPdf[] = cards?.resolvePdfPins(chat.pinnedPdfs ?? []) ?? chat.pinnedPdfs ?? [];
+    const pdfPins = resolvedPdfs.filter(pdf=>!pdf.deleted);
+    if (cards) for (const pdf of resolvedPdfs) fixedSnapshot.push({...pdf,projectId,kind:'pdf'});
     const hasImages = targets.some(t=>t.kind === 'image') || [...pendingObjects,...pinnedObjects].some(t=>t.hasImages);
     const image = hasImages ? await cards?.images(targets,raisedCards,imageLayout) : undefined;
     const withObjects = pendingObjects.length + pinnedObjects.length > 0;
     if (withObjects) requireThat(this.host?.allowSyntheticSelection,'CODEX_SELECTION_BLOCKED','本轮模型尚未获准读取画布选区。',403);
     const allow = this.host?.allowSyntheticCard, allowPdf = this.host?.allowSyntheticPdf;
-    if (chat.pinnedPdfs?.length) requireThat(allowPdf, 'CODEX_PDF_CONTEXT_BLOCKED','本轮模型尚未获准读取固定 PDF。',403);
-    if (!image && !withObjects && !temporary.length && !pins?.available.length && !chat.pinnedPdfs?.length && !questionParts && !(cards && (allow || allowPdf))) return;
-    requireThat(cards && cards.projectId === chat.projectId && (allow || ((allowPdf || withObjects || image) && !temporary.length && !pins?.available.length && !questionParts)), 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
-    const context = new CardTurnContext(cards,model,sample => this.host?.allowSyntheticCard?.(sample) === true,question,temporary,pins?.available,chat.pinnedPdfs,
+    if (pdfPins.length) requireThat(allowPdf, 'CODEX_PDF_CONTEXT_BLOCKED','本轮模型尚未获准读取固定 PDF。',403);
+    if (!image && !withObjects && !temporary.length && !pins?.available.length && !pdfPins.length && !questionParts && !(cards && (allow || allowPdf))) {
+      return fixedSnapshot.length ? {record:{questionLength:question.length,inputHash:hashText(question),attached:[],reads:[],fixedSnapshot,metadataOnly:true}} : {};
+    }
+    requireThat(cards && (allow || ((allowPdf || withObjects || image) && !temporary.length && !pins?.available.length && !questionParts)), 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
+    const context = new CardTurnContext(cards,model,sample => this.host?.allowSyntheticCard?.(sample) === true,question,temporary,pins?.available,pdfPins,
       allowPdf ? sample => this.host?.allowSyntheticPdf?.(sample) === true : undefined,
       {pending:pendingObjects,pinned:pinnedObjects,allow:sample=>this.host?.allowSyntheticSelection?.(sample) === true},
       chat.handoff ? {reader:cards.forProject(chat.handoff.sourceProjectId),handoff:chat.handoff} : undefined, questionParts);
@@ -1677,7 +1724,8 @@ export class AgentChat {
       const temporaryImages = pending.filter(t=>t.kind === 'image' && (image.grant.images.some(i=>i.itemId === t.id) || image.grant.annotations?.some(i=>i.itemId === t.id)));
       if (temporaryImages.length) context.record.attachedObjects = [...(context.record.attachedObjects ?? []),...temporaryImages];
     }
-    return context;
+    if (fixedSnapshot.length) context.record.fixedSnapshot = fixedSnapshot;
+    return {context,record:context.record};
   }
 
   async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false, cards?: CardReader, raisedCards:string[] = [], imageLayout?:ImageLayout, questionParts?:QuestionPart[]) {
@@ -1794,7 +1842,11 @@ export class AgentChat {
         if (!chat.checkpoint) text += '\n\n【交接说明】\n'+chat.handoff.text;
       }
       const question = text;
-      if (!terminal && chat.projectId) active.cardContext = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout,questionParts);
+      if (!terminal && chat.projectId) {
+        const prepared = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout,questionParts);
+        active.cardContext = prepared.context;
+        active.cardRecord = prepared.record;
+      }
       if (active.cardContext) {
         text = active.cardContext.input;
         const receipts: CardToolReceipt[] = active.cardToolReceipts = [];
@@ -1839,7 +1891,8 @@ export class AgentChat {
         for (const prior of history.turns) for (const tool of chat.cardTurns?.[prior.id]?.tools ?? [])
           if (!sources.has(tool)) sources.set(tool, { server_name: 'forkwise_cards', tool_name: tool, first_turn_id: prior.id });
         active.priorToolSources = [...sources.values()];
-        active.previousCardTools = !!chat.cardTurns?.[history.turns.at(-1)?.id ?? ''];
+        const previousCardRecord = chat.cardTurns?.[history.turns.at(-1)?.id ?? ''];
+        active.previousCardTools = !!previousCardRecord && !previousCardRecord.metadataOnly;
         active.messages = nativeMessages(history, chat.projectId, chat.rejectedModelTurnId, chat.cardTurns);
         active.previousTurnIds = history.turns.map(turn => turn.id);
       }
@@ -1885,7 +1938,10 @@ export class AgentChat {
           }
         }
         if (!terminal && (chat.pinnedObjects?.length || this.pendingObjects.get(id)?.length || chat.pinnedCards?.length || chat.pinnedPdfs?.length || this.pendingCards.get(id)?.length || questionParts)) {
-          active.cardContext = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout,questionParts);
+          const prepared = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout,questionParts);
+          requireThat(Boolean(prepared.context) === Boolean(active.cardTools),'CODEX_CARD_CONTEXT_CHANGED','取材期间可用材料已变更，请重新发送。',409);
+          active.cardContext = prepared.context;
+          active.cardRecord = prepared.record;
           text = active.cardContext?.input ?? question;
         }
         active.cardContext?.reauthorize();
@@ -1911,30 +1967,33 @@ export class AgentChat {
       cards?.validate();
       this.requireCardHistory(chat,expected,active.recordingStart?.checkpoint,cards);
       active.question = { id: randomUUID(), role: 'user', text };
-      if (active.cardContext) {
-        active.cardContext.reauthorize();
+      const record = active.cardRecord;
+      const clientUserMessageId = record?.metadataOnly ? active.question.id : terminal?.clientUserMessageId;
+      if (record) {
+        active.cardContext?.reauthorize();
         const objects = this.pendingObjects.get(id);
-        if (objects) this.attemptedObjects.set(active.cardContext.record,objects);
+        if (objects) this.attemptedObjects.set(record,objects);
         const pending = this.pendingCards.get(id);
-        if (pending) this.attemptedCards.set(active.cardContext.record, pending);
+        if (pending) this.attemptedCards.set(record, pending);
         const dispatches = chat.cardDispatches ??= [];
         dispatches.push({ threadId: chat.threadId!, before: active.recordingStart!.checkpoint, count: active.previousTurnIds.length,
-          predecessor: active.previousTurnIds.at(-1) ?? null, record: active.cardContext.record });
+          predecessor: active.previousTurnIds.at(-1) ?? null, record,
+          ...(record.metadataOnly ? {textDispatch:{clientId:active.question.id,beforeSize:active.recordingStart!.size}} : {}) });
         try { this.saveCardHistory(chat); this.save(); } catch (error) { dispatches.pop(); throw error; }
       }
       const response = await connection.call('turn/start', { threadId: chat.threadId, model: expected,
         ...(plan ? { collaborationMode: { mode: 'plan', settings: { model: expected, reasoning_effort: null, developer_instructions: null } } } : {}),
-        ...(terminal?.clientUserMessageId ? { clientUserMessageId: terminal.clientUserMessageId } : {}),
+        ...(clientUserMessageId ? { clientUserMessageId } : {}),
         ...(effort ? { effort } : {}),
         input: [{ type: 'text', text, text_elements: [] }, ...(active.cardContext?.image ? [{type:'image',url:active.cardContext.image.url,detail:'original'}] : [])] });
       const started = z.object({ turn: z.object({ id: z.string(), status: z.string() }) }).safeParse(response);
       requireThat(started.success, 'CODEX_TURN_UNKNOWN', '无法确认发送结果，请重新读取会话后再试。', 503);
       turn = { id: started.data.turn.id, status: 'inProgress', items: [] };
-      if (active.cardContext) {
-        (chat.cardTurns ??= {})[turn.id] = active.cardContext.record;
+      if (record) {
+        (chat.cardTurns ??= {})[turn.id] = record;
         this.pendingCards.delete(id);
         this.pendingObjects.delete(id);
-        chat.cardDispatches = chat.cardDispatches?.filter(dispatch => dispatch.record !== active.cardContext!.record);
+        chat.cardDispatches = chat.cardDispatches?.filter(dispatch => dispatch.record !== record);
         if (!chat.cardDispatches?.length) delete chat.cardDispatches;
         // The pre-dispatch journal already binds the exact input. Finish still tracks this accepted native turn.
         try { this.saveCardHistory(chat); this.save(); } catch { this.errors.set(id, pendingCardReceipt); }
@@ -1954,7 +2013,7 @@ export class AgentChat {
       terminal?.notify('turn/started', { threadId: chat.threadId, turn });
       for (const event of earlyEvents) onEvent(event.method, event.params);
       earlyEvents = undefined;
-      void this.finish(chat, active, connection, readyToFinish, turn, terminal?.clientUserMessageId).then(verified => {
+      void this.finish(chat, active, connection, readyToFinish, turn, clientUserMessageId).then(verified => {
         if (terminal && verified) {
           for (const event of terminalEvents) terminal.notify(event.method, event.params);
         } else if (terminal) {
@@ -2095,7 +2154,7 @@ export class AgentChat {
         active.cardContext.record.tools = [...new Set(active.cardToolReceipts.map(row => row.tool))];
       confirmAnswers();
       // Publish the verified checkpoint only after the corresponding release receipts are durable.
-      if (active.cardContext || hadDispatches) this.saveCardHistory(chat);
+      if (active.cardRecord || hadDispatches) this.saveCardHistory(chat);
       chat.checkpoint = checkpoint;
       delete chat.unverifiedResult;
       chat.model = thread.model ?? chat.model;

@@ -382,6 +382,7 @@ test('36px 粗体批注附着到图片后的实际字高与画布一致', async 
   await text.click();
   await page.getByRole('button',{name:'固定到本对话',exact:true}).click();
   const panel=page.getByRole('complementary',{name:'Codex 对话'});
+  await panel.getByRole('region',{name:'本对话固定'}).getByText('已固定 1 项',{exact:true}).click();
   await expect(panel.getByRole('region',{name:'本对话固定'})).toContainText('图片批注');
   await panel.getByRole('textbox',{name:'消息'}).fill('合成字高');
   const sent=page.waitForRequest(req=>new URL(req.url()).pathname.endsWith('/turns') && req.method()==='POST');

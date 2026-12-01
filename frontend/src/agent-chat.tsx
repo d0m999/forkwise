@@ -6,9 +6,10 @@ import type { CanvasChip, CanvasTarget, ContextTarget } from '../../backend/src/
 import { api } from './api';
 import type { ImageLayout } from '../../backend/src/agent-chat/image-context';
 import type { PdfChip, PdfSource } from '../../backend/src/agent-chat/pdf-context';
+import { openCardAttachment } from './card-attachments';
 import { createPortal } from "react-dom";
 import { ChatCardLinks, ChatQuestion, type OpenChatCard } from "./chat-card-links";
-import type { CardChip, CardSource, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
+import type { CardChip, CardSource, FixedMaterial, PinnedPdf, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ChatDraftEditor, editDraft, emptyDraft, insertDraft, type ChatDraft, type DraftPart } from "./chat-draft";
 import type { ChatMentionCandidate } from "./chat-mention-picker";
@@ -20,7 +21,7 @@ type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?
 type Conversation = { projectId?: string; external?: boolean; pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null; qualifiedOpenAI?: true };
 type ExternalPage = { sessions: { threadId: string; cwd: string }[]; nextCursor: string | null };
 type ImageSource = import("../../backend/src/agent-chat/card-context").ImageSource;
-type Message = { questionParts?: RecordedQuestionPart[]; answerRef?:AnswerReference; imageSources?:ImageSource[]; attachedObjects?:CanvasChip[]; selectionSources?:(CanvasTarget & {version:string})[]; attached?: CardChip[]; sources?: CardSource[]; pdfSources?: PdfSource[]; preview?: boolean; id: string; role: "user" | "assistant" | "tool"; text: string };
+type Message = { questionParts?: RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; imageSources?:ImageSource[]; attachedObjects?:CanvasChip[]; selectionSources?:(CanvasTarget & {version:string})[]; attached?: CardChip[]; sources?: CardSource[]; pdfSources?: PdfSource[]; preview?: boolean; id: string; role: "user" | "assistant" | "tool"; text: string };
 type NativePrompt = { token: string } & (
   | { type: "command" | "file"; description: string; reason?: string; approvalAvailable: boolean; decisions?: string[] }
   | { type: "input"; questions: { id: string; header: string; question: string; isSecret?: boolean; isOther?: boolean;
@@ -28,7 +29,7 @@ type NativePrompt = { token: string } & (
 );
 type PinnedCard = CardChip & { deleted?: boolean };
 type ObjectChip = CanvasChip & {deleted?:boolean};
-type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PdfChip[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
+type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PinnedPdf[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
   qualifiedReceipt?: { projectId: string; model: string; requestId: string; turnId: string; cited: boolean;
     usage?: { input_tokens?: number; output_tokens?: number } };
   qualifiedAttempt?: { projectId: string; requestId: string; httpStatus: number } };
@@ -190,6 +191,7 @@ function PdfPinButtons({projectId,cardId,blocked,onPin}:{projectId:string;cardId
 type CandidateAttempt = {draft:string;requestId:string;answerRef:AnswerReference;x:number;y:number};
 export type ChatCardOrigin = { project: ChatProject; cardId: string };
 export type ChatCardMenu = ChatCardOrigin & { key: string; x: number; y: number; keyboard: boolean; anchor: HTMLElement };
+export type ChatAnswerReturn = { projectId:string; conversationId:string; messageId:string; action:string; expanded:boolean; scrollTop:number };
 
 function CardQuestionMenu({ menu, close, add, blocked, explanation, conversationId }: {
   menu: ChatCardMenu; conversationId: string | undefined; close: () => void; add: () => void; blocked: boolean; explanation: string | undefined;
@@ -239,7 +241,12 @@ function CardQuestionMenu({ menu, close, add, blocked, explanation, conversation
     </div>, document.body);
 }
 
-type CanvasContext = { cardMenu: ChatCardMenu | undefined; closeCardMenu(): void; readCard(origin: ChatCardOrigin): CardChip | undefined; readMentionCards(projectId: string): ChatMentionCandidate[]; projects:ChatProject[]; selectProject:(id:string)=>Promise<boolean|undefined>; sourceJump?:{origin:ChatCandidateOrigin;key:string} | undefined; finishJump():void; candidatePoint():{x:number;y:number}; refreshCandidate(projectId:string):Promise<unknown>; openImage(source:ImageSource):Promise<void>; captureImages(targets:CanvasChip[]):ImageLayout | undefined; raisedCards:string[]; images:string[]; object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; orderedCards: string[]; reveal(): void; openCard: OpenChatCard };
+type CanvasContext = { cardMenu: ChatCardMenu | undefined; closeCardMenu(): void; readCard(origin: ChatCardOrigin): CardChip | undefined; readMentionCards(projectId: string): ChatMentionCandidate[]; projects:ChatProject[]; selectProject:(id:string)=>Promise<boolean|undefined>; sourceJump?:{origin:ChatCandidateOrigin;key:string} | undefined; finishJump():void; candidatePoint():{x:number;y:number}; refreshCandidate(projectId:string):Promise<unknown>; openImage(source:ImageSource):Promise<void>; captureImages(targets:CanvasChip[]):ImageLayout | undefined; raisedCards:string[]; images:string[]; object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; orderedCards: string[]; reveal(): void; openCard: OpenChatCard;
+  hasMaterial(projectId:string, kind:ContextTarget['kind'] | 'card', id:string):boolean;
+  openObject(target:ContextTarget):Promise<void>;
+  rememberAnswer(origin:ChatAnswerReturn):void;
+  returningAnswer:ChatAnswerReturn | undefined;
+  finishAnswerReturn():void };
 export function AgentChat({ open, project, layoutControl, canvasContext }: { canvasContext: CanvasContext; open: boolean; project: ChatProject | undefined; layoutControl: React.ReactNode }) {
   const [noProjectFor, setNoProjectFor] = useState<string>();
   const [openedEntry, setOpenedEntry] = useState<Conversation>();
@@ -258,7 +265,8 @@ export function AgentChat({ open, project, layoutControl, canvasContext }: { can
   const acceptedDrafts = useRef(new Map<string, DraftPart[]>());
   useEffect(()=>{
     if (canvasContext.sourceJump?.origin.projectId === project?.id && canvasContext.sourceJump) setNoProjectFor(undefined);
-  },[canvasContext.sourceJump,project?.id]);
+    if (canvasContext.returningAnswer?.projectId === project?.id && canvasContext.returningAnswer) setNoProjectFor(undefined);
+  },[canvasContext.sourceJump,canvasContext.returningAnswer,project?.id]);
   const scope = noProject ? undefined : project;
   return <ConversationPanel canvasContext={canvasContext} key={scope ? "project:" + scope.id : "no-project"} open={open} projectId={scope?.id}
     targetProject={project} initialSelection={lastSelection.current.get(scope?.id) ?? (openedEntry?.projectId === scope?.id ? openedEntry?.id : undefined)} rememberSelection={id=>lastSelection.current.set(scope?.id,id)}
@@ -295,23 +303,38 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [detail, setDetail] = useState<ConversationDetail>();
-  const [localPins, setLocalPins] = useState<{id: string; cards: PinnedCard[]; pdfs:PdfChip[]; objects:ObjectChip[]}>();
+  const [localPins, setLocalPins] = useState<{id: string; cards: PinnedCard[]; pdfs:PinnedPdf[]; objects:ObjectChip[]}>();
   const [pending, setPending] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [statusError, setStatusError] = useState("");
   const [listError, setListError] = useState("");
   const [detailError, setDetailError] = useState("");
   const [actionError, setActionError] = useState("");
+  const [openPins,setOpenPins] = useState(false);
+  useEffect(() => setOpenPins(false), [selectedId]);
   const [added,setAdded] = useState<{conversationId:string;paragraph:number}>();
   const transcript = useRef<HTMLDivElement>(null);
   const current = detail?.id === selectedId ? detail : undefined;
   const pinnedCards = localPins && localPins.id === selectedId && detailError ? localPins.cards : current?.pinnedCards;
   const pinnedPdfs = localPins && localPins.id === selectedId && detailError ? localPins.pdfs : current?.pinnedPdfs;
   const pinnedObjects = localPins && localPins.id === selectedId && detailError ? localPins.objects : current?.pinnedObjects;
-  const pinRevision = pinnedCards?.length || pinnedObjects?.length || current?.pendingObjects?.length ? canvasContext.revision : undefined;
+  const pinRevision = pinnedCards?.length || pinnedPdfs?.length || pinnedObjects?.length || current?.pendingObjects?.length ? canvasContext.revision : undefined;
   const draft = (selectedId && drafts.get(selectedId)) || emptyDraft;
   const question = draft.parts.filter(part => typeof part === "string").join("");
   const hasInlineCards = draft.parts.some(part => typeof part !== "string");
+  const fixedCount = (pinnedCards?.length ?? 0) + (pinnedPdfs?.length ?? 0) + (pinnedObjects?.length ?? 0);
+  const deletedFixedCount = [pinnedCards,pinnedObjects,pinnedPdfs].reduce((count,rows)=>count+(rows?.filter(row=>row.deleted).length ?? 0),0);
+  const materials = new Set<string>();
+  if (projectId && current?.projectId === projectId && targetProject?.id === projectId) {
+    const include = (kind:ContextTarget['kind'] | 'card', id:string) => {
+      if (canvasContext.hasMaterial(projectId,kind,id)) materials.add(kind+':'+id);
+    };
+    for (const part of draft.parts) if (typeof part !== 'string' && parseCardReference(part.reference).projectId === projectId)
+      include('card',part.cardId);
+    for (const card of [...(current.pendingCards ?? []),...(pinnedCards ?? [])]) include('card',card.cardId);
+    for (const object of [...(current.pendingObjects ?? []),...(pinnedObjects ?? [])]) include(object.kind,object.id);
+    for (const pdf of pinnedPdfs ?? []) if (!pdf.deleted) materials.add('pdf:'+pdf.assetId);
+  }
   const editor = useRef<HTMLDivElement>(null);
   const selection = useRef(selectedId);
   selection.current = selectedId;
@@ -340,6 +363,10 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   useEffect(()=>{
     if (jump && jump.origin.projectId === projectId) setSelectedId(jump.origin.conversationId);
   },[jump,projectId]);
+  const returning = canvasContext.returningAnswer;
+  useEffect(() => {
+    if (returning?.projectId === projectId && returning) setSelectedId(returning.conversationId);
+  }, [projectId,returning]);
   const lastMessage = current?.messages.at(-1);
   const shortIds = new Set<string>();
   const duplicateShortIds = new Set<string>();
@@ -449,7 +476,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
         if (projectId && selectedId && error instanceof ChatRequestError && error.status >= 500) {
           // The native thread can be unavailable while its project and saved pins are still readable.
           try {
-            const local = await chatRequest<{pinnedCards: PinnedCard[]; pinnedPdfs:PdfChip[];pinnedObjects:ObjectChip[]}>(path + "/context", "无法读取本对话固定项。",
+            const local = await chatRequest<{pinnedCards: PinnedCard[]; pinnedPdfs:PinnedPdf[];pinnedObjects:ObjectChip[]}>(path + "/context", "无法读取本对话固定项。",
               { signal: controller.signal, projectId });
             if (!controller.signal.aborted) setLocalPins({id:selectedId,cards:local.pinnedCards,pdfs:local.pinnedPdfs,objects:local.pinnedObjects});
           } catch { /* Keep the original history error visible. */ }
@@ -471,6 +498,22 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   useEffect(() => {
     if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
   }, [open, selectedId, lastMessage?.id, lastMessage?.text]);
+
+  useEffect(() => {
+    if (!open || !returning || returning.projectId !== projectId || !conversations) return;
+    if (!conversations.some(row=>row.id === returning.conversationId)) {
+      setActionError('来源对话已移除或不在当前项目。');
+      canvasContext.finishAnswerReturn();
+      return;
+    }
+    if (current?.id !== returning.conversationId || !transcript.current) return;
+    const article = transcript.current.querySelector<HTMLElement>(`article[data-message-id="${CSS.escape(returning.messageId)}"]`);
+    if (article) {
+      transcript.current.scrollTop = returning.scrollTop;
+      (article.querySelector<HTMLElement>(`[data-source-action="${CSS.escape(returning.action)}"]`) ?? article).focus({preventScroll:true});
+    } else setActionError('原回答暂时不可读取。');
+    canvasContext.finishAnswerReturn();
+  }, [open,projectId,returning,current,conversations]);
 
   async function createConversation() {
     setPending(true);
@@ -585,7 +628,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
         if (!mounted.current) return;
         setSelectedId(id);
       }
-      const context = await chatRequest<{ pendingCards: CardChip[]; pinnedCards: PinnedCard[]; pinnedPdfs:PdfChip[];pinnedObjects:ObjectChip[];pendingObjects:ObjectChip[] }>(`/conversations/${encodeURIComponent(id)}/context`,
+      const context = await chatRequest<{ pendingCards: CardChip[]; pinnedCards: PinnedCard[]; pinnedPdfs:PinnedPdf[];pinnedObjects:ObjectChip[];pendingObjects:ObjectChip[] }>(`/conversations/${encodeURIComponent(id)}/context`,
         "无法调整对话上下文。", { projectId, body: change });
       if (mounted.current) {
         setDetail(detail => detail?.id === id ? { ...detail, ...context } : detail);
@@ -707,19 +750,38 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     }
   }
 
-  const pinRow = pinnedCards?.length || pinnedPdfs?.length || pinnedObjects?.length ? <section className="chat-card-links" aria-label="本对话固定">
-    <strong>本对话固定</strong>
-    {pinnedCards?.map(card => <div key={card.cardId}>
-      <span className={card.deleted ? "agent-chat-muted" : undefined}>{card.title || "未命名卡片"}{card.deleted ? " · 已删除" : ""}</span>
-      <button type="button" disabled={pending || current?.busy} aria-label={`取消固定${card.title || "未命名卡片"}`}
-        onClick={() => void updateContext({ unpin: card.cardId })}>取消固定</button>
-    </div>)}
-    {pinnedObjects?.map(object=><div key={object.kind+':'+object.id}><span>{object.title}{object.deleted ? ' · 已删除' : ''}</span>
-      <button type="button" disabled={pending || current?.busy} aria-label={`取消固定${object.title}`}
-        onClick={()=>void updateContext({unpinObject:{kind:object.kind,id:object.id}})}>取消固定</button></div>)}
-    {pinnedPdfs?.map(pdf=><div key={pdf.assetId}><span>{pdf.name}</span>
-      <button type="button" disabled={pending || current?.busy} aria-label={`取消固定${pdf.name}`}
-        onClick={()=>void updateContext({unpinPdf:pdf.assetId})}>取消固定</button></div>)}
+  const openPin = (visit:()=>Promise<unknown>) => {
+    setActionError('');
+    void visit().catch(error=>setActionError((error as Error).message));
+  };
+  const pinRow = fixedCount ? <section aria-label="本对话固定">
+    <details className="agent-chat-fixed" open={openPins}>
+      <summary onClick={event=>{event.preventDefault();setOpenPins(!openPins);}}>已固定 {fixedCount} 项{deletedFixedCount ? ` · ${deletedFixedCount} 项已删除` : ''}</summary>
+      <div className="chat-card-links">
+        {pinnedCards?.map(card => <div key={card.cardId}>
+          {card.deleted ? <span className="agent-chat-muted">{card.title || "未命名卡片"} · 已删除</span> :
+            <button type="button" title="打开正文" onClick={()=>openPin(()=>canvasContext.openCard(card.reference,'body'))}>{card.title || '未命名卡片'}</button>}
+          <button type="button" disabled={pending || current?.busy} aria-label={`取消固定${card.title || "未命名卡片"}`}
+            onClick={() => void updateContext({ unpin: card.cardId })}>取消固定</button>
+        </div>)}
+        {pinnedObjects?.map(object=><div key={object.kind+':'+object.id}>
+          {object.deleted ? <span className="agent-chat-muted">{object.title} · 已删除</span> :
+            <button type="button" title="定位画布" onClick={()=>openPin(()=>canvasContext.openObject(object))}>{object.title}</button>}
+          <button type="button" disabled={pending || current?.busy} aria-label={`取消固定${object.title}`}
+            onClick={()=>void updateContext({unpinObject:{kind:object.kind,id:object.id}})}>取消固定</button></div>)}
+        {pinnedPdfs?.map(pdf=><div key={pdf.assetId}>
+          {pdf.deleted ? <span className="agent-chat-muted">{pdf.name} · 已删除</span> : <button type="button" title="打开 PDF" onClick={()=>{
+            if (!projectId) return;
+            const opened = window.open('','_blank');
+            openPin(async ()=>{
+              const result = await openCardAttachment({origin:location.origin,projectId,assetId:pdf.assetId,version:pdf.version,opened});
+              if (!result.ok) throw new Error(result.message);
+            });
+          }}>{pdf.name}</button>}
+          <button type="button" disabled={pending || current?.busy} aria-label={`取消固定${pdf.name}`}
+            onClick={()=>void updateContext({unpinPdf:pdf.assetId})}>取消固定</button></div>)}
+      </div>
+    </details>
   </section> : null;
 
   return (
@@ -840,6 +902,18 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
               {message.questionParts
                 ? <ChatQuestion parts={message.questionParts} onOpen={canvasContext.openCard} />
                 : <p>{message.text}</p>}
+              {!!message.fixedSnapshot?.length && <details className="agent-chat-fixed">
+                <summary>本轮固定 {message.fixedSnapshot.length} 项</summary>
+                <ul className="agent-chat-fixed-snapshot">{message.fixedSnapshot.map(row => {
+                  const versions = row.kind === 'card'
+                    ? [row.titleVersion && `标题版本 ${row.titleVersion}`,row.bodyVersion && `正文版本 ${row.bodyVersion}`].filter(Boolean).join(' · ')
+                    : row.version && `${row.kind === 'pdf' ? '原件版本' : '版本'} ${row.version}`;
+                  return <li key={row.kind+':'+(row.kind === 'card' ? row.cardId : row.kind === 'pdf' ? row.assetId : row.id)}>
+                    <span>{row.kind === 'pdf' ? row.name : row.title || '未命名卡片'}{row.deleted ? ' · 已删除' : ''}</span>
+                    {versions && <small>{versions}</small>}
+                  </li>;
+                })}</ul>
+              </details>}
               {projectId && message.answerRef && !current.busy && <HandoffPicker key={current.id+message.answerRef.turnId+message.answerRef.answerHash} text={message.text}
                 projects={canvasContext.projects.filter(row=>row.id !== projectId)} submit={async(targetProjectId,paragraph,requestId)=>{
                   const result = await chatRequest<Conversation>('/conversations/'+current.id+'/handoffs','交接未完成，请重试。',{
@@ -848,7 +922,13 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
                   showEntry(result);
                   if (!await canvasContext.selectProject(targetProjectId)) throw new Error('交接说明已保存，请打开目标项目继续讨论。');
                 }} />}
-              <ChatCardLinks conversationId={current.id} imageSources={message.imageSources} onImage={canvasContext.openImage} attachedObjects={message.attachedObjects} selectionSources={message.selectionSources} projectId={projectId} pdfSources={message.pdfSources} {...(message.attached ? { attached: message.attached } : {})} {...(message.sources ? { sources: message.sources } : {})} onOpen={canvasContext.openCard} />
+              <ChatCardLinks conversationId={current.id} imageSources={message.imageSources} onImage={canvasContext.openImage} attachedObjects={message.attachedObjects} selectionSources={message.selectionSources} projectId={projectId} pdfSources={message.pdfSources} {...(message.attached ? { attached: message.attached } : {})} {...(message.sources ? { sources: message.sources } : {})} onOpen={canvasContext.openCard}
+                restoreExpanded={returning?.messageId === message.id && returning.conversationId === current.id && returning.expanded}
+                navigate={async (action, expanded, visit) => {
+                  const scrollTop = transcript.current?.scrollTop ?? 0;
+                  await visit();
+                  if (projectId) canvasContext.rememberAnswer({projectId,conversationId:current.id,messageId:message.id,action,expanded,scrollTop});
+                }} />
             </article>)}
           </div>
           {current?.busy && <p className="agent-chat-muted" role="status">{current.receivedCharacters ? `正在生成 · 已收到 ${current.receivedCharacters} 个字符` : 'Codex 正在处理当前回合…'}</p>}
@@ -899,6 +979,9 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
                   writeDraft(current.id, { ...previous, selection: position });
               }}
               onSend={() => void send()} />
+            {!actionError && !detailError && !current.error && !current.request && !current.busy &&
+              (offer?.grant || (!offer && !candidateParagraph(question) && (question.trim() || hasInlineCards || fixedCount || materials.size))) &&
+              <p className="agent-chat-material-preview">本次发送将使用 {offer?.grant ? 1 : materials.size} 份材料</p>}
             {!offer && <button type="submit" className="agent-chat-primary" disabled={(!modelAvailable && !(projectId && !hasInlineCards && candidateParagraph(question))) || pending || current.busy || (!hasInlineCards && !question.trim())}>发送</button>}
             {!offer && canChooseParagraph && <button type="button" disabled={pending || !question.trim()} onClick={() => void openAIAction()}>选择授权段落</button>}
             {offer && canChooseParagraph && <section className="agent-chat-request" aria-label="确认材料外传">

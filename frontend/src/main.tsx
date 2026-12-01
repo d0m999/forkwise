@@ -19,7 +19,8 @@ import { NewProject, type CreateProject } from "./new-project";
 import { WorkspacePortal } from "./workspace-portal";
 import { ChatDivider, useChatLayout } from "./chat-layout";
 import type { MainView } from "./writing-board";
-import { AgentChat, type ChatCardMenu } from "./agent-chat";
+import { AgentChat, type ChatAnswerReturn, type ChatCardMenu } from "./agent-chat";
+import type { ContextTarget } from '../../backend/src/mapping/canvas-context';
 import type { OpenChatCard } from './chat-card-links';
 import { CardReference } from "./card-reference";
 import { WorkspaceBackup } from "./workspace-backup";
@@ -2785,21 +2786,23 @@ function Workspace() {
     }
     return true;
   }
-  const [imageHighlight,setImageHighlight] = useState<{projectId:string;itemId:string;key:string} | null>(null);
-  const highlightedImage = state?.project.id === imageHighlight?.projectId
-    ? state?.images?.find(row=>row.item.id === imageHighlight?.itemId) : undefined;
+  const [referenceHighlight,setReferenceHighlight] = useState<{projectId:string;itemId:string;kind:'card'|'image';key:string} | null>(null);
+  const highlightedReference = state?.project.id === referenceHighlight?.projectId && referenceHighlight
+    ? (referenceHighlight.kind === 'image' ? state?.images : state?.cards)?.find(row=>row.item.id === referenceHighlight.itemId) : undefined;
   const [canvasLocation, setCanvasLocation] = useState<{
-    projectId: string; target: {kind:'card' | 'image';itemId:string}; epoch: number; generation: number;
+    projectId: string; target: {kind:'card' | 'image';itemId:string;highlight?:boolean} | {kind:'group'|'frame'|'connector';id:string}; epoch: number; generation: number;
   } | null>(null);
-  function locateCardOnCanvas(projectId: string, card: Card) {
+  function locateCardOnCanvas(projectId: string, card: Card, highlight = false) {
     layout.revealMain();
     awaitBodySelection.current = true;
     clearConnectorSelection();
     setSelection([card.item.id]);
     setPlacing(false); setPanTool(false); setFrameTool(false);
-    setCanvasLocation({ projectId, target:{kind:'card',itemId:card.item.id}, epoch: editorEpoch.current, generation: canvasSelection.generation() });
+    setCanvasLocation({ projectId, target:{kind:'card',itemId:card.item.id,highlight}, epoch: editorEpoch.current, generation: canvasSelection.generation() });
   }
   const [chatSource,setChatSource] = useState<{origin:ChatOrigin;key:string}>();
+  const [answerVisit,setAnswerVisit] = useState<{origin:ChatAnswerReturn;projectId:string}>();
+  const [returningAnswer,setReturningAnswer] = useState<ChatAnswerReturn>();
   const [cardContextToolbar, setCardContextToolbar] = useState<HTMLDivElement | null>(null);
   const [chatCardMenu, setChatCardMenu] = useState<ChatCardMenu>();
   const chatCardsByItem = new Map(state && !selectedConnectors.length && !selectedFrameIds.length &&
@@ -2846,7 +2849,33 @@ function Workspace() {
     if (!card) throw new Error(interrupted);
     if (mode === "body") { layout.revealMain(); return; }
     if (mode === "canvas") setMainView("canvas");
-    locateCardOnCanvas(target.projectId, card);
+    locateCardOnCanvas(target.projectId, card,mode === 'canvas');
+  }
+  async function openChatObject(target: ContextTarget) {
+    const projectId = authority.current?.project.id, epoch = editorEpoch.current;
+    const interrupted = '暂时无法定位这个画布对象';
+    if (!projectId || composition.current || historyLock.current || pendingAction.current || !(await flush())) throw new Error(interrupted);
+    await refresh(projectId);
+    const live = authority.current;
+    if (live?.project.id !== projectId || editorEpoch.current !== epoch) throw new Error(interrupted);
+    if (target.kind === 'image') {
+      const itemId = live.images?.find(row=>row.item.id === target.id)?.item.id ?? live.attachments?.find(row=>row.id === target.id)?.target?.itemId;
+      if (!itemId || !live.images?.some(row=>row.item.id === itemId)) throw new Error('这个画布对象已删除');
+      setCanvasLocation({projectId,target:{kind:'image',itemId},epoch,generation:canvasSelection.generation()});
+    } else {
+      const entries = target.kind === 'group' ? live.groups : target.kind === 'frame' ? live.frames : live.connectors;
+      if (!entries?.some(row=>row.id === target.id)) throw new Error('这个画布对象已删除');
+      if (target.kind === 'frame') chooseFrame(target.id);
+      else {
+        setFrameSelection(null);
+        clearConnectorSelection();
+        canvasSelection.set({targets:target.kind === 'group' ? [{kind:'group',id:target.id}] : [],enteredGroupId:null});
+        if (target.kind === 'connector') setSelectedConnector(target.id);
+      }
+      setCanvasLocation({projectId,target:{kind:target.kind,id:target.id},epoch:editorEpoch.current,generation:canvasSelection.generation()});
+    }
+    layout.revealMain();
+    setMainView('canvas');
   }
   async function openSearch(reading: SearchReading, valid: () => boolean) {
     const projectId = authority.current?.project.id;
@@ -3719,20 +3748,30 @@ function Workspace() {
       setCanvasLocation(null);
       const view = document.querySelector<HTMLElement>(".canvas .react-flow");
       if (!view || !current()) return;
-      const rows = target.kind === 'image' ? authority.current?.images : authority.current?.cards;
-      const pose = rows?.find(row=>row.item.id === target.itemId)?.item.pose, zoom = flow.getZoom();
+      let pose:FrameRect | undefined;
+      let element:HTMLElement | SVGElement | null | undefined;
+      if ('itemId' in target) {
+        const rows = target.kind === 'image' ? authority.current?.images : authority.current?.cards;
+        pose = rows?.find(row=>row.item.id === target.itemId)?.item.pose;
+        const node = view.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(target.itemId)}"]`);
+        element = node?.querySelector<HTMLElement>(target.kind === 'image' ? '.canvas-image-object' : 'article');
+        if (pose && (target.kind === 'image' || target.highlight))
+          setReferenceHighlight({projectId,itemId:target.itemId,kind:target.kind,key:crypto.randomUUID()});
+      } else {
+        element = view.querySelector<HTMLElement | SVGElement>(`[data-${target.kind}-id="${CSS.escape(target.id)}"]`);
+        if (!element) return;
+        const pg = element.getBoundingClientRect();
+        const point = flow.screenToFlowPosition({x:pg.left+pg.width/2,y:pg.top+pg.height/2},{snapToGrid:false});
+        pose = {...point,width:0,height:0};
+      }
+      const zoom = flow.getZoom();
       if (!pose) return;
       void flow.setViewport({
         x: view.clientWidth / 2 - (pose.x + pose.width / 2) * zoom,
         y: view.clientHeight / 2 - (pose.y + pose.height / 2) * zoom,
         zoom,
       }, { duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180 });
-      const node = view.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(target.itemId)}"]`);
-      if (target.kind === 'image') {
-        const object = node?.querySelector<HTMLElement>('.canvas-image-object');
-        object?.focus({preventScroll:true});
-        setImageHighlight({projectId,itemId:target.itemId,key:crypto.randomUUID()});
-      } else node?.querySelector<HTMLElement>('article')?.focus({preventScroll:true});
+      element?.focus({preventScroll:true});
     });
     return () => cancelAnimationFrame(frame);
   }, [canvasLocation, canvasVisible]);
@@ -4048,6 +4087,14 @@ function Workspace() {
             }} />}
             {panelCard && mainView === "canvas" && layout.mainVisible &&
               <button type="button" onClick={() => setMainView("board")}>返回写字板</button>}
+            {answerVisit && state?.project.id === answerVisit.projectId && layout.mainVisible &&
+              <button type="button" data-chat-layout-control onClick={() => void (async () => {
+                const {origin} = answerVisit;
+                if (authority.current?.project.id !== origin.projectId && !(await select(origin.projectId))) return;
+                setReturningAnswer(origin);
+                setAnswerVisit(undefined);
+                layout.revealChat();
+              })()}>返回回答</button>}
           </div>
           <div className="chat-layout-actions" data-chat-layout-control>
             {layout.loaded && layout.narrow && layout.value.visible && <button type="button" onClick={layout.switchPane}>
@@ -4077,6 +4124,15 @@ function Workspace() {
             cardId: card.id, title: card.title || "未命名卡片", body: bodyPreviewText(card.body).replace(/\s+/g, " ").trim(),
           }));
         },
+        hasMaterial: (projectId,kind,id) => {
+          const current = authority.current;
+          if (current?.project.id !== projectId) return false;
+          if (kind === 'image') return current.images?.some(row=>row.item.id === id) === true ||
+            current.attachments?.some(row=>row.id === id && current.images?.some(image=>image.item.id === row.target?.itemId)) === true;
+          const rows = kind === 'card' ? current.cards : kind === 'group' ? current.groups : kind === 'frame' ? current.frames : current.connectors;
+          return rows?.some(row=>row.id === id) === true;
+        },
+        openObject:openChatObject,
         pdfCard: selectedPdfCard?.attachments && {id:selectedPdfCard.id,version:selectedPdfCard.attachments.versionId},
         captureImages: targets => {
           if (!state || !targets.some(target=>target.kind === 'image' || target.kind === 'group')) return;
@@ -4088,6 +4144,11 @@ function Workspace() {
         },
         raisedCards:raiseSelectedCards ? selection : [], images:selectedChatImages, object:selectedChatObject, selected: selectedChatCards, orderedCards: orderedChatCards,
         reveal: () => { if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane(); },
+        rememberAnswer: origin => {
+          const projectId = authority.current?.project.id;
+          if (projectId) setAnswerVisit({origin,projectId});
+        },
+        returningAnswer,finishAnswerReturn:()=>setReturningAnswer(undefined),
         sourceJump:chatSource?.origin.projectId === state?.project.id ? chatSource : undefined,
         finishJump:()=>setChatSource(undefined),
         candidatePoint: () => {
@@ -4477,11 +4538,13 @@ function Workspace() {
             <Background gap={24} size={1.5} color="var(--canvas-grid-color)" bgColor="var(--canvas-grid-surface)" />
             <Controls className="canvas-zoom-tools" position="bottom-right" orientation="horizontal" showInteractive={false} />
             <ViewportPortal>
-              {!exportVisual && highlightedImage && imageHighlight && <div key={imageHighlight.key} aria-hidden="true"
-                className="image-reference-highlight" data-image-item={highlightedImage.item.id}
-                onAnimationEnd={()=>setImageHighlight(current=>current?.key === imageHighlight.key ? null : current)}
-                style={{left:highlightedImage.item.pose.x,top:highlightedImage.item.pose.y,
-                  width:highlightedImage.item.pose.width,height:highlightedImage.item.pose.height}} />}
+              {!exportVisual && highlightedReference && referenceHighlight && <div key={referenceHighlight.key} aria-hidden="true"
+                className="image-reference-highlight"
+                data-image-item={referenceHighlight.kind === 'image' ? referenceHighlight.itemId : undefined}
+                data-card-item={referenceHighlight.kind === 'card' ? referenceHighlight.itemId : undefined}
+                onAnimationEnd={()=>setReferenceHighlight(current=>current?.key === referenceHighlight.key ? null : current)}
+                style={{left:highlightedReference.item.pose.x,top:highlightedReference.item.pose.y,
+                  width:highlightedReference.item.pose.width,height:highlightedReference.item.pose.height}} />}
               <CanvasFrames drawMemberIds={frameDrawMemberIds} dropCandidateId={frameDropCandidate} key={`${state.project.id}:${frameEditorEpoch}`} state={state} preview={framePreview} selectedId={exportVisual ? null : selectedFrameId} selectedIds={exportVisual ? [] : selectedFrameIds} choose={chooseFrame}
                 focusId={frameEditorFocus.current?.projectId === state.project.id ? frameEditorFocus.current.id : null}
                 onFocusRestored={id => { if (frameEditorFocus.current?.projectId === state.project.id && frameEditorFocus.current.id === id) frameEditorFocus.current = null; }}

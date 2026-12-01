@@ -212,6 +212,29 @@ it('只读 MCP 在真实返回前重新检查回合，错误项目、已中断�
   await expect(request('forkwise:card/a/a1')).rejects.toThrow();
 });
 
+it('同一卡既在句中重复提及又固定时，实际模型输入只带一份材料对象', () => {
+  const { reader } = fixture();
+  const financial = { kind:'card' as const, projectId:'a', cardId:'a1' };
+  const guidance = { ...financial, cardId:'a2' };
+  const pins = reader.resolvePins([reader.read('a1','title')]).available;
+  const parts = ['用',financial,'核对',guidance,'，再总结',financial];
+  const context = new CardTurnContext(reader,model,()=>true,'',[],pins,[],undefined,undefined,undefined,parts);
+  const supplied = context.input.split('\n').filter(line => line.startsWith('本轮卡片材料：') ||
+    line.startsWith('本次主动附加的卡片：') || line.startsWith('本对话固定的卡片：'))
+    .flatMap(line => JSON.parse(line.slice(line.indexOf('：') + 1)) as {cardId:string;citation:string}[]);
+  expect(supplied.map(card => card.cardId)).toEqual(['a1','a2']);
+  const positions = context.input.split('\n').find(line => line.startsWith('句中引用（offset'))!;
+  expect(JSON.parse(positions.slice(positions.indexOf('：') + 1))).toEqual([
+    {offset:1,reference:reader.read('a1','title').reference},
+    {offset:11,reference:reader.read('a2','title').reference},
+    {offset:23,reference:reader.read('a1','title').reference},
+  ]);
+  expect(context.record.reads.map(row=>row.cardId)).toEqual(['a1','a2']);
+  const answer = {id:'selected',role:'assistant',text:'合成答案'+supplied[1]!.citation};
+  context.confirm(answer);
+  expect(displayCardContext(answer,context.record).sources?.map(row=>row.cardId)).toEqual(['a2']);
+});
+
 it('同名卡按原身份固定，每轮按发送时已保存的正文读取，删除显示最后标题，撤销及重开恢复原卡', async () => {
   const { dir, mapping, reader, owner, token } = fixture(), projectId = 'a';
   const state = () => mapping.read({type:'project',projectId},owner);
@@ -236,7 +259,8 @@ it('同名卡按原身份固定，每轮按发送时已保存的正文读取，�
   const selected = chat.pinnedCards(a.id,projectId,reader);
   const question = () => new CardTurnContext(reader,model,() => true,'毛利率是多少？',[],reader.resolvePins(selected).available);
   const first = question();
-  expect(first.input).toContain('本对话固定的卡片：');
+  expect(first.input).toContain('本轮卡片材料：');
+  expect(first.input).toContain('"scopes":["fixed"]');
   expect(first.input).not.toContain('20%');
   expect(first.record.attached).toEqual([]);
   const original = card('a1').body.versionId, reference = selected[0]!.reference;
@@ -286,6 +310,11 @@ it('映射原件可独立固定，取消或卡片解除只影响相应对话', a
   const version = hashText('%PDF-test');
   const pdf = {assetId:'report',name:'Report.pdf',version};
   expect(await (await change(b.id)).json()).toMatchObject({pinnedPdfs:[pdf]});
+  const unavailable = vi.spyOn(reader,'pdfMetadata').mockReturnValue(null);
+  try {
+    expect(chat.context(b.id,'a',reader).pinnedPdfs).toEqual([{...pdf,deleted:true}]);
+  } finally { unavailable.mockRestore(); }
+  expect(chat.context(b.id,'a',reader).pinnedPdfs).toEqual([pdf]);
   const row = mapping.read({type:'card.identity',projectId:'a',id:'a1'},owner);
   if (row.availability !== 'available' || !row.card.attachments) throw new Error();
   const context = (pins: typeof pdf[] = [], cards = ['a1']) => new CardTurnContext(reader,model,()=>true,'查标题',[],

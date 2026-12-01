@@ -259,6 +259,7 @@ test('固定和草稿引用优先，切项目后只列目标项目候选', async
   });
   expect(pinned.status()).toBe(200);
   await panel.getByRole('button', { name: '刷新', exact: true }).click();
+  await panel.getByRole('region', { name: '本对话固定' }).getByText('已固定 1 项', { exact: true }).click();
   await expect(panel.getByRole('region', { name: '本对话固定' }).getByText('固定参考', { exact: true })).toBeVisible();
   await trigger.click();
   await list.getByRole('option', { name: '草稿参考 草稿正在使用' }).click();

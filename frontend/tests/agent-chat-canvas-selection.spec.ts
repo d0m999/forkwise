@@ -170,6 +170,7 @@ test('同一组合标签可加入提问并固定，加入组外新卡保留原�
   await expect(selected.getByRole('button')).toHaveCount(1);
   await page.getByRole('button',{name:'固定到本对话',exact:true}).click();
   const pins = panel.getByRole('region',{name:'本对话固定'});
+  await pins.getByText('已固定 1 项',{exact:true}).click();
   await expect(pins.getByText(label,{exact:true})).toBeVisible();
   await card('C').click({modifiers:['Shift']});
   await page.getByRole('button',{name:'加入此组合',exact:true}).click();

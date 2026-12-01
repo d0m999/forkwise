@@ -111,6 +111,11 @@ export function useChatLayout(ready: boolean, split: boolean) {
       if (narrow) setTemporary("main");
       else if (current.current.visible && current.current.mode === "full") setRevealingMain(true);
     },
+    revealChat: () => {
+      setRevealingMain(false);
+      if (narrow) setTemporary("chat");
+      if (!current.current.visible) save({ visible: true });
+    },
     toggle: () => {
       setRevealingMain(false);
       if (narrow && !current.current.visible) setTemporary("chat");

@@ -45,9 +45,12 @@ test('回答只列本轮实际来源，第三项就地展开，用户消息仍�
   };
   const chat = { id: crypto.randomUUID(), threadId: crypto.randomUUID(), projectId, model: 'gpt-6-luna' };
   const messages = [
-    { id: 'question', role: 'user', text: '合成问题', attached: [label(0)] },
+    { id: 'question', role: 'user', text: '合成问题', attached: [label(0)], fixedSnapshot: [
+      { kind:'card',projectId,cardId:'old-pin',title:'发送时固定项',reference:`forkwise:card/${projectId}/old-pin`,titleVersion:'original-title',bodyVersion:'original-body' },
+    ] },
     { id: 'no-source', role: 'assistant', text: '无引用的合成答复' },
     { id: 'answer', role: 'assistant', text: '有三项引用的合成答复', sources: [label(1), label(2), label(3)] },
+    ...Array.from({length:10},(_,i)=>({id:`next-${i}`,role:'assistant',text:`后续回合 ${i}`})),
   ];
   await page.route('**/api/agent-chat/**', route => {
     const path = new URL(route.request().url()).pathname;
@@ -61,6 +64,10 @@ test('回答只列本轮实际来源，第三项就地展开，用户消息仍�
   const user = transcript.locator('article').filter({ hasText: '合成问题' });
   const answer = transcript.locator('article').filter({ hasText: '有三项引用的合成答复' });
   await expect(user.getByText(titles[0]!, { exact: true })).toBeVisible();
+  await expect(user.getByText('发送时固定项')).toBeHidden();
+  await user.getByText('本轮固定 1 项',{exact:true}).click();
+  await expect(user.getByText('发送时固定项')).toBeVisible();
+  await expect(user.getByText('标题版本 original-title · 正文版本 original-body')).toBeVisible();
   await expect(transcript.locator('article').filter({ hasText: '无引用的合成答复' }).getByText('引用来源')).toHaveCount(0);
   await expect(answer.getByText(titles[0]!, { exact: true })).toHaveCount(0);
   await expect(answer.getByText(titles[1]!, { exact: true })).toBeVisible();
@@ -68,6 +75,28 @@ test('回答只列本轮实际来源，第三项就地展开，用户消息仍�
   await expect(answer.getByText(titles[3]!, { exact: true })).toBeHidden();
   await answer.getByRole('button', { name: /展开其余/ }).click();
   await expect(answer.getByText(titles[3]!, { exact: true })).toBeVisible();
+  const bodySource = answer.getByRole('button',{name:titles[3]!,exact:true});
+  const returnToAnswer = page.getByRole('button',{name:'返回回答',exact:true});
+  await page.getByRole('button',{name:'占满内容区',exact:true}).click();
+  await bodySource.scrollIntoViewIfNeeded();
+  const beforeOpen = await transcript.evaluate(e=>e.scrollTop);
+  await bodySource.click();
+  await expect(page.getByLabel('卡片正文',{exact:true})).toHaveText('已保存正文 3');
+  await returnToAnswer.click();
+  await expect(bodySource).toBeFocused();
+  await expect.poll(()=>transcript.evaluate(e=>e.scrollTop)).toBe(beforeOpen);
+  await expect(page.getByRole('button',{name:'还原侧栏',exact:true})).toBeVisible();
+  await page.setViewportSize({width:390,height:500});
+  if (!await transcript.isVisible()) await page.getByRole('button',{name:'切换到聊天',exact:true}).click();
+  const locate = answer.getByRole('button',{name:`定位${titles[1]}`,exact:true});
+  await locate.scrollIntoViewIfNeeded();
+  const beforeLocate = await transcript.evaluate(e=>e.scrollTop);
+  await locate.click();
+  await expect(page.locator('[data-card-item="'+cards.find(card=>card.title === titles[1])!.item.id+'"]').first()).toBeVisible();
+  await returnToAnswer.click();
+  await expect(locate).toBeFocused();
+  await expect.poll(()=>transcript.evaluate(e=>e.scrollTop)).toBe(beforeLocate);
+  await page.setViewportSize({width:1360,height:900});
   await user.getByText(titles[0]!, { exact: true }).click();
   await expect(page.getByLabel('卡片正文', { exact: true })).toHaveText('已保存正文 0');
 });
