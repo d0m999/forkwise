@@ -19,7 +19,8 @@ await startWorkspace({ metadataTransport: async () => reply(404), bilibiliTransp
       writeFileSync(join(directory, 'site-started-' + request), '');
       if (sample === 'GateLate') {
         // This provider delivers its redirect even after the user retires the request.
-        while (!existsSync(join(directory, 'site-release-' + request))) await pause(15);
+        const teardownDeadline = AbortSignal.timeout(15000);
+        while (!existsSync(join(directory, 'site-release-' + request))) await pause(15, undefined, { signal: teardownDeadline });
         writeFileSync(join(directory, 'site-ended-' + request), signal.aborted ? 'delivered-after-abort' : 'delivered');
         return reply(302, { location: landing });
       }

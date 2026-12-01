@@ -47,7 +47,7 @@ if (parent !== window && /^[\w-]{11}$/.test(id ?? '') && (start === null || /^\d
       onError(event) {
         clearInterval(timer);
         if (hasPlayed) sample(event.target);
-        parent.postMessage({ type: 'error', restricted: event.data === 101 || event.data === 150 }, workspaceOrigin);
+        parent.postMessage({ type: 'error', code: event.data }, workspaceOrigin);
       },
     } });
   };

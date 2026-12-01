@@ -36,7 +36,7 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
   boardCoversCanvas: boolean; locate: (anchor: CanvasAnchor) => void;
   display: VideoDisplay; changeDisplay: (action: VideoModeAction) => void; miniPosition: RefObject<MiniPosition | null>; close: () => void;
 }) {
-  const [problem, setProblem] = useState<'restricted' | 'interrupted' | null>(null);
+  const [problem, setProblem] = useState<'restricted' | 'unavailable' | 'interrupted' | null>(null);
   const lastPosition = useRef<number | null>(null);
   const [resumeAt, setResumeAt] = useState<number | null>(null);
   const player = useRef<HTMLIFrameElement>(null);
@@ -164,14 +164,17 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
       const message = event.data;
       if (message?.type === 'progress' && (message.seconds === null || (Number.isSafeInteger(message.seconds) && message.seconds >= 0)))
         lastPosition.current = message.seconds;
-      else if (message?.type === 'error' && typeof message.restricted === 'boolean')
-        setProblem(message.restricted ? 'restricted' : 'interrupted');
+      else if (message?.type === 'error' && typeof message.code === 'number') {
+        if (message.code === 100) setProblem('unavailable');
+        else if (message.code === 101 || message.code === 150) setProblem('restricted');
+        else setProblem('interrupted');
+      }
     }
     window.addEventListener('message', observe);
     return () => window.removeEventListener('message', observe);
   }, [bridgeOrigin, src, youtube, started, problem, pane]);
   useLayoutEffect(() => {
-    if (problem) (problem === 'restricted' ? original : retry).current?.focus({ preventScroll: true });
+    if (problem) (problem === 'interrupted' ? retry : original).current?.focus({ preventScroll: true });
   }, [problem]);
   const host = pane?.closest<HTMLElement>('.workspace-main');
   if (!host) return null;
@@ -213,7 +216,9 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
         inert={small} tabIndex={small ? -1 : undefined} style={small ? { visibility: 'hidden' } : undefined}
         sandbox="allow-scripts allow-same-origin allow-presentation" allow="encrypted-media" />}
       {problem ? <div className="canvas-video-recovery">
-        {problem === 'restricted' ? <p role="status">站点禁止在工作台嵌入此视频，请打开原页观看。</p> : <>
+        {problem !== 'interrupted' ? <p role="status">{problem === 'unavailable'
+          ? 'YouTube 提示此视频不可用，可打开原页查看详情。'
+          : '站点禁止在工作台嵌入此视频，请打开原页观看。'}</p> : <>
           <p role="status">播放遇到问题。{lastPosition.current !== null ? '重试将从最近确认的中断位置 ' + lastPosition.current + ' 秒继续。'
             : shareStart > 0 ? '重试将从分享起点 ' + shareStart + ' 秒开始。' : '重试将从开头开始。'}</p>
           <button type="button" ref={retry} onClick={() => {

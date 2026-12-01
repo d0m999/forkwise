@@ -24,7 +24,7 @@ export async function watch(page: Page, site: string) {
   await expect(page.locator(viewer + ' iframe')).toBeVisible();
 }
 
-export async function controlledPlayer(page: Page) {
+export async function controlledPlayer(page: Page, terminalError: 100 | 101 | 150 = 101) {
   // Substitute the two external YouTube resources, preserving the production
   // cross-origin bridge, its SDK callbacks, the real media clock and audio output.
   await page.route('https://www.youtube.com/iframe_api', route => route.fulfill({
@@ -52,7 +52,7 @@ export async function controlledPlayer(page: Page) {
   await page.route(/^https:\/\/(www\.youtube-nocookie\.com\/embed\/|player\.bilibili\.com\/player\.html)/, route =>
     route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<style>video{width:140px}button{display:block}</style>
     <video src="data:video/webm;base64,${sample}"></video>
-    <button id="play">播放样本</button><button id="pause">暂停样本</button><button id="temporary">临时失败</button><button id="blocked">禁止嵌入</button><button id="buffer">缓冲后失败</button><button id="begin">暂停在开头</button>
+    <button id="play">播放样本</button><button id="pause">暂停样本</button><button id="temporary">临时失败</button><button id="blocked">${terminalError === 100 ? '视频不可用' : '禁止嵌入'}</button><button id="buffer">缓冲后失败</button><button id="begin">暂停在开头</button>
     <script>
       const query = new URLSearchParams(location.search), media = document.querySelector('video');
       const origin = query.get('origin');
@@ -67,7 +67,7 @@ export async function controlledPlayer(page: Page) {
       play.onclick = () => { play.textContent = '正在播放'; media.play().catch(error => { play.textContent = error.name; }); };
       pause.onclick = () => { media.pause(); play.textContent = '播放样本'; };
       temporary.onclick = () => { notify({error:5}); };
-      blocked.onclick = () => { notify({error:101}); };
+      blocked.onclick = () => { notify({error:${terminalError}}); };
       buffer.onclick = () => { notify({state:3,time:0}); notify({error:5}); };
       begin.onclick = () => { media.pause(); media.currentTime = 0; };
     </script>` }));

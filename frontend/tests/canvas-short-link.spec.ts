@@ -139,10 +139,10 @@ test.describe('可控 B 站逐跳响应', () => {
 
   test('旧站点请求晚到时已撤销的视频保持删除，新项目继续使用自己的对象', async ({ page, workspace }) => {
     const home = projectFixtureHome(workspace.directory), url = short + 'GateLate';
-    await add(page, url);
-    await expect.poll(() => existsSync(join(home, 'site-started-1'))).toBe(true);
-    const source = (await workspace.state()).project.id;
     try {
+      await add(page, url);
+      await expect.poll(() => existsSync(join(home, 'site-started-1'))).toBe(true);
+      const source = (await workspace.state()).project.id;
       await page.getByRole('button', { name: '撤销', exact: true }).click();
       await expect(page.locator('.react-flow__node-canvasVideo')).toHaveCount(0);
       await createTestProject(page, '另一份研究');

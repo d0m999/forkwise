@@ -126,6 +126,28 @@ test('临时失败按观测位置重试，禁嵌和无事件播放器提供键�
   expect(await history(page, workspace)).toEqual(before);
 });
 
+for (const [code, providerMessage, explanation] of [
+  [100, '视频不可用', 'YouTube 提示此视频不可用'],
+  [150, '禁止嵌入', '站点禁止在工作台嵌入'],
+] as const) test(`YouTube 报告 ${code}，保留正确的原页和关闭出口`, async ({ page, workspace }, info) => {
+  const frame = (await controlledPlayer(page, code))('YouTube');
+  await page.context().route(yt, route => route.fulfill({ contentType: 'text/plain', body: providerMessage }));
+  await add(page, yt);
+  await watch(page, 'YouTube');
+  await clickSampleButton(frame, providerMessage);
+  await expect(page.locator('.canvas-video-recovery').getByRole('status')).toContainText(explanation);
+  await expect(button(page, '重试播放')).toHaveCount(0);
+  await expect(page.locator(viewer + ' iframe')).toHaveCount(0);
+  const original = button(page, '打开原页');
+  await expect(original).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(button(page, '关闭观看')).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await openOriginalPage(page, original, yt, info, { keyboard: true });
+  await expect(button(page, 'YouTube视频链接')).toBeFocused();
+  expect((await workspace.state()).videos).toHaveLength(1);
+});
+
 test('无分享起点且无进度报告时，重试前说明从开头开始', async ({ page, workspace }) => {
   await controlledPlayer(page);
   await add(page, 'https://www.bilibili.com/video/BV1xx411c7mD/');
