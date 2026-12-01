@@ -467,8 +467,7 @@ function executableVideoAction(db: Database.Database, projectId: string, action:
       const destination = type === 'history.undo' ? pair.before : pair.after;
       const project = (side: CanvasVideo | null) => side && { ...side, content, item: {
         ...side.item, pose: restoredVideoPose(db, projectId, side, content, type && side === destination ? {
-          actionId: action.id, direction: type === 'history.undo' ? 'history.redo' : 'history.undo',
-          creation: pair.before === null && type === 'history.redo' ? { label: action.label, target: action.target.id } : null,
+          actionId: action.id, label: action.label, direction: type === 'history.undo' ? 'history.redo' : 'history.undo',
         } : undefined),
       } };
       const projected = { before: project(pair.before), after: project(pair.after) };

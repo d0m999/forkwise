@@ -242,6 +242,51 @@ it.skipIf(!originalFitDatabase).each(['fit', 'move-title', 'move-cover', 'recrea
     } finally { db.close(); mapping.close(); }
   });
 
+const preUpgradeTravel = process.env.FORKWISE_LEGACY_VIDEO_PRETRAVEL_DATABASE;
+it.skipIf(!preUpgradeTravel).each(['deleted-saved', 'moved-saved', 'two-moves-saved'])(
+  '#92 已保存旅行后的 %s 首次撤销恢复原版的 514 高度', projectId => {
+    const { directory } = compactFixture();
+    const restored = join(directory, 'previous-stack');
+    mkdirSync(restored, { mode: 0o700 });
+    copyFileSync(preUpgradeTravel!, join(restored, 'workspace.sqlite'));
+    const mapping = openMapping(restored);
+    try {
+      const human = mapping.access.authenticate(mapping.access.issue('human', ['*']));
+      const state = () => mapping.read({ type: 'project', projectId }, human);
+      const saved = state().videos!.map(v => v.item.pose);
+      expect(saved).toEqual(projectId === 'deleted-saved' ? [] : [{ x: 100, y: 120, width: 270, height: 180, manualPosition: true }]);
+      const travel = (type: string) => mapping.execute({ type, projectId, commandId: crypto.randomUUID(), expected: state().project.revision, payload: {} }, human);
+      travel('history.undo');
+      expect(state().videos![0]!.item.pose).toEqual({ x: 10, y: -147, width: 270, height: 514 });
+      travel('history.redo');
+      expect(state().videos!.map(v => v.item.pose)).toEqual(saved);
+    } finally { mapping.close(); }
+  });
+
+it.skipIf(!preUpgradeTravel)('缺少一次旧移动回执时保留该动作自身存下的外框', () => {
+  const { directory } = compactFixture();
+  const restored = join(directory, 'incomplete-stack');
+  mkdirSync(restored, { mode: 0o700 });
+  const path = join(restored, 'workspace.sqlite');
+  copyFileSync(preUpgradeTravel!, path);
+  const projectId = 'two-moves-saved';
+  const copy = new Database(path);
+  try {
+    const removed = copy.prepare(`DELETE FROM mapping_changes WHERE project_id=? AND revision=(
+      SELECT max(c.revision) FROM mapping_changes c JOIN mapping_receipts r
+        ON r.project_id=c.project_id AND c.receipt ->> '$.commandId'=r.command_id
+      WHERE c.project_id=? AND r.request ->> '$.type'='canvas.move')`).run(projectId, projectId);
+    expect(removed.changes).toBe(1);
+  } finally { copy.close(); }
+  const mapping = openMapping(restored);
+  try {
+    const human = mapping.access.authenticate(mapping.access.issue('human', ['*']));
+    const state = () => mapping.read({ type: 'project', projectId }, human);
+    mapping.execute({ type: 'history.undo', projectId, commandId: crypto.randomUUID(), expected: state().project.revision, payload: {} }, human);
+    expect(state().videos![0]!.item.pose).toEqual({ x: 10, y: 20, width: 270, height: 180 });
+  } finally { mapping.close(); }
+});
+
 it('旧包中的非支持站点在手动请求后也保持原内容和版本', async () => {
   let calls = 0;
   const { mapping, human } = compactFixture({ metadataTransport: async () => { calls++; return reply({}); } });
