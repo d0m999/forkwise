@@ -193,6 +193,45 @@ for (const backward of [false, true]) {
   });
 }
 
+test('在反选上组字确认 @，Esc 留住原文，选卡一步替换', async ({ page, workspace }) => {
+  await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+    route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
+  const { project } = await workspace.state();
+  await workspace.execute(page, { type: 'thought.create', projectId: project.id, commandId: crypto.randomUUID(), expected: null,
+    payload: { id: 'ime-selection', title: '财报', text: '营业收入增长', x: 80, y: 180 } });
+  await page.reload();
+  const { draft, list } = await openChat(page, await seedConversation(page, workspace.origin, project.id));
+  await draft.fill('请查  甲乙后');
+  await draft.press('ArrowLeft');
+  await draft.press('Shift+ArrowLeft');
+  await draft.press('Shift+ArrowLeft');
+  const readSelection = () => draft.evaluate(() => {
+    const selection = getSelection()!;
+    return { text: selection.toString(), anchor: selection.anchorOffset, focus: selection.focusOffset };
+  });
+  const original = { text: '甲乙', anchor: 6, focus: 4 };
+  await expect.poll(readSelection).toEqual(original);
+  const cdp = await page.context().newCDPSession(page);
+  async function compose() {
+    await cdp.send('Input.imeSetComposition', { text: '@财报', selectionStart: 3, selectionEnd: 3 });
+    await cdp.send('Input.insertText', { text: '@财报' });
+    await expect(list.getByRole('option', { name: '财报 营业收入增长' })).toBeVisible();
+  }
+  await compose();
+  await page.keyboard.press('Escape');
+  await expect(draft).toBeFocused();
+  expect(await draft.textContent()).toBe('请查  甲乙后');
+  await expect.poll(readSelection).toEqual(original);
+  await compose();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(draft).toBeFocused();
+  expect(await draft.textContent()).toBe('请查  财报后');
+  await draft.press('ControlOrMeta+z');
+  expect(await draft.textContent()).toBe('请查  甲乙后');
+  await expect.poll(readSelection).toEqual(original);
+});
+
 test('固定和草稿引用优先，切项目后只列目标项目候选', async ({ page, workspace }) => {
   await page.route(url => url.pathname === '/api/agent-chat/status', route =>
     route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
@@ -371,6 +410,7 @@ test.describe('390×500 长同名卡', () => {
     for (const [index, [id, title, text]] of [
       ['north', longTitle, prefix + markers[0]], ['south', longTitle, prefix + markers[1]],
       ['copy-alpha', '同文双卡', '重复正文'], ['copy-beta', '同文双卡', '重复正文'],
+      ['copy-display', '同文双卡', '重复正文 卡片 copy-alpha'],
       ['empty-alpha', '空白卡', ''], ['empty-beta', '空白卡', ''], ['empty-phrase', '空白卡', '正文为空'],
       ['repeat-aa', '片段碰撞', prefix + '甲' + repeated + '增长'], ['repeat-ab', '片段碰撞', prefix + '甲' + repeated + '下降'],
       ['repeat-ba', '片段碰撞', prefix + '乙' + repeated + '增长'], ['repeat-bb', '片段碰撞', prefix + '乙' + repeated + '下降'],
@@ -382,7 +422,7 @@ test.describe('390×500 长同名卡', () => {
     const { draft, trigger, list } = await openChat(page, await seedConversation(page, workspace.origin, project.id));
     await draft.fill('核对');
     await trigger.tap();
-    await expect(list.getByRole('option')).toHaveCount(11);
+    await expect(list.getByRole('option')).toHaveCount(12);
     for (const marker of markers) {
       const option = list.getByRole('option', { name: new RegExp(marker) });
       await expect(option).toHaveCount(1, { timeout: 3000 });
@@ -408,18 +448,29 @@ test.describe('390×500 长同名卡', () => {
       }, marker);
       expect(readable).toBe(true);
     }
+    const search = page.getByRole('combobox', { name: '搜索引用卡片' });
+    for (const suffix of ['增长', '下降']) {
+      await search.fill(suffix);
+      await expect(list.getByRole('option')).toHaveCount(2);
+      for (const branch of ['甲', '乙']) {
+        await expect(list.getByRole('option', { name: new RegExp(branch + '.*' + suffix) })).toHaveCount(1, { timeout: 3000 });
+      }
+    }
+    await search.clear();
     const cdp = await page.context().newCDPSession(page);
     const tree = await cdp.send('Accessibility.getFullAXTree');
     const picker = tree.nodes.find(node => node.role?.value === 'listbox' && node.name?.value === '引用项目卡片');
     const names = tree.nodes.filter(node => node.parentId === picker?.nodeId && node.role?.value === 'option').map(node => node.name?.value);
-    expect(new Set(names).size).toBe(11);
-    for (const id of ['copy-alpha', 'copy-beta', 'empty-alpha', 'empty-beta', 'empty-phrase', 'repeat-aa', 'repeat-ab', 'repeat-ba', 'repeat-bb']) {
-      expect(names.filter(name => typeof name === 'string' && name.includes(id))).toHaveLength(1);
-    }
+    expect(new Set(names).size).toBe(12);
+    expect(names).toEqual(expect.arrayContaining([
+      '同文双卡 重复正文 卡片 copy-alpha', '同文双卡 重复正文 卡片 copy-beta',
+      '同文双卡 重复正文 卡片 copy-alpha 卡片 copy-display',
+      '空白卡 正文为空 卡片 empty-alpha', '空白卡 正文为空 卡片 empty-beta', '空白卡 正文摘录「正文为空」',
+    ]));
+    expect(names.every(name => typeof name === 'string' && !name.includes('卡片 repeat-'))).toBe(true);
     await testInfo.attach('同名卡及可辨名称', { body: JSON.stringify(names), contentType: 'application/json' });
     await testInfo.attach('长同名卡候选', { body: await page.screenshot(), contentType: 'image/png' });
 
-    const search = page.getByRole('combobox', { name: '搜索引用卡片' });
     for (const [index, marker] of markers.entries()) {
       if (index) await trigger.tap();
       await search.fill(marker);
@@ -428,11 +479,20 @@ test.describe('390×500 长同名卡', () => {
       await expect(draft).toBeFocused();
       if (!index) await page.keyboard.insertText('和');
     }
+    for (const branch of ['甲', '乙']) {
+      await page.keyboard.insertText('和');
+      await trigger.tap();
+      await search.fill('增长');
+      await list.getByRole('option', { name: new RegExp(branch + '.*增长') }).tap();
+      await expect(draft).toBeFocused();
+    }
     const post = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/turns') && request.method() === 'POST');
     await draft.press('ControlOrMeta+Enter');
     expect((await post).postDataJSON().questionParts).toEqual([
       '核对', { kind: 'card', projectId: project.id, cardId: 'north' },
       '和', { kind: 'card', projectId: project.id, cardId: 'south' },
+      '和', { kind: 'card', projectId: project.id, cardId: 'repeat-aa' },
+      '和', { kind: 'card', projectId: project.id, cardId: 'repeat-ba' },
     ]);
   });
 });

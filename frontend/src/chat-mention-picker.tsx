@@ -3,10 +3,15 @@ import { createPortal } from "react-dom";
 
 export type ChatMentionCandidate = { cardId: string; title: string; body: string };
 type ChatMentionOption = Omit<ChatMentionCandidate, "body"> & { summary: string; showIdentity: boolean };
+type MentionRow = { body: string; option: ChatMentionOption };
 
-function bodyExcerpt(body: string, start = 0) {
+function bodyFragment(body: string, start: number, limit: RegExp) {
   if (/[\uDC00-\uDFFF]/u.test(body.charAt(start)) && /[\uD800-\uDBFF]/u.test(body.charAt(start - 1))) start--;
-  const excerpt = body.slice(start).match(/^.{0,96}/u)![0];
+  return { start, text: body.slice(start).match(limit)![0] };
+}
+
+function bodyExcerpt(body: string, offset = 0) {
+  const { start, text: excerpt } = bodyFragment(body, offset, /^.{0,96}/u);
   return (start ? "…" : "") + excerpt + (start + excerpt.length < body.length ? "…" : "") || "正文为空";
 }
 
@@ -16,26 +21,46 @@ function commonPrefix(left: string, right: string) {
   return end;
 }
 
+function groupRows(rows: MentionRow[], keyFor: (row: MentionRow) => string) {
+  const groups = new Map<string, MentionRow[]>();
+  for (const row of rows) {
+    const key = keyFor(row);
+    const peers = groups.get(key) ?? [];
+    peers.push(row);
+    groups.set(key, peers);
+  }
+  return groups;
+}
+
+function includeEarlierText(peers: MentionRow[]) {
+  const textRows = peers.filter(row => row.body);
+  if (!textRows.length) return;
+  if (textRows.length !== peers.length) {
+    for (const { option } of textRows) option.summary = "正文摘录「" + option.summary + "」";
+  }
+  const bodies = [...new Set(textRows.map(row => row.body))].sort();
+  if (bodies.length < 2) return;
+  const fork = commonPrefix(bodies[0]!, bodies.at(-1)!);
+  const groups = groupRows(textRows, row => bodyFragment(row.body, Math.max(0, fork - 8), /^.{0,24}/u).text);
+  // This window contains the first differing character, so every subgroup is smaller.
+  for (const [fragment, group] of groups) {
+    for (const { option } of group) option.summary = "「" + fragment + "」 · " + option.summary;
+    if (group.length > 1) includeEarlierText(group);
+  }
+}
+
+function optionName({ title, summary, cardId, showIdentity }: ChatMentionOption) {
+  return (title + " " + summary + (showIdentity ? " 卡片 " + cardId : "")).replace(/\s+/g, " ").trim();
+}
+
 export function matchingChatMentions(cards: ChatMentionCandidate[], query: string): ChatMentionOption[] {
   const rows = cards.map(({ cardId, title, body }) => ({
     body, option: { cardId, title, summary: bodyExcerpt(body), showIdentity: false },
   }));
-  const initialLabels = new Map<string, typeof rows>();
-  for (const row of rows) {
-    const { title, summary } = row.option;
-    const key = JSON.stringify([title.replace(/\s+/g, " ").trim(), summary]);
-    const peers = initialLabels.get(key) ?? [];
-    peers.push(row);
-    initialLabels.set(key, peers);
-  }
+  const initialLabels = groupRows(rows, ({ option }) => JSON.stringify([option.title.replace(/\s+/g, " ").trim(), option.summary]));
   for (const peers of initialLabels.values()) {
     if (peers.length < 2) continue;
-    const byBody = new Map<string, typeof rows>();
-    for (const row of peers) {
-      const sameBody = byBody.get(row.body) ?? [];
-      sameBody.push(row);
-      byBody.set(row.body, sameBody);
-    }
+    const byBody = groupRows(peers, row => row.body);
     const bodies = [...byBody.keys()].sort();
     for (const [index, body] of bodies.entries()) {
       // The closest earlier and later text share the longest prefixes in this group.
@@ -45,16 +70,15 @@ export function matchingChatMentions(cards: ChatMentionCandidate[], query: strin
     }
   }
 
-  // A later excerpt can match another excerpt, and the empty label is also valid body text.
-  const finalLabels = new Map<string, ChatMentionOption[]>();
-  for (const { option } of rows) {
-    const label = (option.title + " " + option.summary).replace(/\s+/g, " ").trim();
-    const peers = finalLabels.get(label) ?? [];
-    peers.push(option);
-    finalLabels.set(label, peers);
+  for (const peers of groupRows(rows, ({ option }) => optionName(option)).values()) {
+    if (peers.length > 1) includeEarlierText(peers);
   }
-  for (const peers of finalLabels.values()) {
-    if (peers.length > 1) for (const option of peers) option.showIdentity = true;
+  // Recheck the actual names because a body can contain the same words as an identity line.
+  while (true) {
+    const sharedNames = [...groupRows(rows, ({ option }) => optionName(option)).values()];
+    const unresolved = sharedNames.flatMap(peers => peers.length > 1 ? peers.filter(({ option }) => !option.showIdentity) : []);
+    if (!unresolved.length) break;
+    for (const { option } of unresolved) option.showIdentity = true;
   }
   return rows.flatMap(({ body, option }) =>
     !query || [option.title, body].some(value => value.toLocaleLowerCase().includes(query)) ? [option] : []);

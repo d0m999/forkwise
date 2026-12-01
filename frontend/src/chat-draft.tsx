@@ -55,6 +55,12 @@ type MentionSource = {
   readCard: (cardId: string) => CardChip | undefined;
 };
 
+function selectedMention(text: string | null, selection: DraftSelection | undefined) {
+  if (!selection || selection.anchor === selection.focus) return;
+  const query = text?.match(/^@([^@\s]*)$/u)?.[1];
+  if (query !== undefined) return { selection, query };
+}
+
 function typedMention(parts: DraftPart[], selection: DraftSelection): Mention | undefined {
   const { anchor, focus } = selection;
   if (anchor !== focus) return;
@@ -225,7 +231,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
   const rendered = useRef<DraftPart[] | undefined>(undefined);
   const cards = useRef<CardChip[]>([]);
   const beforeInput = useRef<DraftSelection | undefined>(undefined);
-  const beforeComposition = useRef<DraftSelection | undefined>(undefined);
+  const beforeComposition = useRef<DraftEdit | undefined>(undefined);
   const composing = useRef(false);
   const lastCompositionEnd = useRef(-Infinity);
   const latest = useRef({ getDraft, change, remember, readOnly, canMention: !!mentionSource });
@@ -250,10 +256,14 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
   useLayoutEffect(() => {
     const root = editor.current;
     if (!root || rendered.current === draft.parts) return;
-    rendered.current = draft.parts;
+    renderDraft(root, draft);
+  }, [draft, editor]);
+
+  function renderDraft(root: HTMLDivElement, { parts, selection }: DraftEdit) {
+    rendered.current = parts;
     cards.current = [];
     const children: Node[] = [];
-    for (const part of draft.parts) {
+    for (const part of parts) {
       if (typeof part === "string") {
         for (const [index, line] of part.split("\n").entries()) {
           if (index > 0) children.push(document.createElement("br"));
@@ -275,8 +285,8 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
     // The last break is a DOM placeholder. It keeps the caret on the empty final line.
     if (children.at(-1) instanceof HTMLBRElement) children.push(document.createElement("br"));
     root.replaceChildren(...children);
-    if (document.activeElement === root) restoreSelection(root, editorUnits(root, cards.current), draft.selection);
-  }, [draft, editor]);
+    if (document.activeElement === root) restoreSelection(root, editorUnits(root, cards.current), selection);
+  }
 
   useEffect(() => {
     const root = editor.current;
@@ -302,11 +312,11 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
         const selection = selectionIn(root!, units);
         if (selection && event.cancelable) {
           const draft = latest.current.getDraft();
-          if (latest.current.canMention && !composing.current && event.inputType === "insertText" && selection.anchor !== selection.focus) {
-            const query = event.data?.match(/^@([^@\s]*)$/u)?.[1];
-            if (query !== undefined) {
+          if (latest.current.canMention && !composing.current && event.inputType === "insertText") {
+            const request = selectedMention(event.data, selection);
+            if (request) {
               event.preventDefault();
-              openAssistedMention(draft.parts, selection, query);
+              openAssistedMention(draft.parts, request.selection, request.query);
               return;
             }
           }
@@ -432,7 +442,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
       else parts.push(part);
     }
     const selection = selectionIn(root, units) ?? draft.selection;
-    const previous = beforeComposition.current ?? beforeInput.current ?? draft.selection;
+    const previous = beforeComposition.current?.selection ?? beforeInput.current ?? draft.selection;
     beforeComposition.current = beforeInput.current = undefined;
     if (parts.length === draft.parts.length && parts.every((part, index) => part === draft.parts[index])) {
       remember(selection);
@@ -469,11 +479,24 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
     onCompositionStart={event => {
       const root = event.currentTarget;
       composing.current = true;
-      beforeComposition.current = selectionIn(root, editorUnits(root, cards.current));
+      const selection = selectionIn(root, editorUnits(root, cards.current));
+      beforeComposition.current = selection ? { parts: getDraft().parts, selection } : undefined;
     }}
     onCompositionEnd={event => {
       composing.current = false;
       lastCompositionEnd.current = performance.now();
+      const original = beforeComposition.current;
+      if (mentionSource && !readOnly && original?.parts === getDraft().parts) {
+        const request = selectedMention(event.data, original.selection);
+        if (request) {
+          // The browser completed composition in the DOM. Keep that text in the picker query.
+          beforeComposition.current = beforeInput.current = undefined;
+          renderDraft(event.currentTarget, original);
+          remember(original.selection);
+          openAssistedMention(original.parts, request.selection, request.query);
+          return;
+        }
+      }
       commitInput(event.currentTarget, event.data);
     }}
     onInput={event => {
