@@ -253,6 +253,34 @@
   cursor: pointer;
 }
 
+.canvas-video-layer {
+  position: absolute;
+  inset: var(--workspace-topbar-height) calc(var(--board-width, 0px) + var(--agent-chat-width, 0px)) 0 0;
+  pointer-events: none;
+  overflow: clip;
+  z-index: 12;
+}
+
+.canvas-video-viewer[data-offscreen] { visibility: hidden; }
+
+.canvas-video-dock {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: var(--canvas-tool-gap);
+  padding: var(--search-space-xs);
+  border-radius: var(--search-radius-6);
+  box-shadow: var(--search-popover-shadow);
+  background: var(--card-color-ffffff);
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+.canvas-video-dock span, .canvas-video-dock button { font-size: var(--search-font-12); }
+
 .canvas-video-viewer {
   position: absolute;
   z-index: 12;

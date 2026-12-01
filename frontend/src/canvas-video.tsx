@@ -8,6 +8,7 @@ import { LayerMenu, type LayerMenuProps } from './layer-menu';
 import { useNearbyCanvasControls } from './nearby-canvas-controls';
 import { VIDEO_TITLE_HEIGHT, videoCorners, type useVideoResize } from './video-resize';
 import { api } from './api';
+import type { CanvasAnchor } from './canvas-video-layout';
 import { CanvasVideoPlayer, OriginalPageAction, type VideoDisplay, type MiniPosition } from './canvas-video-player';
 import { extractVideoShare, type VideoShare } from './video-share';
 
@@ -152,6 +153,8 @@ type VideoNodeActions = {
   display: VideoDisplay;
   changeDisplay: (display: VideoDisplay) => void;
   miniPosition: RefObject<MiniPosition | null>;
+  boardCoversCanvas: boolean;
+  locateVideo: (anchor: CanvasAnchor) => void;
   watch: (id: string, trigger: HTMLButtonElement) => void;
   closeViewer: () => void;
   metadata: ReturnType<typeof useVideoMetadata>;
@@ -247,6 +250,7 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
     </button>
     {watching && <CanvasVideoPlayer key={src} site={site} src={src} originalUrl={originalUrl} close={data.closeViewer}
       aspect={aspect ? aspect.width / aspect.height : 16 / 9} title={title ?? originalUrl}
+      boardCoversCanvas={data.boardCoversCanvas} locate={data.locateVideo}
       display={data.display} changeDisplay={data.changeDisplay} miniPosition={data.miniPosition}
       anchor={{ x: positionAbsoluteX, y: positionAbsoluteY, width: width ?? data.value.item.pose.width,
         height: height ?? data.value.item.pose.height }} />}

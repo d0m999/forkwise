@@ -30,8 +30,9 @@ export function OriginalPageAction({ url, closeViewer, className, buttonRef }: {
 export type VideoDisplay = { base: 'inline' | 'mini'; full: boolean };
 export type MiniPosition = { x: number; y: number };
 
-export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, title, display, changeDisplay, miniPosition, close }: {
+export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, title, display, changeDisplay, miniPosition, boardCoversCanvas, locate, close }: {
   site: string; src: string; originalUrl: string; anchor: CanvasAnchor; aspect: number; title: string;
+  boardCoversCanvas: boolean; locate: (anchor: CanvasAnchor) => void;
   display: VideoDisplay; changeDisplay: (next: VideoDisplay) => void; miniPosition: RefObject<MiniPosition | null>; close: () => void;
 }) {
   const [problem, setProblem] = useState<'restricted' | 'interrupted' | null>(null);
@@ -59,6 +60,8 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
   const paneWidth = useStore(state => state.width);
   const paneHeight = useStore(state => state.height);
   const shell = useRef<HTMLElement>(null);
+  const locateButton = useRef<HTMLButtonElement>(null);
+  const returning = useRef(false);
   const closeButton = useRef<HTMLButtonElement>(null);
   const enlargeButton = useRef<HTMLButtonElement>(null);
   const fullButton = useRef<HTMLButtonElement>(null);
@@ -75,7 +78,7 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
   const mode = display.full ? 'full' : display.base;
   useLayoutEffect(() => {
     if (!pane || mode !== 'mini') return;
-    const tools = [...pane.closest('.canvas')!.querySelectorAll<HTMLElement>('.canvas-tool-dock, .canvas-zoom-tools')];
+    const tools = boardCoversCanvas ? [] : [...pane.closest('.canvas')!.querySelectorAll<HTMLElement>('.canvas-tool-dock, .canvas-zoom-tools')];
     const measure = () => {
       const top = pane.getBoundingClientRect().top;
       setToolTop(Math.min(pane.clientHeight, ...tools.filter(el => el.offsetWidth).map(el => el.getBoundingClientRect().top - top)));
@@ -84,7 +87,7 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
     const observer = new ResizeObserver(measure);
     for (const element of [pane, ...tools]) observer.observe(element);
     return () => observer.disconnect();
-  }, [pane, mode, paneWidth, paneHeight]);
+  }, [pane, mode, paneWidth, paneHeight, boardCoversCanvas]);
 
   const size = { width: paneWidth, height: paneHeight };
   const inline = inlineVideoLayout(size, anchor, viewport, aspect, minHeight, enlargedAt, !!problem);
@@ -93,6 +96,21 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
     : mode === 'full' ? { ...inline, header: videoToolbarHeight(window.innerWidth),
         small: window.innerWidth < 200 || window.innerHeight - videoToolbarHeight(window.innerWidth) < minHeight }
     : inline;
+  const sourceLeft = viewport.x + anchor.x * viewport.zoom;
+  const sourceTop = viewport.y + anchor.y * viewport.zoom;
+  const docked = mode === 'inline' && (boardCoversCanvas || sourceLeft >= paneWidth || sourceTop >= paneHeight ||
+    sourceLeft + anchor.width * viewport.zoom <= 0 || sourceTop + anchor.height * viewport.zoom <= 0);
+  function returnToVideo() {
+    returning.current = true;
+    locate(anchor);
+    if (mode === 'mini') changeDisplay({ base: 'inline', full: false });
+  }
+  useLayoutEffect(() => {
+    if (returning.current && !docked && mode === 'inline') {
+      returning.current = false;
+      (enlargeButton.current ?? closeButton.current)?.focus({ preventScroll: true });
+    }
+  }, [docked, mode]);
   useLayoutEffect(() => {
     if (mode === 'mini' && toolTop !== null) {
       miniPosition.current = { x: left, y: top };
@@ -124,7 +142,7 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
   }, [mode, pane]);
   useLayoutEffect(() => {
     if (mode !== 'mini') setDrag(null);
-    const target = mode === 'full' || previousMode.current === 'full' ? fullButton
+    const target = docked ? locateButton : mode === 'full' || previousMode.current === 'full' ? fullButton
       : mode === 'mini' ? miniButton : enlargeButton.current ? enlargeButton : closeButton;
     previousMode.current = mode;
     target.current?.focus({ preventScroll: true });
@@ -151,19 +169,26 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
   useLayoutEffect(() => {
     if (problem) (problem === 'restricted' ? original : retry).current?.focus({ preventScroll: true });
   }, [problem]);
-  if (!pane) return null;
+  const host = pane?.closest<HTMLElement>('.workspace-main');
+  if (!host) return null;
   const name = mode === 'mini' ? '小窗观看' : mode === 'full' ? '全屏观看' : '原地观看';
   const back = display.base === 'mini' ? '返回小窗' : '返回画布';
-  return createPortal(<section ref={shell} className="canvas-video-viewer nodrag nopan nowheel" data-mode={mode} data-dragging={!!drag || undefined}
+  return createPortal(<div className="canvas-video-layer" onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+    {docked && <nav className="canvas-video-dock" aria-label="视野外视频控制">
+      <span>{boardCoversCanvas ? '视频在画布中' : '视频在视野外'}</span>
+      <button type="button" ref={locateButton} onClick={returnToVideo}>定位视频</button>
+      <button type="button" aria-label="小窗观看" onClick={() => changeDisplay({ base: 'mini', full: false })}>小窗</button>
+      <button type="button" aria-label="关闭观看" onClick={close}>关闭</button>
+    </nav>}
+    <section ref={shell} inert={docked} data-offscreen={docked || undefined} className="canvas-video-viewer nodrag nopan nowheel" data-mode={mode} data-dragging={!!drag || undefined}
     role={display.full ? 'dialog' : 'region'} tabIndex={display.full ? -1 : undefined} aria-modal={display.full || undefined} aria-label={name + ' ' + site}
-    style={{ ...(display.full ? {} : { left, top, width, height }), gridTemplateRows: header + 'px minmax(0, 1fr)' + (mode === 'mini' ? ' ' + VIDEO_TITLE_HEIGHT + 'px' : '') }}
-    onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+    style={{ ...(display.full ? {} : { left, top, width, height }), gridTemplateRows: header + 'px minmax(0, 1fr)' + (mode === 'mini' ? ' ' + VIDEO_TITLE_HEIGHT + 'px' : '') }}>
     {display.full && <span className="canvas-video-focus-guard" tabIndex={0} aria-hidden="true"
       onFocus={() => (retry.current ?? closeButton.current)?.focus({ preventScroll: true })} />}
     <header>
       <div>
         {!display.full && <button type="button" ref={miniButton} aria-label={mode === 'mini' ? '回到画布' : '小窗观看'}
-          onClick={() => changeDisplay({ base: mode === 'mini' ? 'inline' : 'mini', full: false })}>{mode === 'mini' ? '回到画布' : '小窗'}</button>}
+          onClick={() => mode === 'mini' ? returnToVideo() : changeDisplay({ base: 'mini', full: false })}>{mode === 'mini' ? '回到画布' : '小窗'}</button>}
         <button type="button" ref={fullButton} aria-label={display.full ? back : '全屏观看'}
           onClick={() => changeDisplay({ ...display, full: !display.full })}>{display.full ? back : '全屏'}</button>
       </div>
@@ -210,5 +235,5 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
       }}>{site} · {title}</button>}
     {display.full && <span className="canvas-video-focus-guard" tabIndex={0} aria-hidden="true"
       onFocus={() => fullButton.current?.focus({ preventScroll: true })} />}
-  </section>, pane);
+  </section></div>, host);
 }

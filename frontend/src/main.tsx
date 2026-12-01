@@ -418,9 +418,12 @@ function Workspace() {
   const [videoViewing, setVideoViewing] = useState<{ projectId: string; id: string; trigger: HTMLButtonElement; display: VideoDisplay } | null>(null);
   const miniPosition = useRef<MiniPosition | null>(null);
   function closeVideoViewer() {
-    flushSync(() => setVideoViewing(null));
     const trigger = videoViewing?.trigger;
-    (trigger?.disabled ? trigger.closest<HTMLElement>('.canvas') : trigger)?.focus({ preventScroll: true });
+    const canvas = trigger?.closest<HTMLElement>('.canvas');
+    const docked = canvas?.parentElement?.querySelector('.canvas-video-dock');
+    flushSync(() => setVideoViewing(null));
+    if (trigger?.closest('[inert]')) document.querySelector<HTMLButtonElement>('.body-editor:not([inert]) .board-actions > button')?.focus({ preventScroll: true });
+    else (trigger?.disabled || docked ? canvas : trigger)?.focus({ preventScroll: true });
   }
   useEffect(() => {
     if (videoViewing && (videoViewing.projectId !== state?.project.id ||
@@ -3931,6 +3934,17 @@ function Workspace() {
     display: videoViewing?.display ?? { base: 'inline', full: false },
     changeDisplay: display => setVideoViewing(current => current && { ...current, display }),
     miniPosition,
+    boardCoversCanvas: boardVisible && !canvasVisible,
+    locateVideo: anchor => {
+      if (boardVisible && !canvasVisible) flushSync(() => setMainView(narrowBoard ? "canvas" : "split"));
+      const pane = canvasStore.getState().domNode;
+      if (!pane) return;
+      const zoom = flow.getZoom();
+      void flow.setViewport({
+        x: pane.clientWidth / 2 - (anchor.x + anchor.width / 2) * zoom,
+        y: pane.clientHeight / 2 - (anchor.y + anchor.height / 2) * zoom, zoom,
+      });
+    },
     watch: (id, trigger) => { if (state) setVideoViewing({ projectId: state.project.id, id, trigger, display: { base: 'inline', full: false } }); },
     closeViewer: closeVideoViewer,
     requestStatus: linkRequests.status,
@@ -4279,7 +4293,7 @@ function Workspace() {
           void pastePlainText(text);
         }}
         onClickCapture={(event) => {
-          if ((event.target as Element).closest('.canvas-video-viewer')) return;
+          if ((event.target as Element).closest('.canvas-video-layer')) return;
           if (attachmentPick && state?.project.id === attachmentPick.projectId && annotationTargetAvailable()) {
             const item = (event.target as Element).closest<HTMLElement>(".react-flow__node-thought, .react-flow__node-canvasImage");
             const target = [...state.cards, ...(state.images ?? [])].find(value => value.item.id === item?.dataset.id);
@@ -4386,7 +4400,7 @@ function Workspace() {
               { x: touch.clientX, y: touch.clientY });
         }}
         onPointerDownCapture={(event) => {
-          if ((event.target as Element).closest('.canvas-video-viewer')) return;
+          if ((event.target as Element).closest('.canvas-video-layer')) return;
           if (attachmentPick && annotationTargetAvailable() && event.button === 0 && (event.target as Element).closest(".react-flow__node-thought, .react-flow__node-canvasImage")) {
             event.preventDefault();
             event.stopPropagation();
