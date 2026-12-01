@@ -568,7 +568,7 @@ test("选中菜单生成独立文字副本保完整样式与固定宽，服务�
 test("对象格式在途时切项目必须等待完整队列，旧项目ACK不拉回画布且历史次序完整", async ({
   page,
   workspace,
-}) => {
+}, info) => {
   await page.getByRole("button", { name: "文字", exact: true }).click();
   await page
     .locator(".react-flow__pane")
@@ -577,31 +577,46 @@ test("对象格式在途时切项目必须等待完整队列，旧项目ACK不�
   await editor.fill("队列中的文字");
   await editor.press("Escape");
   await expect(editor).toHaveCount(0);
-  let release!: () => void,
-    submitted = false;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  let releaseSize!: () => void, releaseAlignment!: () => void;
+  const sizeAck = new Promise<void>((resolve) => { releaseSize = resolve; });
+  const alignmentAck = new Promise<void>((resolve) => { releaseAlignment = resolve; });
+  const navigationEvents: string[] = [];
+  let sizeEditStarted = false;
   await page.route("**/api/mapping/execute", async (route) => {
-    if (route.request().postDataJSON().type !== "text.edit" || submitted)
-      return route.continue();
-    submitted = true;
+    const type = route.request().postDataJSON().type;
+    if (type === "project.create") navigationEvents.push(type);
+    if (type !== "text.edit") return route.continue();
+    const sizeEdit = !sizeEditStarted;
+    sizeEditStarted = true;
     const response = await route.fetch();
-    await held;
+    navigationEvents.push(sizeEdit ? "size edit applied" : "alignment edit applied");
+    await (sizeEdit ? sizeAck : alignmentAck);
     await route.fulfill({ response });
   });
   try {
     await page
       .getByRole("spinbutton", { name: "文字字号", exact: true })
       .fill("24");
-    await expect.poll(() => submitted).toBe(true);
+    await expect.poll(() => navigationEvents).toEqual(["size edit applied"]);
     await page.getByRole("button", { name: "文字右对齐", exact: true }).click();
     const pendingStatus = await page.getByRole("status").innerText();
     await submitTestProject(page, "文字格式保存后的研究");
     await expect(page.getByRole("tab")).toHaveCount(1);
-    release();
+    expect(navigationEvents).toEqual(["size edit applied"]);
+    navigationEvents.push("size ACK released");
+    releaseSize();
+    const alignmentApplied = ["size edit applied", "size ACK released", "alignment edit applied"];
+    await expect.poll(() => navigationEvents).toEqual(alignmentApplied);
+    await expect(page.getByRole("tab")).toHaveCount(1);
+    navigationEvents.push("alignment ACK released");
+    releaseAlignment();
     await expect(page.getByRole("tab")).toHaveCount(2);
     await expect(page.getByRole("tab", { name: "文字格式保存后的研究", selected: true })).toBeVisible();
+    expect(navigationEvents).toEqual([...alignmentApplied, "alignment ACK released", "project.create"]);
+    await info.attach("project-create-order", {
+      body: JSON.stringify(navigationEvents),
+      contentType: "application/json",
+    });
     await expect(page.locator(".canvas-text-content")).toHaveCount(0);
     await page.getByRole("tab").first().click();
     const text = page.locator(".canvas-text-content");
@@ -632,7 +647,8 @@ test("对象格式在途时切项目必须等待完整队列，旧项目ACK不�
     );
     expect(pendingStatus).not.toBe("已保存到本机");
   } finally {
-    release();
+    releaseSize();
+    releaseAlignment();
   }
 });
 test("公共画布混合多选整体移动所有成员且一次撤销恢复，文字菜单编辑入口可见", async ({

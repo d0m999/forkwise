@@ -3937,58 +3937,58 @@ function Workspace() {
             }
           }} />}
       <header className="topbar">
-        <button
-          ref={navigation}
-          className="workspace-brand"
-          aria-label="项目导航"
-          aria-expanded={nav}
-          aria-controls={nav ? 'project-navigation' : undefined}
-          title="项目导航"
-          data-workspace-guide
-          onMouseDown={event => event.preventDefault()}
-          onClick={() => setNav(!nav)}
-        >
-          <img src={brandMark} width="36" height="36" alt="" />
-          <strong>见岔</strong><span>Forkwise</span>
-        </button>
-        <div className="project-tabs" ref={projectTabs} role="tablist" aria-label="研究项目" onBlur={event => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setFocusedTabId(null);
-        }} onKeyDown={event => {
-          const key = event.key;
-          if (key !== 'Home' && key !== 'End' && key !== 'ArrowLeft' && key !== 'ArrowRight') return;
-          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.defaultPrevented || busy || historyBlocked) return;
-          const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-          const current = tabs.indexOf(event.target as HTMLButtonElement);
-          if (current === -1) return;
-          const next = { Home: 0, End: tabs.length - 1, ArrowLeft: (current + tabs.length - 1) % tabs.length, ArrowRight: (current + 1) % tabs.length }[key];
-          event.preventDefault();
-          tabs[next]?.focus({ preventScroll: true });
-          tabs[next]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-        }}>
-          {navigationProjects.map(project => {
-            const selected = project.id === activeProjectId;
-            const duplicate = navigationProjects.some(other => other.id !== project.id && other.name === project.name);
-            return (
-              <button
-                role="tab"
-                key={project.id}
-                aria-selected={selected}
-                aria-controls="project-canvas"
-                aria-disabled={busy || historyBlocked || undefined}
-                tabIndex={project.id === tabStopId ? 0 : -1}
-                onFocus={() => setFocusedTabId(project.id)}
-                onClick={() => { if (!busy && !historyBlocked) void select(project.id); }}
-                title={project.id}
-              >
-                <span className="project-name" title={project.name}>{project.name}</span>
-                {(duplicate || project.name.length > 10) && <small aria-hidden={!duplicate}>{project.id.slice(0, 6)}</small>}
-              </button>
-            );
-          })}
-        </div>
-        <NewProject trigger={newProjectTrigger} disabled={busy || historyBlocked} unavailable={projectCreationUnavailable} create={createProject}
-          retry={pendingAction.current?.command.type === "project.create" ? pendingAction.current.command : undefined} />
-        <div className="workspace-controls">
+        <div className="workspace-projects">
+          <button
+            ref={navigation}
+            className="workspace-brand"
+            aria-label="项目导航"
+            aria-expanded={nav}
+            aria-controls={nav ? 'project-navigation' : undefined}
+            title="项目导航"
+            data-workspace-guide
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => setNav(!nav)}
+          >
+            <img src={brandMark} width="36" height="36" alt="" />
+            <strong>见岔</strong><span>Forkwise</span>
+          </button>
+          <div className="project-tabs" ref={projectTabs} role="tablist" aria-label="研究项目" onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setFocusedTabId(null);
+          }} onKeyDown={event => {
+            const key = event.key;
+            if (key !== 'Home' && key !== 'End' && key !== 'ArrowLeft' && key !== 'ArrowRight') return;
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.defaultPrevented || busy || historyBlocked) return;
+            const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+            const current = tabs.indexOf(event.target as HTMLButtonElement);
+            if (current === -1) return;
+            const next = { Home: 0, End: tabs.length - 1, ArrowLeft: (current + tabs.length - 1) % tabs.length, ArrowRight: (current + 1) % tabs.length }[key];
+            event.preventDefault();
+            tabs[next]?.focus({ preventScroll: true });
+            tabs[next]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          }}>
+            {navigationProjects.map(project => {
+              const selected = project.id === activeProjectId;
+              const duplicate = navigationProjects.some(other => other.id !== project.id && other.name === project.name);
+              return (
+                <button
+                  role="tab"
+                  key={project.id}
+                  aria-selected={selected}
+                  aria-controls="project-canvas"
+                  aria-disabled={busy || historyBlocked || undefined}
+                  tabIndex={project.id === tabStopId ? 0 : -1}
+                  onFocus={() => setFocusedTabId(project.id)}
+                  onClick={() => { if (!busy && !historyBlocked) void select(project.id); }}
+                  title={project.id}
+                >
+                  <span className="project-name" title={project.name}>{project.name}</span>
+                  {(duplicate || project.name.length > 10) && <small aria-hidden={!duplicate}>{project.id.slice(0, 6)}</small>}
+                </button>
+              );
+            })}
+          </div>
+          <NewProject trigger={newProjectTrigger} disabled={busy || historyBlocked} unavailable={projectCreationUnavailable} create={createProject}
+            retry={pendingAction.current?.command.type === "project.create" ? pendingAction.current.command : undefined} />
           <div className="canvas-history-tools" role="group" aria-label="项目历史">
             <CanvasToolButton label="撤销"
               disabled={!layout.mainVisible || !state || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
@@ -4001,7 +4001,14 @@ function Workspace() {
               onClick={() => void travel("redo")}
             />
           </div>
-          <div className="workspace-actions">
+        </div>
+        <div className="workspace-controls">
+          <div className="workspace-actions" onFocus={event => {
+            const { currentTarget, target } = event;
+            if (currentTarget.scrollWidth <= currentTarget.clientWidth ||
+              !target.matches('button:focus-visible') || target.closest('dialog, [role="menu"], [role="alert"]')) return;
+            target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          }}>
             {state && <ProjectSearch key={`search:${state.project.id}`} projectId={state.project.id} revision={state.project.revision} tags={state.tags ?? []} cards={state.cards} onOpen={openSearch} disabled={busy || historyBlocked} />}
             <CardReference onOpen={openCardReference} disabled={!layout.loaded || busy || historyBlocked} />
             <ImportPackage
@@ -4038,14 +4045,14 @@ function Workspace() {
             {panelCard && mainView === "canvas" && layout.mainVisible &&
               <button type="button" onClick={() => setMainView("board")}>返回写字板</button>}
           </div>
-        </div>
-        <div className="chat-layout-actions" data-chat-layout-control>
-          {layout.loaded && layout.narrow && layout.value.visible && <button type="button" onClick={layout.switchPane}>
-            {layout.chatVisible ? "切换到主工作区" : "切换到聊天"}
-          </button>}
-          <button type="button" disabled={!layout.loaded} aria-expanded={layout.loaded && layout.value.visible} aria-controls="agent-chat" onClick={layout.toggle}>
-            Codex 对话
-          </button>
+          <div className="chat-layout-actions" data-chat-layout-control>
+            {layout.loaded && layout.narrow && layout.value.visible && <button type="button" onClick={layout.switchPane}>
+              {layout.chatVisible ? "切换到主工作区" : "切换到聊天"}
+            </button>}
+            <button type="button" disabled={!layout.loaded} aria-expanded={layout.loaded && layout.value.visible} aria-controls="agent-chat" onClick={layout.toggle}>
+              Codex 对话
+            </button>
+          </div>
         </div>
       </header>
       {layout.issue && <div className="chat-layout-error" role="alert">

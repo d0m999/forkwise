@@ -192,7 +192,7 @@ test("自动宽角点缩放后保模式和统一字号，复制及重开保留�
 test("几何在途确认先于undo及切项目，原目标移动与自动宽内容均完整保存", async ({
   page,
   workspace,
-}) => {
+}, info) => {
   await page.getByRole("button", { name: "文字", exact: true }).click();
   await page
     .locator(".react-flow__pane")
@@ -213,8 +213,10 @@ test("几何在途确认先于undo及切项目，原目标移动与自动宽内�
     move = new Promise<void>((resolve) => {
       releaseMove = resolve;
     });
+  const navigationEvents: string[] = [];
   await page.route("**/api/mapping/execute", async (route) => {
     const type = route.request().postDataJSON().type;
+    if (type === "project.create") navigationEvents.push(type);
     if (type !== "text.transform" && type !== "text.move")
       return route.continue();
     const response = await route.fetch();
@@ -257,9 +259,16 @@ test("几何在途确认先于undo及切项目，原目标移动与自动宽内�
     await expect.poll(() => moveSent).toBe(true);
     await submitTestProject(page, "几何等待后的研究");
     await expect(page.getByRole("tab")).toHaveCount(1);
+    expect(navigationEvents).toEqual([]);
+    navigationEvents.push("text.move ACK released");
     releaseMove();
     await expect(page.getByRole("tab")).toHaveCount(2);
     await expect(page.getByRole("tab", { name: "几何等待后的研究", selected: true })).toBeVisible();
+    expect(navigationEvents).toEqual(["text.move ACK released", "project.create"]);
+    await info.attach("project-create-order", {
+      body: JSON.stringify(navigationEvents),
+      contentType: "application/json",
+    });
     await expect(page.locator(".canvas-text-content")).toHaveCount(0);
     const value = ((await workspace.state()) as any).texts[0];
     expect(value.item.pose.x).toBeCloseTo(original.item.pose.x + 40, 0);

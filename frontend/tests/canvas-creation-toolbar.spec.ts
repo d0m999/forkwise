@@ -157,6 +157,75 @@ test('长项目导航或同步提示展开时，项目历史仍可点按和键�
   }
 });
 
+test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文件和打开导出菜单', async ({ page, workspace }) => {
+  const { project } = await workspace.state();
+  for (let index = 0; index < 30; index++) {
+    await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: crypto.randomUUID(),
+      type: 'project.create', expected: null,
+      payload: { workspaceDirectory: { mode: 'default' }, name: '窄窗操作用长名称研究项目 ' + index } });
+  }
+  await page.goto(new URL('/?project=' + encodeURIComponent(project.id), workspace.origin).href);
+  await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+    route.fulfill({ json: { loggedIn: false, modelAvailable: false } }));
+
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await page.setViewportSize({ width: 760, height: 500 });
+  await button('Codex 对话').click();
+  await button('切换到主工作区').click();
+  await button('项目导航').click();
+  const navigation = page.getByRole('complementary', { name: '项目导航' });
+  await expect(navigation.getByRole('button', { name: /窄窗操作用长名称研究项目/ })).toHaveCount(30);
+
+  const search = button('搜索当前项目卡片');
+  const searchDialog = page.getByRole('dialog', { name: '搜索当前项目卡片' });
+  const importButton = button('导入项目包');
+  const importDialog = page.getByRole('dialog', { name: '导入项目包' });
+  const exportButton = button('导出');
+  const exportMenu = page.getByRole('menu', { name: '导出当前项目' });
+  const history = button('撤销');
+  const historyTip = page.getByRole('tooltip', { name: '撤销', exact: true });
+  const topbar = page.getByRole('banner');
+  const actions = page.locator('.workspace-actions');
+  for (const viewport of [
+    { width: 760, height: 500 }, { width: 700, height: 360 }, { width: 640, height: 500 },
+    { width: 390, height: 500 }, { width: 320, height: 500 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await expect(button('切换到聊天')).toBeInViewport({ ratio: 1 });
+    await expect(button('Codex 对话')).toBeInViewport({ ratio: 1 });
+    await search.click({ timeout: 4000 });
+    await expect(searchDialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(searchDialog).toBeHidden();
+
+    await expect(search).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(button('打开卡片引用')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(importButton).toBeFocused();
+    await expect(importButton).toBeInViewport({ ratio: 1 });
+    const chooser = page.waitForEvent('filechooser');
+    await page.keyboard.press('Enter');
+    await chooser;
+    await expect(importDialog).toBeVisible();
+    await importDialog.getByRole('button', { name: '关闭', exact: true }).click();
+
+    await actions.hover();
+    await page.mouse.wheel(1000, 0);
+    await expect(exportButton).toBeInViewport({ ratio: 1 });
+    await exportButton.click({ timeout: 4000 });
+    await expect(exportMenu).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(exportMenu).toBeHidden();
+
+    await history.hover({ timeout: 4000 });
+    await expect(historyTip).toBeInViewport({ ratio: 1 });
+    const [tipBox, topbarBox] = await Promise.all([historyTip.boundingBox(), topbar.boundingBox()]);
+    expect(tipBox!.y).toBeGreaterThanOrEqual(topbarBox!.y + topbarBox!.height - 1);
+    await expect(navigation).toBeVisible();
+  }
+});
+
 test('画笔保存未确认时，选择和移动保持可聚焦并标明不可操作', async ({ page, workspace }) => {
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });

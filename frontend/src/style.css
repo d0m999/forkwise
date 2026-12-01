@@ -274,6 +274,7 @@ button[aria-current="true"] {
 .project-tabs > button[aria-disabled="true"],
 .workspace-actions > button[aria-disabled="true"],
 .project-nav-list > button[aria-disabled="true"] { cursor: wait; opacity: .5; }
+.workspace-projects,
 .workspace-controls,
 .workspace-actions {
   display: flex;
@@ -281,7 +282,9 @@ button[aria-current="true"] {
   flex: none;
   gap: 4px;
 }
-.workspace-controls { margin-left: auto; }
+.workspace-projects { flex: 1 1 auto; min-width: 0; }
+.workspace-projects,
+.workspace-controls { gap: inherit; }
 .workspace-actions > button,
 .workspace-actions .import-package > button,
 .workspace-actions .export-menu > button {
@@ -335,7 +338,7 @@ button[aria-current="true"] {
   background: var(--canvas-grid-surface);
   color: var(--workspace-ink);
 }
-.topbar > button:focus-visible,
+.workspace-projects > button:focus-visible,
 .project-tabs > button:focus-visible,
 .workspace-actions > button:focus-visible,
 .workspace-actions .import-package > button:focus-visible,
@@ -1002,28 +1005,27 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   .workspace-brand span { display: none; }
 }
 @media (max-width: 850px) {
-  .workspace { --workspace-topbar-height: 60px; --workspace-gutter: 12px; }
-  .topbar { gap: 6px; }
+  .workspace { --workspace-topbar-height: 104px; --workspace-gutter: 12px; }
+  .topbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: 0 6px;
+  }
   .workspace-brand::after,
   .workspace-brand strong,
   .project-search-trigger span,
   .project-search-trigger kbd { display: none; }
-  /* Keep the scroll edge aligned to a CSS pixel when the full tab width is available. */
-  .project-tabs {
-    max-width: 48vw;
-    max-width: round(down, 48vw, 1px);
-  }
+  .project-tabs { flex: 1 1 auto; max-width: none; }
   .project-tabs > button { max-width: 160px; padding-inline: 10px; }
-  .workspace-controls,
   .workspace-actions {
     flex: 1 1 auto;
     min-width: 0;
     gap: 0;
-  }
-  .workspace-actions {
     overflow-x: auto;
     scrollbar-width: thin;
   }
+  .chat-layout-actions { flex: none; }
   .workspace-actions > * { flex-shrink: 0; }
   .workspace-actions .export-popover {
     position: fixed;

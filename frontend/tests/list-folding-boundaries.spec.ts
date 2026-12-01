@@ -325,9 +325,10 @@ test('旧列表parent原件只读保护，旁段HTTP保存及同版本MCP和重�
     await page.getByRole('button', { name: '编辑正文', exact: true }).click();
     const displayed = await view.locator('[data-block-id="legacy"] pre').textContent();
     expect(JSON.parse(displayed!)).toEqual(original);
+    if (original === originals.at(-1))
+      await page.screenshot({ path: info.outputPath('legacy-list-originals.png') });
     await page.getByRole('button', { name: '返回画布', exact: true }).click();
   }
-  await page.screenshot({ path: info.outputPath('legacy-list-originals.png') });
 });
 
 for (const activation of ['Enter', 'Space']) {
