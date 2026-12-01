@@ -8,6 +8,7 @@ test("小数渲染宽的原地点击与取消手势不写期望宽、不增加�
   const projectId = (await workspace.state()).project.id;
   await page.evaluate(id => localStorage.setItem("forkwise:writing-board-width:" + id, "544.4"), projectId);
   await page.getByRole("button", { name: "编辑正文", exact: true }).click();
+  await page.getByRole("button", { name: "与画布并排", exact: true }).click();
   await page.getByRole("textbox", { name: "卡片正文", exact: true }).click();
   await page.getByRole("button", { name: "插入块", exact: true }).click();
   const chooser = page.waitForEvent("filechooser");

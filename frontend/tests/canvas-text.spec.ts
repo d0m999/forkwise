@@ -1,4 +1,4 @@
-import { createTestProject } from "./project-fixture";
+import { createTestProject, submitTestProject } from "./project-fixture";
 import { expectTextFontSize } from "./text-font-expectation";
 import { test, expect } from "./writing-board-fixture";
 
@@ -597,10 +597,11 @@ test("对象格式在途时切项目必须等待完整队列，旧项目ACK不�
     await expect.poll(() => submitted).toBe(true);
     await page.getByRole("button", { name: "文字右对齐", exact: true }).click();
     const pendingStatus = await page.getByRole("status").innerText();
-    await createTestProject(page);
+    await submitTestProject(page, "文字格式保存后的研究");
     await expect(page.getByRole("tab")).toHaveCount(1);
     release();
     await expect(page.getByRole("tab")).toHaveCount(2);
+    await expect(page.getByRole("tab", { name: "文字格式保存后的研究", selected: true })).toBeVisible();
     await expect(page.locator(".canvas-text-content")).toHaveCount(0);
     await page.getByRole("tab").first().click();
     const text = page.locator(".canvas-text-content");

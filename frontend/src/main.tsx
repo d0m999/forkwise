@@ -3988,7 +3988,7 @@ function Workspace() {
         </div>
         <NewProject trigger={newProjectTrigger} disabled={busy || historyBlocked} unavailable={projectCreationUnavailable} create={createProject}
           retry={pendingAction.current?.command.type === "project.create" ? pendingAction.current.command : undefined} />
-        <div className="workspace-actions">
+        <div className="workspace-controls">
           <div className="canvas-history-tools" role="group" aria-label="项目历史">
             <CanvasToolButton label="撤销"
               disabled={!layout.mainVisible || !state || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
@@ -4001,41 +4001,43 @@ function Workspace() {
               onClick={() => void travel("redo")}
             />
           </div>
-          {state && <ProjectSearch key={`search:${state.project.id}`} projectId={state.project.id} revision={state.project.revision} tags={state.tags ?? []} cards={state.cards} onOpen={openSearch} disabled={busy || historyBlocked} />}
-          <CardReference onOpen={openCardReference} disabled={!layout.loaded || busy || historyBlocked} />
-          <ImportPackage
-            disabled={busy || historyBlocked}
-            onImported={async (id, notice) => {
-              try {
-                if (await select(id) && notice) setStatus(notice);
-              } finally {
-                if (!workspaceRevoked.current) void api.projects().then(publishProjects).catch(() => { /* 保留当前可见项目 */ });
-              }
-            }}
-          />
-          {state && (
-            <button
-              ref={renameTrigger}
-              aria-label="重命名当前项目"
-              aria-disabled={busy || historyBlocked || undefined}
-              onClick={() => {
-                if (busy || historyBlocked) return;
-                setRenaming(state.project.id);
-                setName(state.project.name);
+          <div className="workspace-actions">
+            {state && <ProjectSearch key={`search:${state.project.id}`} projectId={state.project.id} revision={state.project.revision} tags={state.tags ?? []} cards={state.cards} onOpen={openSearch} disabled={busy || historyBlocked} />}
+            <CardReference onOpen={openCardReference} disabled={!layout.loaded || busy || historyBlocked} />
+            <ImportPackage
+              disabled={busy || historyBlocked}
+              onImported={async (id, notice) => {
+                try {
+                  if (await select(id) && notice) setStatus(notice);
+                } finally {
+                  if (!workspaceRevoked.current) void api.projects().then(publishProjects).catch(() => { /* 保留当前可见项目 */ });
+                }
               }}
-            >
-              重命名
-            </button>
-          )}
-          {state && <ProjectDirectoryControl key={`directory:${state.project.id}`} projectId={state.project.id} disabled={busy || historyBlocked} />}
-          {state && <ExportMenu project={state.project} disabled={exportBlocked} report={setExportStatus} image={async () => {
-            const snapshot = state;
-            const root = document.querySelector<HTMLElement>('.canvas .react-flow');
-            if (!root) throw new Error('画布尚未完成绘制，无法导出');
-            return renderCanvasPng(root, setExportVisual, () => exportCaptureIntact(snapshot.snapshot));
-          }} />}
-        {panelCard && mainView === "canvas" && layout.mainVisible &&
-          <button type="button" onClick={() => setMainView("board")}>返回写字板</button>}
+            />
+            {state && (
+              <button
+                ref={renameTrigger}
+                aria-label="重命名当前项目"
+                aria-disabled={busy || historyBlocked || undefined}
+                onClick={() => {
+                  if (busy || historyBlocked) return;
+                  setRenaming(state.project.id);
+                  setName(state.project.name);
+                }}
+              >
+                重命名
+              </button>
+            )}
+            {state && <ProjectDirectoryControl key={`directory:${state.project.id}`} projectId={state.project.id} disabled={busy || historyBlocked} />}
+            {state && <ExportMenu project={state.project} disabled={exportBlocked} report={setExportStatus} image={async () => {
+              const snapshot = state;
+              const root = document.querySelector<HTMLElement>('.canvas .react-flow');
+              if (!root) throw new Error('画布尚未完成绘制，无法导出');
+              return renderCanvasPng(root, setExportVisual, () => exportCaptureIntact(snapshot.snapshot));
+            }} />}
+            {panelCard && mainView === "canvas" && layout.mainVisible &&
+              <button type="button" onClick={() => setMainView("board")}>返回写字板</button>}
+          </div>
         </div>
         <div className="chat-layout-actions" data-chat-layout-control>
           {layout.loaded && layout.narrow && layout.value.visible && <button type="button" onClick={layout.switchPane}>

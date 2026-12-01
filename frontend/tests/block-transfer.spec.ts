@@ -186,6 +186,7 @@ test('未知原件和已有媒体可明确复制副本，保原文资源引用�
     expect((await workspace.state()).cards[0]!.body.blocks).toEqual(originals);
 
     await page.setViewportSize({ width: 1360, height: 900 });
+    await board.getByRole('button', { name: '与画布并排', exact: true }).click();
     const otherTitle = page.getByRole('button', { name: '另一张正文', exact: true });
     await otherTitle.click();
     await expect(board.getByRole('heading', { name: '另一张正文', exact: true })).toBeInViewport();

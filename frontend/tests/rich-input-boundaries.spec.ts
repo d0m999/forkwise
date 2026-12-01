@@ -103,6 +103,7 @@ test('C14-AC3 列表文字选区粘贴结构化父子保留两端文字、独立
   // Require the new service's fixed snapshot, not a transient DOM change.
   const freshIndex = await (await page.request.get(workspace.origin + `/api/mapping/projects/${saved.project.id}/map?view=index`)).json();
   await expect(page.locator('.workspace')).toHaveAttribute('data-snapshot', freshIndex.snapshot);
+  await page.getByRole('button', { name: '返回画布', exact: true }).click();
   await page.getByRole('button', { name: '父子粘贴', exact: true }).click();
   const snapshot = await page.locator('.workspace').getAttribute('data-snapshot');
   const agent = await workspace.agentBody(saved.project.id, card.id, snapshot!);
@@ -202,6 +203,7 @@ test('C14-AC4 跨列表文字替换保留未选子项的文字身份与有效所
   // Require the new service's fixed snapshot, not a transient DOM change.
   const freshIndex = await (await page.request.get(workspace.origin + `/api/mapping/projects/${saved.project.id}/map?view=index`)).json();
   await expect(page.locator('.workspace')).toHaveAttribute('data-snapshot', freshIndex.snapshot);
+  await page.getByRole('button', { name: '返回画布', exact: true }).click();
   await page.getByRole('button', { name: '跨列表保留', exact: true }).click();
   const snapshot = await page.locator('.workspace').getAttribute('data-snapshot');
   const agent = await workspace.agentBody(saved.project.id, card.id, snapshot!);
@@ -339,6 +341,7 @@ test('C14-AC3 嵌套目标粘贴父子保持目的层级，原后代留原父项
   // Require the new service's fixed snapshot, not a transient DOM change.
   const freshIndex = await (await page.request.get(workspace.origin + `/api/mapping/projects/${saved.project.id}/map?view=index`)).json();
   await expect(page.locator('.workspace')).toHaveAttribute('data-snapshot', freshIndex.snapshot);
+  await page.getByRole('button', { name: '返回画布', exact: true }).click();
   await page.getByRole('button', { name: '嵌套结构粘贴', exact: true }).click();
   const snapshot = await page.locator('.workspace').getAttribute('data-snapshot');
   const agent = await workspace.agentBody(saved.project.id, card.id, snapshot!);

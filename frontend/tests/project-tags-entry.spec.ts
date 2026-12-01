@@ -24,6 +24,7 @@ test('+N明确打开目标卡完整标签，不被旧选区覆盖，并保留组
 
   await b.locator('.title-button').click(); await b.locator('.tag-overflow').click();
   await open('入口乙', names.slice(0, -1));
+  await board.getByRole('button', { name: '与画布并排', exact: true }).click();
   const beforeReadOnly = await workspace.state();
   const contentHistory = async () => {
     const history = await (await page.request.get(`${workspace.origin}/api/mapping/projects/${projectId}/history`)).json();
@@ -43,6 +44,7 @@ test('+N明确打开目标卡完整标签，不被旧选区覆盖，并保留组
   await board.getByRole('button', { name: '关闭正文', exact: true }).click();
   await a.locator('.tag-overflow').click();
   await open('入口甲', names);
+  await board.getByRole('button', { name: '与画布并排', exact: true }).click();
   await a.locator('.tag-overflow').click();
   await open('入口甲', names);
 
@@ -94,6 +96,7 @@ for (const navigation of ['click', 'keyboard', 'empty', 'multi', 'marquee'] as c
     const board = page.getByRole('complementary', { name: '写字板', exact: true });
     await b.locator('.title-button').click(); await b.locator('.tag-overflow').click();
     await expect(board.getByRole('heading')).toHaveText('迟到乙');
+    await board.getByRole('button', { name: '与画布并排', exact: true }).click();
     const before = await workspace.state();
     const history = async () => (await (await page.request.get(`${workspace.origin}/api/mapping/projects/${projectId}/history`)).json()).undo
       .filter((action: { label: string }) => action.label === 'body.edit' || action.label === 'card.tags' || action.label.startsWith('tag.'));

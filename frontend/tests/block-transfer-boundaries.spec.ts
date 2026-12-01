@@ -31,6 +31,7 @@ test('未输入的空正文也能粘贴同项目未知原件，不误判临时�
     .locator('.react-flow__node')
     .filter({ has: page.getByRole('button', { name: '空白目标', exact: true }) });
   await sourceNode.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const guard = await preserveClipboard(page, info, '旧列表原件');
   try {
     await page.getByRole('button', { name: '选择块：旧列表原件', exact: true }).click();
@@ -259,6 +260,7 @@ test('真实剪贴板将未知JSON与资源引用粘到同项目另一正文，�
     .locator('.react-flow__node')
     .filter({ has: page.getByRole('button', { name: '原件卡', exact: true }) });
   await targetNode.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   await page.getByRole('textbox', { name: '卡片正文', exact: true }).fill('目标文字');
   await expect
     .poll(

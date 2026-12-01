@@ -250,6 +250,7 @@ test('章节和子列表折叠按稳定身份跨重开保留，外层展开恢�
   await page.getByRole('button', { name: '关闭正文', exact: true }).click();
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
   await expect(editor.locator('[data-block-id="c"]')).toBeHidden();
+  await page.getByRole('button', { name: '返回画布', exact: true }).click();
   await workspace.restart();
   await workspace.open(page);
   await page.getByRole('button', { name: '折叠正文', exact: true }).click();

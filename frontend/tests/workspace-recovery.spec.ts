@@ -820,6 +820,7 @@ for (const boundary of ["card", "project", "close"] as const) {
       originalCard = initial.cards[0];
     let otherCard: Card | undefined, otherProjectId: string | undefined;
     if (boundary === "card") {
+      await page.getByRole("button", { name: "返回画布", exact: true }).click();
       await historyCard(page, "另一张卡片");
       otherCard = (await draftProject(page)).cards[1];
     } else if (boundary === "project") {
@@ -847,6 +848,8 @@ for (const boundary of ["card", "project", "close"] as const) {
         .getByRole("button", { name: "编辑正文" })
         .press("Enter");
     await openBody(originalCard);
+    if (boundary === "card")
+      await page.getByRole("button", { name: "与画布并排", exact: true }).click();
     const readStarted = gate(),
       release = gate();
     const submitted: unknown[] = [];

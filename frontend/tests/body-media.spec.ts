@@ -96,6 +96,7 @@ test('延迟真实上传后切卡完成原卡，取消替换后晚到保旧图',
     .filter({ has: page.getByRole('button', { name: '原卡', exact: true }) })
     .getByRole('button', { name: '编辑正文', exact: true })
     .click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   let release!: () => void, seen!: () => void;
   const gate = new Promise<void>((r) => (release = r)),
     started = new Promise<void>((r) => (seen = r));

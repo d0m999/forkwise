@@ -51,6 +51,7 @@ test("默认短卡在写字板首次保存两段后提供有限正文预览，�
   }
   await expect(preview).toHaveText(paragraphs.join("\n"));
   await card.getByRole("button", { name: "编辑正文", exact: true }).click();
+  await page.getByRole("button", { name: "与画布并排", exact: true }).click();
 
   const full = Array.from({ length: 40 }, (_, i) => `完整正文第${i + 1}行`).join("\n");
   await editor.fill(full);

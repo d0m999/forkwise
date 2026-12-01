@@ -51,6 +51,7 @@ for (const mode of ['Group', 'member', 'entered', 'bodyboard'] as const) {
     if (mode === 'bodyboard') {
       await page.getByRole('button', { name: '编辑正文', exact: true }).click();
       await expect(page.getByRole('complementary', { name: '写字板', exact: true })).toBeVisible();
+      await page.getByRole('button', { name: '与画布并排', exact: true }).click();
       await f.visuals.card.focus(); await expect(f.visuals.card).toBeFocused();
     } else if (mode !== 'entered') await f.visuals.shape.focus();
     await selected(page, mode === 'entered' ? [] : mode === 'member' ? [f.items.shape.item.id] : mode === 'bodyboard' ? [f.items.card.item.id] : Object.values(f.items).map(value => value.item.id));

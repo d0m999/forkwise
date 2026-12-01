@@ -121,6 +121,7 @@ test("A9-G1 首次节点测量未完成时手调尺寸与同版本Pose一致，�
       await expect(page.getByRole("status")).toHaveText("已保存到本机");
     }
     await page.getByRole("button", { name: "写字板", exact: true }).click();
+    await page.getByRole("button", { name: "与画布并排", exact: true }).click();
     const text = Array.from(
       { length: 60 },
       (_, i) => `第${i + 1}行：完整正文保留，不另存摘要。`,

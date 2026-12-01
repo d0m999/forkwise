@@ -28,6 +28,7 @@ test("A9-01 同栏四图标具名，外观连续即时保存，Esc单路由还�
     expect((await button.innerText()).trim()).toBe("");
   }
   await toolbar.getByRole("button", { name: "写字板", exact: true }).click();
+  await page.getByRole("button", { name: "与画布并排", exact: true }).click();
   await page.getByLabel("卡片正文", { exact: true }).fill("白底完整正文");
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
   await toolbar.getByRole("button", { name: "外观", exact: true }).click();

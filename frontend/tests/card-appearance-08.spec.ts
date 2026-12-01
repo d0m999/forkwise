@@ -39,6 +39,7 @@ test("A9-08 外观失败刷新后保留输入并重试原请求，真实服务�
   expect(requests[1]).toEqual(requests[0]);
   await page.unroute("**/api/mapping/execute");
   await page.getByRole("button", { name: "编辑正文" }).click();
+  await page.getByRole("button", { name: "与画布并排", exact: true }).click();
   await page
     .getByLabel("卡片正文", { exact: true })
     .fill("完整正文\n重开不截断\n独立Body身份");

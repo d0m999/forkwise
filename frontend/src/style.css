@@ -210,7 +210,8 @@ button[aria-current="true"] {
   position: relative;
   z-index: 5;
 }
-.topbar:has(.export-popover, .workspace-actions > .search-record-error) {
+.topbar:has(.export-popover, .workspace-actions > .search-record-error,
+  .canvas-history-tools .canvas-tool-button:is(:hover, :focus-visible)) {
   z-index: 11;
 }
 .workspace-brand {
@@ -273,13 +274,14 @@ button[aria-current="true"] {
 .project-tabs > button[aria-disabled="true"],
 .workspace-actions > button[aria-disabled="true"],
 .project-nav-list > button[aria-disabled="true"] { cursor: wait; opacity: .5; }
+.workspace-controls,
 .workspace-actions {
-  margin-left: auto;
   display: flex;
   align-items: center;
   flex: none;
   gap: 4px;
 }
+.workspace-controls { margin-left: auto; }
 .workspace-actions > button,
 .workspace-actions .import-package > button,
 .workspace-actions .export-menu > button {
@@ -1012,10 +1014,13 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
     max-width: round(down, 48vw, 1px);
   }
   .project-tabs > button { max-width: 160px; padding-inline: 10px; }
+  .workspace-controls,
   .workspace-actions {
     flex: 1 1 auto;
     min-width: 0;
     gap: 0;
+  }
+  .workspace-actions {
     overflow-x: auto;
     scrollbar-width: thin;
   }

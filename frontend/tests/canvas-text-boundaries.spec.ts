@@ -1,4 +1,4 @@
-import { createTestProject } from "./project-fixture";
+import { submitTestProject } from "./project-fixture";
 import { expectTextFontSize } from "./text-font-expectation";
 import { test, expect } from "./writing-board-fixture";
 
@@ -255,10 +255,11 @@ test("几何在途确认先于undo及切项目，原目标移动与自动宽内�
     await page.mouse.move(text.x + 50, text.y + 40, { steps: 5 });
     await page.mouse.up();
     await expect.poll(() => moveSent).toBe(true);
-    await createTestProject(page);
+    await submitTestProject(page, "几何等待后的研究");
     await expect(page.getByRole("tab")).toHaveCount(1);
     releaseMove();
     await expect(page.getByRole("tab")).toHaveCount(2);
+    await expect(page.getByRole("tab", { name: "几何等待后的研究", selected: true })).toBeVisible();
     await expect(page.locator(".canvas-text-content")).toHaveCount(0);
     const value = ((await workspace.state()) as any).texts[0];
     expect(value.item.pose.x).toBeCloseTo(original.item.pose.x + 40, 0);

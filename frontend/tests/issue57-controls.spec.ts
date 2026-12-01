@@ -228,6 +228,7 @@ test('键盘编辑意图等正文回执期间离开标题，不夺回焦点', as
   const title = page.getByRole('button', { name: '等待编辑甲', exact: true });
   const move = page.locator('.thought-card').filter({ has: title }).getByRole('button', { name: '移动卡片：方向键调整位置' });
   await page.getByRole('toolbar', { name: '卡片操作' }).getByRole('button', { name: '写字板' }).click();
+  await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   let release!: () => void;
   const pending = new Promise<void>(done => { release = done; });
   let written = false;
@@ -425,6 +426,7 @@ for (const leave of ['改选乙', 'Tab 离开', '追加分区'] as const) test(`
   await a.click();
   await toolbar.getByRole('button', { name: '写字板', exact: true }).click();
   const board = page.getByRole('complementary', { name: '写字板' });
+  await board.getByRole('button', { name: '与画布并排', exact: true }).click();
   let release!: () => void;
   const pending = new Promise<void>(done => { release = done; });
   let saved = false;

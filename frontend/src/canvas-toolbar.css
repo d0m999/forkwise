@@ -42,10 +42,15 @@
   padding: 2px;
 }
 
-.workspace:is([data-board-full="true"], :not([data-revision]), :has(> .project-nav, > .recovery-error, > .recovery-panel)) .canvas-history-tools {
+.workspace:is(
+  [data-board-full="true"],
+  :not([data-revision]),
+  :has(> .project-nav, > .recovery-error, > .workspace-main > .recovery-panel)
+) .canvas-history-tools {
   --canvas-history-tip-top: 100%;
   --canvas-history-tip-bottom: auto;
   position: static;
+  flex: none;
   padding: 0;
   border-color: transparent;
   box-shadow: none;

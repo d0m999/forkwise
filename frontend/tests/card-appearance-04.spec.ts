@@ -15,6 +15,7 @@ test("A9-04 同一完整Body的预览只显示整行，放大显示更多，全�
     await expect(page.getByRole("status")).toHaveText("已保存到本机");
   }
   await page.getByRole("button", { name: "写字板", exact: true }).click();
+  await page.getByRole("button", { name: "与画布并排", exact: true }).click();
   const text = Array.from(
     { length: 60 },
     (_, i) =>

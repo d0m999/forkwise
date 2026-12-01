@@ -317,6 +317,7 @@ test('旧列表parent原件只读保护，旁段HTTP保存及同版本MCP和重�
     });
     await expect(view).toContainText('旁段正式保存');
     const persisted = await workspace.state();
+    await page.getByRole('button', { name: '返回画布', exact: true }).click();
     await workspace.restart();
     await workspace.open(page);
     expect((await workspace.state()).cards[0]!.body).toEqual(persisted.cards[0]!.body);
@@ -324,6 +325,7 @@ test('旧列表parent原件只读保护，旁段HTTP保存及同版本MCP和重�
     await page.getByRole('button', { name: '编辑正文', exact: true }).click();
     const displayed = await view.locator('[data-block-id="legacy"] pre').textContent();
     expect(JSON.parse(displayed!)).toEqual(original);
+    await page.getByRole('button', { name: '返回画布', exact: true }).click();
   }
   await page.screenshot({ path: info.outputPath('legacy-list-originals.png') });
 });

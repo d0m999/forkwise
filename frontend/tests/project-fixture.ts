@@ -24,9 +24,15 @@ export function releaseProjectFixtureHome(workspace: string) {
 
 export async function createTestProject(page: Page, name = "未命名研究-" + crypto.randomUUID(),
   trigger: Locator = page.getByRole("button", { name: "新建研究", exact: true })) {
+  await submitTestProject(page, name, trigger);
+  const dialog = page.getByRole("dialog", { name: "创建项目" });
+  await expect(page.getByRole("tab", { selected: true }).filter({ hasText: name }).or(dialog.getByRole("alert"))).toBeVisible();
+}
+
+export async function submitTestProject(page: Page, name: string,
+  trigger: Locator = page.getByRole("button", { name: "新建研究", exact: true })) {
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "创建项目" });
   await dialog.getByRole("textbox", { name: "项目名称", exact: true }).fill(name);
   await dialog.getByRole("button", { name: "创建", exact: true }).click();
-  await expect(page.getByRole("tab", { selected: true }).filter({ hasText: name }).or(dialog.getByRole("alert"))).toBeVisible();
 }
