@@ -8,6 +8,7 @@ import { LayerMenu, type LayerMenuProps } from './layer-menu';
 import { useNearbyCanvasControls } from './nearby-canvas-controls';
 import { VIDEO_TITLE_HEIGHT, videoCorners, type useVideoResize } from './video-resize';
 import { api } from './api';
+import { youtubePlayerOrigin, youtubePlayerPath } from '../../backend/src/mapping/video-player-origin';
 import { extractVideoShare, type VideoShare } from './video-share';
 
 const unsupportedLink = '请粘贴 YouTube 或哔哩哔哩的视频直链、B 站短链，或两站的原生分享文案。';
@@ -190,6 +191,24 @@ function InlineVideoPlayer({ site, src, originalUrl, needsSpace, anchor, close }
   site: string; src: string; originalUrl: string; needsSpace: boolean; anchor: CanvasAnchor; close: () => void;
 }) {
   const [enlarged, setEnlarged] = useState(false);
+  const [problem, setProblem] = useState<'restricted' | 'interrupted' | null>(null);
+  const lastPosition = useRef<number | null>(null);
+  const [resumeAt, setResumeAt] = useState<number | null>(null);
+  const player = useRef<HTMLIFrameElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
+  let address = new URL(src);
+  const youtube = site === 'YouTube';
+  const startParam = youtube ? 'start' : 't';
+  const shareStart = Number(address.searchParams.get(startParam));
+  if (resumeAt !== null) address.searchParams.set(startParam, String(resumeAt));
+  const bridgeOrigin = youtubePlayerOrigin(new URL(window.location.href));
+  if (youtube) {
+    const options = new URLSearchParams({ v: address.pathname.slice('/embed/'.length) });
+    const start = address.searchParams.get('start');
+    if (start !== null) options.set('start', start);
+    address = new URL(youtubePlayerPath, bridgeOrigin);
+    address.hash = options.toString();
+  }
   const viewport = useViewport();
   const pane = useStore(state => state.domNode);
   const paneWidth = useStore(state => state.width);
@@ -197,6 +216,25 @@ function InlineVideoPlayer({ site, src, originalUrl, needsSpace, anchor, close }
   const closeButton = useRef<HTMLButtonElement>(null);
   const enlargeButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => { (enlargeButton.current ?? closeButton.current)?.focus({ preventScroll: true }); }, [enlarged]);
+  const prompt = needsSpace && !enlarged;
+  useLayoutEffect(() => {
+    if (!youtube || !player.current || prompt || problem) return;
+    const frame = player.current;
+    lastPosition.current = null;
+    function observe(event: MessageEvent) {
+      if (event.origin !== bridgeOrigin || event.source !== frame.contentWindow) return;
+      const message = event.data;
+      if (message?.type === 'progress' && (message.seconds === null || (Number.isSafeInteger(message.seconds) && message.seconds >= 0)))
+        lastPosition.current = message.seconds;
+      else if (message?.type === 'error' && typeof message.restricted === 'boolean')
+        setProblem(message.restricted ? 'restricted' : 'interrupted');
+    }
+    window.addEventListener('message', observe);
+    return () => window.removeEventListener('message', observe);
+  }, [bridgeOrigin, src, youtube, prompt, problem, pane]);
+  useLayoutEffect(() => {
+    if (problem) retry.current?.focus({ preventScroll: true });
+  }, [problem]);
   if (!pane) return null;
   const x = anchor.x * viewport.zoom + viewport.x, y = anchor.y * viewport.zoom + viewport.y;
   const sourceWidth = anchor.width * viewport.zoom, sourceHeight = anchor.height * viewport.zoom;
@@ -207,14 +245,22 @@ function InlineVideoPlayer({ site, src, originalUrl, needsSpace, anchor, close }
   const left = visible ? Math.max(0, Math.min(centerX, paneWidth - width)) : centerX;
   const top = visible ? Math.max(0, Math.min(centerY, paneHeight - height)) : centerY;
   const fits = paneWidth >= 200 && paneHeight >= 200 + VIDEO_TITLE_HEIGHT;
-  const prompt = needsSpace && !enlarged;
   return createPortal(<section className="canvas-video-viewer nodrag nopan nowheel" aria-label={'原地观看 ' + site}
     style={{ left, top, width, height }}
     onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-    <header><span>{site}</span><OriginalPageAction url={originalUrl} closeViewer={close} /><button type="button" ref={closeButton} onClick={close}>关闭观看</button></header>
+    <header><span>{site}</span>{!prompt && !problem && <button type="button" onClick={() => setProblem('interrupted')}>播放遇到问题？</button>}<OriginalPageAction url={originalUrl} closeViewer={close} /><button type="button" ref={closeButton} onClick={close}>关闭观看</button></header>
     {prompt ? <div className="canvas-video-enlarge"><span>{fits ? '当前画面太小' : '请放宽画布后观看'}</span>
       {fits && <button type="button" ref={enlargeButton} onClick={() => setEnlarged(true)}>放大观看</button>}</div>
-      : <iframe title={site + ' 视频播放器'} src={src} referrerPolicy="strict-origin"
+      : problem ? <div className="canvas-video-recovery">
+        <p role="status">{problem === 'restricted' ? '站点禁止在工作台嵌入此视频，可打开原页观看。' : '播放遇到问题。'}
+          {lastPosition.current !== null ? '重试将从中断位置 ' + lastPosition.current + ' 秒继续。'
+            : shareStart > 0 ? '重试将从分享起点 ' + shareStart + ' 秒开始。' : '重试将从开头开始。'}</p>
+        <button type="button" ref={retry} onClick={() => {
+          setResumeAt(lastPosition.current);
+          setProblem(null);
+          closeButton.current?.focus({ preventScroll: true });
+        }}>重试播放</button>
+      </div> : <iframe ref={player} title={site + ' 视频播放器'} src={address.href} referrerPolicy="strict-origin"
           sandbox="allow-scripts allow-same-origin allow-presentation" allow="encrypted-media" />}
   </section>, pane);
 }

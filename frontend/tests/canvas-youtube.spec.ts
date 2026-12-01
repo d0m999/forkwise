@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { test, expect } from './writing-board-fixture';
-import { openOriginalPage } from './video-player-fixture';
+import { openOriginalPage, playerHost, providerFrame, youtubeWidgetUrl } from './video-player-fixture';
 
 async function addVideo(page: Page, url: string) {
   await page.getByRole('button', { name: '添加视频链接', exact: true }).click();
@@ -23,7 +23,7 @@ test.describe('YouTube 官方站点实测', () => {
       const url = new URL(request.url());
       if (!request.isNavigationRequest() || url.hostname !== 'www.youtube-nocookie.com') return;
       const headers = await request.allHeaders();
-      requests.push({ endpoint: url.pathname + url.search, originOnly: headers.referer === workspace.origin + '/',
+      requests.push({ endpoint: url.pathname + url.search, originOnly: headers.referer === playerHost(workspace.origin) + '/',
         authorization: !!headers.authorization, cookie: !!headers.cookie });
     });
     const originalUrl = 'https://youtu.be/' + id + '?t=37s&feature=shared';
@@ -34,7 +34,7 @@ test.describe('YouTube 官方站点实测', () => {
     const beforeHistory = await history();
     await cover.locator('.canvas-video-picture').dblclick();
     await page.getByRole('button', { name: '放大观看' }).click();
-    const frame = page.frameLocator('iframe[title="YouTube 视频播放器"]');
+    const frame = providerFrame(page, 'YouTube');
     const root = frame.locator('#movie_player');
     const video = frame.locator('video').first();
     async function sample() {
@@ -57,7 +57,7 @@ test.describe('YouTube 官方站点实测', () => {
       expect(first).toMatchObject({ id, paused: false, advertising: false });
       expect(first.t).toBeGreaterThanOrEqual(34);
       expect(first.t).toBeLessThan(41);
-      await expect.poll(async () => (await sample()).t).toBeGreaterThan(first.t + 3);
+      await expect.poll(async () => (await sample()).t).toBeGreaterThan(first.t + 7);
       const last = await sample();
       expect(last).toMatchObject({ id, paused: false, advertising: false });
       expect(last.width).toBeGreaterThan(0);
@@ -67,18 +67,44 @@ test.describe('YouTube 官方站点实测', () => {
       await page.locator('.canvas-video-viewer').screenshot({ path: info.outputPath('playing.png') });
       await root.press('k', { timeout: 5000 });
       await expect.poll(async () => (await sample()).paused).toBe(true);
+      await page.getByRole('button', { name: '播放遇到问题？' }).press('Enter');
+      const checkpoint = await page.locator('.canvas-video-recovery').innerText();
+      const seconds = Number(checkpoint.match(/中断位置 (\d+) 秒/)?.[1]);
+      expect(seconds).toBeGreaterThanOrEqual(Math.floor(first.t));
+      expect(seconds).toBeLessThanOrEqual(Math.ceil(last.t) + 2);
+      media.push({ checkpoint: seconds });
+      await page.getByRole('button', { name: '重试播放' }).press('Enter');
+      await frame.getByRole('button', { name: /播放视频|Play video/i }).click();
+      await expect.poll(async () => (await sample()).state).toBe(1);
+      const resumed = await sample();
+      expect(resumed.id).toBe(id);
+      expect(Math.abs(resumed.t - seconds)).toBeLessThan(3);
+      media.push({ resumed: resumed.t });
       await page.getByRole('button', { name: '关闭观看' }).click();
       await expect(cover).toBeFocused();
+      let sdkUnavailable = 0;
+      await page.route('https://www.youtube.com/iframe_api', route => { sdkUnavailable++; return route.abort('failed'); });
       await cover.press('Enter');
       await page.getByRole('button', { name: '放大观看' }).click();
       await expect(frame.getByRole('button', { name: /播放视频|Play video/i })).toBeVisible();
       audit.reopenedAtPlayButton = true;
+      await expect.poll(() => sdkUnavailable).toBe(1);
+      await frame.getByRole('button', { name: /播放视频|Play video/i }).click();
+      await expect.poll(async () => (await sample()).state).toBe(1);
+      await expect.poll(async () => (await sample()).t).toBeGreaterThan(39);
+      await page.getByRole('button', { name: '播放遇到问题？' }).press('Enter');
+      await expect(page.locator('.canvas-video-recovery')).toContainText('重试将从分享起点 37 秒开始');
+      await page.getByRole('button', { name: '重试播放' }).press('Enter');
       await frame.getByRole('button', { name: /播放视频|Play video/i }).click();
       await expect.poll(async () => (await sample()).state).toBe(1);
       await openOriginalPage(page, page.getByRole('button', { name: '打开原页' }), originalUrl, info, { expectedTitle: first.title });
+      expect(sdkUnavailable).toBe(2);
+      media.push({ sdkUnavailable, fallback: 37 });
       expect(await history()).toEqual(beforeHistory);
       audit.sameHistory = true;
-      expect(requests).toEqual(Array(2).fill({ endpoint: '/embed/' + id + '?start=37', originOnly: true, authorization: false, cookie: false }));
+      expect(requests).toEqual([37, seconds, 37, 37].map(start => ({
+        endpoint: youtubeWidgetUrl('/embed/' + id + '?start=' + start, workspace.origin), originOnly: true, authorization: false, cookie: false,
+      })));
     } finally {
       if (!page.isClosed() && await page.locator('.canvas-video-viewer iframe').count().catch(() => 0)) {
         audit.screenText = (await frame.locator('body').innerText({ timeout: 3000 }).catch(() => '')).slice(0, 600);
@@ -118,7 +144,7 @@ test.describe('可控嵌入对照', () => {
     const box = (await close.boundingBox())!;
     expect(box.y).toBeGreaterThanOrEqual(pane.y);
     expect(box.x + box.width).toBeLessThanOrEqual(pane.x + pane.width + 1);
-    const player = page.frameLocator('iframe[title="YouTube 视频播放器"]').getByRole('button', { name: '播放器控件' });
+    const player = providerFrame(page, 'YouTube').getByRole('button', { name: '播放器控件' });
     await player.click();
     await close.click();
     await expect(cover).toBeFocused();
@@ -193,7 +219,7 @@ test.describe('可控嵌入对照', () => {
       const enlarge = page.getByRole('button', { name: '放大观看' });
       await expect(enlarge).toBeFocused();
       await enlarge.click();
-      const inner = frame.contentFrame().getByRole('button', { name: '播放器控件' });
+      const inner = providerFrame(page, 'YouTube').getByRole('button', { name: '播放器控件' });
       await expect(inner).toBeVisible();
       const box = (await frame.boundingBox())!;
       expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(200);
@@ -207,7 +233,7 @@ test.describe('可控嵌入对照', () => {
       await expect(frame).toHaveCount(0);
       await expect(cover).toBeFocused();
     }
-    expect(embeds).toEqual(Array(3).fill('https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=37'));
+    expect(embeds).toEqual(Array(3).fill(youtubeWidgetUrl('https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=37', workspace.origin)));
     expect(await workspace.state()).toEqual(before);
     expect(await history()).toEqual(initialHistory);
     await page.reload();

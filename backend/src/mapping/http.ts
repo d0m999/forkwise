@@ -1,3 +1,4 @@
+import { youtubePlayerOrigin, youtubePlayerPath } from './video-player-origin.js';
 import { handoffRequest, handoffAccess } from '../agent-chat/handoff.js';
 import { candidateParagraph, candidateRequest } from './chat-candidate.js';
 import { imageLayout as imageLayoutSchema } from '../agent-chat/image-context.js';
@@ -47,11 +48,24 @@ export function createWorkspaceApp(
     'INVALID_ORIGIN',
     '仅支持本机回环入口',
   );
+  const playerOrigin = youtubePlayerOrigin(url);
+  const playerHost = new URL(playerOrigin).host;
   const cookieName = `forkwise_workspace_${url.port}`;
   const app = new Hono<{ Variables: { principal: Principal; chatProject?: string } }>();
   app.use('*', async (c, next) => {
+    const host = c.req.header('host') ?? new URL(c.req.url).host;
+    if (host === playerHost) {
+      if (c.req.method !== 'GET' && c.req.method !== 'HEAD') return c.body(null, 405);
+      if (c.req.path !== youtubePlayerPath && c.req.path !== '/player/youtube.js') return c.notFound();
+      c.header('Cache-Control', 'no-store');
+      c.header('X-Content-Type-Options', 'nosniff');
+      c.header('Referrer-Policy', 'strict-origin');
+      c.header('Content-Security-Policy', "default-src 'none'; script-src 'self' https://www.youtube.com/iframe_api https://www.youtube.com/s/player/; style-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com/embed/; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors " + origin);
+      const file = staticFile(c.req.path);
+      return c.newResponse(file.body, file);
+    }
     requireThat(
-      (c.req.header('host') ?? new URL(c.req.url).host) === url.host,
+      host === url.host,
       'INVALID_HOST',
       '本机入口地址不匹配',
       403,
@@ -77,7 +91,7 @@ export function createWorkspaceApp(
     c.header('Referrer-Policy', 'no-referrer');
     c.header(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self' https://www.youtube-nocookie.com/embed/ https://player.bilibili.com/player.html; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self' " + playerOrigin + youtubePlayerPath + " https://player.bilibili.com/player.html; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     );
     await next();
   });

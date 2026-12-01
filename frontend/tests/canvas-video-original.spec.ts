@@ -1,5 +1,5 @@
 import { makeTextPaste } from './video-paste-fixture';
-import { openOriginalPage } from './video-player-fixture';
+import { openOriginalPage, providerFrame, youtubeWidgetUrl } from './video-player-fixture';
 import { expect, test } from './writing-board-fixture';
 
 test.use({ metadataTransport: true });
@@ -11,8 +11,9 @@ const sites = [
     embed: 'https://player.bilibili.com/player.html?bvid=BV1qW4y1a7fU&p=2&t=30&autoplay=0' },
 ];
 
-for (const { site, url, embed } of sites) {
+for (const { site, url, embed: baseEmbed } of sites) {
   for (const blocked of [true, false]) test(site + (blocked ? '禁止嵌入' : '访问受限') + '时可以主动打开原页', async ({ page, workspace }, info) => {
+    const embed = site === 'YouTube' ? youtubeWidgetUrl(baseEmbed, workspace.origin) : baseEmbed;
     const paste = await makeTextPaste(page, info.project.use.headless === false);
     await page.route(embed, route => route.fulfill(blocked
       ? { status: 200, headers: { 'X-Frame-Options': 'DENY' }, body: '禁止嵌入' }
@@ -28,7 +29,7 @@ for (const { site, url, embed } of sites) {
     if (blocked) expect(delivered.headers()['x-frame-options']).toBe('DENY');
     else {
       expect(delivered.status()).toBe(403);
-      await expect(page.frameLocator('.canvas-video-viewer iframe').getByText('此视频限制访问')).toBeVisible();
+      await expect(providerFrame(page, site).getByText('此视频限制访问')).toBeVisible();
     }
     const link = page.getByRole('region', { name: '原地观看 ' + site }).getByRole('button', { name: '打开原页' });
     await openOriginalPage(page, link, url, info, { keyboard: blocked });
@@ -38,7 +39,8 @@ for (const { site, url, embed } of sites) {
 }
 
 test('浏览器阻止新标签时保留当前观看，允许后可以再次打开', async ({ page, workspace }, info) => {
-  const { site, url, embed } = sites[0]!;
+  const { site, url, embed: baseEmbed } = sites[0]!;
+  const embed = youtubeWidgetUrl(baseEmbed, workspace.origin);
   await page.route(embed, route => route.fulfill({ contentType: 'text/plain', body: '播放器' }));
   await page.context().route(url, route => route.fulfill({ contentType: 'text/plain', body: '原页' }));
   const paste = await makeTextPaste(page, info.project.use.headless === false);
@@ -54,7 +56,7 @@ test('浏览器阻止新标签时保留当前观看，允许后可以再次打�
   });
   await original.click();
   await expect(viewer.getByRole('status')).toContainText('请允许打开新标签页');
-  await expect(viewer.locator('iframe')).toHaveAttribute('src', embed);
+  await expect(viewer.locator('iframe').contentFrame().locator('#video')).toHaveAttribute('src', embed);
   await openOriginalPage(page, original, url, info);
 });
 

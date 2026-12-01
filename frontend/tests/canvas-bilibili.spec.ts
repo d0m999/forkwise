@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import type { ProjectState } from '../../backend/src/mapping/contracts';
 import { makeTextPaste } from './video-paste-fixture';
-import { openOriginalPage, stubVideoPlayer } from './video-player-fixture';
+import { openOriginalPage, stubVideoPlayer, youtubeWidgetUrl } from './video-player-fixture';
 import { test, expect } from './writing-board-fixture';
 
 test.describe('哔哩哔哩官方站点实测', () => {
@@ -79,14 +79,14 @@ test.describe('两站共用一个播放器', () => {
     await paste('https://www.bilibili.com/video/av7492939551695375668/?p=3&t=15');
     const yt = page.getByRole('button', { name: 'YouTube视频链接' });
     const bili = page.getByRole('button', { name: '哔哩哔哩视频链接' });
-    const ytTarget = 'https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=37';
+    const ytTarget = youtubeWidgetUrl('https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=37', workspace.origin);
     const biliTarget = 'https://player.bilibili.com/player.html?aid=7492939551695375668&p=3&t=15&autoplay=0';
     for (const target of [ytTarget, biliTarget]) await stubVideoPlayer(page, target);
     await expect(yt).toBeEnabled();
     await yt.press('Enter');
     await page.getByRole('button', { name: '放大观看' }).click();
     const frame = page.locator('.canvas-video-viewer iframe');
-    await expect(frame).toHaveAttribute('src', ytTarget);
+    await expect(frame.contentFrame().locator('#video')).toHaveAttribute('src', ytTarget);
     await bili.press('Enter');
     await page.getByRole('button', { name: '放大观看' }).click();
     await expect(frame).toHaveCount(1);

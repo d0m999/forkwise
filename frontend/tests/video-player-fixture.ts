@@ -1,6 +1,19 @@
 import { writeFileSync } from 'node:fs';
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test';
 
+export function youtubeWidgetUrl(embed: string, origin: string) {
+  return embed + '&enablejsapi=1&origin=' + encodeURIComponent(playerHost(origin));
+}
+
+export function playerHost(origin: string) {
+  return 'http://forkwise-player.localhost:' + new URL(origin).port;
+}
+
+export function providerFrame(page: Page, site: string) {
+  const frame = page.frameLocator('iframe[title="' + site + ' 视频播放器"]');
+  return site === 'YouTube' ? frame.frameLocator('#video') : frame;
+}
+
 export async function stubVideoPlayer(page: Page, url: string) {
   await page.route(url, route => route.fulfill({
     contentType: 'text/html; charset=utf-8', body: '<button>播放器控件</button>',

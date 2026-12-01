@@ -17,9 +17,21 @@ it('HTTP 回环会话可以创建和重读项目，跨站、无会话及伪造 H
     expect(home.status).toBe(200);
     expect(home.headers.get('Referrer-Policy')).toBe('no-referrer');
     expect(home.headers.get('Content-Security-Policy')?.split('; ')).toEqual(expect.arrayContaining([
-      "script-src 'self'", "connect-src 'self'", "frame-src 'self' https://www.youtube-nocookie.com/embed/ https://player.bilibili.com/player.html",
+      "script-src 'self'", "connect-src 'self'", "frame-src 'self' http://forkwise-player.localhost:8790/player/youtube.html https://player.bilibili.com/player.html",
     ]));
     expect(home.headers.get('set-cookie')).toBeNull();
+    const playerOrigin = 'http://forkwise-player.localhost:8790';
+    for (const path of ['/player/youtube.html', '/player/youtube.js']) {
+      const player = await app.request(playerOrigin + path);
+      expect(player.status).toBe(200);
+      expect(player.headers.get('Content-Security-Policy')).toContain("connect-src 'none'");
+      expect(player.headers.get('Content-Security-Policy')).toContain('frame-ancestors ' + origin);
+      expect(player.headers.get('set-cookie')).toBeNull();
+      expect((await app.request(origin + path)).status).toBe(404);
+      expect((await app.request(playerOrigin + path, { method: 'POST' })).status).toBe(405);
+    }
+    for (const path of ['/', '/api/mapping/projects', '/api/session', '/assets/index.js'])
+      expect((await app.request(playerOrigin + path)).status).toBe(404);
     const bootstrap = (token: string) =>
       app.request(origin + '/api/session', {
         method: 'POST',
