@@ -345,6 +345,15 @@
   border: 0;
 }
 
+/* The browser can tab out of a cross-origin player without a parent keydown. */
+.canvas-video-focus-guard {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .canvas-video-viewer[data-dragging] iframe { pointer-events: none; }
 
 .canvas-video-mini-title {

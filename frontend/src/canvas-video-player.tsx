@@ -158,6 +158,8 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
     role={display.full ? 'dialog' : 'region'} tabIndex={display.full ? -1 : undefined} aria-modal={display.full || undefined} aria-label={name + ' ' + site}
     style={{ ...(display.full ? {} : { left, top, width, height }), gridTemplateRows: header + 'px minmax(0, 1fr)' + (mode === 'mini' ? ' ' + VIDEO_TITLE_HEIGHT + 'px' : '') }}
     onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+    {display.full && <span className="canvas-video-focus-guard" tabIndex={0} aria-hidden="true"
+      onFocus={() => (retry.current ?? closeButton.current)?.focus({ preventScroll: true })} />}
     <header>
       <div>
         {!display.full && <button type="button" ref={miniButton} aria-label={mode === 'mini' ? '回到画布' : '小窗观看'}
@@ -206,5 +208,7 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
         event.preventDefault(); event.stopPropagation();
         setPosition({ x: left + move[0], y: top + move[1] });
       }}>{site} · {title}</button>}
+    {display.full && <span className="canvas-video-focus-guard" tabIndex={0} aria-hidden="true"
+      onFocus={() => fullButton.current?.focus({ preventScroll: true })} />}
   </section>, pane);
 }

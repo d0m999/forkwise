@@ -2995,7 +2995,7 @@ function Workspace() {
     }, previewPoseAcks);
   useEffect(() => {
     const remove = (event: KeyboardEvent) => {
-      if (event.key !== 'Delete' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || composition.current ||
+      if (videoViewing?.display.full || event.key !== 'Delete' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || composition.current ||
         busy || historyBlocked || pendingAction.current || shapeText.session || connectorLabel.session ||
         texts.nodes.some(node => node.data.editing) || imageGeometry.cropping ||
         !(event.target instanceof Element) || !event.target.closest('.canvas') ||
@@ -4231,7 +4231,7 @@ function Workspace() {
         data-no-projects={showNoProjects || undefined}
         data-attachment-pick={attachmentPick ? true : undefined}
         data-drawing-tool={texts.placing ? "text" : shapePreset ? "shape" : strokeDraw.mode || undefined}
-        tabIndex={0}
+        tabIndex={videoViewing?.display.full ? -1 : 0}
         onDragOver={event => {
           if (!event.dataTransfer.types.includes('Files')) return;
           event.preventDefault();

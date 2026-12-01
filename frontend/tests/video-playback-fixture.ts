@@ -60,7 +60,10 @@ export async function controlledPlayer(page: Page) {
       media.onloadedmetadata = () => { media.currentTime = Number(query.get('start') || query.get('t') || 0); };
       media.ontimeupdate = () => notify({time:media.currentTime, state:media.ended?0:media.paused?2:1});
       media.onended = () => play.textContent = '重播';
-      play.onpointermove = event => { if (event.isTrusted) play.dataset.pointerReady = 'true'; };
+      document.addEventListener('pointermove', event => {
+        if (event.isTrusted && event.target instanceof HTMLButtonElement)
+          event.target.dataset.lastPointerMove = String(event.timeStamp);
+      });
       play.onclick = () => { play.textContent = '正在播放'; media.play().catch(error => { play.textContent = error.name; }); };
       pause.onclick = () => media.pause();
       temporary.onclick = () => { notify({error:5}); };
@@ -71,17 +74,19 @@ export async function controlledPlayer(page: Page) {
   return (site: string) => providerFrame(page, site);
 }
 
-export async function playSample(frame: FrameLocator) {
-  const play = frame.getByRole('button', { name: '播放样本' });
-  // Chrome can initially route pointer events to the outer iframe even after
-  // the media is seekable. Observe a hover inside the provider before one click.
+export async function clickSampleButton(frame: FrameLocator, name: string) {
+  const control = frame.getByRole('button', { name, exact: true });
+  const previous = await control.getAttribute('data-last-pointer-move');
+  // The provider document can be ready before Chrome routes pointer input to
+  // its surface. Observe a fresh trusted move on this control before one click.
   let x = 8;
   await expect.poll(async () => {
     x = x === 8 ? 12 : 8;
-    await play.hover({ position: { x, y: 8 } });
-    return play.getAttribute('data-pointer-ready');
-  }).toBe('true');
-  await play.click({ position: { x, y: 8 } });
+    await control.hover({ position: { x, y: 8 } });
+    const current = await control.getAttribute('data-last-pointer-move');
+    return current !== null && current !== previous;
+  }).toBe(true);
+  await control.click({ position: { x, y: 8 } });
 }
 
 export async function mediaState(page: Page) {
