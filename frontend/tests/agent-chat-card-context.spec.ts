@@ -365,3 +365,71 @@ test('卡片两侧可保留换行，组合输入和撤销重做都沿用原光�
     questionParts: ['AB\n', { kind: 'card', projectId: project.id, cardId: cards[0]!.id }, '\n中文CD'],
   });
 });
+
+for (const [blankLines, moves, expected] of [
+  [1, 1, 'x\nAB'],
+  [2, 2, 'x\n\nAB'],
+  [2, 1, '\nx\nAB'],
+] as const) {
+  test(`失焦后回到前导空行的原位置（${blankLines} 行，向上 ${moves} 次）`, async ({ page, workspace }) => {
+    await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+      route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: ['gpt-6-luna'] } }));
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+    await panel.getByRole('button', { name: '新建对话' }).click();
+    const draft = panel.getByRole('textbox', { name: '消息' });
+    await draft.focus();
+    await page.keyboard.insertText('\n'.repeat(blankLines) + 'AB');
+    for (let i = 0; i < moves; i++) await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('Tab');
+    await expect(draft).not.toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(draft).toBeFocused();
+    await page.keyboard.insertText('x');
+    const sent = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/turns') && request.method() === 'POST');
+    await panel.getByRole('button', { name: '发送', exact: true }).click();
+    expect((await sent).postDataJSON()).toMatchObject({ text: expected });
+  });
+}
+
+for (const { name, key, tail, cardRemains, text } of [
+  { name: 'Backspace 从卡后删行首引用时保留换行', key: 'Backspace', tail: 'B', cardRemains: false, text: 'A\nxB' },
+  { name: 'Delete 从卡前删引用时保留相邻文字和换行', key: 'Delete', tail: 'BC', cardRemains: false, text: 'A\nBxC' },
+  { name: 'Delete 在上一行末尾只删换行，保留未选中的引用', key: 'Delete', tail: 'B', cardRemains: true },
+]) {
+  test(`${name}，一步撤销可恢复`, async ({ page, workspace }) => {
+    await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+      route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: ['gpt-6-luna'] } }));
+    await place(page, '行首的合成卡', 170, 165);
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+    await panel.getByRole('button', { name: '新建对话' }).click();
+    const draft = panel.getByRole('textbox', { name: '消息' });
+    await draft.focus();
+    await page.keyboard.insertText('A\n' + tail);
+    await page.keyboard.press('ArrowLeft');
+    await page.getByRole('button', { name: '行首的合成卡', exact: true }).click();
+    await page.getByRole('button', { name: '加入本次提问', exact: true }).click();
+    await page.getByRole('button', { name: '去输入区' }).click();
+    await expect(draft).toBeFocused();
+    await expect(draft).toContainText('行首的合成卡');
+    if (key === 'Delete') await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press(key);
+    if (!cardRemains) await expect(draft).not.toContainText('行首的合成卡');
+    else await expect(draft).toContainText('行首的合成卡', { timeout: 3000 });
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(draft).toContainText('行首的合成卡');
+    if (cardRemains) expect(await draft.innerText()).toContain('A\n');
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await page.keyboard.insertText('x');
+    const sent = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/turns') && request.method() === 'POST');
+    await panel.getByRole('button', { name: '发送', exact: true }).click();
+    const body = (await sent).postDataJSON();
+    if (cardRemains) {
+      const { project, cards } = await workspace.state();
+      expect(body).toMatchObject({
+        questionParts: ['Ax', { kind: 'card', projectId: project.id, cardId: cards[0]!.id }, 'B'],
+      });
+    } else expect(body).toMatchObject({ text });
+  });
+}

@@ -41,14 +41,14 @@ export function insertDraft(draft: ChatDraft, part: DraftPart, preserveSelection
 }
 
 type EditorPoint = [node: Node, offset: number];
-type EditorUnit = { part: DraftPart; before: EditorPoint; after: EditorPoint };
+type EditorUnit = { part: DraftPart; before: EditorPoint; after: EditorPoint; text?: Text; blockGap?: EditorPoint };
 
 function editorUnits(root: Node, cards: readonly CardChip[]) {
   const units: EditorUnit[] = [];
   function visit(parent: Node) {
     for (const [index, node] of Array.from(parent.childNodes).entries()) {
       if (node instanceof Text) {
-        if (node.length) units.push({ part: node.data, before: [node, 0], after: [node, node.length] });
+        if (node.length) units.push({ part: node.data, before: [node, 0], after: [node, node.length], text: node });
       } else if (node instanceof HTMLElement) {
         const before: EditorPoint = [parent, index];
         const after: EditorPoint = [parent, index + 1];
@@ -60,8 +60,16 @@ function editorUnits(root: Node, cards: readonly CardChip[]) {
         } else {
           // Native multiline text (including IME) can produce block children.
           const previous = node.previousSibling;
-          if (node.matches("div,p") && previous && !(previous instanceof HTMLBRElement))
-            units.push({ part: "\n", before, after: [node, 0] });
+          if (node.matches("div,p") && previous && !(previous instanceof HTMLBRElement)) {
+            if (previous instanceof HTMLElement && previous.matches("div,p")) {
+              const end = previous.childNodes.length - (previous.lastChild instanceof HTMLBRElement ? 1 : 0);
+              // A point between block siblings types on the next line in Chromium.
+              units.push({ part: "\n", before: [previous, end], after: [node, 0], blockGap: before });
+            } else {
+              const lineEnd: EditorPoint = previous instanceof Text ? [previous, previous.length] : before;
+              units.push({ part: "\n", before: lineEnd, after: [node, 0] });
+            }
+          }
           visit(node);
         }
       }
@@ -80,9 +88,10 @@ function selectionIn(root: HTMLElement, units: EditorUnit[]): DraftSelection | u
     range.setStart(node, index);
     range.collapse(true);
     let position = 0;
-    for (const { part, before, after } of units) {
-      if (node instanceof Text && node === before[0]) return position + index;
-      if (range.comparePoint(...after) > 0) break;
+    for (const { part, after, text, blockGap } of units) {
+      if (node === text) return position + index;
+      const atBlockGap = node === blockGap?.[0] && index === blockGap[1];
+      if (!atBlockGap && range.comparePoint(...after) > 0) break;
       position += length(part);
     }
     return position;
@@ -92,10 +101,10 @@ function selectionIn(root: HTMLElement, units: EditorUnit[]): DraftSelection | u
 
 function restoreSelection(root: HTMLElement, units: EditorUnit[], selection: DraftSelection) {
   function point(position: number): EditorPoint {
-    for (const { part, before, after } of units) {
+    for (const { part, before, after, text } of units) {
       if (position === 0) return before;
       const size = length(part);
-      if (position <= size) return before[0] instanceof Text ? [before[0], position] : after;
+      if (position <= size) return text ? [text, position] : after;
       position -= size;
     }
     return [root, root.childNodes.length];
@@ -164,7 +173,30 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
         event.preventDefault();
         changeText("\n");
       } else if (!beforeComposition.current) {
-        beforeInput.current = selectionIn(root!, editorUnits(root!, cards.current));
+        const selection = selectionIn(root!, editorUnits(root!, cards.current));
+        const backward = event.inputType === "deleteContentBackward";
+        if (selection && event.cancelable && (backward || event.inputType === "deleteContentForward")) {
+          const draft = latest.current.getDraft();
+          let start = Math.min(selection.anchor, selection.focus);
+          let end = Math.max(selection.anchor, selection.focus);
+          if (start === end) {
+            if (backward) start = Math.max(0, start - 1);
+            else end++;
+          }
+          const deleting = slice(draft.parts, start, end);
+          const lineBreakBeforeCard = !backward && selection.anchor === selection.focus && deleting[0] === "\n" &&
+            typeof slice(draft.parts, end, end + 1)[0] === "object";
+          // Chromium can combine a line break and adjacent card when deleting either.
+          if (lineBreakBeforeCard || deleting.some(part => typeof part !== "string")) {
+            event.preventDefault();
+            latest.current.change(editDraft({ ...draft, selection }, {
+              parts: [...slice(draft.parts, 0, start), ...slice(draft.parts, end, Infinity)],
+              selection: { anchor: start, focus: start },
+            }));
+            return;
+          }
+        }
+        beforeInput.current = selection;
       }
     }
     document.addEventListener("selectionchange", rememberSelection);
