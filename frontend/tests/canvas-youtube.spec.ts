@@ -117,6 +117,30 @@ test.describe('可控嵌入对照', () => {
     await player.click();
     await close.click();
     await expect(cover).toBeFocused();
+
+    await cover.press('Enter');
+    await page.getByRole('button', { name: '放大观看' }).click();
+    const panX = pane.x + 45, panY = pane.y + pane.height / 2;
+    async function pan(dx: number, dy: number) {
+      await page.mouse.move(panX, panY);
+      await page.mouse.down({ button: 'middle' });
+      await page.mouse.move(panX + dx, panY + dy, { steps: 5 });
+      await page.mouse.up({ button: 'middle' });
+    }
+    // The enlarged player still intersects the viewport as its smaller source exits.
+    const vertical = paneWidth === 1360;
+    if (vertical) await pan(0, pane.y + 1 - placed.y - placed.height);
+    else await pan(pane.x + pane.width - 1 - placed.x, 0);
+    const near = (await close.boundingBox())!;
+    await pan(vertical ? 0 : 2, vertical ? -2 : 0);
+    const outside = (await cover.boundingBox())!;
+    if (vertical) expect(outside.y + outside.height).toBeLessThan(pane.y);
+    else expect(outside.x).toBeGreaterThan(pane.x + pane.width);
+    const after = (await close.boundingBox())!;
+    expect(Math.abs(after.y - near.y) + Math.abs(after.x - near.x)).toBeLessThan(4);
+    await player.click();
+    await close.click();
+    await expect(page.locator('.canvas-video-viewer')).toHaveCount(0);
     expect((await workspace.state()).videos![0]!.item.pose).toEqual(before);
   });
 

@@ -175,7 +175,7 @@ function InlineYouTube({ src, needsSpace, anchor, close }: {
   const width = Math.min(paneWidth, Math.max(enlarged ? 356 : 180, sourceWidth));
   const height = Math.min(paneHeight, Math.max(enlarged ? 200 + VIDEO_TITLE_HEIGHT : 105, sourceHeight));
   const centerX = x + (sourceWidth - width) / 2, centerY = y + (sourceHeight - height) / 2;
-  const visible = x < paneWidth && y < paneHeight && x + sourceWidth > 0 && y + sourceHeight > 0;
+  const visible = centerX < paneWidth && centerY < paneHeight && centerX + width > 0 && centerY + height > 0;
   const left = visible ? Math.max(0, Math.min(centerX, paneWidth - width)) : centerX;
   const top = visible ? Math.max(0, Math.min(centerY, paneHeight - height)) : centerY;
   const fits = paneWidth >= 200 && paneHeight >= 200 + VIDEO_TITLE_HEIGHT;
