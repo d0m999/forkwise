@@ -83,8 +83,18 @@ test.describe('可控 B 站逐跳响应', () => {
     const reopened = await workspace.state();
     expect(reopened.videos).toEqual(state.videos);
     expect(reopened.connectors).toEqual([line]);
-    const target = outcome === 'confirmed' ? 'https://www.bilibili.com/video/BV1WYJ46PE4S/?p=2&t=15' : originalUrl;
-    await page.context().route(target, route => route.fulfill({ status: 200, contentType: 'text/plain', body: '公开链接样本' }));
+    if (outcome === 'confirmed') {
+      const target = 'https://player.bilibili.com/player.html?bvid=BV1WYJ46PE4S&p=2&t=15&autoplay=0';
+      await page.route(target, route => route.fulfill({ contentType: 'text/html', body: '<button>Player</button>' }));
+      await finalNode.locator('.canvas-video-picture').dblclick();
+      await page.getByRole('button', { name: '放大观看' }).click();
+      await page.frameLocator('iframe[title="哔哩哔哩 视频播放器"]').getByRole('button', { name: 'Player' }).click();
+      await page.getByRole('button', { name: '关闭观看' }).click();
+      await expect(finalNode.getByRole('button', { name: '哔哩哔哩视频链接' })).toBeFocused();
+      expect(popups).toBe(0);
+      return;
+    }
+    await page.context().route(originalUrl, route => route.fulfill({ status: 200, contentType: 'text/plain', body: '公开链接样本' }));
     if (outcome === 'link') {
       await page.getByRole('button', { name: '搜索当前项目卡片', exact: true }).click();
       const search = page.getByRole('dialog', { name: '搜索当前项目卡片' });
@@ -97,10 +107,9 @@ test.describe('可控 B 站逐跳响应', () => {
       await editor.locator('a').click();
     }
     const opened = page.waitForEvent('popup');
-    if (outcome === 'confirmed') await finalNode.locator('.canvas-video-picture').dblclick();
-    else await page.getByRole('link', { name: outcome === 'link' ? '打开链接' : '打开原页', exact: true }).click();
+    await page.getByRole('link', { name: outcome === 'link' ? '打开链接' : '打开原页', exact: true }).click();
     const tab = await opened;
-    await expect(tab).toHaveURL(target);
+    await expect(tab).toHaveURL(originalUrl);
     await tab.close();
   });
 

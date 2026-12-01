@@ -17,7 +17,7 @@ it('HTTP 回环会话可以创建和重读项目，跨站、无会话及伪造 H
     expect(home.status).toBe(200);
     expect(home.headers.get('Referrer-Policy')).toBe('no-referrer');
     expect(home.headers.get('Content-Security-Policy')?.split('; ')).toEqual(expect.arrayContaining([
-      "script-src 'self'", "connect-src 'self'", "frame-src 'self' https://www.youtube-nocookie.com/embed/",
+      "script-src 'self'", "connect-src 'self'", "frame-src 'self' https://www.youtube-nocookie.com/embed/ https://player.bilibili.com/player.html",
     ]));
     expect(home.headers.get('set-cookie')).toBeNull();
     const bootstrap = (token: string) =>

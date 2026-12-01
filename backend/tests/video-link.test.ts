@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { parseVideoUrl, videoLinkContent, youtubeEmbedUrl } from '../src/mapping/video-link.js';
+import { parseVideoUrl, videoLinkContent, videoEmbedUrl } from '../src/mapping/video-link.js';
 
 const youtube = 'https://www.youtube.com/watch?v=M7lc1UVf-VE';
 const bilibili = 'https://www.bilibili.com/video/BV1xx411c7mD/';
@@ -91,9 +91,27 @@ it.each([['75', 75], ['75s', 75], ['75.5', 75.5], ['1h15s', 3615]])(
 
 it('YouTube 播放器仅接收支持的视频身份与整秒起点', () => {
   const content = videoLinkContent(youtube + '&t=37.9&si=original-share-value');
-  expect(youtubeEmbedUrl(content)).toBe('https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=37');
-  expect(youtubeEmbedUrl(videoLinkContent(youtube))).toBe('https://www.youtube-nocookie.com/embed/M7lc1UVf-VE');
-  expect(youtubeEmbedUrl({ ...content, contentId: 'old-record' })).toBeNull();
-  expect(youtubeEmbedUrl({ ...content, contentId: 'abcdefghijk' })).toBeNull();
-  expect(youtubeEmbedUrl(videoLinkContent(bilibili))).toBeNull();
+  expect(videoEmbedUrl(content)).toBe('https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=37');
+  expect(videoEmbedUrl(videoLinkContent(youtube))).toBe('https://www.youtube-nocookie.com/embed/M7lc1UVf-VE');
+  expect(videoEmbedUrl({ ...content, contentId: 'old-record' })).toBeNull();
+  expect(videoEmbedUrl({ ...content, contentId: 'abcdefghijk' })).toBeNull();
+  expect(videoEmbedUrl(videoLinkContent('https://example.com/video/test'))).toBeNull();
+});
+
+it('哔哩哔哩从原链接选择 BV 或 AV、分 P 和时间，播放器链接保留明确指定的 cid', () => {
+  const player = 'https://player.bilibili.com/player.html?';
+  const direct = videoLinkContent(bilibili + '?p=3&start_progress=37500&share_source=copy_web');
+  expect(videoEmbedUrl({ ...direct, part: 1, startSeconds: 0 })).toBe(player + 'bvid=BV1xx411c7mD&p=3&t=37.5&autoplay=0');
+  expect(videoEmbedUrl({ ...direct, contentId: 'av123' })).toBeNull();
+  expect(videoEmbedUrl(videoLinkContent('https://www.bilibili.com/video/av' + longId))).toBe(player + 'aid=' + longId + '&autoplay=0');
+  expect(videoEmbedUrl(videoLinkContent(player + 'aid=' + longId + '&cid=12345&p=5&t=19')))
+    .toBe(player + 'aid=' + longId + '&cid=12345&t=19&autoplay=0');
+});
+
+it('只有已确认的 B 站短链可使用解析后的身份、分 P 和分享起点', () => {
+  const content = { ...videoLinkContent('https://b23.tv/example'), contentId: 'av' + longId, part: 4, startSeconds: 25 };
+  expect(videoEmbedUrl({ ...content, shortLink: { state: 'confirmed', intent: 'paste' } }))
+    .toBe('https://player.bilibili.com/player.html?aid=' + longId + '&p=4&t=25&autoplay=0');
+  expect(videoEmbedUrl(content)).toBeNull();
+  expect(videoEmbedUrl({ ...content, shortLink: { state: 'pending', intent: 'paste' } })).toBeNull();
 });

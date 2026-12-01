@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 're
 import { createPortal } from 'react-dom';
 import { useStore, useViewport, type Node, type NodeProps } from '@xyflow/react';
 import type { CanvasVideo, MetadataField } from '../../backend/src/mapping/video-contracts';
-import { youtubeEmbedUrl } from '../../backend/src/mapping/video-link';
+import { videoEmbedUrl } from '../../backend/src/mapping/video-link';
 import { CanvasToolButton } from './canvas-tool-button';
 import { LayerMenu, type LayerMenuProps } from './layer-menu';
 import { useNearbyCanvasControls } from './nearby-canvas-controls';
@@ -158,8 +158,8 @@ type VideoData = VideoNodeActions & { value: CanvasVideo };
 
 type CanvasAnchor = { x: number; y: number; width: number; height: number };
 
-function InlineYouTube({ src, needsSpace, anchor, close }: {
-  src: string; needsSpace: boolean; anchor: CanvasAnchor; close: () => void;
+function InlineVideoPlayer({ site, src, needsSpace, anchor, close }: {
+  site: string; src: string; needsSpace: boolean; anchor: CanvasAnchor; close: () => void;
 }) {
   const [enlarged, setEnlarged] = useState(false);
   const viewport = useViewport();
@@ -180,13 +180,13 @@ function InlineYouTube({ src, needsSpace, anchor, close }: {
   const top = visible ? Math.max(0, Math.min(centerY, paneHeight - height)) : centerY;
   const fits = paneWidth >= 200 && paneHeight >= 200 + VIDEO_TITLE_HEIGHT;
   const prompt = needsSpace && !enlarged;
-  return createPortal(<section className="canvas-video-viewer nodrag nopan nowheel" aria-label="原地观看 YouTube"
+  return createPortal(<section className="canvas-video-viewer nodrag nopan nowheel" aria-label={'原地观看 ' + site}
     style={{ left, top, width, height }}
     onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-    <header><span>YouTube</span><button type="button" ref={closeButton} onClick={close}>关闭观看</button></header>
+    <header><span>{site}</span><button type="button" ref={closeButton} onClick={close}>关闭观看</button></header>
     {prompt ? <div className="canvas-video-enlarge"><span>{fits ? '当前画面太小' : '请放宽画布后观看'}</span>
       {fits && <button type="button" ref={enlargeButton} onClick={() => setEnlarged(true)}>放大观看</button>}</div>
-      : <iframe title="YouTube 视频播放器" src={src} referrerPolicy="strict-origin"
+      : <iframe title={site + ' 视频播放器'} src={src} referrerPolicy="strict-origin"
           sandbox="allow-scripts allow-same-origin allow-presentation" allow="encrypted-media" />}
   </section>, pane);
 }
@@ -194,7 +194,7 @@ function InlineYouTube({ src, needsSpace, anchor, close }: {
 export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbsoluteY, width, height }: NodeProps<Node<VideoData>>) {
   const { originalUrl, site, shortLink } = data.value.content;
   const { title, coverAssetId, aspect, contentId } = data.value.content;
-  const src = youtubeEmbedUrl(data.value.content);
+  const src = videoEmbedUrl(data.value.content);
   const watching = !!src && data.viewingId === data.value.id;
   const [needsSpace, setNeedsSpace] = useState(false);
   const read = data.metadata.current(data.value);
@@ -213,7 +213,7 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
   const [portal, setPortal] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => { setPortal(showTools ? anchor.current?.closest<HTMLElement>('.canvas') ?? null : null); }, [showTools]);
   const { positions, placePopup } = useNearbyCanvasControls(anchor, toolbar, undefined, showTools && !!portal);
-  function openYouTube() {
+  function openViewer() {
     const trigger = anchor.current;
     const pane = trigger?.closest<HTMLElement>('.react-flow');
     if (!trigger || !pane || !src) return;
@@ -231,20 +231,13 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
         if (src && event.key === 'Enter' && !event.nativeEvent.isComposing) {
           event.preventDefault();
           event.stopPropagation();
-          if (!event.repeat) openYouTube();
+          if (!event.repeat) openViewer();
         }
       }}
       onDoubleClick={event => {
         event.stopPropagation();
-        if (src) openYouTube();
+        if (src) openViewer();
         else if (shortLink?.state === 'pending' && requestStatus === 'running') setExplained(true);
-        else if (shortLink?.state === 'confirmed') {
-          const { contentId, part, startSeconds } = data.value.content;
-          const watch = new URL('https://www.bilibili.com/video/' + contentId + '/');
-          if (part !== null) watch.searchParams.set('p', String(part));
-          if (startSeconds !== null) watch.searchParams.set('t', String(startSeconds));
-          window.open(watch.href, '_blank', 'noopener,noreferrer');
-        }
       }} onClick={event => {
         event.stopPropagation();
         data.choose(data.value.item.id, event.shiftKey);
@@ -269,7 +262,7 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
         </>}
       </span>
     </button>
-    {watching && <InlineYouTube src={src} needsSpace={needsSpace} close={data.closeViewer}
+    {watching && <InlineVideoPlayer site={site} src={src} needsSpace={needsSpace} close={data.closeViewer}
       anchor={{ x: positionAbsoluteX, y: positionAbsoluteY, width: width ?? data.value.item.pose.width,
         height: height ?? data.value.item.pose.height }} />}
     {fallback && <a className="canvas-short-original nodrag nopan" href={originalUrl} target="_blank" rel="noopener noreferrer"

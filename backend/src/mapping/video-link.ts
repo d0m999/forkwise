@@ -1,3 +1,5 @@
+import type { CanvasVideo } from './video-contracts.js';
+
 const httpAuthority = /^https?:\/\/[^/?#]+/i;
 const invalidUrlCharacters = /[\s<>"\\^`{|}\p{Cc}\p{Cs}\p{Noncharacter_Code_Point}]/u;
 const malformedPercentEscape = /%(?![\da-f]{2})/i;
@@ -85,12 +87,28 @@ export function readDirectVideoLink(originalUrl: string, url = parseVideoUrl(ori
 }
 
 // A package may contain older, independently recorded identity fields.
-export function youtubeEmbedUrl(content: { site: string; originalUrl: string; contentId: string | null }) {
-  if (content.site !== 'YouTube') return null;
-  const direct = readDirectVideoLink(content.originalUrl)?.content;
-  if (direct?.site !== 'YouTube' || direct.contentId !== content.contentId) return null;
-  const url = new URL('https://www.youtube-nocookie.com/embed/' + direct.contentId);
-  if (direct.startSeconds !== null) url.searchParams.set('start', String(Math.floor(direct.startSeconds)));
+export function videoEmbedUrl(content: Pick<CanvasVideo['content'], 'site' | 'originalUrl' | 'contentId' | 'part' | 'startSeconds' | 'shortLink'>) {
+  const { site, originalUrl, contentId, shortLink } = content;
+  if (!contentId) return null;
+  const direct = shortLink ? null : readDirectVideoLink(originalUrl);
+  if (shortLink) {
+    if (shortLink.state !== 'confirmed' || site !== '哔哩哔哩' || !readBilibiliShortLink(originalUrl) || !bilibiliId.test(contentId)) return null;
+  } else if (!direct || direct.content.site !== site || direct.content.contentId !== contentId) return null;
+
+  const { startSeconds, part } = direct?.content ?? content;
+  if (site === 'YouTube') {
+    const url = new URL('https://www.youtube-nocookie.com/embed/' + contentId);
+    if (startSeconds !== null) url.searchParams.set('start', String(Math.floor(startSeconds)));
+    return url.href;
+  }
+  const url = new URL('https://player.bilibili.com/player.html');
+  if (contentId.startsWith('av')) url.searchParams.set('aid', contentId.slice(2));
+  else url.searchParams.set('bvid', contentId);
+  const cid = direct?.url.hostname === 'player.bilibili.com' ? direct.url.searchParams.get('cid') : null;
+  if (cid && /^\d+$/u.test(cid)) url.searchParams.set('cid', cid);
+  else if (part !== null) url.searchParams.set('p', String(part));
+  if (startSeconds !== null) url.searchParams.set('t', String(startSeconds));
+  url.searchParams.set('autoplay', '0');
   return url.href;
 }
 
