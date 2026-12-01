@@ -413,7 +413,12 @@ function draftKey(projectId: string, cardId: string, field: Draft["field"]) {
 }
 function Workspace() {
   const [state, setState] = useState<ProjectState | null>(null);
-  const [videoViewing, setVideoViewing] = useState<{ projectId: string; id: string } | null>(null);
+  const [videoViewing, setVideoViewing] = useState<{ projectId: string; id: string; trigger: HTMLButtonElement } | null>(null);
+  function closeVideoViewer() {
+    setVideoViewing(null);
+    const trigger = videoViewing?.trigger;
+    (trigger?.disabled ? trigger.closest<HTMLElement>('.canvas') : trigger)?.focus({ preventScroll: true });
+  }
   useEffect(() => {
     if (videoViewing && (videoViewing.projectId !== state?.project.id ||
         !state.videos?.some(video => video.id === videoViewing.id))) setVideoViewing(null);
@@ -1628,6 +1633,13 @@ function Workspace() {
         return;
       }
       if (shapeText.session || connectorLabel.session || texts.nodes.some(node => node.data.editing)) return;
+      const target = event.target as HTMLElement;
+      if (videoViewing && !editing && !showingPlacement && !panTool && !imageGeometry.cropping && !attachmentPick &&
+          !target.closest('dialog, [role=dialog], [role=menu], [aria-expanded=true]')) {
+        event.preventDefault();
+        closeVideoViewer();
+        return;
+      }
       chooseSelectionTool();
       event.preventDefault();
       canvasSelection.set({ targets: [], enteredGroupId: null });
@@ -3913,7 +3925,8 @@ function Workspace() {
   const canvasVideos = videoNodes(state?.videos ?? [], {
     projectId: state?.project.id ?? '', exporting: !!exportVisual, metadata: videoMetadata,
     viewingId: viewingVideoId,
-    watch: id => setVideoViewing(id && state ? { projectId: state.project.id, id } : null),
+    watch: (id, trigger) => { if (state) setVideoViewing({ projectId: state.project.id, id, trigger }); },
+    closeViewer: closeVideoViewer,
     requestStatus: linkRequests.status,
     retry: video => {
       if (!state) return;
@@ -4260,6 +4273,7 @@ function Workspace() {
           void pastePlainText(text);
         }}
         onClickCapture={(event) => {
+          if ((event.target as Element).closest('.canvas-video-viewer')) return;
           if (attachmentPick && state?.project.id === attachmentPick.projectId && annotationTargetAvailable()) {
             const item = (event.target as Element).closest<HTMLElement>(".react-flow__node-thought, .react-flow__node-canvasImage");
             const target = [...state.cards, ...(state.images ?? [])].find(value => value.item.id === item?.dataset.id);
@@ -4366,6 +4380,7 @@ function Workspace() {
               { x: touch.clientX, y: touch.clientY });
         }}
         onPointerDownCapture={(event) => {
+          if ((event.target as Element).closest('.canvas-video-viewer')) return;
           if (attachmentPick && annotationTargetAvailable() && event.button === 0 && (event.target as Element).closest(".react-flow__node-thought, .react-flow__node-canvasImage")) {
             event.preventDefault();
             event.stopPropagation();

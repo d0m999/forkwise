@@ -86,6 +86,63 @@ test.describe('YouTube 官方站点实测', () => {
 
 test.describe('可控嵌入对照', () => {
   test.use({ metadataTransport: 'offline' });
+  for (const paneWidth of [1360, 360]) test(`在 ${paneWidth}px 窗口将半倍视频贴顶、贴右，外站获得焦点后仍可关闭`, async ({ page, workspace }) => {
+    await page.setViewportSize({ width: paneWidth, height: 740 });
+    await page.route('https://www.youtube-nocookie.com/embed/**', route => route.fulfill({
+      contentType: 'text/html; charset=utf-8', body: '<button>播放器控件</button>',
+    }));
+    const cover = await addVideo(page, 'https://youtu.be/M7lc1UVf-VE?t=37s');
+    const zoomOut = page.getByRole('button', { name: '缩小', exact: true });
+    for (let i = 0; i < 5 && await zoomOut.isEnabled(); i++) await zoomOut.click();
+    await expect.poll(() => page.locator('.react-flow__viewport').evaluate(el => new DOMMatrix(getComputedStyle(el).transform).a)).toBe(0.5);
+    const pane = (await page.locator('.react-flow').boundingBox())!;
+    const source = (await cover.boundingBox())!;
+    const title = (await cover.locator('.canvas-video-title').boundingBox())!;
+    const x = title.x + title.width / 2, y = title.y + title.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + pane.x + pane.width - source.x - source.width - 10, y + pane.y + 10 - source.y, { steps: 12 });
+    await page.mouse.up();
+    await expect.poll(async () => Math.abs((await cover.boundingBox())!.y - pane.y - 10)).toBeLessThan(3);
+    const placed = (await cover.boundingBox())!;
+    expect(Math.abs(pane.x + pane.width - placed.x - placed.width - 10)).toBeLessThan(3);
+    const before = (await workspace.state()).videos![0]!.item.pose;
+    await cover.locator('.canvas-video-picture').dblclick();
+    await page.getByRole('button', { name: '放大观看' }).click();
+    const close = page.getByRole('button', { name: '关闭观看' });
+    const box = (await close.boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(pane.y);
+    expect(box.x + box.width).toBeLessThanOrEqual(pane.x + pane.width + 1);
+    const player = page.frameLocator('iframe[title="YouTube 视频播放器"]').getByRole('button', { name: '播放器控件' });
+    await player.click();
+    await close.click();
+    await expect(cover).toBeFocused();
+    expect((await workspace.state()).videos![0]!.item.pose).toEqual(before);
+  });
+
+  test('观看时 Esc 取消正在绘制的分区，文字工具下关闭观看不会放置文字', async ({ page, workspace }) => {
+    await page.route('https://www.youtube-nocookie.com/embed/**', route => route.fulfill({ body: 'player', contentType: 'text/html' }));
+    const cover = await addVideo(page, 'https://youtu.be/M7lc1UVf-VE?t=37s');
+    await cover.press('Enter');
+    await page.getByRole('button', { name: '放大观看' }).click();
+    const frame = page.locator('iframe[title="YouTube 视频播放器"]');
+    await expect(frame).toBeVisible();
+    await page.getByRole('button', { name: '分区', exact: true }).click();
+    const pane = (await page.locator('.react-flow__pane').boundingBox())!;
+    await page.mouse.move(pane.x + 45, pane.y + 90);
+    await page.mouse.down();
+    await page.mouse.move(pane.x + 240, pane.y + 190, { steps: 5 });
+    await expect(page.locator('.canvas-frame-preview')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await expect(frame).toBeVisible();
+    await expect(page.locator('.canvas-frame-preview')).toHaveCount(0);
+    await page.getByRole('button', { name: '文字', exact: true }).click();
+    await page.getByRole('button', { name: '关闭观看' }).click();
+    await expect(frame).toHaveCount(0);
+    expect(await workspace.state()).toMatchObject({ frames: [], texts: [] });
+  });
+
   test('单击选择，标题、封面及 Enter 打开，退出和重开保留原对象与历史', async ({ page, workspace }) => {
     const embeds: string[] = [];
     await page.route('https://www.youtube-nocookie.com/embed/**', async route => {

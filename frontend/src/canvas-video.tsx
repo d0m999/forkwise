@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { useViewport, type Node, type NodeProps } from '@xyflow/react';
+import { useStore, useViewport, type Node, type NodeProps } from '@xyflow/react';
 import type { CanvasVideo, MetadataField } from '../../backend/src/mapping/video-contracts';
 import { youtubeEmbedUrl } from '../../backend/src/mapping/video-link';
 import { CanvasToolButton } from './canvas-tool-button';
@@ -142,7 +142,8 @@ type VideoNodeActions = {
   projectId: string;
   exporting: boolean;
   viewingId: string | undefined;
-  watch: (id: string | null) => void;
+  watch: (id: string, trigger: HTMLButtonElement) => void;
+  closeViewer: () => void;
   metadata: ReturnType<typeof useVideoMetadata>;
   requestStatus: (video: CanvasVideo) => RequestStatus | undefined;
   retry: (value: CanvasVideo) => void;
@@ -155,35 +156,42 @@ type VideoNodeActions = {
 };
 type VideoData = VideoNodeActions & { value: CanvasVideo };
 
-function InlineYouTube({ src, needsSpace, close }: { src: string; needsSpace: boolean; close: () => void }) {
+type CanvasAnchor = { x: number; y: number; width: number; height: number };
+
+function InlineYouTube({ src, needsSpace, anchor, close }: {
+  src: string; needsSpace: boolean; anchor: CanvasAnchor; close: () => void;
+}) {
   const [enlarged, setEnlarged] = useState(false);
-  const { zoom } = useViewport();
+  const viewport = useViewport();
+  const pane = useStore(state => state.domNode);
+  const paneWidth = useStore(state => state.width);
+  const paneHeight = useStore(state => state.height);
   const closeButton = useRef<HTMLButtonElement>(null);
   const enlargeButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => { (enlargeButton.current ?? closeButton.current)?.focus({ preventScroll: true }); }, [enlarged]);
-  useEffect(() => {
-    function escape(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== 'Escape' ||
-          (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable=true], dialog, [role=menu], [aria-expanded=true]'))) return;
-      event.preventDefault();
-      close();
-    }
-    document.addEventListener('keydown', escape);
-    return () => document.removeEventListener('keydown', escape);
-  }, [close]);
+  if (!pane) return null;
+  const x = anchor.x * viewport.zoom + viewport.x, y = anchor.y * viewport.zoom + viewport.y;
+  const sourceWidth = anchor.width * viewport.zoom, sourceHeight = anchor.height * viewport.zoom;
+  const width = Math.min(paneWidth, Math.max(enlarged ? 356 : 180, sourceWidth));
+  const height = Math.min(paneHeight, Math.max(enlarged ? 200 + VIDEO_TITLE_HEIGHT : 105, sourceHeight));
+  const centerX = x + (sourceWidth - width) / 2, centerY = y + (sourceHeight - height) / 2;
+  const visible = x < paneWidth && y < paneHeight && x + sourceWidth > 0 && y + sourceHeight > 0;
+  const left = visible ? Math.max(0, Math.min(centerX, paneWidth - width)) : centerX;
+  const top = visible ? Math.max(0, Math.min(centerY, paneHeight - height)) : centerY;
+  const fits = paneWidth >= 200 && paneHeight >= 200 + VIDEO_TITLE_HEIGHT;
   const prompt = needsSpace && !enlarged;
-  return <section className="canvas-video-viewer nodrag nopan nowheel" aria-label="原地观看 YouTube"
-    style={enlarged ? { minWidth: 356 / Math.min(1, zoom), minHeight: VIDEO_TITLE_HEIGHT + 200 / Math.min(1, zoom) } : undefined}
+  return createPortal(<section className="canvas-video-viewer nodrag nopan nowheel" aria-label="原地观看 YouTube"
+    style={{ left, top, width, height }}
     onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
     <header><span>YouTube</span><button type="button" ref={closeButton} onClick={close}>关闭观看</button></header>
-    {prompt ? <div className="canvas-video-enlarge"><span>当前画面太小</span>
-      <button type="button" ref={enlargeButton} onClick={() => setEnlarged(true)}>放大观看</button></div>
+    {prompt ? <div className="canvas-video-enlarge"><span>{fits ? '当前画面太小' : '请放宽画布后观看'}</span>
+      {fits && <button type="button" ref={enlargeButton} onClick={() => setEnlarged(true)}>放大观看</button>}</div>
       : <iframe title="YouTube 视频播放器" src={src} referrerPolicy="strict-origin"
           sandbox="allow-scripts allow-same-origin allow-presentation" allow="encrypted-media" />}
-  </section>;
+  </section>, pane);
 }
 
-export function CanvasVideoNode({ data, selected }: NodeProps<Node<VideoData>>) {
+export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbsoluteY, width, height }: NodeProps<Node<VideoData>>) {
   const { originalUrl, site, shortLink } = data.value.content;
   const { title, coverAssetId, aspect, contentId } = data.value.content;
   const src = youtubeEmbedUrl(data.value.content);
@@ -206,12 +214,14 @@ export function CanvasVideoNode({ data, selected }: NodeProps<Node<VideoData>>) 
   useLayoutEffect(() => { setPortal(showTools ? anchor.current?.closest<HTMLElement>('.canvas') ?? null : null); }, [showTools]);
   const { positions, placePopup } = useNearbyCanvasControls(anchor, toolbar, undefined, showTools && !!portal);
   function openYouTube() {
-    const picture = anchor.current?.querySelector('.canvas-video-picture');
-    if (!picture || !src) return;
-    const bounds = picture.getBoundingClientRect();
-    setNeedsSpace(Math.min(bounds.width, bounds.height, picture.clientWidth, picture.clientHeight) < 200);
+    const trigger = anchor.current;
+    const pane = trigger?.closest<HTMLElement>('.react-flow');
+    if (!trigger || !pane || !src) return;
+    const bounds = trigger.getBoundingClientRect();
+    setNeedsSpace(Math.min(bounds.width, pane.clientWidth) < 200 ||
+      Math.min(bounds.height, pane.clientHeight) < 200 + VIDEO_TITLE_HEIGHT);
     data.choose(data.value.item.id, false);
-    data.watch(data.value.id);
+    data.watch(data.value.id, trigger);
   }
   return <>
     <button ref={anchor} type="button" className="canvas-video-placeholder nopan" aria-pressed={selected}
@@ -259,10 +269,9 @@ export function CanvasVideoNode({ data, selected }: NodeProps<Node<VideoData>>) 
         </>}
       </span>
     </button>
-    {watching && <InlineYouTube src={src} needsSpace={needsSpace} close={() => {
-      data.watch(null);
-      anchor.current?.focus({ preventScroll: true });
-    }} />}
+    {watching && <InlineYouTube src={src} needsSpace={needsSpace} close={data.closeViewer}
+      anchor={{ x: positionAbsoluteX, y: positionAbsoluteY, width: width ?? data.value.item.pose.width,
+        height: height ?? data.value.item.pose.height }} />}
     {fallback && <a className="canvas-short-original nodrag nopan" href={originalUrl} target="_blank" rel="noopener noreferrer"
       onClick={event => event.stopPropagation()}>打开原页</a>}
     {showTools && Object.entries(videoCorners).map(([corner, cornerLabel]) =>
