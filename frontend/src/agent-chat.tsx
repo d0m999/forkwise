@@ -885,7 +885,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
             <ChatDraftEditor key={current.id} editor={editor} draft={draft} getDraft={() => drafts.get(current.id) ?? emptyDraft}
               placeholder={qualifiedOpenAIAvailable ? "输入问题" : "输入合成测试问题"} readOnly={pending || current.busy || !!offer}
               mentionSource={projectId && current.projectId === projectId && targetProject?.id === projectId ? {
-                readOptions: () => canvasContext.readMentionCards(projectId),
+                readCandidates: () => canvasContext.readMentionCards(projectId),
                 pinnedCardIds: (pinnedCards ?? []).filter(card => !card.deleted).map(card => card.cardId),
                 readCard: cardId => {
                   if (mounted.current && selection.current === current.id) return canvasContext.readCard({ project: targetProject, cardId });

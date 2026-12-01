@@ -154,11 +154,7 @@
   .agent-chat-mention-options [role="option"]:hover:not([aria-selected="true"]) { background: #f3f6fc; }
 }
 .agent-chat-mention-options strong,
-.agent-chat-mention-options span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.agent-chat-mention-options span { overflow-wrap: anywhere; }
 .agent-chat-mention-options span { font-size: 12px; color: #58677e; }
 .agent-chat-mention-picker p { margin: 0; padding: 6px 9px; color: #58677e; }
 @media (pointer: coarse) {

@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { CardChip } from "../../backend/src/agent-chat/card-context";
 import type { OpenChatCard } from "./chat-card-links";
-import { ChatMentionPicker, type ChatMentionCandidate } from "./chat-mention-picker";
+import { ChatMentionPicker, matchingChatMentions, type ChatMentionCandidate } from "./chat-mention-picker";
 
 export type DraftPart = string | CardChip;
 type DraftSelection = { anchor: number; focus: number };
@@ -43,14 +43,14 @@ export function insertDraft(draft: ChatDraft, parts: DraftPart[], preserveSelect
 }
 
 type Mention = {
-  mode: "typed" | "button";
+  mode: "typed" | "assisted";
   parts: DraftPart[];
   selection: DraftSelection;
   query: string;
 };
 
 type MentionSource = {
-  readOptions: () => ChatMentionCandidate[];
+  readCandidates: () => ChatMentionCandidate[];
   pinnedCardIds: string[];
   readCard: (cardId: string) => CardChip | undefined;
 };
@@ -228,8 +228,8 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
   const beforeComposition = useRef<DraftSelection | undefined>(undefined);
   const composing = useRef(false);
   const lastCompositionEnd = useRef(-Infinity);
-  const latest = useRef({ getDraft, change, remember, readOnly });
-  latest.current = { getDraft, change, remember, readOnly };
+  const latest = useRef({ getDraft, change, remember, readOnly, canMention: !!mentionSource });
+  latest.current = { getDraft, change, remember, readOnly, canMention: !!mentionSource };
   const listId = useId();
   const [mention, setMention] = useState<Mention>();
   const [activeCardId, setActiveCardId] = useState<string>();
@@ -239,8 +239,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
   const query = activeMention?.query.trim().toLocaleLowerCase() ?? "";
   const preferred = new Set(mentionSource?.pinnedCardIds);
   for (const part of draft.parts) if (typeof part !== "string") preferred.add(part.cardId);
-  const options = activeMention && mentionSource ? mentionSource.readOptions()
-    .filter(option => [option.title, option.summary].some(value => value.toLocaleLowerCase().includes(query)))
+  const options = activeMention && mentionSource ? matchingChatMentions(mentionSource.readCandidates(), query)
     .sort((a, b) => Number(preferred.has(b.cardId)) - Number(preferred.has(a.cardId))) : [];
   const active = options.length ? Math.max(0, options.findIndex(option => option.cardId === activeCardId)) : -1;
 
@@ -303,6 +302,14 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
         const selection = selectionIn(root!, units);
         if (selection && event.cancelable) {
           const draft = latest.current.getDraft();
+          if (latest.current.canMention && !composing.current && event.inputType === "insertText" && selection.anchor !== selection.focus) {
+            const query = event.data?.match(/^@([^@\s]*)$/u)?.[1];
+            if (query !== undefined) {
+              event.preventDefault();
+              openAssistedMention(draft.parts, selection, query);
+              return;
+            }
+          }
           const deletion = caretSpanDeletion(event, units) ?? cardDeletion(event.inputType, draft.parts, selection);
           if (deletion) {
             const { start, end } = deletion;
@@ -350,6 +357,11 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
     if (!root) return;
     root.focus({ preventScroll: true });
     restoreSelection(root, editorUnits(root, cards.current), position);
+  }
+
+  function openAssistedMention(parts: DraftPart[], selection: DraftSelection, query = "") {
+    setActiveCardId(undefined);
+    setMention({ mode: "assisted", parts, selection, query });
   }
 
   function pick(cardId: string) {
@@ -507,7 +519,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
       aria-haspopup="listbox" aria-expanded={!!activeMention} aria-controls={activeMention ? listId : undefined}
       disabled={readOnly} onMouseDown={event => event.preventDefault()} onClick={() => {
         if (composing.current) return;
-        if (activeMention?.mode === "button") {
+        if (activeMention?.mode === "assisted") {
           setMention(undefined);
           focusDraft(activeMention.selection);
           return;
@@ -515,10 +527,9 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
         const previous = getDraft();
         const root = editor.current;
         const selection = root && document.activeElement === root ? selectionIn(root, editorUnits(root, cards.current)) : undefined;
-        setActiveCardId(undefined);
-        setMention({ mode: "button", parts: previous.parts, selection: selection ?? previous.selection, query: "" });
+        openAssistedMention(previous.parts, selection ?? previous.selection);
       }}>@</button>}
-    {activeMention && <ChatMentionPicker anchor={composer} listId={listId} options={options} active={active}
+    {activeMention && <ChatMentionPicker anchor={composer} listId={listId} options={options} active={active} query={query}
       search={typed ? undefined : activeMention.query} onSearch={query => {
         setMention({ ...activeMention, query });
         setActiveCardId(undefined);

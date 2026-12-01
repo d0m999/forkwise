@@ -2,18 +2,26 @@ import type { Page } from '@playwright/test';
 import { createTestProject } from './project-fixture';
 import { expect, test } from './writing-board-fixture';
 
-async function openChat(page: Page, conversationId?: string) {
+async function seedConversation(page: Page, origin: string, projectId: string) {
+  const response = await page.request.post(origin + '/api/agent-chat/conversations', {
+    params: { projectId }, headers: { Origin: origin }, data: {},
+  });
+  expect(response.status()).toBe(201);
+  const created = await response.json();
+  expect(created).toMatchObject({ projectId, threadId: null, id: expect.any(String) });
+  expect(created.id).not.toBe('');
+  return created.id as string;
+}
+
+async function openChat(page: Page, conversationId: string) {
   const toggle = page.getByRole('button', { name: 'Codex 对话', exact: true });
   const panel = page.getByRole('complementary', { name: 'Codex 对话' });
   const draft = panel.getByRole('textbox', { name: '消息' });
   if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
-  if (conversationId) {
-    await expect(panel.getByRole('combobox', { name: '对话列表' })).toHaveValue(conversationId);
-    await expect(draft).toBeVisible();
-  } else {
-    await expect(panel.getByRole('log')).toHaveText('新建一段对话开始聊天。');
-    await panel.getByRole('button', { name: '新建对话' }).click();
-  }
+  const conversations = panel.getByRole('combobox', { name: '对话列表' });
+  await conversations.selectOption(conversationId);
+  await expect(conversations).toHaveValue(conversationId);
+  await expect(draft).toBeVisible();
   return { panel, draft,
     trigger: panel.getByRole('button', { name: '在提问中引用卡片' }),
     list: page.getByRole('listbox', { name: '引用项目卡片' }) };
@@ -28,7 +36,7 @@ test('键入 @ 在句首选取同名卡，实际提交的引用指向所选正�
       payload: { id, title: '同名财报', text: id === 'A' ? '北区收入增长' : '南区利润下降', x: 80 + index * 270, y: 180 } });
   }
   await page.reload();
-  const { panel, draft, trigger, list } = await openChat(page);
+  const { panel, draft, trigger, list } = await openChat(page, await seedConversation(page, workspace.origin, project.id));
   await draft.fill('核对数字');
   for (let i = 0; i < 4; i++) await draft.press('ArrowLeft');
   await page.keyboard.press('@');
@@ -97,7 +105,7 @@ test('按钮 @ 保留反选、空格和草稿历史，确认才替换选区', as
   await workspace.execute(page, { type: 'thought.create', projectId: project.id, commandId: crypto.randomUUID(), expected: null,
     payload: { id: 'income', title: '财报', text: '营业收入增长', x: 80, y: 180 } });
   await page.reload();
-  const { panel, draft, trigger, list } = await openChat(page);
+  const { panel, draft, trigger, list } = await openChat(page, await seedConversation(page, workspace.origin, project.id));
   const search = page.getByRole('combobox', { name: '搜索引用卡片' });
   const selection = () => draft.evaluate(() => {
     const value = getSelection()!;
@@ -140,6 +148,51 @@ test('按钮 @ 保留反选、空格和草稿历史，确认才替换选区', as
   ]);
 });
 
+for (const backward of [false, true]) {
+  test(`在${backward ? '反选' : '正选'}上键入 @，取消保留原句，确认一步替换`, async ({ page, workspace }) => {
+    await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+      route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
+    const { project } = await workspace.state();
+    await workspace.execute(page, { type: 'thought.create', projectId: project.id, commandId: crypto.randomUUID(), expected: null,
+      payload: { id: 'selected-text', title: '财报', text: '营业收入增长', x: 80, y: 180 } });
+    await page.reload();
+    const { draft, list } = await openChat(page, await seedConversation(page, workspace.origin, project.id));
+    const readSelection = () => draft.evaluate(() => {
+      const selection = getSelection()!;
+      return { text: selection.toString(), anchor: selection.anchorOffset, focus: selection.focusOffset };
+    });
+    const original = { text: '甲乙', anchor: backward ? 6 : 4, focus: backward ? 4 : 6 };
+    await draft.fill('请查  甲乙后');
+    for (let i = 0; i < (backward ? 1 : 3); i++) await draft.press('ArrowLeft');
+    for (let i = 0; i < 2; i++) await draft.press(backward ? 'Shift+ArrowLeft' : 'Shift+ArrowRight');
+    await expect.poll(readSelection).toEqual(original);
+    await page.keyboard.press('@');
+    await expect(list.getByRole('option', { name: '财报 营业收入增长' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(draft).toBeFocused();
+    expect(await draft.textContent()).toBe('请查  甲乙后');
+    await expect.poll(readSelection).toEqual(original);
+    await page.keyboard.press('Space');
+    expect((await draft.textContent())?.replaceAll('\u00a0', ' ')).toBe('请查   后');
+    await draft.press('ControlOrMeta+z');
+    expect(await draft.textContent()).toBe('请查  甲乙后');
+    await expect.poll(readSelection).toEqual(original);
+    await page.keyboard.insertText('@财报');
+    await expect(list.getByRole('option', { name: '财报 营业收入增长' })).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(draft).toBeFocused();
+    expect(await draft.textContent()).toBe('请查  财报后');
+    await draft.press('ControlOrMeta+z');
+    expect(await draft.textContent()).toBe('请查  甲乙后');
+    await expect.poll(readSelection).toEqual(original);
+    await draft.press('ArrowRight');
+    await page.keyboard.insertText('@财报');
+    await expect(list.getByRole('option', { name: '财报 营业收入增长' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    expect(await draft.textContent()).toBe('请查  甲乙@财报后');
+  });
+}
+
 test('固定和草稿引用优先，切项目后只列目标项目候选', async ({ page, workspace }) => {
   await page.route(url => url.pathname === '/api/agent-chat/status', route =>
     route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
@@ -155,18 +208,8 @@ test('固定和草稿引用优先，切项目后只列目标项目候选', async
   const second = projects.find((value: { name: string }) => value.name === '另一份合成研究');
   await workspace.execute(page, { type: 'thought.create', projectId: second.id, commandId: crypto.randomUUID(), expected: null,
     payload: { id: 'foreign', title: '普通参考', text: '乙项目同名正文', x: 80, y: 180 } });
-  async function seedConversation(projectId: string) {
-    const response = await page.request.post(workspace.origin + '/api/agent-chat/conversations', {
-      params: { projectId }, headers: { Origin: workspace.origin }, data: {},
-    });
-    expect(response.status()).toBe(201);
-    const created = await response.json();
-    expect(created).toMatchObject({ projectId, threadId: null, id: expect.any(String) });
-    expect(created.id).not.toBe('');
-    return created.id as string;
-  }
-  const conversation = await seedConversation(project.id);
-  const secondConversation = await seedConversation(second.id);
+  const conversation = await seedConversation(page, workspace.origin, project.id);
+  const secondConversation = await seedConversation(page, workspace.origin, second.id);
   expect(secondConversation).not.toBe(conversation);
   const firstTab = page.getByRole('tab', { name: '未命名研究', exact: true });
   await firstTab.click();
@@ -208,7 +251,7 @@ test('中文组字的 Enter 先确认文字，候选查询停在本行和卡片�
   await workspace.execute(page, { type: 'thought.create', projectId: project.id, commandId: crypto.randomUUID(), expected: null,
     payload: { id: 'ime', title: '合成财报', text: '本季现金流', x: 80, y: 180 } });
   await page.reload();
-  const { panel, draft, list } = await openChat(page);
+  const { panel, draft, list } = await openChat(page, await seedConversation(page, workspace.origin, project.id));
   await draft.fill('请查后续');
   await draft.press('ArrowLeft');
   await draft.press('ArrowLeft');
@@ -265,7 +308,7 @@ for (const viewport of [{ width: 390, height: 500 }, { width: 700, height: 360 }
           payload: { id: 'touch-' + index, title: '合成财报', text: '摘要第' + index + '份', x: 80 + index * 160, y: 180 } });
       }
       await page.reload();
-      const { draft, trigger, list } = await openChat(page);
+      const { draft, trigger, list } = await openChat(page, await seedConversation(page, workspace.origin, project.id));
       await draft.fill('比较');
       const triggerBounds = (await trigger.boundingBox())!;
       expect(triggerBounds.height).toBeGreaterThanOrEqual(44);
@@ -284,11 +327,112 @@ for (const viewport of [{ width: 390, height: 500 }, { width: 700, height: 360 }
       await testInfo.attach('候选无障碍角色和名称', { body: JSON.stringify({ listbox: '引用项目卡片', options: names, textbox: '消息' }),
         contentType: 'application/json' });
       await testInfo.attach('窄窗候选', { body: await page.screenshot(), contentType: 'image/png' });
-      await list.getByRole('option', { name: '合成财报 摘要第9份' }).tap();
+      const last = list.getByRole('option', { name: '合成财报 摘要第9份' });
+      await last.scrollIntoViewIfNeeded();
+      const position = () => last.evaluate(element => {
+        const list = element.closest('[role=listbox]')!;
+        const option = element.getBoundingClientRect(), visible = list.getBoundingClientRect();
+        return { scrolled: list.scrollTop > 0, reachable: option.top >= visible.top - 1 && option.bottom <= visible.bottom + 1 };
+      });
+      expect(await position()).toEqual({ scrolled: true, reachable: true });
+      const poll = await page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname === '/api/agent-chat/conversations' && url.searchParams.get('projectId') === project.id &&
+          response.request().method() === 'GET';
+      });
+      expect(poll.status()).toBe(200);
+      await poll.finished();
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      expect(await position()).toEqual({ scrolled: true, reachable: true });
+      await last.tap();
       await expect(draft).toBeFocused();
       await expect(draft).toHaveText('比较合成财报');
       await page.keyboard.insertText('后续');
       await expect(draft).toHaveText('比较合成财报后续');
+      const post = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/turns') && request.method() === 'POST');
+      await draft.press('ControlOrMeta+Enter');
+      expect((await post).postDataJSON().questionParts).toEqual([
+        '比较', { kind: 'card', projectId: project.id, cardId: 'touch-9' }, '后续',
+      ]);
     });
   });
 }
+
+test.describe('390×500 长同名卡', () => {
+  test.use({ viewport: { width: 390, height: 500 }, isMobile: true, hasTouch: true });
+  test('长正文的不同片段可见可搜，完全相同的卡片也能区分', async ({ page, workspace }, testInfo) => {
+    await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+      route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
+    const { project } = await workspace.state();
+    const longTitle = '项目季度财务复核计划'.repeat(6);
+    const prefix = '合成资料中的全年业务情况和季度数据。'.repeat(8);
+    const repeated = '间隔之后再次出现相同内容。'.repeat(9);
+    const markers = ['北区订单增加', '南区退款上升'];
+    for (const [index, [id, title, text]] of [
+      ['north', longTitle, prefix + markers[0]], ['south', longTitle, prefix + markers[1]],
+      ['copy-alpha', '同文双卡', '重复正文'], ['copy-beta', '同文双卡', '重复正文'],
+      ['empty-alpha', '空白卡', ''], ['empty-beta', '空白卡', ''], ['empty-phrase', '空白卡', '正文为空'],
+      ['repeat-aa', '片段碰撞', prefix + '甲' + repeated + '增长'], ['repeat-ab', '片段碰撞', prefix + '甲' + repeated + '下降'],
+      ['repeat-ba', '片段碰撞', prefix + '乙' + repeated + '增长'], ['repeat-bb', '片段碰撞', prefix + '乙' + repeated + '下降'],
+    ].entries()) {
+      await workspace.execute(page, { type: 'thought.create', projectId: project.id, commandId: crypto.randomUUID(), expected: null,
+        payload: { id, title, text, x: 100 + index * 220, y: 200 } });
+    }
+    await page.reload();
+    const { draft, trigger, list } = await openChat(page, await seedConversation(page, workspace.origin, project.id));
+    await draft.fill('核对');
+    await trigger.tap();
+    await expect(list.getByRole('option')).toHaveCount(11);
+    for (const marker of markers) {
+      const option = list.getByRole('option', { name: new RegExp(marker) });
+      await expect(option).toHaveCount(1, { timeout: 3000 });
+      await option.scrollIntoViewIfNeeded();
+      const title = option.getByText(longTitle, { exact: true });
+      const titleLines = await title.evaluate(element => {
+        const title = document.createRange();
+        title.selectNodeContents(element);
+        return new Set([...title.getClientRects()].map(rect => rect.top)).size;
+      });
+      expect(titleLines).toBeGreaterThan(1);
+      const readable = await option.getByText(new RegExp(marker)).evaluate((element, marker) => {
+        const text = element.firstChild!;
+        const offset = text.textContent!.indexOf(marker);
+        const bounds = element.getBoundingClientRect();
+        const region = element.closest('[role=listbox]')!.getBoundingClientRect();
+        const range = document.createRange();
+        range.setStart(text, offset);
+        range.setEnd(text, offset + marker.length);
+        return [...range.getClientRects()].every(rect =>
+          rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1 &&
+          rect.top >= region.top - 1 && rect.bottom <= region.bottom + 1);
+      }, marker);
+      expect(readable).toBe(true);
+    }
+    const cdp = await page.context().newCDPSession(page);
+    const tree = await cdp.send('Accessibility.getFullAXTree');
+    const picker = tree.nodes.find(node => node.role?.value === 'listbox' && node.name?.value === '引用项目卡片');
+    const names = tree.nodes.filter(node => node.parentId === picker?.nodeId && node.role?.value === 'option').map(node => node.name?.value);
+    expect(new Set(names).size).toBe(11);
+    for (const id of ['copy-alpha', 'copy-beta', 'empty-alpha', 'empty-beta', 'empty-phrase', 'repeat-aa', 'repeat-ab', 'repeat-ba', 'repeat-bb']) {
+      expect(names.filter(name => typeof name === 'string' && name.includes(id))).toHaveLength(1);
+    }
+    await testInfo.attach('同名卡及可辨名称', { body: JSON.stringify(names), contentType: 'application/json' });
+    await testInfo.attach('长同名卡候选', { body: await page.screenshot(), contentType: 'image/png' });
+
+    const search = page.getByRole('combobox', { name: '搜索引用卡片' });
+    for (const [index, marker] of markers.entries()) {
+      if (index) await trigger.tap();
+      await search.fill(marker);
+      await expect(list.getByRole('option')).toHaveCount(1);
+      await list.getByRole('option', { name: new RegExp(marker) }).tap();
+      await expect(draft).toBeFocused();
+      if (!index) await page.keyboard.insertText('和');
+    }
+    const post = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/turns') && request.method() === 'POST');
+    await draft.press('ControlOrMeta+Enter');
+    expect((await post).postDataJSON().questionParts).toEqual([
+      '核对', { kind: 'card', projectId: project.id, cardId: 'north' },
+      '和', { kind: 'card', projectId: project.id, cardId: 'south' },
+    ]);
+  });
+});
