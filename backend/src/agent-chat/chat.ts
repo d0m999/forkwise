@@ -118,7 +118,10 @@ const nativeTurnReceipt = z.object({ id: z.string(), status: terminalTurnStatus.
 export type NativeTurnReceipt = z.infer<typeof nativeTurnReceipt>;
 type TerminalErrorPart = { turnId: string; status: z.infer<typeof terminalTurnStatus>; message: string; announcement?: string };
 type DetailErrorPart = string | TerminalErrorPart;
-export type ChatErrorPresentation = { terminal: Pick<TerminalErrorPart, 'turnId' | 'status' | 'announcement'>; independent?: string };
+export type ChatErrorPresentation = {
+  terminal: Pick<TerminalErrorPart, 'turnId' | 'status' | 'announcement'>;
+  parts: { kind: 'terminal' | 'independent'; text: string }[];
+};
 type TerminalNotify = (method: string, params: unknown) => void;
 type PreparedTerminal = { connection: CodexConnection; permissions: z.infer<typeof nativePermissions>; openSettings?: RolloutOpenSettings };
 type TerminalTurn = {
@@ -931,7 +934,8 @@ export class AgentChat {
   }
 
   private detail(chat: SavedChat, messages: Message[], busy: boolean, model = chat.model,
-    rejection?: string, turn?: Turn, readbackErrors: DetailErrorPart[] = []) {
+    rejection?: string, turn?: Turn, readbackErrors: DetailErrorPart[] = [],
+    matchesHistory?: (part: TerminalErrorPart) => boolean) {
     let resumeCommand: string | undefined;
     if (chat.threadId && !busy && !chat.projectId) {
       const environment = codexStorageEnvironment.flatMap(name => {
@@ -949,15 +953,24 @@ export class AgentChat {
     if (this.unsavedTerminalStatusConflicts.has(chat.id)) parts.push('终态冲突未能保存。');
     const nativeTurn = nativeTurnReceipt.safeParse(turn).data;
     const confirmed = (part: DetailErrorPart): part is TerminalErrorPart =>
-      typeof part !== 'string' && !busy && nativeTurn?.id === part.turnId && nativeTurn.status === part.status;
-    const terminalError = parts.find(confirmed);
+      typeof part !== 'string' && (matchesHistory?.(part) ?? (!busy && nativeTurn?.id === part.turnId && nativeTurn.status === part.status));
+    const terminalParts = parts.filter(confirmed);
+    const terminalError = terminalParts.find(part => part.turnId === nativeTurn?.id) ?? terminalParts[0];
     const text = (part: DetailErrorPart) => typeof part === 'string' ? part : part.message;
     const error = parts.length ? parts.map(text).join('') : undefined;
-    const independent = terminalError && parts.filter(part => !confirmed(part)).map(text).join('');
+    const presentationParts: ChatErrorPresentation['parts'] = [];
+    if (terminalError) {
+      for (const part of parts) {
+        const kind = terminalParts.some(terminal => terminal === part) ? 'terminal' : 'independent';
+        const previous = presentationParts.at(-1);
+        if (previous?.kind === kind) previous.text += text(part);
+        else presentationParts.push({ kind, text: text(part) });
+      }
+    }
     const errorPresentation: ChatErrorPresentation | undefined = terminalError && {
       terminal: { turnId: terminalError.turnId, status: terminalError.status,
         ...(terminalError.announcement && { announcement: terminalError.announcement }) },
-      ...(independent && { independent }),
+      parts: presentationParts,
     };
     const approvalWarning = this.approvalStorageWarnings.has(chat.id) ? '部分审批回执未能保存或读取。' : undefined;
     return { ...this.summary(chat), ...(chat.handoff ? {handoff:{sourceProjectId:chat.handoff.sourceProjectId,text:chat.handoff.text,grants:chat.handoff.grants}} : {}), ...(chat.projectId ? { pendingCards: this.pendingCards.get(chat.id) ?? [], pendingObjects:this.pendingObjects.get(chat.id) ?? [] } : {}), model, messages, busy, resumeCommand, error, approvalWarning,
@@ -1674,7 +1687,12 @@ export class AgentChat {
       }
       const lastVisibleTurn = thread.turns.findLast(turn => turn.id !== chat.rejectedModelTurnId);
       const nativeTurn = lastVisibleTurn && !conflicting.has(lastVisibleTurn.id) ? lastVisibleTurn : undefined;
-      return { ...this.detail(chat, this.historyMessages(chat, thread, conflicting), thread.status.type === 'active', thread.model ?? chat.model, rejection, nativeTurn, readbackErrors),
+      // A restricted earlier turn stays identifiable after another native turn is appended.
+      const matchesHistory = ({ turnId, status }: TerminalErrorPart) =>
+        turnId !== chat.rejectedModelTurnId && !conflicting.has(turnId) &&
+        thread.turns.some(turn => turn.id === turnId && turn.status === status);
+      return { ...this.detail(chat, this.historyMessages(chat, thread, conflicting), thread.status.type === 'active', thread.model ?? chat.model,
+        rejection, nativeTurn, readbackErrors, matchesHistory),
         ...(rejectedTurnId ? { rejectedTurnId } : {}) };
     } finally { await connection.close(); }
   }

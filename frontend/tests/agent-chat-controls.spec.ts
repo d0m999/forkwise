@@ -43,7 +43,9 @@ for (const outcome of ['failed', 'interrupted']) {
       return route.fulfill({ json: { ...row, busy, ...(busy && { activeTurnId: turnId }), receivedCharacters: characters,
         nativeTurn: { id: status === 'pending-readback' ? 'cold-history' : turnId, status: status === 'pending-readback' ? 'completed' : status },
         ...(status === 'pending-readback' && !busy && { error: unconfirmed }),
-        ...(status === outcome && { error: reason, errorPresentation: { terminal: { turnId, status: outcome, announcement: reason } },
+        ...(status === outcome && { error: reason, errorPresentation: { terminal: { turnId, status: outcome, announcement: reason },
+          parts: [{ kind: 'terminal', text: reason }],
+        },
           ...(outcome === 'failed' && { draftFailureTurnId: turnId }),
         }),
         ...(waiting && { request: approval, pendingApproval: true }),
@@ -145,7 +147,8 @@ for (const outcome of ['failed', 'interrupted']) {
       const row = { projectId, id: 'restricted', threadId: 'restricted-thread', model: luna };
       const turnId = 'restricted-turn';
       const independent = '原生历史中有见岔无法核实来源的记录，暂无法续发。可在此查看结果。';
-      const original = (outcome === 'failed' ? '此轮已结束。' : '此轮已中断。') + independent;
+      const terminal = outcome === 'failed' ? '此轮已结束。' : '此轮已中断。';
+      const original = terminal + independent;
       const state = outcome === 'failed' ? '本轮失败' : '本轮已中断';
       let running = initiallyRunning;
       await page.route('**/api/agent-chat/**', route => {
@@ -156,7 +159,9 @@ for (const outcome of ['failed', 'interrupted']) {
         return route.fulfill({ json: { ...row, busy: running, messages: [{ id: 'answer', role: 'assistant', text: '仍可阅读的合成回答' }],
           nativeTurn: { id: turnId, status: running ? 'inProgress' : outcome },
           ...(running ? { activeTurnId: turnId } : { draftFailureTurnId: turnId, error: original,
-            errorPresentation: { terminal: { turnId, status: outcome }, independent },
+            errorPresentation: { terminal: { turnId, status: outcome },
+              parts: [{ kind: 'terminal', text: terminal }, { kind: 'independent', text: independent }],
+            },
           }),
         } });
       });
@@ -170,11 +175,58 @@ for (const outcome of ['failed', 'interrupted']) {
       running = false;
       await expect(chat.locator('.agent-chat-error').filter({ hasText: original })).toBeVisible();
       await expect(chat.getByRole('alert')).toHaveText(independent, { timeout: 3000 });
+      const occurrences = await chat.evaluate((node, explanation) => (node.textContent ?? '').split(explanation).length - 1, independent);
+      expect(occurrences).toBe(1);
       if (initiallyRunning) await expect(live).toHaveText(state);
       else await expect(live).toBeEmpty();
       await expect(editor).toBeFocused();
     });
   }
+}
+
+for (const outcome of ['completed', 'interrupted']) {
+  test(`后续原生回合 ${outcome} 时只播报该回合，较早的终态文字与来源限制仍分开`, async ({ page, workspace }) => {
+    const projectId = (await workspace.state()).project.id;
+    const row = { projectId, id: 'older-restriction', threadId: 'thread', model: luna };
+    const oldId = 'older-turn';
+    const newId = 'later-turn';
+    const olderResult = '此轮已中断。';
+    const independent = '原生历史中有见岔无法核实来源的记录，暂无法续发。可在此查看结果。';
+    let phase: 'generating' | 'done' | 'offline' = 'generating';
+    await page.route('**/api/agent-chat/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+      if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [row] } });
+      if (path.endsWith('/context')) return route.fulfill({ json: { pinnedCards: [], pinnedPdfs: [], pinnedObjects: [] } });
+      if (phase === 'offline') return route.fulfill({ status: 503, json: { message: '暂时无法读取新历史' } });
+      const busy = phase === 'generating';
+      return route.fulfill({ json: { ...row, busy, ...(busy && { activeTurnId: newId }),
+        nativeTurn: { id: newId, status: busy ? 'inProgress' : outcome }, messages: [],
+        ...(!busy && { error: olderResult + independent, errorPresentation: {
+          terminal: { turnId: oldId, status: 'interrupted', announcement: '旧回合的中断播报' },
+          parts: [{ kind: 'terminal', text: olderResult }, { kind: 'independent', text: independent }],
+        } }),
+      } });
+    });
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+    const live = chat.getByRole('region', { name: '回合状态' });
+    const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+    await expect(live).toHaveText('Codex 正在处理当前回合…');
+    await editor.focus();
+    phase = 'done';
+    const state = outcome === 'completed' ? '本轮已完成' : '本轮已中断';
+    await expect(live).toHaveText(state);
+    await expect(chat.locator('.agent-chat-error').filter({ hasText: olderResult + independent })).toBeVisible();
+    await expect(chat.getByRole('alert')).toHaveText(independent, { timeout: 3000 });
+    const occurrences = await chat.evaluate((node, explanation) => (node.textContent ?? '').split(explanation).length - 1, independent);
+    expect(occurrences).toBe(1);
+    await expect(editor).toBeFocused();
+    phase = 'offline';
+    await chat.getByRole('button', { name: '刷新', exact: true }).click();
+    await expect(chat.getByRole('alert')).toHaveText(['暂时无法读取新历史', independent]);
+    await expect(live).toHaveText(state);
+  });
 }
 
 for (const resumes of [true, false]) {
