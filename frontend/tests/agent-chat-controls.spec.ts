@@ -1,3 +1,4 @@
+import { createTestProject } from './project-fixture';
 import { expect, place, test } from './writing-board-fixture';
 
 const terra = 'gpt-6.1-terra';
@@ -366,16 +367,30 @@ for (const { width, height, split, reason } of [
   });
 }
 
-for (const { width, height, mode, confirm } of [
+for (const { width, height, mode, confirm, foreign } of [
   { width: 390, height: 500, mode: 'canvas', confirm: false },
   { width: 700, height: 360, mode: 'body', confirm: false },
   { width: 1360, height: 850, mode: 'body', confirm: true },
+  { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'keep' },
+  { width: 390, height: 500, mode: 'canvas', confirm: false, foreign: 'confirm-away' },
+  { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'replace' },
+  { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'close' },
+  { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'manual-project' },
 ]) {
-  test(`审批访问中打开旧回答来源并返回（${width}×${height}，${mode}）`, async ({ page, workspace }) => {
+  test(`审批访问中打开旧回答来源并返回（${width}×${height}，${mode}${foreign ? ' · 交接 ' + foreign : ''}）`, async ({ page, workspace }) => {
     const title = '旧回复的来源卡';
     await place(page, title);
-    const { project, cards } = await workspace.state();
+    const { project: sourceProject, cards } = await workspace.state();
     const source = cards.find(card => card.title === title)!;
+    let project = sourceProject;
+    if (foreign) {
+      const targetName = '已授权的交接接收方';
+      await createTestProject(page, targetName);
+      const projects = (await (await page.request.get(workspace.origin + '/api/mapping/projects')).json()) as typeof sourceProject[];
+      project = projects.find(row => row.name === targetName)!;
+      expect(project.id).not.toBe(sourceProject.id);
+    }
+    const handoff = foreign ? { sourceProjectId: sourceProject.id, text: '隔离的交接说明', grants: [{kind:'card',id:source.id}] } : undefined;
     const writing = { id: 'source-origin-draft', projectId: project.id, threadId: null, model: luna };
     const waiting = { id: 'source-approval', projectId: project.id, threadId: 'approval-thread', model: luna };
     const request = { id: 'approval', threadId: waiting.threadId, turnId: 'active-turn', itemId: 'tool-item', requestId: 0,
@@ -385,23 +400,32 @@ for (const { width, height, mode, confirm } of [
       id: 'older-' + index, role: 'assistant', text: ('较早的合成回答段落 ' + index + '。\n\n').repeat(6),
     }));
     const answer = { id: 'source-answer', role: 'assistant', text: '带来源的旧回答', sources: [{
-      cardId: source.id, title, reference: 'forkwise:card/' + project.id + '/' + source.id,
+      cardId: source.id, title, reference: 'forkwise:card/' + sourceProject.id + '/' + source.id,
       version: source.versionId, part: 'title',
     }] };
     let confirmed = false;
+    let replacement = false;
     const detail = () => ({
-      ...waiting, busy: !confirmed, ...(!confirmed && { activeTurnId: request.turnId, request }),
+      ...waiting, handoff, busy: !confirmed, ...(!confirmed && { activeTurnId: request.turnId, request }),
       messages: [...older.slice(0, 5), answer, ...older.slice(5), {
         id: 'approval-message', role: 'approval', text: '',
-        approval: confirmed ? { ...request, state: 'confirmed', decision: 'accept' } : request,
+        approval: confirmed ? { ...request, ...(replacement && { id: 'new-request', turnId: 'new-turn' }),
+          state: 'confirmed', decision: 'accept' } : request,
       }],
     });
     await page.route('**/api/agent-chat/**', route => {
-      const path = new URL(route.request().url()).pathname.slice('/api/agent-chat'.length);
+      const url = new URL(route.request().url());
+      const path = url.pathname.slice('/api/agent-chat'.length);
       if (path === '/status') return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
       if (path === '/conversations') return route.fulfill({ json: {
-        workspaceDirectory: '/synthetic', conversations: [writing, { ...waiting, pendingApproval: !confirmed }],
+        workspaceDirectory: '/synthetic',
+        conversations: url.searchParams.get('projectId') === project.id ? [writing, { ...waiting, pendingApproval: !confirmed }] : [],
       } });
+      if (handoff && path.endsWith('/handoff/cards/' + source.id)) {
+        expect([url.searchParams.get('projectId'), url.searchParams.get('sourceProjectId'), url.searchParams.get('part')])
+          .toEqual([project.id, sourceProject.id, 'title']);
+        return route.fulfill({ json: { title } });
+      }
       if (path.endsWith('/' + writing.id)) return route.fulfill({ json: { ...writing, busy: false, messages: [] } });
       if (path.endsWith('/' + waiting.id)) return route.fulfill({ json: detail() });
       if (path.endsWith('/requests/' + request.token)) {
@@ -450,12 +474,28 @@ for (const { width, height, mode, confirm } of [
     await sourceAction.click();
     if (mode === 'body') await expect(page.getByRole('complementary', { name: '写字板' })).toBeVisible();
     else await expect(page.locator(`[data-card-item="${source.item.id}"]`).first()).toBeVisible();
+    if (foreign) await expect(page.getByRole('tab', { name: sourceProject.name, selected: true })).toBeVisible();
+    if (foreign === 'replace') replacement = true;
+    if (foreign === 'confirm-away') confirmed = true;
+    if (foreign === 'close') await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    if (foreign === 'manual-project') {
+      await page.getByRole('tab', { name: project.name, exact: true }).click();
+      await expect(page.getByRole('tab', { name: project.name, selected: true })).toBeVisible();
+      await page.getByRole('tab', { name: sourceProject.name, exact: true }).click();
+      await expect(page.getByRole('tab', { name: sourceProject.name, selected: true })).toBeVisible();
+    }
     await page.getByRole('button', { name: '返回回答', exact: true }).click();
     await expect(sourceAction).toBeFocused();
+    if (foreign === 'replace' || foreign === 'close' || foreign === 'manual-project') {
+      await expect(approval.getByText('已批准', { exact: true })).toBeVisible();
+      await expect(returnDraft).toHaveCount(0);
+      await expect(sourceAction).toBeInViewport();
+      return;
+    }
     await expect.poll(scrollState).toEqual(before);
     await expect(sourceAction).toBeInViewport();
 
-    if (!confirm) {
+    if (!confirm && foreign !== 'confirm-away') {
       await approval.getByRole('button', { name: '批准', exact: true }).click();
       await expect(approval.getByText('已批准', { exact: true })).toBeVisible();
     }

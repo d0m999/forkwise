@@ -234,6 +234,7 @@ type AcceptedDraft = { parts: DraftPart[]; restoreOnFailure?: ChatDraft; turnId?
 export type ChatCardOrigin = { project: ChatProject; cardId: string };
 export type ChatCardMenu = ChatCardOrigin & { key: string; x: number; y: number; keyboard: boolean; anchor: HTMLElement };
 export type ChatAnswerReturn = { projectId:string; conversationId:string; messageId:string; action:string; expanded:boolean; scrollTop:number; panelScrollTop:number };
+type AnswerApprovalReturn = { answer: ChatAnswerReturn; sourceProjectId: string; visit: ApprovalVisit };
 
 function CardQuestionMenu({ menu, close, add, blocked, explanation, conversationId }: {
   menu: ChatCardMenu; conversationId: string | undefined; close: () => void; add: () => void; blocked: boolean; explanation: string | undefined;
@@ -306,6 +307,16 @@ export function AgentChat({ open, enabled, project, layoutControl, canvasContext
   const candidateAttempts = useRef(new Map<string,CandidateAttempt>());
   const acceptedDrafts = useRef(new Map<string, AcceptedDraft>());
   const announcedStatus = useRef<AnnouncedChatStatus>({ approvals: new Set(), decisions: new Set(), turns: new Map() }).current;
+  const answerApprovalReturn = useRef<AnswerApprovalReturn | undefined>(undefined);
+  const previousProject = useRef(project?.id);
+  const returningAnswer = canvasContext.returningAnswer;
+  useLayoutEffect(() => {
+    const moved = previousProject.current !== project?.id;
+    previousProject.current = project?.id;
+    const saved = answerApprovalReturn.current;
+    if (!enabled || (saved && moved && project?.id !== saved.sourceProjectId && returningAnswer !== saved.answer))
+      answerApprovalReturn.current = undefined;
+  }, [enabled, project?.id, returningAnswer]);
   useEffect(()=>{
     if (canvasContext.sourceJump?.origin.projectId === project?.id && canvasContext.sourceJump) setNoProjectFor(undefined);
     if (canvasContext.returningAnswer?.projectId === project?.id && canvasContext.returningAnswer) setNoProjectFor(undefined);
@@ -320,19 +331,24 @@ export function AgentChat({ open, enabled, project, layoutControl, canvasContext
     }}
     modelChoices={modelChoices} setModelChoices={setModelChoices} planChoices={planChoices} setPlanChoices={setPlanChoices}
     layoutControl={layoutControl} drafts={drafts} writeDraft={writeDraft} acceptedDrafts={acceptedDrafts.current} candidateAttempts={candidateAttempts.current}
-    announcedStatus={announcedStatus}
+    announcedStatus={announcedStatus} answerApprovalReturn={answerApprovalReturn}
     scopeControl={project ? <select aria-label="对话范围" value={noProject ? "none" : "current"}
-      onChange={event => { setOpenedEntry(undefined); setNoProjectFor(event.target.value === "none" ? project.id : undefined); }}>
+      onChange={event => {
+        answerApprovalReturn.current = undefined;
+        setOpenedEntry(undefined);
+        setNoProjectFor(event.target.value === "none" ? project.id : undefined);
+      }}>
       <option value="current">{project.name}</option><option value="none">无项目</option>
     </select> : <p>无项目</p>} />;
 }
 
-function ConversationPanel({ canvasContext, open, enabled, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, candidateAttempts, announcedStatus, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
+function ConversationPanel({ canvasContext, open, enabled, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, candidateAttempts, announcedStatus, answerApprovalReturn, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
   canvasContext: CanvasContext; targetProject: ChatProject | undefined; initialSelection: string | undefined; rememberSelection:(id:string)=>void; showEntry: (entry: Conversation) => void;
   open: boolean; enabled: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: React.ReactNode;
   drafts: Map<string, ChatDraft>; writeDraft(id: string, draft: ChatDraft): void;
   acceptedDrafts: Map<string, AcceptedDraft>; candidateAttempts:Map<string,CandidateAttempt>;
   announcedStatus: AnnouncedChatStatus;
+  answerApprovalReturn: React.RefObject<AnswerApprovalReturn | undefined>;
   modelChoices: Record<string, string>; setModelChoices: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   planChoices: Record<string, boolean>; setPlanChoices: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
 }) {
@@ -402,7 +418,19 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const latestApprovalReads = useRef(new Map<string, number>());
   const approvalCheck = useRef<ApprovalCheck | undefined>(undefined);
   const approvalHeading = useRef<HTMLHeadingElement>(null);
-  const visitingApproval = approvalVisit && approvalVisit.target.conversationId === selectedId ? approvalVisit : undefined;
+  const returning = canvasContext.returningAnswer;
+  const savedVisit = answerApprovalReturn.current;
+  const carriedVisit = returning && savedVisit?.answer === returning && current?.id === returning.conversationId &&
+    projectId === returning.projectId && current.projectId === returning.projectId ? savedVisit.visit : undefined;
+  const originDraftIdOf = (visit: ApprovalVisit | undefined) => visit?.originId && conversations?.some(row =>
+    row.id === visit.originId && row.projectId === projectId && !row.qualifiedOpenAI) ? visit.originId : undefined;
+  const cardForVisit = (visit: ApprovalVisit | undefined) => visit && current?.threadId === visit.target.threadId
+    ? current.messages.find(({ approval }) => approval && approvalKey(approvalTarget(current, approval)) === approvalKey(visit.target))?.approval
+    : undefined;
+  const carriedCard = cardForVisit(carriedVisit);
+  const restoredApproval = originDraftIdOf(carriedVisit) && (carriedCard?.state === 'confirmed' ||
+    (carriedCard?.state === 'pending' && current?.busy && current.activeTurnId === carriedCard.turnId && !current.interrupting)) ? carriedVisit : undefined;
+  const visitingApproval = approvalVisit && approvalVisit.target.conversationId === selectedId ? approvalVisit : restoredApproval;
   function rememberApprovalTargets(id: string, order: number, targets: ApprovalTarget[], detail?: ConversationDetail) {
     // List discovery and the explicit jump can read the same conversation concurrently.
     if (order < (latestApprovalReads.current.get(id) ?? 0)) return false;
@@ -416,7 +444,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     });
     return true;
   }
-  function selectConversation(id: string | undefined) {
+  function selectConversation(id: string | undefined, returningToAnswer = false) {
+    if (!returningToAnswer) answerApprovalReturn.current = undefined;
     approvalCheck.current?.controller.abort();
     setApprovalVisit(undefined);
     selection.current = id;
@@ -464,10 +493,9 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   useEffect(()=>{
     if (jump && jump.origin.projectId === projectId) selectConversation(jump.origin.conversationId);
   },[jump,projectId]);
-  const returning = canvasContext.returningAnswer;
   useEffect(() => {
     if (returning?.projectId === projectId && returning && returning.conversationId !== selection.current)
-      selectConversation(returning.conversationId);
+      selectConversation(returning.conversationId, true);
   }, [projectId,returning]);
   const lastMessage = current?.messages.at(-1);
   const shortIds = new Set<string>();
@@ -728,11 +756,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     heading.scrollIntoView({ block: 'start', inline: 'nearest' });
     setApprovalVisit({ ...visitingApproval, focusPending: false });
   }, [open, visitingApproval]);
-  const visitedCard = visitingApproval && current?.threadId === visitingApproval.target.threadId
-    ? current.messages.find(({ approval }) => approval && approvalKey(approvalTarget(current, approval)) === approvalKey(visitingApproval.target))?.approval
-    : undefined;
-  const originDraftId = visitingApproval?.originId && conversations?.some(row => row.id === visitingApproval.originId &&
-    row.projectId === projectId && !row.qualifiedOpenAI) ? visitingApproval.originId : undefined;
+  const visitedCard = cardForVisit(visitingApproval);
+  const originDraftId = originDraftIdOf(visitingApproval);
   const returnToOriginalDraft = !pending && originDraftId && visitedCard?.state === 'confirmed' ? () => {
     selectConversation(originDraftId);
     setFocusDraft(originDraftId);
@@ -743,23 +768,34 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   useEffect(() => {
     if (!open || !returning || returning.projectId !== projectId || !conversations) return;
     if (!conversations.some(row=>row.id === returning.conversationId)) {
+      if (answerApprovalReturn.current?.answer === returning) answerApprovalReturn.current = undefined;
       setActionError('来源对话已移除或不在当前项目。');
       canvasContext.finishAnswerReturn();
       return;
     }
     if (current?.id !== returning.conversationId || !transcript.current) return;
+    if (answerApprovalReturn.current?.answer === returning) {
+      answerApprovalReturn.current = undefined;
+      if (restoredApproval) setApprovalVisit(restoredApproval);
+    }
     const article = transcript.current.querySelector<HTMLElement>(`article[data-message-id="${CSS.escape(returning.messageId)}"]`);
     if (article) {
       const log = transcript.current;
+      const panel = chatPanel.current;
+      const action = article.querySelector<HTMLElement>(`[data-source-action="${CSS.escape(returning.action)}"]`) ?? article;
       log.scrollTop = returning.scrollTop;
+      if (panel) panel.scrollTop = returning.panelScrollTop;
+      // A replaced approval or a resized window can change the scroll bounds.
+      if (Math.abs(log.scrollTop - returning.scrollTop) > 1 || (panel && Math.abs(panel.scrollTop - returning.panelScrollTop) > 1))
+        action.scrollIntoView({block:'nearest',inline:'nearest'});
       transcriptScroll.current.following = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
-      if (chatPanel.current) chatPanel.current.scrollTop = returning.panelScrollTop;
-      (article.querySelector<HTMLElement>(`[data-source-action="${CSS.escape(returning.action)}"]`) ?? article).focus({preventScroll:true});
+      action.focus({preventScroll:true});
     } else setActionError('原回答暂时不可读取。');
     canvasContext.finishAnswerReturn();
-  }, [open,projectId,returning,current,conversations]);
+  }, [open,projectId,returning,current,conversations,restoredApproval]);
 
   async function viewApproval(target: ApprovalTarget) {
+    answerApprovalReturn.current = undefined;
     const expected = conversations?.find(row => row.pendingApproval && row.id === target.conversationId &&
       row.threadId === target.threadId && row.projectId === target.projectId);
     if (!expected || !open || pending || target.projectId !== projectId) return;
@@ -1268,10 +1304,21 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
               <ChatCardLinks conversationId={current.id} imageSources={message.imageSources} onImage={canvasContext.openImage} attachedObjects={message.attachedObjects} selectionSources={message.selectionSources} projectId={projectId} pdfSources={message.pdfSources} {...(message.attached ? { attached: message.attached } : {})} {...(message.sources ? { sources: message.sources } : {})} onOpen={canvasContext.openCard}
                 restoreExpanded={returning?.messageId === message.id && returning.conversationId === current.id && returning.expanded}
                 navigate={async (action, expanded, visit) => {
-                  const scrollTop = transcript.current?.scrollTop ?? 0;
-                  const panelScrollTop = chatPanel.current?.scrollTop ?? 0;
-                  await visit();
-                  if (projectId) canvasContext.rememberAnswer({projectId,conversationId:current.id,messageId:message.id,action,expanded,scrollTop,panelScrollTop});
+                  const answer = projectId && {projectId,conversationId:current.id,messageId:message.id,action,expanded,
+                    scrollTop:transcript.current?.scrollTop ?? 0,panelScrollTop:chatPanel.current?.scrollTop ?? 0};
+                  const sourceProjectId = current.handoff?.sourceProjectId;
+                  const foreign = sourceProjectId && message.sources?.some(source =>
+                    action === 'canvas:' + source.reference && parseCardReference(source.reference).projectId === sourceProjectId);
+                  answerApprovalReturn.current = answer && sourceProjectId && foreign && visitingApproval && originDraftId &&
+                    (visitedCard?.state === 'pending' || visitedCard?.state === 'confirmed')
+                    ? { answer, sourceProjectId, visit: {...visitingApproval, focusPending:false} } : undefined;
+                  try {
+                    await visit();
+                    if (answer) canvasContext.rememberAnswer(answer);
+                  } catch (error) {
+                    if (answerApprovalReturn.current?.answer === answer) answerApprovalReturn.current = undefined;
+                    throw error;
+                  }
                 }} />
               </>}
             </article>)}

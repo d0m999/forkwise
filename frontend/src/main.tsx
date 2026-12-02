@@ -4090,8 +4090,11 @@ function Workspace() {
             {answerVisit && state?.project.id === answerVisit.projectId && layout.mainVisible &&
               <button type="button" data-chat-layout-control onClick={() => void (async () => {
                 const {origin} = answerVisit;
-                if (authority.current?.project.id !== origin.projectId && !(await select(origin.projectId))) return;
                 setReturningAnswer(origin);
+                if (authority.current?.project.id !== origin.projectId && !(await select(origin.projectId))) {
+                  setReturningAnswer(current=>current === origin ? undefined : current);
+                  return;
+                }
                 setAnswerVisit(undefined);
                 layout.revealChat();
               })()}>返回回答</button>}
