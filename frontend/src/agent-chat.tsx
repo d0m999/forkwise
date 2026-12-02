@@ -233,7 +233,7 @@ type CandidateAttempt = {draft:string;requestId:string;answerRef:AnswerReference
 type AcceptedDraft = { parts: DraftPart[]; restoreOnFailure?: ChatDraft; turnId?: string | undefined };
 export type ChatCardOrigin = { project: ChatProject; cardId: string };
 export type ChatCardMenu = ChatCardOrigin & { key: string; x: number; y: number; keyboard: boolean; anchor: HTMLElement };
-export type ChatAnswerReturn = { projectId:string; conversationId:string; messageId:string; action:string; expanded:boolean; scrollTop:number };
+export type ChatAnswerReturn = { projectId:string; conversationId:string; messageId:string; action:string; expanded:boolean; scrollTop:number; panelScrollTop:number };
 
 function CardQuestionMenu({ menu, close, add, blocked, explanation, conversationId }: {
   menu: ChatCardMenu; conversationId: string | undefined; close: () => void; add: () => void; blocked: boolean; explanation: string | undefined;
@@ -289,7 +289,7 @@ type CanvasContext = { cardMenu: ChatCardMenu | undefined; closeCardMenu(): void
   rememberAnswer(origin:ChatAnswerReturn):void;
   returningAnswer:ChatAnswerReturn | undefined;
   finishAnswerReturn():void };
-export function AgentChat({ open, project, layoutControl, canvasContext }: { canvasContext: CanvasContext; open: boolean; project: ChatProject | undefined; layoutControl: React.ReactNode }) {
+export function AgentChat({ open, enabled, project, layoutControl, canvasContext }: { canvasContext: CanvasContext; open: boolean; enabled: boolean; project: ChatProject | undefined; layoutControl: React.ReactNode }) {
   const [noProjectFor, setNoProjectFor] = useState<string>();
   const [openedEntry, setOpenedEntry] = useState<Conversation>();
   const lastSelection = useRef(new Map<string|undefined,string>());
@@ -311,7 +311,7 @@ export function AgentChat({ open, project, layoutControl, canvasContext }: { can
     if (canvasContext.returningAnswer?.projectId === project?.id && canvasContext.returningAnswer) setNoProjectFor(undefined);
   },[canvasContext.sourceJump,canvasContext.returningAnswer,project?.id]);
   const scope = noProject ? undefined : project;
-  return <ConversationPanel canvasContext={canvasContext} key={scope ? "project:" + scope.id : "no-project"} open={open} projectId={scope?.id}
+  return <ConversationPanel canvasContext={canvasContext} key={scope ? "project:" + scope.id : "no-project"} open={open} enabled={enabled} projectId={scope?.id}
     targetProject={project} initialSelection={lastSelection.current.get(scope?.id) ?? (openedEntry?.projectId === scope?.id ? openedEntry?.id : undefined)} rememberSelection={id=>lastSelection.current.set(scope?.id,id)}
     showEntry={entry => {
       lastSelection.current.set(entry.projectId,entry.id);
@@ -327,9 +327,9 @@ export function AgentChat({ open, project, layoutControl, canvasContext }: { can
     </select> : <p>无项目</p>} />;
 }
 
-function ConversationPanel({ canvasContext, open, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, candidateAttempts, announcedStatus, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
+function ConversationPanel({ canvasContext, open, enabled, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, candidateAttempts, announcedStatus, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
   canvasContext: CanvasContext; targetProject: ChatProject | undefined; initialSelection: string | undefined; rememberSelection:(id:string)=>void; showEntry: (entry: Conversation) => void;
-  open: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: React.ReactNode;
+  open: boolean; enabled: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: React.ReactNode;
   drafts: Map<string, ChatDraft>; writeDraft(id: string, draft: ChatDraft): void;
   acceptedDrafts: Map<string, AcceptedDraft>; candidateAttempts:Map<string,CandidateAttempt>;
   announcedStatus: AnnouncedChatStatus;
@@ -361,6 +361,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const [openPins,setOpenPins] = useState(false);
   useEffect(() => setOpenPins(false), [selectedId]);
   const [added,setAdded] = useState<{conversationId:string;paragraph:number}>();
+  const chatPanel = useRef<HTMLElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const transcriptScroll = useRef({ id: selectedId, following: true });
   const current = detail?.id === selectedId ? detail : undefined;
@@ -426,11 +427,13 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     if (!open) {
       setListedApprovals([]);
       setApprovalAnnouncements([]);
-      setApprovalVisit(undefined);
       setFocusDraft(undefined);
     }
     return () => approvalCheck.current?.controller.abort();
   }, [open]);
+  useLayoutEffect(() => {
+    if (!enabled) setApprovalVisit(undefined);
+  }, [enabled]);
   useLayoutEffect(() => {
     if (pending) approvalCheck.current?.controller.abort();
   }, [pending]);
@@ -463,7 +466,8 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   },[jump,projectId]);
   const returning = canvasContext.returningAnswer;
   useEffect(() => {
-    if (returning?.projectId === projectId && returning) selectConversation(returning.conversationId);
+    if (returning?.projectId === projectId && returning && returning.conversationId !== selection.current)
+      selectConversation(returning.conversationId);
   }, [projectId,returning]);
   const lastMessage = current?.messages.at(-1);
   const shortIds = new Set<string>();
@@ -714,8 +718,8 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   useEffect(() => {
     if (!open || !transcript.current) return;
     if (transcriptScroll.current.id !== selectedId) transcriptScroll.current = { id: selectedId, following: true };
-    if (!visitingApproval && transcriptScroll.current.following) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [open, selectedId, lastMessage?.id, lastMessage?.text, lastMessage?.approval?.state, visitingApproval]);
+    if (!visitingApproval && !returning && transcriptScroll.current.following) transcript.current.scrollTop = transcript.current.scrollHeight;
+  }, [open, selectedId, lastMessage?.id, lastMessage?.text, lastMessage?.approval?.state, visitingApproval, returning]);
 
   useLayoutEffect(() => {
     const heading = approvalHeading.current;
@@ -746,7 +750,10 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     if (current?.id !== returning.conversationId || !transcript.current) return;
     const article = transcript.current.querySelector<HTMLElement>(`article[data-message-id="${CSS.escape(returning.messageId)}"]`);
     if (article) {
-      transcript.current.scrollTop = returning.scrollTop;
+      const log = transcript.current;
+      log.scrollTop = returning.scrollTop;
+      transcriptScroll.current.following = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
+      if (chatPanel.current) chatPanel.current.scrollTop = returning.panelScrollTop;
       (article.querySelector<HTMLElement>(`[data-source-action="${CSS.escape(returning.action)}"]`) ?? article).focus({preventScroll:true});
     } else setActionError('原回答暂时不可读取。');
     canvasContext.finishAnswerReturn();
@@ -1105,7 +1112,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
       }}>去输入区</button>
     </div>}
     {insertError && <p className="agent-chat-insert-notice" role="alert">{insertError}</p>}
-    <aside id="agent-chat" className="agent-chat" aria-labelledby="agent-chat-title" hidden={!open} data-approval-visit={!!visitingApproval || undefined}
+    <aside ref={chatPanel} id="agent-chat" className="agent-chat" aria-labelledby="agent-chat-title" hidden={!open} data-approval-visit={!!visitingApproval || undefined}
       onKeyDown={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
       <header className="agent-chat-header">
         <div>
@@ -1262,8 +1269,9 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
                 restoreExpanded={returning?.messageId === message.id && returning.conversationId === current.id && returning.expanded}
                 navigate={async (action, expanded, visit) => {
                   const scrollTop = transcript.current?.scrollTop ?? 0;
+                  const panelScrollTop = chatPanel.current?.scrollTop ?? 0;
                   await visit();
-                  if (projectId) canvasContext.rememberAnswer({projectId,conversationId:current.id,messageId:message.id,action,expanded,scrollTop});
+                  if (projectId) canvasContext.rememberAnswer({projectId,conversationId:current.id,messageId:message.id,action,expanded,scrollTop,panelScrollTop});
                 }} />
               </>}
             </article>)}

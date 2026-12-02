@@ -4110,7 +4110,7 @@ function Workspace() {
         {layout.issue === "read" ? "无法读取聊天布局偏好。" : "聊天布局偏好尚未保存。"}
         <button type="button" onClick={layout.retry}>重试</button>
       </div>}
-      {layout.loaded && <AgentChat open={layout.chatVisible} project={state?.project} canvasContext={{ projects,selectProject:select, toolbar: cardContextToolbar, revision: state?.project.revision,
+      {layout.loaded && <AgentChat open={layout.chatVisible} enabled={layout.value.visible} project={state?.project} canvasContext={{ projects,selectProject:select, toolbar: cardContextToolbar, revision: state?.project.revision,
         cardMenu: chatCardMenu, closeCardMenu: () => setChatCardMenu(undefined),
         readCard: origin => {
           const current = authority.current;

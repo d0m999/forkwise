@@ -366,6 +366,106 @@ for (const { width, height, split, reason } of [
   });
 }
 
+for (const { width, height, mode, confirm } of [
+  { width: 390, height: 500, mode: 'canvas', confirm: false },
+  { width: 700, height: 360, mode: 'body', confirm: false },
+  { width: 1360, height: 850, mode: 'body', confirm: true },
+]) {
+  test(`审批访问中打开旧回答来源并返回（${width}×${height}，${mode}）`, async ({ page, workspace }) => {
+    const title = '旧回复的来源卡';
+    await place(page, title);
+    const { project, cards } = await workspace.state();
+    const source = cards.find(card => card.title === title)!;
+    const writing = { id: 'source-origin-draft', projectId: project.id, threadId: null, model: luna };
+    const waiting = { id: 'source-approval', projectId: project.id, threadId: 'approval-thread', model: luna };
+    const request = { id: 'approval', threadId: waiting.threadId, turnId: 'active-turn', itemId: 'tool-item', requestId: 0,
+      type: 'file', state: 'pending', token: 'approval-token', description: '合成审批范围', reason: '合成审批理由',
+      approvalAvailable: true, decisions: ['accept', 'decline'] };
+    const older = Array.from({ length: 12 }, (_, index) => ({
+      id: 'older-' + index, role: 'assistant', text: ('较早的合成回答段落 ' + index + '。\n\n').repeat(6),
+    }));
+    const answer = { id: 'source-answer', role: 'assistant', text: '带来源的旧回答', sources: [{
+      cardId: source.id, title, reference: 'forkwise:card/' + project.id + '/' + source.id,
+      version: source.versionId, part: 'title',
+    }] };
+    let confirmed = false;
+    const detail = () => ({
+      ...waiting, busy: !confirmed, ...(!confirmed && { activeTurnId: request.turnId, request }),
+      messages: [...older.slice(0, 5), answer, ...older.slice(5), {
+        id: 'approval-message', role: 'approval', text: '',
+        approval: confirmed ? { ...request, state: 'confirmed', decision: 'accept' } : request,
+      }],
+    });
+    await page.route('**/api/agent-chat/**', route => {
+      const path = new URL(route.request().url()).pathname.slice('/api/agent-chat'.length);
+      if (path === '/status') return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+      if (path === '/conversations') return route.fulfill({ json: {
+        workspaceDirectory: '/synthetic', conversations: [writing, { ...waiting, pendingApproval: !confirmed }],
+      } });
+      if (path.endsWith('/' + writing.id)) return route.fulfill({ json: { ...writing, busy: false, messages: [] } });
+      if (path.endsWith('/' + waiting.id)) return route.fulfill({ json: detail() });
+      if (path.endsWith('/requests/' + request.token)) {
+        confirmed = true;
+        return route.fulfill({ json: detail() });
+      }
+      return route.continue();
+    });
+
+    await page.setViewportSize({ width, height });
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+    const draft = panel.getByRole('textbox', { name: '消息' });
+    await draft.fill('原草稿ABCDEF');
+    await draft.press('End');
+    await draft.press('ArrowLeft');
+    await draft.press('Shift+ArrowLeft');
+    await draft.press('Shift+ArrowLeft');
+    const originalSelection = () => draft.evaluate(() => {
+      const range = document.getSelection()!;
+      return [range.toString(), range.anchorOffset, range.focusOffset];
+    });
+    const selection = await originalSelection();
+    await panel.getByRole('button', { name: '查看待批准请求', exact: true }).click();
+    const approval = panel.getByRole('region', { name: '原生工具审批' });
+    await expect(approval.getByRole('heading')).toBeFocused();
+    const returnDraft = approval.getByRole('button', { name: '返回原草稿' });
+    if (confirm) {
+      await approval.getByRole('button', { name: '批准', exact: true }).click();
+      await expect(returnDraft).toBeVisible();
+    }
+
+    const sourceAction = panel.getByRole('log').locator('article').filter({ hasText: answer.text })
+      .getByRole('button', { name: mode === 'canvas' ? '定位' + title : title, exact: true });
+    await sourceAction.scrollIntoViewIfNeeded();
+    await expect(sourceAction).toBeInViewport();
+    const scrollState = () => sourceAction.evaluate(button => {
+      const panel = button.closest<HTMLElement>('aside')!;
+      const log = button.closest<HTMLElement>('[role="log"]')!;
+      return { outer: panel.scrollTop, inner: log.scrollTop,
+        relative: Math.round(button.getBoundingClientRect().top - panel.getBoundingClientRect().top) };
+    });
+    const before = await scrollState();
+    expect(height <= 500 ? before.outer : before.inner).toBeGreaterThan(0);
+
+    await sourceAction.click();
+    if (mode === 'body') await expect(page.getByRole('complementary', { name: '写字板' })).toBeVisible();
+    else await expect(page.locator(`[data-card-item="${source.item.id}"]`).first()).toBeVisible();
+    await page.getByRole('button', { name: '返回回答', exact: true }).click();
+    await expect(sourceAction).toBeFocused();
+    await expect.poll(scrollState).toEqual(before);
+    await expect(sourceAction).toBeInViewport();
+
+    if (!confirm) {
+      await approval.getByRole('button', { name: '批准', exact: true }).click();
+      await expect(approval.getByText('已批准', { exact: true })).toBeVisible();
+    }
+    await returnDraft.click();
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveText('原草稿ABCDEF');
+    await expect.poll(originalSelection).toEqual(selection);
+  });
+}
+
 test('无法核验批准范围且原生只允许批准或取消时，仍可从审批卡取消本轮', async ({ page, workspace }) => {
   const id = 'feb52482-5b9b-4ce6-9866-aebbb7997043';
   const turnId = 'cancel-turn';
