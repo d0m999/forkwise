@@ -367,7 +367,7 @@ for (const { width, height, split, reason } of [
   });
 }
 
-for (const { width, height, mode, confirm, foreign } of [
+for (const { width, height, mode, confirm, foreign, resize } of [
   { width: 390, height: 500, mode: 'canvas', confirm: false },
   { width: 700, height: 360, mode: 'body', confirm: false },
   { width: 1360, height: 850, mode: 'body', confirm: true },
@@ -376,8 +376,12 @@ for (const { width, height, mode, confirm, foreign } of [
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'replace' },
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'close' },
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'manual-project' },
+  { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'switch-conversation' },
+  { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'switch-back' },
+  { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'resolve-switch' },
+  { width: 700, height: 360, mode: 'body', confirm: true, resize: true },
 ]) {
-  test(`审批访问中打开旧回答来源并返回（${width}×${height}，${mode}${foreign ? ' · 交接 ' + foreign : ''}）`, async ({ page, workspace }) => {
+  test(`审批访问中打开旧回答来源并返回（${width}×${height}，${mode}${foreign ? ' · 交接 ' + foreign : resize ? ' · 来源期间缩窗' : ''}）`, async ({ page, workspace }) => {
     const title = '旧回复的来源卡';
     await place(page, title);
     const { project: sourceProject, cards } = await workspace.state();
@@ -397,7 +401,8 @@ for (const { width, height, mode, confirm, foreign } of [
       type: 'file', state: 'pending', token: 'approval-token', description: '合成审批范围', reason: '合成审批理由',
       approvalAvailable: true, decisions: ['accept', 'decline'] };
     const older = Array.from({ length: 12 }, (_, index) => ({
-      id: 'older-' + index, role: 'assistant', text: ('较早的合成回答段落 ' + index + '。\n\n').repeat(6),
+      id: 'older-' + index, role: 'assistant',
+      text: ('较早的合成回答段落 ' + index + (resize ? '，用于检查长历史在窄窗重新换行后，打开来源再返回仍看得见原来的来源按钮' : '') + '。\n\n').repeat(6),
     }));
     const answer = { id: 'source-answer', role: 'assistant', text: '带来源的旧回答', sources: [{
       cardId: source.id, title, reference: 'forkwise:card/' + sourceProject.id + '/' + source.id,
@@ -405,6 +410,9 @@ for (const { width, height, mode, confirm, foreign } of [
     }] };
     let confirmed = false;
     let replacement = false;
+    const delayedSource = foreign === 'switch-conversation' || foreign === 'switch-back';
+    const delayedReference = foreign === 'resolve-switch';
+    const checkedSource = Promise.withResolvers<void>(), releaseSource = Promise.withResolvers<void>();
     const detail = () => ({
       ...waiting, handoff, busy: !confirmed, ...(!confirmed && { activeTurnId: request.turnId, request }),
       messages: [...older.slice(0, 5), answer, ...older.slice(5), {
@@ -413,7 +421,7 @@ for (const { width, height, mode, confirm, foreign } of [
           state: 'confirmed', decision: 'accept' } : request,
       }],
     });
-    await page.route('**/api/agent-chat/**', route => {
+    await page.route('**/api/agent-chat/**', async route => {
       const url = new URL(route.request().url());
       const path = url.pathname.slice('/api/agent-chat'.length);
       if (path === '/status') return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
@@ -424,6 +432,10 @@ for (const { width, height, mode, confirm, foreign } of [
       if (handoff && path.endsWith('/handoff/cards/' + source.id)) {
         expect([url.searchParams.get('projectId'), url.searchParams.get('sourceProjectId'), url.searchParams.get('part')])
           .toEqual([project.id, sourceProject.id, 'title']);
+        if (delayedSource) {
+          checkedSource.resolve();
+          await releaseSource.promise;
+        }
         return route.fulfill({ json: { title } });
       }
       if (path.endsWith('/' + writing.id)) return route.fulfill({ json: { ...writing, busy: false, messages: [] } });
@@ -433,6 +445,13 @@ for (const { width, height, mode, confirm, foreign } of [
         return route.fulfill({ json: detail() });
       }
       return route.continue();
+    });
+    if (delayedReference) await page.route(url => url.pathname === '/api/mapping/card-reference', async route => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      checkedSource.resolve();
+      await releaseSource.promise;
+      await route.fulfill({ response });
     });
 
     await page.setViewportSize({ width, height });
@@ -471,10 +490,40 @@ for (const { width, height, mode, confirm, foreign } of [
     const before = await scrollState();
     expect(height <= 500 ? before.outer : before.inner).toBeGreaterThan(0);
 
+    if (delayedSource || delayedReference) {
+      const list = panel.getByRole('combobox', { name: '对话列表' });
+      const referencePath = '/api/mapping/card-reference';
+      const responsePath = delayedReference ? referencePath : '/handoff/cards/' + source.id;
+      const unexpectedPath = delayedReference ? '/api/mapping/projects/' + sourceProject.id : referencePath;
+      const authorized = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(responsePath));
+      try {
+        await sourceAction.click();
+        await checkedSource.promise;
+        await list.selectOption(writing.id);
+        await expect(draft).toHaveText('原草稿ABCDEF');
+        if (foreign === 'switch-back') {
+          await list.selectOption(waiting.id);
+          await expect(sourceAction).toBeVisible();
+        }
+        const staleNavigation = page.waitForRequest(request => new URL(request.url()).pathname.endsWith(unexpectedPath),
+          { timeout: 1800 }).then(() => true, () => false);
+        releaseSource.resolve();
+        expect((await authorized).status()).toBe(200);
+        expect(await staleNavigation).toBe(false);
+        await expect(page.getByRole('tab', { name: project.name, selected: true })).toBeVisible();
+        await expect(list).toHaveValue(foreign === 'switch-back' ? waiting.id : writing.id);
+        await expect(returnDraft).toHaveCount(0);
+        await expect(page.getByRole('button', { name: '返回回答', exact: true })).toHaveCount(0);
+        if (foreign !== 'switch-back') await expect(draft).toHaveText('原草稿ABCDEF');
+        return;
+      } finally { releaseSource.resolve(); }
+    }
+
     await sourceAction.click();
     if (mode === 'body') await expect(page.getByRole('complementary', { name: '写字板' })).toBeVisible();
     else await expect(page.locator(`[data-card-item="${source.item.id}"]`).first()).toBeVisible();
     if (foreign) await expect(page.getByRole('tab', { name: sourceProject.name, selected: true })).toBeVisible();
+    if (resize) await page.setViewportSize({ width: 390, height: 500 });
     if (foreign === 'replace') replacement = true;
     if (foreign === 'confirm-away') confirmed = true;
     if (foreign === 'close') await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
@@ -492,8 +541,8 @@ for (const { width, height, mode, confirm, foreign } of [
       await expect(sourceAction).toBeInViewport();
       return;
     }
-    await expect.poll(scrollState).toEqual(before);
-    await expect(sourceAction).toBeInViewport();
+    if (!resize) await expect.poll(scrollState).toEqual(before);
+    await expect(sourceAction, JSON.stringify({ before, after: await scrollState() })).toBeInViewport();
 
     if (!confirm && foreign !== 'confirm-away') {
       await approval.getByRole('button', { name: '批准', exact: true }).click();

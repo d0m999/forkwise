@@ -4171,10 +4171,14 @@ function Workspace() {
           setMainView("canvas");
           setCanvasLocation({projectId:source.projectId,target:{kind:'image',itemId:source.itemId},epoch,generation:canvasSelection.generation()});
         },
-        openCard: (reference, mode, inline) => {
+        openCard: (reference, mode, inline, stillCurrent) => {
           const projectId = state?.project.id;
           const source = parseCardReference(reference).projectId;
-          return openCardReference(reference,()=>!!projectId && (authority.current?.project.id === projectId || authority.current?.project.id === source),mode,inline);
+          return openCardReference(reference, () => {
+            if (!projectId) return false;
+            const activeProject = authority.current?.project.id;
+            return activeProject === projectId ? !stillCurrent || stillCurrent() : activeProject === source;
+          }, mode, inline);
         } }} layoutControl={
         <button type="button" data-chat-layout-control onClick={layout.toggleMode}>
           {layout.full ? "还原侧栏" : "占满内容区"}

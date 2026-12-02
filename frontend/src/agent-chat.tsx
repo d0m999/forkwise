@@ -378,6 +378,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   useEffect(() => setOpenPins(false), [selectedId]);
   const [added,setAdded] = useState<{conversationId:string;paragraph:number}>();
   const chatPanel = useRef<HTMLElement>(null);
+  const sourceNavigation = useRef<object | undefined>(undefined);
   const transcript = useRef<HTMLDivElement>(null);
   const transcriptScroll = useRef({ id: selectedId, following: true });
   const current = detail?.id === selectedId ? detail : undefined;
@@ -445,6 +446,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     return true;
   }
   function selectConversation(id: string | undefined, returningToAnswer = false) {
+    sourceNavigation.current = undefined;
     if (!returningToAnswer) answerApprovalReturn.current = undefined;
     approvalCheck.current?.controller.abort();
     setApprovalVisit(undefined);
@@ -454,6 +456,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const [focusDraft, setFocusDraft] = useState<string>();
   useLayoutEffect(() => {
     if (!open) {
+      sourceNavigation.current = undefined;
       setListedApprovals([]);
       setApprovalAnnouncements([]);
       setFocusDraft(undefined);
@@ -785,8 +788,12 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
       const action = article.querySelector<HTMLElement>(`[data-source-action="${CSS.escape(returning.action)}"]`) ?? article;
       log.scrollTop = returning.scrollTop;
       if (panel) panel.scrollTop = returning.panelScrollTop;
-      // A replaced approval or a resized window can change the scroll bounds.
-      if (Math.abs(log.scrollTop - returning.scrollTop) > 1 || (panel && Math.abs(panel.scrollTop - returning.panelScrollTop) > 1))
+      const actionBounds = action.getBoundingClientRect();
+      const logBounds = log.getBoundingClientRect();
+      const panelBounds = panel?.getBoundingClientRect() ?? logBounds;
+      // History can reflow while viewing a source even when the offsets still fit.
+      if (actionBounds.top >= Math.min(logBounds.bottom, panelBounds.bottom, innerHeight) ||
+        actionBounds.bottom <= Math.max(logBounds.top, panelBounds.top, 0))
         action.scrollIntoView({block:'nearest',inline:'nearest'});
       transcriptScroll.current.following = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
       action.focus({preventScroll:true});
@@ -795,6 +802,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   }, [open,projectId,returning,current,conversations,restoredApproval]);
 
   async function viewApproval(target: ApprovalTarget) {
+    sourceNavigation.current = undefined;
     answerApprovalReturn.current = undefined;
     const expected = conversations?.find(row => row.pendingApproval && row.id === target.conversationId &&
       row.threadId === target.threadId && row.projectId === target.projectId);
@@ -1304,6 +1312,10 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
               <ChatCardLinks conversationId={current.id} imageSources={message.imageSources} onImage={canvasContext.openImage} attachedObjects={message.attachedObjects} selectionSources={message.selectionSources} projectId={projectId} pdfSources={message.pdfSources} {...(message.attached ? { attached: message.attached } : {})} {...(message.sources ? { sources: message.sources } : {})} onOpen={canvasContext.openCard}
                 restoreExpanded={returning?.messageId === message.id && returning.conversationId === current.id && returning.expanded}
                 navigate={async (action, expanded, visit) => {
+                  const operation = {};
+                  sourceNavigation.current = operation;
+                  const stillCurrent = () => sourceNavigation.current === operation && mounted.current &&
+                    selection.current === current.id && !!chatPanel.current && !chatPanel.current.hidden;
                   const answer = projectId && {projectId,conversationId:current.id,messageId:message.id,action,expanded,
                     scrollTop:transcript.current?.scrollTop ?? 0,panelScrollTop:chatPanel.current?.scrollTop ?? 0};
                   const sourceProjectId = current.handoff?.sourceProjectId;
@@ -1312,12 +1324,16 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
                   answerApprovalReturn.current = answer && sourceProjectId && foreign && visitingApproval && originDraftId &&
                     (visitedCard?.state === 'pending' || visitedCard?.state === 'confirmed')
                     ? { answer, sourceProjectId, visit: {...visitingApproval, focusPending:false} } : undefined;
+                  let visited = false;
                   try {
-                    await visit();
-                    if (answer) canvasContext.rememberAnswer(answer);
+                    if (!stillCurrent()) return;
+                    visited = (await visit(stillCurrent)) !== false;
+                    if (visited && answer) canvasContext.rememberAnswer(answer);
                   } catch (error) {
-                    if (answerApprovalReturn.current?.answer === answer) answerApprovalReturn.current = undefined;
-                    throw error;
+                    if (stillCurrent()) throw error;
+                  } finally {
+                    if (sourceNavigation.current === operation) sourceNavigation.current = undefined;
+                    if (!visited && answerApprovalReturn.current?.answer === answer) answerApprovalReturn.current = undefined;
                   }
                 }} />
               </>}

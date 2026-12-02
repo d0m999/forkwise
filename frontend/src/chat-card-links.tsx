@@ -5,7 +5,7 @@ import { openCardAttachment } from "./card-attachments";
 import { useEffect, useState } from "react";
 import type { CardChip, CardSource, ImageSource, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 
-export type OpenChatCard = (reference: string, mode: "body" | "canvas", inline?: true) => Promise<void>;
+export type OpenChatCard = (reference: string, mode: "body" | "canvas", inline?: true, stillCurrent?: () => boolean) => Promise<void>;
 
 export function ChatQuestion({ parts, onOpen }: { parts: RecordedQuestionPart[]; onOpen: OpenChatCard }) {
   const [error, setError] = useState("");
@@ -20,7 +20,7 @@ export function ChatQuestion({ parts, onOpen }: { parts: RecordedQuestionPart[];
 }
 
 export function ChatCardLinks({ conversationId, imageSources, onImage, attached, sources, pdfSources, attachedObjects, selectionSources, projectId, onOpen, navigate, restoreExpanded }: { conversationId:string; imageSources:ImageSource[] | undefined; onImage(source:ImageSource):Promise<void>; attachedObjects:CanvasChip[] | undefined; selectionSources:(CanvasTarget & {version:string})[] | undefined; pdfSources: PdfSource[] | undefined; projectId:string | undefined; attached?: CardChip[]; sources?: CardSource[]; onOpen: OpenChatCard;
-  navigate(action:string, expanded:boolean, visit:()=>Promise<void>):Promise<void>; restoreExpanded:boolean }) {
+  navigate(action:string, expanded:boolean, visit:(stillCurrent:()=>boolean)=>Promise<void | false>):Promise<void>; restoreExpanded:boolean }) {
   const [expanded, setExpanded] = useState(false);
   const [error, setError] = useState("");
   const [foreignBody,setForeignBody] = useState<{title:string;text:string}>();
@@ -40,13 +40,23 @@ export function ChatCardLinks({ conversationId, imageSources, onImage, attached,
     try {
       const source = parseCardReference(reference);
       if (projectId && source.projectId !== projectId) {
-        const query = new URLSearchParams({projectId,sourceProjectId:source.projectId,part:mode === 'canvas' ? 'title' : 'body'});
-        const response = await fetch('/api/agent-chat/conversations/'+conversationId+'/handoff/cards/'+encodeURIComponent(source.cardId)+'?'+query);
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.message ?? '无法读取原项目卡片。');
-        if (mode === 'canvas') await navigate(action,showAll,()=>onOpen(reference,mode));
-        else setForeignBody({title:result.title,text:result.text ?? ''});
-      } else if (isSource) await navigate(action,showAll,()=>onOpen(reference,mode));
+        const readHandoffCard = async (part: 'title' | 'body', stillCurrent = () => true) => {
+          const query = new URLSearchParams({projectId,sourceProjectId:source.projectId,part});
+          const response = await fetch('/api/agent-chat/conversations/'+conversationId+'/handoff/cards/'+encodeURIComponent(source.cardId)+'?'+query);
+          const result = await response.json();
+          if (!stillCurrent()) return;
+          if (!response.ok) throw new Error(result.message ?? '无法读取原项目卡片。');
+          return result;
+        };
+        if (mode === 'canvas') await navigate(action,showAll,async stillCurrent => {
+          if (!(await readHandoffCard('title',stillCurrent))) return false;
+          await onOpen(reference,mode,undefined,stillCurrent);
+        });
+        else {
+          const result = await readHandoffCard('body');
+          setForeignBody({title:result.title,text:result.text ?? ''});
+        }
+      } else if (isSource) await navigate(action,showAll,stillCurrent=>onOpen(reference,mode,undefined,stillCurrent));
       else await onOpen(reference,mode);
     } catch (failure) { setError((failure as Error).message); }
   }
