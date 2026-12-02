@@ -912,16 +912,47 @@ it.each([{ omitRecordedTurn: true }, { recordedTurnStatus: 'interrupted' }])(
     const unknown = await chat.get(id);
     expect(unknown).toMatchObject({ busy: false, error: expect.stringContaining('未确认') });
     expect(unknown.draftFailureTurnId).toBeUndefined();
-    if ('recordedTurnStatus' in behavior) expect(unknown.nativeTurn).toEqual({ id: turnId, status: 'interrupted' });
     await terminal.disconnected;
     const path = join(directory, 'no-project', threadId + '.json');
+    let reader = chat;
+    if ('recordedTurnStatus' in behavior) {
+      const expectConflict = (detail: typeof unknown) => {
+        expect(detail.error).toContain('未确认');
+        expect(detail.nativeTurn).toBeUndefined();
+        expect(detail.messages.some(message => message.id === 'turn-status-' + turnId)).toBe(false);
+        expect(detail.messages.map(message => message.text)).toContain(input[0]!.text);
+      };
+      expectConflict(unknown);
+      expect(JSON.parse(readFileSync(index, 'utf8'))[0].terminalStatusConflict)
+        .toEqual({ turnId, notifiedStatus: 'completed' });
+      const conflictingHistory = readFileSync(path);
+      const alignedHistory = JSON.parse(conflictingHistory.toString('utf8'));
+      alignedHistory.turns.at(-1).status = 'completed';
+      try {
+        writeFileSync(path, JSON.stringify(alignedHistory));
+        expect(await chat.get(id)).toMatchObject({ error: undefined, nativeTurn: { id: turnId, status: 'completed' } });
+      } finally {
+        writeFileSync(path, conflictingHistory);
+      }
+      expectConflict(await chat.get(id));
+      const keptConflict = await post(`/${id}/turns`, { text: '终态仍冲突时尝试再发' });
+      expect(keptConflict.status).toBe(403);
+      expect(await keptConflict.json()).toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
+      expectConflict(await chat.get(id));
+      await chat.close();
+      reader = chats = new AgentChat(directory, 'test');
+      expectConflict(await reader.get(id));
+    }
     const history = JSON.parse(readFileSync(path, 'utf8'));
     history.turns = [...history.turns.slice(0, 1), { id: turnId, status: 'completed', items: [
       { id: 'terminal-user', type: 'userMessage', content: input },
     ] }];
     changeFixtureHistory(path, JSON.stringify(history));
-    expect((await chat.get(id)).messages.map(message => message.text)).toContain(input[0]!.text);
-    const refused = await post(`/${id}/turns`, { text: '原生历史迟到后再次发送' });
+    const reconciled = await reader.get(id);
+    expect(reconciled.messages.map(message => message.text)).toContain(input[0]!.text);
+    expect(reconciled.nativeTurn).toEqual({ id: turnId, status: 'completed' });
+    if ('recordedTurnStatus' in behavior) expect(reconciled.error).toBeUndefined();
+    const refused = await terminalWorkspacePost(reader)(`/${id}/turns`, { text: '原生历史迟到后再次发送' });
     expect(refused.status).toBe(403);
     expect(await refused.json()).toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
   }, 15_000,
@@ -2233,6 +2264,55 @@ it('工具效果和终态存在但缺少对应原生确认时，回合仅记录�
   expect(receipt).not.toHaveProperty('decision');
   expect(final.find(message => message.role === 'tool')?.text).toContain('已完成');
   expect(final.at(-1)).toMatchObject({ turnStatus: 'completed' });
+});
+
+it('带真实审批确认的回合终态冲突只隐藏该轮终态，保留两个回合的审批、工具结果和较早终态', async () => {
+  const chat = chats = new AgentChat(directory, 'test');
+  const post = terminalWorkspacePost(chat);
+  const { id } = chat.create();
+  const turns: string[] = [];
+  for (const recordedTurnStatus of ['completed', 'failed']) {
+    setFixtureModels(availableModels, { interactive: 'file', recordedTurnStatus });
+    const sent = await post(`/${id}/turns`, { text: '合成审批 ' + recordedTurnStatus });
+    expect(sent.status).toBe(202);
+    const { request, nativeTurn } = await sent.json() as { request: { token: string }; nativeTurn: { id: string } };
+    expect((await post(`/${id}/requests/${request.token}`, { decision: 'decline' })).status).toBe(200);
+    await expect.poll(async () => (await chat.get(id)).busy, { timeout: 3_000 }).toBe(false);
+    turns.push(nativeTurn.id);
+  }
+  const detail = await chat.get(id);
+  expect(detail.error).toContain('未确认');
+  expect(detail.nativeTurn).toBeUndefined();
+  expect(detail.messages.filter(message => message.role === 'turn-status').map(({ id, turnStatus }) => ({ id, turnStatus })))
+    .toEqual([{ id: 'turn-status-' + turns[0], turnStatus: 'completed' }]);
+  expect(detail.messages.filter(message => message.role === 'approval').map(message => message.approval))
+    .toMatchObject(turns.map(turnId => ({ turnId, requestId: 0, state: 'confirmed', decision: 'decline' })));
+  expect(detail.messages.filter(message => message.role === 'tool').map(message => message.text))
+    .toEqual([expect.stringContaining('已拒绝'), expect.stringContaining('已拒绝')]);
+  await chat.close();
+  const reopened = chats = new AgentChat(directory, 'test');
+  expect(await reopened.get(id)).toEqual(detail);
+});
+
+it('终态冲突无法写入索引时，在本服务中保留中性状态和写入告警', async () => {
+  const chat = chats = new AgentChat(directory, 'test');
+  const post = terminalWorkspacePost(chat);
+  const { id } = chat.create();
+  setFixtureModels(availableModels, { interactive: 'file', recordedTurnStatus: 'interrupted' });
+  const sent = await post(`/${id}/turns`, { text: '无法保存终态冲突的合成审批' });
+  expect(sent.status).toBe(202);
+  const { request } = await sent.json() as { request: { token: string } };
+  const restore = blockIndexWrites();
+  try {
+    expect((await post(`/${id}/requests/${request.token}`, { decision: 'decline' })).status).toBe(200);
+    await expect.poll(async () => (await chat.get(id)).busy, { timeout: 3_000 }).toBe(false);
+  } finally { restore(); }
+  const detail = await chat.get(id);
+  expect(detail.error).toMatch(/未确认.*终态冲突未能保存/);
+  expect(detail.nativeTurn).toBeUndefined();
+  expect(detail.messages.some(message => message.role === 'turn-status')).toBe(false);
+  expect((await post(`/${id}/turns`, { text: '仍有终态冲突时尝试续发' })).status).toBe(403);
+  expect((await chat.get(id)).error).toBe(detail.error);
 });
 
 it('旧审批回执读取失败仅给出独立警告，已接受的下一轮仍能完成', async () => {

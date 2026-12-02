@@ -12,6 +12,7 @@ test('审批回执警告保留已完成回答与下一草稿，候选写入仍�
       answerHash:createHash('sha256').update(text).digest('hex')},
   }));
   let displayed = 1, modelCalls = 0;
+  const acceptedTurnId = messages[1]!.answerRef.turnId;
   const approvalWarning = '部分审批回执未能保存或读取。';
   const attempts:{requestId:string;answerRef:typeof messages[number]['answerRef'];x:number;y:number}[] = [];
   await page.route('**/api/agent-chat/**',async route=>{
@@ -19,9 +20,14 @@ test('审批回执警告保留已完成回答与下一草稿，候选写入仍�
     if (path.endsWith('/status')) return route.fulfill({json:{loggedIn:true,modelAvailable:true}});
     if (path.endsWith('/conversations')) return route.fulfill({json:{conversations:[chat],workspaceDirectory:'/synthetic'}});
     if (path.endsWith('/material-status')) return route.fulfill({json:{state:'ready',count:0}});
-    if (path.endsWith('/turns')) modelCalls++;
-    if (!path.endsWith('/candidates')) return route.fulfill({json:{...chat,messages:messages.slice(0,displayed),
-      busy:modelCalls > 0 && displayed === 1,pendingCards:[],...(displayed === 2 ? {approvalWarning} : {})}});
+    const sending = path.endsWith('/turns');
+    if (sending) modelCalls++;
+    if (!path.endsWith('/candidates')) {
+      const busy = modelCalls > 0 && displayed === 1;
+      const nativeTurn = modelCalls ? {id:acceptedTurnId,status:busy ? 'inProgress' : 'completed'} : undefined;
+      return route.fulfill({status:sending ? 202 : 200,json:{...chat,messages:messages.slice(0,displayed),
+        busy,nativeTurn,pendingCards:[],...(displayed === 2 ? {approvalWarning} : {})}});
+    }
     const body = route.request().postDataJSON() as typeof attempts[number];
     attempts.push(body);
     if (displayed === 1) return route.fulfill({status:422,json:{message:'这条回答只有 1 段。'}});
