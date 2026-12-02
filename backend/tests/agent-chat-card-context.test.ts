@@ -245,20 +245,21 @@ it('材料状态区分默认目录拒绝、卡片许可缺失、当前标题获�
     sample.projectId === projectId && sample.model === model;
   const allowed = {projectDirectory,allowSyntheticDirectory:()=>true,allowSyntheticCard};
   const host = {projectDirectory};
-  async function state(hostOptions:ConstructorParameters<typeof AgentChat>[2], setContext:(chat:AgentChat,id:string)=>void = ()=>{}) {
+  async function state(hostOptions:ConstructorParameters<typeof AgentChat>[2], setContext:(chat:AgentChat,id:string)=>void = ()=>{}, cardIds = ['a1','a1']) {
     const chat = new AgentChat(directory,'test',hostOptions);
     try {
       const entry = chat.create(projectId);
       setContext(chat,entry.id);
       const app = createWorkspaceApp(mapping,origin,()=>new Response(),chat);
       const response = await app.request(origin+'/api/agent-chat/conversations/'+entry.id+'/material-status?projectId='+projectId,{
-        method:'POST',headers:{Origin:origin,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({model,cardIds:['a1','a1']}) });
+        method:'POST',headers:{Origin:origin,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({model,cardIds}) });
       expect(response.status).toBe(200);
       return await response.json();
     } finally { await chat.close(); }
   }
   expect(await state(host)).toMatchObject({state:'blocked',reason:expect.stringContaining('外传资格')});
   expect(await state({projectDirectory,allowSyntheticDirectory:()=>true})).toMatchObject({state:'blocked',reason:expect.stringContaining('获准')});
+  expect(await state(allowed,undefined,['missing'])).toEqual({state:'pending'});
   expect(await state(allowed,(chat,id)=>chat.changeCards(id,projectId,{pin:['a1']},reader))).toEqual({state:'ready',count:1});
   const itemIds = mapping.read({type:'project',projectId},owner).cards.map(card=>card.item.id);
   mapping.execute({type:'group.create',projectId,commandId:randomUUID(),expected:{groups:{group:null},containment:Object.fromEntries(itemIds.map(id=>[id,null]))},

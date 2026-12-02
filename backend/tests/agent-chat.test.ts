@@ -2513,6 +2513,35 @@ it('归入项目的外部线程在源目录搬走后，须同时核验原历史�
     .toEqual([moved, other].map(target => '获准合成目录 ' + target));
 });
 
+it('材料预览复核已发历史版本的权限但不打开原生会话', async () => {
+  mapping!.close();
+  mapping = openMapping(join(root,'workspace'),{defaultProjectParent:join(root,'projects')});
+  const actor = mapping.access.authenticate(mapping.access.issue('human',['*'])), projectId = 'preview-history';
+  mapping.execute({projectId,type:'project.create',commandId:randomUUID(),expected:null,
+    payload:{name:'合成历史',workspaceDirectory:{mode:'default'}}},actor);
+  const cardId = 'report';
+  mapping.execute({projectId,type:'thought.create',commandId:randomUUID(),expected:null,
+    payload:{id:cardId,title:'合成财报 V1',text:'合成正文',x:10,y:20}},actor);
+  const reader = new CardReader(mapping,actor,projectId), firstVersion = reader.read(cardId,'title').version;
+  const allowed = new Set([firstVersion]);
+  const chat = chats = new AgentChat(directory,'test',{projectDirectory:id=>mapping!.projectDirectory(id),
+    allowSyntheticDirectory:()=>true,allowSyntheticCard:({version})=>allowed.has(version)});
+  setFixtureModels(availableModels,{recordsDirectory:nativeHome});
+  const {id} = chat.create(projectId);
+  chat.changeCards(id,projectId,{pin:[cardId]},reader);
+  await chat.send(id,'首轮合成问题',projectId,undefined,undefined,false,reader);
+  await expect.poll(async()=> (await chat.get(id,projectId)).busy).toBe(false);
+  expect((await chat.get(id,projectId)).error).toBeUndefined();
+  mapping.execute({projectId,type:'thought.title',commandId:randomUUID(),expected:firstVersion,payload:{id:cardId,title:'合成财报 V2'}},actor);
+  allowed.delete(firstVersion);
+  allowed.add(reader.read(cardId,'title').version);
+  const nativeBefore = readFileSync(nativeRequests,'utf8');
+  expect(chat.materialStatus(id,projectId,model,reader,[cardId])).toMatchObject({state:'blocked',reason:expect.stringContaining('获准')});
+  allowed.add(firstVersion);
+  expect(chat.materialStatus(id,projectId,model,reader,[cardId])).toEqual({state:'ready',count:1});
+  expect(readFileSync(nativeRequests,'utf8')).toBe(nativeBefore);
+});
+
 it('卡片授权在原生打开期间撤回时停止发送；启动确认丢失后用延迟的同线程消息恢复附加项', async () => {
   mapping!.close();
   mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });
@@ -2558,6 +2587,9 @@ it('卡片授权在原生打开期间撤回时停止发送；启动确认丢失�
   });
   try {
     await expect(chat.send(fresh.id,'只发送一次',projectId,undefined,undefined,false,reader)).rejects.toThrow('合成启动确认丢失');
+    const nativeBefore = readFileSync(nativeRequests,'utf8');
+    expect(chat.materialStatus(fresh.id,projectId,model,reader,[])).toEqual({state:'pending',count:1});
+    expect(readFileSync(nativeRequests,'utf8')).toBe(nativeBefore);
     truncated = true;
     expect((await chat.get(fresh.id,projectId)).pendingCards?.map(row=>row.cardId)).toEqual(['a']);
     truncated = false;

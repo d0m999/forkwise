@@ -332,10 +332,9 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     const include = (kind:ContextTarget['kind'] | 'card', id:string) => {
       if (canvasContext.hasMaterial(projectId,kind,id)) materials.add(kind+':'+id);
     };
-    for (const part of draft.parts) if (typeof part !== 'string' && parseCardReference(part.reference).projectId === projectId &&
-      canvasContext.hasMaterial(projectId,'card',part.cardId)) {
+    for (const part of draft.parts) if (typeof part !== 'string' && parseCardReference(part.reference).projectId === projectId) {
       inlineIds.add(part.cardId);
-      materials.add('card:'+part.cardId);
+      include('card',part.cardId);
     }
     for (const card of [...(current.pendingCards ?? []),...(pinnedCards ?? [])]) include('card',card.cardId);
     for (const object of [...(current.pendingObjects ?? []),...(pinnedObjects ?? [])]) include(object.kind,object.id);
@@ -397,11 +396,11 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     ? openAIOffer : undefined;
   const showMaterialPreview = Boolean(!offer && !paragraph && (question.trim() || hasInlineCards || fixedCount || materials.size));
   const materialPath = open && projectId && current?.projectId === projectId && !current.busy && !current.qualifiedOpenAI && showMaterialPreview &&
-    (hasInlineCards || fixedCount > 0 || materials.size > 0) ? `/conversations/${encodeURIComponent(current.id)}/material-status` : undefined;
+    (hasInlineCards || fixedCount > 0 || materials.size > 0 || current.threadId || current.handoff) ? `/conversations/${encodeURIComponent(current.id)}/material-status` : undefined;
   const materialBody = JSON.stringify({model:selectedModel,cardIds:[...inlineIds].sort()});
   const materialKey = materialPath && JSON.stringify([materialPath,projectId,materialBody,canvasContext.revision,[...materials].sort(),
     pinnedCards?.map(card=>[card.cardId,card.deleted]),pinnedObjects?.map(object=>[object.kind,object.id,object.deleted]),
-    pinnedPdfs?.map(pdf=>[pdf.assetId,pdf.version,pdf.deleted]),refresh]);
+    pinnedPdfs?.map(pdf=>[pdf.assetId,pdf.version,pdf.deleted]),workspaceDirectory,current?.threadId,lastMessage?.id,lastMessage?.answerRef?.turnId,refresh]);
   const [materialStatus,setMaterialStatus] = useState<{key:string;value:MaterialStatus} | undefined>();
   const previewStatus = materialStatus?.key === materialKey ? materialStatus?.value : undefined;
   useEffect(() => {
@@ -1009,7 +1008,8 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
               <p className="agent-chat-material-preview">{offer?.grant ? '本次发送将使用 1 份材料' : !materialPath ? '本次发送将使用 0 份材料' :
                 previewStatus?.state === 'ready' ? `本次发送将使用 ${previewStatus.count} 份材料` :
                 previewStatus?.state === 'blocked' ? previewStatus.reason : previewStatus?.state === 'pending' ?
-                  `本轮选定 ${previewStatus.count} 份材料，发送时核验权限。` : '正在核验本轮材料权限…'}</p>}
+                  (previewStatus.count === undefined ? '本轮材料将在发送时核验。' : `本轮选定 ${previewStatus.count} 份材料，发送时核验权限。`) :
+                  '正在核验本轮材料权限…'}</p>}
             {!offer && <button type="submit" className="agent-chat-primary" disabled={(!modelAvailable && !paragraph) || pending || current.busy || (!hasInlineCards && !question.trim())}>发送</button>}
             {!offer && canChooseParagraph && <button type="button" disabled={pending || !question.trim()} onClick={() => void openAIAction()}>选择授权段落</button>}
             {offer && canChooseParagraph && <section className="agent-chat-request" aria-label="确认材料外传">

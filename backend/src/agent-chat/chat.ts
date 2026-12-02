@@ -30,7 +30,7 @@ import { openAIChatAttempt, openAIChatQualification, openAIChatReceipt, type Ope
 const pendingCardReceipt = '回合已发送，正在核对附加项记录。';
 const selectionUnavailable = '本轮模型尚未获准读取画布选区。';
 const pdfUnavailable = '本轮模型尚未获准读取固定 PDF。';
-export type MaterialStatus = {state:'ready';count:number} | {state:'pending';count:number} | {state:'blocked';reason:string};
+export type MaterialStatus = {state:'ready';count:number} | {state:'pending';count?:number} | {state:'blocked';reason:string};
 const savedDispatches = z.array(z.object({ threadId: z.string(), before: z.string(), count: z.int().nonnegative(), predecessor: z.string().nullable(), record: cardTurn,
   textDispatch: z.object({ clientId:z.uuid(), beforeSize:z.int().nonnegative() }).optional() }));
 const savedChat = z.object({
@@ -1235,13 +1235,20 @@ export class AgentChat {
     requireThat(reader.projectId === projectId,'PROJECT_FORBIDDEN','只能核验本轮对话所属项目的材料。',403);
     try {
       this.inferenceDirectory(chat);
+      this.requireCardHistory(chat,model,undefined,reader,'confirmed');
       const {pendingCards,pinnedCards,pendingObjects,pinnedObjects,pinnedPdfs} = this.context(id,projectId,reader);
       const deleted = new Set(pinnedCards.filter(card=>card.deleted).map(card=>card.cardId));
       const cards = new Set([...inlineIds,...pendingCards.filter(card=>!deleted.has(card.cardId)).map(card=>card.cardId),
         ...pinnedCards.filter(card=>!card.deleted).map(card=>card.cardId)]);
+      let unresolvedCard = false;
       for (const cardId of cards) {
-        const title = reader.read(cardId,'title');
-        checkCardPermission(this.host?.allowSyntheticCard,projectId,model,{...title,sha256:hashText(JSON.stringify(title))});
+        try {
+          const title = reader.read(cardId,'title');
+          checkCardPermission(this.host?.allowSyntheticCard,projectId,model,{...title,sha256:hashText(JSON.stringify(title))});
+        } catch (error) {
+          if (!(error instanceof DomainError) || error.code !== 'CARD_NOT_AVAILABLE') throw error;
+          unresolvedCard = true;
+        }
       }
       const objects = [...new Map([...pendingObjects,...pinnedObjects].filter(object=>!object.deleted).map(object=>[object.kind+':'+object.id,object])).values()];
       const pdfCount = pinnedPdfs.filter(pdf=>!pdf.deleted).length;
@@ -1250,8 +1257,11 @@ export class AgentChat {
       requireThat(!objects.some(object=>object.kind === 'image') || this.host?.allowSyntheticImage,
         'CODEX_IMAGE_CONTEXT_BLOCKED','本轮模型尚未获准读取这份画布图片。',403);
       requireThat(!pdfCount || this.host?.allowSyntheticPdf,'CODEX_PDF_CONTEXT_BLOCKED',pdfUnavailable,403);
+      if (unresolvedCard) return {state:'pending'};
       const count = cards.size + objects.length + pdfCount;
-      return {state:objects.length || pdfCount ? 'pending' : 'ready',count};
+      const pendingHistory = chat.external || chat.cardDispatches?.length || chat.unverifiedResult || (chat.threadId && !chat.checkpoint) ||
+        (chat.rejectedModelTurnId && !chat.verifiedContinuationTurnId && !chat.legacyContinuationTurnId);
+      return {state:objects.length || pdfCount || pendingHistory ? 'pending' : 'ready',count};
     } catch (error) {
       if (!(error instanceof DomainError)) throw error;
       return {state:'blocked',reason:error.message};
@@ -1348,12 +1358,13 @@ export class AgentChat {
     this.save();
   }
 
-  private requireCardHistory(chat: SavedChat, targetModel: ChatModel | undefined, checkpoint?: string, reader?:CardReader) {
+  private requireCardHistory(chat: SavedChat, targetModel: ChatModel | undefined, checkpoint?: string, reader?:CardReader, scope:'confirmed' | 'replay' = 'replay') {
     if (!chat.projectId) return;
     if (chat.handoff && targetModel) requireThat(this.host?.allowSyntheticHandoff?.({sourceProjectId:chat.handoff.sourceProjectId,
       targetProjectId:chat.projectId,conversationId:chat.id,model:targetModel,sha256:hashText(chat.handoff.text)}),
       'CODEX_HANDOFF_BLOCKED','交接文字尚未获准发送给当前项目的本轮模型。',403);
-    for (const turn of [...Object.values(chat.cardTurns ?? {}), ...(chat.cardDispatches ?? []).filter(dispatch => dispatch.before !== checkpoint).map(dispatch => dispatch.record)]) {
+    const dispatches = scope === 'replay' ? (chat.cardDispatches ?? []).filter(dispatch=>dispatch.before !== checkpoint).map(dispatch=>dispatch.record) : [];
+    for (const turn of [...Object.values(chat.cardTurns ?? {}), ...dispatches]) {
       if (targetModel && turn.imageGrant) checkImagePermission(this.host?.allowSyntheticImage,chat.projectId,targetModel,turn.imageGrant);
       if (targetModel) for (const row of turn.selectionGrants ?? []) checkSelectionPermission(this.host?.allowSyntheticSelection,chat.projectId,targetModel,row);
       for (const row of turn.pdfGrants ?? []) {
