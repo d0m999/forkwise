@@ -880,26 +880,59 @@ it.each([
   await terminal.disconnected;
 }, 15_000);
 
-it.each([model, nativeDefaultModel])('延迟同步时出现 %s 的额外原生回合，终端未确认且右栏不能续发', async externalTurnModel => {
+it.each([
+  { externalTurnModel: model },
+  { externalTurnModel: nativeDefaultModel },
+  { externalTurnModel: model, recordedTurnStatus: 'interrupted' },
+])('延迟同步时出现额外原生回合（%j），终端未确认且右栏不能续发', async behavior => {
   const { chat, id, threadId, post } = await startTerminalConversation();
-  setFixtureModels(availableModels, { delayedRecordedTurn: 'missingThenExtraTurn', externalTurnModel });
+  setFixtureModels(availableModels, { delayedRecordedTurn: 'missingThenExtraTurn', ...behavior });
   const terminal = await connectTerminal(await post(`/${id}/terminal`), threadId);
   expect(await terminal.request('thread/resume', { threadId })).toHaveProperty('result');
   const question = '补齐后出现额外回合的终端问题';
-  expect(await terminal.request('turn/start', { threadId, input: [{ type: 'text', text: question }] })).toHaveProperty('result');
+  const started = await terminal.request('turn/start', { threadId, input: [{ type: 'text', text: question }] });
+  const { id: turnId } = (started.result as { turn: { id: string } }).turn;
   expect(await terminal.waitFor(frame => ['turn/completed', 'error'].includes(frame.method ?? ''))).toMatchObject({
     method: 'error', params: { threadId },
   });
   await terminal.disconnected;
-  expect((await chat.get(id)).messages.map(message => message.text)).toEqual([
+  const expectNeutralRestriction = (detail: Awaited<ReturnType<AgentChat['get']>>) => {
+    expect(detail.error).toContain('未确认');
+    expect(detail.error).toContain('无法核实来源');
+    expect(detail.error).toContain('暂无法续发');
+    expect(detail.error).not.toMatch(/此轮已(?:完成|中断|结束)/);
+    expect(detail.messages.some(message => message.id === 'turn-status-' + turnId)).toBe(false);
+  };
+  const hot = await chat.get(id);
+  expect(hot.messages.map(message => message.text)).toEqual([
     '见岔首轮合成问题', '合成回答', question, '合成回答', '其他来源的合成回答',
   ]);
+  if (behavior.recordedTurnStatus) {
+    expectNeutralRestriction(hot);
+    const refused = await post(`/${id}/turns`, { text: '额外历史与终态冲突仍在时尝试续发' });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
+    expectNeutralRestriction(await chat.get(id));
+  }
   await chat.close();
   const reopened = chats = new AgentChat(directory, 'test');
-  expect((await reopened.get(id)).messages.map(message => message.text)).toContain(question);
+  const cold = await reopened.get(id);
+  expect(cold.messages.map(message => message.text)).toContain(question);
+  if (behavior.recordedTurnStatus) expectNeutralRestriction(cold);
   const refused = await terminalWorkspacePost(reopened)(`/${id}/turns`, { text: '有额外原生回合时尝试续发' });
   expect(refused.status).toBe(403);
   expect(await refused.json()).toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
+  if (behavior.recordedTurnStatus) {
+    expectNeutralRestriction(await reopened.get(id));
+    const path = join(directory, 'no-project', threadId + '.json');
+    const aligned = JSON.parse(readFileSync(path, 'utf8'));
+    aligned.turns.find((turn: { id: string }) => turn.id === turnId).status = 'completed';
+    writeFileSync(path, JSON.stringify(aligned));
+    const repaired = await reopened.get(id);
+    expect(repaired.error).toContain('暂无法续发');
+    expect(repaired.error).not.toContain('未确认');
+    expect((await terminalWorkspacePost(reopened)(`/${id}/turns`, { text: '只有终态对齐时再尝试续发' })).status).toBe(403);
+  }
 }, 15_000);
 
 it.each([{ omitRecordedTurn: true }, { recordedTurnStatus: 'interrupted' }, { recordedTurnStatus: 'interrupted', failSecondResultRead: true }])(
@@ -946,12 +979,12 @@ it.each([{ omitRecordedTurn: true }, { recordedTurnStatus: 'interrupted' }, { re
       writeFileSync(path, JSON.stringify(alignedHistory));
       const resolved = await chat.get(id);
       expect(resolved.nativeTurn).toEqual({ id: turnId, status: 'completed' });
-      if (behavior.failSecondResultRead) expect(resolved.error).toContain('无法连接本机 Codex');
-      else expect(resolved.error).toBeUndefined();
+      expect(resolved.error).toBeUndefined();
     } finally {
       writeFileSync(path, conflictingHistory);
     }
     expectConflict(await chat.get(id));
+    if (behavior.failSecondResultRead) expect((await chat.get(id)).error).not.toContain('无法连接本机 Codex');
     const keptConflict = await post(`/${id}/turns`, { text: '终态仍冲突时尝试再发' });
     expect(keptConflict.status).toBe(403);
     expect(await keptConflict.json()).toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
@@ -3082,6 +3115,7 @@ it.each([
     method: 'POST', headers: { origin, authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body),
   });
   setFixtureModels(availableModels, { recordsDirectory: nativeHome, rolloutMessages: 'pagedItems',
+    failSecondResultRead: !behavior.notifiedTurnStatus,
     ...(behavior.notifiedTurnStatus ? { notifiedTurnStatus: behavior.notifiedTurnStatus } : {}), recordedTurnStatus: behavior.recordedTurnStatus });
   const sent = await post('/turns', { text: '验收冲突回合的合成正文' });
   expect(sent.status).toBe(202);
@@ -3113,7 +3147,13 @@ it.each([
   if (!behavior.notifiedTurnStatus) {
     turn.status = 'completed';
     writeFileSync(path, JSON.stringify(native));
-    expect((await chat.get(id, 'a')).messages.findLast(message => message.role === 'assistant')?.answerRef).toEqual(answerRef);
+    writeFileSync(join(directory, `tool-approvals-${id}.json`), '{', { mode: 0o600 });
+    const aligned = await app.request(endpoint + '/conversations/' + id + '?projectId=a', { headers: { origin, authorization: 'Bearer ' + token } });
+    expect(aligned.status).toBe(200);
+    const detail = await aligned.json() as Awaited<ReturnType<AgentChat['get']>>;
+    expect(detail.error).toBeUndefined();
+    expect(detail.approvalWarning).toContain('部分审批回执未能保存或读取');
+    expect(detail.messages.findLast(message => message.role === 'assistant')?.answerRef).toEqual(answerRef);
     expect((await post('/candidates', candidate)).status).toBe(200);
     expect((await post('/handoffs', handoff)).status).toBe(201);
     expect(hostMapping.read({ type: 'project', projectId: 'a' }, owner).cards[0]?.body.blocks).toMatchObject([{ text: item.text }]);

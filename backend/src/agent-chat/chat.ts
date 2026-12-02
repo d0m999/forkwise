@@ -51,7 +51,7 @@ const savedChat = z.object({
   lastExecutionCwd: z.string().optional(),
   removed: z.literal(true).optional(),
   derivedReadOnly: z.literal(true).optional(),
-  unverifiedResult: z.object({ turnId: z.string(), status: z.string() }).optional(),
+  unverifiedResult: z.object({ turnId: z.string(), status: z.string().optional() }).optional(),
   // The notification is known even when the matching native history is still missing.
   terminalStatusConflict: z.object({ turnId: z.string(), notifiedStatus: terminalTurnStatus }).optional(),
   threadId: z.uuid().nullable(),
@@ -186,9 +186,9 @@ function rejectedModelMessage(status?: string, expected: ChatModel = codexChatMo
   return message + '原生回合结果未确认。';
 }
 
-function unverifiedResultMessage(status: string) {
+function unverifiedResultMessage(status?: z.infer<typeof terminalTurnStatus>) {
   const outcome = status === 'interrupted' ? '已中断' : status === 'completed' ? '已完成' : '已结束';
-  return `此轮${outcome}。原生历史中有见岔无法核实来源的记录，暂无法续发。可在此查看结果。`;
+  return (status ? `此轮${outcome}。` : '') + '原生历史中有见岔无法核实来源的记录，暂无法续发。可在此查看结果。';
 }
 
 function historyRejectionMessage(chat: SavedChat, thread: NativeThread) {
@@ -703,7 +703,8 @@ export class AgentChat {
   private readonly qualifiedOffers = new Map<string, { questionHash: string; expires: number;
     choices: Map<string, Pick<QualifiedParagraph, 'source' | 'sha256'>> }>();
   private readonly qualifiedRunning = new Map<string, { controller: AbortController; done: Promise<void>; turnId?: string }>();
-  private readonly errors = new Map<string, { message?: string; draftFailureTurnId?: string | undefined; awaitingTerminalTurnId?: string }>();
+  private readonly errors = new Map<string, { message?: string; draftFailureTurnId?: string | undefined;
+    terminalReadback?: { turnId: string; rpcError?: string }; sourceRestrictionTurnId?: string }>();
   private readonly unsavedRejectionWarnings = new Map<string, string>();
   private readonly unsavedTerminalStatusConflicts = new Set<string>();
   private readonly approvalStorageWarnings = new Set<string>();
@@ -1622,12 +1623,26 @@ export class AgentChat {
       const rejectedTurnId = rejection ? chat.rejectedModelTurnId : undefined;
       const conflictingTurnId = terminalConflictId(chat, thread);
       const failure = this.errors.get(id);
-      if (!rejection && conflictingTurnId) rejection = (failure?.message ?? '') + unconfirmedTerminal;
-      if (!rejection && chat.unverifiedResult && thread.turns.some(turn => turn.id === chat.unverifiedResult?.turnId)) {
-        rejection = unverifiedResultMessage(chat.unverifiedResult.status);
-      }
-      if (!rejection && failure?.awaitingTerminalTurnId && terminalConflictId(chat, thread, true) === failure.awaitingTerminalTurnId) {
-        rejection = (failure.message ?? '') + unconfirmedTerminal;
+      if (!rejection) {
+        const expectation = chat.terminalStatusConflict;
+        const readback = failure?.terminalReadback;
+        const readbackTurn = readback && thread.turns.find(turn => turn.id === readback.turnId);
+        if (failure && readbackTurn && expectation?.turnId === readbackTurn.id &&
+            expectation.notifiedStatus === readbackTurn.status) delete failure.terminalReadback;
+        const pendingReadback = failure?.terminalReadback &&
+          terminalConflictId(chat, thread, true) === failure.terminalReadback.turnId ? failure.terminalReadback : undefined;
+
+        const sourceRestriction = chat.unverifiedResult;
+        const sourceTurn = sourceRestriction && thread.turns.find(turn => turn.id === sourceRestriction.turnId);
+        const restricted = sourceRestriction && (sourceTurn || sourceRestriction.turnId === failure?.sourceRestrictionTurnId);
+        const expectedSourceStatus = expectation?.turnId === sourceRestriction?.turnId ? expectation?.notifiedStatus : sourceRestriction?.status;
+        const sourceStatus = sourceTurn && sourceTurn.status === expectedSourceStatus
+          ? terminalTurnStatus.safeParse(sourceTurn.status).data : undefined;
+        const terminalPending = conflictingTurnId || pendingReadback || (restricted && !sourceStatus);
+        if (terminalPending || restricted) {
+          rejection = [failure?.message, pendingReadback?.rpcError, terminalPending ? unconfirmedTerminal : undefined,
+            restricted ? unverifiedResultMessage(terminalPending ? undefined : sourceStatus) : undefined].join('');
+        }
       }
       const lastVisibleTurn = thread.turns.findLast(turn => turn.id !== chat.rejectedModelTurnId);
       const nativeTurn = lastVisibleTurn?.id === conflictingTurnId ? undefined : lastVisibleTurn;
@@ -2218,6 +2233,7 @@ export class AgentChat {
     let pendingLocalSources = false;
     let draftFailureTurnId: string | undefined;
     let pendingTerminalStatus: z.infer<typeof terminalTurnStatus> | undefined;
+    let terminalReadbackError: DomainError | undefined;
     try {
       await Promise.race([readyToFinish, new Promise<void>(resolve => {
         const timeout = 10 * 60 * 1000;
@@ -2241,10 +2257,14 @@ export class AgentChat {
           for (let attempt = 1; attempt <= turnHistoryReadAttempts; attempt++) {
             if (attempt > 1) await delay(turnHistoryRetryMs);
             if (active.rejectedModelTurnId && !rejectedFromHistory) break;
-            const history = await this.read(connection, chat.threadId!);
+            const history = await this.read(connection, chat.threadId!).catch(error => {
+              if (notifiedStatus && error instanceof DomainError &&
+                  (error.code === 'CODEX_UNAVAILABLE' || error.code === 'CODEX_TIMEOUT')) terminalReadbackError = error;
+              throw error;
+            });
             if (!notifiedStatus) break;
             // Attribute the thread model only to the sole new turn we can identify.
-            // Conflicting statuses still leave that turn's content hidden.
+            // A status conflict prevents confirmation. The transcript can still show its content.
             const count = active.previousTurnIds.length;
             const last = history.turns[count];
             if (active.previousTurnIds.some((id, index) => history.turns[index]?.id !== id) ||
@@ -2282,7 +2302,7 @@ export class AgentChat {
       if (chat.rejectedModelTurnId === started.id) return;
       requireThat(confirmed, 'CODEX_TURN_UNKNOWN', 'Codex 连接已结束。请读取原生会话确认回合结果。', 503);
       if (!thread && pendingTerminalStatus) {
-        this.errors.set(chat.id, { ...this.errors.get(chat.id), awaitingTerminalTurnId: started.id });
+        this.errors.set(chat.id, { ...this.errors.get(chat.id), terminalReadback: { turnId: started.id } });
         return;
       }
       requireThat(thread, 'CODEX_TURN_UNKNOWN', unconfirmedTerminal, 503);
@@ -2354,16 +2374,24 @@ export class AgentChat {
       }
       return true;
     } catch (error) {
-      let message = error instanceof DomainError ? error.message : '无法确认原生会话结果，请重新读取。';
-      if (error instanceof DomainError && error.code === 'CODEX_HISTORY_UNVERIFIED' && active.completedTurn?.id === started.id) {
-        chat.unverifiedResult = { turnId: started.id, status: active.completedTurn.status };
-        message = unverifiedResultMessage(active.completedTurn.status);
-        try { this.save(); } catch { message += '历史状态未能保存。'; }
-        if (pendingLocalSources) {
-          try { this.saveCardHistory(chat); } catch { message += '本轮来源记录未能保存。'; }
-        }
+      const message = error instanceof DomainError ? error.message : '无法确认原生会话结果，请重新读取。';
+      if (terminalReadbackError && error === terminalReadbackError) {
+        this.errors.set(chat.id, { ...this.errors.get(chat.id), terminalReadback: { turnId: started.id, rpcError: message } });
+        return;
       }
-      this.errors.set(chat.id, { message, draftFailureTurnId });
+      if (error instanceof DomainError && error.code === 'CODEX_HISTORY_UNVERIFIED' && active.completedTurn?.id === started.id) {
+        chat.unverifiedResult = { turnId: started.id, ...(!pendingTerminalStatus ? { status: active.completedTurn.status } : {}) };
+        let warning = '';
+        try { this.save(); } catch { warning += '历史状态未能保存。'; }
+        if (pendingLocalSources) {
+          try { this.saveCardHistory(chat); } catch { warning += '本轮来源记录未能保存。'; }
+        }
+        const previous = this.errors.get(chat.id);
+        this.errors.set(chat.id, { ...previous, sourceRestrictionTurnId: started.id, draftFailureTurnId,
+          ...(warning ? { message: (previous?.message ?? '') + warning } : {}) });
+      } else {
+        this.errors.set(chat.id, { message, draftFailureTurnId });
+      }
     } finally {
       clearTimeout(timer);
       // Retain the notification even when retrying readback ends in an RPC error.
