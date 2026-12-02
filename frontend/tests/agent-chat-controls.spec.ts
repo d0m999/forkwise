@@ -3,6 +3,113 @@ import { expect, place, test } from './writing-board-fixture';
 const terra = 'gpt-6.1-terra';
 const luna = 'gpt-6-luna';
 
+test('回合状态只播报当前原生回合的开始与确认终态，流式与冷读历史保持安静', async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  const row = { projectId, id: 'current-conversation', threadId: 'current-thread', model: luna };
+  const archived = { ...row, id: 'old-conversation', threadId: 'old-thread' };
+  const historical = { id: 'turn-status-cold-history', role: 'turn-status', turnStatus: 'completed', text: '' };
+  let turnId = 'cold-history';
+  let busy = false;
+  let status = 'completed';
+  let characters = 0;
+  let waiting = false;
+  let readbacks = 0;
+  await page.route('**/api/agent-chat/**', route => {
+    const path = new URL(route.request().url()).pathname.slice('/api/agent-chat'.length);
+    if (path === '/status') return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (path === '/conversations') return route.fulfill({ json: { conversations: [{ ...row, pendingApproval: waiting }, archived] } });
+    if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
+    if (path.endsWith('/' + archived.id)) return route.fulfill({ json: { ...archived, busy: false, messages: [historical],
+      nativeTurn: { id: 'cold-history', status: 'completed' } } });
+    if (path.endsWith('/turns')) {
+      const { text } = route.request().postDataJSON();
+      turnId = text === '会完成' ? 'will-complete' : 'will-fail';
+      busy = true;
+      status = 'inProgress';
+      characters = 12;
+    }
+    if (path.endsWith('/' + row.id)) readbacks++;
+    const approval = { id: 'approval', type: 'command', threadId: row.threadId, turnId, itemId: 'tool-item',
+      requestId: 0, token: 'approval-token', state: 'pending', description: '等待处理合成请求', approvalAvailable: false, decisions: ['decline'] };
+    return route.fulfill({ json: { ...row, busy, ...(busy && { activeTurnId: turnId }), receivedCharacters: characters,
+      nativeTurn: { id: status === 'pending-readback' ? 'cold-history' : turnId, status: status === 'pending-readback' ? 'completed' : status },
+      ...(waiting && { request: approval, pendingApproval: true }),
+      messages: [historical,
+        ...(status === 'inProgress' ? [{ id: 'stream', role: 'assistant', text: '合成流式正文'.repeat(characters) }] : []),
+        ...(waiting ? [{ id: 'approval-approval', role: 'approval', text: '', approval }] : []),
+      ],
+    } });
+  });
+
+  const toggle = page.getByRole('button', { name: 'Codex 对话', exact: true });
+  await toggle.click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const log = chat.getByRole('log');
+  const live = chat.getByRole('region', { name: '回合状态' });
+  const approvals = chat.getByRole('region', { name: '待批准请求状态' });
+  const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+  const send = chat.getByRole('button', { name: '发送', exact: true });
+  const picker = chat.getByRole('combobox', { name: '对话列表' });
+  await expect(log.getByText('本轮已完成')).toBeVisible();
+  await expect(live).toHaveAttribute('aria-live', 'polite', { timeout: 2500 });
+  await expect(live).toBeEmpty();
+  await live.evaluate(node => {
+    const monitor = new MutationObserver(records => {
+      const current = JSON.parse(node.getAttribute('data-announcements') ?? '[]');
+      for (const record of records) for (const entry of record.addedNodes) current.push(entry.textContent);
+      node.setAttribute('data-announcements', JSON.stringify(current));
+    });
+    monitor.observe(node, { childList: true });
+  });
+  const heard = (values: string[]) => expect(live).toHaveAttribute('data-announcements', JSON.stringify(values));
+  const started = 'Codex 正在处理当前回合…';
+  const completed = '本轮已完成';
+  const failed = '本轮失败';
+  await editor.fill('会完成');
+  await send.click();
+  await heard([started]);
+  await expect(log).toHaveAttribute('aria-live', 'off');
+  for (const count of [23, 37]) {
+    characters = count;
+    const progress = chat.getByText(`正在生成 · 已收到 ${count} 个字符`);
+    await expect(progress).toBeVisible();
+    await expect(progress).not.toHaveAttribute('aria-live', 'polite');
+    await heard([started]);
+  }
+  waiting = true;
+  await expect(approvals).toHaveText('对话 current-conversation · 待批准');
+  await expect(live).toBeEmpty();
+  await heard([started]);
+  waiting = false;
+  status = 'pending-readback';
+  await expect(approvals).toBeEmpty();
+  await heard([started]);
+  busy = false;
+  await expect(chat.getByText('正在生成 · 已收到 37 个字符')).toHaveCount(0);
+  await heard([started]);
+  status = 'completed';
+  await chat.getByRole('button', { name: '刷新', exact: true }).click();
+  await heard([started, completed]);
+
+  await editor.fill('会失败');
+  await send.click();
+  await heard([started, completed, started]);
+  busy = false;
+  status = 'failed';
+  await heard([started, completed, started, failed]);
+  const beforeRefresh = readbacks;
+  await chat.getByRole('button', { name: '刷新', exact: true }).click();
+  await expect.poll(() => readbacks).toBeGreaterThan(beforeRefresh);
+  await heard([started, completed, started, failed]);
+  await picker.selectOption(archived.id);
+  await expect(log.getByText('本轮已完成')).toBeVisible();
+  await expect(live).toBeEmpty();
+  await picker.selectOption(row.id);
+  await expect(log.getByText('本轮已完成')).toBeVisible();
+  await expect(live).toBeEmpty();
+  await expect(live).toHaveAttribute('data-announcements', JSON.stringify([started, completed, started, failed]));
+});
+
 for (const { width, height, split, reason } of [
   { width: 390, height: 500, split: false, reason: '核对合成请求范围后再操作' },
   { width: 700, height: 360, split: false },
