@@ -600,8 +600,11 @@ test("单文字移动真实409选择保留已保存位置后清理本地预览�
   await editor.fill("移动位置冲突");
   await editor.press("Escape");
   await expect(editor).toHaveCount(0);
-  const initial = ((await workspace.state()) as any).texts[0],
-    before = (await page.locator(".canvas-text-content").boundingBox())!;
+  const initial = ((await workspace.state()) as any).texts[0];
+  const node = page.locator(`.react-flow__node[data-id="${initial.item.id}"]`);
+  await expect(node).toHaveClass(/\bdraggable\b/);
+  const target = node.locator(".canvas-text-content");
+  const before = (await target.boundingBox())!;
   let command: any;
   await page.route("**/api/mapping/execute", async (route) => {
     const value = route.request().postDataJSON();
@@ -650,9 +653,6 @@ test("单文字移动真实409选择保留已保存位置后清理本地预览�
     content: initial.content,
     item: { pose: { x: command.payload.x + 24, y: command.payload.y + 24 } },
   });
-  const target = page.locator(
-    `.react-flow__node[data-id="${initial.item.id}"] .canvas-text-content`,
-  );
   await expect
     .poll(async () => (await target.boundingBox())!.x)
     .toBeCloseTo(before.x + 700 - initial.item.pose.x, 1);
