@@ -2188,7 +2188,10 @@ it('在当前连接批准、拒绝 ID 为零的原生请求，重开同一对话
   expect(existsSync(join(cwd, 'synthetic-marker'))).toBe(true);
   const receiptsPath = join(directory, `tool-approvals-${id}.json`);
   expect(lstatSync(receiptsPath).mode & 0o777).toBe(0o600);
-  expect(readFileSync(receiptsPath, 'utf8')).not.toContain(file.request.token);
+  const stored = readFileSync(receiptsPath, 'utf8');
+  for (const liveOnly of [file.request.token, 'create synthetic marker', 'synthetic-marker', '+synthetic', '合成工具操作']) {
+    expect(stored).not.toContain(liveOnly);
+  }
   expect(readFileSync(join(directory, 'conversations.json'), 'utf8')).not.toContain('+synthetic');
   await chat.close();
   const reopened = chats = new AgentChat(directory, 'test', { projectDirectory: () => null, allowSyntheticTools: path => path === cwd });
@@ -2198,6 +2201,8 @@ it('在当前连接批准、拒绝 ID 为零的原生请求，重开同一对话
     { itemId: 'interactive-tool', requestId: 0, type: 'file', state: 'confirmed', decision: 'accept' },
   ]);
   expect(approvals[0]?.turnId).not.toBe(approvals[1]?.turnId);
+  expect(approvals[0]).not.toHaveProperty('description');
+  expect(approvals[1]).not.toHaveProperty('reason');
   expect((await terminalWorkspacePost(reopened)(`/${id}/requests/${file.request.token}`, { decision: 'accept' })).status).toBe(409);
 });
 
@@ -2221,6 +2226,55 @@ it('工具效果和终态存在但缺少对应原生确认时，回合仅记录�
   expect(receipt).not.toHaveProperty('decision');
   expect(final.find(message => message.role === 'tool')?.text).toContain('已完成');
   expect(final.at(-1)).toMatchObject({ turnStatus: 'completed' });
+});
+
+it('旧审批回执读取失败仅给出独立警告，已接受的下一轮仍能完成', async () => {
+  const { chat, id, post } = await startTerminalConversation();
+  const receiptPath = join(directory, `tool-approvals-${id}.json`);
+  writeFileSync(receiptPath, '{', { mode: 0o600 });
+  const accepted = await post(`/${id}/turns`, { text: '回执损坏后的合成问题' });
+  expect(accepted.status).toBe(202);
+  const started = await accepted.json() as { nativeTurn?: { id: string } };
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  const app = createWorkspaceApp(mapping!, origin, () => new Response(''), chat);
+  const human = mapping!.access.issue('human', ['*']);
+  const response = await app.request(endpoint + '/conversations/' + id, { headers: { Origin: origin, Authorization: 'Bearer ' + human } });
+  expect(response.status).toBe(200);
+  const detail = await response.json();
+  expect(detail).toHaveProperty('approvalWarning', '部分审批回执未能保存或读取。');
+  expect(detail).not.toHaveProperty('error');
+  expect(started.nativeTurn?.id).toEqual(expect.any(String));
+  expect(detail).toHaveProperty('nativeTurn', { id: started.nativeTurn?.id, status: 'completed' });
+  expect(detail).toMatchObject({ messages: expect.arrayContaining([
+    expect.objectContaining({ role: 'user', text: '回执损坏后的合成问题' }),
+    expect.objectContaining({ role: 'assistant', text: '合成回答' }),
+  ]) });
+  expect(readFileSync(receiptPath, 'utf8')).toBe('{');
+});
+
+it('审批保存失败时本次连接的原生确认仍原位可见，冷重开能辨认回执缺失', async () => {
+  const chat = chats = new AgentChat(directory, 'test');
+  const post = terminalWorkspacePost(chat);
+  const { id } = chat.create();
+  const receiptPath = join(directory, `tool-approvals-${id}.json`);
+  mkdirSync(receiptPath, { mode: 0o700 });
+  setFixtureModels(availableModels, { interactive: 'command' });
+  const started = await post(`/${id}/turns`, { text: '回执不可保存的合成请求' });
+  expect(started.status).toBe(202);
+  const { request } = await started.json() as { request: { token: string } };
+  expect((await post(`/${id}/requests/${request.token}`, { decision: 'decline' })).status).toBe(200);
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  const detail = await chat.get(id);
+  expect(detail).toMatchObject({ approvalWarning: '部分审批回执未能保存或读取。', error: undefined });
+  expect(detail.messages.find(message => message.role === 'approval')?.approval)
+    .toMatchObject({ state: 'confirmed', decision: 'decline', requestId: 0 });
+  expect(detail.messages.find(message => message.role === 'approval')?.approval).not.toHaveProperty('description');
+  await chat.close();
+  const reopened = chats = new AgentChat(directory, 'test');
+  const cold = await reopened.get(id);
+  expect(cold).toMatchObject({ approvalWarning: '部分审批回执未能保存或读取。', error: undefined });
+  expect(cold.messages.some(message => message.role === 'approval')).toBe(false);
+  expect(cold.messages.find(message => message.role === 'tool')).toBeDefined();
 });
 
 it('原生工具交互输入和独立生成中断继续使用相同回合控制入口', async () => {

@@ -52,18 +52,18 @@ function newFilesUnder(cwd: string, files: z.infer<typeof changes>['item']['chan
 
 type Answer = z.infer<typeof nativeAnswer>;
 type InputPrompt = { type: 'input'; questions: z.infer<typeof questions>['questions'] };
-const approvalScope = owner.extend({
+const approvalIdentity = owner.extend({
   id: z.uuid(), requestId: nativeRequestId, type: z.enum(['command', 'file']),
-  description: z.string(), reason: z.string().nullish(), scopeTruncated: z.literal(true).optional(),
 });
+type ApprovalScope = z.infer<typeof approvalIdentity> & { description: string; reason?: string | null | undefined };
 export const approvalReceipt = z.discriminatedUnion('state', [
-  approvalScope.extend({ state: z.literal('confirmed'), decision }),
-  approvalScope.extend({ state: z.enum(['resolved', 'unconfirmed']) }),
+  approvalIdentity.extend({ state: z.literal('confirmed'), decision }),
+  approvalIdentity.extend({ state: z.enum(['resolved', 'unconfirmed']) }),
 ]);
 export type ApprovalReceipt = z.infer<typeof approvalReceipt>;
-type ApprovalPrompt = z.infer<typeof approvalScope> & { approvalAvailable: boolean; decisions: Decision[] };
+type ApprovalPrompt = ApprovalScope & { approvalAvailable: boolean; decisions: Decision[] };
 export type ApprovalCard = ApprovalReceipt | (ApprovalPrompt & { state: 'pending'; token: string }) |
-  (z.infer<typeof approvalScope> & { state: 'submitting' });
+  (ApprovalScope & { state: 'submitting' });
 type Pending = { checkFiles?: (() => boolean) | undefined; native: NativeRequest; turnId: string; itemId: string; token: string;
   prompt: InputPrompt | ApprovalPrompt; fileRequest?: z.infer<typeof file>; sent?: Decision };
 
@@ -162,10 +162,12 @@ export class TurnControls {
     this.lastInteraction = Date.now();
     const { prompt, sent } = pending;
     if (prompt.type === 'input') return;
-    const { approvalAvailable, decisions, ...scope } = prompt;
+    const { id, threadId, turnId, itemId, requestId, type } = prompt;
+    // The live request can contain arguments or patches omitted by native history.
+    const identity = { id, threadId, turnId, itemId, requestId, type };
     const receipt: ApprovalReceipt = acknowledged
-      ? sent ? { ...scope, state: 'confirmed', decision: sent } : { ...scope, state: 'resolved' }
-      : { ...scope, state: 'unconfirmed' };
+      ? sent ? { ...identity, state: 'confirmed', decision: sent } : { ...identity, state: 'resolved' }
+      : { ...identity, state: 'unconfirmed' };
     this.approvals.set(receipt.id, receipt);
     if (receipt.turnId === this.turnId) this.saveApproval(receipt);
   }

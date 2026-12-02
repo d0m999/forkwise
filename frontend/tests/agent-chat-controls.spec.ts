@@ -3,6 +3,78 @@ import { expect, test } from './writing-board-fixture';
 const terra = 'gpt-6.1-terra';
 const luna = 'gpt-6-luna';
 
+test('无法核验批准范围且原生只允许批准或取消时，仍可从审批卡取消本轮', async ({ page, workspace }) => {
+  const id = 'feb52482-5b9b-4ce6-9866-aebbb7997043';
+  const turnId = 'cancel-turn';
+  const token = '8296184e-f250-4814-83ea-223154889efa';
+  const summary = { id, threadId: id, model: luna };
+  const scope = { id: 'approval', threadId: id, turnId, itemId: 'command', requestId: 0, type: 'command',
+    description: '等待核验的合成操作' };
+  const approval = { ...scope, state: 'pending', token, approvalAvailable: false, decisions: ['accept', 'cancel'] };
+  let cancelled = false;
+  await page.route('**/api/agent-chat/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [summary], workspaceDirectory: '/synthetic' } });
+    if (route.request().method() === 'POST') {
+      expect(path).toBe('/api/agent-chat/conversations/' + id + '/requests/' + token);
+      expect(route.request().postDataJSON()).toEqual({ decision: 'cancel' });
+      cancelled = true;
+    }
+    const message = { id: 'approval-' + scope.id, role: 'approval', text: '',
+      approval: cancelled ? { ...scope, state: 'confirmed', decision: 'cancel' } : approval };
+    return route.fulfill({ json: { ...summary, busy: !cancelled, messages: cancelled
+      ? [message, { id: 'end', role: 'turn-status', turnStatus: 'interrupted', text: '' }]
+      : [message], ...(!cancelled && { activeTurnId: turnId, pendingApproval: true, request: approval }) } });
+  });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const card = chat.getByRole('region', { name: '原生工具审批' });
+  await expect(card.getByRole('button', { name: '批准', exact: true })).toBeDisabled();
+  await expect(card.getByRole('button', { name: '拒绝', exact: true })).toHaveCount(0);
+  await expect(chat.getByRole('button', { name: '中断本轮', exact: true })).toHaveCount(0);
+  await card.getByRole('button', { name: '取消本轮', exact: true }).click({ timeout: 4_000 });
+  await expect(card.getByText('已取消', { exact: true })).toBeVisible();
+  await expect(chat.getByText('本轮已中断', { exact: true })).toBeVisible();
+});
+
+for (const scenario of [
+  { name: '接单回合已完成但历史待核', id: 'accepted-turn', status: 'completed', restored: false,
+    error: '此轮已完成。原生历史中有见岔无法核实来源的记录，暂无法续发。可在此查看结果。' },
+  { name: '接单回合实际失败', id: 'accepted-turn', status: 'failed', restored: true, error: '此回合未完成。' },
+  { name: '其他回合失败', id: 'different-turn', status: 'failed', restored: false, error: '其他回合未完成。' },
+]) {
+  test(`${scenario.name}时，只按本次已接单回合的实际终态恢复原题`, async ({ page, workspace }) => {
+    const id = '4a2b029d-80a8-4dcb-b7ea-7708affff9ab';
+    const summary = { id, threadId: id, model: luna };
+    const original = '实际已接单的原题';
+    let dispatched = false;
+    let terminal = false;
+    await page.route('**/api/agent-chat/**', async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+      if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [summary], workspaceDirectory: '/synthetic' } });
+      if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
+      if (path.endsWith('/turns')) dispatched = true;
+      const busy = dispatched && !terminal;
+      return route.fulfill({ status: path.endsWith('/turns') ? 202 : 200,
+        json: { ...summary, busy, messages: [],
+          ...(busy ? { activeTurnId: 'accepted-turn', nativeTurn: { id: 'accepted-turn', status: 'inProgress' } } : {}),
+          ...(terminal ? { nativeTurn: { id: scenario.id, status: scenario.status }, error: scenario.error } : {}),
+        } });
+    });
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+    const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+    await editor.fill(original);
+    await chat.getByRole('button', { name: '发送', exact: true }).click();
+    await expect(editor).toHaveText('');
+    terminal = true;
+    await expect(chat.getByRole('alert').filter({hasText:scenario.error})).toBeVisible();
+    await expect(editor).toHaveText(scenario.restored ? original : '', { timeout: 4_000 });
+  });
+}
+
 test('当前回合的模型选择、审批、输入和中断由所属对话处理', async ({ page, workspace }) => {
   const thread = '5bd11865-a772-47ae-81ec-c431c38ceaab';
   const id = 'a4d5571d-3948-4631-84ab-ed303e82d158';

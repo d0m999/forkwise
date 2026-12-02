@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { openMapping } from '../../backend/src/mapping/storage';
 import { expect, test } from './writing-board-fixture';
 
-test('失败后同一句命令取新回答的第二段，回执丢失后重试仍只创建一张卡',async({page,workspace})=>{
+test('审批回执警告保留已完成回答与下一草稿，候选写入仍可安全重试',async({page,workspace})=>{
   const {project:{id:projectId}} = await workspace.state();
   const chat = {id:crypto.randomUUID(),threadId:crypto.randomUUID(),projectId,model:'gpt-6-luna'};
   const messages = ['第一条只有一段','第一段保留在对话。\n\n第二段写入画布。'].map((text,i)=>({
@@ -12,13 +12,16 @@ test('失败后同一句命令取新回答的第二段，回执丢失后重试�
       answerHash:createHash('sha256').update(text).digest('hex')},
   }));
   let displayed = 1, modelCalls = 0;
+  const approvalWarning = '部分审批回执未能保存或读取。';
   const attempts:{requestId:string;answerRef:typeof messages[number]['answerRef'];x:number;y:number}[] = [];
   await page.route('**/api/agent-chat/**',async route=>{
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/status')) return route.fulfill({json:{loggedIn:true,modelAvailable:true}});
     if (path.endsWith('/conversations')) return route.fulfill({json:{conversations:[chat],workspaceDirectory:'/synthetic'}});
-    if (path.endsWith('/turns')) { modelCalls++; displayed = 2; }
-    if (!path.endsWith('/candidates')) return route.fulfill({json:{...chat,messages:messages.slice(0,displayed),busy:false,pendingCards:[]}});
+    if (path.endsWith('/material-status')) return route.fulfill({json:{state:'ready',count:0}});
+    if (path.endsWith('/turns')) modelCalls++;
+    if (!path.endsWith('/candidates')) return route.fulfill({json:{...chat,messages:messages.slice(0,displayed),
+      busy:modelCalls > 0 && displayed === 1,pendingCards:[],...(displayed === 2 ? {approvalWarning} : {})}});
     const body = route.request().postDataJSON() as typeof attempts[number];
     attempts.push(body);
     if (displayed === 1) return route.fulfill({status:422,json:{message:'这条回答只有 1 段。'}});
@@ -46,7 +49,14 @@ test('失败后同一句命令取新回答的第二段，回执丢失后重试�
   await draft.fill(command); await send.click();
   await expect(panel.getByText('这条回答只有 1 段。')).toBeVisible();
   await draft.fill('请再给我两段'); await send.click();
+  await expect(draft).toHaveText('');
+  displayed = 2;
   await expect(panel.getByText(/第一段保留在对话/)).toBeVisible();
+  await expect(panel.getByRole('status').filter({hasText:approvalWarning})).toBeVisible({timeout:4_000});
+  await expect(draft).toHaveText('');
+  await draft.fill('下一条手动草稿');
+  await expect(panel.getByText('本次发送将使用 0 份材料', {exact:true})).toBeVisible();
+  await expect(draft).toHaveText('下一条手动草稿');
   expect((await workspace.state()).cards).toHaveLength(0);
   await draft.fill(command); await send.click();
   await expect(panel.getByText('本次回执未送达')).toBeVisible();

@@ -73,6 +73,7 @@ type Message = { questionParts?:RecordedQuestionPart[]; fixedSnapshot?:FixedMate
   approval?: ApprovalCard; turnStatus?: 'completed' | 'interrupted' | 'failed' };
 const approvalHistory = z.array(approvalReceipt);
 const maxApprovalHistoryBytes = 1024 * 1024;
+const maxUnsavedApprovals = 32;
 const qualifiedSource = cardChip.extend({ part: z.literal('body'), version: z.string(), blockId: z.string(), start: z.int().nonnegative(), end: z.int().positive() });
 const qualifiedExchange = z.strictObject({
   question: z.object({ id: z.uuid(), text: z.string() }), source: qualifiedSource, sha256: z.string(),
@@ -109,6 +110,8 @@ const openResult = threadResult.extend({ thread: nativeThread.extend({
 type NativeThread = z.infer<typeof nativeThread>;
 
 type Turn = { id: string; status: string };
+const nativeTurnReceipt = z.object({ id: z.string(), status: z.enum(['inProgress', 'completed', 'failed', 'interrupted']) });
+export type NativeTurnReceipt = z.infer<typeof nativeTurnReceipt>;
 type TerminalNotify = (method: string, params: unknown) => void;
 type PreparedTerminal = { connection: CodexConnection; permissions: z.infer<typeof nativePermissions>; openSettings?: RolloutOpenSettings };
 type TerminalTurn = {
@@ -690,6 +693,7 @@ export class AgentChat {
   private readonly errors = new Map<string, string>();
   private readonly unsavedRejectionWarnings = new Map<string, string>();
   private readonly approvalStorageWarnings = new Set<string>();
+  private readonly unsavedApprovals = new Map<string, ApprovalReceipt[]>();
   private readonly processes = new Set<CodexConnection>();
   private readonly terminals = new Map<string, TerminalLease>();
   private readonly file: string;
@@ -730,22 +734,25 @@ export class AgentChat {
   }
 
   private saveApproval(chat: SavedChat, receipt: ApprovalReceipt) {
+    const unsaved = this.unsavedApprovals.get(chat.id) ?? [];
     try {
       const history = this.readApprovalHistory(chat);
-      const description = receipt.description.slice(0, 8_192);
-      const reason = receipt.reason?.slice(0, 2_048);
-      const scopeTruncated = description !== receipt.description || (typeof receipt.reason === 'string' && reason !== receipt.reason);
-      const json = JSON.stringify([...history, { ...receipt, description, reason, ...(scopeTruncated ? { scopeTruncated: true } : {}) }]);
+      const json = JSON.stringify([...history, ...unsaved, receipt]);
       requireThat(Buffer.byteLength(json) <= maxApprovalHistoryBytes, 'CODEX_STORAGE_UNAVAILABLE', '本段对话的审批回执空间已满。', 409);
       this.writeJson(join(dirname(this.file), `tool-approvals-${chat.id}.json`), json);
-    } catch { this.approvalStorageWarnings.add(chat.id); }
+      this.unsavedApprovals.delete(chat.id);
+    } catch {
+      this.approvalStorageWarnings.add(chat.id);
+      this.unsavedApprovals.set(chat.id, [...unsaved, receipt].slice(-maxUnsavedApprovals));
+    }
   }
 
   private historyMessages(chat: SavedChat, thread: NativeThread) {
     let approvals: ApprovalReceipt[] = [];
     try { approvals = this.readApprovalHistory(chat); }
     catch { this.approvalStorageWarnings.add(chat.id); }
-    return nativeMessages(thread, chat.projectId, chat.rejectedModelTurnId, chat.cardTurns, approvals);
+    return nativeMessages(thread, chat.projectId, chat.rejectedModelTurnId, chat.cardTurns,
+      [...approvals, ...(this.unsavedApprovals.get(chat.id) ?? [])]);
   }
 
   private saveCardHistory(chat: SavedChat) {
@@ -897,7 +904,7 @@ export class AgentChat {
       ...(projectId || external ? { nativeCwd: lastExecutionCwd ?? nativeCwd } : {}) };
   }
 
-  private detail(chat: SavedChat, messages: Message[], busy: boolean, model = chat.model, rejection?: string) {
+  private detail(chat: SavedChat, messages: Message[], busy: boolean, model = chat.model, rejection?: string, turn?: Turn) {
     let resumeCommand: string | undefined;
     if (chat.threadId && !busy && !chat.projectId) {
       const environment = codexStorageEnvironment.flatMap(name => {
@@ -910,8 +917,9 @@ export class AgentChat {
     let error = rejection ?? this.errors.get(chat.id);
     const warning = this.unsavedRejectionWarnings.get(chat.id);
     if (warning) error = (error ?? '') + warning;
-    if (this.approvalStorageWarnings.has(chat.id)) error = (error ?? '') + '部分审批回执未能保存或读取。';
-    return { ...this.summary(chat), ...(chat.handoff ? {handoff:{sourceProjectId:chat.handoff.sourceProjectId,text:chat.handoff.text,grants:chat.handoff.grants}} : {}), ...(chat.projectId ? { pendingCards: this.pendingCards.get(chat.id) ?? [], pendingObjects:this.pendingObjects.get(chat.id) ?? [] } : {}), model, messages, busy, resumeCommand, error };
+    const approvalWarning = this.approvalStorageWarnings.has(chat.id) ? '部分审批回执未能保存或读取。' : undefined;
+    return { ...this.summary(chat), ...(chat.handoff ? {handoff:{sourceProjectId:chat.handoff.sourceProjectId,text:chat.handoff.text,grants:chat.handoff.grants}} : {}), ...(chat.projectId ? { pendingCards: this.pendingCards.get(chat.id) ?? [], pendingObjects:this.pendingObjects.get(chat.id) ?? [] } : {}), model, messages, busy, resumeCommand, error, approvalWarning,
+      nativeTurn: nativeTurnReceipt.safeParse(turn).data };
   }
 
   private runningDetail(chat: SavedChat, active: RunningChat) {
@@ -922,7 +930,8 @@ export class AgentChat {
       ? rejectedModelMessage(active.rejectedModelTurnId === chat.rejectedModelTurnId ? chat.rejectedModelTurnStatus : undefined, active.expectedModel)
       : undefined;
     const characters = !active.completedTurn && !rejection ? active.streaming?.receivedCharacters : 0;
-    return { ...this.detail(chat, messages, true, chat.model, rejection), ...active.controls?.detail(),
+    const turn = active.streaming && { id: active.streaming.turnId, status: active.completedTurn?.status ?? 'inProgress' };
+    return { ...this.detail(chat, messages, true, chat.model, rejection, turn), ...active.controls?.detail(),
       ...(active.controls?.hasPendingApproval() ? { pendingApproval: true } : {}),
       ...(characters ? { receivedCharacters: characters } : {}) };
   }
@@ -1596,7 +1605,7 @@ export class AgentChat {
       if (!rejection && chat.unverifiedResult && thread.turns.some(turn => turn.id === chat.unverifiedResult?.turnId)) {
         rejection = unverifiedResultMessage(chat.unverifiedResult.status);
       }
-      return this.detail(chat, this.historyMessages(chat, thread), thread.status.type === 'active', thread.model ?? chat.model, rejection);
+      return this.detail(chat, this.historyMessages(chat, thread), thread.status.type === 'active', thread.model ?? chat.model, rejection, thread.turns.at(-1));
     } finally { await connection.close(); }
   }
 

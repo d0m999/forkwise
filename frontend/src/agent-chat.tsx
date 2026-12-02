@@ -10,7 +10,7 @@ import { openCardAttachment } from './card-attachments';
 import { createPortal } from "react-dom";
 import { ChatCardLinks, ChatQuestion, type OpenChatCard } from "./chat-card-links";
 import type { CardChip, CardSource, FixedMaterial, PinnedPdf, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
-import type { MaterialStatus } from '../../backend/src/agent-chat/chat';
+import type { MaterialStatus, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ChatDraftEditor, editDraft, emptyDraft, insertDraft, type ChatDraft, type DraftPart } from "./chat-draft";
 import type { ChatMentionCandidate } from "./chat-mention-picker";
@@ -32,6 +32,7 @@ const turnStatusLabels = { completed: '本轮已完成', interrupted: '本轮已
 type PinnedCard = CardChip & { deleted?: boolean };
 type ObjectChip = CanvasChip & {deleted?:boolean};
 type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PinnedPdf[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
+  approvalWarning?: string; nativeTurn?: NativeTurnReceipt;
   qualifiedReceipt?: { projectId: string; model: string; requestId: string; turnId: string; cited: boolean;
     usage?: { input_tokens?: number; output_tokens?: number } };
   qualifiedAttempt?: { projectId: string; requestId: string; httpStatus: number } };
@@ -136,16 +137,15 @@ function ApprovalRequestCard({ card, disabled, submit }: {
   const pending = card.state === 'pending';
   return <section className="agent-chat-request agent-chat-approval" aria-label="原生工具审批">
     <strong>{card.type === "file" ? "文件更改" : "命令"}{pending ? "待批准" : "审批"}</strong>
-    {card.description && <pre aria-label="请求范围" tabIndex={0}>{card.description}</pre>}
-    {card.reason && <p>{card.reason}</p>}
-    {card.scopeTruncated && <p>此历史回执只保留部分范围和理由。</p>}
+    {'description' in card && card.description && <pre aria-label="请求范围" tabIndex={0}>{card.description}</pre>}
+    {'reason' in card && card.reason && <p>{card.reason}</p>}
     {pending ? <>
       {!card.approvalAvailable && <p>当前操作或工具可访问的材料范围尚未核验。</p>}
       {card.decisions.includes("accept") && <button type="button" disabled={disabled || !card.approvalAvailable}
         onClick={() => submit(card.token, "accept")}>批准</button>}
       {card.decisions.includes("decline") && <button type="button" disabled={disabled}
         onClick={() => submit(card.token, "decline")}>拒绝</button>}
-      {!card.decisions.includes("accept") && !card.decisions.includes("decline") && card.decisions.includes("cancel") &&
+      {!card.decisions.includes("decline") && card.decisions.includes("cancel") &&
         <button type="button" disabled={disabled} onClick={() => submit(card.token, "cancel")}>取消本轮</button>}
     </> : <p>{card.state === 'confirmed' ? decisionLabels[card.decision] : card.state === 'submitting' ? '正在等待原生确认…' :
       card.state === 'resolved' ? '请求已结束，见岔未提交决定。' : '请求已结束，未能确认决定。'}</p>}
@@ -199,6 +199,7 @@ function PdfPinButtons({projectId,cardId,blocked,onPin}:{projectId:string;cardId
 }
 
 type CandidateAttempt = {draft:string;requestId:string;answerRef:AnswerReference;x:number;y:number};
+type AcceptedDraft = { parts: DraftPart[]; restoreOnFailure?: ChatDraft; turnId?: string | undefined };
 export type ChatCardOrigin = { project: ChatProject; cardId: string };
 export type ChatCardMenu = ChatCardOrigin & { key: string; x: number; y: number; keyboard: boolean; anchor: HTMLElement };
 export type ChatAnswerReturn = { projectId:string; conversationId:string; messageId:string; action:string; expanded:boolean; scrollTop:number };
@@ -272,7 +273,7 @@ export function AgentChat({ open, project, layoutControl, canvasContext }: { can
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
   const [planChoices, setPlanChoices] = useState<Record<string, boolean>>({});
   const candidateAttempts = useRef(new Map<string,CandidateAttempt>());
-  const acceptedDrafts = useRef(new Map<string, { parts: DraftPart[]; restoreOnFailure?: ChatDraft }>());
+  const acceptedDrafts = useRef(new Map<string, AcceptedDraft>());
   useEffect(()=>{
     if (canvasContext.sourceJump?.origin.projectId === project?.id && canvasContext.sourceJump) setNoProjectFor(undefined);
     if (canvasContext.returningAnswer?.projectId === project?.id && canvasContext.returningAnswer) setNoProjectFor(undefined);
@@ -297,7 +298,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   canvasContext: CanvasContext; targetProject: ChatProject | undefined; initialSelection: string | undefined; rememberSelection:(id:string)=>void; showEntry: (entry: Conversation) => void;
   open: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: React.ReactNode;
   drafts: Map<string, ChatDraft>; writeDraft(id: string, draft: ChatDraft): void;
-  acceptedDrafts: Map<string, { parts: DraftPart[]; restoreOnFailure?: ChatDraft }>; candidateAttempts:Map<string,CandidateAttempt>;
+  acceptedDrafts: Map<string, AcceptedDraft>; candidateAttempts:Map<string,CandidateAttempt>;
   modelChoices: Record<string, string>; setModelChoices: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   planChoices: Record<string, boolean>; setPlanChoices: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
 }) {
@@ -506,7 +507,9 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
           const sent = acceptedDrafts.get(result.id);
           acceptedDrafts.delete(result.id);
           if (sent && drafts.get(result.id)?.parts === sent.parts) {
-            if (sent.restoreOnFailure && result.error) writeDraft(result.id, sent.restoreOnFailure);
+            const turn = result.nativeTurn;
+            if (sent.restoreOnFailure && turn && turn.id === sent.turnId && (turn.status === 'failed' || turn.status === 'interrupted'))
+              writeDraft(result.id, sent.restoreOnFailure);
             else if (!sent.restoreOnFailure && !result.error) writeDraft(result.id, emptyDraft);
           }
         }
@@ -744,7 +747,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
       const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { ...body, ...(imageLayout ? {imageLayout} : {}), ...(projectId && canvasContext.raisedCards.length ? {raisedCards:canvasContext.raisedCards} : {}), ...(choice || selectedModel === terra ? { model: selectedModel } : {}), ...(plan ? { plan: true } : {}) }, projectId });
       if ((result.busy || !result.error) && drafts.get(result.id)?.parts === draft.parts) {
         const nextDraft: ChatDraft = { ...emptyDraft, parts: [] };
-        if (result.busy) acceptedDrafts.set(result.id, { parts: nextDraft.parts, restoreOnFailure: draft });
+        if (result.busy) acceptedDrafts.set(result.id, { parts: nextDraft.parts, restoreOnFailure: draft, turnId: result.nativeTurn?.id });
         writeDraft(result.id, nextDraft);
       }
       if (mounted.current && selection.current === result.id) {
@@ -942,6 +945,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
           </dl>}
           {detailError && <p className="agent-chat-error" role="alert">{detailError}</p>}
           {current?.error && <p className="agent-chat-error" role="alert">{current.error}</p>}
+          {current?.approvalWarning && <p className="agent-chat-muted" role="status">{current.approvalWarning}</p>}
           {current?.handoff && projectId && <ReceivedHandoff key={current.id} handoff={current.handoff} change={async(item,allow)=>{
             if (pending) throw new Error('请等待当前对话操作完成，再调整材料授权。');
             setPending(true);
