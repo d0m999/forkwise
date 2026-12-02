@@ -53,6 +53,7 @@ test("附着到卡片后拖动跟随，解除留在原地，Esc 取消附着，�
   await expect.poll(async () => (await workspace.state()).attachments ?? []).toEqual([]);
   const freed = (await workspace.state()).texts![0]!.item.pose;
   expect(freed).toEqual(dragged.texts![0]!.item.pose);
+  await expect(attach).toBeEnabled();
   await node.click();
   await page.getByRole("button", { name: "移动卡片：方向键调整位置" }).press("ArrowRight");
   await expect.poll(async () => (await workspace.state()).cards[0]!.item.pose.x).toBeGreaterThan(dragged.cards[0]!.item.pose.x);
