@@ -265,7 +265,7 @@ it('确认为已删的行内引用退出预览计数，未知与外项目身份�
   expect(await wrongProject.json()).toMatchObject({code:'PROJECT_FORBIDDEN'});
 });
 
-it('已删指引只发送位置和缺失标记，实际回答的标记按原句回显且不参与来源或交接', async () => {
+it('已删指引只发送位置和缺失标记，回答和选段使用同一可见文字及来源位置', async () => {
   const { mapping, owner, reader } = fixture(), projectId = 'a';
   const guidance = reader.read('a2','title');
   mapping.execute({type:'thought.create',projectId,commandId:randomUUID(),expected:null,
@@ -305,16 +305,35 @@ it('已删指引只发送位置和缺失标记，实际回答的标记按原句�
   const citation = context.record.reads[0]!.marker;
   const answer = {id:'answer',role:'assistant',text:`缺少${missing!.marker}，无法完成核对。\n\n财报可单独核对。${citation}`};
   context.confirm(answer);
-  expect(displayCardContext(answer,context.record)).toMatchObject({text:'缺少第 2 处卡片引用，无法完成核对。\n\n财报可单独核对。',
-    presentationText:'缺少草稿里的指引，无法完成核对。\n\n财报可单独核对。',sources:[expect.objectContaining({cardId:'a1'})]});
+  expect(answerParagraph(answer,1,context.record,projectId)).toEqual({text:'缺少草稿里的指引，无法完成核对。',sources:[]});
+  expect(displayCardContext(answer,context.record)).toMatchObject({text:'缺少草稿里的指引，无法完成核对。\n\n财报可单独核对。',
+    sources:[expect.objectContaining({cardId:'a1'})]});
   expect(previewCardAnswer('缺少'+missing!.marker.slice(0,-2),context.record)).toBe('缺少');
   expect(previewCardAnswer('缺少'+missing!.marker,context.record)).toBe('缺少草稿里的指引');
   expect(context.record.answers?.answer?.hash).toBe(hashText(answer.text));
-  expect(answerParagraph(answer,1,context.record,projectId)).toEqual({text:'缺少第 2 处卡片引用，无法完成核对。',sources:[]});
   expect(answerParagraph(answer,2,context.record,projectId)).toEqual({text:'财报可单独核对。',
     sources:[{kind:'card',cardId:'a1',part:'title',version:context.record.reads[0]!.version}]});
+  const earlyCitation = {id:'early-citation',text:`缺少${missing!.marker}。${citation}\n\n下一段没有引用。`};
+  context.confirm(earlyCitation);
+  expect(answerParagraph(earlyCitation,1,context.record,projectId)).toEqual({text:'缺少草稿里的指引。',
+    sources:[{kind:'card',cardId:'a1',part:'title',version:context.record.reads[0]!.version}]});
+  expect(answerParagraph(earlyCitation,2,context.record,projectId)).toEqual({text:'下一段没有引用。',sources:[]});
   const withoutMarker = {id:'without-marker',role:'assistant',text:'只总结财报。'};
   expect(displayCardContext(withoutMarker,context.record)).toEqual(withoutMarker);
+});
+
+it('空白缺失标签独占一段时仍保留该段，普通回答保持原段落', () => {
+  const marker = '[[fw-missing:'+randomUUID()+']]';
+  const answer = {id:'answer',role:'assistant',text:'第一段\n\n'+marker+'\n\n第三段'};
+  const record = {questionLength:1,inputHash:'',attached:[],reads:[],
+    questionParts:[{kind:'card' as const,projectId:'a',cardId:'a1',reference:'forkwise:card/a/a1',title:' \t '}],
+    missingReferences:[{partIndex:0,ordinal:1,marker}]};
+  expect(answerParagraph(answer,2,record)).toEqual({text:'未命名卡片',sources:[]});
+  expect(displayCardContext(answer,record).text).toBe('第一段\n\n未命名卡片\n\n第三段');
+  expect(answerParagraph(answer,3,record)).toEqual({text:'第三段',sources:[]});
+  const ordinary = {id:'old',role:'assistant',text:'普通回答\n\n保留软换行\n第二行'};
+  expect(displayCardContext(ordinary)).toEqual(ordinary);
+  expect(answerParagraph(ordinary,2)).toEqual({text:'保留软换行\n第二行',sources:[]});
 });
 
 it('材料状态区分默认目录拒绝、卡片许可缺失、当前标题获准及旧标题失效', async () => {

@@ -68,7 +68,7 @@ const savedChat = z.object({
   return chat;
 });
 type SavedChat = z.infer<typeof savedChat>;
-type Message = { presentationText?:string; questionParts?:RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; id: string; role: 'user' | 'assistant' | 'tool'; text: string; preview?: true };
+type Message = { questionParts?:RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; id: string; role: 'user' | 'assistant' | 'tool'; text: string; preview?: true };
 const qualifiedSource = cardChip.extend({ part: z.literal('body'), version: z.string(), blockId: z.string(), start: z.int().nonnegative(), end: z.int().positive() });
 const qualifiedExchange = z.strictObject({
   question: z.object({ id: z.uuid(), text: z.string() }), source: qualifiedSource, sha256: z.string(),
@@ -1761,7 +1761,10 @@ export class AgentChat {
     const allow = this.host?.allowSyntheticCard, allowPdf = this.host?.allowSyntheticPdf;
     if (pdfPins.length) requireThat(allowPdf, 'CODEX_PDF_CONTEXT_BLOCKED',pdfUnavailable,403);
     const hasCards = Boolean(temporary.length || pins?.available.length || inline?.hasAvailable);
-    if (!image && !withObjects && !hasCards && !pdfPins.length && (inline || !(cards && (allow || allowPdf)))) {
+    // A received handoff can carry separately granted material even when all local inline cards are gone.
+    const hasHandoffMaterials = chat.handoff?.grants.some(grant=>grant.kind === 'card' ? allow : allowPdf);
+    const needsProjectContext = cards && (allow || allowPdf) && (!inline || hasHandoffMaterials);
+    if (!image && !withObjects && !hasCards && !pdfPins.length && !needsProjectContext) {
       const input = inline ? inline.text + inline.context : question;
       const record:CardTurn | undefined = inline || fixedSnapshot.length ? {
         questionLength:(inline?.text ?? question).length,inputHash:hashText(input),attached:[],reads:[],metadataOnly:true,

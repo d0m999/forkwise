@@ -426,11 +426,11 @@ export function previewCardAnswer(text:string, record:CardTurn) {
     for (let length = Math.min(marker.length - 1, text.length); length > 0; length--)
       if (text.endsWith(marker.slice(0, length))) { text = text.slice(0, -length); break; }
   }
-  return visibleAnswer(text,record,undefined,true);
+  return visibleAnswer(text,record);
 }
 
 // Keep the paragraph boundaries and citation offsets aligned with the transcript.
-function visibleAnswer(raw:string, record:CardTurn, onMarker?:(marker:string,offset:number)=>void, localLabels = false) {
+function visibleAnswer(raw:string, record:CardTurn, onMarker?:(marker:string,offset:number)=>void) {
   const markers = citationMarkers(record);
   const missing = new Map(record.missingReferences?.map(row=>[row.marker,row]));
   let change = 0;
@@ -438,8 +438,9 @@ function visibleAnswer(raw:string, record:CardTurn, onMarker?:(marker:string,off
     const reference = missing.get(marker);
     let replacement = '';
     if (reference) {
-      const part = localLabels ? record.questionParts?.[reference.partIndex] : undefined;
-      replacement = part && typeof part !== 'string' ? (part.title || '未命名卡片').replace(/[\r\n\u2029]+/g,' ') : `第 ${reference.ordinal} 处卡片引用`;
+      const part = record.questionParts?.[reference.partIndex];
+      const label = part && typeof part !== 'string' ? part.title.replace(/[\r\n\u2029]+/g,' ') : '';
+      replacement = label.trim() ? label : '未命名卡片';
     } else if (markers.has(marker)) onMarker?.(marker,offset+change);
     else return marker;
     change += replacement.length - marker.length;
@@ -447,7 +448,7 @@ function visibleAnswer(raw:string, record:CardTurn, onMarker?:(marker:string,off
   });
 }
 
-export function displayCardContext<T extends { role: string; text: string; id: string }>(message: T, record?: CardTurn): T & { presentationText?:string; questionParts?: RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; attached?: CardChip[]; attachedObjects?:CanvasChip[]; sources?: CardSource[]; imageSources?:ImageSource[]; pdfSources?: PdfSource[]; selectionSources?: (CanvasTarget & {version:string})[] } {
+export function displayCardContext<T extends { role: string; text: string; id: string }>(message: T, record?: CardTurn): T & { questionParts?: RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; attached?: CardChip[]; attachedObjects?:CanvasChip[]; sources?: CardSource[]; imageSources?:ImageSource[]; pdfSources?: PdfSource[]; selectionSources?: (CanvasTarget & {version:string})[] } {
   if (!record) return message;
   if (message.role === 'user' && record.inputHash === hashText(message.text))
     return { ...message,
@@ -460,9 +461,7 @@ export function displayCardContext<T extends { role: string; text: string; id: s
   const answer = message.role === 'assistant' && record.answers?.[message.id];
   if (message.role !== 'assistant') return message;
   const text = visibleAnswer(message.text,record).trim();
-  const presentationText = record.missingReferences?.length ? visibleAnswer(message.text,record,undefined,true).trim() : text;
-  const visible = { ...message, text, ...(presentationText !== text && {presentationText}) };
-  if (!answer || answer.hash !== hashText(message.text)) return visible;
+  if (!answer || answer.hash !== hashText(message.text)) return { ...message, text };
   const sources: CardSource[] = [];
   for (const index of answer.sources) {
     const row = record.reads[index];
@@ -487,7 +486,7 @@ export function displayCardContext<T extends { role: string; text: string; id: s
     return row && record.imageGrant?.images.some(image=>image.itemId === row.itemId && image.version === row.version)
       ? [{projectId:row.projectId,itemId:row.itemId,version:row.version,title:row.title}] : [];
   });
-  return { ...visible, sources, ...(imageSources.length ? {imageSources} : {}), ...(selectionSources.length ? {selectionSources} : {}), ...(pdfSources.length ? {pdfSources} : {}) };
+  return { ...message, text, sources, ...(imageSources.length ? {imageSources} : {}), ...(selectionSources.length ? {selectionSources} : {}), ...(pdfSources.length ? {pdfSources} : {}) };
 }
 
 export function answerParagraph(message:{id:string;text:string}, index:number, record?:CardTurn, projectId?:string) {

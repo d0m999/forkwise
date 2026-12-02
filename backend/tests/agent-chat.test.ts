@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
-import { CardReader } from '../src/agent-chat/card-context.js';
+import { CardReader, hashText } from '../src/agent-chat/card-context.js';
+import { formatCardReference, formatPdfReference } from '../src/mapping/card-reference.js';
 import { CodexConnection } from '../src/agent-chat/codex.js';
 import { AgentChat, openAgentChatDirectory } from '../src/agent-chat/chat.js';
 import { createWorkspaceApp } from '../src/mapping/http.js';
@@ -67,6 +68,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   invalidPrompt?: boolean;
   rolloutMessages?: 'user' | 'both' | 'legacy' | 'pagedItems' | 'foreignUser' | 'foreignAssistant' | 'duplicateUser';
   requireNoCardTools?: boolean;
+  answerWithMissingReference?: boolean;
   lifecycleMetadata?: 'native' | 'foreignAttribution' | 'foreignErrorCode';
   firstSessionHeader?: 'native' | 'foreignThread' | 'customInstructions' | 'foreignModelInstructions';
   textRollout?: 'native' | 'foreignRoot' | 'foreignInstructions' | 'foreignMetadata';
@@ -118,7 +120,7 @@ const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), report
   terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, preview, abortBeforeMessage,
   holdResume, holdStartResponse, holdPreflight, holdHistoryRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, invalidPrompt,
-  rolloutMessages, requireNoCardTools, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
+  rolloutMessages, requireNoCardTools, answerWithMissingReference, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
 if (requireNoCardTools) assert.equal(process.env.FORKWISE_TURN_CARD_TOKEN, undefined);
 const model = expectedModel ?? ${JSON.stringify(model)};
 const nativeDefault = models.find(candidate => candidate.isDefault)?.model;
@@ -254,7 +256,8 @@ for await (const line of createInterface({input: process.stdin})) {
     try { turns = load(threadId).turns; } catch {}
     const turnId = randomUUID();
     const itemId = randomUUID();
-    const answer = reroutedModel || completedModel ? '错误模型的合成回答' : '合成回答';
+    const missing = answerWithMissingReference && /\\[\\[fw-missing:[0-9a-f-]{36}\\]\\]/.exec(params.input[0].text)?.[0];
+    const answer = reroutedModel || completedModel ? '错误模型的合成回答' : missing ? '财报段。\\n\\n缺少'+missing+'，无法核对。' : '合成回答';
     const status = failedTurn ? 'failed' : reroutedModel && interruptOutcome !== 'completed' ? 'interrupted' : 'completed';
     const turn = {id: turnId, status, ...(failedTurn ? {error: {message: '合成失败',
       codexErrorInfo: invalidPrompt ? 'other' : lifecycleMetadata ? { httpConnectionFailed: { httpStatusCode: 503 } } : null}} : {}), items: [
@@ -2844,6 +2847,99 @@ it.each(['更新','删除'] as const)('等待原生打开期间固定卡%s且旧
   const records = Object.values(stored.cardTurns) as {reads:{version:string}[]}[];
   expect(records[0]!.reads.map(row => row.version)).toEqual(change === '更新' ? [authorized] : []);
 });
+
+it('缺失标签随已展示段写入候选及交接，仅精确授权后发送，并保留已授权的原项目材料入口',async()=>{
+  mapping!.close();
+  const hostMapping = mapping = openMapping(join(root,'workspace'),{defaultProjectParent:join(root,'projects')});
+  const token = hostMapping.access.issue('human',['*']), owner = hostMapping.access.authenticate(token);
+  for (const projectId of ['a','b']) {
+    hostMapping.execute({projectId,commandId:randomUUID(),type:'project.create',expected:null,
+      payload:{name:projectId,workspaceDirectory:{mode:'default'}}},owner);
+    hostMapping.execute({projectId,commandId:randomUUID(),type:'thought.create',expected:null,
+      payload:{id:projectId+'-removed',title:projectId === 'a' ? '指引' : '已删的课件',text:'不外传的墓碑正文',x:0,y:0}},owner);
+    const card = hostMapping.read({type:'project',projectId},owner).cards[0]!;
+    hostMapping.execute({projectId,commandId:randomUUID(),type:'thought.delete',expected:{thought:card.versionId,body:card.body.versionId,
+      pose:card.item.versionId,appearance:card.appearance?.versionId ?? null,cardTags:card.cardTags?.versionId ?? null},payload:{id:card.id}},owner);
+  }
+  hostMapping.execute({projectId:'a',commandId:randomUUID(),type:'thought.create',expected:null,
+    payload:{id:'report',title:'原项目财报',text:'仅在工具读取的财报正文',x:0,y:0}},owner);
+  hostMapping.execute({projectId:'a',commandId:randomUUID(),type:'asset.save',expected:null,
+    payload:{id:'original-pdf',name:'原项目报表.pdf',kind:'file',mime:'application/pdf',base64:Buffer.from('%PDF-1.4 fixture').toString('base64')}},owner);
+  const allowedHandoff = new Map<string,string>();
+  const allowSyntheticHandoff = vi.fn((sample:{sourceProjectId:string;targetProjectId:string;conversationId:string;model:string;sha256:string})=>
+    sample.sourceProjectId === 'a' && sample.targetProjectId === 'b' && sample.model === model && allowedHandoff.get(sample.conversationId) === sample.sha256);
+  const chat = chats = new AgentChat(directory,'test',{projectDirectory:id=>hostMapping.projectDirectory(id),allowSyntheticDirectory:()=>true,
+    allowSyntheticCard:sample=>sample.projectId === 'a' && sample.cardId === 'report',
+    allowSyntheticPdf:sample=>sample.projectId === 'a' && sample.assetId === 'original-pdf',allowSyntheticHandoff});
+  const app = createWorkspaceApp(hostMapping,origin,()=>new Response(),chat);
+  const request = (id:string,projectId:string,path:string,body?:object,credential=token)=>app.request(endpoint+'/conversations/'+id+path+'?projectId='+projectId,
+    {method:body ? 'POST' : 'GET',headers:{origin,authorization:'Bearer '+credential,'content-type':'application/json'},...(body && {body:JSON.stringify(body)})});
+  const a = chat.create('a');
+  setFixtureModels(availableModels,{recordsDirectory:nativeHome,rolloutMessages:'pagedItems',answerWithMissingReference:true,requireNoCardTools:true});
+  const original = await request(a.id,'a','/turns',{questionParts:['请核对',{kind:'card',projectId:'a',cardId:'a-removed'}]});
+  expect(original.status).toBe(202);
+  const {threadId} = await original.json();
+  await expect.poll(async()=> (await chat.get(a.id,'a')).busy).toBe(false);
+  const source = await chat.get(a.id,'a');
+  expect(source.error).toBeUndefined();
+  const answer = source.messages.findLast(message=>message.role === 'assistant')!, answerRef = answer.answerRef!;
+  const missingText = '缺少指引，无法核对。';
+  const nativeSource = JSON.parse(readFileSync(join(nativeHome,threadId+'.json'),'utf8')).turns[0].items;
+  expect(nativeSource[0].content[0].text).not.toContain('指引');
+  expect(nativeSource[1].text).toMatch(/缺少\[\[fw-missing:/);
+  expect(answerRef.answerHash).toBe(hashText(nativeSource[1].text));
+
+  const candidate = await request(a.id,'a','/candidates',{requestId:randomUUID(),text:'把第二段加入画布',answerRef,x:20,y:30});
+  expect(candidate.ok).toBe(true);
+  const saved = hostMapping.read({type:'project',projectId:'a'},owner).cards.find(card=>
+    card.aiOrigin && 'chat' in card.aiOrigin && card.aiOrigin.chat.messageId === answerRef.messageId)!;
+  expect(saved.body.blocks).toMatchObject([{text:missingText}]);
+  expect(saved.aiOrigin).toMatchObject({chat:{...answerRef,paragraph:2,sources:[]}});
+  expect(answer.text).toBe('财报段。\n\n'+missingText);
+  expect((await request(a.id,'a','/handoffs',{requestId:randomUUID(),targetProjectId:'b',paragraph:2,
+    answerRef:{...answerRef,answerHash:hashText(answer.text)}})).status).toBe(409);
+
+  const reader = new CardReader(hostMapping,owner,'b');
+  for (const grant of [
+    {kind:'card' as const,id:'report',reference:formatCardReference('a','report')},
+    {kind:'pdf' as const,id:'original-pdf',reference:formatPdfReference('a','original-pdf')},
+    undefined,
+  ]) {
+    const target = randomUUID();
+    const handoff = {requestId:target,targetProjectId:'b',answerRef,paragraph:2};
+    expect((await request(a.id,'a','/handoffs',handoff)).status).toBe(201);
+    expect((await (await request(target,'b','')).json()).handoff).toEqual({sourceProjectId:'a',text:missingText,grants:[]});
+    const format = grant ?? {kind:'card' as const,id:'report',reference:formatCardReference('a','report')};
+    const change = (allow:boolean)=>request(target,'b','/handoff/access',{kind:format.kind,id:format.id,allow});
+    expect((await change(true)).status).toBe(200);
+    if (grant) expect(chat.sourceReader(target,'b','a',grant.kind,grant.id,reader).projectId).toBe('a');
+    else {
+      expect((await change(false)).status).toBe(200);
+      expect(()=>chat.sourceReader(target,'b','a',format.kind,format.id,reader)).toThrow('此对话尚未获准读取这项原项目材料。');
+    }
+    const body = {questionParts:['请读取 '+format.reference+' 并核对',{kind:'card',projectId:'b',cardId:'b-removed'}]};
+    allowedHandoff.set(target,hashText('缺少第 1 处卡片引用，无法核对。'));
+    const blocked = await request(target,'b','/turns',body);
+    expect(blocked.status).toBe(403);
+    expect(await blocked.json()).toMatchObject({code:'CODEX_HANDOFF_BLOCKED'});
+    expect(allowSyntheticHandoff.mock.lastCall?.[0]).toEqual({sourceProjectId:'a',targetProjectId:'b',conversationId:target,model,sha256:hashText(missingText)});
+    allowedHandoff.set(target,hashText(missingText));
+    setFixtureModels(availableModels,{recordsDirectory:nativeHome,rolloutMessages:'pagedItems',requireNoCardTools:!grant});
+    const delivered = await request(target,'b','/turns',body);
+    expect(delivered.status).toBe(202);
+    const detail = await delivered.json();
+    await expect.poll(async()=> (await chat.get(target,'b')).busy).toBe(false);
+    expect((await chat.get(target,'b')).error).toBeUndefined();
+    const text = JSON.parse(readFileSync(join(nativeHome,detail.threadId+'.json'),'utf8')).turns[0].items[0].content[0].text;
+    expect(text).toContain('【交接说明】\n'+missingText);
+    expect(text).toContain(format.reference);
+    expect(text).not.toContain('已删的课件');
+    expect(text).not.toContain('仅在工具读取的财报正文');
+    const tool = format.kind === 'card' ? 'forkwise_read_card' : 'forkwise_read_pdf';
+    if (grant) expect(text).toContain(tool);
+    else expect(text).not.toContain('【见岔本轮项目上下文');
+  }
+},15_000);
 
 it('交接历史按本次身份重验原项目，受控终端恢复等待期间撤销许可后不交付历史',async()=>{
   const hostMapping = mapping!, token = hostMapping.access.issue('human',['*']), owner = hostMapping.access.authenticate(token);

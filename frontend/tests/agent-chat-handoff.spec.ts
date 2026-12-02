@@ -12,20 +12,23 @@ test('项目间只交接选定的段落，接收对话能定位已授权的原�
   const b = projects.find(row=>row.name === '接收研究')!.id;
   await page.getByRole('tab').filter({hasText:'未命名研究'}).first().click();
   const first = {id:crypto.randomUUID(),threadId:crypto.randomUUID(),projectId:a,model:'gpt-6-luna'};
-  const text = '第一段只留 A。\n\n要交接的第二段。', ref = {messageId:'a1',turnId:'turn-a',answerHash:createHash('sha256').update(text).digest('hex')};
+  const selected = '缺少指引，无法核对。';
+  const text = '第一段只留 A。\n\n未命名卡片\n\n'+selected;
+  const native = '第一段只留 A。\n\n[[fw-missing:'+crypto.randomUUID()+']]\n\n缺少[[fw-missing:'+crypto.randomUUID()+']]，无法核对。';
+  const ref = {messageId:'a1',turnId:'turn-a',answerHash:createHash('sha256').update(native).digest('hex')};
   const reference = 'forkwise:card/'+a+'/'+cardId;
   const source = {cardId,reference,title,part:'body',version:card.body.versionId};
   let dest:typeof first|undefined, allowed=false, replied=false;
   let holdNextDetail = false;
   const oldDetail = Promise.withResolvers<void>(), releaseOldDetail = Promise.withResolvers<void>(), oldDetailSettled = Promise.withResolvers<void>();
-  const handoff = ()=>({sourceProjectId:a,text:'要交接的第二段。',grants:allowed?[{kind:'card',id:cardId}]:[]});
+  const handoff = ()=>({sourceProjectId:a,text:selected,grants:allowed?[{kind:'card',id:cardId}]:[]});
   await page.route('**/api/agent-chat/**',async route=>{
     const request = route.request(), url = new URL(request.url()), path = url.pathname, project = url.searchParams.get('projectId');
     if (path.endsWith('/status')) return route.fulfill({json:{loggedIn:true,modelAvailable:true}});
     if (path.endsWith('/conversations')) return route.fulfill({json:{conversations:project===a?[first]:dest?[dest]:[],workspaceDirectory:'/synthetic'}});
     if (path.endsWith('/handoffs')) {
       const data = request.postDataJSON();
-      expect(data).toEqual({requestId:expect.any(String),targetProjectId:b,paragraph:2,answerRef:ref});
+      expect(data).toEqual({requestId:expect.any(String),targetProjectId:b,paragraph:3,answerRef:ref});
       dest={id:data.requestId,threadId:crypto.randomUUID(),projectId:b,model:'gpt-6-luna'};
       return route.fulfill({status:201,json:dest});
     }
@@ -63,10 +66,15 @@ test('项目间只交接选定的段落，接收对话能定位已授权的原�
   const panel = page.getByRole('complementary',{name:'Codex 对话'}), draft=panel.getByRole('textbox',{name:'消息'});
   await draft.fill('A 自己的草稿');
   await panel.getByRole('button',{name:'交接到其他项目'}).click();
-  await panel.getByLabel('结论段落').selectOption('2');await panel.getByLabel('目标项目').selectOption(b);
+  const picker = panel.getByRole('group',{name:'交接说明'});
+  await panel.getByLabel('结论段落').selectOption('2');
+  await expect(picker.getByText('未命名卡片',{exact:true})).toBeVisible();
+  await panel.getByLabel('结论段落').selectOption('3');
+  await expect(picker.getByText(selected,{exact:true})).toBeVisible();
+  await panel.getByLabel('目标项目').selectOption(b);
   await panel.getByRole('button',{name:'在目标项目继续讨论'}).click();
   const received=panel.getByRole('region',{name:'收到的交接说明'});
-  await expect(received.getByText('要交接的第二段。')).toBeVisible();
+  await expect(received.getByText(selected,{exact:true})).toBeVisible();
   await expect(draft).toHaveText('');
   await expect(panel.getByRole('log').locator('article')).toHaveCount(0);
   await received.getByText('授权读取原项目材料').click();

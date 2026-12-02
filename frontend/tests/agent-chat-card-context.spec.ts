@@ -355,7 +355,7 @@ test('删除确切的同名指引后保留原句，点击才提示，撤销后�
   const detail = {...chat,busy:false,messages:[
     {id:'question',role:'user',text:'用〔财报〕核对〔指引〕',questionParts:['用',{...part('report'),title:'财报',reference:`forkwise:card/${projectId}/report`},
       '核对',{...part('guidance'),title:'指引',reference:`forkwise:card/${projectId}/guidance`}]},
-    {id:'answer',role:'assistant',text:'缺少第 2 处卡片引用，无法核对。',presentationText:'缺少指引，无法核对。'},
+    {id:'answer',role:'assistant',text:'缺少指引，无法核对。'},
   ]};
   await page.route(url=>url.pathname.endsWith('/turns'),async route=>{
     await page.route(url=>url.pathname.endsWith('/conversations/'+chat.id),read=>read.fulfill({json:detail}));
