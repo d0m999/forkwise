@@ -6,7 +6,7 @@ import { canvasChip, type CanvasChip } from '../mapping/canvas-context.js';
 import { checkSelectionPermission, type SelectionPermission } from './selection-context.js';
 import { pdfChip, checkPdfPermission, type PdfPermission } from './pdf-context.js';
 import type { AnswerReference, ChatCandidateOrigin } from '../mapping/chat-candidate.js';
-import { answerParagraph, hashText, CardTurnContext, cardChip, cardTurn, changeContext, checkCardPermission, displayCardContext, type CardReader, type CardPermission, type CardTurn, type FixedMaterial, type PinnedPdf, type QuestionPart, type RecordedQuestionPart } from './card-context.js';
+import { answerParagraph, hashText, CardTurnContext, cardChip, cardTurn, changeContext, checkCardPermission, displayCardContext, previewCardAnswer, type CardReader, type CardPermission, type CardTurn, type FixedMaterial, type PinnedPdf, type QuestionPart, type RecordedQuestionPart } from './card-context.js';
 import { openCardTools, type CardToolAccess, type CardToolReceipt } from './card-mcp.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -68,7 +68,7 @@ const savedChat = z.object({
   return chat;
 });
 type SavedChat = z.infer<typeof savedChat>;
-type Message = { questionParts?:RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; id: string; role: 'user' | 'assistant' | 'tool'; text: string; preview?: true };
+type Message = { presentationText?:string; questionParts?:RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; id: string; role: 'user' | 'assistant' | 'tool'; text: string; preview?: true };
 const qualifiedSource = cardChip.extend({ part: z.literal('body'), version: z.string(), blockId: z.string(), start: z.int().nonnegative(), end: z.int().positive() });
 const qualifiedExchange = z.strictObject({
   question: z.object({ id: z.uuid(), text: z.string() }), source: qualifiedSource, sha256: z.string(),
@@ -1238,7 +1238,12 @@ export class AgentChat {
       this.requireCardHistory(chat,model,undefined,reader,'confirmed');
       const {pendingCards,pinnedCards,pendingObjects,pinnedObjects,pinnedPdfs} = this.context(id,projectId,reader);
       const deleted = new Set(pinnedCards.filter(card=>card.deleted).map(card=>card.cardId));
-      const cards = new Set([...inlineIds,...pendingCards.filter(card=>!deleted.has(card.cardId)).map(card=>card.cardId),
+      const inlineCards = [...new Set(inlineIds)].filter(cardId => {
+        if (reader.identity(cardId).availability !== 'deleted') return true;
+        deleted.add(cardId);
+        return false;
+      });
+      const cards = new Set([...inlineCards,...pendingCards.filter(card=>!deleted.has(card.cardId)).map(card=>card.cardId),
         ...pinnedCards.filter(card=>!card.deleted).map(card=>card.cardId)]);
       let unresolvedCard = false;
       for (const cardId of cards) {
@@ -1468,8 +1473,9 @@ export class AgentChat {
         // Live thread/read can omit the assistant item until it completes. The same
         // writer already identified each item/started and delta. Recheck the active
         // turn and reported model before returning these bytes as a temporary preview.
+        const record = active.cardRecord;
         const partial: Message[] = [...stream.items].filter(([, text]) => text.length > 0)
-          .map(([id, text]) => ({ id, text, role: 'assistant', preview: true, ...(active?.cardContext ? { text: active.cardContext.preview(text) } : {}) }));
+          .map(([id, text]) => ({ id, text:record ? previewCardAnswer(text,record) : text, role: 'assistant', preview: true }));
         const threadId = chat.threadId;
         const [header, page] = await Promise.all([
           stream.writer.call('thread/read', { threadId, includeTurns: false }),
@@ -1717,15 +1723,16 @@ export class AgentChat {
     }
   }
 
-  private async prepareCardTurn(chat: SavedChat, cards: CardReader | undefined, model: ChatModel, question: string, raisedCards:string[], imageLayout?:ImageLayout, questionParts?:QuestionPart[]): Promise<{context?: CardTurnContext;record?:CardTurn}> {
+  private async prepareCardTurn(chat: SavedChat, cards: CardReader | undefined, model: ChatModel, question: string, raisedCards:string[], imageLayout?:ImageLayout, questionParts?:QuestionPart[]): Promise<{input:string;context?: CardTurnContext;record?:CardTurn}> {
     const projectId = chat.projectId!;
     const pending = this.pendingObjects.get(chat.id) ?? [];
     if (chat.pinnedObjects?.length || pending.length)
       requireThat(cards && cards.projectId === projectId,'CODEX_SELECTION_BLOCKED','本轮缺少当前项目的选区读取权限。',403);
-    if (cards) requireThat(cards.projectId === projectId,'CODEX_CARD_CONTEXT_BLOCKED','本轮缺少当前项目的卡片读取权限。',403);
+    if (cards || questionParts) requireThat(cards?.projectId === projectId,'CODEX_CARD_CONTEXT_BLOCKED','本轮缺少当前项目的卡片读取权限。',403);
+    const inline = questionParts && cards?.resolveQuestion(questionParts,question);
     const pins = cards?.resolvePins(chat.pinnedCards ?? []);
     const deleted = new Set(pins?.cards.filter(pin => pin.deleted).map(pin => pin.cardId));
-    const temporary = (this.pendingCards.get(chat.id) ?? []).filter(card => !deleted.has(card.cardId));
+    const temporary = (this.pendingCards.get(chat.id) ?? []).filter(card => !deleted.has(card.cardId) && !inline?.deletedCards.has(card.cardId));
     const targets = [...pending,...(chat.pinnedObjects ?? [])];
     const resolve = (rows:CanvasChip[] = []) => rows.flatMap(row=>row.kind === 'image' ? [] : cards?.selection({kind:row.kind,id:row.id}) ?? []);
     const pendingObjects = resolve(pending), pinnedObjects = resolve(chat.pinnedObjects);
@@ -1753,21 +1760,28 @@ export class AgentChat {
     if (withObjects) requireThat(this.host?.allowSyntheticSelection,'CODEX_SELECTION_BLOCKED',selectionUnavailable,403);
     const allow = this.host?.allowSyntheticCard, allowPdf = this.host?.allowSyntheticPdf;
     if (pdfPins.length) requireThat(allowPdf, 'CODEX_PDF_CONTEXT_BLOCKED',pdfUnavailable,403);
-    if (!image && !withObjects && !temporary.length && !pins?.available.length && !pdfPins.length && !questionParts && !(cards && (allow || allowPdf))) {
-      return fixedSnapshot.length ? {record:{questionLength:question.length,inputHash:hashText(question),attached:[],reads:[],fixedSnapshot,metadataOnly:true}} : {};
+    const hasCards = Boolean(temporary.length || pins?.available.length || inline?.hasAvailable);
+    if (!image && !withObjects && !hasCards && !pdfPins.length && (inline || !(cards && (allow || allowPdf)))) {
+      const input = inline ? inline.text + inline.context : question;
+      const record:CardTurn | undefined = inline || fixedSnapshot.length ? {
+        questionLength:(inline?.text ?? question).length,inputHash:hashText(input),attached:[],reads:[],metadataOnly:true,
+        ...(fixedSnapshot.length && {fixedSnapshot}),
+        ...(inline && {questionParts:inline.recorded,missingReferences:inline.missingReferences}),
+      } : undefined;
+      return record ? {input,record} : {input};
     }
-    requireThat(cards && (allow || ((allowPdf || withObjects || image) && !temporary.length && !pins?.available.length && !questionParts)), 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
+    requireThat(cards && (allow || ((allowPdf || withObjects || image) && !hasCards)), 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
     const context = new CardTurnContext(cards,model,sample => this.host?.allowSyntheticCard?.(sample) === true,question,temporary,pins?.available,pdfPins,
       allowPdf ? sample => this.host?.allowSyntheticPdf?.(sample) === true : undefined,
       {pending:pendingObjects,pinned:pinnedObjects,allow:sample=>this.host?.allowSyntheticSelection?.(sample) === true},
-      chat.handoff ? {reader:cards.forProject(chat.handoff.sourceProjectId),handoff:chat.handoff} : undefined, questionParts);
+      chat.handoff ? {reader:cards.forProject(chat.handoff.sourceProjectId),handoff:chat.handoff} : undefined, inline);
     if (image) {
       context.setImage(image,this.host?.allowSyntheticImage);
       const temporaryImages = pending.filter(t=>t.kind === 'image' && (image.grant.images.some(i=>i.itemId === t.id) || image.grant.annotations?.some(i=>i.itemId === t.id)));
       if (temporaryImages.length) context.record.attachedObjects = [...(context.record.attachedObjects ?? []),...temporaryImages];
     }
     if (fixedSnapshot.length) context.record.fixedSnapshot = fixedSnapshot;
-    return {context,record:context.record};
+    return {input:context.input,context,record:context.record};
   }
 
   async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false, cards?: CardReader, raisedCards:string[] = [], imageLayout?:ImageLayout, questionParts?:QuestionPart[]) {
@@ -1888,9 +1902,9 @@ export class AgentChat {
         const prepared = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout,questionParts);
         active.cardContext = prepared.context;
         active.cardRecord = prepared.record;
+        text = prepared.input;
       }
       if (active.cardContext) {
-        text = active.cardContext.input;
         const receipts: CardToolReceipt[] = active.cardToolReceipts = [];
         active.cardTools = await openCardTools(() => active.cardContext!, () => {
           if (this.closing || !turn || !chat.threadId || this.running.get(id) !== active || !active.controls?.acceptsTools(turn.id) ||
@@ -1984,7 +1998,7 @@ export class AgentChat {
           requireThat(Boolean(prepared.context) === Boolean(active.cardTools),'CODEX_CARD_CONTEXT_CHANGED','取材期间可用材料已变更，请重新发送。',409);
           active.cardContext = prepared.context;
           active.cardRecord = prepared.record;
-          text = active.cardContext?.input ?? question;
+          text = prepared.input;
         }
         active.cardContext?.reauthorize();
         chat.threadId = opened.data.thread.id;

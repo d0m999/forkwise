@@ -5,7 +5,7 @@ import { openCardAttachment } from "./card-attachments";
 import { useEffect, useState } from "react";
 import type { CardChip, CardSource, ImageSource, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 
-export type OpenChatCard = (reference: string, mode: "body" | "canvas") => Promise<void>;
+export type OpenChatCard = (reference: string, mode: "body" | "canvas", inline?: true) => Promise<void>;
 
 export function ChatQuestion({ parts, onOpen }: { parts: RecordedQuestionPart[]; onOpen: OpenChatCard }) {
   const [error, setError] = useState("");
@@ -13,7 +13,7 @@ export function ChatQuestion({ parts, onOpen }: { parts: RecordedQuestionPart[];
     <p>{parts.map((part, index) => typeof part === "string" ? part :
       <button key={index} className="agent-chat-inline-card" type="button" onClick={() => {
         setError("");
-        void onOpen(part.reference, "body").catch(failure => setError((failure as Error).message));
+        void onOpen(part.reference, "body", true).catch(failure => setError((failure as Error).message));
       }}>{part.title || "未命名卡片"}</button>)}</p>
     {error && <span role="alert">{error}</span>}
   </>;

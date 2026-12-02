@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AgentChat, openAgentChatDirectory } from '../src/agent-chat/chat.js';
-import { CardReader, CardTurnContext, checkCardPermission, displayCardContext, findTool, hashText, readTool, type CardPermission } from '../src/agent-chat/card-context.js';
+import { answerParagraph, CardReader, CardTurnContext, checkCardPermission, displayCardContext, findTool, hashText, previewCardAnswer, readTool, type CardPermission } from '../src/agent-chat/card-context.js';
 import { pdf } from './fixtures/pdf.js';
 import type { PdfPermission } from '../src/agent-chat/pdf-context.js';
 import { createWorkspaceApp } from '../src/mapping/http.js';
@@ -219,7 +219,7 @@ it('同一卡既在句中重复提及又固定时，实际模型输入只带一�
   const guidance = { ...financial, cardId:'a2' };
   const pins = reader.resolvePins([reader.read('a1','title')]).available;
   const parts = ['用',financial,'核对',guidance,'，再总结',financial];
-  const context = new CardTurnContext(reader,model,()=>true,'',[],pins,[],undefined,undefined,undefined,parts);
+  const context = new CardTurnContext(reader,model,()=>true,'',[],pins,[],undefined,undefined,undefined,reader.resolveQuestion(parts,''));
   const supplied = context.input.split('\n').filter(line => line.startsWith('本轮卡片材料：') ||
     line.startsWith('本次主动附加的卡片：') || line.startsWith('本对话固定的卡片：'))
     .flatMap(line => JSON.parse(line.slice(line.indexOf('：') + 1)) as {cardId:string;citation:string}[]);
@@ -234,6 +234,87 @@ it('同一卡既在句中重复提及又固定时，实际模型输入只带一�
   const answer = {id:'selected',role:'assistant',text:'合成答案'+supplied[1]!.citation};
   context.confirm(answer);
   expect(displayCardContext(answer,context.record).sources?.map(row=>row.cardId)).toEqual(['a2']);
+});
+
+it('确认为已删的行内引用退出预览计数，未知与外项目身份仍不可用', async () => {
+  const { dir, mapping, owner, token } = fixture(), projectId = 'a';
+  const projectDirectory = (id: string) => mapping.projectDirectory(id);
+  const chat = new AgentChat(openAgentChatDirectory(dir),'test',{projectDirectory,
+    allowSyntheticDirectory:()=>true,allowSyntheticCard:()=>true});
+  cleanup.push(()=>chat.close());
+  const conversation = chat.create(projectId), origin = 'http://127.0.0.1:20179';
+  const app = createWorkspaceApp(mapping,origin,() => new Response(),chat);
+  const request = (path:string, body:object) => app.request(origin+'/api/agent-chat/conversations/'+conversation.id+path+'?projectId='+projectId,
+    {method:'POST',headers:{Origin:origin,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const quote = {kind:'card',projectId,cardId:'a2'};
+  const identity = mapping.read({type:'card.identity',projectId,id:quote.cardId},owner);
+  if (identity.availability !== 'available') throw new Error('缺少合成指引');
+  const row = identity.card;
+  mapping.execute({type:'thought.delete',projectId,commandId:randomUUID(),expected:{thought:row.versionId,body:row.body.versionId,
+    pose:row.item.versionId,appearance:row.appearance?.versionId ?? null,cardTags:row.cardTags?.versionId ?? null},payload:{id:row.id}},owner);
+  expect(await (await request('/material-status',{model,cardIds:['a1','a2','a2']})).json()).toEqual({state:'ready',count:1});
+  expect(await (await request('/material-status',{model,cardIds:['a2']})).json()).toEqual({state:'ready',count:0});
+  for (const cardId of ['unknown','b1']) {
+    expect(await (await request('/material-status',{model,cardIds:['a2',cardId]})).json()).toEqual({state:'pending'});
+    const sent = await request('/turns',{questionParts:[quote,{...quote,cardId}]});
+    expect(sent.status).toBe(404);
+    expect(await sent.json()).toMatchObject({code:'CARD_NOT_AVAILABLE'});
+  }
+  const wrongProject = await request('/turns',{questionParts:[{...quote,projectId:'b'}]});
+  expect(wrongProject.status).toBe(403);
+  expect(await wrongProject.json()).toMatchObject({code:'PROJECT_FORBIDDEN'});
+});
+
+it('已删指引只发送位置和缺失标记，实际回答的标记按原句回显且不参与来源或交接', async () => {
+  const { mapping, owner, reader } = fixture(), projectId = 'a';
+  const guidance = reader.read('a2','title');
+  mapping.execute({type:'thought.create',projectId,commandId:randomUUID(),expected:null,
+    payload:{id:'namesake',title:guidance.title,text:'不应发送的同名正文',x:0,y:0}},owner);
+  const identity = reader.identity('a2');
+  if (identity.availability !== 'available') throw new Error('缺少合成指引');
+  const row = identity.card;
+  mapping.execute({type:'thought.delete',projectId,commandId:randomUUID(),expected:{thought:row.versionId,body:row.body.versionId,
+    pose:row.item.versionId,appearance:row.appearance?.versionId ?? null,cardTags:row.cardTags?.versionId ?? null},payload:{id:row.id}},owner);
+  const financial = {kind:'card' as const,projectId,cardId:'a1',label:'客户端不能替代有效标题'};
+  const deleted = {...financial,cardId:'a2',label:'草稿里的指引'};
+  const question = reader.resolveQuestion(['用',financial,'核对',deleted,'，再核对',deleted],'');
+  const permission = vi.fn<CardPermission>(()=>true);
+  const context = new CardTurnContext(reader,model,permission,'',[],[],[],undefined,undefined,undefined,question);
+  expect(context.input).toMatch(/^用〔卡片引用 1〕核对〔卡片引用 2〕，再核对〔卡片引用 3〕/u);
+  const [missing,repeat] = context.record.missingReferences!;
+  expect(missing).toMatchObject({partIndex:3,ordinal:2,marker:expect.stringMatching(/^\[\[fw-missing:[0-9a-f-]{36}\]\]$/)});
+  expect(repeat).toMatchObject({partIndex:5,ordinal:3});
+  expect(repeat!.marker).not.toBe(missing!.marker);
+  const positions = context.input.split('\n').find(line=>line.startsWith('句中引用'))!;
+  expect(JSON.parse(positions.slice(positions.indexOf('：')+1))).toEqual([
+    {offset:1,reference:reader.read('a1','title').reference},
+    {offset:11,unavailable:true,marker:missing!.marker},
+    {offset:23,unavailable:true,marker:repeat!.marker},
+  ]);
+  expect(context.input).toContain('不要寻找或使用同名卡片补位');
+  for (const value of [guidance.title,guidance.reference,'a2合成业务数据','namesake','不应发送的同名正文',deleted.label,financial.label])
+    expect(context.input).not.toContain(value);
+  expect(permission.mock.calls.map(([entry])=>entry.cardId)).toEqual(['a1']);
+  expect(context.record.reads.map(entry=>entry.cardId)).toEqual(['a1']);
+  await expect(context.call(readTool,{reference:guidance.reference,part:'body'})).rejects.toMatchObject({code:'CARD_NOT_AVAILABLE'});
+  await expect(context.call(readTool,{reference:'forkwise:card/b/b1',part:'body'})).rejects.toMatchObject({code:'PROJECT_FORBIDDEN'});
+
+  const user = displayCardContext({id:'question',role:'user',text:context.input},context.record);
+  expect(user.text).toBe('用〔a1合成财报〕核对〔草稿里的指引〕，再核对〔草稿里的指引〕');
+  expect(context.record.inputHash).toBe(hashText(context.input));
+  const citation = context.record.reads[0]!.marker;
+  const answer = {id:'answer',role:'assistant',text:`缺少${missing!.marker}，无法完成核对。\n\n财报可单独核对。${citation}`};
+  context.confirm(answer);
+  expect(displayCardContext(answer,context.record)).toMatchObject({text:'缺少第 2 处卡片引用，无法完成核对。\n\n财报可单独核对。',
+    presentationText:'缺少草稿里的指引，无法完成核对。\n\n财报可单独核对。',sources:[expect.objectContaining({cardId:'a1'})]});
+  expect(previewCardAnswer('缺少'+missing!.marker.slice(0,-2),context.record)).toBe('缺少');
+  expect(previewCardAnswer('缺少'+missing!.marker,context.record)).toBe('缺少草稿里的指引');
+  expect(context.record.answers?.answer?.hash).toBe(hashText(answer.text));
+  expect(answerParagraph(answer,1,context.record,projectId)).toEqual({text:'缺少第 2 处卡片引用，无法完成核对。',sources:[]});
+  expect(answerParagraph(answer,2,context.record,projectId)).toEqual({text:'财报可单独核对。',
+    sources:[{kind:'card',cardId:'a1',part:'title',version:context.record.reads[0]!.version}]});
+  const withoutMarker = {id:'without-marker',role:'assistant',text:'只总结财报。'};
+  expect(displayCardContext(withoutMarker,context.record)).toEqual(withoutMarker);
 });
 
 it('材料状态区分默认目录拒绝、卡片许可缺失、当前标题获准及旧标题失效', async () => {

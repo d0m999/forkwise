@@ -308,6 +308,76 @@ test('重开仍在原句展示发送时标题并打开原卡最新正文，旧�
   await expect(page.getByLabel('卡片正文', { exact: true })).toHaveText('原卡最新正文');
 });
 
+test('删除确切的同名指引后保留原句，点击才提示，撤销后从原句打开原卡', async ({page,workspace}) => {
+  const {project:{id:projectId}} = await workspace.state();
+  for (const [id,title,text,x] of [
+    ['report','财报','财报正文',100], ['guidance','指引','原对象正文',360], ['substitute','指引','同名替身正文',620],
+  ] as const) await workspace.execute(page,{type:'thought.create',projectId,commandId:crypto.randomUUID(),expected:null,
+    payload:{id,title,text,x,y:180}});
+  await page.reload();
+  await page.route(url=>url.pathname.endsWith('/agent-chat/status'),route=>route.fulfill({json:{loggedIn:true,modelAvailable:true}}));
+  await page.route(url=>url.pathname.endsWith('/material-status'),async route=>{
+    const { cards } = await workspace.state();
+    const ids = new Set(route.request().postDataJSON().cardIds);
+    return route.fulfill({json:{state:'ready',count:cards.filter(card=>ids.has(card.id)).length}});
+  });
+  await page.getByRole('button',{name:'Codex 对话',exact:true}).click();
+  const panel = page.getByRole('complementary',{name:'Codex 对话'});
+  const created = await page.request.post(workspace.origin+'/api/agent-chat/conversations',{params:{projectId},headers:{Origin:workspace.origin},data:{}});
+  expect(created.status()).toBe(201);
+  const chat = await created.json();
+  await panel.getByRole('combobox',{name:'对话列表'}).selectOption(chat.id);
+  const draft = panel.getByRole('textbox',{name:'消息'});
+  async function mention(name: RegExp) {
+    await panel.getByRole('button',{name:'在提问中引用卡片'}).click();
+    await page.getByRole('listbox',{name:'引用项目卡片'}).getByRole('option',{name}).click();
+  }
+  await draft.fill('用');
+  await mention(/^财报/);
+  await page.keyboard.insertText('核对');
+  await mention(/原对象正文/);
+  await expect(draft).toHaveText('用财报核对指引');
+  await expect(panel.getByText('本次发送将使用 2 份材料')).toBeVisible();
+  let original = (await workspace.state()).cards.find(card=>card.id === 'guidance')!;
+  await workspace.execute(page,{type:'thought.title',projectId,commandId:crypto.randomUUID(),expected:original.versionId,
+    payload:{id:original.id,title:'删除前刚保存的新指引'}});
+  original = (await workspace.state()).cards.find(card=>card.id === 'guidance')!;
+  await workspace.execute(page,{type:'thought.delete',projectId,commandId:crypto.randomUUID(),expected:{thought:original.versionId,body:original.body.versionId,
+    pose:original.item.versionId,appearance:original.appearance?.versionId ?? null,cardTags:original.cardTags?.versionId ?? null},payload:{id:original.id}});
+  await expect(page.locator('.react-flow__node[data-id="'+original.item.id+'"]')).toHaveCount(0);
+  await expect(draft).toHaveText('用财报核对指引');
+  await expect(panel.getByText('本次发送将使用 1 份材料')).toBeVisible();
+  const notice = panel.getByText('这张卡已删除',{exact:true});
+  await expect(notice).toHaveCount(0);
+  await draft.getByRole('button',{name:'打开指引正文'}).click();
+  await expect(notice).toBeVisible();
+  const part = (cardId:string) => ({kind:'card',projectId,cardId});
+  const detail = {...chat,busy:false,messages:[
+    {id:'question',role:'user',text:'用〔财报〕核对〔指引〕',questionParts:['用',{...part('report'),title:'财报',reference:`forkwise:card/${projectId}/report`},
+      '核对',{...part('guidance'),title:'指引',reference:`forkwise:card/${projectId}/guidance`}]},
+    {id:'answer',role:'assistant',text:'缺少第 2 处卡片引用，无法核对。',presentationText:'缺少指引，无法核对。'},
+  ]};
+  await page.route(url=>url.pathname.endsWith('/turns'),async route=>{
+    await page.route(url=>url.pathname.endsWith('/conversations/'+chat.id),read=>read.fulfill({json:detail}));
+    await route.fulfill({status:202,json:detail});
+  });
+  const sent = page.waitForRequest(req=>new URL(req.url()).pathname.endsWith('/turns'));
+  await panel.getByRole('button',{name:'发送',exact:true}).click();
+  expect((await sent).postDataJSON().questionParts).toEqual(['用',part('report'),'核对',{...part('guidance'),label:'指引'}]);
+  const user = panel.locator('article[data-role="user"]');
+  await expect(user.locator('p')).toHaveText('用财报核对指引');
+  await expect(panel.locator('article[data-role="assistant"] p')).toHaveText('缺少指引，无法核对。');
+  const historical = user.getByRole('button',{name:'指引',exact:true});
+  await expect(user.getByRole('alert')).toHaveCount(0);
+  await historical.click();
+  await expect(user.getByRole('alert')).toHaveText('这张卡已删除');
+  await workspace.execute(page,{type:'history.undo',projectId,commandId:crypto.randomUUID(),expected:(await workspace.state()).project.revision,payload:{}});
+  await historical.click();
+  await expect(user.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByLabel('卡片正文',{exact:true})).toHaveText('原对象正文');
+  await expect(historical).toHaveText('指引');
+});
+
 test('单段授权可使用独立文字问题，句中带卡时不提供该入口', async ({ page, workspace }) => {
   await page.route(url => url.pathname === '/api/agent-chat/status', route =>
     route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: ['gpt-6-luna'] } }));

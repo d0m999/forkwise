@@ -2821,7 +2821,7 @@ function Workspace() {
     canvasSelection.value.targets.every(target => target.kind === 'item')
     ? canvasSelection.directItemIds.filter(id=>imageIds.has(id) || imageMarks.has(id)) : [];
   const selectedPdfCard = selectedChatCards.length === 1 ? state?.cards.find(card => card.id === selectedChatCards[0] && card.attachments?.items.length) : undefined;
-  async function openCardReference(reference: string, valid: () => boolean, mode?: Parameters<OpenChatCard>[1]) {
+  async function openCardReference(reference: string, valid: () => boolean, mode?: Parameters<OpenChatCard>[1], inline?: true) {
     const sourceProject = authority.current?.project.id, epoch = editorEpoch.current;
     const stillInSource = () => valid() && authority.current?.project.id === sourceProject;
     const unchanged = () => stillInSource() && editorEpoch.current === epoch;
@@ -2830,7 +2830,7 @@ function Workspace() {
       throw new Error(interrupted);
     const target = await api.resolveCardReference(reference);
     if (!unchanged()) throw new Error(interrupted);
-    if (target.availability === "deleted") throw new Error("这张卡片已删除");
+    if (target.availability === "deleted") throw new Error(inline ? "这张卡已删除" : "这张卡片已删除");
     if (target.availability === "not_found") throw new Error("找不到引用的卡片");
     if (target.projectId === sourceProject) {
       if (!(await flush()) || !unchanged()) throw new Error(interrupted);
@@ -4168,10 +4168,10 @@ function Workspace() {
           setMainView("canvas");
           setCanvasLocation({projectId:source.projectId,target:{kind:'image',itemId:source.itemId},epoch,generation:canvasSelection.generation()});
         },
-        openCard: (reference, mode) => {
+        openCard: (reference, mode, inline) => {
           const projectId = state?.project.id;
           const source = parseCardReference(reference).projectId;
-          return openCardReference(reference,()=>!!projectId && (authority.current?.project.id === projectId || authority.current?.project.id === source),mode);
+          return openCardReference(reference,()=>!!projectId && (authority.current?.project.id === projectId || authority.current?.project.id === source),mode,inline);
         } }} layoutControl={
         <button type="button" data-chat-layout-control onClick={layout.toggleMode}>
           {layout.full ? "还原侧栏" : "占满内容区"}

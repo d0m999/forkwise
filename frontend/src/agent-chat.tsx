@@ -22,7 +22,7 @@ type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?
 type Conversation = { projectId?: string; external?: boolean; pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null; qualifiedOpenAI?: true };
 type ExternalPage = { sessions: { threadId: string; cwd: string }[]; nextCursor: string | null };
 type ImageSource = import("../../backend/src/agent-chat/card-context").ImageSource;
-type Message = { questionParts?: RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; imageSources?:ImageSource[]; attachedObjects?:CanvasChip[]; selectionSources?:(CanvasTarget & {version:string})[]; attached?: CardChip[]; sources?: CardSource[]; pdfSources?: PdfSource[]; preview?: boolean; id: string; role: "user" | "assistant" | "tool"; text: string };
+type Message = { presentationText?:string; questionParts?: RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; imageSources?:ImageSource[]; attachedObjects?:CanvasChip[]; selectionSources?:(CanvasTarget & {version:string})[]; attached?: CardChip[]; sources?: CardSource[]; pdfSources?: PdfSource[]; preview?: boolean; id: string; role: "user" | "assistant" | "tool"; text: string };
 type NativePrompt = { token: string } & (
   | { type: "command" | "file"; description: string; reason?: string; approvalAvailable: boolean; decisions?: string[] }
   | { type: "input"; questions: { id: string; header: string; question: string; isSecret?: boolean; isOther?: boolean;
@@ -715,8 +715,12 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
         return;
       }
       const body = hasInlineCards
-        ? { questionParts: draft.parts.map((part): QuestionPart => typeof part === "string" ? part :
-            { kind: "card", projectId: parseCardReference(part.reference).projectId, cardId: part.cardId }) }
+        ? { questionParts: draft.parts.map((part): QuestionPart => {
+            if (typeof part === "string") return part;
+            const { projectId, cardId } = parseCardReference(part.reference);
+            const currentTitle = targetProject?.id === projectId ? canvasContext.readCard({project:targetProject,cardId})?.title : undefined;
+            return {kind:"card",projectId,cardId,...(currentTitle !== part.title && {label:part.title})};
+          }) }
         : { text: question };
       const imageLayout = projectId ? canvasContext.captureImages([...(current.pendingObjects ?? []),...(pinnedObjects ?? [])]) : undefined;
       const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { ...body, ...(imageLayout ? {imageLayout} : {}), ...(projectId && canvasContext.raisedCards.length ? {raisedCards:canvasContext.raisedCards} : {}), ...(choice || selectedModel === terra ? { model: selectedModel } : {}), ...(plan ? { plan: true } : {}) }, projectId });
@@ -937,7 +941,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
               <strong>{message.role === "user" ? "你" : message.role === "tool" ? "工具结果" : message.preview ? "Codex · 生成中预览" : "Codex"}</strong>
               {message.questionParts
                 ? <ChatQuestion parts={message.questionParts} onOpen={canvasContext.openCard} />
-                : <p>{message.text}</p>}
+                : <p>{message.presentationText ?? message.text}</p>}
               {!!message.fixedSnapshot?.length && <details className="agent-chat-fixed">
                 <summary>本轮固定 {message.fixedSnapshot.length} 项</summary>
                 <ul className="agent-chat-fixed-snapshot">{message.fixedSnapshot.map(row => {

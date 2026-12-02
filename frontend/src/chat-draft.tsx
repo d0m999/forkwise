@@ -429,7 +429,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
     setMention(undefined);
     setCardError("");
     const card = cards.current[Number(chip.dataset.chatCard)];
-    if (card) void onOpenCard(card.reference, "body").catch((error: Error) => setCardError(error.message));
+    if (card) void onOpenCard(card.reference, "body", true).catch((error: Error) => setCardError(error.message));
   }
 
   function commitInput(root: HTMLDivElement, input: string | null) {

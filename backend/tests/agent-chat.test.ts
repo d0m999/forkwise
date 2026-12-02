@@ -2623,7 +2623,7 @@ it('卡片授权在原生打开期间撤回时停止发送；启动确认丢失�
   expect((await reopened.get(storage.id,projectId)).messages[0]).toMatchObject({text:'已受理后索引故障',attached:[{cardId:'a'}]});
 });
 
-it('只有已删除固定项时按原文发送，不启用读取工具，丢失确认按原生输入身份恢复快照', async () => {
+it.each([false,true])('只有已删除卡片时不启用读取工具，丢失确认按原生输入身份恢复快照（带行内引用 %s）', async (inline) => {
   mapping!.close();
   mapping = openMapping(join(root,'workspace'),{defaultProjectParent:join(root,'projects')});
   const owner = mapping.access.authenticate(mapping.access.issue('human',['*'])), projectId = 'metadata-only';
@@ -2633,7 +2633,9 @@ it('只有已删除固定项时按原文发送，不启用读取工具，丢失�
   mapping.execute({type:'thought.create',projectId,commandId:randomUUID(),expected:null,
     payload:{id:cardId,title:'发送时的已删财报',text:'不应外传的合成正文',x:0,y:0}},owner);
   const reader = new CardReader(mapping,owner,projectId);
-  const host = {projectDirectory:(id:string)=>mapping!.projectDirectory(id),allowSyntheticDirectory:()=>true};
+  const allowSyntheticCard = vi.fn(()=>true);
+  const host = {projectDirectory:(id:string)=>mapping!.projectDirectory(id),allowSyntheticDirectory:()=>true,
+    ...(inline && {allowSyntheticCard})};
   const chat = chats = new AgentChat(directory,'test',host);
   const conversation = chat.create(projectId);
   chat.changeCards(conversation.id,projectId,{pin:[cardId]},reader);
@@ -2644,11 +2646,16 @@ it('只有已删除固定项时按原文发送，不启用读取工具，丢失�
     pose:row.item.versionId,appearance:row.appearance?.versionId ?? null,cardTags:row.cardTags?.versionId ?? null},payload:{id:cardId}},owner);
   setFixtureModels(availableModels,{recordsDirectory:nativeHome,rolloutMessages:'pagedItems',requireNoCardTools:true});
   const question = '同一条合成问题';
+  const part = {kind:'card' as const,projectId,cardId};
+  const send = () => chat.send(conversation.id,inline ? '' : question,projectId,undefined,undefined,false,reader,[],undefined,
+    inline ? [question,{...part,label:'草稿里的名称'}] : undefined);
+  const displayed = inline ? question+'〔草稿里的名称〕' : question;
+  const questionParts = inline ? {questionParts:[question,{...part,reference:'forkwise:card/'+projectId+'/'+cardId,title:'草稿里的名称'}]} : {};
   await expect(chat.send(conversation.id,question,projectId,undefined,undefined,false,reader.forProject('other-project')))
     .rejects.toMatchObject({code:'CODEX_CARD_CONTEXT_BLOCKED'});
-  const first = await chat.send(conversation.id,question,projectId,undefined,undefined,false,reader);
+  const first = await send();
   const snapshot = {kind:'card',projectId,cardId,title:row.title,deleted:true};
-  expect(first.messages[0]).toMatchObject({text:question,fixedSnapshot:[snapshot]});
+  expect(first.messages[0]).toMatchObject({text:displayed,fixedSnapshot:[snapshot],...questionParts});
   await expect.poll(async()=> (await chat.get(conversation.id,projectId)).busy).toBe(false);
   expect((await chat.get(conversation.id,projectId)).error).toBeUndefined();
   const call = CodexConnection.prototype.call;
@@ -2656,13 +2663,19 @@ it('只有已删除固定项时按原文发送，不启用读取工具，丢失�
   const lost = vi.spyOn(CodexConnection.prototype,'call').mockImplementation(async function(this:CodexConnection,method,params) {
     const response = await call.call(this,method,params);
     if (method !== 'turn/start') return response;
-    const args = params as {clientUserMessageId?:string;input:unknown[]};
-    expect(args.input).toEqual([{type:'text',text:question,text_elements:[]}]);
+    const args = params as {clientUserMessageId?:string;input:{text:string}[]};
+    const nativeText = args.input[0]!.text;
+    expect(args.input).toEqual([{type:'text',text:inline ? expect.stringContaining(question+'〔卡片引用 1〕') : question,text_elements:[]}]);
+    if (inline) {
+      expect(nativeText).toMatch(/\[\[fw-missing:[0-9a-f-]{36}\]\]/);
+      for (const value of [row.title,'草稿里的名称','不应外传的合成正文','forkwise_read_card','【见岔本轮项目上下文'])
+        expect(nativeText).not.toContain(value);
+    }
     clientId = args.clientUserMessageId;
     throw new Error('合成启动确认丢失');
   });
   try {
-    await expect(chat.send(conversation.id,question,projectId,undefined,undefined,false,reader)).rejects.toThrow('合成启动确认丢失');
+    await expect(send()).rejects.toThrow('合成启动确认丢失');
   } finally { lost.mockRestore(); }
   const rec = join(nativeHome,first.threadId+'.jsonl');
   const accepted = readFileSync(rec,'utf8');
@@ -2670,16 +2683,20 @@ it('只有已删除固定项时按原文发送，不启用读取工具，丢失�
   writeFileSync(rec,accepted.replace(clientId!,randomUUID()));
   const userMessages = async (session:AgentChat) => (await session.get(conversation.id,projectId)).messages.filter(message=>message.role === 'user');
   const other = await userMessages(chat);
-  expect(other.map(message=>message.text)).toEqual([question,question]);
-  expect(other[0]?.fixedSnapshot).toEqual([expect.objectContaining(snapshot)]);
+  expect(other[0]).toMatchObject({text:displayed,fixedSnapshot:[snapshot],...questionParts});
+  if (inline) {
+    expect(other[1]?.text).toContain(question+'〔卡片引用 1〕');
+    expect(other[1]?.questionParts).toBeUndefined();
+  } else expect(other[1]?.text).toBe(question);
   expect(other[1]?.fixedSnapshot).toBeUndefined();
   writeFileSync(rec,accepted);
   chat.changeCards(conversation.id,projectId,{unpin:cardId},reader);
   await chat.close();
   const reopened = chats = new AgentChat(directory,'test',host);
-  expect((await userMessages(reopened)).map(message=>message.fixedSnapshot)).toEqual([
-    [expect.objectContaining(snapshot)], [expect.objectContaining(snapshot)],
-  ]);
+  const recovered = await userMessages(reopened);
+  expect(recovered).toHaveLength(2);
+  for (const message of recovered) expect(message).toMatchObject({text:displayed,fixedSnapshot:[snapshot],...questionParts});
+  expect(allowSyntheticCard).not.toHaveBeenCalled();
 });
 
 it('一段会话受理后的来源记录超限，其他会话仍可创建、保存并重开', async () => {
