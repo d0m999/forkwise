@@ -38,10 +38,15 @@ type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?
   qualifiedAttempt?: { projectId: string; requestId: string; httpStatus: number } };
 type ApprovalTarget = { projectId: string | undefined; conversationId: string; threadId: string; turnId: string; approvalId: string };
 type ApprovalVisit = { target: ApprovalTarget; originId: string | undefined; focusPending: boolean };
+type ApprovalCheck = {
+  controller: AbortController;
+  conversationId: string;
+  latest: { detail: ConversationDetail; targets: ApprovalTarget[] } | undefined;
+};
 type AnnouncedChatStatus = {
   approvals: Set<string>;
   decisions: Set<string>;
-  turns: Map<string, { id: string; finished: boolean }>;
+  turns: Map<string, { id: string; started: boolean; finished: boolean }>;
 };
 type OpenAIPreview = { projectId: string; model: string; retention: string; card: CardSource; paragraphs: { grant: string; text: string }[] };
 
@@ -394,13 +399,15 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const [turnAnnouncement, setTurnAnnouncement] = useState<{ key: string; text: string }>();
   const approvalReadOrder = useRef(0);
   const latestApprovalReads = useRef(new Map<string, number>());
-  const approvalCheck = useRef<AbortController | undefined>(undefined);
+  const approvalCheck = useRef<ApprovalCheck | undefined>(undefined);
   const approvalHeading = useRef<HTMLHeadingElement>(null);
   const visitingApproval = approvalVisit && approvalVisit.target.conversationId === selectedId ? approvalVisit : undefined;
-  function rememberApprovalTargets(id: string, order: number, targets: ApprovalTarget[]) {
+  function rememberApprovalTargets(id: string, order: number, targets: ApprovalTarget[], detail?: ConversationDetail) {
     // List discovery and the explicit jump can read the same conversation concurrently.
     if (order < (latestApprovalReads.current.get(id) ?? 0)) return false;
     latestApprovalReads.current.set(id, order);
+    const check = approvalCheck.current;
+    if (check?.conversationId === id) check.latest = detail && targets.length ? { detail, targets } : undefined;
     setListedApprovals(previous => {
       const known = previous.filter(target => target.conversationId === id);
       if (known.length === targets.length && known.every((target, index) => approvalKey(target) === approvalKey(targets[index]!))) return previous;
@@ -409,7 +416,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     return true;
   }
   function selectConversation(id: string | undefined) {
-    approvalCheck.current?.abort();
+    approvalCheck.current?.controller.abort();
     setApprovalVisit(undefined);
     selection.current = id;
     setSelectedId(id);
@@ -422,10 +429,10 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
       setApprovalVisit(undefined);
       setFocusDraft(undefined);
     }
-    return () => approvalCheck.current?.abort();
+    return () => approvalCheck.current?.controller.abort();
   }, [open]);
   useLayoutEffect(() => {
-    if (pending) approvalCheck.current?.abort();
+    if (pending) approvalCheck.current?.controller.abort();
   }, [pending]);
   useEffect(() => {
     if (approvalVisit && !visitingApproval) setApprovalVisit(undefined);
@@ -492,6 +499,15 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   }, [open, projectId, selectedId, current, conversations, listedApprovals]);
   const lifecycleScope = current?.threadId && current.projectId === projectId
     ? JSON.stringify([projectId, current.id, current.threadId]) : undefined;
+  const nativeTurn = current?.nativeTurn;
+  const terminalStatus = lifecycleScope && !detailError && !current?.busy && nativeTurn?.status !== 'inProgress'
+    ? nativeTurn?.status : undefined;
+  // Native terminal detail carries a turn ID for draft recovery. Older paths can report the standard result wording alone.
+  const standardTurnError = terminalStatus === 'failed' ? '此回合未完成，请检查 Codex、模型和网络后再试。'
+    : terminalStatus === 'interrupted' ? '此回合已中断。' : undefined;
+  const terminalError = standardTurnError && current?.error &&
+    (current.draftFailureTurnId === nativeTurn?.id || !current.draftFailureTurnId && current.error === standardTurnError)
+    ? current.error : undefined;
   useLayoutEffect(() => {
     setTurnAnnouncement(undefined);
     setApprovalDecisions([]);
@@ -507,20 +523,26 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     });
     if (decisions.length) setApprovalDecisions(decisions);
 
-    const receipt = current.nativeTurn;
-    const activeId = current.busy ? current.activeTurnId ?? (receipt?.status === 'inProgress' ? receipt.id : undefined) : undefined;
-    const observed = announcedStatus.turns.get(lifecycleScope);
+    const activeId = current.busy ? current.activeTurnId ?? (nativeTurn?.status === 'inProgress' ? nativeTurn.id : undefined) : undefined;
+    const waiting = approvalWaiting || current.request || current.interrupting;
+    let observed = announcedStatus.turns.get(lifecycleScope);
     if (activeId && observed?.id !== activeId) {
-      announcedStatus.turns.set(lifecycleScope, { id: activeId, finished: false });
-      if (!approvalWaiting) setTurnAnnouncement({ key: activeId + ':started', text: 'Codex 正在处理当前回合…' });
-    } else if (!current.busy && observed && !observed.finished &&
-      receipt?.id === observed.id && receipt.status !== 'inProgress') {
+      observed = { id: activeId, started: false, finished: false };
+      announcedStatus.turns.set(lifecycleScope, observed);
+    }
+    if (activeId && observed && !observed.started && !observed.finished && !waiting &&
+      nativeTurn?.id === activeId && nativeTurn.status === 'inProgress') {
+      observed.started = true;
+      setTurnAnnouncement({ key: activeId + ':started', text: 'Codex 正在处理当前回合…' });
+    } else if (observed && !observed.finished && nativeTurn?.id === observed.id && terminalStatus) {
       observed.finished = true;
-      setTurnAnnouncement({ key: observed.id + ':' + receipt.status, text: turnStatusLabels[receipt.status] });
-    } else if (approvalWaiting || !current.busy) {
+      const label = turnStatusLabels[terminalStatus];
+      const text = terminalError ? terminalError === standardTurnError ? terminalError : `${label}。${terminalError}` : label;
+      setTurnAnnouncement({ key: observed.id + ':' + terminalStatus, text });
+    } else if (waiting || !current.busy) {
       setTurnAnnouncement(previous => previous?.key.endsWith(':started') ? undefined : previous);
     }
-  }, [open, current, lifecycleScope, approvalWaiting, detailError, announcedStatus]);
+  }, [open, current, lifecycleScope, approvalWaiting, detailError, announcedStatus, nativeTurn, terminalStatus, terminalError, standardTurnError]);
   const availableModels = chatStatus?.availableModels ?? (chatStatus?.modelAvailable ? [luna] : []);
   const choice = current && modelChoices[current.id];
   const selectedModel = choice || (current?.model === terra ? terra : luna);
@@ -613,11 +635,11 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
           const order = ++approvalReadOrder.current;
           const path = `/conversations/${encodeURIComponent(row.id)}`;
           void chatRequest<ConversationDetail>(path, "暂时无法读取待批准请求。", { signal: controller.signal, projectId })
-            .then(result => pendingApprovalTargets(result, row), () => [])
-            .then(targets => {
+            .then(detail => ({ detail, targets: pendingApprovalTargets(detail, row) }), () => ({ detail: undefined, targets: [] }))
+            .then(({ detail, targets }) => {
               if (controller.signal.aborted || selection.current === row.id || !latestConversations.current?.some(item =>
                 item.pendingApproval && item.id === row.id && item.projectId === row.projectId && item.threadId === row.threadId)) return;
-              rememberApprovalTargets(row.id, order, targets);
+              rememberApprovalTargets(row.id, order, targets, detail);
             })
             .finally(() => readingApprovals.delete(row.id));
         }
@@ -737,26 +759,30 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     const expected = conversations?.find(row => row.pendingApproval && row.id === target.conversationId &&
       row.threadId === target.threadId && row.projectId === target.projectId);
     if (!expected || !open || pending || target.projectId !== projectId) return;
-    approvalCheck.current?.abort();
+    approvalCheck.current?.controller.abort();
     const controller = new AbortController();
-    approvalCheck.current = controller;
+    const check: ApprovalCheck = { controller, conversationId: expected.id, latest: undefined };
+    approvalCheck.current = check;
     const order = ++approvalReadOrder.current;
     const from = selectedId;
     const originId = current && !current.qualifiedOpenAI ? current.id : undefined;
     const key = approvalKey(target);
     setActionError("");
     try {
-      const detail = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(expected.id)}`,
-        "暂时无法读取待批准请求。", { signal: controller.signal, projectId });
+      const { detail, error } = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(expected.id)}`,
+        "暂时无法读取待批准请求。", { signal: controller.signal, projectId })
+        .then(detail => ({ detail, error: undefined }), error => ({ detail: undefined, error: (error as Error).message }));
       if (controller.signal.aborted || selection.current !== from) return;
       const stillListed = latestConversations.current?.some(row => row.pendingApproval && row.id === expected.id &&
         row.threadId === expected.threadId && row.projectId === projectId);
-      const targets = stillListed ? pendingApprovalTargets(detail, expected) : [];
-      if (!rememberApprovalTargets(expected.id, order, targets) || !targets.some(item => approvalKey(item) === key)) {
-        setActionError("这项待批准请求已结束或暂时不可读取。");
+      const targets = stillListed && detail ? pendingApprovalTargets(detail, expected) : [];
+      const accepted = rememberApprovalTargets(expected.id, order, targets, detail);
+      const verified = check.latest;
+      if (!stillListed || !verified?.targets.some(item => approvalKey(item) === key)) {
+        setActionError(accepted && error ? error : "这项待批准请求已结束或暂时不可读取。");
         return;
       }
-      setDetail(detail);
+      setDetail(verified.detail);
       setLocalPins(undefined);
       setDetailError("");
       setApprovalVisit({ target, originId, focusPending: true });
@@ -767,7 +793,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
         setActionError((error as Error).message);
       }
     } finally {
-      if (approvalCheck.current === controller) approvalCheck.current = undefined;
+      if (approvalCheck.current === check) approvalCheck.current = undefined;
     }
   }
 
@@ -1177,7 +1203,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
             <dt>请求 ID</dt><dd><code>{current.qualifiedAttempt.requestId}</code></dd>
           </dl>}
           {detailError && <p className="agent-chat-error" role="alert">{detailError}</p>}
-          {current?.error && <p className="agent-chat-error" role="alert">{current.error}</p>}
+          {current?.error && <p className="agent-chat-error" role={terminalError ? undefined : 'alert'}>{current.error}</p>}
           {current?.approvalWarning && <p className="agent-chat-muted" role="status">{current.approvalWarning}</p>}
           {current?.handoff && projectId && <ReceivedHandoff key={current.id} handoff={current.handoff} change={async(item,allow)=>{
             if (pending) throw new Error('请等待当前对话操作完成，再调整材料授权。');

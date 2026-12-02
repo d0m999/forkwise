@@ -404,6 +404,88 @@ for (const older of ['点击验证', '后台刷新']) {
   });
 }
 
+for (const newer of ['同一请求', '暂时不可读取']) {
+  test(`点击读取迟到时只按较新的后台详情处理${newer}`, async ({ page, workspace }) => {
+    const projectId = (await workspace.state()).project.id;
+    const draft = { id: 'writing', projectId, threadId: null, model: 'gpt-6-luna' };
+    const waiting = { ...draft, id: 'approval', threadId: 'approval-thread', pendingApproval: true };
+    const older: Extract<ApprovalCard, { state: 'pending' }> = {
+      type: 'command', id: 'same-request', token: 'first-token', threadId: waiting.threadId, turnId: 'same-turn',
+      requestId: 0, itemId: 'tool-item', state: 'pending', description: '查证前的范围', approvalAvailable: false, decisions: ['decline'],
+    };
+    const latest = { ...older, token: 'verified-token', description: '较新详情核实过的范围' };
+    let phase: 'initial' | 'hold-click' | 'background' | 'after-background' = 'initial';
+    const captured = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const allowLater = Promise.withResolvers<void>();
+    await page.route('**/api/agent-chat/**', async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+      if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [draft, waiting] } });
+      if (path.endsWith('/' + draft.id)) return route.fulfill({ json: { ...draft, busy: false, messages: [] } });
+      if (!path.endsWith('/' + waiting.id)) throw new Error('意外的读取路径 ' + path);
+      const reading = phase;
+      if (reading === 'hold-click') {
+        phase = 'background';
+        captured.resolve();
+        await release.promise;
+      } else if (reading === 'background') {
+        phase = 'after-background';
+      } else if (reading === 'after-background') {
+        await allowLater.promise;
+      }
+      if (reading === 'background' && newer === '暂时不可读取')
+        return route.fulfill({ status: 503, json: { message: '后台详情暂时未知' } });
+      const approval = reading === 'initial' || reading === 'hold-click' ? older : latest;
+      return route.fulfill({ json: { ...waiting, busy: true, activeTurnId: approval.turnId, request: approval,
+        messages: [{ id: 'approval-' + approval.id, role: 'approval', text: '', approval }],
+      } }).catch(error => { if (reading !== 'after-background') throw error; });
+    });
+
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+    const list = chat.getByRole('combobox', { name: '对话列表' });
+    const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+    const log = chat.getByRole('log');
+    const entry = chat.getByRole('button', { name: '查看待批准请求', exact: true });
+    const stale = chat.getByText('这项待批准请求已结束或暂时不可读取。');
+    await editor.fill('仍在写草稿');
+    await expect(entry).toBeVisible();
+    try {
+      phase = 'hold-click';
+      await entry.evaluate(button => button.click());
+      await captured.promise;
+      const response = await page.waitForResponse(async result => {
+        if (!new URL(result.url()).pathname.endsWith('/' + waiting.id)) return false;
+        if (newer === '暂时不可读取') return result.status() === 503;
+        const detail = await result.json();
+        return detail.request?.description === latest.description;
+      });
+      await response.finished();
+      // Let the app consume the newer response before releasing the captured click response.
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      release.resolve();
+      if (newer === '同一请求') {
+        const heading = log.getByRole('heading', { name: '命令待批准' });
+        await expect(heading).toBeFocused({ timeout: 3000 });
+        await expect(log.getByText(latest.description)).toBeVisible();
+        await expect(log.getByText(older.description)).toHaveCount(0);
+        await expect(stale).toHaveCount(0);
+        await expect(list).toHaveValue(waiting.id);
+      } else {
+        await expect(stale).toBeVisible();
+        await expect(entry).toHaveCount(0);
+        await expect(list).toHaveValue(draft.id);
+        await expect(editor).toBeFocused();
+        await expect(editor).toHaveText('仍在写草稿');
+      }
+    } finally {
+      release.resolve();
+      allowLater.resolve();
+    }
+  });
+}
+
 test('主动切换会话、关闭面板、切换范围或移除目标会取消迟到的审批跳转', async ({ page, workspace }) => {
   const projectId = (await workspace.state()).project.id;
   const model = 'gpt-6-luna';
