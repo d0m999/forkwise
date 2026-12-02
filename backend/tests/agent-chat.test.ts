@@ -807,6 +807,10 @@ it.each([
   const completion = await terminal.waitFor(frame => ['turn/completed', 'error'].includes(frame.method ?? ''));
   if (abortBeforeMessage === 'unknownMcpAttribution') {
     expect(completion).toMatchObject({ method: 'error' });
+    const detail = await chat.get(id);
+    const restriction = '原生历史中有见岔无法核实来源的记录，暂无法续发。可在此查看结果。';
+    expect(detail).toMatchObject({ nativeTurn: { id: turnId, status: 'interrupted' }, error: '此轮已中断。' + restriction,
+      errorPresentation: { terminal: { turnId, status: 'interrupted' }, independent: restriction } });
     await expect(chat.send(id, '来源未知后的合成问题')).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
     return;
   }
@@ -833,7 +837,7 @@ it.each([
   { status: 'failed', invalidPrompt: true },
 ])('原生终态延迟落盘（%j）后，终端收到对应终态且右栏仍可续聊', async ({ status, invalidPrompt }) => {
   setFixtureModels(availableModels, { terminalSettings: 'onClose' });
-  const { id, threadId, post } = await startTerminalConversation();
+  const { chat, id, threadId, post } = await startTerminalConversation();
   setFixtureModels(availableModels, { delayedRecordedTurn: 'inProgress', holdTurn: status === 'interrupted', failedTurn: status === 'failed',
     ...(status === 'failed' ? { lifecycleMetadata: 'native', invalidPrompt } : {}) });
   const terminal = await connectTerminal(await post(`/${id}/terminal`), threadId);
@@ -844,6 +848,11 @@ it.each([
   expect(await terminal.waitFor(frame => ['turn/completed', 'error'].includes(frame.method ?? ''))).toMatchObject({
     method: 'turn/completed', params: { turn: { id: turnId, status } },
   });
+  const message = status === 'interrupted' ? '此回合已中断。' : '此回合未完成，请检查 Codex、模型和网络后再试。';
+  const detail = await chat.get(id);
+  expect(detail).toMatchObject({ nativeTurn: { id: turnId, status }, error: message,
+    errorPresentation: { terminal: { turnId, status, announcement: message } } });
+  expect(detail).not.toHaveProperty('errorPresentation.independent');
   expect(JSON.parse(readFileSync(join(directory, 'conversations.json'), 'utf8'))[0].terminalStatusConflict).toBeUndefined();
   setFixtureModels(availableModels);
   expect((await post(`/${id}/turns`, { text: '看到终态后继续' })).status).toBe(202);
@@ -869,9 +878,17 @@ it.each([
   const question = '回读同步期间有额外上下文的终端问题';
   expect(await terminal.request('turn/start', { threadId, input: [{ type: 'text', text: question }] })).toHaveProperty('result');
   const result = await terminal.waitFor(frame => ['turn/completed', 'error'].includes(frame.method ?? ''));
-  expect((await chat.get(id)).messages.map(message => message.text)).toEqual([
+  const detail = await chat.get(id);
+  expect(detail.messages.map(message => message.text)).toEqual([
     '见岔首轮合成问题', '合成回答', question, '合成回答',
   ]);
+  if ('failedTurn' in behavior) {
+    const restriction = '原生历史中有见岔无法核实来源的记录，暂无法续发。可在此查看结果。';
+    const turnId = detail.nativeTurn?.id;
+    expect(turnId).toBeTruthy();
+    expect(detail).toMatchObject({ nativeTurn: { status: 'failed' }, error: '此轮已结束。' + restriction,
+      errorPresentation: { terminal: { turnId, status: 'failed' }, independent: restriction } });
+  }
   const refused = await post(`/${id}/turns`, { text: '未知写入后再发问' });
   expect(refused.status).toBe(403);
   expect(await refused.json()).toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
@@ -901,6 +918,7 @@ it.each([
     expect(detail.error).toContain('无法核实来源');
     expect(detail.error).toContain('暂无法续发');
     expect(detail.error).not.toMatch(/此轮已(?:完成|中断|结束)/);
+    expect(detail).not.toHaveProperty('errorPresentation');
     expect(detail.messages.some(message => message.id === 'turn-status-' + turnId)).toBe(false);
   };
   const hot = await chat.get(id);

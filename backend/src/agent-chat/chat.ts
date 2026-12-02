@@ -116,6 +116,9 @@ type NativeThread = z.infer<typeof nativeThread>;
 type Turn = { id: string; status: string };
 const nativeTurnReceipt = z.object({ id: z.string(), status: terminalTurnStatus.or(z.literal('inProgress')) });
 export type NativeTurnReceipt = z.infer<typeof nativeTurnReceipt>;
+type TerminalErrorPart = { turnId: string; status: z.infer<typeof terminalTurnStatus>; message: string; announcement?: string };
+type DetailErrorPart = string | TerminalErrorPart;
+export type ChatErrorPresentation = { terminal: Pick<TerminalErrorPart, 'turnId' | 'status' | 'announcement'>; independent?: string };
 type TerminalNotify = (method: string, params: unknown) => void;
 type PreparedTerminal = { connection: CodexConnection; permissions: z.infer<typeof nativePermissions>; openSettings?: RolloutOpenSettings };
 type TerminalTurn = {
@@ -184,11 +187,6 @@ function rejectedModelMessage(status?: string, expected: ChatModel = codexChatMo
   if (status === 'completed') return message + 'Codex 已完成本轮。';
   if (status === 'failed') return message + 'Codex 回合执行失败。';
   return message + '原生回合结果未确认。';
-}
-
-function unverifiedResultMessage(status?: z.infer<typeof terminalTurnStatus>) {
-  const outcome = status === 'interrupted' ? '已中断' : status === 'completed' ? '已完成' : '已结束';
-  return (status ? `此轮${outcome}。` : '') + '原生历史中有见岔无法核实来源的记录，暂无法续发。可在此查看结果。';
 }
 
 function historyRejectionMessage(chat: SavedChat, thread: NativeThread) {
@@ -715,7 +713,7 @@ export class AgentChat {
   private readonly qualifiedOffers = new Map<string, { questionHash: string; expires: number;
     choices: Map<string, Pick<QualifiedParagraph, 'source' | 'sha256'>> }>();
   private readonly qualifiedRunning = new Map<string, { controller: AbortController; done: Promise<void>; turnId?: string }>();
-  private readonly errors = new Map<string, { message?: string; draftFailureTurnId?: string | undefined;
+  private readonly errors = new Map<string, { message?: string; terminal?: TerminalErrorPart; draftFailureTurnId?: string | undefined;
     terminalReadback?: { turnId: string; rpcError?: string }; sourceRestrictionTurnId?: string }>();
   private readonly unsavedRejectionWarnings = new Map<string, string>();
   private readonly unsavedTerminalStatusConflicts = new Set<string>();
@@ -932,7 +930,8 @@ export class AgentChat {
       ...(projectId || external ? { nativeCwd: lastExecutionCwd ?? nativeCwd } : {}) };
   }
 
-  private detail(chat: SavedChat, messages: Message[], busy: boolean, model = chat.model, rejection?: string, turn?: Turn) {
+  private detail(chat: SavedChat, messages: Message[], busy: boolean, model = chat.model,
+    rejection?: string, turn?: Turn, readbackErrors: DetailErrorPart[] = []) {
     let resumeCommand: string | undefined;
     if (chat.threadId && !busy && !chat.projectId) {
       const environment = codexStorageEnvironment.flatMap(name => {
@@ -943,13 +942,26 @@ export class AgentChat {
         terminalQuote(chat.nativeCwd ?? this.cwd), terminalQuote(chat.threadId)].join(' ');
     }
     const failure = this.errors.get(chat.id);
-    let error = rejection ?? failure?.message;
+    const parts = rejection !== undefined ? [rejection] :
+      [failure?.terminal, failure?.message, ...readbackErrors].filter(part => part !== undefined);
     const warning = this.unsavedRejectionWarnings.get(chat.id);
-    if (warning) error = (error ?? '') + warning;
-    if (this.unsavedTerminalStatusConflicts.has(chat.id)) error = (error ?? '') + '终态冲突未能保存。';
+    if (warning) parts.push(warning);
+    if (this.unsavedTerminalStatusConflicts.has(chat.id)) parts.push('终态冲突未能保存。');
+    const nativeTurn = nativeTurnReceipt.safeParse(turn).data;
+    const confirmed = (part: DetailErrorPart): part is TerminalErrorPart =>
+      typeof part !== 'string' && !busy && nativeTurn?.id === part.turnId && nativeTurn.status === part.status;
+    const terminalError = parts.find(confirmed);
+    const text = (part: DetailErrorPart) => typeof part === 'string' ? part : part.message;
+    const error = parts.length ? parts.map(text).join('') : undefined;
+    const independent = terminalError && parts.filter(part => !confirmed(part)).map(text).join('');
+    const errorPresentation: ChatErrorPresentation | undefined = terminalError && {
+      terminal: { turnId: terminalError.turnId, status: terminalError.status,
+        ...(terminalError.announcement && { announcement: terminalError.announcement }) },
+      ...(independent && { independent }),
+    };
     const approvalWarning = this.approvalStorageWarnings.has(chat.id) ? '部分审批回执未能保存或读取。' : undefined;
     return { ...this.summary(chat), ...(chat.handoff ? {handoff:{sourceProjectId:chat.handoff.sourceProjectId,text:chat.handoff.text,grants:chat.handoff.grants}} : {}), ...(chat.projectId ? { pendingCards: this.pendingCards.get(chat.id) ?? [], pendingObjects:this.pendingObjects.get(chat.id) ?? [] } : {}), model, messages, busy, resumeCommand, error, approvalWarning,
-      nativeTurn: nativeTurnReceipt.safeParse(turn).data, draftFailureTurnId: failure?.draftFailureTurnId };
+      ...(errorPresentation && { errorPresentation }), nativeTurn, draftFailureTurnId: failure?.draftFailureTurnId };
   }
 
   private runningDetail(chat: SavedChat, active: RunningChat) {
@@ -1635,6 +1647,7 @@ export class AgentChat {
       const rejectedTurnId = rejection ? chat.rejectedModelTurnId : undefined;
       const { expected, conflicting } = terminalReadbackFacts(chat, thread);
       const failure = this.errors.get(id);
+      const readbackErrors: DetailErrorPart[] = [];
       if (!rejection) {
         const readback = failure?.terminalReadback;
         const readbackExpected = readback && expected.get(readback.turnId);
@@ -1649,14 +1662,19 @@ export class AgentChat {
         const sourceStatus = sourceTurn && sourceTurn.status === expectedSourceStatus
           ? terminalTurnStatus.safeParse(sourceTurn.status).data : undefined;
         const terminalPending = conflicting.size > 0 || pendingReadback || (restricted && !sourceStatus);
-        if (terminalPending || restricted) {
-          rejection = [failure?.message, pendingReadback?.rpcError, terminalPending ? unconfirmedTerminal : undefined,
-            restricted ? unverifiedResultMessage(terminalPending ? undefined : sourceStatus) : undefined].join('');
+        if (pendingReadback?.rpcError) readbackErrors.push(pendingReadback.rpcError);
+        if (terminalPending) readbackErrors.push(unconfirmedTerminal);
+        if (sourceRestriction && restricted) {
+          if (!terminalPending && sourceStatus) {
+            const outcome = sourceStatus === 'interrupted' ? '已中断' : sourceStatus === 'completed' ? '已完成' : '已结束';
+            readbackErrors.push({ turnId: sourceRestriction.turnId, status: sourceStatus, message: `此轮${outcome}。` });
+          }
+          readbackErrors.push('原生历史中有见岔无法核实来源的记录，暂无法续发。可在此查看结果。');
         }
       }
       const lastVisibleTurn = thread.turns.findLast(turn => turn.id !== chat.rejectedModelTurnId);
       const nativeTurn = lastVisibleTurn && !conflicting.has(lastVisibleTurn.id) ? lastVisibleTurn : undefined;
-      return { ...this.detail(chat, this.historyMessages(chat, thread, conflicting), thread.status.type === 'active', thread.model ?? chat.model, rejection, nativeTurn),
+      return { ...this.detail(chat, this.historyMessages(chat, thread, conflicting), thread.status.type === 'active', thread.model ?? chat.model, rejection, nativeTurn, readbackErrors),
         ...(rejectedTurnId ? { rejectedTurnId } : {}) };
     } finally { await connection.close(); }
   }
@@ -2378,8 +2396,10 @@ export class AgentChat {
       this.save();
       if (this.errors.get(chat.id)?.message === pendingCardReceipt) this.errors.delete(chat.id);
       if (confirmed.status !== 'completed') {
+        const status = confirmed.status === 'interrupted' ? 'interrupted' : 'failed';
+        const message = status === 'interrupted' ? '此回合已中断。' : '此回合未完成，请检查 Codex、模型和网络后再试。';
         this.errors.set(chat.id, {
-          message: confirmed.status === 'interrupted' ? '此回合已中断。' : '此回合未完成，请检查 Codex、模型和网络后再试。',
+          terminal: { turnId: started.id, status, message, announcement: message },
           draftFailureTurnId,
         });
       }

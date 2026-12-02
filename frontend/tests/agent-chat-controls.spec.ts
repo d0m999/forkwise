@@ -15,13 +15,16 @@ for (const outcome of ['failed', 'interrupted']) {
     let characters = 0;
     let waiting = false;
     let readbacks = 0;
+    let offline = false;
     const reason = outcome === 'failed' ? '此回合未完成，请检查 Codex、模型和网络后再试。' : '此回合已中断。';
     const unconfirmed = '原生历史尚未确认本轮结果，请重新读取会话。';
+    const readFailure = '原生对话详情暂时不可读取';
     await page.route('**/api/agent-chat/**', route => {
       const path = new URL(route.request().url()).pathname.slice('/api/agent-chat'.length);
       if (path === '/status') return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
       if (path === '/conversations') return route.fulfill({ json: { conversations: [{ ...row, pendingApproval: waiting }, archived] } });
       if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
+      if (path.endsWith('/context')) return route.fulfill({ json: { pinnedCards: [], pinnedPdfs: [], pinnedObjects: [] } });
       if (path.endsWith('/' + archived.id)) return route.fulfill({ json: { ...archived, busy: false, messages: [historical],
         nativeTurn: { id: 'cold-history', status: 'completed' } } });
       if (path.endsWith('/turns')) {
@@ -31,13 +34,18 @@ for (const outcome of ['failed', 'interrupted']) {
         status = 'inProgress';
         characters = 12;
       }
-      if (path.endsWith('/' + row.id)) readbacks++;
+      if (path.endsWith('/' + row.id)) {
+        readbacks++;
+        if (offline) return route.fulfill({ status: 503, json: { message: readFailure } });
+      }
       const approval = { id: 'approval', type: 'command', threadId: row.threadId, turnId, itemId: 'tool-item',
         requestId: 0, token: 'approval-token', state: 'pending', description: '等待处理合成请求', approvalAvailable: false, decisions: ['decline'] };
       return route.fulfill({ json: { ...row, busy, ...(busy && { activeTurnId: turnId }), receivedCharacters: characters,
         nativeTurn: { id: status === 'pending-readback' ? 'cold-history' : turnId, status: status === 'pending-readback' ? 'completed' : status },
         ...(status === 'pending-readback' && !busy && { error: unconfirmed }),
-        ...(status === outcome && { error: reason, ...(outcome === 'failed' && { draftFailureTurnId: turnId }) }),
+        ...(status === outcome && { error: reason, errorPresentation: { terminal: { turnId, status: outcome, announcement: reason } },
+          ...(outcome === 'failed' && { draftFailureTurnId: turnId }),
+        }),
         ...(waiting && { request: approval, pendingApproval: true }),
         messages: [historical,
           ...(status === 'inProgress' ? [{ id: 'stream', role: 'assistant', text: '合成流式正文'.repeat(characters) }] : []),
@@ -110,6 +118,14 @@ for (const outcome of ['failed', 'interrupted']) {
     await chat.getByRole('button', { name: '刷新', exact: true }).click();
     await expect.poll(() => readbacks).toBeGreaterThan(beforeRefresh);
     await heard([started, completed, started, reason]);
+    offline = true;
+    await chat.getByRole('button', { name: '刷新', exact: true }).click();
+    await expect(chat.getByRole('alert').filter({ hasText: readFailure })).toBeVisible();
+    await expect(chat.locator('.agent-chat-error').filter({ hasText: reason })).toBeVisible();
+    await expect(chat.getByRole('alert')).toHaveCount(1, { timeout: 3000 });
+    await heard([started, completed, started, reason]);
+    offline = false;
+    await expect(chat.getByRole('alert')).toHaveCount(0);
     await picker.selectOption(archived.id);
     await expect(log.getByText('本轮已完成')).toBeVisible();
     await expect(live).toBeEmpty();
@@ -120,6 +136,45 @@ for (const outcome of ['failed', 'interrupted']) {
     await expect(chat.getByRole('alert').filter({ hasText: reason })).toHaveCount(0);
     await expect(live).toHaveAttribute('data-announcements', JSON.stringify([started, completed, started, reason]));
   });
+}
+
+for (const outcome of ['failed', 'interrupted']) {
+  for (const initiallyRunning of [false, true]) {
+    test(`${initiallyRunning ? '热读' : '冷读'}遇到 ${outcome} 及来源限制时保留两者的语义`, async ({ page, workspace }) => {
+      const projectId = (await workspace.state()).project.id;
+      const row = { projectId, id: 'restricted', threadId: 'restricted-thread', model: luna };
+      const turnId = 'restricted-turn';
+      const independent = '原生历史中有见岔无法核实来源的记录，暂无法续发。可在此查看结果。';
+      const original = (outcome === 'failed' ? '此轮已结束。' : '此轮已中断。') + independent;
+      const state = outcome === 'failed' ? '本轮失败' : '本轮已中断';
+      let running = initiallyRunning;
+      await page.route('**/api/agent-chat/**', route => {
+        const path = new URL(route.request().url()).pathname;
+        if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+        if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [row] } });
+        if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'blocked', reason: independent } });
+        return route.fulfill({ json: { ...row, busy: running, messages: [{ id: 'answer', role: 'assistant', text: '仍可阅读的合成回答' }],
+          nativeTurn: { id: turnId, status: running ? 'inProgress' : outcome },
+          ...(running ? { activeTurnId: turnId } : { draftFailureTurnId: turnId, error: original,
+            errorPresentation: { terminal: { turnId, status: outcome }, independent },
+          }),
+        } });
+      });
+      await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+      const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+      const live = chat.getByRole('region', { name: '回合状态' });
+      const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+      await expect(chat.getByRole('log').getByText('仍可阅读的合成回答')).toBeVisible();
+      if (initiallyRunning) await expect(live).toHaveText('Codex 正在处理当前回合…');
+      await editor.focus();
+      running = false;
+      await expect(chat.locator('.agent-chat-error').filter({ hasText: original })).toBeVisible();
+      await expect(chat.getByRole('alert')).toHaveText(independent, { timeout: 3000 });
+      if (initiallyRunning) await expect(live).toHaveText(state);
+      else await expect(live).toBeEmpty();
+      await expect(editor).toBeFocused();
+    });
+  }
 }
 
 for (const resumes of [true, false]) {

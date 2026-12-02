@@ -10,7 +10,7 @@ import { openCardAttachment } from './card-attachments';
 import { createPortal } from "react-dom";
 import { ChatCardLinks, ChatQuestion, type OpenChatCard } from "./chat-card-links";
 import type { CardChip, CardSource, FixedMaterial, PinnedPdf, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
-import type { MaterialStatus, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
+import type { ChatErrorPresentation, MaterialStatus, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ChatDraftEditor, editDraft, emptyDraft, insertDraft, type ChatDraft, type DraftPart } from "./chat-draft";
 import type { ChatMentionCandidate } from "./chat-mention-picker";
@@ -32,7 +32,7 @@ const turnStatusLabels = { completed: '本轮已完成', interrupted: '本轮已
 type PinnedCard = CardChip & { deleted?: boolean };
 type ObjectChip = CanvasChip & {deleted?:boolean};
 type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PinnedPdf[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
-  approvalWarning?: string; nativeTurn?: NativeTurnReceipt; draftFailureTurnId?: string; rejectedTurnId?: string;
+  approvalWarning?: string; errorPresentation?: ChatErrorPresentation; nativeTurn?: NativeTurnReceipt; draftFailureTurnId?: string; rejectedTurnId?: string;
   qualifiedReceipt?: { projectId: string; model: string; requestId: string; turnId: string; cited: boolean;
     usage?: { input_tokens?: number; output_tokens?: number } };
   qualifiedAttempt?: { projectId: string; requestId: string; httpStatus: number } };
@@ -502,12 +502,11 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const nativeTurn = current?.nativeTurn;
   const terminalStatus = lifecycleScope && !detailError && !current?.busy && nativeTurn?.status !== 'inProgress'
     ? nativeTurn?.status : undefined;
-  // Native terminal detail carries a turn ID for draft recovery. Older paths can report the standard result wording alone.
-  const standardTurnError = terminalStatus === 'failed' ? '此回合未完成，请检查 Codex、模型和网络后再试。'
-    : terminalStatus === 'interrupted' ? '此回合已中断。' : undefined;
-  const terminalError = standardTurnError && current?.error &&
-    (current.draftFailureTurnId === nativeTurn?.id || !current.draftFailureTurnId && current.error === standardTurnError)
-    ? current.error : undefined;
+  const errorPresentation = current?.errorPresentation;
+  // A failed refresh keeps the previous verified history visible, including its presentation.
+  const verifiedErrorPresentation = lifecycleScope && !current?.busy && nativeTurn &&
+    errorPresentation?.terminal.turnId === nativeTurn.id && errorPresentation.terminal.status === nativeTurn.status
+    ? errorPresentation : undefined;
   useLayoutEffect(() => {
     setTurnAnnouncement(undefined);
     setApprovalDecisions([]);
@@ -536,13 +535,12 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
       setTurnAnnouncement({ key: activeId + ':started', text: 'Codex 正在处理当前回合…' });
     } else if (observed && !observed.finished && nativeTurn?.id === observed.id && terminalStatus) {
       observed.finished = true;
-      const label = turnStatusLabels[terminalStatus];
-      const text = terminalError ? terminalError === standardTurnError ? terminalError : `${label}。${terminalError}` : label;
+      const text = verifiedErrorPresentation?.terminal.announcement ?? turnStatusLabels[terminalStatus];
       setTurnAnnouncement({ key: observed.id + ':' + terminalStatus, text });
     } else if (waiting || !current.busy) {
       setTurnAnnouncement(previous => previous?.key.endsWith(':started') ? undefined : previous);
     }
-  }, [open, current, lifecycleScope, approvalWaiting, detailError, announcedStatus, nativeTurn, terminalStatus, terminalError, standardTurnError]);
+  }, [open, current, lifecycleScope, approvalWaiting, detailError, announcedStatus, nativeTurn, terminalStatus, verifiedErrorPresentation]);
   const availableModels = chatStatus?.availableModels ?? (chatStatus?.modelAvailable ? [luna] : []);
   const choice = current && modelChoices[current.id];
   const selectedModel = choice || (current?.model === terra ? terra : luna);
@@ -1203,7 +1201,8 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
             <dt>请求 ID</dt><dd><code>{current.qualifiedAttempt.requestId}</code></dd>
           </dl>}
           {detailError && <p className="agent-chat-error" role="alert">{detailError}</p>}
-          {current?.error && <p className="agent-chat-error" role={terminalError ? undefined : 'alert'}>{current.error}</p>}
+          {current?.error && <p className="agent-chat-error" role={verifiedErrorPresentation ? undefined : 'alert'}>{current.error}</p>}
+          {verifiedErrorPresentation?.independent && <p className="agent-chat-live-status" role="alert">{verifiedErrorPresentation.independent}</p>}
           {current?.approvalWarning && <p className="agent-chat-muted" role="status">{current.approvalWarning}</p>}
           {current?.handoff && projectId && <ReceivedHandoff key={current.id} handoff={current.handoff} change={async(item,allow)=>{
             if (pending) throw new Error('请等待当前对话操作完成，再调整材料授权。');
