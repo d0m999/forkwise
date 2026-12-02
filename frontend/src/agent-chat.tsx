@@ -11,7 +11,7 @@ import { createPortal } from "react-dom";
 import { ChatCardLinks, ChatQuestion, type OpenChatCard } from "./chat-card-links";
 import type { CardChip, CardSource, FixedMaterial, PinnedPdf, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 import type { MaterialStatus, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ChatDraftEditor, editDraft, emptyDraft, insertDraft, type ChatDraft, type DraftPart } from "./chat-draft";
 import type { ChatMentionCandidate } from "./chat-mention-picker";
 import "./agent-chat.css";
@@ -36,7 +36,26 @@ type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?
   qualifiedReceipt?: { projectId: string; model: string; requestId: string; turnId: string; cited: boolean;
     usage?: { input_tokens?: number; output_tokens?: number } };
   qualifiedAttempt?: { projectId: string; requestId: string; httpStatus: number } };
+type ApprovalTarget = { projectId: string | undefined; conversationId: string; threadId: string; turnId: string; approvalId: string };
+type ApprovalVisit = { target: ApprovalTarget; originId: string | undefined; focusPending: boolean };
 type OpenAIPreview = { projectId: string; model: string; retention: string; card: CardSource; paragraphs: { grant: string; text: string }[] };
+
+function approvalTarget(conversation: Conversation, card: ApprovalCard): ApprovalTarget {
+  return { projectId: conversation.projectId, conversationId: conversation.id, threadId: card.threadId, turnId: card.turnId, approvalId: card.id };
+}
+
+function approvalKey(target: ApprovalTarget) {
+  return JSON.stringify([target.projectId, target.conversationId, target.threadId, target.turnId, target.approvalId]);
+}
+
+function pendingApprovalTargets(detail: ConversationDetail, expected: Conversation) {
+  if (detail.id !== expected.id || detail.projectId !== expected.projectId || detail.threadId !== expected.threadId ||
+    !detail.threadId || !detail.busy || !detail.activeTurnId || detail.interrupting) return [];
+  // The native input prompt can be first even when this turn also has an approval card.
+  return detail.messages.flatMap(({ approval }) =>
+    approval?.state === 'pending' && approval.threadId === detail.threadId && approval.turnId === detail.activeTurnId
+      ? [approvalTarget(detail, approval)] : []);
+}
 
 class ChatRequestError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
@@ -131,14 +150,15 @@ function TerminalResume({ conversationId, resumeCommand, disabled, projectId }: 
   </details>;
 }
 
-function ApprovalRequestCard({ card, disabled, submit }: {
+function ApprovalRequestCard({ card, disabled, submit, headingRef, returnToDraft }: {
   card: ApprovalCard; disabled: boolean; submit: (token: string, decision: keyof typeof decisionLabels) => void;
+  headingRef: React.Ref<HTMLHeadingElement> | undefined; returnToDraft: (() => void) | undefined;
 }) {
   const pending = card.state === 'pending';
   return <section className="agent-chat-request agent-chat-approval" aria-label="原生工具审批">
-    <strong>{card.type === "file" ? "文件更改" : "命令"}{pending ? "待批准" : "审批"}</strong>
+    <h3 tabIndex={-1} ref={headingRef}>{card.type === "file" ? "文件更改" : "命令"}{pending ? "待批准" : "审批"}</h3>
     {'description' in card && card.description && <pre aria-label="请求范围" tabIndex={0}>{card.description}</pre>}
-    {'reason' in card && card.reason && <p>{card.reason}</p>}
+    {'reason' in card && card.reason && <p tabIndex={0}>{card.reason}</p>}
     {pending ? <>
       {!card.approvalAvailable && <p>当前操作或工具可访问的材料范围尚未核验。</p>}
       {card.decisions.includes("accept") && <button type="button" disabled={disabled || !card.approvalAvailable}
@@ -149,6 +169,7 @@ function ApprovalRequestCard({ card, disabled, submit }: {
         <button type="button" disabled={disabled} onClick={() => submit(card.token, "cancel")}>取消本轮</button>}
     </> : <p>{card.state === 'confirmed' ? decisionLabels[card.decision] : card.state === 'submitting' ? '正在等待原生确认…' :
       card.state === 'resolved' ? '请求已结束，见岔未提交决定。' : '请求已结束，未能确认决定。'}</p>}
+    {returnToDraft && <button type="button" onClick={returnToDraft}>返回原草稿</button>}
   </section>;
 }
 
@@ -274,6 +295,7 @@ export function AgentChat({ open, project, layoutControl, canvasContext }: { can
   const [planChoices, setPlanChoices] = useState<Record<string, boolean>>({});
   const candidateAttempts = useRef(new Map<string,CandidateAttempt>());
   const acceptedDrafts = useRef(new Map<string, AcceptedDraft>());
+  const announcedApprovals = useRef(new Set<string>()).current;
   useEffect(()=>{
     if (canvasContext.sourceJump?.origin.projectId === project?.id && canvasContext.sourceJump) setNoProjectFor(undefined);
     if (canvasContext.returningAnswer?.projectId === project?.id && canvasContext.returningAnswer) setNoProjectFor(undefined);
@@ -288,17 +310,19 @@ export function AgentChat({ open, project, layoutControl, canvasContext }: { can
     }}
     modelChoices={modelChoices} setModelChoices={setModelChoices} planChoices={planChoices} setPlanChoices={setPlanChoices}
     layoutControl={layoutControl} drafts={drafts} writeDraft={writeDraft} acceptedDrafts={acceptedDrafts.current} candidateAttempts={candidateAttempts.current}
+    announcedApprovals={announcedApprovals}
     scopeControl={project ? <select aria-label="对话范围" value={noProject ? "none" : "current"}
       onChange={event => { setOpenedEntry(undefined); setNoProjectFor(event.target.value === "none" ? project.id : undefined); }}>
       <option value="current">{project.name}</option><option value="none">无项目</option>
     </select> : <p>无项目</p>} />;
 }
 
-function ConversationPanel({ canvasContext, open, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, candidateAttempts, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
+function ConversationPanel({ canvasContext, open, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, candidateAttempts, announcedApprovals, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
   canvasContext: CanvasContext; targetProject: ChatProject | undefined; initialSelection: string | undefined; rememberSelection:(id:string)=>void; showEntry: (entry: Conversation) => void;
   open: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: React.ReactNode;
   drafts: Map<string, ChatDraft>; writeDraft(id: string, draft: ChatDraft): void;
   acceptedDrafts: Map<string, AcceptedDraft>; candidateAttempts:Map<string,CandidateAttempt>;
+  announcedApprovals: Set<string>;
   modelChoices: Record<string, string>; setModelChoices: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   planChoices: Record<string, boolean>; setPlanChoices: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
 }) {
@@ -306,6 +330,8 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const workspaceDirectory = directory?.path;
   const [chatStatus, setChatStatus] = useState<ChatStatus>();
   const [conversations, setConversations] = useState<Conversation[]>();
+  const latestConversations = useRef(conversations);
+  latestConversations.current = conversations;
   const [qualifiedOpenAIAvailable, setQualifiedOpenAIAvailable] = useState(false);
   const [openAIOffer, setOpenAIOffer] = useState<{ id: string; draft: string; preview: OpenAIPreview; grant?: string }>();
   const [selectedId, setSelectedId] = useState<string | undefined>(initialSelection);
@@ -356,9 +382,43 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const editor = useRef<HTMLDivElement>(null);
   const selection = useRef(selectedId);
   selection.current = selectedId;
+  const [listedApprovals, setListedApprovals] = useState<ApprovalTarget[]>([]);
+  const [approvalVisit, setApprovalVisit] = useState<ApprovalVisit>();
+  const [approvalAnnouncements, setApprovalAnnouncements] = useState<ApprovalTarget[]>([]);
+  const approvalCheck = useRef<AbortController | undefined>(undefined);
+  const approvalHeading = useRef<HTMLHeadingElement>(null);
+  const visitingApproval = approvalVisit && approvalVisit.target.conversationId === selectedId ? approvalVisit : undefined;
+  function rememberApprovalTargets(id: string, targets: ApprovalTarget[]) {
+    setListedApprovals(previous => {
+      const known = previous.filter(target => target.conversationId === id);
+      if (known.length === targets.length && known.every((target, index) => approvalKey(target) === approvalKey(targets[index]!))) return previous;
+      return [...previous.filter(target => target.conversationId !== id), ...targets];
+    });
+  }
+  function selectConversation(id: string | undefined) {
+    approvalCheck.current?.abort();
+    setApprovalVisit(undefined);
+    selection.current = id;
+    setSelectedId(id);
+  }
+  const [focusDraft, setFocusDraft] = useState<string>();
+  useLayoutEffect(() => {
+    if (!open) {
+      setListedApprovals([]);
+      setApprovalAnnouncements([]);
+      setApprovalVisit(undefined);
+      setFocusDraft(undefined);
+    }
+    return () => approvalCheck.current?.abort();
+  }, [open]);
+  useLayoutEffect(() => {
+    if (pending) approvalCheck.current?.abort();
+  }, [pending]);
+  useEffect(() => {
+    if (approvalVisit && !visitingApproval) setApprovalVisit(undefined);
+  }, [approvalVisit, visitingApproval]);
   const [insertNotice, setInsertNotice] = useState<{ id: string; count: number; preserved: boolean }>();
   const [insertError, setInsertError] = useState("");
-  const [focusDraft, setFocusDraft] = useState<string>();
   useEffect(() => {
     if (!open || !focusDraft) return;
     if (focusDraft !== selectedId) setFocusDraft(undefined);
@@ -379,11 +439,11 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   }, [canvasContext.cardMenu, targetProject?.id, projectId]);
   const jump = canvasContext.sourceJump;
   useEffect(()=>{
-    if (jump && jump.origin.projectId === projectId) setSelectedId(jump.origin.conversationId);
+    if (jump && jump.origin.projectId === projectId) selectConversation(jump.origin.conversationId);
   },[jump,projectId]);
   const returning = canvasContext.returningAnswer;
   useEffect(() => {
-    if (returning?.projectId === projectId && returning) setSelectedId(returning.conversationId);
+    if (returning?.projectId === projectId && returning) selectConversation(returning.conversationId);
   }, [projectId,returning]);
   const lastMessage = current?.messages.at(-1);
   const shortIds = new Set<string>();
@@ -393,6 +453,33 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     if (shortIds.has(short)) duplicateShortIds.add(short);
     shortIds.add(short);
   }
+  function conversationName(id: string) {
+    const short = id.slice(-8);
+    return `对话 ${duplicateShortIds.has(short) ? id : short}`;
+  }
+  const otherApprovalGroups = (conversations ?? []).flatMap(row => row.id !== selectedId && row.projectId === projectId && row.pendingApproval
+    ? [listedApprovals.filter(target => target.conversationId === row.id && target.threadId === row.threadId)] : []).filter(group => group.length);
+  const otherApprovals = otherApprovalGroups.flat();
+  const currentEntry = conversations?.find(row => row.id === selectedId && row.projectId === projectId);
+  const currentApprovals = current && currentEntry ? pendingApprovalTargets(current, currentEntry) : [];
+  const activeApprovals = [...otherApprovals, ...currentApprovals];
+  useLayoutEffect(() => {
+    if (open && current && currentEntry) rememberApprovalTargets(current.id, currentApprovals);
+  }, [open, current, currentEntry]);
+  useEffect(() => {
+    if (!open) return;
+    const activeKeys = new Set(activeApprovals.map(approvalKey));
+    const added = activeApprovals.filter(target => {
+      const key = approvalKey(target);
+      if (announcedApprovals.has(key)) return false;
+      announcedApprovals.add(key);
+      return true;
+    });
+    setApprovalAnnouncements(previous => {
+      const remaining = previous.filter(target => activeKeys.has(approvalKey(target)));
+      return !added.length && remaining.length === previous.length ? previous : [...remaining, ...added];
+    });
+  }, [open, projectId, selectedId, current, conversations, listedApprovals]);
   const availableModels = chatStatus?.availableModels ?? (chatStatus?.modelAvailable ? [luna] : []);
   const choice = current && modelChoices[current.id];
   const selectedModel = choice || (current?.model === terra ? terra : luna);
@@ -464,6 +551,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   useEffect(() => {
     if (!open || pending || (!loggedIn && !projectId)) return;
     const controller = new AbortController();
+    const readingApprovals = new Set<string>();
     let timeout: number | undefined;
     async function readList() {
       try {
@@ -472,9 +560,25 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
         if (controller.signal.aborted) return;
         setDirectory({path:list.workspaceDirectory,signature:list.workspaceDirectorySignature});
         setQualifiedOpenAIAvailable(list.qualifiedOpenAIAvailable === true);
+        latestConversations.current = list.conversations;
         setConversations(list.conversations);
         setSelectedId(id => list.conversations.some(conversation => conversation.id === id) ? id : list.conversations[0]?.id);
         setListError("");
+        setListedApprovals(previous => previous.filter(target => list.conversations.some(row =>
+          row.pendingApproval && row.projectId === target.projectId && row.id === target.conversationId && row.threadId === target.threadId)));
+        for (const row of list.conversations) {
+          if (!row.pendingApproval || row.projectId !== projectId || !row.threadId || row.id === selection.current || readingApprovals.has(row.id)) continue;
+          readingApprovals.add(row.id);
+          const path = `/conversations/${encodeURIComponent(row.id)}`;
+          void chatRequest<ConversationDetail>(path, "暂时无法读取待批准请求。", { signal: controller.signal, projectId })
+            .then(result => pendingApprovalTargets(result, row), () => [])
+            .then(targets => {
+              if (controller.signal.aborted || selection.current === row.id || !latestConversations.current?.some(item =>
+                item.pendingApproval && item.id === row.id && item.threadId === row.threadId)) return;
+              rememberApprovalTargets(row.id, targets);
+            })
+            .finally(() => readingApprovals.delete(row.id));
+        }
       } catch (error) {
         if (!controller.signal.aborted) setListError((error as Error).message);
       }
@@ -545,8 +649,27 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   useEffect(() => {
     if (!open || !transcript.current) return;
     if (transcriptScroll.current.id !== selectedId) transcriptScroll.current = { id: selectedId, following: true };
-    if (transcriptScroll.current.following) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [open, selectedId, lastMessage?.id, lastMessage?.text, lastMessage?.approval?.state]);
+    if (!visitingApproval && transcriptScroll.current.following) transcript.current.scrollTop = transcript.current.scrollHeight;
+  }, [open, selectedId, lastMessage?.id, lastMessage?.text, lastMessage?.approval?.state, visitingApproval]);
+
+  useLayoutEffect(() => {
+    const heading = approvalHeading.current;
+    if (!open || !visitingApproval?.focusPending || !heading) return;
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: 'start', inline: 'nearest' });
+    setApprovalVisit({ ...visitingApproval, focusPending: false });
+  }, [open, visitingApproval]);
+  const visitedCard = visitingApproval && current?.threadId === visitingApproval.target.threadId
+    ? current.messages.find(({ approval }) => approval && approvalKey(approvalTarget(current, approval)) === approvalKey(visitingApproval.target))?.approval
+    : undefined;
+  const originDraftId = visitingApproval?.originId && conversations?.some(row => row.id === visitingApproval.originId &&
+    row.projectId === projectId && !row.qualifiedOpenAI) ? visitingApproval.originId : undefined;
+  const returnToOriginalDraft = !pending && originDraftId && visitedCard?.state === 'confirmed' ? () => {
+    selectConversation(originDraftId);
+    setFocusDraft(originDraftId);
+    setActionError("");
+    setDetailError("");
+  } : undefined;
 
   useEffect(() => {
     if (!open || !returning || returning.projectId !== projectId || !conversations) return;
@@ -564,13 +687,48 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     canvasContext.finishAnswerReturn();
   }, [open,projectId,returning,current,conversations]);
 
+  async function viewApproval(target: ApprovalTarget) {
+    const expected = conversations?.find(row => row.pendingApproval && row.id === target.conversationId &&
+      row.threadId === target.threadId && row.projectId === target.projectId);
+    if (!expected || !open || pending || target.projectId !== projectId) return;
+    approvalCheck.current?.abort();
+    const controller = new AbortController();
+    approvalCheck.current = controller;
+    const from = selectedId;
+    const originId = current && !current.qualifiedOpenAI ? current.id : undefined;
+    const key = approvalKey(target);
+    setActionError("");
+    try {
+      const detail = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(expected.id)}`,
+        "暂时无法读取待批准请求。", { signal: controller.signal, projectId });
+      if (controller.signal.aborted || selection.current !== from) return;
+      const stillListed = latestConversations.current?.some(row => row.pendingApproval && row.id === expected.id &&
+        row.threadId === expected.threadId && row.projectId === projectId);
+      const targets = stillListed ? pendingApprovalTargets(detail, expected) : [];
+      if (!targets.some(item => approvalKey(item) === key)) {
+        rememberApprovalTargets(expected.id, targets);
+        setActionError("这项待批准请求已结束或暂时不可读取。");
+        return;
+      }
+      setDetail(detail);
+      setLocalPins(undefined);
+      setDetailError("");
+      setApprovalVisit({ target, originId, focusPending: true });
+      setSelectedId(expected.id);
+    } catch (error) {
+      if (!controller.signal.aborted && selection.current === from) setActionError((error as Error).message);
+    } finally {
+      if (approvalCheck.current === controller) approvalCheck.current = undefined;
+    }
+  }
+
   async function createConversation() {
     setPending(true);
     setActionError("");
     try {
       const created = await chatRequest<Conversation>("/conversations", "暂时无法新建对话。", { body: {}, projectId });
       setConversations(list => [created, ...(list ?? [])]);
-      setSelectedId(created.id);
+      selectConversation(created.id);
       setDetailError("");
     } catch (error) {
       setActionError((error as Error).message);
@@ -599,7 +757,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
         await chatRequest(`/conversations/${current.id}/remove`, "未能移除本地入口。", { projectId, body: {} });
         if (!mounted.current) return;
         setConversations(list => list?.filter(row => row.id !== current.id));
-        setSelectedId(undefined);
+        selectConversation(undefined);
         setDetail(undefined);
       } else {
         const result = action === "open"
@@ -607,7 +765,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
           : await chatRequest<Conversation>(`/conversations/${current!.id}/assign`, "未能归入当前项目。", { projectId: targetProject!.id, body: {} });
         if (!mounted.current) return;
         setExternalPage(undefined);
-        setSelectedId(result.id);
+        selectConversation(result.id);
         showEntry(result);
       }
       setDetailError("");
@@ -654,7 +812,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
       if (!cards) return;
       const previous = drafts.get(id) ?? emptyDraft;
       writeDraft(id, insertDraft(previous, cards, true));
-      setSelectedId(id);
+      if (id !== initial) selectConversation(id);
       setInsertNotice({ id, count: cards.length, preserved: previous.selection.anchor !== previous.selection.focus });
     } catch (error) {
       if (mounted.current) setInsertError((error as Error).message);
@@ -675,7 +833,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
         id = list.conversations[0]?.id;
         if (!id) id = (await chatRequest<Conversation>("/conversations", "无法新建项目对话。", { projectId, body: {} })).id;
         if (!mounted.current) return;
-        setSelectedId(id);
+        selectConversation(id);
       }
       const context = await chatRequest<{ pendingCards: CardChip[]; pinnedCards: PinnedCard[]; pinnedPdfs:PinnedPdf[];pinnedObjects:ObjectChip[];pendingObjects:ObjectChip[] }>(`/conversations/${encodeURIComponent(id)}/context`,
         "无法调整对话上下文。", { projectId, body: change });
@@ -871,7 +1029,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
       }}>去输入区</button>
     </div>}
     {insertError && <p className="agent-chat-insert-notice" role="alert">{insertError}</p>}
-    <aside id="agent-chat" className="agent-chat" aria-labelledby="agent-chat-title" hidden={!open}
+    <aside id="agent-chat" className="agent-chat" aria-labelledby="agent-chat-title" hidden={!open} data-approval-visit={!!visitingApproval || undefined}
       onKeyDown={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
       <header className="agent-chat-header">
         <div>
@@ -882,6 +1040,10 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
         {layoutControl}
         <button type="button" disabled={pending} onClick={() => setRefresh(value => value + 1)}>刷新</button>
       </header>
+      <div className="agent-chat-approval-announcements" role="region" aria-label="待批准请求状态"
+        aria-live="polite" aria-atomic="false" aria-relevant="additions">
+        {approvalAnnouncements.map(target => <p key={approvalKey(target)}>{conversationName(target.conversationId)} · 待批准</p>)}
+      </div>
       {statusError && <p className="agent-chat-error" role="alert">{statusError}</p>}
       {listError && <p className="agent-chat-error" role="alert">{listError}</p>}
       {added?.conversationId && added.conversationId === selectedId && <p role="status">已将第 {added.paragraph} 段添加到画布，内容起点为 AI 候选。</p>}
@@ -891,15 +1053,26 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
           {loggedIn && !availableModels.length && <p className="agent-chat-error" role="alert">{chatStatus.message ?? "当前 Codex 账户无法使用 gpt-6-luna。"}</p>}
           <div className="agent-chat-conversations">
             {!!conversations?.length && <select aria-label="对话列表" value={selectedId ?? ""} disabled={pending} onChange={event => {
-              setSelectedId(event.target.value);
+              selectConversation(event.target.value);
               setActionError("");
               setDetailError("");
             }}>
               {conversations.map(conversation => <option key={conversation.id} value={conversation.id}>
-                {`对话 ${duplicateShortIds.has(conversation.id.slice(-8)) ? conversation.id : conversation.id.slice(-8)}${conversation.pendingApproval ? ' · 待批准' : ''}`}
+                {conversationName(conversation.id)}{activeApprovals.some(target => target.conversationId === conversation.id) ? ' · 待批准' : ''}
               </option>)}
             </select>}
             <button type="button" disabled={pending || (!!projectId && !workspaceDirectory)} onClick={() => void createConversation()}>新建对话</button>
+            {!!otherApprovals.length && <ul className="agent-chat-background-approvals" aria-label="后台待批准请求">
+              {otherApprovalGroups.flatMap(group => group.map((target, index) => {
+                const key = approvalKey(target);
+                const label = `agent-chat-background-approval-${target.conversationId}-${index}`;
+                return <li key={key}>
+                  <span id={label}>{conversationName(target.conversationId)} · 待批准{group.length > 1 && `（请求 ${index + 1}）`}</span>
+                  <button type="button" disabled={pending} aria-describedby={label}
+                    onClick={() => void viewApproval(target)}>查看待批准请求</button>
+                </li>;
+              }))}
+            </ul>}
           </div>
           <div className="agent-chat-conversations">
             {loggedIn && <button type="button" disabled={pending} onClick={() => void listExternal()}>打开外部会话</button>}
@@ -962,13 +1135,16 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
             const end = previous.parts.reduce((sum, part) => sum + (typeof part === "string" ? part.length : 1), text.length);
             writeDraft(current.id, editDraft(previous, { parts: [...previous.parts, text], selection: { anchor: end, focus: end } }));
           }} />}
-          <div className="agent-chat-transcript" role="log" aria-label="对话消息" ref={transcript}
+          <div className="agent-chat-transcript" role="log" aria-label="对话消息" aria-live="off" ref={transcript}
             onScroll={({ currentTarget }) => {
               transcriptScroll.current.following = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 24;
             }}>
             {!current && !detailError && <p className="agent-chat-muted">{selectedId ? "正在读取对话…" : conversations?.length === 0 ? "新建一段对话开始聊天。" : "正在读取对话列表…"}</p>}
             {current?.messages.map(message => <article key={message.id} tabIndex={-1} data-message-id={message.id} className="agent-chat-message" data-role={message.role}>
               {message.approval ? <ApprovalRequestCard card={message.approval}
+                headingRef={message.approval === visitedCard && message.approval.state === 'pending' &&
+                  visitingApproval?.focusPending && current.activeTurnId === visitedCard.turnId ? approvalHeading : undefined}
+                returnToDraft={message.approval === visitedCard ? returnToOriginalDraft : undefined}
                 disabled={pending || !!current.interrupting || current.threadId !== message.approval.threadId || current.activeTurnId !== message.approval.turnId}
                 submit={(token, decision) => void act(`requests/${encodeURIComponent(token)}`, { decision })} />
                 : message.turnStatus ? <p>{turnStatusLabels[message.turnStatus]}</p> : <>
@@ -1006,7 +1182,9 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
               </>}
             </article>)}
           </div>
-          {current?.busy && !approvalWaiting && <p className="agent-chat-muted" role="status">{current.receivedCharacters ? `正在生成 · 已收到 ${current.receivedCharacters} 个字符` : 'Codex 正在处理当前回合…'}</p>}
+          {current?.busy && !approvalWaiting && (current.receivedCharacters
+            ? <p className="agent-chat-muted" key="generation-progress">正在生成 · 已收到 {current.receivedCharacters} 个字符</p>
+            : <p className="agent-chat-muted" key="generation-start" role="status">Codex 正在处理当前回合…</p>)}
           {current?.request?.type === 'input' && <NativeRequestForm key={current.request.token} prompt={current.request} pending={pending}
             submit={body => void act(`requests/${encodeURIComponent(current.request!.token)}`, body)} />}
           {current?.qualifiedOpenAI && current.activeTurnId && <button type="button" disabled={pending || current.interrupting}
@@ -1061,7 +1239,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
                   (previewStatus.count === undefined ? '本轮材料将在发送时核验。' : `本轮选定 ${previewStatus.count} 份材料，发送时核验权限。`) :
                   '正在核验本轮材料权限…'}</p>}
             {!offer && <div className="agent-chat-compose-actions">
-              {approvalWaiting && <p id="agent-chat-send-constraint" role="status">先处理待批准请求</p>}
+              {approvalWaiting && <p id="agent-chat-send-constraint">先处理待批准请求</p>}
               {current.activeTurnId && !approvalWaiting && <button type="button" disabled={pending || current.interrupting}
                 onClick={() => void act("interrupt", { turnId: current.activeTurnId })}>{current.interrupting ? "正在中断…" : "中断本轮"}</button>}
               <button type="submit" className="agent-chat-primary" disabled={!canSend}

@@ -1,7 +1,86 @@
-import { expect, test } from './writing-board-fixture';
+import { expect, place, test } from './writing-board-fixture';
 
 const terra = 'gpt-6.1-terra';
 const luna = 'gpt-6-luna';
+
+for (const { width, height, split, reason } of [
+  { width: 390, height: 500, split: false, reason: '核对合成请求范围后再操作' },
+  { width: 700, height: 360, split: false },
+  { width: 799, height: 650, split: false, reason: '核对合成请求范围后再操作' },
+  { width: 800, height: 650, split: false, reason: '核对合成请求范围后再操作' },
+  { width: 959, height: 650, split: true, reason: '核对合成请求范围后再操作' },
+  { width: 960, height: 650, split: true, reason: '核对合成请求范围后再操作' },
+]) {
+  test(`审批直达与键盘阅读在 ${width}×${height}${split ? '并排写字板' : ''} 可用`, async ({ page, workspace }) => {
+    const projectId = (await workspace.state()).project.id;
+    const draft = { id: 'writing-conversation', projectId, threadId: null, model: luna };
+    const waiting = { id: 'approval-conversation', projectId, threadId: 'tool-thread', model: luna, pendingApproval: true };
+    const description = Array.from({ length: 28 }, (_, index) => `合成请求范围第 ${index + 1} 行`).join('\n');
+    const history = Array.from({ length: 12 }, (_, index) => ({ id: `old-${index}`, role: 'assistant', text: `较早的合成回答 ${index + 1}` }));
+    const approval = { id: 'current-approval', threadId: waiting.threadId, turnId: 'active-turn', itemId: 'tool-item', requestId: 0,
+      type: 'command', state: 'pending', token: 'approval-token', description, reason, approvalAvailable: true, decisions: ['accept', 'decline'] };
+    let streamed = '第一段合成正文';
+    await page.route('**/api/agent-chat/**', route => {
+      const path = new URL(route.request().url()).pathname.slice('/api/agent-chat'.length);
+      if (path === '/status') return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+      if (path === '/conversations') return route.fulfill({ json: { workspaceDirectory: '/synthetic', conversations: [draft, waiting] } });
+      if (path.endsWith('/' + draft.id)) return route.fulfill({ json: { ...draft, busy: false, messages: [] } });
+      if (path.endsWith('/' + waiting.id)) return route.fulfill({ json: { ...waiting, busy: true, activeTurnId: approval.turnId, request: approval, messages: [
+        ...history, { id: 'approval-' + approval.id, role: 'approval', text: '', approval },
+        { id: 'streaming', role: 'assistant', text: streamed, preview: true },
+      ] } });
+      throw new Error('意外的读取路径 ' + path);
+    });
+    if (split) {
+      await place(page, '并排写字板');
+      await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+      const board = page.getByRole('complementary', { name: '写字板' });
+      await board.getByRole('button', { name: '与画布并排', exact: true }).click();
+      await expect(board.getByRole('button', { name: '仅显示写字板', exact: true })).toBeVisible();
+    }
+    await page.setViewportSize({ width, height });
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+    if (width < (split ? 960 : 800)) {
+      await expect(chat).toHaveCSS('width', `${width}px`);
+      await expect(page.getByRole('button', { name: '切换到主工作区', exact: true })).toBeVisible();
+    } else {
+      await expect(page.getByRole('separator', { name: '调整聊天宽度' })).toBeVisible();
+      if (split) await expect(page.getByRole('complementary', { name: '写字板' })).toBeVisible();
+    }
+    const view = chat.getByRole('button', { name: '查看待批准请求', exact: true });
+    await expect(view).toBeVisible();
+    await view.press('Enter');
+    const card = chat.getByRole('region', { name: '原生工具审批' });
+    const heading = card.getByRole('heading', { name: '命令待批准' });
+    await expect(heading).toBeFocused();
+    await expect(heading).toBeInViewport({ ratio: 0.9 });
+    streamed = '追加合成正文'.repeat(20);
+    await expect(chat.getByRole('log')).toContainText(streamed);
+    await expect(heading).toBeInViewport({ ratio: 0.9 });
+    await expect(heading).toBeFocused();
+
+    await page.keyboard.press('Tab');
+    const range = card.getByLabel('请求范围');
+    await expect(range).toBeFocused();
+    await expect(range).toContainText('合成请求范围第 28 行');
+    await page.keyboard.press('End');
+    await expect.poll(() => range.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+    await page.keyboard.press('Tab');
+    if (reason) {
+      await expect(card.getByText(reason)).toBeFocused();
+      await expect(card.getByText(reason)).toBeInViewport({ ratio: 0.9 });
+      await page.keyboard.press('Tab');
+    }
+    const accept = card.getByRole('button', { name: '批准', exact: true });
+    await expect(accept).toBeFocused();
+    await expect(accept).toBeInViewport({ ratio: 0.9 });
+    await page.keyboard.press('Tab');
+    const decline = card.getByRole('button', { name: '拒绝', exact: true });
+    await expect(decline).toBeFocused();
+    await expect(decline).toBeInViewport({ ratio: 0.9 });
+  });
+}
 
 test('无法核验批准范围且原生只允许批准或取消时，仍可从审批卡取消本轮', async ({ page, workspace }) => {
   const id = 'feb52482-5b9b-4ce6-9866-aebbb7997043';
