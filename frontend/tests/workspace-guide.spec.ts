@@ -304,8 +304,16 @@ test('清空独立文字后查看引导，不提交删除或消耗研究撤销',
   await page.locator('.react-flow__pane').click({ position: { x: 640, y: 220 } });
   const editor = page.getByRole('textbox', { name: '独立文字', exact: true });
   await editor.fill('原有批注');
+  const textId = (await workspace.state()).texts![0]!.id;
+  const layoutSaved = page.waitForResponse(response => {
+    const request = response.request();
+    if (request.method() !== 'POST' || !request.url().endsWith('/api/mapping/execute')) return false;
+    const command = request.postDataJSON();
+    return command?.type === 'text.layout' && command.payload.id === textId;
+  });
   await editor.press('Escape');
   await expect(page.locator('.canvas-text-content')).toHaveText('原有批注');
+  expect((await layoutSaved).status()).toBe(200);
   const before = await workspace.state();
   const history = async () => (await page.request.get(`${workspace.origin}/api/mapping/projects/${before.project.id}/history`)).json();
   const beforeHistory = await history();
