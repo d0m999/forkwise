@@ -41,10 +41,19 @@ test('无法核验批准范围且原生只允许批准或取消时，仍可从�
 for (const scenario of [
   { name: '接单回合已完成但历史待核', id: 'accepted-turn', status: 'completed', restored: false,
     error: '此轮已完成。原生历史中有见岔无法核实来源的记录，暂无法续发。可在此查看结果。' },
-  { name: '接单回合实际失败', id: 'accepted-turn', status: 'failed', restored: true, error: '此回合未完成。' },
-  { name: '其他回合失败', id: 'different-turn', status: 'failed', restored: false, error: '其他回合未完成。' },
+  { name: '接单回合实际失败', id: 'accepted-turn', status: 'failed', draftFailureTurnId: 'accepted-turn', restored: true, error: '此回合未完成。' },
+  { name: '其他回合失败', id: 'different-turn', status: 'failed', draftFailureTurnId: 'different-turn', restored: false, error: '其他回合未完成。' },
+  { name: '接单回合的原生终态证据互相矛盾', id: 'accepted-turn', status: 'interrupted', restored: false,
+    error: '原生历史尚未确认本轮结果，请重新读取会话。' },
+  { name: '接单回合被异模拒绝且原生已完成', id: 'previous-turn', status: 'completed', rejectedTurnId: 'accepted-turn', restored: true,
+    error: '见岔只允许 gpt-6-luna，已隐藏本轮内容。Codex 已完成本轮。' },
+  { name: '接单回合被异模拒绝且原生记录缺失', rejectedTurnId: 'accepted-turn', restored: true,
+    error: '见岔只允许 gpt-6-luna，已隐藏本轮内容。原生回合结果未确认。' },
+  { name: '历史异模拒绝属于其他回合', rejectedTurnId: 'different-turn', restored: false,
+    error: '见岔只允许 gpt-6-luna，已隐藏本轮内容。原生回合结果未确认。' },
+  { name: '接单回合结果未知', restored: false, error: 'Codex 连接已结束。请读取原生会话确认回合结果。' },
 ]) {
-  test(`${scenario.name}时，只按本次已接单回合的实际终态恢复原题`, async ({ page, workspace }) => {
+  test(`${scenario.name}时，按本次已接单回合的终态或模型拒绝判断是否恢复原题`, async ({ page, workspace }) => {
     const id = '4a2b029d-80a8-4dcb-b7ea-7708affff9ab';
     const summary = { id, threadId: id, model: luna };
     const original = '实际已接单的原题';
@@ -60,7 +69,8 @@ for (const scenario of [
       return route.fulfill({ status: path.endsWith('/turns') ? 202 : 200,
         json: { ...summary, busy, messages: [],
           ...(busy ? { activeTurnId: 'accepted-turn', nativeTurn: { id: 'accepted-turn', status: 'inProgress' } } : {}),
-          ...(terminal ? { nativeTurn: { id: scenario.id, status: scenario.status }, error: scenario.error } : {}),
+          ...(terminal ? { ...(scenario.id && { nativeTurn: { id: scenario.id, status: scenario.status } }),
+            rejectedTurnId: scenario.rejectedTurnId, draftFailureTurnId: scenario.draftFailureTurnId, error: scenario.error } : {}),
         } });
     });
     await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();

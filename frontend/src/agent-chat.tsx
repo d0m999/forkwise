@@ -32,7 +32,7 @@ const turnStatusLabels = { completed: '本轮已完成', interrupted: '本轮已
 type PinnedCard = CardChip & { deleted?: boolean };
 type ObjectChip = CanvasChip & {deleted?:boolean};
 type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PinnedPdf[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
-  approvalWarning?: string; nativeTurn?: NativeTurnReceipt;
+  approvalWarning?: string; nativeTurn?: NativeTurnReceipt; draftFailureTurnId?: string; rejectedTurnId?: string;
   qualifiedReceipt?: { projectId: string; model: string; requestId: string; turnId: string; cited: boolean;
     usage?: { input_tokens?: number; output_tokens?: number } };
   qualifiedAttempt?: { projectId: string; requestId: string; httpStatus: number } };
@@ -507,8 +507,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
           const sent = acceptedDrafts.get(result.id);
           acceptedDrafts.delete(result.id);
           if (sent && drafts.get(result.id)?.parts === sent.parts) {
-            const turn = result.nativeTurn;
-            if (sent.restoreOnFailure && turn && turn.id === sent.turnId && (turn.status === 'failed' || turn.status === 'interrupted'))
+            if (sent.restoreOnFailure && sent.turnId && (result.draftFailureTurnId === sent.turnId || result.rejectedTurnId === sent.turnId))
               writeDraft(result.id, sent.restoreOnFailure);
             else if (!sent.restoreOnFailure && !result.error) writeDraft(result.id, emptyDraft);
           }

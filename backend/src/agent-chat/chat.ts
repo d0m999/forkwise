@@ -690,7 +690,7 @@ export class AgentChat {
   private readonly qualifiedOffers = new Map<string, { questionHash: string; expires: number;
     choices: Map<string, Pick<QualifiedParagraph, 'source' | 'sha256'>> }>();
   private readonly qualifiedRunning = new Map<string, { controller: AbortController; done: Promise<void>; turnId?: string }>();
-  private readonly errors = new Map<string, string>();
+  private readonly errors = new Map<string, { message: string; draftFailureTurnId?: string | undefined }>();
   private readonly unsavedRejectionWarnings = new Map<string, string>();
   private readonly approvalStorageWarnings = new Set<string>();
   private readonly unsavedApprovals = new Map<string, ApprovalReceipt[]>();
@@ -914,12 +914,13 @@ export class AgentChat {
       resumeCommand = [...environment, 'codex', '--no-daemon', ...codexModelArgs, 'resume', '--model', chatModelName.safeParse(chat.model).data ?? codexChatModel, '-C',
         terminalQuote(chat.nativeCwd ?? this.cwd), terminalQuote(chat.threadId)].join(' ');
     }
-    let error = rejection ?? this.errors.get(chat.id);
+    const failure = this.errors.get(chat.id);
+    let error = rejection ?? failure?.message;
     const warning = this.unsavedRejectionWarnings.get(chat.id);
     if (warning) error = (error ?? '') + warning;
     const approvalWarning = this.approvalStorageWarnings.has(chat.id) ? '部分审批回执未能保存或读取。' : undefined;
     return { ...this.summary(chat), ...(chat.handoff ? {handoff:{sourceProjectId:chat.handoff.sourceProjectId,text:chat.handoff.text,grants:chat.handoff.grants}} : {}), ...(chat.projectId ? { pendingCards: this.pendingCards.get(chat.id) ?? [], pendingObjects:this.pendingObjects.get(chat.id) ?? [] } : {}), model, messages, busy, resumeCommand, error, approvalWarning,
-      nativeTurn: nativeTurnReceipt.safeParse(turn).data };
+      nativeTurn: nativeTurnReceipt.safeParse(turn).data, draftFailureTurnId: failure?.draftFailureTurnId };
   }
 
   private runningDetail(chat: SavedChat, active: RunningChat) {
@@ -1544,7 +1545,7 @@ export class AgentChat {
   }
 
   async get(id: string, projectId?: string): Promise<ReturnType<AgentChat['runningDetail']> &
-    Pick<ReturnType<AgentChat['qualifiedDetail']>, 'qualifiedReceipt' | 'qualifiedAttempt'>> {
+    Pick<ReturnType<AgentChat['qualifiedDetail']>, 'qualifiedReceipt' | 'qualifiedAttempt'> & { rejectedTurnId?: string }> {
     const chat = this.find(id, projectId);
     if (chat.qualifiedOpenAI) return this.qualifiedDetail(chat);
     let active = this.running.get(id);
@@ -1602,10 +1603,13 @@ export class AgentChat {
       } catch {
         // Keep history readable. detail() reports any index change still pending.
       }
+      const rejectedTurnId = rejection ? chat.rejectedModelTurnId : undefined;
       if (!rejection && chat.unverifiedResult && thread.turns.some(turn => turn.id === chat.unverifiedResult?.turnId)) {
         rejection = unverifiedResultMessage(chat.unverifiedResult.status);
       }
-      return this.detail(chat, this.historyMessages(chat, thread), thread.status.type === 'active', thread.model ?? chat.model, rejection, thread.turns.at(-1));
+      const lastVisibleTurn = thread.turns.findLast(turn => turn.id !== chat.rejectedModelTurnId);
+      return { ...this.detail(chat, this.historyMessages(chat, thread), thread.status.type === 'active', thread.model ?? chat.model, rejection, lastVisibleTurn),
+        ...(rejectedTurnId ? { rejectedTurnId } : {}) };
     } finally { await connection.close(); }
   }
 
@@ -2137,7 +2141,7 @@ export class AgentChat {
         chat.cardDispatches = chat.cardDispatches?.filter(dispatch => dispatch.record !== record);
         if (!chat.cardDispatches?.length) delete chat.cardDispatches;
         // The pre-dispatch journal already binds the exact input. Finish still tracks this accepted native turn.
-        try { this.saveCardHistory(chat); this.save(); } catch { this.errors.set(id, pendingCardReceipt); }
+        try { this.saveCardHistory(chat); this.save(); } catch { this.errors.set(id, { message: pendingCardReceipt }); }
       }
       if (!terminal) {
         this.pendingCards.delete(id);
@@ -2189,6 +2193,7 @@ export class AgentChat {
     clientUserMessageId?: string) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pendingLocalSources = false;
+    let draftFailureTurnId: string | undefined;
     try {
       await Promise.race([readyToFinish, new Promise<void>(resolve => {
         const timeout = 10 * 60 * 1000;
@@ -2251,6 +2256,10 @@ export class AgentChat {
       if (chat.rejectedModelTurnId === started.id) return;
       requireThat(confirmed, 'CODEX_TURN_UNKNOWN', 'Codex 连接已结束。请读取原生会话确认回合结果。', 503);
       requireThat(thread, 'CODEX_TURN_UNKNOWN', '原生历史尚未确认本轮结果，请重新读取会话。', 503);
+      // Recovery needs matching terminal evidence, even when history can display
+      // a status that disagrees with the notification received by this connection.
+      if (active.streaming?.turnId === started.id && (confirmed.status === 'failed' || confirmed.status === 'interrupted'))
+        draftFailureTurnId = started.id;
       // Classify, verify and hash the same bytes, even if another native writer appends later.
       const bytes = recording(thread);
       const actual = thread.turns.find(turn => turn.id === started.id);
@@ -2306,9 +2315,12 @@ export class AgentChat {
         chat.verifiedContinuationTurnId = started.id;
       }
       this.save();
-      if (this.errors.get(chat.id) === pendingCardReceipt) this.errors.delete(chat.id);
+      if (this.errors.get(chat.id)?.message === pendingCardReceipt) this.errors.delete(chat.id);
       if (confirmed.status !== 'completed') {
-        this.errors.set(chat.id, confirmed.status === 'interrupted' ? '此回合已中断。' : '此回合未完成，请检查 Codex、模型和网络后再试。');
+        this.errors.set(chat.id, {
+          message: confirmed.status === 'interrupted' ? '此回合已中断。' : '此回合未完成，请检查 Codex、模型和网络后再试。',
+          draftFailureTurnId,
+        });
       }
       return true;
     } catch (error) {
@@ -2321,7 +2333,7 @@ export class AgentChat {
           try { this.saveCardHistory(chat); } catch { message += '本轮来源记录未能保存。'; }
         }
       }
-      this.errors.set(chat.id, message);
+      this.errors.set(chat.id, { message, draftFailureTurnId });
     } finally {
       clearTimeout(timer);
       await active.cardTools?.close();

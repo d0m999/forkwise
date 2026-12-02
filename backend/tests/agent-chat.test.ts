@@ -909,7 +909,10 @@ it.each([{ omitRecordedTurn: true }, { recordedTurnStatus: 'interrupted' }])(
     });
     expect(JSON.stringify(terminal.frames)).not.toContain(input[0]!.text);
     expect(JSON.parse(readFileSync(index, 'utf8'))[0].checkpoint).toBe(checkpoint);
-    expect(await chat.get(id)).toMatchObject({ busy: false, error: expect.stringContaining('未确认') });
+    const unknown = await chat.get(id);
+    expect(unknown).toMatchObject({ busy: false, error: expect.stringContaining('未确认') });
+    expect(unknown.draftFailureTurnId).toBeUndefined();
+    if ('recordedTurnStatus' in behavior) expect(unknown.nativeTurn).toEqual({ id: turnId, status: 'interrupted' });
     await terminal.disconnected;
     const path = join(directory, 'no-project', threadId + '.json');
     const history = JSON.parse(readFileSync(path, 'utf8'));
@@ -1546,7 +1549,8 @@ it.each([
   const chat = chats = new AgentChat(directory, 'test');
   setFixtureModels(availableModels, { reroutedModel: nativeDefaultModel, interruptOutcome });
   const { id } = chat.create();
-  await chat.send(id, '会被改派的合成问题');
+  const accepted = await chat.send(id, '会被改派的合成问题');
+  expect(accepted.nativeTurn?.id).toEqual(expect.any(String));
   writeFileSync(rerouteSignal, '', { mode: 0o600 });
   await expect.poll(() => readFileSync(nativeRequests, 'utf8')).toContain('turn/interrupt\n');
   const rejection = { messages: [], error: '见岔只允许 gpt-6-luna，已隐藏本轮内容。原生回合结果未确认。' };
@@ -1560,7 +1564,9 @@ it.each([
   }
   await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
   const result = await chat.get(id);
-  expect(result).toMatchObject({ messages: [], error: `见岔只允许 gpt-6-luna，已隐藏本轮内容。${expected}` });
+  expect(result).toMatchObject({ messages: [], rejectedTurnId: accepted.nativeTurn?.id,
+    error: `见岔只允许 gpt-6-luna，已隐藏本轮内容。${expected}` });
+  expect(result.nativeTurn).toBeUndefined();
   await chat.close();
   const reopened = chats = new AgentChat(directory, 'test');
   expect(await reopened.get(id)).toEqual(result);
@@ -1721,13 +1727,13 @@ it.each([
   setFixtureModels(availableModels, {
     reroutedModel: nativeDefaultModel, interruptOutcome: 'unconfirmed', omitRecordedTurn: true,
   });
-  const { threadId } = await chat.send(id, '改派后记录延迟的问题');
+  const { threadId, nativeTurn } = await chat.send(id, '改派后记录延迟的问题');
   writeFileSync(rerouteSignal, '');
   await expect.poll(() => readFileSync(nativeRequests, 'utf8')).toContain('turn/interrupt\n');
   writeFileSync(resultSignal, '');
   await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
   const result = await chat.get(id);
-  expect(result).toMatchObject({ messages: previous, error: expect.stringContaining('原生回合结果未确认') });
+  expect(result).toMatchObject({ messages: previous, rejectedTurnId: nativeTurn?.id, error: expect.stringContaining('原生回合结果未确认') });
   await chat.close();
   const reopened = chats = new AgentChat(directory, 'test');
   expect(await reopened.get(id)).toEqual(result);
@@ -1756,6 +1762,7 @@ it.each([
   const continued = await reopened.get(id);
   expect(continued.messages.map(message => message.text)).toEqual([...previous.map(message => message.text), nextQuestion, '合成回答']);
   expect(continued.error).toBeUndefined();
+  expect(continued.rejectedTurnId).toBeUndefined();
   if (source === 'terminal') {
     await expect(reopened.send(id, '终端续聊后重试')).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
   } else {
@@ -2295,7 +2302,7 @@ it('原生工具交互输入和独立生成中断继续使用相同回合控制�
   expect((await post(`/${id}/interrupt`, { turnId: 'other' })).status).toBe(409);
   expect((await post(`/${id}/interrupt`, { turnId: running.activeTurnId })).status).toBe(200);
   await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
-  expect((await chat.get(id)).error).toContain('已中断');
+  expect(await chat.get(id)).toMatchObject({ draftFailureTurnId: running.activeTurnId, error: expect.stringContaining('已中断') });
   setFixtureModels(models);
   expect(await (await post(`/${id}/turns`, { text: '继续合成输入', model })).json()).toMatchObject({ threadId: input.threadId, model });
   await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
