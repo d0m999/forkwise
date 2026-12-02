@@ -695,15 +695,23 @@ test("几何计算保留显示Pose依赖，预先外部移动后的键盘调宽�
   await page.locator(".react-flow__pane").click({ position: { x: 300, y: 300 } });
   const editor = page.getByRole("textbox", { name: "独立文字" });
   await editor.fill("几何依赖");
+  const created = (await workspace.state()).texts![0]!;
   await editor.press("Escape");
   await expect(editor).toHaveCount(0);
-  const id = ((await workspace.state()) as any).texts[0].id;
+  const { id } = created;
+  const node = page.locator(`.react-flow__node[data-id="${created.item.id}"]`);
+  const target = node.locator(".canvas-text-content");
+  // 结束编辑后，先等非空文字的自动布局落盘。
+  await expect.poll(async () => {
+    const poseVersion = (await workspace.state()).texts?.find(text => text.id === id)?.item.versionId;
+    return !!poseVersion && poseVersion !== created.item.versionId;
+  }).toBe(true);
   const panel = page.getByRole("region", { name: "独立文字保存冲突", exact: true });
   for (const method of ["keyboard", "pointer"]) {
+    await expect(node).toHaveClass(/\bdraggable\b/);
+    await target.click();
     const state = (await workspace.state()) as any;
     const initial = state.texts.find((t: any) => t.id === id);
-    const target = page.locator(`.react-flow__node[data-id="${initial.item.id}"] .canvas-text-content`);
-    await target.click();
     await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: state.project.id, type: "text.move", expected: initial.item.versionId, payload: { id, x: initial.item.pose.x + 130, y: initial.item.pose.y + 80 } });
     const remote = ((await workspace.state()) as any).texts.find((t: any) => t.id === id);
     if (method === "keyboard") {
