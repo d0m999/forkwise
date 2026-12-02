@@ -915,8 +915,16 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
           {detailError && <p className="agent-chat-error" role="alert">{detailError}</p>}
           {current?.error && <p className="agent-chat-error" role="alert">{current.error}</p>}
           {current?.handoff && projectId && <ReceivedHandoff key={current.id} handoff={current.handoff} change={async(item,allow)=>{
-            const handoff = await chatRequest<HandoffView>('/conversations/'+current.id+'/handoff/access','材料授权未保存。',{projectId,body:{...item,allow}});
-            setDetail(previous=>previous?.id === current.id ? {...previous,handoff} : previous);
+            if (pending) throw new Error('请等待当前对话操作完成，再调整材料授权。');
+            setPending(true);
+            try {
+              const handoff = await chatRequest<HandoffView>('/conversations/'+current.id+'/handoff/access','材料授权未保存。',{projectId,body:{...item,allow}});
+              if (!mounted.current) return;
+              setDetail(previous=>previous?.id === current.id ? {...previous,handoff} : previous);
+              setRefresh(value=>value+1);
+            } finally {
+              if (mounted.current) setPending(false);
+            }
           }} insert={value=>{
             const previous = drafts.get(current.id) ?? emptyDraft;
             const text = (previous.parts.length ? " " : "") + value;

@@ -16,6 +16,8 @@ test('项目间只交接选定的段落，接收对话能定位已授权的原�
   const reference = 'forkwise:card/'+a+'/'+cardId;
   const source = {cardId,reference,title,part:'body',version:card.body.versionId};
   let dest:typeof first|undefined, allowed=false, replied=false;
+  let holdNextDetail = false;
+  const oldDetail = Promise.withResolvers<void>(), releaseOldDetail = Promise.withResolvers<void>(), oldDetailSettled = Promise.withResolvers<void>();
   const handoff = ()=>({sourceProjectId:a,text:'要交接的第二段。',grants:allowed?[{kind:'card',id:cardId}]:[]});
   await page.route('**/api/agent-chat/**',async route=>{
     const request = route.request(), url = new URL(request.url()), path = url.pathname, project = url.searchParams.get('projectId');
@@ -41,8 +43,21 @@ test('项目间只交接选定的段落，接收对话能定位已授权的原�
       return route.fulfill({status:allowed?200:403,json:allowed?{title,text:'已授权的合成正文'}:{message:'原件未授权'}});
     }
     if (path.endsWith('/turns')) {expect(project).toBe(b);replied=true;}
-    return route.fulfill({json:project===a?{...first,busy:false,messages:[{id:'a1',role:'assistant',text,answerRef:ref}],pinnedCards:[source]}
-      :{...dest,busy:false,handoff:handoff(),messages:replied?[{id:'b1',role:'assistant',text:'B 的独立回答',sources:[source]}]:[]}});
+    const detail = project===a ? {...first,busy:false,messages:[{id:'a1',role:'assistant',text,answerRef:ref}],pinnedCards:[source]}
+      : {...dest,busy:false,handoff:handoff(),messages:replied ? [
+        {id:'b1',role:'assistant',text:'B 的独立回答',sources:[source]},
+        ...(!allowed ? [{id:'b-new',role:'assistant',text:'保存后读回的合成详情'}] : []),
+      ] : []};
+    if (holdNextDetail && project===b && path==='/api/agent-chat/conversations/'+dest?.id && request.method()==='GET') {
+      holdNextDetail=false;
+      oldDetail.resolve();
+      await releaseOldDetail.promise;
+      try { await route.fulfill({json:detail}); }
+      catch { /* A refresh begun before saving can be aborted. */ }
+      finally { oldDetailSettled.resolve(); }
+      return;
+    }
+    return route.fulfill({json:detail});
   });
   await page.getByRole('button',{name:'Codex 对话',exact:true}).click();
   const panel = page.getByRole('complementary',{name:'Codex 对话'}), draft=panel.getByRole('textbox',{name:'消息'});
@@ -71,9 +86,20 @@ test('项目间只交接选定的段落，接收对话能定位已授权的原�
   const preview = panel.getByText('本次发送将使用 0 份材料',{exact:true});
   await expect(preview).toBeVisible();
   await received.getByText('授权读取原项目材料').click();
-  await received.getByRole('button',{name:'撤销授权'}).click();
-  await expect(received.getByRole('button',{name:'撤销授权'})).toHaveCount(0);
-  await expect(panel.getByText('此对话尚未获准读取这项原项目材料。',{exact:true})).toBeVisible();
+  const revoke = received.getByRole('button',{name:'撤销授权'});
+  const refusal = panel.getByText('此对话尚未获准读取这项原项目材料。',{exact:true});
+  holdNextDetail=true;
+  try {
+    await panel.getByRole('button',{name:'刷新',exact:true}).click();
+    await oldDetail.promise;
+    await revoke.click();
+    await expect(revoke).toHaveCount(0);
+    await expect(refusal).toBeVisible();
+  } finally { releaseOldDetail.resolve(); }
+  await oldDetailSettled.promise;
+  await expect(panel.getByText('保存后读回的合成详情',{exact:true})).toBeVisible();
+  await expect(revoke).toHaveCount(0);
+  await expect(refusal).toBeVisible();
   await expect(preview).toHaveCount(0);
   await expect(draft).toHaveText('B 独立草稿');
 });
