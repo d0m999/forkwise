@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
@@ -273,6 +273,69 @@ it('材料状态区分默认目录拒绝、卡片许可缺失、当前标题获�
   expect(await state({...allowed,allowSyntheticSelection:()=>true},mixed)).toEqual({state:'pending',count:2});
   mapping.execute({type:'thought.title',projectId,commandId:randomUUID(),expected:title.version,payload:{id:'a1',title:'更新的合成标题'}},owner);
   expect(await state(allowed)).toMatchObject({state:'blocked',reason:expect.stringContaining('获准')});
+});
+
+it('会话列表的目录签名随缺失和同路径换绑变化，不对其他项目公开绑定身份', async () => {
+  const { dir,mapping,owner,token } = fixture(), projectId = 'a', origin = 'http://127.0.0.1:20180';
+  const chat = new AgentChat(openAgentChatDirectory(dir),'test',{projectDirectory:id=>mapping.projectDirectory(id)});
+  cleanup.push(()=>chat.close());
+  const app = createWorkspaceApp(mapping,origin,()=>new Response(),chat);
+  const list = (project:string,credential = token) => app.request(origin+'/api/agent-chat/conversations?projectId='+project,
+    {headers:{Origin:origin,Authorization:'Bearer '+credential}});
+  const data = async () => (await (await list(projectId)).json()) as {workspaceDirectory:string;workspaceDirectorySignature:string};
+  const binding = mapping.projectDirectory(projectId)!;
+  const revision = mapping.read({type:'project',projectId},owner).project.revision;
+  const first = await data();
+  expect(first.workspaceDirectory).toBe(binding.path);
+  expect(first.workspaceDirectorySignature).toMatch(/^[a-f0-9]{64}$/);
+  expect(first.workspaceDirectorySignature).not.toContain(binding.identity);
+  expect(await data()).toEqual(first);
+  expect((await list(projectId,mapping.access.issue('human',['b']))).status).toBe(403);
+  renameSync(binding.path,binding.path+'-moved');
+  const missing = await data();
+  expect(missing.workspaceDirectory).toBe(first.workspaceDirectory);
+  expect(missing.workspaceDirectorySignature).not.toBe(first.workspaceDirectorySignature);
+  mkdirSync(binding.path,{mode:0o700});
+  mapping.execute({type:'project.directory.bind',projectId,commandId:randomUUID(),expected:binding,payload:{path:binding.path}},owner);
+  const rebound = await data();
+  expect(rebound.workspaceDirectory).toBe(first.workspaceDirectory);
+  expect(rebound.workspaceDirectorySignature).not.toBe(first.workspaceDirectorySignature);
+  expect(rebound.workspaceDirectorySignature).not.toBe(missing.workspaceDirectorySignature);
+  expect(mapping.read({type:'project',projectId},owner).project.revision).toBe(revision);
+});
+
+it('交接撤权端点使既有原项目读取的材料预览拒绝', async () => {
+  const { dir,mapping,reader,token } = fixture();
+  const directory = openAgentChatDirectory(dir), origin = 'http://127.0.0.1:20181';
+  const host = {projectDirectory:(id:string)=>mapping.projectDirectory(id),allowSyntheticDirectory:()=>true,
+    allowSyntheticHandoff:()=>true,allowSyntheticCard:()=>true};
+  const original = new AgentChat(directory,'test',host), from = original.create('a');
+  cleanup.push(()=>original.close());
+  const text = '合成结论', answerRef = {messageId:'answer',turnId:'turn',answerHash:hashText(text)};
+  const pick = vi.spyOn(original,'candidate').mockResolvedValue({text,
+    origin:{...answerRef,conversationId:from.id,projectId:'a',threadId:randomUUID(),paragraph:1,sources:[]}});
+  const requestId = randomUUID();
+  try { await original.handoff(from.id,'a',{requestId,targetProjectId:'b',answerRef,paragraph:1},()=>{}); }
+  finally { pick.mockRestore(); }
+  const target = reader.forProject('b');
+  original.materialAccess(requestId,'b',{kind:'card',id:'a1',allow:true},target);
+  await original.close();
+  // Use the actual source reader to seed the release record that an earlier native turn would have saved.
+  const journal = join(directory,'card-context-'+requestId+'.json');
+  const saved = JSON.parse(readFileSync(journal,'utf8'));
+  const context = new CardTurnContext(target,model,()=>true,'合成问题',[],[],[],undefined,undefined,{reader,handoff:saved.handoff});
+  await context.call(readTool,{reference:reader.read('a1','title').reference,part:'body'});
+  writeFileSync(journal,JSON.stringify({...saved,cardTurns:{[answerRef.turnId]:context.record}}));
+  const chat = new AgentChat(directory,'test',host);
+  cleanup.push(()=>chat.close());
+  const app = createWorkspaceApp(mapping,origin,()=>new Response(),chat);
+  const post = (path:string,body:object) => app.request(origin+'/api/agent-chat/conversations/'+requestId+path+'?projectId=b',{
+    method:'POST',headers:{Origin:origin,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),
+  });
+  const status = () => post('/material-status',{model,cardIds:[]});
+  expect(await (await status()).json()).toEqual({state:'ready',count:0});
+  expect(await (await post('/handoff/access',{kind:'card',id:'a1',allow:false})).json()).toMatchObject({grants:[]});
+  expect(await (await status()).json()).toEqual({state:'blocked',reason:'此对话尚未获准读取这项原项目材料。'});
 });
 
 it('固定图片文字批注的版本随实际读取内容变化，附着关系版保持原样', async () => {

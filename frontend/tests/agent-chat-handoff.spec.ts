@@ -28,8 +28,13 @@ test('项目间只交接选定的段落，接收对话能定位已授权的原�
       return route.fulfill({status:201,json:dest});
     }
     if (path.endsWith('/handoff/access')) {
-      expect(request.postDataJSON()).toEqual({kind:'card',id:cardId,allow:true});
-      allowed=true; return route.fulfill({json:handoff()});
+      const allow = request.postDataJSON().allow as boolean;
+      expect(request.postDataJSON()).toEqual({kind:'card',id:cardId,allow:!allowed});
+      allowed=allow; return route.fulfill({json:handoff()});
+    }
+    if (path.endsWith('/material-status')) {
+      return route.fulfill({json:project===b && replied && !allowed
+        ? {state:'blocked',reason:'此对话尚未获准读取这项原项目材料。'} : {state:'ready',count:0}});
     }
     if (path.endsWith('/handoff/cards/'+cardId)) {
       expect(project).toBe(b);expect(url.searchParams.get('sourceProjectId')).toBe(a);
@@ -62,5 +67,13 @@ test('项目间只交接选定的段落，接收对话能定位已授权的原�
   await expect(page.locator('.react-flow__node[data-id="'+card.item.id+'"]')).toHaveClass(/selected/);
   await expect(draft).toHaveText('A 自己的草稿');
   await page.getByRole('tab').filter({hasText:'接收研究'}).first().click();
+  await expect(draft).toHaveText('B 独立草稿');
+  const preview = panel.getByText('本次发送将使用 0 份材料',{exact:true});
+  await expect(preview).toBeVisible();
+  await received.getByText('授权读取原项目材料').click();
+  await received.getByRole('button',{name:'撤销授权'}).click();
+  await expect(received.getByRole('button',{name:'撤销授权'})).toHaveCount(0);
+  await expect(panel.getByText('此对话尚未获准读取这项原项目材料。',{exact:true})).toBeVisible();
+  await expect(preview).toHaveCount(0);
   await expect(draft).toHaveText('B 独立草稿');
 });

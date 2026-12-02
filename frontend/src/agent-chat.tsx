@@ -292,7 +292,8 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   modelChoices: Record<string, string>; setModelChoices: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   planChoices: Record<string, boolean>; setPlanChoices: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
 }) {
-  const [workspaceDirectory, setWorkspaceDirectory] = useState<string | null>();
+  const [directory, setDirectory] = useState<{path:string | null | undefined; signature:string | undefined}>();
+  const workspaceDirectory = directory?.path;
   const [chatStatus, setChatStatus] = useState<ChatStatus>();
   const [conversations, setConversations] = useState<Conversation[]>();
   const [qualifiedOpenAIAvailable, setQualifiedOpenAIAvailable] = useState(false);
@@ -400,7 +401,9 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   const materialBody = JSON.stringify({model:selectedModel,cardIds:[...inlineIds].sort()});
   const materialKey = materialPath && JSON.stringify([materialPath,projectId,materialBody,canvasContext.revision,[...materials].sort(),
     pinnedCards?.map(card=>[card.cardId,card.deleted]),pinnedObjects?.map(object=>[object.kind,object.id,object.deleted]),
-    pinnedPdfs?.map(pdf=>[pdf.assetId,pdf.version,pdf.deleted]),workspaceDirectory,current?.threadId,lastMessage?.id,lastMessage?.answerRef?.turnId,refresh]);
+    pinnedPdfs?.map(pdf=>[pdf.assetId,pdf.version,pdf.deleted]),workspaceDirectory,directory?.signature,
+    current?.handoff && [current.handoff.sourceProjectId,current.handoff.grants.map(grant=>[grant.kind,grant.id])],
+    current?.threadId,lastMessage?.id,lastMessage?.answerRef?.turnId,refresh]);
   const [materialStatus,setMaterialStatus] = useState<{key:string;value:MaterialStatus} | undefined>();
   const previewStatus = materialStatus?.key === materialKey ? materialStatus?.value : undefined;
   useEffect(() => {
@@ -450,10 +453,10 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     let timeout: number | undefined;
     async function readList() {
       try {
-        const list = await chatRequest<{ conversations: Conversation[]; workspaceDirectory?: string | null; qualifiedOpenAIAvailable?: true }>(
+        const list = await chatRequest<{ conversations: Conversation[]; workspaceDirectory?: string | null; workspaceDirectorySignature?:string; qualifiedOpenAIAvailable?: true }>(
           "/conversations", "暂时无法读取对话列表。", { signal: controller.signal, projectId });
         if (controller.signal.aborted) return;
-        setWorkspaceDirectory(list.workspaceDirectory);
+        setDirectory({path:list.workspaceDirectory,signature:list.workspaceDirectorySignature});
         setQualifiedOpenAIAvailable(list.qualifiedOpenAIAvailable === true);
         setConversations(list.conversations);
         setSelectedId(id => list.conversations.some(conversation => conversation.id === id) ? id : list.conversations[0]?.id);

@@ -2,7 +2,7 @@ import { handoffRequest, handoffAccess } from '../agent-chat/handoff.js';
 import { candidateParagraph, candidateRequest } from './chat-candidate.js';
 import { imageLayout as imageLayoutSchema } from '../agent-chat/image-context.js';
 import { parseCardReference } from './card-reference.js';
-import { CardReader, changeContext, questionParts } from '../agent-chat/card-context.js';
+import { CardReader, changeContext, hashText, questionParts } from '../agent-chat/card-context.js';
 import { chatLayoutPatch } from './chat-layout.js';
 import { chooseProjectDirectory } from './project-directory.js';
 import { Hono } from 'hono';
@@ -165,9 +165,14 @@ export function createWorkspaceApp(
       await chat.remove(z.uuid().parse(c.req.param('id')), c.get('chatProject'));
       return c.json({ removed: true });
     });
-    app.get('/api/agent-chat/conversations', (c) => c.json({ conversations: chat.list(c.get('chatProject')),
-      ...(c.get('chatProject') && chat.qualifiedOpenAIAvailable ? { qualifiedOpenAIAvailable: true } : {}),
-      workspaceDirectory: c.get('chatProject') ? mapping.projectDirectory(c.get('chatProject')!)?.path ?? null : null }));
+    app.get('/api/agent-chat/conversations', c => {
+      const projectId = c.get('chatProject');
+      const directory = projectId ? mapping.projectDirectoryStatus(c.get('principal'),projectId) : undefined;
+      return c.json({ conversations: chat.list(projectId),
+        ...(projectId && chat.qualifiedOpenAIAvailable ? { qualifiedOpenAIAvailable: true } : {}),
+        workspaceDirectory: directory?.binding?.path ?? null,
+        ...(directory ? { workspaceDirectorySignature: hashText(JSON.stringify([projectId,directory])) } : {}) });
+    });
     app.post('/api/agent-chat/conversations', async (c) => {
       z.object({}).strict().parse(await c.req.json());
       return c.json(chat.create(c.get('chatProject')), 201);
