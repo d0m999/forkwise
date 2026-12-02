@@ -76,6 +76,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   expectedModel?: string;
   plan?: boolean;
   interactive?: 'command' | 'file' | 'input';
+  omitApprovalNotice?: boolean;
 } = {}) {
   writeFileSync(modelSettings, JSON.stringify({ models, ...behavior }), { mode: 0o600 });
 }
@@ -400,7 +401,7 @@ for await (const line of createInterface({input: process.stdin})) {
       continue;
     }
     if (interactive) {
-      const toolId = randomUUID();
+      const toolId = 'interactive-tool';
       const command = 'create synthetic marker';
       const scope = { threadId, turnId, itemId: toolId };
       if (interactive === 'file') print({ method: 'item/started', params: { threadId, turnId, item:
@@ -416,9 +417,12 @@ for await (const line of createInterface({input: process.stdin})) {
         else {
           assert.ok(['accept', 'decline'].includes(result.decision));
           if (result.decision === 'accept') writeFileSync(join(cwd, 'synthetic-marker'), '');
-          turn.items.push({ id: toolId, type: 'commandExecution', command, status: result.decision === 'accept' ? 'completed' : 'declined' });
+          const status = result.decision === 'accept' ? 'completed' : 'declined';
+          turn.items.push(interactive === 'command' ? { id: toolId, type: 'commandExecution', command, status }
+            : { id: toolId, type: 'fileChange', changes: [{ path: 'synthetic-marker', diff: '+synthetic' }], status });
         }
-        print({ method: 'serverRequest/resolved', params: { threadId, requestId: 0 } });
+        if (!JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8')).omitApprovalNotice)
+          print({ method: 'serverRequest/resolved', params: { threadId, requestId: 0 } });
         complete();
       };
       continue;
@@ -808,7 +812,9 @@ it.each([
   const reopened = chats = new AgentChat(directory, 'test');
   await expect(reopened.send(id, '重开工作台后的问题')).resolves.toMatchObject({ threadId });
   await expect.poll(async () => (await reopened.get(id)).busy, { timeout: 10_000 }).toBe(false);
-  expect((await reopened.get(id)).messages.map(message => message.text)).toEqual([
+  const history = (await reopened.get(id)).messages;
+  expect(history.find(message => message.role === 'turn-status')).toMatchObject({ turnStatus: 'interrupted' });
+  expect(history.filter(message => message.role !== 'turn-status').map(message => message.text)).toEqual([
     '见岔首轮合成问题', '合成回答', '重开工作台后的问题', '合成回答',
   ]);
 }, 15_000);
@@ -2146,7 +2152,7 @@ it('隔离宿主的项目双会话分别在绑定 cwd 启动和恢复，核验�
   await expect(reopened.send(saved.id, '目录被替换', projectId)).rejects.toMatchObject({ code: 'PROJECT_DIRECTORY_UNAVAILABLE' });
 });
 
-it('在当前连接处理 ID 为零的原生请求，按本轮模型继续同一线程', async () => {
+it('在当前连接批准、拒绝 ID 为零的原生请求，重开同一对话仍能核对回执', async () => {
   const terra = 'gpt-6.1-terra';
   const models = [...availableModels, { model: terra, hidden: false }];
   const cwd = join(directory, 'no-project');
@@ -2159,12 +2165,20 @@ it('在当前连接处理 ID 为零的原生请求，按本轮模型继续同一
   expect(sent.status).toBe(202);
   const first = await sent.json() as { threadId: string; request: { type: string; token: string; approvalAvailable: boolean } };
   expect(first.request).toMatchObject({ type: 'command', approvalAvailable: true });
+  expect((await post(`/${id}/turns`, { text: '仍在等待时尝试发送' })).status).toBe(409);
+  expect((await chat.get(id)).messages.find(message => message.role === 'approval')).toMatchObject({
+    approval: { threadId: first.threadId, requestId: 0, state: 'pending', reason: '合成工具操作' },
+  });
   const answer = (token: string, body: object) => post(`/${id}/requests/${token}`, body);
   expect((await answer(first.request.token, { decision: 'accept', command: '来自浏览器的命令' })).status).toBe(400);
   expect((await answer(first.request.token, { decision: 'decline' })).status).toBe(200);
   await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
   expect(existsSync(join(cwd, 'synthetic-marker'))).toBe(false);
-  expect((await chat.get(id)).messages.at(-1)?.text).toContain('已拒绝');
+  const declined = (await chat.get(id)).messages;
+  expect(declined.map(message => message.role)).toEqual(['user', 'assistant', 'approval', 'tool', 'turn-status']);
+  expect(declined[2]).toMatchObject({ approval: { requestId: 0, state: 'confirmed', decision: 'decline' } });
+  expect(declined[3]?.text).toContain('已拒绝');
+  expect(declined[4]).toMatchObject({ turnStatus: 'completed' });
   setFixtureModels(models, { interactive: 'file' });
   const file = await (await post(`/${id}/turns`, { text: '合成文件' })).json() as typeof first;
   expect(file.request).toMatchObject({ type: 'file', approvalAvailable: true, description: expect.stringContaining('synthetic-marker') });
@@ -2172,9 +2186,53 @@ it('在当前连接处理 ID 为零的原生请求，按本轮模型继续同一
   expect((await answer(file.request.token, { decision: 'accept' })).status).toBe(200);
   await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
   expect(existsSync(join(cwd, 'synthetic-marker'))).toBe(true);
+  const receiptsPath = join(directory, `tool-approvals-${id}.json`);
+  expect(lstatSync(receiptsPath).mode & 0o777).toBe(0o600);
+  expect(readFileSync(receiptsPath, 'utf8')).not.toContain(file.request.token);
+  expect(readFileSync(join(directory, 'conversations.json'), 'utf8')).not.toContain('+synthetic');
+  await chat.close();
+  const reopened = chats = new AgentChat(directory, 'test', { projectDirectory: () => null, allowSyntheticTools: path => path === cwd });
+  const approvals = (await reopened.get(id)).messages.filter(message => message.role === 'approval').map(message => message.approval);
+  expect(approvals).toMatchObject([
+    { itemId: 'interactive-tool', requestId: 0, type: 'command', state: 'confirmed', decision: 'decline' },
+    { itemId: 'interactive-tool', requestId: 0, type: 'file', state: 'confirmed', decision: 'accept' },
+  ]);
+  expect(approvals[0]?.turnId).not.toBe(approvals[1]?.turnId);
+  expect((await terminalWorkspacePost(reopened)(`/${id}/requests/${file.request.token}`, { decision: 'accept' })).status).toBe(409);
+});
+
+it('工具效果和终态存在但缺少对应原生确认时，回合仅记录未核实的审批决定', async () => {
+  const cwd = join(directory, 'no-project');
+  const chat = chats = new AgentChat(directory, 'test', { projectDirectory: () => null, allowSyntheticTools: path => path === cwd });
+  const post = terminalWorkspacePost(chat);
+  const { id } = chat.create();
+  setFixtureModels(availableModels, { interactive: 'file', omitApprovalNotice: true });
+  const { request } = await (await post(`/${id}/turns`, { text: '只核对审批确认' })).json() as { request: { token: string } };
+  const response = await post(`/${id}/requests/${request.token}`, { decision: 'accept' });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ messages: expect.arrayContaining([
+    expect.objectContaining({ approval: expect.objectContaining({ state: 'submitting' }) }),
+  ]) });
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  expect(existsSync(join(cwd, 'synthetic-marker'))).toBe(true);
+  const final = (await chat.get(id)).messages;
+  const receipt = final.find(message => message.role === 'approval')?.approval;
+  expect(receipt).toMatchObject({ state: 'unconfirmed' });
+  expect(receipt).not.toHaveProperty('decision');
+  expect(final.find(message => message.role === 'tool')?.text).toContain('已完成');
+  expect(final.at(-1)).toMatchObject({ turnStatus: 'completed' });
+});
+
+it('原生工具交互输入和独立生成中断继续使用相同回合控制入口', async () => {
+  const terra = 'gpt-6.1-terra';
+  const models = [...availableModels, { model: terra, hidden: false }];
+  const chat = chats = new AgentChat(directory, 'test');
+  const { id } = chat.create();
+  const post = terminalWorkspacePost(chat);
+  const answer = (token: string, body: object) => post(`/${id}/requests/${token}`, body);
   setFixtureModels(models, { interactive: 'input', expectedModel: terra, plan: true });
-  const input = await (await post(`/${id}/turns`, { text: '合成选择', model: terra, plan: true })).json() as typeof first;
-  expect(input).toMatchObject({ threadId: first.threadId, model: terra, request: { type: 'input' } });
+  const input = await (await post(`/${id}/turns`, { text: '合成选择', model: terra, plan: true })).json() as { threadId: string; request: { token: string } };
+  expect(input).toMatchObject({ threadId: expect.any(String), model: terra, request: { type: 'input' } });
   expect((await answer(input.request.token, { answers: { wrong: 'A' } })).status).toBe(400);
   expect((await answer(input.request.token, { answers: { which: 'A' } })).status).toBe(200);
   await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
@@ -2185,7 +2243,7 @@ it('在当前连接处理 ID 为零的原生请求，按本轮模型继续同一
   await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
   expect((await chat.get(id)).error).toContain('已中断');
   setFixtureModels(models);
-  expect(await (await post(`/${id}/turns`, { text: '继续合成输入', model })).json()).toMatchObject({ threadId: first.threadId, model });
+  expect(await (await post(`/${id}/turns`, { text: '继续合成输入', model })).json()).toMatchObject({ threadId: input.threadId, model });
   await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
   expect((await post(`/${id}/turns`, { text: '错误模型', model: 'unknown' })).status).toBe(400);
 });
@@ -2230,7 +2288,7 @@ it('项目内列表只标记原会话的未决审批，轮询不启动原生进�
   expect(() => chat.answer(a.id, financials.token, { decision: 'decline' }, 'other-project')).toThrow();
   expect((await chat.get(a.id, projectId)).request?.token).toBe(financials.token);
   chat.answer(a.id, financials.token, { decision: 'decline' }, projectId);
-  expect((await list()).some(row => row.pendingApproval)).toBe(false);
+  await expect.poll(async () => (await list()).some(row => row.pendingApproval)).toBe(false);
   expect((await chat.get(b.id, projectId)).request?.token).toBe(valuation.token);
   chat.answer(b.id, valuation.token, { answers: { which: 'A' } }, projectId);
   for (const id of [a.id, b.id]) await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);

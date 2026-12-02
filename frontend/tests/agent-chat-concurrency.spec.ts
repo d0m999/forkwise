@@ -1,14 +1,17 @@
 import { expect, test } from './writing-board-fixture';
+import type { ApprovalCard } from '../../backend/src/agent-chat/turn-controls';
 
 test('并发回答、待批准标记和未发草稿始终属于各自的对话', async ({ page, workspace }) => {
   const financials = 'b1b962ed-eb44-4135-bc28-575818c72bd8';
   const valuation = '2bfc1d58-a8c5-4d79-93b2-18dd07279de3';
   const token = '0754495c-447a-445f-9eca-911377ee5ca4';
   const model = 'gpt-6-luna';
+  const request: Extract<ApprovalCard, { state: 'pending' }> = { type: 'command', token, id: 'finance-approval', threadId: financials, turnId: 'finance-turn',
+    itemId: 'finance-tool', requestId: 0, state: 'pending', description: '合成测试请求', decisions: ['decline'], approvalAvailable: false };
   type Detail = {
     id: string; threadId: string; model: string; busy: boolean;
-    messages: { id: string; role: 'assistant'; text: string }[];
-    request?: { type: 'command'; token: string; description: string; decisions: string[]; approvalAvailable: boolean };
+    messages: { id: string; role: 'assistant' | 'approval'; text: string; approval?: ApprovalCard }[];
+    request?: typeof request; activeTurnId?: string;
   };
   const details = new Map<string, Detail>([financials, valuation].map(id =>
     [id, { id, threadId: id, model, busy: false, messages: [] }]));
@@ -35,8 +38,11 @@ test('并发回答、待批准标记和未发草稿始终属于各自的对话',
       expect(requestToken).toBe(token);
       decisions.push(route.request().postDataJSON().decision);
       delete detail.request;
+      delete detail.activeTurnId;
       detail.busy = false;
       detail.messages[0]!.text = '财报最终全文';
+      const { token: _used, decisions: _decisions, approvalAvailable: _available, ...identity } = request;
+      detail.messages[1]!.approval = { ...identity, state: 'confirmed', decision: 'decline' };
     }
     return route.fulfill({ json: detail });
   });
@@ -68,7 +74,9 @@ test('并发回答、待批准标记和未发草稿始终属于各自的对话',
   await list.selectOption(valuation);
   await expect(transcript).toContainText('估值最终全文');
   await editor.fill('估值草稿');
-  a.request = { type: 'command', token, description: '合成测试请求', decisions: ['decline'], approvalAvailable: false };
+  a.request = request;
+  a.activeTurnId = request.turnId;
+  a.messages.push({ id: 'approval-' + request.id, role: 'approval', text: '', approval: request });
   await expect(list.locator('option', { hasText: '待批准' })).toHaveCount(1);
   await expect(list.locator('option', { hasText: '待批准' })).toHaveAttribute('value', financials);
   await expect(editor).toBeFocused();

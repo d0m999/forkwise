@@ -90,6 +90,8 @@
   border-radius: 6px;
 }
 .agent-chat-compose button { justify-self: end; }
+.agent-chat-compose-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.agent-chat-compose-actions p { margin: 0 auto 0 0; color: #46556b; font-size: 12px; }
 .agent-chat-draft-composer {
   display: grid;
   gap: 4px;
@@ -222,6 +224,10 @@
 
 .agent-chat-request { min-width: 0; overflow-wrap: anywhere; }
 .agent-chat-request pre { white-space: pre-wrap; max-height: 12rem; overflow: auto; }
+.agent-chat-approval { padding: 10px 12px; border: 1px solid #ccd5e4; border-radius: 8px; }
+.agent-chat-approval pre { margin: 0 0 8px; }
+.agent-chat-approval button { margin: 8px 8px 0 0; }
+.agent-chat-message[data-role="turn-status"] { color: #46556b; font-size: 12px; }
 .agent-chat-request fieldset { min-width: 0; margin: 0 0 .5rem; }
 .agent-chat-request input, .agent-chat-request select { max-width: 100%; }
 .agent-chat-authorized-paragraph { display: flex; gap: .5rem; align-items: baseline; }

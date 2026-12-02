@@ -624,6 +624,7 @@ enabled = false
   const messages = [{ role: 'user', text: '合成问题 1' }, { role: 'assistant', text: scenario.interactive ? '合成回答 2' : '合成回答 1' }];
   if (scenario.terminal) messages.push({ role: 'user', text: '终端合成问题' });
   if (scenario.terminal === 'high') messages.push({ role: 'assistant', text: '合成回答 2' });
+  if (interrupted) messages.push({ role: 'turn-status', text: '' });
   if (scenario.alterRecording) {
     expect(await chat.get(id)).toMatchObject({ error: expect.stringContaining('无法核实来源'), messages });
     await expect(chat.send(id, '来源未知后的合成问题')).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });

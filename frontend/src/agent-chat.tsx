@@ -22,12 +22,13 @@ type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?
 type Conversation = { projectId?: string; external?: boolean; pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null; qualifiedOpenAI?: true };
 type ExternalPage = { sessions: { threadId: string; cwd: string }[]; nextCursor: string | null };
 type ImageSource = import("../../backend/src/agent-chat/card-context").ImageSource;
-type Message = { questionParts?: RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; imageSources?:ImageSource[]; attachedObjects?:CanvasChip[]; selectionSources?:(CanvasTarget & {version:string})[]; attached?: CardChip[]; sources?: CardSource[]; pdfSources?: PdfSource[]; preview?: boolean; id: string; role: "user" | "assistant" | "tool"; text: string };
-type NativePrompt = { token: string } & (
-  | { type: "command" | "file"; description: string; reason?: string; approvalAvailable: boolean; decisions?: string[] }
-  | { type: "input"; questions: { id: string; header: string; question: string; isSecret?: boolean; isOther?: boolean;
-      options?: { label: string; description: string }[] | null }[] }
-);
+type ApprovalCard = import("../../backend/src/agent-chat/turn-controls").ApprovalCard;
+type Message = { questionParts?: RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; imageSources?:ImageSource[]; attachedObjects?:CanvasChip[]; selectionSources?:(CanvasTarget & {version:string})[]; attached?: CardChip[]; sources?: CardSource[]; pdfSources?: PdfSource[]; preview?: boolean; id: string; role: "user" | "assistant" | "tool" | "approval" | "turn-status"; text: string; approval?: ApprovalCard; turnStatus?: 'completed' | 'interrupted' | 'failed' };
+type InputPrompt = { token: string; type: "input"; questions: { id: string; header: string; question: string; isSecret?: boolean; isOther?: boolean;
+  options?: { label: string; description: string }[] | null }[] };
+type NativePrompt = InputPrompt | Extract<ApprovalCard, {state:'pending'}>;
+const decisionLabels = { accept: '已批准', decline: '已拒绝', cancel: '已取消' };
+const turnStatusLabels = { completed: '本轮已完成', interrupted: '本轮已中断', failed: '本轮失败' };
 type PinnedCard = CardChip & { deleted?: boolean };
 type ObjectChip = CanvasChip & {deleted?:boolean};
 type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PinnedPdf[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
@@ -129,24 +130,32 @@ function TerminalResume({ conversationId, resumeCommand, disabled, projectId }: 
   </details>;
 }
 
+function ApprovalRequestCard({ card, disabled, submit }: {
+  card: ApprovalCard; disabled: boolean; submit: (token: string, decision: keyof typeof decisionLabels) => void;
+}) {
+  const pending = card.state === 'pending';
+  return <section className="agent-chat-request agent-chat-approval" aria-label="原生工具审批">
+    <strong>{card.type === "file" ? "文件更改" : "命令"}{pending ? "待批准" : "审批"}</strong>
+    {card.description && <pre aria-label="请求范围" tabIndex={0}>{card.description}</pre>}
+    {card.reason && <p>{card.reason}</p>}
+    {card.scopeTruncated && <p>此历史回执只保留部分范围和理由。</p>}
+    {pending ? <>
+      {!card.approvalAvailable && <p>当前操作或工具可访问的材料范围尚未核验。</p>}
+      {card.decisions.includes("accept") && <button type="button" disabled={disabled || !card.approvalAvailable}
+        onClick={() => submit(card.token, "accept")}>批准</button>}
+      {card.decisions.includes("decline") && <button type="button" disabled={disabled}
+        onClick={() => submit(card.token, "decline")}>拒绝</button>}
+      {!card.decisions.includes("accept") && !card.decisions.includes("decline") && card.decisions.includes("cancel") &&
+        <button type="button" disabled={disabled} onClick={() => submit(card.token, "cancel")}>取消本轮</button>}
+    </> : <p>{card.state === 'confirmed' ? decisionLabels[card.decision] : card.state === 'submitting' ? '正在等待原生确认…' :
+      card.state === 'resolved' ? '请求已结束，见岔未提交决定。' : '请求已结束，未能确认决定。'}</p>}
+  </section>;
+}
+
 function NativeRequestForm({ prompt, pending, submit }: {
-  prompt: NativePrompt; pending: boolean; submit: (body: unknown) => void;
+  prompt: InputPrompt; pending: boolean; submit: (body: unknown) => void;
 }) {
   const [answers, setAnswers] = useState<Record<string, string>>({});
-  if (prompt.type !== "input") {
-    return <section className="agent-chat-request" aria-label="原生工具审批">
-      <strong>{prompt.type === "file" ? "文件更改待批准" : "命令待批准"}</strong>
-      {prompt.description && <pre>{prompt.description}</pre>}
-      {prompt.reason && <p>{prompt.reason}</p>}
-      {!prompt.approvalAvailable && <p>当前操作或工具可访问的材料范围尚未核验。</p>}
-      {(!prompt.decisions || prompt.decisions.includes("accept")) && <button type="button" disabled={pending || !prompt.approvalAvailable}
-        onClick={() => submit({ decision: "accept" })}>批准</button>}
-      {prompt.decisions?.includes("cancel") && <button type="button" disabled={pending}
-        onClick={() => submit({ decision: "cancel" })}>拒绝并中断本轮</button>}
-      {(!prompt.decisions || prompt.decisions.includes("decline")) && <button type="button" disabled={pending}
-        onClick={() => submit({ decision: "decline" })}>拒绝</button>}
-    </section>;
-  }
   return <form className="agent-chat-request" aria-label="Codex 提问" onSubmit={event => {
     event.preventDefault();
     submit({ answers });
@@ -263,7 +272,7 @@ export function AgentChat({ open, project, layoutControl, canvasContext }: { can
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
   const [planChoices, setPlanChoices] = useState<Record<string, boolean>>({});
   const candidateAttempts = useRef(new Map<string,CandidateAttempt>());
-  const acceptedDrafts = useRef(new Map<string, DraftPart[]>());
+  const acceptedDrafts = useRef(new Map<string, { parts: DraftPart[]; restoreOnFailure?: ChatDraft }>());
   useEffect(()=>{
     if (canvasContext.sourceJump?.origin.projectId === project?.id && canvasContext.sourceJump) setNoProjectFor(undefined);
     if (canvasContext.returningAnswer?.projectId === project?.id && canvasContext.returningAnswer) setNoProjectFor(undefined);
@@ -288,7 +297,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   canvasContext: CanvasContext; targetProject: ChatProject | undefined; initialSelection: string | undefined; rememberSelection:(id:string)=>void; showEntry: (entry: Conversation) => void;
   open: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: React.ReactNode;
   drafts: Map<string, ChatDraft>; writeDraft(id: string, draft: ChatDraft): void;
-  acceptedDrafts: Map<string, DraftPart[]>; candidateAttempts:Map<string,CandidateAttempt>;
+  acceptedDrafts: Map<string, { parts: DraftPart[]; restoreOnFailure?: ChatDraft }>; candidateAttempts:Map<string,CandidateAttempt>;
   modelChoices: Record<string, string>; setModelChoices: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   planChoices: Record<string, boolean>; setPlanChoices: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
 }) {
@@ -316,7 +325,9 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   useEffect(() => setOpenPins(false), [selectedId]);
   const [added,setAdded] = useState<{conversationId:string;paragraph:number}>();
   const transcript = useRef<HTMLDivElement>(null);
+  const transcriptScroll = useRef({ id: selectedId, following: true });
   const current = detail?.id === selectedId ? detail : undefined;
+  const approvalWaiting = current?.pendingApproval || (current?.request && current.request.type !== 'input');
   const pinnedCards = localPins && localPins.id === selectedId && detailError ? localPins.cards : current?.pinnedCards;
   const pinnedPdfs = localPins && localPins.id === selectedId && detailError ? localPins.pdfs : current?.pinnedPdfs;
   const pinnedObjects = localPins && localPins.id === selectedId && detailError ? localPins.objects : current?.pinnedObjects;
@@ -395,6 +406,8 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     selectedModel === luna && !plan && !hasInlineCards;
   const offer = canChooseParagraph && openAIOffer?.id === current?.id && openAIOffer?.preview.card.cardId === selectedCard && openAIOffer?.draft === question
     ? openAIOffer : undefined;
+  const canSend = !!current && (modelAvailable || !!paragraph) && (hasInlineCards || !!question.trim()) &&
+    !pending && !current.busy && !current.request && !approvalWaiting && !current.qualifiedOpenAI && !offer;
   const showMaterialPreview = Boolean(!offer && !paragraph && (question.trim() || hasInlineCards || fixedCount || materials.size));
   const materialPath = open && projectId && current?.projectId === projectId && !current.busy && !current.qualifiedOpenAI && showMaterialPreview &&
     (hasInlineCards || fixedCount > 0 || materials.size > 0 || current.threadId || current.handoff) ? `/conversations/${encodeURIComponent(current.id)}/material-status` : undefined;
@@ -492,15 +505,18 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
         } else {
           const sent = acceptedDrafts.get(result.id);
           acceptedDrafts.delete(result.id);
-          if (sent && !result.error && drafts.get(result.id)?.parts === sent) writeDraft(result.id, emptyDraft);
+          if (sent && drafts.get(result.id)?.parts === sent.parts) {
+            if (sent.restoreOnFailure && result.error) writeDraft(result.id, sent.restoreOnFailure);
+            else if (!sent.restoreOnFailure && !result.error) writeDraft(result.id, emptyDraft);
+          }
         }
       } catch (error) {
         if (controller.signal.aborted) return;
         setDetailError((error as Error).message);
         setDetail(previous => {
           if (!previous || previous.id !== selectedId) return previous;
-          const { request, activeTurnId, interrupting, receivedCharacters, ...confirmed } = previous;
-          return { ...confirmed, messages: confirmed.messages.filter(message => !message.preview) };
+          const { request, pendingApproval, activeTurnId, interrupting, receivedCharacters, ...confirmed } = previous;
+          return { ...confirmed, messages: confirmed.messages.filter(message => !message.preview && message.approval?.state !== 'pending') };
         });
         if (projectId && selectedId && error instanceof ChatRequestError && error.status >= 500) {
           // The native thread can be unavailable while its project and saved pins are still readable.
@@ -525,8 +541,10 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
   }, [open, conversationVisible, selectedId, pending, refresh, projectId, pinRevision]);
 
   useEffect(() => {
-    if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [open, selectedId, lastMessage?.id, lastMessage?.text]);
+    if (!open || !transcript.current) return;
+    if (transcriptScroll.current.id !== selectedId) transcriptScroll.current = { id: selectedId, following: true };
+    if (transcriptScroll.current.following) transcript.current.scrollTop = transcript.current.scrollHeight;
+  }, [open, selectedId, lastMessage?.id, lastMessage?.text, lastMessage?.approval?.state]);
 
   useEffect(() => {
     if (!open || !returning || returning.projectId !== projectId || !conversations) return;
@@ -689,7 +707,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
 
   async function send(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
-    if ((!modelAvailable && !paragraph) || !current || (!hasInlineCards && !question.trim()) || pending || current.busy || current.qualifiedOpenAI || offer) return;
+    if (!canSend || !current) return;
     setPending(true);
     setActionError("");
     try {
@@ -724,10 +742,15 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
         : { text: question };
       const imageLayout = projectId ? canvasContext.captureImages([...(current.pendingObjects ?? []),...(pinnedObjects ?? [])]) : undefined;
       const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { ...body, ...(imageLayout ? {imageLayout} : {}), ...(projectId && canvasContext.raisedCards.length ? {raisedCards:canvasContext.raisedCards} : {}), ...(choice || selectedModel === terra ? { model: selectedModel } : {}), ...(plan ? { plan: true } : {}) }, projectId });
-      setDetail(result);
-      setDetailError("");
-      if (result.busy) acceptedDrafts.set(result.id, draft.parts);
-      else if (!result.error && drafts.get(result.id)?.parts === draft.parts) writeDraft(result.id, emptyDraft);
+      if ((result.busy || !result.error) && drafts.get(result.id)?.parts === draft.parts) {
+        const nextDraft: ChatDraft = { ...emptyDraft, parts: [] };
+        if (result.busy) acceptedDrafts.set(result.id, { parts: nextDraft.parts, restoreOnFailure: draft });
+        writeDraft(result.id, nextDraft);
+      }
+      if (mounted.current && selection.current === result.id) {
+        setDetail(result);
+        setDetailError("");
+      }
     } catch (error) {
       setActionError((error as Error).message);
       if (paragraph && error instanceof ChatRequestError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429)
@@ -756,7 +779,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
         setOpenAIOffer(undefined);
         setDetail(result);
         setDetailError("");
-        acceptedDrafts.set(result.id, draft.parts);
+        acceptedDrafts.set(result.id, { parts: draft.parts });
       }
     } catch (error) {
       setOpenAIOffer(undefined);
@@ -773,6 +796,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
     try {
       const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/${path}`,
         "暂时无法处理原生请求。", { body, projectId });
+      if (!mounted.current || selection.current !== result.id) return;
       setDetail(previous => previous?.id === result.id && previous.pinnedCards && !result.pinnedCards
         ? { ...result,pinnedCards:previous.pinnedCards,...(previous.pinnedPdfs ? {pinnedPdfs:previous.pinnedPdfs} : {}),...(previous.pinnedObjects ? {pinnedObjects:previous.pinnedObjects} : {}) } : result);
     } catch (error) {
@@ -935,9 +959,16 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
             const end = previous.parts.reduce((sum, part) => sum + (typeof part === "string" ? part.length : 1), text.length);
             writeDraft(current.id, editDraft(previous, { parts: [...previous.parts, text], selection: { anchor: end, focus: end } }));
           }} />}
-          <div className="agent-chat-transcript" role="log" aria-label="对话消息" ref={transcript}>
+          <div className="agent-chat-transcript" role="log" aria-label="对话消息" ref={transcript}
+            onScroll={({ currentTarget }) => {
+              transcriptScroll.current.following = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 24;
+            }}>
             {!current && !detailError && <p className="agent-chat-muted">{selectedId ? "正在读取对话…" : conversations?.length === 0 ? "新建一段对话开始聊天。" : "正在读取对话列表…"}</p>}
             {current?.messages.map(message => <article key={message.id} tabIndex={-1} data-message-id={message.id} className="agent-chat-message" data-role={message.role}>
+              {message.approval ? <ApprovalRequestCard card={message.approval}
+                disabled={pending || !!current.interrupting || current.threadId !== message.approval.threadId || current.activeTurnId !== message.approval.turnId}
+                submit={(token, decision) => void act(`requests/${encodeURIComponent(token)}`, { decision })} />
+                : message.turnStatus ? <p>{turnStatusLabels[message.turnStatus]}</p> : <>
               <strong>{message.role === "user" ? "你" : message.role === "tool" ? "工具结果" : message.preview ? "Codex · 生成中预览" : "Codex"}</strong>
               {message.questionParts
                 ? <ChatQuestion parts={message.questionParts} onOpen={canvasContext.openCard} />
@@ -969,12 +1000,13 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
                   await visit();
                   if (projectId) canvasContext.rememberAnswer({projectId,conversationId:current.id,messageId:message.id,action,expanded,scrollTop});
                 }} />
+              </>}
             </article>)}
           </div>
-          {current?.busy && <p className="agent-chat-muted" role="status">{current.receivedCharacters ? `正在生成 · 已收到 ${current.receivedCharacters} 个字符` : 'Codex 正在处理当前回合…'}</p>}
-          {current?.request && <NativeRequestForm key={current.request.token} prompt={current.request} pending={pending}
+          {current?.busy && !approvalWaiting && <p className="agent-chat-muted" role="status">{current.receivedCharacters ? `正在生成 · 已收到 ${current.receivedCharacters} 个字符` : 'Codex 正在处理当前回合…'}</p>}
+          {current?.request?.type === 'input' && <NativeRequestForm key={current.request.token} prompt={current.request} pending={pending}
             submit={body => void act(`requests/${encodeURIComponent(current.request!.token)}`, body)} />}
-          {current?.activeTurnId && <button type="button" disabled={pending || current.interrupting}
+          {current?.qualifiedOpenAI && current.activeTurnId && <button type="button" disabled={pending || current.interrupting}
             onClick={() => void act("interrupt", { turnId: current.activeTurnId })}>{current.interrupting ? "正在中断…" : "中断本轮"}</button>}
           {!current && pinRow}
           {current?.qualifiedOpenAI && !current.busy && <p className="agent-chat-muted">这段 OpenAI API 对话仅供回看。请新建对话发起另一次提问。</p>}
@@ -1003,7 +1035,7 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
             {pinRow}
             <span id="agent-chat-message-label" className="agent-chat-message-label">消息</span>
             <ChatDraftEditor key={current.id} editor={editor} draft={draft} getDraft={() => drafts.get(current.id) ?? emptyDraft}
-              placeholder={qualifiedOpenAIAvailable ? "输入问题" : "输入合成测试问题"} readOnly={pending || current.busy || !!offer}
+              placeholder={qualifiedOpenAIAvailable ? "输入问题" : "输入合成测试问题"} readOnly={(pending && !current.busy) || !!offer}
               mentionSource={projectId && current.projectId === projectId && targetProject?.id === projectId ? {
                 readCandidates: () => canvasContext.readMentionCards(projectId),
                 pinnedCardIds: (pinnedCards ?? []).filter(card => !card.deleted).map(card => card.cardId),
@@ -1025,7 +1057,13 @@ function ConversationPanel({ canvasContext, open, projectId, targetProject, init
                 previewStatus?.state === 'blocked' ? previewStatus.reason : previewStatus?.state === 'pending' ?
                   (previewStatus.count === undefined ? '本轮材料将在发送时核验。' : `本轮选定 ${previewStatus.count} 份材料，发送时核验权限。`) :
                   '正在核验本轮材料权限…'}</p>}
-            {!offer && <button type="submit" className="agent-chat-primary" disabled={(!modelAvailable && !paragraph) || pending || current.busy || (!hasInlineCards && !question.trim())}>发送</button>}
+            {!offer && <div className="agent-chat-compose-actions">
+              {approvalWaiting && <p id="agent-chat-send-constraint" role="status">先处理待批准请求</p>}
+              {current.activeTurnId && !approvalWaiting && <button type="button" disabled={pending || current.interrupting}
+                onClick={() => void act("interrupt", { turnId: current.activeTurnId })}>{current.interrupting ? "正在中断…" : "中断本轮"}</button>}
+              <button type="submit" className="agent-chat-primary" disabled={!canSend}
+                aria-describedby={approvalWaiting ? "agent-chat-send-constraint" : undefined}>发送</button>
+            </div>}
             {!offer && canChooseParagraph && <button type="button" disabled={pending || !question.trim()} onClick={() => void openAIAction()}>选择授权段落</button>}
             {offer && canChooseParagraph && <section className="agent-chat-request" aria-label="确认材料外传">
               <p>接收方为 OpenAI API，项目 {offer.preview.projectId}，模型 {offer.preview.model}。</p>

@@ -3,7 +3,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { requireThat } from '../domain/errors.js';
-import type { NativeRequest } from './codex.js';
+import { nativeRequestId, type NativeRequest } from './codex.js';
 
 const owner = z.object({ threadId: z.string(), turnId: z.string(), itemId: z.string() });
 const question = z.object({
@@ -18,8 +18,10 @@ const command = owner.extend({ command: z.string().nullish(), cwd: z.string().nu
 const file = owner.extend({ reason: z.string().nullish(), grantRoot: z.string().nullish() });
 const changes = z.object({ threadId: z.string(), turnId: z.string(), item: z.object({ type: z.literal('fileChange'),
   id: z.string(), changes: z.array(z.object({ path: z.string(), diff: z.string(), kind: z.object({type: z.string(), movePath: z.string().nullish()}) })) }) });
+const decision = z.enum(['accept', 'decline', 'cancel']);
+type Decision = z.infer<typeof decision>;
 export const nativeAnswer = z.union([
-  z.strictObject({ decision: z.enum(['accept', 'decline', 'cancel']) }),
+  z.strictObject({ decision }),
   z.strictObject({ answers: z.record(z.string(), z.string().max(32_000).refine(text => text.trim().length > 0)) }),
 ]);
 // A native file patch can be inspected without interpreting a shell command.
@@ -49,16 +51,29 @@ function newFilesUnder(cwd: string, files: z.infer<typeof changes>['item']['chan
 }
 
 type Answer = z.infer<typeof nativeAnswer>;
-type Prompt =
-  | { type: 'input'; questions: z.infer<typeof questions>['questions'] }
-  | { type: 'command' | 'file'; description: string; reason?: string | null | undefined; approvalAvailable: boolean; decisions: string[] };
-type Pending = { checkFiles?: () => boolean; native: NativeRequest; turnId: string; itemId: string; token: string; prompt: Prompt };
+type InputPrompt = { type: 'input'; questions: z.infer<typeof questions>['questions'] };
+const approvalScope = owner.extend({
+  id: z.uuid(), requestId: nativeRequestId, type: z.enum(['command', 'file']),
+  description: z.string(), reason: z.string().nullish(), scopeTruncated: z.literal(true).optional(),
+});
+export const approvalReceipt = z.discriminatedUnion('state', [
+  approvalScope.extend({ state: z.literal('confirmed'), decision }),
+  approvalScope.extend({ state: z.enum(['resolved', 'unconfirmed']) }),
+]);
+export type ApprovalReceipt = z.infer<typeof approvalReceipt>;
+type ApprovalPrompt = z.infer<typeof approvalScope> & { approvalAvailable: boolean; decisions: Decision[] };
+export type ApprovalCard = ApprovalReceipt | (ApprovalPrompt & { state: 'pending'; token: string }) |
+  (z.infer<typeof approvalScope> & { state: 'submitting' });
+type Pending = { checkFiles?: (() => boolean) | undefined; native: NativeRequest; turnId: string; itemId: string; token: string;
+  prompt: InputPrompt | ApprovalPrompt; fileRequest?: z.infer<typeof file>; sent?: Decision };
 
 // Owns only requests emitted on the connection that started this turn.
 // Native request IDs can repeat on the next connection, including ID zero.
 export class TurnControls {
   readonly answeredQuestions: { itemId: string; questions: z.infer<typeof question>[]; answers: Record<string, string> }[] = [];
   private readonly pending = new Map<string | number, Pending>();
+  private readonly seen = new Set<string | number>();
+  private readonly approvals = new Map<string, ApprovalCard>();
   private readonly patches = new Map<string, z.infer<typeof changes>['item']['changes']>();
   private turnId?: string;
   private ended = false;
@@ -66,7 +81,8 @@ export class TurnControls {
   private interruptSent = false;
 
   constructor(private readonly threadId: string, private readonly toolsIsolated: boolean,
-    private readonly sendInterrupt: (turnId: string) => Promise<unknown>, private readonly privateCwd?: string, private readonly nativeProfile = false) {}
+    private readonly sendInterrupt: (turnId: string) => Promise<unknown>, private readonly privateCwd?: string,
+    private readonly nativeProfile = false, private readonly saveApproval: (receipt: ApprovalReceipt) => void = () => {}) {}
 
   started(turnId: string) {
     this.turnId = turnId;
@@ -74,19 +90,28 @@ export class TurnControls {
       if (pending.turnId !== turnId) {
         pending.native.respond({ error: { code: -32602, message: 'Wrong turn' } });
         this.pending.delete(id);
+        this.seen.delete(id);
       }
+    }
+    for (const [id, card] of this.approvals) {
+      if (card.turnId !== turnId) this.approvals.delete(id);
+      else if (card.state !== 'pending' && card.state !== 'submitting') this.saveApproval(card);
     }
   }
 
   request(native: NativeRequest) {
+    // A reply to a duplicate ID would itself resolve the original RPC.
+    if (this.seen.has(native.id)) return;
     const scope = owner.safeParse(native.params);
     if (this.ended || this.interruptSent || !scope.success || scope.data.threadId !== this.threadId ||
-        (this.turnId !== undefined && scope.data.turnId !== this.turnId) || this.pending.has(native.id)) {
+        (this.turnId !== undefined && scope.data.turnId !== this.turnId)) {
       native.respond({ error: { code: -32602, message: 'No matching active request' } });
       return;
     }
-    let prompt: Prompt | undefined;
+    let prompt: InputPrompt | ApprovalPrompt | undefined;
     let checkFiles: (() => boolean) | undefined;
+    let fileRequest: z.infer<typeof file> | undefined;
+    const identity = { ...scope.data, requestId: native.id, id: randomUUID() };
     if (native.method === 'item/tool/requestUserInput') {
       const input = questions.safeParse(native.params);
       if (input.success) prompt = { type: 'input', questions: input.data.questions };
@@ -97,8 +122,8 @@ export class TurnControls {
         const description = [kind === 'writeStdin' ? '向现有终端输入' : undefined, command, cwd,
           networkApprovalContext && `${networkApprovalContext.protocol} ${networkApprovalContext.host}`,
           additionalPermissions && JSON.stringify(additionalPermissions, null, 2)].filter(Boolean).join('\n');
-        const decisions = (availableDecisions ?? ['accept', 'decline']).filter((value): value is string => value === 'accept' || value === 'decline' || value === 'cancel');
-        prompt = { type: 'command', reason, description, decisions,
+        const decisions = (availableDecisions ?? ['accept', 'decline']).filter((value): value is Decision => value === 'accept' || value === 'decline' || value === 'cancel');
+        prompt = { ...identity, type: 'command', reason, description, decisions,
           approvalAvailable: !!(command || networkApprovalContext) && this.toolsIsolated &&
             (!this.nativeProfile || (!additionalPermissions && !networkApprovalContext &&
               (!parsed.data.environmentId || parsed.data.environmentId === 'local'))) };
@@ -106,100 +131,146 @@ export class TurnControls {
     } else if (native.method === 'item/fileChange/requestApproval') {
       const parsed = file.safeParse(native.params);
       if (parsed.success) {
-        const { reason, grantRoot, itemId, turnId } = parsed.data;
-        const files = this.patches.get(JSON.stringify([turnId, itemId])) ?? [];
-        const description = [...files.map(change => [change.path, change.kind.movePath, change.diff].filter(Boolean).join('\n')),
-          grantRoot && `授权目录 ${grantRoot}`].filter(Boolean).join('\n');
-        if (!this.toolsIsolated && this.privateCwd && !grantRoot) {
-          const cwd = this.privateCwd;
-          checkFiles = () => newFilesUnder(cwd, files);
-        }
-        prompt = { type: 'file', reason, description, decisions: ['accept', 'decline', 'cancel'],
-          approvalAvailable: files.length > 0 && (this.toolsIsolated && !(this.nativeProfile && grantRoot) || !!checkFiles?.()) };
+        fileRequest = parsed.data;
+        ({ prompt, checkFiles } = this.fileApproval(identity, fileRequest));
       }
     }
     if (!prompt) {
       native.respond({ error: { code: -32601, message: 'Unsupported native request' } });
       return;
     }
-    this.pending.set(native.id, { native, prompt, turnId: scope.data.turnId, itemId: scope.data.itemId, token: randomUUID(), ...(checkFiles ? { checkFiles } : {}) });
+    const token = randomUUID();
+    this.seen.add(native.id);
+    this.pending.set(native.id, { native, prompt, turnId: scope.data.turnId, itemId: scope.data.itemId, token, checkFiles, ...(fileRequest ? { fileRequest } : {}) });
+    if (prompt.type !== 'input') this.approvals.set(prompt.id, { ...prompt, token, state: 'pending' });
+  }
+
+  private fileApproval(identity: Pick<ApprovalPrompt, 'id' | 'requestId' | 'threadId' | 'turnId' | 'itemId'>,
+    { reason, grantRoot, turnId, itemId }: z.infer<typeof file>): { prompt: ApprovalPrompt; checkFiles?: () => boolean } {
+    const files = this.patches.get(JSON.stringify([turnId, itemId])) ?? [];
+    const description = [...files.map(change => [change.path, change.kind.movePath, change.diff].filter(Boolean).join('\n')),
+      grantRoot && `授权目录 ${grantRoot}`].filter(Boolean).join('\n');
+    const cwd = this.privateCwd;
+    const checkFiles = !this.toolsIsolated && cwd && !grantRoot ? () => newFilesUnder(cwd, files) : undefined;
+    const prompt: ApprovalPrompt = { ...identity, type: 'file', reason, description, decisions: ['accept', 'decline', 'cancel'],
+      approvalAvailable: files.length > 0 && (this.toolsIsolated && !(this.nativeProfile && grantRoot) || !!checkFiles?.()) };
+    return { prompt, ...(checkFiles ? { checkFiles } : {}) };
+  }
+
+  private settle(pending: Pending, acknowledged: boolean) {
+    this.pending.delete(pending.native.id);
+    this.lastInteraction = Date.now();
+    const { prompt, sent } = pending;
+    if (prompt.type === 'input') return;
+    const { approvalAvailable, decisions, ...scope } = prompt;
+    const receipt: ApprovalReceipt = acknowledged
+      ? sent ? { ...scope, state: 'confirmed', decision: sent } : { ...scope, state: 'resolved' }
+      : { ...scope, state: 'unconfirmed' };
+    this.approvals.set(receipt.id, receipt);
+    if (receipt.turnId === this.turnId) this.saveApproval(receipt);
+  }
+
+  private updatePatch(turnId: string, itemId: string, files: z.infer<typeof changes>['item']['changes']) {
+    this.patches.set(JSON.stringify([turnId, itemId]), files);
+    for (const pending of this.pending.values()) {
+      if (pending.turnId !== turnId || pending.itemId !== itemId || pending.prompt.type !== 'file' || !pending.fileRequest || pending.sent) continue;
+      const { id, requestId, threadId } = pending.prompt;
+      const { prompt, checkFiles } = this.fileApproval({ id, requestId, threadId, turnId, itemId }, pending.fileRequest);
+      pending.prompt = prompt;
+      pending.checkFiles = checkFiles;
+      pending.token = randomUUID();
+      this.approvals.set(id, { ...prompt, token: pending.token, state: 'pending' });
+    }
+  }
+
+  approvalCards() {
+    return this.turnId ? [...this.approvals.values()].filter(card => card.turnId === this.turnId) : [];
   }
 
   observe(method: string, params: unknown) {
     if (this.ended) return;
     if (method === 'serverRequest/resolved') {
-      const resolved = z.object({ threadId: z.literal(this.threadId), requestId: z.union([z.string(), z.number()]) }).safeParse(params);
-      if (resolved.success && this.pending.delete(resolved.data.requestId)) this.lastInteraction = Date.now();
+      const resolved = z.object({ threadId: z.literal(this.threadId), requestId: nativeRequestId }).safeParse(params);
+      if (!resolved.success) return;
+      const pending = this.pending.get(resolved.data.requestId);
+      if (pending) this.settle(pending, true);
     } else if (method === 'item/fileChange/patchUpdated') {
       const scope = owner.safeParse(params);
       if (!scope.success || scope.data.threadId !== this.threadId ||
           (this.turnId && this.turnId !== scope.data.turnId)) return;
       const { itemId, turnId } = scope.data;
       const patch = owner.extend({ changes: changes.shape.item.shape.changes }).safeParse(params);
-      this.patches.set(JSON.stringify([turnId, itemId]), patch.success ? patch.data.changes : []);
-      for (const [id, pending] of [...this.pending]) {
-        if (pending.turnId === turnId && pending.itemId === itemId && pending.prompt.type === 'file') {
-          this.pending.delete(id);
-          this.request(pending.native);
-        }
-      }
+      this.updatePatch(turnId, itemId, patch.success ? patch.data.changes : []);
     } else if (method === 'item/started') {
       const patch = changes.safeParse(params);
-      if (patch.success && patch.data.threadId === this.threadId) {
-        this.patches.set(JSON.stringify([patch.data.turnId, patch.data.item.id]), patch.data.item.changes);
+      if (patch.success && patch.data.threadId === this.threadId && (!this.turnId || this.turnId === patch.data.turnId)) {
+        const key = JSON.stringify([patch.data.turnId, patch.data.item.id]);
+        if (!this.patches.has(key)) this.updatePatch(patch.data.turnId, patch.data.item.id, patch.data.item.changes);
       }
     }
   }
 
   hasPendingApproval() {
-    return !this.ended && !this.interruptSent && !!this.turnId &&
+    return !this.ended && !!this.turnId &&
       [...this.pending.values()].some(request => request.turnId === this.turnId && request.prompt.type !== 'input');
   }
 
   remainingWait(started: number, timeout: number) {
-    if (this.pending.size && !this.interruptSent) return timeout;
+    if (!this.interruptSent && [...this.pending.values()].some(request => !request.sent)) return timeout;
     return Math.max(0, Math.max(started, this.lastInteraction) + timeout - Date.now());
   }
 
   acceptsTools(turnId: string) { return !this.ended && !this.interruptSent && this.turnId === turnId; }
 
-  stop() { this.ended = true; this.pending.clear(); this.patches.clear(); }
+  stop() {
+    this.ended = true;
+    for (const pending of this.pending.values()) this.settle(pending, false);
+    this.patches.clear();
+  }
 
-  detail(): { activeTurnId?: string; interrupting?: boolean; request?: Prompt & { token: string } } {
+  detail(): { activeTurnId?: string; interrupting?: boolean; request?: (InputPrompt & { token: string }) | Extract<ApprovalCard, { state: 'pending' }> } {
     if (this.ended || !this.turnId) return {};
-    const pending = this.pending.values().next().value;
-    return { activeTurnId: this.turnId, interrupting: this.interruptSent,
-      ...(pending && !this.interruptSent ? { request: { token: pending.token, ...pending.prompt } } : {}) };
+    const pending = [...this.pending.values()].find(request => !request.sent);
+    if (!pending || this.interruptSent) return { activeTurnId: this.turnId, interrupting: this.interruptSent };
+    const { token, prompt } = pending;
+    return { activeTurnId: this.turnId, interrupting: false,
+      request: prompt.type === 'input' ? { ...prompt, token } : { ...prompt, token, state: 'pending' } };
   }
 
   answer(token: string, answer: Answer) {
     const pending = [...this.pending.values()].find(request => request.token === token);
-    requireThat(!this.ended && !this.interruptSent && pending && pending.turnId === this.turnId,
+    requireThat(!this.ended && !this.interruptSent && pending && !pending.sent && pending.turnId === this.turnId,
       'CODEX_REQUEST_EXPIRED', '该原生请求已结束或不属于当前回合。', 409);
     const { native, prompt } = pending;
-    let result: object;
     if (prompt.type === 'input') {
       requireThat('answers' in answer && Object.keys(answer.answers).length === prompt.questions.length &&
         prompt.questions.every(q => Object.hasOwn(answer.answers, q.id) &&
           (!q.options?.length || q.isOther || q.options.some(option => option.label === answer.answers[q.id]))),
         'CODEX_INPUT_INVALID', '请按原问题填写每一项回答。', 400);
+      const result = { answers: Object.fromEntries(Object.entries(answer.answers).map(([id, text]) => [id, { answers: [text] }])) };
+      this.pending.delete(native.id);
+      requireThat(native.respond({ result }), 'CODEX_UNAVAILABLE', '原生连接已结束，未能发送工具回答。', 503);
       this.answeredQuestions.push({ itemId: pending.itemId, questions: prompt.questions, answers: answer.answers });
-      result = { answers: Object.fromEntries(Object.entries(answer.answers).map(([id, text]) => [id, { answers: [text] }])) };
     } else {
       requireThat('decision' in answer && prompt.decisions.includes(answer.decision), 'CODEX_APPROVAL_INVALID', '请选择批准或拒绝。', 400);
       requireThat(answer.decision !== 'accept' || (prompt.approvalAvailable && (!pending.checkFiles || pending.checkFiles())),
         'CODEX_TOOL_CONTEXT_BLOCKED', '尚未核验工具可访问的材料范围，无法批准。', 403);
+      const { approvalAvailable, decisions, ...scope } = prompt;
+      pending.sent = answer.decision;
+      this.approvals.set(prompt.id, { ...scope, state: 'submitting' });
+      if (!native.respond({ result: { decision: answer.decision } })) {
+        this.settle(pending, false);
+        requireThat(false, 'CODEX_UNAVAILABLE', '原生连接已结束，未能发送审批决定。', 503);
+      }
       if (answer.decision === 'cancel') this.interruptSent = true;
-      result = { decision: answer.decision };
     }
     this.lastInteraction = Date.now();
-    this.pending.delete(native.id);
-    native.respond({ result });
   }
 
   async interrupt(turnId: string) {
     requireThat(!this.ended && !this.interruptSent && this.turnId === turnId,
       'CODEX_TURN_UNKNOWN', '此回合已结束或正在中断。', 409);
+    requireThat(!this.hasPendingApproval(), 'CODEX_TURN_ACTIVE', '请先处理待批准请求。', 409);
     this.interruptSent = true;
     this.lastInteraction = Date.now();
     try { await this.sendInterrupt(turnId); } catch (error) { this.interruptSent = false; throw error; }

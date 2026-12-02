@@ -24,7 +24,7 @@ import { openTerminalSocket } from './terminal-socket.js';
 import { nativePermissions, requireTerminalPermissions, terminalProtocol, type TerminalTurnSettings } from './terminal-protocol.js';
 
 import { verifyQuestionRecords } from './rollout-interaction.js';
-import { TurnControls, type nativeAnswer } from './turn-controls.js';
+import { approvalReceipt, TurnControls, type ApprovalCard, type ApprovalReceipt, type nativeAnswer } from './turn-controls.js';
 import { openAIChatAttempt, openAIChatQualification, openAIChatReceipt, type OpenAIChatProvider } from './openai-chat.js';
 
 const pendingCardReceipt = '回合已发送，正在核对附加项记录。';
@@ -68,7 +68,11 @@ const savedChat = z.object({
   return chat;
 });
 type SavedChat = z.infer<typeof savedChat>;
-type Message = { questionParts?:RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; id: string; role: 'user' | 'assistant' | 'tool'; text: string; preview?: true };
+type Message = { questionParts?:RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; id: string;
+  role: 'user' | 'assistant' | 'tool' | 'approval' | 'turn-status'; text: string; preview?: true;
+  approval?: ApprovalCard; turnStatus?: 'completed' | 'interrupted' | 'failed' };
+const approvalHistory = z.array(approvalReceipt);
+const maxApprovalHistoryBytes = 1024 * 1024;
 const qualifiedSource = cardChip.extend({ part: z.literal('body'), version: z.string(), blockId: z.string(), start: z.int().nonnegative(), end: z.int().positive() });
 const qualifiedExchange = z.strictObject({
   question: z.object({ id: z.uuid(), text: z.string() }), source: qualifiedSource, sha256: z.string(),
@@ -193,12 +197,40 @@ function historyRejectionMessage(chat: SavedChat, thread: NativeThread) {
 
 const toolStatuses: Record<string, string> = { completed: '已完成', declined: '已拒绝', failed: '失败', inProgress: '执行中' };
 
-function nativeMessages(thread: NativeThread, projectId?:string, rejectedModelTurnId?: string, cardTurns?: Record<string, CardTurn>): Message[] {
+function approvalMessage(approval: ApprovalCard): Message {
+  return { id: 'approval-' + approval.id, role: 'approval', text: '', approval };
+}
+
+function nativeMessages(thread: NativeThread, projectId?:string, rejectedModelTurnId?: string, cardTurns?: Record<string, CardTurn>,
+  approvals: ApprovalReceipt[] = []): Message[] {
   const result: Message[] = [];
+  const approvalsByTurn = new Map<string, ApprovalReceipt[]>();
+  for (const receipt of approvals) {
+    if (receipt.threadId !== thread.id) continue;
+    const turnApprovals = approvalsByTurn.get(receipt.turnId);
+    if (turnApprovals) turnApprovals.push(receipt);
+    else approvalsByTurn.set(receipt.turnId, [receipt]);
+  }
   for (const turn of thread.turns) {
     if (turn.id === rejectedModelTurnId) continue;
+    const turnApprovals = approvalsByTurn.get(turn.id) ?? [];
+    const itemIds = new Set(turn.items.map(item => item.id));
+    const unmatched = turnApprovals.filter(approval => !itemIds.has(approval.itemId));
+    const approvalsByItem = new Map<string, ApprovalReceipt[]>();
+    for (const receipt of turnApprovals) {
+      const itemApprovals = approvalsByItem.get(receipt.itemId);
+      if (itemApprovals) itemApprovals.push(receipt);
+      else approvalsByItem.set(receipt.itemId, [receipt]);
+    }
     const final = turn.status === 'completed' ? turn.items.findLast(item=>item.type === 'agentMessage') : undefined;
     for (const item of turn.items) {
+      // Compacted native history can omit the tool item while retaining the turn.
+      if (item.type !== 'userMessage' && unmatched.length) result.push(...unmatched.splice(0).map(approvalMessage));
+      const matching = approvalsByItem.get(item.id);
+      if (matching) {
+        result.push(...matching.map(approvalMessage));
+        approvalsByItem.delete(item.id);
+      }
       if (item.type === 'userMessage') {
         const text = item.content?.map(part => part.type === 'text' ? part.text ?? '' : '').filter(Boolean).join('\n');
         if (text) result.push(displayCardContext({ id: item.id, role: 'user' as const, text }, cardTurns?.[turn.id]));
@@ -215,6 +247,10 @@ function nativeMessages(thread: NativeThread, projectId?:string, rejectedModelTu
           ? {turnId:turn.id,messageId:item.id,answerHash:hashText(item.text)} : undefined;
         result.push({...message,...(answerRef ? {answerRef} : {})});
       }
+    }
+    result.push(...unmatched.map(approvalMessage));
+    if (turn.status === 'interrupted' || (turnApprovals.length && (turn.status === 'completed' || turn.status === 'failed'))) {
+      result.push({ id: 'turn-status-' + turn.id, role: 'turn-status', text: '', turnStatus: turn.status });
     }
   }
   return result;
@@ -653,6 +689,7 @@ export class AgentChat {
   private readonly qualifiedRunning = new Map<string, { controller: AbortController; done: Promise<void>; turnId?: string }>();
   private readonly errors = new Map<string, string>();
   private readonly unsavedRejectionWarnings = new Map<string, string>();
+  private readonly approvalStorageWarnings = new Set<string>();
   private readonly processes = new Set<CodexConnection>();
   private readonly terminals = new Map<string, TerminalLease>();
   private readonly file: string;
@@ -678,6 +715,37 @@ export class AgentChat {
       try { writeFileSync(fd,json); } finally { closeSync(fd); }
       renameSync(next,path);
     } catch (error) { unlinkSync(next); throw error; }
+  }
+
+  private readApprovalHistory(chat: SavedChat) {
+    const path = join(dirname(this.file), `tool-approvals-${chat.id}.json`);
+    try {
+      const bytes = readPrivateFile(path, size => size <= maxApprovalHistoryBytes);
+      requireThat((lstatSync(path).mode & 0o077) === 0, 'CODEX_STORAGE_UNAVAILABLE', '审批回执必须是私有文件。', 503);
+      return approvalHistory.parse(JSON.parse(bytes.toString('utf8')));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
+  }
+
+  private saveApproval(chat: SavedChat, receipt: ApprovalReceipt) {
+    try {
+      const history = this.readApprovalHistory(chat);
+      const description = receipt.description.slice(0, 8_192);
+      const reason = receipt.reason?.slice(0, 2_048);
+      const scopeTruncated = description !== receipt.description || (typeof receipt.reason === 'string' && reason !== receipt.reason);
+      const json = JSON.stringify([...history, { ...receipt, description, reason, ...(scopeTruncated ? { scopeTruncated: true } : {}) }]);
+      requireThat(Buffer.byteLength(json) <= maxApprovalHistoryBytes, 'CODEX_STORAGE_UNAVAILABLE', '本段对话的审批回执空间已满。', 409);
+      this.writeJson(join(dirname(this.file), `tool-approvals-${chat.id}.json`), json);
+    } catch { this.approvalStorageWarnings.add(chat.id); }
+  }
+
+  private historyMessages(chat: SavedChat, thread: NativeThread) {
+    let approvals: ApprovalReceipt[] = [];
+    try { approvals = this.readApprovalHistory(chat); }
+    catch { this.approvalStorageWarnings.add(chat.id); }
+    return nativeMessages(thread, chat.projectId, chat.rejectedModelTurnId, chat.cardTurns, approvals);
   }
 
   private saveCardHistory(chat: SavedChat) {
@@ -842,16 +910,20 @@ export class AgentChat {
     let error = rejection ?? this.errors.get(chat.id);
     const warning = this.unsavedRejectionWarnings.get(chat.id);
     if (warning) error = (error ?? '') + warning;
+    if (this.approvalStorageWarnings.has(chat.id)) error = (error ?? '') + '部分审批回执未能保存或读取。';
     return { ...this.summary(chat), ...(chat.handoff ? {handoff:{sourceProjectId:chat.handoff.sourceProjectId,text:chat.handoff.text,grants:chat.handoff.grants}} : {}), ...(chat.projectId ? { pendingCards: this.pendingCards.get(chat.id) ?? [], pendingObjects:this.pendingObjects.get(chat.id) ?? [] } : {}), model, messages, busy, resumeCommand, error };
   }
 
   private runningDetail(chat: SavedChat, active: RunningChat) {
-    const messages = active.question && !active.rejectedModelTurnId ? [...active.messages, displayCardContext(active.question, active.cardRecord)] : active.messages;
+    const messages = active.question && !active.rejectedModelTurnId
+      ? [...active.messages, displayCardContext(active.question, active.cardRecord), ...(active.controls?.approvalCards().map(approvalMessage) ?? [])]
+      : active.messages;
     const rejection = active.rejectedModelTurnId
       ? rejectedModelMessage(active.rejectedModelTurnId === chat.rejectedModelTurnId ? chat.rejectedModelTurnStatus : undefined, active.expectedModel)
       : undefined;
     const characters = !active.completedTurn && !rejection ? active.streaming?.receivedCharacters : 0;
     return { ...this.detail(chat, messages, true, chat.model, rejection), ...active.controls?.detail(),
+      ...(active.controls?.hasPendingApproval() ? { pendingApproval: true } : {}),
       ...(characters ? { receivedCharacters: characters } : {}) };
   }
 
@@ -1524,7 +1596,7 @@ export class AgentChat {
       if (!rejection && chat.unverifiedResult && thread.turns.some(turn => turn.id === chat.unverifiedResult?.turnId)) {
         rejection = unverifiedResultMessage(chat.unverifiedResult.status);
       }
-      return this.detail(chat, nativeMessages(thread, chat.projectId, chat.rejectedModelTurnId, chat.cardTurns), thread.status.type === 'active', thread.model ?? chat.model, rejection);
+      return this.detail(chat, this.historyMessages(chat, thread), thread.status.type === 'active', thread.model ?? chat.model, rejection);
     } finally { await connection.close(); }
   }
 
@@ -1794,7 +1866,8 @@ export class AgentChat {
     const cwd = directory.path;
     const expected = selectedModel ?? chatModelName.safeParse(chat.model).data ?? codexChatModel;
     const lease = this.terminals.get(id);
-    requireThat(!this.running.has(id), 'CODEX_TURN_ACTIVE', '请等待当前回合结束。', 409);
+    const existing = this.running.get(id);
+    requireThat(!existing, 'CODEX_TURN_ACTIVE', existing?.controls?.hasPendingApproval() ? '请先处理待批准请求。' : '请等待当前回合结束。', 409);
     requireThat(lease?.state !== 'resuming', 'CODEX_TURN_ACTIVE', '请等待终端恢复当前会话。', 409);
     const active: RunningChat = { expectedModel: expected, plan, messages: [], previousTurnIds: [], agentMessages: new Map(), usageUpdates: [] };
     this.running.set(id, active);
@@ -1952,7 +2025,7 @@ export class AgentChat {
         active.priorToolSources = [...sources.values()];
         const previousCardRecord = chat.cardTurns?.[history.turns.at(-1)?.id ?? ''];
         active.previousCardTools = !!previousCardRecord && !previousCardRecord.metadataOnly;
-        active.messages = nativeMessages(history, chat.projectId, chat.rejectedModelTurnId, chat.cardTurns);
+        active.messages = this.historyMessages(chat, history);
         active.previousTurnIds = history.turns.map(turn => turn.id);
       }
       if (!terminal?.prepared) {
@@ -2019,7 +2092,7 @@ export class AgentChat {
           turnId => {
             active.cardTools?.cancelReads();
             return native.call('turn/interrupt', { threadId, turnId });
-          }, confirmedPrivateCwd, !!native.requiredProfile);
+          }, confirmedPrivateCwd, !!native.requiredProfile, receipt => this.saveApproval(chat, receipt));
         native.onRequest = request => { if (!active.cardTools?.approve(request)) active.controls!.request(request); };
       }
       this.requireCurrentDirectory(chat, directory);

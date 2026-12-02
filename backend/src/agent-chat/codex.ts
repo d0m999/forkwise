@@ -11,8 +11,9 @@ const codexName = '见岔（Forkwise）';
 export const codexChatModel = 'gpt-6-luna';
 export const chatModelName = z.enum([codexChatModel, 'gpt-6.1-terra']);
 export type ChatModel = z.infer<typeof chatModelName>;
-export type NativeRequest = { id: string | number; method: string; params: unknown;
-  respond: (response: { result: object } | { error: { code: number; message: string } }) => void };
+export const nativeRequestId = z.union([z.int(), z.string()]);
+export type NativeRequest = { id: z.infer<typeof nativeRequestId>; method: string; params: unknown;
+  respond: (response: { result: object } | { error: { code: number; message: string } }) => boolean };
 export type QualifiedCodexEnvironment = { home: string; token: string };
 // Native delegation can select a different model for a child agent.
 export const codexModelArgs = ['-c', 'agents.enabled=false', '-c', 'features.multi_agent_v2=false'] as const;
@@ -29,7 +30,7 @@ const modelListResult = z.object({
 });
 
 const rpcMessage = z.object({
-  id: z.union([z.number(), z.string()]).optional(),
+  id: nativeRequestId.optional(),
   result: z.unknown().optional(),
   error: z.unknown().optional(),
   method: z.string().optional(),
@@ -232,7 +233,10 @@ export class CodexConnection {
   }
 
   private write(message: object) {
-    if (!this.stopped && this.child.stdin.writable) this.child.stdin.write(JSON.stringify(message) + '\n');
+    if (this.stopped || !this.child.stdin.writable || this.child.stdin.destroyed) return false;
+    // Node's return value indicates backpressure, not whether it queued the frame.
+    this.child.stdin.write(JSON.stringify(message) + '\n');
+    return true;
   }
 
   observe(onEvent: (method: string, params: unknown) => void, onClose: () => void) {
