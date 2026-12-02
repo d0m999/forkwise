@@ -3099,6 +3099,10 @@ it.each(['更新','删除'] as const)('等待原生打开期间固定卡%s且旧
 it.each([
   { notifiedTurnStatus: 'interrupted' as const, recordedTurnStatus: 'completed' },
   { notifiedTurnStatus: undefined, recordedTurnStatus: 'interrupted' },
+  { notifiedTurnStatus: 'interrupted' as const, recordedTurnStatus: 'completed', legacy: 'only' },
+  { notifiedTurnStatus: undefined, recordedTurnStatus: 'interrupted', legacy: 'only' },
+  { notifiedTurnStatus: 'interrupted' as const, recordedTurnStatus: 'completed', legacy: 'same-id' },
+  { notifiedTurnStatus: 'interrupted' as const, recordedTurnStatus: 'completed', legacy: 'different-ids' },
 ])('同一原生回合终态不一致（%j）时正文可读，候选和交接共享写入限制', async behavior => {
   mapping!.close();
   const hostMapping = mapping = openMapping(join(root,'workspace'), { defaultProjectParent: join(root,'projects') });
@@ -3106,10 +3110,9 @@ it.each([
   const owner = hostMapping.access.authenticate(token);
   for (const projectId of ['a', 'b']) hostMapping.execute({ projectId, commandId: randomUUID(), type: 'project.create', expected: null,
     payload: { name: projectId, workspaceDirectory: { mode: 'default' } } }, owner);
-  const chat = chats = new AgentChat(directory, 'test', {
-    projectDirectory: id => hostMapping.projectDirectory(id), allowSyntheticDirectory: () => true,
-  });
-  const app = createWorkspaceApp(hostMapping, origin, () => new Response(), chat);
+  const host = { projectDirectory: (id: string) => hostMapping.projectDirectory(id), allowSyntheticDirectory: () => true };
+  let chat = chats = new AgentChat(directory, 'test', host);
+  let app = createWorkspaceApp(hostMapping, origin, () => new Response(), chat);
   const { id } = chat.create('a');
   const post = (path: string, body: object) => app.request(endpoint + '/conversations/' + id + path + '?projectId=a', {
     method: 'POST', headers: { origin, authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -3132,7 +3135,52 @@ it.each([
   expect(rows).toContain('"type":"task_complete"');
   const header = { timestamp: '2026-11-27T08:00:00Z', type: 'session_meta', payload: { id: threadId } };
   writeFileSync(native.path, JSON.stringify(header) + '\n' + rows);
-  const readback = (await chat.get(id, 'a')).messages.findLast(message => message.role === 'assistant')!;
+  let extraTurnId: string | undefined;
+  if (behavior.legacy) {
+    await chat.close();
+    const index = join(directory, 'conversations.json');
+    const saved = {
+      id, projectId: 'a', threadId, model, checkpoint: null,
+      unverifiedResult: { turnId: turn.id, status: behavior.notifiedTurnStatus ?? 'completed' },
+    };
+    let marker: { turnId: string; notifiedStatus: string } | undefined;
+    if (behavior.legacy === 'same-id') {
+      marker = { turnId: turn.id, notifiedStatus: 'completed' };
+    } else if (behavior.legacy === 'different-ids') {
+      extraTurnId = randomUUID();
+      marker = { turnId: extraTurnId, notifiedStatus: 'interrupted' };
+      native.turns.push({ id: extraTurnId, status: 'completed', items: [{ id: randomUUID(), type: 'agentMessage', text: '另一个回合的合成正文' }] });
+    }
+    const savedBytes = JSON.stringify([{ ...saved, ...(marker ? { terminalStatusConflict: marker } : {}) }]);
+    writeFileSync(index, savedBytes);
+    const toolId = randomUUID();
+    turn.items.push({ id: toolId, type: 'fileChange', status: 'declined', changes: [{ path: 'synthetic-marker', diff: '' }] });
+    writeFileSync(path, JSON.stringify(native));
+    writeFileSync(join(directory, `tool-approvals-${id}.json`), JSON.stringify([{
+      id: randomUUID(), threadId, turnId: turn.id, itemId: toolId, requestId: 0,
+      type: 'file', state: 'confirmed', decision: 'decline',
+    }]), { mode: 0o600 });
+    chat = chats = new AgentChat(directory, 'test', host);
+    app = createWorkspaceApp(hostMapping, origin, () => new Response(), chat);
+    const cold = await chat.get(id, 'a');
+    expect(readFileSync(index, 'utf8')).toBe(savedBytes);
+    expect(cold.messages.find(message => message.role === 'approval')?.approval)
+      .toMatchObject({ turnId: turn.id, state: 'confirmed', decision: 'decline' });
+    expect(cold.messages.find(message => message.id === toolId)?.text).toContain('已拒绝');
+    expect(cold.error).toContain('暂无法续发');
+    if (behavior.legacy === 'same-id') {
+      expect(cold.nativeTurn).toEqual({ id: turn.id, status: 'completed' });
+      expect(cold.messages.find(message => message.id === 'turn-status-' + turn.id)?.turnStatus).toBe('completed');
+      expect(cold.messages.find(message => message.id === item.id)?.answerRef).toEqual(answerRef);
+    } else {
+      expect(cold.error).toContain('未确认');
+      expect(cold.nativeTurn).toBeUndefined();
+      expect(cold.messages.some(message => message.id === 'turn-status-' + turn.id)).toBe(false);
+      expect(cold.messages.find(message => message.id === item.id)?.answerRef).toBeUndefined();
+      if (extraTurnId) expect(cold.messages.find(message => message.text === '另一个回合的合成正文')?.answerRef).toBeUndefined();
+    }
+  }
+  const readback = (await chat.get(id, 'a')).messages.find(message => message.id === item.id)!;
   expect(readback.text).toBe(item.text);
   const candidate = { requestId: randomUUID(), text: '把第 1 段加入画布', answerRef, x: 20, y: 30 };
   const handoff = { requestId: randomUUID(), targetProjectId: 'b', answerRef, paragraph: 1 };
@@ -3140,11 +3188,13 @@ it.each([
   expect([candidateDenied.status, handoffDenied.status]).toEqual([409, 409]);
   for (const denied of [candidateDenied, handoffDenied])
     expect(await denied.json()).toMatchObject({ code: 'CHAT_ANSWER_UNAVAILABLE' });
-  expect(readback.answerRef).toBeUndefined();
+  if (behavior.legacy !== 'same-id') expect(readback.answerRef).toBeUndefined();
   expect(hostMapping.read({ type: 'project', projectId: 'a' }, owner).cards).toEqual([]);
   expect(chat.list('b')).toEqual([]);
 
-  if (!behavior.notifiedTurnStatus) {
+  if (behavior.legacy) {
+    expect((await post('/turns', { text: '旧索引来源仍未核实时续发' })).status).toBe(403);
+  } else if (!behavior.notifiedTurnStatus) {
     turn.status = 'completed';
     writeFileSync(path, JSON.stringify(native));
     writeFileSync(join(directory, `tool-approvals-${id}.json`), '{', { mode: 0o600 });

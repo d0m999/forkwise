@@ -208,16 +208,27 @@ function approvalMessage(approval: ApprovalCard): Message {
   return { id: 'approval-' + approval.id, role: 'approval', text: '', approval };
 }
 
-function terminalConflictId(chat: SavedChat, thread: NativeThread, includeMissing = false) {
-  const conflict = chat.terminalStatusConflict;
-  if (!conflict || conflict.turnId === chat.rejectedModelTurnId) return;
-  const observed = thread.turns.find(turn => turn.id === conflict.turnId);
-  // The same native history can become consistent on a later read.
-  if ((observed || includeMissing) && observed?.status !== conflict.notifiedStatus) return conflict.turnId;
+function terminalReadbackFacts(chat: SavedChat, thread: NativeThread) {
+  const expected = new Map<string, z.infer<typeof terminalTurnStatus>>();
+  const legacy = chat.unverifiedResult;
+  const legacyStatus = terminalTurnStatus.safeParse(legacy?.status).data;
+  if (legacy && legacyStatus) expected.set(legacy.turnId, legacyStatus);
+  // A newer explicit notification supersedes the legacy expectation for the same turn.
+  const notification = chat.terminalStatusConflict;
+  if (notification) expected.set(notification.turnId, notification.notifiedStatus);
+  if (chat.rejectedModelTurnId) expected.delete(chat.rejectedModelTurnId);
+  const conflicting = new Set<string>();
+  if (expected.size) {
+    for (const turn of thread.turns) {
+      const status = expected.get(turn.id);
+      if (status && status !== turn.status) conflicting.add(turn.id);
+    }
+  }
+  return { expected, conflicting };
 }
 
-function nativeMessages(thread: NativeThread, projectId?:string, rejectedModelTurnId?: string, cardTurns?: Record<string, CardTurn>,
-  approvals: ApprovalReceipt[] = [], conflictingTurnId?: string): Message[] {
+function nativeMessages(thread: NativeThread, projectId: string | undefined, rejectedModelTurnId: string | undefined,
+  cardTurns: Record<string, CardTurn> | undefined, approvals: ApprovalReceipt[], conflictingTurns: ReadonlySet<string>): Message[] {
   const result: Message[] = [];
   const approvalsByTurn = new Map<string, ApprovalReceipt[]>();
   for (const receipt of approvals) {
@@ -237,7 +248,8 @@ function nativeMessages(thread: NativeThread, projectId?:string, rejectedModelTu
       if (itemApprovals) itemApprovals.push(receipt);
       else approvalsByItem.set(receipt.itemId, [receipt]);
     }
-    const final = turn.status === 'completed' && turn.id !== conflictingTurnId ? turn.items.findLast(item=>item.type === 'agentMessage') : undefined;
+    const terminalConflict = conflictingTurns.has(turn.id);
+    const final = turn.status === 'completed' && !terminalConflict ? turn.items.findLast(item=>item.type === 'agentMessage') : undefined;
     for (const item of turn.items) {
       // Compacted native history can omit the tool item while retaining the turn.
       if (item.type !== 'userMessage' && unmatched.length) result.push(...unmatched.splice(0).map(approvalMessage));
@@ -264,7 +276,7 @@ function nativeMessages(thread: NativeThread, projectId?:string, rejectedModelTu
       }
     }
     result.push(...unmatched.map(approvalMessage));
-    if (turn.id !== conflictingTurnId &&
+    if (!terminalConflict &&
         (turn.status === 'interrupted' || (turnApprovals.length && (turn.status === 'completed' || turn.status === 'failed')))) {
       result.push({ id: 'turn-status-' + turn.id, role: 'turn-status', text: '', turnStatus: turn.status });
     }
@@ -762,12 +774,12 @@ export class AgentChat {
     }
   }
 
-  private historyMessages(chat: SavedChat, thread: NativeThread, conflictingTurnId = terminalConflictId(chat, thread)) {
+  private historyMessages(chat: SavedChat, thread: NativeThread, conflictingTurns = terminalReadbackFacts(chat, thread).conflicting) {
     let approvals: ApprovalReceipt[] = [];
     try { approvals = this.readApprovalHistory(chat); }
     catch { this.approvalStorageWarnings.add(chat.id); }
     return nativeMessages(thread, chat.projectId, chat.rejectedModelTurnId, chat.cardTurns,
-      [...approvals, ...(this.unsavedApprovals.get(chat.id) ?? [])], conflictingTurnId);
+      [...approvals, ...(this.unsavedApprovals.get(chat.id) ?? [])], conflictingTurns);
   }
 
   private saveCardHistory(chat: SavedChat) {
@@ -1621,32 +1633,30 @@ export class AgentChat {
         // Keep history readable. detail() reports any index change still pending.
       }
       const rejectedTurnId = rejection ? chat.rejectedModelTurnId : undefined;
-      const conflictingTurnId = terminalConflictId(chat, thread);
+      const { expected, conflicting } = terminalReadbackFacts(chat, thread);
       const failure = this.errors.get(id);
       if (!rejection) {
-        const expectation = chat.terminalStatusConflict;
         const readback = failure?.terminalReadback;
+        const readbackExpected = readback && expected.get(readback.turnId);
         const readbackTurn = readback && thread.turns.find(turn => turn.id === readback.turnId);
-        if (failure && readbackTurn && expectation?.turnId === readbackTurn.id &&
-            expectation.notifiedStatus === readbackTurn.status) delete failure.terminalReadback;
-        const pendingReadback = failure?.terminalReadback &&
-          terminalConflictId(chat, thread, true) === failure.terminalReadback.turnId ? failure.terminalReadback : undefined;
+        if (failure && readbackExpected && readbackTurn?.status === readbackExpected) delete failure.terminalReadback;
+        const pendingReadback = readbackExpected ? failure?.terminalReadback : undefined;
 
         const sourceRestriction = chat.unverifiedResult;
         const sourceTurn = sourceRestriction && thread.turns.find(turn => turn.id === sourceRestriction.turnId);
         const restricted = sourceRestriction && (sourceTurn || sourceRestriction.turnId === failure?.sourceRestrictionTurnId);
-        const expectedSourceStatus = expectation?.turnId === sourceRestriction?.turnId ? expectation?.notifiedStatus : sourceRestriction?.status;
+        const expectedSourceStatus = sourceRestriction && expected.get(sourceRestriction.turnId);
         const sourceStatus = sourceTurn && sourceTurn.status === expectedSourceStatus
           ? terminalTurnStatus.safeParse(sourceTurn.status).data : undefined;
-        const terminalPending = conflictingTurnId || pendingReadback || (restricted && !sourceStatus);
+        const terminalPending = conflicting.size > 0 || pendingReadback || (restricted && !sourceStatus);
         if (terminalPending || restricted) {
           rejection = [failure?.message, pendingReadback?.rpcError, terminalPending ? unconfirmedTerminal : undefined,
             restricted ? unverifiedResultMessage(terminalPending ? undefined : sourceStatus) : undefined].join('');
         }
       }
       const lastVisibleTurn = thread.turns.findLast(turn => turn.id !== chat.rejectedModelTurnId);
-      const nativeTurn = lastVisibleTurn?.id === conflictingTurnId ? undefined : lastVisibleTurn;
-      return { ...this.detail(chat, this.historyMessages(chat, thread, conflictingTurnId), thread.status.type === 'active', thread.model ?? chat.model, rejection, nativeTurn),
+      const nativeTurn = lastVisibleTurn && !conflicting.has(lastVisibleTurn.id) ? lastVisibleTurn : undefined;
+      return { ...this.detail(chat, this.historyMessages(chat, thread, conflicting), thread.status.type === 'active', thread.model ?? chat.model, rejection, nativeTurn),
         ...(rejectedTurnId ? { rejectedTurnId } : {}) };
     } finally { await connection.close(); }
   }
@@ -1661,7 +1671,8 @@ export class AgentChat {
       const thread = await this.read(connection,threadId);
       this.find(id,projectId);
       requireThat(!this.running.has(id) && thread.status.type !== 'active' && chat.threadId === thread.id &&
-        chat.unverifiedResult?.turnId !== ref.turnId && chat.rejectedModelTurnId !== ref.turnId && terminalConflictId(chat, thread) !== ref.turnId,
+        chat.unverifiedResult?.turnId !== ref.turnId && chat.rejectedModelTurnId !== ref.turnId &&
+        !terminalReadbackFacts(chat, thread).conflicting.has(ref.turnId),
         'CHAT_ANSWER_UNAVAILABLE','这条回答尚未完成核验。',409);
       const turn = thread.turns.find(row=>row.id === ref.turnId);
       const item = turn?.items.findLast(row=>row.type === 'agentMessage');
