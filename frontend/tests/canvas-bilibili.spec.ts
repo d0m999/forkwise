@@ -84,15 +84,16 @@ test.describe('两站共用一个播放器', () => {
   test.use({ metadataTransport: 'offline' });
   test('从 YouTube 切换至 AV 长链，键盘与画面外关闭返回对应对象', async ({ page, workspace }, info) => {
     const paste = await makeTextPaste(page, info.project.use.headless === false);
-    await paste('https://youtu.be/M7lc1UVf-VE?t=37s');
-    await expect(page.getByRole('button', { name: '添加视频链接' })).toBeEnabled();
-    await paste('https://www.bilibili.com/video/av7492939551695375668/?p=3&t=15');
     const yt = page.getByRole('button', { name: 'YouTube视频链接' });
     const bili = page.getByRole('button', { name: '哔哩哔哩视频链接' });
+    await paste('https://youtu.be/M7lc1UVf-VE?t=37s');
+    await expect(yt).toBeEnabled();
+    await expect(page.getByRole('button', { name: '添加视频链接' })).toBeEnabled();
+    await paste('https://www.bilibili.com/video/av7492939551695375668/?p=3&t=15');
+    await expect(bili).toBeEnabled();
     const ytTarget = youtubeWidgetUrl('https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?start=37', workspace.origin);
     const biliTarget = 'https://player.bilibili.com/player.html?aid=7492939551695375668&p=3&t=15&autoplay=0';
     for (const target of [ytTarget, biliTarget]) await stubVideoPlayer(page, target);
-    await expect(yt).toBeEnabled();
     await yt.press('Enter');
     await page.getByRole('button', { name: '放大观看' }).click();
     const frame = page.locator('.canvas-video-viewer iframe');
