@@ -136,3 +136,950 @@ function mount(){window.addEventListener('keydown',e=>{if(e.isComposing||!editor
 window.FWPanels={searchEngineStatus:()=>({...searchEngines}),mount,openEditor,followSelection,closeEditor,revealCanvas,openSearch,closeSearch,openAI,render,flush,plain};
 })();
 
+/* Local-only, high-fidelity Agent conversation prototype. No network or project writes. */
+(() => {
+'use strict';
+const q=(selector,root=document)=>root.querySelector(selector);
+const qa=(selector,root=document)=>[...root.querySelectorAll(selector)];
+const esc=value=>window.FW?.escape?window.FW.escape(String(value??'')):String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+const icon=name=>window.FW?.icon?window.FW.icon(name):'';
+const clampWidth=value=>Math.max(360,Math.min(420,Math.round(value)));
+const source=(id,title,version)=>({id,title,version,kind:'card'});
+const chip=(id,title,deleted=false,kind='card')=>({id,title,deleted,kind});
+// 可加入对话的画布对象类型（一个对象一个标签）；连线、独立文字、形状、视频暂不支持。
+const chipKinds={
+  card:{icon:'card',label:'卡片'},
+  image:{icon:'image',label:'图片'},
+  pdf:{icon:'file',label:'PDF'},
+  frame:{icon:'frame',label:'分区'},
+  group:{icon:'copy',label:'组合'}
+};
+const attachableTypes=Object.keys(chipKinds);
+const unsupportedChipLabels={shape:'形状',text:'独立文字',video:'视频',stroke:'笔迹'};
+const chipIcon=kind=>(chipKinds[kind]||chipKinds.card).icon;
+const chipKindLabel=kind=>(chipKinds[kind]||chipKinds.card).label;
+let host=null,entry=null,workspace=null,activeOverlay=null,menu=null,narrowReturnButton=null,narrowReturn=null;
+let inertRecords=[],requestReturn=null,feedback=null;
+const streams=new Map();
+let draftEditor=null,mentionPicker=null,editorOwner=null,explicitMention=null;
+const draftParts=conversation=>conversation.draftParts??[conversation.draft];
+const draftReferences=conversation=>draftParts(conversation).filter(part=>typeof part!=='string');
+const draftHistory=conversation=>conversation.draftHistory??={undo:[],redo:[]};
+const draftText=parts=>parts.map(part=>typeof part==='string'?part:'〔'+part.title+'〕').join('');
+const draftCoordinates=parts=>parts.map(part=>typeof part==='string'?part:'\uFFFC').join('');
+function storeDraft(conversation,parts,selection){
+  conversation.draftParts=parts;
+  conversation.draft=draftText(parts);
+  conversation.draftSelection=selection;
+}
+function unmountDraft(){
+  mentionPicker?.destroy();draftEditor?.destroy();
+  mentionPicker=null;draftEditor=null;editorOwner=null;explicitMention=null;
+}
+function referenceFor(node,projectId){
+  return {id:node.id,projectId,title:node.title||'未命名对象',kind:node.type};
+}
+function turnMaterials(conversation){
+  const references=draftReferences(conversation),fixed=conversation.fixed;
+  const available=new Map(),missing=new Map();
+  for(const item of [...references,...fixed]){
+    const node=nodeById(item.id);
+    if(node&&(!item.projectId||item.projectId===conversation.projectId))available.set(item.id,referenceFor(node,conversation.projectId));
+  }
+  for(const item of references)if(!available.has(item.id))missing.set(item.id,item.title);
+  return {references,fixed,materials:[...available.values()],missing};
+}
+function materialHint(conversation){
+  if(!conversation.draft.trim())return {hint:'Enter 换行'};
+  const {references,fixed,materials}=turnMaterials(conversation);
+  if(!references.length&&!fixed.length)return {hint:'Enter 换行'};
+  const ids=[...references,...fixed].map(item=>item.id);
+  const deduped=new Set(ids).size<ids.length?' · 已去重':'';
+  return {
+    tone:'materials',
+    hint:`本次发送将使用 ${materials.length} 份材料`,
+    detail:`句中引用 ${references.length} 处 · 固定 ${fixed.length} 项${deduped}`
+  };
+}
+function refreshComposerHint(conversation){
+  const status=host&&q('#agent-turn-status',host);
+  if(!status||!conversation)return;
+  const {hint,detail,tone}=composerState(conversation);
+  status.textContent=hint;
+  status.parentElement.dataset.tone=tone;
+  q('#agent-material-detail',host).textContent=detail;
+}
+function mentionOptions(conversation,query){
+  if(current()!==conversation||conversation.projectId!==window.FW.project().id)return [];
+  const nodes=window.FW.project().nodes.filter(node=>attachableTypes.includes(node.type));
+  const byId=new Map(nodes.map(node=>[node.id,node])), options=[];
+  const indistinguishable=new Map();
+  const search=query.trim().toLocaleLowerCase();
+  for(const [group,items] of [['本对话固定',conversation.fixed],['本句已引用',draftReferences(conversation)],['当前项目',nodes]]){
+    for(const {id} of items){
+      const node=byId.get(id);if(!node)continue;
+      byId.delete(id);
+      const ref=referenceFor(node,conversation.projectId);
+      const summary=(node.body||'').replace(/\s+/g,' ').trim();
+      if(![ref.title,summary].some(value=>value.toLocaleLowerCase().includes(search)))continue;
+      const preview=chipKindLabel(ref.kind)+' · '+(summary.slice(0,100)||id);
+      const option={...ref,group,summary:preview};
+      const key=JSON.stringify([ref.title,preview]);
+      const first=indistinguishable.get(key);
+      if(first){
+        first.summary=first.id+' · '+preview;
+        option.summary=id+' · '+preview;
+      }else indistinguishable.set(key,option);
+      options.push(option);
+    }
+  }
+  return options;
+}
+function queryAtCaret(conversation){
+  if(!draftEditor||editorOwner!==conversation||draftEditor.composing)return null;
+  const {start,end}=draftEditor.selection();
+  const text=draftCoordinates(draftParts(conversation));
+  if(explicitMention){
+    const anchor=explicitMention,query=text.slice(anchor.start,end);
+    if(start===anchor.start&&end===anchor.end&&text===anchor.text)return {start,end,query:''};
+    if(start===end&&end>=anchor.start&&text.slice(end)===anchor.suffix&&text.startsWith(anchor.prefix)&&!/[\s@\uFFFC]/u.test(query)){
+      return {start:anchor.start,end,query};
+    }
+    explicitMention=null;
+  }
+  if(start!==end)return null;
+  const prefix=text.slice(0,end);
+  const match=prefix.match(/@([^@\s\uFFFC]*)$/u);
+  if(!match||/[\w.]/.test(prefix.charAt(match.index-1)))return null;
+  return {start:match.index,end,query:match[1]};
+}
+
+function fixtures(){
+  const projectId='demo-intc';
+  const parts=['请用', {id:'card-1',projectId,title:'先把“大问题”拆开',kind:'card'}, '核对', {id:'card-2',projectId,title:'把进展与预期分开',kind:'card'}, '，阅读财报时还需要区分哪些信息？'];
+  return [
+    {id:'finance',label:'财报阅读',threadId:'thread-demo-0ffd2edd-4d6f-9a31-8f12',draft:'',model:'Luna',plan:false,busy:false,scroll:0,initialBottom:true,followStream:true,initialMessageId:'finance-user-1',
+      fixed:[chip('card-4','我的工作笔记')],
+      receipts:[{label:'回答回执',requestId:'req-demo-0ffd2edd',turnId:'turn-demo-0001',model:'Luna'}],
+      messages:[
+        {id:'finance-user-0',role:'user',text:'先帮我看一眼这次财报，哪些地方最容易混淆。',turnIndex:0},
+        {id:'finance-ai-0',role:'assistant',status:'已完成',text:'先分别记录已披露的数字、管理层的解释，以及还需要核对的问题。',turnIndex:0},
+        {id:'finance-receipt-0',role:'receipt',turnId:'finance-ai-0',turnIndex:0,outcome:'已批准',label:'已批准 · 演示'},
+        {id:'finance-user-1',role:'user',text:draftText(parts),parts,turnIndex:1,fixedSnapshot:[{...chip('card-4','我的工作笔记'),projectId}]},
+        {id:'finance-ai-1',role:'assistant',status:'已完成',text:'可以先把信息分成三层：已经披露的事实、管理层对未来的预期，以及你仍需验证的问题。\n\n阅读时，先记下业务期间与发布时间，再区分实际发生和计划发生。估值则是另一个问题，不应由单一指标直接替代判断。',sources:[source('card-1','先把“大问题”拆开','v3'),source('card-2','把进展与预期分开','v2'),source('card-3','下一次阅读，带着这些问题','v1')],expanded:false,turnIndex:1}
+      ]},
+    {id:'valuation',label:'估值口径',threadId:'thread-demo-7ac21f09-81b3-4d52-a90e',draft:'请比较两种估值口径，但先不要下结论。',model:'Terra',plan:true,busy:false,scroll:0,initialBottom:true,followStream:true,
+      fixed:[chip('missing-valuation','旧估值卡',true)],
+      receipts:[],
+      messages:[
+        {id:'valuation-user-1',role:'user',text:'先记下两种估值口径的差异。',turnIndex:0},
+        {id:'valuation-ai-1',role:'assistant',status:'已完成',text:'我会先核对两种口径各自使用的期间和分母。',turnIndex:0},
+        {id:'valuation-request-1',role:'request',turnId:'valuation-ai-1',turnIndex:0,model:'Terra',token:'request-demo-7ac21f09',title:'允许读取估值笔记吗？',description:'范围：当前项目的估值上下文',reason:'用于比较两种口径的业务期间和分母。',decisions:['accept','cancel']},
+        {id:'valuation-note-1',role:'note',turnIndex:0,text:'本轮仅核对口径，不做估值判断。'}
+      ]}
+  ];
+}
+// 随手记项目的演示对话：只用来证明「对话归属随项目」，不含 INTC 卡片引用。
+function scratchFixtures(){
+  return [
+    {id:'scratch-notes',label:'研究随手记',threadId:'thread-demo-scratch-3c9f1a',draft:'',model:'Luna',plan:false,busy:false,scroll:0,initialBottom:true,followStream:true,
+      fixed:[],receipts:[],
+      messages:[
+        {id:'scratch-user-1',role:'user',text:'这段对话属于「随手记」。切换项目后，草稿、句中引用和固定项都跟着回来。'},
+        {id:'scratch-ai-1',role:'assistant',status:'已完成',text:'已记住这个边界：对话跟随所属项目，不跟随当前画布。这里没有引用任何其他项目的卡片。'}
+      ]}
+  ];
+}
+const projectLabel=projectId=>window.FW?.data?.projects?.find(project=>project.id===projectId)?.name||'无项目';
+// 每段演示对话在创建时写入 projectId + projectName 快照，标签与跳转都读这个快照。
+function fixturesFor(projectId){
+  const conversations=projectId==='demo-intc'?fixtures():projectId==='scratch'?scratchFixtures():[];
+  conversations.forEach(conversation=>{conversation.projectId=projectId;conversation.projectName=projectLabel(projectId)});
+  return conversations;
+}
+const projectStates=new Map(),externalConversations=new Map();
+function freshState(projectId){
+  const conversations=fixturesFor(projectId);
+  return {projectId,newCounter:0,open:false,full:false,narrowMain:false,width:400,selected:conversations[0]?.id||null,conversations};
+}
+let state=freshState(window.FW?.project?.()?.id);
+projectStates.set(state.projectId,state);
+const current=()=>state.conversations.find(conversation=>conversation.id===state.selected&&conversation.projectId===state.projectId)||null;
+function canvasChanged(){
+  const project=window.FW.project(),switched=state.projectId!==project.id;
+  if(switched){
+    if(host)saveScroll();
+    closeOverlay(false);closeMenu(false);narrowReturn=null;requestReturn=null;
+    const previous=state;if(feedback)feedback.textContent='';
+    state=projectStates.get(project.id)||freshState(project.id);
+    projectStates.set(project.id,state);
+    Object.assign(state,{open:previous.open,full:previous.full,width:previous.width,narrowMain:previous.narrowMain});
+    const toastHost=q('#toast');if(toastHost?.querySelector('[data-agent-jump]'))toastHost.hidden=true;
+  }
+  const conversation=current();
+  let changed=false;
+  for(const owner of state.conversations)for(const item of owner.fixed){
+    const node=project.nodes.find(node=>node.id===item.id);
+    const title=node?(node.title||'未命名对象'):item.title;
+    if(title!==item.title||!!item.deleted!==!node){Object.assign(item,{title,deleted:!node});if(owner===conversation)changed=true}
+  }
+  if(!host)return;
+  if(switched){if(state.open)render();else{unmountDraft();host.replaceChildren()}updateJumpEntry();return}
+  // 快照只跟随「对话自己的项目」更新（项目改名时同步），绝不借用当前画布的项目名。
+  for(const owner of state.conversations)if(owner.projectId===project.id)owner.projectName=project.name;
+  const scopeLabel=conversationScopeName();
+  const scope=q('.agent-scope',host);if(scope&&scope.textContent!==scopeLabel){scope.textContent=scopeLabel;scope.title='对话所属项目：'+scopeLabel}
+  scope?.toggleAttribute('data-same-project',conversation?.projectId===project.id);
+  if(changed)refreshContext(conversation);
+  else if(!host.hidden)refreshComposerHint(conversation);
+  updateJumpEntry();
+}
+function refreshContext(conversation,removedIndex){
+  const groups=q('.agent-context-groups',host);
+  if(groups){
+    const expanded=q('details',groups)?.open;
+    const active=document.activeElement,restoreFocus=groups.contains(active)||removedIndex!==undefined;
+    const buttons=removedIndex===undefined&&active?.matches('.agent-chip-open')?'.agent-chip-open':'.agent-chip-remove';
+    const index=removedIndex??qa(buttons,groups).indexOf(active);
+    const scrollTop=groups.scrollTop;
+    groups.innerHTML=contextGroup(conversation.fixed);
+    const details=q('details',groups);
+    if(details)details.open=!!expanded;
+    groups.scrollTop=scrollTop;
+    if(restoreFocus){
+      const targets=qa(buttons,groups);
+      const next=targets[Math.min(index,targets.length-1)]||q('summary',groups)||q('#agent-draft',host);
+      next?.focus();
+    }
+  }
+  refreshComposerHint(conversation);updateNewContent();
+}
+function target(){return {projectId:state.projectId,conversation:current()}}
+function conversationScopeName(){return current()?.projectName||projectLabel(state.projectId)}
+function nodeById(id){return window.FW.project().nodes.find(node=>node.id===id)}
+// 归属守卫：对话所属项目与当前画布项目不同时，一律不允许加入。
+function canAttach(ids,projectId=state.projectId,snapshot=null){
+  const panelProjectId=snapshot?.projectId??state.projectId;
+  const conversation=snapshot?.conversation??current();
+  const canvasProjectId=window.FW.project().id,ownerProjectId=conversation?.projectId||panelProjectId;
+  if(panelProjectId!==canvasProjectId||ownerProjectId!==canvasProjectId){
+    return {allowed:false,reason:`这段对话属于「${projectLabel(ownerProjectId)}」，切回该项目后可加入`,conversation};
+  }
+  return {allowed:true,reason:'',conversation};
+}
+function attach(kind,projectId,ids,target){
+  const canvasProjectId=window.FW.project().id;
+  if(projectId!==canvasProjectId||state.projectId!==projectId){
+    window.FW.toast(`卡片属于「${projectLabel(projectId)}」，无法加入「${projectLabel(state.projectId)}」的对话`);return;
+  }
+  const verdict=canAttach(ids,projectId,target);
+  if(!verdict.allowed){window.FW.toast(verdict.reason);return}
+  if(target&&target.conversation!==current()){toast('目标对话已改变，请重新选择操作');return}
+  const requested=[...new Set(ids||[])],selected=[...(window.FW.state.selected||[])];
+  if(!requested.length||!requested.every(id=>selected.includes(id))){toast('选区已改变，请重新选择当前项目的对象');return}
+  const supported=[],unsupported=new Map();
+  for(const id of requested){
+    const node=nodeById(id);
+    if(node&&attachableTypes.includes(node.type)){supported.push(node);continue}
+    const type=node?unsupportedChipLabels[node.type]:window.FW.project().edges.some(edge=>edge.id===id)?'连线':null;
+    const name=type||'对象';
+    unsupported.set(name,(unsupported.get(name)||0)+1);
+  }
+  const unsupportedMessage=unsupported.size?[...unsupported].map(([name,count])=>`${count} 个${name}`).join('、')+'暂不支持加入提问':'';
+  const existing=current();
+  if(!supported.length){toast(unsupportedMessage);return}
+  const conversation=existing||addConversation();
+  let added=0,duplicate=0,preservedSelection=false;
+  if(kind==='fixed'){
+    for(const node of supported){
+      if(conversation.fixed.some(item=>item.id===node.id)){duplicate++;continue}
+      conversation.fixed.push(referenceFor(node,projectId));
+      added++;
+    }
+  }else{
+    const refs=supported.map(node=>referenceFor(node,projectId));
+    const parts=draftParts(conversation),text=draftCoordinates(parts);
+    const range=conversation.draftSelection||{start:text.length,end:text.length};
+    const position=range.start;
+    preservedSelection=range.start!==range.end;
+    if(editorOwner===conversation){
+      draftEditor.replace(position,position,refs,{focus:false});
+    }else{
+      const history=draftHistory(conversation);
+      history.undo.push({parts,selection:range});history.redo.length=0;
+      const caret=position+refs.length;
+      storeDraft(conversation,window.FWDraft.splice(parts,position,position,refs),{start:caret,end:caret});
+    }
+    added=refs.length;
+  }
+  if(state.open&&!existing)render();
+  else if(state.open)refreshContext(conversation);
+  else window.FWObjects?.refresh?.();
+  updateJumpEntry();
+  const jump=()=>{
+    if(projectId!==window.FW.project().id||conversation!==current()){toast('目标对话已改变，请重新选择操作');return}
+    state.narrowMain=false;
+    if(state.open){applyLayout();restoreTranscript()}else openAgent(false);
+    draftEditor?.focus();
+  };
+  const messages=[],single=requested.length===1;
+  if(kind==='pending'){
+    const title=Array.from(supported[0].title||'未命名对象');
+    const preview=title.length>18?title.slice(0,18).join('')+'…':title.join('');
+    const objects=single?`〔${preview}〕`:` ${added} 个引用`;
+    messages.push(`已插入${objects}到光标处`);
+    if(preservedSelection)messages.push('已保留原文');
+  }else{
+    if(added)messages.push(single?`《${supported[0].title||'未命名对象'}》已固定到本对话`:`已固定到本对话 · 新增 ${added} 个`);
+    else if(!single)messages.push('新增 0 个');
+    if(duplicate)messages.push((single?'':`${duplicate} 个`)+'已在本对话固定中');
+  }
+  if(unsupportedMessage)messages.push(unsupportedMessage);
+  window.FW.toast(messages.join(' · '),{label:'去输入区',run:jump});
+}
+function addToTurn(ids,projectId=state.projectId,snapshot=target()){attach('pending',projectId,[...(ids||[])],snapshot)}
+function pinToConversation(ids,projectId=state.projectId,snapshot=target()){attach('fixed',projectId,[...(ids||[])],snapshot)}
+function focusComposer(){
+  state.narrowMain=false;
+  if(!state.open)openAgent(false);
+  else{applyLayout();restoreTranscript()}
+  draftEditor?.focus();
+}
+function agentState(){
+  const conversation=current();
+  return {
+    open:state.open,
+    projectId:state.projectId,
+    projectName:conversationScopeName(),
+    conversation:conversation?{id:conversation.id,projectId:conversation.projectId,projectName:conversation.projectName,draft:conversation.draft,model:conversation.model,plan:conversation.plan,busy:!!conversation.busy,waiting:!!pendingRequest(conversation)}:null,
+    pending:conversation?draftReferences(conversation).map(item=>({...item})):[],
+    fixed:conversation?conversation.fixed.map(item=>({...item})):[]
+  };
+}
+window.FWAgent={canvasChanged,target,attach,canAttach,addToTurn,pinToConversation,focusComposer,state:agentState};
+const narrow=()=>window.matchMedia('(max-width:963px)').matches;
+function toast(message){window.FW?.toast?.(message)}
+function autoSize(textarea){if(!textarea)return;textarea.style.height='auto';textarea.style.height=textarea.scrollHeight+'px'}
+function saveScroll(){const transcript=q('#agent-transcript',host),conversation=current();if(!host.hidden&&transcript&&conversation){conversation.scroll=transcript.scrollTop;conversation.followStream=transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<=48}}
+
+function chipHTML(item,index){
+  const deleted=item.deleted?' · 已删除':'',type=item.kind||'card';
+  const label=chipKindLabel(type)+'「'+esc(item.title)+'」';
+  const remove=index===undefined?'':`<button type="button" class="agent-chip-remove" data-agent-remove-chip="fixed" data-chip-index="${index}" title="取消固定" aria-label="取消固定${label}">×</button>`;
+  return `<span class="agent-chip ${item.deleted?'agent-chip-deleted':''}" data-chip-kind="${esc(type)}"><span class="agent-chip-icon" aria-hidden="true">${icon(chipIcon(type))}</span><button type="button" class="agent-chip-open" data-agent-open="${esc(item.id)}" data-agent-project="${esc(item.projectId)}" data-agent-title="${esc(item.title)}" aria-label="打开${label}${deleted}">${esc(item.title)}${deleted}</button>${remove}</span>`;
+}
+function linkedCardHTML(item,locate=true){
+  const title=esc(item.title),id=esc(item.id);
+  return `<div class="agent-source-row"><button type="button" class="agent-source-open" data-agent-open="${id}" data-agent-title="${title}" aria-label="打开正文：${title}"><span class="agent-source-title">${title}</span><small class="agent-source-version">${esc(item.version||'')}</small><span class="agent-source-action">打开正文</span></button>${locate?`<button type="button" class="agent-source-locate" data-agent-locate="${id}" data-agent-title="${title}" aria-label="定位画布：${title}">定位画布</button>`:''}</div>`;
+}
+function sourcesHTML(message){
+  const sources=message.sources||[],visible=message.expanded?sources:sources.slice(0,2);
+  return `<section class="agent-sources" aria-label="本回答引用的来源"><strong>回答来源</strong>${visible.map(item=>linkedCardHTML(item)).join('')}${sources.length>2?`<button type="button" class="agent-expand-sources" data-agent-expand-sources="${esc(message.id)}" aria-expanded="${String(!!message.expanded)}">${message.expanded?'收起其余来源':`展开其余 ${sources.length-2} 项`}</button>`:''}</section>`;
+}
+const pendingRequest=conversation=>conversation?.messages.find(message=>message.role==='request');
+function sessionStatus(conversation){
+  const primary=conversation.failure?'失败':pendingRequest(conversation)?'待批准':conversation.busy?'生成中':conversation.unreadComplete?'已完成（未读）':'';
+  return [primary,conversation.draft.trim()?'草稿':''].filter(Boolean).join(' · ');
+}
+function announce(conversation,status){
+  if(feedback&&conversation.projectId===state.projectId)feedback.textContent=conversation.label+'，'+status;
+}
+function approvalTarget(){
+  return pendingRequest(current())?current():state.conversations.find(conversation=>pendingRequest(conversation));
+}
+// 审批卡跟着「发起它的那一轮」走：渲染在该轮最后一条消息之后、下一轮之前。
+function requestForTurn(conversation,message){
+  return conversation.messages.find(item=>item.role==='request'&&(item.turnId===message.id||item.messageId===message.id));
+}
+function messagesHTML(conversation){
+  const messages=conversation.messages,orphans=[];
+  let html='';
+  for(const message of messages){
+    if(message.role==='request'){
+      const owner=messages.find(item=>item.id===message.turnId||item.id===message.messageId);
+      if(!owner)orphans.push(message);
+      continue;
+    }
+    html+=messageHTML(message);
+    const request=requestForTurn(conversation,message);
+    if(request)html+=requestHTML(request);
+  }
+  return html+orphans.map(requestHTML).join('');
+}
+function noteHTML(message){
+  return `<p class="agent-note" data-message-id="${esc(message.id)}" data-turn-index="${esc(String(message.turnIndex??''))}">${esc(message.text)}</p>`;
+}
+function receiptHTML(message){
+  return `<div class="agent-tool agent-receipt ${message.rejected?'agent-receipt-rejected':''}" data-message-id="${esc(message.id)}" data-turn-index="${esc(String(message.turnIndex??''))}"><span class="agent-receipt-mark" aria-hidden="true">${message.rejected?'×':'✓'}</span><span class="agent-receipt-label">${esc(message.label||'已处理 · 演示')}</span>${message.rejected?'<span class="agent-receipt-note">本轮已结束</span>':''}</div>`;
+}
+function renderMessagePart(part){
+  if(typeof part==='string')return esc(part);
+  return `<button type="button" class="agent-inline-ref" data-agent-open="${esc(part.id)}" data-agent-project="${esc(part.projectId)}" data-agent-title="${esc(part.title)}" aria-label="打开${esc(part.title)}"><span>${esc(part.title)}</span></button>`;
+}
+function messageHTML(message){
+  if(message.role==='request')return '';
+  if(message.role==='note')return noteHTML(message);
+  if(message.role==='receipt')return receiptHTML(message);
+  if(message.role==='tool')return `<details class="agent-tool" data-message-id="${esc(message.id)}"><summary>${esc(message.summary||'本地模拟工具结果')}</summary><p>${esc(message.text)}</p></details>`;
+  const user=message.role==='user';
+  const status=user?(message.status||'已接收'):(message.streaming?'生成中':message.interrupted?'已中断':message.status||'已完成');
+  return `<article class="agent-message ${user?'agent-message-user':'agent-message-ai'} ${message.streaming?'agent-message-streaming':''}" data-message-id="${esc(message.id)}" tabindex="-1"><div class="agent-message-head"><strong>${user?'你':'Codex · AI'}</strong><span class="agent-message-status">${message.streaming?'<span aria-hidden="true">◌ </span>':''}${esc(status)}</span></div><p class="agent-message-text">${user&&message.parts?message.parts.map(renderMessagePart).join(''):esc(message.text)}</p>${user&&message.fixedSnapshot?.length?contextGroup(message.fixedSnapshot,true):''}${message.sources?.length?sourcesHTML(message):''}</article>`;
+}
+function requestHTML(request){
+  if(!request)return '';
+  return `<section class="agent-request" tabindex="-1" data-message-id="${esc(request.id)}" data-turn-index="${esc(String(request.turnIndex??''))}" aria-label="本地模拟工具审批"><header class="agent-request-heading"><span class="agent-request-tag">待批准</span><h3>${esc(request.title)}</h3></header><p>${esc(request.description)}</p><p>${esc(request.reason)}</p><div class="agent-request-actions">${request.decisions.includes('accept')?'<button type="button" class="agent-approve" data-agent-decision="accept">批准</button>':''}${request.decisions.includes('cancel')?'<button type="button" data-agent-decision="cancel" >拒绝</button>':''}</div></section>`;
+}
+function contextGroup(items,historical=false){
+  if(!items.length)return '';
+  const deleted=items.filter(item=>item.deleted).length;
+  const summary=historical?`本轮固定 ${items.length} 项`:`已固定 ${items.length} 项`+(deleted?` · <span class="agent-fixed-deleted-count">${deleted} 项已删除</span>`:'');
+  return `<details class="${historical?'agent-turn-fixed':'agent-fixed'}"><summary>${summary}</summary><div class="agent-chip-list">${items.map((item,index)=>chipHTML(item,historical?undefined:index)).join('')}</div></details>`;
+}
+function composerState(conversation){
+  const waiting=!!pendingRequest(conversation),busy=!!conversation.busy;
+  const canSend=!waiting&&!busy&&!!conversation.draft.trim(),interrupting=busy&&!waiting;
+  let feedback;
+  if(waiting)feedback={tone:'waiting',hint:'先处理待批准请求'};
+  else if(busy)feedback={tone:'busy',hint:'正在生成 · 可继续写下一条草稿'};
+  else if(conversation.failure)feedback={tone:'failure',hint:'本轮失败 · '+conversation.failure};
+  else if(conversation.simulateFailureNext)feedback={hint:'下次发送将演示回答失败'};
+  else feedback=materialHint(conversation);
+  return {waiting,canSend,interrupting,tone:'',detail:'',...feedback};
+}
+function composerHTML(conversation){
+  if(!conversation)return '';
+  const {canSend,interrupting,waiting,hint,detail,tone}=composerState(conversation);
+  return `<form class="agent-composer" id="agent-composer"><div class="agent-composer-inner"><div class="agent-compose-box"><div id="agent-draft" class="agent-draft" aria-label="消息" role="textbox" aria-multiline="true" contenteditable="true" data-placeholder="输入问题，@ 引用项目对象…"></div><div class="agent-context-groups">${contextGroup(conversation.fixed)}</div><div class="agent-compose-tools"><button type="button" id="agent-mention-trigger" class="agent-mention-trigger" title="在提问中引用项目对象" aria-label="在提问中引用项目对象">@</button><label class="agent-model-label"><span>模型</span><select id="agent-model" class="agent-model" aria-label="本轮模型"><option value="Luna" ${conversation.model==='Luna'?'selected':''}>Luna</option><option value="Terra" ${conversation.model==='Terra'?'selected':''}>Terra</option></select></label><label class="agent-plan"><input id="agent-plan" type="checkbox" ${conversation.plan?'checked':''}>计划模式</label><button id="agent-interrupt" class="agent-interrupt" type="button" ${interrupting?'':'hidden disabled'}>中断本轮</button><button id="agent-primary" class="agent-primary" type="submit" ${canSend?'':'disabled'}${waiting?' title="先处理待批准请求" aria-describedby="agent-turn-status"':''}>发送</button></div></div><div class="agent-composer-hint"><span class="agent-hint-text" data-tone="${tone}"><span id="agent-turn-status">${esc(hint)}</span><span id="agent-material-detail">${esc(detail)}</span></span><span id="agent-send-shortcut" ${waiting||interrupting?'hidden':''}>⌘ / Ctrl + Enter 发送</span></div></div></form>`;
+}
+// 并排容得下 440px 写字板 + 340px 画布时才算「放得下」（面板自己占掉 state.width）。
+const EDITOR_WIDTH=440,CANVAS_MIN=340;
+function fitsSideBySide(){
+  if(narrow())return false;
+  return window.innerWidth-(state.open?state.width:0)>=EDITOR_WIDTH+CANVAS_MIN;
+}
+// 部分移动浏览器只在软键盘出现时收缩 visualViewport，布局视口仍保持原高。
+function sizeToVisibleViewport(){
+  const viewport=window.visualViewport;
+  if(!viewport||viewport.scale!==1||!state.open||host.hidden||viewport.height>=window.innerHeight){
+    host.style.removeProperty('max-height');return;
+  }
+  const bottom=viewport.offsetTop+viewport.height;
+  host.style.maxHeight=Math.max(0,Math.floor(bottom-workspace.getBoundingClientRect().top))+'px';
+}
+function applyLayout(){
+  if(!host)return;
+  const returningWide=state.narrowMain&&fitsSideBySide();
+  if(returningWide)state.narrowMain=false;
+  const narrowMain=state.open&&state.narrowMain,visible=state.open&&!narrowMain,fullVisible=state.open&&state.full&&!narrowMain;
+  host.hidden=!visible;host.inert=narrowMain;
+  host.style.setProperty('--agent-width',state.width+'px');
+  document.documentElement.style.setProperty('--agent-demo-width',state.width+'px');
+  entry?.setAttribute('aria-expanded',String(visible));
+  document.body.classList.toggle('agent-demo-open',state.open);
+  document.body.classList.toggle('agent-narrow-main',narrowMain);
+  document.body.classList.toggle('agent-demo-full',fullVisible);
+  workspace?.classList.toggle('agent-full',fullVisible);
+  window.FWCanvas?.prepareAgentView?.();
+  if(narrowReturnButton){
+    const fromSource=state.open&&narrowReturn?.conversation===current()&&narrowReturn?.fromSource;
+    narrowReturnButton.classList.toggle('agent-source-return',!!fromSource);
+    narrowReturnButton.textContent=fromSource?'← 返回回答':'← 返回对话';
+    narrowReturnButton.hidden=!narrowMain&&!fromSource;
+  }
+  updateJumpEntry();
+  if(returningWide)restoreTranscript();
+  q('.agent-panel',host)?.classList.toggle('agent-is-full',state.full);
+  // 视口变化后重新量一次输入框，避免沿用宽屏的高度把 composer 撑出预算。
+  sizeToVisibleViewport();
+  if(visible)autoSize(q('#agent-draft',host));
+  const expand=q('#agent-expand',host);
+  if(expand){expand.setAttribute('aria-label',state.full?'还原对话面板':'对话占满应用内容区');expand.title=state.full?'还原':'占满';expand.innerHTML=icon(state.full?'minimize-2':'maximize-2')}
+}
+function conversationOptions(){
+  if(!state.conversations.length)return '<option>暂无演示对话</option>';
+  return state.conversations.map(conversation=>{
+    const status=sessionStatus(conversation);
+    return `<option value="${esc(conversation.id)}" ${conversation.id===state.selected?'selected':''}>${esc(conversation.label)}${status?' · '+status:''}</option>`;
+  }).join('');
+}
+function emptyConversationTitle(conversation){
+  return draftReferences(conversation).length?'卡片已放入草稿，补充问题后发送':'开始一段新对话';
+}
+function render(){
+  if(!host)return;
+  closeMenu(false);
+  unmountDraft();canvasChanged();
+  const conversation=current();
+  const projectName=conversationScopeName();
+  host.innerHTML=`<div class="agent-shell"><section class="agent-panel ${state.full?'agent-is-full':''}" aria-label="Agent 对话演示"><div class="agent-resize" id="agent-resize" role="separator" tabindex="0" aria-label="调整对话面板宽度" aria-orientation="vertical" aria-valuemin="360" aria-valuemax="420" aria-valuenow="${state.width}"></div><header class="agent-header"><div class="agent-heading"><div class="agent-title-line"><h2 class="agent-title">Codex 对话</h2><button type="button" id="agent-local-info" class="agent-local-note" aria-label="本地模拟，查看模拟范围" title="未连接 Codex · 查看模拟范围">本地模拟</button></div><p class="agent-scope" ${conversation?.projectId===window.FW.project().id?'data-same-project':''} title="对话所属项目：${esc(projectName)}">${esc(projectName)}</p></div><div class="agent-header-actions"><button type="button" id="agent-collapse" class="agent-icon-button" aria-label="收起对话面板" title="收起">${icon('close')}</button><button type="button" id="agent-narrow-back" class="agent-icon-button agent-narrow-back" aria-label="返回主区">← 主区</button><button type="button" id="agent-expand" class="agent-icon-button" aria-label="${state.full?'还原对话面板':'对话占满应用内容区'}" title="${state.full?'还原':'占满'}">${icon(state.full?'minimize-2':'maximize-2')}</button><button type="button" id="agent-more" class="agent-icon-button" aria-label="更多对话操作" aria-haspopup="menu" aria-expanded="false" title="更多">${icon('more')}</button></div></header><div class="agent-session"><select id="agent-conversations" class="agent-conversation-select" aria-label="演示对话列表" ${!state.conversations.length?'disabled':''}>${conversationOptions()}</select><button type="button" id="agent-new" class="agent-new-button">＋ 新建</button><span class="agent-session-status" hidden><button type="button" id="agent-review-request">查看待批准请求</button></span></div><div class="agent-transcript" id="agent-transcript" role="log" aria-label="本地演示对话消息" aria-live="off"><div class="agent-messages-inner">${conversation?(messagesHTML(conversation)||`<div class="agent-empty"><h3 id="agent-first-message">${emptyConversationTitle(conversation)}</h3><p>句中引用只用于这次提问，固定项每次发送都会带上。</p></div>`):'<div class="agent-empty"><h3>演示列表为空</h3><p>移除只影响本地演示入口，不删除任何原生会话。</p><button type="button" id="agent-empty-new">＋ 新建演示对话</button></div>'}</div></div>${composerHTML(conversation)}</section></div>`;
+  applyLayout();window.FWObjects?.refresh?.();
+  bindPanel();
+  refreshConversationOptions();restoreTranscript();
+  updateJumpEntry();
+}
+function restoreTranscript(){
+  if(host.hidden)return;
+  const transcript=q('#agent-transcript',host),conversation=current();
+  autoSize(q('#agent-draft',host));
+  if(transcript&&conversation){
+    const firstQuestion=conversation.initialMessageId&&q('[data-message-id="'+conversation.initialMessageId+'"]',transcript);
+    if(firstQuestion){
+      transcript.scrollTop+=firstQuestion.getBoundingClientRect().top-transcript.getBoundingClientRect().top-12;
+      delete conversation.initialMessageId;
+    }else transcript.scrollTop=conversation.initialBottom?transcript.scrollHeight:conversation.scroll;
+    conversation.initialBottom=false;
+    conversation.scroll=transcript.scrollTop;
+    conversation.followStream=transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<=48;
+    if(conversation.followStream){
+      conversation.newContent=false;
+      if(conversation.unreadComplete){conversation.unreadComplete=false;refreshConversationOptions()}
+    }
+  }
+  updateNewContent();
+}
+function refreshConversationOptions(){
+  const select=q('#agent-conversations',host);
+  if(select)select.innerHTML=conversationOptions();
+  const target=approvalTarget(),button=q('#agent-review-request',host);
+  if(button){
+    button.parentElement.hidden=!target;
+    if(target){
+      button.textContent=target===current()?'查看待批准请求':target.label+'待批准';
+      button.setAttribute('aria-label','查看「'+target.label+'」的待批准请求');
+    }
+  }
+}
+// 面板收起时的持久入口：不依赖 toast 存续，随时能回到输入区。
+function updateJumpEntry(){
+  const button=document.getElementById('agentJump');
+  if(!button)return;
+  const conversation=current(),count=conversation?turnMaterials(conversation).materials.length:0;
+  const short=window.matchMedia('(max-width:480px)').matches;
+  button.hidden=state.open||!conversation||(!count&&!conversation.draft.trim()&&!conversation.fixed.length);
+  button.textContent=short?`去输入 · ${count}`:`去输入区 · ${count}`;
+  button.title=state.open?'对话面板已展开':'打开对话演示输入区';
+  button.setAttribute('aria-label',`打开对话演示输入区，本轮可用材料 ${count} 项`);
+}
+function updateBusyUI(){
+  const conversation=current();if(!conversation)return;
+  const primary=q('#agent-primary',host),interruptButton=q('#agent-interrupt',host);
+  const {canSend,interrupting,waiting}=composerState(conversation);
+  if(primary){
+    primary.disabled=!canSend;
+    primary.title=waiting?'先处理待批准请求':'';
+    if(waiting)primary.setAttribute('aria-describedby','agent-turn-status');
+    else primary.removeAttribute('aria-describedby');
+  }
+  if(interruptButton){interruptButton.hidden=!interrupting;interruptButton.disabled=!interrupting}
+  refreshComposerHint(conversation);
+  const shortcut=q('#agent-send-shortcut',host);if(shortcut)shortcut.hidden=waiting||interrupting;
+  refreshConversationOptions();updateJumpEntry();
+}
+function updateNewContent(){
+  const button=q('#agent-new-content',host),conversation=current();if(!button)return;
+  button.hidden=!conversation?.newContent;
+  button.style.bottom=((q('#agent-composer',host)?.offsetHeight||0)+12)+'px';
+}
+function bindPanel(){
+  const conversation=current();
+  q('#agent-conversations',host)?.addEventListener('change',event=>selectConversation(event.target.value));
+  q('#agent-review-request',host)?.addEventListener('click',()=>{
+    const target=approvalTarget(),origin=current();
+    if(!target)return;
+    if(target!==origin){
+      if(origin&&editorOwner===origin)origin.draftSelection=draftEditor.selection();
+      selectConversation(target.id,false);
+      requestReturn={origin,request:pendingRequest(target)};
+    }
+    const card=q('.agent-request',host);
+    card?.focus({preventScroll:true});card?.scrollIntoView?.({block:'start'});
+    announce(target,'待批准，请查看请求后选择批准或拒绝');
+  });
+  q('#agent-new',host)?.addEventListener('click',createConversation);
+  q('#agent-empty-new',host)?.addEventListener('click',createConversation);
+  q('#agent-expand',host)?.addEventListener('click',()=>{state.full=!state.full;applyLayout()});
+  q('#agent-more',host)?.addEventListener('click',()=>menu?closeMenu(true):openMenu());
+  q('#agent-narrow-back',host)?.addEventListener('click',()=>{narrowReturn=null;showNarrowMain()});
+  q('#agent-collapse',host)?.addEventListener('click',collapsePanel);
+  q('#agent-local-info',host)?.addEventListener('click',openSimulationInfo);
+  q('#agent-composer',host)?.addEventListener('submit',event=>{event.preventDefault();sendCurrent()});
+  q('#agent-interrupt',host)?.addEventListener('click',()=>{
+    const active=current();
+    if(active?.busy&&!pendingRequest(active))interrupt(active.id);
+  });
+  const draft=q('#agent-draft',host);
+  if(draft&&conversation){
+    editorOwner=conversation;
+    draftEditor=window.FWDraft.mount(draft,{
+      parts:draftParts(conversation),selection:conversation.draftSelection,history:draftHistory(conversation),
+      onChange(parts,selection){
+        const hadDraft=!!conversation.draft.trim();
+        storeDraft(conversation,parts,selection);
+        if(hadDraft!==!!conversation.draft.trim())refreshConversationOptions();
+        autoSize(draft);
+        const primary=q('#agent-primary',host);
+        if(primary)primary.disabled=!composerState(conversation).canSend;
+        const empty=q('#agent-first-message',host);
+        if(empty)empty.textContent=emptyConversationTitle(conversation);
+        refreshComposerHint(conversation);updateJumpEntry();updateNewContent();
+      },
+      onSelection(selection){conversation.draftSelection=selection},
+      onQuery(){mentionPicker?.update(false)}
+    });
+    mentionPicker=window.FWMentionPicker.mount(draft,{
+      getQuery:()=>queryAtCaret(conversation),
+      getOptions:query=>mentionOptions(conversation,query),
+      onDismiss(){explicitMention=null},
+      onPick(option,range){
+        const node=nodeById(option.id);
+        if(!node||option.projectId!==window.FW.project().id||current()!==conversation)return;
+        explicitMention=null;
+        draftEditor.replace(range.start,range.end,[referenceFor(node,conversation.projectId)]);
+      }
+    });
+    q('#agent-mention-trigger',host).addEventListener('click',()=>{
+      draftEditor.focus();
+      const {start,end}=draftEditor.selection(),text=draftCoordinates(draftParts(conversation));
+      explicitMention={start,end,text,prefix:text.slice(0,start),suffix:text.slice(end)};
+      mentionPicker.update();
+    });
+    draft.addEventListener('keydown',event=>{
+      if(event.isComposing||event.keyCode===229||draftEditor?.composing)return;
+      if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)){event.preventDefault();sendCurrent()}
+    });
+  }
+  q('#agent-model',host)?.addEventListener('change',event=>{if(conversation)conversation.model=event.target.value});
+  q('#agent-plan',host)?.addEventListener('change',event=>{if(conversation)conversation.plan=event.target.checked});
+  qa('[data-agent-decision]',host).forEach(button=>button.addEventListener('click',()=>decide(button.dataset.agentDecision)));
+  const transcript=q('#agent-transcript',host);
+  const newContent=document.createElement('button');newContent.type='button';newContent.id='agent-new-content';newContent.className='agent-new-content';newContent.textContent='有新内容 ↓';newContent.hidden=true;newContent.setAttribute('aria-label','滚动到最新回答');q('.agent-panel',host)?.append(newContent);
+  newContent.addEventListener('click',()=>{const active=current();if(!active||!transcript)return;active.newContent=false;active.unreadComplete=false;refreshConversationOptions();active.followStream=true;transcript.scrollTop=transcript.scrollHeight;active.scroll=transcript.scrollTop;updateNewContent();q('.agent-messages-inner .agent-message:last-of-type',host)?.focus()});
+  transcript?.addEventListener('scroll',()=>{if(!host.hidden&&transcript.isConnected&&conversation){conversation.scroll=transcript.scrollTop;conversation.followStream=transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<=48;if(conversation.followStream){conversation.newContent=false;if(conversation.unreadComplete){conversation.unreadComplete=false;refreshConversationOptions()}}updateNewContent()}},{passive:true});
+  const resize=q('#agent-resize',host);
+  if(resize){
+    resize.addEventListener('pointerdown',event=>{
+      if(state.full||narrow())return;
+      event.preventDefault();resize.focus();resize.setPointerCapture(event.pointerId);
+      const startX=event.clientX,startWidth=state.width;
+      const move=moveEvent=>setWidth(startWidth+startX-moveEvent.clientX);
+      const end=()=>{resize.removeEventListener('pointermove',move);resize.removeEventListener('pointerup',end);resize.removeEventListener('pointercancel',end)};
+      resize.addEventListener('pointermove',move);resize.addEventListener('pointerup',end);resize.addEventListener('pointercancel',end);
+    });
+    resize.addEventListener('keydown',event=>{
+      if(event.isComposing)return;
+      let next=null;
+      if(event.key==='ArrowLeft')next=state.width+10;
+      if(event.key==='ArrowRight')next=state.width-10;
+      if(event.key==='Home')next=360;
+      if(event.key==='End')next=420;
+      if(next!==null){event.preventDefault();setWidth(next)}
+    });
+  }
+}
+function setWidth(value){state.width=clampWidth(value);host.style.setProperty('--agent-width',state.width+'px');document.documentElement.style.setProperty('--agent-demo-width',state.width+'px');q('#agent-resize',host)?.setAttribute('aria-valuenow',String(state.width))}
+function selectConversation(id,focusSelect=true){
+  if(!state.conversations.some(conversation=>conversation.id===id))return;
+  requestReturn=null;saveScroll();state.selected=id;const conversation=current();
+  if(narrowReturn?.conversation!==conversation)narrowReturn=null;
+  const priorStatus=sessionStatus(conversation);
+  conversation.unreadComplete=false;render();
+  if(focusSelect){q('#agent-conversations',host)?.focus();announce(conversation,priorStatus||'已打开')}
+}
+function addConversation(){
+  requestReturn=null;const newCounter=++state.newCounter;
+  const id='new-demo-'+newCounter;
+  state.conversations.push({id,projectId:state.projectId,projectName:projectLabel(state.projectId),label:`新对话 ${newCounter}`,threadId:`thread-demo-${state.projectId}-new-${newCounter}`,draft:'',model:'Luna',plan:false,busy:false,scroll:0,initialBottom:true,followStream:true,fixed:[],receipts:[],messages:[]});
+  state.selected=id;return current();
+}
+function createConversation(){
+  saveScroll();addConversation();render();q('#agent-draft',host)?.focus();toast('已新建空白本地演示对话');
+}
+function removeChip(kind,index){
+  const conversation=current();
+  if(kind!=='fixed'||!conversation?.fixed[index])return;
+  const [removed]=conversation.fixed.splice(index,1);
+  refreshContext(conversation,index);
+  toast(`已取消固定「${removed.title}」`);
+}
+function sendCurrent(){
+  const conversation=current();
+  if(!conversation||conversation.projectId!==window.FW.project().id)return;
+  if(pendingRequest(conversation)){toast('先处理待批准请求');return}
+  if(conversation.busy){toast('本轮仍在生成；下一条仅保留为草稿，没有排队');return}
+  const parts=draftParts(conversation),text=draftText(parts);
+  if(!text.trim())return;
+  canvasChanged();
+  const fixedSnapshot=conversation.fixed.map(item=>({...item,projectId:conversation.projectId}));
+  const {materials,missing}=turnMaterials(conversation);
+  conversation.messages.push({id:`${conversation.id}-user-${Date.now()}`,role:'user',text,parts,fixedSnapshot,materials,status:'已接收'});
+  conversation.messages.push({id:`${conversation.id}-ai-${Date.now()}`,role:'assistant',text:'',streaming:true,sources:[],expanded:false});
+  storeDraft(conversation,[],{start:0,end:0});
+  delete conversation.draftHistory;delete conversation.failure;conversation.unreadComplete=false;conversation.busy=true;conversation.followStream=true;conversation.newContent=false;conversation.initialBottom=true;
+  const names=materials.map(item=>item.title).join('、')||'无';
+  const missingNote=missing.size?'缺少'+[...missing.values()].map(title=>'《'+title+'》').join('、')+'，无法根据缺失的材料核对。\n\n':'';
+  const reply=`${missingNote}已接收你的问题：“${text}”\n\n本轮材料：${names}。模型为 ${conversation.model}，计划模式${conversation.plan?'已开启':'未开启'}。`;
+  render();startStream(conversation,reply);draftEditor?.focus();
+}
+function startStream(conversation,fullText){
+  const message=conversation.messages.at(-1),simulateFailure=conversation.simulateFailureNext;
+  conversation.simulateFailureNext=false;
+  let index=0;
+  const timer=setInterval(()=>{
+    if(simulateFailure){finishStream(conversation,false,'模拟连接中断，回答未能完成。');return}
+    index=Math.min(fullText.length,index+5);message.text=fullText.slice(0,index);
+    if(state.open&&current()===conversation){
+      const article=q(`[data-message-id="${message.id}"]`,host),text=q('.agent-message-text',article||document.createElement('div'));
+      if(text)text.textContent=message.text;
+      const transcript=q('#agent-transcript',host),temporarilyHidden=state.narrowMain||host.hidden;
+      if(transcript&&conversation.followStream&&!temporarilyHidden){transcript.scrollTop=transcript.scrollHeight;conversation.scroll=transcript.scrollTop;conversation.newContent=false}
+      else{conversation.newContent=true;updateNewContent()}
+    }else conversation.newContent=true;
+    if(index>=fullText.length)finishStream(conversation,false);
+  },55);
+  streams.set(conversation,{timer,message,model:conversation.model});updateBusyUI();announce(conversation,'正在生成回答');
+}
+function finishStream(conversation,interrupted,failure=''){
+  const stream=streams.get(conversation);if(!stream)return;
+  clearInterval(stream.timer);streams.delete(conversation);conversation.busy=false;stream.message.streaming=false;stream.message.interrupted=interrupted;
+  if(failure){
+    conversation.failure=failure;stream.message.status='失败';
+    stream.message.text+='\n\n失败原因：'+failure;
+  }
+  conversation.unreadComplete=!interrupted&&!failure&&(!state.open||host.hidden||current()!==conversation||!conversation.followStream);
+  if(interrupted)stream.message.text+='\n\n本轮已由你中断。';
+  conversation.receipts.push({label:failure?'失败回执 · '+failure:interrupted?'中断回执':'回答回执',requestId:`req-demo-${Date.now()}`,turnId:`turn-demo-${conversation.id}-${conversation.receipts.length+2}`,model:stream.model});
+  if(state.open&&current()===conversation){
+    const article=q(`[data-message-id="${stream.message.id}"]`,host);
+    if(article){article.classList.remove('agent-message-streaming');q('.agent-message-text',article).textContent=stream.message.text;q('.agent-message-status',article).textContent=stream.message.status||(interrupted?'已中断':'已完成')}
+    updateBusyUI();
+  }else if(conversation.projectId===state.projectId)refreshConversationOptions();
+  announce(conversation,failure?'回答失败，'+failure:interrupted?'已中断本轮':'回答已完成');
+}
+function interrupt(id){const conversation=current();if(conversation?.id!==id||!streams.has(conversation))return;finishStream(conversation,true)}
+function stopAllStreams(markInterrupted){
+  for(const [conversation,stream] of streams){
+    clearInterval(stream.timer);conversation.busy=false;stream.message.streaming=false;
+    if(markInterrupted){stream.message.interrupted=true;stream.message.text+='\n\n演示面板已隐藏，本地模拟流已停止。'}
+  }
+  streams.clear();
+}
+function decide(decision){
+  const conversation=current(),request=pendingRequest(conversation);
+  if(!request?.decisions.includes(decision))return;
+  const accepted=decision==='accept',outcome=accepted?'已批准':'已拒绝';
+  const index=conversation.messages.indexOf(request);
+  // 原位留痕：审批卡换成一行回执，位置、草稿和滚动都不动。
+  conversation.messages[index]={id:request.id,role:'receipt',turnId:request.turnId,turnIndex:request.turnIndex,outcome,rejected:!accepted,label:`${outcome} · 演示`};
+  if(!accepted){
+    const reply=conversation.messages.find(message=>message.id===request.turnId);
+    if(reply)reply.status='本轮已结束';
+  }
+  conversation.receipts.push({label:`审批回执 · ${outcome}`,requestId:request.token,turnId:request.turnId,model:request.model});
+  const origin=requestReturn?.request===request?requestReturn.origin:null;
+  requestReturn=null;
+  if(origin&&state.conversations.includes(origin))selectConversation(origin.id,false);
+  else{saveScroll();render()}
+  draftEditor?.focus();
+  announce(conversation,'请求'+outcome+(origin?'，已返回「'+origin.label+'」的草稿':'，已返回输入区'));
+}
+function openLinkedCard(id,title,locate,trigger){
+  const conversation=current();
+  if(!conversation||conversation.projectId!==window.FW.project().id||(trigger.dataset.agentProject&&trigger.dataset.agentProject!==conversation.projectId)||!host.contains(trigger)){toast(`来源属于「${conversation?.projectName||'其他项目'}」，请在所属项目里打开`);return}
+  const node=window.FW?.project?.()?.nodes?.find(item=>item.id===id);
+  if(!node){toast(trigger.matches('.agent-inline-ref')?'这张卡已删除':`演示项「${title}」没有对应原型对象；未读取任何真实材料`);return}
+  const fromSource=!!trigger.closest('.agent-sources'),switchView=narrow()||!fitsSideBySide();
+  if(switchView||fromSource){
+    const transcript=q('#agent-transcript',host);
+    narrowReturn={trigger,conversation,fromSource,scroll:transcript.scrollTop,full:state.full,
+      messageId:trigger.closest('[data-message-id]')?.dataset.messageId,id,locate};
+  }
+  if(switchView)showNarrowMain();
+  else{state.full=false;applyLayout()}
+  if(locate||node.type!=='card'){
+    window.FWPanels?.revealCanvas?.();window.FW?.centerOn?.(id);
+    const target=qa('[data-node]',q('#canvas')).find(el=>el.dataset.node===id);
+    if(target){
+      target.tabIndex=-1;target.focus({preventScroll:true});
+      target.classList.add('agent-target-highlight');
+      setTimeout(()=>target.classList.remove('agent-target-highlight'),1100);
+    }
+    toast(`已定位「${node.title}」`);
+  }else{
+    window.FW?.select?.([id]);window.FW?.openEditor?.(id);q('#fp-title')?.focus();
+    if(fromSource&&!switchView)q('#fp-close')?.addEventListener('click',()=>{if(narrowReturn?.trigger===trigger)returnToAgent()},{once:true});
+  }
+}
+
+function closeMenu(restoreFocus=false){
+  if(!menu)return;menu.remove();menu=null;q('#agent-more',host)?.setAttribute('aria-expanded','false');if(restoreFocus)q('#agent-more',host)?.focus();
+}
+function openMenu(){
+  closeMenu(false);const conversation=current(),panel=q('.agent-panel',host);if(!panel)return;
+  menu=document.createElement('div');menu.className='agent-menu';menu.setAttribute('role','menu');menu.setAttribute('aria-label','更多对话操作');
+  const items=[
+    ['refresh','刷新本地演示',false,'不发起网络请求'],
+    ['external','打开外部会话',false,'只读演示列表'],
+    ['terminal','终端续聊',!conversation||conversation.busy,conversation?.busy?'生成中不可终端续聊；不支持 GUI/CLI 并发':'打开说明，不生成命令'],
+    ...(conversation&&!conversation.busy&&!pendingRequest(conversation)?[['simulate-failure',conversation.simulateFailureNext?'取消下一轮失败模拟':'模拟下一轮失败',false,'下次发送时演示连接中断']]:[]),
+    ['details','会话与授权详情',!conversation,'当前没有演示会话'],
+    ['-','',false,''],
+    ['remove','从见岔列表移除',!conversation||conversation.busy,conversation?.busy?'生成中不可移除，请先中断或等待完成':'只移除本地演示入口']
+  ];
+  menu.innerHTML=items.map(([action,label,disabled,title])=>action==='-'?'<hr role="separator">':`<button type="button" role="menuitem" data-agent-menu="${action}" class="${action==='remove'?'agent-danger':''}" title="${esc(title)}" ${disabled?'disabled':''}>${action==='remove'?icon('trash'):icon(action==='refresh'?'undo':action==='details'||action==='terminal'?'file':action==='external'?'line':'more')}<span>${label}</span></button>`).join('');
+  panel.append(menu);q('#agent-more',host)?.setAttribute('aria-expanded','true');
+  const anchor=q('#agent-more',host).getBoundingClientRect();menu.style.left=Math.max(8,Math.min(anchor.right-menu.offsetWidth,innerWidth-menu.offsetWidth-8))+'px';menu.style.top=Math.max(8,Math.min(anchor.bottom+4,innerHeight-menu.offsetHeight-8))+'px';
+  const buttons=qa('button:not(:disabled)',menu);
+  menu.addEventListener('keydown',event=>{
+    if(event.isComposing)return;event.stopPropagation();
+    const index=buttons.indexOf(document.activeElement);
+    if(['ArrowDown','ArrowUp','Home','End'].includes(event.key)){event.preventDefault();const next=event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+(event.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length;buttons[next]?.focus()}
+    if(event.key==='Escape'){event.preventDefault();closeMenu(true)}
+  });
+  qa('[data-agent-menu]',menu).forEach(button=>button.addEventListener('click',()=>{
+    const action=button.dataset.agentMenu;closeMenu(action==='refresh');
+    if(action==='refresh'){render();q('#agent-more',host)?.focus();toast('已刷新本地演示视图 · 未发起网络请求')}
+    if(action==='simulate-failure'){
+      conversation.simulateFailureNext=!conversation.simulateFailureNext;
+      updateBusyUI();draftEditor?.focus();
+      announce(conversation,conversation.simulateFailureNext?'下次发送将演示回答失败':'已取消失败模拟');
+    }
+    if(action==='external')openExternal();
+    if(action==='terminal')openTerminal();
+    if(action==='details')openDetails();
+    if(action==='remove')openRemove();
+  }));
+  buttons[0]?.focus();
+}
+function setBackgroundInert(enabled){
+  if(enabled){inertRecords=[];const elements=[q('.agent-shell',host),q('.app-header'),q('#canvas'),q('#editorHost'),q('.bottom-left'),q('#toolDock'),q('.zoom-tools'),q('.object-bar')].filter(Boolean);elements.forEach(element=>{inertRecords.push([element,element.inert]);element.inert=true})}
+  else{inertRecords.forEach(([element,value])=>{if(element.isConnected)element.inert=value});inertRecords=[]}
+}
+function beginOverlay(kind,content,modal=false){
+  closeMenu(false);if(activeOverlay)closeOverlay(false);
+  const returnFocus=(kind==='simulation-info'?q('#agent-local-info',host):q('#agent-more',host))||entry;
+  const backdrop=document.createElement('div');backdrop.className=modal?'agent-modal-backdrop':'agent-overlay-backdrop';backdrop.dataset.agentOverlay=kind;
+  backdrop.innerHTML=content;host.append(backdrop);setBackgroundInert(true);activeOverlay={element:backdrop,returnFocus};
+  backdrop.addEventListener('keydown',event=>{
+    event.stopPropagation();if(event.isComposing)return;
+    if(event.key==='Escape'){event.preventDefault();closeOverlay(true);return}
+    if(event.key==='Tab'){
+      const focusable=qa('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex="0"]',backdrop).filter(element=>element.getClientRects().length);
+      const first=focusable[0],last=focusable.at(-1),index=focusable.indexOf(document.activeElement);
+      if(focusable.length&&((event.shiftKey&&index<=0)||(!event.shiftKey&&index===focusable.length-1))){event.preventDefault();(event.shiftKey?last:first).focus()}
+    }
+  });
+  qa('[data-agent-close-overlay]',backdrop).forEach(button=>button.addEventListener('click',()=>closeOverlay(true)));
+  (q('[data-agent-initial-focus]',backdrop)||q('button:not(:disabled),input:not(:disabled)',backdrop))?.focus();
+  return backdrop;
+}
+function closeOverlay(restoreFocus=true){
+  if(!activeOverlay)return;const old=activeOverlay;activeOverlay=null;old.element.remove();setBackgroundInert(false);if(restoreFocus&&old.returnFocus?.isConnected)old.returnFocus.focus();
+}
+function openDetails(){
+  const conversation=current();if(!conversation)return;
+  const receipts=conversation.receipts.length?conversation.receipts.map(receipt=>`<div class="agent-detail-list"><dt>类型</dt><dd>${esc(receipt.label)} · 演示数据</dd><dt>请求 ID</dt><dd><code>${esc(receipt.requestId)}</code> · 演示数据</dd><dt>回合 ID</dt><dd><code>${esc(receipt.turnId)}</code> · 演示数据</dd><dt>模型</dt><dd>${esc(receipt.model)} · 演示数据</dd></div>`).join('<hr>'):'<p>暂无回执 · 演示数据</p>';
+  const overlay=beginOverlay('details',`<section class="agent-drawer" role="dialog" aria-modal="true" aria-labelledby="agent-details-title"><header class="agent-overlay-head"><h2 id="agent-details-title">会话与授权详情</h2><button type="button" class="agent-icon-button" data-agent-close-overlay aria-label="关闭详情">×</button></header><div class="agent-drawer-scroll"><section class="agent-detail-section"><h3>运行信息</h3><dl class="agent-detail-list"><dt>引擎</dt><dd>Codex · 未连接</dd><dt>当前模型</dt><dd>${esc(conversation.model)} · 演示数据</dd><dt>原生会话 ID</dt><dd><code>${esc(conversation.threadId)}</code> · 演示数据</dd><dt>运行状态</dt><dd>${esc(conversation.failure?'失败 · '+conversation.failure:pendingRequest(conversation)?'待批准':conversation.busy?'生成中':'空闲')} · 本地模拟</dd></dl></section><section class="agent-detail-section"><h3>工作信息</h3><dl class="agent-detail-list"><dt>项目作用域</dt><dd>${esc(window.FW.data.projects.find(project=>project.id===conversation.projectId)?.name||conversation.projectName||'无项目')}</dd><dt>工作路径</dt><dd><code>/Users/demo/Documents/见岔/${esc(conversation.projectId)}</code> · 演示数据</dd><dt>材料权限</dt><dd>未读取、未上传、未授权外传</dd><dt>固定项 / 句中引用</dt><dd>${conversation.fixed.length} 项 / ${draftReferences(conversation).length} 处</dd></dl></section><section class="agent-detail-section"><h3>请求回执</h3><p>以下 ID、路径与回执全部为演示数据，不代表真实请求。</p>${receipts}</section></div></section>`);
+  q('[data-agent-close-overlay]',overlay)?.setAttribute('data-agent-initial-focus','');
+}
+function openExternal(){
+  const projectId=state.projectId;
+  const options=[['external-a','外部研究笔记'],['external-b','外部估值比较']].map(([id,label])=>{
+    const owner=externalConversations.get(id)?.projectId,disabled=owner&&owner!==projectId;
+    const ownerName=window.FW.data.projects.find(project=>project.id===owner)?.name||'其他项目';
+    const hint=disabled?`属于「${ownerName}」，不能在当前项目打开` :'可添加到当前项目';
+    return `<label class="agent-external-option"><input type="radio" name="agent-external" value="${id}" ${disabled?'disabled':'data-agent-initial-focus'}><span>${label}<small>${esc(hint)}</small></span></label>`;
+  }).join('');
+  const overlay=beginOverlay('external',`<section class="agent-modal" role="dialog" aria-modal="true" aria-labelledby="agent-external-title"><header class="agent-overlay-head"><h2 id="agent-external-title">打开外部会话 · 只读演示</h2><button type="button" class="agent-icon-button" data-agent-close-overlay aria-label="关闭外部会话">×</button></header><div class="agent-modal-body"><p>以下两项是写死的演示数据，未扫描终端或读取原生会话。默认不选择。</p><div class="agent-external-options">${options}</div></div><div class="agent-modal-actions"><button type="button" data-agent-close-overlay>取消</button><button type="button" id="agent-external-confirm" class="agent-primary" disabled>添加演示入口</button></div></section>`,true);
+  const confirm=q('#agent-external-confirm',overlay);qa('input[name="agent-external"]',overlay).forEach(input=>input.addEventListener('change',()=>{confirm.disabled=false}));
+  confirm.addEventListener('click',()=>{
+    const selected=q('input[name="agent-external"]:checked',overlay)?.value;
+    if(!selected||!overlay.isConnected||state.projectId!==projectId)return;
+    const existing=externalConversations.get(selected);
+    if(existing&&existing.projectId!==projectId)return;
+    closeOverlay(false);
+    const id=selected==='external-a'?'external-demo-a':'external-demo-b';
+    const conversation=existing||{id,projectId,projectName:projectLabel(projectId),label:selected==='external-a'?'外部研究笔记':'外部估值比较',threadId:`thread-demo-${selected}-readonly`,draft:'',model:'Luna',plan:false,busy:false,scroll:0,initialBottom:true,followStream:true,fixed:[],receipts:[],messages:[{id:id+'-notice',role:'assistant',status:'本地模拟说明',text:'这是确认后添加的写死演示入口，不代表已经接入真实外部会话。'}]};
+    externalConversations.set(selected,conversation);
+    if(!state.conversations.includes(conversation))state.conversations.push(conversation);
+    state.selected=id;render();q('#agent-draft',host)?.focus();toast('已添加写死的本地演示入口 · 未接入真实外部会话');
+  });
+}
+function openTerminal(){
+  beginOverlay('terminal',`<section class="agent-modal" role="dialog" aria-modal="true" aria-labelledby="agent-terminal-title"><header class="agent-overlay-head"><h2 id="agent-terminal-title">终端续聊 · 本地模拟</h2><button type="button" class="agent-icon-button" data-agent-close-overlay aria-label="关闭终端续聊">×</button></header><div class="agent-modal-body"><p>未生成任何命令，也不会连接终端。此原型不支持真实终端续聊或 GUI / CLI 并发。</p><p>取消或按 Esc 不会产生副作用。</p></div><div class="agent-modal-actions"><button type="button" data-agent-close-overlay data-agent-initial-focus>关闭</button></div></section>`,true);
+}
+function openSimulationInfo(){
+  beginOverlay('simulation-info',`<section class="agent-modal" role="dialog" aria-modal="true" aria-labelledby="agent-info-title"><header class="agent-overlay-head"><h2 id="agent-info-title">本地模拟范围</h2><button type="button" class="agent-icon-button" data-agent-close-overlay aria-label="关闭模拟说明">×</button></header><div class="agent-modal-body"><p>回答、工具审批、回执与终端入口均为模拟；未连接 Codex，不发起网络请求，不读取或上传项目材料。</p><p>卡片链接只复用原型内已有正文与画布定位，不会自动新增卡片或连线。</p></div><div class="agent-modal-actions"><button type="button" data-agent-close-overlay data-agent-initial-focus>知道了</button></div></section>`,true);
+}
+function openRemove(){
+  const conversation=current();if(!conversation)return;if(conversation.busy){toast('生成中不可移除，请先中断或等待完成');return}
+  const overlay=beginOverlay('remove',`<section class="agent-modal" role="dialog" aria-modal="true" aria-labelledby="agent-remove-title"><header class="agent-overlay-head"><h2 id="agent-remove-title">从见岔列表移除？</h2><button type="button" class="agent-icon-button" data-agent-close-overlay aria-label="关闭移除确认">×</button></header><div class="agent-modal-body"><p>只移除「${esc(conversation.label)}」的本地演示入口，不删除原生会话，也不执行真实操作。</p><p>取消或按 Esc 不会改变当前列表。</p></div><div class="agent-modal-actions"><button type="button" data-agent-close-overlay data-agent-initial-focus>取消</button><button type="button" id="agent-remove-confirm" class="agent-modal-danger">确认移除</button></div></section>`,true);
+  q('#agent-remove-confirm',overlay).addEventListener('click',()=>{
+    if(!overlay.isConnected||conversation!==current())return;closeOverlay(false);const index=state.conversations.findIndex(item=>item.id===conversation.id);state.conversations=state.conversations.filter(item=>item.id!==conversation.id);state.selected=state.conversations[Math.min(index,state.conversations.length-1)]?.id||null;render();(state.conversations.length?q('#agent-conversations',host):q('#agent-new',host))?.focus();toast('已从本地演示列表移除 · 未删除任何原生会话');
+  });
+}
+function showNarrowMain(){
+  if(!state.open)return;saveScroll();mentionPicker?.close();closeMenu(false);state.narrowMain=true;applyLayout();q('#canvas')?.focus();
+}
+// 收起面板：留在画布上继续工作，「去输入区」入口仍在头部（不依赖 toast）。
+function collapsePanel(){
+  if(!state.open)return;
+  saveScroll();closeOverlay(false);closeMenu(false);narrowReturn=null;
+  mentionPicker?.close();state.open=false;state.narrowMain=false;applyLayout();
+  updateJumpEntry();
+  entry?.focus({preventScroll:true});
+}
+function returnToAgent(){
+  if(!state.open)return;
+  const origin=narrowReturn;narrowReturn=null;
+  state.narrowMain=false;
+  if(origin?.conversation===current()){
+    state.full=origin.full;origin.conversation.scroll=origin.scroll;
+    origin.conversation.initialBottom=false;
+  }
+  applyLayout();restoreTranscript();
+  let trigger=origin?.trigger;
+  if(!trigger?.isConnected&&origin?.fromSource&&origin.conversation===current()){
+    const message=qa('[data-message-id]',host).find(el=>el.dataset.messageId===origin.messageId);
+    const attribute=origin.locate?'agentLocate':'agentOpen';
+    trigger=message&&qa('.agent-source-row button',message).find(el=>el.dataset[attribute]===origin.id);
+  }
+  (trigger?.isConnected?trigger:q('#agent-conversations',host))?.focus({preventScroll:true});
+}
+function openAgent(reset){
+  window.FW?.closePopover?.();
+  if(reset){
+    for(const conversation of state.conversations){const stream=streams.get(conversation);if(stream){clearInterval(stream.timer);streams.delete(conversation)}}
+    for(const [id,conversation] of externalConversations)if(conversation.projectId===state.projectId)externalConversations.delete(id);
+    closeOverlay(false);closeMenu(false);narrowReturn=null;state=freshState(window.FW.project().id);projectStates.set(state.projectId,state);
+  }
+  state.open=true;
+  applyLayout();render();window.FWOnboarding?.dismiss?.();
+  const pending=approvalTarget();if(pending)announce(pending,'有待批准请求');
+}
+function init(){
+  host=document.getElementById('agentHost');entry=document.getElementById('agentDemo');workspace=document.getElementById('workspace');
+  if(!host||!entry)return;
+  feedback=document.createElement('span');feedback.id='agent-feedback';feedback.className='agent-sr-only';
+  feedback.setAttribute('role','status');feedback.setAttribute('aria-live','polite');feedback.setAttribute('aria-atomic','true');
+  host.after(feedback);
+  narrowReturnButton=document.createElement('button');narrowReturnButton.type='button';narrowReturnButton.id='agent-narrow-return';narrowReturnButton.className='agent-narrow-return';narrowReturnButton.textContent='← 返回对话';narrowReturnButton.setAttribute('aria-controls','agentHost');narrowReturnButton.hidden=true;narrowReturnButton.addEventListener('click',returnToAgent);entry?.insertAdjacentElement('afterend',narrowReturnButton);
+  entry.addEventListener('click',()=>openAgent(state.open));
+  document.getElementById('agentJump')?.addEventListener('click',focusComposer);
+  host.addEventListener('keydown',event=>event.stopPropagation());
+  host.addEventListener('click',event=>{
+    const open=event.target.closest('[data-agent-open]');if(open){openLinkedCard(open.dataset.agentOpen,open.dataset.agentTitle,false,open);return}
+    const locate=event.target.closest('[data-agent-locate]');if(locate){openLinkedCard(locate.dataset.agentLocate,locate.dataset.agentTitle,true,locate);return}
+    const remove=event.target.closest('[data-agent-remove-chip]');if(remove){removeChip(remove.dataset.agentRemoveChip,Number(remove.dataset.chipIndex));return}
+    const expand=event.target.closest('[data-agent-expand-sources]');
+    if(expand){const conversation=current(),message=conversation?.messages.find(item=>item.id===expand.dataset.agentExpandSources);if(!message)return;message.expanded=!message.expanded;const old=expand.closest('.agent-sources');if(old){old.outerHTML=sourcesHTML(message);q(`[data-agent-expand-sources="${message.id}"]`,host)?.focus()}}
+  });
+  document.addEventListener('pointerdown',event=>{if(menu&&!menu.contains(event.target)&&!event.target.closest('#agent-more'))closeMenu(true)});
+  window.addEventListener('resize',applyLayout);
+  window.visualViewport?.addEventListener('resize',sizeToVisibleViewport);
+  window.visualViewport?.addEventListener('scroll',sizeToVisibleViewport);
+  window.addEventListener('pagehide',()=>stopAllStreams(false));
+  if(new URLSearchParams(location.search).get('agent-demo')==='1')openAgent(true);
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
+})();
+

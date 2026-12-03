@@ -19,7 +19,7 @@ const clamp = (n, min, max) => Math.min(Math.max(n, min), Math.max(min, max));
 function initialRecord() { return {version:VERSION,status:'new',step:0}; }
 function load() {
   try {
-    memoryOnly = new URLSearchParams(window.location.search).has('isolated');
+    memoryOnly = new URLSearchParams(window.location.search).has('isolated') || new URLSearchParams(window.location.search).has('agent-demo');
     if (memoryOnly) return initialRecord();
     const raw = window.localStorage.getItem(KEY);
     if (!raw) return initialRecord();

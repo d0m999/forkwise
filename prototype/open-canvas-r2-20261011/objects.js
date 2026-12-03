@@ -9,6 +9,13 @@ const markerOptions=[['none','无'],['arrow','箭头'],['triangle','三角箭头
 const shapeOptions=[['rectangle','矩形'],['rounded','圆角矩形'],['ellipse','椭圆'],['diamond','菱形'],['triangle','三角形']];
 let bar, properties=null, initialized=false, returnAction='style';
 function button(name,title,action){return `<button type="button" data-action="${action}" title="${esc(title)}" aria-label="${esc(title)}">${icon(name)}</button>`;}
+// 「加入本次提问 / 固定到本对话」：跨项目时禁用并把原因写在按钮旁（不只靠 title）。
+function agentActionsHTML(verdict){
+  const reason=verdict?.allowed?'':verdict?.reason||'';
+  const disabled=reason?`disabled title="${esc(reason)}" aria-describedby="agent-selection-reason"`:'';
+  const buttons=[['pending','加入本次提问'],['fixed','固定到本对话']].map(([kind,label])=>`<button type="button" data-action="agent-${kind}" ${disabled}>${label}</button>`).join('');
+  return `<span class="agent-selection-actions">${buttons}${reason?`<small id="agent-selection-reason">${esc(reason)}</small>`:''}</span>`;
+}
 function findNode(id,project=P()){return project.nodes.find(n=>n.id===id);}
 function chosen(ids=S().selected,project=P()){const set=new Set(ids);return {nodes:project.nodes.filter(n=>set.has(n.id)),edges:project.edges.filter(n=>set.has(n.id))};}
 function selectionKey(ids=S().selected){return [...ids].sort().join('|');}
@@ -29,7 +36,23 @@ function key(ev){
 function init(){
   if(initialized)return;initialized=true;
   bar=document.createElement('div');bar.id='objectBar';bar.className='object-bar';bar.setAttribute('role','toolbar');bar.setAttribute('aria-label','所选对象工具');document.body.append(bar);
+  if(window.ResizeObserver){
+    const observer=new ResizeObserver(()=>{
+      const {nodes,edges}=chosen();
+      positionBar(selectionBounds(nodes,edges));
+    });
+    observer.observe($('canvasEngine'));
+    observer.observe(bar);
+  }
   document.addEventListener('fwcanvasrender',refresh);document.addEventListener('keydown',key);
+  $('canvasEngine').addEventListener('contextmenu',ev=>{
+    const card=ev.target.closest('.fw-card[data-node]');
+    if(!card||blocked(ev))return;
+    ev.preventDefault();
+    const id=card.dataset.node;
+    if(!S().selected.includes(id))F().select([id]);
+    more(ev.currentTarget,{x:ev.clientX,y:ev.clientY});
+  });
   // Stop at the host before document/window canvas shortcuts; keep native input,
   // select, button and Tab behavior, and let IME composition finish normally.
   $('popoverHost')?.addEventListener('keydown',ev=>{
@@ -45,6 +68,15 @@ function selectionBounds(nodes,edges){
   const x=Math.min(...boxes.map(b=>b.x)),y=Math.min(...boxes.map(b=>b.y));
   return {x,y,w:Math.max(...boxes.map(b=>b.x+b.w))-x,h:Math.max(...boxes.map(b=>b.y+b.h))-y};
 }
+function positionBar(b){
+  if(!b||bar.hidden||!bar.offsetWidth)return;
+  const root=$('canvasEngine').getBoundingClientRect(),v=S().viewport;
+  const left=Math.max(0,root.left)+8,right=Math.min(innerWidth,root.right||innerWidth)-8;
+  bar.style.maxWidth=Math.max(0,right-left)+'px';
+  const x=root.left+(b.x+b.w/2)*v.zoom+v.x,y=root.top+b.y*v.zoom+v.y-bar.offsetHeight-12;
+  bar.style.left=Math.max(left,Math.min(right-bar.offsetWidth,x-bar.offsetWidth/2))+'px';
+  bar.style.top=Math.max(root.top+8,Math.min(innerHeight-bar.offsetHeight-10,y))+'px';
+}
 function refresh(){
   if(!bar)return;
   if(properties){
@@ -57,15 +89,18 @@ function refresh(){
   const card=single&&n.type==='card',image=single&&n.type==='image',group=single&&n.type==='group';
   const text=single&&['text','shape','frame','group'].includes(n.type),b=selectionBounds(nodes,edges);
   const focused=bar.contains(document.activeElement)?document.activeElement.dataset.action:null;
+  const agent=window.FWAgent,target=agent?.target(),projectId=P().id;
+  const verdict=agent?.canAttach?.([...ids],projectId,target)||{allowed:false,reason:''};
+  const actions=agent&&ids.length?agentActionsHTML(verdict):'';
   bar.hidden=false;
-  bar.innerHTML=(card?button('edit','编辑卡片标题','title')+button('file','打开写字板','edit'):'')+(text?button('edit','编辑文字','text'):'')+(image?button('expand','查看图片','view'):'')+(single&&n.type==='video'?'':button('shape','外观','style'))+(card?button('sparkles','AI 工具（模拟）','ai'):'')+button('copy','复制副本','duplicate')+(nodes.length>1&&!edges.length?button('frame','组合','group'):'')+(group?button('frame','取消组合','ungroup'):'')+button('more','更多操作','more');
-  const root=$('canvasEngine').getBoundingClientRect(),v=S().viewport,x=root.left+(b.x+b.w/2)*v.zoom+v.x,y=root.top+b.y*v.zoom+v.y-54;
-  bar.style.left=Math.max(10,Math.min(innerWidth-bar.offsetWidth-10,x-bar.offsetWidth/2))+'px';
-  bar.style.top=Math.max(82,Math.min(innerHeight-110,y))+'px';
+  bar.innerHTML=(card?button('edit','编辑卡片标题','title')+button('file','打开写字板','edit'):'')+(text?button('edit','编辑文字','text'):'')+(image?button('expand','查看图片','view'):'')+(single&&n.type==='video'?'':button('shape','外观','style'))+(card?button('sparkles','AI 工具（模拟）','ai'):'')+button('copy','复制副本','duplicate')+(nodes.length>1&&!edges.length?button('frame','组合','group'):'')+(group?button('frame','取消组合','ungroup'):'')+button('more','更多操作','more')+actions;
+  positionBar(b);
   if(focused)bar.querySelector(`[data-action="${focused}"]`)?.focus({preventScroll:true});
   bar.querySelectorAll('button').forEach(btn=>btn.onclick=()=>{
     const action=btn.dataset.action,current=chosen(),id=current.nodes[0]?.id;
-    if(action==='edit'&&findNode(id)?.type==='card')F().openEditor(id);
+    if(action==='agent-pending')agent.addToTurn(ids,projectId,target);
+    else if(action==='agent-fixed')agent.pinToConversation(ids,projectId,target);
+    else if(action==='edit'&&findNode(id)?.type==='card')F().openEditor(id);
     else if(action==='title'||action==='text')C().editText(id);
     else if(action==='view')openImage(id);
     else if(action==='ai')window.FWPanels?.openAI(id);
@@ -76,7 +111,7 @@ function refresh(){
     else if(action==='more')more(btn);
   });
 }
-function more(anchor){
+function more(anchor,point){
   properties=null;returnAction='more';
   const {nodes,edges}=chosen(),single=nodes.length===1&&!edges.length,n=nodes[0],ids=nodes.map(a=>a.id),edgeIds=edges.map(a=>a.id),projectId=P().id;
   const sameParent=nodes.length>0&&!edges.length&&nodes.every(a=>(a.parentId||null)===(n.parentId||null)&&(a.groupId||null)===(n.groupId||null));
@@ -91,10 +126,32 @@ function more(anchor){
     const id=n.id;
     items.push('-', {label:'裁剪图片',icon:'frame',action:()=>C().beginCrop(id)}, {label:'恢复完整图片',icon:'image',disabled:!n.crop,action:()=>C().restoreImage(id)}, {label:'向右旋转 90°',icon:'redo',action:()=>rotate(id,90,projectId)}, {label:'向左旋转 90°',icon:'undo',action:()=>rotate(id,-90,projectId)});
   }
+  // 与选区工具栏一致的两项：放在层级/组合类之后、删除类之前。
+  const agent=window.FWAgent;
+  const selectedIds=[...S().selected];
+  if(agent&&selectedIds.length){
+    const target=agent.target();
+    const verdict=agent.canAttach(selectedIds,projectId,target);
+    items.push('-');
+    const actions=[['加入本次提问',agent.addToTurn],['固定到本对话',agent.pinToConversation]];
+    for(const [label,attach] of actions){
+      items.push({label,icon:'sparkles',disabled:!verdict.allowed,title:verdict.reason,action:()=>{
+        if(point)focusCanvas();
+        attach(selectedIds,projectId,target);
+      }});
+    }
+  }
   items.push('-', {label:single&&n.type==='frame'?'删除分区框（保留内容）':'删除所选对象',icon:'trash',danger:true,action:()=>C().remove()});
   F().popover(anchor,items);
   const el=$('popoverHost').lastElementChild;
-  if(el){el.setAttribute('aria-label','更多对象操作');el.style.maxHeight='calc(100vh - 110px)';el.style.overflowY='auto';el.style.top=Math.max(80,Math.min(parseFloat(el.style.top)||80,innerHeight-el.offsetHeight-14))+'px';el.querySelector('button:not(:disabled)')?.focus({preventScroll:true});}
+  if(!el)return;
+  el.setAttribute('aria-label','更多对象操作');
+  el.style.maxHeight='calc(100vh - 110px)';
+  el.style.overflowY='auto';
+  if(point)el.style.left=Math.max(12,Math.min(point.x,innerWidth-el.offsetWidth-14))+'px';
+  const top=point?point.y:parseFloat(el.style.top)||80;
+  el.style.top=Math.max(80,Math.min(top,innerHeight-el.offsetHeight-14))+'px';
+  el.querySelector('button:not(:disabled)')?.focus({preventScroll:true});
 }
 function options(list){return list.map(([value,title])=>`<option value="${value}">${title}</option>`).join('');}
 function selectControl(title,field,list,scope){return `<label>${title}<select data-field="${field}" data-scope="${scope}" aria-label="${title}">${options(list)}</select></label>`;}
@@ -218,5 +275,5 @@ function openImage(id){
   });
   el.querySelector('[data-close]').focus();
 }
-window.FWObjects={init};
+window.FWObjects={init,refresh};
 })();

@@ -241,6 +241,46 @@ function layerOrder(action){
 function canSetLayer(action){return layerOrder(action).some((n,i)=>n!==P().nodes[i]);}
 function setLayer(action){change('调整层级',()=>{P().nodes=layerOrder(action);S().suppressRaise=true;});}
 function fit(){if(!P().nodes.length)return;const b=bounds(),z=Math.min(1.25,Math.max(.12,Math.min((root.clientWidth-140)/Math.max(1,b.w),(root.clientHeight-140)/Math.max(1,b.h))));S().viewport={x:root.clientWidth/2-(b.x+b.w/2)*z,y:root.clientHeight/2-(b.y+b.h/2)*z,zoom:z};render();}
+let agentControls, agentViewPrepared=false;
+function prepareAgentView(){
+  if(!root)return;
+  const canvas=root.parentElement;
+  if(!agentControls){
+    if(!document.body.classList.contains('agent-demo-open'))return;
+    agentControls=document.createElement('div');
+    agentControls.className='canvas-controls';
+    agentControls.append(...document.querySelectorAll('.bottom-left,#toolDock,.zoom-tools'));
+    canvas.append(agentControls);
+  }
+  if(agentViewPrepared||P().id!=='demo-intc'||!root.clientWidth||getComputedStyle(canvas).visibility==='hidden')return;
+  const {x,y,zoom}=S().viewport;
+  if(x||y||zoom!==1){agentViewPrepared=true;return;}
+  const area=root.getBoundingClientRect();
+  const top=canvas.querySelector('.canvas-heading').getBoundingClientRect().bottom+8;
+  const bottom=Math.min(...Array.from(agentControls.children,el=>el.getBoundingClientRect().top))-8;
+  if(bottom<=top||!P().nodes.length)return;
+  // 优先全览；缩小后难以阅读时，先看示例分区里的卡片，最后聚焦首张卡。
+  const scaleFor=b=>Math.min(1,(area.width-32)/Math.max(1,b.w),(bottom-top)/Math.max(1,b.h));
+  const firstCard=P().nodes.find(n=>n.type==='card');
+  // 分区标题绘在分区框的上边界之外，也要给它留位置。
+  const frame=firstCard&&node(firstCard.parentId);
+  const label=frame&&world.querySelector(`[data-node="${CSS.escape(frame.id)}"] .fw-container-label`);
+  const labelBox=label?[{x:frame.x+label.offsetLeft,y:frame.y+label.offsetTop,w:label.offsetWidth,h:label.offsetHeight}]:[];
+  let b=bounds([...P().nodes,...labelBox]);
+  if(scaleFor(b)<.7&&firstCard){
+    const frameCards=P().nodes.filter(n=>n.type==='card'&&n.parentId===firstCard.parentId);
+    b=bounds([...frameCards,...labelBox]);
+    if(scaleFor(b)<.7)b=bounds([firstCard,...labelBox]);
+  }
+  const scale=scaleFor(b);
+  agentViewPrepared=true;
+  S().viewport={
+    x:area.width/2-(b.x+b.w/2)*scale,
+    y:(top+bottom)/2-area.top-(b.y+b.h/2)*scale,
+    zoom:scale,
+  };
+  render();
+}
 function zoom(delta,point){const v=S().viewport,p=point||{x:root.clientWidth/2,y:root.clientHeight/2},z=Math.max(.15,Math.min(3,v.zoom*delta));v.x=p.x-(p.x-v.x)*z/v.zoom;v.y=p.y-(p.y-v.y)*z/v.zoom;v.zoom=z;render();}
 function centerOn(id){const n=node(id);if(!n)return;const v=S().viewport;v.x=root.clientWidth/2-(n.x+n.w/2)*v.zoom;v.y=root.clientHeight/2-(n.y+n.h/2)*v.zoom;select([id]);render();}
 function beginCrop(id=selected()[0]){finishEdit();const n=node(id);if(n?.type!=='image')return;const c=n.crop||{x:0,y:0,w:1,h:1},w=n.w/c.w,h=n.h/c.h;crop={id,before:clone(P()),full:{x:n.x-c.x*w,y:n.y-c.y*h,w,h},box:rect(n)};render();}
@@ -248,5 +288,5 @@ function finishCrop(apply){if(!crop)return;const c=crop;crop=null;drag=null;if(a
 function restoreImage(id=selected()[0]){const n=node(id);if(n?.type!=='image'||!n.crop)return;change('恢复完整图片',()=>{const c=n.crop,w=n.w/c.w,h=n.h/c.h;n.x-=c.x*w;n.y-=c.y*h;n.w=w;n.h=h;delete n.crop;});}
 function addImage(file){if(!file?.type.startsWith('image/'))return;const projectId=P().id;const r=new FileReader();r.onload=()=>{const img=new Image();img.onload=()=>{if(P().id!==projectId){window.FW.toast('项目已切换，请重新添加图片');return;}const v=S().viewport,scale=Math.min(1,root.clientWidth*.6/v.zoom/img.width,root.clientHeight*.6/v.zoom/img.height),p=pointer||center(),n=create('image',p,{w:img.width*scale,h:img.height*scale});n.src=r.result;n.x-=n.w/2;n.y-=n.h/2;change('添加图片',()=>{P().nodes.push(n);updateFrames([n.id]);S().selected=[n.id];});};img.src=r.result;};r.readAsDataURL(file);}
 function mount(el){root=el;root.classList.add('fw-canvas');root.tabIndex=0;root.innerHTML='<div class="fw-world"></div><div class="fw-overlay"></div>';world=root.firstChild;overlay=root.lastChild;root.addEventListener('pointerdown',down);root.addEventListener('pointermove',move);root.addEventListener('pointerup',up);root.addEventListener('pointercancel',()=>{if(drag?.before)Object.assign(P(),drag.before);drag=null;render();});root.addEventListener('dblclick',e=>e.preventDefault());root.addEventListener('wheel',e=>{if(e.target.closest('[contenteditable],textarea'))return;e.preventDefault();if(e.ctrlKey||e.metaKey){const b=root.getBoundingClientRect();zoom(Math.exp(-e.deltaY*.005),{x:e.clientX-b.left,y:e.clientY-b.top});}else{S().viewport.x-=e.deltaX;S().viewport.y-=e.deltaY;render();}},{passive:false});window.addEventListener('keydown',e=>{if(crop){if(e.key==='Escape'||e.key==='Enter'){e.preventDefault();e.stopImmediatePropagation();finishCrop(e.key==='Enter');}return;}if(e.target.closest('input,textarea,select,[contenteditable=true],#popoverHost,.popover')||document.querySelector('#modalHost:not(:empty),[role=dialog]'))return;if(e.code==='Space'){space=true;e.preventDefault();root.classList.add('is-panning');}if(e.key==='Escape'){if(drag){if(drag.before)Object.assign(P(),drag.before);drag=null;render();return;}select([]);setTool('select');}});window.addEventListener('keyup',e=>{if(e.code==='Space'){space=false;root.classList.remove('is-panning');}});root.addEventListener('dragover',e=>e.preventDefault());root.addEventListener('drop',e=>{e.preventDefault();pointer=position(e);[...e.dataTransfer.files].forEach(addImage);});render();}
-window.FWCanvas={mount,render,setTool,fit,zoom,duplicate,remove,group,ungroup,bounds,position,editText,finishEdit,editLabel,copy,paste,removeFromGroup,endpoints,centerOn,setLayer,addImage,center,beginCrop,restoreImage,finishCrop,imageMarkup,attachTo,detachAttachments,beginAttachment,syncAttachments,edgePoint,nearestEdgePosition,alignmentMove,reflow,frameFromSelection,updateFrames,encloseFrame,frameAt,canSetLayer,layerOrder,isEditing:()=>!!editing,isCropping:()=>!!crop};
+window.FWCanvas={mount,render,setTool,fit,prepareAgentView,zoom,duplicate,remove,group,ungroup,bounds,position,editText,finishEdit,editLabel,copy,paste,removeFromGroup,endpoints,centerOn,setLayer,addImage,center,beginCrop,restoreImage,finishCrop,imageMarkup,attachTo,detachAttachments,beginAttachment,syncAttachments,edgePoint,nearestEdgePosition,alignmentMove,reflow,frameFromSelection,updateFrames,encloseFrame,frameAt,canSetLayer,layerOrder,isEditing:()=>!!editing,isCropping:()=>!!crop};
 })();
