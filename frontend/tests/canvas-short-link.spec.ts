@@ -4,7 +4,7 @@ import type { Page } from '@playwright/test';
 import { connectorGesture, connectorSurfaceBox, seedConnectorCard } from './connector-ui-fixture';
 import { createTestProject, projectFixtureHome } from './project-fixture';
 import { makeTextPaste } from './video-paste-fixture';
-import { openOriginalPage, stubVideoPlayer } from './video-player-fixture';
+import { blockNextPopup, openOriginalPage, stubVideoPlayer } from './video-player-fixture';
 import { test, expect } from './writing-board-fixture';
 
 const short = 'https://b23.tv/';
@@ -116,7 +116,7 @@ test.describe('可控 B 站逐跳响应', () => {
     await tab.close();
   });
 
-  test('短链成功打开原页后再次观看时不显示旧的许可提示', async ({ page, workspace: _workspace }, info) => {
+  for (const path of ['直接重试', '手动关闭观看后使用原生链接'] as const) test(`短链${path}成功打开原页后再次观看时不显示旧的许可提示`, async ({ page, workspace: _workspace }, info) => {
     const originalUrl = short + 'Unknown';
     await add(page, originalUrl);
     const fallback = page.locator('.react-flow__node-canvasVideo').filter({ hasText: originalUrl });
@@ -133,14 +133,23 @@ test.describe('可控 B 站逐跳响应', () => {
 
     const original = fallback.getByRole('button', { name: '打开原页' });
     const hint = fallback.getByRole('status').filter({ hasText: '请允许打开新标签页后重试' });
-    await page.evaluate(() => {
-      const open = window.open;
-      window.open = () => { window.open = open; return null; };
-    });
+    await blockNextPopup(page);
     await original.press('Enter');
     await expect(hint).toBeVisible();
     await expect(viewer.locator('iframe')).toBeVisible();
-    await openOriginalPage(page, original, originalUrl, info, { keyboard: true });
+    if (path === '直接重试') {
+      await openOriginalPage(page, original, originalUrl, info, { trigger: 'pressOnAction' });
+    } else {
+      await viewer.getByRole('button', { name: '关闭观看' }).click();
+      await expect(viewer).toHaveCount(0);
+      const link = fallback.getByRole('link', { name: '打开原页' });
+      await expect(link).toHaveAttribute('href', originalUrl);
+      const opened = page.waitForEvent('popup');
+      await link.press('Enter');
+      const tab = await opened;
+      await expect(tab).toHaveURL(originalUrl);
+      await tab.close();
+    }
 
     await cover.press('Enter');
     await expect(viewer.locator('iframe')).toBeVisible();

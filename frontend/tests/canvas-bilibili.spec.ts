@@ -67,7 +67,7 @@ test.describe('哔哩哔哩官方站点实测', () => {
         }
         await expect.poll(async () => (await sample()).time).toBeGreaterThan(last.time + 1);
         await openOriginalPage(page, page.getByRole('region', { name: '小窗观看 哔哩哔哩' }).getByRole('button', { name: '打开原页' }),
-          url, info, { keyboard: true, expectedTitle: '初识Python' });
+          url, info, { trigger: 'pressOnAction', expectedTitle: '初识Python' });
       } else await viewer.getByRole('button', { name: '关闭观看' }).click();
       await expect(cover).toBeFocused();
       await expect(viewer).toHaveCount(0);
@@ -173,7 +173,7 @@ test('旧项目中播放器别名恢复分 P，身份冲突和节目保留原页
   const otherUrl = before.find(v => v.content.originalUrl.endsWith('episodeId=232465'))!.content.originalUrl;
   await page.context().route(otherUrl, route => route.fulfill({ contentType: 'text/plain', body: '节目原页' }));
   const otherNode = nodes.filter({ has: page.locator('[title=' + JSON.stringify(otherUrl) + ']') });
-  await openOriginalPage(page, otherNode.getByRole('button', { name: '打开原页' }), otherUrl, info, { keyboard: true });
+  await openOriginalPage(page, otherNode.getByRole('button', { name: '打开原页' }), otherUrl, info, { trigger: 'pressOnAction' });
   await expect(button).toBeFocused();
   expect((await read()).videos!.find(v => v.id === old.id)!.content.part).toBeNull();
 });

@@ -1,5 +1,5 @@
 import { makeTextPaste } from './video-paste-fixture';
-import { openOriginalPage, providerFrame, youtubeWidgetUrl } from './video-player-fixture';
+import { blockNextPopup, openOriginalPage, providerFrame, youtubeWidgetUrl } from './video-player-fixture';
 import { expect, test } from './writing-board-fixture';
 
 test.use({ metadataTransport: true });
@@ -34,7 +34,7 @@ for (const { site, url, embed: baseEmbed } of sites) {
       await expect(providerFrame(page, site).getByText('此视频限制访问')).toBeVisible();
     }
     const link = page.getByRole('region', { name: '原地观看 ' + site }).getByRole('button', { name: '打开原页' });
-    await openOriginalPage(page, link, url, info, { keyboard: blocked });
+    await openOriginalPage(page, link, url, info, { trigger: blocked ? 'pressOnAction' : 'click' });
     await expect(cover).toBeFocused();
     expect((await workspace.state()).videos?.[0]?.content.originalUrl).toBe(url);
   });
@@ -52,10 +52,7 @@ test('浏览器阻止新标签时保留当前观看，允许后可以再次打�
   await page.getByRole('button', { name: '放大观看' }).click();
   const viewer = page.getByRole('region', { name: '原地观看 ' + site });
   const original = viewer.getByRole('button', { name: '打开原页' });
-  await page.evaluate(() => {
-    const open = window.open;
-    window.open = () => { window.open = open; return null; };
-  });
+  await blockNextPopup(page);
   await original.click();
   await expect(viewer.getByRole('status')).toContainText('请允许打开新标签页');
   await expect(viewer.locator('iframe').contentFrame().locator('#video')).toHaveAttribute('src', embed);

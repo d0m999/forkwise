@@ -39,15 +39,22 @@ export async function stubVideoPlayer(page: Page, url: string) {
   }));
 }
 
+export async function blockNextPopup(page: Page) {
+  await page.evaluate(() => {
+    const open = window.open;
+    window.open = () => { window.open = open; return null; };
+  });
+}
+
 export async function openOriginalPage(page: Page, action: Locator, originalUrl: string, info: TestInfo,
-  { keyboard = false, expectedTitle }: { keyboard?: boolean | 'focused'; expectedTitle?: string } = {}) {
+  { trigger = 'click', expectedTitle }: { trigger?: 'click' | 'pressOnAction' | 'pressAtCurrentFocus'; expectedTitle?: string } = {}) {
   await expect(action).toHaveAttribute('title', originalUrl);
   expect(await action.evaluate(element => element.closest('a') === null)).toBe(true);
   expect(page.context().pages()).toEqual([page]);
   const navigation = page.context().waitForEvent('request', request => request.isNavigationRequest() && request.url() === originalUrl);
   const popup = page.waitForEvent('popup');
-  if (keyboard === 'focused') await page.keyboard.press('Enter');
-  else if (keyboard) await action.press('Enter');
+  if (trigger === 'pressAtCurrentFocus') await page.keyboard.press('Enter');
+  else if (trigger === 'pressOnAction') await action.press('Enter');
   else await action.click();
   const tab = await popup;
   const first = await navigation;

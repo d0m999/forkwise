@@ -122,7 +122,7 @@ test('临时失败按观测位置重试，禁嵌和无事件播放器提供键�
   await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Shift+Tab');
   await expect(button(page, '打开原页')).toBeFocused();
-  await openOriginalPage(page, button(page, '打开原页'), bili, info, { keyboard: true });
+  await openOriginalPage(page, button(page, '打开原页'), bili, info, { trigger: 'pressAtCurrentFocus' });
   expect(await history(page, workspace)).toEqual(before);
 });
 
@@ -144,7 +144,7 @@ for (const [code, providerMessage, explanation] of [
   await expect(button(page, '关闭观看')).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(original).toBeFocused();
-  await openOriginalPage(page, original, yt, info, { keyboard: 'focused' });
+  await openOriginalPage(page, original, yt, info, { trigger: 'pressAtCurrentFocus' });
   await expect(button(page, 'YouTube视频链接')).toBeFocused();
   expect((await workspace.state()).videos).toHaveLength(1);
 });

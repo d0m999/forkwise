@@ -14,8 +14,8 @@ import { extractVideoShare, type VideoShare } from './video-share';
 
 const unsupportedLink = '请粘贴 YouTube 或哔哩哔哩的视频直链、B 站短链，或两站的原生分享文案。';
 
-export function AddVideoLink({ add, disabled, closeViewer }: {
-  add: (share: VideoShare) => Promise<boolean>; disabled: boolean; closeViewer: (() => void) | undefined;
+export function AddVideoLink({ add, disabled, viewingId, closeViewer }: {
+  add: (share: VideoShare) => Promise<boolean>; disabled: boolean; viewingId: string | undefined; closeViewer: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [input, setInput] = useState('');
@@ -56,7 +56,7 @@ export function AddVideoLink({ add, disabled, closeViewer }: {
         <label htmlFor="canvas-video-url">视频链接</label>
         <textarea id="canvas-video-url" autoFocus required rows={2} readOnly={waiting} value={input}
           onChange={event => { setInput(event.target.value); setError(''); }} />
-        {error && <p role="alert">{originalPage ? <>请在哔哩哔哩原页观看。 <OriginalPageAction url={originalPage} closeViewer={closeViewer} /></> : error}</p>}
+        {error && <p role="alert">{originalPage ? <>请在哔哩哔哩原页观看。 <OriginalPageAction key={viewingId} url={originalPage} closeViewer={viewingId ? closeViewer : undefined} /></> : error}</p>}
         <footer>
           <button type="button" disabled={waiting} onClick={() => dialog.current?.close()}>取消</button>
           <button type="submit" disabled={waiting || disabled || !input.trim()}>添加</button>
@@ -254,7 +254,8 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
       display={data.display} changeDisplay={data.changeDisplay} miniPosition={data.miniPosition}
       anchor={{ x: positionAbsoluteX, y: positionAbsoluteY, width: width ?? data.value.item.pose.width,
         height: height ?? data.value.item.pose.height }} />}
-    {(fallback || originalPage) && <OriginalPageAction className="canvas-short-original nodrag nopan" url={originalUrl} closeViewer={data.viewingId ? data.closeViewer : undefined} />}
+    {(fallback || originalPage) && <OriginalPageAction key={data.viewingId} className="canvas-short-original nodrag nopan"
+      url={originalUrl} closeViewer={data.viewingId ? data.closeViewer : undefined} />}
     {showTools && Object.entries(videoCorners).map(([corner, cornerLabel]) =>
       <button type="button" key={corner} className="video-resize image-resize nodrag nopan"
         aria-label={'调整视频尺寸：' + cornerLabel} aria-disabled={data.blocked}
