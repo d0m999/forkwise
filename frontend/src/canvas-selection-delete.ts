@@ -39,6 +39,8 @@ export function captureSelectionDeletion(state: ProjectState, selection: CanvasS
     items[value.item.id] = { kind: 'shape', shape: value.versionId, pose: value.item.versionId };
   for (const value of state.images ?? []) if (ids.has(value.item.id))
     items[value.item.id] = { kind: 'image', image: value.versionId, pose: value.item.versionId };
+  for (const value of state.videos ?? []) if (ids.has(value.item.id))
+    items[value.item.id] = { kind: 'video', video: value.versionId, pose: value.item.versionId };
   for (const value of state.strokes ?? []) if (ids.has(value.item.id))
     items[value.item.id] = { kind: 'stroke', stroke: value.versionId, pose: value.item.versionId };
   if (Object.keys(items).length !== ids.size || [...affected].some(id => !state.groups!.some(group => group.id === id))) return null;

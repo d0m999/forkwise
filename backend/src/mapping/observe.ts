@@ -32,6 +32,7 @@ function delta(change: Change): Delta {
     ['text', [...(change.textChanges ?? []), ...(change.textChange ? [change.textChange] : [])]],
     ['shape', [...(change.shapeChanges ?? []), ...(change.shapeChange ? [change.shapeChange] : [])]],
     ['stroke', [...(change.strokeChanges ?? []), ...(change.strokeChange ? [change.strokeChange] : [])]],
+    ['video', [...(change.videoChanges ?? []), ...(change.videoChange ? [change.videoChange] : [])]],
     ['image', [...(change.imageChanges ?? []), ...(change.imageChange ? [change.imageChange] : [])]],
   ] as const;
   for (const [domain, changes] of objects) for (const c of changes) {

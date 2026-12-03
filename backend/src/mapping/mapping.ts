@@ -16,7 +16,7 @@ import type { CanvasConnector } from './connector-contracts.js';
 import { createConnector, reconnectConnector, changeConnectorPath, moveConnector, styleConnector, reverseConnectors, labelConnector, deleteConnector, prepareIncidentConnectorDeletion, applyIncidentConnectorDeletion } from './connector.js';
 import { cropImage, createImage, readImages, transformImage, rotateImage, deleteImage } from './image.js';
 import type { ImageVersion } from './image-contracts.js';
-import { moveCanvas } from './canvas-move.js';
+import { canvasMoveTables, moveCanvas } from './canvas-move.js';
 import { layerCanvas } from './layer-order.js';
 import { pasteCanvas } from './snapshot.js';
 import { cutCanvas, freezeOuterEnds, pasteCut, readCutState, recordCut } from './cut.js';
@@ -24,6 +24,11 @@ import type { CutStateView } from './cut-contracts.js';
 import { duplicateCanvas } from './snapshot-duplicate.js';
 import { nextCreatedOrder } from './created-order.js';
 import { createStroke, deleteStroke } from './stroke.js';
+import { resolveBilibiliShortLink, type BilibiliTransport } from './bilibili-short-link.js';
+import { fetchVideoMetadata } from './video-metadata.js';
+import { VideoMetadataCommand, VideoResolveCommand, type MetadataResult, type ShortLinkResult } from './video-contracts.js';
+import { completeVideoMetadata, createVideo, resizeVideo, findVideo, recognizeVideo } from './video.js';
+import type { VideoVersion } from './video-contracts.js';
 import { createShape, deleteShape, editShape, moveShape, readShapes, transformShape } from './shape.js';
 import type { ShapeVersion } from './shape-contracts.js';
 import type { StrokeVersion } from './stroke-contracts.js';
@@ -48,7 +53,7 @@ import type {
   BodySlice,
   DetailChunk,
 } from './compact-contracts.js';
-import { readHistory, recordAction, travelHistory, interruptGroup } from './history.js';
+import { completeVideoHistory, readHistory, recordAction, travelHistory, interruptGroup } from './history.js';
 import { retainCardVersions } from './versions.js';
 import { writeGeometry } from './geometry.js';
 import { canonical } from '../domain/canonical.js';
@@ -97,6 +102,8 @@ export interface CommitOptions {
   organizeModel?: OrganizeModel;
   organizeBlockedReason?: string;
   verificationSource?: VerificationSource;
+  bilibiliTransport?: BilibiliTransport;
+  metadataTransport?: BilibiliTransport;
   workspaceBackup?: WorkspaceBackupSettings;
   // Local asset I/O seam for hosts and fault tests; never accepted from HTTP.
   searchAssetReader?: SearchAssetReader;
@@ -109,6 +116,7 @@ export class Mapping {
   readonly access: AccessService;
   readonly organize: OrganizeTasks;
   readonly backup?: WorkspaceBackup;
+  private readonly metadataRequests = new Map<string, AbortController>();
   private readonly compact: CompactMaps;
   private readonly searchLibraries: SearchLibraries;
   constructor(
@@ -122,6 +130,7 @@ export class Mapping {
     this.searchLibraries = new SearchLibraries(options.searchAssetReader);
   }
   close() {
+    for (const request of this.metadataRequests.values()) request.abort();
     this.organize.close();
     this.db.close();
   }
@@ -209,6 +218,7 @@ export class Mapping {
   read(query: VersionQuery & { domain: 'tag' }, actor: Principal): Tag;
   read(query: VersionQuery & { domain: 'cardTags' }, actor: Principal): NonNullable<Card['cardTags']>;
   read(query: VersionQuery & { domain: 'attachments' }, actor: Principal): NonNullable<Card['attachments']>;
+  read(query: VersionQuery & { domain: 'video' }, actor: Principal): VideoVersion;
   read(query: VersionQuery & { domain: 'shape' }, actor: Principal): ShapeVersion;
   read(query: VersionQuery & { domain: 'stroke' }, actor: Principal): StrokeVersion;
   read(query: VersionQuery & { domain: 'image' }, actor: Principal): ImageVersion;
@@ -216,7 +226,7 @@ export class Mapping {
   read(query: VersionQuery & { domain: 'group' }, actor: Principal): GroupRecord;
   read(query: VersionQuery & { domain: 'containment' }, actor: Principal): Containment;
   read(query: VersionQuery & { domain: 'frame' }, actor: Principal): FrameRecord;
-  read(query: VersionQuery, actor: Principal): Card['body'] | Card['item'] | Card['appearance'] | Tag | NonNullable<Card['cardTags']> | NonNullable<Card['attachments']> | ShapeVersion | StrokeVersion | ImageVersion | CanvasConnector | GroupRecord | Containment | FrameRecord;
+  read(query: VersionQuery, actor: Principal): Card['body'] | Card['item'] | Card['appearance'] | Tag | NonNullable<Card['cardTags']> | NonNullable<Card['attachments']> | ShapeVersion | StrokeVersion | ImageVersion | VideoVersion | CanvasConnector | GroupRecord | Containment | FrameRecord;
   read(
     query: ReadQuery,
     actor: Principal,
@@ -235,6 +245,7 @@ export class Mapping {
     | ShapeVersion
     | StrokeVersion
     | ImageVersion
+    | VideoVersion
     | CanvasConnector
     | GroupRecord
     | Containment
@@ -312,6 +323,11 @@ export class Mapping {
     })();
   }
 
+  videoClipboardPose(projectId: string, itemId: string, versionId: string, actor: Principal) {
+    const item = this.read({ type: 'version', domain: 'pose', projectId, id: itemId, versionId }, actor);
+    return item.pose;
+  }
+
   fullPackage(projectId: string, actor: Principal, exportedAt: string, research?: unknown): Buffer {
     return this.db.transaction(() => {
       this.access.validate(actor);
@@ -371,7 +387,54 @@ export class Mapping {
     return this.execute(command,actor,await resolve());
   }
 
-  execute(input: unknown, actor: Principal, candidate?: {text:string; origin:ChatCandidateOrigin}): Receipt {
+  async resolveShortLink(input: unknown, actor: Principal, signal: AbortSignal) {
+    const command = VideoResolveCommand.parse(input);
+    const capabilities = this.access.validate(actor);
+    this.access.human(actor);
+    this.access.project(actor, command.projectId);
+    this.access.mappingWrite(actor, command.projectId, capabilities);
+    const saved = this.committedReceipt(command, actor, canonical(command));
+    if (saved) return saved;
+    const video = findVideo(this.db, command.projectId, command.payload.id);
+    if (!video || video.versionId !== command.expected || video.content.shortLink?.state !== 'pending') return;
+    const result = await resolveBilibiliShortLink(video.content.originalUrl, signal, this.options.bilibiliTransport);
+    signal.throwIfAborted();
+    return this.execute(command, actor, undefined, result);
+  }
+
+  async resolveVideoMetadata(input: unknown, actor: Principal, signal: AbortSignal) {
+    const command = VideoMetadataCommand.parse(input);
+    const capabilities = this.access.validate(actor);
+    this.access.human(actor);
+    this.access.project(actor, command.projectId);
+    this.access.mappingWrite(actor, command.projectId, capabilities);
+    if (this.committedReceipt(command, actor, canonical(command))) return {};
+    const video = findVideo(this.db, command.projectId, command.payload.id);
+    if (!video || video.versionId !== command.expected) return {};
+    // Video identities are globally claimed. A newer retry supersedes the old read,
+    // even when both begin from the same committed content version.
+    this.metadataRequests.get(video.id)?.abort();
+    const request = new AbortController();
+    this.metadataRequests.set(video.id, request);
+    const lifetime = AbortSignal.any([signal, request.signal]);
+    try {
+      const metadata = await fetchVideoMetadata(video.content, command.payload.field, lifetime, this.options.metadataTransport);
+      lifetime.throwIfAborted();
+      if (metadata.unsupported) return {};
+      const live = findVideo(this.db, command.projectId, video.id);
+      if (!live || live.versionId !== command.expected) return {};
+      if (metadata.result.aspect && !live.item.pose.manualPosition &&
+          (live.item.pose.x !== video.item.pose.x || live.item.pose.y !== video.item.pose.y))
+        metadata.result.movedFromPose = video.item.versionId;
+      this.execute(command, actor, undefined, undefined, metadata.result);
+      const current = findVideo(this.db, command.projectId, video.id)!;
+      return { versionId: current.versionId, ...(!current.content.coverAssetId && metadata.preview ? { preview: metadata.preview } : {}) };
+    } finally {
+      if (this.metadataRequests.get(video.id) === request) this.metadataRequests.delete(video.id);
+    }
+  }
+
+  execute(input: unknown, actor: Principal, candidate?: {text:string; origin:ChatCandidateOrigin}, recognition?: ShortLinkResult, metadata?: MetadataResult): Receipt {
     return this.db
       .transaction(() => {
         // Re-read the session row once per execute: project, edit and layout
@@ -395,16 +458,21 @@ export class Mapping {
           this.access.project(actor, command.projectId);
         else
           this.access.mappingWrite(actor, command.projectId, capabilities);
+        const derivedVideo = command.type === 'video.metadata' || command.type === 'video.resolve' || command.type === 'video.retry';
         if (
           command.type === 'project.directory.bind' ||
           command.type === 'project.create' ||
-          command.type === 'project.import' ||
+          command.type === 'project.import' || derivedVideo || command.type === 'video.create' || command.type === 'video.resize' ||
+          (command.type === 'canvas.duplicate' || command.type === 'canvas.paste') && command.payload.objects.some(object => object.kind === 'video') ||
           command.type === 'organize.add' || command.type === 'chat.candidate.add' ||
           isSearchStateCommand(command) ||
           command.type === 'history.undo' ||
           command.type === 'history.redo'
         )
           this.access.human(actor);
+        if (command.type === 'video.metadata') requireThat(metadata, 'METADATA_REQUIRED', '请从本机站点获取视频信息', 403);
+        if (command.type === 'video.resolve')
+          requireThat(recognition, 'RECOGNITION_REQUIRED', '请从本机站点识别入口获取结果', 403);
         if (command.type === 'chat.candidate.add') {
           const {payload} = command;
           requireThat(candidate && candidate.origin.projectId === command.projectId && candidate.origin.conversationId === payload.conversationId &&
@@ -485,7 +553,7 @@ export class Mapping {
         if (command.type === 'body.edit')
           for (const id of command.payload.requiredAssetIds ?? []) readAsset(this.db, command.projectId, id);
         const unchanged = (revision: number): Receipt => {
-          if (command.type !== 'card.layout' && command.type !== 'text.layout') interruptGroup(this.db, command, actor.tokenHash);
+          if (command.type !== 'card.layout' && command.type !== 'text.layout' && !derivedVideo) interruptGroup(this.db, command, actor.tokenHash);
           const receipt = {
             commandId: command.commandId,
             projectId: command.projectId,
@@ -518,6 +586,9 @@ export class Mapping {
         let assetChanges: Change['assetChanges'];
         let textChange: Change['textChange'];
         let shapeChange: Change['shapeChange'];
+        let shortLinkReason: Receipt['shortLinkReason'];
+        let videoChange: Change['videoChange'];
+        let videoChanges: Change['videoChanges'];
         let strokeChange: Change['strokeChange'];
         let strokeChanges: Change['strokeChanges'];
         let imageChange: Change['imageChange'];
@@ -569,7 +640,7 @@ export class Mapping {
             // 剪切记录与对象移除、版本、历史、changefeed 同事务提交。
             cut = recordCut(this.db, command.projectId, command.payload.cutId, project.revision + 1);
           } else
-            ({ frameChanges, groupChanges, containmentChanges, cardLifecycleChanges, textChanges, shapeChanges, imageChanges, strokeChanges, connectorChanges, attachmentChanges, changedIds } = command.type === 'canvas.delete-selection' ? deleteSelection(this.db, command) : deleteGroup(this.db, command));
+            ({ frameChanges, groupChanges, containmentChanges, cardLifecycleChanges, textChanges, shapeChanges, imageChanges, videoChanges, strokeChanges, connectorChanges, attachmentChanges, changedIds } = command.type === 'canvas.delete-selection' ? deleteSelection(this.db, command) : deleteGroup(this.db, command));
           after = null; revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
         } else if (command.type === 'group.create' || command.type === 'group.add-members' || command.type === 'group.remove-member' || command.type === 'group.ungroup') {
@@ -635,7 +706,8 @@ export class Mapping {
             const motions: { itemId: string; dx: number; dy: number }[] = [];
             const moving = new Map<string, { dx: number; dy: number }>();
             for (const target of command.payload.targets) {
-              const table = target.kind === 'card' ? 'mapping_cards' : target.kind === 'text' ? 'mapping_texts' : target.kind === 'shape' ? 'mapping_shapes' : target.kind === 'image' ? 'mapping_images' : 'mapping_strokes';
+              if (target.kind === 'video') continue;
+              const table = canvasMoveTables[target.kind];
               const row = this.db.prepare(`SELECT value FROM ${table} WHERE id=? AND project_id=?`).get(target.id, command.projectId) as { value: string } | undefined;
               if (!row) continue;
               const value = JSON.parse(row.value) as { item: { pose: { x: number; y: number } } };
@@ -644,20 +716,20 @@ export class Mapping {
               if (target.kind !== 'card') moving.set(target.itemId, { dx, dy });
             }
             const followed = followCardMotions(this.db, command.projectId, command.commandId, motions, moving, command.followers, command.expectedFollowers);
-            ({ cardChanges, textChanges, shapeChanges, imageChanges, strokeChanges, changedIds } = moveCanvas(this.db, command));
+            ({ cardChanges, textChanges, shapeChanges, imageChanges, videoChanges, strokeChanges, changedIds } = moveCanvas(this.db, command));
             if (followed.textChanges.length) textChanges = [...(textChanges ?? []), ...followed.textChanges];
             if (followed.shapeChanges.length) shapeChanges = [...(shapeChanges ?? []), ...followed.shapeChanges];
             if (followed.imageChanges.length) imageChanges = [...(imageChanges ?? []), ...followed.imageChanges];
             if (followed.strokeChanges.length) strokeChanges = [...(strokeChanges ?? []), ...followed.strokeChanges];
             changedIds = [...new Set([...changedIds, ...followed.changedIds])];
           } else
-            ({ cardChanges, textChanges, shapeChanges, imageChanges, strokeChanges, changedIds } = command.type === 'canvas.move-selection' ? moveSelection(this.db, command) : moveGroup(this.db, command));
+            ({ cardChanges, textChanges, shapeChanges, imageChanges, videoChanges, strokeChanges, changedIds } = command.type === 'canvas.move-selection' ? moveSelection(this.db, command) : moveGroup(this.db, command));
           if (!changedIds.length) return unchanged(project.revision);
           after = null; revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
         } else if (command.type === 'canvas.layer') {
           const project = this.project(command.projectId);
-          ({ cardChanges, textChanges, shapeChanges, imageChanges, changedIds } = layerCanvas(this.db, command));
+          ({ cardChanges, textChanges, shapeChanges, imageChanges, videoChanges, changedIds } = layerCanvas(this.db, command));
           if (!changedIds.length) return unchanged(project.revision);
           after = null; revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
@@ -668,8 +740,46 @@ export class Mapping {
             ({ cardLifecycleChanges, textChanges, shapeChanges, imageChanges, strokeChanges, connectorChanges, groupChanges, frameChanges, containmentChanges, attachmentChanges, changedIds } = restored);
             cut = restored.cut;
           } else
-            ({ cardLifecycleChanges, textChanges, shapeChanges, imageChanges, strokeChanges, connectorChanges, groupChanges, frameChanges, containmentChanges, changedIds, tagChanges, assetChanges } = command.type === 'canvas.duplicate' ? duplicateCanvas(this.db, command) : pasteCanvas(this.db, command));
+            ({ cardLifecycleChanges, textChanges, shapeChanges, imageChanges, videoChanges, strokeChanges, connectorChanges, groupChanges, frameChanges, containmentChanges, changedIds, tagChanges, assetChanges } = command.type === 'canvas.duplicate' ? duplicateCanvas(this.db, command) : pasteCanvas(this.db, command));
           after = null; revision = project.revision + 1;
+          this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
+        } else if (command.type === 'video.create') {
+          const project = this.project(command.projectId);
+          const video = createVideo(this.db, command, project.revision);
+          videoChange = { before: null, after: video };
+          after = null;
+          changedIds = [video.id, video.item.id];
+          revision = project.revision + 1;
+          this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
+        } else if (command.type === 'video.resolve' || command.type === 'video.retry') {
+          const project = this.project(command.projectId);
+          const result = recognizeVideo(this.db, command, recognition);
+          if (!result) return unchanged(project.revision);
+          videoChange = { before: result.before, after: result.after };
+          after = result.card ?? null;
+          if (result.reason) shortLinkReason = result.reason;
+          changedIds = after ? [result.before.id, after.id, after.body.id, after.item.id] : [result.before.id];
+          revision = project.revision + 1;
+          this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
+        } else if (command.type === 'video.metadata') {
+          const project = this.project(command.projectId);
+          const result = completeVideoMetadata(this.db, command, metadata!);
+          if (!result) return unchanged(project.revision);
+          videoChange = result;
+          changedIds = [result.after.id];
+          if (result.before.item.versionId !== result.after.item.versionId) changedIds.push(result.after.item.id);
+          if (result.after.content.coverAssetId && !result.before.content.coverAssetId) changedIds.push(result.after.content.coverAssetId);
+          after = null;
+          revision = project.revision + 1;
+          this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
+        } else if (command.type === 'video.resize') {
+          const project = this.project(command.projectId);
+          const result = resizeVideo(this.db, command);
+          if (!result) return unchanged(project.revision);
+          videoChanges = [result];
+          after = null;
+          changedIds = [result.after.item.id];
+          revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
         } else if (command.type === 'shape.create' || command.type === 'shape.edit' || command.type === 'shape.move' || command.type === 'shape.delete' || command.type === 'shape.transform') {
           const project = this.project(command.projectId);
@@ -735,6 +845,8 @@ export class Mapping {
           textChange = travel.textChange;
           textChanges = travel.textChanges;
           shapeChange = travel.shapeChange;
+          videoChange = travel.videoChange;
+          videoChanges = travel.videoChanges;
           strokeChange = travel.strokeChange;
           strokeChanges = travel.strokeChanges;
           imageChange = travel.imageChange;
@@ -1156,6 +1268,9 @@ export class Mapping {
             .prepare('UPDATE mapping_projects SET revision=? WHERE id=?')
             .run(revision, project.id);
         }
+        // A shared canvas operation can change a video even when its selection only names other objects.
+        // Reject the actual write set before publishing any receipts or history; the transaction rolls it all back.
+        if (videoChanges?.length) this.access.human(actor);
         const createdItems = [
           ...(after && 'body' in after && !before ? [after] : []),
           ...[textChange, shapeChange, imageChange, strokeChange].flatMap(v => v?.after && !v.before ? [v.after] : []),
@@ -1222,7 +1337,7 @@ export class Mapping {
         }
         if (after && 'body' in after) retainCardVersions(this.db, command.projectId, after);
         for (const c of cardChanges ?? []) retainCardVersions(this.db, command.projectId, c.after);
-        const structuralOutcome = (frameChanges || command.type === 'canvas.delete-selection' || command.type === 'canvas.cut' || command.type === 'canvas.paste-cut' || groupChanges || containmentChanges) ? groupOutcome({ before, after, frameChanges, groupChanges: groupChanges ?? [], containmentChanges: containmentChanges ?? [], cardLifecycleChanges: cardLifecycleChanges ?? [], textChange, shapeChange, imageChange, strokeChange, textChanges, shapeChanges, imageChanges, strokeChanges, connectorChanges, changedIds } as Partial<Change>) : null;
+        const structuralOutcome = (frameChanges || command.type === 'canvas.delete-selection' || command.type === 'canvas.cut' || command.type === 'canvas.paste-cut' || groupChanges || containmentChanges) ? groupOutcome({ before, after, frameChanges, groupChanges: groupChanges ?? [], containmentChanges: containmentChanges ?? [], cardLifecycleChanges: cardLifecycleChanges ?? [], textChange, shapeChange, imageChange, strokeChange, textChanges, shapeChanges, imageChanges, videoChanges, strokeChanges, connectorChanges, changedIds } as Partial<Change>) : null;
         if (structuralOutcome) changedIds = structuralOutcome.changedIds;
         const movedPoses = command.type === 'frame.move'
           ? [
@@ -1230,8 +1345,8 @@ export class Mapping {
               ...[...(cardChanges ?? []), ...(textChanges ?? []), ...(shapeChanges ?? []), ...(imageChanges ?? []), ...(strokeChanges ?? [])]
                 .flatMap(({ before, after }) => before && after && before.item.versionId !== after.item.versionId ? [[after.item.id, after.item.versionId]] : []),
             ]
-          : command.type === 'canvas.move' || command.type === 'group.move' || command.type === 'canvas.move-selection' || command.type === 'canvas.layer'
-            ? [...(cardChanges ?? []), ...(textChanges ?? []), ...(shapeChanges ?? []), ...(imageChanges ?? []), ...(strokeChanges ?? [])]
+          : command.type === 'canvas.move' || command.type === 'group.move' || command.type === 'canvas.move-selection' || command.type === 'canvas.layer' || command.type === 'video.resize'
+            ? [...(cardChanges ?? []), ...(textChanges ?? []), ...(shapeChanges ?? []), ...(imageChanges ?? []), ...(strokeChanges ?? []), ...(videoChanges ?? [])]
               .flatMap(({ before, after }) => before && after && before.item.versionId !== after.item.versionId
                 ? [[after.item.id, after.item.versionId]] : []) : [];
         const receipt = {
@@ -1239,6 +1354,7 @@ export class Mapping {
           projectId: command.projectId,
           revision,
           changedIds,
+          ...(shortLinkReason && videoChange ? { shortLinkReason, deletedIds: [videoChange.before!.id] } : {}),
           ...(derivedPoseVersions ? { derivedPoseVersions } : {}),
           ...(movedPoses.length ? { itemPoseVersions: Object.fromEntries(movedPoses) } : {}),
           ...(command.type === 'pose.batch' && cardChanges ? { cardPoseVersions: Object.fromEntries(cardChanges.map(({ after }) => [after.item.id, after.item.versionId])) } : {}),
@@ -1246,6 +1362,7 @@ export class Mapping {
           ...(groupChanges?.some(change => !change.after) ? { deletedIds: groupChanges.filter(change => !change.after).flatMap(change => [change.before!.id, change.before!.itemId]) } : {}),
           ...(connectorChanges?.some(change => !change.after) ? { deletedIds: connectorChanges.filter(change => !change.after).map(change => change.before!.id) } : {}),
           ...(connectorChanges ? { connectorVersions: Object.fromEntries(connectorChanges.filter(change => change.after).map(change => [change.after!.id, change.after!.versionId])) } : {}),
+          ...(videoChange?.after ? { videoVersions: { video: videoChange.after.versionId, pose: videoChange.after.item.versionId } } : {}),
           ...(imageChange?.after ? { imageVersions: { image: imageChange.after.versionId, pose: imageChange.after.item.versionId } } : {}),
           ...(strokeChange?.after ? { strokeVersions: { stroke: strokeChange.after.versionId, pose: strokeChange.after.item.versionId } } : {}),
           ...(shapeChange?.after ? { shapeVersions: { shape: shapeChange.after.versionId, pose: shapeChange.after.item.versionId } } : {}),
@@ -1279,6 +1396,11 @@ export class Mapping {
           ...(containmentChanges ? { containmentChanges } : {}),
           ...(connectorChanges ? { connectorChanges } : {}),
           ...(imageChange ? { imageChange } : {}),
+          ...(videoChange ? { videoChange } : {}),
+          ...(travel && [videoChange, ...(videoChanges ?? [])].some(pair => pair?.before?.content.aspect && !pair.before.item.pose.autoFit)
+            ? { videoHistoryActionId: travel.actionId } : {}),
+          ...(metadata?.movedFromPose ? { metadataStartPose: metadata.movedFromPose } : {}),
+          ...(videoChanges?.length ? { videoChanges } : {}),
           ...(imageChanges ? { imageChanges } : {}),
           ...(tagChange ? { tagChange } : {}),
           ...(tagChanges?.length ? { tagChanges } : {}),
@@ -1297,7 +1419,9 @@ export class Mapping {
           writtenAt: new Date().toISOString(),
         };
         this.options.checkpoint?.('versions', structuredClone(change));
-        if (!travel && command.type!=='media.finish' && command.type!=='media.fail' && command.type!=='media.retry') recordAction(this.db, command, change, actor.tokenHash);
+        if (derivedVideo && videoChange)
+          completeVideoHistory(this.db, command.projectId, videoChange.before!.id, command.commandId, revision);
+        if (!travel && !derivedVideo && command.type!=='media.finish' && command.type!=='media.fail' && command.type!=='media.retry') recordAction(this.db, command, change, actor.tokenHash);
         this.db
           .prepare('INSERT INTO mapping_changes VALUES(?,?,?)')
           .run(command.projectId, revision, JSON.stringify(change));

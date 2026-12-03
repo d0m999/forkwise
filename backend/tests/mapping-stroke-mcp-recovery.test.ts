@@ -13,7 +13,7 @@ import { createWorkspaceApp } from '../src/mapping/http.js';
 import type { CompactPage, CompactItem, CardIndex, TextIndex, ShapeIndex, StrokeIndex, ImageIndex, ConnectorIndex, FrameIndex, DetailChunk } from '../src/mapping/compact-contracts.js';
 import type { ObservePage } from '../src/mapping/observe-contracts.js';
 
-it('真实 MCP 固定混合地图变化终点，预算错误与过旧游标仅凭协议恢复信息完整重建十一种视图', async () => {
+it('真实 MCP 固定混合地图变化终点，预算错误与过旧游标仅凭协议恢复信息完整重建十二种视图', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'forkwise-stroke-mcp-recovery-'));
   const mapping = openMapping(directory, { observe: { retentionRevisions: 2 } });
   let http: ReturnType<typeof serve> | undefined;
@@ -42,6 +42,8 @@ it('真实 MCP 固定混合地图变化终点，预算错误与过旧游标仅�
     run({ type: 'asset.save', expected: null, payload: { id: 'image-asset', name: '恢复图片.svg', mime: 'image/svg+xml', base64: Buffer.from(svg).toString('base64') } });
     run({ type: 'image.create', expected: null, payload: { id: 'image', content: { assetId: 'image-asset', crop: { x: 0.25, y: 0.125, width: 0.5, height: 0.75 } },
       pose: { x: -40, y: 60, width: 30, height: 40, rotation: 90 } } });
+    run({ type: 'video.create', expected: null, payload: { id: 'video', url: 'https://youtu.be/dQw4w9WgXcQ?t=30',
+      pose: { x: 450, y: -40, width: 272, height: 172 } } });
     const cardItem = state().cards[0]!.item.id, shapeItem = state().shapes![0]!.item.id;
     run({ type: 'connector.create', expected: null, payload: { id: 'recovery-line', start: { kind: 'bound', itemId: cardItem, side: 'right' }, end: { kind: 'bound', itemId: shapeItem, side: 'left' } } });
     const r0 = state();
@@ -108,11 +110,11 @@ it('真实 MCP 固定混合地图变化终点，预算错误与过旧游标仅�
     const readTool = tools.find(value => value.name === 'forkwise_read_map');
     expect(readTool?.annotations?.readOnlyHint).toBe(true);
     expect(readTool?.inputSchema).toMatchObject({ properties: {
-      view: { enum: expect.arrayContaining(['index', 'tags', 'text-index', 'shape-index', 'stroke-index', 'stroke-detail', 'image-index', 'image-detail', 'connector-index', 'connector-detail']) },
+      view: { enum: expect.arrayContaining(['index', 'tags', 'text-index', 'shape-index', 'stroke-index', 'stroke-detail', 'image-index', 'image-detail', 'video-index', 'connector-index', 'connector-detail']) },
       strokeId: { type: 'string' }, imageId: { type: 'string' }, connectorId: { type: 'string' } } });
     for (const name of ['forkwise_read_map', 'forkwise_observe_map']) {
       const tool = tools.find(value => value.name === name);
-      for (const view of ['index', 'tags', 'text-index', 'shape-index', 'stroke-index', 'image-index', 'connector-index']) expect(tool?.description).toContain(view);
+      for (const view of ['index', 'tags', 'text-index', 'shape-index', 'stroke-index', 'image-index', 'video-index', 'connector-index']) expect(tool?.description).toContain(view);
     }
     const pages = async (snapshot: string, revision: number, view: string, extra: Record<string, unknown> = {}) => {
       const items: CompactItem[] = [];
@@ -152,6 +154,7 @@ it('真实 MCP 固定混合地图变化终点，预算错误与过旧游标仅�
       const shapes = await pages(snapshot, revision, 'shape-index') as ShapeIndex[];
       const strokes = await pages(snapshot, revision, 'stroke-index') as StrokeIndex[];
       const images = await pages(snapshot, revision, 'image-index') as ImageIndex[];
+      const videos = await pages(snapshot, revision, 'video-index');
       const connectorIndex = await pages(snapshot, revision, 'connector-index') as ConnectorIndex[];
       const groups = await pages(snapshot, revision, 'group-index');
       const containment = await pages(snapshot, revision, 'containment');
@@ -178,7 +181,7 @@ it('真实 MCP 固定混合地图变化终点，预算错误与过旧游标仅�
         if (kind === 'stroke') expect(full.content.path).toHaveLength((value as StrokeIndex).content.pointCount);
         return { kind, ...full, item: value.item };
       }));
-      return { project: base.project, cards, tags, connectors, frames, groups, containment, attachments: attachmentIndex.map(value => ({ id: value.id, versionId: value.versionId, target: { itemId: value.targetItemId } })), texts: await expand(texts, 'text'), shapes: await expand(shapes, 'shape'), strokes: await expand(strokes, 'stroke'), images: await expand(images, 'image') };
+      return { project: base.project, cards, tags, videos, connectors, frames, groups, containment, attachments: attachmentIndex.map(value => ({ id: value.id, versionId: value.versionId, target: { itemId: value.targetItemId } })), texts: await expand(texts, 'text'), shapes: await expand(shapes, 'shape'), strokes: await expand(strokes, 'stroke'), images: await expand(images, 'image') };
     };
     expect(await rebuild(first.snapshot, r2.project.revision)).toEqual(r2);
     expect(await rebuild(recoveryR3, r3.project.revision)).toEqual(r3);

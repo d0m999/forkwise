@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import { requireThat } from '../domain/errors.js';
 import type { GroupCommand, GroupChange, ContainmentChange } from './group-contracts.js';
-import { readGroupRecords, readContainment, groupItems } from './group.js';
+import { readGroupRecords, readContainment, selectionItems } from './group.js';
 import { deleteGroupItems, releaseMembers, groupOutcome, ungroup } from './group-lifecycle.js';
 import { readConnectors, prepareIncidentConnectorDeletion } from './connector.js';
 import { readFrames, deleteFrame } from './frame.js';
@@ -61,7 +61,7 @@ export function deleteSelection(db: Database.Database, command: Extract<GroupCom
     affectedFrames.add(id);
     for (const value of containment.filter(value => value.id === id || value.parent?.kind === 'frame' && value.parent.id === id)) membershipIds.add(value.id);
   }
-  const members = groupItems(db, projectId).filter(value => ids.has(value.value.item.id));
+  const members = selectionItems(db, projectId).filter(value => ids.has(value.value.item.id));
   requireThat(exactIds(expected.groups, affectedGroups) && exactIds(expected.frames ?? {}, affectedFrames) &&
     exactIds(expected.containment, membershipIds) && exactIds(expected.items, ids) &&
     members.length === ids.size && members.every(value => expected.items[value.value.item.id]?.kind === value.kind),

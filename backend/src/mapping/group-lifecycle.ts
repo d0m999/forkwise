@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { requireThat } from '../domain/errors.js';
 import type { GroupCommand, GroupChange, ContainmentChange } from './group-contracts.js';
-import { readGroupRecords, readContainment, writeGroup, writeContainment, groupItems } from './group.js';
+import { readGroupRecords, readContainment, writeGroup, writeContainment, groupItems, type selectionItems } from './group.js';
 import { readFrames } from './frame.js';
 import type { MembershipDependency } from './containment-contracts.js';
 import type { Card, Change } from './contracts.js';
@@ -10,6 +10,7 @@ import { deleteCard } from './lifecycle.js';
 import { writeText } from './text.js';
 import { deleteShape } from './shape.js';
 import { deleteImage } from './image.js';
+import { deleteVideo } from './video.js';
 import { deleteStroke } from './stroke.js';
 import { prepareIncidentConnectorDeletion, applyIncidentConnectorDeletion } from './connector.js';
 import { releaseAttachments } from './attachment.js';
@@ -110,6 +111,7 @@ export function groupOutcome(change: Partial<Change>) {
   const items = [...(change.textChanges ?? []), ...(change.textChange ? [change.textChange] : []),
     ...(change.shapeChanges ?? []), ...(change.shapeChange ? [change.shapeChange] : []),
     ...(change.imageChanges ?? []), ...(change.imageChange ? [change.imageChange] : []),
+    ...(change.videoChanges ?? []),
     ...(change.strokeChanges ?? []), ...(change.strokeChange ? [change.strokeChange] : [])];
   for (const c of items) {
     const value = c.after ?? c.before!;
@@ -122,21 +124,26 @@ export function groupOutcome(change: Partial<Change>) {
 }
 
 export function deleteGroupItems(db: Database.Database, command: Pick<GroupCommand, 'projectId' | 'commandId'>,
-  members: ReturnType<typeof groupItems>, items: Extract<GroupCommand, { type: 'group.delete' }>['expected']['items'],
+  members: ReturnType<typeof selectionItems>, items: Extract<GroupCommand, { type: 'group.delete' }>['expected']['items'],
   connectorChanges: NonNullable<Change['connectorChanges']>) {
   const { projectId } = command;
   const changes = {
     cardLifecycleChanges: [] as NonNullable<Change['cardLifecycleChanges']>,
     textChanges: [] as NonNullable<Change['textChanges']>, shapeChanges: [] as NonNullable<Change['shapeChanges']>,
-    imageChanges: [] as NonNullable<Change['imageChanges']>, strokeChanges: [] as NonNullable<Change['strokeChanges']>, connectorChanges,
+    imageChanges: [] as NonNullable<Change['imageChanges']>, videoChanges: [] as NonNullable<Change['videoChanges']>, strokeChanges: [] as NonNullable<Change['strokeChanges']>, connectorChanges,
   };
-  for (const { value } of members) {
+  for (const member of members) {
+    const { value } = member;
     const expected = items[value.item.id]!, envelope = { commandId: command.commandId, projectId, payload: { id: value.id } };
     if (expected.kind === 'card') changes.cardLifecycleChanges.push(deleteCard(db, { ...envelope, type: 'thought.delete', expected }));
     else if (expected.kind === 'text') changes.textChanges.push(writeText(db, { ...envelope, type: 'text.delete', expected })!);
     else if (expected.kind === 'shape') changes.shapeChanges.push(deleteShape(db, { ...envelope, type: 'shape.delete', expected }));
     else if (expected.kind === 'image') changes.imageChanges.push(deleteImage(db, { ...envelope, type: 'image.delete', expected }));
-    else changes.strokeChanges.push(deleteStroke(db, { ...envelope, type: 'stroke.delete', expected }));
+    else if (expected.kind === 'stroke') changes.strokeChanges.push(deleteStroke(db, { ...envelope, type: 'stroke.delete', expected }));
+    else {
+      requireThat(member.kind === 'video', 'VERSION_CONFLICT', '删除对象类型已变化，请重新读取', 409);
+      changes.videoChanges.push(deleteVideo(db, projectId, member.value, expected));
+    }
   }
   applyIncidentConnectorDeletion(db, projectId, connectorChanges);
   return changes;

@@ -31,7 +31,7 @@ export function createFrameSelectionCommand(state: ProjectState, selection: Canv
   if (!selection.targets.length) return null;
   const itemIds = selection.targets.map(target => target.kind === 'item' ? target.itemId
     : state.groups?.find(group => group.id === target.id)?.itemId ?? '');
-  if (itemIds.some(id => !id || state.containment?.find(value => value.id === id)?.parent?.kind === 'group')) return null;
+  if (itemIds.some(id => !id || state.videos?.some(video => video.item.id === id) || state.containment?.find(value => value.id === id)?.parent?.kind === 'group')) return null;
   const parents = itemIds.map(id => state.containment?.find(v => v.id === id)?.parent?.id ?? null);
   if (!parents.every(id => id === parents[0])) return null;
   const pose = frameSelectionRect(state, new Set(selectedItemIds(state, selection)));

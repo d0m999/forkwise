@@ -2,7 +2,7 @@ import type { Card } from './contracts.js';
 import type { CompactQuery } from './compact-contracts.js';
 import type { SearchQuery, SearchStateQuery } from './search-contracts.js';
 
-export const versionDomains = ['body', 'pose', 'appearance', 'tag', 'cardTags', 'attachments', 'shape', 'stroke', 'image', 'connector', 'group', 'containment', 'frame'] as const;
+export const versionDomains = ['body', 'pose', 'appearance', 'tag', 'cardTags', 'attachments', 'shape', 'stroke', 'image', 'video', 'connector', 'group', 'containment', 'frame'] as const;
 
 export type VersionQuery = {
   type: 'version';

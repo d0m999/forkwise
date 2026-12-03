@@ -341,6 +341,7 @@ export function ImportPackage({ disabled, onImported }: {
                       <div><dt>形状</dt><dd>{counts.shapes}</dd></div>
                       <div><dt>笔迹</dt><dd>{counts.strokes}</dd></div>
                       <div><dt>图片</dt><dd>{counts.images}</dd></div>
+                      <div><dt>视频</dt><dd>{counts.videos}</dd></div>
                       <div><dt>普通连线</dt><dd>{counts.connectors}</dd></div>
                       <div><dt>分区</dt><dd>{counts.frames}</dd></div>
                       <div><dt>组合</dt><dd>{counts.groups}</dd></div>

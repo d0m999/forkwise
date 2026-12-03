@@ -6,7 +6,7 @@ export type CanvasSelection = { targets: SelectionTarget[]; enteredGroupId: stri
 type SelectionChangeSource = 'intent' | 'projection';
 const empty: CanvasSelection = { targets: [], enteredGroupId: null };
 export function canvasItems(state: ProjectState) {
-  return [...state.cards, ...(state.texts ?? []), ...(state.shapes ?? []), ...(state.images ?? []), ...(state.strokes ?? [])]
+  return [...state.cards, ...(state.texts ?? []), ...(state.shapes ?? []), ...(state.images ?? []), ...(state.videos ?? []), ...(state.strokes ?? [])]
     .sort((a, b) => (a.item.createdOrder ?? 0) - (b.item.createdOrder ?? 0));
 }
 export function selectedItemIds(state: ProjectState, selection: CanvasSelection) {

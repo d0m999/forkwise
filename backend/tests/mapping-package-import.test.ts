@@ -228,7 +228,7 @@ describe('隔离导入完整项目包', () => {
       expect(preview.suggestedName).toBe('混合画布');
       expect(preview.failures).toEqual([]);
       expect(preview.hasResearch).toBe(false);
-      expect(preview.counts).toEqual({ cards: 1, texts: 1, shapes: 1, strokes: 1, images: 1, connectors: 1, frames: 2, groups: 1, containment: 5, attachments: 1, tags: 1 });
+      expect(preview.counts).toEqual({ cards: 1, texts: 1, shapes: 1, strokes: 1, images: 1, videos: 0, connectors: 1, frames: 2, groups: 1, containment: 5, attachments: 1, tags: 1 });
       expect(preview.resources).toBe(2);
       expect(preview.gaps.join('\n')).toContain('没有旧研究归档');
       expect(fingerprint(directory)).toEqual(before);

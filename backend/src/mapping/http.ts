@@ -1,3 +1,4 @@
+import { serveYouTubePlayer, youtubePlayerOrigin, youtubePlayerPath } from './video-player-origin.js';
 import { handoffRequest, handoffAccess } from '../agent-chat/handoff.js';
 import { candidateParagraph, candidateRequest } from './chat-candidate.js';
 import { imageLayout as imageLayoutSchema } from '../agent-chat/image-context.js';
@@ -47,11 +48,15 @@ export function createWorkspaceApp(
     'INVALID_ORIGIN',
     '仅支持本机回环入口',
   );
+  const playerOrigin = youtubePlayerOrigin(url);
+  const playerHost = new URL(playerOrigin).host;
   const cookieName = `forkwise_workspace_${url.port}`;
   const app = new Hono<{ Variables: { principal: Principal; chatProject?: string } }>();
   app.use('*', async (c, next) => {
+    const host = c.req.header('host') ?? new URL(c.req.url).host;
+    if (host === playerHost) return serveYouTubePlayer(c.req.method, c.req.path, origin, staticFile);
     requireThat(
-      (c.req.header('host') ?? new URL(c.req.url).host) === url.host,
+      host === url.host,
       'INVALID_HOST',
       '本机入口地址不匹配',
       403,
@@ -77,7 +82,7 @@ export function createWorkspaceApp(
     c.header('Referrer-Policy', 'no-referrer');
     c.header(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self' " + playerOrigin + youtubePlayerPath + " https://player.bilibili.com/player.html; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     );
     await next();
   });
@@ -122,6 +127,16 @@ export function createWorkspaceApp(
     const { preference } = z.object({ preference: z.enum(['skipped', 'completed']) }).strict().parse(await c.req.json());
     mapping.saveWorkspaceGuide(preference, c.get('principal'));
     return c.body(null, 204);
+  });
+  app.post('/api/mapping/video/metadata', async c => {
+    const signal = shutdown ? AbortSignal.any([shutdown, c.req.raw.signal]) : c.req.raw.signal;
+    c.header('Cache-Control', 'no-store');
+    return c.json(await mapping.resolveVideoMetadata(await c.req.json(), c.get('principal'), signal));
+  });
+  app.post('/api/mapping/video/resolve', async c => {
+    const signal = shutdown ? AbortSignal.any([shutdown, c.req.raw.signal]) : c.req.raw.signal;
+    await mapping.resolveShortLink(await c.req.json(), c.get('principal'), signal);
+    return c.json({ done: true });
   });
   app.post('/api/mapping/project-directory/choose', async c => {
     const actor = c.get('principal');
@@ -457,6 +472,8 @@ export function createWorkspaceApp(
       ),
     ),
   );
+  app.get('/api/mapping/projects/:id/video-copy-pose/:itemId/:versionId', c =>
+    c.json(mapping.videoClipboardPose(c.req.param('id'), c.req.param('itemId'), c.req.param('versionId'), c.get('principal'))));
   app.get('/api/mapping/projects/:id/versions/:domain/:objectId/:versionId', (c) =>
     c.json(
       mapping.read(

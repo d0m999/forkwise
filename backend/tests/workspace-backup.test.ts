@@ -21,6 +21,49 @@ const mappingEndpoint = '/mapping/projects/p';
 
 type Workspace = Awaited<ReturnType<typeof launch>>;
 
+it.skipIf(!ageDirectory)('本地保存的视频封面、分 P、起点、摆放和连线经过真实加密备份及隔离恢复', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-video-backup-'));
+  const children: ChildProcess[] = [];
+  try {
+    const settings = makeKey(root, 'video.identity');
+    const fixture = new URL('./fixtures/video-metadata-transport.mjs', import.meta.url);
+    const source = await launch(join(root, 'source'), settings, `await import(${JSON.stringify(fixture.href)})`);
+    children.push(source.child);
+    await execute(source, { type: 'project.create', commandId: 'project', payload: { name: '离线视频', workspaceDirectory: { mode: 'default' } } });
+    await execute(source, { type: 'video.create', commandId: 'create', payload: { id: 'v', url: 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=75',
+      pose: { x: 25, y: 60, width: 240, height: 180 } } });
+    const read = async (workspace: Workspace) => json<ProjectState>(await workspace.request(mappingEndpoint));
+    const complete = async (field: string) => {
+      const { versionId } = (await read(source)).videos![0]!;
+      await json(await source.request('/mapping/video/metadata', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'video.metadata', commandId: field, projectId: 'p', expected: versionId, payload: { id: 'v', field } }) }));
+    };
+    await complete('missing');
+    await complete('cover');
+    const video = (await read(source)).videos![0]!;
+    expect(video.content).toMatchObject({ part: 2, startSeconds: 75, title: '竖屏分 P', coverAssetId: expect.any(String) });
+    await execute(source, { type: 'connector.create', commandId: 'line', payload: { id: 'line', path: 'straight',
+      start: { kind: 'bound', itemId: video.item.id, side: 'right' }, end: { kind: 'free', point: { x: 350, y: 140 } } } });
+    const before = await read(source);
+    const assetPath = mappingEndpoint + '/assets/' + video.content.coverAssetId;
+    const asset = await json(await source.request(assetPath));
+    const download = await source.request(backupEndpoint + '/download', { method: 'POST' });
+    expect(download.status).toBe(200);
+    const bytes = Buffer.from(await download.arrayBuffer());
+    expect(bytes.subarray(0, 21).toString()).toBe('age-encryption.org/v1');
+    await json(await uploadBackup(source, 'validate', bytes));
+    const { directory } = await json<{ directory: string }>(await uploadBackup(source, 'restore', bytes), 201);
+    const restored = await launch(directory, { PATH: root });
+    children.push(restored.child);
+    expect(await read(restored)).toEqual(before);
+    expect(await json(await restored.request(assetPath))).toEqual(asset);
+    expect(await read(source)).toEqual(before);
+  } finally {
+    for (const child of children.reverse()) await stop(child);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it.skipIf(!ageDirectory)('查证原文、实际访问回执和候选经过真实加密备份后离线重开', async () => {
   const root = mkdtempSync(join(tmpdir(), 'forkwise-verification-backup-'));
   const children: ChildProcess[] = [];

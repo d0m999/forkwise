@@ -1,7 +1,8 @@
 import { formatCardReference, parseCardReference } from '../../backend/src/mapping/card-reference';
 import { chatImageLayout } from './chat-image-layout';
 import { captureSpatial, frameCandidate, frameCreationParent, spatialItems } from '../../backend/src/mapping/frame-spatial';
-import { canvasPlainText } from "./canvas-paste";
+import { canvasPasteAllowed, canvasPlainText } from "./canvas-paste";
+import { extractVideoShare, type VideoShare } from "./video-share";
 import { CANVAS_CLIPBOARD_TYPE, canCopySelection, canCutSelection, captureClipboard, clipboardAssetIds, clipboardCenter, clipboardLibrary, copiedSelection, duplicatePlan, parseClipboard, pastePlan, restoredCopyRefs } from "./canvas-snapshot";
 import { captureCutCommand } from "../../backend/src/mapping/cut-command";
 import { cutJournal } from "./cut-recovery";
@@ -9,6 +10,9 @@ import { pasteJournal, pasteNotCommitted, type PasteAttempt } from "./paste-reco
 import type { CopyRef } from "./canvas-snapshot";
 import { nextPaste, pasteTranslation, type PasteSequence } from "./canvas-snapshot-geometry";
 import { SnapshotMenu } from "./snapshot-menu";
+import type { MiniPosition, VideoDisplay } from './canvas-video-player';
+import { AddVideoLink, CanvasVideoNode, useShortLinkRequests, useVideoMetadata, videoNodes } from "./canvas-video";
+import { useVideoResize, VIDEO_DEFAULT_SIZE } from "./video-resize";
 import { CanvasToolButton } from "./canvas-tool-button";
 import { ExportMenu } from "./export-menu";
 import { ImportPackage, importDialogOpen } from "./import-package";
@@ -81,6 +85,8 @@ import { WritingBoard } from "./writing-board";
 import { ParagraphEditor, type TextCursor } from "./paragraph-editor";
 import type { Block, HistoryAction } from "../../backend/src/mapping/contracts";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { centeredViewport, videoIntersectsPane } from './canvas-video-layout';
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import {
   Background,
@@ -397,10 +403,14 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
     </article>
   );
 }
-const nodeTypes = { thought: ThoughtCard, canvasText: CanvasTextNode, canvasShape: CanvasShapeNode, canvasStroke: CanvasStrokeNode, canvasImage: CanvasImageNode };
+const nodeTypes = { canvasVideo: CanvasVideoNode, thought: ThoughtCard, canvasText: CanvasTextNode, canvasShape: CanvasShapeNode, canvasStroke: CanvasStrokeNode, canvasImage: CanvasImageNode };
 type SelectionIntent = { projectId: string; generation: number };
 function deletesCard(action: HistoryAction, cardId: string) {
   return action.deletedCardIds?.includes(cardId) || action.label === 'thought.delete' && action.target.id === cardId;
+}
+function redoRestoresCard(action: HistoryAction, cardId: string) {
+  return action.restoredCardIds?.includes(cardId) || action.target.id === cardId &&
+    ["thought.create", "organize.add", "chat.candidate.add", "thought.delete"].includes(action.label);
 }
 type CardSaveOwner = Pick<Draft, "projectId" | "cardId" | "field"> & { commandId: string };
 type DraftSaveFailure = { message: string; owner: CardSaveOwner; generation: number; commandRejected: boolean };
@@ -416,6 +426,8 @@ function matchesFailedDraft(draft: Draft | undefined, failure: DraftSaveFailure)
 function failureMessage(error: unknown) {
   return error instanceof Error ? error.message : "本机服务暂时不可用";
 }
+const CREATORS_WITH_PENDING_ACTION = new Set<Command["type"]>(["thought.create", "shape.create", "stroke.create", "video.create"]);
+
 function isShapePlacementOrAttachment(command: Command) {
   return command.type === "shape.create" || command.type === "attachment.attach" || command.type === "attachment.detach";
 }
@@ -425,6 +437,22 @@ function draftKey(projectId: string, cardId: string, field: Draft["field"]) {
 }
 function Workspace() {
   const [state, setState] = useState<ProjectState | null>(null);
+  const [videoViewing, setVideoViewing] = useState<{ projectId: string; id: string; trigger: HTMLButtonElement; display: VideoDisplay } | null>(null);
+  const miniPosition = useRef<MiniPosition | null>(null);
+  function closeVideoViewer() {
+    const trigger = videoViewing?.trigger;
+    const canvas = trigger?.closest<HTMLElement>('.canvas');
+    const sourceVisible = trigger && canvas && videoIntersectsPane(trigger.getBoundingClientRect(), canvas.getBoundingClientRect());
+    flushSync(() => setVideoViewing(null));
+    if (trigger?.closest('[inert]')) document.querySelector<HTMLButtonElement>('.body-editor:not([inert]) .board-actions > button')?.focus({ preventScroll: true });
+    else (trigger?.disabled || !sourceVisible ? canvas : trigger)?.focus({ preventScroll: true });
+  }
+  useEffect(() => {
+    if (videoViewing && (videoViewing.projectId !== state?.project.id ||
+        !state.videos?.some(video => video.id === videoViewing.id))) setVideoViewing(null);
+  }, [state?.project.id, state?.videos, videoViewing]);
+  const videoMetadata = useVideoMetadata(state?.project.id, state?.videos);
+  const linkRequests = useShortLinkRequests(state?.project.id, state?.videos);
   const projectTabs = useRef<HTMLDivElement>(null);
   const [workspaceAccess, setWorkspaceAccess] = useState<'loading' | 'ready' | 'revoked'>('loading');
   const [localSessionReady, setLocalSessionReady] = useState(false);
@@ -708,7 +736,7 @@ function Workspace() {
         const deletion = [...timeline.undo].reverse().find(a => deletesCard(a, saved.cardId));
         const target = deletion ?? timeline.redo.at(-1);
         const eligible = timeline.revision === latest.project.revision && target &&
-          (deletion ? timeline.undo.at(-1)?.id === target.id : target.target.id === saved.cardId && ["thought.create", "organize.add", "chat.candidate.add", "thought.delete"].includes(target.label));
+          (deletion ? timeline.undo.at(-1)?.id === target.id : redoRestoresCard(target, saved.cardId));
         setDeletedRecovery({
           projectId: saved.projectId,
           cardId: saved.cardId,
@@ -1012,7 +1040,7 @@ function Workspace() {
       if (event.isComposing || event.keyCode === 229 || composition.current)
         return;
       const target = event.target as HTMLElement;
-      if (!layout.mainVisible || backupDialog.current?.open || target.closest(
+      if (!layout.mainVisible || videoViewing?.display.full || backupDialog.current?.open || target.closest(
         ".agent-chat, [data-chat-layout-control], .link-popover, dialog.card-reference-dialog, dialog.project-search, dialog.shape-appearance-dialog, dialog.organize-dialog, dialog.attachment-copy-dialog",
       )) return;
       // 导入和改名是模态表单：打开期间画布动作历史一律不动。
@@ -1096,7 +1124,7 @@ function Workspace() {
         if (
           !binding.removalActionId &&
           timeline?.revision === value.project.revision &&
-          removed && (deletion || ["thought.create", "organize.add", "chat.candidate.add", "thought.delete"].includes(removed.label) && removed.target.id === binding.card.id)
+          removed && (deletion || redoRestoresCard(removed, binding.card.id))
         )
           { binding.removalActionId = removed.id; binding.restoreDirection = deletion ? "undo" : "redo"; }
         if (composition.current) compose(false);
@@ -1565,6 +1593,7 @@ function Workspace() {
     canvasSelection.cancelDrag();
     shapeMove.cancel();
     imageGeometry.cancel();
+    videoResize.cancel();
     resize.cancel();
     moving.current = null;
     bypass.current = false;
@@ -1606,7 +1635,7 @@ function Workspace() {
     const cancel = () => cancelGesture();
     const released = () => canvasMove.endArmedPointer();
     const lostCapture = (event: PointerEvent) => {
-      if (event.target instanceof Element && event.target.closest('.image-crop')) return;
+      if (event.target instanceof Element && event.target.closest('.image-crop, .video-resize')) return;
       cancel();
     };
     const hidden = () => {
@@ -1625,13 +1654,25 @@ function Workspace() {
         )
       )
         return;
+      if (videoViewing?.display.full) {
+        event.preventDefault();
+        setVideoViewing(current => current && { ...current, display: { ...current.display, full: false } });
+        return;
+      }
       setShapePreset(null);
-      if (frameDrag.current || groupGeometry.hasGesture() || connectorEdit.hasGesture() || connectorCreate.hasGesture() || strokeDraw.hasGesture() || pose.dragging || texts.hasMove() || canvasMove.dragging || canvasMove.hasPointerGesture() || frameMove.hasGesture() || shapeMove.dragging || imageGeometry.dragging || marqueeSelection.hasGesture()) {
+      if (frameDrag.current || groupGeometry.hasGesture() || connectorEdit.hasGesture() || connectorCreate.hasGesture() || strokeDraw.hasGesture() || pose.dragging || texts.hasMove() || canvasMove.dragging || canvasMove.hasPointerGesture() || frameMove.hasGesture() || shapeMove.dragging || imageGeometry.dragging || videoResize.hasGesture() || marqueeSelection.hasGesture()) {
         event.preventDefault();
         cancel();
         return;
       }
       if (shapeText.session || connectorLabel.session || texts.nodes.some(node => node.data.editing)) return;
+      const target = event.target as HTMLElement;
+      if (videoViewing?.display.base === 'inline' && !editing && !showingPlacement && !panTool && !imageGeometry.cropping && !attachmentPick &&
+          !target.closest('dialog, [role=dialog], [role=menu], [aria-expanded=true]')) {
+        event.preventDefault();
+        closeVideoViewer();
+        return;
+      }
       chooseSelectionTool();
       event.preventDefault();
       canvasSelection.set({ targets: [], enteredGroupId: null });
@@ -2229,7 +2270,7 @@ function Workspace() {
     if (savingOwner) setSavingBodyAction(savingOwner);
     setBusy(true);
     if (!previousProject() && !rereadingAttachment) setStatus("正在保存…");
-    let executed = !!pending.receipt;
+    let accepted = pending.receipt;
     const settlePreviousSave = () => {
       pendingAction.current = null;
       setPreviousProjectFeedback(current => current?.commandId === command.commandId ? null : current);
@@ -2250,12 +2291,11 @@ function Workspace() {
         return false;
       }
       if (command.type === "stroke.create") { strokeJournal.write(command); scanStrokeRecoveries(); }
-      if (!executed) {
-        const receipt = await api.execute(command);
+      if (!accepted) {
+        accepted = await api.execute(command);
         // 服务端已受理：先清恢复记录；随后画面读取失败只需重读，不再重放请求。
         try { options?.onCommitted?.(); } catch { /* 清理失败时保留记录，下次按原 commandId 幂等重放 */ }
-        if (structural || command.type === "card.attachment.add") pending.receipt = receipt;
-        executed = true;
+        if (structural || command.type === "card.attachment.add") pending.receipt = accepted;
       }
       if (command.projectId !== authority.current?.project.id) {
         if (previousProject()) return settlePreviousSave();
@@ -2277,22 +2317,27 @@ function Workspace() {
         setAttachmentResult(current => current?.projectId === command.projectId ? null : current);
         setPreviousProjectFeedback(current => current?.commandId === command.commandId ? null : current);
       }
+      if ((command.type === 'video.create' || command.type === 'video.retry') && accepted?.videoVersions &&
+          authority.current?.project.id === command.projectId) {
+        const version = accepted.videoVersions.video;
+        linkRequests.start(command.projectId, authority.current.videos?.find(v => v.id === command.payload.id && v.versionId === version));
+      }
       pending.onSettled?.();
       if (!pending.selectionIntent || authority.current?.project.id === pending.selectionIntent.projectId &&
         canvasSelection.generation() === pending.selectionIntent.generation) pending.onDone?.();
       return true;
     } catch (e) {
       // 只有“还没拿到回执”的拒绝才是提交侧结果；之后的读取失败已经不代表没提交。
-      if (!executed) options?.onRejected?.(e, retrying ? 'replay' : 'first');
+      if (!accepted) options?.onRejected?.(e, retrying ? 'replay' : 'first');
+      const permissionDenied = e instanceof MappingError &&
+        ["UNAUTHORIZED", "PROJECT_FORBIDDEN", "UNTRUSTED_PRINCIPAL"].includes(e.code);
       if (command.type === "card.attachment.add") {
-        if (executed) {
+        if (accepted) {
           if (previousAttachmentAdd()) return settlePreviousSave();
           pending.attachmentReadFailed = true;
           if (!rereadingAttachment) setStatus(ATTACHMENT_READ_FAILED);
           return false;
         }
-        const permissionDenied = e instanceof MappingError &&
-          ["UNAUTHORIZED", "PROJECT_FORBIDDEN", "UNTRUSTED_PRINCIPAL"].includes(e.code);
         // 授权先于幂等回执读取。重放时的权限拒绝不能确认首次写入结果。
         const rejected = e instanceof MappingError &&
           (["VERSION_CONFLICT", "INVALID_ATTACHMENT", "NOT_FOUND"].includes(e.code) ||
@@ -2313,13 +2358,16 @@ function Workspace() {
         if (!previousAttachmentAdd()) fail(e);
         return false;
       }
-      if ((structural || ['thought.create', 'shape.create', 'stroke.create'].includes(command.type)) && !executed && !pending.rejected && e instanceof MappingError &&
-        ['VERSION_CONFLICT', 'NOT_FOUND', 'UNAUTHORIZED', 'PROJECT_FORBIDDEN', 'UNTRUSTED_PRINCIPAL'].includes(e.code)) {
+      // 视频命令重放先经过权限检查，拒绝不代表首次写入失败。
+      const videoReplayDenied = command.type === "video.create" && retrying && permissionDenied;
+      if ((structural || CREATORS_WITH_PENDING_ACTION.has(command.type)) && !accepted && !pending.rejected &&
+        !videoReplayDenied && e instanceof MappingError &&
+        (permissionDenied || ['VERSION_CONFLICT', 'NOT_FOUND'].includes(e.code))) {
         pending.rejected = e.message;
         try { await refresh(command.projectId); } catch { /* Comparison retries retain the definite rejection and original request. */ }
         pending.onSettled?.();
       }
-      if (!executed && e instanceof MappingError &&
+      if (!accepted && e instanceof MappingError &&
         ((STALE_READ_COMMANDS.has(command.type) && STALE_READ_CODES.has(e.code)) ||
           (command.type === 'connector.reconnect' && e.code === 'INVALID_ENDPOINT') ||
           (command.type === 'attachment.attach' && e.status === 400 && e.code === 'INVALID_COMMAND'))) {
@@ -2370,7 +2418,7 @@ function Workspace() {
         return;
       }
       setError('');
-      setStatus(['thought.create', 'shape.create', 'stroke.create'].includes(pending.command.type)
+      setStatus(CREATORS_WITH_PENDING_ACTION.has(pending.command.type)
         ? '已放弃本次创建，可重新放置' : pending.command.type === 'text.delete'
         ? '已保留当前保存状态，请重新明确删除' : pending.command.type.startsWith('frame.')
           ? '已保留当前保存状态，请重新明确分区操作' : '已保留当前保存状态，请重新明确组合操作');
@@ -2525,7 +2573,7 @@ function Workspace() {
     breakBodyGroup();
     if (!(await shapeMove.flush()) || !(await connectorLabel.finish()) || !(await shapeText.finish()) || !(await texts.finish()) || !(await appearance.flush()) || !(await cardLayout.flush()) || !(await pose.flush()) || !(await flush())) return;
     if (epoch !== editorEpoch.current || canvasSelection.generation() !== generation || authority.current?.project.id !== projectId ||
-      ![...(authority.current.shapes ?? []), ...(authority.current.images ?? [])].some(item => item.item.id === itemId)) return;
+      ![...(authority.current.shapes ?? []), ...(authority.current.images ?? []), ...(authority.current.videos ?? [])].some(item => item.item.id === itemId)) return;
     clearConnectorSelection(extend);
     setEditing(null); titleGroup.current = null; awaitBodySelection.current = false;
     if (extend || authority.current.groups?.some(group => group.memberItemIds.includes(itemId))) canvasSelection.choose(itemId, extend);
@@ -2688,6 +2736,36 @@ function Workspace() {
       if (current.groups?.some(group => group.memberItemIds.includes(itemId))) canvasSelection.choose(itemId, extend);
       else setSelection(previous => extend ? [...new Set([...previous, itemId])] : [itemId]);
     } else if (!extend) setSelection([]);
+  }
+  async function addVideo(share: VideoShare, intent: "explicit" | "paste" = "explicit"): Promise<boolean> {
+    const current = authority.current;
+    const canvas = document.querySelector(".canvas .react-flow");
+    if (!current || !canvas || workspaceRevoked.current) return false;
+    const projectId = current.project.id;
+    const box = canvas.getBoundingClientRect();
+    const dock = canvas.closest(".canvas")?.querySelector(".canvas-tool-dock")?.getBoundingClientRect();
+    const bottom = dock && dock.top > box.top + 16 ? Math.min(box.bottom, dock.top - 8) : box.bottom;
+    const center = flow.screenToFlowPosition({ x: box.left + box.width / 2, y: (box.top + bottom) / 2 }, { snapToGrid: false });
+    const edge = flow.screenToFlowPosition({ x: box.right - 8, y: bottom }, { snapToGrid: false });
+    const top = flow.screenToFlowPosition({ x: box.left, y: box.top + 8 }, { snapToGrid: false }).y;
+    const { width, height } = VIDEO_DEFAULT_SIZE, stepX = 28, stepY = 44;
+    let x = center.x - width / 2, y = Math.max(top, center.y - height / 2);
+    const occupied = new Set(current.videos?.map(({ item }) => `${item.pose.x}:${item.pose.y}`));
+    // 用完屏幕内的偏移时，新的独立对象叠放在最后一个可见位置。
+    while (occupied.has(`${x}:${y}`) && x + width + stepX <= edge.x && y + height + stepY <= edge.y) {
+      x += stepX;
+      y += stepY;
+    }
+    const command = {
+      type: "video.create", commandId: crypto.randomUUID(), projectId, expected: null,
+      payload: { id: crypto.randomUUID(), url: share.originalUrl, intent, ...(share.markerSeconds === undefined ? {} : { markerSeconds: share.markerSeconds }), pose: { x, y, width, height } },
+    } as const;
+    const saved = await action(command, undefined, {
+      beforeSubmit: (_attemptStart, actionEpoch) => !workspaceRevoked.current &&
+        authority.current?.project.id === projectId && editorEpoch.current === actionEpoch,
+    });
+    // On an unconfirmed write the existing retry controls own this same command.
+    return saved === true || pendingAction.current?.command === command;
   }
   async function createShape(x: number, y: number) {
     const placement = shapePlacement.current;
@@ -2974,10 +3052,10 @@ function Workspace() {
     }, previewPoseAcks);
   useEffect(() => {
     const remove = (event: KeyboardEvent) => {
-      if (event.key !== 'Delete' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || composition.current ||
+      if (videoViewing?.display.full || event.key !== 'Delete' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || composition.current ||
         busy || historyBlocked || pendingAction.current || shapeText.session || connectorLabel.session ||
         texts.nodes.some(node => node.data.editing) || imageGeometry.cropping ||
-        !(event.target instanceof Element) || !event.target.closest('.canvas') ||
+        !(event.target instanceof Element) || !canvasVisible || !event.target.closest('.canvas, .canvas-video-layer') ||
         event.target.closest('input, textarea, [contenteditable=true], dialog, [role=dialog], [role=menu]')) return;
       // A frame owns Delete only as the sole selection. Several frames have no batch
       // owner, so a selected line or canvas object still receives the key.
@@ -3001,9 +3079,12 @@ function Workspace() {
       if (selected.targets.length === 1 && target?.kind === 'item') {
         const card = authority.current?.cards.find(value => value.item.id === target.itemId);
         const text = authority.current?.texts?.find(value => value.item.id === target.itemId);
-        if (!card && !text) return;
+        const video = authority.current?.videos?.some(value => value.item.id === target.itemId);
+        if (!card && !text && !video) return;
         event.preventDefault(); event.stopPropagation();
-        if (card) void removeCard(card.id); else if (text) void removeText(text.id);
+        if (card) void removeCard(card.id);
+        else if (text) void removeText(text.id);
+        else void deleteSelectedCanvas();
         return;
       }
       event.preventDefault(); event.stopPropagation(); void deleteSelectedCanvas();
@@ -3075,7 +3156,7 @@ function Workspace() {
     const current = authority.current;
     if (!current) return;
     const captured = captureClipboard(current, canvasSelection.current(), selectedConnectors, selectedFrameIds);
-    if (!captured) return;
+    if (!captured || captured.document.objects.some(value => value.kind === 'video')) return;
     let document = captured.document;
     try {
       const assets = await Promise.all(clipboardAssetIds(document).map(id => api.asset(current.project.id, id)));
@@ -3129,10 +3210,10 @@ function Workspace() {
       : flow.screenToFlowPosition({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
     return { drop, dropKey: pastePointer.current.inside ? `${drop.x}:${drop.y}` : "outside", viewportKey: `${viewport.x}:${viewport.y}:${viewport.zoom}` };
   }
-  async function pasteSnapshot(raw: string) {
+  async function pasteSnapshot(raw: string, projectId = authority.current?.project.id) {
     if (!(await prepareSnapshot())) return;
     const current = authority.current;
-    if (!current) return;
+    if (!current || current.project.id !== projectId) return;
     let document: ReturnType<typeof parseClipboard>;
     try { document = parseClipboard(raw); }
     catch (error) { fail(error instanceof Error ? error : new Error("无法读取这份画布剪贴板，原内容未改变")); return; }
@@ -3183,6 +3264,11 @@ function Workspace() {
   async function pastePlainText(text: string) {
     const current = authority.current;
     if (!current || !text) return;
+    const share = extractVideoShare(text);
+    if (share) {
+      await addVideo(share, "paste");
+      return;
+    }
     const canvas = document.querySelector(".canvas .react-flow");
     const box = canvas instanceof HTMLElement ? canvas.getBoundingClientRect() : null;
     const point = box ? flow.screenToFlowPosition({ x: box.left + box.width / 2, y: box.top + box.height / 2 }) : { x: 0, y: 0 };
@@ -3218,7 +3304,9 @@ function Workspace() {
       if (key === "x") void cutSelection(); else if (key === "c") void copySelection(); else void duplicateSelection();
     };
     const paste = (event: ClipboardEvent) => {
-      if (!canvasVisible || backupDialog.current?.open || editing(event.target) || busy || historyBlocked || composition.current || pendingAction.current) return;
+      if (!canvasVisible || backupDialog.current?.open || !canvasPasteAllowed(event) || busy || historyBlocked || composition.current || pendingAction.current) return;
+      const projectId = authority.current?.project.id;
+      if (!projectId) return;
       const data = event.clipboardData;
       const raw = data?.getData(CANVAS_CLIPBOARD_TYPE);
       if (raw) { event.preventDefault(); event.stopPropagation(); void pasteSnapshot(raw); return; }
@@ -3232,11 +3320,12 @@ function Workspace() {
           const items = await navigator.clipboard.read();
           const item = items.find(value => value.types.includes(CANVAS_CLIPBOARD_TYPE));
           if (item && await navigator.clipboard.readText() === text) {
-            await pasteSnapshot(await (await item.getType(CANVAS_CLIPBOARD_TYPE)).text());
+            const snapshot = await (await item.getType(CANVAS_CLIPBOARD_TYPE)).text();
+            if (authority.current?.project.id === projectId) await pasteSnapshot(snapshot, projectId);
             return;
           }
-        } catch { /* The event text remains the plain-text card. */ }
-        await pastePlainText(text);
+        } catch { /* Route the original event text if the async clipboard read is unavailable. */ }
+        if (authority.current?.project.id === projectId) await pastePlainText(text);
       })();
     };
     window.addEventListener("keydown", keydown, true);
@@ -3291,6 +3380,17 @@ function Workspace() {
     if (!(await shapeMove.flush())) throw new Error("请先确认形状布局保存，整组移动意图仍保留");
     return prepare();
   }, done, intent, discard), previewPoseAcks);
+  const videoResize = useVideoResize(state?.project.id, () => flow.getZoom(), (projectId, video, resized) =>
+    new Promise<void>(settle => {
+      const command: Extract<Command, { type: 'video.resize' }> = {
+        type: 'video.resize', commandId: crypto.randomUUID(), projectId, expected: video.item.versionId,
+        payload: { id: video.id, pose: resized },
+      };
+      texts.enqueueGeometry(async () => command, settle, { targets: [{
+        kind: 'video', id: video.id, itemId: video.item.id, poseVersionId: video.item.versionId,
+        pose: video.item.pose, x: resized.x, y: resized.y,
+      }] }, settle);
+    }));
   const frameMove = useFrameMove({ state, blocked: busy || historyBlocked || composition.current || !!pendingAction.current,
     point: client => flow.screenToFlowPosition(client, { snapToGrid: false }),
     execute: async (command, done, snapshot) => {
@@ -3334,9 +3434,12 @@ function Workspace() {
   async function createSelectedGroup(addToExisting = false) {
     const snapshot = authority.current;
     if (!snapshot || busy || historyBlocked || composition.current || pendingAction.current) return;
-    const addition = addToExisting ? groupMemberAddition(snapshot,canvasSelection.current()) : null;
+    const selected = canvasSelection.current();
+    const itemIds = selectedItemIds(snapshot, selected);
+    if (snapshot.videos?.some(video => itemIds.includes(video.item.id))) return;
+    const addition = addToExisting ? groupMemberAddition(snapshot, selected) : null;
     if (addToExisting && !addition) return;
-    const intent = addition ? {...addition,commandId:crypto.randomUUID()} : createGroupCommand(snapshot,canvasSelection.current());
+    const intent = addition ? {...addition,commandId:crypto.randomUUID()} : createGroupCommand(snapshot, selected);
     const generation = canvasSelection.generation();
     await action(intent, () => {
       canvasSelection.set({ targets: [{ kind: 'group', id: intent.payload.id }], enteredGroupId: null });
@@ -3474,7 +3577,7 @@ function Workspace() {
         event.defaultPrevented || event.isComposing || event.keyCode === 229 || composition.current ||
         busy || historyBlocked || pendingAction.current || texts.hasPending() || shapeText.session || connectorLabel.session ||
         texts.nodes.some(node => node.data.editing) || imageGeometry.cropping ||
-        !(event.target instanceof Element) || !event.target.closest('.canvas') ||
+        !(event.target instanceof Element) || !canvasVisible || !event.target.closest('.canvas, .canvas-video-layer') ||
         event.target.closest('input, textarea, [contenteditable=true], dialog, [role=dialog], [role=menu]')) return;
       if (!authority.current) return;
       const selected = canvasSelection.current(), target = selected.targets[0];
@@ -3766,11 +3869,7 @@ function Workspace() {
       }
       const zoom = flow.getZoom();
       if (!pose) return;
-      void flow.setViewport({
-        x: view.clientWidth / 2 - (pose.x + pose.width / 2) * zoom,
-        y: view.clientHeight / 2 - (pose.y + pose.height / 2) * zoom,
-        zoom,
-      }, { duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180 });
+      void flow.setViewport(centeredViewport(view, pose, zoom), { duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180 });
       element?.focus({preventScroll:true});
     });
     return () => cancelAnimationFrame(frame);
@@ -3862,13 +3961,13 @@ function Workspace() {
     if (!current || current.snapshot !== snapshotId) return false;
     if (pendingAction.current || saving.current || unconfirmed.current || closedDrafts.current.length || Object.keys(drafts.current).length || composition.current || frameDrag.current) return false;
     if (pose.hasPending() || shapeMove.hasPending() || texts.hasPending() || texts.hasMove() || shapeText.hasPending() || !!shapeText.currentSession()) return false;
-    if (appearance.hasPending() || cardLayout.hasPending() || canvasMove.hasPointerGesture() || frameMove.hasGesture() || groupGeometry.hasGesture() || marqueeSelection.hasGesture()) return false;
+    if (appearance.hasPending() || cardLayout.hasPending() || canvasMove.hasPointerGesture() || videoResize.hasGesture() || frameMove.hasGesture() || groupGeometry.hasGesture() || marqueeSelection.hasGesture()) return false;
     if (strokeDraw.hasPending() || connectorCreate.hasPending() || connectorEdit.hasPending() || connectorLabel.hasPending() || !!connectorLabel.currentSession() || frameDraft.current || labelPositionPreview.current.size > 0) return false;
     return !imageGeometry.hasPending(current.project.id) && !imageInput.hasPending(current.project.id) && imageGeometry.cropping?.projectId !== current.project.id;
   }
   const exportBlocked = !state || busy || historyBlocked || saveStatus !== '已保存到本机' || !!pendingAction.current ||
     shapeMove.pending || shapeMove.dragging || !!shapeText.session || texts.hasPending() || pose.pending || pose.dragging ||
-    appearance.pending || cardLayout.pending || canvasMove.dragging || frameMove.hasGesture() || frameDrafting || strokeDraw.hasPending() ||
+    appearance.pending || cardLayout.pending || canvasMove.dragging || !!videoResize.preview || frameMove.hasGesture() || frameDrafting || strokeDraw.hasPending() ||
     connectorCreate.hasPending() || connectorEdit.hasPending() || imageGeometry.hasPending(state.project.id) ||
     imageInput.hasPending(state.project.id) || imageGeometry.cropping?.projectId === state.project.id || mediaQueue.hasUnconfirmed;
   const hasRecovery = recoveries.some(
@@ -3893,15 +3992,49 @@ function Workspace() {
   const projectCreationUnavailable = workspaceAccess === 'revoked' || guideAccess === 'denied';
   const projectCreationBlocked = busy || historyBlocked || projectCreationUnavailable;
   const showNoProjects = workspaceAccess === 'ready' && !state && !projects.length && guideAccess !== 'denied';
-  const showEmptyCanvas = state && !spatialItems(state).length && !state.frames?.length &&
+  const viewingVideoId = videoViewing && state?.project.id === videoViewing.projectId ? videoViewing.id : undefined;
+  const canvasVideos = videoNodes(state?.videos ?? [], {
+    projectId: state?.project.id ?? '', exporting: !!exportVisual, metadata: videoMetadata,
+    viewingId: viewingVideoId,
+    display: videoViewing?.display ?? { base: 'inline', full: false },
+    changeDisplay: mode => setVideoViewing(current => current && {
+      ...current, display: mode === 'full' || mode === 'exit-full'
+        ? { ...current.display, full: mode === 'full' } : { base: mode, full: false },
+    }),
+    miniPosition,
+    boardCoversCanvas: boardVisible && !canvasVisible,
+    locateVideo: anchor => {
+      if (boardVisible && !canvasVisible) flushSync(() => setMainView(narrowBoard ? "canvas" : "split"));
+      const pane = canvasStore.getState().domNode;
+      if (!pane) return;
+      void flow.setViewport(centeredViewport(pane, anchor, flow.getZoom()));
+    },
+    watch: (id, trigger) => { if (state) setVideoViewing({ projectId: state.project.id, id, trigger, display: { base: 'inline', full: false } }); },
+    closeViewer: closeVideoViewer,
+    requestStatus: linkRequests.status,
+    retry: video => {
+      if (!state) return;
+      const projectId = state.project.id;
+      void action({ type: 'video.retry', commandId: crypto.randomUUID(), projectId,
+        expected: video.versionId, payload: { id: video.id } });
+    },
+    choose: (id, extend) => void chooseCanvasItem(id, extend),
+    remove: id => { if (isDirectItem(id)) void deleteSelectedCanvas(); },
+    singleItemId,
+    layer: layerProps,
+    resize: videoResize,
+    blocked: busy || historyBlocked || composition.current || !!pendingAction.current || panTool || !!strokeDraw.mode ||
+      placing || !!shapePreset || texts.placing || frameTool || !!shapeText.session || !!connectorLabel.session || texts.geometryBlocked,
+  });
+  const showEmptyCanvas = state && !spatialItems(state).length && !state.videos?.length && !state.frames?.length &&
     !state.groups?.length && !state.connectors?.length && !textNodes.length;
   const showingPlacement = placing || texts.placing || frameTool || shapePreset || strokeDraw.mode || connectorCreate.mode;
-  const selectedCardCanConnect = !showingPlacement && !panTool && !editing && !attachmentPick && !connectorLabel.session &&
+  const selectedItemCanConnect = !showingPlacement && !panTool && !editing && !attachmentPick && !connectorLabel.session &&
     !imageGeometry.cropping && !connectorCreationBlocked() && !historyBlocked &&
-    state?.cards.some(card => card.item.id === exclusiveItemId);
+    (state?.cards.some(card => card.item.id === exclusiveItemId) || state?.videos?.some(video => video.item.id === exclusiveItemId && video.id !== viewingVideoId));
   const connectorEntries = exportVisual || connectorEdit.keyboardMoving ? [] :
     connectorCreate.mode || connectorCreate.keyboardActive || connectorEdit.keyboardEndpoint ? connectorTargets.values :
-    selectedCardCanConnect ? connectorTargets.values.filter(value => !value.targetKind && value.itemId === exclusiveItemId) : [];
+    selectedItemCanConnect ? connectorTargets.values.filter(value => !value.targetKind && value.itemId === exclusiveItemId) : [];
   const connectorDraft = connectorCreate.draft?.projectId === state?.project.id ? connectorCreate.draft : null;
   const draftEnd = connectorDraft?.endEndpoint;
   const draftStart = connectorDraft?.startEndpoint;
@@ -4229,7 +4362,7 @@ function Workspace() {
         data-no-projects={showNoProjects || undefined}
         data-attachment-pick={attachmentPick ? true : undefined}
         data-drawing-tool={texts.placing ? "text" : shapePreset ? "shape" : strokeDraw.mode || undefined}
-        tabIndex={0}
+        tabIndex={videoViewing?.display.full ? -1 : 0}
         onDragOver={event => {
           if (!event.dataTransfer.types.includes('Files')) return;
           event.preventDefault();
@@ -4269,17 +4402,15 @@ function Workspace() {
           })();
         }}
         onPaste={event => {
-          if (busy || historyBlocked || composition.current || pendingAction.current || !state) return;
+          if (!canvasVisible || backupDialog.current?.open || busy || historyBlocked || composition.current || pendingAction.current || !state) return;
           if (imageInput.paste(event)) return;
           const text = canvasPlainText(event);
           if (text === null) return;
           event.preventDefault();
-          const rect = event.currentTarget.querySelector('.react-flow')!.getBoundingClientRect();
-          const point = flow.screenToFlowPosition({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
-          void action({ commandId: crypto.randomUUID(), projectId: state.project.id, type: 'thought.create', expected: null,
-            payload: { id: crypto.randomUUID(), title: '', text, x: point.x - 140, y: point.y - 80 } });
+          void pastePlainText(text);
         }}
         onClickCapture={(event) => {
+          if ((event.target as Element).closest('.canvas-video-layer')) return;
           if (attachmentPick && state?.project.id === attachmentPick.projectId && annotationTargetAvailable()) {
             const item = (event.target as Element).closest<HTMLElement>(".react-flow__node-thought, .react-flow__node-canvasImage");
             const target = [...state.cards, ...(state.images ?? [])].find(value => value.item.id === item?.dataset.id);
@@ -4386,6 +4517,7 @@ function Workspace() {
               { x: touch.clientX, y: touch.clientY });
         }}
         onPointerDownCapture={(event) => {
+          if ((event.target as Element).closest('.canvas-video-layer')) return;
           if (attachmentPick && annotationTargetAvailable() && event.button === 0 && (event.target as Element).closest(".react-flow__node-thought, .react-flow__node-canvasImage")) {
             event.preventDefault();
             event.stopPropagation();
@@ -4417,7 +4549,9 @@ function Workspace() {
             const captured = canvasSelection.capture(hit, event.shiftKey);
             if (captured) {
               const member = captured.state.containment?.find(v => v.id === hit)?.parent?.kind === 'group';
-              frameDropSnapshot.current = member && !captured.selection.targets.some(v => v.kind === 'group') ? null : captured.state;
+              const movingItems = selectedItemIds(captured.state, captured.selection);
+              const canDropInFrame = movingItems.some(id => !captured.state.videos?.some(video => video.item.id === id));
+              frameDropSnapshot.current = canDropInFrame && (!member || captured.selection.targets.some(v => v.kind === 'group')) ? captured.state : null;
               canvasMove.arm(hit, captured.state, captured.selection,
               flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }, { snapToGrid: false }),
               { x: event.clientX, y: event.clientY });
@@ -4450,7 +4584,7 @@ function Workspace() {
               "controls.zoomOut.ariaLabel": "缩小",
               "controls.fitView.ariaLabel": "适应画布",
             }}
-            nodes={orderCanvas([...nodes, ...textNodes, ...imageNodes(state.images ?? [], state.project.id, selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || composition.current || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode || !!shapeText.session || texts.geometryBlocked, imageGeometry, (value, dx, dy) => { if (canvasMove.start(value.item.id)) canvasMove.finish({ x: value.item.pose.x + dx, y: value.item.pose.y + dy }); }, singleItemId, memberAction, annotationAction, layerProps), ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, annotationAction, layerProps), ...strokeNodes(state.strokes ?? [], selection, (id, extend) => void chooseStrokeItem(id, extend), value => void removeStroke(value), busy || historyBlocked || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode, singleItemId, memberAction, annotationAction, itemId => !!state.groups?.some(group => group.memberItemIds.includes(itemId)) || (flowSelection.includes(itemId) && flowSelection.length > 1))].map(node => groupGeometry.project({ ...node,
+            nodes={orderCanvas([...nodes, ...textNodes, ...canvasVideos, ...imageNodes(state.images ?? [], state.project.id, selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || composition.current || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode || !!shapeText.session || texts.geometryBlocked, imageGeometry, (value, dx, dy) => { if (canvasMove.start(value.item.id)) canvasMove.finish({ x: value.item.pose.x + dx, y: value.item.pose.y + dy }); }, singleItemId, memberAction, annotationAction, layerProps), ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, annotationAction, layerProps), ...strokeNodes(state.strokes ?? [], selection, (id, extend) => void chooseStrokeItem(id, extend), value => void removeStroke(value), busy || historyBlocked || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode, singleItemId, memberAction, annotationAction, itemId => !!state.groups?.some(group => group.memberItemIds.includes(itemId)) || (flowSelection.includes(itemId) && flowSelection.length > 1))].map(node => groupGeometry.project({ ...node,
               // A captured connector keeps shape interaction locked, but its hit test must still see foreground shapes.
               ...(connectorCreate.pointerActive && node.type === 'canvasShape' && { style: { ...node.style, pointerEvents: 'auto' } }),
               selected: exportVisual ? false : flowSelection.includes(node.id), position: frameMove.positions[node.id] ?? canvasMove.positions[node.id] ?? shapeMove.positions[node.id] ?? attachmentPreview[node.id] ?? node.position, draggable: node.draggable !== false && !groupGeometry.active && !strokeDraw.mode && !busy && !historyBlocked && !panTool && !placing && !shapePreset && !texts.placing && !texts.geometryBlocked && !shapeText.session && !connectorLabel.session && !shapeMove.pending })), state, selection, { temporaryRaise: raiseSelectedCards })}
@@ -4720,6 +4854,8 @@ function Workspace() {
             }} />
             <StrokeTools active={strokeDraw.mode} disabled={busy || historyBlocked || strokeDraw.drawing} choose={chooseStroke} />
             <CanvasToolButton label="图片" disabled={busy || historyBlocked || imageInput.pending || strokeDraw.drawing} onClick={() => imageFile.current?.click()} />
+            <AddVideoLink key={state.project.id} disabled={busy || historyBlocked || !!pendingAction.current || strokeDraw.hasPending() || connectorCreate.hasPending()}
+              add={addVideo} viewingId={viewingVideoId} closeViewer={closeVideoViewer} />
             <input ref={imageFile} type="file" hidden accept="image/jpeg,image/png,image/webp,image/gif,image/svg+xml"
               onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void imageInput.begin(file); }} />
             <div className="canvas-tool-feedback">
@@ -4969,7 +5105,7 @@ function Workspace() {
           <button key={record.key} onClick={() => void recoverShapeText(record.key)}>恢复形状文字草稿</button>)}
         {state && shapeTextRecoveryError && <span role="alert">{shapeTextRecoveryError}</span>}
         {shapeMove.error && <><span role="alert">{shapeMove.error}</span><button disabled={shapeMove.working || !!shapeMove.conflict} onClick={() => void shapeMove.retry()}>{shapeMove.transforming ? "重试保存形状尺寸" : "重试保存形状位置"}</button></>}
-        {texts.mixedRecoveries.map(record => <button key={record.key} onClick={() => texts.recoverMixedMove(record.key)}>恢复混合移动草稿</button>)}
+        {texts.mixedRecoveries.map(record => <button key={record.key} onClick={() => texts.recoverMixedMove(record.key)}>{record.value.command.type === 'video.resize' ? '恢复视频缩放' : '恢复混合移动草稿'}</button>)}
         {texts.conflictRecoveries.map(record => <button key={record.key} onClick={() => void recoverCanvasText(record.key, 'conflict')}>恢复独立文字草稿</button>)}
         {texts.createRecoveries.map(record => <button key={record.key} onClick={() => void recoverCanvasText(record.key, 'create')}>恢复独立文字草稿</button>)}
         {texts.formatRecoveries.map(record => <button key={record.key} onClick={() => void recoverCanvasText(record.key, 'format')}>恢复独立文字草稿</button>)}
@@ -5027,7 +5163,7 @@ function Workspace() {
         {!boardDraftFailure && draftSaveFailure}
         {saveFailure && !boardSaveFailure && saveFailure}
         {saveFailure && currentProjectPending?.rejected && <button disabled={busy} onClick={() => void abandonStructure(currentProjectPending)}>
-          {['thought.create', 'shape.create', 'stroke.create'].includes(currentProjectPending.command.type) ? '放弃本次创建' : currentProjectPending.command.type === 'text.delete' ? '放弃本次删除' : currentProjectPending.command.type.startsWith('frame.') ? '放弃本次分区操作' : '放弃本次组合操作'}
+          {CREATORS_WITH_PENDING_ACTION.has(currentProjectPending.command.type) ? '放弃本次创建' : currentProjectPending.command.type === 'text.delete' ? '放弃本次删除' : currentProjectPending.command.type.startsWith('frame.') ? '放弃本次分区操作' : '放弃本次组合操作'}
         </button>}
       </div>
       </div>

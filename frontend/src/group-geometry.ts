@@ -29,7 +29,8 @@ export function useGroupGeometry(options: Options) {
   const ids = options.state ? selectedItemIds(options.state, options.selection) : [];
   const targets = options.state ? canvasItems(options.state).filter(v => ids.includes(v.item.id)) : [];
   const grouped = options.selection.targets.some(t => t.kind === 'group');
-  const scalable = grouped && targets.length > 0 && targets.every(v => !('kind' in v) || v.kind !== 'stroke');
+  const includesVideo = options.state?.videos?.some(value => ids.includes(value.item.id)) ?? false;
+  const scalable = grouped && targets.length > 0 && !includesVideo && targets.every(v => !('kind' in v) || v.kind !== 'stroke');
   const rotatable = grouped && targets.length > 0 && targets.every(v => 'kind' in v && v.kind === 'image');
   function clear() {
     cleanup.current?.(); cleanup.current = null; session.current = null;
@@ -57,7 +58,7 @@ export function useGroupGeometry(options: Options) {
       else if (v.kind === 'text') items[v.item.id] = { kind: 'text', text: v.versionId, pose: v.item.versionId };
       else if (v.kind === 'shape') items[v.item.id] = { kind: 'shape', pose: v.item.versionId };
       else if (v.kind === 'image') items[v.item.id] = { kind: 'image', image: v.versionId, pose: v.item.versionId };
-      else throw new Error('含笔迹的选择暂不支持整体缩放或旋转');
+      else throw new Error('含笔迹或视频的选择暂不支持整体缩放或旋转');
     }
     const groupIds = selection.targets.flatMap(t => t.kind === 'group' ? [t.id] : []);
     return { own, snapshot, targets, expected: { items,

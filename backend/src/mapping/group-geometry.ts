@@ -13,7 +13,7 @@ import { followCardMotions } from './attachment.js';
 export function scaleGroup(db: Database.Database, command: Extract<GroupGeometryCommand, { type: 'group.scale' }>) {
   const { projectId, payload, expected, commandId } = command;
   const members = selectionMembers(db, projectId, payload, expected);
-  requireThat(members.every(member => member.kind !== 'stroke'), 'UNSUPPORTED_GEOMETRY', '含笔迹的选择暂不支持整体缩放', 400);
+  requireThat(members.every(member => member.kind !== 'stroke' && member.kind !== 'video'), 'UNSUPPORTED_GEOMETRY', '含笔迹或视频的选择暂不支持整体缩放', 400);
   requireThat(Object.keys(expected.items).length === members.length && members.every(member => expected.items[member.value.item.id]?.kind === member.kind),
     'EXPECTED_DOMAINS', '须校验全部缩放成员的对应版本', 400);
   for (const kind of ['card', 'text'] as const) {

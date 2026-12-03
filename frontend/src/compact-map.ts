@@ -5,6 +5,7 @@ import type { ConnectorIndex, FrameIndex } from '../../backend/src/mapping/compa
 import type { CanvasImage, ImageVersion } from '../../backend/src/mapping/image-contracts';
 import type { ImageIndex } from '../../backend/src/mapping/compact-contracts';
 import type { CanvasText } from '../../backend/src/mapping/text-contracts';
+import type { CanvasVideo } from '../../backend/src/mapping/video-contracts';
 import type { CanvasShape, ShapeVersion } from '../../backend/src/mapping/shape-contracts';
 import type { CanvasStroke, StrokeVersion } from '../../backend/src/mapping/stroke-contracts';
 import type { StrokeIndex } from '../../backend/src/mapping/compact-contracts';
@@ -167,6 +168,9 @@ export async function readCompactMap(
       throw new Error('笔迹内容版本与索引不一致，请重新读取');
     strokes.push({ ...value, kind: 'stroke', item: item.item });
   }
+  const videoPage = await collect<CanvasVideo>({ view: 'video-index', snapshot: index.first.snapshot });
+  if (videoPage.first.revision !== index.first.revision || videoPage.first.snapshot !== index.first.snapshot)
+    throw new Error('视频索引与卡片快照不一致，请重新读取');
   const imagePage = await collect<ImageIndex>({ view: 'image-index', snapshot: index.first.snapshot });
   if (imagePage.first.revision !== index.first.revision || imagePage.first.snapshot !== index.first.snapshot)
     throw new Error('图片索引与地图快照不一致，请重新读取');
@@ -234,6 +238,7 @@ export async function readCompactMap(
     shapes,
     strokes,
     images,
+    videos: videoPage.items,
     connectors,
     attachments: attachmentPage.items.map(item => ({ id: item.id, versionId: item.versionId, target: { itemId: item.targetItemId } })),
     ...grouping,

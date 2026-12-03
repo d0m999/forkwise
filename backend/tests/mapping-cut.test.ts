@@ -489,3 +489,17 @@ it('存活父容器在捕获后被修改时仍按版本校验拒绝剪切', () =
   expect(() => f.execute(command)).toThrowError(expect.objectContaining({ code: 'VERSION_CONFLICT' }));
   expect(f.state().cards.map(card => card.id).sort()).toEqual(['a', 'b', 'c']);
 });
+
+it('剪切普通卡片再粘回时恢复通向原视频的外线', () => {
+  const f = groupFixture(), card = f.card('card');
+  f.execute({ type: 'video.create', expected: null, payload: { id: 'video', url: 'https://youtu.be/dQw4w9WgXcQ?t=42',
+    pose: { x: 390, y: 250, width: 272, height: 172 } } });
+  const video = f.state().videos![0]!;
+  link(f, 'card-to-video', card.item.id, video.item.id);
+  const line = f.state().connectors![0]!;
+  cut(f, 'cut-card', [card.item.id]);
+  expect(f.state().connectors).toEqual([]);
+  pasteCut(f, 'cut-card');
+  expect(f.state().videos).toEqual([video]);
+  expect(f.state().connectors![0]).toEqual({ ...line, versionId: expect.any(String) });
+});

@@ -6,7 +6,7 @@ export type LayerAvailability = Record<LayerOperation, boolean>;
 export type LayerItem = {
   id: string;
   itemId: string;
-  kind: 'card' | 'text' | 'shape' | 'image';
+  kind: 'card' | 'text' | 'shape' | 'image' | 'video';
   item: {
     createdOrder?: number | undefined;
     versionId: string;
@@ -20,6 +20,7 @@ export function layerItems(state: ProjectState): LayerItem[] {
     ...(state.texts ?? []).map(value => ({ id: value.id, itemId: value.item.id, kind: 'text' as const, item: value.item })),
     ...(state.shapes ?? []).map(value => ({ id: value.id, itemId: value.item.id, kind: 'shape' as const, item: value.item })),
     ...(state.images ?? []).map(value => ({ id: value.id, itemId: value.item.id, kind: 'image' as const, item: value.item })),
+    ...(state.videos ?? []).map(value => ({ id: value.id, itemId: value.item.id, kind: 'video' as const, item: value.item })),
   ];
   return values.sort((a, b) => (a.item.createdOrder ?? 0) - (b.item.createdOrder ?? 0));
 }

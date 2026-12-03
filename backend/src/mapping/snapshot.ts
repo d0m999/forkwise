@@ -13,13 +13,16 @@ import type { CanvasShape } from './shape-contracts.js';
 import type { CanvasStroke } from './stroke-contracts.js';
 import type { CanvasText } from './text-contracts.js';
 import { readImages } from './image.js';
+import { readVideos, saveNewVideo } from './video.js';
+import { isVideoCoverAsset } from './video-contracts.js';
+import type { CanvasVideo } from './video-contracts.js';
 import { readShapes } from './shape.js';
 import { readStrokes } from './stroke.js';
 import { readTexts } from './text.js';
 import { assetHash, readAsset, saveAsset } from './media.js';
 import { readTags, saveTag } from './tags.js';
 import type { Tag } from './contracts.js';
-import { retainCardVersions, verificationBindingVersion, verificationContentHash } from './versions.js';
+import { insertCard, verificationBindingVersion, verificationContentHash } from './versions.js';
 import type { VerificationBinding } from './verification-contracts.js';
 import { nextCreatedOrder } from './created-order.js';
 import { bodyText } from './body-text.js';
@@ -33,6 +36,7 @@ export type SnapshotWrite = {
   textChanges: NonNullable<Change['textChanges']>;
   shapeChanges: NonNullable<Change['shapeChanges']>;
   imageChanges: NonNullable<Change['imageChanges']>;
+  videoChanges: NonNullable<Change['videoChanges']>;
   strokeChanges: NonNullable<Change['strokeChanges']>;
   connectorChanges: NonNullable<Change['connectorChanges']>;
   groupChanges: NonNullable<Change['groupChanges']>;
@@ -51,7 +55,7 @@ function fresh(ids: string[]) {
   requireThat(new Set(ids).size === ids.length, 'INVALID_COMMAND', '同一次复制不能重复新身份', 400);
 }
 function claim(db: Database.Database, id: string) {
-  const tables = ['mapping_card_ids', 'mapping_text_ids', 'mapping_shape_ids', 'mapping_image_ids', 'mapping_stroke_ids', 'mapping_connector_ids', 'mapping_group_ids', 'mapping_frame_ids'];
+  const tables = ['mapping_card_ids', 'mapping_text_ids', 'mapping_shape_ids', 'mapping_image_ids', 'mapping_video_ids', 'mapping_stroke_ids', 'mapping_connector_ids', 'mapping_group_ids', 'mapping_frame_ids'];
   requireThat(tables.every(table => !db.prepare(`SELECT 1 FROM ${table} WHERE id=?`).get(id)),
     'ID_CONFLICT', '身份已使用，请重新创建', 409);
 }
@@ -76,9 +80,13 @@ function remapBlocks(blocks: Block[]): Block[] {
     return next;
   });
 }
-function requireAssets(db: Database.Database, projectId: string, assetIds: string[]) {
-  for (const id of new Set(assetIds)) readAsset(db, projectId, id);
+function snapshotAssetIds(objects: Paste['payload']['objects']) {
+  return [...new Set([
+    ...objects.flatMap(value => value.kind === 'image' ? [value.content.assetId] : value.kind === 'video' && value.content.coverAssetId ? [value.content.coverAssetId] : []),
+    ...objects.flatMap(value => value.kind === 'card' ? [...imageAssetIds(value.blocks as Block[]), ...(value.attachments?.map(item => item.assetId) ?? [])] : []),
+  ])];
 }
+
 function requireTags(db: Database.Database, projectId: string, cards: string[][]) {
   requireThat(cards.every(ids => new Set(ids).size === ids.length), 'INVALID_TAGS', '标签关联不能重复', 400);
   const tagIds = [...new Set(cards.flat())];
@@ -91,9 +99,9 @@ function imageAssetIds(blocks: Block[]) {
 }
 export function readSnapshotScene(db: Database.Database, projectId: string) {
   const state = { cards: cards(db, projectId), texts: readTexts(db, projectId), shapes: readShapes(db, projectId), images: readImages(db, projectId),
-    strokes: readStrokes(db, projectId), groups: readGroups(db, projectId), frames: readFrames(db, projectId), containment: readContainment(db, projectId) };
+    strokes: readStrokes(db, projectId), videos: readVideos(db, projectId), groups: readGroups(db, projectId), frames: readFrames(db, projectId), containment: readContainment(db, projectId) };
   return { state, values: [
-    ...[...state.cards, ...state.texts, ...state.shapes, ...state.images].map(value => ({ pose: value.item.pose, versionId: value.item.versionId, key: `item:${value.item.id}` })),
+    ...[...state.cards, ...state.texts, ...state.shapes, ...state.images, ...state.videos].map(value => ({ pose: value.item.pose, versionId: value.item.versionId, key: `item:${value.item.id}` })),
     ...state.groups.map(group => ({ pose: endpointBounds(state, { kind: 'bound', targetKind: 'group', itemId: group.itemId, side: 'top' })!, versionId: group.versionId, key: `group:${group.itemId}` })),
     ...state.frames.map(frame => ({ pose: frame.pose, versionId: frame.versionId, key: `frame:${frame.id}` })),
   ] };
@@ -118,11 +126,6 @@ function orders(count: number, db: Database.Database, projectId: string) {
   return Array.from({ length: count }, (_, index) => first + index);
 }
 
-function insertCard(db: Database.Database, projectId: string, card: Card) {
-  db.prepare('INSERT INTO mapping_card_ids VALUES(?,?)').run(card.id, projectId);
-  db.prepare('INSERT INTO mapping_cards VALUES(?,?,?)').run(card.id, projectId, JSON.stringify(card));
-  retainCardVersions(db, projectId, card);
-}
 function insertText(db: Database.Database, projectId: string, value: CanvasText) {
   db.prepare('INSERT INTO mapping_text_ids VALUES(?,?)').run(value.id, projectId);
   db.prepare('INSERT INTO mapping_texts VALUES(?,?,?)').run(value.id, projectId, JSON.stringify(value));
@@ -176,14 +179,11 @@ function adoptLibrary(db: Database.Database, projectId: string, payload: Paste['
     tagChanges.push({ before: null, after: created });
   }
   const assetMap = new Map<string, string>();
-  const referencedAssetIds = [...new Set([
-    ...payload.objects.flatMap(value => value.kind === 'image' ? [value.content.assetId] : []),
-    ...payload.objects.flatMap(value => value.kind === 'card' ? [...imageAssetIds(value.blocks as Block[]), ...(value.attachments?.map(item => item.assetId) ?? [])] : []),
-  ])];
+  const referencedAssetIds = snapshotAssetIds(payload.objects);
   for (const id of referencedAssetIds) {
     const row = db.prepare('SELECT value FROM mapping_assets WHERE project_id=? AND id=?').get(projectId, id) as { value: string } | undefined;
     const entry = library.assets.find(asset => asset.id === id);
-    // 没有冻结内容可比对：目标已有就沿用，否则保留原引用，由 requireAssets 明确报告缺失。
+    // 没有冻结内容可比对：目标已有就沿用，否则保留原引用，由 readAsset 明确报告缺失。
     if (!entry) {
       if (row) assetMap.set(id, id);
       continue;
@@ -218,6 +218,8 @@ function adoptLibrary(db: Database.Database, projectId: string, payload: Paste['
         const nextId = assetMap.get(item.assetId);
         if (nextId) item.assetId = nextId;
       }
+    } else if (value.kind === 'video' && value.content.coverAssetId) {
+      value.content.coverAssetId = assetMap.get(value.content.coverAssetId) ?? value.content.coverAssetId;
     } else if (value.kind === 'image') {
       const nextId = assetMap.get(value.content.assetId);
       if (nextId) value.content = { ...value.content, assetId: nextId };
@@ -237,10 +239,7 @@ export function pasteCanvas(db: Database.Database, command: Paste): SnapshotWrit
   for (const id of copyIds) claim(db, id);
   const tagIds = payload.objects.flatMap(value => value.kind === 'card' && value.tagIds ? [value.tagIds] : []);
   requireTags(db, projectId, tagIds);
-  requireAssets(db, projectId, [
-    ...payload.objects.flatMap(value => value.kind === 'image' ? [value.content.assetId] : []),
-    ...payload.objects.flatMap(value => value.kind === 'card' ? [...imageAssetIds(value.blocks as Block[]), ...(value.attachments?.map(item => item.assetId) ?? [])] : []),
-  ]);
+  for (const id of snapshotAssetIds(payload.objects)) readAsset(db, projectId, id);
   for (const value of payload.objects) if (value.kind === 'card')
     requireThat(bodyText({ blocks: value.blocks as Block[] }).length <= 200000, 'INVALID_COMMAND', '正文文字不能超过200000', 400);
   const ranked = payload.objects.filter(v => v.kind !== 'group' && v.kind !== 'frame').map((value, index) => ({ value, index }))
@@ -253,6 +252,7 @@ export function pasteCanvas(db: Database.Database, command: Paste): SnapshotWrit
   const shapeChanges: SnapshotWrite['shapeChanges'] = [];
   const imageChanges: SnapshotWrite['imageChanges'] = [];
   const strokeChanges: SnapshotWrite['strokeChanges'] = [];
+  const videoChanges: SnapshotWrite['videoChanges'] = [];
   ranked.forEach(({ value }, index) => {
     const createdOrder = created[index]!;
     if (value.kind === 'card') {
@@ -297,6 +297,12 @@ export function pasteCanvas(db: Database.Database, command: Paste): SnapshotWrit
         item: { id: randomUUID(), versionId: randomUUID(), createdOrder, pose: shift(value.pose, translation.x, translation.y) } };
       itemIds.set(value.copyId, after.item.id);
       imageChanges.push({ before: null, after });
+    } else if (value.kind === 'video') {
+      if (value.content.coverAssetId) requireThat(isVideoCoverAsset(readAsset(db, projectId, value.content.coverAssetId)), 'INVALID_IMAGE', '视频封面须引用本项目图片');
+      const after: CanvasVideo = { id: value.copyId, kind: 'video', versionId: randomUUID(), content: structuredClone(value.content),
+        item: { id: randomUUID(), versionId: randomUUID(), createdOrder, pose: shift(value.pose, translation.x, translation.y) } };
+      itemIds.set(value.copyId, after.item.id);
+      videoChanges.push({ before: null, after });
     } else if (value.kind === 'stroke') {
       const after: CanvasStroke = { id: value.copyId, kind: 'stroke', versionId: randomUUID(), content: structuredClone(value.content),
         item: { id: randomUUID(), versionId: randomUUID(), createdOrder, pose: shift(value.pose, translation.x, translation.y) } };
@@ -320,6 +326,7 @@ export function pasteCanvas(db: Database.Database, command: Paste): SnapshotWrit
   const roots = payload.roots ?? payload.objects.map(v => v.copyId);
   for (const id of roots) {
     const value = payload.objects.find(v => v.copyId === id)!;
+    if (value.kind === 'video') continue;
     const candidate = frameCandidate(scene, { x: value.pose.x + translation.x + value.pose.width / 2, y: value.pose.y + translation.y + value.pose.height / 2 });
     if (candidate) containmentChanges.push({ before: null, after: { id: itemIds.get(id)!, versionId: randomUUID(), parent: { kind: 'frame', id: candidate.id } } });
   }
@@ -345,6 +352,7 @@ export function pasteCanvas(db: Database.Database, command: Paste): SnapshotWrit
   for (const change of textChanges) insertText(db, projectId, change.after!);
   for (const change of shapeChanges) insertShape(db, projectId, change.after!);
   for (const change of imageChanges) insertImage(db, projectId, change.after!);
+  for (const change of videoChanges) saveNewVideo(db, projectId, change.after!);
   for (const change of strokeChanges) insertStroke(db, projectId, change.after!);
   for (const change of groupChanges) writeGroup(db, projectId, change.after!);
   for (const change of frameChanges) {
@@ -355,7 +363,7 @@ export function pasteCanvas(db: Database.Database, command: Paste): SnapshotWrit
   }
   for (const change of containmentChanges) writeContainment(db, projectId, change.after!);
   for (const change of connectorChanges) insertConnector(db, projectId, change.after!);
-  const written = finish({ cardLifecycleChanges, textChanges, shapeChanges, imageChanges, strokeChanges, connectorChanges, groupChanges, frameChanges, containmentChanges });
+  const written = finish({ cardLifecycleChanges, textChanges, shapeChanges, imageChanges, videoChanges, strokeChanges, connectorChanges, groupChanges, frameChanges, containmentChanges });
   return {
     ...written,
     ...(adopted.tagChanges.length ? { tagChanges: adopted.tagChanges } : {}),

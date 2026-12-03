@@ -25,6 +25,7 @@ export function useConnectorTargets(state: ProjectState | null, world: (client: 
       ...(project?.cards.map(card => [card.item.id, { selector: 'article.thought-card', label: '卡片 ' + card.title }] as const) ?? []),
       ...(project?.shapes?.map(shape => [shape.item.id, { selector: 'div[role=img]', label: '形状 ' + shape.id }] as const) ?? []),
       ...(project?.texts?.map(text => [text.item.id, { selector: 'article.canvas-text', label: '独立文字 ' + text.id }] as const) ?? []),
+      ...(project?.videos?.map(video => [video.item.id, { selector: '.canvas-video-placeholder', label: video.content.site + '视频' }] as const) ?? []),
       ...(project?.images?.map(image => [image.item.id, { selector: '.canvas-image-object', label: '图片 ' + image.id }] as const) ?? []),
     ]);
     const values: (ConnectorTarget & { client: ConnectorPoint; surface: HTMLElement; box: DOMRect })[] = [];

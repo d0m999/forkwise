@@ -5,12 +5,12 @@ import { buildFullPackage } from './full-package.js';
 import { inspectPackage, isRecord, type PackageFailure, type VerifiedPackage } from './package-verify.js';
 
 type Json = Record<string, unknown>;
-type Kind = 'card' | 'text' | 'shape' | 'stroke' | 'image' | 'connector' | 'frame' | 'group' | 'tag';
+type Kind = 'card' | 'text' | 'shape' | 'stroke' | 'image' | 'video' | 'connector' | 'frame' | 'group' | 'tag';
 
-type CollectionName = 'cards' | 'texts' | 'shapes' | 'strokes' | 'images' | 'connectors' | 'frames' | 'groups' | 'containment' | 'attachments' | 'tags';
+type CollectionName = 'cards' | 'texts' | 'shapes' | 'strokes' | 'images' | 'videos' | 'connectors' | 'frames' | 'groups' | 'containment' | 'attachments' | 'tags';
 
 const KIND_COLLECTION: Record<Kind, CollectionName> = {
-  card: 'cards', text: 'texts', shape: 'shapes', stroke: 'strokes', image: 'images',
+  card: 'cards', text: 'texts', shape: 'shapes', stroke: 'strokes', image: 'images', video: 'videos',
   connector: 'connectors', frame: 'frames', group: 'groups', tag: 'tags',
 };
 
@@ -18,6 +18,7 @@ const KIND_TABLES: Record<Exclude<Kind, 'tag'>, { ids: string; rows: string }> =
   card: { ids: 'mapping_card_ids', rows: 'mapping_cards' },
   text: { ids: 'mapping_text_ids', rows: 'mapping_texts' },
   shape: { ids: 'mapping_shape_ids', rows: 'mapping_shapes' },
+  video: { ids: 'mapping_video_ids', rows: 'mapping_videos' },
   stroke: { ids: 'mapping_stroke_ids', rows: 'mapping_strokes' },
   image: { ids: 'mapping_image_ids', rows: 'mapping_images' },
   connector: { ids: 'mapping_connector_ids', rows: 'mapping_connectors' },
@@ -27,7 +28,7 @@ const KIND_TABLES: Record<Exclude<Kind, 'tag'>, { ids: string; rows: string }> =
 
 const VERSION_KIND: Record<string, Kind> = {
   verificationOrigin: 'card',
-  tag: 'tag', shape: 'shape', stroke: 'stroke', image: 'image',
+  tag: 'tag', shape: 'shape', stroke: 'stroke', image: 'image', video: 'video',
   connector: 'connector', group: 'group', frame: 'frame', text: 'text',
 };
 
@@ -37,6 +38,7 @@ export interface ImportCounts {
   shapes: number;
   strokes: number;
   images: number;
+  videos: number;
   connectors: number;
   frames: number;
   groups: number;
@@ -99,6 +101,7 @@ export function previewImport(base64: string): ImportPreview {
     shapes: arrayOf(mapping, 'shapes').length,
     strokes: arrayOf(mapping, 'strokes').length,
     images: arrayOf(mapping, 'images').length,
+    videos: arrayOf(mapping, 'videos').length,
     connectors: arrayOf(mapping, 'connectors').length,
     frames: arrayOf(mapping, 'frames').length,
     groups: arrayOf(mapping, 'groups').length,
@@ -127,7 +130,8 @@ export function previewImport(base64: string): ImportPreview {
       gaps.push(`包内还带有更早的历史归档（${archivedChanges} 条变更、${archivedUndo + archivedRedo} 条撤销记录），只作为不可执行的归档保留。`);
   }
   const extensionKeys = Object.keys(extensions);
-  if (extensionKeys.length) gaps.push(`本版不解释这些扩展：${extensionKeys.join('、')}。扩展内容原样保留。`);
+  const unknownExtensions = extensionKeys.filter(key => key !== 'forkwiseVideoPlacement');
+  if (unknownExtensions.length) gaps.push(`本版不解释这些扩展：${unknownExtensions.join('、')}。扩展内容原样保留。`);
   const undo = Array.isArray(history.undo) ? history.undo.length : 0;
   const redo = Array.isArray(history.redo) ? history.redo.length : 0;
   if (undo + redo > 0) gaps.push(`包内撤销记录 ${undo + redo} 条不恢复为可继续撤销的步骤；新项目的可执行历史从空栈开始。`);
@@ -163,7 +167,7 @@ function collectIdentities(mapping: Json): IdentityMaps {
     }
   }
   const itemIds = new Set<string>();
-  for (const name of ['cards', 'texts', 'shapes', 'strokes', 'images'] as const) {
+  for (const name of ['cards', 'texts', 'shapes', 'strokes', 'images', 'videos'] as const) {
     for (const value of arrayOf(mapping, name)) {
       if (!value || typeof value !== 'object') continue;
       const item = (value as Json).item;
@@ -317,7 +321,7 @@ export function importPackage(db: Database.Database, request: ImportRequest): { 
     insertId(KIND_TABLES.card.ids, String(card.id));
     rowStatements.get(KIND_TABLES.card.rows)!.run(String(card.id), request.projectId, JSON.stringify(card));
   }
-  for (const kind of ['text', 'shape', 'stroke', 'image', 'connector', 'frame', 'group'] as const) {
+  for (const kind of ['text', 'shape', 'stroke', 'image', 'video', 'connector', 'frame', 'group'] as const) {
     const tables = KIND_TABLES[kind];
     for (const value of arrayOf(mapping, KIND_COLLECTION[kind])) {
       const record = rewriteRecord(kind, value as Json, ids);
@@ -343,11 +347,10 @@ export function importPackage(db: Database.Database, request: ImportRequest): { 
   }
 
   const research = rewriteResearch(manifest.research, request.projectId);
-  const extensions = manifest.extensions ?? {};
+  const extensions = manifest.extensions as Json;
   // 旧包带来的历史归档原样转存；只有首次导入才把包内的活历史当作归档。
-  const archive = isRecord(mapping.archive)
-    ? { history: mapping.archive.history, changes: mapping.archive.changes }
-    : { history: mapping.history ?? { undo: [], redo: [] }, changes: mapping.changes ?? [] };
+  const earlier = isRecord(mapping.archive) ? mapping.archive : null;
+  const archive = earlier ?? { history: mapping.history ?? { undo: [], redo: [] }, changes: mapping.changes ?? [] };
   db.prepare('INSERT INTO mapping_import_archive VALUES(?,?,?,?,?)').run(
     request.projectId,
     JSON.stringify(research),
@@ -369,7 +372,7 @@ export function importPackage(db: Database.Database, request: ImportRequest): { 
     closureFailures = [...closure.failures];
     if (closure.ok) {
       const current = closure.manifest.mapping as Json;
-      for (const name of ['cards', 'texts', 'shapes', 'strokes', 'images', 'connectors', 'frames', 'groups', 'containment', 'attachments', 'tags', 'versions'] as const) {
+      for (const name of ['cards', 'texts', 'shapes', 'strokes', 'images', 'videos', 'connectors', 'frames', 'groups', 'containment', 'attachments', 'tags', 'versions'] as const) {
         const expected = arrayOf(mapping, name).length;
         const actual = arrayOf(current, name).length;
         if (expected !== actual)

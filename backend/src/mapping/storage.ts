@@ -4,6 +4,7 @@ import { initializeAttachments } from './attachment.js';
 import { initializeConnectors } from './connector.js';
 import { initializeImages } from './image.js';
 import { initializeText } from './text.js';
+import { initializeVideos } from './video.js';
 import { initializeShapes } from './shape.js';
 import { initializeStrokes } from './stroke.js';
 import { initializeMediaTasks } from './media-tasks.js';
@@ -156,6 +157,7 @@ export function openMapping(directory: string, options: CommitOptions = {}): Map
     initializeSearchState(db);
     initializeText(db);
     initializeShapes(db);
+    initializeVideos(db);
     initializeStrokes(db);
     initializeImages(db);
     initializeConnectors(db);

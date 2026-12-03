@@ -224,9 +224,9 @@
   bottom: calc(var(--canvas-corner-bottom) + 54px);
 }
 
-/* The board can narrow the live canvas to 480px on a desktop window. */
+/* Leave room for the creation dock to wrap to two rows beside the board. */
 .workspace:has(.canvas.with-editor) {
-  --canvas-corner-bottom: 94px;
+  --canvas-corner-bottom: calc(var(--canvas-dock-bottom) + 2 * var(--canvas-tool-size) + var(--canvas-tool-gap) + 20px);
   --canvas-tool-size: 34px;
   --canvas-tool-gap: 2px;
 }
@@ -252,4 +252,264 @@
   .canvas-tool-divider {
     display: none;
   }
+}
+
+.canvas-video-placeholder {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--workspace-line);
+  border-radius: 10px;
+  background: var(--card-color-ffffff);
+  color: var(--workspace-ink);
+  cursor: pointer;
+}
+
+.canvas-video-layer {
+  position: absolute;
+  inset: var(--workspace-topbar-height) calc(var(--board-width, 0px) + var(--agent-chat-width, 0px)) 0 0;
+  pointer-events: none;
+  overflow: clip;
+  z-index: 7;
+}
+
+.canvas-video-viewer[data-offscreen] { visibility: hidden; }
+
+.canvas-video-dock {
+  position: absolute;
+  top: var(--search-space-sm);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: var(--canvas-tool-gap);
+  padding: var(--search-space-xs);
+  border-radius: var(--search-radius-6);
+  box-shadow: var(--search-popover-shadow);
+  background: var(--card-color-ffffff);
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+.canvas-video-dock span, .canvas-video-dock button { font-size: var(--search-font-12); }
+
+.canvas-video-viewer {
+  position: absolute;
+  z-index: 12;
+  display: grid;
+  grid-template-rows: 34px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
+  color: var(--workspace-ink);
+  background: var(--card-color-ffffff);
+  box-shadow: 0 0 0 1px var(--workspace-line);
+  pointer-events: auto;
+}
+
+.canvas-video-viewer[data-mode="mini"] {
+  border-radius: var(--search-radius-6);
+  box-shadow: var(--search-popover-shadow), 0 0 0 1px var(--workspace-line);
+  overflow: hidden;
+}
+
+.canvas-video-viewer[data-mode="full"] {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.canvas-video-viewer header,
+.canvas-video-viewer header > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--canvas-tool-gap);
+}
+
+.canvas-video-viewer header {
+  position: relative;
+  padding: 2px var(--search-space-xs);
+}
+
+.canvas-video-viewer header small[role="status"] {
+  position: absolute;
+  top: 100%;
+  inset-inline: 0;
+  z-index: 1;
+  background: var(--card-color-ffffff);
+  text-align: center;
+}
+
+.canvas-video-viewer header button {
+  flex-shrink: 0;
+  font-size: var(--search-font-12);
+  padding: var(--canvas-tool-gap) var(--search-space-xs);
+  line-height: 1.4;
+}
+
+@container (max-width: 319.99px) {
+  .canvas-video-viewer header { flex-direction: column; align-items: stretch; justify-content: space-around; }
+  .canvas-video-viewer header > div { justify-content: flex-end; }
+}
+
+.canvas-video-screen {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  background: var(--search-ink);
+}
+
+.canvas-video-screen > * { grid-area: 1 / 1; }
+
+.canvas-video-enlarge,
+.canvas-video-recovery {
+  overflow: auto;
+  display: grid;
+  align-content: safe center;
+  justify-items: center;
+  gap: var(--search-control-gap);
+  padding: var(--search-space-xs);
+  background: var(--card-color-ffffff);
+  text-align: center;
+}
+
+.canvas-video-recovery p { margin: 0; }
+
+.canvas-video-viewer iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+/* The browser can tab out of a cross-origin player without a parent keydown. */
+.canvas-video-focus-guard {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.canvas-video-viewer[data-dragging] iframe { pointer-events: none; }
+
+.canvas-video-mini-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: start;
+  padding-inline: var(--search-input-inset);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.canvas-video-mini-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--search-space-xs);
+  position: absolute;
+  left: var(--search-control-gap);
+  top: var(--search-control-gap);
+  z-index: 1;
+  background: var(--workspace-ink);
+  color: var(--search-surface);
+  padding: var(--search-space-xs) var(--search-control-gap);
+  border-radius: var(--search-radius-6);
+  font-size: var(--search-font-12);
+}
+
+.canvas-video-title {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding-inline: 10px;
+  overflow: hidden;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--workspace-line);
+  cursor: grab;
+  touch-action: none;
+}
+
+.canvas-video-picture {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  justify-items: center;
+  gap: 7px;
+  padding-inline: 10px;
+  overflow: hidden;
+}
+
+.canvas-video-picture:has(.canvas-video-cover) {
+  display: block;
+  position: relative;
+  padding: 0;
+  background: #151515;
+}
+
+.canvas-video-placeholder .canvas-video-watch-hint {
+  position: absolute;
+  bottom: 5px;
+  left: 5px;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: #202124;
+  color: white;
+}
+
+.canvas-video-cover {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.canvas-video-placeholder[aria-pressed="true"] {
+  outline: 2px solid var(--drawing-selection-color);
+  outline-offset: 3px;
+}
+
+.video-resize {
+  position: absolute;
+  z-index: 10;
+  width: var(--image-handle-size);
+  height: var(--image-handle-size);
+  padding: 0;
+  transform: translate(-50%, -50%);
+  background: var(--card-color-ffffff);
+  border: var(--text-tool-stroke) solid var(--canvas-selection-color);
+  touch-action: none;
+}
+
+.canvas-video-url {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.canvas-video-placeholder small {
+  color: var(--workspace-muted);
+}
+
+.canvas-short-original {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--workspace-ink);
 }

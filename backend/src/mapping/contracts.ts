@@ -14,6 +14,7 @@ import { CardAttachmentCommands, type CardAttachmentSet } from './card-attachmen
 import { TextCommands, type CanvasText, type TextChange } from './text-contracts.js';
 import { StrokeCreateCommand, StrokeDeleteCommand, type CanvasStroke, type StrokeChange } from './stroke-contracts.js';
 import { ShapeCreateCommand, ShapeEditCommand, ShapeMoveCommand, ShapeDeleteCommand, ShapeTransformCommand, type CanvasShape, type ShapeChange } from './shape-contracts.js';
+import { VideoCreateCommand, VideoResizeCommand, VideoResolveCommand, VideoRetryCommand, VideoMetadataCommand, type CanvasVideo, type VideoChange, type ShortLinkReason } from './video-contracts.js';
 import { z } from 'zod';
 import { TITLE_COLORS } from './presentation-values.js';
 import { bodyText } from './body-text.js';
@@ -71,6 +72,7 @@ export const MappingCommand = z.discriminatedUnion('type', [
   ...GroupCommands.options,
   ...ConnectorCommands.options,
   ...ImageCommands.options,
+  VideoCreateCommand, VideoResizeCommand, VideoResolveCommand, VideoRetryCommand, VideoMetadataCommand,
   StrokeCreateCommand,
   StrokeDeleteCommand,
   ShapeCreateCommand,
@@ -121,7 +123,7 @@ export const MappingCommand = z.discriminatedUnion('type', [
         .strict(),
     })
     .strict(),
-  z.object({ ...Envelope, ...FollowerFields, type: z.literal('canvas.move'), expected: z.record(Id, Id), payload: z.object({ targets: z.array(z.object({ kind: z.enum(['card', 'text', 'shape', 'image', 'stroke']), id: Id, itemId: Id, x: z.number().finite(), y: z.number().finite() }).strict()).min(1) }).strict() }).strict(),
+  z.object({ ...Envelope, ...FollowerFields, type: z.literal('canvas.move'), expected: z.record(Id, Id), payload: z.object({ targets: z.array(z.object({ kind: z.enum(['card', 'text', 'shape', 'image', 'stroke', 'video']), id: Id, itemId: Id, x: z.number().finite(), y: z.number().finite() }).strict()).min(1) }).strict() }).strict(),
   z
     .object({
       ...Envelope,
@@ -320,6 +322,7 @@ export interface ProjectState {
   containment?: Containment[];
   connectors?: CanvasConnector[];
   images?: CanvasImage[];
+  videos?: CanvasVideo[];
   project: Project;
   cards: Card[];
   tags?: Tag[];
@@ -335,6 +338,8 @@ export interface Receipt {
   derivedPoseVersions?: Record<string, { before: string; after: string }>;
   cardPoseVersions?: Record<string, string>;
   connectorVersions?: Record<string, string>;
+  shortLinkReason?: ShortLinkReason;
+  videoVersions?: { video: string; pose: string };
   imageVersions?: { image: string; pose: string };
   strokeVersions?: { stroke: string; pose: string };
   shapeVersions?: { shape: string; pose: string };
@@ -377,6 +382,10 @@ export interface Change extends Receipt {
   connectorChanges?: ConnectorChange[];
   imageChanges?: ImageChange[];
   imageChange?: ImageChange;
+  metadataStartPose?: string;
+  videoHistoryActionId?: string;
+  videoChange?: VideoChange;
+  videoChanges?: VideoChange[];
   strokeChange?: StrokeChange;
   strokeChanges?: StrokeChange[];
   shapeChange?: ShapeChange;

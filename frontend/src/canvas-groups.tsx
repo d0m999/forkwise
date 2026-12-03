@@ -15,6 +15,7 @@ export function CanvasGroups({ state, selection, positions, geometry, blocked, c
 }) {
   const items = canvasItems(state), ids = selectedItemIds(state, selection);
   const selected = items.filter(v => ids.includes(v.item.id));
+  const includesVideo = state.videos?.some(value => ids.includes(value.item.id)) ?? false;
   const poses = selected.map(v => ({ ...v.item.pose, ...positions[v.item.id] }));
   const left = Math.min(...poses.map(p => p.x)), top = Math.min(...poses.map(p => p.y));
   const right = Math.max(...poses.map(p => p.x + p.width)), bottom = Math.max(...poses.map(p => p.y + p.height));
@@ -52,8 +53,8 @@ export function CanvasGroups({ state, selection, positions, geometry, blocked, c
         onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
       <strong className="canvas-group-count">{groupId ? '组合' : '已选'} {groupId ? selected.length + ' 个成员' : selection.targets.length + ' 项'}</strong>
       {addMembers && <button disabled={blocked} onClick={addMembers}>加入此组合</button>}
-      {selection.targets.length > 1 && <><button disabled={blocked} onClick={create}>组合所选对象</button><span>不含连线</span></>}
-      {selection.targets.length > 0 && (() => {
+      {!includesVideo && selection.targets.length > 1 && <><button disabled={blocked} onClick={create}>组合所选对象</button><span>不含连线</span></>}
+      {!includesVideo && selection.targets.length > 0 && (() => {
         const parents = selection.targets.map(target => {
           const id = target.kind === 'item' ? target.itemId : state.groups?.find(g => g.id === target.id)?.itemId;
           return state.containment?.find(v => v.id === id)?.parent ?? null;
@@ -66,7 +67,7 @@ export function CanvasGroups({ state, selection, positions, geometry, blocked, c
       {groupId && <button disabled={blocked} onClick={() => remove(groupId)}>删除组合</button>}
       {geometry.rotatable && <><button disabled={blocked || geometry.blocked} onClick={() => void geometry.rotate('left')}>组合左转90°</button>
         <button disabled={blocked || geometry.blocked} onClick={() => void geometry.rotate('right')}>组合右转90°</button></>}
-      {selection.targets.some(t => t.kind === 'group') && !geometry.scalable && <span>含笔迹，暂仅支持整体移动</span>}
+      {selection.targets.some(t => t.kind === 'group') && !geometry.scalable && <span>{includesVideo ? '选区含视频，可整体移动' : '含笔迹，暂仅支持整体移动'}</span>}
       {layer && <LayerMenu {...layer} placePopup={placePopup} />}
     </div>, portal)}
     </>}

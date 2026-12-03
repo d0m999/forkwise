@@ -11,8 +11,9 @@ export function nextCreatedOrder(db: Database.Database, projectId: string, revis
         UNION ALL SELECT json_extract(value,'$.item.createdOrder') FROM mapping_shapes WHERE project_id=?
         UNION ALL SELECT json_extract(value,'$.item.createdOrder') FROM mapping_images WHERE project_id=?
         UNION ALL SELECT json_extract(value,'$.item.createdOrder') FROM mapping_strokes WHERE project_id=?
+        UNION ALL SELECT json_extract(value,'$.item.createdOrder') FROM mapping_videos WHERE project_id=?
       )`,
     )
-    .get(projectId, projectId, projectId, projectId, projectId) as { created: number | null };
+    .get(projectId, projectId, projectId, projectId, projectId, projectId) as { created: number | null };
   return Math.max(Number(row?.created ?? 0) || 0, revision) + 1;
 }

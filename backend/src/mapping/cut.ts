@@ -5,7 +5,7 @@ import { requireThat } from '../domain/errors.js';
 import type { Card, Change, CutOuterEnd } from './contracts.js';
 import type { CanvasCut, CanvasPasteCut, CutRecord, CutState, CutStateView } from './cut-contracts.js';
 import { deleteSelection } from './selection-delete.js';
-import { readGroupRecords, writeContainment, writeGroup, groupItems } from './group.js';
+import { readGroupRecords, writeContainment, writeGroup, selectionItems } from './group.js';
 import { readFrames } from './frame.js';
 import { saveConnector } from './connector.js';
 import { endpointKey, endpointKind } from './connector-contracts.js';
@@ -162,6 +162,8 @@ function shift<T extends { x: number; y: number }>(point: T, dx: number, dy: num
 }
 export function cutCanvas(db: Database.Database, command: CanvasCut): ReturnType<typeof deleteSelection> {
   const { payload } = command;
+  requireThat(Object.values(command.expected.items).every(item => item.kind !== 'video'),
+    'INVALID_COMMAND', '视频可复制，暂不支持剪切', 400);
   // 剪切沿用删选的完整事实校验与原子性；差别只在提交成功后写一份可恢复的剪切记录。
   return deleteSelection(db, {
     ...command,
@@ -324,7 +326,7 @@ export function pasteCut(db: Database.Database, command: CanvasPasteCut): CutWri
     containmentChanges.push({ before: null, after });
   }
   // 外线只在另一端仍存在时恢复；另一端已删除时跳过，不复活也不生成悬空线。
-  const presentItems = new Set(groupItems(db, projectId).map(value => value.value.item.id));
+  const presentItems = new Set(selectionItems(db, projectId).map(value => value.value.item.id));
   const presentGroups = new Set(readGroupRecords(db, projectId).map(value => value.itemId));
   const presentFrames = new Set(readFrames(db, projectId).map(value => value.id));
   const endAvailable = (end: ConnectorEndpoint) => end.kind !== 'bound' ||

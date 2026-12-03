@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { api, MappingError, type Command, type ProjectState } from "./api";
 import type { CanvasText, TextContent } from "../../backend/src/mapping/text-contracts";
-import type { CanvasMoveIntent } from './canvas-move-conflict';
+import { hasCanvasGeometryConflict, type CanvasMoveIntent } from './canvas-move-conflict';
 export type TextOperationTarget = {
   projectId: string;
   id: string;
@@ -74,7 +74,7 @@ export function useTextOperations(
           const command = operation.command ?? (await operation.prepare());
           if (command) {
             operation.command = command;
-            setScope(command.type === 'canvas.move' || command.type === 'canvas.move-selection' ? '画布' : '文字');
+            setScope(hasCanvasGeometryConflict(command) ? '画布' : '文字');
             if (!operation.receipt) {
               operation.receipt = await api.execute(command);
               acknowledged?.(command, operation.receipt);

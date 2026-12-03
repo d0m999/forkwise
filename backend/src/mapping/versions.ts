@@ -79,3 +79,9 @@ export function initializeVersions(db: Database.Database) {
       retainCardVersions(db, row.project_id, JSON.parse(row.value) as Card);
   }).immediate();
 }
+
+export function insertCard(db: Database.Database, projectId: string, card: Card) {
+  db.prepare('INSERT INTO mapping_card_ids VALUES(?,?)').run(card.id, projectId);
+  db.prepare('INSERT INTO mapping_cards VALUES(?,?,?)').run(card.id, projectId, JSON.stringify(card));
+  retainCardVersions(db, projectId, card);
+}
