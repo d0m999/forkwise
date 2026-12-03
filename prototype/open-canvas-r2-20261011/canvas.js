@@ -192,7 +192,14 @@ function reflowNode(n,el){
     }
   }else if(n.type==='text'){
     const text=el.querySelector('.fw-text-body');if(!text)return;
-    if(!n.manualWidth){el.style.width='max-content';el.style.maxWidth='320px';n.w=Math.max(24,Math.min(320,Math.ceil(text.getBoundingClientRect().width/(S().viewport.zoom||1))));}
+    if(!n.manualWidth){
+      el.style.width='max-content';
+      el.style.maxWidth='320px';
+      // CSS 布局宽度不含画布变换，缩放后不应把亚像素误差写进对象。
+      const width=parseFloat(window.getComputedStyle(text).width);
+      if(!Number.isFinite(width))return;
+      n.w=Math.max(24,Math.min(320,Math.ceil(width)));
+    }
     el.style.width=n.w+'px';n.h=Math.max((n.fontSize||18)*1.5,text.scrollHeight);el.style.height=n.h+'px';
   }
 }

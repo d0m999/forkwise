@@ -93,8 +93,19 @@ test('card grows only for title/tags and shrinks to manual floor', () => {
 test('manual text width stays fixed while content height changes', () => {
   const text={...obj('t',0,0,'text',500,30),manualWidth:true,fontSize:18};const body={scrollHeight:108,getBoundingClientRect:()=>({width:100})},el={style:{},querySelector:()=>body};C.reflowNode(text,el);assert.equal(text.w,500);assert.equal(text.h,108);assert.equal(text.fontSize,18);
 });
-test('automatic text width caps at320 independent of viewport zoom', () => {
-  const text={...obj('t',0,0,'text'),fontSize:18};state.viewport.zoom=2;const body={scrollHeight:54,getBoundingClientRect:()=>({width:900})},el={style:{},querySelector:()=>body};C.reflowNode(text,el);assert.equal(text.w,320);state.viewport.zoom=1;
+test('automatic text uses layout width across viewport scales and caps at 320', () => {
+  const text={...obj('t',0,0,'text'),fontSize:18};
+  const body={scrollHeight:54},el={style:{},querySelector:()=>body};
+  for(const [width,expected] of [[168,168],[168.25,169],[450,320]]) {
+    context.window.getComputedStyle=()=>({width:width+'px'});
+    for(const zoom of [.18,1,2]) {
+      state.viewport.zoom=zoom;
+      C.reflowNode(text,el);
+      assert.equal(text.w,expected);
+    }
+  }
+  state.viewport.zoom=1;
+  delete context.window.getComputedStyle;
 });
 test('alignment uses edge and center guides rather than grid coordinates', () => {
   setup([obj('a',0,0),obj('b',205,200)]);
