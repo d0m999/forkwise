@@ -35,8 +35,8 @@ export function HandoffPicker({text,projects,submit}:{
 
 export type HandoffView = {sourceProjectId:string;text:string;grants:HandoffMaterial[]};
 
-export function ReceivedHandoff({handoff,change,insert}:{
-  handoff:HandoffView;change:(item:HandoffMaterial,allow:boolean)=>Promise<void>;insert:(reference:string)=>void;
+export function ReceivedHandoff({handoff,change,insert,insertDisabled}:{
+  handoff:HandoffView;change:(item:HandoffMaterial,allow:boolean)=>Promise<void>;insert:(reference:string)=>void;insertDisabled:boolean;
 }) {
   const [kind,setKind] = useState<HandoffMaterial['kind']>('card'), [input,setInput] = useState('');
   const [error,setError] = useState(''), [busy,setBusy] = useState(false);
@@ -66,7 +66,7 @@ export function ReceivedHandoff({handoff,change,insert}:{
         <label>{kind === 'card' ? '原卡片引用或身份' : '原 PDF 引用或身份'}<input value={input} onChange={e=>setInput(e.target.value)} /></label>
         <button type="button" disabled={!input.trim()} onClick={()=>void update({kind,id:input},true)}>授权此项材料</button>
         {handoff.grants.map(row=><div key={row.kind+':'+row.id}><span>{row.kind === 'card' ? '卡片' : 'PDF'} · {row.id}</span>
-          <button type="button" onClick={()=>insert(row.kind === 'card' ? formatCardReference(handoff.sourceProjectId,row.id) :
+          <button type="button" disabled={insertDisabled} onClick={()=>insert(row.kind === 'card' ? formatCardReference(handoff.sourceProjectId,row.id) :
             JSON.stringify({projectId:handoff.sourceProjectId,assetId:row.id}))}>将引用放入消息</button>
           <button type="button" onClick={()=>void update(row,false)}>撤销授权</button></div>)}
       </fieldset>

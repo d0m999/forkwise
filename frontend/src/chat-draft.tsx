@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import type { CardChip } from "../../backend/src/agent-chat/card-context";
 import type { OpenChatCard } from "./chat-card-links";
 import { ChatMentionPicker, matchingChatMentions, type ChatMentionCandidate } from "./chat-mention-picker";
@@ -214,7 +214,7 @@ function cardDeletion(inputType: string, parts: DraftPart[], selection: DraftSel
   if (lineBreakBeforeCard || deleting.some(part => typeof part !== "string")) return { start, end };
 }
 
-export function ChatDraftEditor({ editor, draft, getDraft, change, remember, readOnly, placeholder, onSend, mentionSource, onOpenCard }: {
+export function ChatDraftEditor({ editor, draft, getDraft, change, remember, readOnly, placeholder, onSend, mentionSource, onOpenCard, settings, action }: {
   editor: RefObject<HTMLDivElement | null>;
   draft: ChatDraft;
   getDraft: () => ChatDraft;
@@ -225,6 +225,8 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
   onSend: () => void;
   mentionSource: MentionSource | undefined;
   onOpenCard: OpenChatCard;
+  settings: ReactNode;
+  action: ReactNode;
 }) {
   const composer = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -406,7 +408,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
     } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && options.length) {
       const step = event.key === "ArrowDown" ? 1 : -1;
       setActiveCardId(options[(active + step + options.length) % options.length]?.cardId);
-    } else if (event.key === "Enter" && (options.length || !typed)) {
+    } else if (event.key === "Enter") {
       if (active >= 0) pick(options[active]!.cardId);
     } else return false;
     event.preventDefault();
@@ -459,6 +461,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
   }
 
   return <div className="agent-chat-draft-composer" ref={composer}>
+    <span id="agent-chat-message-label" className="agent-chat-visually-hidden">消息</span>
     <div ref={editor} id="agent-chat-message" className="agent-chat-draft" role="textbox" tabIndex={0}
     aria-labelledby="agent-chat-message-label" aria-multiline="true" aria-readonly={readOnly} aria-placeholder={placeholder}
     aria-autocomplete={mentionSource ? "list" : undefined} aria-controls={typed ? listId : undefined}
@@ -529,16 +532,19 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
         }
         return;
       }
-      if (readOnly || mentionKeys(event) || !(event.metaKey || event.ctrlKey)) return;
-      if (event.key === "Enter") {
+      if (readOnly || mentionKeys(event)) return;
+      if (event.key === "Enter" && !event.altKey) {
         event.preventDefault();
-        onSend();
-      } else if (event.key.toLowerCase() === "z" || event.key.toLowerCase() === "y") {
+        if (event.shiftKey) changeText("\n");
+        else if (!event.repeat) onSend();
+      } else if ((event.metaKey || event.ctrlKey) && (event.key.toLowerCase() === "z" || event.key.toLowerCase() === "y")) {
         event.preventDefault();
         travel(event.shiftKey || event.key.toLowerCase() === "y");
       }
     }} />
-    {mentionSource && <button type="button" ref={trigger} className="agent-chat-mention-trigger" aria-label="在提问中引用卡片"
+    <div className="agent-chat-compose-toolbar">
+      {settings}
+      {mentionSource && <button type="button" ref={trigger} className="agent-chat-mention-trigger" aria-label="引用画布卡片" title="引用画布卡片"
       aria-haspopup="listbox" aria-expanded={!!activeMention} aria-controls={activeMention ? listId : undefined}
       disabled={readOnly} onMouseDown={event => event.preventDefault()} onClick={() => {
         if (composing.current) return;
@@ -552,6 +558,8 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
         const selection = root && document.activeElement === root ? selectionIn(root, editorUnits(root, cards.current)) : undefined;
         openAssistedMention(previous.parts, selection ?? previous.selection);
       }}>@</button>}
+      {action}
+    </div>
     {activeMention && <ChatMentionPicker anchor={composer} listId={listId} options={options} active={active} query={query}
       search={typed ? undefined : activeMention.query} onSearch={query => {
         setMention({ ...activeMention, query });

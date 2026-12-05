@@ -25,7 +25,7 @@ async function openChat(page: Page, conversationId: string) {
   await expect(conversations).toHaveAttribute('data-conversation-id', conversationId);
   await expect(draft).toBeVisible();
   return { panel, draft,
-    trigger: panel.getByRole('button', { name: '在提问中引用卡片' }),
+    trigger: panel.getByRole('button', { name: '引用画布卡片' }),
     list: page.getByRole('listbox', { name: '引用项目卡片' }) };
 }
 
@@ -88,8 +88,18 @@ test('键入 @ 在句首选取同名卡，实际提交的引用指向所选正�
   await expect(chips.first()).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(chips.last()).toBeFocused();
+  const model = panel.getByRole('button', { name: '本轮模型', exact: true });
+  const plan = panel.getByRole('switch', { name: '计划模式', exact: true });
+  await page.keyboard.press('Tab');
+  await expect(model).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(plan).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(trigger).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(plan).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(model).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(chips.last()).toBeFocused();
   await page.keyboard.press('Shift+Tab');
@@ -312,6 +322,7 @@ test('中文组字的 Enter 先确认文字，候选查询停在本行和卡片�
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 229 });
   await expect(draft).toHaveAttribute('data-confirming-enter', 'true');
   await expect(page.getByText('没有匹配的卡片', { exact: true })).toBeVisible();
+  await draft.press('Enter');
   await expect(draft).toHaveText('请查@无匹配后续');
   await expect(panel.getByRole('log').locator('article')).toHaveCount(0);
   for (let i = 0; i < 3; i++) await draft.press('Backspace');
@@ -325,7 +336,7 @@ test('中文组字的 Enter 先确认文字，候选查询停在本行和卡片�
   await draft.press('ArrowRight');
   await expect(list).toHaveCount(0);
   await page.keyboard.insertText('核');
-  await draft.press('Enter');
+  await draft.press('Shift+Enter');
   await page.keyboard.insertText('name@example.com');
   await expect(list).toHaveCount(0);
   await draft.press('ArrowLeft');
@@ -352,9 +363,16 @@ for (const viewport of [{ width: 390, height: 500 }, { width: 700, height: 360 }
       await page.reload();
       const { draft, trigger, list } = await openChat(page, await seedConversation(page, workspace.origin, project.id));
       await draft.fill('比较');
-      const triggerBounds = (await trigger.boundingBox())!;
-      expect(triggerBounds.height).toBeGreaterThanOrEqual(44);
-      await trigger.tap();
+      await trigger.evaluate(button => button.scrollIntoView({ block: 'center' }));
+      const hitArea = await trigger.evaluate(button => {
+        const box = button.getBoundingClientRect();
+        const x = box.x + box.width / 2, y = box.y + box.height / 2;
+        const top = document.elementFromPoint(x, y - 21.5), bottom = document.elementFromPoint(x, y + 21.5);
+        return { x, y, top: button.contains(top), bottom: button.contains(bottom), viewportHeight: window.innerHeight,
+          bottomTarget: bottom?.className };
+      });
+      expect(hitArea).toMatchObject({ top: true, bottom: true });
+      await page.touchscreen.tap(hitArea.x, hitArea.y + 21);
       await expect(list.getByRole('option')).toHaveCount(9);
       const scroll = await list.evaluate(element => ({ height: element.clientHeight, content: element.scrollHeight }));
       expect(scroll.height).toBeGreaterThanOrEqual(44);

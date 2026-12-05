@@ -17,7 +17,7 @@ test('空输入无多余零，候选命令文字带行内卡显示并发送实�
   await draft.fill('把第一段加入画布');
   await draft.press('End');
   await expect(panel.getByText(/本次发送将使用/)).toHaveCount(0);
-  await panel.getByRole('button',{name:'在提问中引用卡片'}).click();
+  await panel.getByRole('button',{name:'引用画布卡片'}).click();
   await page.getByRole('listbox',{name:'引用项目卡片'}).getByRole('option',{name:/^合成财报/}).click();
   await expect(panel.getByText('本次发送将使用 1 份材料',{exact:true})).toBeVisible();
   const sent = page.waitForResponse(res=>new URL(res.url()).pathname.endsWith('/turns') && res.request().method() === 'POST');
@@ -336,7 +336,7 @@ test('删除确切的同名指引后保留原句，点击才提示，撤销后�
   await chooseConversation(panel, chat.id);
   const draft = panel.getByRole('textbox',{name:'消息'});
   async function mention(name: RegExp) {
-    await panel.getByRole('button',{name:'在提问中引用卡片'}).click();
+    await panel.getByRole('button',{name:'引用画布卡片'}).click();
     await page.getByRole('listbox',{name:'引用项目卡片'}).getByRole('option',{name}).click();
   }
   await draft.fill('用');
@@ -410,6 +410,63 @@ test('单段授权可使用独立文字问题，句中带卡时不提供该入�
   await expect(choose).toBeEnabled();
 });
 
+test('仅单段 OpenAI API 可用时，Enter 须等待明确授权，已发送会话保持只读且可中断', async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  await place(page, '合成选段卡', 240, 220);
+  const card = (await workspace.state()).cards.find(item => item.title === '合成选段卡')!;
+  const row = { projectId, id: 'one-paragraph', model: 'gpt-6-luna', threadId: null };
+  const activeTurnId = 'qualified-turn';
+  let phase: 'draft' | 'approved' | 'interrupted' = 'draft';
+  const writes: { endpoint: string; body: unknown }[] = [];
+  await page.route('**/api/agent-chat/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    const endpoint = path.split('/').at(-1)!;
+    if (endpoint === 'status') return route.fulfill({ json: { loggedIn: true, modelAvailable: false, availableModels: [] } });
+    if (endpoint === 'conversations') return route.fulfill({ json: { conversations: [row], qualifiedOpenAIAvailable: true } });
+    if (endpoint === 'material-status') return route.fulfill({ json: { state: 'ready', count: 0 } });
+    if (route.request().method() === 'POST') {
+      writes.push({ endpoint, body: route.request().postDataJSON() });
+      if (endpoint === 'openai-preview') return route.fulfill({ json: {
+        projectId: 'synthetic-provider', model: row.model, retention: '合成留存说明。',
+        card: { cardId: card.id, title: card.title }, paragraphs: [{ grant: 'test-grant', text: '一段合成正文' }],
+      } });
+      if (endpoint === 'openai-turn') phase = 'approved';
+      else if (endpoint === 'interrupt') phase = 'interrupted';
+      else return route.fulfill({ status: 400, json: { message: '夹具拒绝未经授权的写入' } });
+    }
+    return route.fulfill({ json: { ...row, busy: phase === 'approved', messages: [],
+      ...(phase !== 'draft' && { qualifiedOpenAI: true }), ...(phase === 'approved' && { activeTurnId }) } });
+  });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const draft = chat.getByRole('textbox', { name: '消息', exact: true });
+  const prompt = '本段合成问题';
+  await draft.fill(prompt);
+  await page.getByRole('button', { name: '合成选段卡', exact: true }).click();
+  const choose = chat.getByRole('button', { name: '选择授权段落', exact: true });
+  await expect(choose).toBeEnabled();
+  await draft.press('Enter');
+  await draft.press('ControlOrMeta+Enter');
+  await expect(chat.getByRole('button', { name: '发送', exact: true })).toBeDisabled();
+  expect(writes).toEqual([]);
+  await choose.click();
+  const confirm = chat.getByRole('button', { name: '确认并发送给 OpenAI API', exact: true });
+  await expect(confirm).toBeDisabled();
+  await draft.press('Enter');
+  await chat.getByRole('radio', { name: '一段合成正文' }).check();
+  await draft.press('Enter');
+  expect(writes).toEqual([{ endpoint: 'openai-preview', body: { cardId: card.id, question: prompt } }]);
+  await confirm.click();
+  await expect(draft).toHaveCount(0);
+  await chat.getByRole('button', { name: '中断本轮', exact: true }).click();
+  await expect(chat.getByText('这段 OpenAI API 对话仅供回看。请新建对话发起另一次提问。')).toBeVisible();
+  await expect(draft).toHaveCount(0);
+  expect(writes.slice(1)).toEqual([
+    { endpoint: 'openai-turn', body: { grant: 'test-grant', question: prompt } },
+    { endpoint: 'interrupt', body: { turnId: activeTurnId } },
+  ]);
+});
+
 for (const breaks of ['', '\n', '\n\n']) {
   test(`聊天编辑器换行后维持字和光标的顺序（${breaks.length}）`, async ({ page, workspace }) => {
     await page.route(url => url.pathname === '/api/agent-chat/status', route =>
@@ -429,12 +486,14 @@ for (const breaks of ['', '\n', '\n\n']) {
       await expect(draft).toBeFocused();
     } else {
       await page.keyboard.insertText('ABC');
-      await page.keyboard.press('Enter');
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.press('Shift+ArrowLeft');
+      await page.keyboard.press('Shift+Enter');
     }
     await page.keyboard.insertText('x');
     const sent = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/turns') && request.method() === 'POST');
     await panel.getByRole('button', { name: '发送', exact: true }).click();
-    expect((await sent).postDataJSON()).toMatchObject({ text: breaks ? 'A' + breaks + 'BxCD' : 'ABC\nx' });
+    expect((await sent).postDataJSON()).toMatchObject({ text: breaks ? 'A' + breaks + 'BxCD' : 'A\nxC' });
   });
 }
 

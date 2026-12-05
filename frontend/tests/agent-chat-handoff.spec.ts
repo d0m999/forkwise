@@ -20,6 +20,9 @@ test('项目间只交接选定的段落，接收对话能定位已授权的原�
   const reference = 'forkwise:card/'+a+'/'+cardId;
   const source = {cardId,reference,title,part:'body',version:card.body.versionId};
   let dest:typeof first|undefined, allowed=false, replied=false;
+  let preparing = false, active = false;
+  const turnDelivery = Promise.withResolvers<void>();
+  const nativeTurn = { id: 'handoff-turn', status: 'inProgress' };
   let holdNextDetail = false;
   const oldDetail = Promise.withResolvers<void>(), releaseOldDetail = Promise.withResolvers<void>(), oldDetailSettled = Promise.withResolvers<void>();
   const handoff = ()=>({sourceProjectId:a,text:selected,grants:allowed?[{kind:'card',id:cardId}]:[]});
@@ -46,12 +49,19 @@ test('项目间只交接选定的段落，接收对话能定位已授权的原�
       expect(project).toBe(b);expect(url.searchParams.get('sourceProjectId')).toBe(a);
       return route.fulfill({status:allowed?200:403,json:allowed?{title,text:'已授权的合成正文'}:{message:'原件未授权'}});
     }
-    if (path.endsWith('/turns')) {expect(project).toBe(b);replied=true;}
+    if (path.endsWith('/turns')) {
+      expect(project).toBe(b);
+      expect(request.postDataJSON()).toEqual({ text: reference });
+      preparing = true;
+      await turnDelivery.promise;
+    }
     const detail = project===a ? {...first,busy:false,messages:[{id:'a1',role:'assistant',text,answerRef:ref}],pinnedCards:[source]}
-      : {...dest,busy:false,handoff:handoff(),messages:replied ? [
+      : {...dest,busy:preparing || active,handoff:handoff(),
+        ...(active && {activeTurnId:nativeTurn.id,nativeTurn}),
+        ...(replied && {nativeTurn:{...nativeTurn,status:'completed'}}), messages:replied ? [
         {id:'b1',role:'assistant',text:'B 的独立回答',sources:[source]},
         ...(!allowed ? [{id:'b-new',role:'assistant',text:'保存后读回的合成详情'}] : []),
-      ] : []};
+      ] : preparing || active ? [{id:'b-question',role:'user',text:reference + '\n\n这是后端附上的交接说明。'}] : []};
     if (holdNextDetail && project===b && path==='/api/agent-chat/conversations/'+dest?.id && request.method()==='GET') {
       holdNextDetail=false;
       oldDetail.resolve();
@@ -81,11 +91,29 @@ test('项目间只交接选定的段落，接收对话能定位已授权的原�
   await received.getByText('授权读取原项目材料').click();
   await received.getByLabel('原卡片引用或身份').fill(reference);
   await received.getByRole('button',{name:'授权此项材料'}).click();
-  await received.getByRole('button',{name:'将引用放入消息'}).click();
+  const insert = received.getByRole('button',{name:'将引用放入消息'});
+  await insert.click();
   await expect(draft).toHaveText(reference);
-  await panel.getByRole('button',{name:'发送',exact:true}).click();
+  try {
+    await panel.getByRole('button',{name:'发送',exact:true}).click();
+    await expect(insert).toBeDisabled();
+    await expect(draft).toHaveText(reference);
+    preparing = false;
+    active = true;
+    await expect(insert).toBeEnabled();
+    await expect(draft).toBeEmpty();
+    await insert.click();
+    await expect(draft).toHaveText(reference);
+  } finally {
+    preparing = active = false;
+    replied = true;
+    turnDelivery.resolve();
+  }
   await expect(panel.getByText('B 的独立回答')).toBeVisible();
-  await draft.fill('B 独立草稿');
+  await expect(draft).toHaveText(reference);
+  await draft.focus();
+  await draft.press('ControlOrMeta+a');
+  await page.keyboard.insertText('B 独立草稿');
   await panel.getByRole('button',{name:'定位'+title}).click();
   await expect(page.getByRole('tab',{selected:true})).toContainText('未命名研究');
   await expect(page.locator('.react-flow__node[data-id="'+card.item.id+'"]')).toHaveClass(/selected/);

@@ -760,7 +760,7 @@ test('材料预览对句中三处提及与固定去重，移除和撤销分别�
   const marker = (title:string)=>draft.getByRole('button',{name:`打开${title}正文`,exact:true});
   const preview = (count:number)=>panel.getByText(`本次发送将使用 ${count} 份材料`,{exact:true});
   async function mention(title:string) {
-    await panel.getByRole('button',{name:'在提问中引用卡片'}).click();
+    await panel.getByRole('button',{name:'引用画布卡片'}).click();
     await page.getByRole('listbox',{name:'引用项目卡片'}).getByRole('option',{name:new RegExp('^'+title)}).click();
   }
   async function deleteMention(title:string) {

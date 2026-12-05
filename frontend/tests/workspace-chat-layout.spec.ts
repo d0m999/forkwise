@@ -278,9 +278,10 @@ test('项目列表不可读时，重试工作台保存不影响无项目回合�
       interrupted = true;
     } else expect(path.endsWith('/' + summary.id)).toBe(true);
     return route.fulfill({ json: { ...summary, busy,
-      ...(busy && { activeTurnId: turnId, nativeTurn: { id: turnId, status: 'inProgress' } }),
+      ...(busy && { activeTurnId: turnId }),
+      ...(busy || interrupted ? { nativeTurn: { id: turnId, status: busy ? 'inProgress' : 'interrupted' } } : {}),
       messages: busy ? [{ ...(replayPending ? updatedReply : reply), preview: true }] : interrupted ? [updatedReply,
-        { id: 'interrupted', role: 'turn-status', turnStatus: 'interrupted', text: '' }] : [],
+        { id: 'turn-status-' + turnId, role: 'turn-status', turnStatus: 'interrupted', text: '' }] : [],
     } });
   });
 

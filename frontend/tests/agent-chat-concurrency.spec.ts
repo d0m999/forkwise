@@ -748,9 +748,10 @@ test('后台列表刷新保留原生登录检查错误，手动刷新后能恢�
   await expect(chat.getByText('暂时无法检查原生登录')).toHaveCount(0);
 });
 
-test('选中回合暂时无法读取时撤回预览，连接恢复后自动显示终态', async ({ page, workspace }) => {
+for (const interrupting of [false, true]) test(`选中回合${interrupting ? '请求中断后' : ''}暂时无法读取时撤回预览，连接恢复后自动显示终态`, async ({ page, workspace }) => {
   const id = '9a9166bf-92dc-47cf-a24d-cd7727d27510';
-  const conversation = { id, threadId: id, model: 'gpt-6-luna' };
+  const projectId = (await workspace.state()).project.id;
+  const conversation = { projectId, id, threadId: id, model: 'gpt-6-luna' };
   const previous = { role: 'assistant', id: 'old', text: '上一轮已确认' };
   let phase: 'running' | 'offline' | 'complete' = 'running';
   await page.route('**/api/agent-chat/**', route => {
@@ -759,21 +760,35 @@ test('选中回合暂时无法读取时撤回预览，连接恢复后自动显�
     if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [conversation], workspaceDirectory: '/synthetic' } });
     if (route.request().method() === 'GET' && path === '/api/agent-chat/conversations/' + id + '/context')
       return route.fulfill({json:{pendingCards:[],pinnedCards:[],pendingObjects:[],pinnedObjects:[],pinnedPdfs:[]}});
+    if (path.endsWith('/interrupt')) {
+      expect(route.request().postDataJSON()).toEqual({ turnId: 'current-turn' });
+      phase = 'offline';
+      return route.fulfill({ json: { ...conversation, busy: true, activeTurnId: 'current-turn', interrupting: true, messages: [previous] } });
+    }
     if (!path.endsWith('/' + id)) throw new Error('意外的读取路径 ' + path);
     if (phase === 'offline') return route.fulfill({ status: 503, json: { message: '合成服务暂时离线' } });
     const running = phase === 'running';
     return route.fulfill({ json: { ...conversation, busy: running, ...(running ? { activeTurnId: 'current-turn' } : {}),
-      messages: [previous, { role: 'assistant', id: 'current', text: running ? '临时回答内容' : '已确认的全文', preview: running }] } });
+      nativeTurn: { id: 'current-turn', status: running ? 'inProgress' : interrupting ? 'interrupted' : 'completed' },
+      messages: [previous, ...(running || !interrupting ? [{ role: 'assistant', id: 'current', text: running ? '临时回答内容' : '已确认的全文',
+        preview: running }] : [])] } });
   });
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
   const chat = page.getByRole('complementary', { name: 'Codex 对话' });
   await expect(chat.getByText('临时回答内容')).toBeVisible();
-  phase = 'offline';
+  if (interrupting) await chat.getByRole('button', { name: '中断本轮', exact: true }).click();
+  else phase = 'offline';
   await expect(chat.getByText('合成服务暂时离线')).toBeVisible();
   await expect(chat.getByText('临时回答内容')).toHaveCount(0);
   await expect(chat.getByText('上一轮已确认')).toBeVisible();
   await expect(chat.getByRole('button', { name: '中断本轮', exact: true })).toHaveCount(0);
+  if (interrupting) await expect(chat.getByRole('button', { name: '正在中断…', exact: true })).toBeDisabled();
   phase = 'complete';
-  await expect(chat.getByText('已确认的全文')).toBeVisible();
+  if (interrupting) {
+    await expect(chat.getByText('本轮已中断', { exact: true }).first()).toBeVisible();
+    await expect(chat.getByText('中断前已显示的片段')).toBeVisible();
+    await expect(chat.getByText('临时回答内容')).toBeVisible();
+  } else await expect(chat.getByText('已确认的全文')).toBeVisible();
   await expect(chat.getByText('合成服务暂时离线')).toHaveCount(0);
+  await expect(chat.getByRole('button', { name: '正在中断…', exact: true })).toHaveCount(0);
 });

@@ -5,6 +5,613 @@ import { expect, place, test } from './writing-board-fixture';
 const terra = 'gpt-6.1-terra';
 const luna = 'gpt-6-luna';
 
+for (const withdraw of [false, true]) test(`输入盒用 Enter 发送，中断后${withdraw ? '不复活被撤回的片段' : '保住已见尾段和下一条草稿'}`, async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  const row = { projectId, id: 'composer', threadId: 'composer-thread', model: luna };
+  const answer = { id: 'partial-answer', role: 'assistant', text: '已收到的合成回答' };
+  let phase: 'idle' | 'running' | 'stopping' | 'interrupted' = 'idle';
+  let finishInterrupt!: () => void;
+  const interruptReady = new Promise<void>(resolve => { finishInterrupt = resolve; });
+  const submissions: unknown[] = [];
+  const interrupts: unknown[] = [];
+  let readsWhileStopping = 0;
+  await page.route('**/api/agent-chat/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: [luna] } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [row] } });
+    if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
+    if (path.endsWith('/turns')) {
+      submissions.push(route.request().postDataJSON());
+      phase = 'running';
+    }
+    if (path.endsWith('/interrupt')) {
+      interrupts.push(route.request().postDataJSON());
+      await interruptReady;
+      phase = 'stopping';
+    }
+    if (path.endsWith('/' + row.id) && phase === 'stopping') readsWhileStopping++;
+    const busy = phase === 'running' || phase === 'stopping';
+    return route.fulfill({ json: { ...row, busy, ...(busy && { activeTurnId: 'turn' }),
+      ...((phase === 'running' || (phase === 'stopping' && withdraw)) && { receivedCharacters: answer.text.length }),
+      ...(phase === 'stopping' && { interrupting: true }),
+      ...(phase !== 'idle' && { nativeTurn: { id: 'turn', status: busy && (phase !== 'stopping' || withdraw) ? 'inProgress' : 'interrupted' } }),
+      messages: phase === 'running' ? [{ ...answer, preview: true }] : [] } });
+  });
+  await page.clock.install();
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+  const send = chat.getByRole('button', { name: '发送', exact: true });
+  const stop = chat.getByRole('button', { name: '中断本轮', exact: true });
+  const model = chat.getByRole('button', { name: '本轮模型', exact: true });
+  await model.press('Enter');
+  const menu = chat.getByRole('menu', { name: '本轮模型选项' });
+  const unavailable = menu.getByRole('menuitemradio', { name: /Terra/ });
+  await expect(menu.getByRole('menuitemradio', { name: 'Luna', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(unavailable).toBeFocused();
+  await expect(unavailable).toBeDisabled();
+  await expect(unavailable).toContainText('当前 Codex 未提供此模型');
+  await page.keyboard.press('Enter');
+  await expect(menu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(model).toBeFocused();
+  await editor.fill('首轮');
+  const sendBox = await send.boundingBox();
+  await editor.press('Enter');
+  await expect.poll(() => submissions, { timeout: 2000 }).toEqual([{ text: '首轮' }]);
+  await expect(stop).toBeEnabled();
+  const visibleAnswer = chat.getByRole('log').getByText(answer.text);
+  await expect(visibleAnswer).toBeVisible();
+  await expect(send).toHaveCount(0);
+  await expect(model).toBeDisabled();
+  await expect(chat.getByRole('switch', { name: '计划模式', exact: true })).toBeDisabled();
+  const stopBox = (await stop.boundingBox())!;
+  expect(stopBox.x).toBe(sendBox!.x);
+  expect(stopBox.width).toBe(sendBox!.width);
+  await editor.fill('下条草稿');
+  await editor.press('Enter');
+  await editor.press('ControlOrMeta+Enter');
+  await expect(editor).toHaveText('下条草稿');
+  expect(interrupts).toEqual([]);
+  await stop.click();
+  await expect(chat.getByRole('button', { name: '正在中断…', exact: true })).toBeDisabled();
+  await expect.poll(() => interrupts).toEqual([{ turnId: 'turn' }]);
+  const stoppingBox = (await chat.getByRole('button', { name: '正在中断…', exact: true }).boundingBox())!;
+  finishInterrupt();
+  await expect.poll(() => readsWhileStopping).toBeGreaterThan(0);
+  if (withdraw) await expect(visibleAnswer).toHaveCount(0);
+  else await expect(visibleAnswer).toBeVisible();
+  await expect(chat.getByRole('button', { name: '正在中断…', exact: true })).toBeDisabled();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+  phase = 'interrupted';
+  const divider = chat.getByRole('separator', { name: '本轮已中断' });
+  for (let tick = 0; tick < 30 && !await divider.count(); tick++) await page.clock.runFor(50);
+  await expect(divider).toBeVisible();
+  // A second pointer activation on the old stop position must not send the next draft.
+  await page.mouse.click(stoppingBox.x + stoppingBox.width / 2, stoppingBox.y + stoppingBox.height / 2);
+  await send.evaluate(button => button.scrollIntoView({ block: 'nearest' }));
+  expect(await send.isDisabled()).toBe(true);
+  const cooledBox = (await send.boundingBox())!;
+  const center = { x: cooledBox.x + cooledBox.width / 2, y: cooledBox.y + cooledBox.height / 2 };
+  expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.matches('.agent-chat-compose-action-slot'), center)).toBe(true);
+  await page.mouse.move(center.x, center.y);
+  await page.mouse.down();
+  await page.clock.runFor(350);
+  expect(await send.isDisabled()).toBe(true);
+  await page.mouse.up();
+  await expect(send).toBeEnabled();
+  await page.clock.resume();
+  await expect(editor).toHaveText('下条草稿');
+  if (withdraw) await expect(visibleAnswer).toHaveCount(0);
+  else {
+    await expect(visibleAnswer).toBeVisible();
+    await expect(chat.getByText('中断前已显示的片段')).toBeVisible();
+  }
+  expect(submissions).toEqual([{ text: '首轮' }]);
+  expect(interrupts).toEqual([{ turnId: 'turn' }]);
+  await editor.press('Enter');
+  await expect.poll(() => submissions).toEqual([{ text: '首轮' }, { text: '下条草稿' }]);
+});
+
+test('先读到接单时开放停止与下一份草稿，迟到的发送回包不覆盖真实终态', async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  const row = { projectId, id: 'slow-ack', threadId: 'slow-ack-thread', model: luna };
+  const turnId = 'started-turn';
+  const question = { id: 'verified-question', role: 'user', text: '发送这道题' };
+  const started = { ...row, activeTurnId: turnId, busy: true, nativeTurn: { id: turnId, status: 'inProgress' }, messages: [question] };
+  let phase: 'idle' | 'preparing' | 'running' | 'waiting-readback' | 'stopped' = 'idle';
+  const release = Promise.withResolvers<void>();
+  const requestReachedServer = Promise.withResolvers<void>();
+  const firstIdleReadback = Promise.withResolvers<void>();
+  const writes: string[] = [];
+  await page.route('**/api/agent-chat/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [row] } });
+    if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
+    if (path.endsWith('/turns')) {
+      writes.push('send');
+      await requestReachedServer.promise;
+      phase = 'preparing';
+      await release.promise;
+      return route.fulfill({ json: started });
+    }
+    if (path.endsWith('/interrupt')) {
+      writes.push(route.request().postDataJSON().turnId);
+      phase = 'stopped';
+    }
+    if (phase === 'idle' && writes.length) firstIdleReadback.resolve();
+    const detail = phase === 'running' ? started : phase === 'preparing' ? { ...row, busy: true, messages: [question] } :
+      phase === 'stopped' ? { ...row, busy: false, nativeTurn: { id: turnId, status: 'interrupted' }, messages: [question] } :
+      { ...row, busy: false, messages: [] };
+    return route.fulfill({ json: detail });
+  });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const draft = chat.getByRole('textbox', { name: '消息', exact: true });
+  try {
+    await draft.fill(question.text);
+    await draft.press('Enter');
+    await firstIdleReadback.promise;
+    await expect(draft).toHaveText(question.text);
+    await expect(draft).toHaveAttribute('aria-readonly', 'true');
+    requestReachedServer.resolve();
+    await expect(chat.getByRole('log').getByText(question.text)).toBeVisible();
+    await expect(draft).toHaveText(question.text);
+    await expect(draft).toHaveAttribute('aria-readonly', 'true');
+    await expect(chat.getByRole('button', { name: '中断本轮', exact: true })).toHaveCount(0);
+    phase = 'running';
+    const stop = chat.getByRole('button', { name: '中断本轮', exact: true });
+    await expect(stop).toBeEnabled();
+    await expect(draft).toBeEmpty();
+    await expect(draft).toHaveAttribute('aria-readonly', 'false');
+    await draft.fill('独立的下一条');
+    phase = 'waiting-readback';
+    await expect(stop).toHaveCount(0);
+    await expect(chat.getByRole('log').getByText(question.text)).toBeVisible();
+    await expect(chat.getByRole('button', { name: '本轮模型', exact: true })).toBeDisabled();
+    phase = 'running';
+    await stop.click();
+    await expect(chat.getByRole('log').getByText('本轮已中断')).toBeVisible();
+    await expect(chat.getByText('等待发送回执…')).toBeVisible();
+    await expect(chat.getByRole('button', { name: '发送', exact: true })).toBeDisabled();
+    release.resolve();
+    await expect(chat.getByRole('button', { name: '发送', exact: true })).toBeEnabled();
+    await expect(chat.getByRole('log').getByText('本轮已中断')).toBeVisible();
+    await expect(stop).toHaveCount(0);
+    await expect(draft).toHaveText('独立的下一条');
+    expect(writes).toEqual(['send', turnId]);
+  } finally {
+    requestReachedServer.resolve();
+    release.resolve();
+  }
+});
+
+for (const scenario of ['后续审批', '实际接单的是后续回合', '后续终态无旧分隔线', '后续失败无旧分隔线', '读取权限失效'] as const) {
+  test(`迟到发送回包保留同范围新读回（${scenario}）`, async ({ page, workspace }) => {
+    const projectId = (await workspace.state()).project.id;
+    const row = { projectId, id: 'receipt-order', threadId: 'shared-thread', model: luna };
+    const first = 'turn-first', next = 'turn-next';
+    const own = scenario === '实际接单的是后续回合' ? next : first;
+    const message = { id: 'question', role: 'user', text: '合成原题' };
+    const fragment = { id: 'preview', role: 'assistant', text: '只能暂时查看的片段', preview: true };
+    const approval = { id: 'next-approval', turnId: next, threadId: row.threadId, itemId: 'tool', type: 'command',
+      requestId: 1, token: 'next-token', state: 'pending', description: '后续回合的待批操作', approvalAvailable: true, decisions: ['accept'] };
+    const holdReceipt = Promise.withResolvers<void>();
+    const holdLaterReads = Promise.withResolvers<void>();
+    const laterRead = Promise.withResolvers<void>();
+    let phase: 'idle' | 'first' | 'next' = 'idle';
+    let sent = false;
+    await page.route('**/api/agent-chat/**', async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+      if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [row] } });
+      if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
+      if (path.endsWith('/turns')) {
+        phase = 'first';
+        await holdReceipt.promise;
+        sent = true;
+        return route.fulfill({ status: 202, json: { ...row, busy: true, activeTurnId: own,
+          nativeTurn: { id: own, status: 'inProgress' }, messages: [message, fragment] } });
+      }
+      if (sent) {
+        laterRead.resolve();
+        await holdLaterReads.promise;
+      }
+      if (phase === 'next' && scenario === '读取权限失效') return route.fulfill({ status: 403, json: { message: '会话详情暂不可查看' } });
+      if (phase === 'next' && scenario === '后续审批') return route.fulfill({ json: { ...row, busy: true, pendingApproval: true,
+        activeTurnId: next, nativeTurn: { id: next, status: 'inProgress' }, request: approval,
+        messages: [message, { id: 'turn-status-' + first, role: 'turn-status', turnStatus: 'completed', text: '' },
+          { id: 'approval-next', role: 'approval', approval, text: '' }] } });
+      if (phase === 'next') return route.fulfill({ json: { ...row, busy: false,
+        nativeTurn: { id: next, status: scenario === '后续失败无旧分隔线' ? 'failed' : 'completed' },
+        ...(scenario === '后续失败无旧分隔线' && { draftFailureTurnId: next, error: '后续回合的合成失败', errorPresentation: {
+          terminal: { turnId: next, status: 'failed', announcement: '后续回合的合成失败' },
+          parts: [{ kind: 'terminal', text: '后续回合的合成失败' }],
+        } }),
+        messages: [message, { id: 'answer', role: 'assistant', text: '后续回合已返回' }] } });
+      return route.fulfill({ json: { ...row, busy: phase === 'first',
+        ...(phase === 'first' && { activeTurnId: first, nativeTurn: { id: first, status: 'inProgress' } }),
+        messages: phase === 'first' ? [message, fragment] : [] } });
+    });
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+    const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+    const preview = chat.getByRole('log').getByText(fragment.text);
+    const stop = chat.getByRole('button', { name: '中断本轮', exact: true });
+    const send = chat.getByRole('button', { name: '发送', exact: true });
+    const approve = chat.getByRole('button', { name: '批准', exact: true });
+    try {
+      await editor.fill(message.text);
+      await editor.press('Enter');
+      await expect(preview).toBeVisible();
+      await expect(stop).toBeEnabled();
+      await expect(editor).toBeEmpty();
+      await editor.fill('保留的下一稿');
+      phase = 'next';
+      if (scenario === '后续审批') await expect(approve).toBeEnabled();
+      else if (scenario === '读取权限失效') await expect(chat.getByRole('alert')).toHaveText('会话详情暂不可查看');
+      else await expect(chat.getByRole('log').getByText('后续回合已返回')).toBeVisible();
+      holdReceipt.resolve();
+      await laterRead.promise;
+      await expect(preview).toHaveCount(0);
+      await expect(stop).toHaveCount(0);
+      if (scenario === '后续审批') await expect(approve).toBeEnabled();
+      else if (scenario === '读取权限失效') await expect(chat.getByRole('alert')).toHaveText('会话详情暂不可查看');
+      else if (scenario === '后续终态无旧分隔线' || scenario === '后续失败无旧分隔线') {
+        await expect(send).toBeDisabled();
+        holdLaterReads.resolve();
+        await expect(send).toBeEnabled();
+        await expect(chat.getByRole('button', { name: '本轮模型', exact: true })).toBeEnabled();
+        await expect(chat.getByRole('switch', { name: '计划模式', exact: true })).toBeEnabled();
+        await expect(chat.getByRole('log').getByText('后续回合已返回')).toBeVisible();
+        await expect(chat.getByRole('button', { name: '恢复发送前的原题', exact: true })).toBeEnabled();
+        await expect(chat.getByRole('alert')).toHaveCount(0);
+        if (scenario === '后续失败无旧分隔线') await expect(chat.locator('.agent-chat-error')).toHaveText('后续回合的合成失败');
+      } else await expect(send).toBeEnabled();
+      await expect(editor).toHaveText('保留的下一稿');
+      if (scenario === '后续终态无旧分隔线' || scenario === '后续失败无旧分隔线') {
+        await chat.getByRole('button', { name: '恢复发送前的原题', exact: true }).click();
+        await expect(editor).toHaveText(message.text);
+        await editor.press('ControlOrMeta+z');
+        await expect(editor).toHaveText('保留的下一稿');
+      }
+    } finally {
+      holdReceipt.resolve();
+      holdLaterReads.resolve();
+    }
+  });
+}
+
+for (const evidence of ['旧回合失败与新回合中断并存', '后续回合终态仍带未确认历史', '只有结构化本机失败终态', '结构化本机失败先于发送回执'] as const)
+test(`只按本机回合身份恢复原题（${evidence}）`, async ({ page, workspace }) => {
+  const unresolved = evidence === '后续回合终态仍带未确认历史';
+  const early = evidence === '结构化本机失败先于发送回执';
+  const structuredOnly = evidence === '只有结构化本机失败终态' || early;
+  const projectId = (await workspace.state()).project.id;
+  const row = { projectId, id: 'failure-owner', threadId: 'same-thread', model: luna };
+  const own = 'own-turn', other = 'other-turn';
+  const question = { id: 'question', role: 'user', text: '本机的合成原题' };
+  const incomplete = '原生历史尚未确认本轮结果，请重新读取会话。';
+  const otherError = unresolved ? '另一回合已完成。' : '另一回合已中断。';
+  const ownError = unresolved || structuredOnly ? '已确认本机回合执行失败。' : '此回合未能完成原题。';
+  let stage: 'idle' | 'same' | 'other' | 'verified' = 'idle';
+  const holdAck = Promise.withResolvers<void>();
+  const started = { ...row, busy: true, activeTurnId: own, nativeTurn: { id: own, status: 'inProgress' }, messages: [question] };
+  await page.route('**/api/agent-chat/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [row] } });
+    if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
+    if (path.endsWith('/turns')) {
+      stage = 'same';
+      if (early) await holdAck.promise;
+      return route.fulfill({ status: 202, json: started });
+    }
+    if (stage === 'same') return route.fulfill({ json: started });
+    const divider = { id: 'turn-status-' + own, role: 'turn-status', turnStatus: 'failed', text: '' };
+    if (unresolved && stage === 'other') return route.fulfill({ json: { ...row, busy: false,
+      nativeTurn: { id: other, status: 'completed' }, error: incomplete, messages: [question] } });
+    if (stage === 'other' || stage === 'verified') {
+      const confirmedOwn = stage === 'verified' || structuredOnly;
+      const otherStatus = unresolved || structuredOnly ? 'completed' : 'interrupted';
+      const terminal = confirmedOwn ? { turnId: own, status: 'failed', announcement: ownError } :
+        { turnId: other, status: otherStatus, announcement: otherError };
+      const parts = [{ kind: 'terminal', text: terminal.announcement }];
+      return route.fulfill({ json: { ...row, busy: false, nativeTurn: { id: other, status: otherStatus }, error: parts.map(part => part.text).join(''),
+        errorPresentation: { terminal, parts }, ...(confirmedOwn && !structuredOnly && { draftFailureTurnId: own }),
+        messages: structuredOnly ? [question] : [question, divider] } });
+    }
+    return route.fulfill({ json: { ...row, busy: false, messages: [] } });
+  });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+  const send = chat.getByRole('button', { name: '发送', exact: true });
+  const recover = chat.getByRole('button', { name: '恢复发送前的原题', exact: true });
+  try {
+    await editor.fill(question.text);
+    await editor.press('Enter');
+    await expect(chat.getByRole('button', { name: '中断本轮', exact: true })).toBeEnabled();
+    await expect(editor).toBeEmpty();
+    await editor.fill('保持独立的下一稿');
+    stage = 'other';
+    if (!structuredOnly && !unresolved) await expect(chat.locator('.agent-chat-error').filter({ hasText: otherError })).toBeVisible();
+    if (unresolved) {
+      await expect(chat.getByRole('alert')).toHaveText(incomplete);
+      await expect(send).toBeDisabled();
+      await expect(recover).toHaveCount(0);
+      stage = 'verified';
+    }
+    if (early) {
+      await expect(chat.locator('.agent-chat-error').filter({ hasText: ownError })).toBeVisible();
+      await expect(send).toBeDisabled();
+      await expect(recover).toHaveCount(0);
+      holdAck.resolve();
+    }
+    await expect(recover).toBeVisible();
+    await expect(chat.locator('.agent-chat-error').filter({ hasText: ownError })).toBeVisible();
+    await expect(send).toBeEnabled();
+    await expect(editor).toHaveText('保持独立的下一稿');
+    await recover.click();
+    await expect(editor).toHaveText(question.text);
+    await editor.press('ControlOrMeta+z');
+    await expect(editor).toHaveText('保持独立的下一稿');
+  } finally { holdAck.resolve(); }
+});
+
+for (const { early, hasNext } of [{ early: false, hasNext: true }, { early: true, hasNext: true }, { early: false, hasNext: false }])
+test(`中断后来源受限时可恢复原题且无额外失败播报（${early ? '早于' : '晚于'}发送回执，${hasNext ? '有下一稿' : '下一稿为空'}）`, async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  const row = { projectId, id: 'interrupted-with-source-restriction', threadId: 'same-thread', model: luna };
+  const turnId = 'own-turn';
+  const question = { id: 'question', role: 'user', text: '本机的合成原题' };
+  const interrupted = '此轮已中断。';
+  const sourceRestriction = '原生历史中有见岔无法核实来源的记录，暂无法续发。可在此查看结果。';
+  const started = { ...row, busy: true, activeTurnId: turnId, nativeTurn: { id: turnId, status: 'inProgress' }, messages: [question] };
+  const holdAck = Promise.withResolvers<void>();
+  let stage: 'idle' | 'running' | 'restricted' = 'idle';
+  await page.route('**/api/agent-chat/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [row] } });
+    if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
+    if (path.endsWith('/turns')) {
+      stage = 'running';
+      if (early) await holdAck.promise;
+      return route.fulfill({ status: 202, json: started });
+    }
+    if (stage === 'running') return route.fulfill({ json: started });
+    if (stage === 'restricted') return route.fulfill({ json: { ...row, busy: false,
+      nativeTurn: { id: turnId, status: 'interrupted' }, draftFailureTurnId: turnId, messages: [question],
+      error: interrupted + sourceRestriction,
+      errorPresentation: { terminal: { turnId, status: 'interrupted' }, parts: [
+        { kind: 'terminal', text: interrupted }, { kind: 'independent', text: sourceRestriction },
+      ] },
+    } });
+    return route.fulfill({ json: { ...row, busy: false, messages: [] } });
+  });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+  const recover = chat.getByRole('button', { name: '恢复发送前的原题', exact: true });
+  const next = '独立的下一稿';
+  try {
+    await editor.fill(question.text);
+    await editor.press('Enter');
+    await expect(chat.getByRole('button', { name: '中断本轮', exact: true })).toBeEnabled();
+    await expect(editor).toBeEmpty();
+    if (hasNext) await editor.fill(next);
+    stage = 'restricted';
+    await expect(chat.getByRole('separator', { name: '本轮已中断' })).toBeVisible();
+    await expect(chat.getByText(interrupted, { exact: true })).toBeVisible();
+    if (early) {
+      await expect(recover).toHaveCount(0);
+      holdAck.resolve();
+    }
+    if (hasNext) await expect(recover).toBeEnabled();
+    else await expect(editor).toHaveText(question.text);
+    await expect(chat.getByRole('alert')).toHaveText(sourceRestriction, { timeout: 3000 });
+    if (hasNext) {
+      await expect(editor).toHaveText(next);
+      await recover.click();
+      await expect(editor).toHaveText(question.text);
+      await editor.press('ControlOrMeta+z');
+      await expect(editor).toHaveText(next);
+    } else await expect(recover).toHaveCount(0);
+  } finally { holdAck.resolve(); }
+});
+
+for (const local of [false, true]) test(`${local ? '另一标签页' : '同线程外部回合'}发来同句，拒绝后保住原题${local ? '和下一稿' : ''}`, async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  const row = { projectId, id: 'external-while-sending', threadId: 'shared-thread', external: true, model: luna };
+  const text = '外部会话也问了同一句';
+  const release = Promise.withResolvers<void>();
+  let external = false;
+  let finished = false;
+  let nextSent = false;
+  await page.route('**/api/agent-chat/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [row] } });
+    if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
+    if (path.endsWith('/turns')) {
+      if (local && finished) {
+        expect(route.request().postDataJSON()).toEqual({ text: '这是独立下一稿' });
+        nextSent = true;
+        return route.fulfill({ json: { ...row, busy: false, messages: [{ id: 'next-question', role: 'user', text: '这是独立下一稿' }] } });
+      }
+      external = true;
+      await release.promise;
+      return route.fulfill({ status: 409, json: { message: '原生会话已有其他操作' } });
+    }
+    return route.fulfill({ json: { ...row, busy: external && !finished,
+      ...(external && { nativeTurn: { id: 'external-turn', status: finished ? 'completed' : 'inProgress' } }),
+      ...(local && external && !finished && { activeTurnId: 'external-turn' }),
+      messages: nextSent ? [{ id: 'next-question', role: 'user', text: '这是独立下一稿' }] : external ? [{ id: 'external-question', role: 'user', text }] : [] } });
+  });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const draft = chat.getByRole('textbox', { name: '消息', exact: true });
+  try {
+    await draft.fill(text);
+    await draft.press('Enter');
+    await expect(chat.getByRole('log').getByText(text)).toBeVisible();
+    if (local) {
+      await expect(chat.getByRole('button', { name: '中断本轮', exact: true })).toBeEnabled();
+      await expect(draft).toBeEmpty();
+      await draft.fill('这是独立下一稿');
+      finished = true;
+      await expect(chat.getByText('等待发送回执…')).toBeVisible();
+      await expect(chat.getByRole('button', { name: '发送', exact: true })).toBeDisabled();
+    } else {
+      await expect(draft).toHaveText(text);
+      await expect(draft).toHaveAttribute('aria-readonly', 'true');
+      await expect(chat.getByRole('button', { name: '中断本轮', exact: true })).toHaveCount(0);
+    }
+    release.resolve();
+    await expect(chat.getByRole('alert').filter({ hasText: '原生会话已有其他操作' })).toBeVisible();
+    if (local) {
+      await expect(draft).toHaveText('这是独立下一稿');
+      await chat.getByRole('button', { name: '发送', exact: true }).click();
+      await expect(chat.getByRole('log').getByText('这是独立下一稿')).toBeVisible();
+      await chat.getByRole('button', { name: '恢复发送前的原题', exact: true }).click();
+      await expect(draft).toHaveText(text);
+      await draft.press('ControlOrMeta+z');
+      await expect(draft).toBeEmpty();
+    } else await expect(draft).toHaveText(text);
+  } finally { release.resolve(); }
+});
+
+test('切换范围并中断另一轮后，丢失回包的中断仍等所属回合确认', async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  const origin = { projectId, id: 'origin', threadId: 'origin-thread', model: luna };
+  const other = { id: 'other', threadId: 'other-thread', model: luna, messages: [] };
+  const turnId = 'origin-turn';
+  const otherTurnId = 'other-turn';
+  const interrupted: string[] = [];
+  let phase: 'running' | 'unconfirmed' | 'interrupted' = 'running';
+  let otherRunning = true;
+  let release!: () => void;
+  const atServer = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/agent-chat/**', async route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: url.searchParams.has('projectId') ? [origin] : [other] } });
+    if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
+    if (path.endsWith('/' + other.id + '/interrupt')) {
+      expect(url.searchParams.has('projectId')).toBe(false);
+      interrupted.push(route.request().postDataJSON().turnId);
+      otherRunning = false;
+    }
+    if (path.includes('/' + other.id)) return route.fulfill({ json: { ...other, busy: otherRunning,
+      ...(otherRunning && { activeTurnId: otherTurnId }), nativeTurn: { id: otherTurnId, status: otherRunning ? 'inProgress' : 'completed' } } });
+    if (path.endsWith('/interrupt')) {
+      expect(url.searchParams.get('projectId')).toBe(projectId);
+      interrupted.push(route.request().postDataJSON().turnId);
+      await atServer;
+      phase = 'unconfirmed';
+      return route.abort('connectionreset');
+    }
+    const running = phase === 'running';
+    return route.fulfill({ json: { ...origin, busy: running, ...(running && { activeTurnId: turnId }), messages: [],
+      nativeTurn: { id: phase === 'unconfirmed' ? 'preceding-turn' : turnId,
+        status: phase === 'unconfirmed' ? 'completed' : running ? 'inProgress' : 'interrupted' } } });
+  });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const draft = chat.getByRole('textbox', { name: '消息', exact: true });
+  const stop = chat.getByRole('button', { name: '中断本轮', exact: true });
+  try {
+    await draft.fill('原项目的下一条');
+    await stop.click();
+    await expect(chat.getByRole('button', { name: '正在中断…', exact: true })).toBeDisabled();
+    await expect.poll(() => interrupted).toEqual([turnId]);
+    await chooseConversationScope(chat, 'none');
+    await draft.fill('无项目的独立草稿');
+    await stop.click();
+    await expect(chat.getByRole('log').getByText('本轮已完成')).toBeVisible();
+    release();
+    await expect.poll(() => phase).toBe('unconfirmed');
+    await expect(draft).toHaveText('无项目的独立草稿');
+    await expect(chat.getByRole('log').getByText('本轮已中断')).toHaveCount(0);
+    await chooseConversationScope(chat, 'current');
+    await expect(draft).toHaveText('原项目的下一条');
+    await expect(chat.getByText('中断结果尚未确认。请刷新对话。')).toBeVisible();
+    await expect(chat.getByRole('button', { name: '正在中断…', exact: true })).toBeDisabled();
+    await expect(chat.getByRole('button', { name: '发送', exact: true })).toHaveCount(0);
+    await draft.press('Enter');
+    phase = 'interrupted';
+    await expect(chat.getByRole('log').getByText('本轮已中断')).toBeVisible();
+    expect(interrupted).toEqual([turnId, otherTurnId]);
+  } finally {
+    release();
+  }
+});
+
+for (const denied of [false, true]) test(`发送回包未到时切换范围，${denied ? '晚到的拒绝留在原对话' : '只提交原草稿一次'}`, async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  const first = { projectId, id: 'project-send', threadId: 'project-thread', model: luna, busy: false };
+  const other = { id: 'no-project-send', threadId: 'no-project-thread', model: luna, busy: false };
+  const sent: { id: string; text: string }[] = [];
+  const messages = new Map<string, { id: string; role: string; text: string }[]>();
+  let release!: () => void;
+  const atServer = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/agent-chat/**', async route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    const row = url.searchParams.has('projectId') ? first : other;
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [row] } });
+    if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
+    if (path.endsWith('/turns')) {
+      const { text } = route.request().postDataJSON();
+      sent.push({ id: row.id, text });
+      if (row === first && sent.filter(write => write.id === first.id).length === 1) {
+        await atServer;
+        if (denied) return route.fulfill({ status: 400, json: { message: '当前原题超过长度限制' } });
+      }
+      messages.set(row.id, [{ id: row.id, role: 'user', text }]);
+    }
+    return route.fulfill({ json: { ...row, messages: messages.get(row.id) ?? [] } });
+  });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const draft = chat.getByRole('textbox', { name: '消息', exact: true });
+  const send = chat.getByRole('button', { name: '发送', exact: true });
+  try {
+    await draft.fill('项目消息');
+    await draft.press('Enter');
+    await expect.poll(() => sent).toEqual([{ id: first.id, text: '项目消息' }]);
+    await chooseConversationScope(chat, 'none');
+    await draft.fill('无项目消息');
+    await draft.press('Enter');
+    await expect(chat.getByRole('log').getByText('无项目消息')).toBeVisible();
+    await chooseConversationScope(chat, 'current');
+    await expect(draft).toHaveText('项目消息');
+    await expect(send).toBeDisabled();
+    await draft.press('Enter');
+    await draft.press('ControlOrMeta+Enter');
+    expect(sent).toEqual([{ id: first.id, text: '项目消息' }, { id: other.id, text: '无项目消息' }]);
+    if (denied) await chooseConversationScope(chat, 'none');
+    release();
+    if (denied) {
+      await expect(chat.getByText('当前原题超过长度限制')).toHaveCount(0);
+      await chooseConversationScope(chat, 'current');
+      await expect(chat.getByRole('alert')).toHaveText('当前原题超过长度限制');
+      await expect(draft).toHaveText('项目消息');
+      await draft.press('Enter');
+      await expect(chat.getByText('当前原题超过长度限制')).toHaveCount(0);
+    }
+    await expect(chat.getByRole('log').getByText('项目消息')).toBeVisible();
+    await expect(draft).toBeEmpty();
+  } finally {
+    release();
+  }
+});
+
 for (const outcome of ['failed', 'interrupted']) {
   test(`回合状态只播报当前原生回合的开始与确认终态，流式与冷读历史保持安静（${outcome}）`, async ({ page, workspace }) => {
     const projectId = (await workspace.state()).project.id;
@@ -724,7 +1331,7 @@ for (const scenario of [
   { name: '其他回合失败', id: 'different-turn', status: 'failed', draftFailureTurnId: 'different-turn', restored: false, error: '其他回合未完成。' },
   { name: '接单回合的原生终态证据互相矛盾', id: 'accepted-turn', status: 'interrupted', restored: false,
     error: '原生历史尚未确认本轮结果，请重新读取会话。' },
-  { name: '接单回合被异模拒绝且原生已完成', id: 'previous-turn', status: 'completed', rejectedTurnId: 'accepted-turn', restored: true,
+  { name: '接单回合被异模拒绝且原生已完成', id: 'previous-turn', status: 'completed', rejectedTurnId: 'accepted-turn', restored: true, next: '独立的下一份草稿',
     error: '见岔只允许 gpt-6-luna，已隐藏本轮内容。Codex 已完成本轮。' },
   { name: '接单回合被异模拒绝且原生记录缺失', rejectedTurnId: 'accepted-turn', restored: true,
     error: '见岔只允许 gpt-6-luna，已隐藏本轮内容。原生回合结果未确认。' },
@@ -734,43 +1341,69 @@ for (const scenario of [
 ]) {
   test(`${scenario.name}时，按本次已接单回合的终态或模型拒绝判断是否恢复原题`, async ({ page, workspace }) => {
     const id = '4a2b029d-80a8-4dcb-b7ea-7708affff9ab';
-    const summary = { id, threadId: id, model: luna };
+    const projectId = (await workspace.state()).project.id;
+    const summary = { projectId, id, threadId: id, model: luna };
     const original = '实际已接单的原题';
     let dispatched = false;
     let terminal = false;
+    const releaseReadback = Promise.withResolvers<void>();
     await page.route('**/api/agent-chat/**', async route => {
       const path = new URL(route.request().url()).pathname;
       if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
       if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [summary], workspaceDirectory: '/synthetic' } });
       if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
       if (path.endsWith('/turns')) dispatched = true;
+      else if (dispatched && !terminal) await releaseReadback.promise;
       const busy = dispatched && !terminal;
       return route.fulfill({ status: path.endsWith('/turns') ? 202 : 200,
         json: { ...summary, busy, messages: [],
           ...(busy ? { activeTurnId: 'accepted-turn', nativeTurn: { id: 'accepted-turn', status: 'inProgress' } } : {}),
           ...(terminal ? { ...(scenario.id && { nativeTurn: { id: scenario.id, status: scenario.status } }),
-            rejectedTurnId: scenario.rejectedTurnId, draftFailureTurnId: scenario.draftFailureTurnId, error: scenario.error } : {}),
+            rejectedTurnId: scenario.rejectedTurnId, draftFailureTurnId: scenario.draftFailureTurnId, error: scenario.error,
+            ...(scenario.name === '其他回合失败' && { errorPresentation: {
+              terminal: { turnId: scenario.id, status: scenario.status, announcement: scenario.error },
+              parts: [{ kind: 'terminal', text: scenario.error }],
+            } }) } : {}),
         } });
     });
     await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
     const chat = page.getByRole('complementary', { name: 'Codex 对话' });
     const editor = chat.getByRole('textbox', { name: '消息', exact: true });
-    await editor.fill(original);
-    await chat.getByRole('button', { name: '发送', exact: true }).click();
-    await expect(editor).toHaveText('');
-    terminal = true;
-    await expect(chat.getByRole('alert').filter({hasText:scenario.error})).toBeVisible();
-    await expect(editor).toHaveText(scenario.restored ? original : '', { timeout: 4_000 });
+    const send = chat.getByRole('button', { name: '发送', exact: true });
+    try {
+      await editor.fill(original);
+      await send.click();
+      await expect(editor).toHaveText('');
+      if (scenario.next) await editor.fill(scenario.next);
+      terminal = true;
+    } finally { releaseReadback.resolve(); }
+    await expect(chat.locator('.agent-chat-error').filter({hasText:scenario.error})).toBeVisible();
+    await expect(editor).toHaveText(scenario.next ?? (scenario.restored ? original : ''), { timeout: 4_000 });
+    if (scenario.restored) await expect(send).toBeEnabled();
+    if (scenario.name === '其他回合失败') {
+      await editor.fill('可继续提问');
+      await expect(send).toBeEnabled();
+      await expect(chat.getByRole('button', { name: '本轮模型', exact: true })).toBeEnabled();
+      await expect(chat.getByRole('switch', { name: '计划模式', exact: true })).toBeEnabled();
+      await expect(chat.getByRole('button', { name: '恢复发送前的原题', exact: true })).toBeVisible();
+    }
+    if (scenario.next) {
+      await chat.getByRole('button', { name: '恢复发送前的原题', exact: true }).click();
+      await expect(editor).toHaveText(original);
+      await editor.press('ControlOrMeta+z');
+      await expect(editor).toHaveText(scenario.next);
+    }
   });
 }
 
 test('当前回合的模型选择、审批、输入和中断由所属对话处理', async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
   const thread = '5bd11865-a772-47ae-81ec-c431c38ceaab';
   const id = 'a4d5571d-3948-4631-84ab-ed303e82d158';
   const token = 'b61c10a3-b265-4c2e-8a47-e0b883ae4c0b';
   const inputToken = 'b9844a2d-1c93-441d-bbc2-739887fb4f39';
   const turnId = 'turn-2';
-  const summary = { id, threadId: thread, model: luna };
+  const summary = { projectId, id, threadId: thread, model: luna };
   const idle = { ...summary, busy: false, messages: [] };
   const busy = { ...idle, model: terra, busy: true, activeTurnId: turnId };
   const approval = { id: 'command-approval', threadId: thread, turnId, itemId: 'tool-item', requestId: 0, type: 'command',
@@ -787,6 +1420,7 @@ test('当前回合的模型选择、审批、输入和中断由所属对话处�
     const path = url.pathname.slice('/api/agent-chat'.length);
     if (path === '/status') return route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: [luna, terra] } });
     if (path === '/conversations') return route.fulfill({ json: { conversations: url.searchParams.has('projectId') ? [summary] : [], workspaceDirectory: '/synthetic' } });
+    if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
     if (route.request().method() === 'POST') {
       const body = route.request().postDataJSON();
       posts.push({ path, body });
@@ -803,17 +1437,28 @@ test('当前回合的模型选择、审批、输入和中断由所属对话处�
   });
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
   const chat = page.getByRole('complementary', { name: 'Codex 对话' });
-  const choice = chat.getByRole('combobox', { name: '本轮模型', exact: true });
-  await expect(choice.locator('option')).toHaveCount(2);
-  await choice.selectOption(terra);
-  await chat.getByRole('checkbox', { name: '计划模式', exact: true }).check();
+  const choice = chat.getByRole('button', { name: '本轮模型', exact: true });
+  const plan = chat.getByRole('switch', { name: '计划模式', exact: true });
+  const hint = chat.getByText('先输出计划，经你确认后再执行', { exact: true });
+  await choice.click();
+  const menu = chat.getByRole('menu', { name: '本轮模型选项' });
+  await expect(menu.getByRole('menuitemradio')).toHaveCount(2);
+  await menu.getByRole('menuitemradio', { name: 'Terra', exact: true }).click();
+  await expect(choice).toBeFocused();
+  await plan.click();
+  await expect(hint).toBeVisible();
   await chat.getByRole('textbox', { name: '消息', exact: true }).fill('给合成标记选一种颜色');
   await chooseConversationScope(chat, 'none');
   await expect(chat.getByText('新建一段对话开始聊天。')).toBeVisible();
   await chooseConversationScope(chat, 'current');
   await expect(chat.getByRole('textbox', { name: '消息', exact: true })).toHaveText('给合成标记选一种颜色');
-  await expect(choice).toHaveValue(terra);
-  await expect(chat.getByRole('checkbox', { name: '计划模式', exact: true })).toBeChecked();
+  await expect(choice).toHaveAccessibleDescription('Terra');
+  await expect(plan).toBeChecked();
+  await expect(hint).toHaveCount(0);
+  await plan.click();
+  await plan.press('Space');
+  await expect(plan).toBeChecked();
+  await expect(hint).toHaveCount(0);
   await chat.getByRole('button', { name: '发送', exact: true }).click();
   const log = chat.getByRole('log', { name: '对话消息' });
   const card = log.getByRole('region', { name: '原生工具审批' });
@@ -823,10 +1468,14 @@ test('当前回合的模型选择、审批、输入和中断由所属对话处�
   const editor = chat.getByRole('textbox', { name: '消息', exact: true });
   await expect(editor).toHaveText('');
   await editor.fill('下一条合成草稿');
+  await editor.press('Enter');
   await editor.press('Control+Enter');
   await editor.press('Meta+Enter');
+  await expect(chat.getByText('等待你批准', { exact: true })).toBeVisible();
   await expect(chat.getByText('先处理待批准请求', { exact: true })).toBeVisible();
-  await expect(chat.getByRole('button', { name: '发送', exact: true })).toBeDisabled();
+  const send = chat.getByRole('button', { name: '发送', exact: true });
+  await expect(send).toBeDisabled();
+  await expect(send).toHaveAccessibleDescription('先处理待批准请求');
   await expect(chat.getByRole('button', { name: '中断本轮', exact: true })).toHaveCount(0);
   expect(posts).toHaveLength(1);
   await expect(chat.getByRole('button', { name: '批准', exact: true })).toHaveCount(0);
@@ -839,6 +1488,7 @@ test('当前回合的模型选择、审批、输入和中断由所属对话处�
   await expect(log.locator('[data-message-id="turn-status-' + turnId + '"]')).toContainText('本轮已中断');
   await expect(editor).toHaveText('下一条合成草稿');
   expect(posts).toHaveLength(4);
+  await expect(send).toBeEnabled();
   await editor.press('Control+Enter');
   await expect(log.getByText('下一条合成草稿', { exact: true })).toBeVisible();
   await expect(chat.getByText(thread, { exact: true })).toBeVisible();
