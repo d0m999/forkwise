@@ -27,7 +27,7 @@ function saveBanner(message) {
 function save() {
   if(isolated){$('saveStatus').textContent='隔离演示 · 仅本次会话';return true;}
   if(loadError){saveBanner('原存档无法读取，当前编辑未覆盖它。请先下载备份。');$('saveStatus').textContent='存档受保护';return false;}
-  try { localStorage.setItem(KEY,JSON.stringify(data));$('saveStatus').textContent='已保存在此浏览器';saveBanner('');return true; }
+  try { localStorage.setItem(KEY,JSON.stringify(data));$('saveStatus').textContent='画布已保存在此浏览器';saveBanner('');return true; }
   catch(error){$('saveStatus').textContent='未能保存';saveBanner('修改仍在当前页面，尚未写入浏览器。可重试或导出备份。');if(Date.now()-lastSaveToast>10000){lastSaveToast=Date.now();toast('保存未完成，请不要关闭页面');}return false;}
 }
 function commit(label,before){if(JSON.stringify(before)===JSON.stringify(project())){render();return}const h=history();h.past.push({label,before:clone(before),after:clone(project())});if(h.past.length>80)h.past.shift();h.future=[];save();render()}
@@ -42,7 +42,7 @@ function updateZoomReadout(){
   button.textContent=percent;
   button.setAttribute('aria-label',`当前 ${percent}，恢复至 100%`);
 }
-let renderedProjects='';function render(){const p=project();$('projectHeading').textContent=p.name;const projectKey=JSON.stringify([data.current,data.projects.map(x=>[x.id,x.name])]);if(projectKey!==renderedProjects){renderedProjects=projectKey;$('projects').innerHTML=data.projects.map(x=>`<button data-project="${x.id}" class="${x.id===p.id?'active':''}">${escape(x.name)}</button>`).join('');$('projects').querySelectorAll('button').forEach(b=>b.onclick=()=>switchProject(b.dataset.project));
+let renderedProjects='';function render(){const p=project();$('projectHeading').textContent=p.name;const projectKey=JSON.stringify([data.current,data.projects.map(x=>[x.id,x.name])]);if(projectKey!==renderedProjects){renderedProjects=projectKey;$('projects').innerHTML=data.projects.map(x=>`<button data-project="${x.id}" class="${x.id===p.id?'active':''}">${escape(x.name)}</button>`).join('');$('projects').querySelectorAll('button').forEach(b=>b.onclick=()=>switchProject(b.dataset.project));window.FWAgent?.refreshIndicators?.();
 const picker=document.createElement('select');
 picker.className='compact-project-picker';picker.setAttribute('aria-label','切换项目');
 for(const project of data.projects)picker.add(new Option(project.name,project.id,false,project.id===data.current));

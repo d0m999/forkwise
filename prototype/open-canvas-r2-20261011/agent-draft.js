@@ -64,16 +64,22 @@ function mount(el, {parts = [], selection: initial, history = {undo: [], redo: [
       }
       const button = doc.createElement('button');
       button.type = 'button';
-      button.className = 'agent-inline-ref';
+      button.className = part.kind === 'quote' ? 'agent-inline-ref agent-quote-ref' : 'agent-inline-ref';
       button.setAttribute('contenteditable', 'false');
       // Chrome 的 Home / End 必须能越过整张标签，不能把光标放进按钮文字。
       button.style.userSelect = 'none';
-      button.dataset.agentOpen = part.id;
-      button.dataset.agentProject = part.projectId;
-      button.dataset.agentTitle = part.title;
-      button.setAttribute('aria-label', '打开' + part.title);
+      if (part.kind === 'quote') {
+        button.dataset.agentQuote = part.messageId;
+        button.title = part.text;
+        button.setAttribute('aria-label', '定位 Luna 回答：' + part.text);
+      } else {
+        button.dataset.agentOpen = part.id;
+        button.dataset.agentProject = part.projectId;
+        button.dataset.agentTitle = part.title;
+        button.setAttribute('aria-label', '打开' + part.title);
+      }
       const title = doc.createElement('span');
-      title.textContent = part.title;
+      title.textContent = part.kind === 'quote' ? 'Luna 回答｜' + part.text.slice(0, 26) : part.title;
       button.append(title);
       references.set(button, part);
       fragment.append(button);

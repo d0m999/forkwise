@@ -418,7 +418,7 @@ test('每段演示对话带所属项目快照，切项目后头部作用域不�
   assert.equal(w.FWAgent.state().conversation.projectId, 'scratch');
   assert.equal(w.FWAgent.state().conversation.projectName, '随手记');
   assert.equal(get('.agent-scope').textContent, '随手记');
-  assert.equal(get('.agent-scope').title, '对话所属项目：随手记');
+  assert.equal(get('.agent-scope').title, '对话所属项目：随手记 · 对话演示仅本次页面保留 · 刷新后重置');
   click('[data-project="demo-intc"]');
   assert.equal(get('.agent-scope').textContent, intcName);
 });
