@@ -1,3 +1,4 @@
+import { chatMenuAction, chooseConversation, chooseConversationScope, conversationOption, conversationSwitcher, openConversationList } from './agent-chat-header-fixture';
 import { createTestProject } from './project-fixture';
 import { expect, place, test } from './writing-board-fixture';
 
@@ -65,7 +66,7 @@ for (const outcome of ['failed', 'interrupted']) {
     const approvals = chat.getByRole('region', { name: '待批准请求状态' });
     const editor = chat.getByRole('textbox', { name: '消息', exact: true });
     const send = chat.getByRole('button', { name: '发送', exact: true });
-    const picker = chat.getByRole('combobox', { name: '对话列表' });
+    const picker = conversationSwitcher(chat);
     await expect(log.getByText('本轮已完成')).toBeVisible();
     await expect(live).toHaveAttribute('aria-live', 'polite', { timeout: 2500 });
     await expect(live).toBeEmpty();
@@ -104,7 +105,7 @@ for (const outcome of ['failed', 'interrupted']) {
     await expect(chat.getByRole('alert').filter({ hasText: unconfirmed })).toBeVisible();
     await heard([started]);
     status = 'completed';
-    await chat.getByRole('button', { name: '刷新', exact: true }).click();
+    await (await chatMenuAction(chat, '刷新')).click();
     await heard([started, completed]);
 
     await editor.fill('会失败');
@@ -118,21 +119,21 @@ for (const outcome of ['failed', 'interrupted']) {
     await heard([started, completed, started, reason]);
     await expect(editor).toBeFocused();
     const beforeRefresh = readbacks;
-    await chat.getByRole('button', { name: '刷新', exact: true }).click();
+    await (await chatMenuAction(chat, '刷新')).click();
     await expect.poll(() => readbacks).toBeGreaterThan(beforeRefresh);
     await heard([started, completed, started, reason]);
     offline = true;
-    await chat.getByRole('button', { name: '刷新', exact: true }).click();
+    await (await chatMenuAction(chat, '刷新')).click();
     await expect(chat.getByRole('alert').filter({ hasText: readFailure })).toBeVisible();
     await expect(chat.locator('.agent-chat-error').filter({ hasText: reason })).toBeVisible();
     await expect(chat.getByRole('alert')).toHaveCount(1, { timeout: 3000 });
     await heard([started, completed, started, reason]);
     offline = false;
     await expect(chat.getByRole('alert')).toHaveCount(0);
-    await picker.selectOption(archived.id);
+    await chooseConversation(chat, archived.id);
     await expect(log.getByText('本轮已完成')).toBeVisible();
     await expect(live).toBeEmpty();
-    await picker.selectOption(row.id);
+    await chooseConversation(chat, row.id);
     await expect(log.getByText('本轮已完成')).toBeVisible();
     await expect(live).toBeEmpty();
     await expect(chat.locator('.agent-chat-error').filter({ hasText: reason })).toBeVisible();
@@ -224,7 +225,7 @@ for (const outcome of ['completed', 'interrupted']) {
     expect(occurrences).toBe(1);
     await expect(editor).toBeFocused();
     phase = 'offline';
-    await chat.getByRole('button', { name: '刷新', exact: true }).click();
+    await (await chatMenuAction(chat, '刷新')).click();
     await expect(chat.getByRole('alert')).toHaveText(['暂时无法读取新历史', independent]);
     await expect(live).toHaveText(state);
   });
@@ -263,7 +264,10 @@ for (const resumes of [true, false]) {
     const live = chat.getByRole('region', { name: '回合状态' });
     const card = chat.getByRole('region', { name: '原生工具审批' });
     await chat.getByRole('textbox', { name: '消息', exact: true }).fill('另一段还在写');
-    await chat.getByRole('button', { name: '查看待批准请求', exact: true }).press('Enter');
+    const rows = await openConversationList(chat);
+    const view = conversationOption(rows, waiting.id);
+    await expect(view).toContainText('待批准 1');
+    await view.press('Enter');
     await expect(card.getByRole('heading')).toBeFocused();
     await expect(live).toBeEmpty();
     await live.evaluate(node => {
@@ -333,8 +337,9 @@ for (const { width, height, split, reason } of [
       await expect(page.getByRole('separator', { name: '调整聊天宽度' })).toBeVisible();
       if (split) await expect(page.getByRole('complementary', { name: '写字板' })).toBeVisible();
     }
-    const view = chat.getByRole('button', { name: '查看待批准请求', exact: true });
-    await expect(view).toBeVisible();
+    const rows = await openConversationList(chat);
+    const view = conversationOption(rows, waiting.id);
+    await expect(view).toContainText('待批准 1');
     await view.press('Enter');
     const card = chat.getByRole('region', { name: '原生工具审批' });
     const heading = card.getByRole('heading', { name: '命令待批准' });
@@ -468,7 +473,10 @@ for (const { width, height, mode, confirm, foreign, resize } of [
       return [range.toString(), range.anchorOffset, range.focusOffset];
     });
     const selection = await originalSelection();
-    await panel.getByRole('button', { name: '查看待批准请求', exact: true }).click();
+    const rows = await openConversationList(panel);
+    const view = conversationOption(rows, waiting.id);
+    await expect(view).toContainText('待批准 1');
+    await view.click();
     const approval = panel.getByRole('region', { name: '原生工具审批' });
     await expect(approval.getByRole('heading')).toBeFocused();
     const returnDraft = approval.getByRole('button', { name: '返回原草稿' });
@@ -491,7 +499,7 @@ for (const { width, height, mode, confirm, foreign, resize } of [
     expect(height <= 500 ? before.outer : before.inner).toBeGreaterThan(0);
 
     if (delayedSource || delayedReference) {
-      const list = panel.getByRole('combobox', { name: '对话列表' });
+      const list = conversationSwitcher(panel);
       const referencePath = '/api/mapping/card-reference';
       const responsePath = delayedReference ? referencePath : '/handoff/cards/' + source.id;
       const unexpectedPath = delayedReference ? '/api/mapping/projects/' + sourceProject.id : referencePath;
@@ -499,10 +507,10 @@ for (const { width, height, mode, confirm, foreign, resize } of [
       try {
         await sourceAction.click();
         await checkedSource.promise;
-        await list.selectOption(writing.id);
+        await chooseConversation(panel, writing.id);
         await expect(draft).toHaveText('原草稿ABCDEF');
         if (foreign === 'switch-back') {
-          await list.selectOption(waiting.id);
+          await chooseConversation(panel, waiting.id);
           await expect(sourceAction).toBeVisible();
         }
         const staleNavigation = page.waitForRequest(request => new URL(request.url()).pathname.endsWith(unexpectedPath),
@@ -511,7 +519,7 @@ for (const { width, height, mode, confirm, foreign, resize } of [
         expect((await authorized).status()).toBe(200);
         expect(await staleNavigation).toBe(false);
         await expect(page.getByRole('tab', { name: project.name, selected: true })).toBeVisible();
-        await expect(list).toHaveValue(foreign === 'switch-back' ? waiting.id : writing.id);
+        await expect(list).toHaveAttribute('data-conversation-id', foreign === 'switch-back' ? waiting.id : writing.id);
         await expect(returnDraft).toHaveCount(0);
         await expect(page.getByRole('button', { name: '返回回答', exact: true })).toHaveCount(0);
         if (foreign !== 'switch-back') await expect(draft).toHaveText('原草稿ABCDEF');
@@ -681,10 +689,9 @@ test('当前回合的模型选择、审批、输入和中断由所属对话处�
   await choice.selectOption(terra);
   await chat.getByRole('checkbox', { name: '计划模式', exact: true }).check();
   await chat.getByRole('textbox', { name: '消息', exact: true }).fill('给合成标记选一种颜色');
-  const scope = chat.getByRole('combobox', { name: '对话范围' });
-  await scope.selectOption('none');
+  await chooseConversationScope(chat, 'none');
   await expect(chat.getByText('新建一段对话开始聊天。')).toBeVisible();
-  await scope.selectOption('current');
+  await chooseConversationScope(chat, 'current');
   await expect(chat.getByRole('textbox', { name: '消息', exact: true })).toHaveText('给合成标记选一种颜色');
   await expect(choice).toHaveValue(terra);
   await expect(chat.getByRole('checkbox', { name: '计划模式', exact: true })).toBeChecked();

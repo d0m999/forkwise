@@ -1,4 +1,4 @@
-import { createTestProject } from './project-fixture';
+import { createTestProject, submitTestProject } from './project-fixture';
 import { expect, place, test } from './writing-board-fixture';
 
 test('聊天宽度与主动模式跨项目、服务和浏览器重启保留', async ({ page, browser, workspace }) => {
@@ -48,6 +48,96 @@ test('聊天宽度与主动模式跨项目、服务和浏览器重启保留', as
   await workspace.open(page);
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(chat).toBeHidden();
+});
+
+test('320px 头部保留直接动作，主动关闭、重开恢复消息焦点和选区', async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  const row = { id: 'narrow-writing', projectId, threadId: null, model: null };
+  await page.route('**/api/agent-chat/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { workspaceDirectory: '/合成目录', conversations: [row] } });
+    if (path.endsWith('/' + row.id)) return route.fulfill({ json: { ...row, busy: false, messages: [] } });
+    throw new Error(`意外的读取路径 ${path}`);
+  });
+  await page.setViewportSize({ width: 320, height: 600 });
+  await expect(page.locator('.workspace')).toHaveAttribute('data-narrow-layout', 'true');
+  const toggle = page.getByRole('button', { name: 'Codex 对话', exact: true });
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  await toggle.press('Enter');
+  const more = chat.getByRole('button', { name: '更多对话操作', exact: true });
+  const close = chat.getByRole('button', { name: '关闭对话面板', exact: true });
+  await expect(close).toBeInViewport();
+  await expect(more).toBeInViewport();
+  await expect(chat.getByRole('button', { name: '新建对话', exact: true })).toBeInViewport();
+  await expect(chat.getByRole('button', { name: '占满内容区', exact: true })).toHaveCount(0);
+  await more.press('Enter');
+  await expect(chat.getByRole('menuitemcheckbox', { name: '占满内容区', checked: false })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(more).toBeFocused();
+  await more.press('Enter');
+  await expect(chat.getByRole('menuitemcheckbox', { name: '还原侧栏', checked: true })).toBeFocused();
+  await page.keyboard.press('Enter');
+
+  const draft = chat.getByRole('textbox', { name: '消息' });
+  await draft.fill('ABCDEF');
+  await draft.press('End');
+  await draft.press('ArrowLeft');
+  await draft.press('Shift+ArrowLeft');
+  const selection = () => draft.evaluate(() => window.getSelection()?.toString());
+  await expect.poll(selection).toBe('E');
+  await close.press('Enter');
+  await expect(chat).toBeHidden();
+  await expect(toggle).toBeFocused();
+  await toggle.press('Enter');
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveText('ABCDEF');
+  await expect.poll(selection).toBe('E');
+
+  await page.setViewportSize({ width: 1360, height: 900 });
+  const full = chat.getByRole('button', { name: '占满内容区', exact: true });
+  await expect(full).toHaveAttribute('aria-pressed', 'false');
+  const divider = page.getByRole('separator', { name: '调整聊天宽度' });
+  await divider.press('ArrowRight');
+  await divider.press('ArrowRight');
+  await expect(chat).toHaveCSS('width', '320px');
+  await expect(full).toHaveCount(0);
+  await more.press('Enter');
+  await expect(chat.getByRole('menuitemcheckbox', { name: '占满内容区', checked: false })).toBeFocused();
+  await page.keyboard.press('Enter');
+  const restore = chat.getByRole('button', { name: '还原侧栏', exact: true });
+  await expect(restore).toHaveAttribute('aria-pressed', 'true');
+  await expect(restore).toBeFocused();
+});
+
+test('320px 触屏的头部操作各有可点击空间', async ({ browser, workspace }) => {
+  const context = await browser.newContext({ hasTouch: true, viewport: { width: 320, height: 600 } });
+  try {
+    const page = await context.newPage();
+    await workspace.open(page);
+    await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+      route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
+    const entry = page.getByRole('button', { name: 'Codex 对话', exact: true });
+    await entry.tap();
+    const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+    const create = chat.getByRole('button', { name: '新建对话' });
+    const more = chat.getByRole('button', { name: '更多对话操作', exact: true });
+    const close = chat.getByRole('button', { name: '关闭对话面板' });
+    for (const button of [create, more, close]) {
+      await expect(button).toHaveCSS('width', '40px');
+      await expect(button).toHaveCSS('height', '44px');
+      await expect(button).toBeInViewport();
+    }
+    await create.tap();
+    await expect(chat.getByRole('textbox', { name: '消息' })).toBeVisible();
+    await more.tap();
+    await expect(chat.getByRole('menuitemcheckbox', { name: '占满内容区' })).toBeVisible();
+    await close.tap();
+    await expect(chat).toBeHidden();
+    await expect(entry).toBeFocused();
+  } finally {
+    await context.close();
+  }
 });
 
 test('缩窄时显示最近操作区，临时切换后回宽窗仍可继续编辑原卡', async ({ page, workspace }) => {
@@ -144,6 +234,87 @@ test('本机授权成功但项目列表暂时失败时仍可打开无项目对�
   await expect(chat.getByRole('button', { name: '新建对话', exact: true })).toBeEnabled();
   await expect(chat.getByText('无项目', { exact: true })).toBeVisible();
   expect(new URL((await list).url()).searchParams.has('projectId')).toBe(false);
+});
+
+test('项目列表不可读时，重试工作台保存不影响无项目回合的读取和中断', async ({ page, workspace }) => {
+  const summary = { id: 'unscoped-conversation', threadId: 'unscoped-thread', model: 'gpt-6-luna' };
+  const turnId = 'unscoped-turn';
+  const reply = { id: 'unscoped-reply', role: 'assistant', text: '仍在生成的合成回答' };
+  const updatedReply = { ...reply, text: '工作台重试保存期间继续生成的合成回答' };
+  let busy = false;
+  let interrupted = false;
+  let replayPending = false;
+  const replay = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const projectCommands: string[] = [];
+
+  await page.route(url => url.pathname === '/api/mapping/projects', route =>
+    route.fulfill({ status: 503, json: { message: '项目列表暂时无法读取' } }));
+  await page.route(url => url.pathname === '/api/mapping/execute', async route => {
+    const command = route.request().postDataJSON();
+    expect(command.type).toBe('project.create');
+    projectCommands.push(command.commandId);
+    if (projectCommands.length > 1) {
+      replayPending = true;
+      replay.resolve();
+      await release.promise;
+      replayPending = false;
+    }
+    return route.fulfill({ status: 503, json: { message: '合成项目保存暂时不可用' } });
+  });
+  await page.route('**/api/agent-chat/**', route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    expect(url.searchParams.has('projectId')).toBe(false);
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [summary] } });
+    if (path.endsWith('/turns')) {
+      expect(route.request().postDataJSON()).toEqual({ text: '开始合成回合' });
+      busy = true;
+    } else if (path.endsWith('/interrupt')) {
+      expect(route.request().postDataJSON()).toEqual({ turnId });
+      expect(path).toContain('/' + summary.id + '/');
+      busy = false;
+      interrupted = true;
+    } else expect(path.endsWith('/' + summary.id)).toBe(true);
+    return route.fulfill({ json: { ...summary, busy,
+      ...(busy && { activeTurnId: turnId, nativeTurn: { id: turnId, status: 'inProgress' } }),
+      messages: busy ? [{ ...(replayPending ? updatedReply : reply), preview: true }] : interrupted ? [updatedReply,
+        { id: 'interrupted', role: 'turn-status', turnStatus: 'interrupted', text: '' }] : [],
+    } });
+  });
+
+  await page.reload();
+  await expect(page.locator('.save-state')).toContainText('保存未完成');
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const log = chat.getByRole('log', { name: '对话消息' });
+  const stop = chat.getByRole('button', { name: '中断本轮', exact: true });
+  await chat.getByRole('textbox', { name: '消息', exact: true }).fill('开始合成回合');
+  await chat.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(log).toContainText(reply.text);
+  await expect(stop).toBeEnabled();
+
+  try {
+    await submitTestProject(page, '合成延迟研究');
+    const dialog = page.getByRole('dialog', { name: '创建项目' });
+    await expect(dialog.getByRole('alert')).toHaveText('合成项目保存暂时不可用');
+    await dialog.getByRole('button', { name: '取消', exact: true }).click();
+    await page.getByRole('button', { name: '重试保存', exact: true }).click();
+    await replay.promise;
+    await expect(page.locator('.save-state')).toContainText('正在保存');
+    expect(projectCommands).toEqual([projectCommands[0], projectCommands[0]]);
+    await expect(log).toContainText(updatedReply.text);
+    await expect(stop).toBeEnabled();
+    await stop.click();
+    await expect(log).toContainText('本轮已中断');
+    await expect(page.locator('.save-state')).toContainText('正在保存');
+    expect(interrupted).toBe(true);
+  } finally {
+    release.resolve();
+  }
+  await expect(page.locator('.save-state')).toContainText('保存未完成');
+  await expect(log).toContainText('本轮已中断');
 });
 
 test('无权写全局偏好的项目会话仍能打开和收起聊天', async ({ page, workspace }) => {

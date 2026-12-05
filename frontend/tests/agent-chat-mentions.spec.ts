@@ -1,3 +1,4 @@
+import { chatMenuAction, chooseConversation, conversationSwitcher } from './agent-chat-header-fixture';
 import type { Page } from '@playwright/test';
 import { createTestProject } from './project-fixture';
 import { expect, test } from './writing-board-fixture';
@@ -18,9 +19,10 @@ async function openChat(page: Page, conversationId: string) {
   const panel = page.getByRole('complementary', { name: 'Codex 对话' });
   const draft = panel.getByRole('textbox', { name: '消息' });
   if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
-  const conversations = panel.getByRole('combobox', { name: '对话列表' });
-  await conversations.selectOption(conversationId);
-  await expect(conversations).toHaveValue(conversationId);
+  const conversations = conversationSwitcher(panel);
+  await expect(conversations).toHaveAttribute('data-conversation-id', /.+/);
+  if (await conversations.getAttribute('data-conversation-id') !== conversationId) await chooseConversation(panel, conversationId);
+  await expect(conversations).toHaveAttribute('data-conversation-id', conversationId);
   await expect(draft).toBeVisible();
   return { panel, draft,
     trigger: panel.getByRole('button', { name: '在提问中引用卡片' }),
@@ -258,7 +260,7 @@ test('固定和草稿引用优先，切项目后只列目标项目候选', async
     params: { projectId: project.id }, headers: { Origin: workspace.origin }, data: { pin: ['c'] },
   });
   expect(pinned.status()).toBe(200);
-  await panel.getByRole('button', { name: '刷新', exact: true }).click();
+  await (await chatMenuAction(panel, '刷新')).click();
   await panel.getByRole('region', { name: '本对话固定' }).getByText('已固定 1 项', { exact: true }).click();
   await expect(panel.getByRole('region', { name: '本对话固定' }).getByText('固定参考', { exact: true })).toBeVisible();
   await trigger.click();

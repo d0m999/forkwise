@@ -454,7 +454,7 @@ function Workspace() {
   const videoMetadata = useVideoMetadata(state?.project.id, state?.videos);
   const linkRequests = useShortLinkRequests(state?.project.id, state?.videos);
   const projectTabs = useRef<HTMLDivElement>(null);
-  const [workspaceAccess, setWorkspaceAccess] = useState<'loading' | 'ready' | 'revoked'>('loading');
+  const [workspaceAccess, setWorkspaceAccess] = useState<'loading' | 'ready' | 'project-list-unavailable' | 'project-unavailable' | 'revoked'>('loading');
   const [localSessionReady, setLocalSessionReady] = useState(false);
   const workspaceRevoked = useRef(false);
   const [guideAccess, setGuideAccess] = useState<'pending' | 'allowed' | 'retry' | 'denied'>('pending');
@@ -616,6 +616,12 @@ function Workspace() {
     [bodyCard, setBodyCard] = useState<string | null>(null);
   const [mainView, setMainView] = useState<MainView>("board");
   const layout = useChatLayout(localSessionReady && workspaceAccess !== "revoked", !!bodyCard && mainView === "split");
+  const chatEntry = useRef<HTMLButtonElement>(null);
+  const [chatOpened, setChatOpened] = useState(0);
+  function closeChat() {
+    layout.toggle();
+    chatEntry.current?.focus({ preventScroll: true });
+  }
   const mainWidth = layout.viewport - (layout.sidebar ? layout.width : 0);
   const narrowBoard = mainWidth < (layout.sidebar ? 640 : 960);
   const [canvasTools, setCanvasTools] = useState<HTMLDivElement | null>(null);
@@ -3000,7 +3006,11 @@ function Workspace() {
     void authorizeLocalSession()
       .then(() => {
         if (active && !workspaceRevoked.current) setLocalSessionReady(true);
-        return api.projects();
+        return api.projects().catch((failure: unknown) => {
+          const denied = failure instanceof MappingError && (failure.status === 401 || failure.status === 403);
+          if (active && !workspaceRevoked.current && !denied) setWorkspaceAccess('project-list-unavailable');
+          throw failure;
+        });
       })
       .then(async (all) => {
         if (!active || workspaceRevoked.current) return;
@@ -3008,8 +3018,13 @@ function Workspace() {
         const id = new URLSearchParams(location.search).get("project");
         const first = all.find((p) => p.id === id) ?? all[0];
         if (first) {
-          const value = await api.project(first.id);
-          if (active && !workspaceRevoked.current) updateState(value);
+          try {
+            const value = await api.project(first.id);
+            if (active && !workspaceRevoked.current) updateState(value);
+          } catch (e) {
+            if (active && !workspaceRevoked.current) setWorkspaceAccess('project-unavailable');
+            throw e;
+          }
         }
         if (active && !workspaceRevoked.current) {
           setWorkspaceAccess('ready');
@@ -3989,6 +4004,8 @@ function Workspace() {
       (!organizing.source || request.cardId === organizing.source.id)).map(({ request }) => request)
     : [];
   const canOpenGuide = workspaceAccess === 'ready' && (guideAccess === 'allowed' || guideAccess === 'retry');
+  const chatScope = attachmentProjectSwitches > 0 ? 'loading' : workspaceAccess === 'project-unavailable' ? 'unavailable'
+    : workspaceAccess === 'ready' || workspaceAccess === 'project-list-unavailable' ? 'ready' : 'loading';
   const projectCreationUnavailable = workspaceAccess === 'revoked' || guideAccess === 'denied';
   const projectCreationBlocked = busy || historyBlocked || projectCreationUnavailable;
   const showNoProjects = workspaceAccess === 'ready' && !state && !projects.length && guideAccess !== 'denied';
@@ -4236,7 +4253,13 @@ function Workspace() {
             {layout.loaded && layout.narrow && layout.value.visible && <button type="button" onClick={layout.switchPane}>
               {layout.chatVisible ? "切换到主工作区" : "切换到聊天"}
             </button>}
-            <button type="button" disabled={!layout.loaded} aria-expanded={layout.loaded && layout.value.visible} aria-controls="agent-chat" onClick={layout.toggle}>
+            <button ref={chatEntry} type="button" disabled={!layout.loaded} aria-expanded={layout.loaded && layout.value.visible} aria-controls="agent-chat" onClick={() => {
+              if (layout.value.visible) closeChat();
+              else {
+                layout.toggle();
+                setChatOpened(opened => opened + 1);
+              }
+            }}>
               Codex 对话
             </button>
           </div>
@@ -4246,7 +4269,9 @@ function Workspace() {
         {layout.issue === "read" ? "无法读取聊天布局偏好。" : "聊天布局偏好尚未保存。"}
         <button type="button" onClick={layout.retry}>重试</button>
       </div>}
-      {layout.loaded && <AgentChat open={layout.chatVisible} enabled={layout.value.visible} project={state?.project} canvasContext={{ projects,selectProject:select, toolbar: cardContextToolbar, revision: state?.project.revision,
+      {layout.loaded && <AgentChat open={layout.chatVisible} enabled={layout.value.visible} project={state?.project}
+        layoutControl={{ full: layout.full, toggleFull: layout.toggleMode, close: closeChat, opened: chatOpened, scope: chatScope }}
+        canvasContext={{ projects,selectProject:select, toolbar: cardContextToolbar, revision: state?.project.revision,
         cardMenu: chatCardMenu, closeCardMenu: () => setChatCardMenu(undefined),
         readCard: origin => {
           const current = authority.current;
@@ -4312,11 +4337,7 @@ function Workspace() {
             const activeProject = authority.current?.project.id;
             return activeProject === projectId ? !stillCurrent || stillCurrent() : activeProject === source;
           }, mode, inline);
-        } }} layoutControl={
-        <button type="button" data-chat-layout-control onClick={layout.toggleMode}>
-          {layout.full ? "还原侧栏" : "占满内容区"}
-        </button>
-      } />}
+        } }} />}
       {layout.sidebar && <ChatDivider width={layout.width} maximum={layout.maximum} preview={layout.setPreviewWidth} commit={layout.rememberWidth} />}
       {nav && (
         <aside className="project-nav" id="project-navigation" aria-label="项目导航">

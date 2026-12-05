@@ -1,3 +1,4 @@
+import { chatMenuAction } from './agent-chat-header-fixture';
 import { createHash } from 'node:crypto';
 import { createTestProject } from './project-fixture';
 import { expect, test } from './writing-board-fixture';
@@ -98,7 +99,7 @@ test('项目间只交接选定的段落，接收对话能定位已授权的原�
   const refusal = panel.getByText('此对话尚未获准读取这项原项目材料。',{exact:true});
   holdNextDetail=true;
   try {
-    await panel.getByRole('button',{name:'刷新',exact:true}).click();
+    await (await chatMenuAction(panel, '刷新')).click();
     await oldDetail.promise;
     await revoke.click();
     await expect(revoke).toHaveCount(0);

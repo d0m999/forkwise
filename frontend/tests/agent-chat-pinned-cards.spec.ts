@@ -1,3 +1,4 @@
+import { chooseConversation, conversationSwitcher } from './agent-chat-header-fixture';
 import { expect, place, test } from './writing-board-fixture';
 
 test('材料预览对句中三处提及与固定去重，移除和撤销分别更新可用份数', async ({page,workspace}) => {
@@ -96,13 +97,13 @@ test('固定与本次提问按对话独立，退出工作台清空草稿与临�
   await place(page,'固定财报',180,220);
   await page.getByRole('button',{name:'Codex 对话',exact:true}).click();
   const panel = page.getByRole('complementary',{name:'Codex 对话'});
-  const conversations = panel.getByRole('combobox',{name:'对话列表'});
+  const conversations = conversationSwitcher(panel);
   const pins = panel.getByRole('region',{name:'本对话固定'});
   const pending = panel.getByRole('region',{name:'本次提问'});
   const draft = panel.getByRole('textbox',{name:'消息'});
   await panel.getByRole('button',{name:'新建对话'}).click();
   await expect(draft).toBeVisible();
-  const first = await conversations.inputValue();
+  const first = await conversations.getAttribute('data-conversation-id') ?? '';
   await page.getByRole('button',{name:'固定财报',exact:true}).click();
   await page.getByRole('button',{name:'固定到本对话'}).click();
   await expect(pins.getByText('固定财报',{exact:true})).toBeHidden();
@@ -118,11 +119,11 @@ test('固定与本次提问按对话独立，退出工作台清空草稿与临�
   await expect(draft).toHaveText('AB固定财报CDEF');
   await expect(pending).toHaveCount(0);
   await panel.getByRole('button',{name:'新建对话'}).click();
-  await expect(conversations).not.toHaveValue(first);
+  await expect(conversations).not.toHaveAttribute('data-conversation-id', first);
   await expect(draft).toHaveText('');
   await expect(pins).toHaveCount(0);
   await expect(pending).toHaveCount(0);
-  await conversations.selectOption(first);
+  await chooseConversation(panel, first);
   await expect(draft).toHaveText('AB固定财报CDEF');
   await draft.press('x');
   await expect(draft).toHaveText('AB固定财报xCDEF');
@@ -133,7 +134,7 @@ test('固定与本次提问按对话独立，退出工作台清空草稿与临�
   await workspace.restart();
   await workspace.open(page);
   if (!await panel.isVisible()) await page.getByRole('button',{name:'Codex 对话',exact:true}).click();
-  await conversations.selectOption(first);
+  await chooseConversation(panel, first);
   await expect(draft).toHaveText('');
   await expect(pending).toHaveCount(0);
   await pins.getByText('已固定 1 项',{exact:true}).click();
@@ -174,7 +175,8 @@ test('重新打开时原生详情返回 503，仍能从本地查看固定项，�
   await page.getByRole('button',{name:'Codex 对话',exact:true}).click();
   const panel = page.getByRole('complementary',{name:'Codex 对话'});
   await panel.getByRole('button',{name:'新建对话'}).click();
-  const id = await panel.getByRole('combobox',{name:'对话列表'}).inputValue();
+  await expect(panel.getByRole('textbox', { name: '消息' })).toBeVisible();
+  const id = await conversationSwitcher(panel).getAttribute('data-conversation-id') ?? '';
   await page.getByRole('button',{name:'本地固定的卡',exact:true}).click();
   await page.getByRole('button',{name:'固定到本对话'}).click();
   const pins = panel.getByRole('region',{name:'本对话固定'});

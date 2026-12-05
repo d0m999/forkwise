@@ -1,3 +1,4 @@
+import { chooseConversation, chooseConversationScope, conversationSwitcher } from './agent-chat-header-fixture';
 import { createTestProject } from './project-fixture';
 import { expect, place, test } from './writing-board-fixture';
 
@@ -247,25 +248,25 @@ test('收起时从实体卡片右键加卡，旧菜单换项目时不能把同�
   await toggle.click();
   await panel.getByRole('button', { name: '新建对话' }).click();
   await expect(draft).toHaveText('');
-  await panel.getByRole('combobox', { name: '对话范围' }).selectOption({ label: '无项目' });
+  await chooseConversationScope(panel, { label: '无项目' });
   await canvasB.getByRole('button', { name: '同名合成卡', exact: true }).click({ button: 'right' });
   await expect(add).toBeDisabled();
   await expect(page.getByRole('menu', { name: '卡片对话操作' })).toContainText('卡片属于「另一研究」，请选择该项目的对话。');
-  await panel.getByRole('combobox', { name: '对话范围' }).selectOption({ label: '另一研究' });
+  await chooseConversationScope(panel, { label: '另一研究' });
   await expect(draft).toHaveText('');
   await firstProject.click();
   await expect(canvasA).toBeVisible();
   await expect(draft).toHaveText('同名合成卡');
-  const list = panel.getByRole('combobox', { name: '对话列表' });
-  const firstConversation = await list.inputValue();
+  const list = conversationSwitcher(panel);
+  const firstConversation = await list.getAttribute('data-conversation-id') ?? '';
   await panel.getByRole('button', { name: '新建对话' }).click();
-  await expect(list).not.toHaveValue(firstConversation);
-  const secondConversation = await list.inputValue();
-  await list.selectOption(firstConversation);
+  await expect(list).not.toHaveAttribute('data-conversation-id', firstConversation);
+  const secondConversation = await list.getAttribute('data-conversation-id') ?? '';
+  await chooseConversation(panel, firstConversation);
   await expect(draft).toHaveText('同名合成卡');
   await card.click({ button: 'right' });
   await expect(add).toBeVisible();
-  await list.selectOption(secondConversation);
+  await chooseConversation(panel, secondConversation);
   await expect(add).toBeHidden();
   await expect(draft).toHaveText('');
 });
@@ -326,7 +327,7 @@ test('删除确切的同名指引后保留原句，点击才提示，撤销后�
   const created = await page.request.post(workspace.origin+'/api/agent-chat/conversations',{params:{projectId},headers:{Origin:workspace.origin},data:{}});
   expect(created.status()).toBe(201);
   const chat = await created.json();
-  await panel.getByRole('combobox',{name:'对话列表'}).selectOption(chat.id);
+  await chooseConversation(panel, chat.id);
   const draft = panel.getByRole('textbox',{name:'消息'});
   async function mention(name: RegExp) {
     await panel.getByRole('button',{name:'在提问中引用卡片'}).click();

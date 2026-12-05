@@ -1,3 +1,4 @@
+import { chooseConversation, conversationSwitcher, openConversationList } from './agent-chat-header-fixture';
 import { test, expect } from './writing-board-fixture';
 
 for (const backward of [false, true]) {
@@ -14,11 +15,13 @@ for (const backward of [false, true]) {
     await toggle.click();
     const panel = page.getByRole('complementary', { name: 'Codex 对话' });
     const create = panel.getByRole('button', { name: '新建对话' });
-    const list = panel.getByRole('combobox', { name: '对话列表' });
+    const list = conversationSwitcher(panel);
     const draft = panel.getByRole('textbox', { name: '消息' });
+    await openConversationList(panel);
     const scope = panel.getByRole('combobox', { name: '对话范围' });
     await expect(scope).toHaveValue('current');
     await expect(scope.locator('option:checked')).toHaveText(project.name);
+    await list.press('Escape');
     async function createInProject() {
       await expect(create).toBeEnabled();
       const posted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/agent-chat/conversations' &&
@@ -29,7 +32,7 @@ for (const backward of [false, true]) {
       expect(response.status()).toBe(201);
       const conversation = await response.json();
       expect(conversation).toMatchObject({ id: expect.any(String), projectId: project.id });
-      await expect(list).toHaveValue(conversation.id);
+      await expect(list).toHaveAttribute('data-conversation-id', conversation.id);
       await expect(draft).toBeVisible();
       return conversation.id as string;
     }
@@ -37,7 +40,7 @@ for (const backward of [false, true]) {
     const second = await createInProject();
     expect(second).not.toBe(first);
     await draft.fill('另一段草稿');
-    await list.selectOption(first);
+    await chooseConversation(panel, first);
     await expect(draft).toHaveText('');
     await draft.fill('ABCDEF');
     await draft.press('End');
@@ -70,9 +73,9 @@ for (const backward of [false, true]) {
     await expect(draft).toHaveText(inserted);
     await expect(panel.getByRole('region', { name: '本次提问' })).toHaveCount(0);
 
-    await list.selectOption(second);
+    await chooseConversation(panel, second);
     await expect(draft).toHaveText('另一段草稿');
-    await list.selectOption(first);
+    await chooseConversation(panel, first);
     await expect(draft).toHaveText(inserted);
     await draft.press('ControlOrMeta+z');
     await expect(draft).toHaveText('ABCDEF');

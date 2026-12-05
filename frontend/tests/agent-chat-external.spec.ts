@@ -1,3 +1,4 @@
+import { chatMenuAction, conversationSwitcher, openConversationList } from './agent-chat-header-fixture';
 import { expect, test } from './writing-board-fixture';
 
 test('浏览外部终端候选、翻页和取消均不接入会话，明确选择后打开在无项目范围', async ({ page, workspace }) => {
@@ -29,14 +30,14 @@ test('浏览外部终端候选、翻页和取消均不接入会话，明确选�
   });
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
   const chat = page.getByRole('complementary', { name: 'Codex 对话' });
-  const discover = chat.getByRole('button', { name: '打开外部会话' });
-  await discover.click();
+  const discover = () => chatMenuAction(chat, '打开外部会话');
+  await (await discover()).click();
   const picker = chat.getByRole('region', { name: '外部 Codex 会话' });
   const select = picker.getByRole('combobox');
   await select.selectOption(ids[0]!);
   await picker.getByRole('button', { name: '取消' }).click();
   await expect(picker).toBeHidden();
-  await discover.click();
+  await (await discover()).click();
   await picker.getByRole('button', { name: '下一页' }).click();
   await expect(select).toHaveValue('');
   await expect(picker.getByRole('button', { name: '接入所选会话' })).toBeDisabled();
@@ -44,7 +45,10 @@ test('浏览外部终端候选、翻页和取消均不接入会话，明确选�
   expect(opened).toEqual([]);
   await select.selectOption(ids[1]!);
   await picker.getByRole('button', { name: '接入所选会话' }).click();
+  await expect(conversationSwitcher(chat)).toHaveAccessibleDescription(/无项目/);
+  await openConversationList(chat);
   await expect(chat.getByLabel('对话范围')).toHaveValue('none');
+  await conversationSwitcher(chat).press('Escape');
   await expect(chat.getByRole('log')).toContainText('第二个目录的合成回答');
   expect(opened).toEqual([ids[1]]);
 });
