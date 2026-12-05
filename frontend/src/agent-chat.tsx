@@ -34,6 +34,28 @@ const decisionLabels = { accept: '已批准', decline: '已拒绝', cancel: '已
 const turnStatusLabels = { completed: '本轮已完成', interrupted: '本轮已中断', failed: '本轮失败' };
 type PinnedCard = CardChip & { deleted?: boolean };
 type ObjectChip = CanvasChip & {deleted?:boolean};
+type ChatContext = {
+  pendingCards: CardChip[];
+  pinnedCards: PinnedCard[];
+  pinnedPdfs: PinnedPdf[];
+  pinnedObjects: ObjectChip[];
+  pendingObjects: ObjectChip[];
+};
+type ContextChange =
+  | { add: string[] } | { remove: string } | { pin: string[] } | { unpin: string }
+  | { pinPdf: string } | { unpinPdf: string }
+  | { addObject: CanvasTarget } | { pinObject: CanvasTarget } | { unpinObject: ContextTarget } | { removeObject: ContextTarget }
+  | { addImages: string[]; cards?: string[] } | { pinImages: string[]; cards?: string[] };
+type PinScope = { projectId: string; conversationId: string };
+type PinTarget = { kind: 'card' | 'pdf' | ContextTarget['kind']; id: string; title: string; deleted?: boolean | undefined };
+type PinRemoval = { key: string; scope: PinScope; target: PinTarget };
+type PinWrite = 'removing' | 'restoring' | 'committing';
+type PinReadback = PinRemoval & { phase: 'checking' | 'unconfirmed'; action: PinWrite; writeOrder: number; retrying?: true };
+type PinOperation = PinRemoval & (
+  | { phase: PinWrite }
+  | { phase: 'undoable'; deadline: number; timer: number }
+) | PinReadback;
+type PinFocus = { conversationId: string; targetKey: string; node: HTMLElement; stage: 'awaiting-undo' | 'action' };
 type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PinnedPdf[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
   approvalWarning?: string; errorPresentation?: ChatErrorPresentation; nativeTurn?: NativeTurnReceipt; draftFailureTurnId?: string; rejectedTurnId?: string;
   qualifiedReceipt?: { projectId: string; model: string; requestId: string; turnId: string; cited: boolean;
@@ -96,6 +118,174 @@ async function chatRequest<T>(path: string, fallback: string, options: { body?: 
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) throw new ChatRequestError(result?.message ?? fallback, response.status, result?.code);
   return result as T;
+}
+
+const pinScopeKey = ({ projectId, conversationId }: PinScope) => JSON.stringify([projectId, conversationId]);
+const pinTargetKey = ({ kind, id }: PinTarget) => kind + ':' + id;
+const pinUndoMs = 5000;
+
+// Keep the deadline and write target alive when the keyed conversation panel changes projects.
+function usePinRemovals() {
+  const operations = useRef(new Map<string, PinOperation>()).current;
+  const results = useRef(new Map<string, ChatContext>()).current;
+  const errors = useRef(new Map<string, { scope: PinScope; text: string }>()).current;
+  const requests = useRef(new Map<string, Promise<ChatContext>>()).current;
+  const requestOrder = useRef(0);
+  const [, refresh] = useState(0);
+  const changed = () => refresh(value => value + 1);
+
+  useEffect(() => () => {
+    for (const operation of operations.values()) {
+      if (operation.phase === 'undoable') window.clearTimeout(operation.timer);
+    }
+    operations.clear();
+  }, [operations]);
+
+  // Order context writes and their confirmation reads for each original conversation.
+  function requestContext(scope: PinScope, body: ContextChange | undefined, fallback = '无法调整对话上下文。') {
+    const scopeKey = pinScopeKey(scope);
+    const order = ++requestOrder.current;
+    const request = async () => {
+      const context = await chatRequest<ChatContext>(`/conversations/${encodeURIComponent(scope.conversationId)}/context`,
+        fallback, { projectId: scope.projectId, body });
+      resolveReadbacks(scope, order, context);
+      return context;
+    };
+    const previous = requests.get(scopeKey);
+    const next = previous ? previous.then(request, request) : request();
+    requests.set(scopeKey, next);
+    const release = () => {
+      if (requests.get(scopeKey) === next) requests.delete(scopeKey);
+    };
+    void next.then(release, release);
+    return { order, response: next };
+  }
+
+  function offerUndo(removal: PinRemoval) {
+    const { key } = removal;
+    const timer = window.setTimeout(() => expire(key), pinUndoMs);
+    operations.set(key, { ...removal, phase: 'undoable', deadline: Date.now() + pinUndoMs, timer });
+    changed();
+  }
+
+  function acceptContext(removal: PinRemoval, context: ChatContext, offer: boolean) {
+    results.set(pinScopeKey(removal.scope), context);
+    if (offer) {
+      offerUndo(removal);
+      return;
+    }
+    operations.delete(removal.key);
+    changed();
+  }
+
+  function resolveReadbacks(scope: PinScope, order: number, context: ChatContext) {
+    if (!Array.isArray(context.pinnedCards) || !Array.isArray(context.pinnedObjects) || !Array.isArray(context.pinnedPdfs)) return;
+    for (const operation of operations.values()) {
+      if ((operation.phase !== 'checking' && operation.phase !== 'unconfirmed') || operation.writeOrder >= order ||
+          operation.scope.projectId !== scope.projectId || operation.scope.conversationId !== scope.conversationId) continue;
+      const { key, target: { kind, id, title }, action } = operation;
+      const pinned = kind === 'card' ? context.pinnedCards.some(card => card.cardId === id)
+        : kind === 'pdf' ? context.pinnedPdfs.some(pdf => pdf.assetId === id)
+          : context.pinnedObjects.some(object => object.kind === kind && object.id === id);
+      const saved = pinned === (action === 'restoring');
+      if (saved) errors.delete(key);
+      else errors.set(key, { scope, text: action === 'restoring' ? `「${title}」未恢复固定。` : `「${title}」仍在固定材料中。` });
+      acceptContext(operation, context, saved && action === 'removing');
+    }
+  }
+
+  async function confirmContext(operation: PinReadback, retrying = false) {
+    const { key, scope } = operation;
+    if (operations.get(key) !== operation) return;
+    const checking: PinReadback = { ...operation, phase: 'checking', ...(retrying && { retrying: true }) };
+    operations.set(key, checking);
+    changed();
+    await requestContext(scope, undefined, '暂时无法读取本对话固定项。').response.catch(() => undefined);
+    if (operations.get(key) !== checking) return;
+    operations.set(key, { ...checking, phase: 'unconfirmed' });
+    changed();
+  }
+
+  async function save(removal: PinRemoval, phase: PinWrite) {
+    const { scope, target: { kind, id, title }, key } = removal;
+    const operation: PinOperation = { ...removal, phase };
+    operations.set(key, operation);
+    errors.delete(key);
+    changed();
+    const restoring = phase === 'restoring';
+    let body: ContextChange;
+    switch (kind) {
+      case 'card': body = restoring ? { pin: [id] } : { unpin: id }; break;
+      case 'pdf': body = restoring ? { pinPdf: id } : { unpinPdf: id }; break;
+      case 'image': body = restoring ? { pinImages: [id] } : { unpinObject: { kind, id } }; break;
+      default: body = restoring ? { pinObject: { kind, id } } : { unpinObject: { kind, id } };
+    }
+    const fallback = restoring ? '无法确认已恢复固定。' : '无法确认已取消固定。';
+    const { order, response } = requestContext(scope, body, fallback);
+    try {
+      const context = await response;
+      if (operations.get(key) !== operation) return;
+      acceptContext(removal, context, phase === 'removing');
+    } catch (failure) {
+      if (operations.get(key) !== operation) return;
+      errors.set(key, { scope, text: `未能确认${restoring ? '恢复' : '取消'}固定「${title}」。${(failure as Error).message}` });
+      const rejected = failure instanceof ChatRequestError && failure.status >= 400 && failure.status < 500 && failure.status !== 408;
+      if (rejected) {
+        operations.delete(key);
+        changed();
+      } else {
+        const unread: PinReadback = { ...removal, phase: 'unconfirmed', action: phase, writeOrder: order };
+        operations.set(key, unread);
+        void confirmContext(unread);
+      }
+    }
+  }
+
+  function expire(key: string) {
+    const operation = operations.get(key);
+    if (operation?.phase !== 'undoable') return;
+    const remaining = operation.deadline - Date.now();
+    if (remaining > 0) {
+      operation.timer = window.setTimeout(() => expire(key), remaining);
+      return;
+    }
+    window.clearTimeout(operation.timer);
+    if (operation.target.deleted) {
+      void save(operation, 'committing');
+    } else {
+      operations.delete(key);
+      changed();
+    }
+  }
+
+  function remove(scope: PinScope, target: PinTarget) {
+    const key = JSON.stringify([pinScopeKey(scope), pinTargetKey(target)]);
+    const previous = operations.get(key);
+    if (previous) {
+      if (previous.phase !== 'undoable' || previous.target.deleted) return;
+      window.clearTimeout(previous.timer);
+    }
+    errors.delete(key);
+    const removal = { key, scope, target };
+    if (target.deleted) offerUndo(removal);
+    else void save(removal, 'removing');
+  }
+
+  function undo({ key }: PinRemoval) {
+    const operation = operations.get(key);
+    if (operation?.phase !== 'undoable') return;
+    if (Date.now() >= operation.deadline) {
+      expire(key);
+      return;
+    }
+    window.clearTimeout(operation.timer);
+    if (operation.target.deleted) {
+      operations.delete(key);
+      changed();
+    } else void save(operation, 'restoring');
+  }
+
+  return { operations, results, errors, requests, requestContext, confirmContext, remove, undo };
 }
 
 function TerminalResume({ conversationId, resumeCommand, disabled, projectId }: { projectId: string | undefined; conversationId: string; resumeCommand: string | undefined; disabled: boolean }) {
@@ -296,6 +486,7 @@ type CanvasContext = { cardMenu: ChatCardMenu | undefined; closeCardMenu(): void
 export function AgentChat({ open, enabled, project, layoutControl, canvasContext }: { canvasContext: CanvasContext; open: boolean; enabled: boolean; project: ChatProject | undefined; layoutControl: ChatLayoutControl }) {
   const [noProjectFor, setNoProjectFor] = useState<string>();
   const [openedEntry, setOpenedEntry] = useState<Conversation>();
+  const pinRemovals = usePinRemovals();
   const lastSelection = useRef(new Map<string|undefined,string>());
   const focusAfterScopeChange = useRef(false);
   const noProject = !!project && noProjectFor === project.id;
@@ -335,6 +526,7 @@ export function AgentChat({ open, enabled, project, layoutControl, canvasContext
     }}
     modelChoices={modelChoices} setModelChoices={setModelChoices} planChoices={planChoices} setPlanChoices={setPlanChoices}
     layoutControl={layoutControl} drafts={drafts} writeDraft={writeDraft} acceptedDrafts={acceptedDrafts.current} candidateAttempts={candidateAttempts.current}
+    pinRemovals={pinRemovals}
     announcedStatus={announcedStatus} answerApprovalReturn={answerApprovalReturn} focusAfterScopeChange={focusAfterScopeChange}
     scopeControl={project ? <select aria-label="对话范围" value={noProject ? "none" : "current"}
       onChange={event => {
@@ -347,11 +539,12 @@ export function AgentChat({ open, enabled, project, layoutControl, canvasContext
     </select> : null} />;
 }
 
-function ConversationPanel({ canvasContext, open, enabled, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, candidateAttempts, announcedStatus, answerApprovalReturn, focusAfterScopeChange, modelChoices, setModelChoices, planChoices, setPlanChoices }: {
+function ConversationPanel({ canvasContext, open, enabled, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, candidateAttempts, announcedStatus, answerApprovalReturn, focusAfterScopeChange, modelChoices, setModelChoices, planChoices, setPlanChoices, pinRemovals }: {
   canvasContext: CanvasContext; targetProject: ChatProject | undefined; initialSelection: string | undefined; rememberSelection:(id:string)=>void; showEntry: (entry: Conversation) => void;
   open: boolean; enabled: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: ChatLayoutControl;
   drafts: Map<string, ChatDraft>; writeDraft(id: string, draft: ChatDraft): void;
   acceptedDrafts: Map<string, AcceptedDraft>; candidateAttempts:Map<string,CandidateAttempt>;
+  pinRemovals: ReturnType<typeof usePinRemovals>;
   announcedStatus: AnnouncedChatStatus;
   answerApprovalReturn: React.RefObject<AnswerApprovalReturn | undefined>;
   focusAfterScopeChange: React.RefObject<boolean>;
@@ -367,7 +560,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const [qualifiedOpenAIAvailable, setQualifiedOpenAIAvailable] = useState(false);
   const scopeReady = layoutControl.scope === 'ready';
   const loggedIn = scopeReady && chatStatus?.loggedIn === true;
-  const conversationVisible = scopeReady && (loggedIn || !!projectId && (qualifiedOpenAIAvailable || !!conversations?.some(row => row.qualifiedOpenAI)));
+  const qualifiedConversationVisible = !!projectId && (qualifiedOpenAIAvailable || !!conversations?.some(row => row.qualifiedOpenAI));
+  const conversationVisible = scopeReady && (loggedIn || qualifiedConversationVisible);
   const [openAIOffer, setOpenAIOffer] = useState<{ id: string; draft: string; preview: OpenAIPreview; grant?: string }>();
   const [selectedId, setSelectedId] = useState<string | undefined>(initialSelection);
   useEffect(()=>{ if (selectedId) rememberSelection(selectedId); },[selectedId]);
@@ -385,6 +579,10 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const [actionError, setActionError] = useState("");
   const [openPins,setOpenPins] = useState(false);
   useEffect(() => setOpenPins(false), [selectedId]);
+  const pinSummary = useRef<HTMLElement>(null);
+  const pinUndoButtons = useRef(new Map<string, HTMLButtonElement>()).current;
+  const pinFocus = useRef<PinFocus | undefined>(undefined);
+  const pinToRefresh = useRef<{ operation: PinReadback } | undefined>(undefined);
   const [added,setAdded] = useState<{conversationId:string;paragraph:number}>();
   const chatPanel = useRef<HTMLElement>(null);
   const conversationTrigger = useRef<HTMLButtonElement>(null);
@@ -396,6 +594,76 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const transcript = useRef<HTMLDivElement>(null);
   const transcriptScroll = useRef({ id: selectedId, following: true });
   const current = detail?.id === selectedId ? detail : undefined;
+  const pinScope = projectId && selectedId ? { projectId, conversationId: selectedId } : undefined;
+  const activePinScope = pinScope && pinScopeKey(pinScope);
+  const pinOperations = [...pinRemovals.operations.values()].filter(({ scope }) =>
+    scope.projectId === projectId && scope.conversationId === selectedId);
+  const writingPins = pinOperations.some(operation => operation.phase !== 'undoable');
+  const checkingPins = pinOperations.some(operation => operation.phase === 'checking' || operation.phase === 'unconfirmed');
+  const waitingOnRemovedPin = pinOperations.some(operation => operation.target.deleted);
+  const hiddenPins = new Set(pinOperations.filter(operation => operation.target.deleted || operation.phase !== 'undoable')
+    .map(operation => pinTargetKey(operation.target)));
+  const pinResult = activePinScope ? pinRemovals.results.get(activePinScope) : undefined;
+  const pinErrors = [...pinRemovals.errors].filter(([, { scope }]) =>
+    scope.projectId === projectId && scope.conversationId === selectedId);
+  const lastPinResult = useRef({ scope: activePinScope, result: pinResult });
+  useLayoutEffect(() => {
+    // A previous selection can still have cached details while this selection is loading.
+    setDetail(previous => previous?.id === selectedId ? previous : undefined);
+    setLocalPins(previous => previous?.id === selectedId ? previous : undefined);
+    setDetailError('');
+  }, [selectedId]);
+  useLayoutEffect(() => {
+    const previous = lastPinResult.current;
+    lastPinResult.current = { scope: activePinScope, result: pinResult };
+    if (!selectedId || !pinResult || previous.scope !== activePinScope || previous.result === pinResult) return;
+    setDetail(detail => detail?.id === selectedId ? { ...detail, ...pinResult } : detail);
+    setLocalPins(previous => previous?.id === selectedId
+      ? { ...previous, cards: pinResult.pinnedCards, pdfs: pinResult.pinnedPdfs, objects: pinResult.pinnedObjects } : previous);
+  }, [activePinScope, pinResult, selectedId]);
+  useEffect(() => {
+    function releaseFocus(event: Event) {
+      const focused = pinFocus.current;
+      if (!focused || !(event.target instanceof Node) || focused.node.contains(event.target)) return;
+      if (event.type === 'focusin' && event.target === document.body && !focused.node.isConnected) return;
+      pinFocus.current = undefined;
+    }
+    document.addEventListener('focusin', releaseFocus);
+    document.addEventListener('pointerdown', releaseFocus);
+    return () => {
+      document.removeEventListener('focusin', releaseFocus);
+      document.removeEventListener('pointerdown', releaseFocus);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const focused = pinFocus.current;
+    if (!focused) return;
+    if (!open || !conversationVisible || focused.conversationId !== selectedId ||
+        (document.activeElement !== focused.node && (focused.node.isConnected || document.activeElement !== document.body))) {
+      pinFocus.current = undefined;
+      return;
+    }
+    const fallback = pinSummary.current ?? conversationTrigger.current;
+    if (focused.stage === 'awaiting-undo') {
+      const undo = pinUndoButtons.get(focused.targetKey);
+      if (undo && !undo.disabled) {
+        pinFocus.current = { ...focused, node: undo, stage: 'action' };
+        undo.focus({ preventScroll: true });
+        return;
+      }
+      const waiting = pinOperations.some(operation => pinTargetKey(operation.target) === focused.targetKey);
+      if (waiting && fallback) {
+        if (!focused.node.isConnected) {
+          pinFocus.current = { ...focused, node: fallback };
+          fallback.focus({ preventScroll: true });
+        }
+        return;
+      }
+    }
+    if (focused.stage === 'action' && focused.node.isConnected) return;
+    pinFocus.current = undefined;
+    if (!focused.node.isConnected) fallback?.focus({ preventScroll: true });
+  });
   const reads = useRef(new Map<string, ConversationRead>()).current;
   const [, showConversationReads] = useState(0);
   function rememberConversationRead(id: string, threadId: string | null, state?: ConversationRead['state']) {
@@ -433,7 +701,6 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const hasInlineCards = draft.parts.some(part => typeof part !== "string");
   const paragraph = projectId && !hasInlineCards ? candidateParagraph(question) : undefined;
   const fixedCount = (pinnedCards?.length ?? 0) + (pinnedPdfs?.length ?? 0) + (pinnedObjects?.length ?? 0);
-  const deletedFixedCount = [pinnedCards,pinnedObjects,pinnedPdfs].reduce((count,rows)=>count+(rows?.filter(row=>row.deleted).length ?? 0),0);
   const materials = new Set<string>();
   const inlineIds = new Set<string>();
   if (projectId && current?.projectId === projectId && targetProject?.id === projectId) {
@@ -637,13 +904,17 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const canChooseParagraph = qualifiedOpenAIAvailable && selectedCard && current && !current.threadId && !current.qualifiedOpenAI &&
     !current.handoff && !current.busy && !current.messages.length && !current.pendingCards?.length &&
     !current.pendingObjects?.length && !pinnedCards?.length && !pinnedObjects?.length && !pinnedPdfs?.length &&
-    selectedModel === luna && !plan && !hasInlineCards;
+    selectedModel === luna && !plan && !hasInlineCards && !writingPins && !waitingOnRemovedPin;
   const offer = canChooseParagraph && openAIOffer?.id === current?.id && openAIOffer?.preview.card.cardId === selectedCard && openAIOffer?.draft === question
     ? openAIOffer : undefined;
   const canSend = !!current && (modelAvailable || !!paragraph) && (hasInlineCards || !!question.trim()) &&
-    !pending && !current.busy && !current.request && !approvalWaiting && !current.qualifiedOpenAI && !offer;
-  const showMaterialPreview = Boolean(!offer && !paragraph && (question.trim() || hasInlineCards || fixedCount || materials.size));
-  const materialPath = open && projectId && current?.projectId === projectId && !current.busy && !current.qualifiedOpenAI && showMaterialPreview &&
+    !pending && !current.busy && !current.request && !approvalWaiting && !current.qualifiedOpenAI && !offer &&
+    !writingPins && !waitingOnRemovedPin;
+  const sendConstraint = approvalWaiting ? '先处理待批准请求' : checkingPins ? '确认固定材料的保存状态后可发送。'
+    : waitingOnRemovedPin ? '取消固定保存前暂缓发送。可撤销取消固定，或等待保存。' : writingPins ? '正在保存固定材料…' : undefined;
+  const showMaterialPreview = Boolean(!offer && !paragraph && !writingPins && !waitingOnRemovedPin &&
+    (question.trim() || hasInlineCards || fixedCount || materials.size));
+  const materialPath = open && conversationVisible && projectId && current?.projectId === projectId && !current.busy && !current.qualifiedOpenAI && showMaterialPreview &&
     (hasInlineCards || fixedCount > 0 || materials.size > 0 || current.threadId || current.handoff) ? `/conversations/${encodeURIComponent(current.id)}/material-status` : undefined;
   const materialBody = JSON.stringify({model:selectedModel,cardIds:[...inlineIds].sort()});
   const materialKey = materialPath && JSON.stringify([materialPath,projectId,materialBody,canvasContext.revision,[...materials].sort(),
@@ -682,13 +953,22 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   useEffect(() => {
     if (!open || !scopeReady) return;
     const controller = new AbortController();
+    const pinRefresh = pinToRefresh.current;
     void chatRequest<ChatStatus>("/status", "暂时无法检查 Codex 登录状态。", { signal: controller.signal, projectId })
       .then(status => {
         if (controller.signal.aborted) return;
         setChatStatus(status);
         setStatusError("");
+        if (pinRefresh && pinToRefresh.current === pinRefresh) {
+          pinToRefresh.current = undefined;
+          if (status.loggedIn || qualifiedConversationVisible) void pinRemovals.confirmContext(pinRefresh.operation);
+        }
       })
-      .catch(error => { if (!controller.signal.aborted) setStatusError((error as Error).message); });
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        if (pinToRefresh.current === pinRefresh) pinToRefresh.current = undefined;
+        setStatusError((error as Error).message);
+      });
     return () => controller.abort();
   }, [open, refresh, projectId, scopeReady]);
 
@@ -748,11 +1028,13 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     const path = `/conversations/${encodeURIComponent(selectedId)}`;
     let timeout: number | undefined;
     let retryDelay = 1000;
+    const canApply = () => !controller.signal.aborted && selection.current === selectedId &&
+      (!activePinScope || pinRemovals.results.get(activePinScope) === pinResult);
     async function readDetail() {
       const order = ++approvalReadOrder.current;
       try {
         const result = await chatRequest<ConversationDetail>(path, "暂时无法读取对话。", { signal: controller.signal, projectId });
-        if (controller.signal.aborted) return;
+        if (!canApply()) return;
         retryDelay = 1000;
         if (result.id === selectedId && result.projectId === projectId)
           rememberApprovalTargets(result.id, order, pendingApprovalTargets(result, result));
@@ -771,7 +1053,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
           }
         }
       } catch (error) {
-        if (controller.signal.aborted) return;
+        if (!canApply()) return;
         if (selectedId) {
           rememberApprovalTargets(selectedId, order, []);
           const listed = latestConversations.current?.find(row => row.id === selectedId && row.projectId === projectId);
@@ -788,7 +1070,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
           try {
             const local = await chatRequest<{pinnedCards: PinnedCard[]; pinnedPdfs:PinnedPdf[];pinnedObjects:ObjectChip[]}>(path + "/context", "无法读取本对话固定项。",
               { signal: controller.signal, projectId });
-            if (!controller.signal.aborted) setLocalPins({id:selectedId,cards:local.pinnedCards,pdfs:local.pinnedPdfs,objects:local.pinnedObjects});
+            if (canApply())
+              setLocalPins({id:selectedId,cards:local.pinnedCards,pdfs:local.pinnedPdfs,objects:local.pinnedObjects});
           } catch { /* Keep the original history error visible. */ }
           if (controller.signal.aborted) return;
         }
@@ -803,7 +1086,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
       controller.abort();
       window.clearTimeout(timeout);
     };
-  }, [open, conversationVisible, selectedId, pending, refresh, projectId, pinRevision]);
+  }, [open, conversationVisible, selectedId, pending, activePinScope, pinResult, refresh, projectId, pinRevision]);
 
   useEffect(() => {
     if (!open || !transcript.current) return;
@@ -1022,8 +1305,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     }
   }
 
-  async function updateContext(change: { add: string[] } | { remove: string } | { pin: string[] } | { unpin: string } | {pinPdf:string} | {unpinPdf:string} | {addObject:CanvasTarget} | {pinObject:CanvasTarget} | {unpinObject:ContextTarget} | {removeObject:ContextTarget} | {addImages:string[];cards?:string[]} | {pinImages:string[];cards?:string[]}) {
-    if (!projectId || pending) return;
+  async function updateContext(change: ContextChange) {
+    if (!projectId || pending || writingPins) return;
     canvasContext.reveal();
     setPending(true); setActionError("");
     try {
@@ -1036,8 +1319,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
         if (!mounted.current) return;
         selectConversation(id);
       }
-      const context = await chatRequest<{ pendingCards: CardChip[]; pinnedCards: PinnedCard[]; pinnedPdfs:PinnedPdf[];pinnedObjects:ObjectChip[];pendingObjects:ObjectChip[] }>(`/conversations/${encodeURIComponent(id)}/context`,
-        "无法调整对话上下文。", { projectId, body: change });
+      const context = await pinRemovals.requestContext({ projectId, conversationId: id }, change).response;
       if (mounted.current) {
         setDetail(detail => detail?.id === id ? { ...detail, ...context } : detail);
         setLocalPins(previous => previous?.id === id ? {id,cards:context.pinnedCards,pdfs:context.pinnedPdfs,objects:context.pinnedObjects} : previous);
@@ -1175,49 +1457,86 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     setActionError('');
     void visit().catch(error=>setActionError((error as Error).message));
   };
-  const pinRow = fixedCount ? <section aria-label="本对话固定">
+  const canAdjustPins = !!pinScope && conversationVisible && !current?.busy &&
+    !current?.qualifiedOpenAI && !offer;
+  const pinsWritable = canAdjustPins && !pending && !writingPins;
+  const canUndoPins = canAdjustPins && (!pending || (!!activePinScope && pinRemovals.requests.has(activePinScope)));
+  const fixedMaterials: (PinTarget & { open: () => void })[] = [
+    ...(pinnedCards ?? []).map(card => ({
+      kind: 'card' as const, id: card.cardId, title: card.title || '未命名卡片', deleted: card.deleted,
+      open: () => openPin(() => canvasContext.openCard(card.reference, 'body')),
+    })),
+    ...(pinnedObjects ?? []).map(object => ({
+      ...object,
+      open: () => openPin(() => canvasContext.openObject(object)),
+    })),
+    ...(pinnedPdfs ?? []).map(pdf => ({
+      kind: 'pdf' as const, id: pdf.assetId, title: pdf.name, deleted: pdf.deleted,
+      open: () => {
+        if (!projectId) return;
+        const opened = window.open('', '_blank');
+        openPin(async () => {
+          const result = await openCardAttachment({ origin: location.origin, projectId, assetId: pdf.assetId, version: pdf.version, opened });
+          if (!result.ok) throw new Error(result.message);
+        });
+      },
+    })),
+  ].filter(material => !hiddenPins.has(pinTargetKey(material)));
+  const deletedFixedCount = fixedMaterials.filter(material => material.deleted).length;
+  const firstFixedMaterial = fixedMaterials[0];
+  const pinRow = firstFixedMaterial && <section className="agent-chat-fixed-region" aria-label="本对话固定">
     <details className="agent-chat-fixed" open={openPins}>
-      <summary onClick={event=>{event.preventDefault();setOpenPins(!openPins);}}>已固定 {fixedCount} 项{deletedFixedCount ? ` · ${deletedFixedCount} 项已删除` : ''}</summary>
-      <div className="chat-card-links">
-        {pinnedCards?.map(card => <div key={card.cardId}>
-          {card.deleted ? <span className="agent-chat-muted">{card.title || "未命名卡片"} · 已删除</span> :
-            <button type="button" title="打开正文" onClick={()=>openPin(()=>canvasContext.openCard(card.reference,'body'))}>{card.title || '未命名卡片'}</button>}
-          <button type="button" disabled={pending || current?.busy} aria-label={`取消固定${card.title || "未命名卡片"}`}
-            onClick={() => void updateContext({ unpin: card.cardId })}>取消固定</button>
-        </div>)}
-        {pinnedObjects?.map(object=><div key={object.kind+':'+object.id}>
-          {object.deleted ? <span className="agent-chat-muted">{object.title} · 已删除</span> :
-            <button type="button" title="定位画布" onClick={()=>openPin(()=>canvasContext.openObject(object))}>{object.title}</button>}
-          <button type="button" disabled={pending || current?.busy} aria-label={`取消固定${object.title}`}
-            onClick={()=>void updateContext({unpinObject:{kind:object.kind,id:object.id}})}>取消固定</button></div>)}
-        {pinnedPdfs?.map(pdf=><div key={pdf.assetId}>
-          {pdf.deleted ? <span className="agent-chat-muted">{pdf.name} · 已删除</span> : <button type="button" title="打开 PDF" onClick={()=>{
-            if (!projectId) return;
-            const opened = window.open('','_blank');
-            openPin(async ()=>{
-              const result = await openCardAttachment({origin:location.origin,projectId,assetId:pdf.assetId,version:pdf.version,opened});
-              if (!result.ok) throw new Error(result.message);
-            });
-          }}>{pdf.name}</button>}
-          <button type="button" disabled={pending || current?.busy} aria-label={`取消固定${pdf.name}`}
-            onClick={()=>void updateContext({unpinPdf:pdf.assetId})}>取消固定</button></div>)}
-      </div>
+      <summary ref={pinSummary} onClick={event => { event.preventDefault(); setOpenPins(value => !value); }}>
+        {/* Lucide outlines. Attribution is in prototype/open-canvas-r2-20261011/vendor/LICENSE-lucide.txt. */}
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M16 9V4l1-1V2H7v1l1 1v5c0 .6-.4 1-1 1-2 1-3 3-3 5v1h16v-1c0-2-1-4-3-5-.6 0-1-.4-1-1ZM12 16v6" />
+        </svg>
+        <span>已固定 {fixedMaterials.length} 项{deletedFixedCount ? ` · ${deletedFixedCount} 项已删除` : ''}</span>
+        {!openPins && <span className="agent-chat-fixed-first" title={firstFixedMaterial.title}>{firstFixedMaterial.title}</span>}
+        <svg className="agent-chat-fixed-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </summary>
+      <ul className="agent-chat-fixed-list">
+        {fixedMaterials.map(({ open, ...target }) => {
+          const { kind, title, deleted } = target;
+          const targetKey = pinTargetKey(target);
+          const openLabel = kind === 'card' ? '打开正文' : kind === 'pdf' ? '打开 PDF' : '定位画布';
+          return <li key={targetKey} data-deleted={deleted || undefined}>
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              {kind === 'card' ? <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M7 9h10m-10 5h7" /></> : kind === 'pdf'
+                ? <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6M8 13h8m-8 4h6" />
+                : <path d="m12 2 10 10-10 10L2 12Z" />}
+            </svg>
+            {deleted ? <span className="agent-chat-fixed-name" title={title}>{title} · 已删除</span> :
+              <button type="button" className="agent-chat-fixed-name" title={`${openLabel} · ${title}`} onClick={open}>{title}</button>}
+            <button type="button" className="agent-chat-fixed-remove" disabled={!pinsWritable} aria-label={`取消固定${title}`}
+              onClick={event => {
+                if (!pinScope || !pinsWritable) return;
+                if (event.detail === 0 && document.activeElement === event.currentTarget) {
+                  pinFocus.current = { conversationId: pinScope.conversationId, targetKey, node: event.currentTarget, stage: 'awaiting-undo' };
+                }
+                pinRemovals.remove(pinScope, target);
+              }}>取消固定</button>
+          </li>;
+        })}
+      </ul>
     </details>
-  </section> : null;
+  </section>;
 
   return (
     <>{canvasContext.toolbar && (canvasContext.selected.length > 0 || canvasContext.images.length > 0 || canvasContext.object) && createPortal(
-      <><button type="button" disabled={(!projectId && !inlineCards.length) || pending || current?.busy || current?.qualifiedOpenAI || !!offer}
+      <><button type="button" disabled={(!projectId && !inlineCards.length) || pending || (writingPins && !inlineCards.length) || current?.busy || current?.qualifiedOpenAI || !!offer}
         aria-disabled={!projectId || undefined} title={!projectId ? `请选择「${targetProject?.name}」的对话` : undefined}
         onPointerDown={event => { if (inlineCards.length && document.activeElement?.closest(".canvas")) event.preventDefault(); }}
         onClick={() => {
           if (inlineCards.length && targetProject) void addCards(targetProject, inlineCards);
           else void updateContext(canvasContext.object ? {addObject:canvasContext.object} : canvasContext.images.length ? {addImages:canvasContext.images,cards:canvasContext.selected} : {add:canvasContext.selected});
         }}>加入本次提问</button>
-      <button type="button" disabled={!projectId || pending || current?.busy || current?.qualifiedOpenAI || !!offer} title={!projectId ? "请选择当前项目对话" : undefined}
+      <button type="button" disabled={!projectId || pending || writingPins || current?.busy || current?.qualifiedOpenAI || !!offer} title={!projectId ? "请选择当前项目对话" : undefined}
         onClick={() => void updateContext(canvasContext.object ? {pinObject:canvasContext.object} : canvasContext.images.length ? {pinImages:canvasContext.images,cards:canvasContext.selected} : {pin:canvasContext.selected})}>固定到本对话</button>
       {projectId && canvasContext.pdfCard && <PdfPinButtons key={canvasContext.pdfCard.version} projectId={projectId}
-        cardId={canvasContext.pdfCard.id} blocked={pending || !!current?.busy || !!current?.qualifiedOpenAI || !!offer} onPin={pinPdf=>void updateContext({pinPdf})} />}</>, canvasContext.toolbar)}
+        cardId={canvasContext.pdfCard.id} blocked={pending || writingPins || !!current?.busy || !!current?.qualifiedOpenAI || !!offer} onPin={pinPdf=>void updateContext({pinPdf})} />}</>, canvasContext.toolbar)}
     {canvasContext.cardMenu && canvasContext.cardMenu.project.id === targetProject?.id &&
       <CardQuestionMenu key={canvasContext.cardMenu.key} menu={canvasContext.cardMenu} conversationId={selectedId} close={canvasContext.closeCardMenu}
         blocked={pending || !!current?.busy || !!current?.qualifiedOpenAI || !!offer}
@@ -1266,7 +1585,11 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
         approvalCount={conversationVisible ? otherApprovals.length : 0} hasUnverifiedApproval={conversationVisible && hasUnverifiedApproval}
         create={() => void createConversation()} createDisabled={!conversationVisible || pending || (!!projectId && !workspaceDirectory)}
         actions={[
-          { label: '刷新', disabled: pending, run: () => setRefresh(value => value + 1) },
+          { label: '刷新', disabled: pending, run: () => {
+            const operation = pinOperations.find(operation => operation.phase === 'unconfirmed');
+            pinToRefresh.current = conversationVisible && operation?.phase === 'unconfirmed' ? { operation } : undefined;
+            setRefresh(value => value + 1);
+          } },
           ...(loggedIn ? [{ label: '打开外部会话', disabled: pending, run: () => void listExternal() }] : []),
           ...(conversationVisible && !projectId && targetProject && current?.threadId ? [{ label: '归入当前项目', disabled: pending || current.busy, run: () => void changeEntry('assign') }] : []),
           ...(conversationVisible && current ? [{ label: '从见岔列表移除', disabled: !canRemoveCurrent, danger: true,
@@ -1274,6 +1597,44 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
             run: () => setRemoval({ id: current.id, projectId, threadId: current.threadId, title: conversationName(current.id), project: projectLabel }),
           }] : []),
         ]} full={layoutControl.full} toggleFull={layoutControl.toggleFull} close={layoutControl.close} />
+      {conversationVisible && <>
+        {pinRow}
+        {pinOperations.map(operation => {
+          if (operation.phase !== 'undoable') return null;
+          const targetKey = pinTargetKey(operation.target);
+          return <div className="agent-chat-pin-undo" key={operation.key}>
+            <span role="status">已取消固定「{operation.target.title}」</span>
+            <button type="button" disabled={!canUndoPins} aria-label={`撤销取消固定${operation.target.title}`}
+              ref={node => { if (node) pinUndoButtons.set(targetKey, node); else pinUndoButtons.delete(targetKey); }}
+              onFocus={event => {
+                if (event.currentTarget.matches(':focus-visible')) {
+                  pinFocus.current = { conversationId: operation.scope.conversationId, targetKey, node: event.currentTarget, stage: 'action' };
+                }
+              }}
+              onClick={event => {
+                if (!canUndoPins) return;
+                pinFocus.current = event.detail === 0 && document.activeElement === event.currentTarget
+                  ? { conversationId: operation.scope.conversationId, targetKey, node: event.currentTarget, stage: 'action' } : undefined;
+                pinRemovals.undo(operation);
+              }}>撤销</button>
+          </div>;
+        })}
+        {pinErrors.map(([key, error]) => <p key={key} className="agent-chat-error" role="alert">{error.text}</p>)}
+        {pinOperations.map(operation => {
+          if (operation.phase !== 'unconfirmed' && !(operation.phase === 'checking' && operation.retrying)) return null;
+          return <div className="agent-chat-pin-undo" key={operation.key}>
+            <button type="button" aria-label={`重新读取「${operation.target.title}」的固定状态`}
+              aria-disabled={operation.phase === 'checking' || undefined}
+              onClick={event => {
+                if (operation.phase !== 'unconfirmed') return;
+                pinFocus.current = event.detail === 0 && document.activeElement === event.currentTarget
+                  ? { conversationId: operation.scope.conversationId, targetKey: pinTargetKey(operation.target), node: event.currentTarget, stage: 'action' }
+                  : undefined;
+                void pinRemovals.confirmContext(operation, true);
+              }}>{operation.phase === 'checking' ? '正在读取固定材料…' : '重新读取固定材料'}</button>
+          </div>;
+        })}
+      </>}
       {open && removal && <RemoveConversationDialog title={removal.title} project={removal.project}
         canRemove={!!removalMatches && canRemoveCurrent} keep={() => setRemoval(undefined)} remove={() => void removeConversation()} />}
       {projectId && workspaceDirectory === null && <p className="agent-chat-muted">此项目尚未绑定工作目录</p>}
@@ -1369,7 +1730,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
                 ? <ChatQuestion parts={message.questionParts} onOpen={canvasContext.openCard} />
                 : <p>{message.text}</p>}
               {!!message.fixedSnapshot?.length && <details className="agent-chat-fixed">
-                <summary>本轮固定 {message.fixedSnapshot.length} 项</summary>
+                <summary className="agent-chat-fixed-snapshot-summary">本轮固定 {message.fixedSnapshot.length} 项</summary>
                 <ul className="agent-chat-fixed-snapshot">{message.fixedSnapshot.map(row => {
                   const versions = row.kind === 'card'
                     ? [row.titleVersion && `标题版本 ${row.titleVersion}`,row.bodyVersion && `正文版本 ${row.bodyVersion}`].filter(Boolean).join(' · ')
@@ -1425,7 +1786,6 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
             submit={body => void act(`requests/${encodeURIComponent(current.request!.token)}`, body)} />}
           {current?.qualifiedOpenAI && current.activeTurnId && <button type="button" disabled={pending || current.interrupting}
             onClick={() => void act("interrupt", { turnId: current.activeTurnId })}>{current.interrupting ? "正在中断…" : "中断本轮"}</button>}
-          {!current && pinRow}
           {current?.qualifiedOpenAI && !current.busy && <p className="agent-chat-muted">这段 OpenAI API 对话仅供回看。请新建对话发起另一次提问。</p>}
           {current && !current.qualifiedOpenAI && <form className="agent-chat-compose" onSubmit={event => void send(event)}>
             <label>本轮模型
@@ -1442,14 +1802,13 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
               <strong>本次提问</strong>
               {current.pendingCards?.map(card => <div key={card.cardId}>
                 <span>{card.title || "未命名卡片"}</span>
-                <button type="button" disabled={pending || current.busy} aria-label={`移除${card.title || "未命名卡片"}`}
+                <button type="button" disabled={pending || writingPins || current.busy} aria-label={`移除${card.title || "未命名卡片"}`}
                   onClick={() => void updateContext({ remove: card.cardId })}>移除</button>
               </div>)}
               {current.pendingObjects?.map(object=><div key={object.kind+':'+object.id}><span>{object.title}{object.deleted ? ' · 已删除' : ''}</span>
-                <button type="button" disabled={pending || current.busy} aria-label={`移除${object.title}`}
+                <button type="button" disabled={pending || writingPins || current.busy} aria-label={`移除${object.title}`}
                   onClick={()=>void updateContext({removeObject:{kind:object.kind,id:object.id}})}>移除</button></div>)}
             </section>}
-            {pinRow}
             <span id="agent-chat-message-label" className="agent-chat-message-label">消息</span>
             <ChatDraftEditor key={current.id} editor={editor} draft={draft} getDraft={() => drafts.get(current.id) ?? emptyDraft}
               placeholder={qualifiedOpenAIAvailable ? "输入问题" : "输入合成测试问题"} readOnly={(pending && !current.busy) || !!offer}
@@ -1475,11 +1834,11 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
                   (previewStatus.count === undefined ? '本轮材料将在发送时核验。' : `本轮选定 ${previewStatus.count} 份材料，发送时核验权限。`) :
                   '正在核验本轮材料权限…'}</p>}
             {!offer && <div className="agent-chat-compose-actions">
-              {approvalWaiting && <p id="agent-chat-send-constraint">先处理待批准请求</p>}
+              {sendConstraint && <p id="agent-chat-send-constraint">{sendConstraint}</p>}
               {current.activeTurnId && !approvalWaiting && <button type="button" disabled={pending || current.interrupting}
                 onClick={() => void act("interrupt", { turnId: current.activeTurnId })}>{current.interrupting ? "正在中断…" : "中断本轮"}</button>}
               <button type="submit" className="agent-chat-primary" disabled={!canSend}
-                aria-describedby={approvalWaiting ? "agent-chat-send-constraint" : undefined}>发送</button>
+                aria-describedby={sendConstraint ? "agent-chat-send-constraint" : undefined}>发送</button>
             </div>}
             {!offer && canChooseParagraph && <button type="button" disabled={pending || !question.trim()} onClick={() => void openAIAction()}>选择授权段落</button>}
             {offer && canChooseParagraph && <section className="agent-chat-request" aria-label="确认材料外传">

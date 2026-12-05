@@ -382,14 +382,25 @@ test('36px 粗体批注附着到图片后的实际字高与画布一致', async 
   await text.click();
   await page.getByRole('button',{name:'固定到本对话',exact:true}).click();
   const panel=page.getByRole('complementary',{name:'Codex 对话'});
-  await panel.getByRole('region',{name:'本对话固定'}).getByText('已固定 1 项',{exact:true}).click();
-  await expect(panel.getByRole('region',{name:'本对话固定'})).toContainText('图片批注');
+  const pins = panel.getByRole('region',{name:'本对话固定'});
+  await pins.getByText('已固定 1 项',{exact:true}).click();
+  await expect(pins).toContainText('图片批注');
+  await pins.getByRole('button',{name:'取消固定图片批注'}).click();
+  await expect(pins).toHaveCount(0);
+  const restore = page.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname.endsWith('/context') && !!response.request().postDataJSON().pinImages);
+  await panel.getByRole('button',{name:'撤销取消固定图片批注'}).click();
+  const response = await restore;
+  expect(response.status()).toBe(200);
+  const state = await workspace.state();
+  const annotationId = state.texts![0]!.item.id;
+  expect(response.request().postDataJSON()).toEqual({pinImages:[annotationId]});
+  expect((await response.json()).pinnedObjects).toMatchObject([{kind:'image',id:annotationId}]);
   await panel.getByRole('textbox',{name:'消息'}).fill('合成字高');
   const sent=page.waitForRequest(req=>new URL(req.url()).pathname.endsWith('/turns') && req.method()==='POST');
   await panel.getByRole('button',{name:'发送',exact:true}).click();
   const layout=imageLayout.parse((await sent).postDataJSON().imageLayout);
   expect(layout.lines?.[0]?.fontSize).toBe(36);
-  const state=await workspace.state();
   const rendered=(await renderImageContext(state,new Set([state.texts![0]!.item.id]),()=>({id:'asset',name:'字高校准.png',hash:'',mime:'image/png',width:2,height:2,base64}),new Set(),layout))!;
   const shot=await text.screenshot();
   async function redHeight(bytes:Buffer) {

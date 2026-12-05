@@ -94,6 +94,12 @@ test('回答只列本轮实际来源，第三项就地展开，用户消息仍�
   const answer = transcript.locator('article').filter({ hasText: '有三项引用的合成答复' });
   await expect(user.getByText(titles[0]!, { exact: true })).toBeVisible();
   await expect(user.getByText('发送时固定项')).toBeHidden();
+  const snapshotSummary = await user.locator('details summary').evaluate(element => ({
+    display: getComputedStyle(element).display,
+    height: element.getBoundingClientRect().height,
+  }));
+  expect(snapshotSummary.display).toBe('list-item');
+  expect(snapshotSummary.height).toBeLessThan(36);
   await user.getByText('本轮固定 1 项',{exact:true}).click();
   await expect(user.getByText('发送时固定项')).toBeVisible();
   await expect(user.getByText('标题版本 original-title · 正文版本 original-body')).toBeVisible();

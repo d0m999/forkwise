@@ -183,4 +183,12 @@ test('同一组合标签可加入提问并固定，加入组外新卡保留原�
   await expect(selected).toHaveCount(0);
   await pins.getByRole('button',{name:'取消固定'+label}).click();
   await expect(pins).toHaveCount(0);
+  const restore = page.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname.endsWith('/context') && !!response.request().postDataJSON().pinObject);
+  await panel.getByRole('button',{name:'撤销取消固定'+label}).click();
+  const response = await restore;
+  expect(response.status()).toBe(200);
+  expect(response.request().postDataJSON()).toEqual({pinObject:{kind:'group',id:group.id}});
+  expect((await response.json()).pinnedObjects).toMatchObject([{kind:'group',id:group.id}]);
+  await expect(pins.getByText(label,{exact:true})).toBeVisible();
 });
