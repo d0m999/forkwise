@@ -10,6 +10,7 @@ export const readPdfArgs = z.strictObject({projectId:z.string().min(1).max(160).
   offset: z.int().nonnegative().optional(), length: z.int().min(1).max(3000).optional()});
 export const pdfChip = z.object({assetId:z.string().min(1).max(160), name:z.string(), version:z.string().regex(/^[a-f0-9]{64}$/)});
 export type PdfChip = z.infer<typeof pdfChip>;
+export type PdfVersion = Pick<PdfChip, 'assetId' | 'version'>;
 const grant = pdfChip.extend({projectId:z.string().optional(),sha256:z.string()});
 export const pdfGrant = z.discriminatedUnion('part', [
   grant.extend({part:z.literal('metadata')}),
@@ -26,12 +27,13 @@ export function checkPdfPermission(allow: PdfPermission | undefined, projectId: 
 export class TurnPdfs {
   private readonly assets = new Map<string,string | undefined>();
   constructor(private readonly reader: CardReader, private readonly model: ChatModel,
-    private readonly allow: PdfPermission | undefined, pinned: PdfChip[], private readonly foreign?:{ids:string[]; require:(id:string)=>void}) {
+    private readonly allow: PdfPermission | undefined, pinned: PdfChip[], private readonly foreign?:{ids:string[]; require:(id:string)=>void},
+    private readonly confirmedVersions?: ReadonlyMap<string, string>) {
     for (const id of foreign?.ids ?? []) this.assets.set(id,undefined);
     for (const pin of pinned) this.assets.set(pin.assetId,pin.version);
   }
-  includeCard(cardId: string) {
-    for (const assetId of this.reader.attachmentIds(cardId))
+  includeCard(cardId: string, assetIds: readonly string[] = this.reader.attachmentIds(cardId)) {
+    for (const assetId of assetIds)
       if (!this.assets.has(assetId)) this.assets.set(assetId,undefined);
   }
   async call(request:z.infer<typeof readPdfArgs> | undefined, record: {pdfGrants?: PdfGrant[] | undefined}, publish: () => void, signal = new AbortController().signal) {
@@ -43,7 +45,7 @@ export class TurnPdfs {
       this.foreign?.require(assetId);
       const item = this.reader.pdfMetadata(assetId);
       const value = this.foreign && item ? {...item,projectId:this.reader.projectId} : item;
-      const version = this.assets.get(assetId);
+      const version = this.confirmedVersions?.get(assetId) ?? this.assets.get(assetId);
       if (!value || (version && value.version !== version)) return;
       const row = {...value,part:'metadata' as const,sha256:createHash('sha256').update(JSON.stringify(item)).digest('hex')};
       if (!this.allow?.({projectId:this.reader.projectId,model:this.model,assetId,part:row.part,version:value.version,sha256:row.sha256})) return;

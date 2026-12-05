@@ -438,7 +438,7 @@ for (const local of [false, true]) test(`${local ? '另一标签页' : '同线�
     if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
     if (path.endsWith('/turns')) {
       if (local && finished) {
-        expect(route.request().postDataJSON()).toEqual({ text: '这是独立下一稿' });
+        expect(route.request().postDataJSON()).toEqual({ text: '这是独立下一稿', confirmedMaterials: [] });
         nextSent = true;
         return route.fulfill({ json: { ...row, busy: false, messages: [{ id: 'next-question', role: 'user', text: '这是独立下一稿' }] } });
       }
@@ -454,9 +454,12 @@ for (const local of [false, true]) test(`${local ? '另一标签页' : '同线�
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
   const chat = page.getByRole('complementary', { name: 'Codex 对话' });
   const draft = chat.getByRole('textbox', { name: '消息', exact: true });
+  const disclosure = chat.getByRole('region', { name: '确认材料外传' });
   try {
     await draft.fill(text);
     await draft.press('Enter');
+    await disclosure.getByRole('checkbox').check();
+    await disclosure.getByRole('button', { name: '确认并发送', exact: true }).click();
     await expect(chat.getByRole('log').getByText(text)).toBeVisible();
     if (local) {
       await expect(chat.getByRole('button', { name: '中断本轮', exact: true })).toBeEnabled();
@@ -475,6 +478,8 @@ for (const local of [false, true]) test(`${local ? '另一标签页' : '同线�
     if (local) {
       await expect(draft).toHaveText('这是独立下一稿');
       await chat.getByRole('button', { name: '发送', exact: true }).click();
+      await disclosure.getByRole('checkbox').check();
+      await disclosure.getByRole('button', { name: '确认并发送', exact: true }).click();
       await expect(chat.getByRole('log').getByText('这是独立下一稿')).toBeVisible();
       await chat.getByRole('button', { name: '恢复发送前的原题', exact: true }).click();
       await expect(draft).toHaveText(text);

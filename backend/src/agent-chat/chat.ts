@@ -1,5 +1,6 @@
 import { savedHandoff, handoffRequest, handoffAccess, requireHandoffAccess, type HandoffPermission } from './handoff.js';
-import { parseCardReference } from '../mapping/card-reference.js';
+import { formatCardReference, parseCardReference } from '../mapping/card-reference.js';
+import { knownExternalSendRejections, materialFingerprint, materialKey, projectDisclosureMaterial, type ConfirmedMaterial } from './disclosure.js';
 import { checkImagePermission, type ImageLayout, type ImagePermission } from './image-context.js';
 import { verifyCardToolRecords } from './rollout-card-tools.js';
 import { canvasChip, type CanvasChip } from '../mapping/canvas-context.js';
@@ -13,7 +14,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { z } from 'zod';
+import { z, ZodError } from 'zod';
 import { inspectProjectDirectory, type ProjectDirectory } from '../mapping/project-directory.js';
 import { DomainError, requireThat } from '../domain/errors.js';
 import { CodexConnection, chatModelName, codexChatModel, type ChatModel, projectReadBarrier, restrictedProjectProfile, codexModelArgs, codexStorageEnvironment } from './codex.js';
@@ -833,9 +834,13 @@ export class AgentChat {
     return true;
   }
 
-  private find(id: string, projectId?: string) {
+  private findEntry(id: string, projectId?: string) {
     const chat = this.chats.find(candidate => !candidate.removed && candidate.id === id && candidate.projectId === projectId);
     requireThat(chat, 'CODEX_CONVERSATION_NOT_FOUND', '找不到这段见岔对话。', 404);
+    return chat;
+  }
+
+  private loadCardHistory(chat: SavedChat) {
     if (chat.hasCardHistory && !this.savedCardFiles.has(chat.id)) {
       const path = join(dirname(this.file), `card-context-${chat.id}.json`);
       const bytes = readPrivateFile(path, size => size <= 64 * 1024 * 1024);
@@ -844,6 +849,11 @@ export class AgentChat {
       Object.assign(chat, record);
       this.savedCardFiles.set(chat.id, digest(bytes));
     }
+  }
+
+  private find(id: string, projectId?: string) {
+    const chat = this.findEntry(id, projectId);
+    this.loadCardHistory(chat);
     return chat;
   }
 
@@ -1893,12 +1903,43 @@ export class AgentChat {
     }
   }
 
-  private async prepareCardTurn(chat: SavedChat, cards: CardReader | undefined, model: ChatModel, question: string, raisedCards:string[], imageLayout?:ImageLayout, questionParts?:QuestionPart[]): Promise<{input:string;context?: CardTurnContext;record?:CardTurn}> {
+  private verifyConfirmedMaterials(chat: SavedChat, reader: CardReader, expected: ConfirmedMaterial[], parts?: QuestionPart[]) {
+    const context = this.context(chat.id, reader.projectId, reader);
+    const cardIds = new Set([
+      ...context.pendingCards.map(card => card.cardId),
+      ...context.pinnedCards.filter(card => !card.deleted).map(card => card.cardId),
+      ...(parts ?? []).flatMap(part => typeof part === 'string' ? [] : [part.cardId]),
+    ]);
+    const objects = [...context.pendingObjects, ...context.pinnedObjects].filter(object => !object.deleted);
+    const state = cardIds.size || objects.length ? reader.project() : undefined;
+    const materials = new Map<string, ConfirmedMaterial>();
+    if (state) {
+      for (const id of cardIds) {
+        const row = projectDisclosureMaterial(state, 'card', id);
+        if (row) materials.set(materialKey(row.material), row.material);
+      }
+      for (const { kind, id } of objects) {
+        const row = projectDisclosureMaterial(state, kind, id);
+        if (row) materials.set(materialKey(row.material), row.material);
+      }
+    }
+    for (const pdf of context.pinnedPdfs) if (!pdf.deleted) {
+      const material = { kind: 'pdf' as const, id: pdf.assetId, version: pdf.version };
+      materials.set(materialKey(material), material);
+    }
+    requireThat(materialFingerprint(materials.values()) === materialFingerprint(expected),
+      'CODEX_DISCLOSURE_CHANGED', '本轮确认的外传材料已变化，请重新核对后发送。', 409);
+    return state;
+  }
+
+  private async prepareCardTurn(chat: SavedChat, cards: CardReader | undefined, model: ChatModel, question: string, raisedCards:string[],
+    imageLayout?:ImageLayout, questionParts?:QuestionPart[], confirmation?:ConfirmedMaterial[]): Promise<{input:string;context?: CardTurnContext;record?:CardTurn}> {
     const projectId = chat.projectId!;
     const pending = this.pendingObjects.get(chat.id) ?? [];
     if (chat.pinnedObjects?.length || pending.length)
       requireThat(cards && cards.projectId === projectId,'CODEX_SELECTION_BLOCKED','本轮缺少当前项目的选区读取权限。',403);
     if (cards || questionParts) requireThat(cards?.projectId === projectId,'CODEX_CARD_CONTEXT_BLOCKED','本轮缺少当前项目的卡片读取权限。',403);
+    const confirmedState = confirmation && cards ? this.verifyConfirmedMaterials(chat, cards, confirmation, questionParts) : undefined;
     const inline = questionParts && cards?.resolveQuestion(questionParts,question);
     const pins = cards?.resolvePins(chat.pinnedCards ?? []);
     const deleted = new Set(pins?.cards.filter(pin => pin.deleted).map(pin => pin.cardId));
@@ -1925,7 +1966,8 @@ export class AgentChat {
     const pdfPins = resolvedPdfs.filter(pdf=>!pdf.deleted);
     if (cards) for (const pdf of resolvedPdfs) fixedSnapshot.push({...pdf,projectId,kind:'pdf'});
     const hasImages = targets.some(t=>t.kind === 'image') || [...pendingObjects,...pinnedObjects].some(t=>t.hasImages);
-    const image = hasImages ? await cards?.images(targets,raisedCards,imageLayout) : undefined;
+    const image = hasImages ? await cards?.images(targets,raisedCards,imageLayout,confirmedState) : undefined;
+    if (hasImages && confirmation && cards) this.verifyConfirmedMaterials(chat, cards, confirmation, questionParts);
     const withObjects = pendingObjects.length + pinnedObjects.length > 0;
     if (withObjects) requireThat(this.host?.allowSyntheticSelection,'CODEX_SELECTION_BLOCKED',selectionUnavailable,403);
     const allow = this.host?.allowSyntheticCard, allowPdf = this.host?.allowSyntheticPdf;
@@ -1944,10 +1986,24 @@ export class AgentChat {
       return record ? {input,record} : {input};
     }
     requireThat(cards && (allow || ((allowPdf || withObjects || image) && !hasCards)), 'CODEX_CARD_CONTEXT_BLOCKED', '本轮模型尚未获准读取项目卡片。', 403);
+    const confirmedCardIds = new Set(confirmation?.flatMap(row => row.kind === 'card' ? [row.id] : []));
+    const memberIds = new Set([...pendingObjects, ...pinnedObjects].flatMap(row => row.members.map(member => member.cardId)));
+    const confirmed = confirmedState && {
+      cards: confirmedState.cards.filter(card => confirmedCardIds.has(card.id)).map(card => ({
+        cardId: card.id, reference: formatCardReference(projectId, card.id), title: card.title, titleVersion: card.versionId,
+        bodyId: card.body.id, bodyVersion: card.body.versionId,
+      })),
+      attachments: new Map(confirmedState.cards
+        .filter(card => confirmedCardIds.has(card.id) || memberIds.has(card.id))
+        .map(card => [card.id, (card.attachments?.items ?? []).flatMap(item => {
+          const pdf = cards.pdfMetadata(item.assetId);
+          return pdf ? [{ assetId: pdf.assetId, version: pdf.version }] : [];
+        })])),
+    };
     const context = new CardTurnContext(cards,model,sample => this.host?.allowSyntheticCard?.(sample) === true,question,temporary,pins?.available,pdfPins,
       allowPdf ? sample => this.host?.allowSyntheticPdf?.(sample) === true : undefined,
       {pending:pendingObjects,pinned:pinnedObjects,allow:sample=>this.host?.allowSyntheticSelection?.(sample) === true},
-      chat.handoff ? {reader:cards.forProject(chat.handoff.sourceProjectId),handoff:chat.handoff} : undefined, inline);
+      chat.handoff ? {reader:cards.forProject(chat.handoff.sourceProjectId),handoff:chat.handoff} : undefined, inline, confirmed);
     if (image) {
       context.setImage(image,this.host?.allowSyntheticImage);
       const temporaryImages = pending.filter(t=>t.kind === 'image' && (image.grant.images.some(i=>i.itemId === t.id) || image.grant.annotations?.some(i=>i.itemId === t.id)));
@@ -1957,9 +2013,37 @@ export class AgentChat {
     return {input:context.input,context,record:context.record};
   }
 
-  async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false, cards?: CardReader, raisedCards:string[] = [], imageLayout?:ImageLayout, questionParts?:QuestionPart[]) {
-    const chat = this.find(id, projectId);
-    requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
+  async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false, cards?: CardReader,
+    raisedCards:string[] = [], imageLayout?:ImageLayout, questionParts?:QuestionPart[], http?: { confirmedMaterials: ConfirmedMaterial[] | undefined }) {
+    const chat = this.findEntry(id, projectId);
+    let dispatchAttempted = false;
+    try {
+      this.loadCardHistory(chat);
+      requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
+      const confirmation = http && chat.external && projectId ? http.confirmedMaterials ?? [] : undefined;
+      requireThat(!http?.confirmedMaterials || confirmation, 'CODEX_DISCLOSURE_CHANGED', '目标已变化，请重新核对外部项目会话。', 409);
+      return await this.sendTurn(chat, text, terminal, selectedModel, plan, cards, raisedCards, imageLayout, questionParts, confirmation,
+        () => { dispatchAttempted = true; });
+    } catch (error) {
+      if (http && chat.external && !dispatchAttempted) {
+        if (error instanceof DomainError) {
+          if (error.status === 503 && !knownExternalSendRejections.has(error.code)) {
+            const message = error.code === 'CODEX_TIMEOUT' ? '本机 Codex 在发送前等待超时，本轮未发送。请重试。' : error.message;
+            throw new DomainError('CODEX_DISPATCH_NOT_STARTED', message, error.status, error.details);
+          }
+        } else if (error instanceof Error && !(error instanceof SyntaxError || error instanceof ZodError)) {
+          // The HTTP error handler otherwise maps unexpected errors during preparation to SAVE_FAILED.
+          throw new DomainError('CODEX_DISPATCH_NOT_STARTED', '发送准备失败，本轮未发送。请重试。', 503);
+        }
+      }
+      throw error;
+    }
+  }
+
+  private async sendTurn(chat: SavedChat, text: string, terminal: TerminalTurn | undefined, selectedModel: ChatModel | undefined,
+    plan: boolean, cards: CardReader | undefined, raisedCards: string[], imageLayout: ImageLayout | undefined,
+    questionParts: QuestionPart[] | undefined, confirmation: ConfirmedMaterial[] | undefined, beforeDispatch: () => void) {
+    const { id, projectId } = chat;
     const directory = terminal?.directory ?? this.inferenceDirectory(chat);
     const cwd = directory.path;
     const expected = selectedModel ?? chatModelName.safeParse(chat.model).data ?? codexChatModel;
@@ -2073,7 +2157,7 @@ export class AgentChat {
       }
       const question = text;
       if (!terminal && chat.projectId) {
-        const prepared = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout,questionParts);
+        const prepared = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout,questionParts,confirmation);
         active.cardContext = prepared.context;
         active.cardRecord = prepared.record;
         text = prepared.input;
@@ -2167,8 +2251,8 @@ export class AgentChat {
               modelProvider, originator, cliVersion, historyMode };
           }
         }
-        if (!terminal && (chat.pinnedObjects?.length || this.pendingObjects.get(id)?.length || chat.pinnedCards?.length || chat.pinnedPdfs?.length || this.pendingCards.get(id)?.length || questionParts)) {
-          const prepared = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout,questionParts);
+        if (!terminal && (confirmation || chat.pinnedObjects?.length || this.pendingObjects.get(id)?.length || chat.pinnedCards?.length || chat.pinnedPdfs?.length || this.pendingCards.get(id)?.length || questionParts)) {
+          const prepared = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout,questionParts,confirmation);
           requireThat(Boolean(prepared.context) === Boolean(active.cardTools),'CODEX_CARD_CONTEXT_CHANGED','取材期间可用材料已变更，请重新发送。',409);
           active.cardContext = prepared.context;
           active.cardRecord = prepared.record;
@@ -2196,6 +2280,7 @@ export class AgentChat {
       this.requireCurrentDirectory(chat, directory);
       cards?.validate();
       this.requireCardHistory(chat,expected,active.recordingStart?.checkpoint,cards);
+      if (confirmation && cards) this.verifyConfirmedMaterials(chat, cards, confirmation, questionParts);
       active.question = { id: randomUUID(), role: 'user', text };
       const record = active.cardRecord;
       const clientUserMessageId = record?.metadataOnly ? active.question.id : terminal?.clientUserMessageId;
@@ -2211,6 +2296,7 @@ export class AgentChat {
           ...(record.metadataOnly ? {textDispatch:{clientId:active.question.id,beforeSize:active.recordingStart!.size}} : {}) });
         try { this.saveCardHistory(chat); this.save(); } catch (error) { dispatches.pop(); throw error; }
       }
+      beforeDispatch();
       const response = await connection.call('turn/start', { threadId: chat.threadId, model: expected,
         ...(plan ? { collaborationMode: { mode: 'plan', settings: { model: expected, reasoning_effort: null, developer_instructions: null } } } : {}),
         ...(clientUserMessageId ? { clientUserMessageId } : {}),

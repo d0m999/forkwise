@@ -417,6 +417,10 @@ test('仅单段 OpenAI API 可用时，Enter 须等待明确授权，已发送�
   const row = { projectId, id: 'one-paragraph', model: 'gpt-6-luna', threadId: null };
   const activeTurnId = 'qualified-turn';
   let phase: 'draft' | 'approved' | 'interrupted' = 'draft';
+  let bodyVersion = card.body.versionId;
+  let apiProject = 'synthetic-provider';
+  let providerDenied = true;
+  let previews = 0;
   const writes: { endpoint: string; body: unknown }[] = [];
   await page.route('**/api/agent-chat/**', route => {
     const path = new URL(route.request().url()).pathname;
@@ -427,11 +431,15 @@ test('仅单段 OpenAI API 可用时，Enter 须等待明确授权，已发送�
     if (route.request().method() === 'POST') {
       writes.push({ endpoint, body: route.request().postDataJSON() });
       if (endpoint === 'openai-preview') return route.fulfill({ json: {
-        projectId: 'synthetic-provider', model: row.model, retention: '合成留存说明。',
-        card: { cardId: card.id, title: card.title }, paragraphs: [{ grant: 'test-grant', text: '一段合成正文' }],
+        projectId: apiProject, model: row.model, retention: '合成留存说明。',
+        card: { cardId: card.id, title: card.title, version: bodyVersion },
+        paragraphs: [{ grant: 'test-grant-' + ++previews, text: '一段合成正文' },
+          { grant: 'unchosen-' + previews, text: '本轮未选择的第二段' }],
       } });
-      if (endpoint === 'openai-turn') phase = 'approved';
-      else if (endpoint === 'interrupt') phase = 'interrupted';
+      if (endpoint === 'openai-turn') {
+        if (providerDenied) return route.fulfill({ status: 403, json: { message: '目标 OpenAI API 项目尚未通过资格核验。' } });
+        phase = 'approved';
+      } else if (endpoint === 'interrupt') phase = 'interrupted';
       else return route.fulfill({ status: 400, json: { message: '夹具拒绝未经授权的写入' } });
     }
     return route.fulfill({ json: { ...row, busy: phase === 'approved', messages: [],
@@ -450,21 +458,155 @@ test('仅单段 OpenAI API 可用时，Enter 须等待明确授权，已发送�
   await expect(chat.getByRole('button', { name: '发送', exact: true })).toBeDisabled();
   expect(writes).toEqual([]);
   await choose.click();
-  const confirm = chat.getByRole('button', { name: '确认并发送给 OpenAI API', exact: true });
-  await expect(confirm).toBeDisabled();
-  await draft.press('Enter');
-  await chat.getByRole('radio', { name: '一段合成正文' }).check();
-  await draft.press('Enter');
+  const authorization = chat.getByRole('region', { name: '确认材料外传' });
+  await expect(authorization).toBeVisible();
+  await draft.press('Escape');
+  await expect(authorization).toHaveCount(0, { timeout: 2000 });
+  await expect(draft).toHaveText(prompt);
   expect(writes).toEqual([{ endpoint: 'openai-preview', body: { cardId: card.id, question: prompt } }]);
+  await choose.click();
+  const confirm = chat.getByRole('button', { name: '确认并发送给 OpenAI API', exact: true });
+  const selected = chat.getByRole('radio', { name: '一段合成正文' });
+  await expect(confirm).toBeDisabled();
+  await expect(authorization).toContainText('合成留存说明。');
+  await expect(authorization).toContainText('发送你输入的问题和下方选中的一个正文段落');
+  await draft.press('Enter');
+  await selected.check();
+  await draft.press('Enter');
+  expect(writes).toEqual([
+    { endpoint: 'openai-preview', body: { cardId: card.id, question: prompt } },
+    { endpoint: 'openai-preview', body: { cardId: card.id, question: prompt } },
+  ]);
+  await draft.press('End');
+  await page.keyboard.insertText('追加');
+  await expect(authorization).toHaveCount(0);
+  await draft.press('ControlOrMeta+z');
+  await expect(draft).toHaveText(prompt);
+  await choose.click();
+  await expect(selected).not.toBeChecked();
+  await selected.check();
+  await workspace.execute(page, { type: 'body.edit', projectId, commandId: crypto.randomUUID(), expected: bodyVersion,
+    payload: { id: card.id, blocks: [{ id: 'new-paragraph', type: 'text', text: '需要重新授权的新正文' }] } });
+  bodyVersion = (await workspace.state()).cards.find(item => item.id === card.id)!.body.versionId;
+  apiProject = 'replacement-provider';
+  await expect(authorization).toHaveCount(0);
+  await choose.click();
+  await expect(authorization).toContainText(apiProject);
+  await expect(selected).not.toBeChecked();
+  expect(writes.filter(write => write.endpoint === 'openai-turn')).toEqual([]);
+  await selected.check();
+  await confirm.click();
+  await expect(chat.getByRole('alert').filter({ hasText: '目标 OpenAI API 项目尚未通过资格核验。' })).toBeVisible();
+  await expect(draft).toHaveText(prompt);
+  await expect(authorization).toHaveCount(0);
+  providerDenied = false;
+  await choose.click();
+  await expect(selected).not.toBeChecked();
+  await selected.check();
   await confirm.click();
   await expect(draft).toHaveCount(0);
   await chat.getByRole('button', { name: '中断本轮', exact: true }).click();
   await expect(chat.getByText('这段 OpenAI API 对话仅供回看。请新建对话发起另一次提问。')).toBeVisible();
   await expect(draft).toHaveCount(0);
-  expect(writes.slice(1)).toEqual([
-    { endpoint: 'openai-turn', body: { grant: 'test-grant', question: prompt } },
+  expect(writes.filter(write => write.endpoint !== 'openai-preview')).toEqual([
+    { endpoint: 'openai-turn', body: { grant: 'test-grant-4', question: prompt } },
+    { endpoint: 'openai-turn', body: { grant: 'test-grant-5', question: prompt } },
     { endpoint: 'interrupt', body: { turnId: activeTurnId } },
   ]);
+});
+
+test('OpenAI 授权预览和发送回包迟到时不修改另一项目的草稿或对话', async ({ page, workspace }) => {
+  const origin = (await workspace.state()).project;
+  await place(page, '原项目合成卡', 240, 220);
+  const card = (await workspace.state()).cards.find(item => item.title === '原项目合成卡')!;
+  const alternateName = '隔离研究项目';
+  await createTestProject(page, alternateName);
+  await expect(page.getByRole('tab', { name: alternateName })).toHaveAttribute('aria-selected', 'true');
+  const alternate = { name: alternateName, id: new URL(page.url()).searchParams.get('project') };
+  expect(alternate.id).toBeTruthy();
+  expect(alternate.id).not.toBe(origin.id);
+  const row = (projectId: string) => ({ projectId, id: projectId === origin.id ? 'origin-openai' : 'alternate-native',
+    model: 'gpt-6-luna', threadId: null });
+  const previewStarted = Promise.withResolvers<void>(), previewRelease = Promise.withResolvers<void>();
+  const turnStarted = Promise.withResolvers<void>(), turnRelease = Promise.withResolvers<void>();
+  const turnReturned = Promise.withResolvers<void>();
+  let previews = 0;
+  let sent = false;
+  await page.route('**/api/agent-chat/**', async route => {
+    const url = new URL(route.request().url());
+    const projectId = url.searchParams.get('projectId')!;
+    const endpoint = url.pathname.split('/').at(-1);
+    const conversation = row(projectId);
+    if (endpoint === 'status') return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (endpoint === 'conversations') return route.fulfill({ json: { conversations: [conversation], qualifiedOpenAIAvailable: projectId === origin.id } });
+    if (endpoint === 'openai-preview') {
+      expect(projectId).toBe(origin.id);
+      const grant = 'synthetic-grant-' + ++previews;
+      if (previews === 1) {
+        previewStarted.resolve();
+        await previewRelease.promise;
+      }
+      return route.fulfill({ json: {
+        projectId: 'synthetic-recipient', model: conversation.model, retention: '合成留存说明。',
+        card: { cardId: card.id, title: card.title, version: card.body.versionId },
+        paragraphs: [{ grant, text: '合成授权段落' }],
+      } });
+    }
+    const detail = () => ({ ...conversation, busy: false, messages: projectId === origin.id && sent
+      ? [{ id: 'origin-completed', role: 'assistant', text: '仅原项目可见的合成回答' }] : [],
+      ...(projectId === origin.id && sent && { qualifiedOpenAI: true }) });
+    if (endpoint === 'openai-turn') {
+      expect(projectId).toBe(origin.id);
+      expect(route.request().postDataJSON()).toEqual({ grant: 'synthetic-grant-2', question: '原项目草稿' });
+      turnStarted.resolve();
+      await turnRelease.promise;
+      sent = true;
+      await route.fulfill({ json: detail() });
+      turnReturned.resolve();
+      return;
+    }
+    expect(endpoint).toBe(conversation.id);
+    return route.fulfill({ json: detail() });
+  });
+  const originTab = page.getByRole('tab', { name: origin.name });
+  const alternateTab = page.getByRole('tab', { name: alternate.name });
+  await originTab.click();
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+  const draft = panel.getByRole('textbox', { name: '消息' });
+  const choose = panel.getByRole('button', { name: '选择授权段落' });
+  const review = panel.getByRole('region', { name: '确认材料外传' });
+  const selectCard = () => page.getByRole('button', { name: '原项目合成卡', exact: true }).click();
+  try {
+    await draft.fill('原项目草稿');
+    await selectCard();
+    await choose.click();
+    await previewStarted.promise;
+    await alternateTab.click();
+    await expect(draft).toBeEmpty();
+    await draft.fill('另一项目的独立草稿');
+    previewRelease.resolve();
+    await originTab.click();
+    await expect(draft).toHaveText('原项目草稿');
+    await expect(review).toHaveCount(0);
+    await selectCard();
+    await choose.click();
+    await review.getByRole('radio', { name: '合成授权段落' }).check();
+    await review.getByRole('button', { name: '确认并发送给 OpenAI API' }).click();
+    await turnStarted.promise;
+    await alternateTab.click();
+    await expect(draft).toHaveText('另一项目的独立草稿');
+    turnRelease.resolve();
+    await turnReturned.promise;
+    await expect(panel.getByRole('log')).not.toContainText('仅原项目可见的合成回答');
+    await originTab.click();
+    await expect(panel.getByRole('log')).toContainText('仅原项目可见的合成回答');
+    await expect(draft).toHaveCount(0);
+    expect(previews).toBe(2);
+  } finally {
+    previewRelease.resolve();
+    turnRelease.resolve();
+  }
 });
 
 for (const breaks of ['', '\n', '\n\n']) {

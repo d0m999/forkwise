@@ -7,9 +7,11 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { CardReader, hashText } from '../src/agent-chat/card-context.js';
+import { projectDisclosureMaterial } from '../src/agent-chat/disclosure.js';
 import { formatCardReference, formatPdfReference } from '../src/mapping/card-reference.js';
 import { CodexConnection } from '../src/agent-chat/codex.js';
 import { AgentChat, openAgentChatDirectory } from '../src/agent-chat/chat.js';
+import { DomainError } from '../src/domain/errors.js';
 import { createWorkspaceApp } from '../src/mapping/http.js';
 import { openMapping } from '../src/mapping/storage.js';
 
@@ -55,7 +57,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   holdTurn?: boolean;
   preview?: boolean;
   abortBeforeMessage?: 'native' | 'unknownMcpAttribution';
-  holdResume?: boolean;
+  holdResume?: boolean | 'all';
   holdStartResponse?: boolean;
   holdPreflight?: boolean;
   holdHistoryRead?: boolean;
@@ -197,8 +199,8 @@ for await (const line of createInterface({input: process.stdin})) {
     assert.ok(excludeTurns === undefined || excludeTurns === true);
     assert.deepEqual(openParams, { threadId: params.threadId, cwd: process.cwd() });
     const thread = load(params.threadId);
+    if (holdResume === 'all' || !excludeTurns && holdResume) await waitForSignal(${JSON.stringify(resultSignal)});
     if (!excludeTurns) {
-      if (holdResume) await waitForSignal(${JSON.stringify(resultSignal)});
       if (terminalSettings && terminalSettings !== 'onClose') flushSettings(thread, terminalSettings);
     }
     if (!excludeTurns || restrictReopenedTerminal) resumedForTerminal = thread;
@@ -2797,6 +2799,190 @@ it('归入项目的外部线程在源目录搬走后，须同时核验原历史�
   }
   expect((await chat.get(id, projectId)).messages.filter(message => message.role === 'user').map(message => message.text))
     .toEqual([moved, other].map(target => '获准合成目录 ' + target));
+});
+
+it('外部项目 HTTP 旧纯文本兼容；复核已确认材料且恢复期间改版不会开始回合', async () => {
+  mapping!.close();
+  mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });
+  const token = mapping.access.issue('human', ['*']);
+  const owner = mapping.access.authenticate(token), projectId = 'external-disclosure', cardId = 'confirmed-report';
+  mapping.execute({ projectId, type: 'project.create', commandId: randomUUID(), expected: null,
+    payload: { name: projectId, workspaceDirectory: { mode: 'default' } } }, owner);
+  mapping.execute({ projectId, type: 'thought.create', commandId: randomUUID(), expected: null,
+    payload: { id: cardId, title: '合成财报', text: '合成正文 V1', x: 10, y: 20 } }, owner);
+  const binding = mapping.projectDirectory(projectId)!;
+  const threadId = randomUUID(), path = join(nativeHome, threadId + '.jsonl');
+  writeFileSync(path, '{"type":"event_msg","payload":{"type":"agent_message","message":"外部合成历史"}}\n');
+  writeFileSync(join(nativeHome, threadId + '.json'), JSON.stringify({ id: threadId, cwd: binding.path, path, source: 'cli',
+    model, status: { type: 'idle' }, turns: [] }));
+  let historyHash = hashText(readFileSync(path, 'utf8'));
+  const chat = chats = new AgentChat(directory, 'test', { projectDirectory: id => mapping!.projectDirectory(id),
+    allowSyntheticDirectory: scope => scope.identity === binding.identity, allowSyntheticCard: sample => sample.projectId === projectId,
+    allowSyntheticHistory: sample => sample.threadId === threadId && sample.cwd === binding.path && sample.sha256 === historyHash && sample.model === model,
+  });
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome });
+  const { id } = await chat.openExternal(threadId);
+  await chat.assign(id, projectId);
+  const app = createWorkspaceApp(mapping, origin, () => new Response(), chat);
+  const post = (body: object) => app.request(`${endpoint}/conversations/${id}/turns?projectId=${projectId}`, {
+    method: 'POST', headers: { Origin: origin, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const reader = new CardReader(mapping, owner, projectId);
+  const material = () => projectDisclosureMaterial(reader.project(), 'card', cardId)!.material;
+  const beforeBody = reader.read(cardId, 'body').version;
+  const approved = material();
+  for (const body of [{ text: '旧客户端合成文字' }, { text: '明确确认空清单', confirmedMaterials: [] }]) {
+    expect((await post(body)).status).toBe(202);
+    await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+    historyHash = hashText(readFileSync(path, 'utf8'));
+  }
+  chat.changeCards(id, projectId, { pin: [cardId] }, reader);
+  chat.changeCards(id, projectId, { add: [cardId] }, reader);
+  const question = { questionParts: ['请读', { kind: 'card', projectId, cardId }] };
+  for (const body of [question, { ...question, confirmedMaterials: [] }]) {
+    const result = await post(body);
+    expect(result.status).toBe(409);
+    expect(await result.json()).toMatchObject({ code: 'CODEX_DISCLOSURE_CHANGED' });
+  }
+  expect((await post({ ...question, confirmedMaterials: [approved, approved] })).status).toBe(400);
+  const before = readFileSync(nativeRequests, 'utf8').length;
+  const original = CodexConnection.prototype.call;
+  const watcher = vi.spyOn(CodexConnection.prototype, 'call').mockImplementation(async function(this: CodexConnection, method, params) {
+    const response = await original.call(this, method, params);
+    if (method === 'thread/resume') mapping!.execute({ projectId, type: 'body.edit', commandId: randomUUID(), expected: beforeBody,
+      payload: { id: cardId, text: '恢复时保存的合成正文 V2' } }, owner);
+    return response;
+  });
+  try {
+    const result = await post({ ...question, confirmedMaterials: [approved] });
+    expect(result.status).toBe(409);
+    expect(await result.json()).toMatchObject({ code: 'CODEX_DISCLOSURE_CHANGED' });
+  } finally { watcher.mockRestore(); }
+  const calls = readFileSync(nativeRequests, 'utf8').slice(before);
+  expect(calls).toContain('thread/resume');
+  expect(calls).not.toContain('turn/start');
+  expect(chat.context(id, projectId, reader).pendingCards).toHaveLength(1);
+
+  const beforeSaveFailure = readFileSync(nativeRequests, 'utf8').length;
+  let restoreIndex: (() => void) | undefined;
+  const diskFailure = vi.spyOn(CodexConnection.prototype, 'call').mockImplementation(async function(this: CodexConnection, method, params) {
+    const response = await original.call(this, method, params);
+    if (method === 'thread/resume') restoreIndex = blockIndexWrites();
+    return response;
+  });
+  try {
+    const failure = await post({ ...question, confirmedMaterials: [material()] });
+    expect(restoreIndex).toBeTypeOf('function');
+    expect(failure.status).toBe(503);
+    expect(await failure.json()).toEqual({ code: 'CODEX_DISPATCH_NOT_STARTED', message: '发送准备失败，本轮未发送。请重试。' });
+    expect(readFileSync(nativeRequests, 'utf8').slice(beforeSaveFailure)).not.toContain('turn/start');
+  } finally {
+    diskFailure.mockRestore();
+    restoreIndex?.();
+  }
+  expect(chat.context(id, projectId, reader).pendingCards).toHaveLength(1);
+  expect((await post({ ...question, confirmedMaterials: [material()] })).status).toBe(202);
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  expect(readFileSync(nativeRequests, 'utf8').slice(beforeSaveFailure).split('\n').filter(method => method === 'turn/start')).toHaveLength(1);
+  const messages = (await chat.get(id, projectId)).messages.filter(message => message.role === 'user');
+  expect(messages).toHaveLength(3);
+  expect(messages.at(-1)?.fixedSnapshot).toEqual([expect.objectContaining({ cardId, bodyVersion: reader.read(cardId, 'body').version })]);
+  historyHash = hashText(readFileSync(path, 'utf8'));
+  for (const [failure, code] of [['thread/resume', 'CODEX_DISPATCH_NOT_STARTED'], ['turn/start', 'CODEX_UNAVAILABLE']] as const) {
+    const from = readFileSync(nativeRequests, 'utf8').length;
+    const failNative = vi.spyOn(CodexConnection.prototype, 'call').mockImplementation(async function(this: CodexConnection, method, params) {
+      const response = await original.call(this, method, params);
+      if (method === failure) throw new DomainError('CODEX_UNAVAILABLE', '合成 RPC 回执不可用。', 503);
+      return response;
+    });
+    try {
+      const result = await post({ ...question, confirmedMaterials: [material()] });
+      expect(result.status).toBe(503);
+      expect(await result.json()).toMatchObject({ code, message: '合成 RPC 回执不可用。' });
+    } finally { failNative.mockRestore(); }
+    expect(readFileSync(nativeRequests, 'utf8').slice(from).includes('turn/start')).toBe(failure === 'turn/start');
+  }
+});
+
+it.each([
+  ['有项目', 'thread/resume', 'CODEX_DISPATCH_NOT_STARTED'],
+  ['有项目', 'turn/start', 'CODEX_TIMEOUT'],
+  ['无项目', 'thread/resume', 'CODEX_DISPATCH_NOT_STARTED'],
+] as const)('外部%s HTTP 在 %s 等待实际 RPC 超时，按是否派发返回不同结果', async (scope, method, code) => {
+  const message = method === 'thread/resume'
+    ? '本机 Codex 在发送前等待超时，本轮未发送。请重试。'
+    : '本机 Codex 等待超时。请先重新读取原生会话，再决定是否重发。';
+  mapping!.close();
+  mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });
+  const token = mapping.access.issue('human', ['*']), owner = mapping.access.authenticate(token);
+  const projectId = 'external-timeout';
+  mapping.execute({ projectId, type: 'project.create', commandId: randomUUID(), expected: null,
+    payload: { name: projectId, workspaceDirectory: { mode: 'default' } } }, owner);
+  const binding = mapping.projectDirectory(projectId)!;
+  const threadId = randomUUID(), path = join(nativeHome, threadId + '.jsonl');
+  const history = '{"type":"event_msg","payload":{"type":"agent_message","message":"原外部合成历史"}}\n';
+  writeFileSync(path, history);
+  writeFileSync(join(nativeHome, threadId + '.json'), JSON.stringify({ id: threadId, cwd: binding.path, path, source: 'cli',
+    model, status: { type: 'idle' }, turns: [] }));
+  const chat = chats = new AgentChat(directory, 'test', { projectDirectory: id => mapping!.projectDirectory(id),
+    allowSyntheticDirectory: entry => entry.identity === binding.identity,
+    allowSyntheticHistory: sample => sample.threadId === threadId && sample.cwd === binding.path && sample.sha256 === hashText(history) && sample.model === model,
+  });
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome });
+  const { id } = await chat.openExternal(threadId);
+  if (scope === '有项目') await chat.assign(id, projectId);
+  const app = createWorkspaceApp(mapping, origin, () => new Response(), chat);
+  const url = `${endpoint}/conversations/${id}/turns` + (scope === '有项目' ? '?projectId=' + projectId : '');
+  const post = () => app.request(url, {
+    method: 'POST', headers: { Origin: origin, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: '回执超时的合成问题', ...(scope === '有项目' && { confirmedMaterials: [] }) }),
+  });
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome, holdResume: method === 'thread/resume' ? 'all' : false, holdStartResponse: method === 'turn/start' });
+  const before = readFileSync(nativeRequests, 'utf8').length;
+  const schedule = globalThis.setTimeout;
+  let expire: (() => void) | undefined;
+  const timers = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, wait, ...args) => {
+    const timer = schedule(callback, wait, ...args);
+    if (wait === 30_000) expire = () => { clearTimeout(timer); callback(...args); };
+    return timer;
+  });
+  const response = post();
+  try {
+    await expect.poll(() => readFileSync(nativeRequests, 'utf8').slice(before)).toContain(method + '\n');
+    expect(expire).toBeTypeOf('function');
+    expire!();
+    writeFileSync(resultSignal, '', { mode: 0o600 });
+    const failure = await response;
+    expect(failure.status).toBe(503);
+    expect(await failure.json()).toMatchObject({ code, message });
+  } finally {
+    timers.mockRestore();
+    writeFileSync(resultSignal, '', { mode: 0o600 });
+    await response;
+    fs.unlinkSync(resultSignal);
+  }
+  expect(readFileSync(nativeRequests, 'utf8').slice(before).includes('turn/start')).toBe(method === 'turn/start');
+  if (scope === '无项目') {
+    setFixtureModels(availableModels, { recordsDirectory: nativeHome });
+    expect((await post()).status).toBe(202);
+    await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+    expect((await chat.get(id)).messages.filter(message => message.role === 'user').map(message => message.text)).toEqual(['回执超时的合成问题']);
+  } else if (method === 'thread/resume') {
+    setFixtureModels(availableModels, { recordsDirectory: nativeHome });
+    const from = readFileSync(nativeRequests, 'utf8').length;
+    const call = CodexConnection.prototype.call;
+    const invalidHistory = vi.spyOn(CodexConnection.prototype, 'call').mockImplementation(async function(this: CodexConnection, name, params) {
+      const result = await call.call(this, name, params);
+      return name === 'thread/read' ? { thread: { id: threadId } } : result;
+    });
+    try {
+      const failure = await post();
+      expect(failure.status).toBe(503);
+      expect(await failure.json()).toMatchObject({ code: 'CODEX_DISPATCH_NOT_STARTED', message: expect.stringContaining('无法读取这段原生会话') });
+    } finally { invalidHistory.mockRestore(); }
+    expect(readFileSync(nativeRequests, 'utf8').slice(from)).not.toContain('turn/start');
+  }
 });
 
 it('材料预览复核已发历史版本的权限但不打开原生会话', async () => {

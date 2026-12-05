@@ -24,6 +24,7 @@ import { WorkspacePortal } from "./workspace-portal";
 import { ChatDivider, useChatLayout } from "./chat-layout";
 import type { MainView } from "./writing-board";
 import { AgentChat, type ChatAnswerReturn, type ChatCardMenu } from "./agent-chat";
+import { projectDisclosureMaterial } from '../../backend/src/agent-chat/disclosure';
 import type { ContextTarget } from '../../backend/src/mapping/canvas-context';
 import type { OpenChatCard } from './chat-card-links';
 import { CardReference } from "./card-reference";
@@ -4285,13 +4286,9 @@ function Workspace() {
             cardId: card.id, title: card.title || "未命名卡片", body: bodyPreviewText(card.body).replace(/\s+/g, " ").trim(),
           }));
         },
-        hasMaterial: (projectId,kind,id) => {
+        materialVersion: (projectId,kind,id) => {
           const current = authority.current;
-          if (current?.project.id !== projectId) return false;
-          if (kind === 'image') return current.images?.some(row=>row.item.id === id) === true ||
-            current.attachments?.some(row=>row.id === id && current.images?.some(image=>image.item.id === row.target?.itemId)) === true;
-          const rows = kind === 'card' ? current.cards : kind === 'group' ? current.groups : kind === 'frame' ? current.frames : current.connectors;
-          return rows?.some(row=>row.id === id) === true;
+          if (current?.project.id === projectId) return projectDisclosureMaterial(current, kind, id);
         },
         openObject:openChatObject,
         pdfCard: selectedPdfCard?.attachments && {id:selectedPdfCard.id,version:selectedPdfCard.attachments.versionId},

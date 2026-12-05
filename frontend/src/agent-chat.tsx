@@ -12,7 +12,8 @@ import { ChatCardLinks, ChatQuestion, type OpenChatCard } from "./chat-card-link
 import { ChatHeader, RemoveConversationDialog } from './agent-chat-header';
 import type { CardChip, CardSource, FixedMaterial, PinnedPdf, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 import type { ChatErrorPresentation, MaterialStatus, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from "react";
+import { knownExternalSendRejections, materialFingerprint, materialKey as disclosureMaterialKey, type ConfirmedMaterial } from '../../backend/src/agent-chat/disclosure';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { ChatDraftEditor, editDraft, emptyDraft, insertDraft, type ChatDraft, type DraftPart } from "./chat-draft";
 import type { ChatMentionCandidate } from "./chat-mention-picker";
 import "./agent-chat.css";
@@ -89,6 +90,45 @@ type AnnouncedChatStatus = {
   turns: Map<string, { id: string; started: boolean; finished: boolean }>;
 };
 type OpenAIPreview = { projectId: string; model: string; retention: string; card: CardSource; paragraphs: { grant: string; text: string }[] };
+type DisclosureSnapshot = { key: string; parts: ChatDraft['parts'] };
+type OpenAIReview = DisclosureSnapshot & (
+  { preview?: undefined } | { preview: OpenAIPreview; grant?: string }
+);
+type ExternalReview = { target: string; agreement?: DisclosureSnapshot; checkedReceiptError?: string; issue?: string };
+type RoundMaterial = { title: string; material: ConfirmedMaterial };
+type UnconfirmedDisclosure = { previousTurnIds: ReadonlySet<string>; reason: string };
+
+function roundMaterialVersions(materials: ReadonlyMap<string, RoundMaterial>) {
+  return materialFingerprint([...materials.values()].map(row => row.material));
+}
+
+function authoritativeTurnId(detail: ConversationDetail) {
+  return detail.rejectedTurnId ?? detail.nativeTurn?.id ?? detail.errorPresentation?.terminal.turnId;
+}
+
+function observedTurnIds(detail: ConversationDetail) {
+  const ids = new Set<string>();
+  for (const turnId of [detail.nativeTurn?.id, detail.rejectedTurnId, detail.errorPresentation?.terminal.turnId])
+    if (turnId) ids.add(turnId);
+  for (const message of detail.messages) {
+    if (message.answerRef) ids.add(message.answerRef.turnId);
+    if (message.turnStatus && message.id.startsWith(turnStatusPrefix)) ids.add(message.id.slice(turnStatusPrefix.length));
+  }
+  return ids;
+}
+
+function externalConversationInputs(detail: ConversationDetail) {
+  return JSON.stringify([
+    detail.projectId, detail.id, detail.threadId, detail.nativeCwd, detail.model, detail.external,
+    authoritativeTurnId(detail), detail.messages.at(-1)?.id,
+    detail.pendingCards?.map(card => [card.cardId, card.title, card.reference]).sort() ?? [],
+    detail.pinnedCards?.map(card => [card.cardId, card.title, card.reference, !!card.deleted]).sort() ?? [],
+    detail.pendingObjects?.map(object => [object.kind, object.id, object.title, !!object.deleted]).sort() ?? [],
+    detail.pinnedObjects?.map(object => [object.kind, object.id, object.title, !!object.deleted]).sort() ?? [],
+    detail.pinnedPdfs?.map(pdf => [pdf.assetId, pdf.name, pdf.version, !!pdf.deleted]).sort() ?? [],
+    detail.handoff && [detail.handoff.sourceProjectId, detail.handoff.text, detail.handoff.grants.map(grant => [grant.kind, grant.id]).sort()],
+  ]);
+}
 type ComposerSend = {
   requestId: symbol;
   draft: ChatDraft;
@@ -432,6 +472,26 @@ function ChatMessageIcon({ name, size = 16 }: { name: 'terminal' | 'chevron' | '
     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
 
+function DisclosureCard({ title, children, confirm, cancel, refuse }: {
+  title: string; children: ReactNode; confirm?: { label: string; disabled: boolean; send: () => void } | undefined;
+  cancel: { disabled?: boolean; dismiss: () => void };
+  refuse?: () => void;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+  }, []);
+  return <section className="agent-chat-disclosure" aria-label="确认材料外传">
+    <h3 ref={heading} tabIndex={-1}><ChatMessageIcon name="shield" />{title}</h3>
+    {children}
+    <div className="agent-chat-disclosure-actions">
+      {refuse && <button type="button" disabled={cancel.disabled} onClick={refuse}>拒绝外传</button>}
+      <button type="button" disabled={cancel.disabled} onClick={cancel.dismiss}>取消</button>
+      {confirm && <button type="button" className="agent-chat-primary" disabled={confirm.disabled} onClick={confirm.send}>{confirm.label}</button>}
+    </div>
+  </section>;
+}
+
 function ChatModelPicker({ model, nativeModels, qualified, disabled, blockedByTurn, onChange }: {
   model: string; nativeModels: readonly string[]; qualified: boolean; disabled: boolean;
   blockedByTurn: boolean; onChange: (model: string) => void;
@@ -706,7 +766,7 @@ function CardQuestionMenu({ menu, close, add, blocked, explanation, conversation
 }
 
 type CanvasContext = { cardMenu: ChatCardMenu | undefined; closeCardMenu(): void; readCard(origin: ChatCardOrigin): CardChip | undefined; readMentionCards(projectId: string): ChatMentionCandidate[]; projects:ChatProject[]; selectProject:(id:string)=>Promise<boolean|undefined>; sourceJump?:{origin:ChatCandidateOrigin;key:string} | undefined; finishJump():void; candidatePoint():{x:number;y:number}; refreshCandidate(projectId:string):Promise<unknown>; openImage(source:ImageSource):Promise<void>; captureImages(targets:CanvasChip[]):ImageLayout | undefined; raisedCards:string[]; images:string[]; object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; orderedCards: string[]; reveal(): void; openCard: OpenChatCard;
-  hasMaterial(projectId:string, kind:ContextTarget['kind'] | 'card', id:string):boolean;
+  materialVersion(projectId:string, kind:ContextTarget['kind'] | 'card', id:string): { material: ConfirmedMaterial; title?: string } | undefined;
   openObject(target:ContextTarget):Promise<void>;
   rememberAnswer(origin:ChatAnswerReturn):void;
   returningAnswer:ChatAnswerReturn | undefined;
@@ -805,6 +865,7 @@ export function AgentChat({ open, enabled, project, layoutControl, canvasContext
   }, [interrupts]);
   const candidateAttempts = useRef(new Map<string,CandidateAttempt>());
   const acceptedDrafts = useRef(new Map<string, AcceptedDraft>());
+  const unconfirmedDisclosures = useRef(new Map<string, UnconfirmedDisclosure>()).current;
   const transcriptEvidence = useRef<TranscriptEvidence>({ models: new Map(), dividers: new Map(), approvals: new Map(), interruptedPreviews: new Map() }).current;
   const approvalSubmissions = useRef(new Map<string, ApprovalSubmission>()).current;
   const [, refreshApprovalSubmissions] = useState(0);
@@ -840,7 +901,8 @@ export function AgentChat({ open, enabled, project, layoutControl, canvasContext
     interrupts={interrupts} updateInterrupt={updateInterrupt} sendingConversations={sendingConversations} updateSend={updateSend}
     sendErrors={sendErrors} restoreOriginalDraft={restoreOriginalDraft}
     sendCooldowns={sendCooldowns} deferSend={deferSend}
-    layoutControl={layoutControl} drafts={drafts} writeDraft={writeDraft} acceptedDrafts={acceptedDrafts.current} candidateAttempts={candidateAttempts.current}
+    layoutControl={layoutControl} drafts={drafts} writeDraft={writeDraft} acceptedDrafts={acceptedDrafts.current}
+    unconfirmedDisclosures={unconfirmedDisclosures} candidateAttempts={candidateAttempts.current}
     pinRemovals={pinRemovals} transcriptEvidence={transcriptEvidence}
     approvalSubmissions={approvalSubmissions} setApprovalSubmission={setApprovalSubmission}
     announcedStatus={announcedStatus} answerApprovalReturn={answerApprovalReturn} focusAfterScopeChange={focusAfterScopeChange}
@@ -855,11 +917,12 @@ export function AgentChat({ open, enabled, project, layoutControl, canvasContext
     </select> : null} />;
 }
 
-function ConversationPanel({ canvasContext, open, enabled, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, candidateAttempts, announcedStatus, answerApprovalReturn, focusAfterScopeChange, modelChoices, setModelChoices, planChoices, setPlanChoices, planHintSeen, interrupts, updateInterrupt, sendingConversations, updateSend, sendErrors, restoreOriginalDraft, sendCooldowns, deferSend, pinRemovals, transcriptEvidence, approvalSubmissions, setApprovalSubmission }: {
+function ConversationPanel({ canvasContext, open, enabled, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, unconfirmedDisclosures, candidateAttempts, announcedStatus, answerApprovalReturn, focusAfterScopeChange, modelChoices, setModelChoices, planChoices, setPlanChoices, planHintSeen, interrupts, updateInterrupt, sendingConversations, updateSend, sendErrors, restoreOriginalDraft, sendCooldowns, deferSend, pinRemovals, transcriptEvidence, approvalSubmissions, setApprovalSubmission }: {
   canvasContext: CanvasContext; targetProject: ChatProject | undefined; initialSelection: string | undefined; rememberSelection:(id:string)=>void; showEntry: (entry: Conversation) => void;
   open: boolean; enabled: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: ChatLayoutControl;
   drafts: Map<string, ChatDraft>; writeDraft(id: string, draft: ChatDraft): void;
   acceptedDrafts: Map<string, AcceptedDraft>; candidateAttempts:Map<string,CandidateAttempt>;
+  unconfirmedDisclosures: Map<string, UnconfirmedDisclosure>;
   pinRemovals: ReturnType<typeof usePinRemovals>;
   transcriptEvidence: TranscriptEvidence;
   approvalSubmissions: ReadonlyMap<string, ApprovalSubmission>;
@@ -890,7 +953,22 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const loggedIn = scopeReady && chatStatus?.loggedIn === true;
   const qualifiedConversationVisible = !!projectId && (qualifiedOpenAIAvailable || !!conversations?.some(row => row.qualifiedOpenAI));
   const conversationVisible = scopeReady && (loggedIn || qualifiedConversationVisible);
-  const [openAIOffer, setOpenAIOffer] = useState<{ id: string; draft: string; preview: OpenAIPreview; grant?: string }>();
+  const [openAIReview, setOpenAIReview] = useState<OpenAIReview>();
+  const [externalReview, setExternalReview] = useState<ExternalReview>();
+  const [externalRefusal, setExternalRefusal] = useState<DisclosureSnapshot>();
+  const previewRequest = useRef<AbortController | undefined>(undefined);
+  const externalReviewRequest = useRef<AbortController | undefined>(undefined);
+  const [checkingExternalReview, setCheckingExternalReview] = useState(false);
+  const latestExternalAgreement = useRef<DisclosureSnapshot | undefined>(undefined);
+  function abortExternalReview() {
+    externalReviewRequest.current?.abort();
+    externalReviewRequest.current = undefined;
+    setCheckingExternalReview(false);
+  }
+  useEffect(() => () => {
+    previewRequest.current?.abort();
+    externalReviewRequest.current?.abort();
+  }, []);
   const [selectedId, setSelectedId] = useState<string | undefined>(initialSelection);
   useEffect(()=>{ if (selectedId) rememberSelection(selectedId); },[selectedId]);
   const [externalPage, setExternalPage] = useState<ExternalPage>();
@@ -1051,20 +1129,26 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const hasInlineCards = draft.parts.some(part => typeof part !== "string");
   const paragraph = projectId && !hasInlineCards ? candidateParagraph(question) : undefined;
   const fixedCount = (pinnedCards?.length ?? 0) + (pinnedPdfs?.length ?? 0) + (pinnedObjects?.length ?? 0);
-  const materials = new Set<string>();
-  const inlineIds = new Set<string>();
-  if (projectId && current?.projectId === projectId && targetProject?.id === projectId) {
-    const include = (kind:ContextTarget['kind'] | 'card', id:string) => {
-      if (canvasContext.hasMaterial(projectId,kind,id)) materials.add(kind+':'+id);
-    };
-    for (const part of draft.parts) if (typeof part !== 'string' && parseCardReference(part.reference).projectId === projectId) {
-      inlineIds.add(part.cardId);
-      include('card',part.cardId);
+  function readRoundMaterials() {
+    const materials = new Map<string, RoundMaterial>();
+    const inlineIds = new Set<string>();
+    if (projectId && current?.projectId === projectId && targetProject?.id === projectId) {
+      const include = (kind:ContextTarget['kind'] | 'card', id:string, title:string) => {
+        const version = canvasContext.materialVersion(projectId,kind,id);
+        if (version) materials.set(disclosureMaterialKey(version.material), { title: version.title ?? title, material: version.material });
+      };
+      for (const part of draft.parts) if (typeof part !== 'string' && parseCardReference(part.reference).projectId === projectId) {
+        inlineIds.add(part.cardId);
+        include('card',part.cardId,part.title);
+      }
+      for (const card of [...(current.pendingCards ?? []),...(pinnedCards ?? [])]) include('card',card.cardId,card.title);
+      for (const object of [...(current.pendingObjects ?? []),...(pinnedObjects ?? [])]) include(object.kind,object.id,object.title);
+      for (const pdf of pinnedPdfs ?? []) if (!pdf.deleted) materials.set('pdf:'+pdf.assetId,
+        { title:pdf.name, material:{kind:'pdf',id:pdf.assetId,version:pdf.version} });
     }
-    for (const card of [...(current.pendingCards ?? []),...(pinnedCards ?? [])]) include('card',card.cardId);
-    for (const object of [...(current.pendingObjects ?? []),...(pinnedObjects ?? [])]) include(object.kind,object.id);
-    for (const pdf of pinnedPdfs ?? []) if (!pdf.deleted) materials.add('pdf:'+pdf.assetId);
+    return { materials, inlineIds };
   }
+  const { materials, inlineIds } = readRoundMaterials();
   const editor = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const previous = previousStop.current;
@@ -1317,15 +1401,29 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const selectedCard = canvasContext.selected.length === 1 && !canvasContext.images.length && !canvasContext.object
     ? canvasContext.selected[0] : undefined;
   const inlineCards = selectedCard ? [selectedCard] : canvasContext.orderedCards;
-  const canChooseParagraph = qualifiedOpenAIAvailable && selectedCard && current && !current.threadId && !current.qualifiedOpenAI &&
+  const disclosureScope = open && conversationVisible && current?.projectId === projectId && current
+    ? [projectId, current.id, current.threadId, current.nativeCwd, current.model, selectedModel, choice, plan, workspaceDirectory, directory?.signature]
+    : undefined;
+  const selectedMaterial = projectId && selectedCard ? canvasContext.materialVersion(projectId, 'card', selectedCard)?.material : undefined;
+  const selectedBody = selectedMaterial?.kind === 'card' ? selectedMaterial.body : undefined;
+  const qualifiedKey = disclosureScope && qualifiedOpenAIAvailable && selectedCard && selectedBody && current &&
+    !current.external && !current.threadId && !current.qualifiedOpenAI && !detailError &&
     !current.handoff && !current.busy && !awaitingStop && !current.messages.length && !current.pendingCards?.length &&
     !current.pendingObjects?.length && !pinnedCards?.length && !pinnedObjects?.length && !pinnedPdfs?.length &&
-    selectedModel === luna && !plan && !hasInlineCards && !writingPins && !waitingOnRemovedPin;
-  const offer = canChooseParagraph && openAIOffer?.id === current?.id && openAIOffer?.preview.card.cardId === selectedCard && openAIOffer?.draft === question
-    ? openAIOffer : undefined;
-  const canSend = !!current && (modelAvailable || !!paragraph) && (hasInlineCards || !!question.trim()) &&
+    selectedModel === luna && !plan && !hasInlineCards && !writingPins && !waitingOnRemovedPin
+    ? JSON.stringify([disclosureScope, selectedCard, selectedBody]) : undefined;
+  const offer = openAIReview?.key === qualifiedKey && openAIReview?.parts === draft.parts ? openAIReview : undefined;
+  const canChooseParagraph = !!qualifiedKey;
+  const externalTarget = disclosureScope && current?.external && !paragraph
+    ? JSON.stringify([projectId, current.id, current.threadId]) : undefined;
+  const externalCard = externalReview?.target === externalTarget ? externalReview : undefined;
+  const externalCardVisible = !!externalCard && !sendAttempt && !current?.busy;
+  const refusedExternal = !!externalTarget && externalRefusal?.key === externalTarget && externalRefusal.parts === draft.parts;
+  const unconfirmedDisclosure = externalTarget ? unconfirmedDisclosures.get(externalTarget) : undefined;
+  const canSubmit = !!current && (modelAvailable || !!paragraph) && (hasInlineCards || !!question.trim()) &&
     !pending && !sendAttempt && !current.busy && !current.request && !approvalWaiting && !current.qualifiedOpenAI && !offer &&
     !writingPins && !waitingOnRemovedPin && !awaitingStop && !sendCoolingDown;
+  const canSend = canSubmit && !externalCard;
   const sendConstraint = approvalWaiting ? '先处理待批准请求' : checkingPins ? '确认固定材料的保存状态后可发送。'
     : waitingOnRemovedPin ? '取消固定保存前暂缓发送。可撤销取消固定，或等待保存。' : writingPins ? '正在保存固定材料…'
     : current && !current.busy && !modelAvailable && !paragraph && (question.trim() || hasInlineCards) && !offer
@@ -1335,16 +1433,48 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const materialPath = open && conversationVisible && projectId && current?.projectId === projectId && !current.busy && !current.qualifiedOpenAI && showMaterialPreview &&
     (hasInlineCards || fixedCount > 0 || materials.size > 0 || current.threadId || current.handoff) ? `/conversations/${encodeURIComponent(current.id)}/material-status` : undefined;
   const materialBody = JSON.stringify({model:selectedModel,cardIds:[...inlineIds].sort()});
-  const materialKey = materialPath && JSON.stringify([materialPath,projectId,materialBody,canvasContext.revision,[...materials].sort(),
+  const materialKey = materialPath && JSON.stringify([materialPath,projectId,materialBody,canvasContext.revision,[...materials.keys()].sort(),
     pinnedCards?.map(card=>[card.cardId,card.deleted]),pinnedObjects?.map(object=>[object.kind,object.id,object.deleted]),
     pinnedPdfs?.map(pdf=>[pdf.assetId,pdf.version,pdf.deleted]),workspaceDirectory,directory?.signature,
     current?.handoff && [current.handoff.sourceProjectId,current.handoff.grants.map(grant=>[grant.kind,grant.id])],
     current?.threadId,lastMessage?.id,lastMessage?.answerRef?.turnId,refresh]);
   const [materialStatus,setMaterialStatus] = useState<{key:string;value:MaterialStatus} | undefined>();
   const previewStatus = materialStatus?.key === materialKey ? materialStatus?.value : undefined;
+  const countVerified = !!previewStatus && previewStatus.state !== 'blocked' && previewStatus.count === materials.size;
+  const foreignInline = hasInlineCards && draft.parts.some(part =>
+    typeof part !== 'string' && parseCardReference(part.reference).projectId !== projectId);
+  const externalBlock = detailError || statusError || listError ||
+    (projectId && foreignInline ? '只能引用本轮对话所属项目的卡片。' : undefined) ||
+    (projectId ? previewStatus?.state === 'blocked' ? previewStatus.reason : undefined :
+      hasInlineCards || fixedCount || current?.pendingCards?.length || current?.pendingObjects?.length || current?.handoff
+        ? '无项目对话只能发送文字。请移除项目材料后再发送。' : undefined);
+  const externalReady = !!externalTarget && !!current?.threadId && !externalBlock && !unconfirmedDisclosure &&
+    (projectId ? countVerified : !!question.trim());
+  const hasVisualMaterial = [...materials.keys()].some(key => key.startsWith('image:') || key.startsWith('group:'));
+  const materialVersions = externalTarget ? roundMaterialVersions(materials) : undefined;
+  const externalInputs = externalTarget && current ? externalConversationInputs(current) : undefined;
+  const externalKey = externalTarget && JSON.stringify([
+    disclosureScope, externalInputs, materialVersions, hasVisualMaterial ? canvasContext.raisedCards : undefined,
+  ]);
+  const externalAgreed = !!externalKey && externalCard?.agreement?.key === externalKey && externalCard.agreement.parts === draft.parts;
+  const externalAgreement = externalAgreed && externalReady && canSubmit ? externalCard.agreement : undefined;
+  useLayoutEffect(() => {
+    if (latestExternalAgreement.current !== externalAgreement && externalReviewRequest.current) abortExternalReview();
+    latestExternalAgreement.current = externalAgreement;
+  }, [externalAgreement]);
+  useLayoutEffect(() => {
+    if (openAIReview && !offer) {
+      previewRequest.current?.abort();
+      previewRequest.current = undefined;
+      setOpenAIReview(undefined);
+    }
+    if (externalReview && !externalCard) setExternalReview(undefined);
+    else if (externalCard?.agreement && (!externalAgreed || externalBlock))
+      setExternalReview({ target: externalCard.target });
+  }, [openAIReview, offer, externalReview, externalCard, externalAgreed, externalBlock]);
   const materialSummary = current && !actionError && !sendError?.message && !detailError && !current.error && !current.request && !current.busy &&
-    (Boolean(offer?.grant) || showMaterialPreview) ?
-    offer?.grant ? '本次发送将使用 1 份材料' : !materialPath ? '本次发送将使用 0 份材料' :
+    !externalCard && showMaterialPreview ?
+    !materialPath ? '本次发送将使用 0 份材料' :
       previewStatus?.state === 'ready' ? `本次发送将使用 ${previewStatus.count} 份材料` :
       previewStatus?.state === 'blocked' ? previewStatus.reason : previewStatus?.state === 'pending' ?
         (previewStatus.count === undefined ? '本轮材料将在发送时核验。' : `本轮选定 ${previewStatus.count} 份材料，发送时核验权限。`) :
@@ -1908,15 +2038,58 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     canvasContext.finishJump();
   },[open,jump,current,conversations,projectId]);
 
-  async function send(event?: FormEvent<HTMLFormElement>) {
+  async function checkExternalReview(target: ConversationDetail, agreement: DisclosureSnapshot) {
+    if (externalReviewRequest.current) return false;
+    const controller = new AbortController();
+    externalReviewRequest.current = controller;
+    setCheckingExternalReview(true);
+    const stillCurrent = () => !controller.signal.aborted && mounted.current && selection.current === target.id &&
+      latestExternalAgreement.current === agreement && drafts.get(target.id)?.parts === agreement.parts;
+    try {
+      const detail = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(target.id)}`, '暂时无法核对外部会话及本轮材料。',
+        { projectId, signal: controller.signal });
+      if (!stillCurrent()) return false;
+      const sameEntry = detail.id === target.id && detail.projectId === projectId && detail.threadId === target.threadId && detail.external === true;
+      if (sameEntry && !detail.busy && !detail.request && !detail.pendingApproval &&
+        externalConversationInputs(detail) === externalInputs &&
+        roundMaterialVersions(readRoundMaterials().materials) === materialVersions) return true;
+      if (sameEntry) setDetail(detail);
+      setRefresh(value => value + 1);
+      throw new Error('目标会话或本轮材料已变化，请重新核对后发送。');
+    } catch (error) {
+      if (stillCurrent()) setExternalReview(previous => previous?.agreement === agreement
+        ? { target: previous.target, issue: (error as Error).message } : previous);
+      return false;
+    } finally {
+      if (externalReviewRequest.current === controller) {
+        externalReviewRequest.current = undefined;
+        if (mounted.current) setCheckingExternalReview(false);
+      }
+    }
+  }
+
+  async function send(event?: FormEvent<HTMLFormElement>, confirmedExternal = false) {
     event?.preventDefault();
-    if (!canSend || !current || !composerKey || sendingConversations.has(composerKey) || interrupts.has(composerKey)) return;
+    if (!canSubmit || !current || !composerKey || sendingConversations.has(composerKey) || interrupts.has(composerKey)) return;
+    if (current.external && !paragraph) {
+      if (!externalTarget || selection.current !== current.id || drafts.get(current.id)?.parts !== draft.parts) return;
+      if (!confirmedExternal) {
+        if (!externalCard) {
+          setExternalRefusal(undefined);
+          setExternalReview({ target: externalTarget });
+        }
+        return;
+      }
+      if (!externalAgreement || !(await checkExternalReview(current, externalAgreement))) return;
+    }
     const submitted: ComposerSend = { requestId: Symbol(), draft, threadId: current.threadId,
       precedingTurnId: current.nativeTurn?.id, isTurn: !paragraph, pending: true, editingNext: false, outcomes: new Map() };
     if (!updateSend(composerKey, undefined, submitted)) return;
     setActionError("");
     let outcome: ComposerSendOutcome | undefined;
     let awaitingReadback: ComposerSend | undefined;
+    let dispatched = false;
+    let externalFailed = false;
     try {
       setAdded(undefined);
       if (projectId && paragraph) {
@@ -1948,7 +2121,9 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
           }) }
         : { text: question };
       const imageLayout = projectId ? canvasContext.captureImages([...(current.pendingObjects ?? []),...(pinnedObjects ?? [])]) : undefined;
-      const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { ...body, ...(imageLayout ? {imageLayout} : {}), ...(projectId && canvasContext.raisedCards.length ? {raisedCards:canvasContext.raisedCards} : {}), ...(choice || selectedModel === terra ? { model: selectedModel } : {}), ...(plan ? { plan: true } : {}) }, projectId });
+      dispatched = true;
+      const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { ...body, ...(imageLayout ? {imageLayout} : {}), ...(projectId && canvasContext.raisedCards.length ? {raisedCards:canvasContext.raisedCards} : {}), ...(choice || selectedModel === terra ? { model: selectedModel } : {}), ...(plan ? { plan: true } : {}),
+        ...(projectId && externalCard && { confirmedMaterials: [...materials.values()].map(row => row.material) }) }, projectId });
       const outgoing = sendingConversations.get(composerKey);
       if (outgoing?.requestId !== submitted.requestId) return;
       if (result.id !== current.id || (result.projectId !== undefined && result.projectId !== projectId) ||
@@ -1964,43 +2139,123 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
       }
     } catch (error) {
       outcome = { restoreDraft: true, failureMessage: (error as Error).message };
-      if (paragraph && error instanceof ChatRequestError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429)
-        candidateAttempts.delete(current.id);
-      if (error instanceof ChatRequestError && (error.code === 'CODEX_LOGIN_REQUIRED' || error.code === 'CODEX_MODEL_UNAVAILABLE')) {
-        setRefresh(value => value + 1);
+      const response = error instanceof ChatRequestError ? error : undefined;
+      const rejectedBeforeTurn = !!response?.code && knownExternalSendRejections.has(response.code);
+      const refreshStatus = response?.code === 'CODEX_MODEL_UNAVAILABLE' || response?.code === 'CODEX_LOGIN_REQUIRED';
+      if (externalCard && externalTarget) {
+        externalFailed = true;
+        const recheck = rejectedBeforeTurn || !!response && [401, 403, 404, 409, 410].includes(response.status);
+        const rejectedInput = response && ([400, 422].includes(response.status) ||
+          (response.status === 413 && response.code === 'TOO_LARGE'));
+        const rejected = recheck || response?.code === 'CODEX_DISPATCH_NOT_STARTED' || rejectedInput;
+        const unconfirmed = dispatched && !rejected;
+        if (unconfirmed)
+          unconfirmedDisclosures.set(externalTarget, { previousTurnIds: observedTurnIds(current), reason: (error as Error).message });
+        if (mounted.current) {
+          if (unconfirmed || recheck) setExternalReview(previous => previous === externalCard ? { target: externalCard.target } : previous);
+          if (recheck && !refreshStatus) setRefresh(value => value + 1);
+        }
       }
+      if (paragraph && response && response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429)
+        candidateAttempts.delete(current.id);
+      if (refreshStatus && mounted.current) setRefresh(value => value + 1);
     } finally {
       const outgoing = sendingConversations.get(composerKey);
       if (outgoing?.requestId === submitted.requestId) {
+        if (externalCard && mounted.current && (!externalFailed || outgoing.editingNext))
+          setExternalReview(previous => previous?.target === externalCard.target ? undefined : previous);
         if (awaitingReadback) updateSend(composerKey, outgoing, awaitingReadback);
         else settleOutgoingDraft(composerKey, current.id, outgoing, outcome);
       }
     }
   }
 
-  async function openAIAction() {
-    if (!canChooseParagraph || !current || !selectedCard || !question.trim() || pending) return;
+  function cancelDisclosure() {
+    previewRequest.current?.abort();
+    previewRequest.current = undefined;
+    abortExternalReview();
+    setOpenAIReview(undefined);
+    setExternalReview(undefined);
+    editor.current?.focus({ preventScroll: true });
+  }
+
+  async function verifyExternalReceipt() {
+    if (!externalTarget || !unconfirmedDisclosure || !externalCard || !current || pending) return;
+    setPending(true);
+    setActionError('');
+    try {
+      const detail = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}`, '暂时无法核对上一轮发送结果。',
+        { projectId });
+      if (!mounted.current || selection.current !== current.id) return;
+      const turnId = authoritativeTurnId(detail);
+      if (detail.id !== current.id || detail.projectId !== projectId || detail.threadId !== current.threadId ||
+        detail.busy || detail.request || !turnId || unconfirmedDisclosure.previousTurnIds.has(turnId) ||
+        !(confirmedTurn(detail, turnId) || confirmedRejectedTurn(detail, turnId)))
+        throw new Error('尚未读到上一轮之后经核对的回合结果。请在确认原生会话后再刷新。');
+      unconfirmedDisclosures.delete(externalTarget);
+      setExternalReview({ target: externalCard.target, checkedReceiptError: unconfirmedDisclosure.reason });
+      setDetail(detail);
+      setDetailError('');
+      setRefresh(value => value + 1);
+    } catch (error) {
+      if (mounted.current && selection.current === current.id) setActionError((error as Error).message);
+    } finally {
+      if (mounted.current) setPending(false);
+    }
+  }
+
+  async function previewOpenAI() {
+    if (!qualifiedKey || !current || !selectedCard || !question.trim() || pending || offer || previewRequest.current) return;
+    const controller = new AbortController();
+    previewRequest.current = controller;
+    const snapshot = { key: qualifiedKey, parts: draft.parts };
+    setOpenAIReview(snapshot);
+    setActionError("");
+    try {
+      const preview = await chatRequest<OpenAIPreview>(`/conversations/${encodeURIComponent(current.id)}/openai-preview`, "暂时无法读取可授权段落。",
+        { projectId, body: { cardId: selectedCard, question }, signal: controller.signal });
+      if (controller.signal.aborted || selection.current !== current.id || drafts.get(current.id)?.parts !== snapshot.parts) return;
+      if (preview.card.cardId !== selectedCard || preview.card.version !== selectedBody || preview.model !== selectedModel)
+        throw new Error('本轮授权材料已变化，请重新选择段落。');
+      setOpenAIReview({ ...snapshot, preview });
+    } catch (error) {
+      if (!controller.signal.aborted && selection.current === current.id) {
+        setOpenAIReview(undefined);
+        setActionError((error as Error).message);
+      }
+    } finally {
+      if (previewRequest.current === controller) previewRequest.current = undefined;
+    }
+  }
+
+  async function sendOpenAI() {
+    if (!offer?.preview || !offer.grant || !current || pending ||
+      selection.current !== current.id || drafts.get(current.id)?.parts !== offer.parts) return;
+    const material = projectId && selectedCard ? canvasContext.materialVersion(projectId, 'card', selectedCard)?.material : undefined;
+    if (material?.kind !== 'card' || material.body !== offer.preview.card.version) {
+      setOpenAIReview(undefined);
+      setActionError('选中的正文已变化，请重新核对要发送的段落。');
+      return;
+    }
     setPending(true);
     setActionError("");
-    const path = `/conversations/${encodeURIComponent(current.id)}`;
     try {
-      if (!offer) {
-        const preview = await chatRequest<OpenAIPreview>(`${path}/openai-preview`, "暂时无法读取可授权段落。",
-          { projectId, body: { cardId: selectedCard, question } });
-        setOpenAIOffer({ id: current.id, draft: question, preview });
-      } else if (offer.grant) {
-        const result = await chatRequest<ConversationDetail>(`${path}/openai-turn`, "暂时无法确认发送结果。",
-          { projectId, body: { grant: offer.grant, question } });
-        setOpenAIOffer(undefined);
+      const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/openai-turn`, "暂时无法确认发送结果。",
+        { projectId, body: { grant: offer.grant, question } });
+      if (result.id !== current.id || result.projectId !== projectId || !result.qualifiedOpenAI)
+        throw new Error('未收到匹配当前对话的 OpenAI API 发送回执。');
+      acceptedDrafts.set(current.id, { parts: offer.parts });
+      if (mounted.current && selection.current === current.id) {
         setDetail(result);
         setDetailError("");
-        acceptedDrafts.set(result.id, { parts: draft.parts });
       }
     } catch (error) {
-      setOpenAIOffer(undefined);
-      setActionError((error as Error).message);
+      if (mounted.current && selection.current === current.id) setActionError((error as Error).message);
     } finally {
-      setPending(false);
+      if (mounted.current) {
+        setOpenAIReview(previous => previous === offer ? undefined : previous);
+        setPending(false);
+      }
     }
   }
 
@@ -2166,7 +2421,14 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     </div>}
     {insertError && <p className="agent-chat-insert-notice" role="alert">{insertError}</p>}
     <aside ref={chatPanel} id="agent-chat" className="agent-chat" aria-labelledby="agent-chat-title" hidden={!open} data-approval-visit={!!visitingApproval || undefined}
-      onKeyDown={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}
+      onKeyDown={event => {
+        event.stopPropagation();
+        if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229 &&
+          !actionPending && (externalCardVisible || offer)) {
+          event.preventDefault();
+          cancelDisclosure();
+        }
+      }} onPointerDown={event => event.stopPropagation()}
       onFocusCapture={event => {
         if (event.target instanceof HTMLElement && !event.target.closest('[data-chat-close], .agent-chat-header-popover, dialog'))
           lastPanelFocus.current = { node: event.target, conversationId: selectedId };
@@ -2266,7 +2528,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
       {listError && <p className="agent-chat-error" role="alert">{listError}</p>}
       {added?.conversationId && added.conversationId === selectedId && <p role="status">已将第 {added.paragraph} 段添加到画布，内容起点为 AI 候选。</p>}
       {actionError && <p className="agent-chat-error" role="alert">{actionError}</p>}
-      {sendError?.message && sendError.message !== actionError && sendError.message !== current?.error &&
+      {!externalCardVisible && sendError?.message && sendError.message !== actionError && sendError.message !== current?.error &&
         sendError.message !== current?.errorPresentation?.terminal.announcement &&
         <p className="agent-chat-error" role="alert">{sendError.message}</p>}
       {!!sendError?.originals.length && current && <button type="button" disabled={pending || !!sendAttempt} onClick={() => {
@@ -2448,19 +2710,68 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
                 <button type="button" disabled={pending || writingPins || current.busy} aria-label={`移除${object.title}`}
                   onClick={()=>void updateContext({removeObject:{kind:object.kind,id:object.id}})}>移除</button></div>)}
             </section>}
-            {(generationSummary || materialSummary || sendConstraint || (plan && planHintFor === current.id)) &&
+            {(generationSummary || materialSummary || (sendConstraint && !externalCard && !offer) || refusedExternal || (plan && planHintFor === current.id)) &&
               <div className="agent-chat-compose-status">
                 {generationSummary && <p role={generationSummary === 'Codex 正在处理当前回合…' ? 'status' : undefined}
                   aria-live={generationSummary === 'Codex 正在处理当前回合…' ? 'off' : undefined}>{generationSummary}</p>}
                 {approvalWaiting && !!current.receivedCharacters && <p>已收到 {current.receivedCharacters} 个字符</p>}
                 {previewModel && <p title="本轮实际模型">{modelLabels[previewModel] ?? previewModel}</p>}
-                {sendConstraint && !offer && <p id="agent-chat-send-constraint">{sendConstraint}</p>}
+                {sendConstraint && !externalCard && !offer && <p id="agent-chat-send-constraint">{sendConstraint}</p>}
                 {materialSummary && <p>{materialSummary}</p>}
+                {refusedExternal && <p role="status">已拒绝外传，本次未发送。</p>}
                 {plan && planHintFor === current.id && <p role="status">先输出计划，经你确认后再执行</p>}
               </div>}
+            {externalCardVisible && <DisclosureCard key={externalCard.target} title="确认向外部会话发送材料"
+              confirm={{ label: '确认并发送', disabled: !canSubmit || !externalAgreement || checkingExternalReview, send: () => void send(undefined, true) }}
+              cancel={{ disabled: actionPending, dismiss: cancelDisclosure }} refuse={() => {
+                setExternalRefusal({ key: externalCard.target, parts: draft.parts });
+                cancelDisclosure();
+              }}>
+              <p>接收方为外部 Codex 会话「{conversationName(current.id)}」 · {projectLabel} · {modelLabels[selectedModel] ?? selectedModel}</p>
+              <p role="status">{checkingExternalReview ? '正在重新核对目标与本轮材料…' : externalBlock || (projectId
+                ? countVerified
+                  ? previewStatus.state === 'pending'
+                    ? `本轮选定 ${materials.size} 份材料，发送时核验权限和外部会话历史。`
+                    : `已核验本轮选定的 ${materials.size} 份材料。`
+                  : previewStatus ? '尚未核对本轮材料清单。请刷新对话后再确认。' : '正在核验本轮材料权限…'
+                : '本轮发送文字提问，外部会话历史在发送时核验。')}</p>
+              {!!materials.size && <ul className="agent-chat-disclosure-materials" aria-label="本轮选定材料">
+                {[...materials].map(([key, material]) => <li key={key}>{material.title || '未命名卡片'}</li>)}
+              </ul>}
+              <label>
+                <input type="checkbox" checked={externalAgreed} disabled={!externalReady || !canSubmit}
+                  onChange={event => setExternalReview({ target: externalCard.target, ...(externalCard.checkedReceiptError && { checkedReceiptError: externalCard.checkedReceiptError }),
+                    ...(event.target.checked && externalKey && { agreement: { key: externalKey, parts: draft.parts } }) })} />
+                我同意向「{conversationName(current.id)}」发送这次{materials.size ? `提问及 ${materials.size} 份材料` : '文字提问'}。
+              </label>
+              {externalCard.issue && <p role="alert">{externalCard.issue}</p>}
+              {unconfirmedDisclosure ? <>
+                <p role="alert">{unconfirmedDisclosure.reason} 请先核对上一轮结果，再决定是否重新发送。</p>
+                <button type="button" disabled={pending} onClick={() => void verifyExternalReceipt()}>刷新并核对会话</button>
+              </> : sendError?.message && (sendError.message === externalCard.checkedReceiptError
+                ? <p role="status">会话已刷新。请核对聊天记录，再决定是否重新发送。</p>
+                : <p role="alert">{sendError.message}</p>)}
+            </DisclosureCard>}
+            {offer && <DisclosureCard key="openai" title="确认向 OpenAI API 发送"
+              confirm={offer.preview ? { label: '确认并发送给 OpenAI API', disabled: pending || !offer.grant, send: () => void sendOpenAI() } : undefined}
+              cancel={{ disabled: actionPending, dismiss: cancelDisclosure }}>
+              {offer.preview ? <>
+                <p>接收方为 OpenAI API，项目 {offer.preview.projectId}，模型 {offer.preview.model}。</p>
+                <p>发送你输入的问题和下方选中的一个正文段落，用于生成本轮回答。</p>
+                <p>本轮关闭可取回的响应存储。{offer.preview.retention}</p>
+                <fieldset>
+                  <legend>{offer.preview.card.title || '未命名卡片'} · 选择一个段落</legend>
+                  {offer.preview.paragraphs.map(paragraph => <label className="agent-chat-authorized-paragraph" key={paragraph.grant}>
+                    <input type="radio" name="openai-paragraph" checked={offer.grant === paragraph.grant} disabled={pending}
+                      onChange={() => setOpenAIReview({ ...offer, grant: paragraph.grant })} />
+                    <span>{paragraph.text}</span>
+                  </label>)}
+                </fieldset>
+              </> : <p role="status">正在核验可授权段落…</p>}
+            </DisclosureCard>}
             <ChatDraftEditor key={current.id} editor={editor} draft={draft} getDraft={() => drafts.get(current.id) ?? emptyDraft}
               placeholder={qualifiedOpenAIAvailable ? "输入问题" : "输入合成测试问题"}
-              readOnly={preparingToSend || (actionPending && !current.busy && !approvalWaiting && !awaitingStop) || !!offer}
+              readOnly={preparingToSend || (actionPending && !current.busy && !approvalWaiting && !awaitingStop)}
               mentionSource={projectId && current.projectId === projectId && targetProject?.id === projectId ? {
                 readCandidates: () => canvasContext.readMentionCards(projectId),
                 pinnedCardIds: (pinnedCards ?? []).filter(card => !card.deleted).map(card => card.cardId),
@@ -2478,10 +2789,10 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
               onSend={() => void send()}
               settings={<>
                 <ChatModelPicker model={selectedModel} nativeModels={availableModels} qualified={qualifiedOpenAIAvailable}
-                  disabled={pending || modelAndPlanLocked || !!offer} blockedByTurn={modelAndPlanLocked}
+                  disabled={pending || modelAndPlanLocked} blockedByTurn={modelAndPlanLocked}
                   onChange={model => setModelChoices(previous => ({ ...previous, [current.id]: model }))} />
                 <button type="button" role="switch" aria-checked={plan} className="agent-chat-plan-switch"
-                  disabled={pending || modelAndPlanLocked || !!offer} title={modelAndPlanLocked ? '本轮结束后可切换' : undefined}
+                  disabled={pending || modelAndPlanLocked} title={modelAndPlanLocked ? '本轮结束后可切换' : undefined}
                   onClick={() => {
                     setPlanChoices(previous => ({ ...previous, [current.id]: !plan }));
                     if (plan) setPlanHintFor(undefined);
@@ -2493,27 +2804,12 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
                   <span className="agent-chat-plan-track" aria-hidden="true" />计划模式
                 </button>
               </>}
-              action={!offer && <div className="agent-chat-compose-action-slot" data-chat-primary={composerKey}>
+              action={<div className="agent-chat-compose-action-slot" data-chat-primary={composerKey}>
                 {interruptButton || <button key={sendCoolingDown ? 'send-cooldown' : 'send'}
                   type="submit" className="agent-chat-compose-action agent-chat-primary" aria-label="发送" title="发送" disabled={!canSend}
-                  aria-describedby={sendConstraint ? 'agent-chat-send-constraint' : undefined}><ChatMessageIcon name="send" size={20} /></button>}
+                  aria-describedby={sendConstraint && !externalCard && !offer ? 'agent-chat-send-constraint' : undefined}><ChatMessageIcon name="send" size={20} /></button>}
               </div>} />
-            {!offer && canChooseParagraph && <button type="button" disabled={pending || !question.trim()} onClick={() => void openAIAction()}>选择授权段落</button>}
-            {offer && canChooseParagraph && <section className="agent-chat-request" aria-label="确认材料外传">
-              <p>接收方为 OpenAI API，项目 {offer.preview.projectId}，模型 {offer.preview.model}。</p>
-              <p>发送你输入的问题和下方选中的一个正文段落，用于生成本轮回答。</p>
-              <p>本轮关闭可取回的响应存储。{offer.preview.retention}</p>
-              <fieldset>
-                <legend>{offer.preview.card.title || "未命名卡片"} · 选择一个段落</legend>
-                {offer.preview.paragraphs.map(paragraph => <label className="agent-chat-authorized-paragraph" key={paragraph.grant}>
-                  <input type="radio" name="openai-paragraph" checked={offer.grant === paragraph.grant} disabled={pending}
-                    onChange={() => setOpenAIOffer({ ...offer, grant: paragraph.grant })} />
-                  <span>{paragraph.text}</span>
-                </label>)}
-              </fieldset>
-              <button type="button" disabled={pending || !offer.grant} onClick={() => void openAIAction()}>确认并发送给 OpenAI API</button>
-              <button type="button" disabled={pending} onClick={() => setOpenAIOffer(undefined)}>取消</button>
-            </section>}
+            {!offer && canChooseParagraph && <button type="button" disabled={pending || !question.trim()} onClick={() => void previewOpenAI()}>选择授权段落</button>}
           </form>}
           {current?.threadId && !current.qualifiedOpenAI && !current.busy && !awaitingStop && availableModels.includes(current.model === terra ? terra : luna) && <TerminalResume key={`${current.id}:${current.threadId}`}
             conversationId={current.id} projectId={projectId} resumeCommand={current.resumeCommand} disabled={pending} />}

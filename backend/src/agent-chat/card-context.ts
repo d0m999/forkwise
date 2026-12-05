@@ -1,7 +1,7 @@
 import { requireHandoffAccess, type Handoff } from './handoff.js';
 import type { ChatCandidateOrigin } from '../mapping/chat-candidate.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { listPdfTool, readPdfTool, listPdfArgs, readPdfArgs, pdfChip, pdfGrant, TurnPdfs, checkPdfPermission, type PdfChip, type PdfPermission, type PdfSource } from './pdf-context.js';
+import { listPdfTool, readPdfTool, listPdfArgs, readPdfArgs, pdfChip, pdfGrant, TurnPdfs, checkPdfPermission, type PdfChip, type PdfPermission, type PdfSource, type PdfVersion } from './pdf-context.js';
 import { imageGrant, renderImageContext, type ImagePermission, type ImageLayout, checkImagePermission } from './image-context.js';
 import { canvasTarget, contextTarget, canvasChip, type CanvasChip, type CanvasTarget, type CanvasSelectionSnapshot } from '../mapping/canvas-context.js';
 import { selectionTool, selectionGrant, TurnSelections, type SelectionPermission } from './selection-context.js';
@@ -11,6 +11,7 @@ import { DomainError, requireThat } from '../domain/errors.js';
 import { bodyText, plainParagraph } from '../mapping/body-text.js';
 import { formatCardReference, parseCardReference } from '../mapping/card-reference.js';
 import type { Mapping } from '../mapping/mapping.js';
+import type { ProjectState } from '../mapping/contracts.js';
 import type { Principal } from '../services/access.js';
 import type { ChatModel } from './codex.js';
 
@@ -32,7 +33,8 @@ const recordedQuestionPart = z.union([z.string(), cardChip.extend({ kind: z.lite
 export type RecordedQuestionPart = z.infer<typeof recordedQuestionPart>;
 const missingReference = z.object({ partIndex:z.int().nonnegative(), ordinal:z.int().positive(), marker:z.string() });
 type MissingReference = z.infer<typeof missingReference>;
-type PinSnapshot = CardChip & { titleVersion: string; bodyId: string; bodyVersion: string };
+export type PinSnapshot = CardChip & { titleVersion: string; bodyId: string; bodyVersion: string };
+export type ConfirmedCardContext = { cards: PinSnapshot[]; attachments: ReadonlyMap<string, readonly PdfVersion[]> };
 export type PinnedCard = CardChip & { deleted?: true };
 export type PinnedPdf = PdfChip & { deleted?: true };
 const fixedState = { projectId:id, deleted:z.literal(true).optional() };
@@ -66,6 +68,9 @@ export class CardReader {
   validate() {
     this.mapping.access.validate(this.actor);
     this.mapping.access.project(this.actor, this.projectId);
+  }
+  project() {
+    return this.mapping.read({type:'project',projectId:this.projectId},this.actor);
   }
   identity(cardId:string, deletedTitle?:true) {
     return this.mapping.read({type:'card.identity',projectId:this.projectId,id:cardId,...(deletedTitle && {deletedTitle})},this.actor);
@@ -140,13 +145,13 @@ export class CardReader {
   }
   imagePins(ids:string[]) {
     const chips = this.imageChips(ids);
-    const project = this.mapping.read({type:'project',projectId:this.projectId},this.actor);
+    const project = this.project();
     const contents = [...(project.images ?? []),...(project.texts ?? []),...(project.shapes ?? []),...(project.strokes ?? [])];
     const versions = new Map(contents.map(row=>[row.item.id,row.versionId]));
     return chips.map(chip => ({ ...chip, version:versions.get(chip.id) }));
   }
-  async images(targets:CanvasChip[], raisedCards:string[] = [], layout?:ImageLayout) {
-    const state = this.mapping.read({type:'project',projectId:this.projectId},this.actor);
+  async images(targets:CanvasChip[], raisedCards:string[] = [], layout?:ImageLayout, snapshot?:ProjectState) {
+    const state = snapshot ?? this.project();
     const ids = new Set(targets.filter(target=>target.kind === 'image').map(target=>target.id));
     for (const target of targets) if (target.kind === 'group') {
       for (const id of state.groups?.find(group=>group.id === target.id)?.memberItemIds ?? []) ids.add(id);
@@ -247,13 +252,15 @@ export class CardTurnContext {
   constructor(private readonly reader: CardReader, private readonly model: ChatModel, private readonly allow: CardPermission,
     question: string, selected: CardChip[], pins: PinSnapshot[] = [], pdfPins: PdfChip[] = [], private readonly allowPdf?: PdfPermission,
     objects:{pending:CanvasSelectionSnapshot[]; pinned:CanvasSelectionSnapshot[]; allow?:SelectionPermission} = {pending:[],pinned:[]},
-    private readonly foreign?:{reader:CardReader;handoff:Handoff}, inline?: ReturnType<CardReader['resolveQuestion']>) {
+    private readonly foreign?:{reader:CardReader;handoff:Handoff}, inline?: ReturnType<CardReader['resolveQuestion']>,
+    private readonly confirmed?: ConfirmedCardContext) {
     if (foreign) this.sourcePdfs = new TurnPdfs(foreign.reader,model,allowPdf,[],{
       ids:foreign.handoff.grants.filter(row=>row.kind === 'pdf').map(row=>row.id),
       require:id=>requireHandoffAccess(foreign.handoff,foreign.reader.projectId,'pdf',id),
     });
-    this.pdfs = new TurnPdfs(reader,model,allowPdf,pdfPins);
-    this.pinned = new Map(pins.map(pin => [pin.cardId,pin]));
+    const confirmedVersions = confirmed && new Map([...confirmed.attachments.values()].flat().map(pdf => [pdf.assetId, pdf.version]));
+    this.pdfs = new TurnPdfs(reader,model,allowPdf,pdfPins,undefined,confirmedVersions);
+    this.pinned = new Map([...(confirmed?.cards ?? []), ...pins].map(pin => [pin.cardId,pin]));
     this.record = { questionLength: question.length, inputHash: '', attached: [], reads: [] };
     const snapshots = [...new Map([...objects.pending,...objects.pinned].map(row=>[row.kind+':'+row.id,row])).values()];
     this.selections = new TurnSelections(reader.projectId,model,objects.allow,snapshots,this.record);
@@ -298,7 +305,7 @@ export class CardTurnContext {
   }
   private includeCardPdfs(cardId: string) {
     if (!this.allowPdf || this.pdfCards.has(cardId)) return;
-    this.pdfs.includeCard(cardId);
+    this.pdfs.includeCard(cardId, this.confirmed?.attachments.get(cardId)?.map(pdf => pdf.assetId));
     this.pdfCards.add(cardId);
   }
   private release(cardId: string, part: CardSource['part'], reads: CardTurn['reads'],reader = this.reader) {

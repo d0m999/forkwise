@@ -6,8 +6,9 @@ import { createCanvas } from '@napi-rs/canvas';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AgentChat, openAgentChatDirectory } from '../src/agent-chat/chat.js';
 import { answerParagraph, CardReader, CardTurnContext, checkCardPermission, displayCardContext, findTool, hashText, previewCardAnswer, readTool, type CardPermission } from '../src/agent-chat/card-context.js';
+import { projectDisclosureMaterial } from '../src/agent-chat/disclosure.js';
 import { pdf } from './fixtures/pdf.js';
-import type { PdfPermission } from '../src/agent-chat/pdf-context.js';
+import { TurnPdfs, type PdfPermission } from '../src/agent-chat/pdf-context.js';
 import { createWorkspaceApp } from '../src/mapping/http.js';
 import type { ReadQuery } from '../src/mapping/read-contracts.js';
 import { openMapping } from '../src/mapping/storage.js';
@@ -104,6 +105,75 @@ it('正式入口仅显式添加，可逐项移除；G4 拦截后保留，退出�
   const next = new AgentChat(chatDir,'test',host);
   cleanup.push(() => next.close());
   expect((await next.get(a.id,'a')).pendingCards).toEqual([]);
+});
+
+it('分别引用和临时加入的确认卡保留原正文，确认成员只看到已捕获的附件', async () => {
+  const { mapping, owner, reader } = fixture(), projectId = 'a';
+  function attachPdf(cardId: string, assetId: string) {
+    const card = reader.project().cards.find(row => row.id === cardId)!;
+    mapping.execute({ type: 'asset.save', projectId, commandId: randomUUID(), expected: null,
+      payload: { id: assetId, name: assetId + '.pdf', mime: 'application/pdf', base64: Buffer.from('%PDF-test-' + assetId).toString('base64'), kind: 'file' } }, owner);
+    mapping.execute({ type: 'card.attachment.add', projectId, commandId: randomUUID(), expected: { attachments: card.attachments?.versionId ?? null },
+      payload: { id: cardId, assetId, name: assetId + '.pdf' } }, owner);
+  }
+  attachPdf('a2', 'original-member-pdf');
+  const snapshot = reader.project();
+  const a1 = snapshot.cards.find(card => card.id === 'a1')!, a2 = snapshot.cards.find(card => card.id === 'a2')!;
+  const card = reader.read('a1', 'title');
+  const inline = reader.resolveQuestion(['请读', { kind: 'card', projectId, cardId: 'a1' }], '');
+  const context = new CardTurnContext(reader, model, () => true, '请读', [card], [], [], () => true, {
+    pending: [{ kind: 'group', id: 'selected-group', title: '合成分组', version: 'group-version', members: [{
+      cardId: a2.id, title: a2.title, titleVersion: a2.versionId, bodyId: a2.body.id, bodyVersion: a2.body.versionId,
+    }] }], pinned: [], allow: () => true,
+  }, undefined, inline, {
+    cards: [{ cardId: a1.id, title: a1.title, reference: card.reference, titleVersion: a1.versionId,
+      bodyId: a1.body.id, bodyVersion: a1.body.versionId }],
+    attachments: new Map([[a1.id, []], [a2.id, [reader.pdfMetadata('original-member-pdf')!]]]),
+  });
+  const originalBody = reader.read(a1.id, 'body');
+  mapping.execute({ type: 'body.edit', projectId, commandId: randomUUID(), expected: a1.body.versionId,
+    payload: { id: a1.id, text: 'replacementonlyxyz' } }, owner);
+  attachPdf('a2', 'late-member-pdf');
+  expect(reader.read(a1.id, 'body').text).toBe('replacementonlyxyz');
+  expect(await context.call(findTool, { query: 'replacementonlyxyz' })).toEqual([]);
+  expect(await context.call(readTool, { reference: card.reference, part: 'body' })).toMatchObject(originalBody);
+  await context.call(readTool, { reference: reader.read('a2', 'title').reference, part: 'title' });
+  expect(await context.call('forkwise_list_pdfs', {})).toEqual([expect.objectContaining({ assetId: 'original-member-pdf' })]);
+  expect(context.record.fixedSnapshot).toBeUndefined();
+});
+
+it('已确认的 PDF 在撤销粘贴后同 ID 重建时不能列出或读取替代文件', async () => {
+  const { mapping, owner, reader } = fixture(), projectId = 'a';
+  const source = reader.project().cards[0]!;
+  const original = pdf(['Confirmed PDF V1']).toString('base64');
+  const replacement = pdf(['Unconfirmed PDF V2']).toString('base64');
+  mapping.execute({ type: 'canvas.paste', commandId: randomUUID(), projectId, expected: null, payload: {
+    translation: { x: 40, y: 40 }, connectors: [],
+    library: { tags: [], assets: [{ id: 'clipboard-pdf', name: '合成.pdf', mime: 'application/pdf', base64: original, kind: 'file' }] },
+    objects: [{ kind: 'card', copyId: 'pasted-pdf-card', stack: 1, title: '带合成附件', blocks: source.body.blocks, pose: source.item.pose,
+      tagIds: null, appearance: null, attachments: [{ id: 'clip-attachment', assetId: 'clipboard-pdf', name: '合成.pdf' }] }],
+  } }, owner);
+  const afterPaste = reader.project();
+  const pasted = afterPaste.cards.find(card => card.id === 'pasted-pdf-card')!;
+  const assetId = pasted.attachments!.items[0]!.assetId;
+  const captured = reader.pdfMetadata(assetId)!;
+  const turn = new TurnPdfs(reader, model, () => true, [], undefined, new Map([[assetId, captured.version]]));
+  turn.includeCard(pasted.id);
+  expect(await turn.call(undefined, {}, () => {})).toEqual([captured]);
+  expect(await turn.call({ assetId, page: 1 }, {}, () => {})).toMatchObject({ text: 'Confirmed PDF V1', version: captured.version });
+  mapping.execute({ type: 'history.undo', projectId, commandId: randomUUID(), expected: afterPaste.project.revision, payload: {} }, owner);
+  expect(reader.pdfMetadata(assetId)).toBeNull();
+  mapping.execute({ type: 'asset.save', projectId, commandId: randomUUID(), expected: null,
+    payload: { id: assetId, name: '合成.pdf', mime: 'application/pdf', base64: replacement, kind: 'file' } }, owner);
+  expect(reader.pdfMetadata(assetId)?.version).not.toBe(captured.version);
+  mapping.execute({ type: 'card.attachment.add', projectId, commandId: randomUUID(), expected: { attachments: null },
+    payload: { id: source.id, assetId, name: '合成.pdf' } }, owner);
+  turn.includeCard(source.id);
+  expect(await turn.call(undefined, {}, () => {})).toEqual([]);
+  await expect(turn.call({ assetId, page: 1 }, {}, () => {})).rejects.toMatchObject({ code: 'CODEX_PDF_CONTEXT_BLOCKED' });
+  const independent = new TurnPdfs(reader, model, () => true, []);
+  independent.includeCard(source.id);
+  expect(await independent.call({ assetId, page: 1 }, {}, () => {})).toMatchObject({ text: 'Unconfirmed PDF V2' });
 });
 
 it('已确认的工具历史按线程、参数、返回片段和首次使用回合核验，混入额外调用则拒绝', async () => {
@@ -461,10 +531,16 @@ it('固定图片文字批注的版本随实际读取内容变化，附着关系�
     return grant;
   }
   const first = await readback();
+  const projection = state();
+  const annotation = projectDisclosureMaterial(projection, 'image', mark.item.id)!.material;
+  expect(annotation).toEqual({ kind: 'image', id: mark.item.id, version: first.attachmentVersion, revision: projection.project.revision });
+  expect(projectDisclosureMaterial(projection, 'image', target.id)?.material)
+    .toMatchObject({ kind: 'image', id: target.id, version: projection.images![0]!.versionId });
   mapping.execute({type:'text.edit',projectId,commandId:randomUUID(),expected:first.version,payload:{id:mark.id,content:{...textContent,runs:[{text:'S'}]}}},owner);
   const second = await readback();
   expect(second.version).not.toBe(first.version);
   expect(second.attachmentVersion).toBe(first.attachmentVersion);
+  expect(projectDisclosureMaterial(state(), 'image', mark.item.id)?.material).not.toEqual(annotation);
 });
 
 it('同名卡按原身份固定，每轮按发送时已保存的正文读取，删除显示最后标题，撤销及重开恢复原卡', async () => {
