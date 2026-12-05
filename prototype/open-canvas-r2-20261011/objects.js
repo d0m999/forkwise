@@ -8,7 +8,7 @@ const $=id=>document.getElementById(id), esc=value=>F().escape(String(value??'')
 const markerOptions=[['none','无'],['arrow','箭头'],['triangle','三角箭头'],['dot','圆点'],['diamond','菱形']];
 const shapeOptions=[['rectangle','矩形'],['rounded','圆角矩形'],['ellipse','椭圆'],['diamond','菱形'],['triangle','三角形']];
 let bar, properties=null, initialized=false, returnAction='style';
-function button(name,title,action){return `<button type="button" data-action="${action}" title="${esc(title)}" aria-label="${esc(title)}">${icon(name)}</button>`;}
+function button(name,title,action,label=''){return `<button type="button" data-action="${action}" title="${esc(title)}" aria-label="${esc(title)}">${icon(name)}${label?`<span>${esc(label)}</span>`:''}</button>`;}
 // 「加入本次提问 / 固定到本对话」：跨项目时禁用并把原因写在按钮旁（不只靠 title）。
 function agentActionsHTML(verdict){
   const reason=verdict?.allowed?'':verdict?.reason||'';
@@ -93,7 +93,7 @@ function refresh(){
   const verdict=agent?.canAttach?.([...ids],projectId,target)||{allowed:false,reason:''};
   const actions=agent&&ids.length?agentActionsHTML(verdict):'';
   bar.hidden=false;
-  bar.innerHTML=(card?button('edit','编辑卡片标题','title')+button('file','打开写字板','edit'):'')+(text?button('edit','编辑文字','text'):'')+(image?button('expand','查看图片','view'):'')+(single&&n.type==='video'?'':button('shape','外观','style'))+(card?button('sparkles','AI 工具（模拟）','ai'):'')+button('copy','复制副本','duplicate')+(nodes.length>1&&!edges.length?button('frame','组合','group'):'')+(group?button('frame','取消组合','ungroup'):'')+button('more','更多操作','more')+actions;
+  bar.innerHTML=(card?button('edit','编辑卡片标题','title')+button('file','打开写字板','edit','写字板'):'')+(text?button('edit','编辑文字','text'):'')+(image?button('expand','查看图片','view'):'')+(single&&n.type==='video'?'':button('shape','外观','style'))+(card?button('sparkles','AI 工具（模拟）','ai'):'')+button('copy','复制副本','duplicate')+(nodes.length>1&&!edges.length?button('frame','组合','group'):'')+(group?button('frame','取消组合','ungroup'):'')+button('more','更多操作','more')+actions;
   positionBar(b);
   if(focused)bar.querySelector(`[data-action="${focused}"]`)?.focus({preventScroll:true});
   bar.querySelectorAll('button').forEach(btn=>btn.onclick=()=>{
@@ -115,7 +115,7 @@ function more(anchor,point){
   properties=null;returnAction='more';
   const {nodes,edges}=chosen(),single=nodes.length===1&&!edges.length,n=nodes[0],ids=nodes.map(a=>a.id),edgeIds=edges.map(a=>a.id),projectId=P().id;
   const sameParent=nodes.length>0&&!edges.length&&nodes.every(a=>(a.parentId||null)===(n.parentId||null)&&(a.groupId||null)===(n.groupId||null));
-  const items=[...['front','forward','backward','back'].map((action,index)=>({label:['置于顶层','前移一层','后移一层','置于底层'][index],icon:index<2?'arrowRight':'arrowLeft',disabled:!C().canSetLayer?.(action),action:()=>C().setLayer(action)}))];
+  const items=[...(single&&n.type==='card'?[{label:'打开写字板',icon:'file',action:()=>F().openEditor(n.id)}]:[]),...['front','forward','backward','back'].map((action,index)=>({label:['置于顶层','前移一层','后移一层','置于底层'][index],icon:index<2?'arrowRight':'arrowLeft',disabled:!C().canSetLayer?.(action),action:()=>C().setLayer(action)}))];
   if(nodes.length){
     items.push('-', {label:'移出组合',icon:'frame',disabled:!nodes.some(a=>a.groupId),action:()=>C().removeFromGroup()}, {label:'将所选对象放入分区框',icon:'frame',disabled:!sameParent||!!n.groupId||typeof C().frameFromSelection!=='function',action:()=>C().frameFromSelection()});
     const attachable=nodes.filter(a=>['text','shape','image','stroke'].includes(a.type));

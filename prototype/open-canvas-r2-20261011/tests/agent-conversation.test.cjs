@@ -108,9 +108,10 @@ test('项目栏切换保留各自草稿、来源及后台完成的回答', async
   assert.ok(sources.length > 2);
   draft('只在 INTC 的回合里出现');
   click('#agent-primary');
-  // 发送后主操作仍是「发送」（暂时禁用），中断是独立控件。
-  assert.equal(get('#agent-primary').textContent, '发送');
-  assert.equal(get('#agent-interrupt').hidden, false);
+  // 生成中主按钮原位变为停止，不再提供独立中断控件。
+  assert.equal(get('#agent-primary').getAttribute('aria-label'), '停止生成');
+  assert.equal(get('#agent-primary').disabled, false);
+  assert.equal(get('#agent-interrupt').hidden, true);
   draft('INTC 的下一条草稿');
   click('[data-project="scratch"]');
   assert.equal(all('.agent-sources').length, 0);
@@ -122,7 +123,7 @@ test('项目栏切换保留各自草稿、来源及后台完成的回答', async
   assert.equal(all('.agent-message').length, 0);
   click('[data-project="demo-intc"]');
   assert.equal(get('#agent-draft').textContent, 'INTC 的下一条草稿');
-  assert.match(get('#agent-primary').textContent, /发送/);
+  assert.equal(get('#agent-primary').getAttribute('aria-label'), '发送消息');
   assert.equal(get('#agent-interrupt').hidden, true);
   assert.match(all('.agent-message-ai').at(-1).textContent, /只在 INTC 的回合里出现/);
   const restored = get('.agent-message-ai[data-message-id="finance-ai-1"]').querySelectorAll('.agent-sources [data-agent-open]');
@@ -159,7 +160,7 @@ test('选区工具栏按选择顺序插入独立标签，一次撤销整批插�
   click('[data-action="agent-fixed"]');
   const fixed = get('details.agent-fixed');
   assert.equal(fixed.open, false);
-  assert.equal(fixed.querySelector('summary').textContent.trim(), '已固定 2 项');
+  assert.equal(fixed.querySelector('summary').textContent.trim(), '固定材料已固定 2 项');
   assert.equal(input.textContent, '用核对');
   const add = '[data-action="agent-pending"]';
   get(add).focus();
@@ -250,7 +251,7 @@ for (const keepFixed of [false, true]) {
   });
 }
 
-test('待批准时可写草稿但不能发送，只有卡内拒绝才结束请求', async t => {
+test('待批准时可写草稿但不能发送，原位停止等价于取消请求', async t => {
   const {w, get, all, click, draft} = await openDemo(t);
   const select = get('#agent-conversations');
   select.value = 'valuation';
@@ -266,19 +267,19 @@ test('待批准时可写草稿但不能发送，只有卡内拒绝才结束请�
   get('#agent-composer').dispatchEvent(new w.Event('submit', {bubbles: true, cancelable: true}));
   assert.equal(get('.agent-request').dataset.messageId, requestId);
   assert.equal(all('.agent-message-user').length, originalCount);
-  // 待批准保留禁用的发送与原因，中断只属于生成阶段。
-  assert.equal(get('#agent-primary').textContent, '发送');
-  assert.equal(get('#agent-primary').disabled, true);
-  assert.match(get('#agent-turn-status').textContent, /先处理待批准请求/);
+  // 待批准时发送仍被状态机拦截，但主按钮原位提供停止。
+  assert.equal(get('#agent-primary').getAttribute('aria-label'), '停止生成');
+  assert.equal(get('#agent-primary').disabled, false);
+  assert.match(get('#agent-turn-status').textContent, /等待你批准/);
   assert.equal(get('#agent-interrupt').hidden, true);
   assert.equal(get('#agent-interrupt').disabled, true);
   get('#agent-interrupt').dispatchEvent(new w.MouseEvent('click', {bubbles: true}));
   assert.equal(get('.agent-request').dataset.messageId, requestId);
-  assert.equal(all('.agent-request-actions button').length, 2);
+  assert.equal(all('.agent-request-actions button').length, 3);
   click('[data-agent-decision="cancel"]');
-  assert.equal(all('.agent-request').length, 0);
-  assert.match(get('.agent-tool').textContent, /已拒绝.*本轮已结束/);
-  assert.equal(get('#agent-primary').textContent, '发送');
+  assert.equal(all('.agent-request:not(.processed)').length, 0);
+  assert.match(get('.agent-receipt').textContent, /已取消/);
+  assert.equal(get('#agent-primary').getAttribute('aria-label'), '发送消息');
   assert.equal(get('#agent-primary').disabled, false);
   assert.equal(get('#agent-interrupt').hidden, true);
   assert.equal(get('#agent-draft').textContent, '等待审批时编辑的下一条');
@@ -293,7 +294,7 @@ test('固定卡片删除、撤销及移除最后一项后同步更新输入区',
   click('[data-action="agent-fixed"]');
   const summary = 'details.agent-fixed summary';
   assert.equal(get('details.agent-fixed').open, false);
-  assert.equal(get(summary).textContent.trim(), '已固定 2 项');
+  assert.equal(get(summary).textContent.trim(), '固定材料已固定 2 项');
   click(summary);
   const chip = 'details.agent-fixed [data-agent-open="card-4"]';
   const title = get(chip).textContent;
@@ -301,14 +302,14 @@ test('固定卡片删除、撤销及移除最后一项后同步更新输入区',
   selectNode('card-4');
   assert.deepEqual(Array.from(w.FW.state.selected), ['card-4']);
   get('#canvas').dispatchEvent(new w.KeyboardEvent('keydown', {key:'Delete', bubbles:true, cancelable:true}));
-  assert.equal(get(chip).textContent, title + ' · 已删除');
-  assert.equal(get(summary).textContent.trim(), '已固定 2 项 · 1 项已删除');
+  assert.equal(get(chip).textContent, title + ' · 不可用');
+  assert.equal(get(summary).textContent.trim(), '固定材料已固定 2 项 · 1 项不可用');
   click('#undo');
   assert.equal(get(chip).textContent, title);
-  assert.equal(get(summary).textContent.trim(), '已固定 2 项');
+  assert.equal(get(summary).textContent.trim(), '固定材料已固定 2 项');
   if (!get('details.agent-fixed').open) click(summary);
   click('[data-agent-remove-chip="fixed"]');
-  assert.equal(get(summary).textContent.trim(), '已固定 1 项');
+  assert.equal(get(summary).textContent.trim(), '固定材料已固定 1 项');
   click('[data-agent-remove-chip="fixed"]');
   assert.equal(all('details.agent-fixed').length, 0);
 });
@@ -316,7 +317,7 @@ test('固定卡片删除、撤销及移除最后一项后同步更新输入区',
 
 for (const [label, decision, result] of [
   ['批准', 'accept', /已批准/],
-  ['拒绝', 'cancel', /已拒绝/],
+  ['拒绝', 'reject', /已拒绝/],
 ]) {
   test('审批卡内' + label + '保留原请求回执', async t => {
     const {w, get, all, click} = await openDemo(t);
@@ -328,13 +329,13 @@ for (const [label, decision, result] of [
     const originalDraft = get('#agent-draft').textContent;
     const requestIndex = all('.agent-messages-inner > *').indexOf(get('.agent-request'));
     click('[data-agent-decision="' + decision + '"]');
-    assert.equal(get('.agent-tool').dataset.messageId, originalId);
-    assert.match(get('.agent-tool').textContent, result);
-    assert.equal(all('.agent-request').length, 0);
+    assert.equal(get('.agent-receipt').dataset.messageId, originalId);
+    assert.match(get('.agent-receipt').textContent, result);
+    assert.equal(all('.agent-request:not(.processed)').length, 0);
     assert.equal(get('#agent-draft').textContent, originalDraft);
     // 原位留痕：回执占据审批卡原来的位置，不跳到消息末尾。
-    assert.equal(all('.agent-messages-inner > *').indexOf(get('.agent-tool')), requestIndex);
-    if (decision === 'cancel') assert.match(get('.agent-tool').textContent, /本轮已结束/);
+    assert.equal(all('.agent-messages-inner > *').indexOf(get('.agent-receipt')), requestIndex);
+    if (decision === 'reject') assert.match(get('.agent-receipt').textContent, /命令未执行/);
     click('#agent-more');
     click('[data-agent-menu="details"]');
     assert.match(get('.agent-drawer').textContent, result);
@@ -520,7 +521,7 @@ test('审批卡渲染在所属回合之后、下一段说明之前', async t => 
   const after = [...get('.agent-messages-inner').children].map(el => el.dataset.messageId || el.className);
   assert.equal(after[requestIndex], 'valuation-request-1');
   assert.ok(get('[data-message-id="valuation-request-1"]').classList.contains('agent-receipt'));
-  assert.equal(all('.agent-request').length, 0);
+  assert.equal(all('.agent-request:not(.processed)').length, 0);
 });
 
 test('新项目选中不支持的形状时，两种加入操作都保留无对话状态', async t => {

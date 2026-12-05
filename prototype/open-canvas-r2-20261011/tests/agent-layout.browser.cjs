@@ -37,7 +37,7 @@ test('实际画布、写字板和矮屏对话的操作区可以点击', async t 
         assert.equal(await page.locator('#agent-composer').getByText(/^本次提问/).count(), 0);
         const fixed = page.locator('details.agent-fixed');
         assert.equal(await fixed.evaluate(el => el.open), false);
-        assert.equal((await fixed.locator('summary').innerText()).trim(), '已固定 1 项');
+        assert.equal((await fixed.locator('summary').innerText()).replace(/\s/g,''), '固定材料已固定1项');
         await assertClickable(page, 'details.agent-fixed summary');
         await fixed.locator('summary').click();
         assert.equal(await fixed.locator('[data-agent-remove-chip="fixed"]').isVisible(), true);
@@ -81,7 +81,7 @@ test('实际画布、写字板和矮屏对话的操作区可以点击', async t 
       await page.goto(preview.href);
       const composer = page.locator('#agent-composer');
       const primary = page.locator('#agent-primary');
-      const fixed = composer.locator('details.agent-fixed');
+      const fixed = page.locator('details.agent-fixed');
       assert.ok(await page.evaluate(() => matchMedia('(pointer: coarse)').matches));
       const scope = page.locator('.agent-scope');
       assert.equal(await scope.getAttribute('data-same-project'), '');
@@ -93,12 +93,12 @@ test('实际画布、写字板和矮屏对话的操作区可以点击', async t 
       const draft = await page.locator('#agent-draft').boundingBox();
       assert.ok(draft.height >= 40 && draft.height <= 44, '空草稿高度 ' + draft.height);
       for (const selector of ['#agent-mention-trigger', '#agent-model', '.agent-plan', '#agent-primary',
-        '#agent-new', '#agent-more', '#agent-local-info', '#agent-review-request', 'details.agent-fixed summary']) {
+        '#agent-new', '#agent-more', '#agent-conversation-trigger', '#agent-review-request', 'details.agent-fixed summary']) {
         const box = await page.locator(selector).boundingBox();
         assert.ok(box.width >= 44 && box.height >= 44, selector + ' 命中区不足 44px');
         await assertClickable(page, selector);
       }
-      const info = await page.locator('#agent-local-info').boundingBox();
+      const info = await page.locator('#agent-conversation-trigger').boundingBox();
       const close = await page.locator('#agent-collapse').boundingBox();
       assert.ok(info.x + info.width <= close.x, '对话标题区与关闭按钮重叠');
       await fixed.locator('summary').click();
@@ -113,8 +113,9 @@ test('实际画布、写字板和矮屏对话的操作区可以点击', async t 
       const request = page.locator('.agent-request');
       assert.equal(await request.evaluate(el => el === document.activeElement), true);
       assert.ok(await page.locator('#agent-interrupt').isHidden());
-      assert.ok(await primary.isDisabled());
-      assert.match(await page.locator('#agent-turn-status').innerText(), /待批准/);
+      assert.ok(await primary.isEnabled());
+      assert.equal(await primary.getAttribute('aria-label'),'停止生成');
+      assert.match(await page.locator('#agent-turn-status').innerText(), /等待你批准/);
       const approvalIntro = await request.evaluate(el => {
         const transcript = el.closest('.agent-transcript').getBoundingClientRect();
         const heading = el.querySelector('.agent-request-heading').getBoundingClientRect();
@@ -123,10 +124,13 @@ test('实际画布、写字板和矮屏对话的操作区可以点击', async t 
       assert.ok(approvalIntro, '直达后应先看到待批准状态和请求标题');
       if ((width === 390 && height === 500) || (width === 700 && height === 360)) {
         assert.ok(await request.evaluate(el => {
-          const transcript = el.closest('.agent-transcript').getBoundingClientRect();
-          const card = el.getBoundingClientRect();
-          return card.top >= transcript.top - 1 && card.bottom <= transcript.bottom + 1;
-        }), '待批准状态、标题、范围、理由和动作应一并可见');
+          const transcript = el.closest('.agent-transcript');
+          return transcript.scrollHeight >= el.scrollHeight && transcript.clientHeight >= 48;
+        }), '完整命令与动作必须在消息流内部可达，且不引发面板整体滚动');
+        await page.locator('.agent-request-actions').scrollIntoViewIfNeeded();
+        const actions = await page.locator('.agent-request-actions').boundingBox();
+        const visible = await page.locator('.agent-transcript').boundingBox();
+        assert.ok(actions.y >= visible.y && actions.y + actions.height <= visible.y + visible.height + 1, '滚动后审批动作完整可见');
       }
       await page.locator('[data-agent-decision="accept"]').scrollIntoViewIfNeeded();
       await assertClickable(page, '[data-agent-decision="accept"]');
@@ -140,23 +144,24 @@ test('实际画布、写字板和矮屏对话的操作区可以点击', async t 
       await page.locator('[data-agent-decision="accept"]').click();
       assert.equal(await page.locator('#agent-conversations').inputValue(), 'finance');
       await page.locator('#agent-draft').fill('检查生成时的中断动作');
+      const sendBefore = await primary.boundingBox();
       await primary.click();
-      const trigger = await page.locator('#agent-mention-trigger').boundingBox();
-      const interrupt = await page.locator('#agent-interrupt').boundingBox();
       const send = await primary.boundingBox();
-      assert.ok(interrupt.y >= trigger.y + trigger.height);
-      assert.equal(send.y, interrupt.y);
-      assert.ok(interrupt.x + interrupt.width <= send.x);
-      assert.ok(await primary.isDisabled());
+      assert.equal(send.x, sendBefore.x);
+      assert.equal(send.y, sendBefore.y);
+      assert.equal(send.width, sendBefore.width);
+      assert.ok(await primary.isEnabled());
+      assert.equal(await primary.getAttribute('aria-label'),'停止生成');
       assert.match(await page.locator('#agent-turn-status').innerText(), /正在生成/);
-      await assertClickable(page, '#agent-interrupt');
+      assert.ok(await page.locator('#agent-interrupt').isHidden());
+      await assertClickable(page, '#agent-primary');
       assert.ok((await page.locator('#agent-transcript').boundingBox()).height >= 48);
       if (width >= 560) {
         const header = await page.locator('.agent-header').boundingBox();
-        const session = await page.locator('.agent-session').boundingBox();
-        assert.equal(header.y, session.y);
+        assert.ok(header.height >= 48);
+        assert.equal(await page.locator('.agent-session').isVisible(), false);
       }
-      await page.locator('#agent-interrupt').click();
+      await page.locator('#agent-primary').click();
       assert.match(await page.locator('.agent-message-ai').last().innerText(), /已中断/);
       assert.doesNotMatch(await page.locator('.agent-message-ai').last().innerText(), /已拒绝/);
     });

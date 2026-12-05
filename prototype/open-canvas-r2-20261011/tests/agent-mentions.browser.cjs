@@ -33,6 +33,11 @@ async function newConversation(page, fixtures = cards) {
   return page.locator('#agent-draft[contenteditable="true"]');
 }
 
+async function selectConversation(page,id){
+  await page.locator('#agent-conversation-trigger').click();
+  await page.locator('[data-agent-session="'+id+'"]').click();
+}
+
 async function pick(page, card) {
   await page.keyboard.insertText('@' + sharedTitle);
   const options = page.getByRole('listbox').getByRole('option');
@@ -100,8 +105,10 @@ test('实际浏览器中的行内卡片引用', async t => {
     assert.equal(await sent.locator('details.agent-turn-fixed').count(), 0);
     for (const {id, body} of [cards[1], cards[0]]) {
       await sent.locator('.agent-inline-ref[data-agent-open="' + id + '"]').click();
-      assert.equal(await page.locator('#fp-body').innerText(), body);
       assert.deepEqual(await page.evaluate(() => window.FW.state.selected), [id]);
+      await page.locator('[data-node="' + id + '"].agent-target-highlight').waitFor({state:'attached'});
+      await page.locator('#objectBar [data-action="edit"]').click();
+      assert.equal(await page.locator('#fp-body').innerText(), body);
       await page.locator('#fp-close').click();
     }
   });
@@ -173,6 +180,8 @@ test('实际浏览器中的行内卡片引用', async t => {
     await page.setViewportSize({width: 1600, height: 900});
     await page.locator('#undo').click();
     await sent.locator('[data-agent-open="card-2"]').click();
+    assert.deepEqual(await page.evaluate(() => window.FW.state.selected), ['card-2']);
+    await page.locator('#objectBar [data-action="edit"]').click();
     assert.equal(await page.locator('#fp-body').innerText(), '最初的预期');
     assert.deepEqual(await sentMaterials(page), ['card-1']);
   });
@@ -183,7 +192,7 @@ test('实际浏览器中的行内卡片引用', async t => {
     const draft = await newConversation(page);
     await draft.click();
     await page.keyboard.insertText('甲');
-    await page.keyboard.press('Enter');
+    await page.keyboard.press('Shift+Enter');
     await page.keyboard.insertText('乙');
 
     const initial = ['甲', '甲\n', '甲\n乙'];
@@ -259,7 +268,7 @@ test('实际浏览器中的行内卡片引用', async t => {
     await rightClickAction(page, 'card-2', '固定到本对话');
     await rightClickAction(page, 'card-2', '删除所选对象');
     const summary = fixed.locator('summary');
-    assert.equal((await summary.innerText()).trim(), '已固定 2 项 · 1 项已删除');
+    assert.equal((await summary.innerText()).replace(/\s/g,''), '固定材料已固定2项·1项不可用');
     assert.equal(await fixed.evaluate(el => el.open), false);
     await summary.click();
     await fixed.locator('[data-agent-open="card-1"]').click();
@@ -273,14 +282,14 @@ test('实际浏览器中的行内卡片引用', async t => {
     assert.equal(await turn.evaluate(el => el.open), false);
     await turn.locator('summary').click();
     const snapshot = await turn.innerText();
-    assert.match(snapshot, /已删除/);
+    assert.match(snapshot, /不可用/);
     await page.locator('.agent-message-ai:not(.agent-message-streaming)').waitFor();
     await page.setViewportSize({width: 390, height: 844});
     if (await fixed.evaluate(el => el.open)) await summary.click();
     await capture(page, 'narrow-fixed-snapshot.png');
     await page.setViewportSize({width: 1600, height: 900});
     await page.locator('#undo').click();
-    assert.equal((await summary.innerText()).trim(), '已固定 2 项');
+    assert.equal((await summary.innerText()).replace(/\s/g,''), '固定材料已固定2项');
     if (!await fixed.evaluate(el => el.open)) await summary.click();
     await fixed.locator('[data-agent-remove-chip="fixed"]').last().click();
     if (!await fixed.evaluate(el => el.open)) await summary.click();
@@ -389,7 +398,7 @@ test('实际浏览器中的行内卡片引用', async t => {
         const first = await conversations.inputValue();
         await page.locator('#agent-new').click();
         await draft.fill('另一段草稿');
-        await conversations.selectOption(first);
+        await selectConversation(page, first);
       }
       await rightClickAction(page, 'card-1', '加入本次提问');
       assert.equal(await page.evaluate(() => document.activeElement.id), 'canvasEngine');
@@ -452,7 +461,7 @@ test('实际浏览器中的行内卡片引用', async t => {
     const second = await conversation.inputValue();
     assert.deepEqual(await tokenIds(draft), []);
     await draft.fill('第二段');
-    await conversation.selectOption(first);
+    await selectConversation(page, first);
     assert.deepEqual(await tokenIds(draft), ['card-1']);
     await page.locator('[data-project="scratch"]').click();
     await page.locator('#agent-new').click();
@@ -462,7 +471,7 @@ test('实际浏览器中的行内卡片引用', async t => {
     assert.deepEqual(await tokenIds(draft), []);
     await page.locator('[data-project="demo-intc"]').click();
     assert.deepEqual(await tokenIds(draft), ['card-1']);
-    await conversation.selectOption(second);
+    await selectConversation(page, second);
     assert.equal(await draft.innerText(), '第二段');
     assert.deepEqual(await tokenIds(draft), []);
   });
@@ -484,7 +493,8 @@ test('实际浏览器中的行内卡片引用', async t => {
     await page.locator('#agent-primary').click();
     const link = page.locator('.agent-message-user .agent-inline-ref');
     await link.click();
-    assert.equal(await page.locator('#fp-body').innerText(), cards[0].body);
+    assert.deepEqual(await page.evaluate(() => window.FW.state.selected), ['card-1']);
+    await page.locator('[data-node="card-1"].agent-target-highlight').waitFor({state:'attached'});
     await page.locator('#agent-narrow-return').click();
     assert.equal(await link.isVisible(), true);
   });

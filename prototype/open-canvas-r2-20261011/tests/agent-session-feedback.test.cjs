@@ -51,7 +51,7 @@ async function demo(t) {
 
 test('后台审批直达原请求，处理后返回原对话的草稿和选区', async t => {
   const {doc, get, click, draft, option} = await demo(t);
-  assert.equal(option('valuation'), '估值口径 · 待批准 · 草稿');
+  assert.equal(option('valuation'), 'INTC｜最新披露核对 · 待批准 · 草稿');
   const input = draft('请区分原文和假设');
   const range = doc.createRange();
   range.setStart(input.firstChild, 3); range.setEnd(input.firstChild, 5);
@@ -66,31 +66,31 @@ test('后台审批直达原请求，处理后返回原对话的草稿和选区',
   assert.equal(doc.activeElement, get('#agent-draft'));
   assert.equal(get('#agent-draft').textContent, '请区分原文和假设');
   assert.equal(selection.toString(), '原文');
-  assert.equal(option('valuation'), '估值口径 · 草稿');
-  assert.match(get('#agent-feedback').textContent, /已批准.*已返回「财报阅读」/);
+  assert.equal(option('valuation'), 'INTC｜最新披露核对 · 生成中 · 草稿');
+  assert.match(get('#agent-feedback').textContent, /已批准.*已返回「INTC｜外部代工订单能否转成量产收入」/);
 });
 
 test('流字留在消息区，后台完成只播报终态，打开会话消除未读并保留草稿', async t => {
   const {doc, get, click, select, draft, tick, finish, option} = await demo(t);
   const live = get('#agent-feedback');
   assert.equal(live.getAttribute('aria-live'), 'polite');
-  assert.equal(get('#agent-transcript').getAttribute('aria-live'), 'off');
+  assert.equal(get('#agent-transcript').getAttribute('aria-live'), 'polite');
   draft('区分披露事实和预测');
   click('#agent-primary');
-  assert.equal(live.textContent, '财报阅读，正在生成回答');
+  assert.equal(live.textContent, 'INTC｜外部代工订单能否转成量产收入，正在生成回答');
   tick(); tick();
   assert.ok(get('.agent-message-streaming .agent-message-text').textContent);
-  assert.equal(live.textContent, '财报阅读，正在生成回答');
+  assert.equal(live.textContent, 'INTC｜外部代工订单能否转成量产收入，正在生成回答');
   draft('下一问');
-  assert.equal(option('finance'), '财报阅读 · 生成中 · 草稿');
+  assert.equal(option('finance'), 'INTC｜外部代工订单能否转成量产收入 · 生成中 · 草稿');
   select('valuation');
   const activeDraft = draft('暂留估值输入');
   finish();
   assert.equal(doc.activeElement, activeDraft);
-  assert.equal(option('finance'), '财报阅读 · 已完成（未读） · 草稿');
-  assert.equal(live.textContent, '财报阅读，回答已完成');
+  assert.equal(option('finance'), 'INTC｜外部代工订单能否转成量产收入 · 已完成（未读） · 草稿');
+  assert.equal(live.textContent, 'INTC｜外部代工订单能否转成量产收入，回答已完成');
   select('finance');
-  assert.equal(option('finance'), '财报阅读 · 草稿');
+  assert.equal(option('finance'), 'INTC｜外部代工订单能否转成量产收入 · 草稿');
   assert.equal(get('#agent-draft').textContent, '下一问');
 });
 
@@ -106,14 +106,14 @@ test('可预置或取消失败模拟，失败原回合和详情记录原因并�
   draft('核对第一季与第二季'); click('#agent-primary');
   draft('留到下一轮');
   select('valuation'); finish();
-  assert.equal(option('finance'), '财报阅读 · 失败 · 草稿');
-  assert.match(get('#agent-feedback').textContent, /财报阅读，回答失败，模拟连接中断/);
+  assert.equal(option('finance'), 'INTC｜外部代工订单能否转成量产收入 · 失败 · 草稿');
+  assert.match(get('#agent-feedback').textContent, /INTC｜外部代工订单能否转成量产收入，回答失败，模拟连接中断/);
   select('finance');
-  assert.match(get('#agent-turn-status').textContent, /本轮失败.*模拟连接中断/);
-  assert.match([...get('#agent-transcript').querySelectorAll('.agent-message-ai')].at(-1).textContent, /失败原因：模拟连接中断/);
+  assert.doesNotMatch(get('#agent-turn-status').textContent, /本轮失败/);
+  assert.match(get('.agent-error').textContent, /模拟连接中断/);
   assert.equal(get('#agent-draft').textContent, '留到下一轮');
   toggleFailure();
-  assert.match(get('#agent-turn-status').textContent, /本轮失败.*模拟连接中断/);
+  assert.match(get('#agent-turn-status').textContent, /下次发送将演示回答失败/);
   click('#agent-more'); click('[data-agent-menu="details"]');
   assert.match(get('.agent-drawer').textContent, /thread-demo-0ffd2edd/);
   assert.match(get('.agent-drawer').textContent, /失败回执.*模拟连接中断/);
