@@ -12,13 +12,14 @@ import { ChatCardLinks, ChatQuestion, type OpenChatCard } from "./chat-card-link
 import { ChatHeader, RemoveConversationDialog } from './agent-chat-header';
 import type { CardChip, CardSource, FixedMaterial, PinnedPdf, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 import type { ChatErrorPresentation, MaterialStatus, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { ChatDraftEditor, editDraft, emptyDraft, insertDraft, type ChatDraft, type DraftPart } from "./chat-draft";
 import type { ChatMentionCandidate } from "./chat-mention-picker";
 import "./agent-chat.css";
 
 const luna = "gpt-6-luna";
 const terra = "gpt-6.1-terra";
+const modelLabels: Readonly<Record<string, string>> = { [luna]: 'Luna', [terra]: 'Terra' };
 type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?: string[]; message?: string };
 type Conversation = { projectId?: string; external?: boolean; pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null; qualifiedOpenAI?: true };
 type ConversationRead = { threadId: string | null; state: 'running' | 'failed'; follow: boolean };
@@ -31,7 +32,19 @@ type InputPrompt = { token: string; type: "input"; questions: { id: string; head
   options?: { label: string; description: string }[] | null }[] };
 type NativePrompt = InputPrompt | Extract<ApprovalCard, {state:'pending'}>;
 const decisionLabels = { accept: '已批准', decline: '已拒绝', cancel: '已取消' };
+const approvalActionLabels = { accept: '批准', decline: '拒绝', cancel: '取消本轮' };
+const approvalActions = ['accept', 'decline', 'cancel'] as const;
 const turnStatusLabels = { completed: '本轮已完成', interrupted: '本轮已中断', failed: '本轮失败' };
+type LiveAnswerModel = { turnId: string; messageId: string; model: string };
+type TurnDivider = { turnId: string; status: NonNullable<Message['turnStatus']> };
+type AnchoredTurnDivider = TurnDivider & { afterMessageId: string; answerMessageId?: string | undefined };
+type ApprovalScopeText = { description: string; reason?: string | null | undefined };
+type ApprovalSubmission = { pending: true; accepted?: true } | { pending: false; error: string };
+type TranscriptEvidence = {
+  models: Map<string, readonly LiveAnswerModel[]>;
+  dividers: Map<string, readonly AnchoredTurnDivider[]>;
+  approvals: Map<string, ApprovalScopeText>;
+};
 type PinnedCard = CardChip & { deleted?: boolean };
 type ObjectChip = CanvasChip & {deleted?:boolean};
 type ChatContext = {
@@ -353,26 +366,122 @@ function TerminalResume({ conversationId, resumeCommand, disabled, projectId }: 
   </details>;
 }
 
-function ApprovalRequestCard({ card, disabled, submit, headingRef, returnToDraft }: {
-  card: ApprovalCard; disabled: boolean; submit: (token: string, decision: keyof typeof decisionLabels) => void;
-  headingRef: React.Ref<HTMLHeadingElement> | undefined; returnToDraft: (() => void) | undefined;
+// Lucide outlines. See prototype/open-canvas-r2-20261011/vendor/LICENSE-lucide.txt.
+function ChatMessageIcon({ name }: { name: 'terminal' | 'chevron' | 'shield' | 'model' }) {
+  const paths = {
+    terminal: 'm4 17 6-5-6-5m8 12h8',
+    chevron: 'm6 9 6 6 6-6',
+    shield: 'M12 22s7-3 7-9V6l-7-4-7 4v7c0 6 7 9 7 9Zm0-14v4m0 4h.01',
+    model: 'm12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z',
+  };
+  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
+}
+
+function ChatToolRecord({ text, onOpen }: { text: string; onOpen: () => void }) {
+  const [expanded, setExpanded] = useState(false);
+  const outputId = useId();
+  // Show an excerpt of the original record. Its first line may be a status, command or path.
+  const excerpt = text.trim().split(/\r?\n/, 2).map(line => line.trim()).filter(Boolean).join(' · ');
+  const summary = excerpt && excerpt.length > 96 ? excerpt.slice(0, 96) + '…' : excerpt;
+  return <>
+    <button type="button" className="agent-chat-tool-toggle" aria-expanded={expanded} aria-controls={outputId}
+      onClick={() => { if (!expanded) onOpen(); setExpanded(!expanded); }}>
+      <ChatMessageIcon name="terminal" />
+      <span className="agent-chat-tool-title">工具记录</span>
+      {summary && <span className="agent-chat-tool-summary">{summary}</span>}
+      <ChatMessageIcon name="chevron" />
+    </button>
+    <pre id={outputId} className="agent-chat-tool-output" tabIndex={0} hidden={!expanded} aria-label="完整工具记录">{text}</pre>
+  </>;
+}
+
+function useTranscriptMessages(current: ConversationDetail | undefined, scope: string | undefined,
+  detailUnavailable: boolean, observed: TranscriptEvidence['dividers']): readonly Message[] {
+  const projected = current?.messages ?? [];
+  const native = current?.nativeTurn;
+  const lastId = projected.at(-1)?.id;
+  const verified = scope && !current?.busy && native && native.id !== current?.rejectedTurnId && native.status !== 'inProgress'
+    ? { turnId: native.id, status: native.status } : undefined;
+  const qualifiedReceipt = current?.qualifiedOpenAI ? current.qualifiedReceipt : undefined;
+  const latest: TurnDivider | undefined = qualifiedReceipt
+    ? { turnId: qualifiedReceipt.turnId, status: 'completed' } : verified;
+  const messagesById = new Map(projected.map(message => [message.id, message]));
+  const latestTurnId = verified?.turnId;
+  const latestStatus = verified?.status;
+  const answerMessageId = latestTurnId && projected.findLast(message => message.answerRef?.turnId === latestTurnId)?.id;
+  const alreadyProjected = !!latestTurnId && messagesById.has('turn-status-' + latestTurnId);
+  const rows = scope && observed.get(scope) || [];
+  const contradicted = rows.filter(row => {
+    if (row.turnId === current?.rejectedTurnId) return true;
+    if (detailUnavailable || current?.busy || row.turnId === latestTurnId || messagesById.has('turn-status-' + row.turnId)) return false;
+    const answer = row.answerMessageId && messagesById.get(row.answerMessageId);
+    return answer ? answer.answerRef?.turnId !== row.turnId
+      : !native && rows.at(-1) === row && lastId === row.afterMessageId;
+  });
+  const contradictedIds = contradicted.map(row => row.turnId);
+  useEffect(() => {
+    if (!scope || detailUnavailable) return;
+    const previous = observed.get(scope) ?? [];
+    const remaining = previous.filter(row => !contradictedIds.includes(row.turnId));
+    const existing = remaining.find(row => row.turnId === latestTurnId);
+    if (latestTurnId && latestStatus && lastId && !alreadyProjected &&
+      (existing?.status !== latestStatus || existing.afterMessageId !== lastId || existing.answerMessageId !== answerMessageId)) {
+      observed.set(scope, [...remaining.filter(row => row.turnId !== latestTurnId),
+        { turnId: latestTurnId, status: latestStatus, afterMessageId: lastId, answerMessageId }]);
+    } else if (remaining.length !== previous.length) {
+      observed.set(scope, remaining);
+    }
+  }, [observed, scope, current, detailUnavailable, latestTurnId, latestStatus, lastId, answerMessageId, alreadyProjected]);
+
+  const older = new Map<string, AnchoredTurnDivider[]>();
+  for (const row of rows) {
+    if (row.turnId === latest?.turnId || contradictedIds.includes(row.turnId) ||
+      row.turnId === current?.activeTurnId || (native?.status === 'inProgress' && row.turnId === native.id) ||
+      messagesById.has('turn-status-' + row.turnId)) continue;
+    const group = older.get(row.afterMessageId);
+    if (group) group.push(row);
+    else older.set(row.afterMessageId, [row]);
+  }
+  const output: Message[] = [];
+  const appendDivider = ({ turnId, status }: TurnDivider) =>
+    output.push({ id: 'turn-status-' + turnId, role: 'turn-status', text: '', turnStatus: status });
+  for (const message of projected) {
+    output.push(message);
+    older.get(message.id)?.forEach(appendDivider);
+  }
+  if (latest && !messagesById.has('turn-status-' + latest.turnId)) appendDivider(latest);
+  return output;
+}
+
+function ApprovalRequestCard({ card, disabled, queued, rememberedScope, error, submit, headingRef, returnToDraft }: {
+  card: ApprovalCard; disabled: boolean; queued: boolean; rememberedScope: ApprovalScopeText | undefined; error: string | undefined;
+  submit: (token: string, decision: keyof typeof decisionLabels, keyboardHeading: HTMLHeadingElement | null) => void;
+  headingRef: RefObject<HTMLHeadingElement | null> | undefined; returnToDraft: (() => void) | undefined;
 }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const visibleScope = 'description' in card ? card : rememberedScope;
   const pending = card.state === 'pending';
-  return <section className="agent-chat-request agent-chat-approval" aria-label="原生工具审批">
-    <h3 tabIndex={-1} ref={headingRef}>{card.type === "file" ? "文件更改" : "命令"}{pending ? "待批准" : "审批"}</h3>
-    {'description' in card && card.description && <pre aria-label="请求范围" tabIndex={0}>{card.description}</pre>}
-    {'reason' in card && card.reason && <p tabIndex={0}>{card.reason}</p>}
+  return <section className="agent-chat-request agent-chat-approval" aria-label="原生工具审批" data-state={card.state}>
+    <h3 tabIndex={-1} ref={node => { heading.current = node; if (headingRef) headingRef.current = node; }}><ChatMessageIcon name="shield" />
+      {card.type === "file" ? "文件更改" : "命令"}{pending ? "待批准" : "审批"}
+    </h3>
+    {visibleScope?.description && <pre aria-label="请求范围" tabIndex={0}>{visibleScope.description}</pre>}
+    {visibleScope?.reason && <p tabIndex={0}>{visibleScope.reason}</p>}
+    {error && card.state !== 'confirmed' && <p className="agent-chat-approval-error" role="alert">{error}</p>}
     {pending ? <>
+      {queued && <p className="agent-chat-approval-queue">请先处理上一项审批。</p>}
       {!card.approvalAvailable && <p>当前操作或工具可访问的材料范围尚未核验。</p>}
-      {card.decisions.includes("accept") && <button type="button" disabled={disabled || !card.approvalAvailable}
-        onClick={() => submit(card.token, "accept")}>批准</button>}
-      {card.decisions.includes("decline") && <button type="button" disabled={disabled}
-        onClick={() => submit(card.token, "decline")}>拒绝</button>}
-      {!card.decisions.includes("decline") && card.decisions.includes("cancel") &&
-        <button type="button" disabled={disabled} onClick={() => submit(card.token, "cancel")}>取消本轮</button>}
+      <div className="agent-chat-approval-actions">
+        {approvalActions.filter(decision => card.decisions.includes(decision) && (decision !== 'accept' || card.approvalAvailable))
+          .map(decision => <button key={decision} type="button" data-decision={decision} disabled={disabled || queued}
+            onClick={event => submit(card.token, decision, event.detail === 0 ? heading.current : null)}>
+            {approvalActionLabels[decision]}
+          </button>)}
+      </div>
     </> : <p>{card.state === 'confirmed' ? decisionLabels[card.decision] : card.state === 'submitting' ? '正在等待原生确认…' :
       card.state === 'resolved' ? '请求已结束，见岔未提交决定。' : '请求已结束，未能确认决定。'}</p>}
-    {returnToDraft && <button type="button" onClick={returnToDraft}>返回原草稿</button>}
+    {returnToDraft && <div className="agent-chat-approval-actions"><button type="button" onClick={returnToDraft}>返回原草稿</button></div>}
   </section>;
 }
 
@@ -501,6 +610,14 @@ export function AgentChat({ open, enabled, project, layoutControl, canvasContext
   const [planChoices, setPlanChoices] = useState<Record<string, boolean>>({});
   const candidateAttempts = useRef(new Map<string,CandidateAttempt>());
   const acceptedDrafts = useRef(new Map<string, AcceptedDraft>());
+  const transcriptEvidence = useRef<TranscriptEvidence>({ models: new Map(), dividers: new Map(), approvals: new Map() }).current;
+  const approvalSubmissions = useRef(new Map<string, ApprovalSubmission>()).current;
+  const [, refreshApprovalSubmissions] = useState(0);
+  function setApprovalSubmission(key: string, submission: ApprovalSubmission | undefined) {
+    if (submission) approvalSubmissions.set(key, submission);
+    else if (!approvalSubmissions.delete(key)) return;
+    refreshApprovalSubmissions(version => version + 1);
+  }
   const announcedStatus = useRef<AnnouncedChatStatus>({ approvals: new Set(), decisions: new Set(), turns: new Map() }).current;
   const answerApprovalReturn = useRef<AnswerApprovalReturn | undefined>(undefined);
   const previousProject = useRef(project?.id);
@@ -526,7 +643,8 @@ export function AgentChat({ open, enabled, project, layoutControl, canvasContext
     }}
     modelChoices={modelChoices} setModelChoices={setModelChoices} planChoices={planChoices} setPlanChoices={setPlanChoices}
     layoutControl={layoutControl} drafts={drafts} writeDraft={writeDraft} acceptedDrafts={acceptedDrafts.current} candidateAttempts={candidateAttempts.current}
-    pinRemovals={pinRemovals}
+    pinRemovals={pinRemovals} transcriptEvidence={transcriptEvidence}
+    approvalSubmissions={approvalSubmissions} setApprovalSubmission={setApprovalSubmission}
     announcedStatus={announcedStatus} answerApprovalReturn={answerApprovalReturn} focusAfterScopeChange={focusAfterScopeChange}
     scopeControl={project ? <select aria-label="对话范围" value={noProject ? "none" : "current"}
       onChange={event => {
@@ -539,12 +657,15 @@ export function AgentChat({ open, enabled, project, layoutControl, canvasContext
     </select> : null} />;
 }
 
-function ConversationPanel({ canvasContext, open, enabled, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, candidateAttempts, announcedStatus, answerApprovalReturn, focusAfterScopeChange, modelChoices, setModelChoices, planChoices, setPlanChoices, pinRemovals }: {
+function ConversationPanel({ canvasContext, open, enabled, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, candidateAttempts, announcedStatus, answerApprovalReturn, focusAfterScopeChange, modelChoices, setModelChoices, planChoices, setPlanChoices, pinRemovals, transcriptEvidence, approvalSubmissions, setApprovalSubmission }: {
   canvasContext: CanvasContext; targetProject: ChatProject | undefined; initialSelection: string | undefined; rememberSelection:(id:string)=>void; showEntry: (entry: Conversation) => void;
   open: boolean; enabled: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: ChatLayoutControl;
   drafts: Map<string, ChatDraft>; writeDraft(id: string, draft: ChatDraft): void;
   acceptedDrafts: Map<string, AcceptedDraft>; candidateAttempts:Map<string,CandidateAttempt>;
   pinRemovals: ReturnType<typeof usePinRemovals>;
+  transcriptEvidence: TranscriptEvidence;
+  approvalSubmissions: ReadonlyMap<string, ApprovalSubmission>;
+  setApprovalSubmission(key: string, submission: ApprovalSubmission | undefined): void;
   announcedStatus: AnnouncedChatStatus;
   answerApprovalReturn: React.RefObject<AnswerApprovalReturn | undefined>;
   focusAfterScopeChange: React.RefObject<boolean>;
@@ -727,6 +848,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const latestApprovalReads = useRef(new Map<string, number>());
   const approvalCheck = useRef<ApprovalCheck | undefined>(undefined);
   const approvalHeading = useRef<HTMLHeadingElement>(null);
+  const keyboardApproval = useRef<{ key: string; heading: HTMLHeadingElement } | undefined>(undefined);
   const returning = canvasContext.returningAnswer;
   const savedVisit = answerApprovalReturn.current;
   const carriedVisit = returning && savedVisit?.answer === returning && current?.id === returning.conversationId &&
@@ -853,6 +975,44 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const lifecycleScope = current?.threadId && current.projectId === projectId
     ? JSON.stringify([projectId, current.id, current.threadId]) : undefined;
   const nativeTurn = current?.nativeTurn;
+  const firstPreviewId = current?.busy ? current.messages.find(message => message.preview)?.id : undefined;
+  const lastPreviewId = current?.busy && !approvalWaiting && !current.request && !current.interrupting
+    ? current.messages.findLast(message => message.preview)?.id : undefined;
+  // A native preview is emitted only after the backend checks this turn and its actual model.
+  const previewModel = firstPreviewId && nativeTurn?.status === 'inProgress' ? current?.model : undefined;
+  const previewTurnId = nativeTurn?.id;
+  useEffect(() => {
+    if (!previewModel || !firstPreviewId || !lifecycleScope || !previewTurnId) return;
+    const rows = transcriptEvidence.models.get(lifecycleScope) ?? [];
+    const existing = rows.find(row => row.turnId === previewTurnId);
+    if (existing?.messageId === firstPreviewId && existing.model === previewModel) return;
+    transcriptEvidence.models.set(lifecycleScope, [...rows.filter(row => row.turnId !== previewTurnId),
+      { turnId: previewTurnId, messageId: firstPreviewId, model: previewModel }]);
+  }, [previewModel, firstPreviewId, lifecycleScope, previewTurnId, transcriptEvidence]);
+  const qualified = current?.qualifiedOpenAI ? current.qualifiedReceipt : undefined;
+  const knownModels = lifecycleScope ? transcriptEvidence.models.get(lifecycleScope) ?? [] : [];
+  const modelByMessage = new Map(knownModels.filter(row => row.turnId !== current?.rejectedTurnId &&
+    !(previewModel && row.turnId === previewTurnId)).map(row => [row.messageId, row.model]));
+  const qualifiedAnswerId = qualified && current?.messages.find(message => message.role === 'assistant')?.id;
+  if (qualified && qualifiedAnswerId) modelByMessage.set(qualifiedAnswerId, qualified.model);
+  if (previewModel && firstPreviewId) modelByMessage.set(firstPreviewId, previewModel);
+  const messages = useTranscriptMessages(current, conversationVisible ? lifecycleScope : undefined, !!detailError, transcriptEvidence.dividers);
+  const lastRenderedId = messages.at(-1)?.id;
+  const firstApproval = current?.messages.find(({ approval }) => approval && approval.threadId === current.threadId &&
+    approval.turnId === current.activeTurnId && (approval.state === 'pending' || approval.state === 'submitting'))?.approval;
+  useEffect(() => {
+    if (!open || !conversationVisible || !current || current.projectId !== projectId || detailError) return;
+    for (const { approval } of current.messages) {
+      if (!approval || approval.threadId !== current.threadId) continue;
+      const key = approvalKey(approvalTarget(current, approval));
+      if ('description' in approval) {
+        transcriptEvidence.approvals.set(key, { description: approval.description, reason: approval.reason });
+      }
+      const submission = approvalSubmissions.get(key);
+      if (submission && (approval.state === 'confirmed' || (approval.state !== 'pending' && submission.pending && submission.accepted)))
+        setApprovalSubmission(key, undefined);
+    }
+  }, [current, open, conversationVisible, projectId, detailError, transcriptEvidence, approvalSubmissions, setApprovalSubmission]);
   const terminalStatus = lifecycleScope && !detailError && !current?.busy && nativeTurn?.status !== 'inProgress'
     ? nativeTurn?.status : undefined;
   const errorPresentation = lifecycleScope ? current?.errorPresentation : undefined;
@@ -1091,8 +1251,12 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   useEffect(() => {
     if (!open || !transcript.current) return;
     if (transcriptScroll.current.id !== selectedId) transcriptScroll.current = { id: selectedId, following: true };
-    if (!visitingApproval && !returning && transcriptScroll.current.following) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [open, selectedId, lastMessage?.id, lastMessage?.text, lastMessage?.approval?.state, visitingApproval, returning]);
+    const focus = document.activeElement;
+    const readingTool = focus?.matches('.agent-chat-tool-output') && transcript.current.contains(focus);
+    if (!visitingApproval && !returning && !readingTool && transcriptScroll.current.following) {
+      transcript.current.scrollTop = transcript.current.scrollHeight;
+    }
+  }, [open, selectedId, messages.length, lastRenderedId, lastMessage?.id, lastMessage?.text, lastMessage?.approval?.state, visitingApproval, returning]);
 
   useLayoutEffect(() => {
     const heading = approvalHeading.current;
@@ -1101,6 +1265,31 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     heading.scrollIntoView({ block: 'start', inline: 'nearest' });
     setApprovalVisit({ ...visitingApproval, focusPending: false });
   }, [open, visitingApproval]);
+  useLayoutEffect(() => {
+    const submitted = keyboardApproval.current;
+    if (!submitted) return;
+    if (!open || !conversationVisible || !current || current.projectId !== projectId || document.activeElement !== submitted.heading) {
+      keyboardApproval.current = undefined;
+      return;
+    }
+    const original = current.messages.find(({ approval }) => approval && approvalKey(approvalTarget(current, approval)) === submitted.key)?.approval;
+    const submission = approvalSubmissions.get(submitted.key);
+    if (!original || submission?.pending === false) {
+      keyboardApproval.current = undefined;
+      return;
+    }
+    if (original.state !== 'confirmed') return;
+    keyboardApproval.current = undefined;
+    const next = firstApproval?.state === 'pending' && current.messages.find(({ approval }) => approval === firstApproval);
+    const nextHeading = next && transcript.current?.querySelector<HTMLHeadingElement>(
+      `[data-message-id="${CSS.escape(next.id)}"] .agent-chat-approval h3`);
+    if (nextHeading) {
+      nextHeading.focus({ preventScroll: true });
+      nextHeading.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } else {
+      setFocusDraft(current.id);
+    }
+  });
   const visitedCard = cardForVisit(visitingApproval);
   const originDraftId = originDraftIdOf(visitingApproval);
   const returnToOriginalDraft = !pending && originDraftId && visitedCard?.state === 'confirmed' ? () => {
@@ -1434,21 +1623,37 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     }
   }
 
-  async function act(path: string, body: unknown) {
-    if (!current || pending) return;
+  async function act(path: string, body: unknown, approval?: { key: string; heading: HTMLHeadingElement | null }) {
+    if (!current || pending || (approval && approvalSubmissions.get(approval.key)?.pending)) return;
+    const started = { pending: true } as const;
+    let approvalResult: ApprovalSubmission | undefined;
+    if (approval) {
+      setApprovalSubmission(approval.key, started);
+      if (approval.heading) {
+        approval.heading.focus({ preventScroll: true });
+        keyboardApproval.current = { key: approval.key, heading: approval.heading };
+      }
+    }
     setPending(true);
     setActionError("");
     const order = ++approvalReadOrder.current;
     try {
       const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/${path}`,
         "暂时无法处理原生请求。", { body, projectId });
+      if (approval && result.messages.some(({ approval: card }) =>
+        card && card.state !== 'pending' && approvalKey(approvalTarget(result, card)) === approval.key)) {
+        approvalResult = { pending: true, accepted: true };
+      }
       if (!mounted.current || selection.current !== result.id) return;
       if (result.projectId === projectId) rememberApprovalTargets(result.id, order, pendingApprovalTargets(result, result));
       setDetail(previous => previous?.id === result.id && previous.pinnedCards && !result.pinnedCards
         ? { ...result,pinnedCards:previous.pinnedCards,...(previous.pinnedPdfs ? {pinnedPdfs:previous.pinnedPdfs} : {}),...(previous.pinnedObjects ? {pinnedObjects:previous.pinnedObjects} : {}) } : result);
     } catch (error) {
-      setActionError((error as Error).message);
+      const message = (error as Error).message;
+      if (approval) approvalResult = { pending: false, error: message };
+      else setActionError(message);
     } finally {
+      if (approval && approvalSubmissions.get(approval.key) === started) setApprovalSubmission(approval.key, approvalResult);
       setPending(false);
     }
   }
@@ -1713,22 +1918,50 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
             writeDraft(current.id, editDraft(previous, { parts: [...previous.parts, text], selection: { anchor: end, focus: end } }));
           }} />}
           <div className="agent-chat-transcript" role="log" aria-label="对话消息" aria-live="off" ref={transcript}
+            onScrollCapture={({ target, currentTarget }) => {
+              if (target !== currentTarget && target instanceof HTMLElement && target.matches('.agent-chat-tool-output')) {
+                transcriptScroll.current.following = false;
+              }
+            }}
             onScroll={({ currentTarget }) => {
               transcriptScroll.current.following = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 24;
             }}>
             {!current && !detailError && <p className="agent-chat-muted">{selectedId ? "正在读取对话…" : conversations?.length === 0 ? "新建一段对话开始聊天。" : "正在读取对话列表…"}</p>}
-            {current?.messages.map(message => <article key={message.id} tabIndex={-1} data-message-id={message.id} className="agent-chat-message" data-role={message.role}>
-              {message.approval ? <ApprovalRequestCard card={message.approval}
+            {current && messages.map(message => {
+              const approval = message.approval && approvalKey(approvalTarget(current, message.approval));
+              const submission = approval && lifecycleScope ? approvalSubmissions.get(approval) : undefined;
+              const model = modelByMessage.get(message.id);
+              const modelLabel = model && (modelLabels[model] ?? model);
+              return <article key={message.id} tabIndex={-1} data-message-id={message.id} className="agent-chat-message" data-role={message.role}
+              aria-label={message.role === 'user' ? '你的消息' : message.role === 'assistant' ? 'AI 回答' : undefined}>
+              {message.approval && approval ? <ApprovalRequestCard card={message.approval}
+                key={approval}
                 headingRef={message.approval === visitedCard && message.approval.state === 'pending' &&
                   visitingApproval?.focusPending && current.activeTurnId === visitedCard.turnId ? approvalHeading : undefined}
                 returnToDraft={message.approval === visitedCard ? returnToOriginalDraft : undefined}
-                disabled={pending || !!current.interrupting || current.threadId !== message.approval.threadId || current.activeTurnId !== message.approval.turnId}
-                submit={(token, decision) => void act(`requests/${encodeURIComponent(token)}`, { decision })} />
-                : message.turnStatus ? <p>{turnStatusLabels[message.turnStatus]}</p> : <>
-              <strong>{message.role === "user" ? "你" : message.role === "tool" ? "工具结果" : message.preview ? "Codex · 生成中预览" : "Codex"}</strong>
+                rememberedScope={lifecycleScope ? transcriptEvidence.approvals.get(approval) : undefined}
+                error={submission?.pending === false ? submission.error : undefined}
+                disabled={pending || !!submission?.pending || !!current.interrupting ||
+                  current.threadId !== message.approval.threadId || current.activeTurnId !== message.approval.turnId}
+                queued={!!firstApproval && message.approval !== firstApproval && message.approval.threadId === firstApproval.threadId &&
+                  message.approval.turnId === firstApproval.turnId}
+                submit={(token, decision, heading) => void act(`requests/${encodeURIComponent(token)}`, { decision }, { key: approval, heading })} />
+                : message.turnStatus ? <div className="agent-chat-turn-divider" data-status={message.turnStatus} role="separator"
+                  aria-label={turnStatusLabels[message.turnStatus]}>{turnStatusLabels[message.turnStatus]}</div>
+                : message.role === 'tool' ? <ChatToolRecord key={current.id} text={message.text}
+                  onOpen={() => { transcriptScroll.current.following = false; }} /> : <>
+              {message.role === 'assistant' && model &&
+                <div className="agent-chat-reply-model"><ChatMessageIcon name="model" />
+                  <span title={modelLabel === model ? undefined : model}>{modelLabel}</span>
+                </div>}
               {message.questionParts
                 ? <ChatQuestion parts={message.questionParts} onOpen={canvasContext.openCard} />
-                : <p>{message.text}</p>}
+                : message.role === 'assistant' ? <div className="agent-chat-reply">
+                  {message.text.split(/\u2029|\r?\n(?:[\t ]*\r?\n)+/u).filter(value => value.trim())
+                    .map((paragraph, index, paragraphs) => <p key={index}>{paragraph}
+                    {message.id === lastPreviewId && index === paragraphs.length - 1 && <span className="agent-chat-stream-cursor" aria-hidden="true" />}
+                  </p>)}
+                </div> : <p>{message.text}</p>}
               {!!message.fixedSnapshot?.length && <details className="agent-chat-fixed">
                 <summary className="agent-chat-fixed-snapshot-summary">本轮固定 {message.fixedSnapshot.length} 项</summary>
                 <ul className="agent-chat-fixed-snapshot">{message.fixedSnapshot.map(row => {
@@ -1777,7 +2010,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
                   }
                 }} />
               </>}
-            </article>)}
+            </article>;
+            })}
           </div>
           {current?.busy && !approvalWaiting && (current.receivedCharacters
             ? <p className="agent-chat-muted" key="generation-progress">正在生成 · 已收到 {current.receivedCharacters} 个字符</p>

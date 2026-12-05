@@ -78,5 +78,5 @@ test('审批回执警告保留已完成回答与下一草稿，候选写入仍�
   expect(cards[0]).toMatchObject({body:{blocks:[{text:'第二段写入画布。'}]},aiOrigin:{chat:{...messages[1]!.answerRef,paragraph:2}}});
   await toggle.click();
   await page.getByRole('button',{name:'查看 AI 候选的来源回答，第 2 段'}).click();
-  await expect(panel.getByRole('log').locator('article').last()).toBeFocused();
+  await expect(panel.getByRole('log').locator(`article[data-message-id="${messages[1]!.answerRef.messageId}"]`)).toBeFocused();
 });

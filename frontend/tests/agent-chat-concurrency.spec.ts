@@ -134,9 +134,9 @@ test('并发回答、待批准标记和未发草稿始终属于各自的对话',
   await expect(chat.getByRole('region', { name: '待批准请求状态' })).toBeEmpty();
   expect(decisions).toEqual(['decline']);
   const returnToDraft = card.getByRole('button', { name: '返回原草稿', exact: true });
-  await page.keyboard.press('Tab');
-  await expect(returnToDraft).toBeFocused();
-  await page.keyboard.press('Enter');
+  await expect(editor).toBeFocused();
+  await expect(card.getByLabel('请求范围')).toHaveText(request.description);
+  await returnToDraft.press('Enter');
   await expect(transcript).toContainText('估值最终全文');
   await expect(editor).toBeFocused();
   await expect(editor).toHaveText('ABCDEF');
@@ -186,8 +186,9 @@ test('后台入口按当前卡片识别多个请求，播报一次，旧入口�
       expect(target).toBeDefined();
       expect(route.request().postDataJSON()).toEqual({ decision: 'accept' });
       decidedTokens.push(token!);
-      financeCards = financeCards.map(row => row.approval.id === target!.id
-        ? message({ ...target!, state: 'confirmed', decision: 'accept' }) : row);
+      const { id: approvalId, itemId, threadId, turnId, requestId, type } = target!;
+      financeCards = financeCards.map(row => row.approval.id === approvalId
+        ? message({ id: approvalId, itemId, threadId, turnId, requestId, type, state: 'confirmed', decision: 'accept' }) : row);
     }
     if (id === draft.id) return route.fulfill({ json: { ...draft, busy: true, receivedCharacters: characters,
       messages: [{ id: 'stream-draft', role: 'assistant', preview: true, text: '合成流式正文'.repeat(characters) }] } });
@@ -252,9 +253,11 @@ test('后台入口按当前卡片识别多个请求，播报一次，旧入口�
   await expect(secondCard.getByRole('heading')).not.toBeFocused();
   await expect(firstCard.getByRole('heading')).toHaveText('命令待批准');
   await expect(secondCard.getByRole('heading')).toHaveText('命令待批准');
+  await expect(secondCard.getByRole('button', { name: '批准', exact: true })).toBeDisabled();
   await expect(chat.getByRole('button', { name: '返回原草稿' })).toHaveCount(0);
   await firstCard.getByRole('button', { name: '批准', exact: true }).press('Enter');
   await expect(firstCard.getByText('已批准', { exact: true })).toBeVisible();
+  await expect(secondCard.getByRole('heading')).toBeFocused();
   await firstCard.getByRole('button', { name: '返回原草稿' }).press('Enter');
   await expect(editor).toBeFocused();
   await expect(editor).toHaveText('ABCDEF');
@@ -267,6 +270,7 @@ test('后台入口按当前卡片识别多个请求，播报一次，旧入口�
   await expect(firstCard.getByText('已批准', { exact: true })).toBeVisible();
   await secondCard.getByRole('button', { name: '批准', exact: true }).press('Enter');
   await expect(chat.getByRole('region', { name: '审批结果状态' })).toHaveText('工具请求已批准');
+  await expect(editor).toBeFocused();
   await secondCard.getByRole('button', { name: '返回原草稿' }).press('Enter');
   await expect(editor).toBeFocused();
   await expect(editor).toHaveText('ABCDEF');
