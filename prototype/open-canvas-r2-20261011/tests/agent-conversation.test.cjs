@@ -267,6 +267,9 @@ test('待批准时可写草稿但不能发送，原位停止等价于取消请�
   get('#agent-composer').dispatchEvent(new w.Event('submit', {bubbles: true, cancelable: true}));
   assert.equal(get('.agent-request').dataset.messageId, requestId);
   assert.equal(all('.agent-message-user').length, originalCount);
+  assert.equal(all('#agent-queue').length, 1, '等待审批时 Enter 进入单条队列');
+  click('[data-queue-action="cancel"]');
+  draft('等待审批时编辑的下一条');
   // 待批准时发送仍被状态机拦截，但主按钮原位提供停止。
   assert.equal(get('#agent-primary').getAttribute('aria-label'), '停止生成');
   assert.equal(get('#agent-primary').disabled, false);
@@ -275,8 +278,12 @@ test('待批准时可写草稿但不能发送，原位停止等价于取消请�
   assert.equal(get('#agent-interrupt').disabled, true);
   get('#agent-interrupt').dispatchEvent(new w.MouseEvent('click', {bubbles: true}));
   assert.equal(get('.agent-request').dataset.messageId, requestId);
-  assert.equal(all('.agent-request-actions button').length, 3);
+  assert.equal(all('.agent-request-actions button').length, 6);
+  assert.equal(all('[data-agent-decision]:not(:disabled)').length, 3);
   click('[data-agent-decision="cancel"]');
+  await new Promise(resolve=>w.setTimeout(resolve,320));
+  click('[data-agent-decision="cancel"]');
+  await new Promise(resolve=>w.setTimeout(resolve,320));
   assert.equal(all('.agent-request:not(.processed)').length, 0);
   assert.match(get('.agent-receipt').textContent, /已取消/);
   assert.equal(get('#agent-primary').getAttribute('aria-label'), '发送消息');
@@ -329,9 +336,10 @@ for (const [label, decision, result] of [
     const originalDraft = get('#agent-draft').textContent;
     const requestIndex = all('.agent-messages-inner > *').indexOf(get('.agent-request'));
     click('[data-agent-decision="' + decision + '"]');
+    await new Promise(resolve=>w.setTimeout(resolve,320));
     assert.equal(get('.agent-receipt').dataset.messageId, originalId);
     assert.match(get('.agent-receipt').textContent, result);
-    assert.equal(all('.agent-request:not(.processed)').length, 0);
+    assert.equal(all('.agent-request:not(.processed)').length, 1, '第二张审批在首项确认后激活');
     assert.equal(get('#agent-draft').textContent, originalDraft);
     // 原位留痕：回执占据审批卡原来的位置，不跳到消息末尾。
     assert.equal(all('.agent-messages-inner > *').indexOf(get('.agent-receipt')), requestIndex);
@@ -517,11 +525,12 @@ test('审批卡渲染在所属回合之后、下一段说明之前', async t => 
   assert.equal(order[requestIndex + 1], 'valuation-note-1');
   assert.equal(get('.agent-request').dataset.turnIndex, '0');
   click('[data-agent-decision="accept"]');
+  await new Promise(resolve=>w.setTimeout(resolve,320));
   // 处理后仍是同一个位置，并且只占一行。
   const after = [...get('.agent-messages-inner').children].map(el => el.dataset.messageId || el.className);
   assert.equal(after[requestIndex], 'valuation-request-1');
   assert.ok(get('[data-message-id="valuation-request-1"]').classList.contains('agent-receipt'));
-  assert.equal(all('.agent-request:not(.processed)').length, 0);
+  assert.equal(all('.agent-request:not(.processed)').length, 1);
 });
 
 test('新项目选中不支持的形状时，两种加入操作都保留无对话状态', async t => {

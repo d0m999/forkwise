@@ -160,7 +160,7 @@ const unsupportedChipLabels={shape:'形状',text:'独立文字',video:'视频',s
 const chipIcon=kind=>(chipKinds[kind]||chipKinds.card).icon;
 const chipKindLabel=kind=>(chipKinds[kind]||chipKinds.card).label;
 let host=null,entry=null,workspace=null,activeOverlay=null,menu=null,menuAnchor=null,narrowReturnButton=null,narrowReturn=null,resetSnapshot=null;
-let inertRecords=[],requestReturn=null,feedback=null,noticePopover=null;
+let inertRecords=[],requestReturn=null,feedback=null,noticePopover=null,conversationSearch=null;
 const streams=new Map();
 let draftEditor=null,mentionPicker=null,editorOwner=null,explicitMention=null,quoteButton=null,quoteSelection=null;
 const draftParts=conversation=>conversation.draftParts??[conversation.draft];
@@ -277,6 +277,7 @@ function fixtures(){
         {id:'valuation-user-1',role:'user',text:'继续核对项目里的最新披露；需要运行命令时先问我。',turnIndex:0},
         {id:'valuation-ai-1',role:'assistant',model:'Terra',status:'等待批准',text:'我会先核对项目研究摘录，再把已披露事实与仍待验证的假设分开。',turnIndex:0},
         {id:'valuation-request-1',role:'request',turnId:'valuation-ai-1',turnIndex:0,model:'Terra',token:'request-demo-7ac21f09',title:'需要批准',description:'Codex 请求搜索项目内的 INTC 研究摘录，以核对最新外部代工披露。命令只读取文件，不会修改画布。',reason:'目标：当前项目 · INTC',command:'rg -n "external|foundry|18A|NRE|量产" "./INTC 研究/"',decisions:['accept','reject','cancel']},
+        {id:'valuation-request-2',role:'request',turnId:'valuation-approval-2',turnIndex:0,model:'Terra',token:'request-demo-7ac21f09-followup',title:'需要批准',description:'补充核对已保存的访谈摘录，确认量产节点与采购承诺是否来自同一客户。',reason:'目标：当前项目 · INTC',command:'rg -n "客户|量产节点|采购承诺" "./INTC 研究/访谈/"',decisions:['accept','reject','cancel'],queued:true},
         {id:'valuation-note-1',role:'note',turnIndex:0,text:'命令尚未执行；批准、拒绝与取消会留下不同的回合回执。'}
       ]},
     {id:'external-demo',label:'外部会话｜Foundry 交叉验证',threadId:'thread-demo-external-foundry',draft:'',model:'Luna',plan:false,busy:false,scroll:0,initialBottom:true,followStream:true,named:true,external:true,
@@ -578,8 +579,8 @@ function messageHTML(message){
   return `<article class="agent-message agent-message-ai ${message.streaming?'agent-message-streaming':''}" data-message-id="${esc(message.id)}" tabindex="-1"><div class="agent-message-head"><span class="agent-model-mark" aria-hidden="true">✧</span><strong>${esc(message.model||'Luna')}</strong></div><div class="agent-message-text">${formatMessageText(message.text)}</div>${message.sources?.length?sourcesHTML(message):''}<button type="button" class="agent-quote-touch" data-agent-quote-pick="${esc(message.id)}">引用到提问</button>${divider}${failureHTML(message)}</article>`;
 }
 function requestHTML(request){
-  if(!request)return '';
-  return `<section class="agent-request" tabindex="-1" data-message-id="${esc(request.id)}" data-turn-index="${esc(String(request.turnIndex??''))}" aria-label="命令审批"><header class="agent-request-heading"><span class="agent-request-icon" aria-hidden="true">◇</span><h3>${esc(request.title)}</h3><span class="agent-request-state">等待处理</span></header><p>${esc(request.description)}</p><p class="agent-request-target">${esc(request.reason)}</p><div class="agent-command">${esc(request.command||'read_project_context()')}</div><div class="agent-request-actions">${request.decisions.includes('accept')?'<button type="button" class="agent-approve" data-agent-decision="accept">批准</button>':''}${request.decisions.includes('reject')?'<button type="button" class="agent-reject" data-agent-decision="reject">拒绝</button>':''}${request.decisions.includes('cancel')?'<button type="button" data-agent-decision="cancel">取消</button>':''}</div></section>`;
+  if(!request)return '';const locked=!!(request.queued||request.submitting),disabled=locked?'disabled':'';
+  return `<section class="agent-request ${request.queued?'queued':''}" tabindex="-1" data-message-id="${esc(request.id)}" data-turn-index="${esc(String(request.turnIndex??''))}" aria-label="命令审批"><header class="agent-request-heading"><span class="agent-request-icon" aria-hidden="true">◇</span><h3 tabindex="-1">${esc(request.title)}</h3><span class="agent-request-state">${request.submitting?'正在提交…':request.queued?'排队中':'等待处理'}</span></header><p>${esc(request.description)}</p><p class="agent-request-target">${esc(request.reason)}${request.queued?' · 处理上一项后可操作':''}</p><div class="agent-command">${esc(request.command||'read_project_context()')}</div><div class="agent-request-actions">${request.decisions.includes('accept')?`<button type="button" class="agent-approve" data-agent-decision="accept" ${disabled}>批准</button>`:''}${request.decisions.includes('reject')?`<button type="button" class="agent-reject" data-agent-decision="reject" ${disabled}>拒绝</button>`:''}${request.decisions.includes('cancel')?`<button type="button" data-agent-decision="cancel" ${disabled}>取消</button>`:''}</div></section>`;
 }
 function contextGroup(items,historical=false){
   if(!items.length)return '';
@@ -592,6 +593,7 @@ function composerState(conversation){
   const canSend=!waiting&&!busy&&!!conversation.draft.trim(),interrupting=waiting||busy;
   let feedback;
   if(waiting)feedback={tone:'waiting',hint:'等待你批准 · 已生成 0 字'};
+  else if(conversation.interrupting)feedback={tone:'busy',hint:'正在中断'};
   else if(busy)feedback={tone:'busy',hint:`${conversation.model} 正在生成`};
   else if(conversation.simulateFailureNext)feedback={hint:'下次发送将演示回答失败'};
   else feedback=materialHint(conversation);
@@ -605,10 +607,14 @@ function exportHTML(conversation){
 function refreshExport(conversation){
   const mount=q('#agent-export-mount',host);if(mount)mount.innerHTML=exportHTML(conversation);
 }
+function queueHTML(conversation){
+  const queued=conversation?.queued;if(!queued)return '';const preview=queued.text.slice(0,80)+(queued.text.length>80?'…':'');
+  return `<section id="agent-queue" aria-label="下一条消息"><span><small>下一条消息</small><strong>${esc(preview)}</strong></span><button type="button" data-queue-action="edit">编辑</button><button type="button" data-queue-action="cancel">取消</button></section>`;
+}
 function composerHTML(conversation){
   if(!conversation)return '';
   const {canSend,interrupting,waiting,hint,detail,tone}=composerState(conversation),locked=interrupting;
-  return `<form class="agent-composer" id="agent-composer"><div class="agent-composer-inner"><div id="agent-export-mount">${exportHTML(conversation)}</div><div class="agent-composer-hint" ${!interrupting&&!conversation.failure&&!conversation.simulateFailureNext&&!hint?'hidden':''}><span class="agent-hint-text" data-tone="${tone}"><span class="agent-status-dot" aria-hidden="true"></span><span id="agent-turn-status">${esc(hint)}</span><span id="agent-material-detail">${esc(detail)}</span></span><span class="agent-word-count" id="agent-word-count" aria-hidden="true">${interrupting?'0 字':''}</span><span id="agent-send-shortcut" hidden>Enter 发送</span></div><div class="agent-compose-box"><div id="agent-draft" class="agent-draft" aria-label="消息输入" role="textbox" aria-multiline="true" contenteditable="true" data-placeholder="向 ${esc(conversation.model)} 提问，@ 引用画布卡片…"></div><div class="agent-compose-tools"><button type="button" id="agent-model" class="agent-model" aria-label="选择模型，当前 ${esc(conversation.model)} · 下一轮生效" title="模型 · 下一轮生效" aria-haspopup="menu" aria-expanded="false" ${locked?'disabled':''}>✧ <span>${esc(conversation.model)}</span>⌄</button><button type="button" id="agent-plan" class="agent-plan" role="switch" aria-label="计划模式" title="计划模式 · 下一轮生效" aria-checked="${String(conversation.plan)}" ${locked?'disabled':''}>▤ <span>计划</span><span class="agent-switch" aria-hidden="true"></span></button><button type="button" id="agent-mention-trigger" class="agent-mention-trigger" title="引用画布卡片" aria-label="引用画布卡片" aria-haspopup="listbox">@</button><button id="agent-interrupt" class="agent-interrupt" type="button" hidden disabled>中断本轮</button><button id="agent-primary" class="agent-primary ${interrupting?'is-stop':''}" type="submit" aria-label="${interrupting?'停止生成':'发送消息'}" ${interrupting||canSend?'':'disabled'}>${interrupting?'<span class="agent-stop-square" aria-hidden="true"></span>':'<span aria-hidden="true">↑</span>'}</button></div></div></div></form>`;
+  return `<form class="agent-composer" id="agent-composer"><div class="agent-composer-inner">${queueHTML(conversation)}<div id="agent-export-mount">${exportHTML(conversation)}</div><div class="agent-composer-hint" ${!interrupting&&!conversation.failure&&!conversation.simulateFailureNext&&!hint?'hidden':''}><span class="agent-hint-text" data-tone="${tone}"><span class="agent-status-dot" aria-hidden="true"></span><span id="agent-turn-status">${esc(hint)}</span><span id="agent-material-detail">${esc(detail)}</span></span><span class="agent-word-count" id="agent-word-count" aria-hidden="true">${interrupting?'0 字':''}</span><span id="agent-send-shortcut" hidden>Enter 发送</span></div><div class="agent-compose-box"><div id="agent-draft" class="agent-draft" aria-label="消息输入" role="textbox" aria-multiline="true" contenteditable="true" data-placeholder="向 ${esc(conversation.model)} 提问，@ 引用画布卡片…"></div><div class="agent-compose-tools"><button type="button" id="agent-model" class="agent-model" aria-label="选择模型，当前 ${esc(conversation.model)} · 下一轮生效" title="模型 · 下一轮生效" aria-haspopup="menu" aria-expanded="false" ${locked?'disabled':''}>✧ <span>${esc(conversation.model)}</span>⌄</button><button type="button" id="agent-plan" class="agent-plan" role="switch" aria-label="计划模式" title="计划模式 · 下一轮生效" aria-checked="${String(conversation.plan)}" ${locked?'disabled':''}>▤ <span>计划</span><span class="agent-switch" aria-hidden="true"></span></button><button type="button" id="agent-mention-trigger" class="agent-mention-trigger" title="引用画布卡片" aria-label="引用画布卡片" aria-haspopup="listbox">@</button><button id="agent-interrupt" class="agent-interrupt" type="button" hidden disabled>中断本轮</button><button id="agent-primary" class="agent-primary ${interrupting?'is-stop':''}" type="submit" aria-label="${conversation.interrupting?'正在中断':interrupting?'停止生成':'发送消息'}" ${conversation.interrupting?'disabled':interrupting||canSend?'':'disabled'}>${interrupting?'<span class="agent-stop-square" aria-hidden="true"></span>':'<span aria-hidden="true">↑</span>'}</button></div></div></div></form>`;
 }
 // 并排容得下 440px 写字板 + 340px 画布时才算「放得下」（面板自己占掉 state.width）。
 const EDITOR_WIDTH=440,CANVAS_MIN=340;
@@ -695,7 +701,7 @@ function emptyConversationTitle(conversation){
 }
 function render(){
   if(!host)return;
-  closeMenu(false);unmountDraft();canvasChanged();
+  closeMenu(false);closeConversationSearch();unmountDraft();canvasChanged();
   const conversation=current(),projectName=conversationScopeName();
   const backgroundPending=state.conversations.filter(item=>item!==conversation&&pendingRequest(item)).length;
   host.innerHTML=`<div class="agent-shell"><section class="agent-panel ${state.full?'agent-is-full':''}" aria-label="Agent 对话演示"><div class="agent-resize" id="agent-resize" role="separator" tabindex="0" aria-label="调整对话面板宽度" aria-orientation="vertical" aria-valuemin="360" aria-valuemax="420" aria-valuenow="${state.width}"></div><header class="agent-header"><div class="agent-heading"><button type="button" id="agent-conversation-trigger" class="agent-conversation-trigger" aria-label="对话列表" aria-haspopup="listbox" aria-expanded="false"><span class="agent-title-line"><span class="agent-title">${esc(conversation?.label||'新对话')}</span><span aria-hidden="true">⌄</span></span><span class="agent-scope" ${conversation?.projectId===window.FW.project().id?'data-same-project':''} title="对话所属项目：${esc(projectName)} · 对话演示仅本次页面保留 · 刷新后重置">${esc(projectName)}</span></button><button type="button" id="agent-review-request" class="agent-approval-badge" ${backgroundPending?'':'hidden'}>${backgroundPending?backgroundPending+' 待审批':''}</button></div><div class="agent-header-actions"><button type="button" id="agent-new" class="agent-icon-button" aria-label="新建对话" title="新建对话">${icon('plus')}</button><button type="button" id="agent-more" class="agent-icon-button" aria-label="更多对话操作" aria-haspopup="menu" aria-expanded="false" title="更多">${icon('more')}</button><button type="button" id="agent-expand" class="agent-icon-button" aria-label="${state.full?'还原对话面板':'对话占满应用内容区'}" aria-pressed="${String(state.full)}" title="${state.full?'还原':'全宽'}">${icon(state.full?'minimize-2':'maximize-2')}</button><button type="button" id="agent-collapse" class="agent-icon-button" aria-label="关闭对话面板" title="关闭">${icon('close')}</button><button type="button" id="agent-narrow-back" class="agent-icon-button agent-narrow-back" aria-label="返回主区">← 主区</button></div></header><select id="agent-conversations" class="agent-conversation-select" aria-label="演示对话数据索引" hidden tabindex="-1">${conversationOptions()}</select><div class="agent-context-groups">${conversation?contextGroup(conversation.fixed):''}</div><div class="agent-transcript" id="agent-transcript" role="log" aria-label="对话消息" aria-live="polite" aria-relevant="additions"><div class="agent-messages-inner">${conversation?(messagesHTML(conversation)||`<div class="agent-empty"><h3 id="agent-first-message">${esc(emptyConversationTitle(conversation))}</h3><p>输入问题，或用 @ 引用当前项目的真实画布卡片。</p><button type="button" id="agent-empty-new" hidden>新建对话</button></div>`):`<div class="agent-empty"><h3>开始一段新对话</h3><p>在当前项目下创建空白会话。</p><button type="button" id="agent-empty-new">新建对话</button></div>`}</div></div>${composerHTML(conversation)}</section></div>`;
@@ -750,7 +756,7 @@ function updateBusyUI(){
   const primary=q('#agent-primary',host),interruptButton=q('#agent-interrupt',host);
   const {canSend,interrupting,hint}=composerState(conversation);
   if(primary){
-    primary.disabled=!interrupting&&!canSend;primary.classList.toggle('is-stop',interrupting);primary.setAttribute('aria-label',interrupting?'停止生成':'发送消息');
+    primary.disabled=!!conversation.interrupting||(!interrupting&&!canSend);primary.classList.toggle('is-stop',interrupting);primary.setAttribute('aria-label',conversation.interrupting?'正在中断':interrupting?'停止生成':'发送消息');
     primary.innerHTML=interrupting?'<span class="agent-stop-square" aria-hidden="true"></span>':'<span aria-hidden="true">↑</span>';
     primary.title=interrupting?'停止并保留当前内容':'';
   }
@@ -837,7 +843,7 @@ function bindPanel(){
     });
     draft.addEventListener('keydown',event=>{
       if(event.isComposing||event.keyCode===229||draftEditor?.composing)return;
-      if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();if(!composerState(conversation).interrupting)sendCurrent()}
+      if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();if(composerState(conversation).interrupting)queueCurrent();else sendCurrent()}
     });
   }
   q('#agent-model',host)?.addEventListener('click',openModelMenu);
@@ -895,16 +901,28 @@ function removeChip(kind,index){
   window.FW.toast(`已移除固定材料「${removed.title}」 · 5 秒内可撤销`,{label:'撤销',run:()=>{if(conversation.fixedUndo!==undoToken)return;conversation.fixed.splice(Math.min(index,conversation.fixed.length),0,removed);conversation.fixedUndo=null;refreshContext(conversation);refreshExport(conversation);toast('已恢复固定材料，仅影响下一轮')}});
   setTimeout(()=>{if(conversation.fixedUndo===undoToken){conversation.fixedUndo=null;const host=q('#toast');if(host?.textContent.includes('5 秒内可撤销'))host.hidden=true}},5000);
 }
-function sendCurrent(authorized=false){
-  const conversation=current();
-  if(!conversation||conversation.projectId!==window.FW.project().id)return;
+function queueCurrent(){
+  const conversation=current();if(!conversation||!composerState(conversation).interrupting)return;const parts=draftParts(conversation),text=draftText(parts);if(!text.trim())return;
+  const replaced=!!conversation.queued,fixedSnapshot=conversation.fixed.map(item=>({...item,projectId:conversation.projectId})),{materials,missing}=turnMaterials(conversation);
+  conversation.queued={parts:clone(parts),text,fixedSnapshot,materials:clone(materials),missing:[...missing.entries()],model:conversation.model,plan:conversation.plan};storeDraft(conversation,[],{start:0,end:0});delete conversation.draftHistory;render();draftEditor?.focus();toast(replaced?'已更新下一条消息':'已加入下一条消息队列');
+}
+function releaseQueued(conversation){
+  const queued=conversation?.queued;if(!queued||conversation.busy||pendingRequest(conversation))return;
+  conversation.queued=null;if(current()===conversation)sendCurrent(false,queued);else{
+    // 非当前项目/会话仍在后台沿原会话发送，绝不借用当前输入框。
+    sendCurrent(false,queued,conversation);
+  }
+}
+function sendCurrent(authorized=false,queued=null,owner=current()){
+  const conversation=owner;
+  if(!conversation||(!queued&&conversation.projectId!==window.FW.project().id))return;
   if(pendingRequest(conversation)){toast('先处理待批准请求');return}
   if(conversation.busy){toast('本轮仍在生成；下一条仅保留为草稿，没有排队');return}
-  const parts=draftParts(conversation),text=draftText(parts);
+  const parts=queued?clone(queued.parts):draftParts(conversation),text=queued?queued.text:draftText(parts);
   if(!text.trim())return;
   canvasChanged();
-  const fixedSnapshot=conversation.fixed.map(item=>({...item,projectId:conversation.projectId}));
-  const {materials,missing}=turnMaterials(conversation);
+  const fixedSnapshot=queued?clone(queued.fixedSnapshot):conversation.fixed.map(item=>({...item,projectId:conversation.projectId}));
+  const turn=queued?{materials:clone(queued.materials),missing:new Map(queued.missing)}:turnMaterials(conversation),{materials,missing}=turn;
   if(conversation.external&&materials.length&&!authorized){conversation.export={parts,authorized:false};refreshExport(conversation);q('#agent-export-auth',host)?.focus();announce(conversation,'发送前需要确认材料外传');return}
   if(authorized&&!conversation.export?.authorized)return;
   conversation.export=null;
@@ -912,13 +930,13 @@ function sendCurrent(authorized=false){
   conversation.messages.push({id:`${conversation.id}-user-${Date.now()}`,role:'user',text,parts,questionParts:clone(parts),fixedSnapshot,materials,status:'已接收'});
   const names=materials.map(item=>item.title).join('、')||'无';
   const missingNote=missing.size?'缺少'+[...missing.values()].map(title=>'《'+title+'》').join('、')+'，无法根据缺失的材料核对。\n\n':'';
-  const reply=`${missingNote}已接收你的问题：“${text}”\n\n本轮材料：${names}。模型为 ${conversation.model}，计划模式${conversation.plan?'已开启':'未开启'}。`;
-  const snapshot={parts:clone(parts),fixedSnapshot:clone(fixedSnapshot),materials:clone(materials),model:conversation.model,plan:conversation.plan,reply};
+  const reply=`${missingNote}已接收你的问题：“${text}”\n\n本轮材料：${names}。模型为 ${queued?.model||conversation.model}，计划模式${(queued?.plan??conversation.plan)?'已开启':'未开启'}。`;
+  const snapshot={parts:clone(parts),fixedSnapshot:clone(fixedSnapshot),materials:clone(materials),model:queued?.model||conversation.model,plan:queued?.plan??conversation.plan,reply};
   conversation.lastSnapshot=snapshot;
-  conversation.messages.push({id:`${conversation.id}-ai-${Date.now()}`,role:'assistant',model:conversation.model,text:'',streaming:true,sources:[],expanded:false,snapshot});
-  storeDraft(conversation,[],{start:0,end:0});
+  conversation.messages.push({id:`${conversation.id}-ai-${Date.now()}`,role:'assistant',model:snapshot.model,text:'',streaming:true,sources:[],expanded:false,snapshot});
+  if(!queued)storeDraft(conversation,[],{start:0,end:0});
   delete conversation.draftHistory;delete conversation.failure;conversation.unreadComplete=false;conversation.busy=true;conversation.followStream=true;conversation.newContent=false;conversation.initialBottom=true;
-  render();startStream(conversation,reply);draftEditor?.focus();
+  if(current()===conversation)render();startStream(conversation,reply);if(current()===conversation)draftEditor?.focus();
 }
 function startStream(conversation,fullText){
   const message=conversation.messages.at(-1),simulateFailure=conversation.simulateFailureNext;
@@ -941,7 +959,7 @@ function startStream(conversation,fullText){
 }
 function finishStream(conversation,interrupted,failure=''){
   const stream=streams.get(conversation);if(!stream)return;
-  clearInterval(stream.timer);streams.delete(conversation);conversation.busy=false;stream.message.streaming=false;stream.message.interrupted=interrupted;stream.message.completedAt=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date());
+  clearInterval(stream.timer);streams.delete(conversation);conversation.busy=false;conversation.interrupting=false;stream.message.streaming=false;stream.message.interrupted=interrupted;stream.message.completedAt=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date());
   let restored=false;
   if(failure){
     conversation.failure=failure;stream.message.status='失败';stream.message.failure=failure;
@@ -949,7 +967,7 @@ function finishStream(conversation,interrupted,failure=''){
     if(snapshot&&!conversation.draft.trim()){storeDraft(conversation,clone(snapshot.parts),{start:0,end:0});conversation.draftSelection={start:draftCoordinates(snapshot.parts).length,end:draftCoordinates(snapshot.parts).length};restored=true}
   }
   conversation.unreadComplete=!interrupted&&!failure&&(!state.open||host.hidden||current()!==conversation||!conversation.followStream);
-  if(interrupted)stream.message.text+='\n\n本轮已由你中断。';
+  // 中断只更新回合终态线，保留已生成正文，不混入系统说明。
   conversation.receipts.push({label:failure?'失败回执 · '+failure:interrupted?'中断回执':'回答回执',requestId:`req-demo-${Date.now()}`,turnId:`turn-demo-${conversation.id}-${conversation.receipts.length+2}`,model:stream.model});
   if(state.open&&current()===conversation){
     if(restored)render();
@@ -961,8 +979,9 @@ function finishStream(conversation,interrupted,failure=''){
     if(failure)q(`[data-message-id="${stream.message.id}"] .agent-error`,host)?.scrollIntoView?.({block:'end'});
   }else if(conversation.projectId===state.projectId)refreshConversationOptions();
   announce(conversation,failure?'回答失败，'+failure:interrupted?'已中断本轮':'回答已完成');
+  releaseQueued(conversation);
 }
-function interrupt(id){const conversation=current();if(conversation?.id!==id||!streams.has(conversation))return;finishStream(conversation,true)}
+function interrupt(id){const conversation=current();if(conversation?.id!==id||!streams.has(conversation)||conversation.interrupting)return;conversation.interrupting=true;updateBusyUI();setTimeout(()=>{conversation.interrupting=false;finishStream(conversation,true)},300)}
 function retryFailure(messageId){
   const conversation=current(),failed=conversation?.messages.find(item=>item.id===messageId),snapshot=failed?.snapshot;if(!conversation||!snapshot||conversation.busy)return;
   if(conversation.draft===draftText(snapshot.parts))storeDraft(conversation,[],{start:0,end:0});
@@ -982,8 +1001,12 @@ function stopAllStreams(markInterrupted){
   streams.clear();
 }
 function decide(decision){
-  const conversation=current(),request=pendingRequest(conversation);
-  if(!request?.decisions.includes(decision))return;
+  const conversation=current(),request=pendingRequest(conversation);if(!request?.decisions.includes(decision)||request.queued||request.submitting)return;
+  request.submitting=true;render();announce(conversation,'正在提交审批决定');
+  setTimeout(()=>confirmDecision(conversation,request,decision),300);
+}
+function confirmDecision(conversation,request,decision){
+  if(!conversation.messages.includes(request)||!request.submitting)return;request.submitting=false;
   const accepted=decision==='accept',rejected=decision==='reject',outcome=accepted?'已批准':rejected?'已拒绝':'已取消';
   const index=conversation.messages.indexOf(request);
   conversation.messages[index]={id:request.id,role:'receipt',turnId:request.turnId,turnIndex:request.turnIndex,outcome,rejected:!accepted,label:`${outcome} · 演示`,command:request.command};
@@ -998,10 +1021,11 @@ function decide(decision){
   }else if(rejected)streamReply='已跳过命令执行。仅依据现有两张卡片，证据仍不足以确认量产收入；我会把“订单口径与量产节点”保留为待核实项。';
   if(streamReply)conversation.messages.push({id:`${request.id}-answer`,role:'assistant',model:request.model,text:'',streaming:true,sources:accepted?[source('card-1','先把“大问题”拆开','v3')]:[],expanded:false});
   conversation.receipts.push({label:`审批回执 · ${outcome}`,requestId:request.token,turnId:request.turnId,model:request.model});
+  const next=conversation.messages.find(item=>item.role==='request');if(next)next.queued=false;
   const origin=requestReturn?.request===request?requestReturn.origin:null;requestReturn=null;
   if(origin&&state.conversations.includes(origin))selectConversation(origin.id,false);else{saveScroll();render()}
-  if(streamReply)startStream(conversation,streamReply);else updateBusyUI();
-  draftEditor?.focus();
+  if(streamReply)startStream(conversation,streamReply);else{updateBusyUI();releaseQueued(conversation)}
+  if(!origin&&next)q(`[data-message-id="${next.id}"] h3`,host)?.focus({preventScroll:true});else draftEditor?.focus();
   announce(conversation,'请求'+outcome+(origin?'，已返回「'+origin.label+'」的草稿':'，已返回输入区'));
 }
 function hideQuoteSelection(){quoteSelection=null;if(quoteButton)quoteButton.hidden=true}
@@ -1061,6 +1085,24 @@ function openLinkedCard(id,title,locate,trigger){
   }
 }
 
+function conversationSearchText(message){
+  const parts=(message.parts||message.questionParts||[]).filter(part=>typeof part!=='string').map(part=>`${part.title||''} ${part.text||''}`).join(' ');
+  return [message.text,message.summary,message.title,message.body,message.command,message.label,parts].filter(Boolean).join('\n');
+}
+function closeConversationSearch(){q('.agent-search-layer',host)?.remove();conversationSearch=null}
+function locateConversationMatch(id){
+  const target=q(`[data-message-id="${id}"]`,host);if(!target)return;qa('.agent-search-highlight',host).forEach(el=>el.classList.remove('agent-search-highlight'));target.classList.add('agent-search-highlight');target.tabIndex=-1;target.scrollIntoView({block:'center'});target.focus({preventScroll:true});setTimeout(()=>target.classList.remove('agent-search-highlight'),1200);
+}
+function drawConversationSearchResults(){
+  if(!conversationSearch)return;const {layer,conversation,query}=conversationSearch,qy=query.trim().toLocaleLowerCase();let total=0;
+  conversationSearch.matches=qy?conversation.messages.filter(message=>{const text=conversationSearchText(message),lower=text.toLocaleLowerCase();let count=0,from=0;while(from<lower.length){const at=lower.indexOf(qy,from);if(at<0)break;count++;from=at+qy.length}message.__searchCount=count;total+=count;return count>0}):[];
+  conversationSearch.active=Math.min(conversationSearch.active,Math.max(0,conversationSearch.matches.length-1));q('#agent-search-count',layer).textContent=qy?String(total):'0';
+  const list=q('.agent-search-results',layer);list.innerHTML=conversationSearch.matches.map((message,index)=>{const text=conversationSearchText(message),at=text.toLocaleLowerCase().indexOf(qy),start=Math.max(0,at-16),snippet=(start?'…':'')+text.slice(start,at+qy.length+28)+(at+qy.length+28<text.length?'…':'');return `<button type="button" data-search-match="${esc(message.id)}" aria-selected="${index===conversationSearch.active}"><span>${esc(message.role==='user'?'你':message.role==='tool'?'工具':message.model||'Luna')}</span>${esc(snippet)}<small>${message.__searchCount} 处</small></button>`}).join('');
+  qa('[data-search-match]',list).forEach(button=>button.addEventListener('click',()=>locateConversationMatch(button.dataset.searchMatch)));
+}
+function openConversationSearch(){
+  const conversation=current();if(!conversation)return;closeConversationSearch();const layer=document.createElement('section');layer.className='agent-search-layer';layer.setAttribute('aria-label','搜索本对话');layer.innerHTML=`<div class="agent-search-bar"><input id="agent-search-input" type="search" placeholder="搜索本对话" aria-label="搜索本对话"><span id="agent-search-count">0</span><button type="button" data-search-close aria-label="关闭对话搜索">×</button></div><div class="agent-search-results"></div><p>↑↓ 选择 · Enter 定位 · Esc 关闭</p>`;q('.agent-panel',host).append(layer);conversationSearch={conversation,layer,query:'',matches:[],active:0};const input=q('#agent-search-input',layer);input.focus();input.addEventListener('input',()=>{conversationSearch.query=input.value;conversationSearch.active=0;drawConversationSearchResults()});input.addEventListener('keydown',event=>{event.stopPropagation();if(event.key==='Escape'){event.preventDefault();closeConversationSearch();draftEditor?.focus()}else if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();const length=conversationSearch.matches.length;if(length)conversationSearch.active=(conversationSearch.active+(event.key==='ArrowDown'?1:-1)+length)%length;drawConversationSearchResults()}else if(event.key==='Enter'){event.preventDefault();const match=conversationSearch.matches[conversationSearch.active];if(match)locateConversationMatch(match.id)}});q('[data-search-close]',layer).addEventListener('click',()=>{closeConversationSearch();draftEditor?.focus()});
+}
 function closeMenu(restoreFocus=false){
   if(!menu)return;const anchor=menuAnchor;menu.remove();menu=null;menuAnchor=null;q('#agent-more',host)?.setAttribute('aria-expanded','false');q('#agent-conversation-trigger',host)?.setAttribute('aria-expanded','false');q('#agent-model',host)?.setAttribute('aria-expanded','false');if(restoreFocus&&anchor?.isConnected)anchor.focus();
 }
@@ -1069,6 +1111,7 @@ function openMenu(){
   menuAnchor=q('#agent-more',host);menu=document.createElement('div');menu.className='agent-menu';menu.setAttribute('role','menu');menu.setAttribute('aria-label','更多对话操作');
   const items=[
     ['refresh','刷新本地演示',false,'不发起网络请求'],
+    ['search-conversation','搜索本对话',!conversation,'搜索当前会话的消息与引用'],
     ['external','打开外部会话',false,'只读演示列表'],
     ['simulation-info','本地模拟范围',false,'查看演示边界'],
     ['reset-demo','重置演示数据',false,'确认后可撤销本次重置'],
@@ -1091,6 +1134,7 @@ function openMenu(){
   qa('[data-agent-menu]',menu).forEach(button=>button.addEventListener('click',()=>{
     const action=button.dataset.agentMenu;closeMenu(action==='refresh');
     if(action==='refresh'){render();q('#agent-more',host)?.focus();toast('已刷新本地演示视图 · 未发起网络请求')}
+    if(action==='search-conversation')openConversationSearch();
     if(action==='simulate-failure'){
       conversation.simulateFailureNext=!conversation.simulateFailureNext;
       updateBusyUI();draftEditor?.focus();
@@ -1238,6 +1282,7 @@ function init(){
   host.addEventListener('keydown',event=>{event.stopPropagation();if(event.key==='Escape'&&!activeOverlay&&!menu&&current()?.export){event.preventDefault();current().export=null;refreshExport(current());draftEditor?.focus();toast('已取消本次发送，草稿已保留')}});
   host.addEventListener('change',event=>{if(event.target.id==='agent-export-auth'){const conversation=current();if(conversation?.export){conversation.export.authorized=event.target.checked;const confirm=q('[data-agent-export="confirm"]',host);if(confirm)confirm.disabled=!event.target.checked}}});
   host.addEventListener('click',event=>{
+    const queueAction=event.target.closest('[data-queue-action]');if(queueAction){const conversation=current(),queued=conversation?.queued;if(!queued)return;if(queueAction.dataset.queueAction==='edit'){const end=draftCoordinates(queued.parts).length;storeDraft(conversation,clone(queued.parts),{start:end,end});conversation.queued=null;render();draftEditor?.focus()}else{conversation.queued=null;render();draftEditor?.focus();toast('已取消下一条消息')}return}
     const quote=event.target.closest('[data-agent-quote]');if(quote){locateQuote(quote.dataset.agentQuote);return}
     const pickQuote=event.target.closest('[data-agent-quote-pick]');if(pickQuote){const message=current()?.messages.find(item=>item.id===pickQuote.dataset.agentQuotePick);if(message)addQuoteToDraft(message.id,message.text);return}
     const artifact=event.target.closest('[data-artifact-action]');if(artifact){handleArtifact(artifact.dataset.artifactAction,artifact.dataset.artifactId);return}

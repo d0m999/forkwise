@@ -46,11 +46,11 @@ async function demo(t) {
     assert.equal(timers.size, 0);
   };
   const option = id => get('#agent-conversations option[value="' + id + '"]').textContent;
-  return {doc, get, click, select, draft, tick, finish, option};
+  return {w, doc, get, click, select, draft, tick, finish, option};
 }
 
 test('后台审批直达原请求，处理后返回原对话的草稿和选区', async t => {
-  const {doc, get, click, draft, option} = await demo(t);
+  const {w, doc, get, click, draft, option} = await demo(t);
   assert.equal(option('valuation'), 'INTC｜最新披露核对 · 待批准 · 草稿');
   const input = draft('请区分原文和假设');
   const range = doc.createRange();
@@ -62,11 +62,12 @@ test('后台审批直达原请求，处理后返回原对话的草稿和选区',
   assert.equal(get('#agent-conversations').value, 'valuation');
   assert.equal(doc.activeElement, get('[data-message-id="valuation-request-1"]'));
   click('[data-agent-decision="accept"]');
+  await new Promise(resolve=>w.setTimeout(resolve,320));
   assert.equal(get('#agent-conversations').value, 'finance');
   assert.equal(doc.activeElement, get('#agent-draft'));
   assert.equal(get('#agent-draft').textContent, '请区分原文和假设');
   assert.equal(selection.toString(), '原文');
-  assert.equal(option('valuation'), 'INTC｜最新披露核对 · 生成中 · 草稿');
+  assert.equal(option('valuation'), 'INTC｜最新披露核对 · 待批准 · 草稿');
   assert.match(get('#agent-feedback').textContent, /已批准.*已返回「INTC｜外部代工订单能否转成量产收入」/);
 });
 

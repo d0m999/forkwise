@@ -110,7 +110,7 @@ test('实际画布、写字板和矮屏对话的操作区可以点击', async t 
       await fixed.locator('summary').click();
 
       await page.locator('#agent-review-request').click();
-      const request = page.locator('.agent-request');
+      const request = page.locator('[data-message-id="valuation-request-1"]');
       assert.equal(await request.evaluate(el => el === document.activeElement), true);
       assert.ok(await page.locator('#agent-interrupt').isHidden());
       assert.ok(await primary.isEnabled());
@@ -127,21 +127,22 @@ test('实际画布、写字板和矮屏对话的操作区可以点击', async t 
           const transcript = el.closest('.agent-transcript');
           return transcript.scrollHeight >= el.scrollHeight && transcript.clientHeight >= 48;
         }), '完整命令与动作必须在消息流内部可达，且不引发面板整体滚动');
-        await page.locator('.agent-request-actions').scrollIntoViewIfNeeded();
-        const actions = await page.locator('.agent-request-actions').boundingBox();
+        await request.locator('.agent-request-actions').scrollIntoViewIfNeeded();
+        const actions = await request.locator('.agent-request-actions').boundingBox();
         const visible = await page.locator('.agent-transcript').boundingBox();
         assert.ok(actions.y >= visible.y && actions.y + actions.height <= visible.y + visible.height + 1, '滚动后审批动作完整可见');
       }
-      await page.locator('[data-agent-decision="accept"]').scrollIntoViewIfNeeded();
-      await assertClickable(page, '[data-agent-decision="accept"]');
-      await assertClickable(page, '[data-agent-decision="cancel"]');
+      await request.locator('[data-agent-decision="accept"]').scrollIntoViewIfNeeded();
+      await assertClickable(page, '[data-message-id="valuation-request-1"] [data-agent-decision="accept"]');
+      await assertClickable(page, '[data-message-id="valuation-request-1"] [data-agent-decision="cancel"]');
       const dir = process.env.FW_AGENT_SCREENSHOT_DIR;
       if (dir) {
         await page.locator('#agent-review-request').click();
         await fs.mkdir(dir, {recursive: true});
         await page.screenshot({path: path.join(dir, 'approval-' + width + 'x' + height + '.png')});
       }
-      await page.locator('[data-agent-decision="accept"]').click();
+      await request.locator('[data-agent-decision="accept"]').click();
+      await page.waitForTimeout(360);
       assert.equal(await page.locator('#agent-conversations').inputValue(), 'finance');
       await page.locator('#agent-draft').fill('检查生成时的中断动作');
       const sendBefore = await primary.boundingBox();
@@ -162,6 +163,7 @@ test('实际画布、写字板和矮屏对话的操作区可以点击', async t 
         assert.equal(await page.locator('.agent-session').isVisible(), false);
       }
       await page.locator('#agent-primary').click();
+      await page.waitForTimeout(360);
       assert.match(await page.locator('.agent-message-ai').last().innerText(), /已中断/);
       assert.doesNotMatch(await page.locator('.agent-message-ai').last().innerText(), /已拒绝/);
     });
