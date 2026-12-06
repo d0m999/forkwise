@@ -2908,9 +2908,10 @@ it('外部项目 HTTP 旧纯文本兼容；复核已确认材料且恢复期间�
 it.each([
   ['有项目', 'thread/resume', 'CODEX_DISPATCH_NOT_STARTED'],
   ['有项目', 'turn/start', 'CODEX_TIMEOUT'],
-  ['无项目', 'thread/resume', 'CODEX_DISPATCH_NOT_STARTED'],
+  ['无项目', 'thread/resume', 'CODEX_TIMEOUT'],
+  ['无项目', 'turn/start', 'CODEX_TIMEOUT'],
 ] as const)('外部%s HTTP 在 %s 等待实际 RPC 超时，按是否派发返回不同结果', async (scope, method, code) => {
-  const message = method === 'thread/resume'
+  const message = code === 'CODEX_DISPATCH_NOT_STARTED'
     ? '本机 Codex 在发送前等待超时，本轮未发送。请重试。'
     : '本机 Codex 等待超时。请先重新读取原生会话，再决定是否重发。';
   mapping!.close();
@@ -2955,7 +2956,9 @@ it.each([
     writeFileSync(resultSignal, '', { mode: 0o600 });
     const failure = await response;
     expect(failure.status).toBe(503);
-    expect(await failure.json()).toMatchObject({ code, message });
+    expect(await failure.json()).toEqual({ code, message });
+    expect(failure.headers.get('X-Forkwise-Codex-Dispatch')).toBe(
+      scope === '无项目' && method === 'thread/resume' ? 'not-started' : null);
   } finally {
     timers.mockRestore();
     writeFileSync(resultSignal, '', { mode: 0o600 });
@@ -2963,7 +2966,7 @@ it.each([
     fs.unlinkSync(resultSignal);
   }
   expect(readFileSync(nativeRequests, 'utf8').slice(before).includes('turn/start')).toBe(method === 'turn/start');
-  if (scope === '无项目') {
+  if (scope === '无项目' && method === 'thread/resume') {
     setFixtureModels(availableModels, { recordsDirectory: nativeHome });
     expect((await post()).status).toBe(202);
     await expect.poll(async () => (await chat.get(id)).busy).toBe(false);

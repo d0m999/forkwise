@@ -277,7 +277,8 @@ export function createWorkspaceApp(
       const id = z.uuid().parse(c.req.param('id'));
       const reader = projectId ? new CardReader(mapping,c.get('principal'),projectId) : undefined;
       const detail = await chat.send(id,'text' in input ? input.text : '',projectId,undefined,model,plan,reader,raisedCards,imageLayout,parts,
-        { confirmedMaterials: input.confirmedMaterials });
+        { confirmedMaterials: input.confirmedMaterials,
+          onDispatchNotStarted: () => c.header('X-Forkwise-Codex-Dispatch', 'not-started') });
       return c.json(projectId && reader ? {...detail,...chat.context(id,projectId,reader)} : detail,202);
     });
     app.post('/api/agent-chat/conversations/:id/openai-preview', async c => {

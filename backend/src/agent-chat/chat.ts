@@ -2014,18 +2014,21 @@ export class AgentChat {
   }
 
   async send(id: string, text: string, projectId?: string, terminal?: TerminalTurn, selectedModel?: ChatModel, plan = false, cards?: CardReader,
-    raisedCards:string[] = [], imageLayout?:ImageLayout, questionParts?:QuestionPart[], http?: { confirmedMaterials: ConfirmedMaterial[] | undefined }) {
+    raisedCards:string[] = [], imageLayout?:ImageLayout, questionParts?:QuestionPart[], http?: {
+      confirmedMaterials: ConfirmedMaterial[] | undefined;
+      onDispatchNotStarted: () => void;
+    }) {
     const chat = this.findEntry(id, projectId);
+    const confirmation = http && chat.external && projectId ? http.confirmedMaterials ?? [] : undefined;
     let dispatchAttempted = false;
     try {
       this.loadCardHistory(chat);
       requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
-      const confirmation = http && chat.external && projectId ? http.confirmedMaterials ?? [] : undefined;
       requireThat(!http?.confirmedMaterials || confirmation, 'CODEX_DISCLOSURE_CHANGED', '目标已变化，请重新核对外部项目会话。', 409);
       return await this.sendTurn(chat, text, terminal, selectedModel, plan, cards, raisedCards, imageLayout, questionParts, confirmation,
         () => { dispatchAttempted = true; });
     } catch (error) {
-      if (http && chat.external && !dispatchAttempted) {
+      if (confirmation && !dispatchAttempted) {
         if (error instanceof DomainError) {
           if (error.status === 503 && !knownExternalSendRejections.has(error.code)) {
             const message = error.code === 'CODEX_TIMEOUT' ? '本机 Codex 在发送前等待超时，本轮未发送。请重试。' : error.message;
@@ -2035,6 +2038,9 @@ export class AgentChat {
           // The HTTP error handler otherwise maps unexpected errors during preparation to SAVE_FAILED.
           throw new DomainError('CODEX_DISPATCH_NOT_STARTED', '发送准备失败，本轮未发送。请重试。', 503);
         }
+      } else if (http && !projectId && chat.external && !dispatchAttempted && error instanceof DomainError &&
+          error.status === 503 && error.code === 'CODEX_TIMEOUT') {
+        http.onDispatchNotStarted();
       }
       throw error;
     }

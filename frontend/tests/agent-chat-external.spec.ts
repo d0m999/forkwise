@@ -67,6 +67,74 @@ test('浏览外部终端候选、翻页和取消均不接入会话，明确选�
   expect(turns).toEqual([{ text: '无项目只发这段文字' }]);
 });
 
+for (const result of ['本机未派发标记', '无派发标记', '网络回执丢失'] as const) {
+  test(`无项目外部文字重试仅信任本机未派发证据（${result}）`, async ({ page, workspace }) => {
+    const projectId = (await workspace.state()).project.id;
+    const row = { id: 'external-text', threadId: 'external-text-thread', external: true, model: 'gpt-6-luna' };
+    const question = '无项目重试的合成问题';
+    const timeout = '本机 Codex 等待超时。请先重新读取原生会话，再决定是否重发。';
+    const writes: unknown[] = [];
+    const canRetry = result === '本机未派发标记';
+    await page.route('**/api/agent-chat/**', async route => {
+      const url = new URL(route.request().url());
+      const endpoint = url.pathname.split('/').at(-1);
+      if (endpoint === 'status') return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+      if (endpoint === 'conversations') {
+        const scope = url.searchParams.get('projectId');
+        if (scope) expect(scope).toBe(projectId);
+        return route.fulfill({ json: { conversations: scope ? [] : [row] } });
+      }
+      expect(url.searchParams.has('projectId')).toBe(false);
+      if (endpoint === 'turns') {
+        writes.push(route.request().postDataJSON());
+        if (writes.length === 1) {
+          if (result === '网络回执丢失') return route.abort('failed');
+          return route.fulfill({ status: 503, json: { code: 'CODEX_TIMEOUT', message: timeout },
+            ...(canRetry && { headers: { 'X-Forkwise-Codex-Dispatch': 'not-started' } }) });
+        }
+      } else expect(endpoint).toBe(row.id);
+      const turnId = writes.length > 1 ? 'confirmed-retry' : 'earlier-round';
+      return route.fulfill({ json: { ...row, busy: false, nativeTurn: { id: turnId, status: 'completed' },
+        messages: [{ id: turnId, role: 'assistant', text: writes.length > 1 ? '明确重新确认后的合成回答' : '已有的上一轮回答' }] } });
+    });
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+    await (await openConversationList(chat)).waitFor();
+    await chat.getByRole('combobox', { name: '对话范围' }).selectOption('none');
+    await conversationSwitcher(chat).press('Escape');
+    await expect(chat.getByRole('log')).toContainText('已有的上一轮回答');
+    const draft = chat.getByRole('textbox', { name: '消息' });
+    const review = chat.getByRole('region', { name: '确认材料外传' });
+    const agree = review.getByRole('checkbox');
+    const confirm = review.getByRole('button', { name: '确认并发送', exact: true });
+    const verify = review.getByRole('button', { name: '刷新并核对会话', exact: true });
+    await draft.fill(question);
+    await draft.press('Enter');
+    await agree.check();
+    await confirm.click();
+    await expect(review.getByRole('alert')).toContainText(result === '网络回执丢失' ? '暂时无法发送消息。' : timeout);
+    await expect(draft).toHaveText(question);
+    await expect(agree).not.toBeChecked();
+    await expect(confirm).toBeDisabled();
+    await draft.press('Enter');
+    expect(writes).toEqual([{ text: question }]);
+    if (canRetry) {
+      await expect(verify).toHaveCount(0, { timeout: 5000 });
+      await agree.check();
+      expect(writes).toEqual([{ text: question }]);
+      await confirm.click();
+      await expect(chat.getByRole('log')).toContainText('明确重新确认后的合成回答');
+      expect(writes).toEqual([{ text: question }, { text: question }]);
+    } else {
+      await expect(agree).toBeDisabled();
+      await verify.click();
+      await expect(chat.getByText(/尚未读到上一轮之后经核对的回合结果/)).toBeVisible();
+      await expect(confirm).toBeDisabled();
+      expect(writes).toEqual([{ text: question }]);
+    }
+  });
+}
+
 test('外部项目会话只在单次确认后发送去重材料', async ({ page, workspace }) => {
   await place(page, '合成财报', 240, 220);
   const { project, cards: [card] } = await workspace.state();

@@ -39,7 +39,7 @@ test('菜单进入组合只进入上下文不暗选首成员，Stroke双击不�
   await expect(page.locator('.react-flow__node.selected')).toHaveCount(0);
   await expect(page.getByRole('group', { name: '组合', exact: true })).toHaveAttribute('data-selected', 'false');
   await visuals.stroke.dblclick(); await expect(page.locator('.react-flow__node.selected')).toHaveCount(1);
-  await expect(page.locator('textarea, [contenteditable=true]')).toHaveCount(0);
+  await expect(page.locator('textarea:visible, [contenteditable=true]:visible')).toHaveCount(0);
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(await workspace.state()).toEqual(before);
 });

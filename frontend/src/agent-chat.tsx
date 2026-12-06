@@ -200,7 +200,7 @@ function pendingApprovalTargets(detail: ConversationDetail, expected: Conversati
 }
 
 class ChatRequestError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
+  constructor(message: string, readonly status: number, readonly code?: string, readonly dispatchNotStarted = false) { super(message); }
 }
 
 function accessDenied(error: unknown) {
@@ -233,7 +233,11 @@ async function chatRequest<T>(path: string, fallback: string, options: { body?: 
     throw new Error(fallback);
   }
   const result = await response.json().catch(() => null);
-  if (!response.ok || !result) throw new ChatRequestError(result?.message ?? fallback, response.status, result?.code);
+  if (!response.ok || !result) {
+    const dispatchNotStarted = response.status === 503 && result?.code === 'CODEX_TIMEOUT' &&
+      response.headers.get('X-Forkwise-Codex-Dispatch') === 'not-started';
+    throw new ChatRequestError(result?.message ?? fallback, response.status, result?.code, dispatchNotStarted);
+  }
   return result as T;
 }
 
@@ -2364,12 +2368,13 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
         const recheck = rejectedBeforeTurn || !!response && [401, 403, 404, 409, 410].includes(response.status);
         const rejectedInput = response && ([400, 422].includes(response.status) ||
           (response.status === 413 && response.code === 'TOO_LARGE'));
-        const rejected = recheck || response?.code === 'CODEX_DISPATCH_NOT_STARTED' || rejectedInput;
+        const reconfirm = !projectId && response?.dispatchNotStarted;
+        const rejected = recheck || reconfirm || response?.code === 'CODEX_DISPATCH_NOT_STARTED' || rejectedInput;
         const unconfirmed = dispatched && !rejected;
         if (unconfirmed)
           unconfirmedDisclosures.set(externalTarget, { previousTurnIds: observedTurnIds(current), reason: (error as Error).message });
         if (mounted.current) {
-          if (unconfirmed || recheck) setExternalReview(previous => previous === externalCard ? { target: externalCard.target } : previous);
+          if (unconfirmed || recheck || reconfirm) setExternalReview(previous => previous === externalCard ? { target: externalCard.target } : previous);
           if (recheck && !refreshStatus) setRefresh(value => value + 1);
         }
       }
