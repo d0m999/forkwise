@@ -1603,7 +1603,8 @@ test('当前回合的模型选择、审批、输入和中断由所属对话处�
   await expect(send).toBeEnabled();
   await editor.press('Control+Enter');
   await expect(log.getByText('下一条合成草稿', { exact: true })).toBeVisible();
-  await expect(chat.getByText(thread, { exact: true })).toBeVisible();
+  await (await chatMenuAction(chat, '诊断信息')).click();
+  await expect(chat.getByRole('dialog', { name: '诊断信息' }).getByText(thread, { exact: true })).toBeVisible();
   const base = '/conversations/' + id;
   expect(posts).toEqual([
     { path: base + '/turns', body: { text: '给合成标记选一种颜色', model: terra, plan: true } },

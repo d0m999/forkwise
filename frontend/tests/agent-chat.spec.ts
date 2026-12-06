@@ -1,4 +1,5 @@
 import { chatMenuAction, chooseConversation, chooseConversationScope, conversationSwitcher, openConversationList } from './agent-chat-header-fixture';
+import { preserveClipboard } from './clipboard-fixture';
 import { createTestProject } from './project-fixture';
 import { expect, place, test } from './writing-board-fixture';
 
@@ -6,7 +7,7 @@ const threadId = 'bba243c1-12ba-4ed1-98c5-856d14629c3e';
 const resumeCommand = `codex --no-daemon resume -C '/tmp/agent-chat-fixture' --model gpt-6-luna '${threadId}'`;
 const verifiedCommand = `'/tmp/agent-chat-fixture/forkwise-codex-resume' '${threadId}'`;
 
-test('无项目右栏复用 Codex 登录，保留失败草稿并按原生身份刷新终端续聊', async ({ page, context, workspace }) => {
+test('无项目右栏复用 Codex 登录，保留失败草稿并按原生身份刷新终端续聊', async ({ page, context, workspace, headless }, info) => {
   const first = { id: 'chat-1', threadId: null as string | null, model: null as string | null };
   const second = { id: 'chat-2', threadId: null, model: null };
   const conversations: (typeof first)[] = [];
@@ -19,7 +20,8 @@ test('无项目右栏复用 Codex 登录，保留失败草稿并按原生身份�
   let turnRequests = 0;
   let clockOffset = 0;
   let busy = true;
-  const firstDetail = () => ({ ...first, busy, messages, resumeCommand: busy ? undefined : resumeCommand });
+  const cwd = '/tmp/agent-chat-fixture/完整工作目录';
+  const firstDetail = () => ({ ...first, busy, messages, nativeCwd: cwd, resumeCommand: busy ? undefined : resumeCommand });
 
   page.on('popup', () => { popupOpened = true; });
   await page.route('**/api/mapping/projects', route => route.fulfill({ json: [] }));
@@ -92,9 +94,23 @@ test('无项目右栏复用 Codex 登录，保留失败草稿并按原生身份�
   await send.click();
   await expect(chat.getByRole('status')).toHaveText('Codex 正在处理当前回合…');
   await expect(send).toBeDisabled();
-  await expect(chat.getByText(threadId, { exact: true })).toBeVisible();
-  await expect(chat.getByText('gpt-6-luna', { exact: true })).toBeVisible();
-  await expect(chat.getByText('终端续聊', { exact: true })).toHaveCount(0);
+  const more = chat.getByRole('button', { name: '更多对话操作', exact: true });
+  const diagnostics = chat.getByRole('dialog', { name: '诊断信息' });
+  const openDiagnostics = async () => (await chatMenuAction(chat, '诊断信息')).click();
+  const terminal = diagnostics.getByText('终端恢复命令', { exact: true });
+  await expect(chat.getByText(threadId, { exact: true })).toBeHidden();
+  await more.press('Enter');
+  await expect(diagnostics).toBeHidden();
+  await page.keyboard.press('End');
+  await expect(await chatMenuAction(chat, '诊断信息')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(diagnostics.getByRole('heading')).toBeFocused();
+  for (const value of ['Codex', threadId, 'gpt-6-luna', cwd])
+    await expect(diagnostics.getByText(value, { exact: true })).toBeVisible();
+  await expect(terminal).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(diagnostics).toBeHidden();
+  await expect(more).toBeFocused();
   busy = false;
   messages.push({ id: 'assistant-1', role: 'assistant', text: '合成回答一' });
   await expect(transcript.getByText('合成回答一', { exact: true })).toBeVisible();
@@ -107,31 +123,77 @@ test('无项目右栏复用 Codex 登录，保留失败草稿并按原生身份�
   messages.push({ id: 'terminal-latest', role: 'assistant', text: '手动刷新结果' });
   await (await refresh()).click();
   await expect(transcript.getByText('手动刷新结果', { exact: true })).toBeVisible();
-  await expect(chat.getByText(threadId, { exact: true })).toBeVisible();
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: workspace.origin });
-  const terminal = chat.getByText('终端续聊', { exact: true });
-  const generate = chat.getByRole('button', { name: '生成可核验命令', exact: true });
-  const copy = chat.getByRole('button', { name: '复制终端命令', exact: true });
+  await openDiagnostics();
+  const generate = diagnostics.getByRole('button', { name: '生成可核验命令', exact: true });
+  const copy = diagnostics.getByRole('button', { name: '复制终端恢复命令', exact: true });
+  await expect(generate).toBeHidden();
   await terminal.click();
   expect(requests).not.toContain('POST /conversations/chat-1/terminal');
-  await expect(chat.getByText(resumeCommand, { exact: true })).toBeHidden();
+  await expect(diagnostics.getByText(resumeCommand, { exact: true })).toBeHidden();
   await generate.click();
-  await expect(chat.getByText(verifiedCommand, { exact: true })).toBeVisible();
-  await copy.click();
-  await expect(chat.getByRole('status')).toHaveText('已复制终端命令。');
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(verifiedCommand);
-  await expect(chat.getByText('命令只能连接一次。', { exact: false })).toBeVisible();
-  await chat.getByText('独立终端续聊', { exact: true }).click();
-  await expect(chat.getByText('见岔仅回读独立终端新增的历史。', { exact: true })).toBeVisible();
-  await expect(chat.getByText(resumeCommand, { exact: true })).toBeVisible();
+  await expect(diagnostics.getByText(verifiedCommand, { exact: true })).toBeVisible();
+  expect(headless || !!process.env.FORKWISE_NATIVE_CLIPBOARD_GUARD).toBe(true);
+  const clipboard = await preserveClipboard(page, info, verifiedCommand, false);
+  try {
+    await copy.press('Enter');
+    await clipboard.wrote(verifiedCommand);
+    await expect(copy).toHaveText('已复制');
+    await expect(diagnostics.getByRole('status').filter({ hasText: /^已复制$/ })).toHaveCount(1);
+    await expect(copy).toBeFocused();
+    await page.clock.runFor(2_000);
+    await expect(copy).toHaveText('复制');
+    await expect(diagnostics.getByRole('status').filter({ hasText: /^已复制$/ })).toHaveCount(0);
+  } finally {
+    await clipboard.restore();
+  }
+  await context.clearPermissions();
+  const cdp = await context.newCDPSession(page);
+  try {
+    const target = await cdp.send('Target.getTargetInfo');
+    await cdp.send('Browser.setPermission', { permission: { name: 'clipboard-write', allowWithoutSanitization: false },
+      setting: 'denied', origin: workspace.origin, browserContextId: target.targetInfo.browserContextId });
+    await expect.poll(() => page.evaluate(async () => (await navigator.permissions.query({ name: 'clipboard-write' as PermissionName })).state))
+      .toBe('denied');
+    await diagnostics.getByRole('button', { name: '复制Codex 工作目录' }).press('Enter');
+    await expect(diagnostics.getByText(cwd, { exact: true })).toBeFocused();
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(cwd);
+    await copy.press('Enter');
+    await expect(copy.locator('..').getByRole('status')).toHaveText('无法访问剪贴板。请按 Ctrl/Cmd+C 复制。');
+    await expect(diagnostics.getByText(verifiedCommand, { exact: true })).toBeFocused();
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(verifiedCommand);
+    await expect(copy).toHaveText('复制');
+    await page.keyboard.press('Escape');
+    await expect(terminal).toBeFocused();
+    await expect(copy).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(more).toBeFocused();
+    await expect(diagnostics).toBeHidden();
+  } finally {
+    await cdp.detach();
+    await context.clearPermissions();
+  }
+  await openDiagnostics();
+  await terminal.click();
+  await expect(diagnostics.getByText('命令只能连接一次。', { exact: false })).toBeVisible();
+  await diagnostics.getByText('独立终端续聊', { exact: true }).click();
+  await expect(diagnostics.getByText('见岔仅回读独立终端新增的历史。', { exact: true })).toBeVisible();
+  await expect(diagnostics.getByText(resumeCommand, { exact: true })).toBeVisible();
+  await diagnostics.getByRole('button', { name: '复制独立终端命令', exact: true }).focus();
+  await page.keyboard.press('Escape');
+  await expect(diagnostics.getByText('独立终端续聊', { exact: true })).toBeFocused();
+  await expect(diagnostics.getByText(resumeCommand, { exact: true })).toBeHidden();
+  await expect(generate).toBeVisible();
+  await more.click();
   messages.push({ id: 'after-issue', role: 'assistant', text: '生成命令后仍可刷新历史' });
   await (await refresh()).click();
   await expect(transcript.getByText('生成命令后仍可刷新历史', { exact: true })).toBeVisible();
-  await expect(chat.getByText(verifiedCommand, { exact: true })).toBeVisible();
+  await openDiagnostics();
+  await terminal.click();
+  await expect(diagnostics.getByText(verifiedCommand, { exact: true })).toBeVisible();
   clockOffset = 181_000;
   await page.clock.fastForward(clockOffset);
-  await expect(chat.getByRole('status')).toHaveText('未连接的终端命令已过期，请重新生成。已连接的终端可继续使用。');
-  await expect(chat.getByText(verifiedCommand, { exact: true })).toBeHidden();
+  await expect(diagnostics.getByText('未连接的终端命令已过期，请重新生成。已连接的终端可继续使用。')).toBeVisible();
+  await expect(diagnostics.getByText(verifiedCommand, { exact: true })).toBeHidden();
   await expect(copy).toHaveCount(0);
   await generate.click();
   await expect(copy).toBeEnabled();
@@ -139,17 +201,25 @@ test('无项目右栏复用 Codex 登录，保留失败草稿并按原生身份�
   await create.click();
   await expect(conversationsList).toHaveAttribute('data-conversation-id', second.id);
   await expect(copy).toHaveCount(0);
+  await openDiagnostics();
+  await expect(diagnostics.getByText(threadId, { exact: true })).toHaveCount(0);
+  await expect(diagnostics.getByText(cwd, { exact: true })).toHaveCount(0);
+  await more.click();
   await chooseConversation(chat, first.id);
+  await openDiagnostics();
   await terminal.click();
   await expect(generate).toBeVisible();
   await expect(copy).toHaveCount(0);
   expect(requests.filter(request => request.endsWith('/terminal'))).toHaveLength(2);
 
   modelAvailable = false;
+  await more.click();
   await (await refresh()).click();
   await expect(chat.getByRole('alert')).toHaveText(modelUnavailableMessage);
   await expect(transcript.getByText('手动刷新结果', { exact: true })).toBeVisible();
-  await expect(chat.getByText('终端续聊', { exact: true })).toHaveCount(0);
+  await openDiagnostics();
+  await expect(terminal).toHaveCount(0);
+  await more.click();
   await chooseConversation(chat, second.id);
   await expect(conversationsList).toHaveAttribute('data-conversation-id', second.id);
   await expect(draft).toBeVisible();
@@ -162,6 +232,50 @@ test('无项目右栏复用 Codex 登录，保留失败草稿并按原生身份�
   expect(requests).not.toContain('POST /conversations/chat-2/turns');
   expect(requests).not.toContain('POST /authorization');
   expect(popupOpened).toBe(false);
+});
+
+test('合格 API 会话在诊断中查看已有请求记录和回执，打开面板不发送', async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  const row = { id: 'qualified-diagnostics', projectId, threadId: null, model: null, qualifiedOpenAI: true };
+  const attempt = { projectId: 'proj_attempt', httpStatus: 429, requestId: 'req_failed' };
+  const receipt = { projectId: 'proj_receipt', model: 'gpt-6-luna-fixture', requestId: 'req_succeeded', turnId: 'qualified-turn',
+    usage: { input_tokens: 42, output_tokens: 0 }, cited: false };
+  const writes: string[] = [];
+  let completed = false;
+  await page.route('**/api/agent-chat/**', route => {
+    const { pathname } = new URL(route.request().url());
+    if (route.request().method() !== 'GET') writes.push(pathname);
+    if (pathname.endsWith('/status')) return route.fulfill({ json: { loggedIn: false, modelAvailable: false } });
+    if (pathname.endsWith('/conversations')) return route.fulfill({ json: { conversations: [row] } });
+    if (pathname.endsWith(`/${row.id}`)) return route.fulfill({ json: { ...row, busy: false, messages: [],
+      ...(completed ? { qualifiedReceipt: receipt } : { qualifiedAttempt: attempt, error: '请求未完成，请稍后重试。' }),
+    } });
+    throw new Error(`意外的对话请求 ${pathname}`);
+  });
+
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const diagnostics = chat.getByRole('dialog', { name: '诊断信息' });
+  await expect(chat.getByText('请求未完成，请稍后重试。')).toBeVisible();
+  await expect(chat.getByText(attempt.requestId)).toBeHidden();
+  await (await chatMenuAction(chat, '诊断信息')).click();
+  const request = diagnostics.getByLabel('OpenAI API 请求记录');
+  for (const value of [`OpenAI API · ${attempt.projectId}`, '429', attempt.requestId])
+    await expect(request.getByText(value, { exact: true })).toBeVisible();
+  await expect(request.getByRole('button', { name: '复制请求 ID' })).toBeEnabled();
+  await expect(diagnostics.getByText('终端恢复命令')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  completed = true;
+  await (await chatMenuAction(chat, '刷新')).click();
+  await expect(chat.getByText('请求未完成，请稍后重试。')).toBeHidden();
+  await expect(chat.getByText(receipt.requestId)).toBeHidden();
+  await (await chatMenuAction(chat, '诊断信息')).click();
+  const result = diagnostics.getByLabel('OpenAI API 回执');
+  for (const value of [`OpenAI API · ${receipt.projectId}`, receipt.model, receipt.requestId, receipt.turnId, '42', '0', '未报告'])
+    await expect(result.getByText(value, { exact: true })).toBeVisible();
+  await expect(request).toHaveCount(0);
+  await expect(diagnostics.getByText('回答未引用本次发送的正文段落。')).toBeVisible();
+  expect(writes).toEqual([]);
 });
 
 test('打开右栏保留画布和写字板的操作区域', async ({ page, workspace }) => {
@@ -367,6 +481,7 @@ test('从更多移除时确认项目和会话，取消无写入并归还焦点',
   await more.press('Enter');
   await expect(chat.getByRole('menuitem', { name: '刷新' })).toBeFocused();
   await page.keyboard.press('End');
+  await page.keyboard.press('ArrowUp');
   await expect(chat.getByRole('menuitem', { name: '从见岔列表移除' })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(dialog).toContainText(`对话 ${id.slice(-8)}」（${project.name}）`);

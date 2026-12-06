@@ -9,7 +9,7 @@ type ConversationRow = {
   select: () => void;
 };
 type MenuAction = { label: string; run: () => void; disabled?: boolean; hint?: string; danger?: boolean };
-type Popup = 'conversations' | 'more';
+type Popup = 'conversations' | 'more' | { diagnosticScope: string };
 
 // Lucide outlines. See prototype/open-canvas-r2-20261011/vendor/LICENSE-lucide.txt.
 function HeaderIcon({ name }: { name: 'chat' | 'down' | 'new' | 'expand' | 'restore' | 'waiting' | 'running' | 'failed' | 'external' }) {
@@ -39,10 +39,11 @@ function movePopupFocus(event: KeyboardEvent, items: HTMLButtonElement[]) {
 }
 
 export function ChatHeader({ open, title, project, selectedId, scopeControl, scopeReady, rows, approvalCount, hasUnverifiedApproval,
-  pending, create, createDisabled, actions, full, toggleFull, close, conversationTrigger, moreTrigger }: {
+  pending, create, createDisabled, actions, diagnostics, full, toggleFull, close, conversationTrigger, moreTrigger }: {
   open: boolean; title: string; project: string; selectedId: string | undefined; scopeControl: ReactNode; scopeReady: boolean;
   rows: ConversationRow[]; approvalCount: number; hasUnverifiedApproval: boolean; pending: boolean;
   create: () => void; createDisabled: boolean; actions: MenuAction[]; full: boolean; toggleFull: () => void; close: () => void;
+  diagnostics: { scope: string; render: (visible: boolean) => ReactNode } | undefined;
   conversationTrigger: RefObject<HTMLButtonElement | null>; moreTrigger: RefObject<HTMLButtonElement | null>;
 }) {
   const [popup, setPopup] = useState<Popup>();
@@ -55,10 +56,13 @@ export function ChatHeader({ open, title, project, selectedId, scopeControl, sco
   const restoreFullFocus = useRef(false);
   const listId = useId();
   const menuId = useId();
+  const diagnosticsId = useId();
+  const diagnosticsTitleId = useId();
   const detailsId = useId();
   const approvalStatusId = useId();
   const fullLabel = full ? '还原侧栏' : '占满内容区';
   const popupTrigger = popup === 'conversations' ? conversationTrigger : moreTrigger;
+  const showingDiagnostics = open && typeof popup === 'object' && popup.diagnosticScope === diagnostics?.scope;
   const activeId = rows.some(row => row.id === activeOption) ? activeOption : selectedId ?? rows[0]?.id;
   const hasApproval = approvalCount > 0 || hasUnverifiedApproval;
 
@@ -84,20 +88,26 @@ export function ChatHeader({ open, title, project, selectedId, scopeControl, sco
 
   useLayoutEffect(() => {
     if (!open || !popup) return;
+    if (typeof popup === 'object' && !showingDiagnostics) {
+      if (document.activeElement === document.body || focusedPopupControl.current)
+        moreTrigger.current?.focus({ preventScroll: true });
+      setPopup(undefined);
+      return;
+    }
     const element = popover.current;
     const first = popup === 'conversations'
       ? element?.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]:enabled') ??
         element?.querySelector<HTMLElement>('[role="option"]:enabled, select')
-      : element?.querySelector<HTMLButtonElement>('button:enabled');
+      : element?.querySelector<HTMLElement>(showingDiagnostics ? 'h3' : 'button:enabled');
     first?.focus();
-  }, [open, popup]);
+  }, [open, popup, showingDiagnostics, moreTrigger]);
 
   useLayoutEffect(() => {
     const previous = focusedPopupControl.current;
     if (!open || !popup) { focusedPopupControl.current = null; return; }
     if (!previous || previous.isConnected || document.activeElement !== document.body) return;
     focusedPopupControl.current = null;
-    const selected = popover.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]:enabled');
+    const selected = popover.current?.querySelector<HTMLElement>(showingDiagnostics ? 'h3' : '[role="option"][aria-selected="true"]:enabled');
     (selected ?? popupTrigger.current)?.focus({ preventScroll: true });
     selected?.scrollIntoView({ block: 'nearest' });
   });
@@ -136,7 +146,7 @@ export function ChatHeader({ open, title, project, selectedId, scopeControl, sco
       if (event.relatedTarget) dismiss();
     }}
     onKeyDown={event => {
-      if (popup && event.key === 'Escape') { event.preventDefault(); dismiss(true); }
+      if (popup && event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); dismiss(true); }
     }}>
     <h2 id="agent-chat-title" className="agent-chat-live-status">Codex 对话</h2>
     <button type="button" className="agent-chat-switcher" aria-label="对话列表" aria-describedby={hasApproval ? `${detailsId} ${approvalStatusId}` : detailsId}
@@ -169,8 +179,12 @@ export function ChatHeader({ open, title, project, selectedId, scopeControl, sco
         <HeaderIcon name="new" />
       </button>
       <button type="button" aria-label="更多对话操作" title="更多对话操作" ref={moreTrigger}
-        aria-haspopup="menu" aria-expanded={popup === 'more'} aria-controls={popup === 'more' ? menuId : undefined}
-        onClick={() => setPopup(popup === 'more' ? undefined : 'more')}><CardIcon name="更多" /></button>
+        aria-haspopup={showingDiagnostics ? 'dialog' : 'menu'} aria-expanded={popup === 'more' || showingDiagnostics}
+        aria-controls={showingDiagnostics ? diagnosticsId : popup === 'more' ? menuId : undefined}
+        onClick={() => {
+          if (popup === 'more' || showingDiagnostics) dismiss(true);
+          else setPopup('more');
+        }}><CardIcon name="更多" /></button>
       {!compact && <button type="button" data-chat-layout-control ref={fullButton} aria-label={fullLabel} title={fullLabel}
         aria-pressed={full} onClick={toggleFull}><HeaderIcon name={full ? 'restore' : 'expand'} /></button>}
       <button type="button" data-chat-layout-control data-chat-close aria-label="关闭对话面板" title="关闭对话面板"
@@ -205,6 +219,13 @@ export function ChatHeader({ open, title, project, selectedId, scopeControl, sco
         data-danger={action.danger || undefined} disabled={action.disabled} onClick={() => { dismiss(true); action.run(); }}>
         {action.label}
       </button>)}
+      {diagnostics && <button type="button" role="menuitem" aria-haspopup="dialog" tabIndex={-1} className="agent-chat-diagnostics-entry"
+        onClick={() => setPopup({ diagnosticScope: diagnostics.scope })}>诊断信息</button>}
+    </div>}
+    {diagnostics && <div id={diagnosticsId} className="agent-chat-header-popover agent-chat-diagnostics" role="dialog"
+      aria-labelledby={diagnosticsTitleId} hidden={!showingDiagnostics} ref={showingDiagnostics ? popover : undefined}>
+      {showingDiagnostics && <h3 id={diagnosticsTitleId} tabIndex={-1}>诊断信息</h3>}
+      {diagnostics.render(showingDiagnostics)}
     </div>}
   </header>;
 }

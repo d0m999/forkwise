@@ -1,5 +1,6 @@
 import { formatPdfReference, parseCardReference } from '../../backend/src/mapping/card-reference';
 import { HandoffPicker, ReceivedHandoff, type HandoffView } from './chat-handoff';
+import { DiagnosticDisclosure, DiagnosticField, DiagnosticValue } from './agent-chat-diagnostics';
 import { candidateParagraph, type AnswerReference, type ChatCandidateOrigin } from '../../backend/src/mapping/chat-candidate';
 import type { Receipt } from '../../backend/src/mapping/contracts';
 import type { CanvasChip, CanvasTarget, ContextTarget } from '../../backend/src/mapping/canvas-context';
@@ -393,11 +394,12 @@ function usePinRemovals() {
   return { operations, results, errors, requests, requestContext, confirmContext, remove, undo };
 }
 
-function TerminalResume({ conversationId, resumeCommand, disabled, projectId }: { projectId: string | undefined; conversationId: string; resumeCommand: string | undefined; disabled: boolean }) {
+function TerminalResume({ conversationId, resumeCommand, disabled, projectId, visible }: {
+  projectId: string | undefined; conversationId: string; resumeCommand: string | undefined; disabled: boolean; visible: boolean;
+}) {
   const [issued, setIssued] = useState<{ command: string; expiresAt: number }>();
   const [expired, setExpired] = useState(false);
   const [generating, setGenerating] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -410,7 +412,6 @@ function TerminalResume({ conversationId, resumeCommand, disabled, projectId }: 
     setGenerating(true);
     setIssued(undefined);
     setExpired(false);
-    setCopied(false);
     setError("");
     try {
       const result = await chatRequest<{ command: string; expiresAt: number }>(`/conversations/${encodeURIComponent(conversationId)}/terminal`, "暂时无法生成终端命令。", { body: {}, projectId });
@@ -423,39 +424,60 @@ function TerminalResume({ conversationId, resumeCommand, disabled, projectId }: 
     }
   }
 
-  async function copyCommand() {
-    if (!issued || Date.now() >= issued.expiresAt) {
-      setExpired(true);
-      return;
-    }
-    setCopied(false);
-    setError("");
-    try {
-      await navigator.clipboard.writeText(issued.command);
-      setCopied(true);
-    } catch {
-      setError("无法访问剪贴板。请选中终端命令手动复制。");
-    }
-  }
-
-  return <details className="agent-chat-resume">
-    <summary>终端续聊</summary>
+  if (!visible) return null;
+  return <DiagnosticDisclosure label="终端恢复命令">
     <p>通过见岔生成命令，核验终端回合使用的模型。命令只能连接一次。</p>
     <button type="button" className="agent-chat-primary" disabled={disabled || generating} onClick={() => void generateCommand()}>生成可核验命令</button>
     {generating && <p role="status">正在生成终端命令…</p>}
-    {issued && !expired && <>
-      <code>{issued.command}</code>
-      <button type="button" disabled={disabled} onClick={() => void copyCommand()}>复制终端命令</button>
-    </>}
+    {issued && !expired && <DiagnosticValue label="终端恢复命令" value={issued.command} disabled={disabled} beforeCopy={() => {
+      if (Date.now() < issued.expiresAt) return true;
+      setExpired(true);
+      return false;
+    }} />}
     {expired && <p role="status">未连接的终端命令已过期，请重新生成。已连接的终端可继续使用。</p>}
-    {copied && !expired && <p role="status">已复制终端命令。</p>}
     {error && <p className="agent-chat-error" role="alert">{error}</p>}
-    {resumeCommand && <details>
-      <summary>独立终端续聊</summary>
+    {resumeCommand && <DiagnosticDisclosure label="独立终端续聊">
       <p>见岔仅回读独立终端新增的历史。</p>
-      <code>{resumeCommand}</code>
-    </details>}
-  </details>;
+      <DiagnosticValue key={resumeCommand} label="独立终端命令" value={resumeCommand} />
+    </DiagnosticDisclosure>}
+  </DiagnosticDisclosure>;
+}
+
+function ConversationDiagnostics({ detail, detailError }: { detail: ConversationDetail | undefined; detailError: string }) {
+  const receipt = detail?.qualifiedReceipt;
+  const attempt = !detail?.busy && !receipt ? detail?.qualifiedAttempt : undefined;
+  return <>
+    {detail?.threadId && <dl className="agent-chat-diagnostic-fields">
+      <DiagnosticField label="引擎" value="Codex" />
+      <DiagnosticField label="实际模型" value={detail.model ?? '未报告'} />
+      {detail.nativeCwd && <DiagnosticField label="Codex 工作目录" value={detail.nativeCwd} />}
+      <DiagnosticField label="原生会话 ID" value={detail.threadId} />
+    </dl>}
+    {receipt && <>
+      <h4>OpenAI API 回执</h4>
+      <dl className="agent-chat-diagnostic-fields" aria-label="OpenAI API 回执">
+        <DiagnosticField label="接收方" value={`OpenAI API · ${receipt.projectId}`} />
+        <DiagnosticField label="实际模型" value={receipt.model} />
+        <DiagnosticField label="请求 ID" value={receipt.requestId} />
+        <DiagnosticField label="原生回合 ID" value={receipt.turnId} />
+        <DiagnosticField label="输入 token" value={receipt.usage?.input_tokens ?? '未报告'} />
+        <DiagnosticField label="输出 token" value={receipt.usage?.output_tokens ?? '未报告'} />
+        <DiagnosticField label="费用" value="未报告" />
+      </dl>
+      {!receipt.cited && <p>回答未引用本次发送的正文段落。</p>}
+    </>}
+    {attempt && <>
+      <h4>OpenAI API 请求记录</h4>
+      <dl className="agent-chat-diagnostic-fields" aria-label="OpenAI API 请求记录">
+        <DiagnosticField label="接收方" value={`OpenAI API · ${attempt.projectId}`} />
+        <DiagnosticField label="HTTP 状态" value={attempt.httpStatus} />
+        <DiagnosticField label="请求 ID" value={attempt.requestId} />
+      </dl>
+      {detail?.error && <p className="agent-chat-error">{detail.error}</p>}
+    </>}
+    {detailError && <p className="agent-chat-error">{detailError}</p>}
+    {!detail?.threadId && !receipt && !attempt && !detailError && <p>此对话暂无诊断信息。</p>}
+  </>;
 }
 
 // Lucide outlines. See prototype/open-canvas-r2-20261011/vendor/LICENSE-lucide.txt.
@@ -1023,6 +1045,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const transcript = useRef<HTMLDivElement>(null);
   const transcriptScroll = useRef<{ id: string | undefined; following: boolean; restoredTop?: number }>({ id: selectedId, following: true });
   const current = detail?.id === selectedId ? detail : undefined;
+  const diagnosticDetail = current?.projectId === projectId ? current : undefined;
   const pinScope = projectId && selectedId ? { projectId, conversationId: selectedId } : undefined;
   const activePinScope = pinScope && pinScopeKey(pinScope);
   const pinOperations = [...pinRemovals.operations.values()].filter(({ scope }) =>
@@ -2554,6 +2577,13 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
         }) : []}
         approvalCount={conversationVisible ? otherApprovals.length : 0} hasUnverifiedApproval={conversationVisible && hasUnverifiedApproval}
         create={() => void createConversation()} createDisabled={!conversationVisible || pending || (!!projectId && !workspaceDirectory)}
+        diagnostics={conversationVisible && selectedId ? { scope: JSON.stringify([projectId, selectedId]), render: visible => <>
+          {visible && <ConversationDiagnostics detail={diagnosticDetail} detailError={detailError} />}
+          {diagnosticDetail?.threadId && !diagnosticDetail.qualifiedOpenAI && !diagnosticDetail.busy && !awaitingStop &&
+            availableModels.includes(diagnosticDetail.model === terra ? terra : luna) &&
+            <TerminalResume key={JSON.stringify([projectId, diagnosticDetail.id, diagnosticDetail.threadId])}
+              conversationId={diagnosticDetail.id} projectId={projectId} resumeCommand={diagnosticDetail.resumeCommand} disabled={pending} visible={visible} />}
+        </> } : undefined}
         actions={[
           { label: '刷新', disabled: pending, run: () => {
             const operation = pinOperations.find(operation => operation.phase === 'unconfirmed');
@@ -2649,27 +2679,6 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
             {externalPage.nextCursor && <button type="button" disabled={pending} onClick={() => void listExternal(externalPage.nextCursor!)}>下一页</button>}
             <button type="button" disabled={pending} onClick={() => setExternalPage(undefined)}>取消</button>
           </section>}
-          {current?.threadId && <dl className="agent-chat-identity">
-            <dt>引擎</dt><dd>Codex</dd>
-            <dt>模型</dt><dd>{current.model ?? "未报告"}</dd>
-            {current.nativeCwd && <><dt>Codex 工作目录</dt><dd>{current.nativeCwd}</dd></>}
-            <dt>原生会话 ID</dt><dd><code>{current.threadId}</code></dd>
-          </dl>}
-          {current?.qualifiedReceipt && <dl className="agent-chat-identity" aria-label="OpenAI API 回执">
-            <dt>接收方</dt><dd>OpenAI API · {current.qualifiedReceipt.projectId}</dd>
-            <dt>实际模型</dt><dd>{current.qualifiedReceipt.model}</dd>
-            <dt>请求 ID</dt><dd><code>{current.qualifiedReceipt.requestId}</code></dd>
-            <dt>原生回合 ID</dt><dd><code>{current.qualifiedReceipt.turnId}</code></dd>
-            <dt>输入 token</dt><dd>{current.qualifiedReceipt.usage?.input_tokens ?? "未报告"}</dd>
-            <dt>输出 token</dt><dd>{current.qualifiedReceipt.usage?.output_tokens ?? "未报告"}</dd>
-            <dt>费用</dt><dd>未报告</dd>
-          </dl>}
-          {current?.qualifiedReceipt && !current.qualifiedReceipt.cited && <p className="agent-chat-muted">回答未引用本次发送的正文段落。</p>}
-          {current?.qualifiedAttempt && !current.busy && !current.qualifiedReceipt && <dl className="agent-chat-identity" aria-label="OpenAI API 请求记录">
-            <dt>接收方</dt><dd>OpenAI API · {current.qualifiedAttempt.projectId}</dd>
-            <dt>HTTP 状态</dt><dd>{current.qualifiedAttempt.httpStatus}</dd>
-            <dt>请求 ID</dt><dd><code>{current.qualifiedAttempt.requestId}</code></dd>
-          </dl>}
           {detailError && <p className="agent-chat-error" role="alert">{detailError}</p>}
           {current?.error && (errorPresentation ? <p className="agent-chat-error">
             {errorPresentation.parts.map((part, index) => <span key={index} role={part.kind === 'independent' ? 'alert' : undefined}>{part.text}</span>)}
@@ -2894,8 +2903,6 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
               </div>} />
             {!offer && canChooseParagraph && <button type="button" disabled={pending || !question.trim()} onClick={() => void previewOpenAI()}>选择授权段落</button>}
           </form>}
-          {current?.threadId && !current.qualifiedOpenAI && !current.busy && !awaitingStop && availableModels.includes(current.model === terra ? terra : luna) && <TerminalResume key={`${current.id}:${current.threadId}`}
-            conversationId={current.id} projectId={projectId} resumeCommand={current.resumeCommand} disabled={pending} />}
         </>
       ) : (
         <div className="agent-chat-sign-in">

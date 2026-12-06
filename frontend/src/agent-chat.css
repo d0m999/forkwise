@@ -84,7 +84,7 @@
 .agent-chat-header button:focus-visible,
 .agent-chat-header select:focus-visible,
 .agent-chat-remove-dialog button:focus-visible,
-.agent-chat-resume summary:focus-visible {
+.agent-chat-diagnostics :is(h3, summary, code):focus-visible {
   outline: 2px solid var(--chat-focus);
   outline-offset: 2px;
 }
@@ -223,6 +223,40 @@
 }
 .agent-chat-more-menu button[data-danger] { color: var(--chat-danger); }
 .agent-chat-more-menu button[data-danger]:hover:not(:disabled) { background: var(--chat-danger-bg); }
+.agent-chat-more-menu .agent-chat-diagnostics-entry { border-top: 1px solid var(--chat-border-subtle); }
+.agent-chat-diagnostics {
+  inset-inline-end: 8px;
+  width: min(304px, calc(100% - 16px));
+  padding: 10px;
+  font-size: 12px;
+  line-height: 18px;
+}
+.agent-chat-diagnostics h3 { margin: 0 0 8px; font-size: 13px; }
+.agent-chat-diagnostics h4 { margin: 8px 0 4px; font-size: 12px; }
+.agent-chat-diagnostics p { margin: 4px 0; padding: 0; overflow-wrap: anywhere; }
+.agent-chat-diagnostic-fields { display: grid; gap: 4px; margin: 0; }
+.agent-chat-diagnostic-fields > div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+  font-size: 11px;
+}
+.agent-chat-diagnostic-fields dt { padding-block: 2px; color: var(--chat-text-secondary); overflow-wrap: anywhere; }
+.agent-chat-diagnostic-fields dd { margin: 0; }
+.agent-chat-diagnostic-value {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px;
+}
+.agent-chat-diagnostic-value code { padding-block: 2px; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
+.agent-chat-diagnostic-value button { min-height: 22px; padding: 1px 4px; font-size: 11px; }
+.agent-chat-copy-hint { grid-column: 1 / -1; color: var(--chat-danger); overflow-wrap: anywhere; }
+.agent-chat-diagnostic-disclosure { margin-top: 8px; border-top: 1px solid var(--chat-border-subtle); }
+.agent-chat-diagnostic-disclosure summary { padding: 6px 0; cursor: pointer; }
+.agent-chat-diagnostic-disclosure .agent-chat-diagnostic-value { margin-top: 6px; }
+.agent-chat-diagnostic-disclosure code { padding: 6px; border-radius: 6px; background: var(--chat-cream); }
 .agent-chat-remove-dialog {
   width: min(400px, calc(100% - 32px));
   padding: 16px;
@@ -241,6 +275,8 @@
 @media (pointer: coarse) {
   .agent-chat-header-actions button { width: 40px; height: 44px; }
   .agent-chat-more-menu button,
+  .agent-chat-diagnostic-value button,
+  .agent-chat-diagnostic-disclosure summary,
   .agent-chat-remove-actions button { min-height: 44px; }
 }
 .agent-chat-live-status,
@@ -251,17 +287,6 @@
   overflow: hidden;
   clip-path: inset(50%);
 }
-.agent-chat-identity {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 4px 10px;
-  margin: 0;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--chat-border-subtle);
-  font-size: 12px;
-}
-.agent-chat-identity dt { color: var(--chat-text-secondary); }
-.agent-chat-identity dd { margin: 0; overflow-wrap: anywhere; }
 .agent-chat-session-details {
   min-height: 0;
   max-height: min(220px, 18dvh);
@@ -414,8 +439,7 @@
 }
 .agent-chat-compose button { justify-self: end; }
 .agent-chat-compose-context > .chat-card-links,
-.agent-chat > .agent-chat-request,
-.agent-chat-resume[open] {
+.agent-chat > .agent-chat-request {
   max-height: min(160px, 16dvh);
   overflow: auto;
   overscroll-behavior: contain;
@@ -603,23 +627,6 @@
 .agent-chat-primary:hover:not(:disabled) { background: var(--chat-primary-hover); }
 .agent-chat-sign-in { padding: 16px; }
 .agent-chat-sign-in p { margin: 0; line-height: 1.55; }
-.agent-chat-resume {
-  border-top: 1px solid var(--chat-border-subtle);
-  padding: 10px 16px;
-  font-size: 12px;
-}
-.agent-chat-resume summary { cursor: pointer; }
-.agent-chat-resume details { margin-top: 12px; }
-.agent-chat-resume p { margin: 6px 0; padding: 0; }
-.agent-chat-resume code {
-  display: block;
-  margin-top: 8px;
-  padding: 8px;
-  background: var(--chat-cream);
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-.agent-chat-resume button { margin-top: 4px; padding: 4px 6px; }
 .agent-chat-error,
 .agent-chat-muted { margin: 0; padding: 8px 16px; font-size: 12px; overflow-wrap: anywhere; }
 .agent-chat-error { color: var(--chat-danger); }
