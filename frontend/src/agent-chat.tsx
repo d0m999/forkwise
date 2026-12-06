@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import { ChatCardLinks, ChatQuestion, type NavigateChatSource, type OpenChatCard } from "./chat-card-links";
 import { BackgroundApprovalStatus, ChatHeader, RemoveConversationDialog } from './agent-chat-header';
 import { ConversationList, type ConversationListRow, type ConversationListState } from './agent-chat-conversation-list';
+import { ChatConversationSearch, chatMessageMatchesSearch, type ChatSearchState } from './agent-chat-search';
 import type { CardChip, CardSource, FixedMaterial, PinnedPdf, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 import type { ChatErrorPresentation, MaterialStatus, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
 import { knownExternalSendRejections, materialFingerprint, materialKey as disclosureMaterialKey, type ConfirmedMaterial } from '../../backend/src/agent-chat/disclosure';
@@ -611,7 +612,7 @@ function ChatToolRecord({ text, onOpen, restoreExpanded }: { text: string; onOpe
       onClick={() => { if (!showOutput) onOpen(); setExpanded(!showOutput); }}>
       <ChatMessageIcon name="terminal" />
       <span className="agent-chat-tool-title">工具记录</span>
-      {summary && <span className="agent-chat-tool-summary">{summary}</span>}
+      {summary && <span className="agent-chat-tool-summary" data-chat-search-part>{summary}</span>}
       <ChatMessageIcon name="chevron" />
     </button>
     <pre id={outputId} className="agent-chat-tool-output" tabIndex={0} hidden={!showOutput} aria-label="完整工具记录">{text}</pre>
@@ -1062,6 +1063,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [detail, setDetail] = useState<ConversationDetail>();
+  const lastSelectedDetail = useRef<Pick<ConversationDetail, 'id' | 'threadId'> | undefined>(undefined);
   const [localPins, setLocalPins] = useState<{id: string; cards: PinnedCard[]; pdfs:PinnedPdf[]; objects:ObjectChip[]}>();
   const [actionPending, setPending] = useState(false);
   const composerKey = selectedId ? JSON.stringify([projectId, selectedId]) : undefined;
@@ -1082,6 +1084,11 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const [listError, setListError] = useState("");
   const [listEntry, setListEntry] = useState<'scope' | 'search' | undefined>(() => focusAfterScopeChange.current ? 'scope' : undefined);
   const listOpen = listEntry !== undefined;
+  const [searchSession, setSearchSession] = useState<{ scope: string; location?: { id: string; keyword: string } }>();
+  const [searchRead, setSearchRead] = useState<{ state: 'ready'; scope: string } | { state: 'denied' }>();
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchReadingFocus = useRef<HTMLElement | undefined>(undefined);
+  const [detailThreadRevision, reviseDetailThread] = useState(0);
   const [checkingListApproval, setCheckingListApproval] = useState(false);
   const listId = useId();
   const [detailError, setDetailError] = useState("");
@@ -1124,6 +1131,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     setDetail(previous => previous?.id === selectedId ? previous : undefined);
     setLocalPins(previous => previous?.id === selectedId ? previous : undefined);
     setDetailError('');
+    lastSelectedDetail.current = undefined;
+    setSearchRead(undefined);
   }, [selectedId]);
   useLayoutEffect(() => {
     const previous = lastPinResult.current;
@@ -1298,6 +1307,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     setDirectory(undefined);
     setListedApprovals([]);
     setDetail(undefined);
+    lastSelectedDetail.current = undefined;
+    setSearchRead(undefined);
     setLocalPins(undefined);
     setApprovalVisit(undefined);
     reads.clear();
@@ -1354,6 +1365,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
       sourceNavigation.current = undefined;
       setApprovalAnnouncements([]);
       setListEntry(undefined);
+      lastSelectedDetail.current = undefined;
+      setSearchRead(undefined);
       setFocusDraft(undefined);
       setRemoval(undefined);
     }
@@ -1426,6 +1439,25 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const hasUnverifiedApproval = scopedRows.some(row => row.id !== selectedId && row.pendingApproval && !approvalGroups.has(row.id));
   const showEntryApproval = monitorClosedApprovals && scopeReady && !approvalAccessDenied;
   const currentEntry = selectedId ? scopedRowsById.get(selectedId) : undefined;
+  const searchIdentity = open && conversationVisible && currentEntry
+    ? JSON.stringify([projectId, currentEntry.id, currentEntry.threadId, layoutControl.opened]) : undefined;
+  const searchScope = searchRead?.state === 'denied' ? undefined : searchIdentity;
+  const searchOpen = searchScope !== undefined && !listOpen && searchSession?.scope === searchScope;
+  const searchState: ChatSearchState = detailError ? 'failed'
+    : searchRead?.state === 'ready' && searchRead.scope === searchIdentity && current?.threadId === currentEntry?.threadId ? 'ready' : 'loading';
+  useLayoutEffect(() => {
+    if (searchOpen || !searchSession) return;
+    setSearchSession(undefined);
+    if (open && !listOpen && document.activeElement === document.body) moreTrigger.current?.focus({ preventScroll: true });
+  }, [listOpen, open, searchOpen, searchSession]);
+  useLayoutEffect(() => {
+    const target = searchReadingFocus.current;
+    if (!searchOpen) searchReadingFocus.current = undefined;
+    else if (target && !target.isConnected) {
+      searchReadingFocus.current = undefined;
+      if (document.activeElement === document.body) searchInput.current?.focus({ preventScroll: true });
+    }
+  });
   const currentApprovals = current && currentEntry ? pendingApprovalTargets(current, currentEntry) : [];
   const activeApprovals = [...otherApprovals, ...currentApprovals];
   useEffect(() => {
@@ -1483,6 +1515,36 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     return retained?.length ? [...retained, message] : [message];
   }), ...settlingPreviews];
   const lastRenderedId = messages.at(-1)?.id;
+  const searchLocation = searchOpen && searchState === 'ready' ? searchSession?.location : undefined;
+  function searchTranscript() {
+    const log = transcript.current;
+    if (!searchOpen || searchState !== 'ready' || log?.dataset.searchScope !== searchScope) return;
+    if (selection.current === currentEntry?.id && latestConversations.current?.some(row => row.projectId === projectId &&
+      row.id === currentEntry?.id && row.threadId === currentEntry.threadId)) return log;
+  }
+  function closeSearch() {
+    const target = searchLocation && searchTranscript()?.querySelector<HTMLElement>(
+      `:scope > article[data-message-id="${CSS.escape(searchLocation.id)}"]`);
+    if (target && chatMessageMatchesSearch(target, searchLocation.keyword)) target.focus({ preventScroll: true });
+    else moreTrigger.current?.focus({ preventScroll: true });
+    setSearchSession(undefined);
+  }
+  function invalidateSearchLocation() {
+    setSearchSession(previous => previous?.scope === searchScope && previous?.location
+      ? { scope: previous.scope } : previous);
+  }
+  function locateSearchMessage(target: HTMLElement, keyword: string) {
+    if (!searchSession || searchTranscript() !== target.parentElement) return;
+    const id = target.dataset.messageId;
+    if (id === undefined || !messages.some(message => message.id === id)) return;
+    pauseTranscriptFollowing();
+    setSearchSession({ ...searchSession, location: { id, keyword } });
+    searchReadingFocus.current = target;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'start', inline: 'nearest' });
+    if (transcriptScroll.current) transcriptScroll.current.restoredTop = transcriptScroll.current.log.scrollTop;
+    pauseTranscriptFollowing();
+  }
   const firstApproval = current?.messages.find(({ approval }) => approval && approval.threadId === current.threadId &&
     approval.turnId === current.activeTurnId && (approval.state === 'pending' || approval.state === 'submitting'))?.approval;
   useEffect(() => {
@@ -1698,7 +1760,15 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
         if (controller.signal.aborted || boundary.signal.aborted) return;
         setApprovalAccessDenied(false);
         const rows = list.conversations.filter(row => row.projectId === projectId);
-        const selected = rows.find(row => row.id === selection.current)?.id ?? rows[0]?.id;
+        const selectedEntry = rows.find(row => row.id === selection.current);
+        const previousEntry = latestConversations.current?.find(row => row.id === selectedEntry?.id);
+        const settled = lastSelectedDetail.current;
+        const previousThread = previousEntry ?? (settled?.id === selectedEntry?.id ? settled : undefined);
+        if (open && selectedEntry && previousThread && previousThread.threadId !== selectedEntry.threadId) {
+          setSearchRead(undefined);
+          reviseDetailThread(revision => revision + 1);
+        }
+        const selected = selectedEntry?.id ?? rows[0]?.id;
         setDirectory({path:list.workspaceDirectory,signature:list.workspaceDirectorySignature});
         setQualifiedOpenAIAvailable(list.qualifiedOpenAIAvailable === true);
         latestConversations.current = rows;
@@ -1804,6 +1874,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     const path = `/conversations/${encodeURIComponent(conversationId)}`;
     let timeout: number | undefined;
     let retryDelay = 1000;
+    let recheckedThread = false;
     const canApply = () => !signal.aborted && selection.current === selectedId &&
       (!composerKey || sendingConversations.get(composerKey)?.requestId === outgoingRequest) &&
       (!activePinScope || pinRemovals.results.get(activePinScope) === pinResult);
@@ -1912,6 +1983,14 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
         });
         setLocalPins(undefined);
         setDetailError("");
+        const sameEntry = readback.id === conversationId && readback.projectId === projectId;
+        const listedEntry = sameEntry && latestConversations.current?.find(row => row.id === conversationId && row.projectId === projectId);
+        if (sameEntry) {
+          // The normal detail read can finish before the list. Search requires both to agree.
+          lastSelectedDetail.current = { id: conversationId, threadId: readback.threadId };
+          const scope = JSON.stringify([projectId, conversationId, readback.threadId, layoutControl.opened]);
+          setSearchRead(previous => previous?.state === 'ready' && previous.scope === scope ? previous : { state: 'ready', scope });
+        }
         if (result.busy) {
           retryDelay = 1000;
           timeout = window.setTimeout(() => void readDetail(), 1000);
@@ -1922,6 +2001,10 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
           if (awaitingReadback || checkingReturn?.complete === false) {
             timeout = window.setTimeout(() => void readDetail(awaitingReadback ? undefined : checkingReturn), retryDelay);
             retryDelay = Math.min(retryDelay * 2, 5000);
+          } else if (!recheckedThread && listedEntry && listedEntry.threadId !== readback.threadId) {
+            // The list can also arrive first. Recheck a settled mismatch once.
+            recheckedThread = true;
+            timeout = window.setTimeout(() => void readDetail(), 1000);
           }
         }
       } catch (error) {
@@ -1939,6 +2022,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
           (accessDenied(error) || error instanceof ChatRequestError && error.status === 404) &&
           (stoppingRequest.previews.length || stoppingRequest.history.length))
           updateInterrupt(composerKey, stoppingRequest, { ...stoppingRequest, previews: [], history: [] });
+        setSearchRead(accessDenied(error) || error instanceof ChatRequestError && error.status === 404
+          ? { state: 'denied' } : undefined);
         if (revoked) {
           revokeApprovalAccess();
           setDetailError((error as Error).message);
@@ -1980,7 +2065,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
       window.clearTimeout(timeout);
     };
   }, [open, conversationVisible, selectedId, actionPending, sending, sendingConversations, composerKey, outgoingRequest, interrupts,
-    interruptRequest, interruptState, updateInterrupt, updateSend, deferSend, activePinScope, pinResult, refresh, projectId, pinRevision, transcriptEvidence]);
+    interruptRequest, interruptState, updateInterrupt, updateSend, deferSend, activePinScope, pinResult, refresh, projectId, pinRevision, transcriptEvidence,
+    layoutControl.opened, detailThreadRevision]);
 
   const previousTranscript = transcriptScroll.current;
   const retainedTranscript = previousTranscript && previousTranscript.key === composerKey && previousTranscript.log === transcript.current;
@@ -2786,14 +2872,20 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     <aside ref={chatPanel} id="agent-chat" className="agent-chat" aria-labelledby="agent-chat-title" hidden={!open}
       onKeyDown={event => {
         event.stopPropagation();
-        if (!listOpen && event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229 &&
-          !actionPending && (externalCardVisible || offer)) {
+        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest('dialog')) return;
+        const fromComposer = target?.closest('.agent-chat-compose');
+        if (!listOpen && !actionPending && (externalCardVisible || offer) && (!searchOpen || fromComposer)) {
           event.preventDefault();
           cancelDisclosure();
+        } else if (searchOpen) {
+          event.preventDefault();
+          closeSearch();
         }
       }} onPointerDown={event => event.stopPropagation()}
       onFocusCapture={event => {
-        if (event.target instanceof HTMLElement && !event.target.closest('[data-chat-close], .agent-chat-header-popover, .agent-chat-conversation-list, dialog'))
+        if (event.target instanceof HTMLElement && !event.target.closest('[data-chat-close], .agent-chat-header-popover, .agent-chat-conversation-list, .agent-chat-search, dialog'))
           lastPanelFocus.current = { node: event.target, conversationId: selectedId };
       }}>
       <ChatHeader open={open} title={visibleSelection ? conversationName(visibleSelection) : 'Codex 对话'}
@@ -2822,16 +2914,29 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
             pinToRefresh.current = conversationVisible && operation?.phase === 'unconfirmed' ? { operation } : undefined;
             setRefresh(value => value + 1);
           } },
+          ...(searchScope ? [{ label: '搜索本对话', run: () => {
+            if (searchOpen) searchInput.current?.focus({ preventScroll: true });
+            else {
+              if (listOpen) closeConversationList(false);
+              setSearchSession({ scope: searchScope });
+            }
+          } }] : []),
           ...(layoutControl.setSidebarWidth ? [320, 360, 420, 520].map(width => ({
             label: `聊天宽度 ${width}px`, run: () => layoutControl.setSidebarWidth?.(width),
           })) : []),
-          ...(loggedIn && !approvalAccessDenied ? [{ label: '打开外部会话', disabled: pending, run: () => void listExternal() }] : []),
+          ...(loggedIn && !approvalAccessDenied ? [{ label: '打开外部会话', disabled: pending, run: () => {
+            setSearchSession(undefined);
+            void listExternal();
+          } }] : []),
           ...(conversationVisible && !projectId && targetProject && current?.threadId ? [{ label: '归入当前项目', disabled: pending || !!sendAttempt || awaitingStop || current.busy, run: () => void changeEntry('assign') }] : []),
           ...(conversationVisible && current ? [{ label: '从见岔列表移除', disabled: !canRemoveCurrent, danger: true,
             ...(current.qualifiedOpenAI && !loggedIn ? { hint: '恢复已移除的对话需要登录 Codex' } : {}),
             run: () => setRemoval({ id: current.id, projectId, threadId: current.threadId, title: conversationName(current.id), project: projectLabel }),
           }] : []),
         ]} full={layoutControl.full} toggleFull={layoutControl.toggleFull} close={layoutControl.close} />
+      {searchOpen && searchSession && <ChatConversationSearch key={searchSession.scope} state={searchState} scope={searchSession.scope}
+        transcript={transcript} input={searchInput} locatedId={searchSession.location?.id}
+        invalidateLocation={invalidateSearchLocation} close={closeSearch} locate={locateSearchMessage} />}
       <div className="agent-chat-live-status" role="region" aria-label="待批准请求状态"
         aria-live="polite" aria-atomic="false" aria-relevant="additions">
         {conversationVisible && approvalAnnouncements.map(target => <p key={approvalKey(target)}>{conversationName(target.conversationId)} · 待批准</p>)}
@@ -2951,6 +3056,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
           }} />}
           </div>
           <div className="agent-chat-transcript" role="log" aria-label="对话消息" aria-live="off" ref={transcript}
+            data-search-scope={searchOpen && searchState === 'ready' ? searchIdentity : undefined}
             onScrollCapture={({ target, currentTarget }) => {
               if (target !== currentTarget && target instanceof HTMLElement && target.matches('.agent-chat-tool-output')) {
                 pauseTranscriptFollowing();
@@ -2975,6 +3081,10 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
                 : restoreExpansions?.get(message.id);
               const navigate: NavigateChatSource = (action, visit) => navigateMessageSource(current, message, action, visit);
               return <article key={message.id} tabIndex={-1} data-message-id={message.id} className="agent-chat-message" data-role={message.role}
+              data-search-highlight={message.id === searchLocation?.id || undefined}
+              onBlur={event => {
+                if (event.target === searchReadingFocus.current && event.relatedTarget) searchReadingFocus.current = undefined;
+              }}
               aria-label={message.role === 'user' ? '你的消息' : message.role === 'assistant' ? 'AI 回答' : undefined}>
               {message.approval && approval ? <ApprovalRequestCard card={message.approval}
                 key={approval}
@@ -3002,10 +3112,10 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
                 ? <ChatQuestion parts={message.questionParts} onOpen={canvasContext.openCard} navigate={navigate} />
                 : message.role === 'assistant' ? <div className="agent-chat-reply">
                   {message.text.split(/\u2029|\r?\n(?:[\t ]*\r?\n)+/u).filter(value => value.trim())
-                    .map((paragraph, index, paragraphs) => <p key={index}>{paragraph}
+                    .map((paragraph, index, paragraphs) => <p key={index} data-chat-search-part>{paragraph}
                     {message.id === lastPreviewId && index === paragraphs.length - 1 && <span className="agent-chat-stream-cursor" aria-hidden="true" />}
                   </p>)}
-                </div> : <p>{message.text}</p>}
+                </div> : <p data-chat-search-part={message.role === 'user' || undefined}>{message.text}</p>}
               {!!message.fixedSnapshot?.length && <details className="agent-chat-fixed" data-chat-expansion="fixed">
                 <summary className="agent-chat-fixed-snapshot-summary">本轮固定 {message.fixedSnapshot.length} 项</summary>
                 <ul className="agent-chat-fixed-snapshot">{message.fixedSnapshot.map(row => {

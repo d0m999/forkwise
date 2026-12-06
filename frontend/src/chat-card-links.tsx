@@ -11,7 +11,7 @@ export type NavigateChatSource = (action: string, visit: (stillCurrent: () => bo
 export function ChatQuestion({ parts, onOpen, navigate }: { parts: RecordedQuestionPart[]; onOpen: OpenChatCard; navigate: NavigateChatSource }) {
   const [error, setError] = useState("");
   return <>
-    <p>{parts.map((part, index) => {
+    <p data-chat-search-part>{parts.map((part, index) => {
       if (typeof part === "string") return part;
       const action = `inline:${index}:${part.reference}`;
       return <button key={index} className="agent-chat-inline-card" data-source-action={action} type="button" onClick={() => {
@@ -70,7 +70,7 @@ export function ChatCardLinks({ conversationId, imageSources, onImage, attached,
       if (Array.isArray(row)) {
         const pdf = row[0]!;
         const identity = (pdf.projectId ?? projectId)+':'+pdf.assetId+':'+pdf.version;
-        return <div key={identity}><span>{pdf.name}</span>
+        return <div key={identity}><span data-chat-search-part>{pdf.name}</span>
           {row.map(source=><button key={source.page+'-'+source.offset+'-'+source.length} type="button"
             aria-label={`打开 ${source.name} 第 ${source.page} 页`} onClick={() => {
               if (!projectId) return;
@@ -84,19 +84,19 @@ export function ChatCardLinks({ conversationId, imageSources, onImage, attached,
       if ('itemId' in row) {
         const action = 'image:' + row.itemId;
         return <div key={action}>
-        <button type="button" data-source-action={action} aria-label={'定位'+row.title} onClick={()=>{
+        <button type="button" data-source-action={action} data-chat-search-part aria-label={'定位'+row.title} onClick={()=>{
           setError('');
           void navigate(action,stillCurrent=>onImage(row,stillCurrent)).catch(failure=>setError((failure as Error).message));
         }}>{row.title}</button>
         <small>图片版本 {row.version}</small>
         </div>;
       }
-      if ('kind' in row) return <div key={row.kind+':'+row.id}><span>{row.title}</span>
+      if ('kind' in row) return <div key={row.kind+':'+row.id}><span data-chat-search-part>{row.title}</span>
         {row.version && <small>连线版本 {row.version}</small>}</div>;
       const source = sources?.find(item => item.reference === row.reference);
       const bodyAction = 'body:' + row.reference, canvasAction = 'canvas:' + row.reference;
       return <div key={row.reference}>
-        <button type="button" data-source-action={bodyAction} title="打开正文" onClick={() => void open(row.reference, "body", bodyAction)}>{row.title || "未命名卡片"}</button>
+        <button type="button" data-source-action={bodyAction} data-chat-search-part title="打开正文" onClick={() => void open(row.reference, "body", bodyAction)}>{row.title || "未命名卡片"}</button>
         <button type="button" data-source-action={canvasAction} aria-label={`定位${row.title || "未命名卡片"}`} onClick={() => void open(row.reference, "canvas", canvasAction)}>定位</button>
         {source && <small>{(source.versions ?? [source]).map(item => (item.part === "title" ? "标题版本 " : "正文版本 ") + item.version).join(" · ")}</small>}
         {source?.blockId && source.start !== undefined && <small>段落 {source.blockId} · 字符 {source.start + 1}–{source.end}</small>}
