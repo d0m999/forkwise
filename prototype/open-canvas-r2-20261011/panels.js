@@ -496,7 +496,7 @@ function agentState(){
     fixed:conversation?conversation.fixed.map(item=>({...item})):[]
   };
 }
-window.FWAgent={canvasChanged,target,attach,canAttach,addToTurn,pinToConversation,focusComposer,refreshIndicators,state:agentState};
+window.FWAgent={canvasChanged,target,attach,canAttach,addToTurn,pinToConversation,focusComposer,refreshIndicators,projectStatus,markProjectRead,state:agentState};
 const narrow=()=>window.matchMedia('(max-width:963px)').matches;
 function toast(message){window.FW?.toast?.(message)}
 function autoSize(textarea){if(!textarea)return;textarea.style.height='auto';textarea.style.height=textarea.scrollHeight+'px'}
@@ -529,7 +529,29 @@ function notificationItems(){
 function refreshIndicators(){
   refreshListView();
   const items=notificationItems(),badge=q('#agentNotifyBadge'),button=q('#agentNotify');if(badge){badge.hidden=!items.length;badge.textContent=String(items.length)}if(button)button.setAttribute('aria-label',`查看待处理通知${items.length?'，'+items.length+' 项':''}`);
-  qa('#projects [data-project]').forEach(tab=>{tab.querySelector('.agent-project-badge')?.remove();const projectState=projectStates.get(tab.dataset.project);if(!projectState||tab.dataset.project===state.projectId)return;const count=projectState.conversations.reduce((sum,conversation)=>sum+(pendingRequest(conversation)?1:0),0);if(count){const mark=document.createElement('span');mark.className='agent-project-badge';mark.textContent=String(count);mark.setAttribute('aria-label',count+' 项待审批');tab.append(mark)}});
+  window.FWApp?.refreshProjectStatus?.();
+}
+// 项目级状态汇总：待审批数、失败、生成中、未读成果。标签条与项目切换器共用一个口径。
+function projectStatus(){
+  const out={};
+  for(const project of window.FW.data.projects)if(!projectStates.has(project.id))projectStates.set(project.id,freshState(project.id));
+  for(const [id,projectState] of projectStates){
+    const row=out[id]||(out[id]={approval:0,failure:false,generating:false,unread:false});
+    for(const conversation of projectState.conversations){
+      if(conversation.messages.some(message=>message.role==='request'))row.approval+=1;
+      if(conversation.failure)row.failure=true;
+      if(conversation.busy)row.generating=true;
+      if(conversation.unreadComplete)row.unread=true;
+    }
+  }
+  return out;
+}
+function markProjectRead(projectId){
+  let changed=false;
+  for(const conversation of state.conversations){
+    if(conversation.projectId===projectId&&conversation.unreadComplete){conversation.unreadComplete=false;changed=true}
+  }
+  if(changed)refreshIndicators();
 }
 function closeNotifications(){if(noticePopover)noticePopover.hidden=true;q('#agentNotify')?.setAttribute('aria-expanded','false')}
 function openNotifications(){

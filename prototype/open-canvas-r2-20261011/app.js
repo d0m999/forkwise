@@ -42,13 +42,269 @@ function updateZoomReadout(){
   button.textContent=percent;
   button.setAttribute('aria-label',`当前 ${percent}，恢复至 100%`);
 }
-let renderedProjects='';function render(){const p=project();$('projectHeading').textContent=p.name;const projectKey=JSON.stringify([data.current,data.projects.map(x=>[x.id,x.name])]);if(projectKey!==renderedProjects){renderedProjects=projectKey;$('projects').innerHTML=data.projects.map(x=>`<button data-project="${x.id}" class="${x.id===p.id?'active':''}">${escape(x.name)}</button>`).join('');$('projects').querySelectorAll('button').forEach(b=>b.onclick=()=>switchProject(b.dataset.project));window.FWAgent?.refreshIndicators?.();
-const picker=document.createElement('select');
-picker.className='compact-project-picker';picker.setAttribute('aria-label','切换项目');
-for(const project of data.projects)picker.add(new Option(project.name,project.id,false,project.id===data.current));
-picker.onchange=()=>switchProject(picker.value);
-$('projects').append(picker);}$('undo').disabled=!history().past.length;$('redo').disabled=!history().future.length;updateZoomReadout();document.querySelectorAll('[data-tool]').forEach(b=>{b.classList.toggle('active',b.dataset.tool===state.tool);b.setAttribute('aria-pressed',String(b.dataset.tool===state.tool))});$('shapeMenu').classList.toggle('active',state.tool==='shape');$('penMenu').classList.toggle('active',['pen','highlighter','draw'].includes(state.tool));$('emptyHint').hidden=p.nodes.length>0;$('canvasStatus').textContent=state.selected.length?`${state.selected.length} 个对象已选中`:`${p.nodes.filter(n=>n.type==='card').length} 张卡片 · ${p.edges.length} 条连线`;window.FWAgent?.canvasChanged();window.FWCanvas?.render();window.FWPanels?.render?.()}
-function switchProject(id){if(id===data.current)return;FWPanels?.flush?.();FWCanvas?.finishEdit?.();FWCanvas?.finishCrop?.(false);views[data.current]=clone(state.viewport);FWPanels?.closeEditor?.();FWPanels?.closeSearch?.();data.current=id;state.selected=[];state.viewport=views[id]||{x:0,y:0,zoom:1};state.tool='select';closePopover();save();render()}
+/* 项目标签层：MRU 顺序、状态点、移出标签条、项目切换器、回收站。 */
+const TRASH_DAYS=30;
+function projUi(){
+  const ui=data.ui||(data.ui={});
+  if(!Array.isArray(ui.order))ui.order=data.projects.map(p=>p.id);
+  ui.order=ui.order.filter(id=>data.projects.some(p=>p.id===id));
+  for(const item of data.projects)if(!ui.order.includes(item.id))ui.order.push(item.id);
+  if(ui.orderMode!=='manual')ui.orderMode='mru';
+  if(!Array.isArray(ui.hidden))ui.hidden=[];
+  ui.hidden=ui.hidden.filter(id=>data.projects.some(p=>p.id===id));
+  if(!ui.lastUsed||typeof ui.lastUsed!=='object')ui.lastUsed={};
+  if(!Array.isArray(data.trash))data.trash=[];
+  const cutoff=Date.now()-TRASH_DAYS*864e5;
+  for(let i=data.trash.length-1;i>=0;i--){const entry=data.trash[i],at=Date.parse(entry&&entry.deletedAt);if(!Number.isFinite(at)||at<cutoff)data.trash.splice(i,1)}
+  return ui;
+}
+const projStatus=()=>(window.FWAgent&&window.FWAgent.projectStatus)?window.FWAgent.projectStatus():{};
+function projRank(id){const status=projStatus()[id];if(!status)return 0;if(status.approval)return 1;if(status.failure)return 2;if(status.generating)return 3;if(status.unread)return 4;return 0}
+function statusMark(id){
+  const status=projStatus()[id]||{},rank=projRank(id);
+  if(rank===1)return `<span class="agent-project-badge" aria-label="${status.approval} 项待审批">${status.approval}</span>`;
+  if(rank===2)return '<span class="ptab-dot ptab-dot-failed" aria-label="有会话失败"></span>';
+  if(rank===3)return '<span class="ptab-dot ptab-dot-busy" aria-label="生成中"></span>';
+  if(rank===4)return '<span class="ptab-dot ptab-dot-done" aria-label="有新成果"></span>';
+  return '';
+}
+function visibleTabIds(){const ui=projUi();return ui.order.filter(id=>!ui.hidden.includes(id))}
+function projectKey(){const ui=projUi();return JSON.stringify([data.current,ui.order,ui.hidden,ui.orderMode,projStatus()])}
+let tabsResizeBound=false;
+function singleChip(id){
+  const target=data.projects.find(item=>item.id===id),ui=projUi();
+  const chip=document.createElement('button');
+  chip.type='button';chip.className='ptab-single';chip.dataset.project=id;
+  chip.setAttribute('aria-haspopup','dialog');chip.setAttribute('aria-expanded','false');
+  chip.setAttribute('aria-label','切换项目：'+(target?target.name:''));
+  chip.innerHTML=`<span class="ptab-name">${escape(target?target.name:'')}</span>${statusMark(id)}${ui.hidden.length?`<span class="ptab-count">+${ui.hidden.length}</span>`:''}<span class="ptab-caret" aria-hidden="true">▾</span>`;
+  chip.onclick=()=>openSwitcher(chip);
+  return chip;
+}
+function tabSlot(id,currentId){
+  const target=data.projects.find(item=>item.id===id),slot=document.createElement('div');
+  slot.className='ptab-slot';slot.dataset.projectId=id;
+  const tab=document.createElement('button');
+  tab.type='button';tab.dataset.project=id;tab.className=id===currentId?'active':'';
+  tab.setAttribute('aria-label','切换到 '+target.name);
+  tab.innerHTML=`${statusMark(id)}<span class="ptab-name">${escape(target.name)}</span>`;
+  tab.onclick=()=>switchProject(id);
+  const close=document.createElement('button');
+  close.type='button';close.className='ptab-close';close.tabIndex=-1;
+  close.setAttribute('aria-label','把 '+target.name+' 移出标签条');
+  close.textContent='×';
+  close.onclick=event=>{event.stopPropagation();hideTab(id)};
+  slot.append(tab,close);
+  bindTabDrag(slot,id);
+  return slot;
+}
+function renderProjectTabs(currentId){
+  const host=$('projects'),ids=visibleTabIds(),focusId=document.activeElement&&document.activeElement.dataset?document.activeElement.dataset.project:null;
+  host.replaceChildren();
+  if(innerWidth<=520||ids.length<=1){host.append(singleChip(ids[0]||currentId));return}
+  const slots=ids.map(id=>tabSlot(id,currentId));
+  for(const slot of slots)host.append(slot);
+  const overflow=document.createElement('button');
+  overflow.type='button';overflow.className='ptab-overflow';overflow.hidden=true;
+  overflow.onclick=()=>openSwitcher(overflow);
+  host.append(overflow);
+  let dropped=0;
+  for(const slot of [...slots].reverse()){
+    if(host.scrollWidth<=host.clientWidth+1)break;
+    if(slot.dataset.projectId===currentId||slot.hidden)continue;
+    slot.hidden=true;dropped+=1;
+  }
+  if(dropped){overflow.hidden=false;overflow.textContent='» '+dropped;overflow.setAttribute('aria-label','还有 '+dropped+' 个项目，打开项目切换器')}
+  if(focusId&&!document.activeElement.dataset.project){const again=host.querySelector(`[data-project="${focusId}"]`);if(again)again.focus({preventScroll:true})}
+  if(!tabsResizeBound){tabsResizeBound=true;let frame=0;window.addEventListener('resize',()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>renderProjectTabs(data.current))})}
+}
+function bindTabDrag(slot,id){
+  slot.addEventListener('pointerdown',event=>{
+    if(event.button!==0||event.target.closest('.ptab-close'))return;
+    const startX=event.clientX;
+    let active=false;
+    const slots=()=>[...$('projects').querySelectorAll('.ptab-slot')].filter(item=>!item.hidden);
+    const clear=()=>slots().forEach(item=>item.classList.remove('drop-before','drop-after'));
+    const move=ev=>{
+      if(!active){if(Math.abs(ev.clientX-startX)<5)return;active=true;slot.classList.add('is-dragging')}
+      ev.preventDefault();
+      clear();
+      const others=slots().filter(item=>item!==slot);
+      let target=null,before=true;
+      for(const other of others){
+        const box=other.getBoundingClientRect();
+        if(ev.clientX<box.left+box.width/2){target=other;before=true;break}
+        target=other;before=false;
+      }
+      if(target)target.classList.add(before?'drop-before':'drop-after');
+    };
+    const finish=()=>{
+      document.removeEventListener('pointermove',move,true);
+      document.removeEventListener('pointerup',finish,true);
+      document.removeEventListener('pointercancel',finish,true);
+      slot.classList.remove('is-dragging');
+      if(!active)return;
+      const marked=slots().find(item=>item.classList.contains('drop-before')||item.classList.contains('drop-after'));
+      const after=!!marked&&marked.classList.contains('drop-after');
+      clear();
+      const guard=ev=>{ev.stopPropagation();ev.preventDefault()};
+      slot.addEventListener('click',guard,{capture:true,once:true});
+      if(!marked||marked.dataset.projectId===id)return;
+      const ui=projUi(),order=visibleTabIds().filter(item=>item!==id),at=order.indexOf(marked.dataset.projectId);
+      order.splice(after?at+1:at,0,id);
+      ui.order=[...order,...ui.order.filter(item=>!order.includes(item))];
+      ui.orderMode='manual';
+      renderedProjects='';save();render();
+      toast('已固定为手动排序');
+    };
+    document.addEventListener('pointermove',move,true);
+    document.addEventListener('pointerup',finish,true);
+    document.addEventListener('pointercancel',finish,true);
+  });
+}
+function hideTab(id){
+  const ui=projUi(),target=data.projects.find(item=>item.id===id);
+  if(!target)return;
+  if(visibleTabIds().length<=1){toast('至少保留一个标签');return}
+  if(id===data.current){const next=visibleTabIds().find(item=>item!==id);if(next)switchProject(next)}
+  projUi().hidden.push(id);
+  renderedProjects='';save();render();
+  toast('已移出标签条 · 项目仍在切换器',{label:'撤销',run:()=>pinTab(id)});
+}
+function pinTab(id){const ui=projUi();ui.hidden=ui.hidden.filter(item=>item!==id);renderedProjects='';save();render()}
+function trashProject(id){
+  const target=data.projects.find(item=>item.id===id);
+  if(!target)return;
+  dialog({title:'移到回收站？',text:`「${target.name}」会移入回收站，30 天后清除；期间可随时恢复。`,confirm:'移到回收站',onConfirm:()=>{
+    const ui=projUi();
+    data.trash.push({project:clone(target),deletedAt:new Date().toISOString()});
+    data.projects=data.projects.filter(item=>item.id!==id);
+    ui.order=ui.order.filter(item=>item!==id);ui.hidden=ui.hidden.filter(item=>item!==id);delete ui.lastUsed[id];
+    if(!data.projects.length){
+      const fresh={id:uid(),name:'未命名项目',nodes:[],edges:[],tags:[]};
+      data.projects.push(fresh);const order=projUi().order;if(!order.includes(fresh.id))order.push(fresh.id);
+      data.current=fresh.id;state.selected=[];state.viewport={x:0,y:0,zoom:1};
+    }else if(id===data.current){
+      data.current=visibleTabIds()[0]||data.projects[0].id;
+      state.selected=[];state.viewport=views[data.current]||{x:0,y:0,zoom:1};
+    }
+    renderedProjects='';save();render();
+    toast('已移到回收站 · 30 天内可恢复',{label:'恢复',run:()=>restoreTrash(data.trash.length-1)});
+  }});
+}
+function restoreTrash(index){
+  const entry=data.trash&&data.trash[index];
+  if(!entry)return;
+  data.trash.splice(index,1);
+  const restored=clone(entry.project);
+  if(data.projects.some(item=>item.id===restored.id))restored.id=uid();
+  data.projects.push(restored);
+  const ui=projUi();
+  const rest=ui.order.filter(item=>item!==restored.id);ui.order=ui.orderMode==='manual'?[...rest,restored.id]:[restored.id,...rest];
+  ui.hidden=ui.hidden.filter(item=>item!==restored.id);
+  data.current=restored.id;state.selected=[];state.viewport={x:0,y:0,zoom:1};
+  renderedProjects='';save();render();toast('已恢复「'+restored.name+'」');
+}
+function purgeTrash(index){
+  const entry=data.trash&&data.trash[index];
+  if(!entry)return;
+  dialog({title:'永久删除？',text:`「${entry.project.name}」将无法恢复。`,confirm:'永久删除',onConfirm:()=>{data.trash.splice(index,1);save();openSwitcher($('projects').querySelector('.ptab-single,.ptab-overflow'));}});
+}
+function swRow(id,actions,always){
+  const target=data.projects.find(item=>item.id===id),status=projStatus()[id]||{},cards=target.nodes.filter(node=>node.type==='card').length;
+  return `<div class="fw-switcher-row${id===data.current?' is-current':''}" role="option" tabindex="0" aria-selected="${id===data.current}" data-pick="${escape(id)}">
+    ${statusMark(id)}
+    <span class="fw-switcher-name">${escape(target.name)}</span>
+    <span class="fw-switcher-meta">${cards} 张卡</span>
+    <span class="fw-switcher-actions${always?' is-always':''}">${actions||''}</span>
+  </div>`;
+}
+function openSwitcher(anchor){
+  closePopover();popoverAnchor=anchor;
+  if(anchor&&anchor.hasAttribute('aria-expanded'))anchor.setAttribute('aria-expanded','true');
+  const el=document.createElement('div');
+  el.className='popover fw-switcher';
+  el.setAttribute('role','dialog');el.setAttribute('aria-label','项目切换器');
+  el.innerHTML='<div class="fw-switcher-search"><input type="search" placeholder="搜索项目名…" aria-label="搜索项目" autocomplete="off" spellcheck="false"></div><div class="fw-switcher-body" role="listbox" aria-label="项目列表"></div><div class="fw-switcher-foot"><button type="button" data-switcher-new>'+icon('plus')+'<span>新建项目</span></button><button type="button" data-switcher-close>关闭</button><kbd>⌘⇧P</kbd></div>';
+  $('popoverHost').append(el);
+  if(innerWidth<=520)el.classList.add('is-sheet');
+  else{
+    const box=anchor?anchor.getBoundingClientRect():{left:12,bottom:76};
+    el.style.left=Math.max(12,Math.min(box.left,innerWidth-434))+'px';
+    el.style.top=Math.max(76,box.bottom+8)+'px';
+  }
+  const input=el.querySelector('input'),body=el.querySelector('.fw-switcher-body');
+  const pick=id=>{
+    closePopover();
+    const ui=projUi();ui.hidden=ui.hidden.filter(item=>item!==id);
+    if(id===data.current){renderedProjects='';save();render();return}
+    switchProject(id);
+  };
+  const paint=()=>{
+    const query=input.value.trim().toLowerCase(),ui=projUi();
+    const named=id=>{const target=data.projects.find(item=>item.id===id);return target?target.name:''};
+    const hit=id=>!query||named(id).toLowerCase().includes(query);
+    const visible=visibleTabIds().filter(hit),status=projStatus();
+    const pending=visible.filter(id=>{const state=status[id];return state&&(state.approval||state.failure||state.generating)});
+    const rest=visible.filter(id=>!pending.includes(id));
+    const hidden=ui.hidden.filter(hit);
+    const trash=(data.trash||[]).map((entry,index)=>({entry,index})).filter(item=>!query||item.entry.project.name.toLowerCase().includes(query));
+    let html='';
+    const rowActions=id=>`<button type="button" data-rename="${escape(id)}" aria-label="重命名">${icon('edit')}</button><button type="button" data-hide="${escape(id)}" aria-label="移出标签条">${icon('close')}</button><button type="button" data-trash="${escape(id)}" aria-label="移到回收站">${icon('trash')}</button>`;
+    if(pending.length)html+='<div class="fw-switcher-group">待处理</div>'+pending.map(id=>swRow(id,rowActions(id))).join('');
+    if(rest.length)html+='<div class="fw-switcher-group">最近使用</div>'+rest.map(id=>swRow(id,rowActions(id))).join('');
+    if(hidden.length)html+='<div class="fw-switcher-group">已移出标签条</div>'+hidden.map(id=>swRow(id,`<button type="button" data-pin="${escape(id)}" aria-label="钉回标签条">${icon('plus')}</button><button type="button" data-trash="${escape(id)}" aria-label="移到回收站">${icon('trash')}</button>`,true)).join('');
+    if(trash.length)html+='<div class="fw-switcher-group">回收站 · 30 天后清除</div>'+trash.map(item=>`<div class="fw-switcher-row is-muted" role="option" tabindex="0" aria-selected="false" data-restore="${item.index}"><span class="fw-switcher-name">${escape(item.entry.project.name)}</span><span class="fw-switcher-meta">剩余 ${Math.max(0,TRASH_DAYS-Math.floor((Date.now()-Date.parse(item.entry.deletedAt))/864e5))} 天</span><span class="fw-switcher-actions"><button type="button" data-restore="${item.index}">恢复</button><button type="button" data-purge="${item.index}" aria-label="永久删除">${icon('trash')}</button></span></div>`).join('');
+    if(!html)html='<div class="fw-switcher-empty">没有匹配的项目</div>';
+    body.innerHTML=html;
+  };
+  const rows=()=>[...body.querySelectorAll('.fw-switcher-row')];
+  paint();
+  input.oninput=paint;
+  input.onkeydown=event=>{
+    if(event.isComposing)return;
+    if(event.key==='Escape'){event.preventDefault();closePopover(true);return}
+    if(event.key==='ArrowDown'){event.preventDefault();rows()[0]?.focus();return}
+    if(event.key==='Enter'){const first=rows()[0];if(first&&first.dataset.pick)pick(first.dataset.pick);return}
+  };
+  body.addEventListener('click',event=>{
+    const button=event.target.closest('button');
+    if(button){
+      event.stopPropagation();
+      if(button.dataset.rename!==undefined){const target=data.projects.find(item=>item.id===button.dataset.rename);dialog({title:'重命名项目',input:'项目名称',value:target.name,onConfirm:name=>{transact('重命名项目',item=>item.name=name);closePopover();openSwitcher(anchor)}});return}
+      if(button.dataset.hide!==undefined){hideTab(button.dataset.hide);pinAnchor(anchor);return}
+      if(button.dataset.pin!==undefined){pinTab(button.dataset.pin);openSwitcher(anchor);return}
+      if(button.dataset.trash!==undefined){trashProject(button.dataset.trash);closePopover();return}
+      if(button.dataset.restore!==undefined){restoreTrash(+button.dataset.restore);openSwitcher(anchor);return}
+      if(button.dataset.purge!==undefined){purgeTrash(+button.dataset.purge);return}
+      return;
+    }
+    const row=event.target.closest('[data-pick],[data-restore]');
+    if(!row)return;
+    if(row.dataset.pick)pick(row.dataset.pick);
+    else restoreTrash(+row.dataset.restore);
+  });
+  body.addEventListener('keydown',event=>{
+    if(event.isComposing)return;
+    const list=rows(),index=list.indexOf(document.activeElement);
+    if(event.key==='Escape'){event.preventDefault();closePopover(true);return}
+    if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();const next=list[(index+(event.key==='ArrowDown'?1:-1)+list.length)%list.length];next?.focus();return}
+    if(event.key==='Enter'||event.key===' '){
+      event.preventDefault();
+      const row=document.activeElement;
+      if(!row||!row.dataset)return;
+      if(row.dataset.pick)pick(row.dataset.pick);
+      else if(row.dataset.restore!==undefined)restoreTrash(+row.dataset.restore);
+    }
+  });
+  el.querySelector('[data-switcher-close]').onclick=()=>closePopover(true);
+  el.querySelector('[data-switcher-new]').onclick=()=>{closePopover();$('newProject').click()};
+  (innerWidth<=520?el.querySelector('[data-switcher-close]'):input).focus();
+}
+function pinAnchor(anchor){if(anchor&&anchor.isConnected)openSwitcher(anchor)}
+function refreshProjectStatus(){const key=projectKey();if(key===renderedProjects)return;renderedProjects=key;renderProjectTabs(data.current)}
+let renderedProjects='';function render(){const p=project();$('projectHeading').textContent=p.name;const tabsKey=projectKey();if(tabsKey!==renderedProjects){renderedProjects=tabsKey;renderProjectTabs(p.id);window.FWAgent?.refreshIndicators?.();}$('undo').disabled=!history().past.length;$('redo').disabled=!history().future.length;updateZoomReadout();document.querySelectorAll('[data-tool]').forEach(b=>{b.classList.toggle('active',b.dataset.tool===state.tool);b.setAttribute('aria-pressed',String(b.dataset.tool===state.tool))});$('shapeMenu').classList.toggle('active',state.tool==='shape');$('penMenu').classList.toggle('active',['pen','highlighter','draw'].includes(state.tool));$('emptyHint').hidden=p.nodes.length>0;$('canvasStatus').textContent=state.selected.length?`${state.selected.length} 个对象已选中`:`${p.nodes.filter(n=>n.type==='card').length} 张卡片 · ${p.edges.length} 条连线`;window.FWAgent?.canvasChanged();window.FWCanvas?.render();window.FWPanels?.render?.()}
+function switchProject(id){if(id===data.current)return;FWPanels?.flush?.();FWCanvas?.finishEdit?.();FWCanvas?.finishCrop?.(false);views[data.current]=clone(state.viewport);FWPanels?.closeEditor?.();FWPanels?.closeSearch?.();const ui=projUi();ui.lastUsed[id]=Date.now();if(ui.orderMode!=='manual'&&ui.order[0]!==id)ui.order=[id,...ui.order.filter(x=>x!==id)];data.current=id;state.selected=[];state.viewport=views[id]||{x:0,y:0,zoom:1};state.tool='select';closePopover();save();window.FWAgent?.markProjectRead?.(id);render()}
 let toastTimer;function toast(text,action){
   const host=$('toast');host.textContent=text;host.hidden=false;clearTimeout(toastTimer);
   if(action){const jump=document.createElement('button');jump.type='button';jump.dataset.agentJump='';jump.textContent=action.label;jump.onclick=()=>{host.hidden=true;action.run()};host.append(' ',jump)}
@@ -72,14 +328,14 @@ function help(){const back=document.createElement('div');back.className='fw-dial
 function setTool(tool,opts){FWCanvas.finishEdit?.();state.tool=tool;FWCanvas.setTool(tool,opts);render()}
 function boot(){setupInteractionGuards();
   $('skipComposer').onclick=event=>{event.preventDefault();window.FWAgent.focusComposer()};
-  const map={newProject:'plus',projectMenu:'more',undo:'undo',redo:'redo',shapeMenu:'shape',penMenu:'pen',imageUpload:'image',zoomOut:'minus',zoomIn:'plus',help:'help',viewSettings:'settings'};Object.entries(map).forEach(([id,name])=>$(id).innerHTML=icon(name));$('search').innerHTML=icon('search')+'<span>搜索卡片</span><kbd>⌘ K</kbd>';document.querySelectorAll('[data-tool]').forEach(b=>{b.innerHTML=icon(b.dataset.tool)+(b.dataset.tool==='card'?'<span>新建卡</span>':'');b.onclick=()=>setTool(b.dataset.tool)});FWCanvas.mount($('canvasEngine'));FWPanels.mount();$('search').onclick=()=>FWPanels.openSearch();$('newProject').onclick=()=>dialog({title:'新建项目',input:'项目名称',confirm:'创建',onConfirm:name=>{FWPanels.flush?.();const id=uid();data.projects.push({id,name,nodes:[],edges:[],tags:[]});switchProject(id)}});$('home').onclick=()=>$('projectMenu').click();$('projectMenu').onclick=()=>popover($('projectMenu'),[
+  const map={newProject:'plus',projectMenu:'more',undo:'undo',redo:'redo',shapeMenu:'shape',penMenu:'pen',imageUpload:'image',zoomOut:'minus',zoomIn:'plus',help:'help',viewSettings:'settings'};Object.entries(map).forEach(([id,name])=>$(id).innerHTML=icon(name));$('search').innerHTML=icon('search')+'<span>搜索卡片</span><kbd>⌘ K</kbd>';document.querySelectorAll('[data-tool]').forEach(b=>{b.innerHTML=icon(b.dataset.tool)+(b.dataset.tool==='card'?'<span>新建卡</span>':'');b.onclick=()=>setTool(b.dataset.tool)});FWCanvas.mount($('canvasEngine'));FWPanels.mount();$('search').onclick=()=>FWPanels.openSearch();$('newProject').onclick=()=>dialog({title:'新建项目',input:'项目名称',confirm:'创建',onConfirm:name=>{FWPanels.flush?.();const id=uid();data.projects.push({id,name,nodes:[],edges:[],tags:[]});const ui=projUi(),rest=ui.order.filter(x=>x!==id);ui.order=ui.orderMode==='manual'?[...rest,id]:[id,...rest];ui.hidden=ui.hidden.filter(x=>x!==id);switchProject(id)}});$('home').onclick=()=>$('projectMenu').click();$('projectMenu').onclick=()=>popover($('projectMenu'),[
   {label:window.FWAgent?.state().open?'重置对话演示':'打开对话演示',icon:'expand',action:()=>{
     $('agentDemo').click();
     window.FWAgent.focusComposer();
   }},
   {label:'打开视频演示',icon:'expand',action:()=>$('videoDemo').click()},
   '-',
-  {label:'重命名项目',icon:'edit',action:()=>dialog({title:'重命名项目',input:'项目名称',value:project().name,onConfirm:name=>transact('重命名项目',p=>p.name=name)})},{label:'导出 Markdown',icon:'file',action:()=>exportFile('md')},{label:'导出完整 JSON',icon:'download',action:()=>exportFile('json')},'-',{label:'删除当前项目',icon:'trash',danger:true,disabled:data.projects.length===1,action:()=>dialog({title:'删除这个项目？',text:'将从本地原型移除此项目。请先导出需要保留的内容；删除后可在本次会话的提示中恢复。',confirm:'删除项目',onConfirm:()=>{const old=clone(project());data.projects=data.projects.filter(p=>p.id!==old.id);switchProject(data.projects[0].id);toast('项目已删除。按 Ctrl+Shift+Backspace 可恢复');FW.deletedProject=old}})}]);$('shapeMenu').onclick=()=>popover($('shapeMenu'),[{label:'矩形',icon:'shape',action:()=>setTool('shape',{shape:'rectangle'})},{label:'圆角矩形',icon:'shape',action:()=>setTool('shape',{shape:'rounded'})},{label:'椭圆',icon:'circle',action:()=>setTool('shape',{shape:'ellipse'})},{label:'菱形',icon:'diamond',action:()=>setTool('shape',{shape:'diamond'})},{label:'三角形',icon:'triangle',action:()=>setTool('shape',{shape:'triangle'})}]);$('penMenu').onclick=()=>popover($('penMenu'),[{label:'画笔',icon:'pen',action:()=>setTool('pen')},{label:'荧光笔',icon:'highlighter',action:()=>setTool('highlighter')}]);$('imageUpload').onclick=()=>$('imageInput').click();$('imageInput').onchange=e=>{const f=e.target.files[0];if(f)FWCanvas.addImage(f);e.target.value=''};$('undo').onclick=undo;$('redo').onclick=redo;$('zoomOut').onclick=()=>FWCanvas.zoom(1/1.1);$('zoomIn').onclick=()=>FWCanvas.zoom(1.1);$('zoomValue').onclick=()=>FWCanvas.zoom(1/state.viewport.zoom);$('help').onclick=help;$('viewSettings').onclick=()=>popover($('viewSettings'),[{label:'对齐吸附：'+(state.snap?'开启':'关闭'),icon:'settings',action:()=>{state.snap=!state.snap;toast(state.snap?'对齐吸附已开启 · 拖动时按 Alt 临时关闭':'对齐吸附已关闭');render();}},{label:'适应画布（全部对象）',icon:'expand',action:()=>FWCanvas.fit()}]);document.addEventListener('pointerdown',e=>{if(!$('popoverHost').contains(e.target)&&!e.target.closest('#shapeMenu,#penMenu,#projectMenu'))closePopover()});document.addEventListener('keydown',e=>{if(e.isComposing)return;const edit=e.target.closest('input,textarea,[contenteditable="true"]');if(e.key==='Escape'&&!edit){closePopover()}if(e.target.closest('.fw-dialog-backdrop,#modalHost,.popover')||$('modalHost').children.length||document.querySelector('.fw-dialog-backdrop')||FWCanvas.isCropping?.())return;if((e.ctrlKey||e.metaKey)&&e.shiftKey&&e.key==='Backspace'&&FW.deletedProject){e.preventDefault();data.projects.push(FW.deletedProject);switchProject(FW.deletedProject.id);FW.deletedProject=null;return}if(edit)return;const mod=e.ctrlKey||e.metaKey;if(mod&&e.key.toLowerCase()==='k'){e.preventDefault();FWPanels.openSearch()}if(mod&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?redo():undo()}if(mod&&e.key.toLowerCase()==='y'){e.preventDefault();redo()}if(mod&&e.key.toLowerCase()==='d'){e.preventDefault();FWCanvas.duplicate()}if(!mod&&!e.altKey&&!e.shiftKey&&e.key.length===1){const shortcuts={v:'select',h:'pan',n:'card',t:'text',l:'line',f:'frame'};if(shortcuts[e.key.toLowerCase()])setTool(shortcuts[e.key.toLowerCase()])}});window.addEventListener('beforeunload',()=>{FWCanvas.finishEdit?.();FWCanvas.finishCrop?.(false);FWPanels.flush?.();save()});render();if(isolated)$('saveStatus').textContent='隔离演示 · 仅本次会话';if(loadError)saveBanner('原存档无法读取，当前编辑未覆盖它。请先下载备份。')}
+  {label:'重命名项目',icon:'edit',action:()=>dialog({title:'重命名项目',input:'项目名称',value:project().name,onConfirm:name=>transact('重命名项目',p=>p.name=name)})},{label:'导出 Markdown',icon:'file',action:()=>exportFile('md')},{label:'导出完整 JSON',icon:'download',action:()=>exportFile('json')},'-',{label:'全部项目…',icon:'folder',action:()=>openSwitcher($('projectMenu'))},{label:'移出标签条',icon:'close',disabled:visibleTabIds().length<=1,action:()=>hideTab(data.current)},{label:projUi().orderMode==='manual'?'恢复自动排序':'按最近使用排序',icon:'history',action:()=>{const ui=projUi();ui.orderMode='mru';ui.order=[...data.projects].sort((a,b)=>(ui.lastUsed[b.id]||0)-(ui.lastUsed[a.id]||0)).map(p=>p.id);renderedProjects='';save();render();toast('已改为按最近使用排序')}},'-',{label:'移到回收站',icon:'trash',danger:true,action:()=>trashProject(data.current)}]);$('shapeMenu').onclick=()=>popover($('shapeMenu'),[{label:'矩形',icon:'shape',action:()=>setTool('shape',{shape:'rectangle'})},{label:'圆角矩形',icon:'shape',action:()=>setTool('shape',{shape:'rounded'})},{label:'椭圆',icon:'circle',action:()=>setTool('shape',{shape:'ellipse'})},{label:'菱形',icon:'diamond',action:()=>setTool('shape',{shape:'diamond'})},{label:'三角形',icon:'triangle',action:()=>setTool('shape',{shape:'triangle'})}]);$('penMenu').onclick=()=>popover($('penMenu'),[{label:'画笔',icon:'pen',action:()=>setTool('pen')},{label:'荧光笔',icon:'highlighter',action:()=>setTool('highlighter')}]);$('imageUpload').onclick=()=>$('imageInput').click();$('imageInput').onchange=e=>{const f=e.target.files[0];if(f)FWCanvas.addImage(f);e.target.value=''};$('undo').onclick=undo;$('redo').onclick=redo;$('zoomOut').onclick=()=>FWCanvas.zoom(1/1.1);$('zoomIn').onclick=()=>FWCanvas.zoom(1.1);$('zoomValue').onclick=()=>FWCanvas.zoom(1/state.viewport.zoom);$('help').onclick=help;$('viewSettings').onclick=()=>popover($('viewSettings'),[{label:'对齐吸附：'+(state.snap?'开启':'关闭'),icon:'settings',action:()=>{state.snap=!state.snap;toast(state.snap?'对齐吸附已开启 · 拖动时按 Alt 临时关闭':'对齐吸附已关闭');render();}},{label:'适应画布（全部对象）',icon:'expand',action:()=>FWCanvas.fit()}]);document.addEventListener('pointerdown',e=>{if(!$('popoverHost').contains(e.target)&&!e.target.closest('#shapeMenu,#penMenu,#projectMenu'))closePopover()});document.addEventListener('keydown',e=>{if(e.isComposing)return;const edit=e.target.closest('input,textarea,[contenteditable="true"]');if(e.key==='Escape'&&!edit){closePopover()}if(e.target.closest('.fw-dialog-backdrop,#modalHost,.popover')||$('modalHost').children.length||document.querySelector('.fw-dialog-backdrop')||FWCanvas.isCropping?.())return;if(edit)return;const mod=e.ctrlKey||e.metaKey;if(mod&&e.key.toLowerCase()==='k'){e.preventDefault();FWPanels.openSearch()}if(mod&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?redo():undo()}if(mod&&e.key.toLowerCase()==='y'){e.preventDefault();redo()}if(mod&&e.key.toLowerCase()==='d'){e.preventDefault();FWCanvas.duplicate()}if(mod&&/^[1-9]$/.test(e.key)){e.preventDefault();const ids=visibleTabIds();if(!ids.length)return;const index=e.key==='9'?ids.length-1:Math.min(Number(e.key)-1,ids.length-1);if(ids[index])switchProject(ids[index]);return}if(mod&&e.shiftKey&&(e.code==='BracketLeft'||e.code==='BracketRight')){e.preventDefault();const ids=visibleTabIds();if(!ids.length)return;const at=ids.indexOf(data.current),next=ids[(at+(e.code==='BracketRight'?1:-1)+ids.length)%ids.length];if(next)switchProject(next);return}if(mod&&e.shiftKey&&e.code==='KeyP'){e.preventDefault();openSwitcher($('projects').querySelector('.ptab-single,.ptab-overflow')||$('projectMenu'));return}if(e.key==='Delete'&&document.activeElement&&document.activeElement.dataset&&document.activeElement.dataset.project){e.preventDefault();hideTab(document.activeElement.dataset.project);return}if(!mod&&!e.altKey&&!e.shiftKey&&e.key.length===1){const shortcuts={v:'select',h:'pan',n:'card',t:'text',l:'line',f:'frame'};if(shortcuts[e.key.toLowerCase()])setTool(shortcuts[e.key.toLowerCase()])}});window.addEventListener('beforeunload',()=>{FWCanvas.finishEdit?.();FWCanvas.finishCrop?.(false);FWPanels.flush?.();save()});window.FWApp={refreshProjectStatus,openSwitcher};render();if(isolated)$('saveStatus').textContent='隔离演示 · 仅本次会话';if(loadError)saveBanner('原存档无法读取，当前编辑未覆盖它。请先下载备份。')}
 function setupInteractionGuards(){
   const banner=document.createElement('section');banner.id='saveBanner';banner.hidden=true;banner.setAttribute('role','alert');banner.innerHTML='<span data-save-message></span><button data-retry>重试保存</button><button data-export>导出备份</button>';$('workspace').append(banner);
   banner.querySelector('[data-retry]').onclick=()=>{if(loadError){toast('原存档仍受保护，请先导出；本次编辑可导出为独立项目');return;}save();};
