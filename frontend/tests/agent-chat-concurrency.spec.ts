@@ -1,5 +1,6 @@
 import { chatMenuAction, chooseConversation, chooseConversationScope, conversationOption, conversationSwitcher, openConversationList } from './agent-chat-header-fixture';
 import { expect, test } from './writing-board-fixture';
+import type { Request } from '@playwright/test';
 import type { ApprovalCard } from '../../backend/src/agent-chat/turn-controls';
 
 test('并发回答、待批准标记和未发草稿始终属于各自的对话', async ({ page, workspace }) => {
@@ -59,7 +60,15 @@ test('并发回答、待批准标记和未发草稿始终属于各自的对话',
   const editor = chat.getByRole('textbox', { name: '消息', exact: true });
   const transcript = chat.getByRole('log', { name: '对话消息' });
   const approvalResult = chat.getByRole('region', { name: '审批结果状态' });
-  await expect(chat.getByText(financials, { exact: true })).toBeVisible();
+  const expectNativeThread = async (threadId: string) => {
+    await (await chatMenuAction(chat, '诊断信息')).click();
+    const diagnostics = chat.getByRole('dialog', { name: '诊断信息', exact: true });
+    await expect(diagnostics.getByText(threadId, { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(diagnostics).toBeHidden();
+    await expect(chat.getByRole('button', { name: '更多对话操作', exact: true })).toBeFocused();
+  };
+  await expectNativeThread(financials);
   await editor.pressSequentially('finance-report');
   await expect(editor).toHaveText('finance-report');
   await chat.getByRole('button', { name: '发送', exact: true }).click();
@@ -67,7 +76,7 @@ test('并发回答、待批准标记和未发草稿始终属于各自的对话',
   await expect(await chatMenuAction(chat, '从见岔列表移除')).toBeDisabled();
   await page.keyboard.press('Escape');
   await chooseConversation(chat, valuation);
-  await expect(chat.getByText(valuation, { exact: true })).toBeVisible();
+  await expectNativeThread(valuation);
   const runningRows = await openConversationList(chat);
   const financeRow = conversationOption(runningRows, financials);
   await expect(financeRow).toContainText('生成中');
@@ -386,6 +395,7 @@ test('无项目窄栏区分已核验和待核验，登录失效后收回对话�
   };
   let loggedIn = true;
   let removeWrites = 0;
+  let signedOutListReads = 0;
   await page.route('**/api/agent-chat/**', route => {
     const url = new URL(route.request().url());
     const path = url.pathname;
@@ -394,6 +404,7 @@ test('无项目窄栏区分已核验和待核验，登录失效后收回对话�
     if (path.endsWith('/conversations')) {
       const scope = url.searchParams.get('projectId');
       expect([null, projectId]).toContain(scope);
+      if (!scope && !loggedIn) signedOutListReads++;
       return route.fulfill({ json: { workspaceDirectory: '/合成目录', conversations: scope ? [] : [draft, known, unknown] } });
     }
     if (path.endsWith('/' + draft.id)) return route.fulfill({ json: { ...draft, busy: false, messages: [] } });
@@ -405,7 +416,8 @@ test('无项目窄栏区分已核验和待核验，登录失效后收回对话�
   });
   await page.setViewportSize({ width: 320, height: 620 });
   await expect(page.locator('.workspace')).toHaveAttribute('data-narrow-layout', 'true');
-  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const entry = page.getByRole('button', { name: 'Codex 对话', exact: true });
+  await entry.click();
   const chat = page.getByRole('complementary', { name: 'Codex 对话' });
   const trigger = conversationSwitcher(chat);
   const close = chat.getByRole('button', { name: '关闭对话面板' });
@@ -431,6 +443,22 @@ test('无项目窄栏区分已核验和待核验，登录失效后收回对话�
   await expect(trigger).not.toHaveAccessibleDescription(/待批准/);
   await expect((await openConversationList(chat)).getByRole('option')).toHaveCount(0);
   await expect(await chatMenuAction(chat, '归入当前项目')).toHaveCount(0);
+
+  await page.clock.install();
+  const previousReads = signedOutListReads;
+  await close.click();
+  await expect(entry).toHaveAttribute('aria-expanded', 'false');
+  await page.clock.runFor(1200);
+  expect(signedOutListReads).toBe(previousReads);
+  await expect(entry).not.toHaveAccessibleDescription(/待批准/);
+  await entry.press('Enter');
+  await expect(chat.getByText('合成登录已失效')).toBeVisible();
+  await expect(trigger).not.toHaveAccessibleDescription(/待批准/);
+  loggedIn = true;
+  await (await chatMenuAction(chat, '刷新')).press('Enter');
+  await expect(trigger).toHaveAccessibleDescription(/后台有 1 项待批准。.*详情待核验/);
+  await close.click();
+  await expect(entry).toHaveAccessibleDescription(/后台有 1 项待批准。.*详情待核验/);
 });
 
 for (const older of ['点击验证', '后台刷新']) {
@@ -527,6 +555,88 @@ for (const older of ['点击验证', '后台刷新']) {
     await expect(log.getByRole('heading', { name: '命令待批准' })).toBeFocused();
   });
 }
+
+test('主动直达失去原列表待批状态后，迟到详情不能导航到旧卡', async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  const draft = { id: 'writing', projectId, threadId: null, model: 'gpt-6-luna' };
+  const waiting = { ...draft, id: 'approval', threadId: 'approval-thread' };
+  const older: Extract<ApprovalCard, { state: 'pending' }> = {
+    type: 'command', id: 'old-request', token: 'old-token', threadId: waiting.threadId, turnId: 'old-turn',
+    requestId: 0, itemId: 'old-item', state: 'pending', description: '合成旧审批范围', approvalAvailable: false, decisions: ['decline'],
+  };
+  const latest = { ...older, id: 'new-request', token: 'new-token', turnId: 'new-turn', itemId: 'new-item', description: '合成新审批范围' };
+  let active: typeof older | undefined = older;
+  let holdNext = false;
+  const oldStarted = Promise.withResolvers<Request>();
+  const releaseOld = Promise.withResolvers<void>();
+  const oldDelivered = Promise.withResolvers<void>();
+  const releaseNew = Promise.withResolvers<void>();
+  await page.route('**/api/agent-chat/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [draft, { ...waiting, pendingApproval: !!active }] } });
+    if (path.endsWith('/' + draft.id)) return route.fulfill({ json: { ...draft, busy: false, messages: [] } });
+    expect(path.endsWith('/' + waiting.id)).toBe(true);
+    const approval = active;
+    const held = holdNext;
+    if (held) {
+      holdNext = false;
+      expect(approval?.id).toBe(older.id);
+      oldStarted.resolve(route.request());
+      await releaseOld.promise;
+    }
+    if (approval !== older) await releaseNew.promise;
+    try {
+      await route.fulfill({ json: { ...waiting, busy: !!approval, activeTurnId: approval?.turnId, request: approval,
+        messages: approval ? [{ id: 'approval-' + approval.id, role: 'approval', text: '', approval }] : [],
+      } });
+    } finally {
+      if (held) oldDelivered.resolve();
+    }
+  });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const picker = conversationSwitcher(chat);
+  const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+  const log = chat.getByRole('log');
+  const selection = () => editor.evaluate(() => {
+    const selected = window.getSelection();
+    return selected && [selected.anchorOffset, selected.focusOffset, selected.toString()];
+  });
+  await editor.fill('ABCDEF');
+  await editor.press('End');
+  await editor.press('ArrowLeft');
+  await editor.press('Shift+ArrowLeft');
+  const entry = conversationOption(await openConversationList(chat), waiting.id);
+  await expect(entry).toContainText('待批准 1');
+  try {
+    holdNext = true;
+    await entry.press('Enter');
+    const oldRequest = await oldStarted.promise;
+    await editor.focus();
+    active = undefined;
+    await expect(picker).not.toHaveAccessibleDescription(/待批准/);
+    await expect(chat.getByText('这项待批准请求已结束或暂时不可读取。', { exact: true })).toBeVisible({ timeout: 3000 });
+    active = latest;
+    await expect(picker).toHaveAccessibleDescription(/后台有待批准请求，详情待核验/);
+    releaseOld.resolve();
+    await oldDelivered.promise;
+    await (await oldRequest.response())?.finished();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(picker).toHaveAttribute('data-conversation-id', draft.id, { timeout: 3000 });
+    await expect(editor).toBeFocused();
+    await expect.poll(selection).toEqual([5, 4, 'E']);
+    await expect(log.getByText(older.description)).toHaveCount(0);
+    releaseNew.resolve();
+    await expect(picker).toHaveAccessibleDescription(/后台有 1 项待批准/);
+    await conversationOption(await openConversationList(chat), waiting.id).press('Enter');
+    await expect(log.getByText(latest.description)).toBeVisible();
+    await expect(log.getByRole('heading', { name: '命令待批准' })).toBeFocused();
+  } finally {
+    releaseOld.resolve();
+    releaseNew.resolve();
+  }
+});
 
 for (const newer of ['同一请求', '暂时不可读取']) {
   test(`点击读取迟到时只按较新的后台详情处理${newer}`, async ({ page, workspace }) => {

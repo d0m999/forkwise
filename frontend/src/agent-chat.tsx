@@ -10,7 +10,7 @@ import type { PdfChip, PdfSource } from '../../backend/src/agent-chat/pdf-contex
 import { openCardAttachment } from './card-attachments';
 import { createPortal } from "react-dom";
 import { ChatCardLinks, ChatQuestion, type NavigateChatSource, type OpenChatCard } from "./chat-card-links";
-import { ChatHeader, RemoveConversationDialog } from './agent-chat-header';
+import { BackgroundApprovalStatus, ChatHeader, RemoveConversationDialog } from './agent-chat-header';
 import type { CardChip, CardSource, FixedMaterial, PinnedPdf, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 import type { ChatErrorPresentation, MaterialStatus, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
 import { knownExternalSendRejections, materialFingerprint, materialKey as disclosureMaterialKey, type ConfirmedMaterial } from '../../backend/src/agent-chat/disclosure';
@@ -26,7 +26,7 @@ type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?
 type Conversation = { projectId?: string; external?: boolean; pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null; qualifiedOpenAI?: true };
 type ConversationRead = { threadId: string | null; state: 'running' | 'failed'; follow: boolean };
 type ChatLayoutControl = { full: boolean; toggleFull: () => void; close: () => void; opened: number;
-  setSidebarWidth: ((width: number) => void) | undefined; scope: 'loading' | 'ready' | 'unavailable' };
+  closedApprovalsReady: boolean; setSidebarWidth: ((width: number) => void) | undefined; scope: 'loading' | 'ready' | 'unavailable' };
 type ExternalPage = { sessions: { threadId: string; cwd: string }[]; nextCursor: string | null };
 type ImageSource = import("../../backend/src/agent-chat/card-context").ImageSource;
 type ApprovalCard = import("../../backend/src/agent-chat/turn-controls").ApprovalCard;
@@ -37,6 +37,7 @@ type NativePrompt = InputPrompt | Extract<ApprovalCard, {state:'pending'}>;
 const decisionLabels = { accept: '已批准', decline: '已拒绝', cancel: '已取消' };
 const approvalActionLabels = { accept: '批准', decline: '拒绝', cancel: '取消本轮' };
 const approvalActions = ['accept', 'decline', 'cancel'] as const;
+const expiredApprovalMessage = '这项待批准请求已结束或暂时不可读取。';
 const turnStatusLabels = { completed: '本轮已完成', interrupted: '本轮已中断', failed: '本轮失败' };
 const turnStatusPrefix = 'turn-status-';
 type LiveAnswerModel = { turnId: string; messageId: string; model: string };
@@ -83,7 +84,7 @@ type ApprovalTarget = { projectId: string | undefined; conversationId: string; t
 type ApprovalVisit = { target: ApprovalTarget; originId: string | undefined; focusPending: boolean };
 type ApprovalCheck = {
   controller: AbortController;
-  conversationId: string;
+  target: ApprovalTarget;
   latest: { detail: ConversationDetail; targets: ApprovalTarget[] } | undefined;
 };
 type AnnouncedChatStatus = {
@@ -200,6 +201,16 @@ function pendingApprovalTargets(detail: ConversationDetail, expected: Conversati
 
 class ChatRequestError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
+}
+
+function accessDenied(error: unknown) {
+  return error instanceof ChatRequestError && (error.status === 401 || error.status === 403);
+}
+
+function scopeAccessDenied(error: unknown) {
+  // A detail endpoint can refuse one conversation independently of the project list.
+  return error instanceof ChatRequestError && accessDenied(error) &&
+    (error.code === 'UNAUTHORIZED' || error.code === 'PROJECT_FORBIDDEN' || error.code === 'HUMAN_REQUIRED');
 }
 
 async function chatRequest<T>(path: string, fallback: string, options: { body?: unknown; signal?: AbortSignal; projectId?: string | undefined; cursor?: string | undefined } = {}): Promise<T> {
@@ -801,7 +812,11 @@ type CanvasContext = { cardMenu: ChatCardMenu | undefined; closeCardMenu(): void
   rememberAnswer(origin:ChatAnswerReturn):void;
   returningAnswer:ChatAnswerReturn | undefined;
   finishAnswerReturn():void };
-export function AgentChat({ open, enabled, project, layoutControl, canvasContext }: { canvasContext: CanvasContext; open: boolean; enabled: boolean; project: ChatProject | undefined; layoutControl: ChatLayoutControl }) {
+export function AgentChat({ open, enabled, project, entryApproval, layoutControl, canvasContext }: {
+  canvasContext: CanvasContext; open: boolean; enabled: boolean; project: ChatProject | undefined;
+  entryApproval: HTMLSpanElement | null; layoutControl: ChatLayoutControl;
+}) {
+  const [lastKnownLogin, setLastKnownLogin] = useState<boolean>();
   const [noProjectFor, setNoProjectFor] = useState<string>();
   const [openedEntry, setOpenedEntry] = useState<Conversation>();
   const pinRemovals = usePinRemovals();
@@ -921,6 +936,7 @@ export function AgentChat({ open, enabled, project, layoutControl, canvasContext
   },[canvasContext.sourceJump,canvasContext.returningAnswer,project?.id]);
   const scope = noProject ? undefined : project;
   return <ConversationPanel canvasContext={canvasContext} key={scope ? "project:" + scope.id : "no-project"} open={open} enabled={enabled} projectId={scope?.id}
+    entryApproval={entryApproval} lastKnownLogin={lastKnownLogin} setLastKnownLogin={setLastKnownLogin}
     targetProject={project} initialSelection={lastSelection.current.get(scope?.id) ?? (openedEntry?.projectId === scope?.id ? openedEntry?.id : undefined)} rememberSelection={id=>lastSelection.current.set(scope?.id,id)}
     showEntry={entry => {
       lastSelection.current.set(entry.projectId,entry.id);
@@ -948,9 +964,10 @@ export function AgentChat({ open, enabled, project, layoutControl, canvasContext
     </select> : null} />;
 }
 
-function ConversationPanel({ canvasContext, open, enabled, projectId, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, unconfirmedDisclosures, candidateAttempts, announcedStatus, answerApprovalReturn, focusAfterScopeChange, modelChoices, setModelChoices, planChoices, setPlanChoices, planHintSeen, interrupts, updateInterrupt, sendingConversations, updateSend, sendErrors, restoreOriginalDraft, sendCooldowns, deferSend, pinRemovals, transcriptEvidence, approvalSubmissions, setApprovalSubmission }: {
+function ConversationPanel({ canvasContext, open, enabled, projectId, entryApproval, lastKnownLogin, setLastKnownLogin, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, unconfirmedDisclosures, candidateAttempts, announcedStatus, answerApprovalReturn, focusAfterScopeChange, modelChoices, setModelChoices, planChoices, setPlanChoices, planHintSeen, interrupts, updateInterrupt, sendingConversations, updateSend, sendErrors, restoreOriginalDraft, sendCooldowns, deferSend, pinRemovals, transcriptEvidence, approvalSubmissions, setApprovalSubmission }: {
   canvasContext: CanvasContext; targetProject: ChatProject | undefined; initialSelection: string | undefined; rememberSelection:(id:string)=>void; showEntry: (entry: Conversation) => void;
   open: boolean; enabled: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: ChatLayoutControl;
+  entryApproval: HTMLSpanElement | null; lastKnownLogin: boolean | undefined; setLastKnownLogin(loggedIn: boolean): void;
   drafts: Map<string, ChatDraft>; writeDraft(id: string, draft: ChatDraft): void;
   acceptedDrafts: Map<string, AcceptedDraft>; candidateAttempts:Map<string,CandidateAttempt>;
   unconfirmedDisclosures: Map<string, UnconfirmedDisclosure>;
@@ -976,6 +993,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const [directory, setDirectory] = useState<{path:string | null | undefined; signature:string | undefined}>();
   const workspaceDirectory = directory?.path;
   const [chatStatus, setChatStatus] = useState<ChatStatus>();
+  const [approvalAccessDenied, setApprovalAccessDenied] = useState(false);
+  const approvalReadBoundary = useRef(new AbortController());
   const [conversations, setConversations] = useState<Conversation[]>();
   const latestConversations = useRef(conversations);
   latestConversations.current = conversations;
@@ -983,7 +1002,9 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const scopeReady = layoutControl.scope === 'ready';
   const loggedIn = scopeReady && chatStatus?.loggedIn === true;
   const qualifiedConversationVisible = !!projectId && (qualifiedOpenAIAvailable || !!conversations?.some(row => row.qualifiedOpenAI));
-  const conversationVisible = scopeReady && (loggedIn || qualifiedConversationVisible);
+  const conversationVisible = scopeReady && !approvalAccessDenied && (loggedIn || qualifiedConversationVisible);
+  const closedApprovalsReady = layoutControl.closedApprovalsReady;
+  const monitorClosedApprovals = closedApprovalsReady && (lastKnownLogin !== false || qualifiedConversationVisible);
   const [openAIReview, setOpenAIReview] = useState<OpenAIReview>();
   const [externalReview, setExternalReview] = useState<ExternalReview>();
   const [externalRefusal, setExternalRefusal] = useState<DisclosureSnapshot>();
@@ -1204,6 +1225,20 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const approvalReadOrder = useRef(0);
   const latestApprovalReads = useRef(new Map<string, number>());
   const approvalCheck = useRef<ApprovalCheck | undefined>(undefined);
+  function revokeApprovalAccess() {
+    approvalReadBoundary.current.abort();
+    approvalReadBoundary.current = new AbortController();
+    approvalCheck.current?.controller.abort();
+    latestConversations.current = undefined;
+    setConversations(undefined);
+    setQualifiedOpenAIAvailable(false);
+    setDirectory(undefined);
+    setListedApprovals([]);
+    setDetail(undefined);
+    setLocalPins(undefined);
+    setApprovalVisit(undefined);
+    setApprovalAccessDenied(true);
+  }
   const approvalHeading = useRef<HTMLHeadingElement>(null);
   const keyboardApproval = useRef<{ key: string; heading: HTMLHeadingElement } | undefined>(undefined);
   const returning = canvasContext.returningAnswer;
@@ -1227,7 +1262,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     if (order < (latestApprovalReads.current.get(id) ?? 0)) return false;
     latestApprovalReads.current.set(id, order);
     const check = approvalCheck.current;
-    if (check?.conversationId === id) check.latest = detail && targets.length ? { detail, targets } : undefined;
+    if (check?.target.conversationId === id) check.latest = detail && targets.length ? { detail, targets } : undefined;
     setListedApprovals(previous => {
       const known = previous.filter(target => target.conversationId === id);
       if (known.length === targets.length && known.every((target, index) => approvalKey(target) === approvalKey(targets[index]!))) return previous;
@@ -1251,7 +1286,6 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   useLayoutEffect(() => {
     if (!open) {
       sourceNavigation.current = undefined;
-      setListedApprovals([]);
       setApprovalAnnouncements([]);
       setFocusDraft(undefined);
       setRemoval(undefined);
@@ -1262,11 +1296,11 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     if (!enabled) setApprovalVisit(undefined);
   }, [enabled]);
   useLayoutEffect(() => {
-    if (conversationVisible) return;
+    if (conversationVisible || monitorClosedApprovals && scopeReady) return;
     approvalCheck.current?.controller.abort();
     setListedApprovals([]);
     setApprovalAnnouncements([]);
-  }, [conversationVisible]);
+  }, [conversationVisible, monitorClosedApprovals, scopeReady]);
   useLayoutEffect(() => {
     if (pending) approvalCheck.current?.controller.abort();
   }, [pending]);
@@ -1319,6 +1353,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const approvalGroups = new Map(otherApprovalGroups.map(group => [group[0]!.conversationId, group]));
   const hasUnverifiedApproval = conversations?.some(row => row.id !== selectedId && row.projectId === projectId &&
     row.pendingApproval && !approvalGroups.has(row.id)) ?? false;
+  const showEntryApproval = monitorClosedApprovals && scopeReady && !approvalAccessDenied;
   const currentEntry = conversations?.find(row => row.id === selectedId && row.projectId === projectId);
   const currentApprovals = current && currentEntry ? pendingApprovalTargets(current, currentEntry) : [];
   const activeApprovals = [...otherApprovals, ...currentApprovals];
@@ -1557,6 +1592,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
       .then(status => {
         if (controller.signal.aborted) return;
         setChatStatus(status);
+        setLastKnownLogin(status.loggedIn);
         setStatusError("");
         if (pinRefresh && pinToRefresh.current === pinRefresh) {
           pinToRefresh.current = undefined;
@@ -1566,60 +1602,110 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
       .catch(error => {
         if (controller.signal.aborted) return;
         if (pinToRefresh.current === pinRefresh) pinToRefresh.current = undefined;
+        if (accessDenied(error)) revokeApprovalAccess();
         setStatusError((error as Error).message);
       });
     return () => controller.abort();
-  }, [open, refresh, projectId, scopeReady]);
+  }, [open, refresh, projectId, scopeReady, setLastKnownLogin]);
 
   useEffect(() => {
-    if (!open || !scopeReady || actionPending || (!loggedIn && !projectId)) return;
+    // The list is a local read of the authorized scope. Only opening chat checks Codex status.
+    const readClosedList = closedApprovalsReady && (lastKnownLogin !== false || !!projectId);
+    if (!scopeReady || actionPending || !(readClosedList || open && (loggedIn || projectId))) return;
     const controller = new AbortController();
-    const readingApprovals = new Set<string>();
+    const readingApprovals = new Map<string, { controller: AbortController; row: Conversation }>();
     let timeout: number | undefined;
+    function cancelApprovalReads() {
+      for (const read of readingApprovals.values()) read.controller.abort();
+      readingApprovals.clear();
+    }
     async function readList() {
+      const boundary = approvalReadBoundary.current;
       try {
         const list = await chatRequest<{ conversations: Conversation[]; workspaceDirectory?: string | null; workspaceDirectorySignature?:string; qualifiedOpenAIAvailable?: true }>(
-          "/conversations", "暂时无法读取对话列表。", { signal: controller.signal, projectId });
-        if (controller.signal.aborted) return;
+          "/conversations", "暂时无法读取对话列表。", { signal: AbortSignal.any([controller.signal, boundary.signal]), projectId });
+        if (controller.signal.aborted || boundary.signal.aborted) return;
+        setApprovalAccessDenied(false);
+        const selected = list.conversations.find(row => row.id === selection.current)?.id ?? list.conversations[0]?.id;
         setDirectory({path:list.workspaceDirectory,signature:list.workspaceDirectorySignature});
         setQualifiedOpenAIAvailable(list.qualifiedOpenAIAvailable === true);
         latestConversations.current = list.conversations;
         setConversations(list.conversations);
-        setSelectedId(id => list.conversations.some(conversation => conversation.id === id) ? id : list.conversations[0]?.id);
+        setSelectedId(id => list.conversations.some(row => row.id === id) ? id : list.conversations[0]?.id);
         setListError("");
         setListedApprovals(previous => previous.filter(target => list.conversations.some(row =>
           row.pendingApproval && row.projectId === target.projectId && row.id === target.conversationId && row.threadId === target.threadId)));
-        for (const row of list.conversations) {
+        const check = approvalCheck.current;
+        if (check && !check.controller.signal.aborted &&
+          !list.conversations.some(row => row.pendingApproval && row.projectId === check.target.projectId &&
+            row.id === check.target.conversationId && row.threadId === check.target.threadId)) {
+          check.controller.abort();
+          setActionError(expiredApprovalMessage);
+        }
+        const rows = list.conversations.filter(row => row.projectId === projectId);
+        for (const [id, read] of readingApprovals) {
+          const row = rows.find(item => item.id === id);
+          if (id !== selected && row?.threadId === read.row.threadId && !!row?.pendingApproval === !!read.row.pendingApproval) continue;
+          read.controller.abort();
+          readingApprovals.delete(id);
+        }
+        const qualifiedScope = projectId && (list.qualifiedOpenAIAvailable || rows.some(row => row.qualifiedOpenAI));
+        if (lastKnownLogin === false && !qualifiedScope) {
+          cancelApprovalReads();
+          return;
+        }
+        for (const row of rows) {
           const read = reads.get(row.id);
-          const knownRunning = read?.threadId === row.threadId && read.follow;
-          if ((!row.pendingApproval && !knownRunning) || row.projectId !== projectId || !row.threadId || row.id === selection.current || readingApprovals.has(row.id)) continue;
-          readingApprovals.add(row.id);
+          const knownRunning = open && read?.threadId === row.threadId && read.follow;
+          if ((!row.pendingApproval && !knownRunning) || !row.threadId || row.id === selected || readingApprovals.has(row.id)) continue;
+          const readAttempt = { controller: new AbortController(), row };
+          readingApprovals.set(row.id, readAttempt);
+          const detailSignal = AbortSignal.any([readAttempt.controller.signal, boundary.signal]);
           const order = ++approvalReadOrder.current;
           const path = `/conversations/${encodeURIComponent(row.id)}`;
-          void chatRequest<ConversationDetail>(path, "暂时无法读取待批准请求。", { signal: controller.signal, projectId })
-            .then(detail => ({ detail, targets: pendingApprovalTargets(detail, row) }), () => ({ detail: undefined, targets: [] }))
-            .then(({ detail, targets }) => {
-              const listed = latestConversations.current?.find(item => item.id === row.id && item.projectId === row.projectId && item.threadId === row.threadId);
-              if (controller.signal.aborted || selection.current === row.id || !listed) return;
-              if (rememberApprovalTargets(row.id, order, listed.pendingApproval ? targets : [], detail)) {
-                if (!detail) rememberConversationRead(row.id, row.threadId, 'failed');
-                else if (detail.id === row.id && detail.projectId === row.projectId && detail.threadId === row.threadId)
-                  rememberConversationRead(row.id, row.threadId, detail.busy ? 'running' : undefined);
+          void chatRequest<ConversationDetail>(path, "暂时无法读取待批准请求。", { signal: detailSignal, projectId })
+            .then(detail => {
+              if (detailSignal.aborted || selection.current === row.id) return;
+              const listed = latestConversations.current?.find(item =>
+                item.id === row.id && item.projectId === row.projectId && item.threadId === row.threadId);
+              if (!listed || (!listed.pendingApproval && !knownRunning)) return;
+              const targets = listed.pendingApproval ? pendingApprovalTargets(detail, row) : [];
+              if (rememberApprovalTargets(row.id, order, targets, detail) && open &&
+                detail.id === row.id && detail.projectId === row.projectId && detail.threadId === row.threadId)
+                rememberConversationRead(row.id, row.threadId, detail.busy ? 'running' : undefined);
+            })
+            .catch(error => {
+              if (detailSignal.aborted) return;
+              if (scopeAccessDenied(error)) {
+                revokeApprovalAccess();
+                setListError((error as Error).message);
+              } else if (selection.current !== row.id && rememberApprovalTargets(row.id, order, []) && open) {
+                rememberConversationRead(row.id, row.threadId, 'failed');
               }
             })
-            .finally(() => readingApprovals.delete(row.id));
+            .finally(() => {
+              if (readingApprovals.get(row.id) === readAttempt) readingApprovals.delete(row.id);
+            });
         }
       } catch (error) {
-        if (!controller.signal.aborted) setListError((error as Error).message);
+        if (controller.signal.aborted || boundary.signal.aborted) return;
+        if (accessDenied(error)) revokeApprovalAccess();
+        else {
+          cancelApprovalReads();
+          setListedApprovals([]);
+        }
+        setListError((error as Error).message);
+      } finally {
+        if (!controller.signal.aborted) timeout = window.setTimeout(() => void readList(), 1000);
       }
-      if (!controller.signal.aborted) timeout = window.setTimeout(() => void readList(), 1000);
     }
     void readList();
     return () => {
       controller.abort();
+      cancelApprovalReads();
       window.clearTimeout(timeout);
     };
-  }, [open, scopeReady, loggedIn, actionPending, refresh, projectId]);
+  }, [open, closedApprovalsReady, lastKnownLogin, scopeReady, loggedIn, actionPending, refresh, projectId]);
 
   function separateOutgoingDraft(sent: ComposerSend, id: string) {
     if (!sent.editingNext && drafts.get(id)?.parts === sent.draft.parts) writeDraft(id, emptyDraft);
@@ -1641,10 +1727,11 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   useEffect(() => {
     if (!open || !conversationVisible || !selectedId || actionPending) return;
     const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, approvalReadBoundary.current.signal]);
     const path = `/conversations/${encodeURIComponent(selectedId)}`;
     let timeout: number | undefined;
     let retryDelay = 1000;
-    const canApply = () => !controller.signal.aborted && selection.current === selectedId &&
+    const canApply = () => !signal.aborted && selection.current === selectedId &&
       (!composerKey || sendingConversations.get(composerKey)?.requestId === outgoingRequest) &&
       (!activePinScope || pinRemovals.results.get(activePinScope) === pinResult);
     async function readDetail(supplemental?: AnswerReturnCheck) {
@@ -1654,7 +1741,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
       const probe = answerReturnCheck.current;
       const returnCheck = probe && probe.answer.conversationId === selectedId && probe.answer.projectId === projectId ? probe : undefined;
       try {
-        const readback = await chatRequest<ConversationDetail>(path, "暂时无法读取对话。", { signal: controller.signal, projectId });
+        const readback = await chatRequest<ConversationDetail>(path, "暂时无法读取对话。", { signal, projectId });
         if (!canApply() || (supplemental && supplemental !== answerReturnCheck.current)) return;
         const checkingReturn = returnCheck?.answer.conversationId === readback.id && returnCheck.answer.projectId === readback.projectId &&
           returnCheck === answerReturnCheck.current
@@ -1766,9 +1853,15 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
         if (checkingReturn && error instanceof ChatRequestError && error.status >= 400 && error.status < 500 && error.status !== 429)
           checkingReturn.complete = true;
         const stoppingRequest = composerKey ? interrupts.get(composerKey) : undefined;
-        if (composerKey && stoppingRequest && stoppingRequest.requestId === interruptRequest && error instanceof ChatRequestError &&
-          (error.status === 401 || error.status === 403 || error.status === 404) && (stoppingRequest.previews.length || stoppingRequest.history.length))
+        if (composerKey && stoppingRequest && stoppingRequest.requestId === interruptRequest &&
+          (accessDenied(error) || error instanceof ChatRequestError && error.status === 404) &&
+          (stoppingRequest.previews.length || stoppingRequest.history.length))
           updateInterrupt(composerKey, stoppingRequest, { ...stoppingRequest, previews: [], history: [] });
+        if (scopeAccessDenied(error)) {
+          revokeApprovalAccess();
+          setDetailError((error as Error).message);
+          return;
+        }
         if (selectedId) {
           rememberApprovalTargets(selectedId, order, []);
           const listed = latestConversations.current?.find(row => row.id === selectedId && row.projectId === projectId);
@@ -1784,11 +1877,11 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
           // The native thread can be unavailable while its project and saved pins are still readable.
           try {
             const local = await chatRequest<{pinnedCards: PinnedCard[]; pinnedPdfs:PinnedPdf[];pinnedObjects:ObjectChip[]}>(path + "/context", "无法读取本对话固定项。",
-              { signal: controller.signal, projectId });
+              { signal, projectId });
             if (canApply())
               setLocalPins({id:selectedId,cards:local.pinnedCards,pdfs:local.pinnedPdfs,objects:local.pinnedObjects});
           } catch { /* Keep the original history error visible. */ }
-          if (controller.signal.aborted) return;
+          if (signal.aborted) return;
         }
         const retryable = !(error instanceof ChatRequestError) || error.status >= 500 || error.status === 429 ||
           (!!checkingReturn && error.status >= 200 && error.status < 300);
@@ -1960,7 +2053,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     if (!expected || !open || !conversationVisible || pending || target.projectId !== projectId) return;
     approvalCheck.current?.controller.abort();
     const controller = new AbortController();
-    const check: ApprovalCheck = { controller, conversationId: expected.id, latest: undefined };
+    const check: ApprovalCheck = { controller, target, latest: undefined };
     approvalCheck.current = check;
     const order = ++approvalReadOrder.current;
     const from = selectedId;
@@ -1970,8 +2063,13 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     try {
       const { detail, error } = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(expected.id)}`,
         "暂时无法读取待批准请求。", { signal: controller.signal, projectId })
-        .then(detail => ({ detail, error: undefined }), error => ({ detail: undefined, error: (error as Error).message }));
+        .then(detail => ({ detail, error: undefined }), (error: unknown) => ({ detail: undefined, error }));
       if (controller.signal.aborted || selection.current !== from) return;
+      if (scopeAccessDenied(error)) {
+        revokeApprovalAccess();
+        setActionError((error as Error).message);
+        return;
+      }
       const stillListed = latestConversations.current?.some(row => row.pendingApproval && row.id === expected.id &&
         row.threadId === expected.threadId && row.projectId === projectId);
       const targets = stillListed && detail ? pendingApprovalTargets(detail, expected) : [];
@@ -1979,7 +2077,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
       const verified = check.latest;
       const earliest = verified?.targets[0];
       if (!stillListed || !verified || !earliest || approvalKey(earliest) !== key) {
-        setActionError(accepted && error ? error : "这项待批准请求已结束或暂时不可读取。");
+        setActionError(accepted && error instanceof Error ? error.message : expiredApprovalMessage);
         return;
       }
       setDetail(verified.detail);
@@ -2511,7 +2609,10 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   </section>;
 
   return (
-    <>{canvasContext.toolbar && (canvasContext.selected.length > 0 || canvasContext.images.length > 0 || canvasContext.object) && createPortal(
+    <>{entryApproval && createPortal(
+      <BackgroundApprovalStatus count={showEntryApproval ? otherApprovals.length : 0} unverified={showEntryApproval && hasUnverifiedApproval}
+        descriptionId="chat-entry-approval-description" />, entryApproval)}
+    {canvasContext.toolbar && (canvasContext.selected.length > 0 || canvasContext.images.length > 0 || canvasContext.object) && createPortal(
       <><button type="button" disabled={(!projectId && !inlineCards.length) || pending || (writingPins && !inlineCards.length) || current?.busy || current?.qualifiedOpenAI || !!offer}
         aria-disabled={!projectId || undefined} title={!projectId ? `请选择「${targetProject?.name}」的对话` : undefined}
         onPointerDown={event => { if (inlineCards.length && document.activeElement?.closest(".canvas")) event.preventDefault(); }}

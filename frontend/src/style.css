@@ -218,12 +218,14 @@ button[aria-current="true"] {
   flex: none;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
+  min-inline-size: 40px;
+  min-block-size: 40px;
   padding: 4px 0;
   white-space: nowrap;
 }
-.workspace-brand strong { font-size: 19px; }
-.workspace-brand span { color: var(--workspace-muted); font-size: 12px; }
+.workspace-brand strong { color: var(--chat-text); font-size: 19px; }
 .workspace-brand::after {
   content: '';
   width: 1px;
@@ -1005,7 +1007,6 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
 @media (max-width: 1200px) {
   .workspace { --workspace-gutter: 18px; }
   .topbar { gap: 8px; }
-  .workspace-brand span { display: none; }
 }
 .workspace[data-compact-topbar] {
   --workspace-topbar-height: 104px;

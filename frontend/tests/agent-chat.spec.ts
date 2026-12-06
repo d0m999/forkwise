@@ -65,13 +65,13 @@ test('无项目右栏复用 Codex 登录，保留失败草稿并按原生身份�
   const chat = page.getByRole('complementary', { name: 'Codex 对话' });
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(chat).toHaveCount(0);
-  expect(requests).toEqual([]);
+  expect(requests.filter(request => request !== 'GET /conversations')).toEqual([]);
   await toggle.press('Enter');
   await expect(chat.getByText('无项目', { exact: true })).toBeVisible();
   await expect(chat.getByRole('status')).toHaveText('请在终端运行 codex login，登录后点击刷新。');
   await expect(await chatMenuAction(chat, '刷新')).toBeVisible();
   await expect(chat.getByRole('button', { name: '发送', exact: true })).toHaveCount(0);
-  expect(requests).toEqual(['GET /status']);
+  expect(requests.filter(request => request !== 'GET /conversations')).toEqual(['GET /status']);
   const draft = chat.getByRole('textbox', { name: '消息', exact: true });
   const send = chat.getByRole('button', { name: '发送', exact: true });
   const refresh = () => chatMenuAction(chat, '刷新');

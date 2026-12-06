@@ -13,6 +13,7 @@ function clampWidth(width: number, maximum: number) {
 
 export function useChatLayout(ready: boolean, split: boolean) {
   const [value, setValue] = useState<ChatLayout>(initial);
+  const [visibilityKnown, setVisibilityKnown] = useState(false);
   const current = useRef(initial);
   const persistence = useRef<"unread" | "local" | "shared">("unread");
   const pending = useRef<Partial<ChatLayout>>({});
@@ -81,6 +82,7 @@ export function useChatLayout(ready: boolean, split: boolean) {
           persistence.current = "local";
           pending.current = {};
           setIssue(undefined);
+          setVisibilityKnown(true);
           return;
         }
         if (!response.ok) throw new Error();
@@ -88,10 +90,16 @@ export function useChatLayout(ready: boolean, split: boolean) {
         if (controller.signal.aborted) return;
         current.current = { ...saved, ...pending.current };
         setValue(current.current);
+        setVisibilityKnown(true);
         persistence.current = "shared";
         setIssue(undefined);
         flush();
-      } catch { if (!controller.signal.aborted) setIssue("read"); }
+      } catch {
+        if (!controller.signal.aborted) {
+          setIssue("read");
+          setVisibilityKnown(true);
+        }
+      }
     })();
     return () => controller.abort();
   }, [ready, readAttempt]);
@@ -99,6 +107,7 @@ export function useChatLayout(ready: boolean, split: boolean) {
   function save(update: Partial<ChatLayout>) {
     current.current = { ...current.current, ...update };
     setValue(current.current);
+    if (update.visible !== undefined) setVisibilityKnown(true);
     if (persistence.current === "local") return;
     pending.current = { ...pending.current, ...update };
     if (persistence.current === "shared") flush();
@@ -113,7 +122,7 @@ export function useChatLayout(ready: boolean, split: boolean) {
     }
   }
 
-  return { value, loaded: ready, full, viewport, narrow, sidebar, chatVisible, mainVisible, width, maximum, issue,
+  return { value, loaded: ready, visibilityKnown, full, viewport, narrow, sidebar, chatVisible, mainVisible, width, maximum, issue,
     interact, setPreviewWidth,
     retry: () => { if (issue === "read") setReadAttempt(n => n + 1); else flush(); },
     revealMain: () => {

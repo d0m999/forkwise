@@ -619,6 +619,7 @@ function Workspace() {
   const [chatCanvasInSplit, setChatCanvasInSplit] = useState(false);
   const layout = useChatLayout(localSessionReady && workspaceAccess !== "revoked", !!bodyCard && mainView === "split");
   const chatEntry = useRef<HTMLButtonElement>(null);
+  const [chatEntryApproval, setChatEntryApproval] = useState<HTMLSpanElement | null>(null);
   const [chatOpened, setChatOpened] = useState(0);
   function closeChat() {
     finishAnswerReturn();
@@ -4169,6 +4170,7 @@ function Workspace() {
             ref={navigation}
             className="workspace-brand"
             aria-label="项目导航"
+            aria-description="见岔"
             aria-expanded={nav}
             aria-controls={nav ? 'project-navigation' : undefined}
             title="项目导航"
@@ -4176,8 +4178,8 @@ function Workspace() {
             onMouseDown={event => event.preventDefault()}
             onClick={() => setNav(!nav)}
           >
-            <img src={brandMark} width="36" height="36" alt="" />
-            <strong>见岔</strong><span>Forkwise</span>
+            <img src={brandMark} width="28" height="28" alt="" />
+            <strong>见岔</strong>
           </button>
           <div className="project-tabs" ref={projectTabs} role="tablist" aria-label="研究项目" onBlur={event => {
             if (!event.currentTarget.contains(event.relatedTarget)) setFocusedTabId(null);
@@ -4285,7 +4287,9 @@ function Workspace() {
             }}>
               {layout.chatVisible ? "切换到主工作区" : "切换到聊天"}
             </button>}
-            <button ref={chatEntry} type="button" disabled={!layout.loaded} aria-expanded={layout.loaded && layout.value.visible} aria-controls="agent-chat" onClick={() => {
+            <button ref={chatEntry} type="button" disabled={!layout.loaded} aria-label="Codex 对话"
+              aria-expanded={layout.loaded && layout.value.visible} aria-controls="agent-chat"
+              aria-describedby={!layout.value.visible ? 'chat-entry-approval-description' : undefined} onClick={() => {
               if (layout.value.visible) closeChat();
               else {
                 layout.toggle();
@@ -4293,6 +4297,7 @@ function Workspace() {
               }
             }}>
               Codex 对话
+              <span ref={setChatEntryApproval} className="chat-entry-approval" />
             </button>
           </div>
         </div>
@@ -4301,8 +4306,9 @@ function Workspace() {
         {layout.issue === "read" ? "无法读取聊天布局偏好。" : "聊天布局偏好尚未保存。"}
         <button type="button" onClick={layout.retry}>重试</button>
       </div>}
-      {layout.loaded && <AgentChat open={layout.chatVisible} enabled={layout.value.visible} project={state?.project}
+      {layout.loaded && <AgentChat open={layout.chatVisible} enabled={layout.value.visible} project={state?.project} entryApproval={chatEntryApproval}
         layoutControl={{ full: layout.full, toggleFull: layout.toggleMode, close: closeChat, opened: chatOpened,
+          closedApprovalsReady: layout.visibilityKnown && !layout.value.visible,
           setSidebarWidth: layout.sidebar ? layout.rememberWidth : undefined, scope: chatScope }}
         canvasContext={{ projects,selectProject:select, toolbar: cardContextToolbar, revision: state?.project.revision,
         cardMenu: chatCardMenu, closeCardMenu: () => setChatCardMenu(undefined),

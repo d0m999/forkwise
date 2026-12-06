@@ -161,17 +161,7 @@ export function ChatHeader({ open, title, project, selectedId, scopeControl, sco
         <span className="agent-chat-switcher-title" title={title}>{title}</span>
         <span className="agent-chat-switcher-project" title={project}>{project}</span>
       </span>
-      {hasApproval &&
-        <span className="agent-chat-session-state" data-state="waiting" aria-hidden="true">
-          <HeaderIcon name="waiting" />
-          <span className="agent-chat-session-badge-text">
-            <span>{approvalCount ? `${approvalCount} 待批准` : '待批准'}</span>
-            {approvalCount > 0 && hasUnverifiedApproval && <span>待核验</span>}
-          </span>
-        </span>}
-      {hasApproval && <span id={approvalStatusId} className="agent-chat-live-status">
-        {approvalCount > 0 && `后台有 ${approvalCount} 项待批准。`}{hasUnverifiedApproval && ' 后台有待批准请求，详情待核验。'}
-      </span>}
+      {hasApproval && <BackgroundApprovalStatus count={approvalCount} unverified={hasUnverifiedApproval} descriptionId={approvalStatusId} />}
       <HeaderIcon name="down" />
     </button>
     <div className="agent-chat-header-actions">
@@ -228,6 +218,23 @@ export function ChatHeader({ open, title, project, selectedId, scopeControl, sco
       {diagnostics.render(showingDiagnostics)}
     </div>}
   </header>;
+}
+
+export function BackgroundApprovalStatus({ count, unverified, descriptionId }: {
+  count: number; unverified: boolean; descriptionId: string;
+}) {
+  return <>
+    {(count > 0 || unverified) && <span className="agent-chat-session-state" data-state="waiting" aria-hidden="true">
+      <HeaderIcon name="waiting" />
+      <span className="agent-chat-session-badge-text">
+        <span>{count ? `${count} 待批准` : '待批准'}</span>
+        {count > 0 && unverified && <span>待核验</span>}
+      </span>
+    </span>}
+    <span id={descriptionId} className="agent-chat-live-status">
+      {count > 0 && `后台有 ${count} 项待批准。`}{unverified && ' 后台有待批准请求，详情待核验。'}
+    </span>
+  </>;
 }
 
 export function RemoveConversationDialog({ title, project, canRemove, keep, remove }: {
