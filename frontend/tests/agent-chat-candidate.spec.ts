@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openMapping } from '../../backend/src/mapping/storage';
+import { openConversationList } from './agent-chat-header-fixture';
 import { expect, test } from './writing-board-fixture';
 
 test('审批回执警告保留已完成回答与下一草稿，候选写入仍可安全重试',async({page,workspace})=>{
@@ -77,6 +78,12 @@ test('审批回执警告保留已完成回答与下一草稿，候选写入仍�
   expect(cards).toHaveLength(1);
   expect(cards[0]).toMatchObject({body:{blocks:[{text:'第二段写入画布。'}]},aiOrigin:{chat:{...messages[1]!.answerRef,paragraph:2}}});
   await toggle.click();
-  await page.getByRole('button',{name:'查看 AI 候选的来源回答，第 2 段'}).click();
-  await expect(panel.getByRole('log').locator(`article[data-message-id="${messages[1]!.answerRef.messageId}"]`)).toBeFocused();
+  const origin = page.getByRole('button',{name:'查看 AI 候选的来源回答，第 2 段'});
+  const answer = panel.getByRole('log').locator(`article[data-message-id="${messages[1]!.answerRef.messageId}"]`);
+  await origin.click();
+  await expect(answer).toBeFocused();
+  const list = await openConversationList(panel);
+  await origin.click();
+  await expect(list).toBeHidden();
+  await expect(answer).toBeFocused();
 });
