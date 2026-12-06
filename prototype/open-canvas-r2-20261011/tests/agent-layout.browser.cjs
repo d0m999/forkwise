@@ -93,13 +93,13 @@ test('实际画布、写字板和矮屏对话的操作区可以点击', async t 
       const draft = await page.locator('#agent-draft').boundingBox();
       assert.ok(draft.height >= 40 && draft.height <= 44, '空草稿高度 ' + draft.height);
       for (const selector of ['#agent-mention-trigger', '#agent-model', '.agent-plan', '#agent-primary',
-        '#agent-new', '#agent-more', '#agent-conversation-trigger', '#agent-review-request', 'details.agent-fixed summary']) {
+        '#agent-new', '#agent-more', '#agent-list-toggle', '#agent-review-request', 'details.agent-fixed summary']) {
         const box = await page.locator(selector).boundingBox();
         assert.ok(box.width >= 44 && box.height >= 44, selector + ' 命中区不足 44px');
         await assertClickable(page, selector);
       }
-      const info = await page.locator('#agent-conversation-trigger').boundingBox();
-      const close = await page.locator('#agent-collapse').boundingBox();
+      const info = await page.locator('.agent-conversation-title').boundingBox();
+      const close = await page.locator('.agent-header-actions').boundingBox();
       assert.ok(info.x + info.width <= close.x, '对话标题区与关闭按钮重叠');
       await fixed.locator('summary').click();
       const remove = fixed.locator('[data-agent-remove-chip="fixed"]');

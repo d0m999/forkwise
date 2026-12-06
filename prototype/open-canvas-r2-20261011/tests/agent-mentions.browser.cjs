@@ -34,8 +34,8 @@ async function newConversation(page, fixtures = cards) {
 }
 
 async function selectConversation(page,id){
-  await page.locator('#agent-conversation-trigger').click();
-  await page.locator('[data-agent-session="'+id+'"]').click();
+  await page.locator('#agent-list-toggle').click();
+  await page.locator('#agent-list-view [data-agent-session="'+id+'"]').click();
 }
 
 async function pick(page, card) {

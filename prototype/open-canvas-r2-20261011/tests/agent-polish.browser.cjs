@@ -10,7 +10,7 @@ async function pageFor(t,width=1440,height=900){
   const page=await browser.newPage({viewport:{width,height}});page.setDefaultTimeout(8000);const errors=[];page.on('pageerror',error=>{errors.push(error.message);console.log('PAGEERROR',error.stack||error.message)});page.on('requestfailed',request=>console.log('REQUESTFAILED',request.url(),request.failure()?.errorText));page.on('response',response=>{if(response.status()>=400)console.log('HTTPERROR',response.status(),response.url())});t.after(()=>{assert.deepEqual(errors,[])});t.after(()=>page.close());
   await page.goto(preview.href);await page.locator('#agent-draft').waitFor();return page;
 }
-async function selectConversation(page,id){await page.locator('#agent-conversation-trigger').click();await page.locator(`[data-agent-session="${id}"]`).click();await page.waitForTimeout(50)}
+async function selectConversation(page,id){await page.locator('#agent-list-toggle').click();await page.locator(`#agent-list-view [data-agent-session="${id}"]`).click();await page.waitForTimeout(50)}
 async function closePanel(page){if(await page.locator('#agentHost').isVisible())await page.locator('#agent-collapse').click()}
 async function enableFailure(page){await page.locator('#agent-more').click();await page.locator('[data-agent-menu="simulate-failure"]').click()}
 const css=(locator,property)=>locator.evaluate((el,p)=>getComputedStyle(el).getPropertyValue(p),property);
