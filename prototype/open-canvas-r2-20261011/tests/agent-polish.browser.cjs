@@ -80,7 +80,9 @@ test('P1-7 新空卡提供写正文动作，工具栏主操作有文字',async t
 });
 
 test('P1-8 模型菜单向上8px、左对齐、168px且选项36px',async t=>{
-  const page=await pageFor(t,1440,900);await page.locator('#agent-model').click();await page.waitForTimeout(220);const trigger=await page.locator('#agent-model').boundingBox(),menu=await page.locator('.agent-model-menu').boundingBox();assert.equal(menu.width,168);assert.ok(Math.abs(menu.x-trigger.x)<=1);assert.ok(Math.abs(menu.y+menu.height-(trigger.y-8))<=1);for(const option of await page.locator('.agent-model-menu [role="menuitemradio"]').all())assert.equal((await option.boundingBox()).height,36);assert.match(await page.locator('.agent-model-menu [aria-checked="true"]').innerText(),/✓/);await page.screenshot({path:'/tmp/forkwise-redesign/r2-fix-model-menu.png'});
+  const page=await pageFor(t,1440,900);await page.locator('#agent-model').click();await page.waitForTimeout(220);const trigger=await page.locator('#agent-model').boundingBox(),menu=await page.locator('.agent-model-menu').boundingBox();assert.equal(menu.width,168);assert.ok(Math.abs(menu.x-trigger.x)<=1);assert.ok(Math.abs(menu.y+menu.height-(trigger.y-8))<=1);for(const option of await page.locator('.agent-model-menu [role="menuitemradio"]').all())assert.equal((await option.boundingBox()).height,36);assert.match(await page.locator('.agent-model-menu [aria-checked="true"]').innerText(),/✓/);
+  // 无勾选项（Terra）名称不得被 span:last-child 残留规则推到右缘：两项名称左缘一致。
+  const nameXs=await page.locator('.agent-model-menu [data-agent-model] > span:first-of-type').evaluateAll(els=>els.map(e=>Math.round(e.getBoundingClientRect().x)));assert.equal(nameXs[0],nameXs[1]);await page.screenshot({path:'/tmp/forkwise-redesign/r2-fix-model-menu.png'});
 });
 
 test('P1-9 来源编号在侧栏与全宽均保持26×20紧凑尺寸',async t=>{
