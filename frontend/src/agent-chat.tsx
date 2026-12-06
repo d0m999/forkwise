@@ -8,7 +8,7 @@ import type { ImageLayout } from '../../backend/src/agent-chat/image-context';
 import type { PdfChip, PdfSource } from '../../backend/src/agent-chat/pdf-context';
 import { openCardAttachment } from './card-attachments';
 import { createPortal } from "react-dom";
-import { ChatCardLinks, ChatQuestion, type OpenChatCard } from "./chat-card-links";
+import { ChatCardLinks, ChatQuestion, type NavigateChatSource, type OpenChatCard } from "./chat-card-links";
 import { ChatHeader, RemoveConversationDialog } from './agent-chat-header';
 import type { CardChip, CardSource, FixedMaterial, PinnedPdf, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 import type { ChatErrorPresentation, MaterialStatus, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
@@ -24,7 +24,8 @@ const modelLabels: Readonly<Record<string, string>> = { [luna]: 'Luna', [terra]:
 type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?: string[]; message?: string };
 type Conversation = { projectId?: string; external?: boolean; pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null; qualifiedOpenAI?: true };
 type ConversationRead = { threadId: string | null; state: 'running' | 'failed'; follow: boolean };
-type ChatLayoutControl = { full: boolean; toggleFull: () => void; close: () => void; opened: number; scope: 'loading' | 'ready' | 'unavailable' };
+type ChatLayoutControl = { full: boolean; toggleFull: () => void; close: () => void; opened: number;
+  setSidebarWidth: ((width: number) => void) | undefined; scope: 'loading' | 'ready' | 'unavailable' };
 type ExternalPage = { sessions: { threadId: string; cwd: string }[]; nextCursor: string | null };
 type ImageSource = import("../../backend/src/agent-chat/card-context").ImageSource;
 type ApprovalCard = import("../../backend/src/agent-chat/turn-controls").ApprovalCard;
@@ -480,6 +481,7 @@ function DisclosureCard({ title, children, confirm, cancel, refuse }: {
   const heading = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
     heading.current?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, []);
   return <section className="agent-chat-disclosure" aria-label="确认材料外传">
     <h3 ref={heading} tabIndex={-1}><ChatMessageIcon name="shield" />{title}</h3>
@@ -557,21 +559,23 @@ function ChatModelPicker({ model, nativeModels, qualified, disabled, blockedByTu
   </div>;
 }
 
-function ChatToolRecord({ text, onOpen }: { text: string; onOpen: () => void }) {
+function ChatToolRecord({ text, onOpen, restoreExpanded }: { text: string; onOpen: () => void; restoreExpanded: boolean }) {
   const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => { if (restoreExpanded) setExpanded(true); }, [restoreExpanded]);
+  const showOutput = expanded || restoreExpanded;
   const outputId = useId();
   // Show an excerpt of the original record. Its first line may be a status, command or path.
   const excerpt = text.trim().split(/\r?\n/, 2).map(line => line.trim()).filter(Boolean).join(' · ');
   const summary = excerpt && excerpt.length > 96 ? excerpt.slice(0, 96) + '…' : excerpt;
   return <>
-    <button type="button" className="agent-chat-tool-toggle" aria-expanded={expanded} aria-controls={outputId}
-      onClick={() => { if (!expanded) onOpen(); setExpanded(!expanded); }}>
+    <button type="button" className="agent-chat-tool-toggle" data-chat-expansion="tool" aria-expanded={showOutput} aria-controls={outputId}
+      onClick={() => { if (!showOutput) onOpen(); setExpanded(!showOutput); }}>
       <ChatMessageIcon name="terminal" />
       <span className="agent-chat-tool-title">工具记录</span>
       {summary && <span className="agent-chat-tool-summary">{summary}</span>}
       <ChatMessageIcon name="chevron" />
     </button>
-    <pre id={outputId} className="agent-chat-tool-output" tabIndex={0} hidden={!expanded} aria-label="完整工具记录">{text}</pre>
+    <pre id={outputId} className="agent-chat-tool-output" tabIndex={0} hidden={!showOutput} aria-label="完整工具记录">{text}</pre>
   </>;
 }
 
@@ -714,8 +718,12 @@ type CandidateAttempt = {draft:string;requestId:string;answerRef:AnswerReference
 type AcceptedDraft = { parts: DraftPart[] };
 export type ChatCardOrigin = { project: ChatProject; cardId: string };
 export type ChatCardMenu = ChatCardOrigin & { key: string; x: number; y: number; keyboard: boolean; anchor: HTMLElement };
-export type ChatAnswerReturn = { projectId:string; conversationId:string; messageId:string; action:string; expanded:boolean; scrollTop:number; panelScrollTop:number };
+export type ChatAnswerReturn = {
+  projectId: string; conversationId: string; messageId: string; action: string;
+  scrollTop: number; actionOffset: number; expanded: ReadonlyMap<string, string[]>;
+};
 type AnswerApprovalReturn = { answer: ChatAnswerReturn; sourceProjectId: string; visit: ApprovalVisit };
+type AnswerReturnCheck = { answer: ChatAnswerReturn; checkApproval: boolean; warningReads: number; complete: boolean };
 
 function CardQuestionMenu({ menu, close, add, blocked, explanation, conversationId }: {
   menu: ChatCardMenu; conversationId: string | undefined; close: () => void; add: () => void; blocked: boolean; explanation: string | undefined;
@@ -765,7 +773,7 @@ function CardQuestionMenu({ menu, close, add, blocked, explanation, conversation
     </div>, document.body);
 }
 
-type CanvasContext = { cardMenu: ChatCardMenu | undefined; closeCardMenu(): void; readCard(origin: ChatCardOrigin): CardChip | undefined; readMentionCards(projectId: string): ChatMentionCandidate[]; projects:ChatProject[]; selectProject:(id:string)=>Promise<boolean|undefined>; sourceJump?:{origin:ChatCandidateOrigin;key:string} | undefined; finishJump():void; candidatePoint():{x:number;y:number}; refreshCandidate(projectId:string):Promise<unknown>; openImage(source:ImageSource):Promise<void>; captureImages(targets:CanvasChip[]):ImageLayout | undefined; raisedCards:string[]; images:string[]; object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; orderedCards: string[]; reveal(): void; openCard: OpenChatCard;
+type CanvasContext = { cardMenu: ChatCardMenu | undefined; closeCardMenu(): void; readCard(origin: ChatCardOrigin): CardChip | undefined; readMentionCards(projectId: string): ChatMentionCandidate[]; projects:ChatProject[]; selectProject:(id:string)=>Promise<boolean|undefined>; sourceJump?:{origin:ChatCandidateOrigin;key:string} | undefined; finishJump():void; candidatePoint():{x:number;y:number}; refreshCandidate(projectId:string):Promise<unknown>; openImage(source:ImageSource, stillCurrent:()=>boolean):Promise<void | false>; captureImages(targets:CanvasChip[]):ImageLayout | undefined; raisedCards:string[]; images:string[]; object:CanvasTarget | undefined; pdfCard:{id:string;version:string} | undefined; revision: number | undefined; toolbar: HTMLElement | null; selected: string[]; orderedCards: string[]; reveal(): void; openCard: OpenChatCard;
   materialVersion(projectId:string, kind:ContextTarget['kind'] | 'card', id:string): { material: ConfirmedMaterial; title?: string } | undefined;
   openObject(target:ContextTarget):Promise<void>;
   rememberAnswer(origin:ChatAnswerReturn):void;
@@ -910,6 +918,7 @@ export function AgentChat({ open, enabled, project, layoutControl, canvasContext
       onChange={event => {
         focusAfterScopeChange.current = (event.target.value === 'none') !== noProject;
         answerApprovalReturn.current = undefined;
+        if (returningAnswer) canvasContext.finishAnswerReturn();
         setOpenedEntry(undefined);
         setNoProjectFor(event.target.value === "none" ? project.id : undefined);
       }}>
@@ -1010,8 +1019,9 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const handledOpen = useRef(layoutControl.opened);
   const [removal, setRemoval] = useState<{ id: string; projectId: string | undefined; threadId: string | null; title: string; project: string }>();
   const sourceNavigation = useRef<object | undefined>(undefined);
+  const answerReturnCheck = useRef<AnswerReturnCheck | undefined>(undefined);
   const transcript = useRef<HTMLDivElement>(null);
-  const transcriptScroll = useRef({ id: selectedId, following: true });
+  const transcriptScroll = useRef<{ id: string | undefined; following: boolean; restoredTop?: number }>({ id: selectedId, following: true });
   const current = detail?.id === selectedId ? detail : undefined;
   const pinScope = projectId && selectedId ? { projectId, conversationId: selectedId } : undefined;
   const activePinScope = pinScope && pinScopeKey(pinScope);
@@ -1174,6 +1184,9 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   const approvalHeading = useRef<HTMLHeadingElement>(null);
   const keyboardApproval = useRef<{ key: string; heading: HTMLHeadingElement } | undefined>(undefined);
   const returning = canvasContext.returningAnswer;
+  useLayoutEffect(() => {
+    if (answerReturnCheck.current?.answer !== returning) answerReturnCheck.current = undefined;
+  }, [returning]);
   const savedVisit = answerApprovalReturn.current;
   const carriedVisit = returning && savedVisit?.answer === returning && current?.id === returning.conversationId &&
     projectId === returning.projectId && current.projectId === returning.projectId ? savedVisit.visit : undefined;
@@ -1201,7 +1214,11 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
   }
   function selectConversation(id: string | undefined, returningToAnswer = false) {
     sourceNavigation.current = undefined;
-    if (!returningToAnswer) answerApprovalReturn.current = undefined;
+    if (!returningToAnswer) {
+      answerApprovalReturn.current = undefined;
+      answerReturnCheck.current = undefined;
+      if (returning) canvasContext.finishAnswerReturn();
+    }
     approvalCheck.current?.controller.abort();
     setApprovalVisit(undefined);
     selection.current = id;
@@ -1607,12 +1624,24 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     const canApply = () => !controller.signal.aborted && selection.current === selectedId &&
       (!composerKey || sendingConversations.get(composerKey)?.requestId === outgoingRequest) &&
       (!activePinScope || pinRemovals.results.get(activePinScope) === pinResult);
-    async function readDetail() {
+    async function readDetail(supplemental?: AnswerReturnCheck) {
+      if (supplemental && supplemental !== answerReturnCheck.current) return;
       const order = ++approvalReadOrder.current;
       const boundBeforeRead = composerKey ? sendingConversations.get(composerKey)?.bound : undefined;
+      const probe = answerReturnCheck.current;
+      const returnCheck = probe && probe.answer.conversationId === selectedId && probe.answer.projectId === projectId ? probe : undefined;
       try {
         const readback = await chatRequest<ConversationDetail>(path, "暂时无法读取对话。", { signal: controller.signal, projectId });
-        if (!canApply()) return;
+        if (!canApply() || (supplemental && supplemental !== answerReturnCheck.current)) return;
+        const checkingReturn = returnCheck?.answer.conversationId === readback.id && returnCheck.answer.projectId === readback.projectId &&
+          returnCheck === answerReturnCheck.current
+          ? returnCheck : undefined;
+        if (checkingReturn) {
+          const partialApproval = checkingReturn.checkApproval && !!readback.approvalWarning;
+          // A conversation-wide approval warning can persist across detail reads.
+          if (partialApproval) checkingReturn.warningReads++;
+          checkingReturn.complete = !partialApproval || checkingReturn.warningReads >= 2;
+        }
         let result = readback;
         const outgoing = composerKey ? sendingConversations.get(composerKey) : undefined;
         let awaitingReadback = !!outgoing?.isTurn;
@@ -1703,13 +1732,16 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
           const sent = acceptedDrafts.get(result.id);
           acceptedDrafts.delete(result.id);
           if (sent && drafts.get(result.id)?.parts === sent.parts && !result.error) writeDraft(result.id, emptyDraft);
-          if (awaitingReadback) {
-            timeout = window.setTimeout(() => void readDetail(), retryDelay);
+          if (awaitingReadback || checkingReturn?.complete === false) {
+            timeout = window.setTimeout(() => void readDetail(awaitingReadback ? undefined : checkingReturn), retryDelay);
             retryDelay = Math.min(retryDelay * 2, 5000);
           }
         }
       } catch (error) {
-        if (!canApply()) return;
+        if (!canApply() || (supplemental && supplemental !== answerReturnCheck.current)) return;
+        const checkingReturn = returnCheck === answerReturnCheck.current ? returnCheck : undefined;
+        if (checkingReturn && error instanceof ChatRequestError && error.status >= 400 && error.status < 500 && error.status !== 429)
+          checkingReturn.complete = true;
         const stoppingRequest = composerKey ? interrupts.get(composerKey) : undefined;
         if (composerKey && stoppingRequest && stoppingRequest.requestId === interruptRequest && error instanceof ChatRequestError &&
           (error.status === 401 || error.status === 403 || error.status === 404) && (stoppingRequest.previews.length || stoppingRequest.history.length))
@@ -1735,13 +1767,16 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
           } catch { /* Keep the original history error visible. */ }
           if (controller.signal.aborted) return;
         }
-        if (!(error instanceof ChatRequestError) || error.status >= 500 || error.status === 429) {
-          timeout = window.setTimeout(() => void readDetail(), retryDelay);
+        const retryable = !(error instanceof ChatRequestError) || error.status >= 500 || error.status === 429 ||
+          (!!checkingReturn && error.status >= 200 && error.status < 300);
+        if (retryable && (!supplemental || !checkingReturn?.complete)) {
+          timeout = window.setTimeout(() => void readDetail(supplemental), retryDelay);
           retryDelay = Math.min(retryDelay * 2, 5000);
         }
       }
     }
-    void readDetail();
+    const activeWork = current?.busy || outgoingRequest || interruptRequest;
+    void readDetail(activeWork ? undefined : answerReturnCheck.current);
     return () => {
       controller.abort();
       window.clearTimeout(timeout);
@@ -1800,42 +1835,103 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
     setDetailError("");
   } : undefined;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open || !returning || returning.projectId !== projectId || !conversations) return;
     if (!conversations.some(row=>row.id === returning.conversationId)) {
       if (answerApprovalReturn.current?.answer === returning) answerApprovalReturn.current = undefined;
+      answerReturnCheck.current = undefined;
       setActionError('来源对话已移除或不在当前项目。');
       canvasContext.finishAnswerReturn();
       return;
     }
-    if (current?.id !== returning.conversationId || !transcript.current) return;
+    const log = transcript.current;
+    if (current?.id !== returning.conversationId || !log) return;
+    const article = log.querySelector<HTMLElement>(`article[data-message-id="${CSS.escape(returning.messageId)}"]`);
+    const check = answerReturnCheck.current;
+    const checkingApproval = !!(carriedVisit && originDraftIdOf(carriedVisit));
+    const missingApproval = checkingApproval && !restoredApproval && carriedCard?.state !== 'resolved' && carriedCard?.state !== 'unconfirmed';
+    if ((!article || missingApproval) && !(check?.answer === returning && check.complete)) {
+      // A temporary projection can omit the answer or the exact approval we were visiting.
+      if (check?.answer !== returning) {
+        answerReturnCheck.current = { answer: returning, checkApproval: missingApproval, warningReads: 0, complete: false };
+        setRefresh(value => value + 1);
+      }
+      return;
+    }
+    answerReturnCheck.current = undefined;
     if (answerApprovalReturn.current?.answer === returning) {
       answerApprovalReturn.current = undefined;
       if (restoredApproval) setApprovalVisit(restoredApproval);
     }
-    const article = transcript.current.querySelector<HTMLElement>(`article[data-message-id="${CSS.escape(returning.messageId)}"]`);
     if (article) {
-      const log = transcript.current;
-      const panel = chatPanel.current;
+      for (const details of log.querySelectorAll<HTMLDetailsElement>('details[data-chat-expansion]')) {
+        const message = details.closest<HTMLElement>('article[data-message-id]')?.dataset.messageId;
+        if (message && returning.expanded.get(message)?.includes(details.dataset.chatExpansion!)) details.open = true;
+      }
       const action = article.querySelector<HTMLElement>(`[data-source-action="${CSS.escape(returning.action)}"]`) ?? article;
-      log.scrollTop = returning.scrollTop;
-      if (panel) panel.scrollTop = returning.panelScrollTop;
-      const actionBounds = action.getBoundingClientRect();
-      const logBounds = log.getBoundingClientRect();
-      const panelBounds = panel?.getBoundingClientRect() ?? logBounds;
-      // History can reflow while viewing a source even when the offsets still fit.
-      if (actionBounds.top >= Math.min(logBounds.bottom, panelBounds.bottom, innerHeight) ||
-        actionBounds.bottom <= Math.max(logBounds.top, panelBounds.top, 0))
-        action.scrollIntoView({block:'nearest',inline:'nearest'});
-      transcriptScroll.current.following = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
-      action.focus({preventScroll:true});
+      if (action === article) {
+        log.scrollTop = returning.scrollTop;
+        article.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      } else {
+        // Keep the source at the same place in the visible log after messages reflow.
+        const bounds = action.getBoundingClientRect();
+        const previousOffset = returning.actionOffset;
+        const offset = previousOffset + bounds.height <= 0 ? 0 :
+          previousOffset >= log.clientHeight ? Math.max(0, log.clientHeight - bounds.height) : previousOffset;
+        log.scrollTop += bounds.top - log.getBoundingClientRect().top - offset;
+      }
+      transcriptScroll.current = { id: current.id, following: false, restoredTop: log.scrollTop };
+      action.focus({ preventScroll: true });
     } else setActionError('原回答暂时不可读取。');
     canvasContext.finishAnswerReturn();
-  }, [open,projectId,returning,current,conversations,restoredApproval]);
+  }, [open,projectId,returning,current,conversations,carriedVisit,carriedCard,restoredApproval]);
+
+  async function navigateMessageSource(conversation: ConversationDetail, message: Message,
+    ...[action, visit]: Parameters<NavigateChatSource>) {
+    if (returning) canvasContext.finishAnswerReturn();
+    const operation = {};
+    sourceNavigation.current = operation;
+    const stillCurrent = () => sourceNavigation.current === operation && mounted.current &&
+      selection.current === conversation.id && !!chatPanel.current && !chatPanel.current.hidden;
+    const log = transcript.current;
+    const trigger = log?.querySelector<HTMLElement>(
+      `article[data-message-id="${CSS.escape(message.id)}"] [data-source-action="${CSS.escape(action)}"]`);
+    const expanded = new Map<string, string[]>();
+    if (log && trigger) {
+      for (const article of log.querySelectorAll<HTMLElement>('article[data-message-id]')) {
+        const controls = Array.from(article.querySelectorAll<HTMLElement>(
+          '[data-chat-expansion][open], [data-chat-expansion][aria-expanded="true"]'), control => control.dataset.chatExpansion!);
+        if (controls.length) expanded.set(article.dataset.messageId!, controls);
+      }
+    }
+    const answer: ChatAnswerReturn | undefined = projectId && log && trigger ? {
+      projectId, conversationId: conversation.id, messageId: message.id, action, expanded,
+      scrollTop: log.scrollTop, actionOffset: trigger.getBoundingClientRect().top - log.getBoundingClientRect().top,
+    } : undefined;
+    const sourceProjectId = conversation.handoff?.sourceProjectId;
+    const foreign = sourceProjectId && message.sources?.some(source =>
+      action === 'canvas:' + source.reference && parseCardReference(source.reference).projectId === sourceProjectId);
+    answerApprovalReturn.current = answer && sourceProjectId && foreign && visitingApproval && originDraftId &&
+      (visitedCard?.state === 'pending' || visitedCard?.state === 'confirmed')
+      ? { answer, sourceProjectId, visit: { ...visitingApproval, focusPending: false } } : undefined;
+    let visited = false;
+    try {
+      if (!stillCurrent()) return;
+      visited = (await visit(stillCurrent)) !== false;
+      if (visited && answer) canvasContext.rememberAnswer(answer);
+    } catch (error) {
+      if (stillCurrent()) throw error;
+    } finally {
+      if (sourceNavigation.current === operation) sourceNavigation.current = undefined;
+      if (!visited && answerApprovalReturn.current?.answer === answer) answerApprovalReturn.current = undefined;
+    }
+  }
 
   async function viewApproval(target: ApprovalTarget) {
     sourceNavigation.current = undefined;
     answerApprovalReturn.current = undefined;
+    answerReturnCheck.current = undefined;
+    if (returning) canvasContext.finishAnswerReturn();
     const expected = conversations?.find(row => row.pendingApproval && row.id === target.conversationId &&
       row.threadId === target.threadId && row.projectId === target.projectId);
     if (!expected || !open || !conversationVisible || pending || target.projectId !== projectId) return;
@@ -2420,7 +2516,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
       }}>去输入区</button>
     </div>}
     {insertError && <p className="agent-chat-insert-notice" role="alert">{insertError}</p>}
-    <aside ref={chatPanel} id="agent-chat" className="agent-chat" aria-labelledby="agent-chat-title" hidden={!open} data-approval-visit={!!visitingApproval || undefined}
+    <aside ref={chatPanel} id="agent-chat" className="agent-chat" aria-labelledby="agent-chat-title" hidden={!open}
       onKeyDown={event => {
         event.stopPropagation();
         if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229 &&
@@ -2464,6 +2560,9 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
             pinToRefresh.current = conversationVisible && operation?.phase === 'unconfirmed' ? { operation } : undefined;
             setRefresh(value => value + 1);
           } },
+          ...(layoutControl.setSidebarWidth ? [320, 360, 420, 520].map(width => ({
+            label: `聊天宽度 ${width}px`, run: () => layoutControl.setSidebarWidth?.(width),
+          })) : []),
           ...(loggedIn ? [{ label: '打开外部会话', disabled: pending, run: () => void listExternal() }] : []),
           ...(conversationVisible && !projectId && targetProject && current?.threadId ? [{ label: '归入当前项目', disabled: pending || !!sendAttempt || awaitingStop || current.busy, run: () => void changeEntry('assign') }] : []),
           ...(conversationVisible && current ? [{ label: '从见岔列表移除', disabled: !canRemoveCurrent, danger: true,
@@ -2536,6 +2635,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
       }}>恢复发送前的原题</button>}
       {conversationVisible ? (
         <>
+          <div className="agent-chat-session-details">
           {loggedIn && !availableModels.length && <p className="agent-chat-error" role="alert">{chatStatus.message ?? "当前 Codex 账户无法使用 gpt-6-luna。"}</p>}
           {externalPage && <section className="agent-chat-request" aria-label="外部 Codex 会话">
             {externalPage.sessions.length ? <label>终端会话
@@ -2594,6 +2694,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
             const end = previous.parts.reduce((sum, part) => sum + (typeof part === "string" ? part.length : 1), text.length);
             writeDraft(current.id, editDraft(previous, { parts: [...previous.parts, text], selection: { anchor: end, focus: end } }));
           }} />}
+          </div>
           <div className="agent-chat-transcript" role="log" aria-label="对话消息" aria-live="off" ref={transcript}
             onScrollCapture={({ target, currentTarget }) => {
               if (target !== currentTarget && target instanceof HTMLElement && target.matches('.agent-chat-tool-output')) {
@@ -2601,6 +2702,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
               }
             }}
             onScroll={({ currentTarget }) => {
+              if (transcriptScroll.current.restoredTop === currentTarget.scrollTop) return;
+              delete transcriptScroll.current.restoredTop;
               transcriptScroll.current.following = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop < 24;
             }}>
             {!current && !detailError && <p className="agent-chat-muted">{selectedId ? "正在读取对话…" : conversations?.length === 0 ? "新建一段对话开始聊天。" : "正在读取对话列表…"}</p>}
@@ -2609,6 +2712,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
               const submission = approval && lifecycleScope ? approvalSubmissions.get(approval) : undefined;
               const model = modelByMessage.get(message.id);
               const modelLabel = model && (modelLabels[model] ?? model);
+              const expanded = returning?.conversationId === current.id ? returning.expanded.get(message.id) : undefined;
+              const navigate: NavigateChatSource = (action, visit) => navigateMessageSource(current, message, action, visit);
               return <article key={message.id} tabIndex={-1} data-message-id={message.id} className="agent-chat-message" data-role={message.role}
               aria-label={message.role === 'user' ? '你的消息' : message.role === 'assistant' ? 'AI 回答' : undefined}>
               {message.approval && approval ? <ApprovalRequestCard card={message.approval}
@@ -2626,6 +2731,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
                 : message.turnStatus ? <div className="agent-chat-turn-divider" data-status={message.turnStatus} role="separator"
                   aria-label={turnStatusLabels[message.turnStatus]}>{turnStatusLabels[message.turnStatus]}</div>
                 : message.role === 'tool' ? <ChatToolRecord key={current.id} text={message.text}
+                  restoreExpanded={expanded?.includes('tool') ?? false}
                   onOpen={() => { transcriptScroll.current.following = false; }} /> : <>
               {message.role === 'assistant' && model &&
                 <div className="agent-chat-reply-model"><ChatMessageIcon name="model" />
@@ -2633,14 +2739,14 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
                 </div>}
               {message.interruptedPreview && <p className="agent-chat-interrupted-fragment">中断前已显示的片段</p>}
               {message.questionParts
-                ? <ChatQuestion parts={message.questionParts} onOpen={canvasContext.openCard} />
+                ? <ChatQuestion parts={message.questionParts} onOpen={canvasContext.openCard} navigate={navigate} />
                 : message.role === 'assistant' ? <div className="agent-chat-reply">
                   {message.text.split(/\u2029|\r?\n(?:[\t ]*\r?\n)+/u).filter(value => value.trim())
                     .map((paragraph, index, paragraphs) => <p key={index}>{paragraph}
                     {message.id === lastPreviewId && index === paragraphs.length - 1 && <span className="agent-chat-stream-cursor" aria-hidden="true" />}
                   </p>)}
                 </div> : <p>{message.text}</p>}
-              {!!message.fixedSnapshot?.length && <details className="agent-chat-fixed">
+              {!!message.fixedSnapshot?.length && <details className="agent-chat-fixed" data-chat-expansion="fixed">
                 <summary className="agent-chat-fixed-snapshot-summary">本轮固定 {message.fixedSnapshot.length} 项</summary>
                 <ul className="agent-chat-fixed-snapshot">{message.fixedSnapshot.map(row => {
                   const versions = row.kind === 'card'
@@ -2661,32 +2767,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
                   if (!await canvasContext.selectProject(targetProjectId)) throw new Error('交接说明已保存，请打开目标项目继续讨论。');
                 }} />}
               <ChatCardLinks conversationId={current.id} imageSources={message.imageSources} onImage={canvasContext.openImage} attachedObjects={message.attachedObjects} selectionSources={message.selectionSources} projectId={projectId} pdfSources={message.pdfSources} {...(message.attached ? { attached: message.attached } : {})} {...(message.sources ? { sources: message.sources } : {})} onOpen={canvasContext.openCard}
-                restoreExpanded={returning?.messageId === message.id && returning.conversationId === current.id && returning.expanded}
-                navigate={async (action, expanded, visit) => {
-                  const operation = {};
-                  sourceNavigation.current = operation;
-                  const stillCurrent = () => sourceNavigation.current === operation && mounted.current &&
-                    selection.current === current.id && !!chatPanel.current && !chatPanel.current.hidden;
-                  const answer = projectId && {projectId,conversationId:current.id,messageId:message.id,action,expanded,
-                    scrollTop:transcript.current?.scrollTop ?? 0,panelScrollTop:chatPanel.current?.scrollTop ?? 0};
-                  const sourceProjectId = current.handoff?.sourceProjectId;
-                  const foreign = sourceProjectId && message.sources?.some(source =>
-                    action === 'canvas:' + source.reference && parseCardReference(source.reference).projectId === sourceProjectId);
-                  answerApprovalReturn.current = answer && sourceProjectId && foreign && visitingApproval && originDraftId &&
-                    (visitedCard?.state === 'pending' || visitedCard?.state === 'confirmed')
-                    ? { answer, sourceProjectId, visit: {...visitingApproval, focusPending:false} } : undefined;
-                  let visited = false;
-                  try {
-                    if (!stillCurrent()) return;
-                    visited = (await visit(stillCurrent)) !== false;
-                    if (visited && answer) canvasContext.rememberAnswer(answer);
-                  } catch (error) {
-                    if (stillCurrent()) throw error;
-                  } finally {
-                    if (sourceNavigation.current === operation) sourceNavigation.current = undefined;
-                    if (!visited && answerApprovalReturn.current?.answer === answer) answerApprovalReturn.current = undefined;
-                  }
-                }} />
+                restoreExpanded={expanded?.includes('sources') ?? false} navigate={navigate} />
               </>}
             </article>;
             })}
@@ -2699,6 +2780,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
             {!current.busy && !awaitingStop && <p className="agent-chat-muted">这段 OpenAI API 对话仅供回看。请新建对话发起另一次提问。</p>}
           </div>}
           {current && !current.qualifiedOpenAI && <form className="agent-chat-compose" onSubmit={event => void send(event)}>
+            <div className="agent-chat-compose-context">
             {!!(current.pendingCards?.length || current.pendingObjects?.length) && <section className="chat-card-links" aria-label="本次提问">
               <strong>本次提问</strong>
               {current.pendingCards?.map(card => <div key={card.cardId}>
@@ -2769,6 +2851,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, targetProj
                 </fieldset>
               </> : <p role="status">正在核验可授权段落…</p>}
             </DisclosureCard>}
+            </div>
             <ChatDraftEditor key={current.id} editor={editor} draft={draft} getDraft={() => drafts.get(current.id) ?? emptyDraft}
               placeholder={qualifiedOpenAIAvailable ? "输入问题" : "输入合成测试问题"}
               readOnly={preparingToSend || (actionPending && !current.busy && !approvalWaiting && !awaitingStop)}

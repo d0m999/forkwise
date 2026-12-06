@@ -1,6 +1,52 @@
 import { createTestProject, submitTestProject } from './project-fixture';
 import { expect, place, test } from './writing-board-fixture';
 
+test('旧宽度按可用空间显示，分隔线和更多菜单只保存主动调整', async ({ page, workspace }) => {
+  const preferences = workspace.origin + '/api/workspace/chat-layout';
+  const stored = () => page.request.get(preferences).then(response => response.json());
+  const seeded = await page.evaluate(async () => (await fetch('/api/workspace/chat-layout', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ visible: true, width: 720 }),
+  })).ok);
+  expect(seeded).toBe(true);
+  await page.setViewportSize({ width: 1360, height: 800 });
+  await page.reload();
+
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const separator = page.getByRole('separator', { name: '调整聊天宽度' });
+  await expect(separator).toHaveAttribute('aria-valuemin', '320');
+  await expect(separator).toHaveAttribute('aria-valuemax', '520');
+  await expect(separator).toHaveAttribute('aria-valuenow', '520');
+  await page.setViewportSize({ width: 810, height: 800 });
+  await expect(separator).toHaveAttribute('aria-valuemax', '410');
+  await expect(separator).toHaveAttribute('aria-valuenow', '410');
+  expect(await stored()).toMatchObject({ width: 720 });
+
+  await separator.press('Home');
+  await expect(separator).toHaveAttribute('aria-valuenow', '320');
+  await separator.press('ArrowLeft');
+  await expect(separator).toHaveAttribute('aria-valuenow', '328');
+  await separator.press('Shift+ArrowLeft');
+  await expect(separator).toHaveAttribute('aria-valuenow', '360');
+  await separator.press('ArrowRight');
+  await expect(separator).toHaveAttribute('aria-valuenow', '352');
+  await separator.press('End');
+  await expect(separator).toHaveAttribute('aria-valuenow', '410');
+  await separator.dblclick();
+  await expect(separator).toHaveAttribute('aria-valuenow', '360');
+
+  await chat.getByRole('button', { name: '更多对话操作' }).click();
+  const menu = chat.getByRole('menu', { name: '更多对话操作' });
+  for (const width of [320, 360, 420, 520]) {
+    await expect(menu.getByRole('menuitem', { name: `聊天宽度 ${width}px`, exact: true })).toBeVisible();
+  }
+  await menu.getByRole('menuitem', { name: '聊天宽度 520px', exact: true }).click();
+  await expect(separator).toHaveAttribute('aria-valuenow', '410');
+  await expect.poll(stored).toMatchObject({ width: 410 });
+  await page.setViewportSize({ width: 1360, height: 800 });
+  await page.reload();
+  await expect(separator).toHaveAttribute('aria-valuenow', '410');
+});
+
 test('聊天宽度与主动模式跨项目、服务和浏览器重启保留', async ({ page, browser, workspace }) => {
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const toggle = button('Codex 对话');
@@ -48,6 +94,97 @@ test('聊天宽度与主动模式跨项目、服务和浏览器重启保留', as
   await workspace.open(page);
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(chat).toBeHidden();
+});
+
+test('800/960 双断点保留主工作区，覆盖态从 760px 收缩到 320px 矮窗', async ({ page, workspace }) => {
+  await place(page, '并排验收卡');
+  await place(page, '并排场景来源', 430, 130);
+  const { project: { id: projectId }, cards } = await workspace.state();
+  const source = cards.find(card => card.title === '并排场景来源')!;
+  const row = { id: 'coverage-layout', projectId, threadId: null, model: null };
+  await page.route('**/api/agent-chat/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { workspaceDirectory: '/synthetic', conversations: [row] } });
+    if (path.endsWith('/' + row.id)) return route.fulfill({ json: { ...row, busy: false, messages: [
+      { id: 'reply', role: 'assistant', text: ('长回答在消息流内逐段阅读。\n\n').repeat(45), sources: [{
+        cardId: source.id, title: source.title, reference: `forkwise:card/${projectId}/${source.id}`, version: source.versionId, part: 'title',
+      }] },
+    ] } });
+    return route.continue();
+  });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+  const log = panel.getByRole('log');
+  const reply = log.getByRole('article', { name: 'AI 回答', exact: true });
+  const close = panel.getByRole('button', { name: '关闭对话面板' });
+  const composer = panel.getByRole('textbox', { name: '消息', exact: true });
+  const separator = page.getByRole('separator', { name: '调整聊天宽度' });
+  const main = page.getByRole('main');
+
+  await button('Codex 对话').click();
+  await button('占满内容区').click();
+  await expect(main).toBeHidden();
+  await expect(reply).toBeAttached();
+  await expect.poll(async () => (await reply.boundingBox())?.width).toBe(760);
+  await expect.poll(async () => {
+    const replyBox = (await reply.boundingBox())!;
+    return Math.round(replyBox.x + replyBox.width / 2);
+  }).toBe(680);
+  await button('还原侧栏').click();
+
+  await page.setViewportSize({ width: 800, height: 470 });
+  await expect(separator).toHaveAttribute('aria-valuemax', '400');
+  await page.setViewportSize({ width: 799, height: 470 });
+  await expect(panel).toBeHidden();
+  await button('切换到聊天').click();
+  await page.setViewportSize({ width: 320, height: 370 });
+  await expect(panel).toBeVisible();
+  await expect(close).toBeInViewport();
+  await expect(composer).toBeInViewport();
+  await expect.poll(async () => (await reply.boundingBox())?.width).toBe(296);
+  const wheel = (await log.boundingBox())!;
+  await page.mouse.move(wheel.x + 50, wheel.y + wheel.height / 2);
+  const offset = await log.evaluate(element => element.scrollTop);
+  await page.mouse.wheel(0, -180);
+  await expect.poll(() => log.evaluate(element => element.scrollTop)).toBeLessThan(offset);
+  await expect(close).toBeInViewport();
+  await expect(composer).toBeInViewport();
+  expect(await panel.evaluate(element => [element.scrollTop, element.scrollWidth - element.clientWidth])).toEqual([0, 0]);
+
+  await button('切换到主工作区').click();
+  await page.setViewportSize({ width: 1360, height: 800 });
+  await button('并排验收卡').click();
+  await main.locator('.react-flow__node.selected').getByRole('button', { name: '编辑正文', exact: true }).click();
+  await button('与画布并排').click();
+  const board = page.getByRole('complementary', { name: '写字板' });
+  await page.setViewportSize({ width: 960, height: 700 });
+  await expect(separator).toHaveAttribute('aria-valuemax', '320');
+  await expect(main).toBeVisible();
+  await expect(board).toBeVisible();
+  await page.setViewportSize({ width: 959, height: 700 });
+  await expect(separator).toHaveCount(0);
+  await expect(panel).toBeHidden();
+  await expect(board).toBeVisible();
+  await page.setViewportSize({ width: 900, height: 700 });
+  await button('切换到聊天').click();
+  const locate = reply.getByRole('button', { name: '定位并排场景来源', exact: true });
+  await locate.click();
+  await expect(panel).toBeHidden();
+  await expect(main.getByRole('button', { name: '并排场景来源', exact: true })).toBeInViewport();
+  await button('返回回答').click();
+  await expect(locate).toBeFocused();
+  await expect(separator).toHaveCount(0);
+  await page.setViewportSize({ width: 1360, height: 800 });
+  await expect(main).toBeVisible();
+  await expect(board.getByRole('heading', { name: '并排验收卡', exact: true })).toBeVisible();
+
+  await page.setViewportSize({ width: 900, height: 700 });
+  await locate.click();
+  await expect(panel).toBeHidden();
+  await main.locator('.react-flow__node.selected').getByRole('button', { name: '编辑正文', exact: true }).click();
+  await expect(board.getByRole('heading', { name: '并排场景来源', exact: true })).toBeVisible();
+  await expect(main).toBeHidden();
 });
 
 test('320px 头部保留直接动作，主动关闭、重开恢复消息焦点和选区', async ({ page, workspace }) => {
@@ -98,8 +235,7 @@ test('320px 头部保留直接动作，主动关闭、重开恢复消息焦点�
   const full = chat.getByRole('button', { name: '占满内容区', exact: true });
   await expect(full).toHaveAttribute('aria-pressed', 'false');
   const divider = page.getByRole('separator', { name: '调整聊天宽度' });
-  await divider.press('ArrowRight');
-  await divider.press('ArrowRight');
+  await divider.press('Home');
   await expect(chat).toHaveCSS('width', '320px');
   await expect(full).toHaveCount(0);
   await more.press('Enter');
@@ -318,7 +454,7 @@ test('项目列表不可读时，重试工作台保存不影响无项目回合�
   await expect(log).toContainText('本轮已中断');
 });
 
-test('无权写全局偏好的项目会话仍能打开和收起聊天', async ({ page, workspace }) => {
+test('无权写全局偏好时仍可临时调宽并收起，刷新恢复默认宽度', async ({ page, workspace }) => {
   const writes: string[] = [];
   await page.route('**/api/workspace/chat-layout', route => {
     if (route.request().method() !== 'GET') writes.push(route.request().method());
@@ -327,14 +463,28 @@ test('无权写全局偏好的项目会话仍能打开和收起聊天', async ({
   await page.reload();
   const toggle = page.getByRole('button', { name: 'Codex 对话', exact: true });
   const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const handle = page.getByRole('separator', { name: '调整聊天宽度' });
   await toggle.click();
   await expect(chat).toBeVisible();
+  await handle.press('End');
+  await expect(handle).toHaveAttribute('aria-valuenow', '520');
   await toggle.click();
   await expect(chat).toBeHidden();
+  await page.reload();
+  await toggle.click();
+  await expect(handle).toHaveAttribute('aria-valuenow', '360');
   expect(writes).toEqual([]);
 });
 
 test('拖动时 Escape 保留原宽度，窄窗导出仍可操作', async ({ page, workspace }) => {
+  const widthWrites: number[] = [];
+  await page.route('**/api/workspace/chat-layout', route => {
+    if (route.request().method() === 'PUT') {
+      const { width } = route.request().postDataJSON();
+      if (width !== undefined) widthWrites.push(width);
+    }
+    return route.continue();
+  });
   const toggle = page.getByRole('button', { name: 'Codex 对话', exact: true });
   await toggle.click();
   const handle = page.getByRole('separator', { name: '调整聊天宽度' });
@@ -349,12 +499,22 @@ test('拖动时 Escape 保留原宽度，窄窗导出仍可操作', async ({ pag
   await page.keyboard.press('Escape');
   await page.mouse.up();
   await expect.poll(async () => (await chat.boundingBox())!.width).toBe(width);
+
+  await page.mouse.move(box.x + box.width / 2, box.y + 70);
+  await page.mouse.down();
+  await page.mouse.move(box.x - 50, box.y + 70, { steps: 4 });
+  await expect.poll(async () => (await chat.boundingBox())!.width).toBeGreaterThan(width + 40);
   await page.setViewportSize({ width: 590, height: 720 });
+  await expect(handle).toHaveCount(0);
+  await page.mouse.up();
   await page.getByRole('button', { name: '导出', exact: true }).click();
   const item = page.getByRole('menuitem', { name: '下载可读摘要（Markdown）', exact: true });
   const download = page.waitForEvent('download');
   await item.click();
   expect((await download).suggestedFilename()).toMatch(/\.md$/);
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await expect(handle).toHaveAttribute('aria-valuenow', String(width));
+  expect(widthWrites).toEqual([]);
 });
 
 test('保存显隐的回执稍晚时，刷新仍能恢复最后主动选择的占满模式', async ({ page, workspace }) => {
@@ -441,5 +601,35 @@ test('首次偏好读取尚未返回时打开聊天，刷新保留此次选择',
   } finally {
     release();
     await page.unrouteAll({ behavior: 'wait' });
+  }
+});
+
+test('偏好迟到时保留刚调的宽度，刷新读回新值', async ({ page, workspace }) => {
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let hold = true;
+  await page.route('**/api/workspace/chat-layout', async route => {
+    if (!hold || route.request().method() !== 'GET') return route.continue();
+    hold = false;
+    reading.resolve();
+    await release.promise;
+    return route.fulfill({ json: { visible: false, mode: 'sidebar', width: 720 } });
+  });
+  try {
+    await page.reload();
+    await reading.promise;
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const handle = page.getByRole('separator', { name: '调整聊天宽度' });
+    await handle.press('Shift+ArrowLeft');
+    await expect(handle).toHaveAttribute('aria-valuenow', '392');
+    const written = page.waitForResponse(response => response.url().endsWith('/api/workspace/chat-layout') &&
+      response.request().method() === 'PUT' && response.ok());
+    release.resolve();
+    expect((await written).request().postDataJSON()).toEqual({ visible: true, width: 392 });
+    await expect(handle).toHaveAttribute('aria-valuenow', '392');
+    await page.reload();
+    await expect(handle).toHaveAttribute('aria-valuenow', '392');
+  } finally {
+    release.resolve();
   }
 });

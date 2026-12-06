@@ -201,6 +201,45 @@ test('外部项目会话只在单次确认后发送去重材料', async ({ page,
       body: approved.body.versionId, attachments: approved.attachments?.versionId ?? null }] }]);
 });
 
+test('320px 矮窗同时展开固定材料、长草稿和外传确认，各项仍可操作', async ({ page, workspace }) => {
+  await place(page, '固定的合成财报', 240, 220);
+  const { project, cards: [card] } = await workspace.state();
+  const row = { id: 'compact-disclosure', projectId: project.id, threadId: 'synthetic',
+    external: true, model: 'gpt-6-luna', nativeCwd: '/fixture/work' };
+  const pinned = { cardId: card!.id, title: card!.title, reference: `forkwise:card/${project.id}/${card!.id}` };
+  let sent = false;
+  await page.route('**/api/agent-chat/**', route => {
+    const endpoint = new URL(route.request().url()).pathname.split('/').at(-1);
+    if (endpoint === 'status') return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (endpoint === 'conversations') return route.fulfill({ json: { conversations: [row], workspaceDirectory: row.nativeCwd } });
+    if (endpoint === 'material-status') return route.fulfill({ json: { state: 'pending', count: 1 } });
+    if (endpoint === 'turns') sent = true;
+    return route.fulfill({ json: { ...row, pinnedCards: [pinned], busy: false, messages: [
+      { id: 'reply', role: 'assistant', text: sent ? '已核对该财报。' : '先前研究记录。' },
+    ] } });
+  });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const pins = chat.getByRole('region', { name: '本对话固定' });
+  const draft = chat.getByRole('textbox', { name: '消息' });
+  const close = chat.getByRole('button', { name: '关闭对话面板' });
+  await pins.getByText('已固定 1 项', { exact: true }).click();
+  await draft.fill(Array.from({ length: 12 }, (_, n) => `请核对合成财报的第 ${n + 1} 行。`).join('\n'));
+  await chat.getByRole('button', { name: '发送', exact: true }).click();
+  const review = chat.getByRole('region', { name: '确认材料外传' });
+  await expect(review).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 370 });
+  await expect(close).toBeInViewport();
+  await expect(draft).toBeInViewport({ ratio: 0.8 });
+  await expect(chat.getByRole('log')).toBeInViewport();
+  await expect(pins.locator('details')).toHaveAttribute('open', '');
+  await review.getByRole('checkbox').check();
+  await review.getByRole('button', { name: '确认并发送', exact: true }).click();
+  await expect(chat.getByRole('log')).toContainText('已核对该财报。');
+  await expect(close).toBeInViewport();
+  await expect(draft).toBeInViewport();
+});
+
 for (const inputRejection of [
   { status: 400, code: 'INVALID_COMMAND', message: '合成校验明确退回，未创建回合。' },
   { status: 413, code: 'TOO_LARGE', message: '内容超过本次保存上限' },

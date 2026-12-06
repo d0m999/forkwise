@@ -616,15 +616,26 @@ function Workspace() {
     [editing, setEditing] = useState<string | null>(null),
     [bodyCard, setBodyCard] = useState<string | null>(null);
   const [mainView, setMainView] = useState<MainView>("board");
+  const [chatCanvasInSplit, setChatCanvasInSplit] = useState(false);
   const layout = useChatLayout(localSessionReady && workspaceAccess !== "revoked", !!bodyCard && mainView === "split");
   const chatEntry = useRef<HTMLButtonElement>(null);
   const [chatOpened, setChatOpened] = useState(0);
   function closeChat() {
+    finishAnswerReturn();
     layout.toggle();
     chatEntry.current?.focus({ preventScroll: true });
   }
   const mainWidth = layout.viewport - (layout.sidebar ? layout.width : 0);
   const narrowBoard = mainWidth < (layout.sidebar ? 640 : 960);
+  const visibleMainView = mainView === 'split' && chatCanvasInSplit && narrowBoard ? 'canvas' : mainView;
+  function revealChatCanvas() {
+    setChatCanvasInSplit(true);
+    setMainView(view => view === 'split' ? view : 'canvas');
+  }
+  function changeMainView(view: MainView) {
+    setChatCanvasInSplit(false);
+    setMainView(view);
+  }
   const [canvasTools, setCanvasTools] = useState<HTMLDivElement | null>(null);
   const [boardTools, setBoardTools] = useState<HTMLDivElement | null>(null);
   const [bodyOpened, setBodyOpened] = useState(0);
@@ -2865,7 +2876,10 @@ function Workspace() {
       awaitBodySelection.current = !followingSelection;
       setDeletedBody(null);
       setSearchSeed(null); setBodySearchReading(null);
-      if (!followingSelection) setMainView(view => view === "split" ? "split" : "board");
+      if (!followingSelection) {
+        setChatCanvasInSplit(false);
+        setMainView(view => view === "split" ? "split" : "board");
+      }
       setBodyCard(id);
       setBodyOpened(value => value + 1);
     }
@@ -2888,6 +2902,25 @@ function Workspace() {
   const [chatSource,setChatSource] = useState<{origin:ChatOrigin;key:string}>();
   const [answerVisit,setAnswerVisit] = useState<{origin:ChatAnswerReturn;projectId:string}>();
   const [returningAnswer,setReturningAnswer] = useState<ChatAnswerReturn>();
+  const answerReturnRequest = useRef<ChatAnswerReturn | undefined>(undefined);
+  function finishAnswerReturn() {
+    answerReturnRequest.current = undefined;
+    setReturningAnswer(undefined);
+  }
+  async function returnToChatAnswer(origin: ChatAnswerReturn) {
+    if (answerReturnRequest.current === origin) return;
+    answerReturnRequest.current = origin;
+    setReturningAnswer(origin);
+    const stillReturning = () => answerReturnRequest.current === origin;
+    if (authority.current?.project.id !== origin.projectId && !(await select(origin.projectId, stillReturning))) {
+      if (stillReturning()) finishAnswerReturn();
+      return;
+    }
+    if (!stillReturning()) return;
+    setAnswerVisit(undefined);
+    setChatCanvasInSplit(false);
+    layout.revealChat();
+  }
   const [cardContextToolbar, setCardContextToolbar] = useState<HTMLDivElement | null>(null);
   const [chatCardMenu, setChatCardMenu] = useState<ChatCardMenu>();
   const chatCardsByItem = new Map(state && !selectedConnectors.length && !selectedFrameIds.length &&
@@ -2933,7 +2966,7 @@ function Workspace() {
     const card = currentTarget();
     if (!card) throw new Error(interrupted);
     if (mode === "body") { layout.revealMain(); return; }
-    if (mode === "canvas") setMainView("canvas");
+    if (mode === "canvas") revealChatCanvas();
     locateCardOnCanvas(target.projectId, card,mode === 'canvas');
   }
   async function openChatObject(target: ContextTarget) {
@@ -2960,7 +2993,7 @@ function Workspace() {
       setCanvasLocation({projectId,target:{kind:target.kind,id:target.id},epoch:editorEpoch.current,generation:canvasSelection.generation()});
     }
     layout.revealMain();
-    setMainView('canvas');
+    revealChatCanvas();
   }
   async function openSearch(reading: SearchReading, valid: () => boolean) {
     const projectId = authority.current?.project.id;
@@ -3854,8 +3887,8 @@ function Workspace() {
     deletedBody.card.id === bodyCard
       ? deletedBody.card
       : undefined);
-  const canvasVisible = layout.mainVisible && (!panelCard || mainView === "canvas" || (mainView === "split" && !narrowBoard));
-  const boardVisible = layout.mainVisible && !!panelCard && mainView !== "canvas";
+  const canvasVisible = layout.mainVisible && (!panelCard || visibleMainView === "canvas" || (visibleMainView === "split" && !narrowBoard));
+  const boardVisible = layout.mainVisible && !!panelCard && visibleMainView !== "canvas";
   // A reference can open a document while the canvas is hidden. Center once
   // its real viewport is visible, provided the user still has that selection.
   useEffect(() => {
@@ -4172,7 +4205,11 @@ function Workspace() {
                   aria-disabled={busy || historyBlocked || undefined}
                   tabIndex={project.id === tabStopId ? 0 : -1}
                   onFocus={() => setFocusedTabId(project.id)}
-                  onClick={() => { if (!busy && !historyBlocked) void select(project.id); }}
+                  onClick={() => {
+                    if (busy || historyBlocked) return;
+                    finishAnswerReturn();
+                    void select(project.id);
+                  }}
                   title={project.id}
                 >
                   <span className="project-name" title={project.name}>{project.name}</span>
@@ -4236,22 +4273,16 @@ function Workspace() {
               if (!root) throw new Error('画布尚未完成绘制，无法导出');
               return renderCanvasPng(root, setExportVisual, () => exportCaptureIntact(snapshot.snapshot));
             }} />}
-            {panelCard && mainView === "canvas" && layout.mainVisible &&
-              <button type="button" onClick={() => setMainView("board")}>返回写字板</button>}
-            {answerVisit && state?.project.id === answerVisit.projectId && layout.mainVisible &&
-              <button type="button" data-chat-layout-control onClick={() => void (async () => {
-                const {origin} = answerVisit;
-                setReturningAnswer(origin);
-                if (authority.current?.project.id !== origin.projectId && !(await select(origin.projectId))) {
-                  setReturningAnswer(current=>current === origin ? undefined : current);
-                  return;
-                }
-                setAnswerVisit(undefined);
-                layout.revealChat();
-              })()}>返回回答</button>}
+            {panelCard && visibleMainView === "canvas" && layout.mainVisible &&
+              <button type="button" onClick={() => changeMainView(mainView === 'split' ? 'split' : 'board')}>返回写字板</button>}
           </div>
           <div className="chat-layout-actions" data-chat-layout-control>
-            {layout.loaded && layout.narrow && layout.value.visible && <button type="button" onClick={layout.switchPane}>
+            {answerVisit && state?.project.id === answerVisit.projectId && layout.mainVisible &&
+              <button type="button" onClick={() => void returnToChatAnswer(answerVisit.origin)}>返回回答</button>}
+            {layout.loaded && layout.narrow && layout.value.visible && <button type="button" onClick={() => {
+              finishAnswerReturn();
+              layout.switchPane();
+            }}>
               {layout.chatVisible ? "切换到主工作区" : "切换到聊天"}
             </button>}
             <button ref={chatEntry} type="button" disabled={!layout.loaded} aria-expanded={layout.loaded && layout.value.visible} aria-controls="agent-chat" onClick={() => {
@@ -4271,7 +4302,8 @@ function Workspace() {
         <button type="button" onClick={layout.retry}>重试</button>
       </div>}
       {layout.loaded && <AgentChat open={layout.chatVisible} enabled={layout.value.visible} project={state?.project}
-        layoutControl={{ full: layout.full, toggleFull: layout.toggleMode, close: closeChat, opened: chatOpened, scope: chatScope }}
+        layoutControl={{ full: layout.full, toggleFull: layout.toggleMode, close: closeChat, opened: chatOpened,
+          setSidebarWidth: layout.sidebar ? layout.rememberWidth : undefined, scope: chatScope }}
         canvasContext={{ projects,selectProject:select, toolbar: cardContextToolbar, revision: state?.project.revision,
         cardMenu: chatCardMenu, closeCardMenu: () => setChatCardMenu(undefined),
         readCard: origin => {
@@ -4306,7 +4338,7 @@ function Workspace() {
           const projectId = authority.current?.project.id;
           if (projectId) setAnswerVisit({origin,projectId});
         },
-        returningAnswer,finishAnswerReturn:()=>setReturningAnswer(undefined),
+        returningAnswer,finishAnswerReturn,
         sourceJump:chatSource?.origin.projectId === state?.project.id ? chatSource : undefined,
         finishJump:()=>setChatSource(undefined),
         candidatePoint: () => {
@@ -4315,15 +4347,16 @@ function Workspace() {
           return {x:p.x-140,y:p.y-80};
         },
         refreshCandidate:refresh,
-        openImage: async source => {
+        openImage: async (source, stillCurrent) => {
           const epoch = editorEpoch.current;
           if (source.projectId !== authority.current?.project.id || composition.current || historyLock.current || pendingAction.current ||
             !(await flush())) throw new Error('暂时无法定位引用的图片');
           await refresh(source.projectId);
+          if (!stillCurrent()) return false;
           if (authority.current?.project.id !== source.projectId || editorEpoch.current !== epoch ||
             !authority.current.images?.some(row=>row.item.id === source.itemId)) throw new Error('这张图片已删除或不在当前项目');
           layout.revealMain();
-          setMainView("canvas");
+          revealChatCanvas();
           setCanvasLocation({projectId:source.projectId,target:{kind:'image',itemId:source.itemId},epoch,generation:canvasSelection.generation()});
         },
         openCard: (reference, mode, inline, stillCurrent) => {
@@ -4358,7 +4391,11 @@ function Workspace() {
                 key={project.id}
                 aria-disabled={busy || historyBlocked || undefined}
                 aria-current={project.id === activeProjectId}
-                onClick={event => { if (!busy && !historyBlocked) void select(project.id, undefined, event.currentTarget); }}
+                onClick={event => {
+                  if (busy || historyBlocked) return;
+                  finishAnswerReturn();
+                  void select(project.id, undefined, event.currentTarget);
+                }}
               >
                 <span className="project-name" title={project.name}>{project.name}</span>
                 <small>{project.id.slice(0, 6)}</small>
@@ -4374,7 +4411,7 @@ function Workspace() {
       <main
         id="project-canvas"
         aria-label={state ? `${state.project.name}画布` : '画布'}
-        className={panelCard && mainView !== "canvas" ? "canvas with-editor" : "canvas"}
+        className={panelCard && visibleMainView !== "canvas" ? "canvas with-editor" : "canvas"}
         inert={!canvasVisible}
         data-exporting={exportVisual ? 'true' : undefined}
         data-no-projects={showNoProjects || undefined}
@@ -4901,7 +4938,7 @@ function Workspace() {
         <WritingBoard
           key={state!.project.id}
           projectId={state!.project.id} cardId={panelCard.id} opened={bodyOpened}
-          view={mainView} changeView={setMainView} mainVisible={layout.mainVisible}
+          view={visibleMainView} changeView={changeMainView} mainVisible={layout.mainVisible}
           workspaceWidth={mainWidth} narrow={narrowBoard} canvasMinimum={layout.sidebar ? 280 : 480}
           title={draftView[draftKey(state!.project.id, panelCard.id, "title")]?.value ?? panelCard.title}
           status={boardStatus}

@@ -2,8 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import type { ChatLayout } from "../../backend/src/mapping/chat-layout";
 
 const endpoint = "/api/workspace/chat-layout";
-const initial: ChatLayout = { visible: false, mode: "sidebar", width: 360 };
+const defaultWidth = 360;
+const minimumWidth = 320;
+const initial: ChatLayout = { visible: false, mode: "sidebar", width: defaultWidth };
 type Pane = "main" | "chat";
+
+function clampWidth(width: number, maximum: number) {
+  return Math.max(minimumWidth, Math.min(maximum, width));
+}
 
 export function useChatLayout(ready: boolean, split: boolean) {
   const [value, setValue] = useState<ChatLayout>(initial);
@@ -25,8 +31,8 @@ export function useChatLayout(ready: boolean, split: boolean) {
   const activePane = temporary ?? (full ? "chat" : recent);
   const chatVisible = visible && (!narrow || activePane === "chat");
   const mainVisible = !visible || (narrow ? !chatVisible : sidebar);
-  const maximum = Math.min(720, viewport - (split ? 640 : 400));
-  const width = Math.max(280, Math.min(maximum, previewWidth ?? value.width));
+  const maximum = Math.max(minimumWidth, Math.min(520, viewport - (split ? 640 : 400)));
+  const width = clampWidth(previewWidth ?? value.width, maximum);
 
   useEffect(() => {
     const measure = () => setViewport(window.innerWidth);
@@ -100,20 +106,25 @@ export function useChatLayout(ready: boolean, split: boolean) {
 
   function interact(target: EventTarget) {
     if (!sidebar || !(target instanceof Element) || target.closest("[data-chat-layout-control]")) return;
-    if (target.closest(".agent-chat")) setRecent("chat");
-    else if (target.closest(".workspace-main, [data-workspace-tools]")) setRecent("main");
+    const pane = target.closest(".agent-chat") ? "chat" : target.closest(".workspace-main, [data-workspace-tools]") ? "main" : undefined;
+    if (pane) {
+      setRecent(pane);
+      setTemporary(undefined);
+    }
   }
 
   return { value, loaded: ready, full, viewport, narrow, sidebar, chatVisible, mainVisible, width, maximum, issue,
     interact, setPreviewWidth,
     retry: () => { if (issue === "read") setReadAttempt(n => n + 1); else flush(); },
     revealMain: () => {
-      if (narrow) setTemporary("main");
-      else if (current.current.visible && current.current.mode === "full") setRevealingMain(true);
+      setRecent("main");
+      setTemporary("main");
+      setRevealingMain(true);
     },
     revealChat: () => {
+      setRecent("chat");
+      setTemporary("chat");
       setRevealingMain(false);
-      if (narrow) setTemporary("chat");
       if (!current.current.visible) save({ visible: true });
     },
     toggle: () => {
@@ -127,18 +138,29 @@ export function useChatLayout(ready: boolean, split: boolean) {
       save({ mode: full ? "sidebar" : "full" });
     },
     switchPane: () => setTemporary(chatVisible ? "main" : "chat"),
-    rememberWidth: (next: number) => { setPreviewWidth(null); save({ width: Math.round(next) }); },
+    rememberWidth: (next: number) => {
+      setPreviewWidth(null);
+      const width = Math.round(clampWidth(next, maximum));
+      if (width !== current.current.width || persistence.current === "unread") save({ width });
+    },
   };
 }
 
 export function ChatDivider({ width, maximum, preview, commit }: {
   width: number; maximum: number; preview: (width: number | null) => void; commit: (width: number) => void;
 }) {
-  const drag = useRef<{ id: number; start: number; width: number } | null>(null);
+  const drag = useRef<{ id: number; start: number; width: number; handle: HTMLDivElement } | null>(null);
+  const [announcedWidth, setAnnouncedWidth] = useState<number>();
   const live = useRef(preview);
   live.current = preview;
   useEffect(() => {
-    const cancel = () => { drag.current = null; live.current(null); };
+    const cancel = () => {
+      const item = drag.current;
+      if (!item) return;
+      drag.current = null;
+      live.current(null);
+      if (item.handle.hasPointerCapture(item.id)) item.handle.releasePointerCapture(item.id);
+    };
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape" && drag.current) {
         event.preventDefault();
@@ -150,31 +172,42 @@ export function ChatDivider({ width, maximum, preview, commit }: {
     window.addEventListener("blur", cancel);
     return () => { window.removeEventListener("keydown", escape, true); window.removeEventListener("blur", cancel); cancel(); };
   }, []);
-  const clamp = (n: number) => Math.max(280, Math.min(maximum, n));
-  return <div className="chat-divider" data-chat-layout-control role="separator" aria-label="调整聊天宽度"
-    aria-orientation="vertical" aria-valuemin={280} aria-valuemax={maximum} aria-valuenow={width} tabIndex={0}
+  return <><div className="chat-divider" data-chat-layout-control role="separator" aria-label="调整聊天宽度"
+    aria-orientation="vertical" aria-valuemin={minimumWidth} aria-valuemax={maximum} aria-valuenow={width} tabIndex={0}
     onPointerDown={event => {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || !event.isPrimary || drag.current) return;
       event.preventDefault();
-      drag.current = { id: event.pointerId, start: event.clientX, width };
+      drag.current = { id: event.pointerId, start: event.clientX, width, handle: event.currentTarget };
+      setAnnouncedWidth(undefined);
       event.currentTarget.setPointerCapture(event.pointerId);
     }}
     onPointerMove={event => {
       const item = drag.current;
-      if (item?.id === event.pointerId) preview(clamp(item.width + item.start - event.clientX));
+      if (item?.id === event.pointerId) preview(clampWidth(item.width + item.start - event.clientX, maximum));
     }}
     onPointerUp={event => {
       const item = drag.current;
       if (item?.id !== event.pointerId) return;
       drag.current = null;
-      commit(clamp(item.width + item.start - event.clientX));
       event.currentTarget.releasePointerCapture(event.pointerId);
+      const next = Math.round(clampWidth(item.width + item.start - event.clientX, maximum));
+      if (next === item.width) preview(null);
+      else { commit(next); setAnnouncedWidth(next); }
     }}
-    onLostPointerCapture={() => { drag.current = null; preview(null); }}
+    onLostPointerCapture={event => {
+      if (drag.current?.id === event.pointerId) {
+        drag.current = null;
+        preview(null);
+      }
+    }}
+    onDoubleClick={() => commit(defaultWidth)}
     onKeyDown={event => {
-      if (event.key === "Escape" && drag.current) { drag.current = null; preview(null); }
       if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
       event.preventDefault();
-      commit(clamp(event.key === "Home" ? 280 : event.key === "End" ? maximum : width + (event.key === "ArrowLeft" ? 20 : -20)));
-    }} />;
+      const step = event.shiftKey ? 32 : 8;
+      commit(event.key === "Home" ? minimumWidth : event.key === "End" ? maximum :
+        width + (event.key === "ArrowLeft" ? step : -step));
+    }} />
+    <span className="agent-chat-live-status" role="status">{announcedWidth !== undefined && `面板宽度 ${announcedWidth} 像素`}</span>
+  </>;
 }

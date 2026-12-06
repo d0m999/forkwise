@@ -81,12 +81,19 @@ test('回答只列本轮实际来源，第三项就地展开，用户消息仍�
     { id: 'answer', role: 'assistant', text: '有三项引用的合成答复', sources: [label(1), label(2), label(3)] },
     ...Array.from({length:10},(_,i)=>({id:`next-${i}`,role:'assistant',text:`后续回合 ${i}`})),
   ];
+  const other = { ...chat, id: crypto.randomUUID(), threadId: crypto.randomUUID() };
+  let preview = '';
   await page.route('**/api/agent-chat/**', route => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
-    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [chat], workspaceDirectory: '/synthetic' } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [chat, other], workspaceDirectory: '/synthetic' } });
+    if (path.endsWith('/' + other.id)) return route.fulfill({ json: { ...other, busy: false, messages: [
+      { id: 'other-answer', role: 'assistant', text: '后来主动选的对话' },
+    ] } });
     expect(path).toBe('/api/agent-chat/conversations/' + chat.id);
-    return route.fulfill({ json: { ...chat, busy: false, messages, pendingCards: [] } });
+    return route.fulfill({ json: { ...chat, busy: true, activeTurnId: 'streaming',
+      messages: [...messages, ...(preview ? [{ id: 'preview', role: 'assistant', text: preview, preview: true }] : [])], pendingCards: [],
+    } });
   });
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
   const transcript = page.getByRole('log');
@@ -131,6 +138,27 @@ test('回答只列本轮实际来源，第三项就地展开，用户消息仍�
   await returnToAnswer.click();
   await expect(locate).toBeFocused();
   await expect.poll(()=>transcript.evaluate(e=>e.scrollTop)).toBe(beforeLocate);
+  preview = '来源返回后再流式追加合成回答。'.repeat(30);
+  await expect(transcript).toContainText(preview);
+  await expect(locate).toBeFocused();
+  await expect.poll(()=>transcript.evaluate(e=>e.scrollTop)).toBe(beforeLocate);
+  await page.setViewportSize({width:1360,height:900});
+  await page.getByRole('button', { name: '还原侧栏', exact: true }).click();
+  await locate.click();
+  await expect(returnToAnswer).toBeVisible();
+  const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+  await chooseConversation(panel, other.id);
+  await expect(transcript).toContainText('后来主动选的对话');
+  await page.getByRole('main').getByRole('button', { name: titles[1]!, exact: true }).click();
+  await page.setViewportSize({ width: 320, height: 500 });
+  const switchToChat = page.getByRole('button', { name: '切换到聊天', exact: true });
+  await expect(returnToAnswer).toBeInViewport();
+  await expect(switchToChat).toBeInViewport();
+  await switchToChat.click();
+  await expect(transcript).toContainText('后来主动选的对话');
+  await page.getByRole('button', { name: '切换到主工作区', exact: true }).click();
+  await returnToAnswer.click();
+  await expect(locate).toBeFocused();
   await page.setViewportSize({width:1360,height:900});
   await user.getByText(titles[0]!, { exact: true }).click();
   await expect(page.getByLabel('卡片正文', { exact: true })).toHaveText('已保存正文 0');
@@ -287,14 +315,15 @@ test('重开仍在原句展示发送时标题并打开原卡最新正文，旧�
       payload: { id, title, text: content, x: 100, y: 180 } });
   }
   const chat = { id: crypto.randomUUID(), threadId: crypto.randomUUID(), projectId, model: 'gpt-6-luna' };
+  const reference = { kind: 'card', projectId, cardId: 'original', title: '发送时标题', reference: 'forkwise:card/' + projectId + '/original' };
   await page.route('**/api/agent-chat/**', route => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
     if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [chat], workspaceDirectory: '/synthetic' } });
     return route.fulfill({ json: { ...chat, busy: false, messages: [
       { id: 'legacy', role: 'user', text: '旧文字也有〔发送时标题〕' },
-      { id: 'inline', role: 'user', text: 'AB〔发送时标题〕CDEF', questionParts: [
-        'AB', { kind: 'card', projectId, cardId: 'original', title: '发送时标题', reference: 'forkwise:card/' + projectId + '/original' }, 'CDEF',
+      { id: 'inline', role: 'user', text: 'AB〔发送时标题〕CD〔发送时标题〕EF', questionParts: [
+        'AB', reference, 'CD', reference, 'EF',
       ] },
     ] } });
   });
@@ -310,9 +339,15 @@ test('重开仍在原句展示发送时标题并打开原卡最新正文，旧�
   await expect(userMessages.first()).toContainText('旧文字也有〔发送时标题〕');
   await expect(userMessages.first().getByRole('button')).toHaveCount(0);
   const question = userMessages.last();
-  await expect(question.locator('p')).toHaveText('AB发送时标题CDEF');
-  await question.getByRole('button', { name: '发送时标题' }).click();
+  await expect(question.locator('p')).toHaveText('AB发送时标题CD发送时标题EF');
+  await panel.getByRole('button', { name: '占满内容区' }).click();
+  const secondReference = question.getByRole('button', { name: '发送时标题' }).nth(1);
+  await secondReference.click();
+  await expect(panel).toBeVisible();
   await expect(page.getByLabel('卡片正文', { exact: true })).toHaveText('原卡最新正文');
+  await page.getByRole('button', { name: '返回回答', exact: true }).click();
+  await expect(secondReference).toBeFocused();
+  await expect(panel.getByRole('button', { name: '还原侧栏' })).toBeVisible();
 });
 
 test('删除确切的同名指引后保留原句，点击才提示，撤销后从原句打开原卡', async ({page,workspace}) => {
@@ -378,6 +413,7 @@ test('删除确切的同名指引后保留原句，点击才提示，撤销后�
   await expect(user.getByRole('alert')).toHaveCount(0);
   await historical.click();
   await expect(user.getByRole('alert')).toHaveText('这张卡已删除');
+  await expect(page.getByRole('button', { name: '返回回答', exact: true })).toHaveCount(0);
   await workspace.execute(page,{type:'history.undo',projectId,commandId:crypto.randomUUID(),expected:(await workspace.state()).project.revision,payload:{}});
   await historical.click();
   await expect(user.getByRole('alert')).toHaveCount(0);

@@ -990,6 +990,12 @@ for (const { width, height, mode, confirm, foreign, resize } of [
   { width: 700, height: 360, mode: 'body', confirm: false },
   { width: 1360, height: 850, mode: 'body', confirm: true },
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'keep' },
+  { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'detail-retry' },
+  { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'approval-retry' },
+  { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'sticky-warning' },
+  { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'resolved-warning' },
+  { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'close-warning' },
+  { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'scope-away' },
   { width: 390, height: 500, mode: 'canvas', confirm: false, foreign: 'confirm-away' },
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'replace' },
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'close' },
@@ -998,8 +1004,10 @@ for (const { width, height, mode, confirm, foreign, resize } of [
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'switch-back' },
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'resolve-switch' },
   { width: 700, height: 360, mode: 'body', confirm: true, resize: true },
+  { width: 700, height: 360, mode: 'body', confirm: true, resize: 'widen' },
 ]) {
-  test(`审批访问中打开旧回答来源并返回（${width}×${height}，${mode}${foreign ? ' · 交接 ' + foreign : resize ? ' · 来源期间缩窗' : ''}）`, async ({ page, workspace }) => {
+  const scenario = foreign ? ' · 交接 ' + foreign : resize === 'widen' ? ' · 来源期间放宽' : resize ? ' · 来源期间缩窗' : '';
+  test(`审批访问中打开旧回答来源并返回（${width}×${height}，${mode}${scenario}）`, async ({ page, workspace }) => {
     const title = '旧回复的来源卡';
     await place(page, title);
     const { project: sourceProject, cards } = await workspace.state();
@@ -1028,12 +1036,24 @@ for (const { width, height, mode, confirm, foreign, resize } of [
     }] };
     let confirmed = false;
     let replacement = false;
+    let returnDetailReads: number | undefined;
+    const detailFailed = Promise.withResolvers<void>();
+    const warningVariant = ['approval-retry', 'sticky-warning', 'resolved-warning', 'close-warning'].includes(foreign ?? '');
+    const warning = '部分审批回执未能保存或读取。';
+    const tool = { id: 'source-tool', role: 'tool', text: '来源前已展开的工具记录' };
+    const nearby = { id: 'nearby-expansions', role: 'assistant', text: '另一条回答的展开状态',
+      sources: [0, 1, 2].map((_, index) => ({ cardId: 'nearby-' + index, title: '相邻来源 ' + index,
+        reference: 'forkwise:card/' + project.id + '/nearby-' + index, version: 'title-version', part: 'title' })),
+      fixedSnapshot: [{ kind: 'card', projectId: project.id, cardId: 'fixed-1', title: '相邻固定快照',
+        reference: 'forkwise:card/' + project.id + '/fixed-1', bodyVersion: 'body-version' }],
+      pdfSources: [{ assetId: 'expanded-pdf', name: '相邻 PDF', version: 'pdf-version', page: 1, offset: 0, length: 1 }],
+    };
     const delayedSource = foreign === 'switch-conversation' || foreign === 'switch-back';
     const delayedReference = foreign === 'resolve-switch';
     const checkedSource = Promise.withResolvers<void>(), releaseSource = Promise.withResolvers<void>();
     const detail = () => ({
       ...waiting, handoff, busy: !confirmed, ...(!confirmed && { activeTurnId: request.turnId, request }),
-      messages: [...older.slice(0, 5), answer, ...older.slice(5), {
+      messages: [...older.slice(0, 5), ...(foreign === 'detail-retry' ? [tool, nearby] : []), answer, ...older.slice(5), {
         id: 'approval-message', role: 'approval', text: '',
         approval: confirmed ? { ...request, ...(replacement && { id: 'new-request', turnId: 'new-turn' }),
           state: 'confirmed', decision: 'accept' } : request,
@@ -1057,7 +1077,38 @@ for (const { width, height, mode, confirm, foreign, resize } of [
         return route.fulfill({ json: { title } });
       }
       if (path.endsWith('/' + writing.id)) return route.fulfill({ json: { ...writing, busy: false, messages: [] } });
-      if (path.endsWith('/' + waiting.id)) return route.fulfill({ json: detail() });
+      if (path.endsWith('/' + waiting.id)) {
+        if (warningVariant && returnDetailReads !== undefined) {
+          returnDetailReads++;
+          const projection = detail();
+          const resolved = { id: request.id, threadId: request.threadId, turnId: request.turnId, itemId: request.itemId,
+            requestId: request.requestId, type: request.type, state: 'resolved' };
+          const messages = foreign === 'resolved-warning'
+            ? projection.messages.map(message => message.id === 'approval-message' ? { ...message, approval: resolved } : message)
+            : foreign === 'approval-retry' && returnDetailReads >= 3 ? projection.messages
+              : projection.messages.filter(message => message.id !== 'approval-message');
+          return route.fulfill({ json: { ...projection, approvalWarning: warning, messages } });
+        }
+        if (foreign === 'detail-retry' && returnDetailReads !== undefined) {
+          returnDetailReads++;
+          const projection = detail();
+          if (returnDetailReads === 1) return route.fulfill({ json: { ...projection, approvalWarning: warning, messages: [] } });
+          if (returnDetailReads === 3) return route.fulfill({ contentType: 'application/json', body: '{"messages":' });
+          if (returnDetailReads === 2 || returnDetailReads === 4) {
+            await route.fulfill({ status: 503, json: { message: '合成详情暂时不可读取。' } });
+            detailFailed.resolve();
+            return;
+          }
+          return route.fulfill({ json: { ...projection, approvalWarning: warning } });
+        }
+        if (foreign === 'scope-away' && returnDetailReads === 0) {
+          returnDetailReads++;
+          await route.fulfill({ status: 503, json: { message: '合成详情暂时不可读取。' } });
+          detailFailed.resolve();
+          return;
+        }
+        return route.fulfill({ json: detail() });
+      }
       if (path.endsWith('/requests/' + request.token)) {
         confirmed = true;
         return route.fulfill({ json: detail() });
@@ -1075,6 +1126,7 @@ for (const { width, height, mode, confirm, foreign, resize } of [
     await page.setViewportSize({ width, height });
     await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
     const panel = page.getByRole('complementary', { name: 'Codex 对话' });
+    if (resize === 'widen') await panel.getByRole('button', { name: '占满内容区' }).click();
     const draft = panel.getByRole('textbox', { name: '消息' });
     await draft.fill('原草稿ABCDEF');
     await draft.press('End');
@@ -1097,6 +1149,14 @@ for (const { width, height, mode, confirm, foreign, resize } of [
       await approval.getByRole('button', { name: '批准', exact: true }).click();
       await expect(returnDraft).toBeVisible();
     }
+    const toolToggle = panel.getByRole('button', { name: /来源前已展开的工具记录/ });
+    const nearbyAnswer = panel.getByRole('log').locator('article').filter({ hasText: nearby.text });
+    if (foreign === 'detail-retry') {
+      await toolToggle.click();
+      await nearbyAnswer.getByText('本轮固定 1 项', { exact: true }).click();
+      await nearbyAnswer.getByRole('button', { name: '展开其余 2 项', exact: true }).click();
+      await nearbyAnswer.getByText('原件身份', { exact: true }).click();
+    }
 
     const sourceAction = panel.getByRole('log').locator('article').filter({ hasText: answer.text })
       .getByRole('button', { name: mode === 'canvas' ? '定位' + title : title, exact: true });
@@ -1106,10 +1166,11 @@ for (const { width, height, mode, confirm, foreign, resize } of [
       const panel = button.closest<HTMLElement>('aside')!;
       const log = button.closest<HTMLElement>('[role="log"]')!;
       return { outer: panel.scrollTop, inner: log.scrollTop,
-        relative: Math.round(button.getBoundingClientRect().top - panel.getBoundingClientRect().top) };
+        relative: Math.round(button.getBoundingClientRect().top - log.getBoundingClientRect().top) };
     });
     const before = await scrollState();
-    expect(height <= 500 ? before.outer : before.inner).toBeGreaterThan(0);
+    expect(before.inner).toBeGreaterThan(0);
+    expect(before.outer).toBe(0);
 
     if (delayedSource || delayedReference) {
       const list = conversationSwitcher(panel);
@@ -1144,7 +1205,10 @@ for (const { width, height, mode, confirm, foreign, resize } of [
     if (mode === 'body') await expect(page.getByRole('complementary', { name: '写字板' })).toBeVisible();
     else await expect(page.locator(`[data-card-item="${source.item.id}"]`).first()).toBeVisible();
     if (foreign) await expect(page.getByRole('tab', { name: sourceProject.name, selected: true })).toBeVisible();
-    if (resize) await page.setViewportSize({ width: 390, height: 500 });
+    if (resize === 'widen') {
+      await page.setViewportSize({ width: 1360, height: 800 });
+      await expect(page.getByRole('complementary', { name: '写字板' })).toBeVisible();
+    } else if (resize) await page.setViewportSize({ width: 390, height: 500 });
     if (foreign === 'replace') replacement = true;
     if (foreign === 'confirm-away') confirmed = true;
     if (foreign === 'close') await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
@@ -1154,8 +1218,51 @@ for (const { width, height, mode, confirm, foreign, resize } of [
       await page.getByRole('tab', { name: sourceProject.name, exact: true }).click();
       await expect(page.getByRole('tab', { name: sourceProject.name, selected: true })).toBeVisible();
     }
-    await page.getByRole('button', { name: '返回回答', exact: true }).click();
-    await expect(sourceAction).toBeFocused();
+    if (warningVariant || foreign === 'detail-retry' || foreign === 'scope-away') returnDetailReads = 0;
+    const returnButton = page.getByRole('button', { name: '返回回答', exact: true });
+    if (foreign === 'approval-retry') await returnButton.evaluate(button => { button.click(); button.click(); });
+    else await returnButton.click();
+    if (warningVariant) {
+      await expect(panel.getByText(warning, { exact: true })).toBeVisible();
+    } else if (returnDetailReads !== undefined) {
+      await detailFailed.promise;
+      await expect(panel.getByText('合成详情暂时不可读取。', { exact: true })).toBeVisible();
+    }
+    if (foreign === 'detail-retry') {
+      await expect.poll(() => returnDetailReads).toBe(5);
+      await expect(toolToggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(nearbyAnswer.getByText('相邻固定快照', { exact: true })).toBeVisible();
+      await expect(nearbyAnswer.getByRole('button', { name: '相邻来源 2', exact: true })).toBeVisible();
+      await expect(nearbyAnswer.getByText('expanded-pdf', { exact: true })).toBeVisible();
+      await expect(panel.getByText(warning, { exact: true })).toBeVisible();
+    }
+    if (foreign === 'scope-away') {
+      await chooseConversationScope(panel, 'none');
+      await chooseConversationScope(panel, 'current');
+      await expect(sourceAction).toBeVisible();
+      await expect(sourceAction).not.toBeFocused();
+      await expect(returnDraft).toHaveCount(0);
+      return;
+    }
+    if (foreign === 'close-warning') {
+      await expect.poll(() => returnDetailReads).toBe(2);
+      await panel.getByRole('button', { name: '关闭对话面板' }).click();
+      await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+      await expect(sourceAction).toBeVisible();
+      await expect(sourceAction).not.toBeFocused();
+      await expect.poll(() => returnDetailReads).toBe(3);
+    }
+    if (foreign !== 'close-warning') await expect(sourceAction).toBeFocused();
+    if (foreign === 'resolved-warning') await expect(approval.getByText('请求已结束，见岔未提交决定。')).toBeVisible();
+    if (foreign === 'sticky-warning' || foreign === 'resolved-warning' || foreign === 'close-warning') {
+      await expect(returnDraft).toHaveCount(0);
+      expect(returnDetailReads).toBe(foreign === 'resolved-warning' ? 1 : 3);
+      const extra = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/' + waiting.id),
+        { timeout: 2300 }).then(() => true, () => false);
+      expect(await extra).toBe(false);
+      return;
+    }
+    if (resize === 'widen') await expect(panel.getByRole('button', { name: '还原侧栏' })).toBeVisible();
     if (foreign === 'replace' || foreign === 'close' || foreign === 'manual-project') {
       await expect(approval.getByText('已批准', { exact: true })).toBeVisible();
       await expect(returnDraft).toHaveCount(0);

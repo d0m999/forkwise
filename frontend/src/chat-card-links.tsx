@@ -6,21 +6,26 @@ import { useEffect, useState } from "react";
 import type { CardChip, CardSource, ImageSource, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 
 export type OpenChatCard = (reference: string, mode: "body" | "canvas", inline?: true, stillCurrent?: () => boolean) => Promise<void>;
+export type NavigateChatSource = (action: string, visit: (stillCurrent: () => boolean) => Promise<void | false>) => Promise<void>;
 
-export function ChatQuestion({ parts, onOpen }: { parts: RecordedQuestionPart[]; onOpen: OpenChatCard }) {
+export function ChatQuestion({ parts, onOpen, navigate }: { parts: RecordedQuestionPart[]; onOpen: OpenChatCard; navigate: NavigateChatSource }) {
   const [error, setError] = useState("");
   return <>
-    <p>{parts.map((part, index) => typeof part === "string" ? part :
-      <button key={index} className="agent-chat-inline-card" type="button" onClick={() => {
+    <p>{parts.map((part, index) => {
+      if (typeof part === "string") return part;
+      const action = `inline:${index}:${part.reference}`;
+      return <button key={index} className="agent-chat-inline-card" data-source-action={action} type="button" onClick={() => {
         setError("");
-        void onOpen(part.reference, "body", true).catch(failure => setError((failure as Error).message));
-      }}>{part.title || "未命名卡片"}</button>)}</p>
+        void navigate(action, stillCurrent => onOpen(part.reference, "body", true, stillCurrent))
+          .catch(failure => setError((failure as Error).message));
+      }}>{part.title || "未命名卡片"}</button>;
+    })}</p>
     {error && <span role="alert">{error}</span>}
   </>;
 }
 
-export function ChatCardLinks({ conversationId, imageSources, onImage, attached, sources, pdfSources, attachedObjects, selectionSources, projectId, onOpen, navigate, restoreExpanded }: { conversationId:string; imageSources:ImageSource[] | undefined; onImage(source:ImageSource):Promise<void>; attachedObjects:CanvasChip[] | undefined; selectionSources:(CanvasTarget & {version:string})[] | undefined; pdfSources: PdfSource[] | undefined; projectId:string | undefined; attached?: CardChip[]; sources?: CardSource[]; onOpen: OpenChatCard;
-  navigate(action:string, expanded:boolean, visit:(stillCurrent:()=>boolean)=>Promise<void | false>):Promise<void>; restoreExpanded:boolean }) {
+export function ChatCardLinks({ conversationId, imageSources, onImage, attached, sources, pdfSources, attachedObjects, selectionSources, projectId, onOpen, navigate, restoreExpanded }: { conversationId:string; imageSources:ImageSource[] | undefined; onImage(source:ImageSource, stillCurrent:()=>boolean):Promise<void | false>; attachedObjects:CanvasChip[] | undefined; selectionSources:(CanvasTarget & {version:string})[] | undefined; pdfSources: PdfSource[] | undefined; projectId:string | undefined; attached?: CardChip[]; sources?: CardSource[]; onOpen: OpenChatCard;
+  navigate:NavigateChatSource; restoreExpanded:boolean }) {
   const [expanded, setExpanded] = useState(false);
   const [error, setError] = useState("");
   const [foreignBody,setForeignBody] = useState<{title:string;text:string}>();
@@ -48,7 +53,7 @@ export function ChatCardLinks({ conversationId, imageSources, onImage, attached,
           if (!response.ok) throw new Error(result.message ?? '无法读取原项目卡片。');
           return result;
         };
-        if (mode === 'canvas') await navigate(action,showAll,async stillCurrent => {
+        if (mode === 'canvas') await navigate(action,async stillCurrent => {
           if (!(await readHandoffCard('title',stillCurrent))) return false;
           await onOpen(reference,mode,undefined,stillCurrent);
         });
@@ -56,8 +61,7 @@ export function ChatCardLinks({ conversationId, imageSources, onImage, attached,
           const result = await readHandoffCard('body');
           setForeignBody({title:result.title,text:result.text ?? ''});
         }
-      } else if (isSource) await navigate(action,showAll,stillCurrent=>onOpen(reference,mode,undefined,stillCurrent));
-      else await onOpen(reference,mode);
+      } else await navigate(action,stillCurrent=>onOpen(reference,mode,undefined,stillCurrent));
     } catch (failure) { setError((failure as Error).message); }
   }
   return <section className="chat-card-links" aria-label={isSource ? "引用来源" : "本次附加"}>
@@ -65,7 +69,8 @@ export function ChatCardLinks({ conversationId, imageSources, onImage, attached,
     {(isSource && !showAll ? rows.slice(0, 2) : rows).map(row => {
       if (Array.isArray(row)) {
         const pdf = row[0]!;
-        return <div key={(pdf.projectId ?? projectId)+':'+pdf.assetId+':'+pdf.version}><span>{pdf.name}</span>
+        const identity = (pdf.projectId ?? projectId)+':'+pdf.assetId+':'+pdf.version;
+        return <div key={identity}><span>{pdf.name}</span>
           {row.map(source=><button key={source.page+'-'+source.offset+'-'+source.length} type="button"
             aria-label={`打开 ${source.name} 第 ${source.page} 页`} onClick={() => {
               if (!projectId) return;
@@ -74,14 +79,14 @@ export function ChatCardLinks({ conversationId, imageSources, onImage, attached,
                 ...(source.projectId && source.projectId !== projectId ? {handoff:{conversationId,projectId}} : {}),assetId:source.assetId,page:source.page,version:source.version,
                 opened:window.open('','_blank')}).then(result=>{ if (!result.ok) setError(result.message); });
             }}>第 {source.page} 页 · 字符 {source.offset+1}–{source.offset+source.length}</button>)}
-          <small>原件版本 {pdf.version}</small><details><summary>原件身份</summary><code>{pdf.assetId}</code></details></div>;
+          <small>原件版本 {pdf.version}</small><details data-chat-expansion={`pdf:${identity}`}><summary>原件身份</summary><code>{pdf.assetId}</code></details></div>;
       }
       if ('itemId' in row) {
         const action = 'image:' + row.itemId;
         return <div key={action}>
         <button type="button" data-source-action={action} aria-label={'定位'+row.title} onClick={()=>{
           setError('');
-          void navigate(action,showAll,()=>onImage(row)).catch(failure=>setError((failure as Error).message));
+          void navigate(action,stillCurrent=>onImage(row,stillCurrent)).catch(failure=>setError((failure as Error).message));
         }}>{row.title}</button>
         <small>图片版本 {row.version}</small>
         </div>;
@@ -91,13 +96,13 @@ export function ChatCardLinks({ conversationId, imageSources, onImage, attached,
       const source = sources?.find(item => item.reference === row.reference);
       const bodyAction = 'body:' + row.reference, canvasAction = 'canvas:' + row.reference;
       return <div key={row.reference}>
-        <button type="button" data-source-action={isSource ? bodyAction : undefined} title="打开正文" onClick={() => void open(row.reference, "body", bodyAction)}>{row.title || "未命名卡片"}</button>
-        <button type="button" data-source-action={isSource ? canvasAction : undefined} aria-label={`定位${row.title || "未命名卡片"}`} onClick={() => void open(row.reference, "canvas", canvasAction)}>定位</button>
+        <button type="button" data-source-action={bodyAction} title="打开正文" onClick={() => void open(row.reference, "body", bodyAction)}>{row.title || "未命名卡片"}</button>
+        <button type="button" data-source-action={canvasAction} aria-label={`定位${row.title || "未命名卡片"}`} onClick={() => void open(row.reference, "canvas", canvasAction)}>定位</button>
         {source && <small>{(source.versions ?? [source]).map(item => (item.part === "title" ? "标题版本 " : "正文版本 ") + item.version).join(" · ")}</small>}
         {source?.blockId && source.start !== undefined && <small>段落 {source.blockId} · 字符 {source.start + 1}–{source.end}</small>}
       </div>;
     })}
-    {isSource && rows.length > 2 && <button type="button" aria-expanded={showAll} onClick={() => setExpanded(!showAll)}>
+    {isSource && rows.length > 2 && <button type="button" data-chat-expansion="sources" aria-expanded={showAll} onClick={() => setExpanded(!showAll)}>
       {showAll ? "收起" : `展开其余 ${rows.length - 2} 项`}
     </button>}
     {foreignBody && <div><strong>{foreignBody.title}</strong><p>{foreignBody.text}</p><button type="button" onClick={()=>setForeignBody(undefined)}>关闭原卡片</button></div>}
