@@ -56,6 +56,8 @@ function newFilesUnder(cwd: string, files: FileChanges) {
 
 type Answer = z.infer<typeof nativeAnswer>;
 type InputPrompt = { type: 'input'; questions: z.infer<typeof questions>['questions'] };
+type InputActivity = { turnId: string; itemId: string; questions: Pick<z.infer<typeof question>, 'header' | 'question'>[];
+  state: 'waiting' | 'sent' | 'resolved' };
 const approvalIdentity = owner.extend({
   id: z.uuid(), requestId: nativeRequestId, type: z.enum(['command', 'file']),
 });
@@ -84,6 +86,7 @@ export class TurnControls {
   private readonly pending = new Map<string | number, Pending>();
   private readonly seen = new Set<string | number>();
   private readonly approvals = new Map<string, ApprovalCard>();
+  private readonly inputs = new Map<string, InputActivity>();
   private readonly patches = new Map<string, { files: FileChanges; verified: boolean }>();
   private cancellation: { request: Pending; resolved: boolean } | undefined;
   private turnId?: string;
@@ -108,6 +111,9 @@ export class TurnControls {
     for (const [id, card] of this.approvals) {
       if (card.turnId !== turnId) this.approvals.delete(id);
       else if (card.state !== 'pending' && card.state !== 'submitting') this.saveApproval(card);
+    }
+    for (const [id, input] of this.inputs) {
+      if (input.turnId !== turnId) this.inputs.delete(id);
     }
   }
 
@@ -160,7 +166,11 @@ export class TurnControls {
     const token = randomUUID();
     this.seen.add(native.id);
     this.pending.set(native.id, { native, prompt, turnId: scope.data.turnId, itemId: scope.data.itemId, token, checkFiles, ...(fileRequest ? { fileRequest } : {}) });
-    if (prompt.type !== 'input') this.approvals.set(prompt.id, { ...prompt, token, state: 'pending' });
+    if (prompt.type === 'input') {
+      const { turnId, itemId } = scope.data;
+      this.inputs.set(JSON.stringify([turnId, itemId]), { turnId, itemId, state: 'waiting',
+        questions: prompt.questions.map(({ header, question }) => ({ header, question })) });
+    } else this.approvals.set(prompt.id, { ...prompt, token, state: 'pending' });
   }
 
   private fileApproval(identity: Pick<ApprovalPrompt, 'id' | 'requestId' | 'threadId' | 'turnId' | 'itemId'>,
@@ -190,7 +200,11 @@ export class TurnControls {
     this.pending.delete(pending.native.id);
     this.lastInteraction = Date.now();
     const { prompt, sent } = pending;
-    if (prompt.type === 'input') return;
+    if (prompt.type === 'input') {
+      const input = this.inputs.get(JSON.stringify([pending.turnId, pending.itemId]));
+      if (input && acknowledged) input.state = 'resolved';
+      return;
+    }
     const { id, threadId, turnId, itemId, requestId, type } = prompt;
     // The live request can contain arguments or patches omitted by native history.
     const identity = { id, threadId, turnId, itemId, requestId, type };
@@ -232,6 +246,10 @@ export class TurnControls {
       if (!pending.sent) this.checkApprovalScope(pending);
     }
     return this.turnId ? [...this.approvals.values()].filter(card => card.turnId === this.turnId) : [];
+  }
+
+  inputActivities() {
+    return this.turnId ? [...this.inputs.values()].filter(input => input.turnId === this.turnId) : [];
   }
 
   observe(method: string, params: unknown) {
@@ -312,6 +330,8 @@ export class TurnControls {
       const result = { answers: Object.fromEntries(Object.entries(answer.answers).map(([id, text]) => [id, { answers: [text] }])) };
       this.pending.delete(native.id);
       requireThat(native.respond({ result }), 'CODEX_UNAVAILABLE', '原生连接已结束，未能发送工具回答。', 503);
+      const input = this.inputs.get(JSON.stringify([pending.turnId, pending.itemId]));
+      if (input) input.state = 'sent';
       this.answeredQuestions.push({ itemId: pending.itemId, questions: prompt.questions, answers: answer.answers });
     } else {
       requireThat('decision' in answer && prompt.decisions.includes(answer.decision), 'CODEX_APPROVAL_INVALID', '原生请求不支持此决定。', 400);

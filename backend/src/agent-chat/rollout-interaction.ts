@@ -28,6 +28,7 @@ export function verifyQuestionRecords(turnId: string, responses: TurnControls['a
   let callId: string | undefined;
   let seenRetained = false;
   const used = new Set<string>();
+  const confirmedItems = new Set<string>();
   const accept = (record: RolloutRecord) => {
     const expected = responses[offset];
     if (!expected) return false;
@@ -66,10 +67,11 @@ export function verifyQuestionRecords(turnId: string, responses: TurnControls['a
         result.data.call_id !== callId || result.data.internal_chat_message_metadata_passthrough.turn_id !== turnId) return false;
     const expectedOutput = { answers: Object.fromEntries(Object.entries(expected.answers).map(([key, text]) => [key, { answers: [text] }])) };
     if (result.data.output !== JSON.stringify(expectedOutput)) return false;
+    confirmedItems.add(callId);
     offset++;
     callId = undefined;
     seenRetained = false;
     return true;
   };
-  return Object.assign(accept, { complete: () => offset === responses.length && !callId });
+  return Object.assign(accept, { complete: () => offset === responses.length && !callId, confirmedItems });
 }

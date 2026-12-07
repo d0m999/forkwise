@@ -106,6 +106,8 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   expectedModel?: string;
   plan?: boolean;
   interactive?: 'command' | 'file' | 'input';
+  inputRecord?: 'verified' | 'wrongItem';
+  toolStartBeforeApproval?: boolean;
   approvalFilePath?: string;
   legacyNamedReadOnly?: boolean;
   commandApproval?: { availableDecisions: string[]; networkApprovalContext?: { host: string; protocol: string } };
@@ -1284,6 +1286,48 @@ it('预览只接收原生当前 thread、turn、item 的内容，晚到改派立
   expect((await chat.get(id)).messages).toEqual([]);
 });
 
+it('原生工具活动只显示当前回合，完成通知早到时迟到的开始通知不能覆盖它', async () => {
+  const projectId = 'tool-activity-project';
+  const projectDirectory = join(root, projectId);
+  mkdirSync(projectDirectory);
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome, streaming: true, contextUsage: 100_000 });
+  const chat = chats = new AgentChat(directory, 'test', {
+    projectDirectory: id => id === projectId ? inspectProjectDirectory(projectDirectory) : null,
+    allowSyntheticDirectory: () => true,
+  });
+  const { id } = chat.create(projectId);
+  const { threadId, nativeTurn } = await chat.send(id, '查看合成工具活动', projectId);
+  const signal = join(nativeHome, threadId + '-context-events');
+  const command = { type: 'commandExecution', id: 'fixture-command', command: 'printf synthetic', cwd: projectDirectory,
+    status: 'inProgress', aggregatedOutput: null, exitCode: null };
+  const events: object[] = [{ method: 'item/started', params: { item: command } },
+    { method: 'item/started', params: { turnId: 'old-turn', item: { ...command, id: 'other-turn' } } },
+    { method: 'item/started', params: { threadId: 'other-thread', item: { ...command, id: 'other-thread' } } }];
+  async function emit(...next: object[]) {
+    events.push(...next);
+    writeFileSync(signal + '.tmp', JSON.stringify(events), { mode: 0o600 });
+    renameSync(signal + '.tmp', signal);
+    await expect.poll(() => existsSync(signal + '-read') && readFileSync(signal + '-read', 'utf8')).toBe(String(events.length));
+  }
+  const activity = async () => (await chat.get(id, projectId)).messages.filter(message => message.role === 'tool');
+  await emit();
+  const running = await activity();
+  expect(running).toHaveLength(1);
+  expect(running[0]).toMatchObject({ text: expect.stringContaining(command.command), tool: {
+    threadId, turnId: nativeTurn!.id, itemId: command.id, kind: 'commandExecution', status: 'inProgress',
+  } });
+
+  const complete = { method: 'item/completed', params: { item: {
+    ...command, id: 'completed-first', status: 'failed', exitCode: 7, aggregatedOutput: '合成失败输出',
+  } } };
+  await emit(complete, complete, { method: 'item/started', params: { item: { ...command, id: 'completed-first' } } });
+  const result = await activity();
+  expect(result).toHaveLength(2);
+  expect(result[1]).toMatchObject({ text: expect.stringContaining('合成失败输出'),
+    tool: { itemId: 'completed-first', status: 'failed' } });
+  expect(result[0]?.id).toBe(running[0]?.id);
+});
+
 it('项目对话只采用同一回合的原生上下文报告，压缩后用新估值', async () => {
   mapping!.close();
   mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });
@@ -1386,8 +1430,9 @@ it('项目对话只采用同一回合的原生上下文报告，压缩后用新�
   expect(await detail()).not.toHaveProperty('nativeContextUsage.windowTokens');
 });
 
-it.each([undefined, 'synthetic-project'])('对话 %s 等待审批时，只有用量查询失败仍能读取审批和回合', async projectId => {
-  setFixtureModels(availableModels, { recordsDirectory: nativeHome, streaming: true, contextUsage: 100_000, interactive: 'command' });
+it.each([undefined, 'synthetic-project'])('对话 %s 的工具和用量核验失败时仍能读取原审批和回合', async projectId => {
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome, streaming: true, contextUsage: 100_000,
+    interactive: 'command', toolStartBeforeApproval: true });
   const projectDirectory = join(root, 'project-directory');
   mkdirSync(projectDirectory);
   const chat = chats = new AgentChat(directory, 'test', {
@@ -1397,6 +1442,9 @@ it.each([undefined, 'synthetic-project'])('对话 %s 等待审批时，只有用
   const { id } = chat.create(projectId);
   const started = await chat.send(id, '生成合成记录', projectId);
   const { threadId } = started;
+  expect((await chat.get(id, projectId)).messages).toContainEqual(expect.objectContaining({
+    tool: expect.objectContaining({ kind: 'commandExecution', status: 'waitingApproval' }),
+  }));
   const breakdown = { totalTokens: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0,
     cacheWriteInputTokens: 0, reasoningOutputTokens: 0 };
   const signal = join(nativeHome, threadId + '-context-events');
@@ -1408,6 +1456,7 @@ it.each([undefined, 'synthetic-project'])('对话 %s 等待审批时，只有用
   await expect.poll(() => existsSync(signal + '-read')).toBe(true);
   const detail = await chat.get(id, projectId);
   expect(detail).toMatchObject({ busy: true, pendingApproval: true, nativeTurn: { status: 'inProgress' } });
+  expect(detail.messages.some(message => message.role === 'tool')).toBe(false);
   expect(detail).not.toHaveProperty('nativeContextUsage');
   expect(detail.nativePreviewCheck?.unverified).toBeUndefined();
   if (projectId) {
@@ -1418,6 +1467,33 @@ it.each([undefined, 'synthetic-project'])('对话 %s 等待审批时，只有用
     expect(publish.mock.calls[0]![0]).not.toHaveProperty('nativeContextUsage');
   }
 });
+
+it.each([['verified', 'completed'], ['wrongItem', 'unverified']] as const)(
+  '原生提问冷开只显示问题摘要，独立核验原工具项回执 %s', async (inputRecord, status) => {
+    setFixtureModels(availableModels, { recordsDirectory: nativeHome, streaming: true, contextUsage: 100_000,
+      interactive: 'input', inputRecord });
+    const chat = chats = new AgentChat(directory, 'test');
+    const { id } = chat.create();
+    const started = await chat.send(id, '合成工具问题');
+    const { request, threadId, nativeTurn } = started;
+    expect(request).toMatchObject({ type: 'input' });
+    const live = (await chat.get(id)).messages.find(message => message.role === 'tool');
+    const identity = { conversationId: id, threadId, turnId: nativeTurn!.id, itemId: 'interactive-tool', kind: 'requestUserInput' };
+    expect(live).toMatchObject({ tool: { ...identity, model, status: 'waitingInput' } });
+    const secret = '合成回答，仅供原生夹具核对';
+    chat.answer(id, request!.token, { answers: { which: secret } });
+    await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+    await chat.close();
+    const reopened = chats = new AgentChat(directory, 'test');
+    const history = await reopened.get(id);
+    expect(history.messages.filter(message => message.role === 'tool')).toEqual([expect.objectContaining({
+      id: live!.id, text: expect.stringContaining('请输入合成回答'), tool: expect.objectContaining({ ...identity, model, status }),
+    })]);
+    for (const contents of [JSON.stringify(history), readFileSync(join(directory, `tool-inputs-${id}.json`), 'utf8')]) {
+      expect(contents).not.toContain(secret);
+      expect(contents).not.toContain(request!.token);
+    }
+  });
 
 it('项目预览流核验权限、续接同一回合并清理订阅', async () => {
   mapping!.close();

@@ -36,7 +36,8 @@ type ChatLayoutControl = { full: boolean; toggleFull: () => void; close: () => v
 type ExternalPage = { sessions: { threadId: string; cwd: string }[]; nextCursor: string | null };
 type ImageSource = import("../../backend/src/agent-chat/card-context").ImageSource;
 type ApprovalCard = import("../../backend/src/agent-chat/turn-controls").ApprovalCard;
-type Message = { questionParts?: RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; imageSources?:ImageSource[]; attachedObjects?:CanvasChip[]; selectionSources?:(CanvasTarget & {version:string})[]; attached?: CardChip[]; sources?: CardSource[]; pdfSources?: PdfSource[]; preview?: boolean; interruptedPreview?: true; id: string; role: "user" | "assistant" | "tool" | "approval" | "turn-status"; text: string; approval?: ApprovalCard; turnStatus?: 'completed' | 'interrupted' | 'failed' };
+type NativeToolActivity = import("../../backend/src/agent-chat/tool-activity").NativeToolActivity;
+type Message = { questionParts?: RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; imageSources?:ImageSource[]; attachedObjects?:CanvasChip[]; selectionSources?:(CanvasTarget & {version:string})[]; attached?: CardChip[]; sources?: CardSource[]; pdfSources?: PdfSource[]; preview?: boolean; interruptedPreview?: true; id: string; role: "user" | "assistant" | "tool" | "approval" | "turn-status"; text: string; approval?: ApprovalCard; tool?: NativeToolActivity; turnStatus?: 'completed' | 'interrupted' | 'failed' };
 type InputPrompt = { token: string; type: "input"; questions: { id: string; header: string; question: string; isSecret?: boolean; isOther?: boolean;
   options?: { label: string; description: string }[] | null }[] };
 type NativePrompt = InputPrompt | Extract<ApprovalCard, {state:'pending'}>;
@@ -83,7 +84,7 @@ type PinOperation = PinRemoval & (
 ) | PinReadback;
 type PinFocus = { conversationId: string; targetKey: string; node: HTMLElement; stage: 'awaiting-undo' | 'action' };
 type ConversationDetail = Conversation & { nativePreviewRevision?: number; nativePreviewCheck?: NativePreviewCheck; previewReadOrder?: number; handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PinnedPdf[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
-  approvalWarning?: string; errorPresentation?: ChatErrorPresentation; nativeTurn?: NativeTurnReceipt; draftFailureTurnId?: string; rejectedTurnId?: string;
+  approvalWarning?: string; toolActivityWarning?: string; errorPresentation?: ChatErrorPresentation; nativeTurn?: NativeTurnReceipt; draftFailureTurnId?: string; rejectedTurnId?: string;
   nativeProject?: true;
   nativeProjectPermissions?: NativeProjectPermissions;
   nativeContextUsage?: NativeContextUsage;
@@ -622,23 +623,27 @@ function ChatModelPicker({ model, nativeModels, qualified, disabled, blockedByTu
   </div>;
 }
 
-function ChatToolRecord({ text, onOpen, restoreExpanded }: { text: string; onOpen: () => void; restoreExpanded: boolean }) {
-  const [expanded, setExpanded] = useState(false);
+const chatToolLabels = { commandExecution: '命令执行', fileChange: '文件变更', requestUserInput: 'Codex 提问' };
+
+function ChatToolRecord({ text, tool, onToggle, restoreExpanded }: {
+  text: string; tool: NativeToolActivity | undefined; onToggle: (expanded: boolean) => void; restoreExpanded: boolean;
+}) {
+  const [expanded, setExpanded] = useState(restoreExpanded);
   useLayoutEffect(() => { if (restoreExpanded) setExpanded(true); }, [restoreExpanded]);
-  const showOutput = expanded || restoreExpanded;
   const outputId = useId();
-  // Show an excerpt of the original record. Its first line may be a status, command or path.
-  const excerpt = text.trim().split(/\r?\n/, 2).map(line => line.trim()).filter(Boolean).join(' · ');
+  const excerpt = tool ? tool.summary : text.trim().split(/\r?\n/, 2).map(line => line.trim()).filter(Boolean).join(' · ');
   const summary = excerpt && excerpt.length > 96 ? excerpt.slice(0, 96) + '…' : excerpt;
+  // Summary icon, label, value and status adapted from CodexMonitor MessageRows ToolRow (MIT, see NOTICE).
   return <>
-    <button type="button" className="agent-chat-tool-toggle" data-chat-expansion="tool" aria-expanded={showOutput} aria-controls={outputId}
-      onClick={() => { if (!showOutput) onOpen(); setExpanded(!showOutput); }}>
+    <button type="button" className="agent-chat-tool-toggle" data-chat-expansion="tool" aria-expanded={expanded} aria-controls={outputId}
+      onClick={() => { onToggle(!expanded); setExpanded(!expanded); }}>
       <ChatMessageIcon name="terminal" />
-      <span className="agent-chat-tool-title">工具记录</span>
+      <span className="agent-chat-tool-title">{tool ? chatToolLabels[tool.kind] : '工具记录'}</span>
       {summary && <span className="agent-chat-tool-summary" data-chat-search-part>{summary}</span>}
+      {tool && <span className="agent-chat-tool-status" data-status={tool.status}>{text.split('\n', 1)[0]}</span>}
       <ChatMessageIcon name="chevron" />
     </button>
-    <pre id={outputId} className="agent-chat-tool-output" tabIndex={0} hidden={!showOutput} aria-label="完整工具记录">{text}</pre>
+    <pre id={outputId} className="agent-chat-tool-output" tabIndex={0} hidden={!expanded} aria-label="完整工具记录">{text}</pre>
   </>;
 }
 
@@ -1183,6 +1188,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const answerReturnCheck = useRef<AnswerReturnCheck | undefined>(undefined);
   const transcript = useRef<HTMLDivElement>(null);
   const transcriptScroll = useRef<{ key: string; log: HTMLDivElement; following: boolean; restoredTop?: number; offscreen?: true }>(undefined);
+  const focusedTool = useRef<{ key: string; messageId: string; part: 'toggle' | 'output'; target: HTMLElement }>(undefined);
   const [, refreshTranscriptLayout] = useState(0);
   const current = detail && detail.id === selectedId && detail.projectId === projectId ? detail : undefined;
   const diagnosticDetail = current?.projectId === projectId ? current : undefined;
@@ -1575,7 +1581,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const hidePreview = previewRejected || previewUnverified || previewUnavailable ||
     projectedPreview?.state === 'withdrawn' || projectedPreview?.state === 'ended';
   const detailPreviewRevision = Math.max(current?.nativePreviewRevision ?? 0, detailCheck?.revision ?? 0);
-  const pushedPreview = projectedPreview?.state === 'active' && projectedPreview.revision >= detailPreviewRevision
+  const pushedPreview = projectedPreview?.state === 'active' && projectedPreview.revision >= detailPreviewRevision && latestCheck === projectedPreview
     ? projectedPreview : undefined;
   const contextReport = needsStatusReadback || hidePreview ? undefined :
     pushedPreview && latestCheck === pushedPreview ? pushedPreview.nativeContextUsage : current?.nativeContextUsage;
@@ -1587,12 +1593,12 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   if (current && (hidePreview || pushedPreview)) {
     const messages = current.messages.filter(message => !message.preview);
     if (!hidePreview && pushedPreview)
-      messages.push(...pushedPreview.messages.map(message => ({ ...message, role: 'assistant' as const, preview: true })));
+      messages.push(...pushedPreview.messages.map(message => ({ ...message, role: message.tool ? 'tool' as const : 'assistant' as const, preview: true })));
     visibleDetail = { ...current, messages };
   }
-  const firstPreviewId = visibleDetail?.busy ? visibleDetail.messages.find(message => message.preview)?.id : undefined;
+  const firstPreviewId = visibleDetail?.busy ? visibleDetail.messages.find(message => message.role === 'assistant' && message.preview)?.id : undefined;
   const lastPreviewId = visibleDetail?.busy && !approvalWaiting && !visibleDetail.request && !visibleDetail.interrupting
-    ? visibleDetail.messages.findLast(message => message.preview)?.id : undefined;
+    ? visibleDetail.messages.findLast(message => message.role === 'assistant' && message.preview)?.id : undefined;
   // A native preview is emitted only after the backend checks this turn and its actual model.
   const previewModel = firstPreviewId && nativeTurn?.status === 'inProgress' ? current?.model : undefined;
   const previewTurnId = nativeTurn?.id;
@@ -1617,7 +1623,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     const attempt = interrupts.get(composerKey);
     if (!attempt || attempt.threadId !== current?.threadId || attempt.turnId !== nativeTurn.id ||
         comparePreview(latestCheck, attempt.previewCheck) <= 0) return;
-    const previews = projectedMessages.filter(message => message.preview);
+    const previews = projectedMessages.filter(message => message.role === 'assistant' && message.preview);
     if (previews.length) updateInterrupt(composerKey, attempt, { ...attempt, previews, previewCheck: latestCheck });
   }, [listOpen, composerKey, previewKey, nativeTurn, latestCheck, hidePreview, current?.threadId, projectedMessages, interrupts, updateInterrupt]);
   const settlingPreviews = stopAttempt && current?.busy && !current.error && !detailError && current.threadId === stopAttempt.threadId &&
@@ -2194,7 +2200,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
             awaitingReadback = true;
             // The detail-only path has no versioned verification result.
             const detailOnly = readback.nativePreviewRevision === undefined && stoppingRequest.previewCheck === undefined;
-            const detailPreviews = detailOnly ? readback.messages.filter(message => sameTurn && message.preview) : [];
+            const detailPreviews = detailOnly ? readback.messages.filter(message => sameTurn && message.role === 'assistant' && message.preview) : [];
             const detailOnlyWithdrawn = detailOnly && sameTurn && readback.nativeTurn?.id === stoppingRequest.turnId &&
               readback.nativeTurn.status === 'inProgress' && !!readback.receivedCharacters && !detailPreviews.length;
             const retract = unverified || detailOnlyWithdrawn || readback.rejectedTurnId === stoppingRequest.turnId ||
@@ -2353,6 +2359,18 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
       }
     }
     const focus = document.activeElement;
+    const tool = focusedTool.current;
+    if (tool && tool.key !== composerKey) focusedTool.current = undefined;
+    if (tool?.key === composerKey && !tool.target.isConnected && focus === document.body) {
+      const replacement = log.querySelector<HTMLElement>(
+        `article[data-message-id="${CSS.escape(tool.messageId)}"] .agent-chat-tool-${tool.part}:not([hidden])`);
+      if (replacement) {
+        const saved = transcriptPositions.get(composerKey);
+        log.scrollTop = saved?.top ?? log.scrollTop;
+        if (tool.part === 'output') replacement.scrollTop = saved?.toolTops?.get(tool.messageId) ?? 0;
+        replacement.focus({ preventScroll: true });
+      }
+    }
     const readingTool = focus?.matches('.agent-chat-tool-output') && log.contains(focus);
     if (!visitingApproval && !jump && !returning && !readingTool && transcriptScroll.current?.following) {
       log.scrollTop = log.scrollHeight;
@@ -2969,7 +2987,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   async function interruptTurn() {
     if (!current?.activeTurnId || !composerKey || approvalWaiting || pending || stopping) return;
     const attempt: ComposerInterrupt = { requestId: Symbol(), threadId: current.threadId, turnId: current.activeTurnId, state: 'requesting',
-      previews: visibleDetail?.messages.filter(message => message.preview) ?? [],
+      previews: visibleDetail?.messages.filter(message => message.role === 'assistant' && message.preview) ?? [],
       previewCheck: latestCheck,
       history: current.messages.filter(message => !message.preview && message.approval?.state !== 'pending') };
     if (!updateInterrupt(composerKey, undefined, attempt)) return;
@@ -3302,6 +3320,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
             {errorPresentation.parts.map((part, index) => <span key={index} role={part.kind === 'independent' ? 'alert' : undefined}>{part.text}</span>)}
           </p> : <p className="agent-chat-error" role="alert">{current.error}</p>)}
           {current?.approvalWarning && <p className="agent-chat-muted" role="status">{current.approvalWarning}</p>}
+          {current?.toolActivityWarning && <p className="agent-chat-muted" role="status">{current.toolActivityWarning}</p>}
           {current?.handoff && projectId && <ReceivedHandoff key={current.id} handoff={current.handoff} insertDisabled={preparingToSend} change={async(item,allow)=>{
             if (pending) throw new Error('请等待当前对话操作完成，再调整材料授权。');
             setPending(true);
@@ -3324,9 +3343,19 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
           </div>
           <div className="agent-chat-transcript" role="log" aria-label="对话消息" aria-live="off" ref={transcript}
             data-search-scope={searchOpen && searchState === 'ready' ? searchIdentity : undefined}
+            onFocusCapture={({ target }) => {
+              const part = target.matches('.agent-chat-tool-output') ? 'output' : target.matches('.agent-chat-tool-toggle') ? 'toggle' : undefined;
+              const messageId = target.closest<HTMLElement>('article[data-message-id]')?.dataset.messageId;
+              if (composerKey && part && messageId) {
+                focusedTool.current = { key: composerKey, messageId, part, target };
+                pauseTranscriptFollowing();
+              } else focusedTool.current = undefined;
+            }}
+            onBlurCapture={({ relatedTarget }) => { if (relatedTarget) focusedTool.current = undefined; }}
             onScrollCapture={({ target, currentTarget }) => {
               if (target !== currentTarget && target instanceof HTMLElement && target.matches('.agent-chat-tool-output')) {
                 pauseTranscriptFollowing();
+                rememberTranscriptReading();
               }
             }}
             onScroll={({ currentTarget }) => {
@@ -3346,6 +3375,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
               const expanded = returning?.conversationId === current.id
                 ? returning.expanded.get(message.id)
                 : restoreExpansions?.get(message.id);
+              const toolExpanded = composerKey && transcriptPositions.get(composerKey)?.expanded?.get(message.id)?.includes('tool');
               const navigate: NavigateChatSource = (action, visit) => navigateMessageSource(current, message, action, visit);
               return <article key={message.id} tabIndex={-1} data-message-id={message.id} className="agent-chat-message" data-role={message.role}
               data-search-highlight={message.id === searchLocation?.id || undefined}
@@ -3367,9 +3397,18 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
                 submit={(token, decision, heading) => void act(`requests/${encodeURIComponent(token)}`, { decision }, { key: approval, heading })} />
                 : message.turnStatus ? <div className="agent-chat-turn-divider" data-status={message.turnStatus} role="separator"
                   aria-label={turnStatusLabels[message.turnStatus]}>{turnStatusLabels[message.turnStatus]}</div>
-                : message.role === 'tool' ? <ChatToolRecord key={current.id} text={message.text}
-                  restoreExpanded={expanded?.includes('tool') ?? false}
-                  onOpen={pauseTranscriptFollowing} /> : <>
+                : message.role === 'tool' ? <ChatToolRecord key={current.id} text={message.text} tool={message.tool}
+                  restoreExpanded={!!toolExpanded || (expanded?.includes('tool') ?? false)}
+                  onToggle={next => {
+                    pauseTranscriptFollowing();
+                    if (!composerKey) return;
+                    const saved = transcriptPositions.get(composerKey);
+                    if (!saved) return;
+                    const tools = new Map(saved.expanded);
+                    if (next) tools.set(message.id, ['tool']);
+                    else tools.delete(message.id);
+                    transcriptPositions.set(composerKey, { ...saved, expanded: tools });
+                  }} /> : <>
               {message.role === 'assistant' && model &&
                 <div className="agent-chat-reply-model"><ChatMessageIcon name="model" />
                   <span title={modelLabel === model ? undefined : model}>{modelLabel}</span>

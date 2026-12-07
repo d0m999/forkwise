@@ -50,7 +50,8 @@ export function nativePreviewStream(chat: AgentChat, id: string, projectId: stri
           await chat.publishNativePreview(id, projectId, update => {
             if (closed || ticket !== generation) return;
             authorize();
-            if (last?.revision === update.revision && last.state === update.state) return;
+            if (last?.revision === update.revision && last.state === update.state &&
+                (last.state === 'idle' || update.state === 'idle' || last.messages.length === update.messages.length)) return;
             last = update;
             controller.enqueue(encoder.encode('data: ' + JSON.stringify(update) + '\n\n'));
           });

@@ -32,6 +32,8 @@ import { verifyQuestionRecords } from './rollout-interaction.js';
 import { applyVerifiedToolState, declaredToolRemoval, matchesReasoningUpdate, matchesToolTombstone,
   matchesResumedProjectWorldState, nativeProjectRolloutVersion, verifiedProjectFilesystem } from './native-project-rollout.js';
 import { approvalReceipt, TurnControls, type ApprovalCard, type ApprovalReceipt, type nativeAnswer } from './turn-controls.js';
+import { inputActivityMessage, inputActivityReceipt, nativeToolEvent, nativeToolItem, nativeToolMessage,
+  type InputActivityReceipt, type NativeToolActivity, type NativeToolItem } from './tool-activity.js';
 import { openAIChatAttempt, openAIChatQualification, openAIChatReceipt, type OpenAIChatProvider } from './openai-chat.js';
 
 const pendingCardReceipt = '回合已发送，正在核对附加项记录。';
@@ -107,9 +109,11 @@ const savedChat = z.object({
 type SavedChat = z.infer<typeof savedChat>;
 type Message = { questionParts?:RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; id: string;
   role: 'user' | 'assistant' | 'tool' | 'approval' | 'turn-status'; text: string; preview?: true;
-  approval?: ApprovalCard; turnStatus?: 'completed' | 'interrupted' | 'failed' };
+  approval?: ApprovalCard; tool?: NativeToolActivity; turnStatus?: 'completed' | 'interrupted' | 'failed' };
 const approvalHistory = z.array(approvalReceipt);
 const maxApprovalHistoryBytes = 1024 * 1024;
+const inputActivityHistory = z.array(inputActivityReceipt);
+const maxInputActivityHistoryBytes = 1024 * 1024;
 const maxUnsavedApprovals = 32;
 const qualifiedSource = cardChip.extend({ part: z.literal('body'), version: z.string(), blockId: z.string(), start: z.int().nonnegative(), end: z.int().positive() });
 const qualifiedExchange = z.strictObject({
@@ -123,13 +127,11 @@ const qualifiedReadOnly = '这段 OpenAI API 对话仅供回看。请新建对�
 const qualifiedUnverified = '本轮发送或回答未能核实。这段对话已锁定，请核对后另开对话。';
 const itemIdentity = z.object({ id: z.string() });
 const textItemTypes = ['agentMessage', 'plan'] as const;
-const toolItemTypes = ['commandExecution', 'fileChange'] as const;
-const displayedItemTypes = new Set<string>(['userMessage', ...textItemTypes, ...toolItemTypes]);
+const displayedItemTypes = new Set<string>(['userMessage', ...textItemTypes, ...nativeToolItem.shape.type.options]);
 const nativeItem = z.union([
   itemIdentity.extend({ type: z.literal('userMessage'), clientId: z.string().nullish(), content: z.array(z.object({ type: z.string(), text: z.string().optional(), url:z.string().optional(), detail:z.string().optional() }).passthrough()).optional() }),
   itemIdentity.extend({ type: z.enum(textItemTypes), text: z.string().optional(), phase }),
-  itemIdentity.extend({ type: z.enum(toolItemTypes), command: z.string().optional(), aggregatedOutput: z.string().nullish(),
-    status: z.string().optional(), exitCode: z.number().nullish(), changes: z.array(z.object({ path: z.string(), diff: z.string() })).optional() }),
+  nativeToolItem,
   // Native reasoning and other non-display items have independent content schemas.
   itemIdentity.extend({ type: z.string().refine(type => !displayedItemTypes.has(type)) }).transform(({ id, type }) => ({ id, type: 'unprojected' as const, nativeType: type })),
 ]);
@@ -175,13 +177,15 @@ type CreatedRecording = { model: ChatModel; path: string; cwd: string; source: s
 type AgentMessage = { id: string; text: string; phase?: z.infer<typeof phase> };
 export type NativePreviewVersion = { revision: number; checkOrder: number };
 export type NativePreviewCheck = NativePreviewVersion & { unverified?: true };
+type NativePreviewMessage = Pick<Message, 'id' | 'text' | 'tool'>;
 export type NativePreviewUpdate = NativePreviewVersion & { projectId: string; conversationId: string } & (
   { state: 'idle' } |
   { state: 'active' | 'unverified' | 'withdrawn' | 'ended'; threadId: string; turnId: string; model: string;
-    messages: { id: string; text: string }[]; nativeContextUsage?: NativeContextUsage }
+    messages: NativePreviewMessage[]; nativeContextUsage?: NativeContextUsage }
 );
 
 type NativePreviewObserver = { changed: (urgent: boolean) => void; close: () => void };
+type LiveItem = { kind: 'text'; id: string; text: string } | { kind: 'tool'; item: NativeToolItem; completed: boolean };
 
 export type NativeProjectPermissions = NonNullable<ReturnType<CodexConnection['checkProfile']>> & { threadId: string; turnId: string };
 
@@ -213,8 +217,13 @@ type RunningChat = {
   };
   userMessageId?: string;
   agentMessages: Map<string, AgentMessage>;
-  streaming?: { writer: CodexConnection; turnId: string; revision: number; ended?: true; items: Map<string, string>; receivedCharacters: number; rejectModel: () => void };
+  streaming?: { writer: CodexConnection; turnId: string; revision: number; ended?: true; items: Map<string, LiveItem>; receivedCharacters: number; rejectModel: () => void };
 };
+
+function hasNativePreviewContent(active: RunningChat) {
+  return !!active.streaming?.receivedCharacters || [...active.streaming?.items.values() ?? []].some(entry => entry.kind === 'tool') ||
+    !!active.controls?.inputActivities().length;
+}
 const blockedHistory = () => new DomainError(
   'CODEX_HISTORY_UNVERIFIED',
   '原生会话中有见岔无法核实来源的历史。可在此查看，材料外传资格核验前请在终端继续。',
@@ -268,8 +277,6 @@ function historyRejectionMessage(chat: SavedChat, thread: NativeThread) {
   return hasLaterTurn ? undefined : rejectedModelMessage(chat.rejectedModelTurnStatus, chat.rejectedExpectedModel);
 }
 
-const toolStatuses: Record<string, string> = { completed: '已完成', declined: '已拒绝', failed: '失败', inProgress: '执行中' };
-
 function approvalMessage(approval: ApprovalCard): Message {
   return { id: 'approval-' + approval.id, role: 'approval', text: '', approval };
 }
@@ -293,8 +300,9 @@ function terminalReadbackFacts(chat: SavedChat, thread: NativeThread) {
   return { expected, conflicting };
 }
 
-function nativeMessages(thread: NativeThread, projectId: string | undefined, rejectedModelTurnId: string | undefined,
-  cardTurns: Record<string, CardTurn> | undefined, approvals: ApprovalReceipt[], conflictingTurns: ReadonlySet<string>): Message[] {
+function nativeMessages(thread: NativeThread, chat: SavedChat, approvals: ApprovalReceipt[],
+  inputs: InputActivityReceipt[], conflictingTurns: ReadonlySet<string>): Message[] {
+  const { id: conversationId, projectId, rejectedModelTurnId, cardTurns } = chat;
   const result: Message[] = [];
   const approvalsByTurn = new Map<string, ApprovalReceipt[]>();
   for (const receipt of approvals) {
@@ -324,6 +332,9 @@ function nativeMessages(thread: NativeThread, projectId: string | undefined, rej
       else approvalsByItem.set(receipt.itemId, [receipt]);
     }
     const final = turn.status === 'completed' && !terminalConflict ? turn.items.findLast(item=>item.type === 'agentMessage') : undefined;
+    const inputMessages = inputs.filter(input => input.turnId === turn.id && input.turnStatus === turn.status).map(input =>
+      inputActivityMessage({ projectId, conversationId, threadId: thread.id, turnId: turn.id, itemId: input.itemId, model: input.model },
+        input.questions, terminalConflict ? 'unverified' : input.status));
     for (const item of turn.items) {
       // Compacted native history can omit the tool item while retaining the turn.
       if (item.type !== 'userMessage' && unmatched.length) result.push(...unmatched.splice(0).map(approvalMessage));
@@ -337,19 +348,18 @@ function nativeMessages(thread: NativeThread, projectId: string | undefined, rej
         if (text) result.push(displayCardContext({ id: item.id, role: 'user' as const, text }, cardTurns?.[turn.id]));
       }
       if (item.type === 'commandExecution' || item.type === 'fileChange') {
-        const status = item.status === 'declined' && !matching ? '执行被阻止' : item.status && (toolStatuses[item.status] ?? item.status);
-        const text = [status, item.command, item.exitCode != null && `退出码 ${item.exitCode}`, item.aggregatedOutput,
-          ...(item.changes ?? []).map(change => [change.path, change.diff].join('\n'))].filter(Boolean).join('\n');
-        result.push({ id: item.id, role: 'tool', text });
+        result.push(nativeToolMessage(item, { projectId, conversationId, threadId: thread.id, turnId: turn.id },
+          terminalConflict ? 'unverified' : turn.status, matching ? 'recorded' : undefined));
       }
       if ((item.type === 'agentMessage' || item.type === 'plan') && item.text) {
+        if (item === final) result.push(...inputMessages.splice(0));
         const message = displayCardContext({id:item.id,role:'assistant' as const,text:item.text},cardTurns?.[turn.id]);
         const answerRef = projectId && item === final && (!item.phase || item.phase === 'final_answer')
           ? {turnId:turn.id,messageId:item.id,answerHash:hashText(item.text)} : undefined;
         result.push({...message,...(answerRef ? {answerRef} : {})});
       }
     }
-    result.push(...unmatched.map(approvalMessage));
+    result.push(...unmatched.map(approvalMessage), ...inputMessages);
     if (!terminalConflict &&
         (turn.status === 'interrupted' || (turnApprovals.length && (turn.status === 'completed' || turn.status === 'failed')))) {
       result.push({ id: 'turn-status-' + turn.id, role: 'turn-status', text: '', turnStatus: turn.status });
@@ -1157,6 +1167,7 @@ export class AgentChat {
   private readonly unsavedRejectionWarnings = new Map<string, string>();
   private readonly unsavedTerminalStatusConflicts = new Set<string>();
   private readonly approvalStorageWarnings = new Set<string>();
+  private readonly toolActivityStorageWarnings = new Set<string>();
   private readonly unsavedApprovals = new Map<string, ApprovalReceipt[]>();
   private readonly processes = new Set<CodexConnection>();
   private readonly terminals = new Map<string, TerminalLease>();
@@ -1213,10 +1224,52 @@ export class AgentChat {
 
   private historyMessages(chat: SavedChat, thread: NativeThread, conflictingTurns = terminalReadbackFacts(chat, thread).conflicting) {
     let approvals: ApprovalReceipt[] = [];
+    let inputs: InputActivityReceipt[] = [];
     try { approvals = this.readApprovalHistory(chat); }
     catch { this.approvalStorageWarnings.add(chat.id); }
-    return nativeMessages(thread, chat.projectId, chat.rejectedModelTurnId, chat.cardTurns,
-      [...approvals, ...(this.unsavedApprovals.get(chat.id) ?? [])], conflictingTurns);
+    try { inputs = this.readInputActivityHistory(chat); }
+    catch { this.toolActivityStorageWarnings.add(chat.id); }
+    return nativeMessages(thread, chat, [...approvals, ...(this.unsavedApprovals.get(chat.id) ?? [])], inputs, conflictingTurns);
+  }
+
+  private readInputActivityHistory(chat: SavedChat) {
+    const path = join(dirname(this.file), `tool-inputs-${chat.id}.json`);
+    try {
+      const bytes = readPrivateFile(path, size => size <= maxInputActivityHistoryBytes);
+      requireThat((lstatSync(path).mode & 0o077) === 0, 'CODEX_STORAGE_UNAVAILABLE', '工具活动记录必须是私有文件。', 503);
+      return inputActivityHistory.parse(JSON.parse(bytes.toString('utf8'))).filter(input =>
+        input.projectId === chat.projectId && input.conversationId === chat.id && input.threadId === chat.threadId);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
+  }
+
+  private saveInputActivities(chat: SavedChat, active: RunningChat, threadId: string, turnId: string,
+    turnStatus: InputActivityReceipt['turnStatus'], bytes: Buffer) {
+    const controls = active.controls;
+    if (!controls || active.unconfirmedStart) return;
+    const inputs = controls.inputActivities();
+    if (!inputs.length) return;
+    const verified = verifyQuestionRecords(turnId, controls.answeredQuestions);
+    const start = active.nativeProjectPlan?.ownedStart ?? active.recordingStart;
+    if (controls.answeredQuestions.length && start && bytes.length > start.size && bytes.at(-1) === 10 &&
+        digest(bytes.subarray(0, start.size)) === start.checkpoint) {
+      try {
+        for (const line of bytes.toString('utf8', start.size, bytes.length - 1).split('\n')) verified(readPlanRecord(line));
+      } catch { verified.confirmedItems.clear(); }
+    }
+    const receipts = inputs.map(({ itemId, questions, state }): InputActivityReceipt => ({
+      projectId: chat.projectId, conversationId: chat.id, threadId, turnId, itemId, model: active.expectedModel,
+      turnStatus, questions, status: verified.confirmedItems.has(itemId) ? 'completed'
+        : turnStatus === 'interrupted' && state === 'waiting' ? 'interrupted' : 'unverified',
+    }));
+    try {
+      const history = this.readInputActivityHistory(chat);
+      const json = JSON.stringify([...history.filter(input => input.turnId !== turnId), ...receipts]);
+      requireThat(Buffer.byteLength(json) <= maxInputActivityHistoryBytes, 'CODEX_STORAGE_UNAVAILABLE', '工具活动记录空间已满。', 409);
+      this.writeJson(join(dirname(this.file), `tool-inputs-${chat.id}.json`), json);
+    } catch { this.toolActivityStorageWarnings.add(chat.id); }
   }
 
   private saveCardHistory(chat: SavedChat) {
@@ -1493,8 +1546,9 @@ export class AgentChat {
       parts: presentationParts,
     };
     const approvalWarning = this.approvalStorageWarnings.has(chat.id) ? '部分审批回执未能保存或读取。' : undefined;
+    const toolActivityWarning = this.toolActivityStorageWarnings.has(chat.id) ? '部分工具活动未能保存或读取。' : undefined;
     return { ...this.summary(chat), ...(chat.handoff ? {handoff:{sourceProjectId:chat.handoff.sourceProjectId,text:chat.handoff.text,grants:chat.handoff.grants}} : {}), ...(chat.projectId ? { pendingCards: this.pendingCards.get(chat.id) ?? [], pendingObjects:this.pendingObjects.get(chat.id) ?? [] } : {}), model, messages, busy, resumeCommand, error, approvalWarning,
-      ...(errorPresentation && { errorPresentation }), nativeTurn, ...(nativeDispatch && { nativeDispatch }),
+      ...(errorPresentation && { errorPresentation }), ...(toolActivityWarning && { toolActivityWarning }), nativeTurn, ...(nativeDispatch && { nativeDispatch }),
       ...(this.canUseNativeProjectPlan(chat) || dispatch ? { nativeProject: true as const } : {}),
       draftFailureTurnId: failure?.draftFailureTurnId };
   }
@@ -2318,21 +2372,18 @@ export class AgentChat {
   private async verifiedNativePreview(chat: SavedChat, active: RunningChat) {
     const { streaming, completedTurn, rejectedModelTurnId } = active;
     const threadId = chat.threadId;
-    if (!streaming || (!streaming.receivedCharacters && !active.contextUsage?.report) || streaming.ended ||
-        !threadId || completedTurn || rejectedModelTurnId) return;
-    const hasText = streaming.receivedCharacters > 0;
+    const hasContent = hasNativePreviewContent(active);
+    if (!streaming || (!hasContent && !active.contextUsage?.report) || streaming.ended ||
+        !threadId || active.unconfirmedStart || completedTurn || rejectedModelTurnId) return;
+    const items = [...streaming.items.values()].map(entry => entry.kind === 'text' ? { ...entry } : entry);
+    const inputs = (active.controls?.inputActivities() ?? []).map(input => ({ ...input }));
+    const approvals = active.controls?.approvalCards() ?? [];
     const report = active.contextUsage?.report;
-    // The native reader can omit unfinished items. Only item/started and deltas
-    // already associated with this writer's active turn contribute to previews.
-    const record = active.cardRecord;
-    const messages = [...streaming.items].filter(([, text]) => text.length > 0)
-      .map(([id, text]) => ({ id, text: record ? previewCardAnswer(text, record) : text }))
-      .filter(({ text }) => text.trim().length > 0);
     const live = await Promise.all([
       streaming.writer.call('thread/read', { threadId, includeTurns: false }),
       streaming.writer.call('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }),
     ]).catch(error => {
-      if (hasText && !chat.projectId) throw error;
+      if (streaming.receivedCharacters && !chat.projectId) throw error;
       return undefined;
     });
     if (!live || this.running.get(chat.id) !== active || chat.threadId !== threadId || streaming.ended ||
@@ -2345,11 +2396,31 @@ export class AgentChat {
         turn?.id !== streaming.turnId || turn.status !== 'inProgress') return;
     const model = summary.data.thread.model;
     if (model === active.expectedModel) {
+      // Live items can be missing from history until the writer flushes. The
+      // notification belongs to this writer and the reader confirmed its turn.
+      const record = active.cardRecord;
+      const scope = { projectId: chat.projectId, conversationId: chat.id, threadId, turnId: turn.id, model };
+      const messages: NativePreviewMessage[] = [];
+      for (const entry of items) {
+        if (entry.kind === 'tool') {
+          const matching = approvals.filter(card => card.itemId === entry.item.id);
+          const approval = matching.some(card => card.state === 'pending' || card.state === 'submitting') ? 'waiting'
+            : matching.length ? 'recorded' : undefined;
+          messages.push(nativeToolMessage(entry.item, scope, 'inProgress', approval));
+        } else {
+          const text = record ? previewCardAnswer(entry.text, record) : entry.text;
+          if (text.trim()) messages.push({ id: entry.id, text });
+        }
+      }
+      for (const input of inputs) {
+        messages.push(inputActivityMessage({ ...scope, itemId: input.itemId }, input.questions,
+          input.state === 'waiting' ? 'waitingInput' : 'unverified'));
+      }
       const usage = report && active.contextUsage?.report === report
         ? this.readContextUsage(chat, active, summary.data.thread, turn.id) : undefined;
       return { messages, usage };
     }
-    if (model && hasText) streaming.rejectModel();
+    if (model && hasContent) streaming.rejectModel();
   }
 
   async publishNativePreview(id: string, projectId: string, publish: (update: NativePreviewUpdate) => void) {
@@ -2363,13 +2434,12 @@ export class AgentChat {
       return;
     }
     const { turnId } = active.streaming;
-    const hasText = active.streaming.receivedCharacters > 0;
     const preview = await this.verifiedNativePreview(chat, active);
     // A change during verification schedules another snapshot. Never publish the
     // old bytes if that change retired the writer or revoked the model.
     if (this.findEntry(id, projectId) !== chat || this.running.get(id) !== active || chat.threadId !== threadId) return;
     const state = active.rejectedModelTurnId ? 'withdrawn' : active.completedTurn || active.streaming.ended ? 'ended'
-      : !preview && hasText ? 'unverified' : 'active';
+      : !preview && active.streaming.receivedCharacters ? 'unverified' : 'active';
     publish({ ...scope, state, threadId, turnId, model: active.expectedModel, messages: state === 'active' ? preview?.messages ?? [] : [],
       ...(state === 'active' && preview?.usage && { nativeContextUsage: preview.usage }) });
   }
@@ -2383,16 +2453,16 @@ export class AgentChat {
     let active = this.running.get(id);
     if (active) {
       const revision = active.streaming?.revision;
-      const hasText = !!active.streaming?.receivedCharacters;
-      const check = chat.projectId && revision !== undefined && (hasText || active.contextUsage?.report)
+      const hasContent = hasNativePreviewContent(active);
+      const check = chat.projectId && revision !== undefined && (hasContent || active.contextUsage?.report)
         ? { revision, checkOrder: ++this.previewCheckOrder } : undefined;
       const partial = await this.verifiedNativePreview(chat, active);
       if (this.findEntry(id, projectId) !== chat || this.running.get(id) !== active) return this.get(id, projectId);
       const detail = this.runningDetail(chat, active, revision);
       if (!active.streaming?.ended && !active.completedTurn && !active.rejectedModelTurnId) {
         if (partial)
-          detail.messages.push(...partial.messages.map(message => ({ ...message, role: 'assistant' as const, preview: true as const })));
-        if (check || partial?.usage) return { ...detail, ...(check && { nativePreviewCheck: hasText && !partial ? { ...check, unverified: true } : check }),
+          detail.messages.push(...partial.messages.map((message): Message => ({ ...message, role: message.tool ? 'tool' : 'assistant', preview: true })));
+        if (check || partial?.usage) return { ...detail, ...(check && { nativePreviewCheck: active.streaming?.receivedCharacters && !partial ? { ...check, unverified: true } : check }),
           ...(partial?.usage && { nativeContextUsage: partial.usage }) };
       }
       return detail;
@@ -2515,6 +2585,7 @@ export class AgentChat {
     const active = this.running.get(id);
     requireThat(active?.controls, 'CODEX_REQUEST_EXPIRED', '此原生请求已结束。', 409);
     active.controls.answer(token, answer);
+    this.nativePreviewChanged(id);
     return this.runningDetail(chat, active);
   }
 
@@ -2900,6 +2971,7 @@ export class AgentChat {
       const onEvent = (method: string, params: unknown) => {
         active.cardTools?.observe(method, params);
         active.controls?.observe(method, params);
+        if (method === 'serverRequest/resolved' && active.streaming) this.nativePreviewChanged(id);
         if (method === 'model/rerouted') {
           const reroute = modelRerouted.safeParse(params);
           if (!reroute.success || reroute.data.threadId !== chat.threadId || reroute.data.toModel === expected) return;
@@ -2923,20 +2995,35 @@ export class AgentChat {
             earlyEvents?.push({ method, params });
           return;
         }
-        if (method === 'item/started' && active.streaming && !active.streaming.ended && !active.completedTurn && !active.rejectedModelTurnId) {
-          const agent = startedAgentItem.safeParse(params);
-          if (agent.success && agent.data.threadId === chat.threadId && agent.data.turnId === turn.id &&
-              !active.streaming.items.has(agent.data.item.id)) active.streaming.items.set(agent.data.item.id, '');
+        const streaming = active.streaming;
+        if (streaming && !streaming.ended && !active.unconfirmedStart && !active.completedTurn && !active.rejectedModelTurnId &&
+            (method === 'item/started' || method === 'item/completed')) {
+          const tool = nativeToolEvent.safeParse(params).data;
+          if (tool && tool.threadId === chat.threadId && tool.turnId === turn.id) {
+            const completed = method === 'item/completed';
+            const key = 'tool-' + tool.item.id;
+            const previous = streaming.items.get(key);
+            if ((!previous || previous.kind === 'tool' && previous.item.type === tool.item.type && !previous.completed && completed) &&
+                (completed ? ['completed', 'failed', 'declined'].includes(tool.item.status ?? '') : tool.item.status === 'inProgress')) {
+              streaming.items.set(key, { kind: 'tool', item: tool.item, completed });
+              this.nativePreviewChanged(id);
+            }
+          }
+          if (method === 'item/started') {
+            const agent = startedAgentItem.safeParse(params).data;
+            const key = agent && 'text-' + agent.item.id;
+            if (agent && key && agent.threadId === chat.threadId && agent.turnId === turn.id && !streaming.items.has(key))
+              streaming.items.set(key, { kind: 'text', id: agent.item.id, text: '' });
+          }
         }
-        if (method === 'item/agentMessage/delta' && active.streaming && !active.streaming.ended && !active.rejectedModelTurnId && !active.completedTurn) {
+        if (method === 'item/agentMessage/delta' && streaming && !streaming.ended && !active.unconfirmedStart && !active.rejectedModelTurnId && !active.completedTurn) {
           const delta = agentDelta.safeParse(params);
           if (delta.success && delta.data.threadId === chat.threadId && delta.data.turnId === turn.id) {
             const { itemId, delta: text } = delta.data;
-            const items = active.streaming.items;
-            const previous = items.get(itemId);
-            if (previous !== undefined && text) {
-              items.set(itemId, previous + text);
-              active.streaming.receivedCharacters += [...text].length;
+            const previous = streaming.items.get('text-' + itemId);
+            if (previous?.kind === 'text' && text) {
+              previous.text += text;
+              streaming.receivedCharacters += [...text].length;
               this.nativePreviewChanged(id);
             }
           }
@@ -3162,7 +3249,11 @@ export class AgentChat {
             active.cardTools?.cancelReads();
             return native.call('turn/interrupt', { threadId, turnId });
           }, { turn: confirmedTurnCwd, privateChat: confirmedPrivateCwd }, receipt => this.saveApproval(chat, receipt));
-        native.onRequest = request => { if (!active.cardTools?.approve(request)) active.controls!.request(request); };
+        native.onRequest = request => {
+          if (active.cardTools?.approve(request)) return;
+          active.controls!.request(request);
+          if (active.streaming) this.nativePreviewChanged(id);
+        };
       }
       this.requireCurrentDirectory(chat, directory, nativeProjectPlan);
       requireThat(!nativeProjectPlan || !this.hasWorkbenchContext(chat), 'CODEX_CARD_CONTEXT_CHANGED',
@@ -3452,6 +3543,7 @@ export class AgentChat {
       // Classify, verify and hash the same bytes, even if another native writer appends later.
       const bytes = witnessedBytes ?? recording(thread);
       const actual = thread.turns[active.previousTurnIds.length]!;
+      if (notifiedStatus) this.saveInputActivities(chat, active, thread.id, started.id, notifiedStatus, bytes);
       const confirmAnswers = (delivered?: ReadonlySet<string>) => {
         if (!active.cardContext || confirmed.status !== 'completed') return;
         for (const item of actual?.items ?? []) {

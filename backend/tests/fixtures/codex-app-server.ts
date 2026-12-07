@@ -59,7 +59,8 @@ const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), report
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
   nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate, nativeToolDelta,
   answerWithMissingReference, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive, approvalAfterPreview,
-  commandApproval, blockedCommand, contextUsage, approvalFilePath = 'synthetic-marker', legacyNamedReadOnly,
+  commandApproval, blockedCommand, contextUsage, inputRecord, toolStartBeforeApproval,
+  approvalFilePath = 'synthetic-marker', legacyNamedReadOnly,
   cancelApprovalUnapplied } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
 if (requireNoCardTools) assert.equal(process.env.FORKWISE_TURN_CARD_TOKEN, undefined);
 const model = expectedModel ?? ${JSON.stringify(model)};
@@ -311,6 +312,10 @@ for await (const line of createInterface({input: process.stdin})) {
       }
     }
     const delta = {method: 'item/agentMessage/delta', params: {threadId, turnId, itemId, delta: answer}};
+    const inputQuestions = inputRecord
+      ? [{ id: 'which', header: '合成私密选择', question: '请输入合成回答', isSecret: true, isOther: false }]
+      : [{ id: 'which', header: '合成选择', question: '选择一个合成值', options: [{ label: 'A', description: '选项 A' }] }];
+    let inputResult;
     const saveTurn = () => {
       if (!omitRecordedTurn) turns.push({ ...turn, status: recordedTurnStatus ?? turn.status });
       else if (existsSync(path)) return;
@@ -484,6 +489,19 @@ for await (const line of createInterface({input: process.stdin})) {
       if (ownedRolloutTelemetry) appendRecord('2026-11-27T08:00:01Z', 'event_msg', {
         type: 'new_fixture_telemetry', turn_id: turnId,
       });
+      if (inputRecord && inputResult) {
+        const callId = 'interactive-tool';
+        const metadata = { history_sequence: 20, sampled_through_sequence: 15, client_authored: false, model_search_state: 'unused' };
+        const identity = { call_id: callId, internal_chat_message_metadata_passthrough: { turn_id: turnId, create_time: 1795766400.1 } };
+        appendRecord('2026-11-27T08:00:01Z', 'response_item', { ...identity, type: 'function_call', status: 'completed',
+          id: 'fc_synthetic', name: 'request_user_input', arguments: JSON.stringify({ questions: inputQuestions }) }, metadata);
+        appendRecord('2026-11-27T08:00:01Z', 'retained_context', { type: 'verified_answer', turn_id: turnId, call_id: callId,
+          questions: [{ question: inputQuestions[0].question, answer: inputResult.answers.which.answers[0] }], acceptance_order: 0 });
+        appendRecord('2026-11-27T08:00:01Z', 'response_item', { ...identity, type: 'function_call_output',
+          id: 'fco_01900000-0000-7000-8000-000000000001', output: JSON.stringify(inputResult),
+          ...(inputRecord === 'wrongItem' ? { call_id: 'another-item' } : {}) },
+          { ...metadata, history_sequence: 22, fallback_token_limit_override: 12000 });
+      }
       if (hiddenNativeOutput) {
         const identity = { internal_chat_message_metadata_passthrough: { turn_id: turnId } };
         if (hiddenNativeOutput === 'reasoning') appendRecord('2026-11-27T08:00:01Z', 'response_item', {
@@ -546,13 +564,14 @@ for await (const line of createInterface({input: process.stdin})) {
       const waitForTest = setInterval(() => {
         if (contextUsage !== undefined && existsSync(contextEventsPath)) {
           const events = JSON.parse(readFileSync(contextEventsPath, 'utf8'));
-          for (const { method, params, record, count, compacted } of events.slice(contextEventsRead)) {
+          for (const { method, params, record, count, compacted, persist } of events.slice(contextEventsRead)) {
             if (record) contextRecord('token_usage_record', {
               thread_id: threadId, session_id: threadId, turn_id: turnId, root_turn_id: turnId, model, ...record,
             });
             if (compacted) contextRecord('compacted', { message: '', replacement_history: [] });
             if (count) contextRecord('event_msg', { type: 'token_count', info: count });
             if (method === 'item/completed' && params.item?.type === 'contextCompaction') turn.items.push(params.item);
+            if (persist && !params.threadId && !params.turnId) turn.items.push(params.item);
             print({ method, params: { threadId, turnId, ...params } });
           }
           if (contextEventsRead !== events.length) {
@@ -601,9 +620,12 @@ for await (const line of createInterface({input: process.stdin})) {
       const command = 'create synthetic marker';
       const scope = { threadId, turnId, itemId: toolId };
       if (interactive === 'file') print({ method: 'item/started', params: { threadId, turnId, item:
-        { id: toolId, type: 'fileChange', changes: [{ path: approvalFilePath, diff: '+synthetic', kind: { type: 'add' } }] } } });
+        { id: toolId, type: 'fileChange', ...(toolStartBeforeApproval ? { status: 'inProgress' } : {}),
+          changes: [{ path: approvalFilePath, diff: '+synthetic', kind: { type: 'add' } }] } } });
+      if (interactive === 'command' && toolStartBeforeApproval) print({ method: 'item/started', params: { threadId, turnId,
+        item: { id: toolId, type: 'commandExecution', command, cwd, status: 'inProgress' } } });
       const params = interactive === 'input' ? { ...scope, isBlocking: true,
-        questions: [{ id: 'which', header: '合成选择', question: '选择一个合成值', options: [{ label: 'A', description: '选项 A' }] }] }
+        questions: inputQuestions }
         : { ...scope, startedAtMs: Date.now(), ...(interactive === 'command'
           ? { kind: 'command', environmentId: 'local', command, cwd, availableDecisions: ['accept', 'decline'], ...commandApproval }
           : {}), reason: '合成工具操作' };
@@ -620,7 +642,10 @@ for await (const line of createInterface({input: process.stdin})) {
       respond({ turn: { id: turnId, status: 'inProgress', items: [] } });
       if (contextUsage !== undefined) continueStreaming();
       answerNative = result => {
-        if (interactive === 'input') assert.deepEqual(result, { answers: { which: { answers: ['A'] } } });
+        if (interactive === 'input') {
+          if (inputRecord) inputResult = result;
+          else assert.deepEqual(result, { answers: { which: { answers: ['A'] } } });
+        }
         else {
           assert.ok(['accept', 'decline', 'cancel'].includes(result.decision));
           if (result.decision === 'cancel' && !cancelApprovalUnapplied) {

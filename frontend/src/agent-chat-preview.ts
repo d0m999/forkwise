@@ -1,6 +1,16 @@
 import type { NativePreviewUpdate } from '../../backend/src/agent-chat/chat';
 import type { NativeContextUsage } from '../../backend/src/agent-chat/native-context-usage';
 
+function isNativeToolActivity(value: unknown, update: Record<string, unknown>) {
+  if (!value || typeof value !== 'object') return false;
+  const tool = value as Record<string, unknown>;
+  return tool.projectId === update.projectId && tool.conversationId === update.conversationId &&
+    tool.threadId === update.threadId && tool.turnId === update.turnId && tool.model === update.model &&
+    typeof tool.itemId === 'string' && typeof tool.summary === 'string' &&
+    (tool.kind === 'commandExecution' || tool.kind === 'fileChange' || tool.kind === 'requestUserInput') &&
+    ['inProgress', 'completed', 'failed', 'declined', 'blocked', 'interrupted', 'waitingApproval', 'waitingInput', 'unverified'].includes(tool.status as string);
+}
+
 function isNativeContextUsage(value: unknown): value is NativeContextUsage {
   if (!value || typeof value !== 'object') return false;
   const usage = value as Record<string, unknown>;
@@ -21,7 +31,8 @@ function isNativePreviewUpdate(value: unknown): value is NativePreviewUpdate {
   return (update.state === 'active' || update.state === 'unverified' || update.state === 'withdrawn' || update.state === 'ended') &&
     typeof update.threadId === 'string' && typeof update.turnId === 'string' && typeof update.model === 'string' &&
     (update.nativeContextUsage === undefined || isNativeContextUsage(update.nativeContextUsage)) &&
-    Array.isArray(update.messages) && update.messages.every(message => message && typeof message.id === 'string' && typeof message.text === 'string');
+    Array.isArray(update.messages) && update.messages.every(message => message && typeof message.id === 'string' &&
+      typeof message.text === 'string' && (message.tool === undefined || isNativeToolActivity(message.tool, update)));
 }
 
 export async function readNativePreview(response: Response, onUpdate: (update: NativePreviewUpdate) => void) {

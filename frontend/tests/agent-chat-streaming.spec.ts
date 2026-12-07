@@ -9,6 +9,98 @@ test.use({ codexStreamingFixture: true });
 const detailPath = (url: URL) => /^\/api\/agent-chat\/conversations\/[a-f0-9-]+$/u.test(url.pathname);
 const previewPath = /\/preview\?projectId=/u;
 
+test('正式右栏在原回合更新工具活动，展开时保留焦点和阅读位置', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 390, height: 650 });
+  const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
+  const settings = join(nativeHome, 'fixture-models.json');
+  writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, 'utf8')), contextUsage: 100_000 }), { mode: 0o600 });
+  await page.evaluate(() => {
+    const fetchWithNetwork = window.fetch;
+    window.fetch = (input, init) => {
+      if (typeof input !== 'string' || !input.includes('/preview?projectId=')) return fetchWithNetwork(input, init);
+      const controller = new AbortController();
+      const signal = init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
+      window.addEventListener('fixture-tool-disconnected', () => controller.abort(), { once: true, signal });
+      return fetchWithNetwork(input, { ...init, signal });
+    };
+  });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const transcript = chat.getByRole('log', { name: '对话消息' });
+  await chat.getByRole('button', { name: '新建对话', exact: true }).click();
+  const sent = page.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/turns?projectId='));
+  const subscribed = page.waitForResponse(response => previewPath.test(response.url()) && response.ok());
+  await chat.getByRole('textbox', { name: '消息', exact: true }).fill('查看本轮工具活动');
+  await chat.getByRole('button', { name: '发送', exact: true }).click();
+  const { id, threadId } = await (await sent).json();
+  await subscribed;
+  const signal = join(nativeHome, threadId + '-context-events');
+  const command = { type: 'commandExecution', id: 'browser-tool', command: 'printf synthetic', status: 'inProgress' };
+  const start = { method: 'item/started', params: { item: command } };
+  const emit = (...events: object[]) => {
+    writeFileSync(signal + '.tmp', JSON.stringify(events), { mode: 0o600 });
+    renameSync(signal + '.tmp', signal);
+  };
+  emit(start);
+  const row = transcript.getByRole('button', { name: /命令执行.*printf synthetic/u });
+  await expect(row).toHaveAttribute('aria-expanded', 'false', { timeout: 5_000 });
+  await expect(row).toContainText('执行中');
+  await row.focus();
+  await page.keyboard.press('Enter');
+  await expect(row).toBeFocused();
+  await expect(row).toHaveAttribute('aria-expanded', 'true');
+  const detail = row.locator('..').getByLabel('完整工具记录');
+  await expect(detail).toContainText(command.command);
+  await detail.focus();
+  const scrollTop = await transcript.evaluate(node => node.scrollTop);
+  const completion = { method: 'item/completed', persist: true, params: { item: {
+    ...command, status: 'failed', exitCode: 7, aggregatedOutput: '合成工具失败输出',
+  } } };
+  emit(start, completion, start);
+  await expect(row).toContainText('失败');
+  await expect(row).toHaveCount(1);
+  await expect(detail).toContainText('合成工具失败输出');
+  await expect(detail).toBeFocused();
+  expect(await transcript.evaluate(node => node.scrollTop)).toBe(scrollTop);
+
+  const release = Promise.withResolvers<void>();
+  await page.route(detailPath, async route => {
+    await release.promise;
+    await route.continue();
+  });
+  try {
+    const disconnected = page.waitForEvent('requestfailed', { predicate: request => previewPath.test(request.url()) });
+    await page.evaluate(() => window.dispatchEvent(new Event('fixture-tool-disconnected')));
+    await disconnected;
+    await expect(row).toHaveCount(0);
+  } finally { release.resolve(); }
+  await expect(row).toHaveAttribute('aria-expanded', 'true');
+  await expect(detail).toBeFocused();
+  await page.unroute(detailPath);
+
+  const file = { type: 'fileChange', id: 'browser-file-tool', status: 'completed', changes: [
+    { path: 'synthetic-before.txt', kind: { type: 'update', move_path: 'synthetic-after.txt' }, diff: '+synthetic' },
+  ] };
+  emit(start, completion, start, { method: 'item/completed', persist: true, params: { item: file } });
+  const fileRow = transcript.getByRole('button', { name: /文件变更.*synthetic-before.txt.*已完成/u });
+  await expect(fileRow).toHaveAttribute('aria-expanded', 'false');
+  writeFileSync(join(nativeHome, threadId + '-second'), '', { mode: 0o600 });
+  writeFileSync(join(nativeHome, threadId + '-finish'), '', { mode: 0o600 });
+  await expect(transcript.getByRole('separator', { name: '本轮已完成' })).toBeVisible();
+  await expect(row).toHaveAttribute('aria-expanded', 'true');
+  await expect(detail).toBeFocused();
+  await expect(fileRow).toBeVisible();
+
+  await workspace.restart();
+  await page.reload();
+  await page.getByRole('button', { name: '切换到聊天', exact: true }).click();
+  await chooseConversation(chat, id);
+  await expect(row).toHaveAttribute('aria-expanded', 'false');
+  await expect(row).toContainText('失败');
+  await fileRow.press('Enter');
+  await expect(fileRow.locator('..').getByLabel('完整工具记录')).toContainText('移动至 synthetic-after.txt');
+});
+
 test('正式右栏的原生上下文余量随回合、模型、对话、重连和压缩更新', async ({ page, workspace }) => {
   await page.setViewportSize({ width: 390, height: 650 });
   const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
@@ -248,7 +340,7 @@ test('原生未发审批的工具阻断留在正式右栏工具记录', async ({
   await chat.getByRole('button', { name: '新建对话', exact: true }).click();
   await chat.getByRole('textbox', { name: '消息', exact: true }).fill('查看被阻止的工具');
   await chat.getByRole('button', { name: '发送', exact: true }).click();
-  await expect(chat.getByRole('button', { name: /工具记录.*执行被阻止/ })).toBeVisible();
+  await expect(chat.getByRole('button', { name: /命令执行.*执行被阻止/ })).toBeVisible();
   await expect(chat.getByRole('region', { name: '原生工具审批' })).toHaveCount(0);
   await expect(chat.getByRole('button', { name: '取消本轮' })).toHaveCount(0);
 });

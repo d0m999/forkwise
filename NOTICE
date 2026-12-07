@@ -55,6 +55,8 @@ Source and license at commit `dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5`:
   https://github.com/Dimillian/CodexMonitor/blob/dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5/src/styles/composer.css#L832-L837
 - Approval detail labels and values:
   https://github.com/Dimillian/CodexMonitor/blob/dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5/src/features/app/components/ApprovalToasts.tsx#L112-L137
+- Collapsed ToolRow summary icon, label, value and status adapted in `frontend/src/agent-chat.tsx`:
+  https://github.com/Dimillian/CodexMonitor/blob/dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5/src/features/messages/components/MessageRows.tsx#L791-L824
 - https://github.com/Dimillian/CodexMonitor/blob/dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5/LICENSE
 
 MIT License
