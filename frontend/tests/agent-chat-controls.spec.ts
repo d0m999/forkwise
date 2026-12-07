@@ -287,6 +287,71 @@ for (const scenario of ['后续审批', '实际接单的是后续回合', '后�
   });
 }
 
+for (const previous of [
+  { status: 'interrupted', label: '本轮已中断', code: 'CODEX_MODEL_MISMATCH' },
+  { status: 'failed', label: '本轮失败', code: 'CODEX_CWD_MISMATCH' },
+] as const) test(`上轮 ${previous.status} 后派发前被拒，底栏显示最新发送失败`, async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  const row = { projectId, id: 'before-dispatch', threadId: 'same-thread', model: luna };
+  const old = { id: 'previous-turn', status: previous.status };
+  const history = [
+    { id: 'previous-question', role: 'user', text: '上一轮问题' },
+    { id: 'turn-status-' + old.id, role: 'turn-status', turnStatus: old.status, text: '' },
+  ];
+  const draftText = '本轮保留的原稿';
+  const failureMessage = '原生预检明确拒绝，本轮尚未派发。';
+  let stage: 'previous' | 'later' | 'running' | 'failed' = 'previous';
+  let attempts = 0;
+  await page.route('**/api/agent-chat/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [row] } });
+    if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
+    const posting = path.endsWith('/turns');
+    if (posting) {
+      expect(route.request().postDataJSON().text).toBe(draftText);
+      if (++attempts === 1) return route.fulfill({ status: 503, json: { code: previous.code, message: failureMessage } });
+      stage = 'running';
+    }
+    const running = stage === 'running';
+    const later = { id: 'later-turn', status: 'completed' };
+    const next = { id: 'accepted-turn', status: running ? 'inProgress' : 'failed' };
+    return route.fulfill({ status: posting ? 202 : 200, json: { ...row, busy: running,
+      nativeTurn: stage === 'previous' ? old : stage === 'later' ? later : next,
+      ...(running && { activeTurnId: next.id }),
+      ...(stage === 'failed' && { draftFailureTurnId: next.id, error: '已接单的回合执行失败。' }),
+      messages: stage === 'running' || stage === 'failed' ? [...history, { id: 'accepted-question', role: 'user', text: draftText }] : history,
+    } });
+  });
+
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+  const status = chat.getByRole('group', { name: 'Codex 运行状态' });
+  const divider = chat.getByRole('log').locator('[data-message-id="turn-status-previous-turn"]')
+    .getByRole('separator', { name: previous.label });
+  await expect(status.getByText(previous.label, { exact: true })).toBeVisible();
+  await editor.fill(draftText);
+  await editor.press('Enter');
+  await expect(chat.getByRole('alert').filter({ hasText: failureMessage })).toBeVisible();
+  await expect(status.getByText('发送失败', { exact: true })).toBeVisible({ timeout: 5000 });
+  await expect(divider).toBeVisible();
+  await expect(editor).toHaveText(draftText);
+  expect(attempts).toBe(1);
+
+  stage = 'later';
+  await (await chatMenuAction(chat, '刷新')).click();
+  await expect(status.getByText('本轮已完成', { exact: true })).toBeVisible();
+  await expect(divider).toBeVisible();
+  await editor.press('Enter');
+  await expect(chat.getByRole('button', { name: '中断本轮', exact: true })).toBeEnabled();
+  stage = 'failed';
+  await expect(status.getByText('本轮失败', { exact: true })).toBeVisible();
+  await expect(editor).toHaveText(draftText);
+  await expect(divider).toBeVisible();
+  expect(attempts).toBe(2);
+});
+
 for (const evidence of ['旧回合失败与新回合中断并存', '后续回合终态仍带未确认历史', '只有结构化本机失败终态', '结构化本机失败先于发送回执'] as const)
 test(`只按本机回合身份恢复原题（${evidence}）`, async ({ page, workspace }) => {
   const unresolved = evidence === '后续回合终态仍带未确认历史';

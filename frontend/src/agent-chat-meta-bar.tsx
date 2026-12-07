@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { NativeProjectPermissions } from '../../backend/src/agent-chat/chat';
 
 const turnStates = {
@@ -19,21 +20,25 @@ const turnStates = {
 };
 export type ChatRunState = keyof typeof turnStates;
 
-// Adapted from ComposerMetaBar.tsx at CodexMonitor dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5.
+// The wrapping metadata group, trailing context and access-control icon slot
+// adapt CodexMonitor ComposerMetaBar.tsx and composer.css at dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5.
 // Copyright (c) 2026 Thomas Ricouard. MIT license, see NOTICE.
-export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recordedDirectory, permissions, defaultReadOnly }: {
+export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recordedDirectory, permissions, permissionIcon, defaultReadOnly }: {
   state: ChatRunState;
   receivedCharacters: number | undefined;
   projectDirectory: string | null | undefined;
   recordedDirectory: string | undefined;
   permissions: NativeProjectPermissions | undefined;
+  permissionIcon: ReactNode;
   defaultReadOnly: boolean;
 }) {
   const row = turnStates[state];
   const status = state === 'running' && receivedCharacters ? `正在生成 · 已收到 ${receivedCharacters} 个字符` : row.label;
   return <div className="agent-chat-meta-bar" role="group" aria-label="Codex 运行状态">
-    <p className="agent-chat-meta-state" data-tone={row.tone}>{status}</p>
-    <div className="agent-chat-visually-hidden" role="status" aria-atomic="true">{'announce' in row && row.announce}</div>
+    <div className="agent-chat-meta-items">
+      <p className="agent-chat-meta-state" data-tone={row.tone}>{status}</p>
+      <div className="agent-chat-visually-hidden" role="status" aria-atomic="true">{'announce' in row && row.announce}</div>
+    </div>
     <details className="agent-chat-permissions" onKeyDown={event => {
       if (event.key !== 'Escape' || !event.currentTarget.open) return;
       event.preventDefault();
@@ -42,6 +47,7 @@ export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recor
       event.currentTarget.querySelector('summary')?.focus({ preventScroll: true });
     }}>
       <summary className="agent-chat-permissions-trigger">
+        <span className="agent-chat-permissions-icon" aria-hidden="true">{permissionIcon}</span>
         <span>权限详情</span>
         <span className="agent-chat-permissions-summary">{permissions ? '已核验 · 只读' : '权限未核验'}</span>
       </summary>

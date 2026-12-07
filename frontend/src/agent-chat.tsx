@@ -155,8 +155,10 @@ type ComposerSend = {
   bound?: { threadId: string | null; turnId: string | undefined };
   outcomes: ReadonlyMap<string, ComposerSendOutcome>;
 };
-type ComposerSendOutcome = { restoreDraft: boolean; failureMessage?: string; deliveryUnconfirmed?: boolean };
-type ComposerSendRecovery = { message?: string; original?: ChatDraft; delivery?: 'failed' | 'unconfirmed' | undefined };
+type ComposerSendOutcome = { restoreDraft: boolean; failureMessage?: string; dispatch?: 'not-started' | 'unconfirmed' };
+type ComposerSendDelivery = { state: 'not-started'; threadId: string | null; precedingTurnId: string | undefined } |
+  { state: 'failed' | 'unconfirmed' };
+type ComposerSendRecovery = { message?: string; original?: ChatDraft; delivery?: ComposerSendDelivery | undefined };
 type ComposerDraftRecoveries = { message: string | undefined; originals: ChatDraft[]; delivery: ComposerSendRecovery['delivery'] };
 type ComposerInterrupt = { requestId: symbol; threadId: string | null; turnId: string; previews: Message[]; previewCheck: NativePreviewVersion | undefined; history: Message[] } & (
   { state: 'requesting' | 'accepted' } | { state: 'checking'; error: string }
@@ -1771,6 +1773,10 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
         'Codex 正在处理当前回合…' : sending ? '等待发送回执…' : undefined;
   const activeNativeTurn = current?.busy && (nativeTurn?.status === 'inProgress' || !!current.activeTurnId);
   const dispatchStatus = current?.nativeDispatch?.status;
+  const delivery = sendError?.delivery;
+  // A refused dispatch belongs after the turn seen when the user pressed send.
+  const refusedAfterCurrentTurn = delivery?.state === 'not-started' &&
+    delivery.threadId === current?.threadId && delivery.precedingTurnId === nativeTurn?.id;
   const runState: ChatRunState = stopUnconfirmed ? 'stop-unconfirmed'
     : needsStatusReadback ? 'unconfirmed'
     : stopping ? 'interrupting'
@@ -1780,14 +1786,12 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     : activeNativeTurn && !previewRejected ? 'running'
     : sending && sendAttempt?.isTurn ? 'sending-receipt'
     : dispatchStatus === 'checking' || dispatchStatus === 'blocked' || sendAttempt?.awaitingNativeDispatch ||
-        unconfirmedDisclosure || sendError?.delivery === 'unconfirmed'
+        unconfirmedDisclosure || delivery?.state === 'unconfirmed'
       ? 'dispatch-unconfirmed'
-    : current?.rejectedTurnId ? confirmedRejectedTurn(current, current.rejectedTurnId) ? 'failed' : 'unconfirmed'
     : current?.busy || nativeTurn?.status === 'inProgress' ? 'unconfirmed'
-    : dispatchStatus === 'not-sent' ? 'send-failed'
-    : terminalStatus === 'failed' || terminalStatus === 'interrupted' ? terminalStatus
-    : sendError?.delivery === 'failed' ? 'send-failed'
-    : terminalStatus ?? (current?.threadId ? 'idle' : 'unsent');
+    : refusedAfterCurrentTurn || dispatchStatus === 'not-sent' ? 'send-failed'
+    : current?.rejectedTurnId ? confirmedRejectedTurn(current, current.rejectedTurnId) ? 'failed' : 'unconfirmed'
+    : terminalStatus ?? (delivery?.state === 'failed' ? 'failed' : current?.threadId ? 'idle' : 'unsent');
   const permissionProof = current?.nativeProjectPermissions;
   const nativePermissions = permissionProof && projectId && activeNativeTurn && !needsStatusReadback &&
     !previewRejected && !stopUnconfirmed && permissionProof.cwd === workspaceDirectory &&
@@ -2016,8 +2020,13 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
 
   function settleOutgoingDraft(key: string, id: string, sent: ComposerSend, outcome?: ComposerSendOutcome, preserveOriginal = false) {
     const next = drafts.get(id) ?? emptyDraft;
-    const delivery = sent.isTurn ? outcome?.deliveryUnconfirmed ? 'unconfirmed' : 'failed' : undefined;
-    let recovery: ComposerSendRecovery | undefined = outcome?.failureMessage ? { message: outcome.failureMessage, delivery } : undefined;
+    let recovery: ComposerSendRecovery | undefined;
+    if (outcome?.failureMessage) {
+      recovery = { message: outcome.failureMessage };
+      if (sent.isTurn) recovery.delivery = outcome.dispatch === 'not-started'
+        ? { state: 'not-started', threadId: sent.threadId, precedingTurnId: sent.precedingTurnId }
+        : { state: outcome.dispatch ?? 'failed' };
+    }
     if (outcome?.restoreDraft && sent.editingNext && next.parts !== sent.draft.parts) {
       if (!next.parts.length) writeDraft(id, sent.draft);
       else recovery = { ...recovery, original: sent.draft };
@@ -2770,7 +2779,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
       const couldHaveSent = dispatched && !rejectedBeforeTurn && !response?.dispatchNotStarted &&
         response?.code !== 'CODEX_DISPATCH_NOT_STARTED' &&
         (!response || response.status < 400 || response.status === 408 || response.status >= 500);
-      outcome = { restoreDraft: true, failureMessage: (error as Error).message, deliveryUnconfirmed: couldHaveSent };
+      outcome = { restoreDraft: true, failureMessage: (error as Error).message, dispatch: couldHaveSent ? 'unconfirmed' : 'not-started' };
       if (nativeRequestId && dispatched && (!response?.code || response.status < 400 ||
           [408, 502, 504].includes(response.status) || response.code === 'CODEX_NATIVE_DISPATCH_UNCONFIRMED')) {
         awaitingReadback = { ...submitted, pending: false, awaitingNativeDispatch: true };
@@ -2832,7 +2841,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
         !(confirmedTurn(detail, turnId) || confirmedRejectedTurn(detail, turnId)))
         throw new Error('尚未读到上一轮之后经核对的回合结果。请在确认原生会话后再刷新。');
       unconfirmedDisclosures.delete(externalTarget);
-      if (composerKey && sendError?.delivery === 'unconfirmed' && sendError.message === unconfirmedDisclosure.reason)
+      if (composerKey && sendError?.delivery?.state === 'unconfirmed' && sendError.message === unconfirmedDisclosure.reason)
         updateSend(composerKey, undefined, undefined, { message: sendError.message });
       setExternalReview({ target: externalCard.target, checkedReceiptError: unconfirmedDisclosure.reason });
       setDetail(detail);
@@ -3460,7 +3469,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
               </div>}
               metadata={<ChatMetaBar state={runState} receivedCharacters={current.receivedCharacters}
                 projectDirectory={projectId ? workspaceDirectory : undefined} recordedDirectory={current.nativeCwd}
-                permissions={nativePermissions} defaultReadOnly={!!current.nativeProject && !current.busy && !needsStatusReadback &&
+                permissions={nativePermissions} permissionIcon={<ChatMessageIcon name="shield" />}
+                defaultReadOnly={!!current.nativeProject && !current.busy && !needsStatusReadback &&
                   dispatchStatus !== 'checking' && dispatchStatus !== 'blocked'} />} />
             {!offer && canChooseParagraph && <button type="button" disabled={pending || !question.trim()} onClick={() => void previewOpenAI()}>选择授权段落</button>}
           </form>}
