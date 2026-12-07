@@ -60,6 +60,8 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   abortBeforeMessage?: 'native' | 'unknownMcpAttribution';
   holdResume?: boolean | 'all';
   holdStartResponse?: boolean;
+  loseNativeStartReply?: 'beforeRecord' | 'afterRecord';
+  omitNativeCompletion?: boolean;
   holdPreflight?: boolean;
   holdHistoryRead?: boolean;
   failSecondResultRead?: boolean;
@@ -157,7 +159,7 @@ const accountPath = join(process.env.CODEX_HOME, 'native-account.json');
 
 const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), reportedCwd = process.cwd(), omitResumeCwd, nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, omitRecordedTurn,
   terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, preview, abortBeforeMessage,
-  holdResume, holdStartResponse, holdPreflight, holdHistoryRead, failSecondResultRead,
+  holdResume, holdStartResponse, loseNativeStartReply, omitNativeCompletion, holdPreflight, holdHistoryRead, failSecondResultRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, notifiedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, invalidPrompt,
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
   nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate, nativeToolDelta,
@@ -339,7 +341,7 @@ for await (const line of createInterface({input: process.stdin})) {
     const status = failedTurn ? 'failed' : reroutedModel && interruptOutcome !== 'completed' ? 'interrupted' : 'completed';
     const turn = {id: turnId, status, ...(failedTurn ? {error: {message: '合成失败',
       codexErrorInfo: invalidPrompt ? 'other' : lifecycleMetadata ? { httpConnectionFailed: { httpStatusCode: 503 } } : null}} : {}), items: [
-      {id: randomUUID(), type: 'userMessage', content: params.input},
+      {id: randomUUID(), type: 'userMessage', content: params.input, ...(clientUserMessageId ? {clientId:clientUserMessageId} : {})},
       {id: itemId, type: 'agentMessage', text: answer}
     ]};
     if (nativeProjectPlan && nativeReadPaths) {
@@ -525,7 +527,7 @@ for await (const line of createInterface({input: process.stdin})) {
       if (turn.items[1]) print({method: 'item/completed', params: {threadId, turnId, item: turn.items[1]}});
       verifyingResult = !!completedModel;
       resultReads = 0;
-      print({method: 'turn/completed', params: {threadId, turn: notifiedTurnStatus ? { ...turn, status: notifiedTurnStatus } : turn}});
+      if (!omitNativeCompletion) print({method: 'turn/completed', params: {threadId, turn: notifiedTurnStatus ? { ...turn, status: notifiedTurnStatus } : turn}});
     };
     if (preview) {
       // An in-flight thread/read contains the user item. The assistant item is announced on this writer.
@@ -571,6 +573,12 @@ for await (const line of createInterface({input: process.stdin})) {
         complete();
       };
       continue;
+    }
+    if (loseNativeStartReply) {
+      if (loseNativeStartReply === 'afterRecord') saveTurn();
+      else if (!existsSync(path)) writeFileSync(path, JSON.stringify({id: threadId, path: path + 'l', cwd, turns,
+        status: {type: 'idle'}, model}), {mode: 0o600});
+      process.exit(0);
     }
     if (holdStartResponse) await waitForSignal(${JSON.stringify(resultSignal)});
     if (holdTurn) print({method: 'turn/started', params: {threadId, turn: {...turn, status: 'inProgress'}}});
@@ -2565,6 +2573,64 @@ it.each([
     await expect(chat.send(id, '第三轮', projectId)).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
   }
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(allowed ? 3 : 2);
+});
+
+it.each(['afterRecord','beforeRecord'] as const)('起始回执丢失 %s 后重开只对账原生派发', async (loseNativeStartReply) => {
+  const projectId = 'native-dispatch';
+  const cwd = join(root, projectId);
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'AGENTS.md'), '本项目合成指令');
+  writeFileSync(join(nativeHome, 'AGENTS.md'), '本机合成指令');
+  const host = { nativeProjectPlan: true as const, projectDirectory: () => inspectProjectDirectory(cwd),
+    protectedProjectRoots: () => [cwd] };
+  const behavior = { recordsDirectory: nativeHome, firstSessionHeader: 'native',
+    rolloutMessages: 'pagedItems', textRollout: 'native' } as const;
+  setFixtureModels(availableModels, { ...behavior, loseNativeStartReply });
+  let chat = chats = new AgentChat(directory, 'test', host);
+  const { id } = chat.create(projectId);
+  await expect(chat.send(id, '相同问题', projectId)).rejects.toMatchObject({ code: 'CODEX_TURN_UNKNOWN' });
+  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
+  await chat.close();
+  setFixtureModels(availableModels, behavior);
+  chat = chats = new AgentChat(directory, 'test', host);
+  const history = await chat.get(id, projectId);
+  if (loseNativeStartReply === 'afterRecord') {
+    expect(history.error).toBeUndefined();
+    const second = await chat.send(id, '相同问题', projectId);
+    expect(second.threadId).toBe(history.threadId);
+    await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+    const users = (await chat.get(id, projectId)).messages.filter(message => message.role === 'user');
+    expect(users.map(message => message.text)).toEqual(['相同问题', '相同问题']);
+    expect(users[0]?.id).not.toBe(users[1]?.id);
+  } else {
+    expect(history.error).toContain('暂无法确认发送结果');
+    await expect(chat.send(id, '相同问题', projectId)).rejects.toMatchObject({ code: 'CODEX_TURN_UNKNOWN' });
+  }
+  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(loseNativeStartReply === 'afterRecord' ? 2 : 1);
+});
+
+it('原生完成通知缺失时以官方回读结案，并在重启后继续原线程', async () => {
+  const projectId = 'native-readback';
+  const cwd = join(root, projectId);
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'AGENTS.md'), '本项目合成指令');
+  writeFileSync(join(nativeHome, 'AGENTS.md'), '本机合成指令');
+  const host = { nativeProjectPlan: true as const, projectDirectory: () => inspectProjectDirectory(cwd),
+    protectedProjectRoots: () => [cwd] };
+  const behavior = { recordsDirectory: nativeHome, firstSessionHeader: 'native',
+    rolloutMessages: 'pagedItems', textRollout: 'native' } as const;
+  setFixtureModels(availableModels, { ...behavior, omitNativeCompletion: true });
+  let chat = chats = new AgentChat(directory, 'test', host);
+  const { id } = chat.create(projectId);
+  const started = await chat.send(id, '通知缺失', projectId);
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  expect(await chat.get(id, projectId)).toMatchObject({ nativeTurn: { id: started.activeTurnId, status: 'completed' } });
+  await chat.close();
+  chat = chats = new AgentChat(directory, 'test', host);
+  setFixtureModels(availableModels, behavior);
+  expect(await chat.send(id, '重启后续发', projectId)).toMatchObject({ threadId: started.threadId });
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(2);
 });
 
 it('隔离宿主的项目双会话分别在绑定 cwd 启动和恢复，核验回显、文件身份和独立历史', async () => {

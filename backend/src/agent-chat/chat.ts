@@ -39,6 +39,14 @@ const unconfirmedTerminal = '原生历史尚未确认本轮结果，请重新读
 export type MaterialStatus = {state:'ready';count:number} | {state:'pending';count?:number} | {state:'blocked';reason:string};
 const savedDispatches = z.array(z.object({ threadId: z.string(), before: z.string(), count: z.int().nonnegative(), predecessor: z.string().nullable(), record: cardTurn,
   textDispatch: z.object({ clientId:z.uuid(), beforeSize:z.int().nonnegative() }).optional() }));
+const nativeProjectDispatch = z.object({
+  threadId: z.uuid(), clientId: z.string(), inputHash: z.string(), model: chatModelName,
+  previousTurnIds: z.array(z.string()),
+  start: z.object({ checkpoint: z.string(), size: z.int().nonnegative() }),
+  cwd: z.string(), directoryIdentity: z.string(), scopeHash: z.string(),
+  path: z.string().optional(), instructionSources: z.boolean(), turnId: z.string().optional(),
+});
+type NativeProjectDispatch = z.infer<typeof nativeProjectDispatch>;
 const savedChat = z.object({
   id: z.uuid(),
   projectId: z.string().min(1).max(160).optional(),
@@ -71,6 +79,7 @@ const savedChat = z.object({
   continuedAfterRejection: z.boolean().optional(),
   qualifiedOpenAI: z.literal(true).optional(),
   nativeProjectPlanThreadId: z.uuid().optional(),
+  nativeProjectDispatch: nativeProjectDispatch.optional(),
 }).transform(({ continuedAfterRejection, ...chat }) => {
   // The old flag attests only to the recording saved with it. Future sends replace checkpoint.
   if (continuedAfterRejection && chat.checkpoint) chat.legacyContinuationCheckpoint = chat.checkpoint;
@@ -98,12 +107,12 @@ const textItemTypes = ['agentMessage', 'plan'] as const;
 const toolItemTypes = ['commandExecution', 'fileChange'] as const;
 const displayedItemTypes = new Set<string>(['userMessage', ...textItemTypes, ...toolItemTypes]);
 const nativeItem = z.union([
-  itemIdentity.extend({ type: z.literal('userMessage'), content: z.array(z.object({ type: z.string(), text: z.string().optional(), url:z.string().optional(), detail:z.string().optional() }).passthrough()).optional() }),
+  itemIdentity.extend({ type: z.literal('userMessage'), clientId: z.string().nullish(), content: z.array(z.object({ type: z.string(), text: z.string().optional(), url:z.string().optional(), detail:z.string().optional() }).passthrough()).optional() }),
   itemIdentity.extend({ type: z.enum(textItemTypes), text: z.string().optional(), phase }),
   itemIdentity.extend({ type: z.enum(toolItemTypes), command: z.string().optional(), aggregatedOutput: z.string().nullish(),
     status: z.string().optional(), exitCode: z.number().nullish(), changes: z.array(z.object({ path: z.string(), diff: z.string() })).optional() }),
   // Native reasoning and other non-display items have independent content schemas.
-  itemIdentity.extend({ type: z.string().refine(type => !displayedItemTypes.has(type)) }).transform(({ id }) => ({ id, type: 'unprojected' as const })),
+  itemIdentity.extend({ type: z.string().refine(type => !displayedItemTypes.has(type)) }).transform(({ id, type }) => ({ id, type: 'unprojected' as const, nativeType: type })),
 ]);
 const nativeTurn = z.object({ id: z.string(), status: z.string(), items: z.array(nativeItem) });
 const nativeThread = z.object({ cwd: z.string().optional(), id: z.uuid(), path: z.string().nullable(), turns: z.array(nativeTurn),
@@ -174,6 +183,8 @@ const blockedHistory = () => new DomainError(
   '原生会话中有见岔无法核实来源的历史。可在此查看，材料外传资格核验前请在终端继续。',
   403,
 );
+const nativeDispatchUnknownMessage = '暂无法确认发送结果。请重新读取这段对话，核对此次发送。';
+const nativeDispatchUnknown = () => new DomainError('CODEX_TURN_UNKNOWN', nativeDispatchUnknownMessage, 503);
 const loginMessage = '请在终端运行 codex login，完成后回到见岔刷新。';
 const nativeProjectPlanLogin = '请在终端运行 codex login，用 ChatGPT 账户登录 Codex 后再发送。';
 const modelUnavailableMessage = '当前 Codex 未提供 gpt-6-luna 或 gpt-6.1-terra。请检查原生模型列表后刷新。';
@@ -557,18 +568,29 @@ function repeatsNativeProjectSettings(bytes: Buffer, checkpoint: string, threadI
   }
 }
 
-function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<RunningChat['completedTurn']>,
-  active: RunningChat, bytes: Buffer, clientUserMessageId: string | undefined) {
-  const start = active.recordingStart;
-  const scope = active.nativeProjectPlan!;
-  const question = active.question?.text;
+function nativeProjectScopeHash(scope: Pick<ReturnType<typeof nativeProjectPlanProfile>, 'cwd' | 'denied' | 'projectPaths'>) {
+  return hashText(JSON.stringify([scope.cwd, scope.denied, scope.projectPaths]));
+}
+
+type NativeProjectTurnEvidence = {
+  cwd: string; path?: string | undefined; verifiedInstructionSources?: boolean | undefined;
+  start?: RecordingStart | undefined; model: ChatModel; question?: string | undefined; userMessageId?: string | undefined;
+  clientId?: string | undefined; requireClientIdentity?: boolean; knownTurnId?: string | undefined;
+  answeredQuestions?: NonNullable<RunningChat['controls']>['answeredQuestions'] | undefined;
+};
+
+function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence: NativeProjectTurnEvidence, bytes: Buffer) {
+  const { start, question } = evidence;
   const actual = thread.turns.at(-1);
   const inputs = actual?.items.filter(item => item.type === 'userMessage') ?? [];
   const input = inputs[0];
-  const earlyAbort = turn.status === 'interrupted' && actual?.items.length === 0 && !active.userMessageId;
+  const earlyAbort = turn.status === 'interrupted' && actual?.items.length === 0 && !evidence.userMessageId;
   const matchesInput = inputs.length === 1 && input?.content?.length === 1 && input.content[0]?.type === 'text' &&
-    input.content[0].text === question && (!active.userMessageId || input.id === active.userMessageId);
-  if (!start || !thread.path || (scope.path && thread.path !== scope.path) || !question ||
+    input.content[0].text === question && (!evidence.userMessageId || input.id === evidence.userMessageId);
+  if (!start || !thread.path || (evidence.path && thread.path !== evidence.path) || !question ||
+      actual?.id !== turn.id || actual.status !== turn.status ||
+      (input?.clientId != null && evidence.clientId !== undefined && input.clientId !== evidence.clientId) ||
+      (earlyAbort && evidence.requireClientIdentity && evidence.knownTurnId !== turn.id) ||
       (!earlyAbort && !matchesInput) ||
       bytes.length <= start.size || bytes.at(-1) !== 10 ||
       (start.size > 0 && bytes[start.size - 1] !== 10) || digest(bytes.subarray(0, start.size)) !== start.checkpoint)
@@ -593,7 +615,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
   let removal: NonNullable<ReturnType<typeof declaredToolRemoval>> | undefined;
   let knownTools: Map<string, string> | undefined;
   const calls = new Map<string, string>();
-  const verifyQuestion = verifyQuestionRecords(turn.id, active.controls?.answeredQuestions ?? []);
+  const verifyQuestion = verifyQuestionRecords(turn.id, evidence.answeredQuestions ?? []);
   const rows = bytes.toString('utf8', start.size, bytes.length - 1).split('\n');
   for (const [index, line] of rows.entries()) {
     const record = readPlanRecord(line);
@@ -602,7 +624,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
       : currentOrdinal !== undefined && (start.size > 0 || index !== 0 || currentOrdinal !== 0)) throw blockedHistory();
     lastOrdinal = currentOrdinal;
     if (!start.size && index === 0) {
-      const session = z.object({ id: z.literal(thread.id), cwd: z.literal(scope.cwd), model_provider: z.literal('openai') });
+      const session = z.object({ id: z.literal(thread.id), cwd: z.literal(evidence.cwd), model_provider: z.literal('openai') });
       if (type !== 'session_meta' || !session.safeParse(payload).success) throw blockedHistory();
       continue;
     }
@@ -618,7 +640,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
       continue;
     }
     if (type === 'event_msg' && payload.type === 'thread_settings_applied') {
-      if ((!started && !start.size) || !matchesNativeProjectSettings(record, thread.id, active.expectedModel, scope.cwd))
+      if ((!started && !start.size) || !matchesNativeProjectSettings(record, thread.id, evidence.model, evidence.cwd))
         throw blockedHistory();
       continue;
     }
@@ -631,7 +653,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
     }
     if (rawInput && verifyQuestion(record)) continue;
     if (type === 'turn_context') {
-      if (rawInput || payload.turn_id !== turn.id || payload.model !== active.expectedModel || payload.cwd !== scope.cwd) throw blockedHistory();
+      if (rawInput || payload.turn_id !== turn.id || payload.model !== evidence.model || payload.cwd !== evidence.cwd) throw blockedHistory();
       turnEffort = payload.effort;
       continue;
     }
@@ -683,7 +705,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
           // The native harness can bundle AGENTS.md and environment context in
           // one message before the actual input; neither part is a user turn.
           const bundled = planInstructionsAndEnvironment.safeParse(payload.content).data;
-          const trustedBundle = bundled && scope.verifiedInstructionSources && metadata?.client_authored === false &&
+          const trustedBundle = bundled && evidence.verifiedInstructionSources && metadata?.client_authored === false &&
             metadata.retained_source === undefined && metadata.user_input_order === undefined &&
             isDeepStrictEqual(inner.content_item_kinds, ['agents_md.instructions', 'environments.environment_context']) &&
             isDeepStrictEqual(inner.content_item_metadata, [{ provenance: { type: 'agents_md' } }, environmentProvenance]);
@@ -695,7 +717,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
           } else if (!rawInput && !environment && context?.startsWith('<environment_context>') &&
               context.trimEnd().endsWith('</environment_context>')) {
             if (trustedBundle) {
-              const cwd = scope.cwd.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+              const cwd = evidence.cwd.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
                 .replaceAll('"', '&quot;').replaceAll("'", '&apos;');
               if (!isDeepStrictEqual([...context.matchAll(/<cwd>([^<]*)<\/cwd>/g)].map(match => match[1]), [cwd])) throw blockedHistory();
               bundledInstructions = bundled[0].text;
@@ -743,7 +765,8 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
         const content = z.object({ id: z.literal(input!.id),
           content: z.tuple([z.object({ type: z.literal('text'), text: z.literal(question) })]),
           client_id: z.string().nullish() }).safeParse(item);
-        if (witnessedInput || !content.success || (content.data.client_id != null && content.data.client_id !== clientUserMessageId))
+        if (witnessedInput || !content.success || (content.data.client_id != null && content.data.client_id !== evidence.clientId) ||
+            (evidence.requireClientIdentity && input?.clientId !== evidence.clientId && content.data.client_id !== evidence.clientId))
           throw blockedHistory();
         witnessedInput = true;
         break;
@@ -767,7 +790,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
     if (!nativeInstructionText) throw blockedHistory();
     const instructions = `\n\n<INSTRUCTIONS>\n${nativeInstructionText}\n</INSTRUCTIONS>`;
     if (bundledInstructions !== '# AGENTS.md instructions' + instructions &&
-        bundledInstructions !== `# AGENTS.md instructions for ${scope.cwd}` + instructions) throw blockedHistory();
+        bundledInstructions !== `# AGENTS.md instructions for ${evidence.cwd}` + instructions) throw blockedHistory();
   }
   return digest(bytes);
 }
@@ -1287,8 +1310,10 @@ export class AgentChat {
         terminalQuote(chat.nativeCwd ?? this.cwd), terminalQuote(chat.threadId)].join(' ');
     }
     const failure = this.errors.get(chat.id);
+    const pendingDispatch = chat.nativeProjectDispatch && !this.running.has(chat.id) && !chat.unverifiedResult;
     const parts = rejection !== undefined ? [rejection] :
-      [failure?.terminal, failure?.message, ...readbackErrors].filter(part => part !== undefined);
+      [failure?.terminal, failure?.message, pendingDispatch ? nativeDispatchUnknownMessage : undefined, ...readbackErrors]
+        .filter(part => part !== undefined);
     const warning = this.unsavedRejectionWarnings.get(chat.id);
     if (warning) parts.push(warning);
     if (this.unsavedTerminalStatusConflicts.has(chat.id)) parts.push('终态冲突未能保存。');
@@ -1797,6 +1822,40 @@ export class AgentChat {
     return result.data.thread;
   }
 
+  private reconcileNativeDispatch(chat: SavedChat, history: NativeThread) {
+    const dispatch = chat.nativeProjectDispatch;
+    if (!dispatch || dispatch.threadId !== history.id || history.cwd !== dispatch.cwd || history.model !== dispatch.model ||
+        history.status.type === 'active' || history.turns.length !== dispatch.previousTurnIds.length + 1 ||
+        dispatch.previousTurnIds.some((id, index) => history.turns[index]?.id !== id) ||
+        (chat.checkpoint ?? digest(Buffer.alloc(0))) !== dispatch.start.checkpoint) return;
+    const turn = history.turns.at(-1)!;
+    if (!terminalTurnStatus.safeParse(turn.status).success || (dispatch.turnId && turn.id !== dispatch.turnId) ||
+        (chat.terminalStatusConflict?.turnId === turn.id && chat.terminalStatusConflict.notifiedStatus !== turn.status) ||
+        chat.rejectedModelTurnId === turn.id) return;
+    const inputs = turn.items.filter(item => item.type === 'userMessage');
+    const first = inputs[0];
+    const question = first?.content?.[0]?.text;
+    if (!question || hashText(question) !== dispatch.inputHash) return;
+    const directory = this.boundInferenceDirectory(chat);
+    const scope = this.nativeProjectScope(directory);
+    if (directory.path !== dispatch.cwd || directory.identity !== dispatch.directoryIdentity ||
+        nativeProjectScopeHash(scope) !== dispatch.scopeHash) return;
+
+    const checkpoint = nativeProjectPlanCheckpoint(history, turn, {
+      cwd: dispatch.cwd, path: dispatch.path, start: dispatch.start, model: dispatch.model, question,
+      clientId: dispatch.clientId, requireClientIdentity: true, verifiedInstructionSources: dispatch.instructionSources,
+    }, recording(history));
+    const previous = { checkpoint: chat.checkpoint, nativeProjectPlanThreadId: chat.nativeProjectPlanThreadId,
+      nativeProjectDispatch: dispatch, unverifiedResult: chat.unverifiedResult, terminalStatusConflict: chat.terminalStatusConflict };
+    chat.checkpoint = checkpoint;
+    chat.nativeProjectPlanThreadId = history.id;
+    delete chat.nativeProjectDispatch;
+    delete chat.unverifiedResult;
+    if (chat.terminalStatusConflict?.turnId === turn.id) delete chat.terminalStatusConflict;
+    try { this.save(); } catch (error) { Object.assign(chat, previous); throw error; }
+    if (turn.status === 'completed') this.errors.delete(chat.id);
+  }
+
   private reconcileCardDispatch(chat: SavedChat, history: NativeThread) {
     if (!chat.cardDispatches?.length) return;
     const remaining = chat.cardDispatches.filter(dispatch => {
@@ -1988,13 +2047,18 @@ export class AgentChat {
     const connection = this.connect();
     try {
       await connection.initialize(this.version);
-      const thread = await this.read(connection, chat.threadId);
+      const thread = await this.read(connection, chat.threadId).catch(error => {
+        if (chat.nativeProjectDispatch) return undefined;
+        throw error;
+      });
       this.find(id, projectId);
       active = this.running.get(id);
       if (active) return this.runningDetail(chat, active);
+      if (!thread) return this.detail(chat, [], false);
       let rejection: string | undefined;
       try {
         this.reconcileCardDispatch(chat, thread);
+        this.reconcileNativeDispatch(chat, thread);
         if (chat.rejectedModelTurnId && !thread.turns.some(turn =>
           turn.id === chat.verifiedContinuationTurnId || turn.id === chat.legacyContinuationTurnId)) {
           rejection = historyRejectionMessage(chat, thread);
@@ -2399,6 +2463,10 @@ export class AgentChat {
     plan: boolean, cards: CardReader | undefined, raisedCards: string[], imageLayout: ImageLayout | undefined,
     questionParts: QuestionPart[] | undefined, confirmation: ConfirmedMaterial[] | undefined, beforeDispatch: () => void) {
     const { id, projectId } = chat;
+    if (chat.nativeProjectDispatch && !this.running.has(id)) {
+      if (chat.unverifiedResult) throw blockedHistory();
+      throw nativeDispatchUnknown();
+    }
     const nativeProjectPlan = !questionParts && !imageLayout && this.canUseNativeProjectPlan(chat);
     const directory = terminal?.directory ?? this.inferenceDirectory(chat, nativeProjectPlan);
     const cwd = directory.path;
@@ -2420,6 +2488,8 @@ export class AgentChat {
     const terminalEvents: { method: string; params: unknown }[] = [];
     let earlyEvents: { method: string; params: unknown }[] | undefined;
     let earlyRerouteId: string | undefined;
+    const priorNativeThread = { threadId: chat.threadId, model: chat.model, nativeCwd: chat.nativeCwd, derivedReadOnly: chat.derivedReadOnly };
+    let journaledNative = false;
     const readyToFinish = new Promise<void>(resolve => { beginFinish = () => { active.cardTools?.cancelReads(); resolve(); }; });
     const rejectModelTurn = (turnId: string) => {
       active.cardTools?.cancelReads();
@@ -2630,7 +2700,7 @@ export class AgentChat {
         chat.model = opened.data.model;
         if (connection.derivedProfile) chat.derivedReadOnly = true;
         else delete chat.derivedReadOnly;
-        this.save();
+        if (!nativeProjectPlan) this.save();
       }
       terminal?.signal.throwIfAborted();
       if (active.nativeProjectPlan) active.nativeProjectPlan.verifiedInstructionSources = connection.projectPlanHasInstructionSources;
@@ -2668,7 +2738,19 @@ export class AgentChat {
           ...(record.metadataOnly ? {textDispatch:{clientId:active.question.id,beforeSize:active.recordingStart!.size}} : {}) });
         try { this.saveCardHistory(chat); this.save(); } catch (error) { dispatches.pop(); throw error; }
       }
-      if (nativeProjectPlan) this.requireNativeProjectScope(connection, directory);
+      if (active.nativeProjectPlan) {
+        this.requireNativeProjectScope(connection, directory);
+        const start = active.recordingStart!;
+        chat.nativeProjectDispatch = { threadId: chat.threadId!, clientId: clientUserMessageId!, inputHash: hashText(text),
+          model: expected, previousTurnIds: active.previousTurnIds, start: { size: start.size, checkpoint: start.checkpoint },
+          cwd, directoryIdentity: directory.identity, scopeHash: nativeProjectScopeHash(connection.projectPlanScope!),
+          path: active.nativeProjectPlan.path, instructionSources: connection.projectPlanHasInstructionSources };
+        try { this.save(); } catch {
+          delete chat.nativeProjectDispatch;
+          throw new DomainError('CODEX_DISPATCH_NOT_STARTED', '发送准备失败，本轮未发送。请重试。', 503);
+        }
+        journaledNative = true;
+      }
       beforeDispatch();
       const response = await connection.call('turn/start', { threadId: chat.threadId, model: expected,
         ...(plan ? { collaborationMode: { mode: 'plan', settings: { model: expected, reasoning_effort: null, developer_instructions: null } } } : {}),
@@ -2678,6 +2760,10 @@ export class AgentChat {
       const started = z.object({ turn: z.object({ id: z.string(), status: z.string() }) }).safeParse(response);
       requireThat(started.success, 'CODEX_TURN_UNKNOWN', '无法确认发送结果，请重新读取会话后再试。', 503);
       turn = { id: started.data.turn.id, status: 'inProgress', items: [] };
+      if (chat.nativeProjectDispatch) {
+        chat.nativeProjectDispatch.turnId = turn.id;
+        try { this.save(); } catch { /* The durable client input identity can still reconcile this turn. */ }
+      }
       if (record) {
         (chat.cardTurns ??= {})[turn.id] = record;
         this.pendingCards.delete(id);
@@ -2730,6 +2816,8 @@ export class AgentChat {
         active.openSettings, nativeProjectPlan ? cwd : undefined);
       clearTimeout(rerouteDeadline);
       this.running.delete(id);
+      if (journaledNative && !turn && !earlyRerouteId) throw nativeDispatchUnknown();
+      if (nativeProjectPlan && !journaledNative) Object.assign(chat, priorNativeThread);
       throw error;
     }
   }
@@ -2741,8 +2829,26 @@ export class AgentChat {
     let draftFailureTurnId: string | undefined;
     let pendingTerminalStatus: z.infer<typeof terminalTurnStatus> | undefined;
     let terminalReadbackError: DomainError | undefined;
+    let poll: ReturnType<typeof setTimeout> | undefined;
+    let checking = !!active.nativeProjectPlan;
+    let readbackCompletion: RunningChat['completedTurn'];
+    const monitor = new Promise<void>(resolve => {
+      if (!checking) return;
+      const check = async () => {
+        const history = await this.read(connection, chat.threadId!).catch(() => undefined);
+        if (!checking) return;
+        const turn = history?.turns[active.previousTurnIds.length];
+        if (history && turn?.id === started.id && terminalTurnStatus.safeParse(turn.status).success &&
+            history.status.type === 'idle' && history.turns.length === active.previousTurnIds.length + 1 &&
+            active.previousTurnIds.every((id, index) => history.turns[index]?.id === id)) {
+          readbackCompletion = turn;
+          resolve();
+        } else poll = setTimeout(check, 1000);
+      };
+      poll = setTimeout(check, 750);
+    });
     try {
-      await Promise.race([readyToFinish, new Promise<void>(resolve => {
+      await Promise.race([readyToFinish, monitor, new Promise<void>(resolve => {
         const timeout = 10 * 60 * 1000;
         const started = Date.now();
         const check = () => {
@@ -2752,7 +2858,9 @@ export class AgentChat {
         };
         timer = setTimeout(check, timeout);
       })]);
-      const confirmed = active.completedTurn?.id === started.id ? active.completedTurn : undefined;
+      checking = false;
+      clearTimeout(poll);
+      const confirmed = active.completedTurn?.id === started.id ? active.completedTurn : readbackCompletion;
       const notifiedStatus = terminalTurnStatus.safeParse(confirmed?.status).data;
       pendingTerminalStatus = notifiedStatus;
       const previousTurnId = active.previousTurnIds.at(-1) ?? null;
@@ -2807,6 +2915,11 @@ export class AgentChat {
         }
       }
       if (chat.rejectedModelTurnId === started.id) return;
+      const lateStatus = terminalTurnStatus.safeParse(active.completedTurn?.status).data;
+      if (lateStatus && confirmed && lateStatus !== confirmed.status) {
+        pendingTerminalStatus = lateStatus;
+        return;
+      }
       requireThat(confirmed, 'CODEX_TURN_UNKNOWN', 'Codex 连接已结束。请读取原生会话确认回合结果。', 503);
       if (!thread && pendingTerminalStatus) {
         this.errors.set(chat.id, { ...this.errors.get(chat.id), terminalReadback: { turnId: started.id } });
@@ -2829,7 +2942,11 @@ export class AgentChat {
       };
       let checkpoint: string;
       if (active.nativeProjectPlan) {
-        checkpoint = nativeProjectPlanCheckpoint(thread, confirmed, active, bytes, clientUserMessageId);
+        checkpoint = nativeProjectPlanCheckpoint(thread, confirmed, {
+          ...active.nativeProjectPlan, start: active.recordingStart, model: active.expectedModel,
+          question: active.question?.text, userMessageId: active.userMessageId, clientId: clientUserMessageId,
+          answeredQuestions: active.controls?.answeredQuestions,
+        }, bytes);
       } else if (active.cardContext?.image || retried || chat.cardDispatches?.length || active.cardToolReceipts?.length || needsContentVerification(bytes, active)) {
         if (active.createdRecording) {
           const start = createdRecordingStart(thread, active.createdRecording, bytes);
@@ -2866,8 +2983,12 @@ export class AgentChat {
       if (active.cardRecord || hadDispatches) this.saveCardHistory(chat);
       const priorCheckpoint = chat.checkpoint;
       const priorPlanThread = chat.nativeProjectPlanThreadId;
+      const priorNativeDispatch = chat.nativeProjectDispatch;
       chat.checkpoint = checkpoint;
-      if (active.nativeProjectPlan) chat.nativeProjectPlanThreadId = thread.id;
+      if (active.nativeProjectPlan) {
+        chat.nativeProjectPlanThreadId = thread.id;
+        delete chat.nativeProjectDispatch;
+      }
       delete chat.unverifiedResult;
       chat.model = thread.model ?? chat.model;
       // Keep the first verified continuation still in history across later sends and native rollbacks.
@@ -2879,6 +3000,7 @@ export class AgentChat {
       try { this.save(); } catch (error) {
         if (active.nativeProjectPlan) {
           chat.checkpoint = priorCheckpoint;
+          if (priorNativeDispatch) chat.nativeProjectDispatch = priorNativeDispatch;
           if (priorPlanThread === undefined) delete chat.nativeProjectPlanThreadId;
           else chat.nativeProjectPlanThreadId = priorPlanThread;
         }
@@ -2914,6 +3036,8 @@ export class AgentChat {
         this.errors.set(chat.id, { message, draftFailureTurnId });
       }
     } finally {
+      checking = false;
+      clearTimeout(poll);
       clearTimeout(timer);
       // Retain the notification even when retrying readback ends in an RPC error.
       if (pendingTerminalStatus && active.rejectedModelTurnId !== started.id && chat.rejectedModelTurnId !== started.id) {
