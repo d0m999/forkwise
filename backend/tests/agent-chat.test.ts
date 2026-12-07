@@ -63,6 +63,9 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   loseNativeStartReply?: 'beforeRecord' | 'afterRecord';
   omitNativeCompletion?: boolean;
   legacyProjectedCommand?: boolean;
+  verifiedNativeWriter?: boolean;
+  nativeResumeAppend?: 'hidden' | 'settings';
+  ownedRolloutTelemetry?: boolean;
   holdPreflight?: boolean;
   holdHistoryRead?: boolean;
   failSecondResultRead?: boolean;
@@ -152,7 +155,7 @@ if (process.env.FORKWISE_TURN_CARD_TOKEN) {
 assert.deepEqual(nativeArgs, [
   'app-server', '--listen', 'stdio://', '-c', 'agents.enabled=false', '-c', 'features.multi_agent_v2=false',
   ...(nativeProjectPlan ? ['-c', 'model_provider="openai"', '-c', 'chatgpt_base_url="https://chatgpt.com/backend-api/"',
-    '-c', 'features.hooks=false', '-c', 'features.plugins=false'] : []),
+    '-c', 'features.hooks=false', '-c', 'features.plugins=false', '-c', 'features.apps=false', '-c', 'web_search="disabled"'] : []),
 ]);
 assert.equal(process.env.CODEX_HOME, ${JSON.stringify(nativeHome)});
 assert.equal(process.env.ACCESS_TOKEN, undefined);
@@ -161,7 +164,7 @@ const accountPath = join(process.env.CODEX_HOME, 'native-account.json');
 
 const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), reportedCwd = process.cwd(), omitResumeCwd, nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, omitRecordedTurn,
   terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, preview, abortBeforeMessage,
-  holdResume, holdStartResponse, loseNativeStartReply, omitNativeCompletion, legacyProjectedCommand, holdPreflight, holdHistoryRead, failSecondResultRead,
+  holdResume, holdStartResponse, loseNativeStartReply, omitNativeCompletion, legacyProjectedCommand, verifiedNativeWriter, nativeResumeAppend, ownedRolloutTelemetry, holdPreflight, holdHistoryRead, failSecondResultRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, notifiedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, invalidPrompt,
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
   nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate, nativeToolDelta,
@@ -194,7 +197,8 @@ const flushSettings = (thread, change) => {
   const timestamp = '2026-11-27T08:01:00.111222333Z';
   if (nativeProjectPlan) {
     const { ordinal } = JSON.parse(readFileSync(thread.path, 'utf8').trimEnd().split('\\n').at(-1));
-    const payload = { type: 'thread_settings_applied', thread_id: thread.id, thread_settings: appliedPlanSettings };
+    const payload = change === 'nativeHidden' ? { type: 'fixture_unknown_context', text: '未核验材料占位' }
+      : { type: 'thread_settings_applied', thread_id: thread.id, thread_settings: appliedPlanSettings };
     appendFileSync(thread.path, JSON.stringify({ timestamp, ordinal: ordinal + 1, type: 'event_msg', payload }) + '\\n');
   } else {
     appendFileSync(thread.path, eventLine(timestamp, change === 'unknown' ? { type: 'fixture_unknown_context', text: '未核验材料占位' }
@@ -222,10 +226,10 @@ for await (const line of createInterface({input: process.stdin})) {
   const respond = result => print({id, result});
   if (method === 'initialize') {
     writeFileSync(join(process.env.CODEX_HOME, 'started'), '');
-    respond({});
+    respond(verifiedNativeWriter ? { userAgent: 'forkwise/0.174.0 (Mac OS; arm64)', platformOs: 'macos' } : {});
   } else if (method === 'config/read' && nativeProjectPlan) {
     assert.deepEqual(params, { cwd, includeLayers: false });
-    respond({ config: { features: { plugins: false, hooks: unchangedNativeHooks === true },
+    respond({ config: { features: { plugins: false, apps: false, hooks: unchangedNativeHooks === true }, web_search: 'disabled',
       mcp_servers: { fixture_mcp: { enabled: unchangedNativeIntegrations || !integrationOverrides.includes(mcpOverride) } },
       plugins: { 'fixture-plugin@catalog': { enabled: !integrationOverrides.includes(pluginOverride) } },
       default_permissions: profile, permissions: { [profile]: {
@@ -270,6 +274,7 @@ for await (const line of createInterface({input: process.stdin})) {
     assert.ok(excludeTurns === undefined || excludeTurns === true);
     assert.deepEqual(openParams, { threadId: params.threadId, cwd, ...(nativeProjectPlan ? nativePlanParams : {}) });
     const thread = load(params.threadId);
+    if (excludeTurns && nativeResumeAppend) flushSettings(thread, nativeResumeAppend === 'hidden' ? 'nativeHidden' : 'onResume');
     if (holdResume === 'all' || !excludeTurns && holdResume) await waitForSignal(${JSON.stringify(resultSignal)});
     if (!excludeTurns) {
       if (terminalSettings && terminalSettings !== 'onClose') flushSettings(thread, terminalSettings);
@@ -520,6 +525,9 @@ for await (const line of createInterface({input: process.stdin})) {
         });
         appendRecord('2026-11-27T08:00:01Z', 'response_item', { ...identity, type: 'custom_tool_call_output', output: '' });
       }
+      if (ownedRolloutTelemetry) appendRecord('2026-11-27T08:00:01Z', 'event_msg', {
+        type: 'new_fixture_telemetry', turn_id: turnId,
+      });
       const codexErrorInfo = invalidPrompt ? 'invalid_prompt' : !lifecycleMetadata ? null : { http_connection_failed: {
         http_status_code: lifecycleMetadata === 'foreignErrorCode' ? 502 : 503,
       } };
@@ -2695,6 +2703,52 @@ it('只重验同一个旧项目线程的第二轮并幂等更新目标恢复记�
   expect(readFileSync(file).equals(bytes)).toBe(true);
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(2);
   expect((await chat.get(id, projectId)).error).toBeUndefined();
+});
+
+it('原生 writer 接续前再次核验完整记录；前一次回读后新增隐藏项不会发送', async () => {
+  const projectId = 'native-writer';
+  const cwd = join(root, projectId);
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'AGENTS.md'), '本项目合成指令');
+  writeFileSync(join(nativeHome, 'AGENTS.md'), '本机合成指令');
+  const host = { nativeProjectPlan: true as const, projectDirectory: () => inspectProjectDirectory(cwd),
+    protectedProjectRoots: () => [cwd] };
+  const behavior = { recordsDirectory: nativeHome, firstSessionHeader: 'native',
+    rolloutMessages: 'pagedItems', textRollout: 'native', verifiedNativeWriter: true } as const;
+  setFixtureModels(availableModels, behavior);
+  const chat = chats = new AgentChat(directory, 'test', host);
+  const { id } = chat.create(projectId);
+  await chat.send(id, '此前已核验的项目输入', projectId);
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  setFixtureModels(availableModels, { ...behavior, nativeResumeAppend: 'hidden' });
+  await expect(chat.send(id, '会话被另一个写入方修改', projectId)).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
+  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
+});
+
+it('受核验原生 writer 的正式回执允许重开续聊时保留原生遥测', async () => {
+  const projectId = 'native-owned';
+  const cwd = join(root, projectId);
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'AGENTS.md'), '本项目合成指令');
+  writeFileSync(join(nativeHome, 'AGENTS.md'), '本机合成指令');
+  const host = { nativeProjectPlan: true as const, projectDirectory: () => inspectProjectDirectory(cwd),
+    protectedProjectRoots: () => [cwd] };
+  const behavior = { recordsDirectory: nativeHome, firstSessionHeader: 'native',
+    rolloutMessages: 'pagedItems', textRollout: 'native', verifiedNativeWriter: true, ownedRolloutTelemetry: true } as const;
+  setFixtureModels(availableModels, behavior);
+  let chat = chats = new AgentChat(directory, 'test', host);
+  const { id } = chat.create(projectId);
+  const first = await chat.send(id, '使用持锁写入者', projectId);
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  expect((await chat.get(id, projectId)).error).toBeUndefined();
+  await chat.close();
+  setFixtureModels(availableModels, { ...behavior, nativeResumeAppend: 'settings' });
+  chat = chats = new AgentChat(directory, 'test', host);
+  const next = await chat.send(id, '重开继续', projectId);
+  expect(next.threadId).toBe(first.threadId);
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  expect((await chat.get(id, projectId)).error).toBeUndefined();
+  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(2);
 });
 
 it('隔离宿主的项目双会话分别在绑定 cwd 启动和恢复，核验回显、文件身份和独立历史', async () => {

@@ -1,3 +1,4 @@
+import { nativeProjectRolloutVersion } from './native-project-rollout.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -114,7 +115,7 @@ export function nativeProjectPlanProfile(dataRoot: string, cwd: string, projectR
     ...denied.map(path => JSON.stringify(path) + ' = "deny"')];
   return { id: projectPlanProfileName, denied, cwd: chat, projectPaths, args: [
     '-c', 'model_provider="openai"', '-c', 'chatgpt_base_url="https://chatgpt.com/backend-api/"',
-    '-c', 'features.hooks=false', '-c', 'features.plugins=false',
+    '-c', 'features.hooks=false', '-c', 'features.plugins=false', '-c', 'features.apps=false', '-c', 'web_search="disabled"',
     '-c', `permissions.${projectPlanProfileName}={ filesystem = { ${entries.join(', ')} } }`,
     '-c', `default_permissions=${JSON.stringify(projectPlanProfileName)}`,
   ] };
@@ -122,13 +123,14 @@ export function nativeProjectPlanProfile(dataRoot: string, cwd: string, projectR
 
 const integrationConfig = z.record(z.string(), z.object({ enabled: z.boolean().nullish() }));
 const projectIntegrations = z.object({ config: z.object({
-  features: z.object({ hooks: z.literal(false), plugins: z.literal(false) }),
+  features: z.object({ hooks: z.literal(false), plugins: z.literal(false), apps: z.literal(false) }),
+  web_search: z.literal('disabled'),
   mcp_servers: integrationConfig.nullish(), plugins: integrationConfig.nullish(),
 }) });
 
 export function nativeProjectIntegrationOverrides(result: unknown) {
   const effective = projectIntegrations.safeParse(result);
-  const blocked = () => new DomainError('CODEX_PROJECT_CONTEXT_BLOCKED', '无法核验本轮 Codex 的插件、MCP 和脚本设置。', 403);
+  const blocked = () => new DomainError('CODEX_PROJECT_CONTEXT_BLOCKED', '无法核验本轮 Codex 的 Apps、搜索、插件、MCP 和脚本设置。', 403);
   if (!effective.success) throw blocked();
   const { config } = effective.data;
   const overrides: string[] = [];
@@ -207,6 +209,13 @@ export class CodexConnection {
   }
   derivedProfile?: string;
   projectPlanHasInstructionSources = false;
+  private nativeProjectWriterVersion = false;
+  private readonly closedThreads = new Set<string>();
+
+  canWitnessNativeProjectThread(threadId: string) {
+    return this.nativeProjectWriterVersion && !this.stopped && !this.closedThreads.has(threadId);
+  }
+
   checkProfile(result: unknown) {
     if (!this.requiredProfile && !this.projectBarrier) return;
     const projectPlan = this.projectPlanScope;
@@ -303,6 +312,10 @@ export class CodexConnection {
         return;
       }
       if (method) {
+        if (method === 'thread/closed') {
+          const closed = z.object({ threadId: z.string() }).safeParse(params).data;
+          if (closed) this.closedThreads.add(closed.threadId);
+        }
         this.onEvent(method, params);
         return;
       }
@@ -340,6 +353,9 @@ export class CodexConnection {
     const result = await this.call('initialize', { clientInfo: { name: 'forkwise', title: codexName, version },
       capabilities: { experimentalApi: true, requiredHumanApproval: true } });
     this.write({ method: 'initialized' });
+    const server = z.object({ userAgent: z.string(), platformOs: z.string() }).safeParse(result).data;
+    this.nativeProjectWriterVersion = server?.platformOs === 'macos' &&
+      server.userAgent.split(' ', 1)[0] === `forkwise/${nativeProjectRolloutVersion}`;
     return result;
   }
 

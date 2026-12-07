@@ -171,7 +171,7 @@ type RunningChat = {
   cardToolReceipts?: CardToolReceipt[];
   expectedModel: ChatModel;
   plan: boolean;
-  nativeProjectPlan?: { cwd: string; path?: string; verifiedInstructionSources?: boolean };
+  nativeProjectPlan?: { cwd: string; path?: string; verifiedInstructionSources?: boolean; ownedStart?: RecordingStart };
   controls?: TurnControls;
   messages: Message[];
   previousTurnIds: string[];
@@ -192,6 +192,8 @@ const blockedHistory = () => new DomainError(
   '原生会话中有见岔无法核实来源的历史。可在此查看，材料外传资格核验前请在终端继续。',
   403,
 );
+const blockedNativeHistory = () => new DomainError('CODEX_HISTORY_UNVERIFIED',
+  '原生会话有需要核对的历史，本轮未发送。已保存的问答仍可查看。', 403);
 const nativeDispatchUnknownMessage = '暂无法确认发送结果。请重新读取这段对话，核对此次发送。';
 const nativeDispatchUnknown = () => new DomainError('CODEX_TURN_UNKNOWN', nativeDispatchUnknownMessage, 503);
 const loginMessage = '请在终端运行 codex login，完成后回到见岔刷新。';
@@ -551,30 +553,46 @@ function readPlanRecord(line: string) {
   try { return planRecord.parse(JSON.parse(line)); } catch { throw blockedHistory(); }
 }
 
-const planSettings = z.object({ model: chatModelName, model_provider_id: z.literal('openai'),
+const nativeReasoningEffort = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const settingPath = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('path'), path: z.string().refine(isAbsolute) }),
+  z.strictObject({ type: z.literal('special'), value: z.strictObject({ kind: z.enum(['minimal', 'root']) }) }),
+]);
+const planSettings = z.strictObject({ model: chatModelName, model_provider_id: z.literal('openai'),
   cwd: z.string(), runtime_workspace_roots: z.tuple([z.string()]), approval_policy: z.literal('on-request'),
-  approvals_reviewer: z.literal('user'), active_permission_profile: z.object({ id: z.literal(nativeProjectPlanSettings.permissions) }),
-  permission_profile: z.object({ type: z.literal('managed'), network: z.literal('restricted') }) });
-
+  approvals_reviewer: z.literal('user'), requested_approvals_reviewer: z.literal('user').optional(),
+  service_tier: z.string().nullish(), disabled_plugin_ids: z.array(z.string()).optional(), reasoning_effort: nativeReasoningEffort.nullish(),
+  collaboration_mode: z.strictObject({ mode: z.enum(['default', 'plan']), settings: z.strictObject({
+    model: chatModelName, reasoning_effort: nativeReasoningEffort.nullish(), developer_instructions: z.null().optional(),
+  }) }).nullish(),
+  active_permission_profile: z.strictObject({ id: z.literal(nativeProjectPlanSettings.permissions) }),
+  permission_profile: z.strictObject({ type: z.literal('managed'), network: z.literal('restricted'), file_system: z.strictObject({
+    type: z.literal('restricted'), entries: z.array(z.strictObject({ path: settingPath, access: z.enum(['read', 'deny']) })),
+  }).optional() }),
+});
 function matchesNativeProjectSettings(record: ReturnType<typeof readPlanRecord>, threadId: string, model: ChatModel, cwd: string) {
   if (record.type !== 'event_msg' || record.metadata !== undefined || record.payload.type !== 'thread_settings_applied' ||
       record.payload.thread_id !== threadId || record.payload.turn_id !== undefined || record.payload.root_turn_id != null) return false;
   const settings = planSettings.safeParse(record.payload.thread_settings).data;
-  return settings?.model === model && settings.cwd === cwd && settings.runtime_workspace_roots[0] === cwd;
+  return settings?.model === model && settings.cwd === cwd && settings.runtime_workspace_roots[0] === cwd &&
+    (!settings.collaboration_mode || settings.collaboration_mode.settings.model === model);
 }
 
 function repeatsNativeProjectSettings(bytes: Buffer, checkpoint: string, threadId: string, model: ChatModel, cwd: string) {
   if (bytes.at(-1) !== 10) return false;
-  const start = bytes.lastIndexOf(10, bytes.length - 2) + 1;
-  if (!start || digest(bytes.subarray(0, start)) !== checkpoint) return false;
-  try {
-    const previous = readPlanRecord(bytes.toString('utf8', bytes.lastIndexOf(10, start - 2) + 1, start - 1));
-    const appended = readPlanRecord(bytes.toString('utf8', start, bytes.length - 1));
-    return previous.ordinal !== undefined && appended.ordinal === previous.ordinal + 1 &&
-      matchesNativeProjectSettings(appended, threadId, model, cwd);
-  } catch {
-    return false;
+  let start = bytes.length;
+  for (let count = 1; count <= 2; count++) {
+    start = bytes.lastIndexOf(10, start - 2) + 1;
+    if (!start || digest(bytes.subarray(0, start)) !== checkpoint) continue;
+    try {
+      const previous = readPlanRecord(bytes.toString('utf8', bytes.lastIndexOf(10, start - 2) + 1, start - 1));
+      const appended = bytes.toString('utf8', start, bytes.length - 1).split('\n').map(readPlanRecord);
+      return previous.ordinal !== undefined && appended.every((row, index) =>
+        row.ordinal === previous.ordinal! + index + 1 && matchesNativeProjectSettings(row, threadId, model, cwd) &&
+        isDeepStrictEqual(row.payload.thread_settings, appended[0]!.payload.thread_settings));
+    } catch { return false; }
   }
+  return false;
 }
 
 function nativeProjectScopeHash(scope: Pick<ReturnType<typeof nativeProjectPlanProfile>, 'cwd' | 'denied' | 'projectPaths'>) {
@@ -604,6 +622,8 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
       bytes.length <= start.size || bytes.at(-1) !== 10 ||
       (start.size > 0 && bytes[start.size - 1] !== 10) || digest(bytes.subarray(0, start.size)) !== start.checkpoint)
     throw blockedHistory();
+  if (actual.items.some(item => item.type === 'unprojected' &&
+      !['reasoning', 'functionCallOutput'].includes(item.nativeType))) throw blockedHistory();
 
   // Native tools record their output in the same rollout as this turn. Check
   // its boundaries and input before retaining those records for the next send.
@@ -2575,6 +2595,7 @@ export class AgentChat {
     let turn: (Turn & { items: [] }) | undefined;
     let confirmedPrivateCwd: string | undefined;
     let reopenedTerminal: { history: NativeThread; checkpoint: string | null } | undefined;
+    let previousNativeHistory: NativeThread | undefined;
     let rerouteDeadline: ReturnType<typeof setTimeout> | undefined;
     let beginFinish: () => void = () => {};
     const terminalEvents: { method: string; params: unknown }[] = [];
@@ -2724,7 +2745,10 @@ export class AgentChat {
         const { history, start } = await this.verifiedHistory(connection, chat, previous, Boolean(terminal?.prepared),
           terminal?.prepared?.openSettings, expected, cards, nativeProjectPlan ? cwd : undefined);
         active.recordingStart = start;
-        if (active.nativeProjectPlan && history.path) active.nativeProjectPlan.path = history.path;
+        if (active.nativeProjectPlan && history.path) {
+          active.nativeProjectPlan.path = history.path;
+          previousNativeHistory = history;
+        }
         const sources = new Map<string, { server_name: string; tool_name: string; first_turn_id: string }>();
         for (const prior of history.turns) for (const tool of chat.cardTurns?.[prior.id]?.tools ?? [])
           if (!sources.has(tool)) sources.set(tool, { server_name: 'forkwise_cards', tool_name: tool, first_turn_id: prior.id });
@@ -2795,7 +2819,24 @@ export class AgentChat {
         if (!nativeProjectPlan) this.save();
       }
       terminal?.signal.throwIfAborted();
-      if (active.nativeProjectPlan) active.nativeProjectPlan.verifiedInstructionSources = connection.projectPlanHasInstructionSources;
+      if (active.nativeProjectPlan) {
+        active.nativeProjectPlan.verifiedInstructionSources = connection.projectPlanHasInstructionSources;
+        if (!terminal && connection.canWitnessNativeProjectThread(chat.threadId!)) {
+          if (previousNativeHistory) {
+            // thread/resume has acquired the writer since our first read.
+            // Recheck the projection and the entire rollout under that writer.
+            const held = await this.read(connection, chat.threadId!);
+            const start = active.recordingStart!;
+            if (!connection.canWitnessNativeProjectThread(held.id) || held.status.type !== 'idle' || held.cwd !== cwd ||
+                held.path !== previousNativeHistory.path || !isDeepStrictEqual(held.turns, previousNativeHistory.turns))
+              throw blockedNativeHistory();
+            const bytes = recording(held), checkpoint = digest(bytes);
+            if (checkpoint !== start.checkpoint && !repeatsNativeProjectSettings(bytes, start.checkpoint, held.id, expected, cwd))
+              throw blockedNativeHistory();
+            active.nativeProjectPlan.ownedStart = { size: bytes.length, checkpoint };
+          } else active.nativeProjectPlan.ownedStart = active.recordingStart!;
+        }
+      }
       earlyEvents = [];
       if (!terminal) {
         const native = connection;
@@ -2914,6 +2955,35 @@ export class AgentChat {
     }
   }
 
+  private async witnessNativeRecording(thread: NativeThread, active: RunningChat, writer: CodexConnection,
+    clientId: string | undefined) {
+    const scope = active.nativeProjectPlan, start = scope?.ownedStart;
+    const turn = thread.turns.at(-1)!;
+    const users = turn.items.filter(item => item.type === 'userMessage');
+    const input = users[0];
+    if (!scope || !start || !scope.path || scope.path !== thread.path || thread.cwd !== scope.cwd || thread.status.type !== 'idle' ||
+        !clientId || !writer.canWitnessNativeProjectThread(thread.id) || users.length !== 1 || input?.clientId !== clientId ||
+        input.content?.length !== 1 || input.content[0]?.type !== 'text' || input.content[0].text !== active.question?.text ||
+        turn.items.some(item => item.type === 'fileChange' || item.type === 'unprojected' && item.nativeType !== 'reasoning'))
+      return;
+
+    const bytes = recording(thread);
+    if (bytes.length <= start.size || bytes.at(-1) !== 10 || digest(bytes.subarray(0, start.size)) !== start.checkpoint) return;
+
+    // A reader that never resumed this thread sees the durable Codex projection.
+    // After that read, the private writer must still hold the same loaded thread.
+    const reader = this.connect();
+    try {
+      await reader.initialize(this.version);
+      const durable = await this.read(reader, thread.id);
+      const stillOwned = await this.read(writer, thread.id);
+      const matches = (other: NativeThread) => other.path === thread.path && other.cwd === thread.cwd &&
+        other.model === thread.model && isDeepStrictEqual(other.turns, thread.turns);
+      if (durable.status.type !== 'active' && matches(durable) && stillOwned.status.type === 'idle' && matches(stillOwned) &&
+          writer.canWitnessNativeProjectThread(thread.id) && recording(stillOwned).equals(bytes)) return bytes;
+    } finally { await reader.close(); }
+  }
+
   private async finish(chat: SavedChat, active: RunningChat, connection: CodexConnection, readyToFinish: Promise<void>, started: Turn,
     clientUserMessageId?: string) {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2957,6 +3027,7 @@ export class AgentChat {
       pendingTerminalStatus = notifiedStatus;
       const previousTurnId = active.previousTurnIds.at(-1) ?? null;
       let thread: NativeThread | undefined;
+      let witnessedBytes: Buffer | undefined;
       let retried = false;
       let rejectedFromHistory = false;
       try {
@@ -2994,6 +3065,9 @@ export class AgentChat {
             break;
           }
         }
+        if (thread && active.nativeProjectPlan?.ownedStart) {
+          witnessedBytes = await this.witnessNativeRecording(thread, active, connection, clientUserMessageId).catch(() => undefined);
+        }
       } finally {
         active.controls?.stop();
         await connection.close();
@@ -3023,7 +3097,7 @@ export class AgentChat {
       if (active.streaming?.turnId === started.id && (confirmed.status === 'failed' || confirmed.status === 'interrupted'))
         draftFailureTurnId = started.id;
       // Classify, verify and hash the same bytes, even if another native writer appends later.
-      const bytes = recording(thread);
+      const bytes = witnessedBytes ?? recording(thread);
       const actual = thread.turns.find(turn => turn.id === started.id);
       const confirmAnswers = (delivered?: ReadonlySet<string>) => {
         if (!active.cardContext || confirmed.status !== 'completed') return;
@@ -3034,7 +3108,7 @@ export class AgentChat {
       };
       let checkpoint: string;
       if (active.nativeProjectPlan) {
-        checkpoint = nativeProjectPlanCheckpoint(thread, confirmed, {
+        checkpoint = witnessedBytes ? digest(witnessedBytes) : nativeProjectPlanCheckpoint(thread, confirmed, {
           ...active.nativeProjectPlan, start: active.recordingStart, model: active.expectedModel,
           question: active.question?.text, userMessageId: active.userMessageId, clientId: clientUserMessageId,
           answeredQuestions: active.controls?.answeredQuestions,
