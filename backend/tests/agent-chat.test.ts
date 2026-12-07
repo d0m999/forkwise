@@ -2633,6 +2633,55 @@ it('原生完成通知缺失时以官方回读结案，并在重启后继续原�
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(2);
 });
 
+it('只重验同一个旧项目线程的第二轮并幂等更新目标恢复记录', async () => {
+  const projectId = 'native-old-checkpoint';
+  const cwd = join(root, projectId);
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'AGENTS.md'), '本项目合成指令');
+  writeFileSync(join(nativeHome, 'AGENTS.md'), '本机合成指令');
+  const binding = inspectProjectDirectory(cwd);
+  const host = { nativeProjectPlan: true as const, projectDirectory: () => binding,
+    protectedProjectRoots: () => [cwd] };
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome, firstSessionHeader: 'native',
+    rolloutMessages: 'pagedItems', textRollout: 'native', nativeConfigurationUpdate: 'reasoning', nativeToolDelta: 'paired' });
+  let chat = chats = new AgentChat(directory, 'test', host);
+  const { id } = chat.create(projectId);
+  const unrelated = chat.create('unrelated');
+  const indexPath = join(directory, 'conversations.json');
+  const first = await chat.send(id, '前一轮', projectId);
+  const threadId = first.threadId!;
+  const file = join(nativeHome, threadId + '.jsonl');
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  const beforeIndex = JSON.parse(readFileSync(indexPath, 'utf8'));
+  const beforeBytes = readFileSync(file);
+  const second = await chat.send(id, '已完成但被旧版本封锁', projectId);
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  const found = JSON.parse(readFileSync(join(nativeHome, threadId + '.json'), 'utf8'));
+  const bytes = readFileSync(file);
+  const digest = (content: Buffer) => createHash('sha256').update(content).digest('hex');
+  await chat.close();
+  const target = beforeIndex.find((entry: { id: string }) => entry.id === id);
+  target.unverifiedResult = { turnId: second.activeTurnId, status: 'completed' };
+  writeFileSync(indexPath, JSON.stringify(beforeIndex));
+  chat = chats = new AgentChat(directory, 'test', host);
+  const proof = { id, projectId, threadId, cwd, directoryIdentity: binding.identity, path: file, model,
+    predecessorId: first.activeTurnId!, turnId: second.activeTurnId!, clientId: found.turns[1].items[0].clientId,
+    inputHash: hashText('已完成但被旧版本封锁'), oldCheckpoint: digest(beforeBytes), beforeSize: beforeBytes.length,
+    rolloutHash: digest(bytes) } as const;
+  await expect(chat.recoverNativeProjectCheckpoint({ ...proof, rolloutHash: '0'.repeat(64) }, true))
+    .rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
+  expect(await chat.recoverNativeProjectCheckpoint(proof, false)).toMatchObject({ changed: false, eligible: true });
+  expect(JSON.parse(readFileSync(indexPath, 'utf8'))).toEqual(beforeIndex);
+  expect(await chat.recoverNativeProjectCheckpoint(proof, true)).toMatchObject({ changed: true });
+  expect(await chat.recoverNativeProjectCheckpoint(proof, true)).toMatchObject({ changed: false, eligible: false });
+  const recovered = JSON.parse(readFileSync(indexPath, 'utf8'));
+  expect(recovered.find((entry: { id: string }) => entry.id === unrelated.id))
+    .toEqual(beforeIndex.find((entry: { id: string }) => entry.id === unrelated.id));
+  expect(readFileSync(file).equals(bytes)).toBe(true);
+  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(2);
+  expect((await chat.get(id, projectId)).error).toBeUndefined();
+});
+
 it('隔离宿主的项目双会话分别在绑定 cwd 启动和恢复，核验回显、文件身份和独立历史', async () => {
   mapping!.close();
   mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });

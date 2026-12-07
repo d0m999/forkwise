@@ -47,6 +47,14 @@ const nativeProjectDispatch = z.object({
   path: z.string().optional(), instructionSources: z.boolean(), turnId: z.string().optional(),
 });
 type NativeProjectDispatch = z.infer<typeof nativeProjectDispatch>;
+const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
+export const nativeProjectCheckpointRecovery = z.strictObject({
+  id: z.uuid(), projectId: z.string().min(1), threadId: z.uuid(), cwd: z.string().refine(isAbsolute),
+  directoryIdentity: z.string().min(1), path: z.string().refine(isAbsolute), model: chatModelName,
+  predecessorId: z.string().min(1), turnId: z.string().min(1), clientId: z.string().min(1),
+  inputHash: sha256, oldCheckpoint: sha256, beforeSize: z.int().positive(), rolloutHash: sha256,
+});
+
 const savedChat = z.object({
   id: z.uuid(),
   projectId: z.string().min(1).max(160).optional(),
@@ -1989,6 +1997,81 @@ export class AgentChat {
     const start = this.verifyRecording(chat, history, ownResume, open, targetModel, cards, nativePlanCwd);
     this.matchLegacyContinuation(chat, history, start.checkpoint);
     return { history, start };
+  }
+
+  // An offline operator supplies the previously reviewed identity and complete
+  // rollout hash. No HTTP route can move a checkpoint by reclassifying history.
+  async recoverNativeProjectCheckpoint(proof: z.infer<typeof nativeProjectCheckpointRecovery>, apply: boolean) {
+    const chat = this.find(proof.id, proof.projectId);
+    const indexBytes = () => readPrivateFile(this.file, size => size <= 1024 * 1024);
+    const beforeIndex = indexBytes();
+    const entries = z.array(z.record(z.string(), z.unknown())).parse(JSON.parse(beforeIndex.toString('utf8')));
+    const entry = entries.find(row => row.id === proof.id && row.projectId === proof.projectId);
+    const nativeDirectory = this.boundInferenceDirectory(chat);
+    const settled = chat.checkpoint === proof.rolloutHash && !chat.unverifiedResult;
+    const safeState = () => !this.running.has(chat.id) && !this.terminals.has(chat.id) &&
+      chat.threadId === proof.threadId && chat.nativeProjectPlanThreadId === proof.threadId &&
+      !chat.nativeProjectDispatch && !chat.terminalStatusConflict && !chat.rejectedModelTurnId &&
+      (settled ? chat.checkpoint === proof.rolloutHash && !chat.unverifiedResult : chat.checkpoint === proof.oldCheckpoint &&
+        chat.unverifiedResult?.turnId === proof.turnId && chat.unverifiedResult.status === 'completed');
+    if (!entry || entry.checkpoint !== chat.checkpoint || !safeState() || !this.canUseNativeProjectPlan(chat) ||
+        chat.nativeCwd !== proof.cwd || chat.model !== proof.model ||
+        nativeDirectory.path !== proof.cwd || nativeDirectory.identity !== proof.directoryIdentity) throw blockedHistory();
+
+    const connection = this.connect();
+    try {
+      await connection.initialize(this.version);
+      const thread = await this.read(connection, proof.threadId);
+      const [previous, current] = thread.turns;
+      if (thread.path !== proof.path || thread.cwd !== proof.cwd || thread.model !== proof.model || thread.status.type === 'active' ||
+          thread.turns.length !== 2 || previous?.id !== proof.predecessorId || previous.status !== 'completed' ||
+          current?.id !== proof.turnId || current.status !== 'completed') throw blockedHistory();
+      const input = current.items.find(item => item.type === 'userMessage');
+      const question = input?.content?.[0]?.text;
+      const answers = current.items.filter(item => item.type === 'agentMessage');
+      const answer = answers[0];
+      if (!question || hashText(question) !== proof.inputHash || answers.length !== 1 || !answer?.text ||
+          current.items.some(item => item.type === 'fileChange' || item.type === 'plan' ||
+            item.type === 'unprojected' && item.nativeType !== 'reasoning')) throw blockedHistory();
+
+      const bytes = recording(thread);
+      if (digest(bytes) !== proof.rolloutHash ||
+          readPlanRecord(bytes.toString('utf8', 0, bytes.indexOf(10))).payload.cli_version !== nativeProjectRolloutVersion)
+        throw blockedHistory();
+      const recovered = nativeProjectPlanCheckpoint(thread, current, {
+        cwd: proof.cwd, path: proof.path, start: { checkpoint: proof.oldCheckpoint, size: proof.beforeSize },
+        model: proof.model, question, clientId: proof.clientId, requireClientIdentity: true,
+      }, bytes);
+      if (recovered !== proof.rolloutHash || !recordedAnswer(bytes, proof.threadId, {
+        turnId: proof.turnId, messageId: answer.id, answerHash: hashText(answer.text),
+      })) throw blockedHistory();
+      const commandRecords = new Map<string, { aggregated_output?: string | null; exit_code?: number | null }>();
+      const completedCommand = z.object({ type: z.literal('CommandExecution'), id: z.string(), cwd: z.literal(proof.cwd),
+        aggregated_output: z.string().nullish(), exit_code: z.number().nullish() });
+      for (const line of bytes.toString('utf8', proof.beforeSize, bytes.length - 1).split('\n')) {
+        const row = readPlanRecord(line);
+        if (row.type === 'event_msg' && row.payload.type === 'item_completed') {
+          const command = completedCommand.safeParse(row.payload.item).data;
+          if (command) commandRecords.set(command.id, command);
+        }
+      }
+      const commands = current.items.filter(item => item.type === 'commandExecution');
+      if (commands.length !== commandRecords.size || commands.some(item => {
+        const raw = commandRecords.get(item.id);
+        return !raw || raw.aggregated_output !== item.aggregatedOutput || raw.exit_code !== item.exitCode;
+      })) throw blockedHistory();
+
+      if (!apply || settled) return { changed: false, eligible: !settled, threadId: proof.threadId, turnId: proof.turnId };
+      this.requireCurrentDirectory(chat, nativeDirectory, true);
+      if (!safeState() || !indexBytes().equals(beforeIndex) || !recording(thread).equals(bytes)) throw blockedHistory();
+      entry.checkpoint = recovered;
+      delete entry.unverifiedResult;
+      this.writeJson(this.file, JSON.stringify(entries));
+      chat.checkpoint = recovered;
+      delete chat.unverifiedResult;
+      this.errors.delete(chat.id);
+      return { changed: true, eligible: false, threadId: proof.threadId, turnId: proof.turnId };
+    } finally { await connection.close(); }
   }
 
   async status(): Promise<{ loggedIn: boolean; modelAvailable: boolean; availableModels?: ChatModel[]; message?: string }> {
