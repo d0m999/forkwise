@@ -92,7 +92,8 @@ type ConversationDetail = Conversation & { nativePreviewRevision?: number; nativ
   nativeProjectPermissionUnverified?: true;
   nativeContextUsage?: NativeContextUsage;
   nativeTurnUnconfirmed?: true;
-  nativeDispatch?: { requestId: string; turnId?: string; status: 'checking' | 'blocked' | 'completed' | 'interrupted' | 'failed' | 'not-sent' };
+  nativeDispatch?: { requestId: string; turnId?: string; phase?: 'opening';
+    status: 'checking' | 'blocked' | 'completed' | 'interrupted' | 'failed' | 'not-sent' };
   qualifiedReceipt?: { projectId: string; model: string; requestId: string; turnId: string; cited: boolean;
     usage?: { input_tokens?: number; output_tokens?: number } };
   qualifiedAttempt?: { projectId: string; requestId: string; httpStatus: number } };
@@ -1860,6 +1861,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     : preparingToSend && sendAttempt?.isTurn ? 'sending'
     : activeNativeTurn && !previewRejected ? 'running'
     : sending && sendAttempt?.isTurn ? 'sending-receipt'
+    : current?.nativeDispatch?.phase === 'opening' ? 'opening-unverified'
     : dispatchStatus === 'checking' || (dispatchStatus === 'blocked' && !current?.nativeProjectPermissionUnverified) || sendAttempt?.awaitingNativeDispatch ||
         unconfirmedDisclosure || delivery?.state === 'unconfirmed'
       ? 'dispatch-unconfirmed'
@@ -1874,9 +1876,9 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     (activeNativeTurn ? nativeTurn.status === 'inProgress' : !current.busy && nativeTurn.status !== 'inProgress')
     ? permissionProof : undefined;
   const supportsPermissionSelection = !!projectId && !!current?.nativeProject && !paragraph && !hasInlineCards;
-  const strictPermissionAvailable = supportsPermissionSelection && chatStatus?.nativeProjectPermissionSelection !== false;
+  const strictPermissionAvailable = supportsPermissionSelection && chatStatus?.nativeProjectPermissionSelection === true;
   const permissionLocked = modelAndPlanLocked || !!current?.request || runState === 'dispatch-unconfirmed' ||
-    runState === 'unconfirmed' || runState === 'stop-unconfirmed' || dispatchStatus === 'blocked' || !!detailError;
+    runState === 'unconfirmed' || runState === 'stop-unconfirmed' || dispatchStatus === 'checking' || dispatchStatus === 'blocked' || !!detailError;
   const strictPermission = !!composerKey && strictPermissionDrafts.has(composerKey);
   const selectPermission = useCallback((key: string, strict: boolean) => {
     setStrictPermissionDrafts(previous => {
@@ -2175,7 +2177,9 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
             if (receipt && receipt.requestId === outgoing.nativeRequestId && receipt.status !== 'checking') {
               if (outgoing.strictPermission && receipt.status !== 'not-sent' &&
                   (receipt.status !== 'blocked' || result.nativeProjectPermissionUnverified)) selectPermission(composerKey, false);
-              const restoreDraft = receipt.status !== 'completed';
+              const completedWithUnverifiedPermission = result.nativeProjectPermissionUnverified &&
+                result.nativeTurn?.id === receipt.turnId && result.nativeTurn?.status === 'completed';
+              const restoreDraft = receipt.status !== 'completed' && !completedWithUnverifiedPermission;
               if (!restoreDraft) separateOutgoingDraft(outgoing, result.id);
               settleOutgoingDraft(composerKey, result.id, outgoing, { restoreDraft });
               setActionError(previous => previous === unknownNativeDispatch ? '' : previous);
@@ -3623,6 +3627,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
                   !needsStatusReadback && !previewRejected && !stopUnconfirmed && !detailError}
                 permissionSelection={supportsPermissionSelection || strictPermission ? { strict: strictPermission,
                   locked: permissionLocked, strictAvailable: strictPermissionAvailable,
+                  capabilityUnverified: supportsPermissionSelection && chatStatus?.nativeProjectPermissionSelection !== true,
                   select: strict => { if (composerKey) selectPermission(composerKey, strict); } } : undefined}
                 nativeContextUsage={runState === 'dispatch-unconfirmed' ? undefined : nativeContextUsage} selectedModel={selectedModel}
                 defaultReadOnly={!!current.nativeProject} />} />

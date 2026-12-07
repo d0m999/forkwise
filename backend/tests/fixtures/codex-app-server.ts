@@ -52,7 +52,7 @@ assert.equal(process.env.ACCESS_TOKEN, undefined);
 assert.equal(process.env.OPENAI_API_KEY, undefined);
 const accountPath = join(process.env.CODEX_HOME, 'native-account.json');
 
-const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), reportedCwd = process.cwd(), omitResumeCwd, nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, omitRecordedTurn,
+const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), reportedCwd = process.cwd(), omitResumeCwd, nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, holdReaderClose, omitRecordedTurn,
   terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, disconnectAfterAcceptedTurn, preview, streaming, abortBeforeMessage,
   holdResume, holdStartResponse, loseNativeStartReply, firstNativeBootstrap, hiddenNativeOutput, overbroadNativeTurnContext, nativeStartRejection, omitNativeCompletion, legacyProjectedCommand, verifiedNativeWriter, nativeResumeAppend, ownedRolloutTelemetry, holdPreflight, holdHistoryRead, failSecondResultRead, nativeOpenApprovalMismatch, nativeTurnPermission, nativePermissionRollout,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, notifiedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, nativeFailureReason, nativeWriterBusy, invalidPrompt,
@@ -457,7 +457,7 @@ for await (const line of createInterface({input: process.stdin})) {
         });
       }
       if (abortBeforeMessage) {
-        appendRecord('2026-11-27T08:00:01Z', 'response_item', {
+        if (abortBeforeMessage !== 'missingMarker') appendRecord('2026-11-27T08:00:01Z', 'response_item', {
           type: 'message', id: 'msg_01900000-0000-7000-8000-000000000001', role: 'user',
           content: [{ type: 'input_text', text: '<turn_aborted>\\n' +
             'The user interrupted the previous turn on purpose. Any running unified exec processes may still be running in the background. ' +
@@ -823,6 +823,10 @@ for await (const line of createInterface({input: process.stdin})) {
 }
 if (resumedForTerminal && delayedRecordedTurn === 'hiddenOnClose') flushSettings(resumedForTerminal, 'unknown');
 if (resumedForTerminal && terminalSettings === 'onClose') flushSettings(resumedForTerminal, terminalSettings);
+if (holdReaderClose && !nativeProjectPlan) {
+  writeFileSync(join(process.env.CODEX_HOME, 'reader-closing'), String(process.pid));
+  await waitForSignal(join(process.env.CODEX_HOME, 'release-reader'));
+}
 if (verifyingResult || reroutedTurn) {
   if (interruptOutcome === 'interruptedOnClose') print({method: 'turn/completed', params: reroutedTurn});
   writeFileSync(join(process.env.CODEX_HOME, 'writer-closing'), String(process.pid));

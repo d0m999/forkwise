@@ -784,7 +784,8 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
   let nativeInstructionText: string | undefined;
   let nativeTools = false;
   let abortMarker = false;
-  let verifiedScope = !!(earlyAbort && evidence.verifiedOpen);
+  const verifiedEmptyInterruption = earlyAbort && evidence.verifiedOpen;
+  let verifiedScope = !!verifiedEmptyInterruption;
   const version = evidence.rolloutVersion ?? readPlanRecord(bytes.toString('utf8', 0, bytes.indexOf(10))).payload.cli_version;
   const resumedSupportedVersion = version === nativeProjectRolloutVersion && start.size > 0;
   // A matching client message attests to the input. A first-turn recovery has
@@ -1012,6 +1013,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
     }
   }
   if (!finished || removal || !verifyQuestion.complete() || (recoveryScope && !verifiedScope) ||
+      (verifiedEmptyInterruption && !abortMarker) ||
       (resumedSupportedVersion && nativeInstructionText !== undefined && !bundledInstructions)) throw blockedHistory();
   if (bundledInstructions !== undefined) {
     if (!nativeInstructionText) throw blockedHistory();
@@ -1628,8 +1630,10 @@ export class AgentChat {
     const failure = this.errors.get(chat.id);
     const dispatch = chat.nativeProjectDispatch;
     const receipt = chat.nativeProjectReceipt;
+    const pendingOpening = dispatch?.phase === 'opening' && !this.running.has(chat.id);
     const nativeDispatch = dispatch ? { requestId: dispatch.clientId,
-      status: chat.unverifiedResult || permissionUnverified ? 'blocked' as const : 'checking' as const, ...(dispatch.turnId && { turnId: dispatch.turnId }) }
+      status: chat.unverifiedResult || permissionUnverified ? 'blocked' as const : 'checking' as const,
+      ...(pendingOpening && { phase: 'opening' as const }), ...(dispatch.turnId && { turnId: dispatch.turnId }) }
       : receipt && { requestId: receipt.requestId, status: receipt.status,
         ...(receipt.status !== 'not-sent' && { turnId: receipt.turnId }) };
     const pendingDispatch = dispatch && !this.running.has(chat.id) && !chat.unverifiedResult && !permissionUnverified;
@@ -1637,7 +1641,8 @@ export class AgentChat {
       ? { turnId: receipt.turnId, status: receipt.status, message: nativeFailureMessage(receipt.failureReason) } : undefined;
     const parts = rejection !== undefined ? [rejection] :
       [failure?.terminal ?? restoredFailure, failure?.message ?? (!dispatch && !busy && receipt?.status === 'not-sent' ? receipt.message : undefined),
-        failure?.unconfirmedTurn?.message, pendingDispatch ? nativeDispatchUnknownMessage : undefined, ...readbackErrors]
+        failure?.unconfirmedTurn?.message, pendingDispatch ? pendingOpening ? '本轮未发送，历史未核验，暂不能续聊。' : nativeDispatchUnknownMessage : undefined,
+        ...readbackErrors]
         .filter(part => part !== undefined);
     const warning = this.unsavedRejectionWarnings.get(chat.id);
     if (warning) parts.push(warning);
@@ -2233,7 +2238,7 @@ export class AgentChat {
       cwd: dispatch.cwd, path: dispatch.path, start: dispatch.start, model: dispatch.model, question,
       clientId: dispatch.clientId, requireClientIdentity: true, recoveryScope: scope, knownTurnId: dispatch.turnId,
       rolloutVersion: dispatch.rolloutVersion, verifiedInstructionSources: dispatch.instructionSources, approvalPolicy: dispatch.approvalPolicy,
-      verifiedOpen: !!dispatch.approvalPolicy,
+      verifiedOpen: permission === 'unconfirmed',
     }, bytes);
     const previous = { checkpoint: chat.checkpoint, nativeProjectPlanThreadId: chat.nativeProjectPlanThreadId,
       nativeProjectDirectoryIdentity: chat.nativeProjectDirectoryIdentity,
@@ -3099,7 +3104,10 @@ export class AgentChat {
       this.loadCardHistory(chat);
       requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
       requireThat(!http?.confirmedMaterials || confirmation, 'CODEX_DISCLOSURE_CHANGED', '目标已变化，请重新核对外部项目会话。', 409);
-      if (!this.running.has(id) && chat.nativeProjectDispatch?.phase === 'opening') await this.get(id, projectId);
+      if (!this.running.has(id) && chat.nativeProjectDispatch?.phase === 'opening') {
+        await this.get(id, projectId);
+        requireThat(this.find(id, projectId) === chat, 'CODEX_CONVERSATION_NOT_FOUND', '找不到这段见岔对话。', 404);
+      }
       const requestId = http?.nativeRequestId;
       const approvalPolicy = http?.approvalPolicy;
       const pending = chat.nativeProjectDispatch;
@@ -3845,7 +3853,7 @@ export class AgentChat {
           question: active.question?.text, userMessageId: active.userMessageId, clientId: clientUserMessageId,
           requireClientIdentity: active.nativeProjectPlan.ownedStart !== undefined,
           recoveryScope: active.nativeProjectPlan.ownedStart ? connection.projectPlanScope : undefined, knownTurnId: started.id,
-          answeredQuestions: active.controls?.answeredQuestions, verifiedOpen: !!approvalPolicy,
+          answeredQuestions: active.controls?.answeredQuestions, verifiedOpen: !!approvalPolicy && !verifiedPermission,
         }, bytes);
       } else if (active.cardContext?.image || retried || chat.cardDispatches?.length || active.cardToolReceipts?.length || needsContentVerification(bytes, active)) {
         if (active.createdRecording) {

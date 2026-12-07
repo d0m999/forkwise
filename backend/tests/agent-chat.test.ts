@@ -52,6 +52,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   completedModel?: string;
   interruptOutcome?: 'interrupted' | 'completed' | 'unconfirmed' | 'interruptError' | 'noReply' | 'interruptedOnClose';
   holdClose?: boolean;
+  holdReaderClose?: boolean;
   omitRecordedTurn?: boolean;
   terminalSettings?: 'onResume' | 'onClose' | 'changed' | 'unknown';
   restrictReopenedTerminal?: boolean;
@@ -61,7 +62,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   preview?: boolean;
   streaming?: boolean;
   contextUsage?: number | null;
-  abortBeforeMessage?: 'native' | 'unknownMcpAttribution';
+  abortBeforeMessage?: 'native' | 'unknownMcpAttribution' | 'missingMarker';
   holdResume?: boolean | 'all';
   holdStartResponse?: boolean;
   loseNativeStartReply?: 'beforeRecord' | 'afterRecord';
@@ -2894,7 +2895,7 @@ it.skipIf(process.platform !== 'darwin').each([
     expect(detail.nativeDispatch).toMatchObject({ requestId: nativeRequestId, status: 'blocked', turnId: detail.nativeTurn?.id });
   });
 
-it.skipIf(process.platform !== 'darwin').each(['draining', 'resume-crash', 'resume-no-append', 'foreign-tail'] as const)(
+it.skipIf(process.platform !== 'darwin').each(['draining', 'resume-crash', 'resume-no-append', 'foreign-tail', 'removed-during-recovery'] as const)(
   '原生设置已追加但回合未派发 %s 时，保留前轮实效并能用新请求继续', async stopped => {
     const projectId = 'native-permission-not-sent';
     const cwd = join(root, projectId);
@@ -2935,10 +2936,22 @@ it.skipIf(process.platform !== 'darwin').each(['draining', 'resume-crash', 'resu
     }
     setFixtureModels(availableModels, { ...behavior, nativeResumeAppend: 'settings' });
     chat = chats = new AgentChat(directory, 'test', host);
+    if (stopped === 'removed-during-recovery') {
+      setFixtureModels(availableModels, { ...behavior, holdReaderClose: true });
+      const retry = send(randomUUID(), 'on-request').then(result => ({ result }), error => ({ error }));
+      try {
+        await expect.poll(() => existsSync(join(nativeHome, 'reader-closing'))).toBe(true);
+        await chat.remove(id, projectId);
+      } finally { writeFileSync(join(nativeHome, 'release-reader'), ''); }
+      expect(await retry).toMatchObject({ error: { code: 'CODEX_CONVERSATION_NOT_FOUND' } });
+      expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
+      return;
+    }
     const restored = await chat.get(id, projectId);
     if (stopped === 'foreign-tail') {
       expect(restored.nativeProjectPermissions).toBeUndefined();
-      expect(restored.nativeDispatch).toMatchObject({ requestId, status: 'checking' });
+      expect(restored.nativeDispatch).toMatchObject({ requestId, status: 'checking', phase: 'opening' });
+      expect(restored.error).toContain('本轮未发送，历史未核验，暂不能续聊。');
       await expect(send(randomUUID(), 'on-request')).rejects.toMatchObject({ code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED' });
       expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
       return;
@@ -2951,7 +2964,7 @@ it.skipIf(process.platform !== 'darwin').each(['draining', 'resume-crash', 'resu
   });
 
 it.skipIf(process.platform !== 'darwin').each([
-  ['on-request', 'native'], ['never', 'native'], ['never', 'unknownMcpAttribution'],
+  ['on-request', 'native'], ['never', 'native'], ['never', 'unknownMcpAttribution'], ['never', 'missingMarker'],
 ] as const)('项目权限 %s 在原生输入前中断，按 %s 证据核验续发', async (approval, abortBeforeMessage) => {
   const projectId = 'native-permission-abort';
   const cwd = join(root, projectId);
@@ -2978,8 +2991,12 @@ it.skipIf(process.platform !== 'darwin').each([
   await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
   const activeReceipt = await chat.get(id, projectId);
   if (abortBeforeMessage !== 'native') {
-    expect(activeReceipt.nativeDispatch).toMatchObject({ status: 'blocked' });
-    expect(activeReceipt.nativeProjectPermissions).toBeUndefined();
+    expect.soft(activeReceipt.nativeDispatch).toMatchObject({ status: 'blocked' });
+    expect.soft(activeReceipt.nativeProjectPermissions).toBeUndefined();
+    await chat.close();
+    writeFileSync(index, unfinished);
+    chat = chats = new AgentChat(directory, 'test', host);
+    expect((await chat.get(id, projectId)).nativeDispatch?.status).not.toBe('interrupted');
     return;
   }
   expect(activeReceipt.nativeDispatch).toMatchObject({ status: 'interrupted' });

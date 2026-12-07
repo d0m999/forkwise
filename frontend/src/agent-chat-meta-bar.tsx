@@ -17,6 +17,7 @@ const turnStates = {
   'send-failed': { label: '发送失败', tone: 'failed', announce: '未能发出本轮消息。' },
   unconfirmed: { label: '回合状态未确认', tone: 'waiting', announce: '暂时无法确认 Codex 正在运行还是已经结束。' },
   'dispatch-unconfirmed': { label: '发送结果未确认', tone: 'waiting', announce: '暂时无法确认 Codex 是否收到消息。' },
+  'opening-unverified': { label: '本轮未发送，历史未核验', tone: 'waiting', announce: '本轮未发送，暂不能续聊。' },
   'stop-unconfirmed': { label: '中断结果尚未确认。请刷新对话。', tone: 'waiting', announce: '暂时无法确认 Codex 是否已中断回合。' },
 };
 export type ChatRunState = keyof typeof turnStates;
@@ -39,7 +40,8 @@ export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recor
   defaultReadOnly: boolean;
   permissionActive: boolean;
   permissionMismatch: boolean;
-  permissionSelection: { strict: boolean; locked: boolean; strictAvailable: boolean; select: (strict: boolean) => void } | undefined;
+  permissionSelection: { strict: boolean; locked: boolean; strictAvailable: boolean; capabilityUnverified: boolean;
+    select: (strict: boolean) => void } | undefined;
   nativeContextUsage: NativeContextUsage | undefined;
   selectedModel: string;
 }) {
@@ -103,6 +105,7 @@ export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recor
           </>}
         </dl>
         {!permissions && <p role="status">{permissionStatus}</p>}
+        {permissionSelection?.capabilityUnverified && <p>当前仅可选默认只读，严格权限待核验。</p>}
         {defaultReadOnly && !permissions && <p>项目对话默认只读，发送时核验。</p>}
       </div>
     </details>
