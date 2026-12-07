@@ -6,7 +6,7 @@ function isNativePreviewUpdate(value: unknown): value is NativePreviewUpdate {
   if (typeof update.projectId !== 'string' || typeof update.conversationId !== 'string' ||
       typeof update.revision !== 'number' || !Number.isSafeInteger(update.revision)) return false;
   if (update.state === 'idle') return true;
-  return (update.state === 'active' || update.state === 'withdrawn' || update.state === 'ended') &&
+  return (update.state === 'active' || update.state === 'unverified' || update.state === 'withdrawn' || update.state === 'ended') &&
     typeof update.threadId === 'string' && typeof update.turnId === 'string' && typeof update.model === 'string' &&
     Array.isArray(update.messages) && update.messages.every(message => message && typeof message.id === 'string' && typeof message.text === 'string');
 }

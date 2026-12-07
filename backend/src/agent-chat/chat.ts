@@ -174,7 +174,7 @@ type CreatedRecording = { model: ChatModel; path: string; cwd: string; source: s
 type AgentMessage = { id: string; text: string; phase?: z.infer<typeof phase> };
 export type NativePreviewUpdate = { projectId: string; conversationId: string; revision: number } & (
   { state: 'idle' } |
-  { state: 'active' | 'withdrawn' | 'ended'; threadId: string; turnId: string; model: string; messages: { id: string; text: string }[] }
+  { state: 'active' | 'unverified' | 'withdrawn' | 'ended'; threadId: string; turnId: string; model: string; messages: { id: string; text: string }[] }
 );
 
 type NativePreviewObserver = { changed: (urgent: boolean) => void; close: () => void };
@@ -1486,6 +1486,7 @@ export class AgentChat {
     return { ...this.detail(chat, messages, true, chat.model, rejection, turn), ...active.controls?.detail(),
       ...(active.controls?.hasPendingApproval() ? { pendingApproval: true } : {}),
       ...(characters ? { receivedCharacters: characters } : {}),
+      ...(active.rejectedModelTurnId ? { rejectedTurnId: active.rejectedModelTurnId } : {}),
       ...(chat.projectId && previewRevision !== undefined ? { nativePreviewRevision: previewRevision } : {}) };
   }
 
@@ -2267,12 +2268,16 @@ export class AgentChat {
     const messages = [...streaming.items].filter(([, text]) => text.length > 0)
       .map(([id, text]) => ({ id, text: record ? previewCardAnswer(text, record) : text }))
       .filter(({ text }) => text.trim().length > 0);
-    const [header, page] = await Promise.all([
+    const live = await Promise.all([
       streaming.writer.call('thread/read', { threadId, includeTurns: false }),
       streaming.writer.call('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }),
-    ]);
-    if (this.running.get(chat.id) !== active || chat.threadId !== threadId || streaming.ended ||
+    ]).catch(error => {
+      if (!chat.projectId) throw error;
+      return undefined;
+    });
+    if (!live || this.running.get(chat.id) !== active || chat.threadId !== threadId || streaming.ended ||
         active.completedTurn || active.rejectedModelTurnId) return;
+    const [header, page] = live;
     const summary = liveThreadHeader.safeParse(header);
     const turns = liveTurnPage.safeParse(page);
     const turn = turns.success ? turns.data.data[0] : undefined;
@@ -2294,12 +2299,12 @@ export class AgentChat {
       return;
     }
     const { turnId } = active.streaming;
-    const messages = await this.verifiedNativePreview(chat, active).catch(() => undefined);
+    const messages = await this.verifiedNativePreview(chat, active);
     // A change during verification schedules another snapshot. Never publish the
     // old bytes if that change retired the writer or revoked the model.
     if (this.findEntry(id, projectId) !== chat || this.running.get(id) !== active || chat.threadId !== threadId) return;
     const state = active.rejectedModelTurnId ? 'withdrawn' : active.completedTurn || active.streaming.ended ? 'ended'
-      : !messages && active.streaming.receivedCharacters ? 'withdrawn' : 'active';
+      : !messages && active.streaming.receivedCharacters ? 'unverified' : 'active';
     publish({ ...scope, state, threadId, turnId, model: active.expectedModel, messages: state === 'active' ? messages ?? [] : [] });
   }
 

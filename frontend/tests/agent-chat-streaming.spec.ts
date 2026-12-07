@@ -6,6 +6,9 @@ import { expect, test } from './writing-board-fixture';
 
 test.use({ codexStreamingFixture: true });
 
+const detailPath = (url: URL) => /^\/api\/agent-chat\/conversations\/[a-f0-9-]+$/u.test(url.pathname);
+const previewPath = /\/preview\?projectId=/u;
+
 test('项目右栏在详情正文更新前接收两段原生正文，最终只保留一条正式回复', async ({ page, workspace }) => {
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
   const chat = page.getByRole('complementary', { name: 'Codex 对话' });
@@ -16,18 +19,17 @@ test('项目右栏在详情正文更新前接收两段原生正文，最终只�
   let releaseDetail = false;
   const first = '正在生成的合成片段';
   let staleDetails = 0;
-  let olderDetail: object | undefined;
+  let olderDetail: Record<string, unknown> | undefined;
   let serveOlderDetail = false;
-  let olderDetailDelivered = false;
-  await page.route(url => /^\/api\/agent-chat\/conversations\/[a-f0-9-]+$/u.test(url.pathname), async route => {
+  const olderDetailWarning = '收到较早的合成详情';
+  await page.route(detailPath, async route => {
     const response = await route.fetch();
     if (!response.ok() || releaseDetail) return route.fulfill({ response });
     const detail = await response.json();
     if (detail.messages.some((message: { text: string }) => message.text === first) && !olderDetail)
       olderDetail = detail;
     if (serveOlderDetail && olderDetail) {
-      olderDetailDelivered = true;
-      return route.fulfill({ response, json: olderDetail });
+      return route.fulfill({ response, json: { ...olderDetail, approvalWarning: olderDetailWarning } });
     }
     const messages = detail.messages.filter((message: { role: string }) => message.role !== 'assistant');
     if (detail.busy) staleDetails++;
@@ -54,7 +56,7 @@ test('项目右栏在详情正文更新前接收两段原生正文，最终只�
   await expect(answer.locator('.agent-chat-reply')).toHaveText(first + '，第二段。');
 
   serveOlderDetail = true;
-  await expect.poll(() => olderDetailDelivered).toBe(true);
+  await expect(chat.getByText(olderDetailWarning, { exact: true })).toBeVisible();
   await expect(answer.locator('.agent-chat-reply')).toHaveText(first + '，第二段。');
 
   releaseDetail = true;
@@ -73,7 +75,13 @@ test('两段独立对话分别恢复自己的预览，跨项目或关闭右栏�
   const transcript = chat.getByRole('log', { name: '对话消息' });
   const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
   const start = async (label: '甲' | '乙') => {
+    const created = page.waitForResponse(response => response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === '/api/agent-chat/conversations');
     await chat.getByRole('button', { name: '新建对话', exact: true }).click();
+    const creation = await created;
+    expect(creation.status()).toBe(201);
+    const { id } = await creation.json();
+    await expect(chat.getByRole('button', { name: '对话列表', exact: true })).toHaveAttribute('data-conversation-id', id);
     await expect(draft).toBeEditable();
     await draft.fill(label + '的合成问题');
     const sent = page.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/turns?projectId='));
@@ -132,7 +140,13 @@ test('活动 SSE 断线后先用详情读回，重连补最新正文且终态仍
       return fetchWithNetwork(input, { ...init, signal });
     };
   });
-  const previewPath = /\/preview\?projectId=/u;
+  let holdDetail = true;
+  await page.route(detailPath, async route => {
+    const response = await route.fetch();
+    if (!holdDetail || !response.ok()) return route.fulfill({ response });
+    const detail = await response.json();
+    return route.fulfill({ response, json: { ...detail, messages: detail.messages.filter((message: { preview?: boolean }) => !message.preview) } });
+  });
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
   const chat = page.getByRole('complementary', { name: 'Codex 对话' });
   const draft = chat.getByRole('textbox', { name: '消息', exact: true });
@@ -161,6 +175,7 @@ test('活动 SSE 断线后先用详情读回，重连补最新正文且终态仍
   expect(restored.headers()['content-type']).toBe('text/event-stream');
   await expect(transcript.getByText(prefix + '，第二段。', { exact: true })).toBeVisible();
 
+  holdDetail = false;
   await page.route(previewPath, route => route.abort());
   const secondFailure = page.waitForEvent('requestfailed', request => previewPath.test(request.url()));
   await page.evaluate(() => window.dispatchEvent(new Event('fixture-preview-disconnected')));
@@ -170,3 +185,187 @@ test('活动 SSE 断线后先用详情读回，重连补最新正文且终态仍
   await expect(transcript.getByText(prefix + '，第二段。', { exact: true })).toBeVisible();
   expect(readFileSync(join(nativeHome, 'fixture-requests'), 'utf8').split('\n').filter(method => method === 'turn/start')).toHaveLength(1);
 });
+
+test('中断前较早的详情不能截短已经显示的第二段', async ({ page, workspace }) => {
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const draft = chat.getByRole('textbox', { name: '消息', exact: true });
+  const transcript = chat.getByRole('log', { name: '对话消息' });
+  await chat.getByRole('button', { name: '新建对话', exact: true }).click();
+
+  const first = '正在生成的合成片段';
+  const second = first + '，第二段。';
+  let olderDetail: object | undefined;
+  let holdOldDetail = false;
+  let delivered = 0;
+  await page.route(detailPath, async route => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const detail = await response.json();
+    if (detail.messages.some((row: { text: string }) => row.text === first) && !olderDetail) olderDetail = detail;
+    if (holdOldDetail && detail.busy && olderDetail) {
+      delivered++;
+      return route.fulfill({ response, json: olderDetail });
+    }
+    return route.fulfill({ response });
+  });
+  let sendInterrupt!: () => void;
+  const waitForOldRead = new Promise<void>(resolve => { sendInterrupt = resolve; });
+  let interruptWaiting = false;
+  await page.route('**/interrupt?projectId=*', async route => {
+    interruptWaiting = true;
+    await waitForOldRead;
+    await route.continue();
+  });
+
+  const sent = page.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/turns?projectId='));
+  await draft.fill('中断的合成问题');
+  await chat.getByRole('button', { name: '发送', exact: true }).click();
+  const receipt = await sent;
+  expect(receipt.status()).toBe(202);
+  const { threadId } = await receipt.json();
+  await expect(transcript.getByText(first, { exact: true })).toBeVisible();
+  await expect.poll(() => !!olderDetail).toBe(true);
+  const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
+  writeFileSync(join(nativeHome, threadId + '-second'), '', { mode: 0o600 });
+  await expect(transcript.getByText(second, { exact: true })).toBeVisible();
+
+  try {
+    holdOldDetail = true;
+    await chat.getByRole('button', { name: '中断本轮' }).click();
+    await expect.poll(() => interruptWaiting && delivered > 1).toBe(true);
+  } finally { sendInterrupt(); }
+  await expect(transcript.getByRole('separator', { name: '本轮已中断' })).toBeVisible({ timeout: 10_000 });
+  await expect(transcript.getByText('中断前已显示的片段')).toBeVisible({ timeout: 4000 });
+  await expect(transcript.getByText(second, { exact: true })).toBeVisible({ timeout: 4000 });
+});
+
+test('原生预览暂时缺少模型时隐藏正文，核验恢复后由详情接续同一回合', async ({ page, workspace }) => {
+  const firstText = '正在生成的合成片段';
+  let firstDetail: object | undefined;
+  let holdDetail = false;
+  await page.route(detailPath, async route => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    if (holdDetail && firstDetail) return route.fulfill({ response, json: firstDetail });
+    const detail = await response.json();
+    if (!firstDetail && detail.messages.some((message: { text: string }) => message.text === firstText)) firstDetail = detail;
+    return route.fulfill({ response });
+  });
+
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const transcript = chat.getByRole('log', { name: '对话消息' });
+  await chat.getByRole('button', { name: '新建对话', exact: true }).click();
+  const sent = page.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/turns?projectId='));
+  await chat.getByRole('textbox', { name: '消息', exact: true }).fill('临时缺少模型的合成问题');
+  await chat.getByRole('button', { name: '发送', exact: true }).click();
+  const receipt = await sent;
+  expect(receipt.status()).toBe(202);
+  const { threadId } = await receipt.json();
+  const first = transcript.getByText(firstText, { exact: true });
+  await expect(first).toBeVisible();
+  await expect.poll(() => !!firstDetail).toBe(true);
+
+  const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
+  const header = join(nativeHome, threadId + '.json');
+  const original = readFileSync(header, 'utf8');
+  holdDetail = true;
+  try {
+    writeFileSync(header, JSON.stringify({ ...JSON.parse(original), model: null }), { mode: 0o600 });
+    writeFileSync(join(nativeHome, threadId + '-second'), '', { mode: 0o600 });
+    await expect(first).toHaveCount(0);
+  } finally {
+    writeFileSync(header, original, { mode: 0o600 });
+    holdDetail = false;
+  }
+
+  await expect(transcript.getByText(firstText + '，第二段。', { exact: true })).toBeVisible({ timeout: 5000 });
+  await expect(chat.getByRole('button', { name: '中断本轮' })).toBeVisible();
+  writeFileSync(join(nativeHome, threadId + '-finish'), '', { mode: 0o600 });
+  await expect(transcript.getByRole('separator', { name: '本轮已完成' })).toBeVisible();
+});
+
+for (const scenario of ['失败', '模型改派', '访问失效', '先待批准'] as const) {
+  test(`正式右栏保持正文订阅时处理${scenario}`, async ({ page, workspace }) => {
+    const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
+    const settings = join(nativeHome, 'fixture-models.json');
+    const behaviors = {
+      失败: { failedTurn: true, nativeFailureReason: 'usageLimitExceeded' },
+      模型改派: { reroutedModel: 'gpt-6.1-terra' },
+      访问失效: {},
+      先待批准: { interactive: 'command' },
+    };
+    writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, 'utf8')), ...behaviors[scenario] }), { mode: 0o600 });
+    const first = '正在生成的合成片段';
+    let holdDetail = false;
+    let firstDetail: object | undefined;
+    if (scenario !== '先待批准') await page.route(detailPath, async route => {
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      const detail = await response.json();
+      if (holdDetail && firstDetail) return route.fulfill({ response, json: firstDetail });
+      const messages = detail.messages.filter((message: { preview?: boolean }) => !message.preview);
+      if (detail.messages.some((message: { text: string }) => message.text === first) && !firstDetail)
+        firstDetail = { ...detail, messages };
+      return route.fulfill({ response, json: { ...detail, messages } });
+    });
+
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+    const transcript = chat.getByRole('log', { name: '对话消息' });
+    await chat.getByRole('button', { name: '新建对话', exact: true }).click();
+    const stream = page.waitForResponse(response => previewPath.test(response.url()) && response.ok());
+    const sent = page.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/turns?projectId='));
+    await chat.getByRole('textbox', { name: '消息', exact: true }).fill(scenario + '的合成问题');
+    await chat.getByRole('button', { name: '发送', exact: true }).click();
+    const receipt = await sent;
+    expect(receipt.status()).toBe(202);
+    const { threadId } = await receipt.json();
+    const opened = await stream;
+    expect(opened.headers()['content-type']).toBe('text/event-stream');
+    const partial = transcript.getByText(first, { exact: true });
+
+    if (scenario === '先待批准') {
+      const card = transcript.getByRole('region', { name: '原生工具审批' });
+      await expect(card.getByText('命令待批准')).toBeVisible();
+      await expect(transcript.locator('article[data-role="assistant"]')).toHaveCount(0);
+      await expect(chat.getByRole('button', { name: '发送', exact: true })).toBeDisabled();
+      await expect(chat.getByRole('button', { name: '中断本轮' })).toHaveCount(0);
+      await card.getByRole('button', { name: '拒绝', exact: true }).click();
+      await expect(card.getByText('已拒绝')).toBeVisible();
+      await expect(transcript.getByRole('separator', { name: '本轮已完成' })).toBeVisible();
+      await expect(transcript.getByText(first + '，第二段。', { exact: true })).toBeVisible();
+      return;
+    }
+
+    await expect(partial).toBeVisible();
+    if (scenario === '访问失效') {
+      await page.unrouteAll({ behavior: 'wait' });
+      workspace.revoke();
+      expect((await page.request.get(opened.url())).status()).toBe(401);
+      await expect(page.getByRole('button', { name: 'Codex 对话', exact: true })).toBeDisabled();
+      await expect(partial).toHaveCount(0);
+      await expect(chat.getByRole('button', { name: '中断本轮' })).toHaveCount(0);
+    } else if (scenario === '模型改派') {
+      await expect.poll(() => !!firstDetail).toBe(true);
+      holdDetail = true;
+      try {
+        writeFileSync(join(nativeHome, 'fixture-reroute'), '', { mode: 0o600 });
+        await expect(partial).toHaveCount(0);
+      } finally { holdDetail = false; }
+      await expect(chat.getByRole('alert').filter({ hasText: '已隐藏本轮内容' }).first()).toBeVisible();
+      await expect(chat.getByRole('button', { name: '中断本轮' })).toHaveCount(0);
+      await expect(chat.getByRole('textbox', { name: '消息', exact: true })).toBeEditable();
+      await expect(transcript.locator('article[data-role="assistant"]')).toHaveCount(0);
+    } else {
+      writeFileSync(join(nativeHome, threadId + '-second'), '', { mode: 0o600 });
+      writeFileSync(join(nativeHome, threadId + '-finish'), '', { mode: 0o600 });
+      await expect(transcript.getByRole('separator', { name: '本轮失败' })).toBeVisible();
+      await expect(partial).toHaveCount(0);
+      await expect(chat.getByRole('button', { name: '发送', exact: true })).toBeEnabled();
+    }
+    await page.unrouteAll({ behavior: 'wait' });
+    expect(readFileSync(join(nativeHome, 'fixture-requests'), 'utf8').split('\n').filter(method => method === 'turn/start')).toHaveLength(1);
+  });
+}

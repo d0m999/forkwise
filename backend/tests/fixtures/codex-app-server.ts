@@ -213,6 +213,10 @@ for await (const line of createInterface({input: process.stdin})) {
       continue;
     }
     const previewHold = join(process.env.CODEX_HOME, 'fixture-hold-preview');
+    if (streaming && params.includeTurns === false && existsSync(join(process.env.CODEX_HOME, 'fixture-reject-preview-read'))) {
+      print({ id, error: { code: -32000, message: 'synthetic preview thread/read failure' } });
+      continue;
+    }
     if (streaming && params.includeTurns === false && existsSync(previewHold)) {
       writeFileSync(join(process.env.CODEX_HOME, 'fixture-preview-held'), '');
       await waitForSignal(join(process.env.CODEX_HOME, 'fixture-release-preview'));
@@ -516,7 +520,8 @@ for await (const line of createInterface({input: process.stdin})) {
       print({ method: 'item/started', params: { threadId, turnId, item: { type: 'agentMessage', id: itemId } } });
       for (const wrong of [{ threadId: randomUUID() }, { turnId: randomUUID() }, { itemId: randomUUID() }])
         print({ ...delta, params: { ...delta.params, ...wrong, delta: '其他来源' } });
-      print({ ...delta, params: { ...delta.params, delta: streaming ? firstChunk : '正在生成的合成片段' } });
+      if (!streaming || !interactive)
+        print({ ...delta, params: { ...delta.params, delta: streaming ? firstChunk : '正在生成的合成片段' } });
     }
     if (startReplyAfterReroute) {
       reroutedTurn = {threadId, turn};

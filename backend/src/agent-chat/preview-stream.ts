@@ -18,16 +18,27 @@ export function nativePreviewStream(chat: AgentChat, id: string, projectId: stri
       let unsubscribe: () => void;
       let last: NativePreviewUpdate | undefined;
 
-      stop = () => {
-        if (closed) return;
+      function cleanup() {
         closed = true;
         clearTimeout(scheduled);
         clearInterval(heartbeat);
         signal.removeEventListener('abort', stop);
         unsubscribe();
+      }
+
+      stop = () => {
+        if (closed) return;
+        cleanup();
         // cancel() may already have closed the readable side.
         try { controller.close(); } catch {}
       };
+
+      function fail(error: unknown) {
+        if (closed) return;
+        cleanup();
+        // A revoked stream must discard its unread frames.
+        controller.error(error);
+      }
 
       async function flush() {
         scheduled = undefined;
@@ -43,8 +54,8 @@ export function nativePreviewStream(chat: AgentChat, id: string, projectId: stri
             last = update;
             controller.enqueue(encoder.encode('data: ' + JSON.stringify(update) + '\n\n'));
           });
-        } catch {
-          if (ticket === generation) stop();
+        } catch (error) {
+          if (ticket === generation) fail(error);
         } finally {
           if (ticket === generation) {
             checking = false;
@@ -76,7 +87,7 @@ export function nativePreviewStream(chat: AgentChat, id: string, projectId: stri
           authorize();
           if (!checking && !pending && (controller.desiredSize ?? 0) > 0)
             controller.enqueue(encoder.encode(': keepalive\n\n'));
-        } catch { stop(); }
+        } catch (error) { fail(error); }
       }, authorizationInterval);
       schedule();
     },

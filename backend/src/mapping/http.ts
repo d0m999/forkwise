@@ -198,6 +198,8 @@ export function createWorkspaceApp(
       const projectId = c.get('chatProject');
       requireThat(projectId, 'PROJECT_REQUIRED', '请打开当前项目的对话。', 400);
       const id = z.uuid().parse(c.req.param('id'));
+      // Hono routes HEAD through GET and discards its body without cancelling it.
+      if (c.req.method === 'HEAD') return c.body(null, 405, { Allow: 'GET' });
       const actor = c.get('principal');
       const signal = shutdown ? AbortSignal.any([shutdown, c.req.raw.signal]) : c.req.raw.signal;
       const stream = nativePreviewStream(chat, id, projectId, () => {

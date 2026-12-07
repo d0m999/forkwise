@@ -11,7 +11,7 @@ import { CardReader, hashText } from '../src/agent-chat/card-context.js';
 import { projectDisclosureMaterial } from '../src/agent-chat/disclosure.js';
 import { formatCardReference, formatPdfReference } from '../src/mapping/card-reference.js';
 import { CodexConnection } from '../src/agent-chat/codex.js';
-import { AgentChat, openAgentChatDirectory } from '../src/agent-chat/chat.js';
+import { AgentChat, openAgentChatDirectory, type NativePreviewUpdate } from '../src/agent-chat/chat.js';
 import { DomainError } from '../src/domain/errors.js';
 import { createWorkspaceApp } from '../src/mapping/http.js';
 import { openMapping } from '../src/mapping/storage.js';
@@ -1292,14 +1292,14 @@ it('项目预览流核验权限、续接同一回合并清理订阅', async () =
   const shutdown = new AbortController();
   const app = createWorkspaceApp(mapping!, origin, () => new Response(''), chat, shutdown.signal);
   const { id } = chat.create(projectId);
-  function request(path: string, { project = projectId, credential = token, body, signal }: {
-    project?: string; credential?: string; body?: object; signal?: AbortSignal;
+  function request(path: string, { project = projectId, credential = token, body, signal, method = body ? 'POST' : 'GET' }: {
+    project?: string; credential?: string; body?: object; signal?: AbortSignal; method?: 'GET' | 'POST' | 'HEAD';
   } = {}) {
     const query = project ? '?projectId=' + project : '';
     return app.request(endpoint + '/conversations/' + id + path + query, {
       headers: { origin, authorization: 'Bearer ' + credential, 'content-type': 'application/json' },
       ...(signal ? { signal } : {}),
-      ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+      method, ...(body ? { body: JSON.stringify(body) } : {}),
     });
   }
   async function next(reader: ReadableStreamDefaultReader<Uint8Array>) {
@@ -1331,12 +1331,37 @@ it('项目预览流核验权限、续接同一回合并清理订阅', async () =
   const projected = (await (await request('')).json()).messages.filter((row: { preview?: boolean }) => row.preview);
   expect(projected).toEqual([{ ...first.messages[0], role: 'assistant', preview: true }]);
 
+  const failRead = join(nativeHome, 'fixture-reject-preview-read');
+  writeFileSync(failRead, '');
+  try {
+    const uncertain = (await request('/preview', { credential: admin })).body!.getReader();
+    expect(await next(uncertain)).toMatchObject({ state: 'unverified', revision: first.revision, messages: [] });
+    await uncertain.cancel();
+    const detail = await request('');
+    expect(detail.status).toBe(200);
+    const busy = await detail.json();
+    expect(busy).toMatchObject({ busy: true, nativeTurn, nativePreviewRevision: first.revision });
+    expect(busy.messages.some((row: { preview?: boolean }) => row.preview)).toBe(false);
+  } finally { fs.unlinkSync(failRead); }
+  expect((await (await request('')).json()).messages.filter((row: { preview?: boolean }) => row.preview)).toEqual(projected);
+
+  const observe = vi.spyOn(chat, 'observeNativePreview');
+  try {
+    expect((await request('/preview', { method: 'HEAD', project: otherProject })).status).toBe(403);
+    const head = await request('/preview', { method: 'HEAD' });
+    expect(head.status).toBe(405);
+    expect(head.headers.get('Allow')).toBe('GET');
+    expect(head.body).toBeNull();
+    expect(observe).not.toHaveBeenCalled();
+  } finally { observe.mockRestore(); }
+
+  const awaitingRevocation = next(reader);
   writeFileSync(join(nativeHome, 'fixture-hold-preview'), '');
   writeFileSync(join(nativeHome, threadId + '-second'), '');
   await expect.poll(() => existsSync(join(nativeHome, 'fixture-preview-held'))).toBe(true);
   access.revoke(owner.tokenHash);
   writeFileSync(join(nativeHome, 'fixture-release-preview'), '');
-  expect(await next(reader)).toBeUndefined();
+  await expect(awaitingRevocation).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   expect((await request('/preview')).status).toBe(401);
 
   const resumed = (await request('/preview', { credential: admin, signal: cancellation.signal })).body!.getReader();
@@ -1346,6 +1371,28 @@ it('项目预览流核验权限、续接同一回合并清理订阅', async () =
   expect(second.revision).toBeGreaterThan(first.revision);
   cancellation.abort();
   expect(await next(resumed)).toBeUndefined();
+
+  const queuedToken = access.issue('human', [projectId]);
+  const queuedPrincipal = access.authenticate(queuedToken);
+  const validate = vi.spyOn(access, 'validate');
+  let enqueued: NativePreviewUpdate | undefined;
+  const publishNativePreview = chat.publishNativePreview.bind(chat);
+  const publish = vi.spyOn(chat, 'publishNativePreview').mockImplementation((conversationId, project, send) =>
+    publishNativePreview(conversationId, project, update => {
+      send(update);
+      enqueued = update;
+    }));
+  try {
+    const queued = (await request('/preview', { credential: queuedToken })).body!.getReader();
+    await expect.poll(() => enqueued).toMatchObject({ state: 'active', messages: second.messages });
+    access.revoke(queuedPrincipal.tokenHash);
+    await expect.poll(() => validate.mock.calls.some(([actor], index) =>
+      actor.tokenHash === queuedPrincipal.tokenHash && validate.mock.results[index]?.type === 'throw')).toBe(true);
+    await expect(queued.read()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  } finally {
+    publish.mockRestore();
+    validate.mockRestore();
+  }
 
   const closing = (await request('/preview', { credential: admin })).body!.getReader();
   expect(await next(closing)).toMatchObject({ state: 'active', revision: second.revision });
