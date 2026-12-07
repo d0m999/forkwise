@@ -15,7 +15,7 @@ import { ConversationList, type ConversationListRow, type ConversationListState 
 import { ChatConversationSearch, chatMessageMatchesSearch, type ChatSearchState } from './agent-chat-search';
 import type { CardChip, CardSource, FixedMaterial, PinnedPdf, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 import { readNativePreview } from './agent-chat-preview';
-import type { ChatErrorPresentation, MaterialStatus, NativePreviewUpdate, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
+import type { ChatErrorPresentation, MaterialStatus, NativePreviewCheck, NativePreviewUpdate, NativePreviewVersion, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
 import { knownExternalSendRejections, materialFingerprint, materialKey as disclosureMaterialKey, type ConfirmedMaterial } from '../../backend/src/agent-chat/disclosure';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { ChatDraftEditor, editDraft, emptyDraft, insertDraft, type ChatDraft, type DraftPart } from "./chat-draft";
@@ -80,7 +80,7 @@ type PinOperation = PinRemoval & (
   | { phase: 'undoable'; deadline: number; timer: number }
 ) | PinReadback;
 type PinFocus = { conversationId: string; targetKey: string; node: HTMLElement; stage: 'awaiting-undo' | 'action' };
-type ConversationDetail = Conversation & { nativePreviewRevision?: number; previewReadOrder?: number; handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PinnedPdf[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
+type ConversationDetail = Conversation & { nativePreviewRevision?: number; nativePreviewCheck?: NativePreviewCheck; previewReadOrder?: number; handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PinnedPdf[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
   approvalWarning?: string; errorPresentation?: ChatErrorPresentation; nativeTurn?: NativeTurnReceipt; draftFailureTurnId?: string; rejectedTurnId?: string;
   nativeProject?: true;
   nativeDispatch?: { requestId: string; turnId?: string; status: 'checking' | 'blocked' | 'completed' | 'interrupted' | 'failed' | 'not-sent' };
@@ -155,9 +155,13 @@ type ComposerSend = {
 type ComposerSendOutcome = { restoreDraft: boolean; failureMessage?: string };
 type ComposerSendRecovery = { message?: string; original?: ChatDraft };
 type ComposerDraftRecoveries = { message: string | undefined; originals: ChatDraft[] };
-type ComposerInterrupt = { requestId: symbol; threadId: string | null; turnId: string; previews: Message[]; previewRevision: number | undefined; history: Message[] } & (
+type ComposerInterrupt = { requestId: symbol; threadId: string | null; turnId: string; previews: Message[]; previewCheck: NativePreviewVersion | undefined; history: Message[] } & (
   { state: 'requesting' | 'accepted' } | { state: 'checking'; error: string }
 );
+
+function comparePreview(a: NativePreviewVersion, b: NativePreviewVersion | undefined) {
+  return b ? a.revision - b.revision || a.checkOrder - b.checkOrder : 1;
+}
 
 function confirmedTurn(detail: ConversationDetail, turnId: string) {
   if (detail.rejectedTurnId === turnId || (detail.busy && detail.activeTurnId === turnId)) return undefined;
@@ -1321,6 +1325,9 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     setSearchRead(undefined);
     setLocalPins(undefined);
     setApprovalVisit(undefined);
+    const attempt = composerKey ? interrupts.get(composerKey) : undefined;
+    if (composerKey && attempt && (attempt.previews.length || attempt.history.length))
+      updateInterrupt(composerKey, attempt, { ...attempt, previews: [], history: [] });
     reads.clear();
     setApprovalAccessDenied(true);
   }
@@ -1496,10 +1503,13 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     update.threadId === current.threadId && update.turnId === nativeTurn.id && update.model === current.model
     ? update : undefined;
   const previewRejected = !!nativeTurn && current?.rejectedTurnId === nativeTurn.id;
+  const detailCheck = current?.nativePreviewCheck;
+  const latestCheck = projectedPreview && comparePreview(projectedPreview, detailCheck) >= 0 ? projectedPreview : detailCheck;
+  const previewUnverified = latestCheck && ('state' in latestCheck ? latestCheck.state === 'unverified' : latestCheck.unverified);
   const previewUnavailable = observedPreview && (update?.state === 'idle' ||
-    (projectedPreview?.state === 'unverified' && projectedPreview.revision > (current?.nativePreviewRevision ?? 0)) ||
     (observedPreview.minimumRead ?? 0) > (current?.previewReadOrder ?? 0));
-  const hidePreview = previewRejected || previewUnavailable || projectedPreview?.state === 'withdrawn' || projectedPreview?.state === 'ended';
+  const hidePreview = previewRejected || previewUnverified || previewUnavailable ||
+    projectedPreview?.state === 'withdrawn' || projectedPreview?.state === 'ended';
   const pushedPreview = projectedPreview?.state === 'active' && projectedPreview.revision >= (current?.nativePreviewRevision ?? 0)
     ? projectedPreview : undefined;
   let visibleDetail = current;
@@ -1531,6 +1541,14 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   if (qualified && qualifiedAnswerId) modelByMessage.set(qualifiedAnswerId, qualified.model);
   if (previewModel && firstPreviewId) modelByMessage.set(firstPreviewId, previewModel);
   const projectedMessages = useTranscriptMessages(visibleDetail, conversationVisible ? lifecycleScope : undefined, !!detailError, transcriptEvidence.dividers);
+  useLayoutEffect(() => {
+    if (!composerKey || !previewKey || !nativeTurn || !latestCheck || hidePreview) return;
+    const attempt = interrupts.get(composerKey);
+    if (!attempt || attempt.threadId !== current?.threadId || attempt.turnId !== nativeTurn.id ||
+        comparePreview(latestCheck, attempt.previewCheck) <= 0) return;
+    const previews = projectedMessages.filter(message => message.preview);
+    if (previews.length) updateInterrupt(composerKey, attempt, { ...attempt, previews, previewCheck: latestCheck });
+  }, [composerKey, previewKey, nativeTurn, latestCheck, hidePreview, current?.threadId, projectedMessages, interrupts, updateInterrupt]);
   const settlingPreviews = stopAttempt && current?.busy && !current.error && !detailError && current.threadId === stopAttempt.threadId &&
     current.nativeTurn?.id === stopAttempt.turnId && current.nativeTurn.status !== 'inProgress' && current.rejectedTurnId !== stopAttempt.turnId
     ? stopAttempt.previews.filter(preview => !projectedMessages.some(message => message.id === preview.id)) : [];
@@ -1906,19 +1924,17 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
         await readNativePreview(response, update => {
           if (signal.aborted || update.projectId !== projectId || update.conversationId !== selectedId ||
               (update.state !== 'idle' && (update.threadId !== previewThread || update.turnId !== previewTurn)) ||
-              (latest && update.revision < latest.revision)) return;
+              (latest && comparePreview(update, latest) < 0)) return;
           if ((latest?.state === 'withdrawn' || latest?.state === 'ended') &&
               (update.state === 'active' || update.state === 'unverified')) return;
           const previous = latest;
           latest = update;
           needsReadback = true;
-          // A temporary verification failure can be cleared by a later verified detail read.
-          setLivePreview({ key: previewKey!, update,
-            ...(update.state === 'unverified' ? { minimumRead: approvalReadOrder.current + 1 } : {}) });
-          if (update.state === 'withdrawn' && composerKey) {
+          setLivePreview({ key: previewKey!, update });
+          if ((update.state === 'unverified' || update.state === 'withdrawn') && composerKey) {
             const attempt = interrupts.get(composerKey);
-            if (attempt?.threadId === update.threadId && attempt.turnId === update.turnId && attempt.previews.length)
-              updateInterrupt(composerKey, attempt, { ...attempt, previews: [], previewRevision: update.revision });
+            if (attempt?.threadId === update.threadId && attempt.turnId === update.turnId && comparePreview(update, attempt.previewCheck) > 0)
+              updateInterrupt(composerKey, attempt, { ...attempt, previews: [], previewCheck: update });
           }
           if (update.state !== 'active' && (!previous || update.state !== previous.state ||
               (update.state === 'unverified' && update.revision !== previous.revision)))
@@ -2049,10 +2065,13 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
           readback.id === selectedId && readback.projectId === projectId &&
           (readback.qualifiedOpenAI || readback.threadId === stoppingRequest.threadId)) {
           const sameTurn = readback.activeTurnId === stoppingRequest.turnId;
+          const check = readback.nativePreviewCheck;
+          const unverified = check?.unverified && readback.nativeTurn?.id === stoppingRequest.turnId &&
+            comparePreview(check, stoppingRequest.previewCheck) > 0;
           const terminal = readback.qualifiedOpenAI ? !readback.busy : confirmedTurn(readback, stoppingRequest.turnId) ??
             confirmedRejectedTurn(readback, stoppingRequest.turnId);
           if (terminal || (readback.busy && readback.activeTurnId && !sameTurn)) {
-            if (terminal === 'interrupted' && readback.rejectedTurnId !== stoppingRequest.turnId && stoppingRequest.previews.length) {
+            if (terminal === 'interrupted' && !unverified && readback.rejectedTurnId !== stoppingRequest.turnId && stoppingRequest.previews.length) {
               const scope = JSON.stringify([projectId, readback.id, readback.threadId]);
               const dividerId = turnStatusPrefix + stoppingRequest.turnId;
               transcriptEvidence.interruptedPreviews.set(JSON.stringify([scope, dividerId]), stoppingRequest.previews.map(({ id, text }) =>
@@ -2064,22 +2083,19 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
             if (updateInterrupt(composerKey, stoppingRequest, undefined)) setActionError('中断未确认。' + stoppingRequest.error);
           } else {
             awaitingReadback = true;
-            const visiblePreviews = readback.messages.filter(message => sameTurn && message.preview);
-            const previewRevision = readback.nativePreviewRevision;
-            // Older clients signal a retraction through the character count without preview text.
-            const activePreviewWithdrawn = previewRevision === undefined && sameTurn && readback.nativeTurn?.id === stoppingRequest.turnId &&
-              readback.nativeTurn.status === 'inProgress' && !!readback.receivedCharacters && !visiblePreviews.length;
-            const retract = activePreviewWithdrawn || readback.rejectedTurnId === stoppingRequest.turnId || (readback.busy && !sameTurn && !!readback.error);
-            if (retract) {
-              if (stoppingRequest.previews.length)
-                updateInterrupt(composerKey, stoppingRequest, { ...stoppingRequest, previews: [],
-                  previewRevision: Math.max(previewRevision ?? 0, stoppingRequest.previewRevision ?? 0) });
-            } else if (visiblePreviews.length && (previewRevision ?? 0) >= (stoppingRequest.previewRevision ?? 0) &&
-              (previewRevision !== stoppingRequest.previewRevision || visiblePreviews.length !== stoppingRequest.previews.length ||
-                visiblePreviews.some((message, index) => message.id !== stoppingRequest.previews[index]?.id ||
-                  message.text !== stoppingRequest.previews[index]?.text))) {
-              updateInterrupt(composerKey, stoppingRequest, { ...stoppingRequest, previews: visiblePreviews, previewRevision });
-            }
+            // The detail-only path has no versioned verification result.
+            const detailOnly = readback.nativePreviewRevision === undefined && stoppingRequest.previewCheck === undefined;
+            const detailPreviews = detailOnly ? readback.messages.filter(message => sameTurn && message.preview) : [];
+            const detailOnlyWithdrawn = detailOnly && sameTurn && readback.nativeTurn?.id === stoppingRequest.turnId &&
+              readback.nativeTurn.status === 'inProgress' && !!readback.receivedCharacters && !detailPreviews.length;
+            const retract = unverified || detailOnlyWithdrawn || readback.rejectedTurnId === stoppingRequest.turnId ||
+              (readback.busy && !sameTurn && !!readback.error);
+            const previews = retract ? [] : detailPreviews;
+            if (unverified || ((retract || previews.length) &&
+                (previews.length !== stoppingRequest.previews.length || previews.some((message, index) =>
+                  message.id !== stoppingRequest.previews[index]?.id || message.text !== stoppingRequest.previews[index]?.text))))
+              updateInterrupt(composerKey, stoppingRequest, { ...stoppingRequest, previews,
+                previewCheck: unverified ? check : stoppingRequest.previewCheck });
             if (!readback.busy && !readback.error && stoppingRequest.history.some(message => !readback.messages.some(row => row.id === message.id))) {
               const readIds = new Set(readback.messages.map(message => message.id));
               result = { ...readback, messages: [...stoppingRequest.history.filter(message => !readIds.has(message.id)), ...readback.messages] };
@@ -2831,7 +2847,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     if (!current?.activeTurnId || !composerKey || approvalWaiting || pending || stopping) return;
     const attempt: ComposerInterrupt = { requestId: Symbol(), threadId: current.threadId, turnId: current.activeTurnId, state: 'requesting',
       previews: visibleDetail?.messages.filter(message => message.preview) ?? [],
-      previewRevision: pushedPreview?.revision ?? current.nativePreviewRevision,
+      previewCheck: latestCheck,
       history: current.messages.filter(message => !message.preview && message.approval?.state !== 'pending') };
     if (!updateInterrupt(composerKey, undefined, attempt)) return;
     focusStoppedDraft.current = current.id;

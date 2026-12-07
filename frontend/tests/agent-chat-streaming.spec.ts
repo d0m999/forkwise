@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chooseConversation } from './agent-chat-header-fixture';
 import { createTestProject, projectFixtureHome } from './project-fixture';
@@ -186,7 +186,12 @@ test('活动 SSE 断线后先用详情读回，重连补最新正文且终态仍
   expect(readFileSync(join(nativeHome, 'fixture-requests'), 'utf8').split('\n').filter(method => method === 'turn/start')).toHaveLength(1);
 });
 
-test('中断前较早的详情不能截短已经显示的第二段', async ({ page, workspace }) => {
+const interruptionCases = {
+  before: '中断前较早的详情不能截短已经显示的第二段',
+  during: '等待中断回执时收到并显示的第二段在确认后仍保留',
+  unverified: '等待中断回执时核验失败的片段在确认后不会复活',
+};
+for (const [scenario, title] of Object.entries(interruptionCases)) test(title, async ({ page, workspace }) => {
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
   const chat = page.getByRole('complementary', { name: 'Codex 对话' });
   const draft = chat.getByRole('textbox', { name: '消息', exact: true });
@@ -227,17 +232,76 @@ test('中断前较早的详情不能截短已经显示的第二段', async ({ pa
   await expect(transcript.getByText(first, { exact: true })).toBeVisible();
   await expect.poll(() => !!olderDetail).toBe(true);
   const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
-  writeFileSync(join(nativeHome, threadId + '-second'), '', { mode: 0o600 });
-  await expect(transcript.getByText(second, { exact: true })).toBeVisible();
+  const releaseSecond = () => writeFileSync(join(nativeHome, threadId + '-second'), '', { mode: 0o600 });
+  if (scenario === 'before') {
+    releaseSecond();
+    await expect(transcript.getByText(second, { exact: true })).toBeVisible();
+  }
 
+  const assistants = transcript.locator('article[data-role="assistant"]');
   try {
     holdOldDetail = true;
     await chat.getByRole('button', { name: '中断本轮' }).click();
-    await expect.poll(() => interruptWaiting && delivered > 1).toBe(true);
+    await expect.poll(() => interruptWaiting).toBe(true);
+    if (scenario === 'during') {
+      releaseSecond();
+      await expect(transcript.getByText(second, { exact: true })).toBeVisible();
+    } else if (scenario === 'unverified') {
+      writeFileSync(join(nativeHome, 'fixture-reject-preview-read'), '', { mode: 0o600 });
+      releaseSecond();
+      await expect(assistants).toHaveCount(0);
+    }
+    await expect.poll(() => delivered).toBeGreaterThan(1);
   } finally { sendInterrupt(); }
   await expect(transcript.getByRole('separator', { name: '本轮已中断' })).toBeVisible({ timeout: 10_000 });
-  await expect(transcript.getByText('中断前已显示的片段')).toBeVisible({ timeout: 4000 });
-  await expect(transcript.getByText(second, { exact: true })).toBeVisible({ timeout: 4000 });
+  const retained = transcript.getByText('中断前已显示的片段');
+  if (scenario === 'unverified') {
+    await expect(retained).toHaveCount(0);
+    await expect(assistants).toHaveCount(0);
+  } else {
+    await expect(retained).toBeVisible({ timeout: 4000 });
+    await expect(transcript.getByText(second, { exact: true })).toBeVisible({ timeout: 4000 });
+  }
+});
+
+test('无新片段时，详情核验失败隐藏旧预览，同一回合恢复后重新显示', async ({ page, workspace }) => {
+  const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
+  const failRead = join(nativeHome, 'fixture-reject-preview-read');
+  let stripPreview = true;
+  await page.route(detailPath, async route => {
+    if (!stripPreview) return route.continue();
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const detail = await response.json();
+    return route.fulfill({ response, json: { ...detail, messages: detail.messages.filter((message: { preview?: boolean }) => !message.preview) } });
+  });
+
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const transcript = chat.getByRole('log', { name: '对话消息' });
+  await chat.getByRole('button', { name: '新建对话', exact: true }).click();
+  const sent = page.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/turns?projectId='));
+  await chat.getByRole('textbox', { name: '消息', exact: true }).fill('详情核验的合成问题');
+  await chat.getByRole('button', { name: '发送', exact: true }).click();
+  const receipt = await sent;
+  expect(receipt.status()).toBe(202);
+  const { threadId } = await receipt.json();
+  const first = transcript.getByText('正在生成的合成片段', { exact: true });
+  await expect(first).toBeVisible();
+  stripPreview = false;
+  await page.unrouteAll({ behavior: 'wait' });
+
+  try {
+    writeFileSync(failRead, '', { mode: 0o600 });
+    await expect(first).toHaveCount(0, { timeout: 4000 });
+    await expect(chat.getByRole('button', { name: '中断本轮' })).toBeVisible();
+  } finally {
+    unlinkSync(failRead);
+  }
+  await expect(first).toBeVisible({ timeout: 5000 });
+  writeFileSync(join(nativeHome, threadId + '-second'), '', { mode: 0o600 });
+  writeFileSync(join(nativeHome, threadId + '-finish'), '', { mode: 0o600 });
+  await expect(transcript.getByRole('separator', { name: '本轮已完成' })).toBeVisible();
 });
 
 test('原生预览暂时缺少模型时隐藏正文，核验恢复后由详情接续同一回合', async ({ page, workspace }) => {

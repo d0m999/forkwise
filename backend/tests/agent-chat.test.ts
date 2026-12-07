@@ -1340,10 +1340,15 @@ it('项目预览流核验权限、续接同一回合并清理订阅', async () =
     const detail = await request('');
     expect(detail.status).toBe(200);
     const busy = await detail.json();
-    expect(busy).toMatchObject({ busy: true, nativeTurn, nativePreviewRevision: first.revision });
+    expect(busy).toMatchObject({ busy: true, nativeTurn, nativePreviewRevision: first.revision,
+      nativePreviewCheck: { revision: first.revision, unverified: true } });
+    expect(busy.nativePreviewCheck.checkOrder).toBeGreaterThan(first.checkOrder);
     expect(busy.messages.some((row: { preview?: boolean }) => row.preview)).toBe(false);
   } finally { fs.unlinkSync(failRead); }
-  expect((await (await request('')).json()).messages.filter((row: { preview?: boolean }) => row.preview)).toEqual(projected);
+  const reverified = await (await request('')).json();
+  expect(reverified.nativePreviewCheck).toMatchObject({ revision: first.revision });
+  expect(reverified.nativePreviewCheck).not.toHaveProperty('unverified');
+  expect(reverified.messages.filter((row: { preview?: boolean }) => row.preview)).toEqual(projected);
 
   const observe = vi.spyOn(chat, 'observeNativePreview');
   try {

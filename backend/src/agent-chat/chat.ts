@@ -172,7 +172,9 @@ type RecordingStart = { size: number; checkpoint: string; baseInstructions?: str
 type CreatedRecording = { model: ChatModel; path: string; cwd: string; source: string; modelProvider: string;
   originator: string; cliVersion: string; historyMode: string };
 type AgentMessage = { id: string; text: string; phase?: z.infer<typeof phase> };
-export type NativePreviewUpdate = { projectId: string; conversationId: string; revision: number } & (
+export type NativePreviewVersion = { revision: number; checkOrder: number };
+export type NativePreviewCheck = NativePreviewVersion & { unverified?: true };
+export type NativePreviewUpdate = NativePreviewVersion & { projectId: string; conversationId: string } & (
   { state: 'idle' } |
   { state: 'active' | 'unverified' | 'withdrawn' | 'ended'; threadId: string; turnId: string; model: string; messages: { id: string; text: string }[] }
 );
@@ -1124,6 +1126,7 @@ export class AgentChat {
   private readonly running = new Map<string, RunningChat>();
   private readonly previewObservers = new Map<string, Set<NativePreviewObserver>>();
   private previewRevision = 0;
+  private previewCheckOrder = 0;
   private readonly qualifiedOffers = new Map<string, { questionHash: string; expires: number;
     choices: Map<string, Pick<QualifiedParagraph, 'source' | 'sha256'>> }>();
   private readonly qualifiedRunning = new Map<string, { controller: AbortController; done: Promise<void>; turnId?: string }>();
@@ -2293,7 +2296,7 @@ export class AgentChat {
     const active = this.running.get(id);
     const threadId = chat.threadId;
     const revision = active?.streaming?.revision ?? this.previewRevision;
-    const scope = { projectId, conversationId: id, revision };
+    const scope = { projectId, conversationId: id, revision, checkOrder: ++this.previewCheckOrder };
     if (!active?.streaming || !threadId) {
       publish({ ...scope, state: 'idle' });
       return;
@@ -2309,17 +2312,22 @@ export class AgentChat {
   }
 
   async get(id: string, projectId?: string): Promise<ReturnType<AgentChat['runningDetail']> &
-    Pick<ReturnType<AgentChat['qualifiedDetail']>, 'qualifiedReceipt' | 'qualifiedAttempt'> & { rejectedTurnId?: string; nativePreviewRevision?: number }> {
+    Pick<ReturnType<AgentChat['qualifiedDetail']>, 'qualifiedReceipt' | 'qualifiedAttempt'> & { nativePreviewCheck?: NativePreviewCheck }> {
     const chat = this.find(id, projectId);
     if (chat.qualifiedOpenAI) return this.qualifiedDetail(chat);
     let active = this.running.get(id);
     if (active) {
       const revision = active.streaming?.revision;
+      const check = chat.projectId && revision !== undefined && active.streaming?.receivedCharacters
+        ? { revision, checkOrder: ++this.previewCheckOrder } : undefined;
       const partial = await this.verifiedNativePreview(chat, active);
       if (this.findEntry(id, projectId) !== chat || this.running.get(id) !== active) return this.get(id, projectId);
       const detail = this.runningDetail(chat, active, revision);
-      if (partial && !active.streaming?.ended && !active.completedTurn && !active.rejectedModelTurnId)
-        detail.messages.push(...partial.map(message => ({ ...message, role: 'assistant' as const, preview: true as const })));
+      if (!active.streaming?.ended && !active.completedTurn && !active.rejectedModelTurnId) {
+        if (partial)
+          detail.messages.push(...partial.map(message => ({ ...message, role: 'assistant' as const, preview: true as const })));
+        if (check) return { ...detail, nativePreviewCheck: partial ? check : { ...check, unverified: true } };
+      }
       return detail;
     }
     if (!chat.threadId) return this.detail(chat, [], false);

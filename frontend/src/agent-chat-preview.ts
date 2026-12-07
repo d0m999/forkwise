@@ -4,7 +4,7 @@ function isNativePreviewUpdate(value: unknown): value is NativePreviewUpdate {
   if (!value || typeof value !== 'object') return false;
   const update = value as Record<string, unknown>;
   if (typeof update.projectId !== 'string' || typeof update.conversationId !== 'string' ||
-      typeof update.revision !== 'number' || !Number.isSafeInteger(update.revision)) return false;
+      !Number.isSafeInteger(update.revision) || !Number.isSafeInteger(update.checkOrder)) return false;
   if (update.state === 'idle') return true;
   return (update.state === 'active' || update.state === 'unverified' || update.state === 'withdrawn' || update.state === 'ended') &&
     typeof update.threadId === 'string' && typeof update.turnId === 'string' && typeof update.model === 'string' &&
