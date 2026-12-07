@@ -1075,6 +1075,8 @@ for (const { width, height, mode, confirm, foreign, resize, unconfirmed } of [
   { width: 390, height: 500, mode: 'canvas', confirm: false, foreign: 'confirm-away' },
   { width: 390, height: 500, mode: 'canvas', confirm: true, unconfirmed: true },
   { width: 390, height: 500, mode: 'canvas', confirm: false, foreign: 'unconfirmed-away', unconfirmed: true },
+  { width: 390, height: 500, mode: 'canvas', confirm: false, foreign: 'submitting-away', unconfirmed: true },
+  { width: 390, height: 500, mode: 'canvas', confirm: false, foreign: 'submitting-on-return', unconfirmed: true },
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'replace' },
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'close' },
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'manual-project' },
@@ -1114,6 +1116,8 @@ for (const { width, height, mode, confirm, foreign, resize, unconfirmed } of [
     }] };
     let confirmed = false;
     let submitting = false;
+    let checkingTerminal = false;
+    const submitBeforeSource = foreign === 'submitting-away' || foreign === 'submitting-on-return';
     let replacement = false;
     let returnDetailReads: number | undefined;
     const detailFailed = Promise.withResolvers<void>();
@@ -1131,7 +1135,8 @@ for (const { width, height, mode, confirm, foreign, resize, unconfirmed } of [
     const delayedReference = foreign === 'resolve-switch';
     const checkedSource = Promise.withResolvers<void>(), releaseSource = Promise.withResolvers<void>();
     const detail = () => ({
-      ...waiting, handoff, busy: !confirmed, ...(!confirmed && { activeTurnId: request.turnId, ...(!submitting && { request }) }),
+      ...waiting, handoff, busy: !confirmed, ...(!confirmed && !checkingTerminal && { activeTurnId: request.turnId,
+        ...(submitting ? { interrupting: true } : { request }) }),
       messages: [...older.slice(0, 5), ...(foreign === 'detail-retry' ? [tool, nearby] : []), answer, ...older.slice(5), {
         id: 'approval-message', role: 'approval', text: '',
         approval: confirmed && unconfirmed ? { id: request.id, threadId: request.threadId, turnId: request.turnId,
@@ -1192,8 +1197,10 @@ for (const { width, height, mode, confirm, foreign, resize, unconfirmed } of [
         return route.fulfill({ json: detail() });
       }
       if (path.endsWith('/requests/' + request.token)) {
-        if (unconfirmed) submitting = true;
-        else confirmed = true;
+        if (unconfirmed) {
+          expect(route.request().postDataJSON()).toEqual({ decision: 'cancel' });
+          submitting = true;
+        } else confirmed = true;
         return route.fulfill({ json: detail() });
       }
       return route.continue();
@@ -1241,7 +1248,11 @@ for (const { width, height, mode, confirm, foreign, resize, unconfirmed } of [
       await expect.poll(originalSelection).toEqual(selection);
       return;
     }
-    if (confirm) {
+    if (submitBeforeSource) {
+      await approval.getByRole('button', { name: '取消本轮', exact: true }).press('Enter');
+      await expect(approval.getByText('正在等待原生确认…')).toBeVisible();
+      await expect(returnDraft).toHaveCount(0);
+    } else if (confirm) {
       await approval.getByRole('button', { name: '批准', exact: true }).click();
       await expect(returnDraft).toBeVisible();
     }
@@ -1306,7 +1317,8 @@ for (const { width, height, mode, confirm, foreign, resize, unconfirmed } of [
       await expect(page.getByRole('complementary', { name: '写字板' })).toBeVisible();
     } else if (resize) await page.setViewportSize({ width: 390, height: 500 });
     if (foreign === 'replace') replacement = true;
-    if (foreign === 'confirm-away' || foreign === 'unconfirmed-away') confirmed = true;
+    if (foreign === 'confirm-away' || foreign === 'unconfirmed-away' || foreign === 'submitting-away') confirmed = true;
+    if (foreign === 'submitting-on-return') checkingTerminal = true;
     if (foreign === 'close') await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
     if (foreign === 'manual-project') {
       await page.getByRole('tab', { name: project.name, exact: true }).click();
@@ -1368,7 +1380,12 @@ for (const { width, height, mode, confirm, foreign, resize, unconfirmed } of [
     if (!resize) await expect.poll(scrollState).toEqual(before);
     await expect(sourceAction, JSON.stringify({ before, after: await scrollState() })).toBeInViewport();
 
-    if (foreign === 'unconfirmed-away') {
+    if (foreign === 'submitting-on-return') {
+      await expect(approval.getByText('正在等待原生确认…')).toBeVisible();
+      await expect(returnDraft).toHaveCount(0);
+      confirmed = true;
+    }
+    if (foreign === 'unconfirmed-away' || submitBeforeSource) {
       await expect(approval.getByText('请求已结束，未能确认决定。')).toBeVisible();
       await expect(returnDraft).toBeVisible({ timeout: 3500 });
     } else if (!confirm && foreign !== 'confirm-away') {

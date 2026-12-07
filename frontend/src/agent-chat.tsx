@@ -1403,8 +1403,10 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     ? current.messages.find(({ approval }) => approval && approvalKey(approvalTarget(current, approval)) === approvalKey(visit.target))?.approval
     : undefined;
   const carriedCard = cardForVisit(carriedVisit);
-  const restoredApproval = originDraftIdOf(carriedVisit) && (canReturnFromApproval(carriedCard) ||
-    (carriedCard?.state === 'pending' && current?.busy && current.activeTurnId === carriedCard.turnId && !current.interrupting)) ? carriedVisit : undefined;
+  const restoredApproval = originDraftIdOf(carriedVisit) && (
+    canReturnFromApproval(carriedCard) || carriedCard?.state === 'submitting' ||
+    (carriedCard?.state === 'pending' && current?.busy && current.activeTurnId === carriedCard.turnId && !current.interrupting)
+  ) ? carriedVisit : undefined;
   const visitingApproval = approvalVisit && approvalVisit.target.conversationId === selectedId ? approvalVisit : restoredApproval;
   function rememberApprovalTargets(id: string, order: number, targets: ApprovalTarget[], detail?: ConversationDetail) {
     // List discovery and the explicit jump can read the same conversation concurrently.
@@ -2459,7 +2461,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     const foreign = sourceProjectId && message.sources?.some(source =>
       action === 'canvas:' + source.reference && parseCardReference(source.reference).projectId === sourceProjectId);
     answerApprovalReturn.current = answer && sourceProjectId && foreign && visitingApproval && originDraftId &&
-      (visitedCard?.state === 'pending' || canReturnFromApproval(visitedCard))
+      (visitedCard?.state === 'pending' || visitedCard?.state === 'submitting' || canReturnFromApproval(visitedCard))
       ? { answer, sourceProjectId, visit: { ...visitingApproval, focusPending: false } } : undefined;
     let visited = false;
     try {
