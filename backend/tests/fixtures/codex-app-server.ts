@@ -657,6 +657,10 @@ for await (const line of createInterface({input: process.stdin})) {
           : {}), reason: '合成工具操作' };
       const notifyApproval = () => print({ id: 0, method: interactive === 'input' ? 'item/tool/requestUserInput'
         : interactive === 'command' ? 'item/commandExecution/requestApproval' : 'item/fileChange/requestApproval', params });
+      const siblingApproval = () => print({ id: 1, method: 'item/commandExecution/requestApproval', params: {
+        threadId, turnId, itemId: 'sibling-approval', command: '合成待审批命令', cwd, availableDecisions: ['cancel'],
+      } });
+      if (inputRecord === 'approvalFirst') siblingApproval();
       if (streaming && approvalAfterPreview) {
         const waitForApproval = setInterval(() => {
           if (!existsSync(join(process.env.CODEX_HOME, threadId + '-approval'))) return;
@@ -665,6 +669,9 @@ for await (const line of createInterface({input: process.stdin})) {
         }, 10);
         waitForApproval.unref();
       } else notifyApproval();
+      if (inputRecord === 'inputFirst') siblingApproval();
+      if (inputRecord === 'approvalFirst' || inputRecord === 'inputFirst')
+        print({ method: 'serverRequest/resolved', params: { threadId, requestId: 1 } });
       respond({ turn: { id: turnId, status: 'inProgress', items: [] } });
       if (contextUsage !== undefined) continueStreaming();
       answerNative = result => {

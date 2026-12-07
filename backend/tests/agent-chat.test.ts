@@ -106,7 +106,8 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   expectedModel?: string;
   plan?: boolean;
   interactive?: 'command' | 'file' | 'input';
-  inputRecord?: 'verified' | 'wrongItem' | 'wrongShape' | 'searchUsed' | 'readDisconnect' | 'unansweredReadDisconnect' | 'conflict' | 'equivalent';
+  inputRecord?: 'verified' | 'wrongItem' | 'wrongShape' | 'searchUsed' | 'readDisconnect' | 'unansweredReadDisconnect' | 'conflict' | 'equivalent' |
+    'approvalFirst' | 'inputFirst';
   toolStartBeforeApproval?: boolean;
   retainInterruptedToolItems?: boolean;
   approvalFilePath?: string;
@@ -1490,6 +1491,7 @@ it.each([undefined, 'synthetic-project'])('对话 %s 的工具和用量核验失
 
 it.each([
   ['verified', 'completed'], ['equivalent', 'completed'], ['readDisconnect', 'completed'],
+  ['approvalFirst', 'completed'], ['inputFirst', 'completed'],
   ['wrongItem', 'unverified'], ['wrongShape', 'unverified'], ['searchUsed', 'unverified'], ['conflict', 'unverified'],
 ] as const)(
   '原生提问冷开只显示问题摘要，独立核验原工具项回执 %s', async (inputRecord, status) => {
@@ -1514,10 +1516,15 @@ it.each([
     const reopened = chats = new AgentChat(directory, 'test', host);
     const history = await reopened.get(id);
     const expected = expect.objectContaining({
-      id: live!.id, text: expect.stringContaining('请输入合成回答'), tool: expect.objectContaining({ ...identity, model, status }),
+      id: live!.id, text: expect.stringContaining('请输入合成回答'), tool: expect.objectContaining({ ...identity, status }),
     });
+    expect(history.messages.find(message => message.tool?.kind === 'requestUserInput')?.tool?.model)
+      .toBe(inputRecord === 'readDisconnect' ? undefined : model);
     const activities = history.messages.filter(message => message.role === 'tool' || message.role === 'approval');
-    expect(activities).toEqual(inputRecord === 'readDisconnect' ? [
+    const sibling = expect.objectContaining({ approval: expect.objectContaining({ itemId: 'sibling-approval', state: 'resolved' }) });
+    if (inputRecord === 'approvalFirst') expect(activities).toEqual([sibling, expected]);
+    else if (inputRecord === 'inputFirst') expect(activities).toEqual([expected, sibling]);
+    else expect(activities).toEqual(inputRecord === 'readDisconnect' ? [
       expect.objectContaining({ id: 'before-input', tool: expect.objectContaining({ status: 'completed' }) }), expected,
       expect.objectContaining({ approval: expect.objectContaining({ itemId: 'approval-after-input', state: 'unconfirmed' }) }),
       expect.objectContaining({ id: 'after-input', tool: expect.objectContaining({ status: 'completed' }) }),

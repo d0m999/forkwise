@@ -220,7 +220,7 @@ type RunningChat = {
   userMessageId?: string;
   agentMessages: Map<string, AgentMessage>;
   nativeOrder: Map<string, number>;
-  verifiedActivityModel?: ChatModel;
+  terminalActivityModel?: ChatModel;
   streaming?: { writer: CodexConnection; turnId: string; revision: number; ended?: true; items: Map<string, LiveItem>; receivedCharacters: number; rejectModel: () => void };
 };
 
@@ -294,7 +294,8 @@ function historyRejectionMessage(chat: SavedChat, thread: NativeThread) {
 }
 
 function approvalMessage(approval: ApprovalCard): Message {
-  return { id: 'approval-' + approval.id, role: 'approval', text: '', approval };
+  const { nativeOrder, afterItemId, ...visible } = approval;
+  return { id: 'approval-' + approval.id, role: 'approval', text: '', approval: visible };
 }
 
 function terminalReadbackFacts(chat: SavedChat, thread: NativeThread) {
@@ -360,7 +361,7 @@ function nativeMessages(thread: NativeThread, chat: SavedChat, approvals: Approv
     const nativeDone = terminalTurnStatus.safeParse(turn.status).success;
     const turnInputs = inputs.filter(input => input.turnId === turn.id && nativeDone &&
       (input.turnStatus === undefined || input.turnStatus === turn.status));
-    const inputMessages: { beforeItemId: string | undefined; message: Message }[] = [];
+    const inputMessages: { beforeItemId: string | undefined; message: Message; order: number }[] = [];
     for (const input of turnInputs) {
       const afterItemId = input.afterItemId && itemIds.has(input.afterItemId) ? input.afterItemId : undefined;
       const beforeItemId = input.beforeItemId && itemIds.has(input.beforeItemId) ? input.beforeItemId : undefined;
@@ -368,18 +369,21 @@ function nativeMessages(thread: NativeThread, chat: SavedChat, approvals: Approv
       const message = inputActivityMessage({ projectId, conversationId, threadId: thread.id, turnId: turn.id,
         itemId: input.itemId, model: input.model }, input.questions, status, !afterItemId && !beforeItemId);
       if (afterItemId) addAfterItem(afterItemId, message, input.nativeOrder);
-      else inputMessages.push({ beforeItemId, message });
+      else inputMessages.push({ beforeItemId, message, order: input.nativeOrder ?? 0 });
     }
     const seenInputs = new Set<string>();
     for (const item of turn.items) {
+      const before: { message: Message; order: number }[] = [];
       for (const input of inputMessages) {
         if ((item.id === input.beforeItemId || !input.beforeItemId && item === final) && !seenInputs.has(input.message.id)) {
-          result.push(input.message);
+          before.push(input);
           seenInputs.add(input.message.id);
         }
       }
       // Compacted native history can omit the tool item while retaining the turn.
-      if (item.type !== 'userMessage' && unmatched.length) result.push(...unmatched.splice(0).map(approvalMessage));
+      if (item.type !== 'userMessage' && unmatched.length) before.push(...unmatched.splice(0).map(receipt =>
+        ({ message: approvalMessage(receipt), order: receipt.nativeOrder ?? 0 })));
+      result.push(...before.sort((first, second) => first.order - second.order).map(({ message }) => message));
       const matching = approvalsByItem.get(item.id);
       if (matching) {
         result.push(...matching.filter(receipt => !receipt.afterItemId || !itemIds.has(receipt.afterItemId)).map(approvalMessage));
@@ -402,7 +406,9 @@ function nativeMessages(thread: NativeThread, chat: SavedChat, approvals: Approv
       const anchored = receiptsAfterItem.get(item.id);
       if (anchored) result.push(...anchored.sort((first, second) => first.order - second.order).map(({ message }) => message));
     }
-    result.push(...unmatched.map(approvalMessage), ...inputMessages.filter(input => !seenInputs.has(input.message.id)).map(input => input.message));
+    const remaining = [...unmatched.map(receipt => ({ message: approvalMessage(receipt), order: receipt.nativeOrder ?? 0 })),
+      ...inputMessages.filter(input => !seenInputs.has(input.message.id))];
+    result.push(...remaining.sort((first, second) => first.order - second.order).map(({ message }) => message));
     if (!terminalConflict &&
         (turn.status === 'interrupted' || (turnApprovals.length && (turn.status === 'completed' || turn.status === 'failed')) ||
           (turn.status === 'failed' && (turnInputs.length || turn.items.some(item => item.type === 'commandExecution' || item.type === 'fileChange'))))) {
@@ -1335,7 +1341,7 @@ export class AgentChat {
     const anchors = nativeItemAnchors(active, turnId);
     const receipts = inputs.map(({ itemId, questions, questionFingerprint, state }): InputActivityReceipt => {
       const nativeOrder = active.nativeOrder.get(nativeOrderKey(turnId, 'tool', itemId));
-      return { projectId: chat.projectId, conversationId: chat.id, threadId, turnId, itemId, model: active.verifiedActivityModel,
+      return { projectId: chat.projectId, conversationId: chat.id, threadId, turnId, itemId, model: active.terminalActivityModel,
         turnStatus, questions, questionFingerprint, status: 'unverified', nativeOrder,
         ...(state === 'waiting' && { awaitingAnswer: true }),
         afterItemId: nativeOrder === undefined ? undefined : anchors.findLast(anchor => anchor.order < nativeOrder)?.itemId,
@@ -2478,7 +2484,6 @@ export class AgentChat {
         turn?.id !== streaming.turnId || turn.status !== 'inProgress') return;
     const model = summary.data.thread.model;
     if (model === active.expectedModel) {
-      active.verifiedActivityModel = model;
       // Live items can be missing from history until the writer flushes. The
       // notification belongs to this writer and the reader confirmed its turn.
       const record = active.cardRecord;
@@ -3356,7 +3361,7 @@ export class AgentChat {
             const approvalOrder = active.nativeOrder.get(nativeOrderKey(receipt.turnId, 'approval', 'approval-' + receipt.id));
             const preceding = approvalOrder === undefined ? undefined
               : nativeItemAnchors(active, receipt.turnId).findLast(anchor => anchor.order < approvalOrder);
-            this.saveApproval(chat, preceding ? { ...receipt, afterItemId: preceding.itemId, nativeOrder: approvalOrder } : receipt);
+            this.saveApproval(chat, { ...receipt, ...(preceding && { afterItemId: preceding.itemId }), nativeOrder: approvalOrder });
           });
         native.onRequest = request => {
           if (active.cardTools?.approve(request)) return;
@@ -3648,7 +3653,7 @@ export class AgentChat {
       }
       requireThat(thread, 'CODEX_TURN_UNKNOWN', unconfirmedTerminal, 503);
       inputTurnStatus = notifiedStatus;
-      active.verifiedActivityModel = active.expectedModel;
+      active.terminalActivityModel = active.expectedModel;
       // Recovery needs matching terminal evidence, even when history can display
       // a status that disagrees with the notification received by this connection.
       if (active.streaming?.turnId === started.id && (confirmed.status === 'failed' || confirmed.status === 'interrupted'))
