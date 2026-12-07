@@ -2600,7 +2600,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     } catch (error) {
       outcome = { restoreDraft: true, failureMessage: (error as Error).message };
       const response = error instanceof ChatRequestError ? error : undefined;
-      if (nativeRequestId && dispatched && (!response || response.code === 'CODEX_NATIVE_DISPATCH_UNCONFIRMED')) {
+      if (nativeRequestId && dispatched && (!response?.code || response.status < 400 ||
+          [408, 502, 504].includes(response.status) || response.code === 'CODEX_NATIVE_DISPATCH_UNCONFIRMED')) {
         awaitingReadback = { ...submitted, pending: false, awaitingNativeDispatch: true };
         if (mounted.current) {
           setActionError(unknownNativeDispatch);

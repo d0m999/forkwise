@@ -1890,7 +1890,8 @@ for (const keyboard of [true, false]) {
   });
 }
 
-test('项目原生启动回执丢失时保留原稿，只有同一次派发的完成回读才清空', async ({ page, workspace }) => {
+for (const receiptFailure of ['明确待核实', '202 回执截断', '502 无结构响应'] as const)
+test(`项目原生启动回执丢失（${receiptFailure}）时保留原稿，只有同一次派发的完成回读才清空`, async ({ page, workspace }) => {
   const projectId = (await workspace.state()).project.id;
   const row = { id: 'native-unknown', projectId, threadId: 'same-native-thread', model: luna, nativeProject: true };
   const question = '从同一份本机资料继续核对';
@@ -1908,6 +1909,10 @@ test('项目原生启动回执丢失时保留原稿，只有同一次派发的�
       sends++;
       requestId = route.request().postDataJSON().nativeRequestId ?? '';
       phase = 'checking';
+      if (receiptFailure === '202 回执截断')
+        return route.fulfill({ status: 202, contentType: 'application/json', body: '{"id":' });
+      if (receiptFailure === '502 无结构响应')
+        return route.fulfill({ status: 502, contentType: 'text/plain', body: 'Bad Gateway' });
       return route.fulfill({ status: 503, json: { code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED', message: unknown } });
     }
     if (phase === 'different') differentReads++;
