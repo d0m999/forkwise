@@ -340,75 +340,70 @@ function nativeMessages(thread: NativeThread, chat: SavedChat, approvals: Approv
       }
       return approval;
     });
-    const itemIds = new Set(turn.items.map(item => item.id));
-    const unmatched: ApprovalReceipt[] = [];
-    const approvalsByItem = new Map<string, ApprovalReceipt[]>();
-    const receiptsAfterItem = new Map<string, { message: Message; order: number }[]>();
-    const addAfterItem = (itemId: string, message: Message, order = 0) => {
-      const anchored = receiptsAfterItem.get(itemId);
-      if (anchored) anchored.push({ message, order });
-      else receiptsAfterItem.set(itemId, [{ message, order }]);
-    };
-    for (const receipt of turnApprovals) {
-      const itemApprovals = approvalsByItem.get(receipt.itemId);
-      if (itemApprovals) itemApprovals.push(receipt);
-      else approvalsByItem.set(receipt.itemId, [receipt]);
-      if (receipt.afterItemId && itemIds.has(receipt.afterItemId)) {
-        addAfterItem(receipt.afterItemId, approvalMessage(receipt), receipt.nativeOrder);
-      } else if (!itemIds.has(receipt.itemId)) unmatched.push(receipt);
-    }
+    const approvalItems = new Set(turnApprovals.map(receipt => receipt.itemId));
     const final = turn.status === 'completed' && !terminalConflict ? turn.items.findLast(item=>item.type === 'agentMessage') : undefined;
-    const nativeDone = terminalTurnStatus.safeParse(turn.status).success;
-    const turnInputs = inputs.filter(input => input.turnId === turn.id && nativeDone &&
-      (input.turnStatus === undefined || input.turnStatus === turn.status));
-    const inputMessages: { beforeItemId: string | undefined; message: Message; order: number }[] = [];
-    for (const input of turnInputs) {
-      const afterItemId = input.afterItemId && itemIds.has(input.afterItemId) ? input.afterItemId : undefined;
-      const beforeItemId = input.beforeItemId && itemIds.has(input.beforeItemId) ? input.beforeItemId : undefined;
-      const status = !terminalConflict && input.awaitingAnswer && turn.status === 'interrupted' ? 'interrupted' : input.status;
-      const message = inputActivityMessage({ projectId, conversationId, threadId: thread.id, turnId: turn.id,
-        itemId: input.itemId, model: input.model }, input.questions, status, !afterItemId && !beforeItemId);
-      if (afterItemId) addAfterItem(afterItemId, message, input.nativeOrder);
-      else inputMessages.push({ beforeItemId, message, order: input.nativeOrder ?? 0 });
-    }
-    const seenInputs = new Set<string>();
+    const visible: Message[] = [];
     for (const item of turn.items) {
-      const before: { message: Message; order: number }[] = [];
-      for (const input of inputMessages) {
-        if ((item.id === input.beforeItemId || !input.beforeItemId && item === final) && !seenInputs.has(input.message.id)) {
-          before.push(input);
-          seenInputs.add(input.message.id);
-        }
-      }
-      // Compacted native history can omit the tool item while retaining the turn.
-      if (item.type !== 'userMessage' && unmatched.length) before.push(...unmatched.splice(0).map(receipt =>
-        ({ message: approvalMessage(receipt), order: receipt.nativeOrder ?? 0 })));
-      result.push(...before.sort((first, second) => first.order - second.order).map(({ message }) => message));
-      const matching = approvalsByItem.get(item.id);
-      if (matching) {
-        result.push(...matching.filter(receipt => !receipt.afterItemId || !itemIds.has(receipt.afterItemId)).map(approvalMessage));
-        approvalsByItem.delete(item.id);
-      }
       if (item.type === 'userMessage') {
         const text = item.content?.map(part => part.type === 'text' ? part.text ?? '' : '').filter(Boolean).join('\n');
-        if (text) result.push(displayCardContext({ id: item.id, role: 'user' as const, text }, cardTurns?.[turn.id]));
-      }
-      if (item.type === 'commandExecution' || item.type === 'fileChange') {
-        result.push(nativeToolMessage(item, { projectId, conversationId, threadId: thread.id, turnId: turn.id },
-          terminalConflict ? 'unverified' : turn.status, matching ? 'recorded' : undefined));
-      }
-      if ((item.type === 'agentMessage' || item.type === 'plan') && item.text) {
+        if (text?.trim()) visible.push(displayCardContext({ id: item.id, role: 'user' as const, text }, cardTurns?.[turn.id]));
+      } else if (item.type === 'commandExecution' || item.type === 'fileChange') {
+        visible.push(nativeToolMessage(item, { projectId, conversationId, threadId: thread.id, turnId: turn.id },
+          terminalConflict ? 'unverified' : turn.status, approvalItems.has(item.id) ? 'recorded' : undefined));
+      } else if ((item.type === 'agentMessage' || item.type === 'plan') && item.text?.trim()) {
         const message = displayCardContext({id:item.id,role:'assistant' as const,text:item.text},cardTurns?.[turn.id]);
         const answerRef = projectId && item === final && (!item.phase || item.phase === 'final_answer')
           ? {turnId:turn.id,messageId:item.id,answerHash:hashText(item.text)} : undefined;
-        result.push({...message,...(answerRef ? {answerRef} : {})});
+        visible.push({...message,...(answerRef ? {answerRef} : {})});
       }
-      const anchored = receiptsAfterItem.get(item.id);
-      if (anchored) result.push(...anchored.sort((first, second) => first.order - second.order).map(({ message }) => message));
     }
-    const remaining = [...unmatched.map(receipt => ({ message: approvalMessage(receipt), order: receipt.nativeOrder ?? 0 })),
-      ...inputMessages.filter(input => !seenInputs.has(input.message.id))];
-    result.push(...remaining.sort((first, second) => first.order - second.order).map(({ message }) => message));
+    // Only rendered items bound an interval. "After the previous row" and
+    // "before the next row" identify the same interval for all receipts.
+    const positions = new Map(visible.map((message, index) => [message.id, index]));
+    const end = visible.length;
+    const firstNonUser = visible.findIndex(message => message.role !== 'user');
+    const gaps = new Map<number, { message: Message; order?: number | undefined }[]>();
+    const place = (position: number, message: Message, order: number | undefined) => {
+      const inGap = gaps.get(position);
+      if (inGap) inGap.push({ message, order });
+      else gaps.set(position, [{ message, order }]);
+    };
+    const matching: { position: number; receipt: ApprovalReceipt }[] = [];
+    const unmatched: ApprovalReceipt[] = [];
+    for (const receipt of turnApprovals) {
+      const after = receipt.afterItemId === undefined ? undefined : positions.get(receipt.afterItemId);
+      const before = positions.get(receipt.itemId);
+      if (after !== undefined) place(after + 1, approvalMessage(receipt), receipt.nativeOrder);
+      else if (before !== undefined && visible[before]?.role === 'tool') matching.push({ position: before, receipt });
+      else unmatched.push(receipt);
+    }
+    const nativeDone = terminalTurnStatus.safeParse(turn.status).success;
+    const turnInputs = inputs.filter(input => input.turnId === turn.id && nativeDone &&
+      (input.turnStatus === undefined || input.turnStatus === turn.status));
+    for (const input of turnInputs) {
+      const after = input.afterItemId === undefined ? undefined : positions.get(input.afterItemId);
+      const before = input.beforeItemId === undefined ? undefined : positions.get(input.beforeItemId);
+      const status = !terminalConflict && input.awaitingAnswer && turn.status === 'interrupted' ? 'interrupted' : input.status;
+      const positionUnknown = after === undefined ? before === undefined : before !== undefined && after + 1 !== before;
+      const message = inputActivityMessage({ projectId, conversationId, threadId: thread.id, turnId: turn.id,
+        itemId: input.itemId, model: input.model }, input.questions, status, positionUnknown);
+      const position = after === undefined ? before ?? (final && positions.get(final.id)) ?? end : after + 1;
+      place(position, message, input.nativeOrder);
+    }
+    for (const receipt of unmatched) place(firstNonUser < 0 ? end : firstNonUser, approvalMessage(receipt), receipt.nativeOrder);
+    for (const { position, receipt } of matching) place(position, approvalMessage(receipt), receipt.nativeOrder);
+    for (let position = 0; position <= end; position++) {
+      const inGap = gaps.get(position);
+      if (inGap) {
+        // Leave receipts without ordering evidence in their legacy positions.
+        const observed = inGap.flatMap(entry => entry.order === undefined ? [] : [{ message: entry.message, order: entry.order }])
+          .sort((first, second) => first.order - second.order);
+        let next = 0;
+        for (const entry of inGap) result.push(entry.order === undefined ? entry.message : observed[next++]!.message);
+      }
+      const message = visible[position];
+      if (message) result.push(message);
+    }
     if (!terminalConflict &&
         (turn.status === 'interrupted' || (turnApprovals.length && (turn.status === 'completed' || turn.status === 'failed')) ||
           (turn.status === 'failed' && (turnInputs.length || turn.items.some(item => item.type === 'commandExecution' || item.type === 'fileChange'))))) {

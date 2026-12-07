@@ -657,10 +657,15 @@ for await (const line of createInterface({input: process.stdin})) {
           : {}), reason: '合成工具操作' };
       const notifyApproval = () => print({ id: 0, method: interactive === 'input' ? 'item/tool/requestUserInput'
         : interactive === 'command' ? 'item/commandExecution/requestApproval' : 'item/fileChange/requestApproval', params });
-      const siblingApproval = () => print({ id: 1, method: 'item/commandExecution/requestApproval', params: {
-        threadId, turnId, itemId: 'sibling-approval', command: '合成待审批命令', cwd, availableDecisions: ['cancel'],
+      const siblingApproval = (id = 1, itemId = 'sibling-approval') => print({ id, method: 'item/commandExecution/requestApproval', params: {
+        threadId, turnId, itemId, command: '合成待审批命令', cwd, availableDecisions: ['cancel'],
       } });
-      if (inputRecord === 'approvalFirst') siblingApproval();
+      const approvalFirst = inputRecord === 'approvalFirst' || inputRecord === 'approvalFirstMatching';
+      const inputFirst = inputRecord === 'inputFirst' || inputRecord === 'inputFirstHidden';
+      const mirror = inputRecord === 'matchingInputUnmatched' || inputRecord === 'unmatchedInputMatching';
+      const matchFirst = inputRecord === 'matchingInputUnmatched';
+      if (approvalFirst) siblingApproval();
+      if (mirror) siblingApproval(1, matchFirst ? 'sibling-approval' : 'omitted-approval');
       if (streaming && approvalAfterPreview) {
         const waitForApproval = setInterval(() => {
           if (!existsSync(join(process.env.CODEX_HOME, threadId + '-approval'))) return;
@@ -669,9 +674,10 @@ for await (const line of createInterface({input: process.stdin})) {
         }, 10);
         waitForApproval.unref();
       } else notifyApproval();
-      if (inputRecord === 'inputFirst') siblingApproval();
-      if (inputRecord === 'approvalFirst' || inputRecord === 'inputFirst')
-        print({ method: 'serverRequest/resolved', params: { threadId, requestId: 1 } });
+      if (inputFirst) siblingApproval();
+      if (mirror) siblingApproval(2, matchFirst ? 'omitted-approval' : 'sibling-approval');
+      if (approvalFirst || inputFirst || mirror) print({ method: 'serverRequest/resolved', params: { threadId, requestId: 1 } });
+      if (mirror) print({ method: 'serverRequest/resolved', params: { threadId, requestId: 2 } });
       respond({ turn: { id: turnId, status: 'inProgress', items: [] } });
       if (contextUsage !== undefined) continueStreaming();
       answerNative = result => {
@@ -687,6 +693,17 @@ for await (const line of createInterface({input: process.stdin})) {
               command: '合成待批命令', cwd, availableDecisions: ['cancel'] } });
             const item = { id: 'after-input', type: 'commandExecution', status: 'completed', command: 'printf synthetic', exitCode: 0 };
             turn.items.push(item);
+            print({ method: 'item/completed', params: { threadId, turnId, item } });
+          }
+          if (inputRecord === 'inputFirstHidden') {
+            turn.items.splice(1, 0, { id: 'hidden-reasoning', type: 'reasoning' });
+            print(delta);
+          }
+          if (inputRecord === 'approvalFirstMatching' || mirror) {
+            const item = { id: 'sibling-approval', type: 'commandExecution', status: 'declined', command: '合成待审批命令', cwd };
+            turn.items.splice(1, 0, item);
+            if (mirror) turn.items.splice(1, 0, { id: 'hidden-reasoning', type: 'reasoning' },
+              { id: 'empty-message', type: 'agentMessage', text: '' });
             print({ method: 'item/completed', params: { threadId, turnId, item } });
           }
         }

@@ -107,7 +107,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   plan?: boolean;
   interactive?: 'command' | 'file' | 'input';
   inputRecord?: 'verified' | 'wrongItem' | 'wrongShape' | 'searchUsed' | 'readDisconnect' | 'unansweredReadDisconnect' | 'conflict' | 'equivalent' |
-    'approvalFirst' | 'inputFirst';
+    'approvalFirst' | 'inputFirst' | 'approvalFirstMatching' | 'inputFirstHidden' | 'matchingInputUnmatched' | 'unmatchedInputMatching';
   toolStartBeforeApproval?: boolean;
   retainInterruptedToolItems?: boolean;
   approvalFilePath?: string;
@@ -1491,7 +1491,8 @@ it.each([undefined, 'synthetic-project'])('对话 %s 的工具和用量核验失
 
 it.each([
   ['verified', 'completed'], ['equivalent', 'completed'], ['readDisconnect', 'completed'],
-  ['approvalFirst', 'completed'], ['inputFirst', 'completed'],
+  ['approvalFirst', 'completed'], ['inputFirst', 'completed'], ['approvalFirstMatching', 'completed'], ['inputFirstHidden', 'completed'],
+  ['matchingInputUnmatched', 'completed'], ['unmatchedInputMatching', 'completed'],
   ['wrongItem', 'unverified'], ['wrongShape', 'unverified'], ['searchUsed', 'unverified'], ['conflict', 'unverified'],
 ] as const)(
   '原生提问冷开只显示问题摘要，独立核验原工具项回执 %s', async (inputRecord, status) => {
@@ -1523,7 +1524,21 @@ it.each([
     const activities = history.messages.filter(message => message.role === 'tool' || message.role === 'approval');
     const sibling = expect.objectContaining({ approval: expect.objectContaining({ itemId: 'sibling-approval', state: 'resolved' }) });
     if (inputRecord === 'approvalFirst') expect(activities).toEqual([sibling, expected]);
-    else if (inputRecord === 'inputFirst') expect(activities).toEqual([expected, sibling]);
+    else if (inputRecord === 'inputFirst' || inputRecord === 'inputFirstHidden') expect(activities).toEqual([expected, sibling]);
+    else if (inputRecord === 'approvalFirstMatching') expect(activities).toEqual([sibling, expected,
+      expect.objectContaining({ id: 'sibling-approval', tool: expect.objectContaining({ status: 'declined' }) })]);
+    else if (inputRecord === 'matchingInputUnmatched' || inputRecord === 'unmatchedInputMatching') {
+      const omitted = expect.objectContaining({ approval: expect.objectContaining({ itemId: 'omitted-approval', state: 'resolved' }) });
+      const matchedTool = expect.objectContaining({ id: 'sibling-approval', tool: expect.objectContaining({ status: 'declined' }) });
+      expect(activities).toEqual(inputRecord === 'matchingInputUnmatched'
+        ? [sibling, expected, omitted, matchedTool] : [omitted, expected, sibling, matchedTool]);
+      const projectionPath = join(nativeHome, threadId + '.json');
+      const projection = JSON.parse(readFileSync(projectionPath, 'utf8'));
+      projection.turns[0].items = projection.turns[0].items.filter((item: { id: string }) =>
+        item.id !== 'hidden-reasoning' && item.id !== 'empty-message');
+      writeFileSync(projectionPath, JSON.stringify(projection));
+      expect((await reopened.get(id)).messages).toEqual(history.messages);
+    }
     else expect(activities).toEqual(inputRecord === 'readDisconnect' ? [
       expect.objectContaining({ id: 'before-input', tool: expect.objectContaining({ status: 'completed' }) }), expected,
       expect.objectContaining({ approval: expect.objectContaining({ itemId: 'approval-after-input', state: 'unconfirmed' }) }),
