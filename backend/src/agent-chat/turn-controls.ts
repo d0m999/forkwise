@@ -17,7 +17,8 @@ const command = owner.extend({ command: z.string().nullish(), cwd: z.string().nu
   kind: z.string().optional(), networkApprovalContext: z.object({ host: z.string(), protocol: z.string() }).nullish() });
 const file = owner.extend({ reason: z.string().nullish(), grantRoot: z.string().nullish() });
 const changes = z.object({ threadId: z.string(), turnId: z.string(), item: z.object({ type: z.literal('fileChange'),
-  id: z.string(), changes: z.array(z.object({ path: z.string(), diff: z.string(), kind: z.object({type: z.string(), movePath: z.string().nullish()}) })) }) });
+  id: z.string(), changes: z.array(z.object({ path: z.string(), diff: z.string(),
+    kind: z.object({ type: z.string(), move_path: z.string().nullish(), movePath: z.string().nullish() }) })) }) });
 const decision = z.enum(['accept', 'decline', 'cancel']);
 type Decision = z.infer<typeof decision>;
 export const nativeAnswer = z.union([
@@ -31,7 +32,8 @@ function newFilesUnder(cwd: string, files: z.infer<typeof changes>['item']['chan
     if (!files.length || !lstatSync(cwd).isDirectory()) return false;
     const canonical = realpathSync(cwd);
     return files.every(change => {
-      if (change.kind.type !== 'add' || change.kind.movePath || change.path.split(sep).includes('..')) return false;
+      if (change.kind.type !== 'add' || change.kind.move_path != null || change.kind.movePath != null ||
+          change.path.split(sep).includes('..')) return false;
       const requested = resolve(cwd, change.path);
       const local = [cwd, canonical].map(root => relative(root, requested))
         .find(path => path && !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep));
@@ -55,7 +57,12 @@ type InputPrompt = { type: 'input'; questions: z.infer<typeof questions>['questi
 const approvalIdentity = owner.extend({
   id: z.uuid(), requestId: nativeRequestId, type: z.enum(['command', 'file']),
 });
-type ApprovalScope = z.infer<typeof approvalIdentity> & { description: string; reason?: string | null | undefined };
+type ApprovalScope = z.infer<typeof approvalIdentity> & { description: string; reason?: string | null | undefined; details: {
+  cwd: { path: string; source: 'operation' | 'turn' } | null;
+  verifiedScope: 'isolated-tool' | 'private-new-files' | null;
+  requestedScope?: string;
+  terminalInput?: true;
+} };
 export const approvalReceipt = z.discriminatedUnion('state', [
   approvalIdentity.extend({ state: z.literal('confirmed'), decision }),
   approvalIdentity.extend({ state: z.enum(['resolved', 'unconfirmed']) }),
@@ -81,8 +88,9 @@ export class TurnControls {
   private interruptSent = false;
 
   constructor(private readonly threadId: string, private readonly toolsIsolated: boolean,
-    private readonly sendInterrupt: (turnId: string) => Promise<unknown>, private readonly privateCwd?: string,
-    private readonly nativeProfile = false, private readonly saveApproval: (receipt: ApprovalReceipt) => void = () => {}) {}
+    private readonly sendInterrupt: (turnId: string) => Promise<unknown>,
+    private readonly directories: { turn?: string | undefined; privateChat?: string | undefined } = {},
+    private readonly saveApproval: (receipt: ApprovalReceipt) => void = () => {}) {}
 
   started(turnId: string) {
     this.turnId = turnId;
@@ -118,15 +126,21 @@ export class TurnControls {
     } else if (native.method === 'item/commandExecution/requestApproval') {
       const parsed = command.safeParse(native.params);
       if (parsed.success) {
-        const { command, cwd, reason, kind, networkApprovalContext, additionalPermissions, availableDecisions } = parsed.data;
-        const description = [kind === 'writeStdin' ? '向现有终端输入' : undefined, command, cwd,
-          networkApprovalContext && `${networkApprovalContext.protocol} ${networkApprovalContext.host}`,
-          additionalPermissions && JSON.stringify(additionalPermissions, null, 2)].filter(Boolean).join('\n');
-        const decisions = (availableDecisions ?? ['accept', 'decline']).filter((value): value is Decision => value === 'accept' || value === 'decline' || value === 'cancel');
-        prompt = { ...identity, type: 'command', reason, description, decisions,
-          approvalAvailable: !!(command || networkApprovalContext) && this.toolsIsolated &&
-            (!this.nativeProfile || (!additionalPermissions && !networkApprovalContext &&
-              (!parsed.data.environmentId || parsed.data.environmentId === 'local'))) };
+        const { command, cwd, reason, kind, environmentId, networkApprovalContext, additionalPermissions, availableDecisions } = parsed.data;
+        const requestedScope = [
+          environmentId && environmentId !== 'local' && `执行环境 ${environmentId}`,
+          networkApprovalContext && `网络目标 ${networkApprovalContext.protocol} ${networkApprovalContext.host}`,
+          additionalPermissions && `额外权限\n${JSON.stringify(additionalPermissions, null, 2)}`,
+        ].filter(Boolean).join('\n');
+        const decisions = (availableDecisions ?? ['accept', 'cancel']).filter((value): value is Decision => decision.safeParse(value).success);
+        const approvalAvailable = this.toolsIsolated && !!command && !networkApprovalContext && !additionalPermissions &&
+          (!environmentId || environmentId === 'local') && (kind === undefined || kind === 'command' || kind === 'humanCommand');
+        prompt = { ...identity, type: 'command', reason, description: command ?? '', decisions, approvalAvailable, details: {
+          cwd: cwd ? { path: cwd, source: 'operation' } : null,
+          verifiedScope: approvalAvailable ? 'isolated-tool' : null,
+          ...(requestedScope ? { requestedScope } : {}),
+          ...(kind === 'writeStdin' ? { terminalInput: true } : {}),
+        } };
       }
     } else if (native.method === 'item/fileChange/requestApproval') {
       const parsed = file.safeParse(native.params);
@@ -148,12 +162,20 @@ export class TurnControls {
   private fileApproval(identity: Pick<ApprovalPrompt, 'id' | 'requestId' | 'threadId' | 'turnId' | 'itemId'>,
     { reason, grantRoot, turnId, itemId }: z.infer<typeof file>): { prompt: ApprovalPrompt; checkFiles?: () => boolean } {
     const files = this.patches.get(JSON.stringify([turnId, itemId])) ?? [];
-    const description = [...files.map(change => [change.path, change.kind.movePath, change.diff].filter(Boolean).join('\n')),
-      grantRoot && `授权目录 ${grantRoot}`].filter(Boolean).join('\n');
-    const cwd = this.privateCwd;
-    const checkFiles = !this.toolsIsolated && cwd && !grantRoot ? () => newFilesUnder(cwd, files) : undefined;
+    const operations: Record<string, string> = { add: '新增', delete: '删除', update: '修改' };
+    const description = files.map(({ path, kind, diff }) => {
+      const destination = kind.move_path ?? kind.movePath;
+      const operation = operations[kind.type] ?? kind.type;
+      return [`${operation} ${path}`, destination != null ? `移动至 ${destination}` : undefined, diff].filter(Boolean).join('\n');
+    }).join('\n\n');
+    const { turn, privateChat } = this.directories;
+    const checkFiles = !this.toolsIsolated && privateChat && grantRoot == null ? () => newFilesUnder(privateChat, files) : undefined;
+    const verifiedScope = files.length > 0 && this.toolsIsolated && grantRoot == null ? 'isolated-tool'
+      : checkFiles?.() ? 'private-new-files' : null;
     const prompt: ApprovalPrompt = { ...identity, type: 'file', reason, description, decisions: ['accept', 'decline', 'cancel'],
-      approvalAvailable: files.length > 0 && (this.toolsIsolated && !(this.nativeProfile && grantRoot) || !!checkFiles?.()) };
+      approvalAvailable: verifiedScope !== null, details: { cwd: turn ? { path: turn, source: 'turn' } : null, verifiedScope,
+        ...(grantRoot != null ? { requestedScope: `授权目录 ${grantRoot}` } : {}),
+      } };
     return { prompt, ...(checkFiles ? { checkFiles } : {}) };
   }
 
@@ -254,7 +276,7 @@ export class TurnControls {
       requireThat(native.respond({ result }), 'CODEX_UNAVAILABLE', '原生连接已结束，未能发送工具回答。', 503);
       this.answeredQuestions.push({ itemId: pending.itemId, questions: prompt.questions, answers: answer.answers });
     } else {
-      requireThat('decision' in answer && prompt.decisions.includes(answer.decision), 'CODEX_APPROVAL_INVALID', '请选择批准或拒绝。', 400);
+      requireThat('decision' in answer && prompt.decisions.includes(answer.decision), 'CODEX_APPROVAL_INVALID', '原生请求不支持此决定。', 400);
       requireThat(answer.decision !== 'accept' || (prompt.approvalAvailable && (!pending.checkFiles || pending.checkFiles())),
         'CODEX_TOOL_CONTEXT_BLOCKED', '尚未核验工具可访问的材料范围，无法批准。', 403);
       const { approvalAvailable, decisions, ...scope } = prompt;

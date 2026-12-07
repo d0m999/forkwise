@@ -324,7 +324,7 @@ function nativeMessages(thread: NativeThread, projectId: string | undefined, rej
         if (text) result.push(displayCardContext({ id: item.id, role: 'user' as const, text }, cardTurns?.[turn.id]));
       }
       if (item.type === 'commandExecution' || item.type === 'fileChange') {
-        const status = item.status && (toolStatuses[item.status] ?? item.status);
+        const status = item.status === 'declined' && !matching ? '执行被阻止' : item.status && (toolStatuses[item.status] ?? item.status);
         const text = [status, item.command, item.exitCode != null && `退出码 ${item.exitCode}`, item.aggregatedOutput,
           ...(item.changes ?? []).map(change => [change.path, change.diff].join('\n'))].filter(Boolean).join('\n');
         result.push({ id: item.id, role: 'tool', text });
@@ -2801,6 +2801,7 @@ export class AgentChat {
     this.errors.delete(id);
     let connection = terminal?.prepared?.connection;
     let turn: (Turn & { items: [] }) | undefined;
+    let confirmedTurnCwd: string | undefined;
     let confirmedPrivateCwd: string | undefined;
     let reopenedTerminal: { history: NativeThread; checkpoint: string | null } | undefined;
     let previousNativeHistory: NativeThread | undefined;
@@ -2994,6 +2995,7 @@ export class AgentChat {
         if (!chat.projectId && (opened.data.cwd === this.cwd || opened.data.cwd === realpathSync(this.cwd))) confirmedPrivateCwd = this.cwd;
         if (chat.projectId || chat.external || opened.data.cwd !== undefined) {
           requireThat(opened.data.cwd === cwd || (!chat.projectId && opened.data.cwd === realpathSync(cwd)), 'CODEX_CWD_MISMATCH', 'Codex 回报的工作目录与项目不符。', 503);
+          confirmedTurnCwd = opened.data.cwd;
           if (chat.projectId) {
             if (chat.external) chat.lastExecutionCwd = cwd;
             else chat.nativeCwd = cwd;
@@ -3058,12 +3060,12 @@ export class AgentChat {
       if (!terminal) {
         const native = connection;
         const threadId = chat.threadId!;
-        active.controls = new TurnControls(threadId, !nativeProjectPlan &&
-          (!!native.requiredProfile || this.host?.allowSyntheticTools?.(cwd, expected) === true),
+        // A verified default profile does not bound an elevated one-shot command or file grant.
+        active.controls = new TurnControls(threadId, !nativeProjectPlan && this.host?.allowSyntheticTools?.(cwd, expected) === true,
           turnId => {
             active.cardTools?.cancelReads();
             return native.call('turn/interrupt', { threadId, turnId });
-          }, confirmedPrivateCwd, nativeProjectPlan || !!native.requiredProfile, receipt => this.saveApproval(chat, receipt));
+          }, { turn: confirmedTurnCwd, privateChat: confirmedPrivateCwd }, receipt => this.saveApproval(chat, receipt));
         native.onRequest = request => { if (!active.cardTools?.approve(request)) active.controls!.request(request); };
       }
       this.requireCurrentDirectory(chat, directory, nativeProjectPlan);

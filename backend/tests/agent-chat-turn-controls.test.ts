@@ -29,7 +29,7 @@ it('绑定原生决定与连接 ID，拒绝先前回合、已解决或受限的�
 it('普通宿主只审批私有无项目根内新建文件，并在批准时再次检查目标', () => {
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'fw-control-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const control = new TurnControls('thread', false, vi.fn(), root);
+  const control = new TurnControls('thread', false, vi.fn(), { turn: root, privateChat: root });
   control.started('turn');
   const respond = vi.fn(() => true);
   function ask(id: string, path: string, kind: string, grantRoot?: string) {
@@ -38,7 +38,9 @@ it('普通宿主只审批私有无项目根内新建文件，并在批准时再�
     return control.detail().request!;
   }
   const allowed = ask('a', 'leaf.txt', 'add');
-  expect(allowed).toMatchObject({ approvalAvailable: true });
+  expect(allowed).toMatchObject({ approvalAvailable: true, details: {
+    cwd: { path: root, source: 'turn' }, verifiedScope: 'private-new-files',
+  } });
   writeFileSync(join(root, 'leaf.txt'), '');
   expect(() => control.answer(allowed.token, { decision: 'accept' })).toThrow();
   control.answer(allowed.token, { decision: 'decline' });
@@ -54,6 +56,43 @@ it('普通宿主只审批私有无项目根内新建文件，并在批准时再�
   }
   control.answer(ask('f', 'new/fresh.txt', 'add').token, { decision: 'accept' });
   expect(respond).toHaveBeenLastCalledWith({ result: { decision: 'accept' } });
+});
+
+it('命令未报告决定时按原生缺省支持一次批准或取消，不补造拒绝', () => {
+  const control = new TurnControls('thread', false, vi.fn());
+  control.started('turn');
+  const respond = vi.fn(() => true);
+  const request = { id: 0, method: 'item/commandExecution/requestApproval', respond,
+    params: { ...scope, kind: 'command', command: '/usr/bin/printf approved-range', cwd: '/synthetic',
+      reason: '只读取合成标记', networkApprovalContext: { protocol: 'https', host: 'example.test' } } };
+  control.request(request);
+  const card = control.detail().request!;
+  expect(card).toMatchObject({ description: request.params.command, reason: request.params.reason,
+    approvalAvailable: false, decisions: ['accept', 'cancel'], details: {
+      cwd: { path: '/synthetic', source: 'operation' }, verifiedScope: null,
+      requestedScope: expect.stringContaining('example.test'),
+    },
+  });
+  expect(() => control.answer(card.token, { decision: 'accept' })).toThrow(expect.objectContaining({ code: 'CODEX_TOOL_CONTEXT_BLOCKED' }));
+  expect(() => control.answer(card.token, { decision: 'decline' })).toThrow(expect.objectContaining({ code: 'CODEX_APPROVAL_INVALID' }));
+  expect(respond).not.toHaveBeenCalled();
+  control.answer(card.token, { decision: 'cancel' });
+  expect(respond).toHaveBeenCalledExactlyOnceWith({ result: { decision: 'cancel' } });
+});
+
+it('尊重原生明确给出的空选项及仅供会话级授权的选项', () => {
+  const control = new TurnControls('thread', true, vi.fn());
+  control.started('turn');
+  const respond = vi.fn(() => true);
+  for (const [id, availableDecisions] of [[], ['acceptForSession']].entries()) {
+    control.request({ id, method: 'item/commandExecution/requestApproval', respond,
+      params: { ...scope, command: 'synthetic', availableDecisions } });
+    const card = control.detail().request!;
+    expect(card).toMatchObject({ decisions: [] });
+    expect(() => control.answer(card.token, { decision: 'cancel' })).toThrow(expect.objectContaining({ code: 'CODEX_APPROVAL_INVALID' }));
+    control.observe('serverRequest/resolved', { threadId: scope.threadId, requestId: id });
+  }
+  expect(respond).not.toHaveBeenCalled();
 });
 
 it('补丁更新重发当前审批令牌，并按新修改显示批准范围', () => {
@@ -73,8 +112,13 @@ it('补丁更新重发当前审批令牌，并按新修改显示批准范围', (
   expect(after).toMatchObject({ description: expect.stringContaining('after') });
   expect(() => control.answer(before.token, { decision: 'accept' })).toThrow();
   expect(after).toHaveProperty('id', before.type !== 'input' ? before.id : undefined);
+  control.observe('item/fileChange/patchUpdated', { ...scope, changes: [
+    { path: 'old.txt', diff: '-old\n+new', kind: { type: 'update', move_path: 'new.txt' } },
+  ] });
+  const moved = control.detail().request!;
+  expect(moved).toMatchObject({ description: expect.stringContaining('new.txt') });
   control.request({ id: 1, method: 'item/fileChange/requestApproval', params: scope, respond });
-  control.answer(after.token, { decision: 'cancel' });
+  control.answer(moved.token, { decision: 'cancel' });
   expect(control.detail()).toEqual({ activeTurnId: 'turn', interrupting: true });
   expect(respond).toHaveBeenCalledWith({ result: { decision: 'cancel' } });
   control.observe('serverRequest/resolved', { threadId: 'thread', requestId: 0 });
@@ -87,7 +131,8 @@ it('仅在等待人作决定时暂停超时，决定由原生确认后才允许�
     const start = Date.now();
     const control = new TurnControls('thread', true, vi.fn());
     control.started('turn');
-    control.request({ id: 0, method: 'item/commandExecution/requestApproval', params: { ...scope, command: 'task' }, respond: vi.fn(() => true) });
+    control.request({ id: 0, method: 'item/commandExecution/requestApproval',
+      params: { ...scope, command: 'task', availableDecisions: ['decline'] }, respond: vi.fn(() => true) });
     vi.advanceTimersByTime(700_000);
     expect(control.remainingWait(start, 600_000)).toBe(600_000);
     await expect(control.interrupt('turn')).rejects.toMatchObject({ code: 'CODEX_TURN_ACTIVE' });
@@ -102,7 +147,7 @@ it('仅在等待人作决定时暂停超时，决定由原生确认后才允许�
 
 it('本连接确认前只显示等待，类型不同的 ID、旧令牌和重复请求不能确认决定', () => {
   const save = vi.fn();
-  const control = new TurnControls('thread', true, vi.fn(), undefined, false, save);
+  const control = new TurnControls('thread', true, vi.fn(), undefined, save);
   control.started('turn');
   const respond = vi.fn(() => true);
   const request = { id: 0, method: 'item/commandExecution/requestApproval', params: { ...scope, command: 'synthetic' }, respond };
@@ -127,7 +172,7 @@ it('本连接确认前只显示等待，类型不同的 ID、旧令牌和重复�
 
 it.each([true, false])('连接断开且无确认时保留未知状态（可写：%s）', writable => {
   const save = vi.fn();
-  const control = new TurnControls('thread', true, vi.fn(), undefined, false, save);
+  const control = new TurnControls('thread', true, vi.fn(), undefined, save);
   control.started('turn');
   control.request({ id: 0, method: 'item/commandExecution/requestApproval', params: { ...scope, command: 'synthetic' }, respond: () => writable });
   const { token } = control.detail().request!;

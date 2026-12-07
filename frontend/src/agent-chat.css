@@ -913,6 +913,10 @@
   line-height: var(--chat-approval-detail-line);
 }
 .agent-chat-message .agent-chat-approval p { line-height: var(--chat-approval-detail-line); }
+.agent-chat-approval-details { display: grid; gap: 8px; margin: 0 0 8px; }
+.agent-chat-approval-details dt { color: var(--chat-text-secondary); margin-bottom: 2px; }
+.agent-chat-approval-details dd { margin: 0; }
+.agent-chat-message .agent-chat-approval-details :is(pre, p) { margin: 0; white-space: pre-wrap; }
 .agent-chat-approval-queue { color: var(--chat-warning); }
 .agent-chat-message .agent-chat-approval-error { margin-top: 8px; color: var(--chat-danger); }
 .agent-chat-approval-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 6px; margin-top: 12px; }

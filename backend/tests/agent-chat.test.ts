@@ -105,6 +105,8 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   expectedModel?: string;
   plan?: boolean;
   interactive?: 'command' | 'file' | 'input';
+  approvalFilePath?: string;
+  legacyNamedReadOnly?: boolean;
   omitApprovalNotice?: boolean;
 } = {}) {
   writeFileSync(modelSettings, JSON.stringify({ models, ...behavior }), { mode: 0o600 });
@@ -2693,6 +2695,24 @@ it('隔离宿主的项目双会话分别在绑定 cwd 启动和恢复，核验�
   renameSync(binding.path, binding.path + '-moved');
   mkdirSync(binding.path);
   await expect(reopened.send(saved.id, '目录被替换', projectId)).rejects.toMatchObject({ code: 'PROJECT_DIRECTORY_UNAVAILABLE' });
+});
+
+it.each(['command', 'file'] as const)('无项目 named read-only 不能批准外部范围的原生 %s 请求', async interactive => {
+  const chat = chats = new AgentChat(directory, 'test', { projectDirectory: () => null, protectedProjectRoots: () => [] });
+  const post = terminalWorkspacePost(chat);
+  const { id } = chat.create();
+  setFixtureModels(availableModels, { interactive, approvalFilePath: '../other-scope', legacyNamedReadOnly: true });
+  const start = await post('/' + id + '/turns', { text: '合成隔离校验' });
+  expect(start.status).toBe(202);
+  const { request } = await start.json() as { request: { token: string } };
+  const approve = '/' + id + '/requests/' + request.token;
+  expect(await (await post(approve, { decision: 'accept' })).json()).toMatchObject({ code: 'CODEX_TOOL_CONTEXT_BLOCKED' });
+  expect((await post(approve, { decision: 'decline' })).status).toBe(200);
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  expect((await chat.get(id)).messages).toEqual(expect.arrayContaining([
+    expect.objectContaining({ approval: expect.objectContaining({ state: 'confirmed', decision: 'decline' }) }),
+  ]));
+  expect(existsSync(join(directory, 'no-project', 'synthetic-marker'))).toBe(false);
 });
 
 it('在当前连接批准、拒绝 ID 为零的原生请求，重开同一对话仍能核对回执', async () => {

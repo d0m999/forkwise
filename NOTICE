@@ -39,7 +39,8 @@ Section 4(d) of the Apache License, Version 2.0.
 
 ---
 
-CodexMonitor ComposerMetaBar display adapted in `frontend/src/agent-chat-meta-bar.tsx`.
+CodexMonitor ComposerMetaBar display adapted in `frontend/src/agent-chat-meta-bar.tsx` and labeled approval detail rows
+adapted in `frontend/src/agent-chat.tsx`.
 Source and license at commit `dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5`:
 
 - Access-control icon slot, adapted to Forkwise's read-only disclosure and Lucide icon:
@@ -49,6 +50,8 @@ Source and license at commit `dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5`:
 - Inline permission control and icon layout:
   https://github.com/Dimillian/CodexMonitor/blob/dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5/src/styles/composer.css#L746-L755
   https://github.com/Dimillian/CodexMonitor/blob/dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5/src/styles/composer.css#L832-L837
+- Approval detail labels and values:
+  https://github.com/Dimillian/CodexMonitor/blob/dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5/src/features/app/components/ApprovalToasts.tsx#L112-L137
 - https://github.com/Dimillian/CodexMonitor/blob/dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5/LICENSE
 
 MIT License

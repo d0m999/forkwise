@@ -9,6 +9,94 @@ test.use({ codexStreamingFixture: true });
 const detailPath = (url: URL) => /^\/api\/agent-chat\/conversations\/[a-f0-9-]+$/u.test(url.pathname);
 const previewPath = /\/preview\?projectId=/u;
 
+test('正式右栏只允许取消未核验的原生请求，断线后回查同一回执', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 390, height: 650 });
+  const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
+  const settings = join(nativeHome, 'fixture-models.json');
+  writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, 'utf8')), streaming: false,
+    interactive: 'command', commandApproval: { availableDecisions: ['accept', 'cancel', 'acceptForSession'],
+      networkApprovalContext: { host: 'example.test', protocol: 'https' } },
+  }), { mode: 0o600 });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  await chat.getByRole('button', { name: '新建对话', exact: true }).click();
+  const sent = page.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/turns?projectId='));
+  await chat.getByRole('textbox', { name: '消息', exact: true }).fill('核对这次合成请求');
+  await chat.getByRole('button', { name: '发送', exact: true }).click();
+  const turn = await sent;
+  expect(turn.status()).toBe(202);
+  const { id, projectId, threadId, request, nativeProjectPermissions } = await turn.json();
+  const requestPath = '/api/agent-chat/conversations/' + id + '/requests/' + request.token;
+  const card = chat.getByRole('region', { name: '原生工具审批' });
+  await expect(card.getByRole('heading', { name: '当前无法批准' })).toBeVisible({ timeout: 5_000 });
+  const operation = card.getByLabel('原始命令');
+  const directory = card.getByLabel('工作目录', { exact: true });
+  const reason = card.getByLabel('请求理由');
+  const scope = card.getByLabel('请求范围');
+  await expect(operation).toHaveText('create synthetic marker');
+  await expect(directory).toHaveText(nativeProjectPermissions.cwd);
+  await expect(reason).toHaveText('合成工具操作');
+  await expect(scope).toContainText('example.test');
+  await expect(scope).toContainText('尚未核验');
+  await operation.focus();
+  for (const field of [directory, reason, scope]) {
+    await page.keyboard.press('Tab');
+    await expect(field).toBeFocused();
+  }
+  const forged = await page.request.post(workspace.origin + requestPath,
+    { params: { projectId }, headers: { Origin: workspace.origin }, data: { decision: 'accept' } });
+  expect(forged.status()).toBe(403);
+  expect(await forged.json()).toMatchObject({ code: 'CODEX_TOOL_CONTEXT_BLOCKED' });
+
+  let checkAfterDisconnect = false;
+  let submissions = 0;
+  const releaseReadback = Promise.withResolvers<void>();
+  await page.route(detailPath, async route => {
+    if (checkAfterDisconnect) await releaseReadback.promise;
+    await route.continue();
+  });
+  await page.route(url => url.pathname === requestPath, async route => {
+    submissions++;
+    checkAfterDisconnect = true;
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    await route.abort('internetdisconnected');
+  });
+  try {
+    const cancel = card.getByRole('button', { name: '取消本轮' });
+    await expect(card.getByRole('button')).toHaveCount(1);
+    await page.keyboard.press('Tab');
+    await expect(cancel).toBeFocused();
+    await cancel.press('Enter');
+    await expect(card.getByRole('alert')).toBeVisible();
+    await expect(cancel).toBeDisabled();
+    expect(submissions).toBe(1);
+  } finally {
+    releaseReadback.resolve();
+  }
+  await expect(card.getByText('已取消', { exact: true })).toBeVisible();
+  await expect(chat.getByRole('separator', { name: '本轮已中断' })).toBeVisible();
+  const history = await page.request.get(workspace.origin + '/api/agent-chat/conversations/' + id, { params: { projectId } });
+  expect(await history.json()).toMatchObject({ threadId, messages: expect.arrayContaining([expect.objectContaining({
+    approval: { id: request.id, threadId, turnId: request.turnId, itemId: request.itemId,
+      requestId: request.requestId, type: 'command', state: 'confirmed', decision: 'cancel' },
+  })]) });
+  expect(submissions).toBe(1);
+});
+
+test('原生未发审批的工具阻断留在正式右栏工具记录', async ({ page, workspace }) => {
+  const settings = join(projectFixtureHome(workspace.directory), '.codex', 'fixture-models.json');
+  writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, 'utf8')), streaming: false, blockedCommand: true }), { mode: 0o600 });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  await chat.getByRole('button', { name: '新建对话', exact: true }).click();
+  await chat.getByRole('textbox', { name: '消息', exact: true }).fill('查看被阻止的工具');
+  await chat.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(chat.getByRole('button', { name: /工具记录.*执行被阻止/ })).toBeVisible();
+  await expect(chat.getByRole('region', { name: '原生工具审批' })).toHaveCount(0);
+  await expect(chat.getByRole('button', { name: '取消本轮' })).toHaveCount(0);
+});
+
 test('普通项目真实预检拒绝保留原稿可再发送，已派发回执丢失锁定同一次发送', async ({ page, workspace }) => {
   const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
   const settings = join(nativeHome, 'fixture-models.json');

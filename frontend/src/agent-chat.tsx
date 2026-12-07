@@ -49,8 +49,8 @@ const turnStatusPrefix = 'turn-status-';
 type LiveAnswerModel = { turnId: string; messageId: string; model: string };
 type TurnDivider = { turnId: string; status: NonNullable<Message['turnStatus']> };
 type AnchoredTurnDivider = TurnDivider & { afterMessageId: string; answerMessageId?: string | undefined };
-type ApprovalScopeText = { description: string; reason?: string | null | undefined };
-type ApprovalSubmission = { pending: true; accepted?: true } | { pending: false; error: string };
+type ApprovalScopeText = Pick<Extract<ApprovalCard, { state: 'pending' }>, 'description' | 'reason' | 'details'>;
+type ApprovalSubmission = { pending: true; accepted?: true; error?: string } | { pending: false; error: string };
 type TranscriptEvidence = {
   models: Map<string, readonly LiveAnswerModel[]>;
   dividers: Map<string, readonly AnchoredTurnDivider[]>;
@@ -694,27 +694,56 @@ function useTranscriptMessages(current: ConversationDetail | undefined, scope: s
   return output;
 }
 
-function ApprovalRequestCard({ card, disabled, queued, rememberedScope, error, submit, headingRef, returnToDraft }: {
-  card: ApprovalCard; disabled: boolean; queued: boolean; rememberedScope: ApprovalScopeText | undefined; error: string | undefined;
+// Labeled detail rows adapt CodexMonitor ApprovalToasts.tsx at dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5.
+// Copyright (c) 2026 Thomas Ricouard. MIT license, see NOTICE.
+function ApprovalRequestCard({ card, disabled, queued, rememberedScope, submission, submit, headingRef, returnToDraft }: {
+  card: ApprovalCard; disabled: boolean; queued: boolean; rememberedScope: ApprovalScopeText | undefined; submission: ApprovalSubmission | undefined;
   submit: (token: string, decision: keyof typeof decisionLabels, keyboardHeading: HTMLHeadingElement | null) => void;
   headingRef: RefObject<HTMLHeadingElement | null> | undefined; returnToDraft: (() => void) | undefined;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
+  const detailId = useId();
   const visibleScope = 'description' in card ? card : rememberedScope;
+  const details = visibleScope?.details;
   const pending = card.state === 'pending';
+  const actions = pending
+    ? approvalActions.filter(decision => card.decisions.includes(decision) && (decision !== 'accept' || card.approvalAvailable))
+    : [];
+  const cannotApprove = pending && (actions.length === 0 || (actions.length === 1 && actions[0] === 'cancel'));
+  const operation = card.type === 'file' ? '文件更改' : details?.terminalInput ? '终端输入' : '命令';
+  const verification = details?.verifiedScope === 'private-new-files' ? '已核验，仅在此对话的私有工作目录内新建所列文件。'
+    : details?.verifiedScope === 'isolated-tool' ? '已核验隔离工具的执行范围。' : '尚未核验此操作的执行范围及可访问材料。';
+  const rows = details && [
+    { label: card.type === 'file' ? '原始文件更改' : details.terminalInput ? '原始终端输入' : '原始命令',
+      text: visibleScope.description || '原生请求未提供操作详情', code: true },
+    { label: details.cwd?.source === 'turn' ? '回合工作目录' : '工作目录', text: details.cwd?.path ?? '原生未报告' },
+    { label: '请求理由', text: visibleScope.reason || '原生未提供理由' },
+    { label: '请求范围', text: details.requestedScope ? details.requestedScope + '\n' + verification : verification, code: true },
+  ];
   return <section className="agent-chat-request agent-chat-approval" aria-label="原生工具审批" data-state={card.state}>
     <h3 tabIndex={-1} ref={node => { heading.current = node; if (headingRef) headingRef.current = node; }}><ChatMessageIcon name="shield" />
-      {card.type === "file" ? "文件更改" : "命令"}{pending ? "待批准" : "审批"}
+      {cannotApprove ? '当前无法批准' : operation + (pending ? '待批准' : '审批')}
     </h3>
-    {visibleScope?.description && <pre aria-label="请求范围" tabIndex={0}>{visibleScope.description}</pre>}
-    {visibleScope?.reason && <p tabIndex={0}>{visibleScope.reason}</p>}
-    {error && card.state !== 'confirmed' && <p className="agent-chat-approval-error" role="alert">{error}</p>}
+    {rows ? <dl className="agent-chat-approval-details">{rows.map(({ label, text, code }, index) => {
+      const labelId = detailId + '-' + index;
+      return <div key={label}>
+        <dt id={labelId}>{label}</dt>
+        <dd>{code ? <pre tabIndex={0} aria-labelledby={labelId}>{text}</pre>
+          : <p tabIndex={0} aria-labelledby={labelId}>{text}</p>}</dd>
+      </div>;
+    })}</dl> : <>
+      {visibleScope?.description && <pre aria-label="请求范围" tabIndex={0}>{visibleScope.description}</pre>}
+      {visibleScope?.reason && <p tabIndex={0}>{visibleScope.reason}</p>}
+    </>}
+    {submission?.error && card.state !== 'confirmed' && <p className="agent-chat-approval-error" role="alert">{submission.error}</p>}
     {pending ? <>
       {queued && <p className="agent-chat-approval-queue">请先处理上一项审批。</p>}
-      {!card.approvalAvailable && <p>当前操作或工具可访问的材料范围尚未核验。</p>}
+      {!details && !card.approvalAvailable && <p>当前操作或工具可访问的材料范围尚未核验。</p>}
+      {!actions.length && <p>原生请求未提供可在见岔提交的决定。</p>}
+      {submission?.pending && <p role="status">{submission.error ? '正在回查这项原生请求…' : '正在提交决定…'}</p>}
       <div className="agent-chat-approval-actions">
-        {approvalActions.filter(decision => card.decisions.includes(decision) && (decision !== 'accept' || card.approvalAvailable))
-          .map(decision => <button key={decision} type="button" data-decision={decision} disabled={disabled || queued}
+        {actions.map(decision => <button key={decision} type="button" data-decision={decision} disabled={disabled || queued}
+            aria-description={decision === 'decline' ? '仅拒绝此项操作' : undefined}
             onClick={event => submit(card.token, decision, event.detail === 0 ? heading.current : null)}>
             {approvalActionLabels[decision]}
           </button>)}
@@ -1629,7 +1658,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
       if (!approval || approval.threadId !== current.threadId) continue;
       const key = approvalKey(approvalTarget(current, approval));
       if ('description' in approval) {
-        transcriptEvidence.approvals.set(key, { description: approval.description, reason: approval.reason });
+        const { description, reason, details } = approval;
+        transcriptEvidence.approvals.set(key, { description, reason, details });
       }
       const submission = approvalSubmissions.get(key);
       if (submission && (approval.state === 'confirmed' || (approval.state !== 'pending' && submission.pending && submission.accepted)))
@@ -1768,7 +1798,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
       previewStatus?.state === 'blocked' ? previewStatus.reason : previewStatus?.state === 'pending' ?
         (previewStatus.count === undefined ? '本轮材料将在发送时核验。' : `本轮选定 ${previewStatus.count} 份材料，发送时核验权限。`) :
         '正在核验本轮材料权限…' : undefined;
-  const generationSummary = approvalWaiting ? '等待你批准' : stopUnconfirmed ? '中断结果尚未确认。请刷新对话。' :
+  const generationSummary = approvalWaiting ? '等待你处理审批' : stopUnconfirmed ? '中断结果尚未确认。请刷新对话。' :
     stopping ? '正在中断…' : current?.request?.type === 'input' ? '等待你回答工具请求' : preparingToSend ? '正在发送…' :
       current?.busy ? current.receivedCharacters ? `正在生成 · 已收到 ${current.receivedCharacters} 个字符` :
         'Codex 正在处理当前回合…' : sending ? '等待发送回执…' : undefined;
@@ -2053,6 +2083,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     async function readDetail(supplemental?: AnswerReturnCheck) {
       if (supplemental && supplemental !== answerReturnCheck.current) return;
       const order = ++approvalReadOrder.current;
+      const approvalAttempts = new Map(approvalSubmissions);
       const boundBeforeRead = composerKey ? sendingConversations.get(composerKey)?.bound : undefined;
       const probe = answerReturnCheck.current;
       const returnCheck = probe && probe.answer.conversationId === selectedId && probe.answer.projectId === projectId ? probe : undefined;
@@ -2164,8 +2195,17 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
             }
           }
         }
-        if (result.id === selectedId && result.projectId === projectId)
-          rememberApprovalTargets(result.id, order, pendingApprovalTargets(result, result), result);
+        if (readback.id === selectedId && readback.projectId === projectId) {
+          const targets = pendingApprovalTargets(readback, readback);
+          for (const target of targets) {
+            const key = approvalKey(target);
+            const attempt = approvalAttempts.get(key);
+            // Re-enable only if this exact native request is still pending after the failed submit.
+            if (attempt?.pending && attempt.error && approvalSubmissions.get(key) === attempt)
+              setApprovalSubmission(key, { pending: false, error: attempt.error });
+          }
+          rememberApprovalTargets(result.id, order, targets, result);
+        }
         setDetail(previous => {
           if (!awaitingReadback || result.busy || result.error || result.messages.length || previous?.id !== result.id ||
             previous.threadId !== result.threadId) return result;
@@ -2948,8 +2988,12 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     try {
       const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/${path}`,
         "暂时无法处理原生请求。", { body, projectId });
-      if (approval && result.messages.some(({ approval: card }) =>
-        card && card.state !== 'pending' && approvalKey(approvalTarget(result, card)) === approval.key)) {
+      if (approval) {
+        if (result.id !== current.id || result.projectId !== current.projectId || result.threadId !== current.threadId ||
+            !result.messages.some(({ approval: card }) =>
+              card && card.state !== 'pending' && approvalKey(approvalTarget(result, card)) === approval.key)) {
+          throw new Error('暂时无法确认审批决定。');
+        }
         approvalResult = { pending: true, accepted: true };
       }
       if (!mounted.current || selection.current !== result.id) return;
@@ -2958,7 +3002,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
         ? { ...result,pinnedCards:previous.pinnedCards,...(previous.pinnedPdfs ? {pinnedPdfs:previous.pinnedPdfs} : {}),...(previous.pinnedObjects ? {pinnedObjects:previous.pinnedObjects} : {}) } : result);
     } catch (error) {
       const message = (error as Error).message;
-      if (approval) approvalResult = { pending: false, error: message };
+      if (approval) approvalResult = { pending: true, error: message };
       else if (mounted.current && selection.current === current.id) setActionError(message);
     } finally {
       if (approval && approvalSubmissions.get(approval.key) === started) setApprovalSubmission(approval.key, approvalResult);
@@ -3299,7 +3343,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
                   visitingApproval?.focusPending && current.activeTurnId === visitedCard.turnId ? approvalHeading : undefined}
                 returnToDraft={message.approval === visitedCard ? returnToOriginalDraft : undefined}
                 rememberedScope={lifecycleScope ? transcriptEvidence.approvals.get(approval) : undefined}
-                error={submission?.pending === false ? submission.error : undefined}
+                submission={submission}
                 disabled={pending || !!submission?.pending || stopping ||
                   current.threadId !== message.approval.threadId || current.activeTurnId !== message.approval.turnId}
                 queued={!!firstApproval && message.approval !== firstApproval && message.approval.threadId === firstApproval.threadId &&

@@ -58,7 +58,8 @@ const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), report
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, notifiedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, nativeFailureReason, nativeWriterBusy, invalidPrompt,
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
   nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate, nativeToolDelta,
-  answerWithMissingReference, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive, approvalAfterPreview } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
+  answerWithMissingReference, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive, approvalAfterPreview,
+  commandApproval, blockedCommand, approvalFilePath = 'synthetic-marker', legacyNamedReadOnly } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
 if (requireNoCardTools) assert.equal(process.env.FORKWISE_TURN_CARD_TOKEN, undefined);
 const model = expectedModel ?? ${JSON.stringify(model)};
 const nativeDefault = models.find(candidate => candidate.isDefault)?.model;
@@ -145,6 +146,11 @@ for await (const line of createInterface({input: process.stdin})) {
       description: null, extends: null, workspace_roots: null, credentials: null,
       filesystem: { ...planFilesystem, glob_scan_max_depth: null }, network: changedNativeProfile ? { enabled: true } : null,
     } } } });
+  } else if (method === 'config/read' && legacyNamedReadOnly) {
+    assert.deepEqual(params, { cwd, includeLayers: false });
+    respond({ config: { default_permissions: 'fixture-read-only', permissions: { 'fixture-read-only': { filesystem: {
+      ':minimal': 'read', ':workspace_roots': 'read', '/Users': 'deny', '/Volumes': 'deny', '/private/tmp': 'deny', '/private/var/folders': 'deny',
+    } } } } });
   } else if (method === 'account/read') {
     assert.deepEqual(params, { refreshToken: false });
     const savedAccount = existsSync(accountPath) && JSON.parse(readFileSync(accountPath, 'utf8'));
@@ -172,9 +178,10 @@ for await (const line of createInterface({input: process.stdin})) {
     }
     respond({thread: {id, path: firstSessionHeader ? join(recordsDirectory, id + '.jsonl') : null, turns: inheritedTurn ? [{ id: 'existing', status: 'completed', items: [] }] : [],
       status: {type: 'idle'}, source: 'vscode', originator: 'codex_cli_rs', cliVersion: '0.172.0', historyMode,
-      ...(textRollout ? { cwd, model, modelProvider: 'openai', environments } : {})},
+      ...(textRollout || legacyNamedReadOnly ? { cwd, model, modelProvider: 'openai', environments } : {})},
       ...(textRollout ? openSettings : {}), cwd: reportedCwd, modelProvider: 'openai', model: openedModel ?? requested ?? nativeDefault,
-      ...(nativeProjectPlan ? { ...nativePlanOpen, cwd: reportedCwd } : {})});
+      ...(nativeProjectPlan ? { ...nativePlanOpen, cwd: reportedCwd } : {}),
+      ...(legacyNamedReadOnly ? { ...openSettings, activePermissionProfile: { id: 'fixture-read-only', extends: null } } : {})});
   } else if (method === 'thread/resume') {
     assert.equal(authenticated, true);
     if (nativeProjectPlan) assert.equal(integrationsDisabled, true);
@@ -546,15 +553,23 @@ for await (const line of createInterface({input: process.stdin})) {
       }
       continue;
     }
+    if (blockedCommand) {
+      turn.items.push({ id: 'blocked-tool', type: 'commandExecution', command: 'create synthetic marker', status: 'declined' });
+      respond({ turn: { id: turnId, status: 'inProgress', items: [] } });
+      complete();
+      continue;
+    }
     if (interactive) {
       const toolId = 'interactive-tool';
       const command = 'create synthetic marker';
       const scope = { threadId, turnId, itemId: toolId };
       if (interactive === 'file') print({ method: 'item/started', params: { threadId, turnId, item:
-        { id: toolId, type: 'fileChange', changes: [{ path: 'synthetic-marker', diff: '+synthetic', kind: { type: 'add' } }] } } });
+        { id: toolId, type: 'fileChange', changes: [{ path: approvalFilePath, diff: '+synthetic', kind: { type: 'add' } }] } } });
       const params = interactive === 'input' ? { ...scope, isBlocking: true,
         questions: [{ id: 'which', header: '合成选择', question: '选择一个合成值', options: [{ label: 'A', description: '选项 A' }] }] }
-        : { ...scope, startedAtMs: Date.now(), ...(interactive === 'command' ? { command, cwd } : {}), reason: '合成工具操作' };
+        : { ...scope, startedAtMs: Date.now(), ...(interactive === 'command'
+          ? { kind: 'command', environmentId: 'local', command, cwd, availableDecisions: ['accept', 'decline'], ...commandApproval }
+          : {}), reason: '合成工具操作' };
       const notifyApproval = () => print({ id: 0, method: interactive === 'input' ? 'item/tool/requestUserInput'
         : interactive === 'command' ? 'item/commandExecution/requestApproval' : 'item/fileChange/requestApproval', params });
       if (streaming && approvalAfterPreview) {
@@ -569,11 +584,15 @@ for await (const line of createInterface({input: process.stdin})) {
       answerNative = result => {
         if (interactive === 'input') assert.deepEqual(result, { answers: { which: { answers: ['A'] } } });
         else {
-          assert.ok(['accept', 'decline'].includes(result.decision));
+          assert.ok(['accept', 'decline', 'cancel'].includes(result.decision));
+          if (result.decision === 'cancel') {
+            turn.status = 'interrupted';
+            turn.items = [turn.items[0]];
+          }
           if (result.decision === 'accept') writeFileSync(join(cwd, 'synthetic-marker'), '');
           const status = result.decision === 'accept' ? 'completed' : 'declined';
           turn.items.push(interactive === 'command' ? { id: toolId, type: 'commandExecution', command, status }
-            : { id: toolId, type: 'fileChange', changes: [{ path: 'synthetic-marker', diff: '+synthetic' }], status });
+            : { id: toolId, type: 'fileChange', changes: [{ path: approvalFilePath, diff: '+synthetic' }], status });
         }
         if (!JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8')).omitApprovalNotice)
           print({ method: 'serverRequest/resolved', params: { threadId, requestId: 0 } });
