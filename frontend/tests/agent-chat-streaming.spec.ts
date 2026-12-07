@@ -350,7 +350,7 @@ test('原生预览暂时缺少模型时隐藏正文，核验恢复后由详情�
   await expect(transcript.getByRole('separator', { name: '本轮已完成' })).toBeVisible();
 });
 
-for (const scenario of ['失败', '模型改派', '访问失效', '先待批准'] as const) {
+for (const scenario of ['失败', '模型改派', '访问失效', '先待批准', '正文后待批准'] as const) {
   test(`正式右栏保持正文订阅时处理${scenario}`, async ({ page, workspace }) => {
     const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
     const settings = join(nativeHome, 'fixture-models.json');
@@ -359,6 +359,7 @@ for (const scenario of ['失败', '模型改派', '访问失效', '先待批准'
       模型改派: { reroutedModel: 'gpt-6.1-terra' },
       访问失效: {},
       先待批准: { interactive: 'command' },
+      正文后待批准: { interactive: 'command', approvalAfterPreview: true },
     };
     writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, 'utf8')), ...behaviors[scenario] }), { mode: 0o600 });
     const first = '正在生成的合成片段';
@@ -390,16 +391,29 @@ for (const scenario of ['失败', '模型改派', '访问失效', '先待批准'
     expect(opened.headers()['content-type']).toBe('text/event-stream');
     const partial = transcript.getByText(first, { exact: true });
 
-    if (scenario === '先待批准') {
+    if (scenario === '先待批准' || scenario === '正文后待批准') {
+      if (scenario === '正文后待批准') {
+        await expect(partial).toBeVisible();
+        writeFileSync(join(nativeHome, threadId + '-approval'), '', { mode: 0o600 });
+      }
       const card = transcript.getByRole('region', { name: '原生工具审批' });
       await expect(card.getByText('命令待批准')).toBeVisible();
-      await expect(transcript.locator('article[data-role="assistant"]')).toHaveCount(0);
+      if (scenario === '先待批准') await expect(transcript.locator('article[data-role="assistant"]')).toHaveCount(0);
+      else await expect(partial).toBeVisible();
       await expect(chat.getByRole('button', { name: '发送', exact: true })).toBeDisabled();
       await expect(chat.getByRole('button', { name: '中断本轮' })).toHaveCount(0);
       await card.getByRole('button', { name: '拒绝', exact: true }).click();
       await expect(card.getByText('已拒绝')).toBeVisible();
+      const answer = transcript.getByText(first + '，第二段。', { exact: true });
+      if (scenario === '正文后待批准') {
+        writeFileSync(join(nativeHome, threadId + '-second'), '', { mode: 0o600 });
+        await expect(answer).toBeVisible();
+        writeFileSync(join(nativeHome, threadId + '-finish'), '', { mode: 0o600 });
+      }
       await expect(transcript.getByRole('separator', { name: '本轮已完成' })).toBeVisible();
-      await expect(transcript.getByText(first + '，第二段。', { exact: true })).toBeVisible();
+      await expect(answer).toBeVisible();
+      await page.unrouteAll({ behavior: 'wait' });
+      expect(readFileSync(join(nativeHome, 'fixture-requests'), 'utf8').split('\n').filter(method => method === 'turn/start')).toHaveLength(1);
       return;
     }
 

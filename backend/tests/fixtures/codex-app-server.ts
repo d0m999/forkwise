@@ -58,7 +58,7 @@ const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), report
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, notifiedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, nativeFailureReason, nativeWriterBusy, invalidPrompt,
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
   nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate, nativeToolDelta,
-  answerWithMissingReference, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
+  answerWithMissingReference, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive, approvalAfterPreview } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
 if (requireNoCardTools) assert.equal(process.env.FORKWISE_TURN_CARD_TOKEN, undefined);
 const model = expectedModel ?? ${JSON.stringify(model)};
 const nativeDefault = models.find(candidate => candidate.isDefault)?.model;
@@ -513,6 +513,20 @@ for await (const line of createInterface({input: process.stdin})) {
       resultReads = 0;
       if (!omitNativeCompletion) print({method: 'turn/completed', params: {threadId, turn: notifiedTurnStatus ? { ...turn, status: notifiedTurnStatus } : turn}});
     };
+    const continueStreaming = () => {
+      let second = false;
+      const waitForTest = setInterval(() => {
+        if (!second && existsSync(join(process.env.CODEX_HOME, threadId + '-second'))) {
+          second = true;
+          print({ ...delta, params: { ...delta.params, delta: secondChunk } });
+        }
+        if (!second || !existsSync(join(process.env.CODEX_HOME, threadId + '-finish'))) return;
+        clearInterval(waitForTest);
+        complete();
+      }, 10);
+      heldTurn = { threadId, turn, complete, waitForTest };
+      waitForTest.unref();
+    };
     if (preview || streaming) {
       // An in-flight thread/read contains the user item. The assistant item is announced on this writer.
       writeFileSync(path, JSON.stringify({ id: threadId, path: path + 'l', model, status: { type: 'active' },
@@ -520,7 +534,7 @@ for await (const line of createInterface({input: process.stdin})) {
       print({ method: 'item/started', params: { threadId, turnId, item: { type: 'agentMessage', id: itemId } } });
       for (const wrong of [{ threadId: randomUUID() }, { turnId: randomUUID() }, { itemId: randomUUID() }])
         print({ ...delta, params: { ...delta.params, ...wrong, delta: '其他来源' } });
-      if (!streaming || !interactive)
+      if (!streaming || !interactive || approvalAfterPreview)
         print({ ...delta, params: { ...delta.params, delta: streaming ? firstChunk : '正在生成的合成片段' } });
     }
     if (startReplyAfterReroute) {
@@ -541,8 +555,16 @@ for await (const line of createInterface({input: process.stdin})) {
       const params = interactive === 'input' ? { ...scope, isBlocking: true,
         questions: [{ id: 'which', header: '合成选择', question: '选择一个合成值', options: [{ label: 'A', description: '选项 A' }] }] }
         : { ...scope, startedAtMs: Date.now(), ...(interactive === 'command' ? { command, cwd } : {}), reason: '合成工具操作' };
-      print({ id: 0, method: interactive === 'input' ? 'item/tool/requestUserInput'
+      const notifyApproval = () => print({ id: 0, method: interactive === 'input' ? 'item/tool/requestUserInput'
         : interactive === 'command' ? 'item/commandExecution/requestApproval' : 'item/fileChange/requestApproval', params });
+      if (streaming && approvalAfterPreview) {
+        const waitForApproval = setInterval(() => {
+          if (!existsSync(join(process.env.CODEX_HOME, threadId + '-approval'))) return;
+          clearInterval(waitForApproval);
+          notifyApproval();
+        }, 10);
+        waitForApproval.unref();
+      } else notifyApproval();
       respond({ turn: { id: turnId, status: 'inProgress', items: [] } });
       answerNative = result => {
         if (interactive === 'input') assert.deepEqual(result, { answers: { which: { answers: ['A'] } } });
@@ -555,7 +577,8 @@ for await (const line of createInterface({input: process.stdin})) {
         }
         if (!JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8')).omitApprovalNotice)
           print({ method: 'serverRequest/resolved', params: { threadId, requestId: 0 } });
-        complete();
+        if (streaming && approvalAfterPreview) continueStreaming();
+        else complete();
       };
       continue;
     }
@@ -587,18 +610,7 @@ for await (const line of createInterface({input: process.stdin})) {
       }, 10);
       waitForTest.unref();
     } else if (streaming) {
-      let second = false;
-      const waitForTest = setInterval(() => {
-        if (!second && existsSync(join(process.env.CODEX_HOME, threadId + '-second'))) {
-          second = true;
-          print({ ...delta, params: { ...delta.params, delta: secondChunk } });
-        }
-        if (!second || !existsSync(join(process.env.CODEX_HOME, threadId + '-finish'))) return;
-        clearInterval(waitForTest);
-        complete();
-      }, 10);
-      heldTurn = { threadId, turn, complete, waitForTest };
-      waitForTest.unref();
+      continueStreaming();
     } else if (holdTurn) {
       const waitForTest = setInterval(() => {
         if (!existsSync(${JSON.stringify(resultSignal)})) return;
