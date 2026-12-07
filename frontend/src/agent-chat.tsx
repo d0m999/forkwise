@@ -253,7 +253,8 @@ async function chatRequest<T>(path: string, fallback: string, options: { body?: 
   }
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) {
-    const dispatchNotStarted = response.status === 503 && result?.code === 'CODEX_TIMEOUT' &&
+    const dispatchNotStarted = response.status === 503 &&
+      (options.projectId ? typeof result?.code === 'string' : result?.code === 'CODEX_TIMEOUT') &&
       response.headers.get('X-Forkwise-Codex-Dispatch') === 'not-started';
     throw new ChatRequestError(result?.message ?? fallback, response.status, result?.code, dispatchNotStarted);
   }
@@ -2780,7 +2781,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
         response?.code !== 'CODEX_DISPATCH_NOT_STARTED' &&
         (!response || response.status < 400 || response.status === 408 || response.status >= 500);
       outcome = { restoreDraft: true, failureMessage: (error as Error).message, dispatch: couldHaveSent ? 'unconfirmed' : 'not-started' };
-      if (nativeRequestId && dispatched && (!response?.code || response.status < 400 ||
+      if (nativeRequestId && dispatched && !response?.dispatchNotStarted && (!response?.code || response.status < 400 ||
           [408, 502, 504].includes(response.status) || response.code === 'CODEX_NATIVE_DISPATCH_UNCONFIRMED')) {
         awaitingReadback = { ...submitted, pending: false, awaitingNativeDispatch: true };
         if (mounted.current) {

@@ -202,6 +202,7 @@ test('后台入口按当前卡片识别多个请求，播报一次，旧入口�
         ? message({ id: approvalId, itemId, threadId, turnId, requestId, type, state: 'confirmed', decision: 'accept' }) : row);
     }
     if (id === draft.id) return route.fulfill({ json: { ...draft, busy: true, receivedCharacters: characters,
+      nativeTurn: { id: 'draft-turn', status: 'inProgress' },
       messages: [{ id: 'stream-draft', role: 'assistant', preview: true, text: '合成流式正文'.repeat(characters) }] } });
     if (id === finance.id) {
       if (replaceOnRead) {

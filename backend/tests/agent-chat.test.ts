@@ -3324,6 +3324,60 @@ it('外部项目 HTTP 旧纯文本兼容；复核已确认材料且恢复期间�
   }
 });
 
+it.skipIf(process.platform !== 'darwin')('普通项目 HTTP 仅在原生派发前失败时回传未发送证明', async () => {
+  mapping!.close();
+  mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });
+  const token = mapping.access.issue('human', ['*']);
+  const projectId = 'ordinary-project-dispatch';
+  mapping.execute({ projectId, type: 'project.create', commandId: randomUUID(), expected: null,
+    payload: { name: projectId, workspaceDirectory: { mode: 'default' } } }, mapping.access.authenticate(token));
+  const cwd = mapping.projectDirectory(projectId)!.path;
+  writeFileSync(join(cwd, 'AGENTS.md'), '本项目合成指令');
+  writeFileSync(join(nativeHome, 'AGENTS.md'), '本机合成指令');
+  const chat = chats = new AgentChat(directory, 'test', {
+    nativeProjectPlan: true, projectDirectory: id => mapping!.projectDirectory(id), protectedProjectRoots: () => [cwd],
+  });
+  const app = createWorkspaceApp(mapping, origin, () => new Response(), chat);
+  const headers = { Origin: origin, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+  const base = endpoint + '/conversations';
+  const scope = '?projectId=' + projectId;
+  const created = await app.request(base + scope, { method: 'POST', headers, body: '{}' });
+  expect(created.status).toBe(201);
+  const { id } = await created.json() as { id: string };
+  const url = base + '/' + id;
+  const post = (nativeRequestId = randomUUID()) => app.request(url + '/turns' + scope, {
+    method: 'POST', headers, body: JSON.stringify({ nativeRequestId, text: '普通项目的合成问题' }),
+  });
+  const read = async () => (await app.request(url + scope, { headers })).json();
+  const countStarts = () => readFileSync(nativeRequests, 'utf8').split('\n').filter(method => method === 'turn/start').length;
+  const behavior = { recordsDirectory: nativeHome, firstSessionHeader: 'native',
+    rolloutMessages: 'pagedItems', textRollout: 'native' } as const;
+  const dispatchHeader = 'X-Forkwise-Codex-Dispatch';
+  for (const [failure, code] of [[{ modelListError: true }, 'CODEX_UNAVAILABLE'],
+    [{ inheritedTurn: true }, 'CODEX_THREAD_NOT_NEW']] as const) {
+    setFixtureModels(availableModels, { ...behavior, ...failure });
+    const rejected = await post();
+    expect(rejected.status).toBe(503);
+    expect(await rejected.json()).toMatchObject({ code });
+    expect(countStarts()).toBe(0);
+    expect(rejected.headers.get(dispatchHeader)).toBe('not-started');
+    const detail = await read();
+    expect(detail).toMatchObject({ threadId: null, messages: [] });
+    expect(detail).not.toHaveProperty('nativeDispatch');
+  }
+
+  setFixtureModels(availableModels, { ...behavior, loseNativeStartReply: 'beforeRecord' });
+  const requestId = randomUUID();
+  for (const retry of [requestId, requestId, randomUUID()]) {
+    const result = await post(retry);
+    expect(result.status).toBe(503);
+    expect(await result.json()).toMatchObject({ code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED' });
+    expect(result.headers.get(dispatchHeader)).toBeNull();
+    expect(countStarts()).toBe(1);
+  }
+  expect(await read()).toMatchObject({ nativeDispatch: { requestId, status: 'checking' }, messages: [] });
+});
+
 it.each([
   ['有项目', 'thread/resume', 'CODEX_DISPATCH_NOT_STARTED'],
   ['有项目', 'turn/start', 'CODEX_TIMEOUT'],

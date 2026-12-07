@@ -21,7 +21,10 @@ test('无项目右栏复用 Codex 登录，保留失败草稿并按原生身份�
   let clockOffset = 0;
   let busy = true;
   const cwd = '/tmp/agent-chat-fixture/完整工作目录';
-  const firstDetail = () => ({ ...first, busy, messages, nativeCwd: cwd, resumeCommand: busy ? undefined : resumeCommand });
+  const firstTurn = 'fixture-first-turn';
+  const firstDetail = () => ({ ...first, busy, messages, nativeCwd: cwd,
+    nativeTurn: { id: firstTurn, status: busy ? 'inProgress' : 'completed' },
+    ...(busy && { activeTurnId: firstTurn }), resumeCommand: busy ? undefined : resumeCommand });
 
   page.on('popup', () => { popupOpened = true; });
   await page.route('**/api/mapping/projects', route => route.fulfill({ json: [] }));
@@ -92,8 +95,10 @@ test('无项目右栏复用 Codex 登录，保留失败草稿并按原生身份�
   await toggle.click();
   await expect(draft).toHaveText('合成问题一');
   await send.click();
-  await expect(chat.getByRole('status')).toHaveText('Codex 正在处理当前回合…');
-  await expect(send).toBeDisabled();
+  await expect(chat.getByRole('group', { name: 'Codex 运行状态' })
+    .getByText('Codex 正在处理当前回合…', { exact: true })).toBeVisible();
+  await expect(send).toHaveCount(0);
+  await expect(chat.getByRole('button', { name: '中断本轮', exact: true })).toBeEnabled();
   const more = chat.getByRole('button', { name: '更多对话操作', exact: true });
   const diagnostics = chat.getByRole('dialog', { name: '诊断信息' });
   const openDiagnostics = async () => (await chatMenuAction(chat, '诊断信息')).click();
@@ -436,8 +441,12 @@ test('从头部用键盘浏览长对话列表，只在确认选项时切换', as
   const filters = list.getByRole('button', { name: '状态筛选' });
   const options = list.getByRole('button').and(list.locator('[data-conversation-id]'));
   await expect(trigger).toHaveAccessibleDescription(new RegExp(`对话 会话-00.*${project.name}`));
-  await expect(chat.getByText('/合成目录', { exact: true })).toHaveCount(0);
-  await expect(chat.locator('header')).toHaveCSS('height', '56px');
+  const header = chat.locator('header');
+  await expect(header.getByText('/合成目录', { exact: true })).toHaveCount(0);
+  await expect(header).toHaveCSS('height', '56px');
+  const permissionDirectory = chat.getByRole('group', { name: 'Codex 运行状态' }).getByText('/合成目录', { exact: true });
+  await expect(permissionDirectory).toBeAttached();
+  await expect(permissionDirectory).toBeHidden();
   await trigger.press('Enter');
   await expect(search).toBeFocused();
   await filters.press('Enter');

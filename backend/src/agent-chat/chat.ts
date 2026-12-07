@@ -2740,6 +2740,7 @@ export class AgentChat {
     const chat = this.findEntry(id, projectId);
     const confirmation = http && chat.external && projectId ? http.confirmedMaterials ?? [] : undefined;
     let dispatchAttempted = false;
+    let newNativeProjectDispatch = false;
     try {
       this.loadCardHistory(chat);
       requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
@@ -2750,14 +2751,21 @@ export class AgentChat {
         return this.get(id, projectId);
       }
 
+      newNativeProjectDispatch = !!http?.nativeRequestId && !terminal && !questionParts && !imageLayout &&
+        !chat.nativeProjectDispatch && !this.running.has(id) && this.canUseNativeProjectPlan(chat);
       return await this.sendTurn(chat, text, terminal, selectedModel, plan, cards, raisedCards, imageLayout, questionParts, confirmation,
         () => { dispatchAttempted = true; }, http?.nativeRequestId);
     } catch (error) {
-      if (confirmation && !dispatchAttempted) {
+      const nativeProjectPreflight = newNativeProjectDispatch && !chat.nativeProjectDispatch;
+      if (!dispatchAttempted && (confirmation || nativeProjectPreflight)) {
         if (error instanceof DomainError) {
-          if (error.status === 503 && !knownExternalSendRejections.has(error.code)) {
-            const message = error.code === 'CODEX_TIMEOUT' ? '本机 Codex 在发送前等待超时，本轮未发送。请重试。' : error.message;
-            throw new DomainError('CODEX_DISPATCH_NOT_STARTED', message, error.status, error.details);
+          if (error.status === 503) {
+            // Keep the original preflight error when the request has a native dispatch identity.
+            if (nativeProjectPreflight) http?.onDispatchNotStarted();
+            else if (!knownExternalSendRejections.has(error.code)) {
+              const message = error.code === 'CODEX_TIMEOUT' ? '本机 Codex 在发送前等待超时，本轮未发送。请重试。' : error.message;
+              throw new DomainError('CODEX_DISPATCH_NOT_STARTED', message, error.status, error.details);
+            }
           }
         } else if (error instanceof Error && !(error instanceof SyntaxError || error instanceof ZodError)) {
           // The HTTP error handler otherwise maps unexpected errors during preparation to SAVE_FAILED.

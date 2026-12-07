@@ -9,6 +9,51 @@ test.use({ codexStreamingFixture: true });
 const detailPath = (url: URL) => /^\/api\/agent-chat\/conversations\/[a-f0-9-]+$/u.test(url.pathname);
 const previewPath = /\/preview\?projectId=/u;
 
+test('普通项目真实预检拒绝保留原稿可再发送，已派发回执丢失锁定同一次发送', async ({ page, workspace }) => {
+  const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
+  const settings = join(nativeHome, 'fixture-models.json');
+  const defaults = JSON.parse(readFileSync(settings, 'utf8'));
+  const countStarts = () => readFileSync(join(nativeHome, 'fixture-requests'), 'utf8').split('\n')
+    .filter(method => method === 'turn/start').length;
+  const chatToggle = page.getByRole('button', { name: 'Codex 对话', exact: true });
+  await chatToggle.click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const status = chat.getByRole('group', { name: 'Codex 运行状态' });
+  const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+  const send = chat.getByRole('button', { name: '发送', exact: true });
+  await chat.getByRole('button', { name: '新建对话', exact: true }).click();
+  const question = '区分派发前失败和回执丢失';
+  await editor.fill(question);
+  await expect(send).toBeEnabled();
+  const submit = async () => {
+    const receipt = page.waitForResponse(response => response.request().method() === 'POST' &&
+      response.url().includes('/turns?projectId='));
+    await send.click();
+    return receipt;
+  };
+  writeFileSync(settings, JSON.stringify({ ...defaults, inheritedTurn: true }), { mode: 0o600 });
+  const rejected = await submit();
+  expect(rejected.status()).toBe(503);
+  expect(await rejected.json()).toMatchObject({ code: 'CODEX_THREAD_NOT_NEW' });
+  expect(countStarts()).toBe(0);
+  await expect(status.getByText('发送失败', { exact: true })).toBeVisible({ timeout: 5000 });
+  expect(rejected.headers()['x-forkwise-codex-dispatch']).toBe('not-started');
+  await expect(editor).toHaveText(question);
+  await expect(send).toBeEnabled();
+
+  writeFileSync(settings, JSON.stringify({ ...defaults, loseNativeStartReply: 'beforeRecord' }), { mode: 0o600 });
+  const lost = await submit();
+  expect(lost.status()).toBe(503);
+  expect(await lost.json()).toMatchObject({ code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED' });
+  expect(lost.headers()['x-forkwise-codex-dispatch']).toBeUndefined();
+  expect(lost.request().postDataJSON().nativeRequestId).not.toBe(rejected.request().postDataJSON().nativeRequestId);
+  await expect(status.getByText('发送结果未确认', { exact: true })).toBeVisible();
+  await expect(editor).toHaveText(question);
+  await expect(send).toBeDisabled();
+  await editor.press('Enter');
+  expect(countStarts()).toBe(1);
+});
+
 test('正式右栏从原生回合显示实际权限，详情断线时只保留项目绑定目录', async ({ page, workspace }) => {
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
   const chat = page.getByRole('complementary', { name: 'Codex 对话' });
@@ -370,6 +415,7 @@ for (const [scenario, title] of Object.entries(interruptionCases)) test(title, a
       await expect(transcript.getByText(second, { exact: true })).toHaveCount(0);
     } else await expect(transcript.getByText(second, { exact: true })).toBeVisible({ timeout: 4000 });
   }
+  await page.unrouteAll({ behavior: 'wait' });
 });
 
 test('无新片段时，详情核验失败隐藏旧预览，同一回合恢复后重新显示', async ({ page, workspace }) => {
