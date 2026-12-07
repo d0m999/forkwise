@@ -59,7 +59,8 @@ const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), report
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
   nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate, nativeToolDelta,
   answerWithMissingReference, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive, approvalAfterPreview,
-  commandApproval, blockedCommand, approvalFilePath = 'synthetic-marker', legacyNamedReadOnly } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
+  commandApproval, blockedCommand, approvalFilePath = 'synthetic-marker', legacyNamedReadOnly,
+  cancelApprovalUnapplied } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
 if (requireNoCardTools) assert.equal(process.env.FORKWISE_TURN_CARD_TOKEN, undefined);
 const model = expectedModel ?? ${JSON.stringify(model)};
 const nativeDefault = models.find(candidate => candidate.isDefault)?.model;
@@ -585,7 +586,7 @@ for await (const line of createInterface({input: process.stdin})) {
         if (interactive === 'input') assert.deepEqual(result, { answers: { which: { answers: ['A'] } } });
         else {
           assert.ok(['accept', 'decline', 'cancel'].includes(result.decision));
-          if (result.decision === 'cancel') {
+          if (result.decision === 'cancel' && !cancelApprovalUnapplied) {
             turn.status = 'interrupted';
             turn.items = [turn.items[0]];
           }

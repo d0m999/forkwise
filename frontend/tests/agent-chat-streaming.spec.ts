@@ -74,7 +74,7 @@ test('正式右栏只允许取消未核验的原生请求，断线后回查同�
   } finally {
     releaseReadback.resolve();
   }
-  await expect(card.getByText('已取消', { exact: true })).toBeVisible();
+  await expect(card.getByText('已提交取消，本轮已中断', { exact: true })).toBeVisible();
   await expect(chat.getByRole('separator', { name: '本轮已中断' })).toBeVisible();
   const history = await page.request.get(workspace.origin + '/api/agent-chat/conversations/' + id, { params: { projectId } });
   expect(await history.json()).toMatchObject({ threadId, messages: expect.arrayContaining([expect.objectContaining({

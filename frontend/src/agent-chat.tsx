@@ -39,7 +39,7 @@ type Message = { questionParts?: RecordedQuestionPart[]; fixedSnapshot?:FixedMat
 type InputPrompt = { token: string; type: "input"; questions: { id: string; header: string; question: string; isSecret?: boolean; isOther?: boolean;
   options?: { label: string; description: string }[] | null }[] };
 type NativePrompt = InputPrompt | Extract<ApprovalCard, {state:'pending'}>;
-const decisionLabels = { accept: '已批准', decline: '已拒绝', cancel: '已取消' };
+const decisionLabels = { accept: '已批准', decline: '已拒绝', cancel: '已提交取消，本轮已中断' };
 const approvalActionLabels = { accept: '批准', decline: '拒绝', cancel: '取消本轮' };
 const approvalActions = ['accept', 'decline', 'cancel'] as const;
 const expiredApprovalMessage = '这项待批准请求已结束或暂时不可读取。';
@@ -714,7 +714,8 @@ function ApprovalRequestCard({ card, disabled, queued, rememberedScope, submissi
   const verification = details?.verifiedScope === 'private-new-files' ? '已核验，仅在此对话的私有工作目录内新建所列文件。'
     : details?.verifiedScope === 'isolated-tool' ? '已核验隔离工具的执行范围。' : '尚未核验此操作的执行范围及可访问材料。';
   const rows = details && [
-    { label: card.type === 'file' ? '原始文件更改' : details.terminalInput ? '原始终端输入' : '原始命令',
+    { label: card.type === 'file' ? details.filePreview ? '文件更改预览' : '原始文件更改'
+      : details.terminalInput ? '原始终端输入' : '原始命令',
       text: visibleScope.description || '原生请求未提供操作详情', code: true },
     { label: details.cwd?.source === 'turn' ? '回合工作目录' : '工作目录', text: details.cwd?.path ?? '原生未报告' },
     { label: '请求理由', text: visibleScope.reason || '原生未提供理由' },
@@ -1687,7 +1688,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
       const key = approvalKey(approvalTarget(current, approval));
       if (!announcedStatus.approvals.has(key) || announcedStatus.decisions.has(key)) return [];
       announcedStatus.decisions.add(key);
-      return [{ key, text: '工具请求' + decisionLabels[approval.decision] }];
+      return [{ key, text: approval.decision === 'cancel' ? '已提交取消' : '工具请求' + decisionLabels[approval.decision] }];
     });
     if (decisions.length) setApprovalDecisions(decisions);
 

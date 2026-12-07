@@ -107,6 +107,8 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   interactive?: 'command' | 'file' | 'input';
   approvalFilePath?: string;
   legacyNamedReadOnly?: boolean;
+  commandApproval?: { availableDecisions: string[]; networkApprovalContext?: { host: string; protocol: string } };
+  cancelApprovalUnapplied?: boolean;
   omitApprovalNotice?: boolean;
 } = {}) {
   writeFileSync(modelSettings, JSON.stringify({ models, ...behavior }), { mode: 0o600 });
@@ -2713,6 +2715,69 @@ it.each(['command', 'file'] as const)('无项目 named read-only 不能批准外
     expect.objectContaining({ approval: expect.objectContaining({ state: 'confirmed', decision: 'decline' }) }),
   ]));
   expect(existsSync(join(directory, 'no-project', 'synthetic-marker'))).toBe(false);
+});
+
+it.each([
+  { caseName: '请求关闭且本轮中断', cancelApprovalUnapplied: false, omitApprovalNotice: false, confirmed: true },
+  { caseName: '请求关闭但本轮完成', cancelApprovalUnapplied: true, omitApprovalNotice: false, confirmed: false },
+  { caseName: '本轮中断但缺少请求回执', cancelApprovalUnapplied: false, omitApprovalNotice: true, confirmed: false },
+])('联网审批取消按同一请求及原生终态确认（$caseName）', async ({ cancelApprovalUnapplied, omitApprovalNotice, confirmed }) => {
+  const chat = chats = new AgentChat(directory, 'test', { projectDirectory: () => null });
+  const post = terminalWorkspacePost(chat);
+  const { id } = chat.create();
+  setFixtureModels(availableModels, { interactive: 'command', cancelApprovalUnapplied, omitApprovalNotice,
+    commandApproval: { availableDecisions: ['cancel'], networkApprovalContext: { host: 'example.test', protocol: 'https' } },
+  });
+  const start = await post('/' + id + '/turns', { text: '取消联网合成操作' });
+  expect(start.status).toBe(202);
+  const { request } = await start.json() as { request: { token: string; id: string; turnId: string } };
+  const decision = await post('/' + id + '/requests/' + request.token, { decision: 'cancel' });
+  expect(decision.status).toBe(200);
+  expect(await decision.json()).toMatchObject({ messages: expect.arrayContaining([
+    expect.objectContaining({ approval: expect.objectContaining({ id: request.id, state: 'submitting' }) }),
+  ]) });
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  await chat.close();
+  if (cancelApprovalUnapplied) {
+    const path = join(directory, `tool-approvals-${id}.json`);
+    const receipts = JSON.parse(readFileSync(path, 'utf8'));
+    expect(receipts).toMatchObject([{ id: request.id, state: 'unconfirmed' }]);
+    // Older workspaces persist only the request-close observation as confirmed.
+    writeFileSync(path, JSON.stringify([{ ...receipts[0], state: 'confirmed', decision: 'cancel' }]));
+  }
+  const reopened = chats = new AgentChat(directory, 'test', { projectDirectory: () => null });
+  const { messages } = await reopened.get(id);
+  const approval = messages.find(row => row.approval?.id === request.id)?.approval;
+  expect(approval).toMatchObject({ turnId: request.turnId, requestId: 0,
+    ...(confirmed ? { state: 'confirmed', decision: 'cancel' } : { state: 'unconfirmed' }),
+  });
+  if (!confirmed) expect(approval).not.toHaveProperty('decision');
+  expect(messages).toEqual(expect.arrayContaining([
+    expect.objectContaining({ turnStatus: cancelApprovalUnapplied ? 'completed' : 'interrupted' }),
+  ]));
+});
+
+it('等待私有新建文件审批时目标已经存在，详情收回批准且保留原请求的拒绝', async () => {
+  const chat = chats = new AgentChat(directory, 'test', { projectDirectory: () => null });
+  const post = terminalWorkspacePost(chat);
+  const { id } = chat.create();
+  setFixtureModels(availableModels, { interactive: 'file' });
+  const start = await post('/' + id + '/turns', { text: '等待合成文件审批' });
+  expect(start.status).toBe(202);
+  const { request } = await start.json() as { request: { token: string; id: string; approvalAvailable: boolean } };
+  expect(request.approvalAvailable).toBe(true);
+  const target = join(directory, 'no-project', 'synthetic-marker');
+  writeFileSync(target, '期间从工作台之外新建的合成目标');
+  const current = await chat.get(id);
+  expect(current.request).toMatchObject({ id: request.id, token: request.token, approvalAvailable: false });
+  expect(current.messages).toEqual(expect.arrayContaining([expect.objectContaining({
+    approval: expect.objectContaining({ id: request.id, approvalAvailable: false, details: expect.objectContaining({ verifiedScope: null }) }),
+  })]));
+  const path = '/' + id + '/requests/' + request.token;
+  expect((await post(path, { decision: 'accept' })).status).toBe(403);
+  expect((await post(path, { decision: 'decline' })).status).toBe(200);
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  expect(readFileSync(target, 'utf8')).toBe('期间从工作台之外新建的合成目标');
 });
 
 it('在当前连接批准、拒绝 ID 为零的原生请求，重开同一对话仍能核对回执', async () => {

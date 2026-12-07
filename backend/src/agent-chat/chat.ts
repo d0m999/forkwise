@@ -300,7 +300,16 @@ function nativeMessages(thread: NativeThread, projectId: string | undefined, rej
   }
   for (const turn of thread.turns) {
     if (turn.id === rejectedModelTurnId) continue;
-    const turnApprovals = approvalsByTurn.get(turn.id) ?? [];
+    const terminalConflict = conflictingTurns.has(turn.id);
+    const turnApprovals = (approvalsByTurn.get(turn.id) ?? []).map(approval => {
+      if (approval.state === 'confirmed' && approval.decision === 'cancel' &&
+          (turn.status !== 'interrupted' || terminalConflict)) {
+        // Older receipts could confirm cancellation based only on request closure.
+        const { decision, ...receipt } = approval;
+        return { ...receipt, state: 'unconfirmed' as const };
+      }
+      return approval;
+    });
     const itemIds = new Set(turn.items.map(item => item.id));
     const unmatched = turnApprovals.filter(approval => !itemIds.has(approval.itemId));
     const approvalsByItem = new Map<string, ApprovalReceipt[]>();
@@ -309,7 +318,6 @@ function nativeMessages(thread: NativeThread, projectId: string | undefined, rej
       if (itemApprovals) itemApprovals.push(receipt);
       else approvalsByItem.set(receipt.itemId, [receipt]);
     }
-    const terminalConflict = conflictingTurns.has(turn.id);
     const final = turn.status === 'completed' && !terminalConflict ? turn.items.findLast(item=>item.type === 'agentMessage') : undefined;
     for (const item of turn.items) {
       // Compacted native history can omit the tool item while retaining the turn.
@@ -3242,6 +3250,7 @@ export class AgentChat {
     let pendingLocalSources = false;
     let draftFailureTurnId: string | undefined;
     let pendingTerminalStatus: z.infer<typeof terminalTurnStatus> | undefined;
+    let verifiedInterruption = false;
     let terminalReadbackError: DomainError | undefined;
     let poll: ReturnType<typeof setTimeout> | undefined;
     let checking = !!active.nativeProjectPlan;
@@ -3394,6 +3403,7 @@ export class AgentChat {
       } else {
         checkpoint = digest(bytes);
       }
+      verifiedInterruption = confirmed.status === 'interrupted';
       const hadDispatches = !!chat.cardDispatches?.length;
       if (chat.cardDispatches?.length) {
         // This verified suffix contains exactly the current turn, and started at the untouched pre-dispatch hash.
@@ -3471,6 +3481,7 @@ export class AgentChat {
       checking = false;
       clearTimeout(poll);
       clearTimeout(timer);
+      active.controls?.finishCancellation(started.id, verifiedInterruption);
       // Retain the notification even when retrying readback ends in an RPC error.
       if (pendingTerminalStatus && active.rejectedModelTurnId !== started.id && chat.rejectedModelTurnId !== started.id) {
         chat.terminalStatusConflict = { turnId: started.id, notifiedStatus: pendingTerminalStatus };

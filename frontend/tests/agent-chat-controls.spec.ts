@@ -1398,7 +1398,7 @@ test('无法核验批准范围且原生只允许批准或取消时，仍可从�
   await expect(card.getByRole('heading')).toBeFocused();
   await expect(cancel).toBeEnabled();
   await cancel.click({ timeout: 4_000 });
-  await expect(card.getByText('已取消', { exact: true })).toBeVisible();
+  await expect(card.getByText('已提交取消，本轮已中断', { exact: true })).toBeVisible();
   await expect(card.getByRole('alert')).toHaveCount(0);
   await expect(chat.getByText('本轮已中断', { exact: true })).toBeVisible();
 });

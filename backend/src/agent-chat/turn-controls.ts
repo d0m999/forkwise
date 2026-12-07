@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { requireThat } from '../domain/errors.js';
 import { nativeRequestId, type NativeRequest } from './codex.js';
@@ -19,6 +20,7 @@ const file = owner.extend({ reason: z.string().nullish(), grantRoot: z.string().
 const changes = z.object({ threadId: z.string(), turnId: z.string(), item: z.object({ type: z.literal('fileChange'),
   id: z.string(), changes: z.array(z.object({ path: z.string(), diff: z.string(),
     kind: z.object({ type: z.string(), move_path: z.string().nullish(), movePath: z.string().nullish() }) })) }) });
+type FileChanges = z.infer<typeof changes>['item']['changes'];
 const decision = z.enum(['accept', 'decline', 'cancel']);
 type Decision = z.infer<typeof decision>;
 export const nativeAnswer = z.union([
@@ -27,7 +29,7 @@ export const nativeAnswer = z.union([
 ]);
 // A native file patch can be inspected without interpreting a shell command.
 // Only fresh leaves in the private no-project directory have no local input.
-function newFilesUnder(cwd: string, files: z.infer<typeof changes>['item']['changes']) {
+function newFilesUnder(cwd: string, files: FileChanges) {
   try {
     if (!files.length || !lstatSync(cwd).isDirectory()) return false;
     const canonical = realpathSync(cwd);
@@ -62,6 +64,7 @@ type ApprovalScope = z.infer<typeof approvalIdentity> & { description: string; r
   verifiedScope: 'isolated-tool' | 'private-new-files' | null;
   requestedScope?: string;
   terminalInput?: true;
+  filePreview?: true;
 } };
 export const approvalReceipt = z.discriminatedUnion('state', [
   approvalIdentity.extend({ state: z.literal('confirmed'), decision }),
@@ -81,7 +84,8 @@ export class TurnControls {
   private readonly pending = new Map<string | number, Pending>();
   private readonly seen = new Set<string | number>();
   private readonly approvals = new Map<string, ApprovalCard>();
-  private readonly patches = new Map<string, z.infer<typeof changes>['item']['changes']>();
+  private readonly patches = new Map<string, { files: FileChanges; verified: boolean }>();
+  private cancellation: { request: Pending; resolved: boolean } | undefined;
   private turnId?: string;
   private ended = false;
   private lastInteraction = Date.now();
@@ -161,7 +165,8 @@ export class TurnControls {
 
   private fileApproval(identity: Pick<ApprovalPrompt, 'id' | 'requestId' | 'threadId' | 'turnId' | 'itemId'>,
     { reason, grantRoot, turnId, itemId }: z.infer<typeof file>): { prompt: ApprovalPrompt; checkFiles?: () => boolean } {
-    const files = this.patches.get(JSON.stringify([turnId, itemId])) ?? [];
+    const patch = this.patches.get(JSON.stringify([turnId, itemId]));
+    const files = patch?.files ?? [];
     const operations: Record<string, string> = { add: '新增', delete: '删除', update: '修改' };
     const description = files.map(({ path, kind, diff }) => {
       const destination = kind.move_path ?? kind.movePath;
@@ -169,12 +174,14 @@ export class TurnControls {
       return [`${operation} ${path}`, destination != null ? `移动至 ${destination}` : undefined, diff].filter(Boolean).join('\n');
     }).join('\n\n');
     const { turn, privateChat } = this.directories;
-    const checkFiles = !this.toolsIsolated && privateChat && grantRoot == null ? () => newFilesUnder(privateChat, files) : undefined;
-    const verifiedScope = files.length > 0 && this.toolsIsolated && grantRoot == null ? 'isolated-tool'
+    const checkFiles = patch?.verified && !this.toolsIsolated && privateChat && grantRoot == null
+      ? () => newFilesUnder(privateChat, files) : undefined;
+    const verifiedScope = patch?.verified && files.length > 0 && this.toolsIsolated && grantRoot == null ? 'isolated-tool'
       : checkFiles?.() ? 'private-new-files' : null;
     const prompt: ApprovalPrompt = { ...identity, type: 'file', reason, description, decisions: ['accept', 'decline', 'cancel'],
       approvalAvailable: verifiedScope !== null, details: { cwd: turn ? { path: turn, source: 'turn' } : null, verifiedScope,
         ...(grantRoot != null ? { requestedScope: `授权目录 ${grantRoot}` } : {}),
+        ...(patch && !patch.verified ? { filePreview: true } : {}),
       } };
     return { prompt, ...(checkFiles ? { checkFiles } : {}) };
   }
@@ -194,8 +201,12 @@ export class TurnControls {
     if (receipt.turnId === this.turnId) this.saveApproval(receipt);
   }
 
-  private updatePatch(turnId: string, itemId: string, files: z.infer<typeof changes>['item']['changes']) {
-    this.patches.set(JSON.stringify([turnId, itemId]), files);
+  private updatePatch(turnId: string, itemId: string, files: FileChanges, verified: boolean) {
+    const key = JSON.stringify([turnId, itemId]);
+    const previous = this.patches.get(key);
+    // Streaming previews can precede a hook rewrite. Only item/started carries the actual patch.
+    if (previous && isDeepStrictEqual(previous.files, files) && (previous.verified || !verified)) return;
+    this.patches.set(key, { files, verified });
     for (const pending of this.pending.values()) {
       if (pending.turnId !== turnId || pending.itemId !== itemId || pending.prompt.type !== 'file' || !pending.fileRequest || pending.sent) continue;
       const { id, requestId, threadId } = pending.prompt;
@@ -207,29 +218,47 @@ export class TurnControls {
     }
   }
 
+  private checkApprovalScope(pending: Pending) {
+    const { prompt, checkFiles } = pending;
+    if (prompt.type === 'input' || !prompt.approvalAvailable) return false;
+    if (!checkFiles || checkFiles()) return true;
+    pending.prompt = { ...prompt, approvalAvailable: false, details: { ...prompt.details, verifiedScope: null } };
+    this.approvals.set(prompt.id, { ...pending.prompt, token: pending.token, state: 'pending' });
+    return false;
+  }
+
   approvalCards() {
+    for (const pending of this.pending.values()) {
+      if (!pending.sent) this.checkApprovalScope(pending);
+    }
     return this.turnId ? [...this.approvals.values()].filter(card => card.turnId === this.turnId) : [];
   }
 
   observe(method: string, params: unknown) {
-    if (this.ended) return;
     if (method === 'serverRequest/resolved') {
       const resolved = z.object({ threadId: z.literal(this.threadId), requestId: nativeRequestId }).safeParse(params);
       if (!resolved.success) return;
       const pending = this.pending.get(resolved.data.requestId);
-      if (pending) this.settle(pending, true);
-    } else if (method === 'item/fileChange/patchUpdated') {
+      if (pending && this.cancellation?.request === pending) {
+        // Native can close a managed-network callback without using our reply.
+        this.cancellation.resolved = true;
+        this.pending.delete(pending.native.id);
+        this.lastInteraction = Date.now();
+      } else if (pending && !this.ended) this.settle(pending, true);
+      return;
+    }
+    if (this.ended) return;
+    if (method === 'item/fileChange/patchUpdated') {
       const scope = owner.safeParse(params);
       if (!scope.success || scope.data.threadId !== this.threadId ||
           (this.turnId && this.turnId !== scope.data.turnId)) return;
       const { itemId, turnId } = scope.data;
       const patch = owner.extend({ changes: changes.shape.item.shape.changes }).safeParse(params);
-      this.updatePatch(turnId, itemId, patch.success ? patch.data.changes : []);
+      this.updatePatch(turnId, itemId, patch.success ? patch.data.changes : [], false);
     } else if (method === 'item/started') {
       const patch = changes.safeParse(params);
       if (patch.success && patch.data.threadId === this.threadId && (!this.turnId || this.turnId === patch.data.turnId)) {
-        const key = JSON.stringify([patch.data.turnId, patch.data.item.id]);
-        if (!this.patches.has(key)) this.updatePatch(patch.data.turnId, patch.data.item.id, patch.data.item.changes);
+        this.updatePatch(patch.data.turnId, patch.data.item.id, patch.data.item.changes, true);
       }
     }
   }
@@ -248,8 +277,17 @@ export class TurnControls {
 
   stop() {
     this.ended = true;
-    for (const pending of this.pending.values()) this.settle(pending, false);
+    for (const pending of this.pending.values()) {
+      if (this.cancellation?.request !== pending) this.settle(pending, false);
+    }
     this.patches.clear();
+  }
+
+  finishCancellation(turnId: string, interrupted: boolean) {
+    const cancellation = this.cancellation;
+    if (!cancellation || cancellation.request.turnId !== turnId) return;
+    this.cancellation = undefined;
+    this.settle(cancellation.request, cancellation.resolved && interrupted);
   }
 
   detail(): { activeTurnId?: string; interrupting?: boolean; request?: (InputPrompt & { token: string }) | Extract<ApprovalCard, { state: 'pending' }> } {
@@ -277,7 +315,7 @@ export class TurnControls {
       this.answeredQuestions.push({ itemId: pending.itemId, questions: prompt.questions, answers: answer.answers });
     } else {
       requireThat('decision' in answer && prompt.decisions.includes(answer.decision), 'CODEX_APPROVAL_INVALID', '原生请求不支持此决定。', 400);
-      requireThat(answer.decision !== 'accept' || (prompt.approvalAvailable && (!pending.checkFiles || pending.checkFiles())),
+      requireThat(answer.decision !== 'accept' || this.checkApprovalScope(pending),
         'CODEX_TOOL_CONTEXT_BLOCKED', '尚未核验工具可访问的材料范围，无法批准。', 403);
       const { approvalAvailable, decisions, ...scope } = prompt;
       pending.sent = answer.decision;
@@ -286,7 +324,10 @@ export class TurnControls {
         this.settle(pending, false);
         requireThat(false, 'CODEX_UNAVAILABLE', '原生连接已结束，未能发送审批决定。', 503);
       }
-      if (answer.decision === 'cancel') this.interruptSent = true;
+      if (answer.decision === 'cancel') {
+        this.cancellation = { request: pending, resolved: false };
+        this.interruptSent = true;
+      }
     }
     this.lastInteraction = Date.now();
   }

@@ -43,6 +43,8 @@ it('普通宿主只审批私有无项目根内新建文件，并在批准时再�
   } });
   writeFileSync(join(root, 'leaf.txt'), '');
   expect(() => control.answer(allowed.token, { decision: 'accept' })).toThrow();
+  expect(control.approvalCards()).toMatchObject([{ approvalAvailable: false, details: { verifiedScope: null } }]);
+  expect(control.detail().request).toMatchObject({ token: allowed.token, approvalAvailable: false });
   control.answer(allowed.token, { decision: 'decline' });
   control.observe('serverRequest/resolved', { threadId: 'thread', requestId: 'a' });
   symlinkSync(tmpdir(), join(root, 'link'));
@@ -95,21 +97,58 @@ it('尊重原生明确给出的空选项及仅供会话级授权的选项', () =
   expect(respond).not.toHaveBeenCalled();
 });
 
+it('联网审批在原生回合自行完成时，仅收到请求关闭不能确认取消', () => {
+  const save = vi.fn();
+  const control = new TurnControls('thread', false, vi.fn(), undefined, save);
+  const respond = vi.fn(() => true);
+  control.started('turn');
+  control.request({ id: 0, method: 'item/commandExecution/requestApproval', respond,
+    params: { ...scope, networkApprovalContext: { host: 'example.test', protocol: 'https' },
+      availableDecisions: ['cancel'] } });
+  const { token } = control.detail().request!;
+  control.answer(token, { decision: 'cancel' });
+  expect(respond).toHaveBeenCalledExactlyOnceWith({ result: { decision: 'cancel' } });
+  control.observe('serverRequest/resolved', { threadId: scope.threadId, requestId: 0 });
+  expect(save).not.toHaveBeenCalledWith(expect.objectContaining({ state: 'confirmed', decision: 'cancel' }));
+  control.stop();
+  control.finishCancellation(scope.turnId, false);
+  expect(control.approvalCards()).toMatchObject([{ requestId: 0, state: 'unconfirmed' }]);
+});
+
+it('原生开始项里的最终文件更改覆盖较早的流式预览，并决定批准范围', () => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'fw-control-'));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const control = new TurnControls('thread', false, vi.fn(), { turn: root, privateChat: root });
+  control.started('turn');
+  const respond = vi.fn(() => true);
+  control.observe('item/fileChange/patchUpdated', { ...scope, changes: [
+    { path: 'safe-preview.txt', diff: '+preview', kind: { type: 'add' } },
+  ] });
+  control.observe('item/started', { ...scope, item: { id: scope.itemId, type: 'fileChange', changes: [
+    { path: '../outside.txt', diff: '+rewritten', kind: { type: 'add' } },
+  ] } });
+  control.request({ id: 0, method: 'item/fileChange/requestApproval', params: scope, respond });
+  const card = control.detail().request!;
+  expect(card).toMatchObject({ description: expect.stringContaining('../outside.txt'), approvalAvailable: false });
+  expect(() => control.answer(card.token, { decision: 'accept' })).toThrow(expect.objectContaining({ code: 'CODEX_TOOL_CONTEXT_BLOCKED' }));
+  expect(respond).not.toHaveBeenCalled();
+});
+
 it('补丁更新重发当前审批令牌，并按新修改显示批准范围', () => {
   const control = new TurnControls('thread', true, vi.fn());
   control.started('turn');
   const respond = vi.fn(() => true);
   const changes = (path: string) => [{ path, diff: '+value', kind: { type: 'add' } }];
   control.observe('item/started', { ...scope, item: { id: scope.itemId, type: 'fileChange', changes: changes('start') } });
-  control.observe('item/fileChange/patchUpdated', { ...scope, changes: changes('before') });
   control.request({ id: 0, method: 'item/fileChange/requestApproval', params: scope, respond });
   const before = control.detail().request!;
-  expect(before).toMatchObject({ description: expect.stringContaining('before') });
+  expect(before).toMatchObject({ description: expect.stringContaining('start'), approvalAvailable: true });
   control.observe('item/fileChange/patchUpdated', { ...scope, turnId: 'other', changes: changes('wrong') });
   expect(control.detail().request?.token).toBe(before.token);
   control.observe('item/fileChange/patchUpdated', { ...scope, changes: changes('after') });
   const after = control.detail().request!;
-  expect(after).toMatchObject({ description: expect.stringContaining('after') });
+  expect(after).toMatchObject({ description: expect.stringContaining('after'), approvalAvailable: false,
+    details: { filePreview: true, verifiedScope: null } });
   expect(() => control.answer(before.token, { decision: 'accept' })).toThrow();
   expect(after).toHaveProperty('id', before.type !== 'input' ? before.id : undefined);
   control.observe('item/fileChange/patchUpdated', { ...scope, changes: [
@@ -121,7 +160,10 @@ it('补丁更新重发当前审批令牌，并按新修改显示批准范围', (
   control.answer(moved.token, { decision: 'cancel' });
   expect(control.detail()).toEqual({ activeTurnId: 'turn', interrupting: true });
   expect(respond).toHaveBeenCalledWith({ result: { decision: 'cancel' } });
+  control.stop();
   control.observe('serverRequest/resolved', { threadId: 'thread', requestId: 0 });
+  expect(control.approvalCards()[0]).toMatchObject({ state: 'submitting' });
+  control.finishCancellation('turn', true);
   expect(control.approvalCards()[0]).toMatchObject({ state: 'confirmed', decision: 'cancel' });
 });
 
