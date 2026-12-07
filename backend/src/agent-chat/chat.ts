@@ -17,7 +17,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { z, ZodError } from 'zod';
 import { inspectProjectDirectory, type ProjectDirectory } from '../mapping/project-directory.js';
 import { DomainError, requireThat } from '../domain/errors.js';
-import { CodexConnection, chatModelName, codexChatModel, type ChatModel, projectReadBarrier, restrictedProjectProfile, codexModelArgs, codexStorageEnvironment } from './codex.js';
+import { CodexConnection, chatModelName, codexChatModel, type ChatModel, projectReadBarrier, restrictedProjectProfile,
+  codexModelArgs, codexStorageEnvironment, nativeProjectIntegrationOverrides, nativeProjectPlanProfile, nativeProjectPlanSettings } from './codex.js';
 import { bundledInstructions, repeatsScopedPreamble, createRolloutContextVerifier, rolloutOpenSettings, type RolloutOpenSettings } from './rollout-context.js';
 import { isNativeTurnAbortMarker, isTurnUsageRecord, rolloutEnvelope, turnTextPhase as phase, turnUsageNotification,
   verifiedTextPayload, type RolloutRecord, type TurnUsage } from './rollout-text.js';
@@ -67,6 +68,7 @@ const savedChat = z.object({
   legacyContinuationTurnId: z.string().optional(),
   continuedAfterRejection: z.boolean().optional(),
   qualifiedOpenAI: z.literal(true).optional(),
+  nativeProjectPlanThreadId: z.uuid().optional(),
 }).transform(({ continuedAfterRejection, ...chat }) => {
   // The old flag attests only to the recording saved with it. Future sends replace checkpoint.
   if (continuedAfterRejection && chat.checkpoint) chat.legacyContinuationCheckpoint = chat.checkpoint;
@@ -124,7 +126,7 @@ export type ChatErrorPresentation = {
   parts: { kind: 'terminal' | 'independent'; text: string }[];
 };
 type TerminalNotify = (method: string, params: unknown) => void;
-type PreparedTerminal = { connection: CodexConnection; permissions: z.infer<typeof nativePermissions>; openSettings?: RolloutOpenSettings };
+type PreparedTerminal = { connection: CodexConnection; nativeProjectPlan: boolean; permissions: z.infer<typeof nativePermissions>; openSettings?: RolloutOpenSettings };
 type TerminalTurn = {
   directory: ProjectDirectory;
   owner: symbol;
@@ -149,6 +151,7 @@ type RunningChat = {
   cardToolReceipts?: CardToolReceipt[];
   expectedModel: ChatModel;
   plan: boolean;
+  nativeProjectPlan?: { cwd: string; path?: string };
   controls?: TurnControls;
   messages: Message[];
   previousTurnIds: string[];
@@ -170,6 +173,7 @@ const blockedHistory = () => new DomainError(
   403,
 );
 const loginMessage = '请在终端运行 codex login，完成后回到见岔刷新。';
+const nativeProjectPlanLogin = '请在终端运行 codex login，用 ChatGPT 账户登录 Codex 后再发送。';
 const modelUnavailableMessage = '当前 Codex 未提供 gpt-6-luna 或 gpt-6.1-terra。请检查原生模型列表后刷新。';
 const rerouteGraceMs = 2_000;
 const turnHistoryReadAttempts = 5;
@@ -500,6 +504,208 @@ function needsContentVerification(bytes: Buffer, active: RunningChat) {
   return false;
 }
 
+const planRecordIdentity = z.object({ thread_id: z.string().optional(), turn_id: z.string().optional(),
+  root_turn_id: z.string().nullish() });
+const planRecord = rolloutEnvelope.extend({
+  metadata: planRecordIdentity.passthrough().nullish(),
+  payload: planRecordIdentity.extend({ type: z.string().optional() }).passthrough(),
+});
+const planResponseMetadata = z.object({ turn_id: z.string(), content_item_kinds: z.array(z.string()).optional(),
+  content_item_metadata: z.array(z.unknown()).optional() });
+const planInputText = z.tuple([z.object({ type: z.literal('input_text'), text: z.string() })]);
+const planMessageContent = z.array(z.object({ type: z.enum(['input_text', 'output_text']), text: z.string() })).min(1);
+const planEventItems = new Set(['AgentMessage', 'Plan', 'Reasoning', 'CommandExecution', 'FileChange']);
+const planSource = z.object({ id: planRecordIdentity.extend({
+  message_id: z.string(), turn_id: z.string(), role: z.enum(['user', 'assistant']),
+}) });
+const noPlanMcp = z.strictObject({ status: z.literal('none') });
+
+function readPlanRecord(line: string) {
+  try { return planRecord.parse(JSON.parse(line)); } catch { throw blockedHistory(); }
+}
+
+const planSettings = z.object({ model: chatModelName, model_provider_id: z.literal('openai'),
+  cwd: z.string(), runtime_workspace_roots: z.tuple([z.string()]), approval_policy: z.literal('on-request'),
+  approvals_reviewer: z.literal('user'), active_permission_profile: z.object({ id: z.literal(nativeProjectPlanSettings.permissions) }),
+  permission_profile: z.object({ type: z.literal('managed'), network: z.literal('restricted') }) });
+
+function matchesNativeProjectSettings(record: ReturnType<typeof readPlanRecord>, threadId: string, model: ChatModel, cwd: string) {
+  if (record.type !== 'event_msg' || record.metadata !== undefined || record.payload.type !== 'thread_settings_applied' ||
+      record.payload.thread_id !== threadId || record.payload.turn_id !== undefined || record.payload.root_turn_id != null) return false;
+  const settings = planSettings.safeParse(record.payload.thread_settings).data;
+  return settings?.model === model && settings.cwd === cwd && settings.runtime_workspace_roots[0] === cwd;
+}
+
+function repeatsNativeProjectSettings(bytes: Buffer, checkpoint: string, threadId: string, model: ChatModel, cwd: string) {
+  if (bytes.at(-1) !== 10) return false;
+  const start = bytes.lastIndexOf(10, bytes.length - 2) + 1;
+  if (!start || digest(bytes.subarray(0, start)) !== checkpoint) return false;
+  try {
+    const previous = readPlanRecord(bytes.toString('utf8', bytes.lastIndexOf(10, start - 2) + 1, start - 1));
+    const appended = readPlanRecord(bytes.toString('utf8', start, bytes.length - 1));
+    return previous.ordinal !== undefined && appended.ordinal === previous.ordinal + 1 &&
+      matchesNativeProjectSettings(appended, threadId, model, cwd);
+  } catch {
+    return false;
+  }
+}
+
+function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<RunningChat['completedTurn']>,
+  active: RunningChat, bytes: Buffer, clientUserMessageId: string | undefined) {
+  const start = active.recordingStart;
+  const scope = active.nativeProjectPlan!;
+  const question = active.question?.text;
+  const actual = thread.turns.at(-1);
+  const inputs = actual?.items.filter(item => item.type === 'userMessage') ?? [];
+  const input = inputs[0];
+  const earlyAbort = turn.status === 'interrupted' && actual?.items.length === 0 && !active.userMessageId;
+  const matchesInput = inputs.length === 1 && input?.content?.length === 1 && input.content[0]?.type === 'text' &&
+    input.content[0].text === question && (!active.userMessageId || input.id === active.userMessageId);
+  if (!start || !thread.path || (scope.path && thread.path !== scope.path) || !question ||
+      (!earlyAbort && !matchesInput) ||
+      bytes.length <= start.size || bytes.at(-1) !== 10 ||
+      (start.size > 0 && bytes[start.size - 1] !== 10) || digest(bytes.subarray(0, start.size)) !== start.checkpoint)
+    throw blockedHistory();
+
+  // Native tools record their output in the same rollout as this turn. Check
+  // its boundaries and input before retaining those records for the next send.
+  let lastOrdinal = start.size > 0
+    ? readPlanRecord(bytes.toString('utf8', bytes.lastIndexOf(10, start.size - 2) + 1, start.size - 1)).ordinal : undefined;
+  let started = false;
+  let finished = false;
+  let witnessedInput = false;
+  let rawInput = false;
+  let environment = false;
+  let nativeTools = false;
+  let abortMarker = false;
+  const calls = new Map<string, string>();
+  const verifyQuestion = verifyQuestionRecords(turn.id, active.controls?.answeredQuestions ?? []);
+  const rows = bytes.toString('utf8', start.size, bytes.length - 1).split('\n');
+  for (const [index, line] of rows.entries()) {
+    const record = readPlanRecord(line);
+    const { ordinal: currentOrdinal, type, payload, metadata } = record;
+    if (lastOrdinal !== undefined ? currentOrdinal !== lastOrdinal + 1
+      : currentOrdinal !== undefined && (start.size > 0 || index !== 0 || currentOrdinal !== 0)) throw blockedHistory();
+    lastOrdinal = currentOrdinal;
+    if (!start.size && index === 0) {
+      const session = z.object({ id: z.literal(thread.id), cwd: z.literal(scope.cwd), model_provider: z.literal('openai') });
+      if (type !== 'session_meta' || !session.safeParse(payload).success) throw blockedHistory();
+      continue;
+    }
+    if (finished || (abortMarker && (type !== 'event_msg' || payload.type !== 'turn_aborted')) ||
+        type === 'session_meta' || [metadata, payload].some(row => row &&
+        ((row.thread_id !== undefined && row.thread_id !== thread.id) ||
+         (row.turn_id !== undefined && row.turn_id !== turn.id) ||
+         (row.root_turn_id != null && row.root_turn_id !== turn.id)))) throw blockedHistory();
+    if (type === 'event_msg' && payload.type === 'thread_settings_applied') {
+      if ((!started && !start.size) || !matchesNativeProjectSettings(record, thread.id, active.expectedModel, scope.cwd))
+        throw blockedHistory();
+      continue;
+    }
+    if (!started && !(type === 'event_msg' && payload.type === 'task_started')) throw blockedHistory();
+    if (metadata?.mcp_attribution !== undefined && !noPlanMcp.safeParse(metadata.mcp_attribution).success) throw blockedHistory();
+    if (metadata?.retained_source !== undefined) {
+      const source = planSource.safeParse(metadata.retained_source).data?.id;
+      if (!source || (source.thread_id !== undefined && source.thread_id !== thread.id) ||
+          source.turn_id !== turn.id || source.message_id !== payload.id || source.role !== payload.role) throw blockedHistory();
+    }
+    if (rawInput && verifyQuestion(record)) continue;
+    if (type === 'turn_context') {
+      if (rawInput || payload.turn_id !== turn.id || payload.model !== active.expectedModel || payload.cwd !== scope.cwd) throw blockedHistory();
+      continue;
+    }
+    if (type === 'world_state') {
+      if (rawInput || !z.object({full: z.boolean(), state: z.record(z.string(), z.unknown())}).safeParse(payload).success) throw blockedHistory();
+      continue;
+    }
+    if (type === 'token_usage_record') {
+      if (!rawInput || payload.thread_id !== thread.id || payload.session_id !== thread.id || payload.turn_id !== turn.id)
+        throw blockedHistory();
+      continue;
+    }
+    if (type === 'response_item') {
+      if (payload.type === 'additional_tools') {
+        if (rawInput || nativeTools || payload.role !== 'developer' || !Array.isArray(payload.tools)) throw blockedHistory();
+        nativeTools = true;
+        continue;
+      }
+      const inner = planResponseMetadata.safeParse(payload.internal_chat_message_metadata_passthrough).data;
+      if (inner?.turn_id !== turn.id) throw blockedHistory();
+      if (payload.type === 'message') {
+        if (payload.role === 'user') {
+          const content = planInputText.safeParse(payload.content).data;
+          const text = content?.[0].text;
+          if (!earlyAbort && !rawInput && text === question && isDeepStrictEqual(inner.content_item_kinds, ['user.text'])) {
+            rawInput = true;
+          } else if (!rawInput && !environment && text?.startsWith('<environment_context>') && text.trimEnd().endsWith('</environment_context>') &&
+              isDeepStrictEqual(inner.content_item_kinds, ['environments.environment_context']) &&
+              isDeepStrictEqual(inner.content_item_metadata, [{ provenance: { type: 'harness', hook: false } }])) {
+            environment = true;
+          } else if (turn.status === 'interrupted' && isNativeTurnAbortMarker(record, turn.id)) {
+            abortMarker = true;
+          } else throw blockedHistory();
+        } else {
+          const content = planMessageContent.safeParse(payload.content).data;
+          const valid = content && (payload.role === 'developer' && !rawInput && content.every(part => part.type === 'input_text') ||
+            payload.role === 'assistant' && rawInput && content.every(part => part.type === 'output_text'));
+          if (!valid) throw blockedHistory();
+        }
+      } else if (payload.type === 'reasoning') {
+        if (!rawInput) throw blockedHistory();
+      } else if (payload.type === 'custom_tool_call' || payload.type === 'function_call') {
+        const trustedTool = payload.type === 'custom_tool_call' ? payload.name === 'exec'
+          : ['exec_command', 'write_stdin', 'update_plan'].some(name => name === payload.name);
+        if (!rawInput || typeof payload.call_id !== 'string' || calls.has(payload.call_id) ||
+            !trustedTool || (payload.namespace !== undefined && payload.namespace !== 'functions')) throw blockedHistory();
+        calls.set(payload.call_id, payload.type + '_output');
+      } else if (payload.type === 'custom_tool_call_output' || payload.type === 'function_call_output') {
+        if (typeof payload.call_id !== 'string' || calls.get(payload.call_id) !== payload.type) throw blockedHistory();
+        calls.delete(payload.call_id);
+      } else throw blockedHistory();
+      continue;
+    }
+    if (type !== 'event_msg') throw blockedHistory();
+    switch (payload.type) {
+      case 'model_rerouted':
+      case 'model_reroute':
+        throw blockedHistory();
+      case 'task_started':
+        if (started || payload.turn_id !== turn.id) throw blockedHistory();
+        started = true;
+        break;
+      case 'item_completed': {
+        const item = z.object({ type: z.string() }).passthrough().safeParse(payload.item).data;
+        if (!rawInput || !item || payload.thread_id !== thread.id || payload.turn_id !== turn.id) throw blockedHistory();
+        if (item.type !== 'UserMessage') {
+          if (!planEventItems.has(item.type)) throw blockedHistory();
+          break;
+        }
+        const content = z.object({ id: z.literal(input!.id),
+          content: z.tuple([z.object({ type: z.literal('text'), text: z.literal(question) })]),
+          client_id: z.string().nullish() }).safeParse(item);
+        if (witnessedInput || !content.success || (content.data.client_id != null && content.data.client_id !== clientUserMessageId))
+          throw blockedHistory();
+        witnessedInput = true;
+        break;
+      }
+      case 'token_count':
+        if (!rawInput) throw blockedHistory();
+        break;
+      case 'task_complete':
+      case 'turn_aborted': {
+        const terminal = payload.type === 'turn_aborted' ? 'interrupted' : payload.error ? 'failed' : 'completed';
+        if ((!witnessedInput && !earlyAbort) || payload.turn_id !== turn.id || turn.status !== terminal ||
+            (terminal === 'completed' && calls.size)) throw blockedHistory();
+        finished = true;
+        break;
+      }
+      default: throw blockedHistory();
+    }
+  }
+  if (!finished || !verifyQuestion.complete()) throw blockedHistory();
+  return digest(bytes);
+}
+
 function retriedTurnCheckpoint(thread: NativeThread, turn: NonNullable<RunningChat['completedTurn']>,
   active: RunningChat, bytes: Buffer, clientUserMessageId?: string) {
   const previous = active.recordingStart;
@@ -692,6 +898,7 @@ function terminalQuote(value: string) {
 }
 
 interface ProjectChatHost {
+  nativeProjectPlan?: true;
   allowSyntheticCard?: CardPermission;
   allowSyntheticHandoff?: HandoffPermission;
   allowSyntheticPdf?: PdfPermission;
@@ -869,22 +1076,80 @@ export class AgentChat {
     return actual;
   }
 
-  private inferenceDirectory(chat: SavedChat): ProjectDirectory {
+  private hasWorkbenchContext(chat: SavedChat) {
+    return !!(chat.pinnedCards?.length || chat.pinnedObjects?.length || chat.pinnedPdfs?.length ||
+      this.pendingCards.get(chat.id)?.length || this.pendingObjects.get(chat.id)?.length);
+  }
+
+  private canUseNativeProjectPlan(chat: SavedChat) {
+    return !!(this.host?.nativeProjectPlan && chat.projectId && !chat.external && !chat.handoff && !chat.qualifiedOpenAI &&
+      !this.hasWorkbenchContext(chat) && !Object.keys(chat.cardTurns ?? {}).length && !chat.cardDispatches?.length &&
+      (!chat.threadId || (chat.nativeProjectPlanThreadId === chat.threadId && chat.checkpoint)));
+  }
+
+  private inferenceDirectory(chat: SavedChat, nativeProjectPlan = false): ProjectDirectory {
     const actual = this.boundInferenceDirectory(chat);
-    if (!chat.projectId && !chat.external) return actual;
+    if (nativeProjectPlan || (!chat.projectId && !chat.external)) return actual;
     requireThat(this.host?.allowSyntheticDirectory?.(actual), 'CODEX_PROJECT_CONTEXT_BLOCKED',
       '项目工作目录可能包含材料。完成外传资格核验前，暂时无法从该目录启动或恢复 Codex。', 403);
     return actual;
   }
 
-  private requireCurrentDirectory(chat: SavedChat, expected: ProjectDirectory) {
-    const current = this.inferenceDirectory(chat);
+  private requireCurrentDirectory(chat: SavedChat, expected: ProjectDirectory, nativeProjectPlan = false) {
+    const current = this.inferenceDirectory(chat, nativeProjectPlan);
     requireThat(current.path === expected.path && current.identity === expected.identity,
       'PROJECT_DIRECTORY_CHANGED', '工作目录已更换，请重新发起本轮或终端接续。', 409);
   }
 
-  private async inferenceConnection(chat: SavedChat, directory: ProjectDirectory, model: ChatModel, onEvent?: TerminalNotify, onClose?: () => void, cardTools?: CardToolAccess) {
+  private nativeProjectScope(directory: ProjectDirectory) {
+    const projectRoots = this.host?.protectedProjectRoots;
+    requireThat(projectRoots, 'CODEX_PROJECT_CONTEXT_BLOCKED', '当前宿主无法隔离 Codex 对项目材料的访问。', 403);
+    return nativeProjectPlanProfile(dirname(dirname(this.file)), directory.path, projectRoots());
+  }
+
+  private requireNativeProjectScope(connection: CodexConnection, directory: ProjectDirectory) {
+    const scope = connection.projectPlanScope;
+    const current = this.nativeProjectScope(directory);
+    requireThat(scope?.cwd === current.cwd && isDeepStrictEqual(scope.denied, current.denied) &&
+      isDeepStrictEqual(scope.projectPaths, current.projectPaths), 'CODEX_PROJECT_SCOPE_CHANGED',
+      '项目文件夹的访问范围已变化，请重新发送。', 409);
+  }
+
+  private async inferenceConnection(chat: SavedChat, directory: ProjectDirectory, model: ChatModel, nativeProjectPlan: boolean,
+    onEvent?: TerminalNotify, onClose?: () => void, cardTools?: CardToolAccess) {
     const cwd = directory.path;
+    if (nativeProjectPlan) {
+      this.requireCurrentDirectory(chat, directory, true);
+      const profile = this.nativeProjectScope(directory);
+      let connection = this.connect(undefined, undefined, cwd, undefined, profile.args);
+      try {
+        const readConfig = async () => {
+          await connection.initialize(this.version);
+          return connection.call('config/read', { cwd, includeLayers: false });
+        };
+        let config = await readConfig();
+        const overrides = nativeProjectIntegrationOverrides(config);
+        if (overrides.length) {
+          // Discover effective names without opening a thread. The execution
+          // connection starts with each inherited integration disabled.
+          await connection.close();
+          this.requireCurrentDirectory(chat, directory, true);
+          connection = this.connect(undefined, undefined, cwd, undefined, [...profile.args, ...overrides]);
+          config = await readConfig();
+          requireThat(nativeProjectIntegrationOverrides(config).length === 0, 'CODEX_PROJECT_CONTEXT_BLOCKED',
+            '本轮 Codex 仍有启用的插件或 MCP，本轮未发送。', 403);
+        }
+        requireThat(restrictedProjectProfile(config, profile.denied, profile.id, true), 'CODEX_PROJECT_CONTEXT_BLOCKED',
+          '无法核验本轮 Codex 的项目只读权限。', 403);
+        connection.requiredProfile = profile.id;
+        connection.projectPlanScope = profile;
+        connection.observe(onEvent ?? (() => {}), onClose ?? (() => {}));
+        return connection;
+      } catch (error) {
+        await connection.close();
+        throw error;
+      }
+    }
     let connection = this.connect(undefined, undefined, cwd, undefined, undefined, cardTools);
     try {
       await connection.initialize(this.version);
@@ -1380,7 +1645,7 @@ export class AgentChat {
     const chat = this.find(id,projectId);
     requireThat(reader.projectId === projectId,'PROJECT_FORBIDDEN','只能核验本轮对话所属项目的材料。',403);
     try {
-      this.inferenceDirectory(chat);
+      this.inferenceDirectory(chat, inlineIds.length === 0 && this.canUseNativeProjectPlan(chat));
       this.requireCardHistory(chat,model,undefined,reader,'confirmed');
       const {pendingCards,pinnedCards,pendingObjects,pinnedObjects,pinnedPdfs} = this.context(id,projectId,reader);
       const deleted = new Set(pinnedCards.filter(card=>card.deleted).map(card=>card.cardId));
@@ -1539,7 +1804,8 @@ export class AgentChat {
     }
   }
 
-  private verifyRecording(chat: SavedChat, history: NativeThread, ownResume: boolean, open?: RolloutOpenSettings, targetModel?: ChatModel, cards?:CardReader) {
+  private verifyRecording(chat: SavedChat, history: NativeThread, ownResume: boolean, open?: RolloutOpenSettings, targetModel?: ChatModel,
+    cards?: CardReader, nativePlanCwd?: string) {
     const bytes = recording(history);
     const current = digest(bytes);
     if (targetModel) {
@@ -1567,27 +1833,35 @@ export class AgentChat {
       return { size: bytes.length, checkpoint: current };
     }
     if (current !== chat.checkpoint) {
-      if (!ownResume || !chat.checkpoint || !repeatsVerifiedSettings(bytes, chat.checkpoint, history.id, chatModelName.safeParse(chat.model).data ?? codexChatModel, open)) throw blockedHistory();
+      const prior = chat.checkpoint;
+      const expected = chatModelName.safeParse(chat.model).data ?? codexChatModel;
+      if (!ownResume || !prior || !(nativePlanCwd && chat.nativeProjectPlanThreadId === history.id
+        ? repeatsNativeProjectSettings(bytes, prior, history.id, expected, nativePlanCwd)
+        : repeatsVerifiedSettings(bytes, prior, history.id, expected, open))) throw blockedHistory();
       chat.checkpoint = current;
-      this.save();
+      try { this.save(); } catch (error) {
+        if (nativePlanCwd) chat.checkpoint = prior;
+        throw error;
+      }
     }
     return { size: bytes.length, checkpoint: current };
   }
 
-  private settleResume(chat: SavedChat, history: NativeThread, checkpoint: string | null, open?: RolloutOpenSettings) {
+  private settleResume(chat: SavedChat, history: NativeThread, checkpoint: string | null, open?: RolloutOpenSettings, nativePlanCwd?: string) {
     if (chat.checkpoint !== checkpoint) return;
-    try { this.verifyRecording(chat, history, true, open); } catch {
+    try { this.verifyRecording(chat, history, true, open, undefined, undefined, nativePlanCwd); } catch {
       // Unknown changes keep the previous checkpoint and block the next send.
     }
   }
 
-  private async verifiedHistory(connection: CodexConnection, chat: SavedChat, threadId: string, ownResume = false, open?: RolloutOpenSettings, targetModel?: ChatModel, cards?:CardReader) {
+  private async verifiedHistory(connection: CodexConnection, chat: SavedChat, threadId: string, ownResume = false, open?: RolloutOpenSettings,
+    targetModel?: ChatModel, cards?: CardReader, nativePlanCwd?: string) {
     const history = await this.read(connection, threadId);
     this.reconcileCardDispatch(chat, history);
     requireThat(history.status.type !== 'active' && !history.turns.some(item => item.status === 'inProgress'),
       'CODEX_TURN_ACTIVE', '请结束终端中的当前 Codex 回合，再回见岔继续。', 409);
     // The native file also contains context absent from the display projection.
-    const start = this.verifyRecording(chat, history,ownResume,open,targetModel,cards);
+    const start = this.verifyRecording(chat, history, ownResume, open, targetModel, cards, nativePlanCwd);
     this.matchLegacyContinuation(chat, history, start.checkpoint);
     return { history, start };
   }
@@ -1758,7 +2032,8 @@ export class AgentChat {
   async terminal(id: string, projectId?: string, cards?: CardReader) {
     const chat = this.find(id, projectId);
     requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
-    const directory = this.inferenceDirectory(chat);
+    const nativeProjectPlan = this.canUseNativeProjectPlan(chat);
+    const directory = this.inferenceDirectory(chat, nativeProjectPlan);
     const threadId = chat.threadId;
     const expected = chatModelName.safeParse(chat.model).data ?? codexChatModel;
     requireThat(threadId && chat.checkpoint, 'CODEX_HISTORY_UNVERIFIED', '请先在见岔完成可核验的首轮对话。', 403);
@@ -1781,7 +2056,8 @@ export class AgentChat {
         const connection = prepared?.connection ?? preparing;
         if (connection) {
           await connection.close();
-          if (resumedHistory) this.settleResume(chat, resumedHistory, beforeResume, prepared?.openSettings);
+          if (resumedHistory) this.settleResume(chat, resumedHistory, beforeResume, prepared?.openSettings,
+            prepared?.nativeProjectPlan ? lease.directory?.path : undefined);
         }
       } finally {
         if (this.terminals.get(id)?.owner === owner) this.terminals.delete(id);
@@ -1815,17 +2091,20 @@ export class AgentChat {
             'CODEX_TURN_ACTIVE', '当前会话已被占用。', 409);
           lease.state = 'resuming';
           try {
-            const directory = this.inferenceDirectory(chat);
+            requireThat(!nativeProjectPlan || this.canUseNativeProjectPlan(chat), 'CODEX_PROJECT_CONTEXT_BLOCKED',
+              '请移除本段对话的工作台材料后再接续。', 403);
+            const directory = this.inferenceDirectory(chat, nativeProjectPlan);
             const cwd = directory.path;
-            const connection = preparing = await this.inferenceConnection(chat, directory, expected);
+            const connection = preparing = await this.inferenceConnection(chat, directory, expected, nativeProjectPlan);
             requireThat(!closed && this.terminals.get(id) === lease, 'CODEX_TERMINAL_EXPIRED', '终端接续已结束。', 409);
-            requireThat(await connection.loggedIn(), 'CODEX_LOGIN_REQUIRED', loginMessage, 401);
+            requireThat(await connection.loggedIn(nativeProjectPlan), 'CODEX_LOGIN_REQUIRED', nativeProjectPlan ? nativeProjectPlanLogin : loginMessage, 401);
             requireThat(await connection.chatModel(expected), 'CODEX_MODEL_UNAVAILABLE', modelUnavailableMessage, 503);
             await this.verifiedHistory(connection, chat, threadId,false,undefined,expected,cards);
-            this.requireCurrentDirectory(chat, directory);
+            this.requireCurrentDirectory(chat, directory, nativeProjectPlan);
             cards?.validate();
             beforeResume = chat.checkpoint;
             const result = await connection.call('thread/resume', { threadId, cwd, model: expected,
+              ...(nativeProjectPlan ? nativeProjectPlanSettings : {}),
               ...(connection.derivedProfile ? { permissions: connection.derivedProfile } : {}) });
             if (chat.handoff) {
               cards?.validate();
@@ -1845,7 +2124,7 @@ export class AgentChat {
             }
             resumedHistory = opened.data.thread;
             lease.directory = directory;
-            prepared = { connection, permissions: opened.data, openSettings: rolloutOpenSettings(result, cwd, expected, connection.recordedScope()) };
+            prepared = { connection, nativeProjectPlan, permissions: opened.data, openSettings: rolloutOpenSettings(result, cwd, expected, connection.recordedScope()) };
             lease.state = 'idle';
             return terminalHistory(result, 'thread/resume', chat.rejectedModelTurnId);
           } catch (error) {
@@ -1873,11 +2152,15 @@ export class AgentChat {
               },
             }, expected, false, cards);
           } catch (error) {
-            if (native && resumedHistory) this.settleResume(chat, resumedHistory, beforeResume, native.openSettings);
+            if (native && resumedHistory) this.settleResume(chat, resumedHistory, beforeResume, native.openSettings,
+              native.nativeProjectPlan ? lease.directory?.path : undefined);
             if (error instanceof DomainError && ['PROJECT_DIRECTORY_CHANGED', 'PROJECT_DIRECTORY_UNAVAILABLE',
-                'PROJECT_DIRECTORY_REQUIRED', 'CODEX_PROJECT_CONTEXT_BLOCKED'].includes(error.code)) {
+                'PROJECT_DIRECTORY_REQUIRED', 'CODEX_PROJECT_CONTEXT_BLOCKED', 'CODEX_PROJECT_SCOPE_CHANGED'].includes(error.code)) {
               lease.state = 'expired';
-              throw new DomainError('CODEX_TERMINAL_DIRECTORY_CHANGED', '工作目录已更换或不可用，请在工作台重新生成终端接续命令。', 409);
+              const message = error.code === 'CODEX_PROJECT_SCOPE_CHANGED'
+                ? '项目文件夹的访问范围已变化，请在工作台重新生成终端接续命令。'
+                : '工作目录已更换或不可用，请在工作台重新生成终端接续命令。';
+              throw new DomainError('CODEX_TERMINAL_DIRECTORY_CHANGED', message, 409);
             }
             throw error;
           }
@@ -2050,17 +2333,19 @@ export class AgentChat {
     plan: boolean, cards: CardReader | undefined, raisedCards: string[], imageLayout: ImageLayout | undefined,
     questionParts: QuestionPart[] | undefined, confirmation: ConfirmedMaterial[] | undefined, beforeDispatch: () => void) {
     const { id, projectId } = chat;
-    const directory = terminal?.directory ?? this.inferenceDirectory(chat);
+    const nativeProjectPlan = !questionParts && !imageLayout && this.canUseNativeProjectPlan(chat);
+    const directory = terminal?.directory ?? this.inferenceDirectory(chat, nativeProjectPlan);
     const cwd = directory.path;
     const expected = selectedModel ?? chatModelName.safeParse(chat.model).data ?? codexChatModel;
     const lease = this.terminals.get(id);
     const existing = this.running.get(id);
     requireThat(!existing, 'CODEX_TURN_ACTIVE', existing?.controls?.hasPendingApproval() ? '请先处理待批准请求。' : '请等待当前回合结束。', 409);
     requireThat(lease?.state !== 'resuming', 'CODEX_TURN_ACTIVE', '请等待终端恢复当前会话。', 409);
-    const active: RunningChat = { expectedModel: expected, plan, messages: [], previousTurnIds: [], agentMessages: new Map(), usageUpdates: [] };
+    const active: RunningChat = { expectedModel: expected, plan, ...(nativeProjectPlan ? { nativeProjectPlan: { cwd } } : {}),
+      messages: [], previousTurnIds: [], agentMessages: new Map(), usageUpdates: [] };
     this.running.set(id, active);
     this.errors.delete(id);
-    let connection: CodexConnection | undefined;
+    let connection = terminal?.prepared?.connection;
     let turn: (Turn & { items: [] }) | undefined;
     let confirmedPrivateCwd: string | undefined;
     let reopenedTerminal: { history: NativeThread; checkpoint: string | null } | undefined;
@@ -2162,7 +2447,7 @@ export class AgentChat {
         if (!chat.checkpoint) text += '\n\n【交接说明】\n'+chat.handoff.text;
       }
       const question = text;
-      if (!terminal && chat.projectId) {
+      if (!terminal && chat.projectId && !nativeProjectPlan) {
         const prepared = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout,questionParts,confirmation);
         active.cardContext = prepared.context;
         active.cardRecord = prepared.record;
@@ -2181,14 +2466,17 @@ export class AgentChat {
           this.saveCardHistory(chat);
         });
       }
-      connection = terminal?.prepared?.connection;
-      if (terminal) this.requireCurrentDirectory(chat, directory);
+      if (terminal) {
+        requireThat(!terminal.prepared || terminal.prepared.nativeProjectPlan === nativeProjectPlan, 'CODEX_PROJECT_CONTEXT_BLOCKED',
+          '对话材料或工作目录已变化，请重新接续。', 403);
+        this.requireCurrentDirectory(chat, directory, nativeProjectPlan);
+      }
       if (connection) {
         connection.observe(onEvent, beginFinish);
       } else {
-        connection = await this.inferenceConnection(chat, directory, expected, onEvent, beginFinish, active.cardTools);
+        connection = await this.inferenceConnection(chat, directory, expected, nativeProjectPlan, onEvent, beginFinish, active.cardTools);
       }
-      requireThat(await connection.loggedIn(), 'CODEX_LOGIN_REQUIRED', loginMessage, 401);
+      requireThat(await connection.loggedIn(nativeProjectPlan), 'CODEX_LOGIN_REQUIRED', nativeProjectPlan ? nativeProjectPlanLogin : loginMessage, 401);
       const model = await connection.chatModel(expected);
       requireThat(model, 'CODEX_MODEL_UNAVAILABLE', `当前 Codex 模型列表未提供 ${expected}。`, 503);
       if (plan) {
@@ -2205,8 +2493,10 @@ export class AgentChat {
       'CODEX_TERMINAL_PARAMS', `当前 ${expected} 模型不支持所选推理强度。`, 400);
       const previous = chat.threadId;
       if (previous) {
-        const { history, start } = await this.verifiedHistory(connection, chat, previous, Boolean(terminal?.prepared), terminal?.prepared?.openSettings,expected,cards);
+        const { history, start } = await this.verifiedHistory(connection, chat, previous, Boolean(terminal?.prepared),
+          terminal?.prepared?.openSettings, expected, cards, nativeProjectPlan ? cwd : undefined);
         active.recordingStart = start;
+        if (active.nativeProjectPlan && history.path) active.nativeProjectPlan.path = history.path;
         const sources = new Map<string, { server_name: string; tool_name: string; first_turn_id: string }>();
         for (const prior of history.turns) for (const tool of chat.cardTurns?.[prior.id]?.tools ?? [])
           if (!sources.has(tool)) sources.set(tool, { server_name: 'forkwise_cards', tool_name: tool, first_turn_id: prior.id });
@@ -2218,10 +2508,11 @@ export class AgentChat {
       }
       if (!terminal?.prepared) {
         const checkpoint = chat.checkpoint;
-        this.requireCurrentDirectory(chat, directory);
+        this.requireCurrentDirectory(chat, directory, nativeProjectPlan);
         const result = await connection.call(previous ? 'thread/resume' : 'thread/start', {
           ...(previous ? { threadId: previous, excludeTurns: true } : {}),
-          cwd, model: expected, ...(connection.derivedProfile ? { permissions: connection.derivedProfile } : {}),
+          cwd, model: expected, ...(nativeProjectPlan ? nativeProjectPlanSettings : {}),
+          ...(connection.derivedProfile ? { permissions: connection.derivedProfile } : {}),
         });
         connection.checkProfile(result);
         const opened = openResult.safeParse(result);
@@ -2251,19 +2542,23 @@ export class AgentChat {
           // The native writer may defer creating a new rollout until there is input.
           active.recordingStart = { size: 0, checkpoint: digest(Buffer.alloc(0)) };
           const { thread: { path, source, originator, cliVersion, historyMode }, cwd, modelProvider } = opened.data;
+          if (active.nativeProjectPlan && path) active.nativeProjectPlan.path = path;
           if (path && typeof source === 'string' && cwd && modelProvider && originator && cliVersion && historyMode &&
               !lstatSync(path, { throwIfNoEntry: false })) {
             active.createdRecording = { model: expected, path, cwd, source: source === 'appServer' ? 'mcp' : source,
               modelProvider, originator, cliVersion, historyMode };
           }
         }
-        if (!terminal && (confirmation || chat.pinnedObjects?.length || this.pendingObjects.get(id)?.length || chat.pinnedCards?.length || chat.pinnedPdfs?.length || this.pendingCards.get(id)?.length || questionParts)) {
+        if (!terminal && !nativeProjectPlan && (confirmation || this.hasWorkbenchContext(chat) || questionParts)) {
           const prepared = await this.prepareCardTurn(chat,cards,expected,question,raisedCards,imageLayout,questionParts,confirmation);
           requireThat(Boolean(prepared.context) === Boolean(active.cardTools),'CODEX_CARD_CONTEXT_CHANGED','取材期间可用材料已变更，请重新发送。',409);
           active.cardContext = prepared.context;
           active.cardRecord = prepared.record;
           text = prepared.input;
         }
+        requireThat(!nativeProjectPlan || !this.hasWorkbenchContext(chat), 'CODEX_CARD_CONTEXT_CHANGED',
+          '本轮材料已变更，请重新发送。', 409);
+        if (nativeProjectPlan) this.requireNativeProjectScope(connection, directory);
         active.cardContext?.reauthorize();
         chat.threadId = opened.data.thread.id;
         chat.model = opened.data.model;
@@ -2276,20 +2571,24 @@ export class AgentChat {
       if (!terminal) {
         const native = connection;
         const threadId = chat.threadId!;
-        active.controls = new TurnControls(threadId, !!native.requiredProfile || this.host?.allowSyntheticTools?.(cwd, expected) === true,
+        active.controls = new TurnControls(threadId, !nativeProjectPlan &&
+          (!!native.requiredProfile || this.host?.allowSyntheticTools?.(cwd, expected) === true),
           turnId => {
             active.cardTools?.cancelReads();
             return native.call('turn/interrupt', { threadId, turnId });
-          }, confirmedPrivateCwd, !!native.requiredProfile, receipt => this.saveApproval(chat, receipt));
+          }, confirmedPrivateCwd, nativeProjectPlan || !!native.requiredProfile, receipt => this.saveApproval(chat, receipt));
         native.onRequest = request => { if (!active.cardTools?.approve(request)) active.controls!.request(request); };
       }
-      this.requireCurrentDirectory(chat, directory);
+      this.requireCurrentDirectory(chat, directory, nativeProjectPlan);
+      requireThat(!nativeProjectPlan || !this.hasWorkbenchContext(chat), 'CODEX_CARD_CONTEXT_CHANGED',
+        '本轮材料已变更，请重新发送。', 409);
       cards?.validate();
       this.requireCardHistory(chat,expected,active.recordingStart?.checkpoint,cards);
       if (confirmation && cards) this.verifyConfirmedMaterials(chat, cards, confirmation, questionParts);
       active.question = { id: randomUUID(), role: 'user', text };
       const record = active.cardRecord;
-      const clientUserMessageId = record?.metadataOnly ? active.question.id : terminal?.clientUserMessageId;
+      const clientUserMessageId = record?.metadataOnly ? active.question.id
+        : terminal?.clientUserMessageId ?? (nativeProjectPlan ? active.question.id : undefined);
       if (record) {
         active.cardContext?.reauthorize();
         const objects = this.pendingObjects.get(id);
@@ -2302,6 +2601,7 @@ export class AgentChat {
           ...(record.metadataOnly ? {textDispatch:{clientId:active.question.id,beforeSize:active.recordingStart!.size}} : {}) });
         try { this.saveCardHistory(chat); this.save(); } catch (error) { dispatches.pop(); throw error; }
       }
+      if (nativeProjectPlan) this.requireNativeProjectScope(connection, directory);
       beforeDispatch();
       const response = await connection.call('turn/start', { threadId: chat.threadId, model: expected,
         ...(plan ? { collaborationMode: { mode: 'plan', settings: { model: expected, reasoning_effort: null, developer_instructions: null } } } : {}),
@@ -2359,7 +2659,8 @@ export class AgentChat {
         }
         this.saveModelRejection(chat, earlyRerouteId, active.previousTurnIds.at(-1) ?? null, status);
       }
-      if (reopenedTerminal) this.settleResume(chat, reopenedTerminal.history, reopenedTerminal.checkpoint, active.openSettings);
+      if (reopenedTerminal) this.settleResume(chat, reopenedTerminal.history, reopenedTerminal.checkpoint,
+        active.openSettings, nativeProjectPlan ? cwd : undefined);
       clearTimeout(rerouteDeadline);
       this.running.delete(id);
       throw error;
@@ -2460,7 +2761,9 @@ export class AgentChat {
         }
       };
       let checkpoint: string;
-      if (active.cardContext?.image || retried || chat.cardDispatches?.length || active.cardToolReceipts?.length || needsContentVerification(bytes, active)) {
+      if (active.nativeProjectPlan) {
+        checkpoint = nativeProjectPlanCheckpoint(thread, confirmed, active, bytes, clientUserMessageId);
+      } else if (active.cardContext?.image || retried || chat.cardDispatches?.length || active.cardToolReceipts?.length || needsContentVerification(bytes, active)) {
         if (active.createdRecording) {
           const start = createdRecordingStart(thread, active.createdRecording, bytes);
           if (start) active.recordingStart = start;
@@ -2494,7 +2797,10 @@ export class AgentChat {
       confirmAnswers();
       // Publish the verified checkpoint only after the corresponding release receipts are durable.
       if (active.cardRecord || hadDispatches) this.saveCardHistory(chat);
+      const priorCheckpoint = chat.checkpoint;
+      const priorPlanThread = chat.nativeProjectPlanThreadId;
       chat.checkpoint = checkpoint;
+      if (active.nativeProjectPlan) chat.nativeProjectPlanThreadId = thread.id;
       delete chat.unverifiedResult;
       chat.model = thread.model ?? chat.model;
       // Keep the first verified continuation still in history across later sends and native rollbacks.
@@ -2503,7 +2809,14 @@ export class AgentChat {
           !thread.turns.some(turn => turn.id === chat.verifiedContinuationTurnId)) {
         chat.verifiedContinuationTurnId = started.id;
       }
-      this.save();
+      try { this.save(); } catch (error) {
+        if (active.nativeProjectPlan) {
+          chat.checkpoint = priorCheckpoint;
+          if (priorPlanThread === undefined) delete chat.nativeProjectPlanThreadId;
+          else chat.nativeProjectPlanThreadId = priorPlanThread;
+        }
+        throw error;
+      }
       if (this.errors.get(chat.id)?.message === pendingCardReceipt) this.errors.delete(chat.id);
       if (confirmed.status !== 'completed') {
         const status = confirmed.status === 'interrupted' ? 'interrupted' : 'failed';

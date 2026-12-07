@@ -309,11 +309,16 @@ test('打开右栏保留画布和写字板的操作区域', async ({ page, works
   await expect(editor).toHaveText('这段正文在右栏打开时仍可保存。');
 });
 
-test('按项目隔离对话列表，真实工作目录在未放行时拦截第一问', async ({ page, workspace }) => {
-  // Only the login display is synthetic. Project binding, chat storage and refusal use the real service.
+test('按项目隔离对话列表，外传未获准的卡片引用被拦截并保留草稿', async ({ page, workspace }) => {
+  // The login display is synthetic. Project binding, the card and the refusal use the real service.
   await page.route(url => url.pathname === '/api/agent-chat/status', route =>
     route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
   const original = (await workspace.state()).project.id;
+  const cardId = 'private-chat-fixture';
+  const title = '私有资料样本';
+  await workspace.execute(page, { type: 'thought.create', projectId: original, commandId: crypto.randomUUID(), expected: null,
+    payload: { id: cardId, title, text: '合成卡片正文', x: 80, y: 180 } });
+  await page.reload();
   const originalTab = page.locator('[role="tab"]').filter({ hasText: '未命名研究' }).first();
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
   const chat = page.getByRole('complementary', { name: 'Codex 对话' });
@@ -323,13 +328,21 @@ test('按项目隔离对话列表，真实工作目录在未放行时拦截第�
   const message = chat.getByRole('textbox', { name: '消息' });
   await expect(message).toBeVisible();
   const first = await list.getAttribute('data-conversation-id') ?? '';
-  const input = '只计算七加四';
-  await message.fill(input);
+  const question = '核对';
+  const input = question + title;
+  await message.fill(question);
+  await page.keyboard.press('@');
+  await page.keyboard.insertText(title);
+  const mention = page.getByRole('listbox', { name: '引用项目卡片' }).getByRole('option', { name: title, exact: false });
+  await mention.click();
+  await expect(message.getByRole('button', { name: '打开' + title + '正文', exact: true })).toBeVisible();
+  // Send only after verifying that the editor holds the project card reference.
   const refused = page.waitForResponse(res =>
     new URL(res.url()).pathname.endsWith('/' + first + '/turns'));
   await chat.getByRole('button', { name: '发送', exact: true }).click();
   const response = await refused;
   expect(response.status()).toBe(403);
+  expect(response.request().postDataJSON().questionParts).toEqual([question, { kind: 'card', projectId: original, cardId }]);
   expect((await response.json()).code).toBe('CODEX_PROJECT_CONTEXT_BLOCKED');
   await expect(message).toHaveText(input);
   await expect(chat.getByRole('log').locator('article')).toHaveCount(0);

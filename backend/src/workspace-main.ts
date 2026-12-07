@@ -27,6 +27,7 @@ import type { OpenAIChatProvider } from './agent-chat/openai-chat.js';
 import type { HandoffPermission } from './agent-chat/handoff.js';
 
 export async function startWorkspace(host: {
+  nativeProjectPlan?: true;
   allowSyntheticHandoff?: HandoffPermission;
   allowSyntheticImage?: ImagePermission;
   allowSyntheticCard?: CardPermission;

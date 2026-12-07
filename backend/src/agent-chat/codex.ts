@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
 import { DomainError } from '../domain/errors.js';
@@ -17,6 +17,10 @@ export type NativeRequest = { id: z.infer<typeof nativeRequestId>; method: strin
 export type QualifiedCodexEnvironment = { home: string; token: string };
 // Native delegation can select a different model for a child agent.
 export const codexModelArgs = ['-c', 'agents.enabled=false', '-c', 'features.multi_agent_v2=false'] as const;
+const projectPlanProfileName = 'forkwise-native-project';
+export const nativeProjectPlanSettings = {
+  modelProvider: 'openai', permissions: projectPlanProfileName, approvalPolicy: 'on-request', approvalsReviewer: 'user',
+} as const;
 export const codexStorageEnvironment = ['CODEX_HOME', 'CODEX_SQLITE_HOME'] as const;
 const accountResult = z.object({ account: z.object({ type: z.string().min(1) }).nullable() });
 export const reasoningEffort = z.string().min(1);
@@ -75,6 +79,71 @@ export function codexBinary(): string {
   return binary;
 }
 
+function seatbeltPath(path: string) {
+  const prefix = '/System/Volumes/Data';
+  if (!path.startsWith(prefix + '/')) return path;
+  const canonical = path.slice(prefix.length);
+  try {
+    const original = statSync(path, { bigint: true });
+    const alias = statSync(canonical, { bigint: true });
+    return original.dev === alias.dev && original.ino === alias.ino ? canonical : path;
+  } catch {
+    return path;
+  }
+}
+
+function containsPath(parent: string, child: string) {
+  const fromParent = relative(parent, child);
+  return !isAbsolute(fromParent) && fromParent !== '..' && !fromParent.startsWith('..' + sep);
+}
+
+export function nativeProjectPlanProfile(dataRoot: string, cwd: string, projectRoots: readonly string[]) {
+  if (process.platform !== 'darwin' || !existsSync('/usr/bin/sandbox-exec')) {
+    throw new DomainError('CODEX_PROJECT_CONTEXT_BLOCKED', '当前宿主无法隔离 Codex 对项目材料的访问。', 403);
+  }
+  const data = seatbeltPath(realpathSync.native(dataRoot));
+  const chat = seatbeltPath(realpathSync.native(cwd));
+  if (containsPath(data, chat)) {
+    throw new DomainError('CODEX_PROJECT_CONTEXT_BLOCKED', '请为此项目选择见岔数据目录之外的工作文件夹。', 403);
+  }
+  // macOS cannot apply Codex's command sandbox inside another restrictive
+  // Seatbelt profile. Put the project denies in Codex's one native profile.
+  const projectPaths = [...new Set(projectRoots.map(seatbeltPath).filter(path => path !== chat))].sort();
+  const denied = [...new Set([data, ...projectPaths.filter(path => !containsPath(path, chat))])].sort();
+  const entries = ['":minimal" = "read"', '":workspace_roots" = "read"',
+    ...denied.map(path => JSON.stringify(path) + ' = "deny"')];
+  return { id: projectPlanProfileName, denied, cwd: chat, projectPaths, args: [
+    '-c', 'model_provider="openai"', '-c', 'chatgpt_base_url="https://chatgpt.com/backend-api/"',
+    '-c', 'features.hooks=false', '-c', 'features.plugins=false',
+    '-c', `permissions.${projectPlanProfileName}={ filesystem = { ${entries.join(', ')} } }`,
+    '-c', `default_permissions=${JSON.stringify(projectPlanProfileName)}`,
+  ] };
+}
+
+const integrationConfig = z.record(z.string(), z.object({ enabled: z.boolean().nullish() }));
+const projectIntegrations = z.object({ config: z.object({
+  features: z.object({ hooks: z.literal(false), plugins: z.literal(false) }),
+  mcp_servers: integrationConfig.nullish(), plugins: integrationConfig.nullish(),
+}) });
+
+export function nativeProjectIntegrationOverrides(result: unknown) {
+  const effective = projectIntegrations.safeParse(result);
+  const blocked = () => new DomainError('CODEX_PROJECT_CONTEXT_BLOCKED', '无法核验本轮 Codex 的插件、MCP 和脚本设置。', 403);
+  if (!effective.success) throw blocked();
+  const { config } = effective.data;
+  const overrides: string[] = [];
+  for (const section of ['mcp_servers', 'plugins'] as const) {
+    for (const [name, setting] of Object.entries(config[section] ?? {})) {
+      if (setting.enabled === false) continue;
+      // Codex interprets dots in a config argument as separators. Reject
+      // enabled names that cannot be addressed as one literal path segment.
+      if (!/^[\w@-]+$/.test(name)) throw blocked();
+      overrides.push('-c', `${section}.${name}.enabled=false`);
+    }
+  }
+  return overrides;
+}
+
 // A stock macOS read-only Codex can still read project files without prompting.
 // Layer the workbench's own project boundary outside Codex, including escalated
 // children. Pass paths as Seatbelt parameters, never interpolate them as code.
@@ -95,12 +164,12 @@ export function projectReadBarrier(dataRoot: string, cwd: string, projectRoots: 
 
 // Check the effective configuration reported for this cwd. Named profiles
 // may be edited in place, so the identifier alone is never evidence.
-export function restrictedProjectProfile(result: unknown, protectedPaths: readonly string[], selected?: string) {
+export function restrictedProjectProfile(result: unknown, protectedPaths: readonly string[], selected?: string, exact = false) {
   const config = z.object({ config: z.object({ default_permissions: z.string().min(1).nullish(),
     permissions: z.record(z.string(), z.unknown()) }) }).safeParse(result);
   if (!config.success) return;
   const id = selected ?? config.data.config.default_permissions;
-  if (!id) return;
+  if (!id || (exact && config.data.config.default_permissions !== id)) return;
   const profile = z.strictObject({ description: z.string().nullish(), filesystem: z.record(z.string(), z.enum(['deny', 'read']).nullable()),
     extends: z.null().optional(), workspace_roots: z.null().optional(), network: z.null().optional(),
     credentials: z.null().optional() }).safeParse(config.data.config.permissions[id]);
@@ -113,13 +182,17 @@ export function restrictedProjectProfile(result: unknown, protectedPaths: readon
     if (access !== 'deny' || !isAbsolute(path) || normalize(path) !== path || path.includes('*')) return;
     denies.push(path);
   }
-  if ([...protectedPaths, '/Users', '/Volumes', '/private/tmp', '/private/var/folders'].every(path =>
-    denies.some(deny => path === deny || path.startsWith(deny + sep)))) return { id, denied: denies.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))) };
+  const protectedMatch = exact ? protectedPaths.length === denies.length && protectedPaths.every(path => denies.includes(path))
+    : [...protectedPaths, '/Users', '/Volumes', '/private/tmp', '/private/var/folders'].every(path =>
+      denies.some(deny => path === deny || path.startsWith(deny + sep)));
+  if (protectedMatch) return { id, denied: denies.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))) };
 }
 
 export class CodexConnection {
   requiredProfile?: string;
   deniedRoots?: string[];
+  projectPlanScope?: { cwd: string; denied: string[]; projectPaths: string[] };
+  private readonly codexHome: string;
   private readonly helpersRoot: string;
   private readonly helpersBefore: string[];
   private helperNames() {
@@ -135,8 +208,22 @@ export class CodexConnection {
   derivedProfile?: string;
   checkProfile(result: unknown) {
     if (!this.requiredProfile && !this.projectBarrier) return;
+    const projectPlan = this.projectPlanScope;
     const root = z.string().refine(path => path === this.cwd || path === realpathSync(this.cwd));
-    const local = z.object({ cwd: root, runtimeWorkspaceRoots: z.tuple([root]), instructionSources: z.tuple([]),
+    const instructionSources = projectPlan ? z.array(z.string().refine(source => {
+      if (!isAbsolute(source)) return false;
+      try {
+        const path = seatbeltPath(realpathSync.native(source));
+        if (projectPlan.denied.some(denied => containsPath(denied, path))) return false;
+        if (containsPath(projectPlan.cwd, path)) return true;
+        const home = seatbeltPath(realpathSync.native(this.codexHome));
+        return dirname(path) === home && ['AGENTS.md', 'AGENTS.override.md'].includes(basename(path));
+      } catch {
+        return false;
+      }
+    })) : z.tuple([]);
+    const local = z.object({ cwd: root, runtimeWorkspaceRoots: z.tuple([root]),
+      instructionSources,
       thread: z.object({ environments: z.tuple([z.object({ environmentId: z.literal('local'), cwd: root,
         runtimeWorkspaceRoots: z.tuple([root]) })]) }) });
     if (!local.safeParse(result).success) {
@@ -145,7 +232,8 @@ export class CodexConnection {
     if (!this.requiredProfile) return;
     const valid = z.object({ approvalPolicy: z.literal('on-request'), approvalsReviewer: z.literal('user'),
       sandbox: z.strictObject({ type: z.literal('readOnly'), networkAccess: z.literal(false) }),
-      activePermissionProfile: z.strictObject({ id: z.literal(this.requiredProfile), extends: z.null() }) }).safeParse(result);
+      activePermissionProfile: z.strictObject({ id: z.literal(this.requiredProfile), extends: z.null() }),
+      ...(projectPlan ? { modelProvider: z.literal('openai') } : {}) }).safeParse(result);
     if (!valid.success) throw new DomainError('CODEX_PROJECT_CONTEXT_BLOCKED', '原生会话的实际权限与已核验的材料隔离设置不符。', 403);
   }
 
@@ -180,7 +268,8 @@ export class CodexConnection {
     }
     if (qualified) Object.assign(env, { HOME: qualified.home, CODEX_HOME: qualified.home, CODEX_SQLITE_HOME: qualified.home,
       TMPDIR: qualified.home, FORKWISE_NATIVE_RELAY_TOKEN: qualified.token, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' });
-    this.helpersRoot = join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'tmp', 'arg0-macos');
+    this.codexHome = env.CODEX_HOME ?? join(homedir(), '.codex');
+    this.helpersRoot = join(this.codexHome, 'tmp', 'arg0-macos');
     this.helpersBefore = this.helperNames();
     if (cardTools) env.FORKWISE_TURN_CARD_TOKEN = cardTools.token;
     const binary = codexBinary();
@@ -251,10 +340,10 @@ export class CodexConnection {
     return result;
   }
 
-  async loggedIn() {
+  async loggedIn(requireChatGPT = false) {
     const result = accountResult.safeParse(await this.call('account/read', { refreshToken: false }));
     if (!result.success) throw rpcError();
-    return result.data.account !== null;
+    return requireChatGPT ? result.data.account?.type === 'chatgpt' : result.data.account !== null;
   }
 
   async availableModels() {

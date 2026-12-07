@@ -9,4 +9,4 @@ const entry = process.argv[1];
 const isMain = import.meta.main ?? (
   entry !== undefined && existsSync(entry) && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))
 );
-if (isMain) await startWorkspace();
+if (isMain) await startWorkspace({ nativeProjectPlan: true });

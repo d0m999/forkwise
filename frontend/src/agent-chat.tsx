@@ -3223,7 +3223,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
             </DisclosureCard>}
             </div>
             <ChatDraftEditor key={current.id} editor={editor} draft={draft} getDraft={() => drafts.get(current.id) ?? emptyDraft}
-              placeholder={qualifiedOpenAIAvailable ? "输入问题" : "输入合成测试问题"}
+              placeholder={paragraph ? "输入问题" : "问本机 Codex"}
               readOnly={!open || listOpen || preparingToSend || (actionPending && !current.busy && !approvalWaiting && !awaitingStop)}
               mentionSource={projectId && current.projectId === projectId && targetProject?.id === projectId ? {
                 readCandidates: () => canvasContext.readMentionCards(projectId),
