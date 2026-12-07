@@ -89,6 +89,9 @@ export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recor
                 <option value="never" disabled={!permissionSelection.strictAvailable}>{permissionLabels.never}</option>
               </select>
             </dd>
+            <dt>下一轮可读范围</dt><dd>本项目工作目录与必要的运行文件</dd>
+            <dt>下一轮工具权限</dt><dd>禁止写入与联网</dd>
+            <dt>下一轮询问规则</dt><dd>{permissionSelection.strict ? '不申请提升权限' : '按请求由你审核'}</dd>
           </>}
           {permissions && <>
             <dt>{actualLabel}</dt><dd>{actualPermission}</dd>

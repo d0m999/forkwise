@@ -429,6 +429,9 @@ test('正式右栏从原生回合显示实际权限，详情断线时只保留�
   await selection.selectOption('never');
   await expect(status.getByText('实际权限未核验')).toBeVisible();
   await expect(status.getByText('项目默认', { exact: true }).locator('+ dd')).toHaveText('默认只读 · 按请求审核');
+  await expect(status.getByText('下一轮可读范围', { exact: true }).locator('+ dd')).toHaveText('本项目工作目录与必要的运行文件');
+  await expect(status.getByText('下一轮工具权限', { exact: true }).locator('+ dd')).toHaveText('禁止写入与联网');
+  await expect(status.getByText('下一轮询问规则', { exact: true }).locator('+ dd')).toHaveText('不申请提升权限');
   await page.keyboard.press('Escape');
   await expect(bound).toBeHidden();
   await chat.getByRole('button', { name: '更多对话操作' }).click();
@@ -559,6 +562,44 @@ test('项目右栏在详情正文更新前接收两段原生正文，最终只�
   await expect(answer).toHaveAttribute('data-message-id', messageId!);
   await expect(answer.locator('.agent-chat-reply')).toHaveText(first + '，第二段。');
   expect(readFileSync(join(nativeHome, 'fixture-requests'), 'utf8').split('\n').filter(method => method === 'turn/start')).toHaveLength(1);
+  await page.unrouteAll({ behavior: 'wait' });
+});
+
+test('原生回读确认收到了严格只读的请求后，丢失 HTTP 回执也只消费一次选择', async ({ page, workspace }) => {
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const status = chat.getByRole('group', { name: 'Codex 运行状态' });
+  const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+  const selection = status.getByRole('combobox', { name: '下一轮权限' });
+  const permissions = status.locator('summary').filter({ hasText: '权限详情' });
+  await chat.getByRole('button', { name: '新建对话', exact: true }).click();
+  await permissions.click();
+  await selection.selectOption('never');
+  await permissions.press('Escape');
+
+  let threadId: string | undefined;
+  await page.route(url => url.pathname.endsWith('/turns'), async route => {
+    const response = await route.fetch();
+    expect(response.status()).toBe(202);
+    expect(route.request().postDataJSON().approvalPolicy).toBe('never');
+    ({ threadId } = await response.json());
+    await route.fulfill({ status: 503, json: { code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED', message: '合成 HTTP 回执未知' } });
+  });
+  await editor.fill('核对只使用一次的严格权限');
+  await chat.getByRole('button', { name: '发送', exact: true }).click();
+  await expect.poll(() => threadId).toBeDefined();
+  await permissions.click();
+  await expect(selection).toBeDisabled();
+  await expect(selection).toHaveValue('never');
+  const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
+  writeFileSync(join(nativeHome, threadId + '-second'), '', { mode: 0o600 });
+  writeFileSync(join(nativeHome, threadId + '-finish'), '', { mode: 0o600 });
+  await expect(status.getByText('本轮已完成', { exact: true })).toBeVisible();
+  await expect(status.getByText('上轮实际权限', { exact: true }).locator('+ dd')).toHaveText('严格只读 · 不申请提升权限');
+  await expect(selection).toBeEnabled();
+  await expect(selection).toHaveValue('on-request');
+  expect(readFileSync(join(nativeHome, 'fixture-requests'), 'utf8').split('\n').filter(method => method === 'turn/start')).toHaveLength(1);
+  await page.unrouteAll({ behavior: 'wait' });
 });
 
 test('两段独立对话分别恢复自己的预览，跨项目或关闭右栏后读回原会话', async ({ page, workspace }) => {

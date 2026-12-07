@@ -27,7 +27,8 @@ import "./agent-chat.css";
 const luna = "gpt-6-luna";
 const terra = "gpt-6.1-terra";
 const modelLabels: Readonly<Record<string, string>> = { [luna]: 'Luna', [terra]: 'Terra' };
-type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?: string[]; message?: string };
+type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?: string[]; message?: string;
+  nativeProjectPermissionSelection?: boolean };
 type Conversation = { projectId?: string; title?: string; external?: boolean; pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null; qualifiedOpenAI?: true };
 type ConversationRead = { threadId: string | null; state: 'running' | 'failed'; follow: boolean };
 type TranscriptPosition = { top: number; following: boolean; expanded?: ReadonlyMap<string, string[]>; toolTops?: ReadonlyMap<string, number> };
@@ -88,6 +89,7 @@ type ConversationDetail = Conversation & { nativePreviewRevision?: number; nativ
   nativeProject?: true;
   nativeProjectPermissions?: NativeProjectPermissions;
   nativeProjectPermissionsMismatch?: true;
+  nativeProjectPermissionUnverified?: true;
   nativeContextUsage?: NativeContextUsage;
   nativeTurnUnconfirmed?: true;
   nativeDispatch?: { requestId: string; turnId?: string; status: 'checking' | 'blocked' | 'completed' | 'interrupted' | 'failed' | 'not-sent' };
@@ -149,6 +151,7 @@ function externalConversationInputs(detail: ConversationDetail) {
 type ComposerSend = {
   requestId: symbol;
   nativeRequestId?: string;
+  strictPermission?: true;
   awaitingNativeDispatch?: true;
   draft: ChatDraft;
   threadId: string | null;
@@ -1857,7 +1860,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     : preparingToSend && sendAttempt?.isTurn ? 'sending'
     : activeNativeTurn && !previewRejected ? 'running'
     : sending && sendAttempt?.isTurn ? 'sending-receipt'
-    : dispatchStatus === 'checking' || dispatchStatus === 'blocked' || sendAttempt?.awaitingNativeDispatch ||
+    : dispatchStatus === 'checking' || (dispatchStatus === 'blocked' && !current?.nativeProjectPermissionUnverified) || sendAttempt?.awaitingNativeDispatch ||
         unconfirmedDisclosure || delivery?.state === 'unconfirmed'
       ? 'dispatch-unconfirmed'
     : current?.busy || nativeTurn?.status === 'inProgress' ? 'unconfirmed'
@@ -1871,18 +1874,18 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     (activeNativeTurn ? nativeTurn.status === 'inProgress' : !current.busy && nativeTurn.status !== 'inProgress')
     ? permissionProof : undefined;
   const supportsPermissionSelection = !!projectId && !!current?.nativeProject && !paragraph && !hasInlineCards;
+  const strictPermissionAvailable = supportsPermissionSelection && chatStatus?.nativeProjectPermissionSelection !== false;
   const permissionLocked = modelAndPlanLocked || !!current?.request || runState === 'dispatch-unconfirmed' ||
-    runState === 'unconfirmed' || runState === 'stop-unconfirmed' || !!detailError;
+    runState === 'unconfirmed' || runState === 'stop-unconfirmed' || dispatchStatus === 'blocked' || !!detailError;
   const strictPermission = !!composerKey && strictPermissionDrafts.has(composerKey);
-  const selectPermission = (strict: boolean) => {
-    if (!composerKey) return;
+  const selectPermission = useCallback((key: string, strict: boolean) => {
     setStrictPermissionDrafts(previous => {
       const next = new Set(previous);
-      if (strict) next.add(composerKey);
-      else next.delete(composerKey);
+      if (strict) next.add(key);
+      else next.delete(key);
       return next;
     });
-  };
+  }, [setStrictPermissionDrafts]);
   useEffect(() => {
     if (!materialPath || !materialKey) return;
     const controller = new AbortController();
@@ -2170,6 +2173,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
           if (outgoing.awaitingNativeDispatch) {
             const receipt = result.nativeDispatch;
             if (receipt && receipt.requestId === outgoing.nativeRequestId && receipt.status !== 'checking') {
+              if (outgoing.strictPermission && receipt.status !== 'not-sent' &&
+                  (receipt.status !== 'blocked' || result.nativeProjectPermissionUnverified)) selectPermission(composerKey, false);
               const restoreDraft = receipt.status !== 'completed';
               if (!restoreDraft) separateOutgoingDraft(outgoing, result.id);
               settleOutgoingDraft(composerKey, result.id, outgoing, { restoreDraft });
@@ -2353,7 +2358,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     };
   }, [open, conversationVisible, selectedId, actionPending, sending, sendingConversations, composerKey, outgoingRequest, interrupts,
     interruptRequest, interruptState, updateInterrupt, updateSend, deferSend, activePinScope, pinResult, refresh, projectId, pinRevision, transcriptEvidence,
-    layoutControl.opened, detailThreadRevision, previewReadback]);
+    layoutControl.opened, detailThreadRevision, previewReadback, selectPermission]);
 
   const previousTranscript = transcriptScroll.current;
   const retainedTranscript = previousTranscript && previousTranscript.key === composerKey && previousTranscript.log === transcript.current;
@@ -2814,8 +2819,9 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   async function send(event?: FormEvent<HTMLFormElement>, confirmedExternal = false) {
     event?.preventDefault();
     if (!canSubmit || !current || !composerKey || sendingConversations.has(composerKey) || interrupts.has(composerKey)) return;
-    if (!paragraph && strictPermission && !supportsPermissionSelection) {
-      setActionError('本轮材料暂不支持严格只读。请移除材料或恢复默认发送设置。');
+    if (!paragraph && strictPermission && !strictPermissionAvailable) {
+      setActionError(supportsPermissionSelection ? '当前 Codex 无法核验严格只读。请恢复默认发送设置。'
+        : '本轮材料暂不支持严格只读。请移除材料或恢复默认发送设置。');
       return;
     }
     if (current.external && !paragraph) {
@@ -2830,7 +2836,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
       if (!externalAgreement || !(await checkExternalReview(current, externalAgreement))) return;
     }
     const nativeRequestId = current.nativeProject && !paragraph && !hasInlineCards ? crypto.randomUUID() : undefined;
-    const submitted: ComposerSend = { requestId: Symbol(), ...(nativeRequestId && { nativeRequestId }), draft, threadId: current.threadId,
+    const submitted: ComposerSend = { requestId: Symbol(), ...(nativeRequestId && { nativeRequestId }),
+      ...(strictPermission && nativeRequestId && { strictPermission: true }), draft, threadId: current.threadId,
       precedingTurnId: current.nativeTurn?.id, isTurn: !paragraph, pending: true, editingNext: false, outcomes: new Map() };
     if (!updateSend(composerKey, undefined, submitted)) return;
     setActionError("");
@@ -2878,7 +2885,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
       if (result.id !== current.id || (result.projectId !== undefined && result.projectId !== projectId) ||
         (outgoing.threadId && outgoing.threadId !== result.threadId))
         throw new Error('未收到匹配当前对话的发送回执。');
-      if (nativeRequestId && strictPermission && result.nativeDispatch?.status !== 'not-sent') selectPermission(false);
+      if (submitted.strictPermission && result.nativeDispatch?.status !== 'not-sent') selectPermission(composerKey, false);
       const turnId = result.activeTurnId ?? result.nativeTurn?.id;
       outcome = turnId ? outgoing.outcomes.get(JSON.stringify([result.threadId, turnId])) : undefined;
       if (!outcome && !result.busy && result.error) outcome = { restoreDraft: true, failureMessage: result.error };
@@ -3612,9 +3619,11 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
               metadata={<ChatMetaBar state={runState} receivedCharacters={current.receivedCharacters}
                 projectDirectory={projectId ? workspaceDirectory : undefined} recordedDirectory={current.nativeCwd}
                 permissions={nativePermissions} permissionIcon={<ChatMessageIcon name="shield" />}
-                permissionActive={!!activeNativeTurn} permissionMismatch={!!current.nativeProjectPermissionsMismatch}
+                permissionActive={!!activeNativeTurn} permissionMismatch={!!current.nativeProjectPermissionsMismatch &&
+                  !needsStatusReadback && !previewRejected && !stopUnconfirmed && !detailError}
                 permissionSelection={supportsPermissionSelection || strictPermission ? { strict: strictPermission,
-                  locked: permissionLocked, strictAvailable: supportsPermissionSelection, select: selectPermission } : undefined}
+                  locked: permissionLocked, strictAvailable: strictPermissionAvailable,
+                  select: strict => { if (composerKey) selectPermission(composerKey, strict); } } : undefined}
                 nativeContextUsage={runState === 'dispatch-unconfirmed' ? undefined : nativeContextUsage} selectedModel={selectedModel}
                 defaultReadOnly={!!current.nativeProject} />} />
             {!offer && canChooseParagraph && <button type="button" disabled={pending || !question.trim()} onClick={() => void previewOpenAI()}>选择授权段落</button>}

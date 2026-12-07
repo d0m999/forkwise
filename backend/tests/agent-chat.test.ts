@@ -2827,7 +2827,7 @@ it.skipIf(process.platform !== 'darwin')('原生项目权限分轮派发，重�
   expect((await chat.get(id, projectId)).nativeProjectPermissions).toBeUndefined();
   const request = randomUUID();
   setFixtureModels(availableModels, { ...behavior, nativeOpenApprovalMismatch: true });
-  const refused = await send('本轮禁止申请提升权限', request, 'never');
+  const refused = await send('本轮禁止申请提升权限', randomUUID(), 'never');
   expect(refused.status).toBe(403);
   expect(await refused.json()).toMatchObject({ code: 'CODEX_PROJECT_CONTEXT_BLOCKED' });
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
@@ -2860,8 +2860,9 @@ it.skipIf(process.platform !== 'darwin')('原生项目权限分轮派发，重�
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(3);
 });
 
-it.skipIf(process.platform !== 'darwin').each(['missing', 'mismatch'] as const)(
-  '原生项目权限回合证据 %s 时，持锁写入者也不能确认权限和派发终态', async nativeTurnPermission => {
+it.skipIf(process.platform !== 'darwin').each([
+  ['missing', false], ['mismatch', false], ['mismatch', true],
+] as const)('原生项目权限回合证据 %s、丢回执 %s 时，保留已知终态并阻止续发', async (nativeTurnPermission, lostReply) => {
     const projectId = 'native-permission-proof';
     const cwd = join(root, projectId);
     mkdirSync(cwd);
@@ -2876,18 +2877,121 @@ it.skipIf(process.platform !== 'darwin').each(['missing', 'mismatch'] as const)(
     const { id } = chat.create(projectId);
     await chat.send(id, '既有原生问题', projectId);
     await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
-    setFixtureModels(availableModels, { ...behavior, nativeTurnPermission });
+    setFixtureModels(availableModels, { ...behavior, nativeTurnPermission, ...(lostReply && { loseNativeStartReply: 'afterRecord' }) });
     const nativeRequestId = randomUUID();
-    await chat.send(id, '权限回读失败的合成问题', projectId, undefined, undefined, undefined, undefined,
+    const result = chat.send(id, '权限回读失败的合成问题', projectId, undefined, undefined, undefined, undefined,
       undefined, undefined, undefined, { nativeRequestId, approvalPolicy: 'never', confirmedMaterials: undefined, onDispatchNotStarted: () => {} });
+    if (lostReply) await expect(result).rejects.toMatchObject({ code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED' });
+    else await result;
     await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
     await chat.close();
     chat = chats = new AgentChat(directory, 'test', host);
     const detail = await chat.get(id, projectId);
     expect(detail.nativeProjectPermissions).toBeUndefined();
     expect(detail.nativeProjectPermissionsMismatch).toBe(nativeTurnPermission === 'mismatch' ? true : undefined);
-    expect(detail.nativeDispatch).toMatchObject({ requestId: nativeRequestId, status: 'blocked' });
+    expect(detail.nativeProjectPermissionUnverified).toBe(true);
+    expect(detail.nativeTurn).toMatchObject({ status: 'completed' });
+    expect(detail.nativeDispatch).toMatchObject({ requestId: nativeRequestId, status: 'blocked', turnId: detail.nativeTurn?.id });
   });
+
+it.skipIf(process.platform !== 'darwin').each(['draining', 'resume-crash', 'resume-no-append', 'foreign-tail'] as const)(
+  '原生设置已追加但回合未派发 %s 时，保留前轮实效并能用新请求继续', async stopped => {
+    const projectId = 'native-permission-not-sent';
+    const cwd = join(root, projectId);
+    mkdirSync(cwd);
+    writeFileSync(join(cwd, 'AGENTS.md'), '本项目合成指令');
+    writeFileSync(join(nativeHome, 'AGENTS.md'), '本机合成指令');
+    const host = { nativeProjectPlan: true as const, projectDirectory: () => inspectProjectDirectory(cwd),
+      protectedProjectRoots: () => [cwd] };
+    const behavior = { recordsDirectory: nativeHome, firstSessionHeader: 'native',
+      rolloutMessages: 'pagedItems', textRollout: 'native', verifiedNativeWriter: true, nativeTurnPermission: 'verified' } as const;
+    setFixtureModels(availableModels, behavior);
+    let chat = chats = new AgentChat(directory, 'test', host);
+    const { id } = chat.create(projectId);
+    const send = (nativeRequestId: string, approvalPolicy: 'on-request' | 'never') =>
+      chat.send(id, '合成的项目权限请求', projectId, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        { nativeRequestId, approvalPolicy, confirmedMaterials: undefined, onDispatchNotStarted: () => {} });
+    const first = await send(randomUUID(), 'on-request');
+    await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+    const prior = (await chat.get(id, projectId)).nativeProjectPermissions;
+    expect(prior).toMatchObject({ threadId: first.threadId, approvalPolicy: 'on-request' });
+    const requestId = randomUUID();
+    setFixtureModels(availableModels, { ...behavior,
+      ...(stopped !== 'resume-no-append' && { nativeResumeAppend: stopped === 'foreign-tail' ? 'hiddenSettings' : 'settings' }),
+      ...(stopped === 'draining' ? { nativeStartRejection: 'draining' } : { holdResume: 'all' }) });
+    if (stopped === 'draining') {
+      await expect(send(requestId, 'never')).rejects.toMatchObject({ code: 'CODEX_DISPATCH_NOT_STARTED' });
+      await chat.close();
+    } else {
+      const sending = send(requestId, 'never').catch(() => undefined);
+      if (stopped === 'resume-no-append') {
+        await expect.poll(() => readFileSync(nativeRequests, 'utf8').includes('thread/resume')).toBe(true);
+      } else {
+        const path = join(nativeHome, first.threadId + '.jsonl');
+        await expect.poll(() => readFileSync(path, 'utf8').includes('"approval_policy":"never"')).toBe(true);
+      }
+      await chat.close();
+      await sending;
+    }
+    setFixtureModels(availableModels, { ...behavior, nativeResumeAppend: 'settings' });
+    chat = chats = new AgentChat(directory, 'test', host);
+    const restored = await chat.get(id, projectId);
+    if (stopped === 'foreign-tail') {
+      expect(restored.nativeProjectPermissions).toBeUndefined();
+      expect(restored.nativeDispatch).toMatchObject({ requestId, status: 'checking' });
+      await expect(send(randomUUID(), 'on-request')).rejects.toMatchObject({ code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED' });
+      expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
+      return;
+    }
+    expect(restored.nativeProjectPermissions).toEqual(prior);
+    expect(restored.nativeDispatch).toMatchObject({ requestId, status: 'not-sent' });
+    expect((await send(randomUUID(), 'on-request')).threadId).toBe(first.threadId);
+    await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+    expect((await chat.get(id, projectId)).nativeProjectPermissions?.approvalPolicy).toBe('on-request');
+  });
+
+it.skipIf(process.platform !== 'darwin').each([
+  ['on-request', 'native'], ['never', 'native'], ['never', 'unknownMcpAttribution'],
+] as const)('项目权限 %s 在原生输入前中断，按 %s 证据核验续发', async (approval, abortBeforeMessage) => {
+  const projectId = 'native-permission-abort';
+  const cwd = join(root, projectId);
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'AGENTS.md'), '本项目合成指令');
+  writeFileSync(join(nativeHome, 'AGENTS.md'), '本机合成指令');
+  const host = { nativeProjectPlan: true as const, projectDirectory: () => inspectProjectDirectory(cwd),
+    protectedProjectRoots: () => [cwd] };
+  const behavior = { recordsDirectory: nativeHome, firstSessionHeader: 'native',
+    rolloutMessages: 'pagedItems', textRollout: 'native', verifiedNativeWriter: true, nativeTurnPermission: 'verified' } as const;
+  setFixtureModels(availableModels, behavior);
+  let chat = chats = new AgentChat(directory, 'test', host);
+  const { id } = chat.create(projectId);
+  const send = (approvalPolicy: 'on-request' | 'never') => chat.send(id, '中断合成输入', projectId, undefined, undefined,
+    undefined, undefined, undefined, undefined, undefined, { nativeRequestId: randomUUID(), approvalPolicy,
+      confirmedMaterials: undefined, onDispatchNotStarted: () => {} });
+  const first = await send('on-request');
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  setFixtureModels(availableModels, { ...behavior, holdTurn: true, abortBeforeMessage });
+  const second = await send(approval);
+  const index = join(directory, 'conversations.json');
+  const unfinished = readFileSync(index);
+  await chat.interrupt(id, second.nativeTurn!.id, projectId);
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  const activeReceipt = await chat.get(id, projectId);
+  if (abortBeforeMessage !== 'native') {
+    expect(activeReceipt.nativeDispatch).toMatchObject({ status: 'blocked' });
+    expect(activeReceipt.nativeProjectPermissions).toBeUndefined();
+    return;
+  }
+  expect(activeReceipt.nativeDispatch).toMatchObject({ status: 'interrupted' });
+  await chat.close();
+  if (approval === 'never') writeFileSync(index, unfinished); // Simulate a crash before the terminal index write.
+  chat = chats = new AgentChat(directory, 'test', host);
+  const interrupted = await chat.get(id, projectId);
+  expect(interrupted.nativeDispatch).toMatchObject({ status: 'interrupted' });
+  expect(interrupted.nativeProjectPermissions).toBeUndefined();
+  setFixtureModels(availableModels, behavior);
+  expect((await send('on-request')).threadId).toBe(first.threadId);
+});
 
 it.skipIf(process.platform !== 'darwin')('区分原生线程被另一端占用和 ChatGPT 套餐达到额度', async () => {
   const projectId = 'native-availability';

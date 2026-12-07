@@ -54,6 +54,7 @@ const nativeProjectDispatch = z.object({
   cwd: z.string(), directoryIdentity: z.string(), scopeHash: z.string(),
   path: z.string().optional(), instructionSources: z.boolean(), rolloutVersion: z.string().optional(), turnId: z.string().optional(),
   approvalPolicy: nativeProjectApprovalPolicy.optional(),
+  phase: z.literal('opening').optional(), openingModel: chatModelName.optional(),
 });
 type NativeProjectDispatch = z.infer<typeof nativeProjectDispatch>;
 const nativeProjectReceipt = z.discriminatedUnion('status', [
@@ -746,6 +747,7 @@ type NativeProjectTurnEvidence = {
   clientId?: string | undefined; requireClientIdentity?: boolean; knownTurnId?: string | undefined;
   recoveryScope?: CodexConnection['projectPlanScope'];
   approvalPolicy?: NativeProjectApprovalPolicy | undefined;
+  verifiedOpen?: boolean | undefined;
   answeredQuestions?: NonNullable<RunningChat['controls']>['answeredQuestions'] | undefined;
 };
 
@@ -782,7 +784,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
   let nativeInstructionText: string | undefined;
   let nativeTools = false;
   let abortMarker = false;
-  let verifiedScope = false;
+  let verifiedScope = !!(earlyAbort && evidence.verifiedOpen);
   const version = evidence.rolloutVersion ?? readPlanRecord(bytes.toString('utf8', 0, bytes.indexOf(10))).payload.cli_version;
   const resumedSupportedVersion = version === nativeProjectRolloutVersion && start.size > 0;
   // A matching client message attests to the input. A first-turn recovery has
@@ -1613,7 +1615,7 @@ export class AgentChat {
 
   private detail(chat: SavedChat, messages: Message[], busy: boolean, model = chat.model,
     rejection?: string, turn?: Turn, readbackErrors: DetailErrorPart[] = [],
-    matchesHistory?: (part: TerminalErrorPart) => boolean) {
+    matchesHistory?: (part: TerminalErrorPart) => boolean, permissionUnverified = false) {
     let resumeCommand: string | undefined;
     if (chat.threadId && !busy && !chat.projectId) {
       const environment = codexStorageEnvironment.flatMap(name => {
@@ -1627,10 +1629,10 @@ export class AgentChat {
     const dispatch = chat.nativeProjectDispatch;
     const receipt = chat.nativeProjectReceipt;
     const nativeDispatch = dispatch ? { requestId: dispatch.clientId,
-      status: chat.unverifiedResult ? 'blocked' as const : 'checking' as const, ...(dispatch.turnId && { turnId: dispatch.turnId }) }
+      status: chat.unverifiedResult || permissionUnverified ? 'blocked' as const : 'checking' as const, ...(dispatch.turnId && { turnId: dispatch.turnId }) }
       : receipt && { requestId: receipt.requestId, status: receipt.status,
         ...(receipt.status !== 'not-sent' && { turnId: receipt.turnId }) };
-    const pendingDispatch = dispatch && !this.running.has(chat.id) && !chat.unverifiedResult;
+    const pendingDispatch = dispatch && !this.running.has(chat.id) && !chat.unverifiedResult && !permissionUnverified;
     const restoredFailure = !failure?.terminal && !dispatch && !busy && receipt?.status === 'failed' && receipt.turnId === turn?.id
       ? { turnId: receipt.turnId, status: receipt.status, message: nativeFailureMessage(receipt.failureReason) } : undefined;
     const parts = rejection !== undefined ? [rejection] :
@@ -2174,12 +2176,39 @@ export class AgentChat {
     return result.data.thread;
   }
 
+  private reconcileNativeOpening(chat: SavedChat, history: NativeThread, dispatch: NativeProjectDispatch,
+    scope: ReturnType<AgentChat['nativeProjectScope']>) {
+    const { approvalPolicy, path, openingModel } = dispatch;
+    if (!approvalPolicy || !path || history.path !== path || history.turns.length !== dispatch.previousTurnIds.length ||
+        history.turns.some(turn => !terminalTurnStatus.safeParse(turn.status).success) ||
+        (history.model !== dispatch.model && (!openingModel || history.model !== openingModel))) return;
+    const bytes = recording(history);
+    const checkpoint = digest(bytes);
+    if (checkpoint !== dispatch.start.checkpoint && !repeatsNativeProjectSettings(bytes, dispatch.start.checkpoint,
+        dispatch.threadId, dispatch.model, dispatch.cwd, scope, approvalPolicy)) return;
+    const previous = { checkpoint: chat.checkpoint, nativeProjectDispatch: dispatch, nativeProjectReceipt: chat.nativeProjectReceipt };
+    chat.checkpoint = checkpoint;
+    delete chat.nativeProjectDispatch;
+    chat.nativeProjectReceipt = { requestId: dispatch.clientId, inputHash: dispatch.inputHash, status: 'not-sent',
+      message: '本轮未发送。请重试。', approvalPolicy };
+    try { this.save(); } catch (error) { Object.assign(chat, previous); throw error; }
+  }
+
   private reconcileNativeDispatch(chat: SavedChat, history: NativeThread) {
     const dispatch = chat.nativeProjectDispatch;
-    if (!dispatch || dispatch.threadId !== history.id || history.cwd !== dispatch.cwd || history.model !== dispatch.model ||
-        history.status.type === 'active' || history.turns.length !== dispatch.previousTurnIds.length + 1 ||
+    if (!dispatch || dispatch.threadId !== history.id || history.cwd !== dispatch.cwd || history.status.type === 'active' ||
         dispatch.previousTurnIds.some((id, index) => history.turns[index]?.id !== id) ||
         (chat.checkpoint ?? digest(Buffer.alloc(0))) !== dispatch.start.checkpoint) return;
+    const directory = this.boundInferenceDirectory(chat);
+    const scope = this.nativeProjectScope(directory);
+    if (directory.path !== dispatch.cwd || directory.identity !== dispatch.directoryIdentity ||
+        nativeProjectScopeHash(scope) !== dispatch.scopeHash) return;
+    if (dispatch.phase === 'opening') {
+      this.reconcileNativeOpening(chat, history, dispatch, scope);
+      return;
+    }
+    if (history.model !== dispatch.model || history.turns.length !== dispatch.previousTurnIds.length + 1 ||
+        (dispatch.path && history.path !== dispatch.path)) return;
     const turn = history.turns.at(-1)!;
     const status = terminalTurnStatus.safeParse(turn.status).data;
     if (!status || (dispatch.turnId && turn.id !== dispatch.turnId) ||
@@ -2190,18 +2219,21 @@ export class AgentChat {
     const question = first?.content?.[0]?.text;
     const earlyAbort = status === 'interrupted' && dispatch.turnId === turn.id && turn.items.length === 0;
     if (!earlyAbort && (!question || hashText(question) !== dispatch.inputHash)) return;
-    const directory = this.boundInferenceDirectory(chat);
-    const scope = this.nativeProjectScope(directory);
-    if (directory.path !== dispatch.cwd || directory.identity !== dispatch.directoryIdentity ||
-        nativeProjectScopeHash(scope) !== dispatch.scopeHash) return;
 
     const bytes = recording(history);
-    if (dispatch.approvalPolicy && readNativeProjectTurnPermission(bytes, dispatch.start, turn.id, dispatch.model, scope,
-        dispatch.approvalPolicy) !== 'verified') return;
+    if (bytes.length <= dispatch.start.size || digest(bytes.subarray(0, dispatch.start.size)) !== dispatch.start.checkpoint) return;
+    const permission = dispatch.approvalPolicy && readNativeProjectTurnPermission(bytes, dispatch.start,
+      turn.id, dispatch.model, scope, dispatch.approvalPolicy);
+    if (permission && permission !== 'verified' && !(earlyAbort && permission === 'unconfirmed')) {
+      if (!earlyAbort && (inputs.length !== 1 || first?.clientId !== dispatch.clientId || first.content?.length !== 1 ||
+          first.content[0]?.type !== 'text')) return;
+      return { turnId: turn.id, mismatch: permission === 'mismatch' };
+    }
     const checkpoint = nativeProjectPlanCheckpoint(history, turn, {
       cwd: dispatch.cwd, path: dispatch.path, start: dispatch.start, model: dispatch.model, question,
       clientId: dispatch.clientId, requireClientIdentity: true, recoveryScope: scope, knownTurnId: dispatch.turnId,
       rolloutVersion: dispatch.rolloutVersion, verifiedInstructionSources: dispatch.instructionSources, approvalPolicy: dispatch.approvalPolicy,
+      verifiedOpen: !!dispatch.approvalPolicy,
     }, bytes);
     const previous = { checkpoint: chat.checkpoint, nativeProjectPlanThreadId: chat.nativeProjectPlanThreadId,
       nativeProjectDirectoryIdentity: chat.nativeProjectDirectoryIdentity,
@@ -2213,7 +2245,7 @@ export class AgentChat {
     delete chat.nativeProjectDispatch;
     chat.nativeProjectReceipt = { requestId: dispatch.clientId, turnId: turn.id, status, inputHash: dispatch.inputHash,
       failureReason: nativeFailureReason.safeParse(turn.error?.codexErrorInfo).data, approvalPolicy: dispatch.approvalPolicy };
-    if (dispatch.approvalPolicy) chat.nativeProjectPermission = { threadId: history.id, turnId: turn.id, model: dispatch.model,
+    if (permission === 'verified' && dispatch.approvalPolicy) chat.nativeProjectPermission = { threadId: history.id, turnId: turn.id, model: dispatch.model,
       scopeHash: dispatch.scopeHash, approvalPolicy: dispatch.approvalPolicy, start: dispatch.start };
     delete chat.unverifiedResult;
     if (chat.terminalStatusConflict?.turnId === turn.id) delete chat.terminalStatusConflict;
@@ -2451,7 +2483,8 @@ export class AgentChat {
     } finally { await connection.close(); }
   }
 
-  async status(): Promise<{ loggedIn: boolean; modelAvailable: boolean; availableModels?: ChatModel[]; message?: string }> {
+  async status(): Promise<{ loggedIn: boolean; modelAvailable: boolean; availableModels?: ChatModel[]; message?: string;
+    nativeProjectPermissionSelection?: boolean }> {
     const connection = this.connect();
     try {
       await connection.initialize(this.version);
@@ -2459,6 +2492,7 @@ export class AgentChat {
       try {
         const availableModels = await connection.availableModels();
         return { loggedIn: true, modelAvailable: availableModels.length > 0, availableModels,
+          nativeProjectPermissionSelection: connection.canVerifyNativeProjectPermissions,
           ...(availableModels.length ? {} : { message: modelUnavailableMessage }) };
       } catch (error) {
         if (!(error instanceof DomainError)) throw error;
@@ -2594,7 +2628,7 @@ export class AgentChat {
 
   async get(id: string, projectId?: string): Promise<ReturnType<AgentChat['runningDetail']> &
     Pick<ReturnType<AgentChat['qualifiedDetail']>, 'qualifiedReceipt' | 'qualifiedAttempt'> & {
-      nativePreviewCheck?: NativePreviewCheck; nativeContextUsage?: NativeContextUsage;
+      nativePreviewCheck?: NativePreviewCheck; nativeContextUsage?: NativeContextUsage; nativeProjectPermissionUnverified?: true;
     }> {
     const chat = this.find(id, projectId);
     if (chat.qualifiedOpenAI) return this.qualifiedDetail(chat);
@@ -2631,9 +2665,10 @@ export class AgentChat {
       if (active) return this.runningDetail(chat, active);
       if (!thread) return this.detail(chat, [], false);
       let rejection: string | undefined;
+      let permissionReadback: ReturnType<AgentChat['reconcileNativeDispatch']>;
       try {
         this.reconcileCardDispatch(chat, thread);
-        this.reconcileNativeDispatch(chat, thread);
+        permissionReadback = this.reconcileNativeDispatch(chat, thread);
         if (chat.rejectedModelTurnId && !thread.turns.some(turn =>
           turn.id === chat.verifiedContinuationTurnId || turn.id === chat.legacyContinuationTurnId)) {
           rejection = historyRejectionMessage(chat, thread);
@@ -2649,6 +2684,8 @@ export class AgentChat {
       const rejectedTurnId = rejection ? chat.rejectedModelTurnId : undefined;
       const { expected, conflicting } = terminalReadbackFacts(chat, thread);
       const lastVisibleTurn = thread.turns.findLast(turn => turn.id !== chat.rejectedModelTurnId);
+      const confirmedPermissionIssue = permissionReadback && !rejection && permissionReadback.turnId === lastVisibleTurn?.id &&
+        !conflicting.has(permissionReadback.turnId) ? permissionReadback : undefined;
       let nativeTurnUnconfirmed = !!lastVisibleTurn && conflicting.has(lastVisibleTurn.id);
       const failure = this.errors.get(id);
       const readbackErrors: DetailErrorPart[] = [];
@@ -2667,7 +2704,7 @@ export class AgentChat {
         const sourceTurn = sourceRestriction && thread.turns.find(turn => turn.id === sourceRestriction.turnId);
         const restricted = sourceRestriction && (sourceTurn || sourceRestriction.turnId === failure?.sourceRestrictionTurnId);
         const expectedSourceStatus = sourceRestriction && expected.get(sourceRestriction.turnId);
-        const sourceStatus = sourceTurn && sourceTurn.status === expectedSourceStatus
+        const sourceStatus = sourceTurn && (sourceTurn.status === expectedSourceStatus || confirmedPermissionIssue?.turnId === sourceTurn.id)
           ? terminalTurnStatus.safeParse(sourceTurn.status).data : undefined;
         const terminalPending = conflicting.size > 0 || pendingReadback || (restricted && !sourceStatus);
         nativeTurnUnconfirmed ||= !!pendingReadback && (!readbackTurn || readbackTurn === lastVisibleTurn) ||
@@ -2684,21 +2721,14 @@ export class AgentChat {
       }
       const nativeTurn = lastVisibleTurn && !conflicting.has(lastVisibleTurn.id) ? lastVisibleTurn : undefined;
       let nativeProjectPermissions: NativeProjectPermissions | undefined;
-      let nativeProjectPermissionsMismatch: true | undefined;
       const retainedPermission = chat.nativeProjectPermission;
-      const pendingPermission = chat.nativeProjectDispatch;
       if (nativeTurn && nativeTurn.status !== 'inProgress' && thread.status.type !== 'active' && !nativeTurnUnconfirmed && !rejection &&
-          (pendingPermission?.approvalPolicy || retainedPermission && this.canUseNativeProjectPlan(chat))) {
+          !chat.nativeProjectDispatch && !chat.unverifiedResult && retainedPermission?.threadId === thread.id &&
+          retainedPermission.turnId === nativeTurn.id && this.canUseNativeProjectPlan(chat)) {
         try {
           const directory = this.inferenceDirectory(chat, true);
           const scope = this.nativeProjectScope(directory);
-          const scopeHash = nativeProjectScopeHash(scope);
-          if (pendingPermission?.approvalPolicy && pendingPermission.threadId === thread.id && pendingPermission.turnId === nativeTurn.id &&
-              pendingPermission.scopeHash === scopeHash && readNativeProjectTurnPermission(recording(thread), pendingPermission.start,
-                nativeTurn.id, pendingPermission.model, scope, pendingPermission.approvalPolicy) === 'mismatch')
-            nativeProjectPermissionsMismatch = true;
-          if (!pendingPermission && !chat.unverifiedResult && retainedPermission?.threadId === thread.id &&
-              retainedPermission.turnId === nativeTurn.id && retainedPermission.scopeHash === scopeHash) {
+          if (retainedPermission.scopeHash === nativeProjectScopeHash(scope)) {
             const bytes = recording(thread);
             if (digest(bytes) === chat.checkpoint || chat.checkpoint && repeatsNativeProjectSettings(bytes, chat.checkpoint, thread.id,
                 retainedPermission.model, scope.cwd, scope, retainedPermission.approvalPolicy)) {
@@ -2706,7 +2736,6 @@ export class AgentChat {
                 retainedPermission.model, scope, retainedPermission.approvalPolicy);
               if (valid === 'verified') nativeProjectPermissions = { profile: 'project-read-only', cwd: scope.cwd,
                 approvalPolicy: retainedPermission.approvalPolicy, threadId: thread.id, turnId: nativeTurn.id };
-              if (valid === 'mismatch') nativeProjectPermissionsMismatch = true;
             }
           }
         } catch { /* A prior receipt does not establish the permission of unreadable or changed history. */ }
@@ -2725,10 +2754,14 @@ export class AgentChat {
       const matchesHistory = ({ turnId, status }: TerminalErrorPart) =>
         turnId !== chat.rejectedModelTurnId && !conflicting.has(turnId) &&
         thread.turns.some(turn => turn.id === turnId && turn.status === status);
-      return { ...this.detail(chat, this.historyMessages(chat, thread, conflicting), thread.status.type === 'active', thread.model ?? chat.model,
-        rejection, nativeTurn, readbackErrors, matchesHistory),
+      if (confirmedPermissionIssue && !chat.unverifiedResult) readbackErrors.push('原生回合已结束，实际权限尚未核验，暂无法续发。');
+      const detail = this.detail(chat, this.historyMessages(chat, thread, conflicting), thread.status.type === 'active', thread.model ?? chat.model,
+        rejection, nativeTurn, readbackErrors, matchesHistory, !!confirmedPermissionIssue);
+      return { ...detail,
         ...(nativeProjectPermissions && { nativeProjectPermissions }),
-        ...(nativeProjectPermissionsMismatch && { nativeProjectPermissionsMismatch }),
+        ...(confirmedPermissionIssue && detail.nativeDispatch && { nativeProjectPermissionUnverified: true as const,
+          ...(confirmedPermissionIssue.mismatch && { nativeProjectPermissionsMismatch: true as const }),
+          nativeDispatch: { ...detail.nativeDispatch, status: 'blocked' as const, turnId: confirmedPermissionIssue.turnId } }),
         ...(nativeContextUsage && { nativeContextUsage }),
         ...(nativeTurnUnconfirmed && { nativeTurnUnconfirmed: true as const }),
         ...(rejectedTurnId ? { rejectedTurnId } : {}) };
@@ -3066,6 +3099,7 @@ export class AgentChat {
       this.loadCardHistory(chat);
       requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
       requireThat(!http?.confirmedMaterials || confirmation, 'CODEX_DISCLOSURE_CHANGED', '目标已变化，请重新核对外部项目会话。', 409);
+      if (!this.running.has(id) && chat.nativeProjectDispatch?.phase === 'opening') await this.get(id, projectId);
       const requestId = http?.nativeRequestId;
       const approvalPolicy = http?.approvalPolicy;
       const pending = chat.nativeProjectDispatch;
@@ -3150,6 +3184,7 @@ export class AgentChat {
       nativeProjectDirectoryIdentity: chat.nativeProjectDirectoryIdentity };
     let journaledNative = false;
     let attemptedNativeFrame = false;
+    let opening: NativeProjectDispatch | undefined;
     const readyToFinish = new Promise<void>(resolve => { beginFinish = () => { active.cardTools?.cancelReads(); resolve(); }; });
     const rememberOrder = (turnId: string, kind: 'text' | 'tool' | 'approval', itemId: string) => {
       const key = nativeOrderKey(turnId, kind, itemId);
@@ -3366,6 +3401,20 @@ export class AgentChat {
         this.requireCurrentDirectory(chat, directory, nativeProjectPlan);
         requireThat(approvalPolicy !== 'never' || connection.canVerifyNativeProjectPermissions, 'CODEX_PERMISSION_UNAVAILABLE',
           '当前 Codex 无法核验所选权限，本轮未发送。', 409);
+        if (previous && previousNativeHistory?.path && active.recordingStart && nativeRequestId && approvalPolicy &&
+            connection.canVerifyNativeProjectPermissions && connection.projectPlanScope) {
+          this.requireNativeProjectScope(connection, directory);
+          opening = { phase: 'opening', threadId: previous, clientId: nativeRequestId, inputHash: hashText(text),
+            model: expected, openingModel: chatModelName.safeParse(previousNativeHistory.model).data, previousTurnIds: active.previousTurnIds,
+            start: active.recordingStart, cwd, directoryIdentity: directory.identity, scopeHash: nativeProjectScopeHash(connection.projectPlanScope),
+            path: previousNativeHistory.path, instructionSources: false, approvalPolicy };
+          chat.nativeProjectDispatch = opening;
+          try { this.save(); } catch {
+            opening = undefined;
+            delete chat.nativeProjectDispatch;
+            throw new DomainError('CODEX_DISPATCH_NOT_STARTED', '发送准备失败，本轮未发送。请重试。', 503);
+          }
+        }
         const result = await connection.call(previous ? 'thread/resume' : 'thread/start', {
           ...(previous ? { threadId: previous, excludeTurns: true } : {}),
           cwd, model: expected, ...(nativeProjectPlan ? nativeProjectPlanSettings : {}),
@@ -3504,7 +3553,8 @@ export class AgentChat {
           rolloutVersion: active.nativeProjectPlan.rolloutVersion, approvalPolicy: active.nativeProjectPlan.approvalPolicy };
         chat.nativeProjectDirectoryIdentity = directory.identity;
         try { this.save(); } catch {
-          delete chat.nativeProjectDispatch;
+          if (opening) chat.nativeProjectDispatch = opening;
+          else delete chat.nativeProjectDispatch;
           throw new DomainError('CODEX_DISPATCH_NOT_STARTED', '发送准备失败，本轮未发送。请重试。', 503);
         }
         journaledNative = true;
@@ -3591,8 +3641,15 @@ export class AgentChat {
       clearTimeout(rerouteDeadline);
       this.running.delete(id);
       this.nativePreviewChanged(id, true);
+      const rejection = error instanceof DomainError && error.code === 'CODEX_DISPATCH_NOT_STARTED' ? error : undefined;
+      if (opening && !turn && !earlyRerouteId && (!attemptedNativeFrame || rejection)) {
+        const previous = { ...chat };
+        Object.assign(chat, priorNativeThread, { nativeProjectDispatch: opening });
+        try { this.save(); } catch { Object.assign(chat, previous); throw nativeDispatchUnknown(); }
+        await this.get(id, projectId).catch(() => {});
+        throw error;
+      }
       if (journaledNative && !turn && !earlyRerouteId) {
-        const rejection = error instanceof DomainError && error.code === 'CODEX_DISPATCH_NOT_STARTED' ? error : undefined;
         if (attemptedNativeFrame && !rejection)
           throw nativeDispatchUnknown();
         const previous = { ...chat };
@@ -3771,16 +3828,24 @@ export class AgentChat {
         }
       };
       let checkpoint: string;
+      let verifiedPermission = false;
       if (active.nativeProjectPlan) {
         const { approvalPolicy, ownedStart } = active.nativeProjectPlan;
-        if (approvalPolicy && (!ownedStart || !connection.projectPlanScope || readNativeProjectTurnPermission(bytes, ownedStart,
-            started.id, active.expectedModel, connection.projectPlanScope, approvalPolicy) !== 'verified')) throw blockedNativeHistory();
+        if (approvalPolicy) {
+          if (!ownedStart || !connection.projectPlanScope) throw blockedNativeHistory();
+          const permission = readNativeProjectTurnPermission(bytes, ownedStart, started.id, active.expectedModel,
+            connection.projectPlanScope, approvalPolicy);
+          verifiedPermission = permission === 'verified';
+          const emptyInterruption = confirmed.status === 'interrupted' && actual.items.length === 0 &&
+            !active.userMessageId && !active.unconfirmedStart;
+          if (!verifiedPermission && !(permission === 'unconfirmed' && emptyInterruption)) throw blockedNativeHistory();
+        }
         checkpoint = witnessedBytes ? digest(witnessedBytes) : nativeProjectPlanCheckpoint(thread, confirmed, {
           ...active.nativeProjectPlan, start: active.recordingStart, model: active.expectedModel,
           question: active.question?.text, userMessageId: active.userMessageId, clientId: clientUserMessageId,
           requireClientIdentity: active.nativeProjectPlan.ownedStart !== undefined,
           recoveryScope: active.nativeProjectPlan.ownedStart ? connection.projectPlanScope : undefined, knownTurnId: started.id,
-          answeredQuestions: active.controls?.answeredQuestions,
+          answeredQuestions: active.controls?.answeredQuestions, verifiedOpen: !!approvalPolicy,
         }, bytes);
       } else if (active.cardContext?.image || retried || chat.cardDispatches?.length || active.cardToolReceipts?.length || needsContentVerification(bytes, active)) {
         if (active.createdRecording) {
@@ -3830,7 +3895,7 @@ export class AgentChat {
         if (priorNativeDispatch && notifiedStatus) chat.nativeProjectReceipt = { requestId: priorNativeDispatch.clientId,
           inputHash: priorNativeDispatch.inputHash, turnId: started.id, status: notifiedStatus, failureReason,
           approvalPolicy: priorNativeDispatch.approvalPolicy };
-        if (priorNativeDispatch?.approvalPolicy && active.nativeProjectPlan.ownedStart)
+        if (verifiedPermission && priorNativeDispatch?.approvalPolicy && active.nativeProjectPlan.ownedStart)
           chat.nativeProjectPermission = { threadId: thread.id, turnId: started.id, model: active.expectedModel,
             scopeHash: priorNativeDispatch.scopeHash, approvalPolicy: priorNativeDispatch.approvalPolicy, start: active.nativeProjectPlan.ownedStart };
         delete chat.nativeProjectDispatch;
