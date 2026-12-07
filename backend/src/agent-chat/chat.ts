@@ -151,7 +151,7 @@ type RunningChat = {
   cardToolReceipts?: CardToolReceipt[];
   expectedModel: ChatModel;
   plan: boolean;
-  nativeProjectPlan?: { cwd: string; path?: string };
+  nativeProjectPlan?: { cwd: string; path?: string; verifiedInstructionSources?: boolean };
   controls?: TurnControls;
   messages: Message[];
   previousTurnIds: string[];
@@ -512,7 +512,12 @@ const planRecord = rolloutEnvelope.extend({
 });
 const planResponseMetadata = z.object({ turn_id: z.string(), content_item_kinds: z.array(z.string()).optional(),
   content_item_metadata: z.array(z.unknown()).optional() });
-const planInputText = z.tuple([z.object({ type: z.literal('input_text'), text: z.string() })]);
+const planInputTextPart = z.object({ type: z.literal('input_text'), text: z.string() });
+const planInputText = z.tuple([planInputTextPart]);
+const planInstructionsAndEnvironment = z.tuple([planInputTextPart, planInputTextPart]);
+const environmentProvenance = { provenance: { type: 'harness', hook: false } };
+const planWorldState = z.object({ full: z.boolean(), state: z.record(z.string(), z.unknown()) });
+const planWorldInstructions = z.object({ text: z.string().min(1) });
 const planMessageContent = z.array(z.object({ type: z.enum(['input_text', 'output_text']), text: z.string() })).min(1);
 const planEventItems = new Set(['AgentMessage', 'Plan', 'Reasoning', 'CommandExecution', 'FileChange']);
 const planSource = z.object({ id: planRecordIdentity.extend({
@@ -576,6 +581,8 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
   let witnessedInput = false;
   let rawInput = false;
   let environment = false;
+  let bundledInstructions: string | undefined;
+  let nativeInstructionText: string | undefined;
   let nativeTools = false;
   let abortMarker = false;
   const calls = new Map<string, string>();
@@ -615,7 +622,9 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
       continue;
     }
     if (type === 'world_state') {
-      if (rawInput || !z.object({full: z.boolean(), state: z.record(z.string(), z.unknown())}).safeParse(payload).success) throw blockedHistory();
+      const state = planWorldState.safeParse(payload).data?.state;
+      if (rawInput || !state) throw blockedHistory();
+      if (Object.hasOwn(state, 'agents_md')) nativeInstructionText = planWorldInstructions.safeParse(state.agents_md).data?.text;
       continue;
     }
     if (type === 'token_usage_record') {
@@ -635,11 +644,26 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
         if (payload.role === 'user') {
           const content = planInputText.safeParse(payload.content).data;
           const text = content?.[0].text;
+          // The native harness can bundle AGENTS.md and environment context in
+          // one message before the actual input; neither part is a user turn.
+          const bundled = planInstructionsAndEnvironment.safeParse(payload.content).data;
+          const trustedBundle = bundled && scope.verifiedInstructionSources && metadata?.client_authored === false &&
+            metadata.retained_source === undefined && metadata.user_input_order === undefined &&
+            isDeepStrictEqual(inner.content_item_kinds, ['agents_md.instructions', 'environments.environment_context']) &&
+            isDeepStrictEqual(inner.content_item_metadata, [{ provenance: { type: 'agents_md' } }, environmentProvenance]);
+          const context = trustedBundle ? bundled[1].text
+            : isDeepStrictEqual(inner.content_item_kinds, ['environments.environment_context']) &&
+              isDeepStrictEqual(inner.content_item_metadata, [environmentProvenance]) ? text : undefined;
           if (!earlyAbort && !rawInput && text === question && isDeepStrictEqual(inner.content_item_kinds, ['user.text'])) {
             rawInput = true;
-          } else if (!rawInput && !environment && text?.startsWith('<environment_context>') && text.trimEnd().endsWith('</environment_context>') &&
-              isDeepStrictEqual(inner.content_item_kinds, ['environments.environment_context']) &&
-              isDeepStrictEqual(inner.content_item_metadata, [{ provenance: { type: 'harness', hook: false } }])) {
+          } else if (!rawInput && !environment && context?.startsWith('<environment_context>') &&
+              context.trimEnd().endsWith('</environment_context>')) {
+            if (trustedBundle) {
+              const cwd = scope.cwd.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+                .replaceAll('"', '&quot;').replaceAll("'", '&apos;');
+              if (!isDeepStrictEqual([...context.matchAll(/<cwd>([^<]*)<\/cwd>/g)].map(match => match[1]), [cwd])) throw blockedHistory();
+              bundledInstructions = bundled[0].text;
+            }
             environment = true;
           } else if (turn.status === 'interrupted' && isNativeTurnAbortMarker(record, turn.id)) {
             abortMarker = true;
@@ -703,6 +727,12 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
     }
   }
   if (!finished || !verifyQuestion.complete()) throw blockedHistory();
+  if (bundledInstructions !== undefined) {
+    if (!nativeInstructionText) throw blockedHistory();
+    const instructions = `\n\n<INSTRUCTIONS>\n${nativeInstructionText}\n</INSTRUCTIONS>`;
+    if (bundledInstructions !== '# AGENTS.md instructions' + instructions &&
+        bundledInstructions !== `# AGENTS.md instructions for ${scope.cwd}` + instructions) throw blockedHistory();
+  }
   return digest(bytes);
 }
 
@@ -2567,6 +2597,7 @@ export class AgentChat {
         this.save();
       }
       terminal?.signal.throwIfAborted();
+      if (active.nativeProjectPlan) active.nativeProjectPlan.verifiedInstructionSources = connection.projectPlanHasInstructionSources;
       earlyEvents = [];
       if (!terminal) {
         const native = connection;

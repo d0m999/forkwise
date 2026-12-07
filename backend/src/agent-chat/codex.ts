@@ -206,6 +206,7 @@ export class CodexConnection {
     if (created.length === 1) return { id: this.requiredProfile, denied: this.deniedRoots, helper: join(this.helpersRoot, created[0]!) };
   }
   derivedProfile?: string;
+  projectPlanHasInstructionSources = false;
   checkProfile(result: unknown) {
     if (!this.requiredProfile && !this.projectBarrier) return;
     const projectPlan = this.projectPlanScope;
@@ -226,7 +227,8 @@ export class CodexConnection {
       instructionSources,
       thread: z.object({ environments: z.tuple([z.object({ environmentId: z.literal('local'), cwd: root,
         runtimeWorkspaceRoots: z.tuple([root]) })]) }) });
-    if (!local.safeParse(result).success) {
+    const opened = local.safeParse(result);
+    if (!opened.success) {
       throw new DomainError('CODEX_PROJECT_CONTEXT_BLOCKED', '此原生会话包含未经核验的工作环境或指令来源。', 403);
     }
     if (!this.requiredProfile) return;
@@ -235,6 +237,7 @@ export class CodexConnection {
       activePermissionProfile: z.strictObject({ id: z.literal(this.requiredProfile), extends: z.null() }),
       ...(projectPlan ? { modelProvider: z.literal('openai') } : {}) }).safeParse(result);
     if (!valid.success) throw new DomainError('CODEX_PROJECT_CONTEXT_BLOCKED', '原生会话的实际权限与已核验的材料隔离设置不符。', 403);
+    this.projectPlanHasInstructionSources = !!projectPlan && opened.data.instructionSources.length > 0;
   }
 
   private readonly child: ChildProcessWithoutNullStreams;

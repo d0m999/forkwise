@@ -78,6 +78,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   unchangedNativeIntegrations?: boolean;
   unchangedNativeHooks?: boolean;
   nativeInstructionSource?: string;
+  nativeProjectInstructions?: 'combined' | 'project-combined' | 'wrong-source' | 'foreign-directory' | 'missing-source' | 'different-snapshot';
   answerWithMissingReference?: boolean;
   lifecycleMetadata?: 'native' | 'foreignAttribution' | 'foreignErrorCode';
   firstSessionHeader?: 'native' | 'foreignThread' | 'customInstructions' | 'foreignModelInstructions';
@@ -156,7 +157,7 @@ const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), report
   holdResume, holdStartResponse, holdPreflight, holdHistoryRead, failSecondResultRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, notifiedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, invalidPrompt,
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
-  nativeInstructionSource,
+  nativeInstructionSource, nativeProjectInstructions,
   answerWithMissingReference, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
 if (requireNoCardTools) assert.equal(process.env.FORKWISE_TURN_CARD_TOKEN, undefined);
 const model = expectedModel ?? ${JSON.stringify(model)};
@@ -170,7 +171,8 @@ const openSettings = { cwd, modelProvider: 'openai', runtimeWorkspaceRoots: [cwd
   approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: { type: 'readOnly', networkAccess: false },
   activePermissionProfile: { id: ':read-only', extends: null }, reasoningEffort: 'low' };
 const nativePlanOpen = { ...openSettings, activePermissionProfile: { id: profile, extends: null },
-  instructionSources: [join(process.env.CODEX_HOME, 'AGENTS.md'), nativeInstructionSource ?? join(cwd, 'AGENTS.md')] };
+  instructionSources: nativeProjectInstructions === 'missing-source' ? [] :
+    [join(process.env.CODEX_HOME, 'AGENTS.md'), nativeInstructionSource ?? join(cwd, 'AGENTS.md')] };
 const nativePlanParams = { modelProvider: 'openai', permissions: profile, approvalPolicy: 'on-request', approvalsReviewer: 'user' };
 const mcpOverride = 'mcp_servers.fixture_mcp.enabled=false';
 const pluginOverride = 'plugins.fixture-plugin@catalog.enabled=false';
@@ -403,6 +405,23 @@ for await (const line of createInterface({input: process.stdin})) {
         appendRecord(timestamp, 'event_msg', { type: 'thread_settings_applied', thread_id: threadId, thread_settings: {
           ...shared, model_provider_id: 'openai', requested_approvals_reviewer: 'user', runtime_workspace_roots: [cwd], reasoning_effort: 'low',
         } });
+        if (nativeProjectInstructions) {
+          const instructions = '本项目原生指令';
+          const environmentCwd = nativeProjectInstructions === 'foreign-directory' ? '/other-project' : cwd;
+          const heading = '# AGENTS.md instructions' + (nativeProjectInstructions === 'project-combined' ? ' for ' + cwd : '');
+          appendRecord(timestamp, 'response_item', { type: 'message', role: 'user',
+            content: [{ type: 'input_text', text: heading + '\\n\\n<INSTRUCTIONS>\\n' + instructions + '\\n</INSTRUCTIONS>' },
+              { type: 'input_text', text: '<environment_context>\\n<cwd>' + environmentCwd + '</cwd>\\n</environment_context>' }],
+            internal_chat_message_metadata_passthrough: { turn_id: turnId,
+              content_item_kinds: ['agents_md.instructions', 'environments.environment_context'],
+              content_item_metadata: [{ provenance: { type: nativeProjectInstructions === 'wrong-source' ? 'user' : 'agents_md' } },
+                { provenance: { type: 'harness', hook: false } }],
+            },
+          }, { client_authored: false });
+          appendRecord(timestamp, 'world_state', { full: true, state: { agents_md: {
+            text: nativeProjectInstructions === 'different-snapshot' ? '不同的指令快照' : instructions,
+          } } });
+        }
         const id = 'msg_01900000-0000-7000-8000-000000000001';
         appendRecord(timestamp, 'response_item', { type: 'message', id, role: 'user',
           content: [{ type: 'input_text', text: params.input[0].text }],
@@ -2347,7 +2366,8 @@ it.skipIf(process.platform !== 'darwin')('正式项目用本机 ChatGPT 开始�
   const host = { nativeProjectPlan: true as const, projectDirectory: (id: string) => mapping!.projectDirectory(id),
     protectedProjectRoots: () => mapping!.boundDirectoryPaths() };
   const config = { recordsDirectory: nativeHome, firstSessionHeader: 'native', rolloutMessages: 'pagedItems',
-    textRollout: 'native', nativeReadPaths: [own, parentFile, nestedFile, workspaceFile], requireNoCardTools: true } as const;
+    textRollout: 'native', nativeReadPaths: [own, parentFile, nestedFile, workspaceFile], requireNoCardTools: true,
+    nativeProjectInstructions: 'combined' } as const;
   setFixtureModels(availableModels, config);
   let chat = chats = new AgentChat(directory, 'test', host);
   let app = createWorkspaceApp(mapping!, origin, () => new Response(''), chat);
@@ -2433,7 +2453,7 @@ it.skipIf(process.platform !== 'darwin')('正式项目用本机 ChatGPT 开始�
   expect((await request('/' + id + '/interrupt', { turnId: activeTurnId })).status).toBe(200);
   await expect.poll(async () => (await read()).busy).toBe(false);
   expect((await read()).error).toBe('此回合已中断。');
-  setFixtureModels(availableModels, config);
+  setFixtureModels(availableModels, { ...config, nativeProjectInstructions: 'project-combined' });
 
   const staleTerminal = await connectTerminal(await request('/' + id + '/terminal', {}), threadId);
   expect(await staleTerminal.request('thread/resume', { threadId })).toHaveProperty('result');
@@ -2475,6 +2495,14 @@ it.skipIf(process.platform !== 'darwin')('正式项目用本机 ChatGPT 开始�
   expect((await read()).error).toContain('无法核实来源的记录');
   expect(checkpoint()).toBe(beforeChangedInput);
   expect(await (await request(route, { text: '历史失配后停止续发' })).json()).toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
+
+  for (const nativeProjectInstructions of ['wrong-source', 'foreign-directory', 'missing-source', 'different-snapshot'] as const) {
+    const badContext = chat.create(projectId);
+    setFixtureModels(availableModels, { ...config, nativeProjectInstructions });
+    expect((await request('/' + badContext.id + '/turns', { text: '拒绝来源或工作目录不符的指令' })).status).toBe(202);
+    await expect.poll(async () => (await chat.get(badContext.id, projectId)).busy).toBe(false);
+    expect((await chat.get(badContext.id, projectId)).error).toContain('无法核实来源的记录');
+  }
 }, 15_000);
 
 it('隔离宿主的项目双会话分别在绑定 cwd 启动和恢复，核验回显、文件身份和独立历史', async () => {
