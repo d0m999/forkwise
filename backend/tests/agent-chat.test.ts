@@ -60,6 +60,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   disconnectAfterAcceptedTurn?: boolean;
   preview?: boolean;
   streaming?: boolean;
+  contextUsage?: number | null;
   abortBeforeMessage?: 'native' | 'unknownMcpAttribution';
   holdResume?: boolean | 'all';
   holdStartResponse?: boolean;
@@ -1281,6 +1282,85 @@ it('预览只接收原生当前 thread、turn、item 的内容，晚到改派立
   } finally { writeFileSync(resultSignal, ''); }
   await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
   expect((await chat.get(id)).messages).toEqual([]);
+});
+
+it('项目对话只采用同一回合的原生上下文报告，压缩后用新估值', async () => {
+  mapping!.close();
+  mapping = openMapping(join(root, 'workspace'), { defaultProjectParent: join(root, 'projects') });
+  const projectId = 'context-project';
+  const otherProject = 'other-project';
+  const human = mapping!.access.issue('human', ['*']);
+  for (const id of [projectId, otherProject]) {
+    const path = join(root, id);
+    mkdirSync(path);
+    mapping!.execute({ projectId: id, commandId: randomUUID(), type: 'project.create', expected: null,
+      payload: { name: id, workspaceDirectory: { mode: 'existing', path } } }, mapping!.access.authenticate(human));
+  }
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome, streaming: true, contextUsage: 100_000 });
+  const chat = chats = new AgentChat(directory, 'test', {
+    projectDirectory: id => mapping!.projectDirectory(id), allowSyntheticDirectory: () => true,
+  });
+  const app = createWorkspaceApp(mapping!, origin, () => new Response(''), chat);
+  const { id } = chat.create(projectId);
+  const { id: otherId } = chat.create(otherProject);
+  const request = (path = '', project = projectId, conversation = id, body?: object) =>
+    app.request(`${endpoint}/conversations/${conversation}${path}?projectId=${project}`, {
+      headers: { origin, authorization: 'Bearer ' + human, 'content-type': 'application/json' },
+      method: body ? 'POST' : 'GET', ...(body && { body: JSON.stringify(body) }),
+    });
+  const sent = await request('/turns', projectId, id, { text: '核对合成上下文' });
+  expect(sent.status).toBe(202);
+  const { threadId, nativeTurn } = await sent.json();
+  const detail = async () => (await request()).json();
+  const breakdown = (inputTokens: number, outputTokens: number, totalTokens = inputTokens + outputTokens) =>
+    ({ inputTokens, outputTokens, totalTokens, cachedInputTokens: 0, cacheWriteInputTokens: 0, reasoningOutputTokens: 0 });
+  const snakeCase = ({ inputTokens, outputTokens, totalTokens, cachedInputTokens, cacheWriteInputTokens, reasoningOutputTokens }: ReturnType<typeof breakdown>) =>
+    ({ input_tokens: inputTokens, output_tokens: outputTokens, total_tokens: totalTokens,
+      cached_input_tokens: cachedInputTokens, cache_write_input_tokens: cacheWriteInputTokens, reasoning_output_tokens: reasoningOutputTokens });
+  const usage = (last: ReturnType<typeof breakdown>, total: ReturnType<typeof breakdown>, modelContextWindow: number | null) =>
+    ({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { last, total, modelContextWindow } } });
+  const count = ({ params: { tokenUsage: { last, total, modelContextWindow } } }: ReturnType<typeof usage>) =>
+    ({ last_token_usage: snakeCase(last), total_token_usage: snakeCase(total), model_context_window: modelContextWindow });
+  const sample = usage(breakdown(30_000, 10_000), breakdown(250_000, 10_000), 100_000);
+  const record = { response_id: 'resp_native_context_fixture', usage: snakeCase(sample.params.tokenUsage.last),
+    turn_token_usage: snakeCase(sample.params.tokenUsage.last), thread_token_usage: snakeCase(sample.params.tokenUsage.total) };
+  const compaction = { id: 'compact-context', type: 'contextCompaction' };
+  const events: object[] = [];
+  const signal = join(nativeHome, threadId + '-context-events');
+  async function emit(...next: object[]) {
+    events.push(...next);
+    writeFileSync(signal + '.tmp', JSON.stringify(events), { mode: 0o600 });
+    renameSync(signal + '.tmp', signal);
+    await expect.poll(() => existsSync(signal + '-read') && readFileSync(signal + '-read', 'utf8')).toBe(String(events.length));
+  }
+
+  await emit({ ...sample, count: count(sample) }, { ...sample, params: { ...sample.params, threadId: 'another-thread' } },
+    { ...sample, params: { ...sample.params, turnId: 'old-turn' } });
+  expect(await detail()).not.toHaveProperty('nativeContextUsage');
+  await emit({ ...sample, record, count: count(sample) });
+  await expect.poll(detail).toMatchObject({ nativeContextUsage: { projectId, conversationId: id, threadId, turnId: nativeTurn.id,
+    model, usedTokens: 40_000, windowTokens: 100_000, totalTokens: 260_000 } });
+  expect(await (await request('', otherProject, otherId)).json()).not.toHaveProperty('nativeContextUsage');
+  expect((await request('', otherProject)).status).toBe(404);
+
+  await emit({ method: 'item/started', params: { item: compaction } }, sample);
+  await expect.poll(detail).not.toHaveProperty('nativeContextUsage.usedTokens');
+  const estimate = usage(breakdown(0, 0, 25_000), sample.params.tokenUsage.total, 100_000);
+  await emit({ ...estimate, count: count(estimate), compacted: true },
+    { method: 'item/completed', params: { item: compaction } });
+  await expect.poll(detail).toMatchObject({ nativeContextUsage: { usedTokens: 25_000, windowTokens: 100_000, totalTokens: 260_000, estimated: true } });
+
+  const unreportedCompaction = { ...compaction, id: 'compact-without-count' };
+  await emit({ method: 'item/started', params: { item: unreportedCompaction } },
+    { ...estimate, count: count(estimate), compacted: true },
+    { method: 'item/completed', params: { item: unreportedCompaction } });
+  await expect.poll(detail).not.toHaveProperty('nativeContextUsage.usedTokens');
+
+  const missing = usage(breakdown(33_000, 0), breakdown(283_000, 10_000), null);
+  await emit({ ...missing, count: count(missing), record: { response_id: 'resp_native_context_missing', usage: snakeCase(missing.params.tokenUsage.last),
+    turn_token_usage: snakeCase(breakdown(63_000, 10_000)), thread_token_usage: snakeCase(missing.params.tokenUsage.total) } });
+  await expect.poll(detail).toMatchObject({ nativeContextUsage: { totalTokens: 293_000 } });
+  expect(await detail()).not.toHaveProperty('nativeContextUsage.windowTokens');
 });
 
 it('项目预览流核验权限、续接同一回合并清理订阅', async () => {

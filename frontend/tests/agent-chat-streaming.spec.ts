@@ -1,4 +1,4 @@
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chooseConversation, conversationSwitcher, openConversationList } from './agent-chat-header-fixture';
 import { createTestProject, projectFixtureHome } from './project-fixture';
@@ -8,6 +8,90 @@ test.use({ codexStreamingFixture: true });
 
 const detailPath = (url: URL) => /^\/api\/agent-chat\/conversations\/[a-f0-9-]+$/u.test(url.pathname);
 const previewPath = /\/preview\?projectId=/u;
+
+test('正式右栏显示原生上下文余量，切模型、新对话和重连按各自证据恢复', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 390, height: 650 });
+  const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
+  const settings = join(nativeHome, 'fixture-models.json');
+  const defaults = JSON.parse(readFileSync(settings, 'utf8'));
+  const terra = { model: 'gpt-6.1-terra', hidden: false, isDefault: false };
+  writeFileSync(settings, JSON.stringify({ ...defaults, models: [...defaults.models, terra], contextUsage: 100_000 }), { mode: 0o600 });
+
+  await page.evaluate(() => {
+    const fetchWithNetwork = window.fetch;
+    window.fetch = (input, init) => {
+      if (typeof input !== 'string' || !input.includes('/preview?projectId=')) return fetchWithNetwork(input, init);
+      const controller = new AbortController();
+      const signal = init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
+      window.addEventListener('fixture-context-disconnected', () => controller.abort(), { once: true, signal });
+      return fetchWithNetwork(input, { ...init, signal });
+    };
+  });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const context = chat.getByRole('group', { name: '上下文余量', exact: true });
+  const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+  const firstQuestion = '读取合成模型的上下文余量';
+  await chat.getByRole('button', { name: '新建对话', exact: true }).click();
+  await expect(context).toHaveText('未报告', { timeout: 4_000 });
+  const stream = page.waitForResponse(response => previewPath.test(response.url()) && response.ok(), { timeout: 10_000 });
+  const sent = page.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/turns?projectId='));
+  await editor.fill(firstQuestion);
+  await chat.getByRole('button', { name: '发送', exact: true }).click();
+  const { id, threadId } = await (await sent).json();
+  await stream;
+  const log = chat.getByRole('log', { name: '对话消息' });
+  await expect(log.getByText('正在生成的合成片段', { exact: true })).toBeVisible();
+  const last = { totalTokens: 40_000, inputTokens: 30_000, outputTokens: 10_000,
+    cachedInputTokens: 0, cacheWriteInputTokens: 0, reasoningOutputTokens: 0 };
+  const total = { ...last, totalTokens: 260_000, inputTokens: 250_000 };
+  const usage = { total_tokens: 40_000, input_tokens: 30_000, output_tokens: 10_000, cached_input_tokens: 0,
+    cache_write_input_tokens: 0, reasoning_output_tokens: 0 };
+  const threadUsage = { ...usage, total_tokens: 260_000, input_tokens: 250_000 };
+  const signal = join(nativeHome, threadId + '-context-events');
+  writeFileSync(signal + '.tmp', JSON.stringify([{
+    method: 'thread/tokenUsage/updated', params: { tokenUsage: { last, total, modelContextWindow: 100_000 } },
+    record: { response_id: 'resp_context_browser', usage, turn_token_usage: usage, thread_token_usage: threadUsage },
+    count: { last_token_usage: usage, total_token_usage: threadUsage, model_context_window: 100_000 },
+  }]), { mode: 0o600 });
+  renameSync(signal + '.tmp', signal);
+  await expect(context).toHaveText('60%');
+  await expect(context).toHaveAccessibleDescription(/余量 60%.*占用 40,000 \/ 100,000.*原生累计报告 260,000/u);
+  await chat.locator('summary').filter({ hasText: '权限详情' }).focus({ timeout: 5_000 });
+  await page.keyboard.press('Tab');
+  await expect(context).toBeFocused();
+
+  const release = Promise.withResolvers<void>();
+  await page.route(detailPath, async route => {
+    await release.promise;
+    await route.continue();
+  });
+  const disconnected = page.waitForEvent('requestfailed', { predicate: request => previewPath.test(request.url()), timeout: 5_000 });
+  try {
+    await page.evaluate(() => window.dispatchEvent(new Event('fixture-context-disconnected')));
+    await disconnected;
+    await expect(context).toHaveText('未报告');
+  } finally { release.resolve(); }
+  await expect(context).toHaveText('60%');
+  await page.unroute(detailPath);
+  writeFileSync(join(nativeHome, threadId + '-second'), '', { mode: 0o600 });
+  writeFileSync(join(nativeHome, threadId + '-finish'), '', { mode: 0o600 });
+  await expect(log.getByRole('separator', { name: '本轮已完成' })).toBeVisible();
+  await expect(context).toHaveText('60%');
+
+  await chat.getByRole('button', { name: '本轮模型', exact: true }).click();
+  await chat.getByRole('menuitemradio', { name: 'Terra', exact: true }).click();
+  await expect(context).toHaveText('未报告');
+  await expect(context).toHaveAccessibleDescription(/原生累计报告 260,000/u);
+  await chat.getByRole('button', { name: '新建对话', exact: true }).click();
+  await expect(context).toHaveAccessibleDescription('未报告');
+  await chooseConversation(chat, id);
+  await expect(log.getByText(firstQuestion, { exact: true })).toBeVisible();
+  await expect(context).toHaveText('未报告');
+  await chat.getByRole('button', { name: '本轮模型', exact: true }).click();
+  await chat.getByRole('menuitemradio', { name: 'Luna', exact: true }).click();
+  await expect(context).toHaveText('60%');
+});
 
 test('正式右栏只允许取消未核验的原生请求，断线后回查同一回执', async ({ page, workspace }) => {
   await page.setViewportSize({ width: 390, height: 650 });

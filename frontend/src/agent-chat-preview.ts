@@ -1,4 +1,16 @@
 import type { NativePreviewUpdate } from '../../backend/src/agent-chat/chat';
+import type { NativeContextUsage } from '../../backend/src/agent-chat/native-context-usage';
+
+function isNativeContextUsage(value: unknown): value is NativeContextUsage {
+  if (!value || typeof value !== 'object') return false;
+  const usage = value as Record<string, unknown>;
+  const count = (tokens: unknown) => typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens >= 0;
+  return typeof usage.projectId === 'string' && typeof usage.conversationId === 'string' && typeof usage.threadId === 'string' &&
+    typeof usage.turnId === 'string' && typeof usage.model === 'string' && count(usage.totalTokens) &&
+    (usage.estimated === undefined || usage.estimated === true) &&
+    ((usage.usedTokens === undefined && usage.windowTokens === undefined && usage.estimated === undefined) ||
+      (count(usage.usedTokens) && typeof usage.windowTokens === 'number' && usage.windowTokens > 0 && Number.isSafeInteger(usage.windowTokens)));
+}
 
 function isNativePreviewUpdate(value: unknown): value is NativePreviewUpdate {
   if (!value || typeof value !== 'object') return false;
@@ -8,6 +20,7 @@ function isNativePreviewUpdate(value: unknown): value is NativePreviewUpdate {
   if (update.state === 'idle') return true;
   return (update.state === 'active' || update.state === 'unverified' || update.state === 'withdrawn' || update.state === 'ended') &&
     typeof update.threadId === 'string' && typeof update.turnId === 'string' && typeof update.model === 'string' &&
+    (update.nativeContextUsage === undefined || isNativeContextUsage(update.nativeContextUsage)) &&
     Array.isArray(update.messages) && update.messages.every(message => message && typeof message.id === 'string' && typeof message.text === 'string');
 }
 

@@ -59,7 +59,7 @@ const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), report
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
   nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate, nativeToolDelta,
   answerWithMissingReference, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive, approvalAfterPreview,
-  commandApproval, blockedCommand, approvalFilePath = 'synthetic-marker', legacyNamedReadOnly,
+  commandApproval, blockedCommand, contextUsage, approvalFilePath = 'synthetic-marker', legacyNamedReadOnly,
   cancelApprovalUnapplied } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
 if (requireNoCardTools) assert.equal(process.env.FORKWISE_TURN_CARD_TOKEN, undefined);
 const model = expectedModel ?? ${JSON.stringify(model)};
@@ -331,7 +331,7 @@ for await (const line of createInterface({input: process.stdin})) {
       }
       if (!existsSync(recording) && !firstDelayedTurn)
         writeFileSync(recording, eventLine('2026-11-27T08:00:00.111222333Z', settings(threadId)), {mode: 0o600});
-      if (firstDelayedTurn || rolloutMessages || lifecycleMetadata || abortBeforeMessage) {
+      if (contextUsage === undefined && (firstDelayedTurn || rolloutMessages || lifecycleMetadata || abortBeforeMessage)) {
         const started = { type: 'task_started', turn_id: turn.id, root_turn_id: turn.id,
           model_context_window: null, collaboration_mode_kind: 'default' };
         if (lifecycleMetadata) Object.assign(started, {
@@ -523,7 +523,40 @@ for await (const line of createInterface({input: process.stdin})) {
     };
     const continueStreaming = () => {
       let second = false;
+      let contextEventsRead = 0;
+      const contextEventsPath = join(process.env.CODEX_HOME, threadId + '-context-events');
+      const timestamp = '2026-11-27T08:00:01Z';
+      const rollout = path + 'l';
+      let ordinal;
+      const contextRecord = (type, payload) => appendFileSync(rollout, JSON.stringify({ timestamp,
+        ...(ordinal !== undefined ? { ordinal: ordinal++ } : {}), type, payload }) + '\\n', {mode: 0o600});
+      if (contextUsage !== undefined) {
+        if (!existsSync(rollout)) {
+          if (historyMode === 'paginated') ordinal = 0;
+          contextRecord('session_meta', { id: threadId, session_id: threadId, timestamp, cwd, cli_version: '0.174.0',
+            model_provider: 'openai', source: 'vscode', originator: 'codex_cli_rs', history_mode: historyMode });
+        } else if (historyMode === 'paginated') {
+          ordinal = JSON.parse(readFileSync(rollout, 'utf8').trimEnd().split('\\n').at(-1)).ordinal + 1;
+        }
+        contextRecord('event_msg', { type: 'task_started', turn_id: turnId, root_turn_id: turnId,
+          model_context_window: contextUsage, collaboration_mode_kind: 'default' });
+      }
       const waitForTest = setInterval(() => {
+        if (contextUsage !== undefined && existsSync(contextEventsPath)) {
+          const events = JSON.parse(readFileSync(contextEventsPath, 'utf8'));
+          for (const { method, params, record, count, compacted } of events.slice(contextEventsRead)) {
+            if (record) contextRecord('token_usage_record', {
+              thread_id: threadId, session_id: threadId, turn_id: turnId, root_turn_id: turnId, model, ...record,
+            });
+            if (compacted) contextRecord('compacted', { message: '', replacement_history: [] });
+            if (count) contextRecord('event_msg', { type: 'token_count', info: count });
+            print({ method, params: { threadId, turnId, ...params } });
+          }
+          if (contextEventsRead !== events.length) {
+            contextEventsRead = events.length;
+            writeFileSync(contextEventsPath + '-read', String(contextEventsRead), {mode: 0o600});
+          }
+        }
         if (!second && existsSync(join(process.env.CODEX_HOME, threadId + '-second'))) {
           second = true;
           print({ ...delta, params: { ...delta.params, delta: secondChunk } });

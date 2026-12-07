@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import type { NativeProjectPermissions } from '../../backend/src/agent-chat/chat';
+import type { NativeContextUsage } from '../../backend/src/agent-chat/native-context-usage';
 
 const turnStates = {
   unsent: { label: '尚未发送', tone: 'quiet' },
@@ -23,7 +24,10 @@ export type ChatRunState = keyof typeof turnStates;
 // The wrapping metadata group, trailing context and access-control icon slot
 // adapt CodexMonitor ComposerMetaBar.tsx and composer.css at dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5.
 // Copyright (c) 2026 Thomas Ricouard. MIT license, see NOTICE.
-export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recordedDirectory, permissions, permissionIcon, defaultReadOnly }: {
+const tokenCount = new Intl.NumberFormat('zh-CN');
+
+export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recordedDirectory, permissions, permissionIcon, defaultReadOnly,
+  nativeContextUsage, selectedModel }: {
   state: ChatRunState;
   receivedCharacters: number | undefined;
   projectDirectory: string | null | undefined;
@@ -31,9 +35,18 @@ export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recor
   permissions: NativeProjectPermissions | undefined;
   permissionIcon: ReactNode;
   defaultReadOnly: boolean;
+  nativeContextUsage: NativeContextUsage | undefined;
+  selectedModel: string;
 }) {
   const row = turnStates[state];
   const status = state === 'running' && receivedCharacters ? `正在生成 · 已收到 ${receivedCharacters} 个字符` : row.label;
+  const { usedTokens, windowTokens, totalTokens, model, estimated } = nativeContextUsage ?? {};
+  const window = model === selectedModel && windowTokens !== undefined && usedTokens !== undefined ? { usedTokens, windowTokens } : undefined;
+  const contextFreePercent = window ? Math.round(Math.max(0, (window.windowTokens - window.usedTokens) / window.windowTokens) * 100) : null;
+  const contextDescription = window
+    ? `余量 ${contextFreePercent}%，${estimated ? '压缩后估计占用' : '占用'} ${tokenCount.format(window.usedTokens)} / ${tokenCount.format(window.windowTokens)} token`
+    : '未报告';
+  const contextHint = totalTokens === undefined ? contextDescription : `${contextDescription}。原生累计报告 ${tokenCount.format(totalTokens)} token`;
   return <div className="agent-chat-meta-bar" role="group" aria-label="Codex 运行状态">
     <div className="agent-chat-meta-items">
       <p className="agent-chat-meta-state" data-tone={row.tone}>{status}</p>
@@ -71,5 +84,12 @@ export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recor
         {defaultReadOnly && !permissions && <p>项目对话默认只读，发送时核验。</p>}
       </div>
     </details>
+    <div className="agent-chat-context" role="group" tabIndex={0}
+      aria-label="上下文余量" aria-description={contextHint} data-tooltip={'上下文余量 · ' + contextHint}>
+      <span className="agent-chat-context-ring" aria-hidden="true" style={{ '--context-free': contextFreePercent ?? 0 } as CSSProperties}>
+        <span className="agent-chat-context-value" />
+      </span>
+      <span aria-hidden="true">{contextFreePercent === null ? '未报告' : `${contextFreePercent}%`}</span>
+    </div>
   </div>;
 }

@@ -113,7 +113,7 @@ export function isNativeTurnAbortMarker(record: RolloutRecord, turnId: string): 
     metadata.sampled_through_sequence < metadata.history_sequence;
 }
 
-const usage = z.strictObject({ input_tokens: count, cached_input_tokens: count, cache_write_input_tokens: count,
+export const rolloutTokenBreakdown = z.strictObject({ input_tokens: count, cached_input_tokens: count, cache_write_input_tokens: count,
   output_tokens: count, reasoning_output_tokens: count, total_tokens: count });
 const notificationUsage = z.strictObject({ inputTokens: count, cachedInputTokens: count, cacheWriteInputTokens: count,
   outputTokens: count, reasoningOutputTokens: count, totalTokens: count }).transform(value => ({
@@ -124,6 +124,10 @@ export const turnUsageNotification = z.strictObject({ threadId: z.string(), turn
   tokenUsage: z.strictObject({ total: notificationUsage, last: notificationUsage, modelContextWindow: z.int().positive() }),
 });
 export type TurnUsage = z.infer<typeof turnUsageNotification>['tokenUsage'];
+export const contextUsageNotification = turnUsageNotification.extend({
+  tokenUsage: turnUsageNotification.shape.tokenUsage.extend({ modelContextWindow: z.int().positive().nullable() }),
+});
+export type ContextUsageReport = z.infer<typeof contextUsageNotification>['tokenUsage'];
 
 const rateLimitWindow = z.strictObject({
   used_percent: z.number().nonnegative(), window_minutes: count.nullable(), resets_at: count.nullable(),
@@ -132,11 +136,11 @@ const usageRecord = z.discriminatedUnion('type', [
   z.object({ type: z.literal('token_usage_record'), payload: z.strictObject({
     thread_id: z.string(), session_id: z.string(), turn_id: z.string(), root_turn_id: z.string(),
     response_id: z.string().max(256).regex(/^resp_[A-Za-z0-9_-]+$/),
-    usage, turn_token_usage: usage, thread_token_usage: usage,
+    usage: rolloutTokenBreakdown, turn_token_usage: rolloutTokenBreakdown, thread_token_usage: rolloutTokenBreakdown,
   }) }),
   z.object({ type: z.literal('event_msg'), payload: z.strictObject({
     type: z.literal('token_count'),
-    info: z.strictObject({ total_token_usage: usage, last_token_usage: usage, last_usage_includes_reasoning: z.literal(true),
+    info: z.strictObject({ total_token_usage: rolloutTokenBreakdown, last_token_usage: rolloutTokenBreakdown, last_usage_includes_reasoning: z.literal(true),
       model_context_window: z.int().positive() }).nullable(),
     rate_limits: z.strictObject({ limit_id: z.literal('codex'), limit_name: z.null(), primary: rateLimitWindow, secondary: rateLimitWindow,
       credits: z.null(), individual_limit: z.null(), spend_control_reached: z.null(), plan_type: z.null(), rate_limit_reached_type: z.null() }),

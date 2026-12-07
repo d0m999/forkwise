@@ -17,6 +17,7 @@ import { ChatMetaBar, type ChatRunState } from './agent-chat-meta-bar';
 import type { CardChip, CardSource, FixedMaterial, PinnedPdf, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 import { readNativePreview } from './agent-chat-preview';
 import type { ChatErrorPresentation, MaterialStatus, NativePreviewCheck, NativePreviewUpdate, NativePreviewVersion, NativeProjectPermissions, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
+import type { NativeContextUsage } from '../../backend/src/agent-chat/native-context-usage';
 import { knownExternalSendRejections, materialFingerprint, materialKey as disclosureMaterialKey, type ConfirmedMaterial } from '../../backend/src/agent-chat/disclosure';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { ChatDraftEditor, editDraft, emptyDraft, insertDraft, type ChatDraft, type DraftPart } from "./chat-draft";
@@ -85,6 +86,7 @@ type ConversationDetail = Conversation & { nativePreviewRevision?: number; nativ
   approvalWarning?: string; errorPresentation?: ChatErrorPresentation; nativeTurn?: NativeTurnReceipt; draftFailureTurnId?: string; rejectedTurnId?: string;
   nativeProject?: true;
   nativeProjectPermissions?: NativeProjectPermissions;
+  nativeContextUsage?: NativeContextUsage;
   nativeTurnUnconfirmed?: true;
   nativeDispatch?: { requestId: string; turnId?: string; status: 'checking' | 'blocked' | 'completed' | 'interrupted' | 'failed' | 'not-sent' };
   qualifiedReceipt?: { projectId: string; model: string; requestId: string; turnId: string; cited: boolean;
@@ -1128,7 +1130,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
       // A newer action receipt can update controls without having checked the native preview.
       const messages = next.messages.filter(message => !message.preview);
       if (!check.unverified) messages.push(...previous.messages.filter(message => message.preview));
-      return { ...next, messages, nativePreviewCheck: check };
+      const nativeContextUsage = next.nativePreviewRevision === previous.nativePreviewRevision ? previous.nativeContextUsage : undefined;
+      return { ...next, messages, nativePreviewCheck: check, ...(nativeContextUsage && { nativeContextUsage }) };
     });
   }, []);
   const [livePreview, setLivePreview] = useState<{ key: string; update?: NativePreviewUpdate; minimumRead?: number }>();
@@ -1574,6 +1577,11 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const detailPreviewRevision = Math.max(current?.nativePreviewRevision ?? 0, detailCheck?.revision ?? 0);
   const pushedPreview = projectedPreview?.state === 'active' && projectedPreview.revision >= detailPreviewRevision
     ? projectedPreview : undefined;
+  const contextReport = needsStatusReadback || hidePreview ? undefined :
+    pushedPreview && latestCheck === pushedPreview ? pushedPreview.nativeContextUsage : current?.nativeContextUsage;
+  const nativeContextUsage = contextReport && current && contextReport.projectId === projectId &&
+    contextReport.conversationId === current.id && contextReport.threadId === current.threadId &&
+    contextReport.turnId === nativeTurn?.id && contextReport.model === current.model ? contextReport : undefined;
   let visibleDetail = current;
   if (current && (hidePreview || pushedPreview)) {
     const messages = current.messages.filter(message => !message.preview);
@@ -3522,6 +3530,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
               metadata={<ChatMetaBar state={runState} receivedCharacters={current.receivedCharacters}
                 projectDirectory={projectId ? workspaceDirectory : undefined} recordedDirectory={current.nativeCwd}
                 permissions={nativePermissions} permissionIcon={<ChatMessageIcon name="shield" />}
+                nativeContextUsage={nativeContextUsage} selectedModel={selectedModel}
                 defaultReadOnly={!!current.nativeProject && !current.busy && !needsStatusReadback &&
                   dispatchStatus !== 'checking' && dispatchStatus !== 'blocked'} />} />
             {!offer && canChooseParagraph && <button type="button" disabled={pending || !question.trim()} onClick={() => void previewOpenAI()}>选择授权段落</button>}
