@@ -215,6 +215,7 @@ let authenticated = false;
 let reroutedTurn;
 let verifyingResult = false;
 let resumedForTerminal;
+let resumedNativeThread;
 let heldTurn;
 let pendingRecordedTurn;
 let resultReads;
@@ -281,6 +282,7 @@ for await (const line of createInterface({input: process.stdin})) {
       continue;
     }
     const thread = load(params.threadId);
+    if (nativeProjectPlan) resumedNativeThread = params.threadId;
     if (excludeTurns && nativeResumeAppend) flushSettings(thread, nativeResumeAppend === 'hidden' ? 'nativeHidden' : nativeResumeAppend);
     if (holdResume === 'all' || !excludeTurns && holdResume) await waitForSignal(${JSON.stringify(resultSignal)});
     if (!excludeTurns) {
@@ -325,7 +327,8 @@ for await (const line of createInterface({input: process.stdin})) {
         writeFileSync(join(recordsDirectory, params.threadId + '.json'), JSON.stringify(updated));
       }
     }
-    respond({thread: params.includeTurns === false ? { ...thread, turns: [] } : thread});
+    respond({thread: { ...thread, ...(resumedNativeThread === thread.id && { cwd }),
+      ...(params.includeTurns === false && { turns: [] }) }});
   } else if (method === 'thread/turns/list') {
     const { turns } = load(params.threadId);
     if (params.itemsView === 'notLoaded') {
@@ -549,7 +552,7 @@ for await (const line of createInterface({input: process.stdin})) {
       appendRecord('2026-11-27T08:00:01.111222333Z', 'event_msg', finished);
       const previous = existsSync(path) ? load(threadId) : undefined;
       writeFileSync(path, JSON.stringify({id: threadId, path: recording, turns, status: {type: 'idle'}, model: completedModel ?? model,
-        source: previous?.source ?? 'vscode', cwd: previous?.cwd ?? cwd }), {mode: 0o600});
+        source: previous?.source ?? 'vscode', cwd: nativeProjectPlan ? cwd : previous?.cwd ?? cwd }), {mode: 0o600});
     };
     const complete = () => {
       if (!abortBeforeMessage) print(delta);
@@ -2671,6 +2674,42 @@ it.skipIf(process.platform !== 'darwin')('原生完成通知缺失时以官方�
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(2);
 });
 
+it.skipIf(process.platform !== 'darwin')('原生项目线程重启后保留目录身份，同一路径被替换时只能回看原对话', async () => {
+  const projectId = 'native-folder-identity';
+  const cwd = join(root, projectId);
+  const moved = cwd + '-moved';
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'AGENTS.md'), '本项目合成指令');
+  writeFileSync(join(nativeHome, 'AGENTS.md'), '本机合成指令');
+  let binding = inspectProjectDirectory(cwd);
+  const host = { nativeProjectPlan: true as const, projectDirectory: () => binding,
+    protectedProjectRoots: () => [binding.path] };
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome, firstSessionHeader: 'native',
+    rolloutMessages: 'pagedItems', textRollout: 'native', verifiedNativeWriter: true });
+  let chat = chats = new AgentChat(directory, 'test', host);
+  const { id } = chat.create(projectId);
+  const first = await chat.send(id, '原文件夹中的问题', projectId);
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  await chat.close();
+
+  renameSync(cwd, moved);
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'AGENTS.md'), '另一文件夹的合成指令');
+  binding = inspectProjectDirectory(cwd);
+  chat = chats = new AgentChat(directory, 'test', host);
+  expect(await chat.get(id, projectId)).toMatchObject({ threadId: first.threadId,
+    messages: expect.arrayContaining([expect.objectContaining({ role: 'user', text: '原文件夹中的问题' })]) });
+  await expect(chat.send(id, '不得在替换后的文件夹执行', projectId))
+    .rejects.toMatchObject({ code: 'PROJECT_DIRECTORY_CHANGED', message: expect.stringContaining('原工作文件夹') });
+  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
+
+  binding = inspectProjectDirectory(moved);
+  expect(await chat.send(id, '用户重选搬走的原文件夹', projectId)).toMatchObject({ threadId: first.threadId, nativeCwd: moved });
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  expect((await chat.get(id, projectId)).error).toBeUndefined();
+  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(2);
+});
+
 it.skipIf(process.platform !== 'darwin')('只重验同一个旧项目线程的第二轮并幂等更新目标恢复记录', async () => {
   const projectId = 'native-old-checkpoint';
   const cwd = join(root, projectId);
@@ -2699,6 +2738,7 @@ it.skipIf(process.platform !== 'darwin')('只重验同一个旧项目线程的�
   const digest = (content: Buffer) => createHash('sha256').update(content).digest('hex');
   await chat.close();
   const target = beforeIndex.find((entry: { id: string }) => entry.id === id);
+  delete target.nativeProjectDirectoryIdentity;
   target.unverifiedResult = { turnId: second.activeTurnId, status: 'completed' };
   writeFileSync(indexPath, JSON.stringify(beforeIndex));
   chat = chats = new AgentChat(directory, 'test', host);
@@ -2713,6 +2753,7 @@ it.skipIf(process.platform !== 'darwin')('只重验同一个旧项目线程的�
   expect(await chat.recoverNativeProjectCheckpoint(proof, true)).toMatchObject({ changed: true });
   expect(await chat.recoverNativeProjectCheckpoint(proof, true)).toMatchObject({ changed: false, eligible: false });
   const recovered = JSON.parse(readFileSync(indexPath, 'utf8'));
+  expect(recovered.find((entry: { id: string }) => entry.id === id)?.nativeProjectDirectoryIdentity).toBe(binding.identity);
   expect(recovered.find((entry: { id: string }) => entry.id === unrelated.id))
     .toEqual(beforeIndex.find((entry: { id: string }) => entry.id === unrelated.id));
   expect(readFileSync(file).equals(bytes)).toBe(true);

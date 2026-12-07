@@ -92,6 +92,7 @@ const savedChat = z.object({
   continuedAfterRejection: z.boolean().optional(),
   qualifiedOpenAI: z.literal(true).optional(),
   nativeProjectPlanThreadId: z.uuid().optional(),
+  nativeProjectDirectoryIdentity: z.string().optional(),
   nativeProjectDispatch: nativeProjectDispatch.optional(),
   nativeProjectReceipt: nativeProjectReceipt.optional(),
 }).transform(({ continuedAfterRejection, ...chat }) => {
@@ -1236,6 +1237,12 @@ export class AgentChat {
 
   private inferenceDirectory(chat: SavedChat, nativeProjectPlan = false): ProjectDirectory {
     const actual = this.boundInferenceDirectory(chat);
+    if (chat.threadId && chat.nativeProjectPlanThreadId === chat.threadId) {
+      requireThat(chat.nativeProjectDirectoryIdentity, 'PROJECT_DIRECTORY_CHANGED',
+        '这段原生对话缺少已核验的工作目录身份。可回看历史，或在当前项目新建对话。', 409);
+      requireThat(actual.identity === chat.nativeProjectDirectoryIdentity, 'PROJECT_DIRECTORY_CHANGED',
+        '当前工作目录与原生对话的原工作文件夹不同。请重新选择原工作文件夹，或在当前目录新建对话。', 409);
+    }
     if (nativeProjectPlan || (!chat.projectId && !chat.external)) return actual;
     requireThat(this.host?.allowSyntheticDirectory?.(actual), 'CODEX_PROJECT_CONTEXT_BLOCKED',
       '项目工作目录可能包含材料。完成外传资格核验前，暂时无法从该目录启动或恢复 Codex。', 403);
@@ -1915,9 +1922,11 @@ export class AgentChat {
       clientId: dispatch.clientId, requireClientIdentity: true, knownTurnId: dispatch.turnId, rolloutVersion: dispatch.rolloutVersion, verifiedInstructionSources: dispatch.instructionSources,
     }, recording(history));
     const previous = { checkpoint: chat.checkpoint, nativeProjectPlanThreadId: chat.nativeProjectPlanThreadId,
+      nativeProjectDirectoryIdentity: chat.nativeProjectDirectoryIdentity,
       nativeProjectDispatch: dispatch, nativeProjectReceipt: chat.nativeProjectReceipt, unverifiedResult: chat.unverifiedResult, terminalStatusConflict: chat.terminalStatusConflict };
     chat.checkpoint = checkpoint;
     chat.nativeProjectPlanThreadId = history.id;
+    chat.nativeProjectDirectoryIdentity = dispatch.directoryIdentity;
     delete chat.nativeProjectDispatch;
     chat.nativeProjectReceipt = { requestId: dispatch.clientId, turnId: turn.id, status, inputHash: dispatch.inputHash,
       failureReason: nativeFailureReason.safeParse(turn.error?.codexErrorInfo).data };
@@ -2074,6 +2083,7 @@ export class AgentChat {
     const entry = entries.find(row => row.id === proof.id && row.projectId === proof.projectId);
     const nativeDirectory = this.boundInferenceDirectory(chat);
     const settled = chat.checkpoint === proof.rolloutHash && !chat.unverifiedResult;
+    const needsWrite = !settled || !chat.nativeProjectDirectoryIdentity;
     const safeState = () => !this.running.has(chat.id) && !this.terminals.has(chat.id) &&
       chat.threadId === proof.threadId && chat.nativeProjectPlanThreadId === proof.threadId &&
       !chat.nativeProjectDispatch && !chat.terminalStatusConflict && !chat.rejectedModelTurnId &&
@@ -2081,6 +2091,7 @@ export class AgentChat {
         chat.unverifiedResult?.turnId === proof.turnId && chat.unverifiedResult.status === 'completed');
     if (!entry || entry.checkpoint !== chat.checkpoint || !safeState() || !this.canUseNativeProjectPlan(chat) ||
         chat.nativeCwd !== proof.cwd || chat.model !== proof.model ||
+        (chat.nativeProjectDirectoryIdentity && chat.nativeProjectDirectoryIdentity !== proof.directoryIdentity) ||
         nativeDirectory.path !== proof.cwd || nativeDirectory.identity !== proof.directoryIdentity) throw blockedHistory();
 
     const connection = this.connect();
@@ -2134,13 +2145,16 @@ export class AgentChat {
           (raw.exit_code ?? null) !== (item.exitCode ?? null);
       })) throw blockedHistory();
 
-      if (!apply || settled) return { changed: false, eligible: !settled, threadId: proof.threadId, turnId: proof.turnId };
-      this.requireCurrentDirectory(chat, nativeDirectory, true);
-      if (!safeState() || !indexBytes().equals(beforeIndex) || !recording(thread).equals(bytes)) throw blockedHistory();
+      if (!apply || !needsWrite) return { changed: false, eligible: needsWrite, threadId: proof.threadId, turnId: proof.turnId };
+      const currentDirectory = this.boundInferenceDirectory(chat);
+      if (currentDirectory.path !== nativeDirectory.path || currentDirectory.identity !== nativeDirectory.identity ||
+          !safeState() || !indexBytes().equals(beforeIndex) || !recording(thread).equals(bytes)) throw blockedHistory();
       entry.checkpoint = recovered;
+      entry.nativeProjectDirectoryIdentity = proof.directoryIdentity;
       delete entry.unverifiedResult;
       this.writeJson(this.file, JSON.stringify(entries));
       chat.checkpoint = recovered;
+      chat.nativeProjectDirectoryIdentity = proof.directoryIdentity;
       delete chat.unverifiedResult;
       this.errors.delete(chat.id);
       return { changed: true, eligible: false, threadId: proof.threadId, turnId: proof.turnId };
@@ -2652,7 +2666,8 @@ export class AgentChat {
     const terminalEvents: { method: string; params: unknown }[] = [];
     let earlyEvents: { method: string; params: unknown }[] | undefined;
     let earlyRerouteId: string | undefined;
-    const priorNativeThread = { threadId: chat.threadId, model: chat.model, nativeCwd: chat.nativeCwd, derivedReadOnly: chat.derivedReadOnly };
+    const priorNativeThread = { threadId: chat.threadId, model: chat.model, nativeCwd: chat.nativeCwd, derivedReadOnly: chat.derivedReadOnly,
+      nativeProjectDirectoryIdentity: chat.nativeProjectDirectoryIdentity };
     let journaledNative = false;
     let attemptedNativeFrame = false;
     const readyToFinish = new Promise<void>(resolve => { beginFinish = () => { active.cardTools?.cancelReads(); resolve(); }; });
@@ -2933,6 +2948,7 @@ export class AgentChat {
           cwd, directoryIdentity: directory.identity, scopeHash: nativeProjectScopeHash(connection.projectPlanScope!),
           path: active.nativeProjectPlan.path, instructionSources: connection.projectPlanHasInstructionSources,
           rolloutVersion: active.nativeProjectPlan.rolloutVersion };
+        chat.nativeProjectDirectoryIdentity = directory.identity;
         try { this.save(); } catch {
           delete chat.nativeProjectDispatch;
           throw new DomainError('CODEX_DISPATCH_NOT_STARTED', '发送准备失败，本轮未发送。请重试。', 503);
