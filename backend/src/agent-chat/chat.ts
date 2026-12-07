@@ -14,6 +14,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { z, ZodError } from 'zod';
 import { inspectProjectDirectory, type ProjectDirectory } from '../mapping/project-directory.js';
 import { DomainError, requireThat } from '../domain/errors.js';
@@ -2030,7 +2031,7 @@ export class AgentChat {
       const question = input?.content?.[0]?.text;
       const answers = current.items.filter(item => item.type === 'agentMessage');
       const answer = answers[0];
-      if (!question || hashText(question) !== proof.inputHash || answers.length !== 1 || !answer?.text ||
+      if (!question || hashText(question) !== proof.inputHash || answers.length !== 1 || answer?.type !== 'agentMessage' || !answer.text ||
           current.items.some(item => item.type === 'fileChange' || item.type === 'plan' ||
             item.type === 'unprojected' && item.nativeType !== 'reasoning')) throw blockedHistory();
 
@@ -2045,9 +2046,15 @@ export class AgentChat {
       if (recovered !== proof.rolloutHash || !recordedAnswer(bytes, proof.threadId, {
         turnId: proof.turnId, messageId: answer.id, answerHash: hashText(answer.text),
       })) throw blockedHistory();
-      const commandRecords = new Map<string, { aggregated_output?: string | null; exit_code?: number | null }>();
-      const completedCommand = z.object({ type: z.literal('CommandExecution'), id: z.string(), cwd: z.literal(proof.cwd),
+      const completedCommand = z.object({ type: z.literal('CommandExecution'), id: z.string(), cwd: z.string().refine(cwd => {
+        if (cwd === proof.cwd) return true;
+        try {
+          const url = new URL(cwd);
+          return url.protocol === 'file:' && !url.host && !url.search && !url.hash && fileURLToPath(url) === proof.cwd;
+        } catch { return false; }
+      }),
         aggregated_output: z.string().nullish(), exit_code: z.number().nullish() });
+      const commandRecords = new Map<string, z.infer<typeof completedCommand>>();
       for (const line of bytes.toString('utf8', proof.beforeSize, bytes.length - 1).split('\n')) {
         const row = readPlanRecord(line);
         if (row.type === 'event_msg' && row.payload.type === 'item_completed') {
@@ -2057,8 +2064,10 @@ export class AgentChat {
       }
       const commands = current.items.filter(item => item.type === 'commandExecution');
       if (commands.length !== commandRecords.size || commands.some(item => {
+        if (item.type !== 'commandExecution') return true;
         const raw = commandRecords.get(item.id);
-        return !raw || raw.aggregated_output !== item.aggregatedOutput || raw.exit_code !== item.exitCode;
+        return !raw || (raw.aggregated_output || null) !== (item.aggregatedOutput ?? null) ||
+          (raw.exit_code ?? null) !== (item.exitCode ?? null);
       })) throw blockedHistory();
 
       if (!apply || settled) return { changed: false, eligible: !settled, threadId: proof.threadId, turnId: proof.turnId };

@@ -62,6 +62,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   holdStartResponse?: boolean;
   loseNativeStartReply?: 'beforeRecord' | 'afterRecord';
   omitNativeCompletion?: boolean;
+  legacyProjectedCommand?: boolean;
   holdPreflight?: boolean;
   holdHistoryRead?: boolean;
   failSecondResultRead?: boolean;
@@ -119,6 +120,7 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 const nativeArgs = process.argv.slice(2);
 const nativeProjectPlan = nativeArgs.includes('chatgpt_base_url="https://chatgpt.com/backend-api/"');
 const profile = 'forkwise-native-project';
@@ -159,7 +161,7 @@ const accountPath = join(process.env.CODEX_HOME, 'native-account.json');
 
 const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), reportedCwd = process.cwd(), omitResumeCwd, nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, omitRecordedTurn,
   terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, preview, abortBeforeMessage,
-  holdResume, holdStartResponse, loseNativeStartReply, omitNativeCompletion, holdPreflight, holdHistoryRead, failSecondResultRead,
+  holdResume, holdStartResponse, loseNativeStartReply, omitNativeCompletion, legacyProjectedCommand, holdPreflight, holdHistoryRead, failSecondResultRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, notifiedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, invalidPrompt,
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
   nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate, nativeToolDelta,
@@ -344,6 +346,9 @@ for await (const line of createInterface({input: process.stdin})) {
       {id: randomUUID(), type: 'userMessage', content: params.input, ...(clientUserMessageId ? {clientId:clientUserMessageId} : {})},
       {id: itemId, type: 'agentMessage', text: answer}
     ]};
+    if (legacyProjectedCommand && turns.length === 1) {
+      turn.items.push({ id: randomUUID(), type: 'commandExecution', cwd, command: '/bin/pwd', aggregatedOutput: null, exitCode: 0 });
+    }
     if (nativeProjectPlan && nativeReadPaths) {
       const definitions = ['-D', 'WORKSPACE=' + cwd, '-D', 'FIXTURE=' + dirname(process.env.CODEX_HOME)];
       const rules = ['(require-all (subpath (param "FIXTURE")) (require-not (subpath (param "WORKSPACE"))))'];
@@ -504,6 +509,16 @@ for await (const line of createInterface({input: process.stdin})) {
           appendRecord('2026-11-27T08:00:01Z', 'response_item', { ...identity, type: 'custom_tool_call', name: 'exec', input: item.command });
           appendRecord('2026-11-27T08:00:01Z', 'response_item', { ...identity, type: 'custom_tool_call_output', output: item.aggregatedOutput });
         }
+      }
+      if (legacyProjectedCommand && turns.length === 2) {
+        const item = turn.items.find(item => item.type === 'commandExecution');
+        const callId = randomUUID();
+        const identity = { call_id: callId, internal_chat_message_metadata_passthrough: { turn_id: turnId } };
+        appendRecord('2026-11-27T08:00:01Z', 'response_item', { ...identity, type: 'custom_tool_call', name: 'exec', input: '/bin/pwd' });
+        appendRecord('2026-11-27T08:00:01Z', 'event_msg', { type: 'item_completed', thread_id: threadId, turn_id: turnId,
+          item: { type: 'CommandExecution', id: item.id, cwd: pathToFileURL(cwd).href, command: ['/bin/pwd'], aggregated_output: '', exit_code: 0 },
+        });
+        appendRecord('2026-11-27T08:00:01Z', 'response_item', { ...identity, type: 'custom_tool_call_output', output: '' });
       }
       const codexErrorInfo = invalidPrompt ? 'invalid_prompt' : !lifecycleMetadata ? null : { http_connection_failed: {
         http_status_code: lifecycleMetadata === 'foreignErrorCode' ? 502 : 503,
@@ -2643,7 +2658,7 @@ it('只重验同一个旧项目线程的第二轮并幂等更新目标恢复记�
   const host = { nativeProjectPlan: true as const, projectDirectory: () => binding,
     protectedProjectRoots: () => [cwd] };
   setFixtureModels(availableModels, { recordsDirectory: nativeHome, firstSessionHeader: 'native',
-    rolloutMessages: 'pagedItems', textRollout: 'native', nativeConfigurationUpdate: 'reasoning', nativeToolDelta: 'paired' });
+    rolloutMessages: 'pagedItems', textRollout: 'native', nativeConfigurationUpdate: 'reasoning', nativeToolDelta: 'paired', legacyProjectedCommand: true });
   let chat = chats = new AgentChat(directory, 'test', host);
   const { id } = chat.create(projectId);
   const unrelated = chat.create('unrelated');
