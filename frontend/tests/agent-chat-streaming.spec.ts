@@ -9,7 +9,7 @@ test.use({ codexStreamingFixture: true });
 const detailPath = (url: URL) => /^\/api\/agent-chat\/conversations\/[a-f0-9-]+$/u.test(url.pathname);
 const previewPath = /\/preview\?projectId=/u;
 
-test('正式右栏显示原生上下文余量，切模型、新对话和重连按各自证据恢复', async ({ page, workspace }) => {
+test('正式右栏的原生上下文余量随回合、模型、对话、重连和压缩更新', async ({ page, workspace }) => {
   await page.setViewportSize({ width: 390, height: 650 });
   const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
   const settings = join(nativeHome, 'fixture-models.json');
@@ -49,12 +49,18 @@ test('正式右栏显示原生上下文余量，切模型、新对话和重连�
     cache_write_input_tokens: 0, reasoning_output_tokens: 0 };
   const threadUsage = { ...usage, total_tokens: 260_000, input_tokens: 250_000 };
   const signal = join(nativeHome, threadId + '-context-events');
-  writeFileSync(signal + '.tmp', JSON.stringify([{
+  let events: object[] = [];
+  function emit(...next: object[]) {
+    events.push(...next);
+    writeFileSync(signal + '.tmp', JSON.stringify(events), { mode: 0o600 });
+    renameSync(signal + '.tmp', signal);
+  }
+  const firstReport = {
     method: 'thread/tokenUsage/updated', params: { tokenUsage: { last, total, modelContextWindow: 100_000 } },
     record: { response_id: 'resp_context_browser', usage, turn_token_usage: usage, thread_token_usage: threadUsage },
-    count: { last_token_usage: usage, total_token_usage: threadUsage, model_context_window: 100_000 },
-  }]), { mode: 0o600 });
-  renameSync(signal + '.tmp', signal);
+    count: { last_token_usage: usage, total_token_usage: threadUsage, model_context_window: 100_000, last_usage_includes_reasoning: true },
+  };
+  emit(firstReport);
   await expect(context).toHaveText('60%');
   await expect(context).toHaveAccessibleDescription(/余量 60%.*占用 40,000 \/ 100,000.*原生累计报告 260,000/u);
   await chat.locator('summary').filter({ hasText: '权限详情' }).focus({ timeout: 5_000 });
@@ -91,6 +97,58 @@ test('正式右栏显示原生上下文余量，切模型、新对话和重连�
   await chat.getByRole('button', { name: '本轮模型', exact: true }).click();
   await chat.getByRole('menuitemradio', { name: 'Luna', exact: true }).click();
   await expect(context).toHaveText('60%');
+
+  const allowRejection = Promise.withResolvers<void>();
+  const nextTurn = (url: URL) => url.pathname.endsWith('/' + id + '/turns');
+  await page.route(nextTurn, async route => {
+    await allowRejection.promise;
+    await route.fulfill({ status: 503, json: { code: 'CODEX_DISPATCH_NOT_STARTED', message: '合成派发拒绝' } });
+  });
+  const dispatch = page.waitForRequest(request => nextTurn(new URL(request.url())), { timeout: 5_000 });
+  try {
+    await editor.fill('同模型合成新回合');
+    await chat.getByRole('button', { name: '发送', exact: true }).click();
+    await dispatch;
+    await expect(context).toHaveText('未报告', { timeout: 4_000 });
+  } finally { allowRejection.resolve(); }
+  await expect(context).toHaveText('60%');
+  await page.unroute(nextTurn);
+
+  for (const file of [signal, join(nativeHome, threadId + '-second'), join(nativeHome, threadId + '-finish')]) unlinkSync(file);
+  events = [];
+  const compactTurn = page.waitForResponse(response => response.request().method() === 'POST' && nextTurn(new URL(response.url())), { timeout: 10_000 });
+  await editor.fill('压缩合成对话上下文');
+  await chat.getByRole('button', { name: '发送', exact: true }).click();
+  const compactReceipt = await compactTurn;
+  expect(compactReceipt.status()).toBe(202);
+  expect(await compactReceipt.json()).toMatchObject({ threadId });
+  await expect(context).toHaveText('未报告');
+  const secondReport = { ...firstReport, record: { ...firstReport.record, response_id: 'resp_context_browser_second' } };
+  emit(secondReport);
+  await expect(context).toHaveText('60%');
+  const item = { id: 'context-compact', type: 'contextCompaction' };
+  emit({ method: 'item/started', params: { item } });
+  await expect(context).toHaveText('未报告');
+  emit({
+    method: 'thread/tokenUsage/updated',
+    params: { tokenUsage: { last: { totalTokens: 25_000, inputTokens: 0, outputTokens: 0,
+      cachedInputTokens: 0, cacheWriteInputTokens: 0, reasoningOutputTokens: 0 }, total, modelContextWindow: 100_000 } },
+    compacted: true,
+    count: { ...firstReport.count, last_token_usage: { total_tokens: 25_000, input_tokens: 0, output_tokens: 0,
+      cached_input_tokens: 0, cache_write_input_tokens: 0, reasoning_output_tokens: 0 } },
+  }, { method: 'item/completed', params: { item } });
+  await expect(context).toHaveText('75%');
+  await expect(context).toHaveAccessibleDescription(/压缩后估计占用 25,000/u);
+  writeFileSync(join(nativeHome, threadId + '-second'), '', { mode: 0o600 });
+  writeFileSync(join(nativeHome, threadId + '-finish'), '', { mode: 0o600 });
+  await expect(chat.getByText(/原生历史中有见岔无法核实来源的记录/u)).toBeVisible();
+  await expect(context).toHaveText('未报告');
+  await expect(log.getByText(firstQuestion, { exact: true })).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: '切换到聊天', exact: true }).click();
+  await chooseConversation(chat, id);
+  await expect(log.getByText(firstQuestion, { exact: true })).toBeVisible();
+  await expect(context).toHaveText('未报告');
 });
 
 test('正式右栏只允许取消未核验的原生请求，断线后回查同一回执', async ({ page, workspace }) => {

@@ -12,6 +12,7 @@ const rolloutContextEntry = z.discriminatedUnion('type', [
     z.object({ type: z.literal('token_count'), info: z.object({
       total_token_usage: rolloutTokenBreakdown, last_token_usage: rolloutTokenBreakdown,
       model_context_window: z.int().positive().nullable(),
+      last_usage_includes_reasoning: z.boolean().nullish(),
     }).nullable() }),
   ]) }),
   z.object({ type: z.literal('token_usage_record'), payload: z.object({
@@ -46,6 +47,8 @@ export function verifiedContextUsage(bytes: Buffer, start: number, scope: Contex
   let response: z.infer<typeof rolloutTokenBreakdown> | undefined;
   let preCompactionCount: z.infer<typeof rolloutTokenBreakdown> | undefined;
   let lastCount: ContextUsageReport | undefined;
+  let includesReasoning = false;
+  let awaitingEstimate = false;
   let basis: 'response' | 'compaction' | undefined;
   const end = bytes.lastIndexOf(10);
   if (end < start) return;
@@ -67,6 +70,7 @@ export function verifiedContextUsage(bytes: Buffer, start: number, scope: Contex
       response = undefined;
       lastCount = undefined;
       basis = undefined;
+      awaitingEstimate = true;
     } else if (entry.type === 'token_usage_record') {
       const { thread_id, session_id, turn_id, root_turn_id, model, usage } = entry.payload;
       response = thread_id === scope.threadId && session_id === scope.threadId && turn_id === scope.turnId &&
@@ -81,18 +85,21 @@ export function verifiedContextUsage(bytes: Buffer, start: number, scope: Contex
       if (response && isDeepStrictEqual(response, next.last)) {
         basis = 'response';
         response = undefined;
-      } else if (compactions > 0 && !lastCount && Object.values(breakdown).every(count => count === 0) &&
+        awaitingEstimate = false;
+      } else if (awaitingEstimate && info.last_usage_includes_reasoning === true && Object.values(breakdown).every(count => count === 0) &&
           !isDeepStrictEqual(preCompactionCount, next.last)) {
         basis = 'compaction';
+        awaitingEstimate = false;
       } else if (!isDeepStrictEqual(lastCount?.last, next.last)) {
         basis = undefined;
       }
       lastCount = next;
+      includesReasoning = info.last_usage_includes_reasoning === true;
     }
   }
   if (!basis || compactions !== observed.compactions.size || !isDeepStrictEqual(lastCount, report)) return;
   const { last, total, modelContextWindow } = report;
   return { ...scope, totalTokens: total.total_tokens,
-    ...(window && window === modelContextWindow && { usedTokens: last.total_tokens, windowTokens: window,
+    ...(includesReasoning && window && window === modelContextWindow && { usedTokens: last.total_tokens, windowTokens: window,
       ...(basis === 'compaction' && { estimated: true as const }) }) };
 }

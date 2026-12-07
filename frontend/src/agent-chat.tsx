@@ -1581,7 +1581,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     pushedPreview && latestCheck === pushedPreview ? pushedPreview.nativeContextUsage : current?.nativeContextUsage;
   const nativeContextUsage = contextReport && current && contextReport.projectId === projectId &&
     contextReport.conversationId === current.id && contextReport.threadId === current.threadId &&
-    contextReport.turnId === nativeTurn?.id && contextReport.model === current.model ? contextReport : undefined;
+    contextReport.turnId === nativeTurn?.id && contextReport.model === current.model &&
+    (!sendAttempt?.isTurn || contextReport.turnId !== sendAttempt.precedingTurnId) ? contextReport : undefined;
   let visibleDetail = current;
   if (current && (hidePreview || pushedPreview)) {
     const messages = current.messages.filter(message => !message.preview);

@@ -250,6 +250,8 @@ for await (const line of createInterface({input: process.stdin})) {
       }
     }
     respond({thread: { ...thread, ...(resumedNativeThread === thread.id && { cwd }),
+      ...(contextUsage !== undefined && thread.status.type === 'idle' && heldTurn?.threadId !== thread.id && resumedNativeThread !== thread.id &&
+        { status: { type: 'notLoaded' } }),
       ...(params.includeTurns === false && { turns: [] }) }});
   } else if (method === 'thread/turns/list') {
     const { turns } = load(params.threadId);
@@ -550,6 +552,7 @@ for await (const line of createInterface({input: process.stdin})) {
             });
             if (compacted) contextRecord('compacted', { message: '', replacement_history: [] });
             if (count) contextRecord('event_msg', { type: 'token_count', info: count });
+            if (method === 'item/completed' && params.item?.type === 'contextCompaction') turn.items.push(params.item);
             print({ method, params: { threadId, turnId, ...params } });
           }
           if (contextEventsRead !== events.length) {
@@ -615,6 +618,7 @@ for await (const line of createInterface({input: process.stdin})) {
         waitForApproval.unref();
       } else notifyApproval();
       respond({ turn: { id: turnId, status: 'inProgress', items: [] } });
+      if (contextUsage !== undefined) continueStreaming();
       answerNative = result => {
         if (interactive === 'input') assert.deepEqual(result, { answers: { which: { answers: ['A'] } } });
         else {

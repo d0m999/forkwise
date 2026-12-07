@@ -10,7 +10,7 @@ import type { AnswerReference, ChatCandidateOrigin } from '../mapping/chat-candi
 import { answerParagraph, hashText, CardTurnContext, cardChip, cardTurn, changeContext, checkCardPermission, displayCardContext, previewCardAnswer, type CardReader, type CardPermission, type CardTurn, type FixedMaterial, type PinnedPdf, type QuestionPart, type RecordedQuestionPart } from './card-context.js';
 import { openCardTools, type CardToolAccess, type CardToolReceipt } from './card-mcp.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -209,7 +209,7 @@ type RunningChat = {
   effort?: string;
   usageUpdates: TurnUsage[];
   contextUsage?: ObservedContextUsage & {
-    checked?: { report: ContextUsageReport; path: string; size: number; mtimeMs: number; usage?: NativeContextUsage };
+    checked?: { report: ContextUsageReport; path: string; file: Stats; usage?: NativeContextUsage };
   };
   userMessageId?: string;
   agentMessages: Map<string, AgentMessage>;
@@ -1143,7 +1143,9 @@ export class AgentChat {
   private readonly attemptedCards = new WeakMap<CardTurn, z.infer<typeof cardChip>[]>();
   private readonly pendingCards = new Map<string, z.infer<typeof cardChip>[]>();
   private readonly running = new Map<string, RunningChat>();
-  private readonly confirmedContext = new Map<string, { usage: NativeContextUsage; checkpoint: string; path: string }>();
+  private readonly confirmedContext = new Map<string, {
+    usage: NativeContextUsage; checkpoint: string; path: string; status: z.infer<typeof terminalTurnStatus>;
+  }>();
   private readonly previewObservers = new Map<string, Set<NativePreviewObserver>>();
   private previewRevision = 0;
   private previewCheckOrder = 0;
@@ -2295,19 +2297,20 @@ export class AgentChat {
     if (!observed?.report || observed.compacting.size || !start || !thread.path ||
         thread.id !== chat.threadId || thread.model !== active.expectedModel || active.unconfirmedStart) return;
     try {
-      // The native writer still owns this active turn. Reuse a verified
-      // report while text deltas arrive. A pending report can be checked
-      // again if Codex flushes the corresponding records after the notice.
+      // Codex doesn't persist text deltas. Reuse a check for an unchanged
+      // rollout and recheck when Codex flushes durable records to it.
+      const file = lstatSync(thread.path);
       const checked = observed.checked;
-      if (!bytes && checked?.report === observed.report && checked.path === thread.path && checked.usage) return checked.usage;
-      const file = !bytes ? lstatSync(thread.path) : undefined;
-      if (file && checked?.report === observed.report && checked.path === thread.path &&
-          file.size === checked.size && file.mtimeMs === checked.mtimeMs) return;
+      if (!file.isFile() || file.uid !== process.getuid?.() || file.nlink !== 1 || (checked && (
+        checked.path !== thread.path || checked.file.dev !== file.dev || checked.file.ino !== file.ino ||
+        checked.file.mode !== file.mode || file.size < checked.file.size))) return;
+      if (!bytes && checked?.report === observed.report && checked.file.size === file.size &&
+          checked.file.mtimeMs === file.mtimeMs && checked.file.ctimeMs === file.ctimeMs) return checked.usage;
       const contents = bytes ?? recording({ path: thread.path });
       const usage = start.size <= contents.length && digest(contents.subarray(0, start.size)) === start.checkpoint
         ? verifiedContextUsage(contents, start.size, { ...(chat.projectId && { projectId: chat.projectId }), conversationId: chat.id,
           threadId: thread.id, turnId, model: thread.model }, observed) : undefined;
-      if (file) observed.checked = { report: observed.report, path: thread.path, size: file.size, mtimeMs: file.mtimeMs, ...(usage && { usage }) };
+      observed.checked = { report: observed.report, path: thread.path, file, ...(usage && { usage }) };
       return usage;
     } catch { /* Usage can be unreported while the authoritative history stays readable. */ }
   }
@@ -2317,6 +2320,7 @@ export class AgentChat {
     const threadId = chat.threadId;
     if (!streaming || (!streaming.receivedCharacters && !active.contextUsage?.report) || streaming.ended ||
         !threadId || completedTurn || rejectedModelTurnId) return;
+    const hasText = streaming.receivedCharacters > 0;
     const report = active.contextUsage?.report;
     // The native reader can omit unfinished items. Only item/started and deltas
     // already associated with this writer's active turn contribute to previews.
@@ -2328,7 +2332,7 @@ export class AgentChat {
       streaming.writer.call('thread/read', { threadId, includeTurns: false }),
       streaming.writer.call('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }),
     ]).catch(error => {
-      if (!chat.projectId) throw error;
+      if (hasText && !chat.projectId) throw error;
       return undefined;
     });
     if (!live || this.running.get(chat.id) !== active || chat.threadId !== threadId || streaming.ended ||
@@ -2345,7 +2349,7 @@ export class AgentChat {
         ? this.readContextUsage(chat, active, summary.data.thread, turn.id) : undefined;
       return { messages, usage };
     }
-    if (model) streaming.rejectModel();
+    if (model && hasText) streaming.rejectModel();
   }
 
   async publishNativePreview(id: string, projectId: string, publish: (update: NativePreviewUpdate) => void) {
@@ -2359,12 +2363,13 @@ export class AgentChat {
       return;
     }
     const { turnId } = active.streaming;
+    const hasText = active.streaming.receivedCharacters > 0;
     const preview = await this.verifiedNativePreview(chat, active);
     // A change during verification schedules another snapshot. Never publish the
     // old bytes if that change retired the writer or revoked the model.
     if (this.findEntry(id, projectId) !== chat || this.running.get(id) !== active || chat.threadId !== threadId) return;
     const state = active.rejectedModelTurnId ? 'withdrawn' : active.completedTurn || active.streaming.ended ? 'ended'
-      : !preview && (active.streaming.receivedCharacters || active.contextUsage?.report) ? 'unverified' : 'active';
+      : !preview && hasText ? 'unverified' : 'active';
     publish({ ...scope, state, threadId, turnId, model: active.expectedModel, messages: state === 'active' ? preview?.messages ?? [] : [],
       ...(state === 'active' && preview?.usage && { nativeContextUsage: preview.usage }) });
   }
@@ -2378,7 +2383,8 @@ export class AgentChat {
     let active = this.running.get(id);
     if (active) {
       const revision = active.streaming?.revision;
-      const check = chat.projectId && revision !== undefined && (active.streaming?.receivedCharacters || active.contextUsage?.report)
+      const hasText = !!active.streaming?.receivedCharacters;
+      const check = chat.projectId && revision !== undefined && (hasText || active.contextUsage?.report)
         ? { revision, checkOrder: ++this.previewCheckOrder } : undefined;
       const partial = await this.verifiedNativePreview(chat, active);
       if (this.findEntry(id, projectId) !== chat || this.running.get(id) !== active) return this.get(id, projectId);
@@ -2386,7 +2392,7 @@ export class AgentChat {
       if (!active.streaming?.ended && !active.completedTurn && !active.rejectedModelTurnId) {
         if (partial)
           detail.messages.push(...partial.messages.map(message => ({ ...message, role: 'assistant' as const, preview: true as const })));
-        if (check || partial?.usage) return { ...detail, ...(check && { nativePreviewCheck: partial ? check : { ...check, unverified: true } }),
+        if (check || partial?.usage) return { ...detail, ...(check && { nativePreviewCheck: hasText && !partial ? { ...check, unverified: true } : check }),
           ...(partial?.usage && { nativeContextUsage: partial.usage }) };
       }
       return detail;
@@ -2458,10 +2464,11 @@ export class AgentChat {
       const nativeTurn = lastVisibleTurn && !conflicting.has(lastVisibleTurn.id) ? lastVisibleTurn : undefined;
       const retained = this.confirmedContext.get(id);
       let nativeContextUsage: NativeContextUsage | undefined;
-      if (retained && !nativeTurnUnconfirmed && !rejection && !chat.unverifiedResult && thread.status.type === 'idle' &&
+      if (retained && !nativeTurnUnconfirmed && !rejection && !chat.unverifiedResult &&
+          (thread.status.type === 'idle' || thread.status.type === 'notLoaded') &&
           retained.usage.projectId === projectId && retained.usage.threadId === chat.threadId && thread.model === retained.usage.model &&
-          thread.turns.at(-1)?.id === retained.usage.turnId && nativeTurn?.id === retained.usage.turnId && thread.path === retained.path &&
-          chat.checkpoint === retained.checkpoint) {
+          thread.turns.at(-1)?.id === retained.usage.turnId && nativeTurn?.id === retained.usage.turnId &&
+          nativeTurn.status === retained.status && thread.path === retained.path && chat.checkpoint === retained.checkpoint) {
         try { if (fingerprint(thread) === retained.checkpoint) nativeContextUsage = retained.usage; }
         catch { /* A prior report cannot confirm a changed or unreadable recording. */ }
       }
@@ -3528,7 +3535,8 @@ export class AgentChat {
         throw error;
       }
       const usage = !chat.unverifiedResult && this.readContextUsage(chat, active, thread, started.id, bytes);
-      if (usage && thread.path) this.confirmedContext.set(chat.id, { usage, checkpoint, path: thread.path });
+      if (usage && thread.path && notifiedStatus)
+        this.confirmedContext.set(chat.id, { usage, checkpoint, path: thread.path, status: notifiedStatus });
       if (this.errors.get(chat.id)?.message === pendingCardReceipt) this.errors.delete(chat.id);
       if (confirmed.status !== 'completed') {
         const status = confirmed.status === 'interrupted' ? 'interrupted' : 'failed';

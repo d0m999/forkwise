@@ -1320,7 +1320,8 @@ it('项目对话只采用同一回合的原生上下文报告，压缩后用新�
   const usage = (last: ReturnType<typeof breakdown>, total: ReturnType<typeof breakdown>, modelContextWindow: number | null) =>
     ({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { last, total, modelContextWindow } } });
   const count = ({ params: { tokenUsage: { last, total, modelContextWindow } } }: ReturnType<typeof usage>) =>
-    ({ last_token_usage: snakeCase(last), total_token_usage: snakeCase(total), model_context_window: modelContextWindow });
+    ({ last_token_usage: snakeCase(last), total_token_usage: snakeCase(total), model_context_window: modelContextWindow,
+      last_usage_includes_reasoning: true });
   const sample = usage(breakdown(30_000, 10_000), breakdown(250_000, 10_000), 100_000);
   const record = { response_id: 'resp_native_context_fixture', usage: snakeCase(sample.params.tokenUsage.last),
     turn_token_usage: snakeCase(sample.params.tokenUsage.last), thread_token_usage: snakeCase(sample.params.tokenUsage.total) };
@@ -1340,13 +1341,29 @@ it('项目对话只采用同一回合的原生上下文报告，压缩后用新�
   await emit({ ...sample, record, count: count(sample) });
   await expect.poll(detail).toMatchObject({ nativeContextUsage: { projectId, conversationId: id, threadId, turnId: nativeTurn.id,
     model, usedTokens: 40_000, windowTokens: 100_000, totalTokens: 260_000 } });
+  const rollout = join(nativeHome, threadId + '.jsonl');
+  const original = readFileSync(rollout);
+  try {
+    fs.chmodSync(rollout, 0o644);
+    expect(await detail()).not.toHaveProperty('nativeContextUsage');
+  } finally { fs.chmodSync(rollout, 0o600); }
+  try {
+    fs.truncateSync(rollout, 0);
+    expect(await detail()).not.toHaveProperty('nativeContextUsage');
+  } finally { writeFileSync(rollout, original); }
+  try {
+    renameSync(rollout, rollout + '.owned');
+    writeFileSync(rollout, original, { mode: 0o600 });
+    expect(await detail()).not.toHaveProperty('nativeContextUsage');
+  } finally { renameSync(rollout + '.owned', rollout); }
+  await expect.poll(detail).toMatchObject({ nativeContextUsage: { usedTokens: 40_000 } });
   expect(await (await request('', otherProject, otherId)).json()).not.toHaveProperty('nativeContextUsage');
   expect((await request('', otherProject)).status).toBe(404);
 
   await emit({ method: 'item/started', params: { item: compaction } }, sample);
   await expect.poll(detail).not.toHaveProperty('nativeContextUsage.usedTokens');
   const estimate = usage(breakdown(0, 0, 25_000), sample.params.tokenUsage.total, 100_000);
-  await emit({ ...estimate, count: count(estimate), compacted: true },
+  await emit({ ...sample, count: count(sample), compacted: true }, { ...estimate, count: count(estimate) },
     { method: 'item/completed', params: { item: compaction } });
   await expect.poll(detail).toMatchObject({ nativeContextUsage: { usedTokens: 25_000, windowTokens: 100_000, totalTokens: 260_000, estimated: true } });
 
@@ -1356,11 +1373,50 @@ it('项目对话只采用同一回合的原生上下文报告，压缩后用新�
     { method: 'item/completed', params: { item: unreportedCompaction } });
   await expect.poll(detail).not.toHaveProperty('nativeContextUsage.usedTokens');
 
+  const withoutReasoning = usage(breakdown(32_000, 0), breakdown(282_000, 10_000), 100_000);
+  await emit({ ...withoutReasoning, count: { ...count(withoutReasoning), last_usage_includes_reasoning: false },
+    record: { response_id: 'resp_native_context_incomplete', usage: snakeCase(withoutReasoning.params.tokenUsage.last) } });
+  await expect.poll(detail).toMatchObject({ nativeContextUsage: { totalTokens: 292_000 } });
+  expect(await detail()).not.toHaveProperty('nativeContextUsage.windowTokens');
+
   const missing = usage(breakdown(33_000, 0), breakdown(283_000, 10_000), null);
   await emit({ ...missing, count: count(missing), record: { response_id: 'resp_native_context_missing', usage: snakeCase(missing.params.tokenUsage.last),
     turn_token_usage: snakeCase(breakdown(63_000, 10_000)), thread_token_usage: snakeCase(missing.params.tokenUsage.total) } });
   await expect.poll(detail).toMatchObject({ nativeContextUsage: { totalTokens: 293_000 } });
   expect(await detail()).not.toHaveProperty('nativeContextUsage.windowTokens');
+});
+
+it.each([undefined, 'synthetic-project'])('对话 %s 等待审批时，只有用量查询失败仍能读取审批和回合', async projectId => {
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome, streaming: true, contextUsage: 100_000, interactive: 'command' });
+  const projectDirectory = join(root, 'project-directory');
+  mkdirSync(projectDirectory);
+  const chat = chats = new AgentChat(directory, 'test', {
+    projectDirectory: id => id === projectId ? inspectProjectDirectory(projectDirectory) : null,
+    allowSyntheticDirectory: () => true,
+  });
+  const { id } = chat.create(projectId);
+  const started = await chat.send(id, '生成合成记录', projectId);
+  const { threadId } = started;
+  const breakdown = { totalTokens: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0,
+    cacheWriteInputTokens: 0, reasoningOutputTokens: 0 };
+  const signal = join(nativeHome, threadId + '-context-events');
+  writeFileSync(join(nativeHome, 'fixture-reject-preview-read'), '');
+  writeFileSync(signal + '.tmp', JSON.stringify([{ method: 'thread/tokenUsage/updated', params: {
+    tokenUsage: { last: breakdown, total: breakdown, modelContextWindow: 100_000 },
+  } }]), { mode: 0o600 });
+  renameSync(signal + '.tmp', signal);
+  await expect.poll(() => existsSync(signal + '-read')).toBe(true);
+  const detail = await chat.get(id, projectId);
+  expect(detail).toMatchObject({ busy: true, pendingApproval: true, nativeTurn: { status: 'inProgress' } });
+  expect(detail).not.toHaveProperty('nativeContextUsage');
+  expect(detail.nativePreviewCheck?.unverified).toBeUndefined();
+  if (projectId) {
+    expect(detail.nativePreviewCheck).toBeDefined();
+    const publish = vi.fn<(update: NativePreviewUpdate) => void>();
+    await chat.publishNativePreview(id, projectId, publish);
+    expect(publish).toHaveBeenCalledWith(expect.objectContaining({ state: 'active', messages: [] }));
+    expect(publish.mock.calls[0]![0]).not.toHaveProperty('nativeContextUsage');
+  }
 });
 
 it('项目预览流核验权限、续接同一回合并清理订阅', async () => {
