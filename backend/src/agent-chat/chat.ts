@@ -1135,7 +1135,7 @@ export class AgentChat {
     choices: Map<string, Pick<QualifiedParagraph, 'source' | 'sha256'>> }>();
   private readonly qualifiedRunning = new Map<string, { controller: AbortController; done: Promise<void>; turnId?: string }>();
   private readonly errors = new Map<string, { message?: string; terminal?: TerminalErrorPart; draftFailureTurnId?: string | undefined;
-    terminalReadback?: { turnId: string; rpcError?: string }; sourceRestrictionTurnId?: string }>();
+    terminalReadback?: { turnId: string; rpcError?: string }; unconfirmedTurn?: { turnId: string; message: string }; sourceRestrictionTurnId?: string }>();
   private readonly unsavedRejectionWarnings = new Map<string, string>();
   private readonly unsavedTerminalStatusConflicts = new Set<string>();
   private readonly approvalStorageWarnings = new Set<string>();
@@ -1448,7 +1448,7 @@ export class AgentChat {
       ? { turnId: receipt.turnId, status: receipt.status, message: nativeFailureMessage(receipt.failureReason) } : undefined;
     const parts = rejection !== undefined ? [rejection] :
       [failure?.terminal ?? restoredFailure, failure?.message ?? (!dispatch && !busy && receipt?.status === 'not-sent' ? receipt.message : undefined),
-        pendingDispatch ? nativeDispatchUnknownMessage : undefined, ...readbackErrors]
+        failure?.unconfirmedTurn?.message, pendingDispatch ? nativeDispatchUnknownMessage : undefined, ...readbackErrors]
         .filter(part => part !== undefined);
     const warning = this.unsavedRejectionWarnings.get(chat.id);
     if (warning) parts.push(warning);
@@ -2375,6 +2375,10 @@ export class AgentChat {
       const failure = this.errors.get(id);
       const readbackErrors: DetailErrorPart[] = [];
       if (!rejection) {
+        const unconfirmed = failure?.unconfirmedTurn;
+        if (unconfirmed && !conflicting.has(unconfirmed.turnId) && thread.turns.some(turn =>
+          turn.id === unconfirmed.turnId && terminalTurnStatus.safeParse(turn.status).success)) delete failure.unconfirmedTurn;
+        nativeTurnUnconfirmed ||= !!failure?.unconfirmedTurn;
         const readback = failure?.terminalReadback;
         const readbackExpected = readback && expected.get(readback.turnId);
         const readbackTurn = readback && thread.turns.find(turn => turn.id === readback.turnId);
@@ -3448,6 +3452,8 @@ export class AgentChat {
         const previous = this.errors.get(chat.id);
         this.errors.set(chat.id, { ...previous, sourceRestrictionTurnId: started.id, draftFailureTurnId,
           ...(warning ? { message: (previous?.message ?? '') + warning } : {}) });
+      } else if (error instanceof DomainError && error.code === 'CODEX_TURN_UNKNOWN') {
+        this.errors.set(chat.id, { unconfirmedTurn: { turnId: started.id, message }, draftFailureTurnId });
       } else {
         this.errors.set(chat.id, { message, draftFailureTurnId });
       }

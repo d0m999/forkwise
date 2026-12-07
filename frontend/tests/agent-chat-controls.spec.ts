@@ -500,6 +500,7 @@ test('切换范围并中断另一轮后，丢失回包的中断仍等所属回�
   const otherTurnId = 'other-turn';
   const interrupted: string[] = [];
   let phase: 'running' | 'unconfirmed' | 'interrupted' = 'running';
+  let offline = false;
   let otherRunning = true;
   let release!: () => void;
   const atServer = new Promise<void>(resolve => { release = resolve; });
@@ -523,6 +524,7 @@ test('切换范围并中断另一轮后，丢失回包的中断仍等所属回�
       phase = 'unconfirmed';
       return route.abort('connectionreset');
     }
+    if (offline) return route.abort('internetdisconnected');
     const running = phase === 'running';
     return route.fulfill({ json: { ...origin, busy: running, ...(running && { activeTurnId: turnId }), messages: [],
       nativeTurn: { id: phase === 'unconfirmed' ? 'preceding-turn' : turnId,
@@ -548,9 +550,15 @@ test('切换范围并中断另一轮后，丢失回包的中断仍等所属回�
     await chooseConversationScope(chat, 'current');
     await expect(draft).toHaveText('原项目的下一条');
     await expect(chat.getByText('中断结果尚未确认。请刷新对话。')).toBeVisible();
+    offline = true;
+    await expect(chat.getByRole('alert').filter({ hasText: '暂时无法读取对话。' })).toBeVisible();
+    const status = chat.getByRole('group', { name: 'Codex 运行状态' });
+    await expect(status.getByText('中断结果尚未确认。请刷新对话。', { exact: true })).toBeVisible({ timeout: 5000 });
+    await expect(status.getByText('权限未核验', { exact: true })).toBeVisible();
     await expect(chat.getByRole('button', { name: '正在中断…', exact: true })).toBeDisabled();
     await expect(chat.getByRole('button', { name: '发送', exact: true })).toHaveCount(0);
     await draft.press('Enter');
+    offline = false;
     phase = 'interrupted';
     await expect(chat.getByRole('log').getByText('本轮已中断')).toBeVisible();
     expect(interrupted).toEqual([turnId, otherTurnId]);
@@ -1586,7 +1594,7 @@ test('当前回合的模型选择、审批、输入和中断由所属对话处�
   await editor.press('Enter');
   await editor.press('Control+Enter');
   await editor.press('Meta+Enter');
-  await expect(chat.getByText('等待你批准', { exact: true })).toBeVisible();
+  await expect(chat.getByText('等待工具审批', { exact: true })).toBeVisible();
   await expect(chat.getByText('先处理待批准请求', { exact: true })).toBeVisible();
   const send = chat.getByRole('button', { name: '发送', exact: true });
   await expect(send).toBeDisabled();

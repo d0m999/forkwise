@@ -586,7 +586,8 @@
 .agent-chat-permissions-trigger::-webkit-details-marker { display: none; }
 .agent-chat-permissions-trigger:hover,
 .agent-chat-permissions[open] .agent-chat-permissions-trigger { background: var(--chat-surface-hover); }
-.agent-chat-permissions-trigger:focus-visible {
+.agent-chat-permissions-trigger:focus-visible,
+.agent-chat-permissions-details:focus-visible {
   outline: 2px solid var(--chat-focus);
   outline-offset: 1px;
 }
@@ -622,6 +623,10 @@
 }
 .agent-chat-permissions-details p { margin: 6px 0 0; }
 @media (pointer: coarse) { .agent-chat-permissions-trigger { min-height: 44px; } }
+@media (max-height: 500px) and (min-width: 600px) {
+  .workspace[data-chat-only] .agent-chat-draft-composer { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .workspace[data-chat-only] .agent-chat-draft-composer > :is(.agent-chat-draft, .agent-chat-error) { grid-column: 1 / -1; }
+}
 #agent-chat-send-constraint { color: var(--chat-accent); }
 .agent-chat-qualified-controls .agent-chat-muted { padding: 0; }
 .agent-chat-draft {

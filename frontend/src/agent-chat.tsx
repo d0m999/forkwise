@@ -156,8 +156,8 @@ type ComposerSend = {
   outcomes: ReadonlyMap<string, ComposerSendOutcome>;
 };
 type ComposerSendOutcome = { restoreDraft: boolean; failureMessage?: string; deliveryUnconfirmed?: boolean };
-type ComposerSendRecovery = { message?: string; original?: ChatDraft; deliveryUnconfirmed?: boolean };
-type ComposerDraftRecoveries = { message: string | undefined; originals: ChatDraft[]; deliveryUnconfirmed: boolean };
+type ComposerSendRecovery = { message?: string; original?: ChatDraft; delivery?: 'failed' | 'unconfirmed' | undefined };
+type ComposerDraftRecoveries = { message: string | undefined; originals: ChatDraft[]; delivery: ComposerSendRecovery['delivery'] };
 type ComposerInterrupt = { requestId: symbol; threadId: string | null; turnId: string; previews: Message[]; previewCheck: NativePreviewVersion | undefined; history: Message[] } & (
   { state: 'requesting' | 'accepted' } | { state: 'checking'; error: string }
 );
@@ -886,7 +886,7 @@ export function AgentChat({ open, enabled, project, entryApproval, layoutControl
     else sendingConversations.delete(key);
     const saved = sendErrors.get(key)?.originals ?? [];
     const originals = error?.original ? [...saved, error.original] : saved;
-    if (error || originals.length) sendErrors.set(key, { message: error?.message, originals, deliveryUnconfirmed: !!error?.deliveryUnconfirmed });
+    if (error || originals.length) sendErrors.set(key, { message: error?.message, originals, delivery: error?.delivery });
     else sendErrors.delete(key);
     refreshSends(value => value + 1);
     return true;
@@ -1528,6 +1528,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const previewUnverified = latestCheck && ('state' in latestCheck ? latestCheck.state === 'unverified' : latestCheck.unverified);
   const previewUnavailable = observedPreview && (update?.state === 'idle' ||
     (observedPreview.minimumRead ?? 0) > (current?.previewReadOrder ?? 0));
+  const needsStatusReadback = !!(detailError || previewUnavailable || previewUnverified || projectedPreview?.state === 'ended' ||
+    projectedPreview?.state === 'withdrawn' || current?.nativeTurnUnconfirmed);
   const hidePreview = previewRejected || previewUnverified || previewUnavailable ||
     projectedPreview?.state === 'withdrawn' || projectedPreview?.state === 'ended';
   const detailPreviewRevision = Math.max(current?.nativePreviewRevision ?? 0, detailCheck?.revision ?? 0);
@@ -1642,7 +1644,11 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     setApprovalDecisions([]);
   }, [open, selectedId, lifecycleScope]);
   useEffect(() => {
-    if (!open || !current || !lifecycleScope || detailError) return;
+    if (!open || !current || !lifecycleScope) return;
+    if (needsStatusReadback) {
+      setTurnAnnouncement(previous => previous?.key.endsWith(':started') ? undefined : previous);
+      if (detailError) return;
+    }
     const decisions = current.messages.flatMap(({ approval }) => {
       if (approval?.state !== 'confirmed' || approval.threadId !== current.threadId) return [];
       const key = approvalKey(approvalTarget(current, approval));
@@ -1653,7 +1659,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     if (decisions.length) setApprovalDecisions(decisions);
 
     const activeId = current.busy ? current.activeTurnId ?? (nativeTurn?.status === 'inProgress' ? nativeTurn.id : undefined) : undefined;
-    const waiting = approvalWaiting || current.request || current.interrupting;
+    const waiting = approvalWaiting || current.request || current.interrupting || needsStatusReadback;
     let observed = announcedStatus.turns.get(lifecycleScope);
     if (activeId && observed?.id !== activeId) {
       observed = { id: activeId, started: false, finished: false };
@@ -1663,14 +1669,14 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
       nativeTurn?.id === activeId && nativeTurn.status === 'inProgress') {
       observed.started = true;
       setTurnAnnouncement({ key: activeId + ':started', text: 'Codex 正在处理当前回合…' });
-    } else if (observed && !observed.finished && nativeTurn?.id === observed.id && terminalStatus) {
+    } else if (observed && !observed.finished && nativeTurn?.id === observed.id && terminalStatus && !needsStatusReadback) {
       observed.finished = true;
       const text = terminalAnnouncement ?? turnStatusLabels[terminalStatus];
       setTurnAnnouncement({ key: observed.id + ':' + terminalStatus, text });
     } else if (waiting || !current.busy) {
       setTurnAnnouncement(previous => previous?.key.endsWith(':started') ? undefined : previous);
     }
-  }, [open, current, lifecycleScope, approvalWaiting, detailError, announcedStatus, nativeTurn, terminalStatus, terminalAnnouncement]);
+  }, [open, current, lifecycleScope, approvalWaiting, detailError, needsStatusReadback, announcedStatus, nativeTurn, terminalStatus, terminalAnnouncement]);
   const availableModels = chatStatus?.availableModels ?? (chatStatus?.modelAvailable ? [luna] : []);
   const choice = current && modelChoices[current.id];
   const selectedModel = choice || (current?.model === terra ? terra : luna);
@@ -1763,12 +1769,10 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     stopping ? '正在中断…' : current?.request?.type === 'input' ? '等待你回答工具请求' : preparingToSend ? '正在发送…' :
       current?.busy ? current.receivedCharacters ? `正在生成 · 已收到 ${current.receivedCharacters} 个字符` :
         'Codex 正在处理当前回合…' : sending ? '等待发送回执…' : undefined;
-  const needsStatusReadback = detailError || previewUnavailable || projectedPreview?.state === 'ended' ||
-    projectedPreview?.state === 'withdrawn' || current?.nativeTurnUnconfirmed;
   const activeNativeTurn = current?.busy && (nativeTurn?.status === 'inProgress' || !!current.activeTurnId);
   const dispatchStatus = current?.nativeDispatch?.status;
-  const runState: ChatRunState = needsStatusReadback ? 'unconfirmed'
-    : stopUnconfirmed ? 'stop-unconfirmed'
+  const runState: ChatRunState = stopUnconfirmed ? 'stop-unconfirmed'
+    : needsStatusReadback ? 'unconfirmed'
     : stopping ? 'interrupting'
     : approvalWaiting ? 'waiting-approval'
     : current?.request?.type === 'input' ? 'waiting-input'
@@ -1776,16 +1780,16 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     : activeNativeTurn && !previewRejected ? 'running'
     : sending && sendAttempt?.isTurn ? 'sending-receipt'
     : dispatchStatus === 'checking' || dispatchStatus === 'blocked' || sendAttempt?.awaitingNativeDispatch ||
-        unconfirmedDisclosure || sendError?.deliveryUnconfirmed
+        unconfirmedDisclosure || sendError?.delivery === 'unconfirmed'
       ? 'dispatch-unconfirmed'
     : current?.rejectedTurnId ? confirmedRejectedTurn(current, current.rejectedTurnId) ? 'failed' : 'unconfirmed'
     : current?.busy || nativeTurn?.status === 'inProgress' ? 'unconfirmed'
     : dispatchStatus === 'not-sent' ? 'send-failed'
     : terminalStatus === 'failed' || terminalStatus === 'interrupted' ? terminalStatus
-    : sendError?.message && !paragraph ? 'send-failed'
+    : sendError?.delivery === 'failed' ? 'send-failed'
     : terminalStatus ?? (current?.threadId ? 'idle' : 'unsent');
   const permissionProof = current?.nativeProjectPermissions;
-  const nativePermissions = permissionProof && projectId && activeNativeTurn && !needsStatusReadback && !previewUnverified &&
+  const nativePermissions = permissionProof && projectId && activeNativeTurn && !needsStatusReadback &&
     !previewRejected && !stopUnconfirmed && permissionProof.cwd === workspaceDirectory &&
     current?.threadId === permissionProof.threadId && nativeTurn?.id === permissionProof.turnId && nativeTurn.status === 'inProgress'
     ? permissionProof : undefined;
@@ -2012,8 +2016,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
 
   function settleOutgoingDraft(key: string, id: string, sent: ComposerSend, outcome?: ComposerSendOutcome, preserveOriginal = false) {
     const next = drafts.get(id) ?? emptyDraft;
-    let recovery: ComposerSendRecovery | undefined = outcome?.failureMessage
-      ? { message: outcome.failureMessage, deliveryUnconfirmed: !!outcome.deliveryUnconfirmed } : undefined;
+    const delivery = sent.isTurn ? outcome?.deliveryUnconfirmed ? 'unconfirmed' : 'failed' : undefined;
+    let recovery: ComposerSendRecovery | undefined = outcome?.failureMessage ? { message: outcome.failureMessage, delivery } : undefined;
     if (outcome?.restoreDraft && sent.editingNext && next.parts !== sent.draft.parts) {
       if (!next.parts.length) writeDraft(id, sent.draft);
       else recovery = { ...recovery, original: sent.draft };
@@ -2821,13 +2825,15 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     try {
       const detail = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}`, '暂时无法核对上一轮发送结果。',
         { projectId });
-      if (!mounted.current || selection.current !== current.id) return;
+      if (!mounted.current || selection.current !== current.id || unconfirmedDisclosures.get(externalTarget) !== unconfirmedDisclosure) return;
       const turnId = authoritativeTurnId(detail);
       if (detail.id !== current.id || detail.projectId !== projectId || detail.threadId !== current.threadId ||
         detail.busy || detail.request || !turnId || unconfirmedDisclosure.previousTurnIds.has(turnId) ||
         !(confirmedTurn(detail, turnId) || confirmedRejectedTurn(detail, turnId)))
         throw new Error('尚未读到上一轮之后经核对的回合结果。请在确认原生会话后再刷新。');
       unconfirmedDisclosures.delete(externalTarget);
+      if (composerKey && sendError?.delivery === 'unconfirmed' && sendError.message === unconfirmedDisclosure.reason)
+        updateSend(composerKey, undefined, undefined, { message: sendError.message });
       setExternalReview({ target: externalCard.target, checkedReceiptError: unconfirmedDisclosure.reason });
       setDetail(detail);
       setDetailError('');
@@ -3451,11 +3457,11 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
                 {interruptButton || <button key={sendCoolingDown ? 'send-cooldown' : 'send'}
                   type="submit" className="agent-chat-compose-action agent-chat-primary" aria-label="发送" title="发送" disabled={!canSend}
                   aria-describedby={sendConstraint && !externalCard && !offer ? 'agent-chat-send-constraint' : undefined}><ChatMessageIcon name="send" size={20} /></button>}
-              </div>} />
-            <ChatMetaBar key={current.id} state={runState} receivedCharacters={current.receivedCharacters}
-              projectDirectory={projectId ? workspaceDirectory : undefined} recordedDirectory={current.nativeCwd}
-              permissions={nativePermissions} defaultReadOnly={!!current.nativeProject && !current.busy && !needsStatusReadback &&
-                dispatchStatus !== 'checking' && dispatchStatus !== 'blocked'} />
+              </div>}
+              metadata={<ChatMetaBar state={runState} receivedCharacters={current.receivedCharacters}
+                projectDirectory={projectId ? workspaceDirectory : undefined} recordedDirectory={current.nativeCwd}
+                permissions={nativePermissions} defaultReadOnly={!!current.nativeProject && !current.busy && !needsStatusReadback &&
+                  dispatchStatus !== 'checking' && dispatchStatus !== 'blocked'} />} />
             {!offer && canChooseParagraph && <button type="button" disabled={pending || !question.trim()} onClick={() => void previewOpenAI()}>选择授权段落</button>}
           </form>}
         </>

@@ -52,6 +52,8 @@ test('正式右栏从原生回合显示实际权限，详情断线时只保留�
   expect(nativeProjectPermissions).toMatchObject({ threadId, turnId: activeTurnId, profile: 'project-read-only' });
   await expect(status.getByText('已核验 · 只读', { exact: true })).toBeVisible();
   await permissions.click();
+  await expect(bound).toHaveText(nativeProjectPermissions.cwd);
+  await expect(status.getByText('实际工作目录', { exact: true }).locator('+ dd')).toHaveText(nativeProjectPermissions.cwd);
   await expect(status.getByText('工作目录与必要的运行文件', { exact: true })).toBeVisible();
   await expect(status.getByText('禁止写入', { exact: true })).toBeVisible();
   await expect(status.getByText('禁止工具沙箱联网', { exact: true })).toBeVisible();
@@ -72,12 +74,26 @@ test('正式右栏从原生回合显示实际权限，详情断线时只保留�
 
   offline = false;
   await expect(status.getByText('已核验 · 只读', { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 340 });
+  await expect(permissions).toBeVisible();
+  await permissions.focus();
+  if (await permissions.locator('..').getAttribute('open') === null)
+    await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  const details = status.getByRole('region', { name: '权限范围' });
+  await expect(details).toBeFocused({ timeout: 5000 });
+  await page.keyboard.press('End');
+  await expect.poll(() => details.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+  await page.keyboard.press('Escape');
+  await expect(permissions).toBeFocused();
+  await expect(details).toBeHidden();
   const nativeHome = join(projectFixtureHome(workspace.directory), '.codex');
   writeFileSync(join(nativeHome, threadId + '-second'), '', { mode: 0o600 });
   writeFileSync(join(nativeHome, threadId + '-finish'), '', { mode: 0o600 });
   await expect(status.getByText('本轮已完成', { exact: true })).toBeVisible();
   await expect(draft).toHaveText('等待期间保留的草稿');
   await page.reload();
+  await page.getByRole('button', { name: '切换到聊天', exact: true }).click();
   await expect(status.getByText('本轮已完成', { exact: true })).toBeVisible();
   await expect(status.getByText('权限未核验', { exact: true })).toBeVisible();
 });
@@ -371,6 +387,8 @@ test('无新片段时，详情核验失败隐藏旧预览，同一回合恢复�
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
   const chat = page.getByRole('complementary', { name: 'Codex 对话' });
   const transcript = chat.getByRole('log', { name: '对话消息' });
+  const status = chat.getByRole('group', { name: 'Codex 运行状态' });
+  const announcements = chat.getByRole('region', { name: '回合状态', exact: true });
   await chat.getByRole('button', { name: '新建对话', exact: true }).click();
   const sent = page.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/turns?projectId='));
   await chat.getByRole('textbox', { name: '消息', exact: true }).fill('详情核验的合成问题');
@@ -380,17 +398,23 @@ test('无新片段时，详情核验失败隐藏旧预览，同一回合恢复�
   const { threadId } = await receipt.json();
   const first = transcript.getByText('正在生成的合成片段', { exact: true });
   await expect(first).toBeVisible();
+  await expect(status.getByText('已核验 · 只读', { exact: true })).toBeVisible();
+  await expect(announcements).toHaveText('Codex 正在处理当前回合…');
   stripPreview = false;
   await page.unrouteAll({ behavior: 'wait' });
 
   try {
     writeFileSync(failRead, '', { mode: 0o600 });
     await expect(first).toHaveCount(0, { timeout: 4000 });
+    await expect(status.getByText('回合状态未确认', { exact: true })).toBeVisible({ timeout: 5000 });
+    await expect(status.getByText('权限未核验', { exact: true })).toBeVisible();
+    await expect(announcements).toBeEmpty();
     await expect(chat.getByRole('button', { name: '中断本轮' })).toBeVisible();
   } finally {
     unlinkSync(failRead);
   }
   await expect(first).toBeVisible({ timeout: 5000 });
+  await expect(status.getByText('已核验 · 只读', { exact: true })).toBeVisible();
   writeFileSync(join(nativeHome, threadId + '-second'), '', { mode: 0o600 });
   writeFileSync(join(nativeHome, threadId + '-finish'), '', { mode: 0o600 });
   await expect(transcript.getByRole('separator', { name: '本轮已完成' })).toBeVisible();
@@ -494,7 +518,7 @@ for (const scenario of ['失败', '模型改派', '访问失效', '先待批准'
       }
       const card = transcript.getByRole('region', { name: '原生工具审批' });
       await expect(card.getByText('命令待批准')).toBeVisible();
-      await expect(status.getByText('等待你批准', { exact: true })).toBeVisible();
+      await expect(status.getByText('等待工具审批', { exact: true })).toBeVisible({ timeout: 5000 });
       if (scenario === '先待批准') await expect(transcript.locator('article[data-role="assistant"]')).toHaveCount(0);
       else await expect(partial).toBeVisible();
       await expect(chat.getByRole('button', { name: '发送', exact: true })).toBeDisabled();

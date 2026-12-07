@@ -53,7 +53,7 @@ assert.equal(process.env.OPENAI_API_KEY, undefined);
 const accountPath = join(process.env.CODEX_HOME, 'native-account.json');
 
 const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), reportedCwd = process.cwd(), omitResumeCwd, nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, omitRecordedTurn,
-  terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, preview, streaming, abortBeforeMessage,
+  terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, disconnectAfterAcceptedTurn, preview, streaming, abortBeforeMessage,
   holdResume, holdStartResponse, loseNativeStartReply, firstNativeBootstrap, hiddenNativeOutput, overbroadNativeTurnContext, nativeStartRejection, omitNativeCompletion, legacyProjectedCommand, verifiedNativeWriter, nativeResumeAppend, ownedRolloutTelemetry, holdPreflight, holdHistoryRead, failSecondResultRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, notifiedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, nativeFailureReason, nativeWriterBusy, invalidPrompt,
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
@@ -615,6 +615,7 @@ for await (const line of createInterface({input: process.stdin})) {
       const waitForTest = setInterval(() => {
         if (!existsSync(${JSON.stringify(resultSignal)})) return;
         clearInterval(waitForTest);
+        if (disconnectAfterAcceptedTurn) process.exit(0);
         complete();
       }, 10);
       heldTurn = { threadId, turn, complete, waitForTest };

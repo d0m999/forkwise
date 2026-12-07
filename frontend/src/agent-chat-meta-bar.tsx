@@ -6,7 +6,7 @@ const turnStates = {
   sending: { label: '正在发送…', tone: 'active', announce: '正在将消息发给 Codex。' },
   'sending-receipt': { label: '等待发送回执…', tone: 'active', announce: '正在等待 Codex 确认已收到消息。' },
   running: { label: 'Codex 正在处理当前回合…', tone: 'active' },
-  'waiting-approval': { label: '等待你批准', tone: 'waiting' },
+  'waiting-approval': { label: '等待工具审批', tone: 'waiting' },
   'waiting-input': { label: '等待你回答工具请求', tone: 'waiting', announce: 'Codex 需要你回答工具请求。' },
   interrupting: { label: '正在中断…', tone: 'waiting', announce: '已请求中断 Codex 回合。' },
   completed: { label: '本轮已完成', tone: 'quiet' },
@@ -39,18 +39,13 @@ export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recor
       event.preventDefault();
       event.stopPropagation();
       event.currentTarget.open = false;
+      event.currentTarget.querySelector('summary')?.focus({ preventScroll: true });
     }}>
       <summary className="agent-chat-permissions-trigger">
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" width="14" height="14">
-          <path d="M12 4l7 3v5c0 4.5-3 7.5-7 8-4-0.5-7-3.5-7-8V7l7-3z"
-            stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-          {permissions && <path d="M9.5 12.5l1.8 1.8 3.7-4" stroke="currentColor" strokeWidth="1.4"
-            strokeLinecap="round" strokeLinejoin="round" />}
-        </svg>
         <span>权限详情</span>
         <span className="agent-chat-permissions-summary">{permissions ? '已核验 · 只读' : '权限未核验'}</span>
       </summary>
-      <div className="agent-chat-permissions-details">
+      <div className="agent-chat-permissions-details" role="region" aria-label="权限范围" tabIndex={0}>
         <dl>
           {projectDirectory !== undefined && <>
             <dt>项目绑定目录</dt><dd>{projectDirectory ?? '尚未绑定'}</dd>

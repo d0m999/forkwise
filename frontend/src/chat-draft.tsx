@@ -214,7 +214,7 @@ function cardDeletion(inputType: string, parts: DraftPart[], selection: DraftSel
   if (lineBreakBeforeCard || deleting.some(part => typeof part !== "string")) return { start, end };
 }
 
-export function ChatDraftEditor({ editor, draft, getDraft, change, remember, readOnly, placeholder, onSend, mentionSource, onOpenCard, settings, action }: {
+export function ChatDraftEditor({ editor, draft, getDraft, change, remember, readOnly, placeholder, onSend, mentionSource, onOpenCard, settings, action, metadata }: {
   editor: RefObject<HTMLDivElement | null>;
   draft: ChatDraft;
   getDraft: () => ChatDraft;
@@ -227,6 +227,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
   onOpenCard: OpenChatCard;
   settings: ReactNode;
   action: ReactNode;
+  metadata: ReactNode;
 }) {
   const composer = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -560,6 +561,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
       }}>@</button>}
       {action}
     </div>
+    {metadata}
     {activeMention && <ChatMentionPicker anchor={composer} listId={listId} options={options} active={active} query={query}
       search={typed ? undefined : activeMention.query} onSearch={query => {
         setMention({ ...activeMention, query });

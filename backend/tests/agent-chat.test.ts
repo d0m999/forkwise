@@ -57,6 +57,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   restrictReopenedTerminal?: boolean;
   failModelAfterResume?: boolean;
   holdTurn?: boolean;
+  disconnectAfterAcceptedTurn?: boolean;
   preview?: boolean;
   streaming?: boolean;
   abortBeforeMessage?: 'native' | 'unknownMcpAttribution';
@@ -162,6 +163,21 @@ async function startTerminalConversation() {
   await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
   return { chat, id, threadId: initial.threadId, post };
 }
+
+it('已接单的第二轮丢失原生连接时，首轮终态不代表第二轮完成', async () => {
+  const { chat, id, post } = await startTerminalConversation();
+  const first = await chat.get(id);
+  expect(first.nativeTurn?.status).toBe('completed');
+  setFixtureModels(availableModels, { holdTurn: true, disconnectAfterAcceptedTurn: true });
+  const second = await post(`/${id}/turns`, { text: '合成未确认的第二轮' });
+  expect(second.status).toBe(202);
+  expect(await second.json()).toMatchObject({ busy: true, nativeTurn: { status: 'inProgress' } });
+  writeFileSync(resultSignal, '', { mode: 0o600 });
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  expect(await chat.get(id)).toMatchObject({
+    nativeTurn: first.nativeTurn, nativeTurnUnconfirmed: true, error: expect.stringContaining('Codex 连接已结束'),
+  });
+});
 
 type TerminalFrame = { id?: number; result?: unknown; error?: unknown; method?: string; params?: unknown };
 

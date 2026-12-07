@@ -354,6 +354,7 @@ for (const inputRejection of [
   const review = chat.getByRole('region', { name: '确认材料外传' });
   const confirm = review.getByRole('button', { name: '确认并发送', exact: true });
   const agree = review.getByRole('checkbox');
+  const meta = chat.getByRole('group', { name: 'Codex 运行状态' });
   await draft.fill('回执核对的合成问题');
   await draft.press('Enter');
   await review.getByRole('button', { name: '拒绝外传', exact: true }).click();
@@ -395,6 +396,7 @@ for (const inputRejection of [
   await expect(draft).toHaveText('回执核对的合成问题');
   await confirm.click();
   await expect(review.getByRole('alert')).toContainText('合成发送回执未知。');
+  await expect(meta.getByText('发送结果未确认', { exact: true })).toBeVisible();
   await expect(confirm).toBeDisabled();
   await draft.press('Escape');
   await draft.press('Enter');
@@ -417,10 +419,14 @@ for (const inputRejection of [
   stage = 'failed';
   await verifyReceipt.click();
   await expect(chat.getByRole('log')).toContainText('回读已找到本轮保留的合成内容。');
+  await expect(meta.getByText('本轮失败', { exact: true })).toBeVisible({ timeout: 5000 });
+  await expect(meta.getByText('发送结果未确认', { exact: true })).toHaveCount(0);
   await expect(agree).toBeEnabled();
   await expect(agree).not.toBeChecked();
   await expect(confirm).toBeDisabled();
   await expect(draft).toHaveText('回执核对的合成问题');
+  await agree.check();
+  await expect(confirm).toBeEnabled();
   expect(writes).toHaveLength(7);
 });
 
