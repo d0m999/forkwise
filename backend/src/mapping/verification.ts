@@ -9,13 +9,13 @@ export const SEC_UNCONFIGURED = '尚未配置含真实联系邮箱的 SEC_USER_A
 export const VERIFICATION_MAX_BYTES = 10 * 1024 * 1024;
 
 export async function verifyPublicFacts(query: VerificationQuery, source: VerificationSource | undefined, signal: AbortSignal):
-  Promise<{ output: OrganizeOutput; asset?: MediaAsset }> {
+  Promise<{ output: OrganizeOutput & { verification: VerificationResult }; asset?: MediaAsset; noResult?: true }> {
   const result: VerificationResult = {
     catalogVersion: sourceCatalog.version,
     evidence: { status: 'not_accessed', reason: source?.blockedReason ?? SEC_UNCONFIGURED },
     coverage: 'unknown', subject: null, matchedRecords: 0, records: [], inference: 'not_enabled',
   };
-  const output: OrganizeOutput = { candidate: null, gaps: [], verification: result };
+  const output: OrganizeOutput & { verification: VerificationResult } = { candidate: null, gaps: [], verification: result };
   if (!source?.client) return { output };
 
   const url = secUrl(query.cik, 'companyfacts');
@@ -94,5 +94,5 @@ export async function verifyPublicFacts(query: VerificationQuery, source: Verifi
       output.gaps.push('匹配记录超出单张候选卡的文字上限，可在本次结果中回查。');
     }
   }
-  return { output, asset };
+  return { output, asset, ...(unitCovered && !facts.length && !gaps.length && query.periodEnd <= query.knownByDate && { noResult: true as const }) };
 }

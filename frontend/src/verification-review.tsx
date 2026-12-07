@@ -15,17 +15,18 @@ export const emptyVerificationDraft: VerificationDraft = {
   cik: '', taxonomy: '', tag: '', unit: '', periodStart: '', periodEnd: '', knownByDate: '',
 };
 
-export function VerificationForm({ draft, onChange, disabled, blockedReason, invalid, fixture }: {
+export function VerificationForm({ draft, onChange, disabled, blockedReason, invalid, fixture, skipIntro = false }: {
   draft: VerificationDraft;
   onChange: (draft: VerificationDraft) => void;
   disabled: boolean;
   blockedReason: string | null | undefined;
   invalid: string | null;
   fixture: boolean;
+  skipIntro?: boolean;
 }) {
   return <>
-    {fixture ? <p className="organize-muted"><strong>模拟查证</strong>使用本机测试夹具，未连接 SEC。</p>
-      : <p>从 SEC EDGAR 的 companyfacts 核对申报实体整体的财务事实。查询向 SEC 发送 CIK 和已配置的联系标识，卡片内容留在本机。</p>}
+    {!skipIntro && (fixture ? <p className="organize-muted"><strong>模拟查证</strong>使用本机测试夹具，未连接 SEC。</p>
+      : <p>从 SEC EDGAR 的 companyfacts 核对申报实体整体的财务事实。查询向 SEC 发送 CIK 和已配置的联系标识，卡片内容留在本机。</p>)}
     {blockedReason && <p className="organize-error" role="status">{blockedReason}</p>}
     <fieldset className="verification-fields" disabled={disabled}>
       <legend>确认查证范围</legend>
@@ -57,10 +58,12 @@ export function VerificationScope({ query, subject }: { query: VerificationQuery
   </dl>;
 }
 
-export function VerificationReview({ projectId, query, result, fixture }: {
-  projectId: string; query: VerificationQuery; result: VerificationResult; fixture: boolean;
-}) {
+export function VerificationReview({ projectId, query, result, fixture, sourceHref, coverageLabel }: {
+  query: VerificationQuery; result: VerificationResult; fixture: boolean; coverageLabel?: string;
+} & ({ projectId: string; sourceHref?: never } | { projectId?: never; sourceHref: string })) {
   const { evidence } = result;
+  const download = sourceHref ?? (projectId && evidence.status === 'accessed'
+    ? attachmentContentUrl(location.origin, projectId, evidence.receipt.assetId, 'attachment') : undefined);
   return <section className="verification-review" aria-label="公开查证结果">
     <h3>查证结果与来源</h3>
     <dl>
@@ -69,7 +72,7 @@ export function VerificationReview({ projectId, query, result, fixture }: {
       <dt>{fixture ? '模拟访问' : '实际访问'}</dt>
       <dd>{evidence.status === 'accessed' ? <>
         已取得 · {evidence.receipt.retrievedAt}{' '}
-        <a download href={attachmentContentUrl(location.origin, projectId, evidence.receipt.assetId, 'attachment')}>下载查证原文</a>
+        {download && <a download href={download}>下载查证原文</a>}
         <details><summary>访问回执</summary>
           <div>{evidence.receipt.url}</div>
           <div>SHA-256 {evidence.receipt.hash}</div>
@@ -83,7 +86,7 @@ export function VerificationReview({ projectId, query, result, fixture }: {
         {evidence.status === 'access_failed' ? '访问失败' : '未访问'} · {evidence.reason}
       </>}</dd>
       <dt>匹配记录</dt><dd>{evidence.status === 'accessed' ? `${result.matchedRecords} 条` : '尚未取得可核对记录'}</dd>
-      <dt>覆盖判断</dt><dd>{coverageLabels[result.coverage]}</dd>
+      <dt>覆盖判断</dt><dd>{coverageLabel ?? coverageLabels[result.coverage]}</dd>
     </dl>
     {result.records.length > 0 && <ul aria-label="SEC 披露记录">
       {result.records.map(record => <li key={record.pointer}>

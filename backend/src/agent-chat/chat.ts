@@ -36,6 +36,9 @@ import { approvalReceipt, TurnControls, type ApprovalCard, type ApprovalReceipt,
 import { inputActivityMessage, inputActivityReceipt, nativeToolEvent, nativeToolItem, nativeToolMessage,
   type InputActivityReceipt, type NativeToolActivity, type NativeToolItem } from './tool-activity.js';
 import { openAIChatAttempt, openAIChatQualification, openAIChatReceipt, type OpenAIChatProvider } from './openai-chat.js';
+import { PublicVerifications, type publicVerificationDecision } from './public-verification.js';
+import type { VerificationQuery } from '../mapping/verification-contracts.js';
+import type { VerificationSource } from '../mapping/verification.js';
 
 const pendingCardReceipt = '回合已发送，正在核对附加项记录。';
 const selectionUnavailable = '本轮模型尚未获准读取画布选区。';
@@ -432,11 +435,12 @@ function privateDirectory(directory: string) {
   return directory;
 }
 
-function readPrivateFile(path: string, accept: (size: number) => boolean): Buffer {
+function readPrivateFile(path: string, accept: (size: number) => boolean, requirePrivateMode = false): Buffer {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = fstatSync(fd);
-    requireThat(info.isFile() && info.uid === process.getuid?.() && info.nlink === 1 && accept(info.size),
+    requireThat(info.isFile() && info.uid === process.getuid?.() && info.nlink === 1 && accept(info.size) &&
+      (!requirePrivateMode || (info.mode & 0o077) === 0),
       'CODEX_HISTORY_UNAVAILABLE', '无法核实本机 Codex 文件。', 503);
     return readFileSync(fd);
   } finally { closeSync(fd); }
@@ -1229,6 +1233,7 @@ interface ProjectChatHost {
   allowSyntheticHistory?: (sample: { threadId: string; cwd: string; model: ChatModel; sha256: string }) => boolean;
   allowSyntheticDirectory?: (directory: ProjectDirectory) => boolean;
   openAIChat?: OpenAIChatProvider;
+  verificationSource?: VerificationSource;
 }
 
 export class AgentChat {
@@ -1259,11 +1264,15 @@ export class AgentChat {
   private readonly terminals = new Map<string, TerminalLease>();
   private readonly file: string;
   private readonly cwd: string;
+  private readonly publicVerifications?: PublicVerifications;
   private closing = false;
 
   constructor(directory: string, private readonly version: string, private readonly host?: ProjectChatHost) {
     this.file = join(directory, 'conversations.json');
     this.cwd = privateDirectory(join(directory, 'no-project'));
+    if (host?.verificationSource)
+      this.publicVerifications = new PublicVerifications(privateDirectory(join(directory, 'public-verifications')), host.verificationSource,
+        (path, limit) => readPrivateFile(path, size => size <= limit, true), (path, content) => this.writeJson(path, content));
     try {
       this.chats = z.array(savedChat).parse(JSON.parse(readPrivateFile(this.file, size => size <= 1024 * 1024).toString('utf8')));
       requireThat((lstatSync(this.file).mode & 0o077) === 0, 'CODEX_STORAGE_UNAVAILABLE', '对话索引必须是私有文件。', 503);
@@ -1609,10 +1618,56 @@ export class AgentChat {
     }
   }
 
-  private summary({ id, threadId, model, projectId, nativeCwd, lastExecutionCwd, external, qualifiedOpenAI }: SavedChat) {
+  private summary({ id, threadId, model, projectId, nativeCwd, lastExecutionCwd, external, qualifiedOpenAI, derivedReadOnly }: SavedChat) {
     return { id, threadId, model, ...(projectId ? { projectId } : {}), ...(external ? { external } : {}),
       ...(qualifiedOpenAI ? { qualifiedOpenAI } : {}),
+      ...(this.publicVerifications && threadId && !external && !qualifiedOpenAI && !derivedReadOnly && { publicVerification: true as const }),
       ...(projectId || external ? { nativeCwd: lastExecutionCwd ?? nativeCwd } : {}) };
+  }
+
+  private publicVerificationScope(id: string, projectId?: string) {
+    const chat = this.findEntry(id, projectId);
+    requireThat(this.publicVerifications && chat.threadId && !chat.external && !chat.qualifiedOpenAI && !chat.derivedReadOnly,
+      'PUBLIC_VERIFICATION_UNAVAILABLE', '请在已有本机 Codex 记录的对话中使用公开查证。', 409);
+    return { chat, service: this.publicVerifications, scope: { conversationId: id, projectId,
+      threadId: chat.threadId, inheritedThreadId: chat.toolInputOriginThreadId } };
+  }
+
+  private publicVerificationDirectory(chat: SavedChat) {
+    const lease = this.terminals.get(chat.id);
+    requireThat(!this.closing && !this.running.has(chat.id) && !chat.nativeProjectDispatch &&
+      (!lease || lease.state === 'offered' || lease.state === 'expired'),
+      'PUBLIC_VERIFICATION_UNAVAILABLE', '请先核对当前 Codex 回合或结束终端接续。', 409);
+    const directory = this.boundInferenceDirectory(chat);
+    requireThat(!chat.nativeProjectDirectoryIdentity || chat.nativeProjectDirectoryIdentity === directory.identity,
+      'PROJECT_DIRECTORY_CHANGED', '当前项目的工作目录与这段原生对话不一致。', 409);
+    return directory.identity;
+  }
+
+  async preparePublicVerification(id: string, projectId: string | undefined, query: VerificationQuery, authorize: () => void) {
+    const { chat, service, scope } = this.publicVerificationScope(id, projectId);
+    const directoryIdentity = this.publicVerificationDirectory(chat);
+    const detail = await this.get(id, projectId);
+    authorize();
+    requireThat(this.findEntry(id, projectId) === chat && detail.threadId === scope.threadId && chat.threadId === scope.threadId &&
+      !detail.busy && !detail.nativeTurnUnconfirmed && directoryIdentity === this.publicVerificationDirectory(chat),
+      'PUBLIC_VERIFICATION_UNAVAILABLE', '当前原生对话未确认，请重新读取后预览。', 409);
+    return service.prepare({ ...scope, directoryIdentity, turnId: detail.nativeTurn?.id }, query);
+  }
+
+  listPublicVerifications(id: string, projectId?: string) {
+    const { service, scope } = this.publicVerificationScope(id, projectId);
+    return service.list(scope);
+  }
+
+  decidePublicVerification(id: string, projectId: string | undefined, receiptId: string, decision: z.infer<typeof publicVerificationDecision>) {
+    const { chat, service, scope } = this.publicVerificationScope(id, projectId);
+    return service.decide(scope, receiptId, decision, () => this.publicVerificationDirectory(chat));
+  }
+
+  readPublicVerificationSource(id: string, projectId: string | undefined, receiptId: string) {
+    const { service, scope } = this.publicVerificationScope(id, projectId);
+    return service.readSource(scope, receiptId);
   }
 
   private detail(chat: SavedChat, messages: Message[], busy: boolean, model = chat.model,
@@ -1984,6 +2039,7 @@ export class AgentChat {
       (!chat.external || chat.directoryIdentity === actual.identity), 'CODEX_CWD_MISMATCH', '工作目录不匹配，对话仍在无项目列表。', 409);
     const lease = this.terminals.get(id);
     requireThat(!this.running.has(id) && (!lease || lease.state === 'offered' || lease.state === 'expired'), 'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
+    requireThat(!this.publicVerifications?.isRunning(id), 'PUBLIC_VERIFICATION_ACTIVE', '请等当前公开查证结束。', 409);
     const assigned = { ...chat, projectId, nativeCwd: metadata.cwd, toolInputOriginThreadId: chat.threadId };
     this.replaceEntry(chat, assigned);
     if (lease) { this.terminals.delete(id); await lease.close(); }
@@ -2144,6 +2200,7 @@ export class AgentChat {
     const chat = this.find(id, projectId);
     const lease = this.terminals.get(id);
     requireThat(!this.running.has(id) && !this.qualifiedRunning.has(id) && (!lease || lease.state === 'offered' || lease.state === 'expired'), 'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
+    requireThat(!this.publicVerifications?.isRunning(id), 'PUBLIC_VERIFICATION_ACTIVE', '请等当前公开查证结束。', 409);
     this.replaceEntry(chat, chat.threadId || chat.qualifiedOpenAI ? { ...chat, removed: true } : undefined);
     if (!chat.threadId && !chat.qualifiedOpenAI) {
       // A failed first index write can leave an unindexed sidecar for this same draft ID.
@@ -3980,6 +4037,7 @@ export class AgentChat {
 
   async close() {
     this.closing = true;
+    const closingPublicVerification = this.publicVerifications?.close();
     for (const observers of this.previewObservers.values()) for (const observer of observers) observer.close();
     const qualified = [...this.qualifiedRunning.values()];
     for (const active of qualified) active.controller.abort();
@@ -3988,6 +4046,7 @@ export class AgentChat {
     await Promise.all([...this.processes].map(connection => connection.close()));
     await Promise.all([...this.running.values()].map(active => active.cardTools?.close()));
     await Promise.all(qualified.map(active => active.done));
+    await closingPublicVerification;
   }
 }
 

@@ -16,10 +16,12 @@ import { ChatConversationSearch, chatMessageMatchesSearch, type ChatSearchState 
 import { ChatMetaBar, type ChatRunState } from './agent-chat-meta-bar';
 import type { CardChip, CardSource, FixedMaterial, PinnedPdf, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 import { readNativePreview } from './agent-chat-preview';
+import { PublicVerificationDetails, PublicVerificationForm, publicVerificationLabel, usePublicVerificationActivities } from './agent-chat-public-verification';
+import type { PublicVerificationActivity } from '../../backend/src/agent-chat/public-verification';
 import type { ChatErrorPresentation, MaterialStatus, NativePreviewCheck, NativePreviewUpdate, NativePreviewVersion, NativeProjectPermissions, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
 import type { NativeContextUsage } from '../../backend/src/agent-chat/native-context-usage';
 import { knownExternalSendRejections, materialFingerprint, materialKey as disclosureMaterialKey, type ConfirmedMaterial } from '../../backend/src/agent-chat/disclosure';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject, type SetStateAction } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { ChatDraftEditor, editDraft, emptyDraft, insertDraft, type ChatDraft, type DraftPart } from "./chat-draft";
 import type { ChatMentionCandidate } from "./chat-mention-picker";
 import "./agent-chat.css";
@@ -29,7 +31,7 @@ const terra = "gpt-6.1-terra";
 const modelLabels: Readonly<Record<string, string>> = { [luna]: 'Luna', [terra]: 'Terra' };
 type ChatStatus = { loggedIn: boolean; modelAvailable: boolean; availableModels?: string[]; message?: string;
   nativeProjectPermissionSelection?: boolean };
-type Conversation = { projectId?: string; title?: string; external?: boolean; pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null; qualifiedOpenAI?: true };
+type Conversation = { projectId?: string; title?: string; external?: boolean; pendingApproval?: boolean; nativeCwd?: string; id: string; threadId: string | null; model: string | null; qualifiedOpenAI?: true; publicVerification?: true };
 type ConversationRead = { threadId: string | null; state: 'running' | 'failed'; follow: boolean };
 type TranscriptPosition = { top: number; following: boolean; expanded?: ReadonlyMap<string, string[]>; toolTops?: ReadonlyMap<string, number> };
 type ChatLayoutControl = { full: boolean; toggleFull: () => void; close: () => void; opened: number;
@@ -630,27 +632,32 @@ function ChatModelPicker({ model, nativeModels, qualified, disabled, blockedByTu
 
 const chatToolLabels = { commandExecution: '命令执行', fileChange: '文件变更', requestUserInput: 'Codex 提问' };
 
-function ChatToolRecord({ text, tool, onToggle, restoreExpanded, restoreTop }: {
-  text: string; tool: NativeToolActivity | undefined; onToggle: (expanded: boolean) => void; restoreExpanded: boolean; restoreTop?: number | undefined;
+function ChatToolRecord({ text, tool, onToggle, restoreExpanded, restoreTop, verification, projectId }: {
+  text: string; tool?: NativeToolActivity | undefined; onToggle: (expanded: boolean) => void; restoreExpanded: boolean; restoreTop?: number | undefined;
+  verification?: PublicVerificationActivity; projectId?: string | undefined;
 }) {
   const [expanded, setExpanded] = useState(restoreExpanded);
   useLayoutEffect(() => { if (restoreExpanded) setExpanded(true); }, [restoreExpanded]);
   const output = useRef<HTMLPreElement>(null);
   useLayoutEffect(() => { if (output.current && expanded && restoreTop !== undefined) output.current.scrollTop = restoreTop; }, [expanded, restoreTop]);
   const outputId = useId();
-  const excerpt = tool ? tool.summary : text.trim().split(/\r?\n/, 2).map(line => line.trim()).filter(Boolean).join(' · ');
+  const excerpt = verification ? 'SEC · ' + verification.query.tag : tool ? tool.summary : text.trim().split(/\r?\n/, 2).map(line => line.trim()).filter(Boolean).join(' · ');
   const summary = excerpt && excerpt.length > 96 ? excerpt.slice(0, 96) + '…' : excerpt;
   // Summary icon, label, value and status adapted from CodexMonitor MessageRows ToolRow (MIT, see NOTICE).
   return <>
     <button type="button" className="agent-chat-tool-toggle" data-chat-expansion="tool" aria-expanded={expanded} aria-controls={outputId}
+      aria-label={verification ? `公开查证 ${excerpt} ${text}` : undefined}
       onClick={() => { onToggle(!expanded); setExpanded(!expanded); }}>
       <ChatMessageIcon name="terminal" />
-      <span className="agent-chat-tool-title">{tool ? chatToolLabels[tool.kind] : '工具记录'}</span>
+      <span className="agent-chat-tool-title">{verification ? '公开查证' : tool ? chatToolLabels[tool.kind] : '工具记录'}</span>
       {summary && <span className="agent-chat-tool-summary" data-chat-search-part>{summary}</span>}
+      {verification && <span className="agent-chat-tool-status" role="status" data-status={verification.state}>{text}</span>}
       {tool && <span className="agent-chat-tool-status" data-status={tool.status}>{text.split('\n', 1)[0]}</span>}
       <ChatMessageIcon name="chevron" />
     </button>
-    <pre id={outputId} ref={output} className="agent-chat-tool-output" tabIndex={0} hidden={!expanded} aria-label="完整工具记录">{text}</pre>
+    {verification ? <div id={outputId} className="agent-chat-tool-output agent-chat-verification-output" hidden={!expanded}>
+      {expanded && <PublicVerificationDetails row={verification} projectId={projectId} />}
+    </div> : <pre id={outputId} ref={output} className="agent-chat-tool-output" tabIndex={0} hidden={!expanded} aria-label="完整工具记录">{text}</pre>}
   </>;
 }
 
@@ -1188,6 +1195,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const listId = useId();
   const [detailError, setDetailError] = useState("");
   const [actionError, setActionError] = useState("");
+  const [publicVerificationKey, setPublicVerificationKey] = useState<string>();
+  const [publicVerificationNotice, setPublicVerificationNotice] = useState<{ key: string; id: string; text: string }>();
   const [openPins,setOpenPins] = useState(false);
   useEffect(() => setOpenPins(false), [selectedId]);
   const pinSummary = useRef<HTMLElement>(null);
@@ -1541,6 +1550,15 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const hasUnverifiedApproval = scopedRows.some(row => row.id !== selectedId && row.pendingApproval && !approvalGroups.has(row.id));
   const showEntryApproval = monitorClosedApprovals && scopeReady && !approvalAccessDenied;
   const currentEntry = selectedId ? scopedRowsById.get(selectedId) : undefined;
+  const publicVerificationEntry = current ?? currentEntry;
+  const publicVerificationScope = open && conversationVisible && publicVerificationEntry?.publicVerification && publicVerificationEntry.threadId
+    ? { conversationId: publicVerificationEntry.id, threadId: publicVerificationEntry.threadId, projectId } : undefined;
+  const publicVerificationScopeKey = publicVerificationScope
+    ? JSON.stringify([projectId, publicVerificationScope.conversationId, publicVerificationScope.threadId, layoutControl.opened]) : undefined;
+  const publicVerification = usePublicVerificationActivities(publicVerificationScope, refresh, chatRequest);
+  const publicVerificationActivities = publicVerification.value?.activities ?? [];
+  const publicVerificationDisabled = !current?.publicVerification || !!(detailError || current.busy || pending || stopping ||
+    current.nativeTurnUnconfirmed || current.nativeDispatch?.status === 'checking' || current.nativeDispatch?.status === 'blocked');
   const searchIdentity = open && conversationVisible && currentEntry
     ? JSON.stringify([projectId, currentEntry.id, currentEntry.threadId, layoutControl.opened]) : undefined;
   const searchScope = searchRead?.state === 'denied' ? undefined : searchIdentity;
@@ -3055,6 +3073,13 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     if (latest?.requestId === attempt.requestId) updateInterrupt(composerKey, latest, { ...latest, ...result });
   }
 
+  function renderPublicVerification(row: PublicVerificationActivity) {
+    return <article key={row.id} className="agent-chat-message" data-role="tool" data-message-id={row.id}>
+      <ChatToolRecord text={publicVerificationLabel(row)} verification={row} projectId={projectId}
+        restoreExpanded={false} onToggle={pauseTranscriptFollowing} />
+    </article>;
+  }
+
   async function act(path: string, body: unknown, approval?: { key: string; heading: HTMLHeadingElement | null }) {
     if (!current || pending || stopping || (approval && approvalSubmissions.get(approval.key)?.pending)) return;
     const started = { pending: true } as const;
@@ -3256,6 +3281,12 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
               setSearchSession({ scope: searchScope });
             }
           } }] : []),
+          ...(publicVerificationScopeKey ? [{ label: '公开查证', disabled: publicVerificationDisabled,
+            run: () => {
+              if (listOpen) closeConversationList(false);
+              setPublicVerificationKey(publicVerificationScopeKey);
+              setPublicVerificationNotice(undefined);
+            } }] : []),
           ...(layoutControl.setSidebarWidth ? [320, 360, 420, 520].map(width => ({
             label: `聊天宽度 ${width}px`, run: () => layoutControl.setSidebarWidth?.(width),
           })) : []),
@@ -3429,7 +3460,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
               const reading = composerKey ? transcriptPositions.get(composerKey) : undefined;
               const toolExpanded = reading?.expanded?.get(messageId)?.includes('tool');
               const navigate: NavigateChatSource = (action, visit) => navigateMessageSource(current, message, action, visit);
-              return <article key={messageId} tabIndex={-1} data-message-id={messageId} className="agent-chat-message" data-role={message.role}
+              return <Fragment key={messageId}><article tabIndex={-1} data-message-id={messageId} className="agent-chat-message" data-role={message.role}
               data-search-highlight={messageId === searchLocation?.id || undefined}
               onBlur={event => {
                 if (event.target === searchReadingFocus.current && event.relatedTarget) searchReadingFocus.current = undefined;
@@ -3498,8 +3529,26 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
               <ChatCardLinks conversationId={current.id} imageSources={message.imageSources} onImage={canvasContext.openImage} attachedObjects={message.attachedObjects} selectionSources={message.selectionSources} projectId={projectId} pdfSources={message.pdfSources} {...(message.attached ? { attached: message.attached } : {})} {...(message.sources ? { sources: message.sources } : {})} onOpen={canvasContext.openCard}
                 restoreExpanded={expanded?.includes('sources') ?? false} navigate={navigate} />
               </>}
-            </article>;
+            </article>
+            {message.turnStatus && publicVerificationActivities.filter(row => turnStatusPrefix + row.turnId === message.id).map(renderPublicVerification)}
+            </Fragment>;
             })}
+            {publicVerificationActivities.filter(row => !current || !messages.some(message =>
+              message.turnStatus && turnStatusPrefix + row.turnId === message.id)).map(renderPublicVerification)}
+            {publicVerification.value?.error && <p className="agent-chat-muted" role="status">{publicVerification.value.error}</p>}
+            {publicVerificationNotice && publicVerificationNotice.key === publicVerificationScopeKey &&
+              !publicVerificationActivities.some(row => row.id === publicVerificationNotice.id && row.state !== 'pending') &&
+              <p className="agent-chat-muted" role="status">{publicVerificationNotice.text}</p>}
+            {publicVerificationScope && publicVerificationScopeKey && publicVerificationKey === publicVerificationScopeKey && !listOpen &&
+              <PublicVerificationForm key={publicVerificationScopeKey} scope={publicVerificationScope} request={chatRequest} disabled={publicVerificationDisabled}
+                onClose={() => {
+                  setPublicVerificationKey(undefined);
+                  moreTrigger.current?.focus({ preventScroll: true });
+                }}
+                onReadback={(id, notice) => {
+                  if (notice) setPublicVerificationNotice({ key: publicVerificationScopeKey, id, text: notice });
+                  publicVerification.reload();
+                }} />}
           </div>
           {current?.request?.type === 'input' && <NativeRequestForm key={current.request.token} prompt={current.request} pending={pending || stopping}
             submit={body => void act(`requests/${encodeURIComponent(current.request!.token)}`, body)} />}

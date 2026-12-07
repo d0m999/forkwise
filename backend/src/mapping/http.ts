@@ -23,6 +23,8 @@ import { readableMarkdown } from './readable-summary.js';
 import { chatModelName, nativeProjectApprovalPolicy } from '../agent-chat/codex.js';
 import { nativeAnswer } from '../agent-chat/turn-controls.js';
 import { nativePreviewStream } from '../agent-chat/preview-stream.js';
+import { publicVerificationDecision } from '../agent-chat/public-verification.js';
+import { VerificationQuery } from './verification-contracts.js';
 import type { AgentChat } from '../agent-chat/chat.js';
 
 // 命令接口的 JSON 请求体上限（asset.save、canvas.paste、project.import 共用）。
@@ -216,6 +218,31 @@ export function createWorkspaceApp(
       const actor = c.get('principal');
       mapping.access.validate(actor);
       return c.json({ ...detail, ...chat.context(id, projectId, new CardReader(mapping, actor, projectId)) });
+    });
+    const publicVerifications = '/api/agent-chat/conversations/:id/public-verifications';
+    app.get(publicVerifications, c =>
+      c.json(chat.listPublicVerifications(z.uuid().parse(c.req.param('id')), c.get('chatProject'))));
+    app.post(publicVerifications, async c => {
+      const projectId = c.get('chatProject');
+      const query = VerificationQuery.parse(await c.req.json());
+      return c.json(await chat.preparePublicVerification(z.uuid().parse(c.req.param('id')), projectId, query, () => {
+        const actor = c.get('principal');
+        mapping.access.validate(actor);
+        mapping.access.project(actor, projectId ?? '*');
+      }), 201);
+    });
+    app.post(`${publicVerifications}/:receiptId`, async c => {
+      const { decision } = z.strictObject({ decision: publicVerificationDecision }).parse(await c.req.json());
+      return c.json(chat.decidePublicVerification(z.uuid().parse(c.req.param('id')), c.get('chatProject'),
+        z.uuid().parse(c.req.param('receiptId')), decision));
+    });
+    app.get(`${publicVerifications}/:receiptId/source`, c => {
+      const { bytes, name } = chat.readPublicVerificationSource(z.uuid().parse(c.req.param('id')), c.get('chatProject'),
+        z.uuid().parse(c.req.param('receiptId')));
+      return c.body(new Uint8Array(bytes), 200, {
+        'Content-Type': 'application/json',
+        'Content-Disposition': `attachment; filename="${name}"`,
+      });
     });
     app.post('/api/agent-chat/conversations/:id/material-status', async c => {
       const projectId = c.get('chatProject');

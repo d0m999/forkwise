@@ -422,6 +422,20 @@
 .agent-chat-message[data-search-highlight] { outline: 2px solid var(--chat-focus); outline-offset: 2px; scroll-margin-block-start: 4px; }
 .agent-chat-message:last-child { margin-bottom: 0; }
 .agent-chat-message .chat-card-links strong { font-size: 12px; }
+.agent-chat-public-verification-form .verification-fields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 8px 12px;
+}
+.agent-chat-public-verification-form .verification-fields label { display: grid; gap: 4px; min-width: 0; }
+.agent-chat-public-verification-form .verification-fields input { min-width: 0; width: 100%; box-sizing: border-box; }
+.agent-chat-public-verification-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.agent-chat-verification-disclosure dt { font-weight: 600; margin-top: 8px; }
+.agent-chat-verification-disclosure dd { margin: 0; }
+.agent-chat-verification-output { white-space: normal; overflow-wrap: anywhere; }
 .agent-chat-message p { margin: 0; white-space: pre-wrap; line-height: 1.55; }
 .agent-chat-message[data-role="user"] {
   box-sizing: border-box;

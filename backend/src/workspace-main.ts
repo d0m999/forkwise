@@ -141,7 +141,7 @@ export async function startWorkspace(host: {
   const chatDirectory = openAgentChatDirectory(directory);
   const openAIChat = host.openAIChat ?? openAIChatProvider(process.env.FORKWISE_OPENAI_CHAT_QUALIFICATION, openAIChatKey);
   const chat = new AgentChat(chatDirectory, version, { ...host, ...(openAIChat ? { openAIChat } : {}), projectDirectory: id => mapping.projectDirectory(id),
-    protectedProjectRoots: () => mapping.boundDirectoryPaths() });
+    protectedProjectRoots: () => mapping.boundDirectoryPaths(), verificationSource: verificationSource ?? { blockedReason: SEC_UNCONFIGURED } });
   const types: Record<string, string> = {
     '.html': 'text/html; charset=utf-8',
     '.js': 'text/javascript; charset=utf-8',

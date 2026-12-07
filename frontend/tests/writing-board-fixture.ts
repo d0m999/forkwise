@@ -68,6 +68,7 @@ export const test = base.extend<{ workspace: Workspace; metadataTransport: boole
           FORKWISE_METADATA_FIXTURE: metadataTransport ? String(metadataTransport) : undefined,
           FORKWISE_BILIBILI_FIXTURE_DIR: bilibiliTransport ? projectFixtureHome(directory) : undefined,
           FORKWISE_TEST_SEC_RETRY_SCENARIO: typeof verificationTransport === 'string' ? verificationTransport : undefined,
+          FORKWISE_TEST_SEC_NATIVE_CHAT: verificationTransport && codexStreamingFixture ? '1' : undefined,
           HOME: fixtureHome,
           ...(codexStreamingFixture && { CODEX_HOME: nativeHome, CODEX_SQLITE_HOME: nativeHome, FORKWISE_CODEX_BINARY: codexExecutable }),
           FORKWISE_DATA_DIR: directory,
