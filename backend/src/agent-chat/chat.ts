@@ -2489,7 +2489,7 @@ export class AgentChat {
   }
 
   async status(): Promise<{ loggedIn: boolean; modelAvailable: boolean; availableModels?: ChatModel[]; message?: string;
-    nativeProjectPermissionSelection?: boolean }> {
+    nativeProjectPermissionSelection?: true }> {
     const connection = this.connect();
     try {
       await connection.initialize(this.version);
@@ -2497,7 +2497,7 @@ export class AgentChat {
       try {
         const availableModels = await connection.availableModels();
         return { loggedIn: true, modelAvailable: availableModels.length > 0, availableModels,
-          nativeProjectPermissionSelection: connection.canVerifyNativeProjectPermissions,
+          ...(connection.canVerifyNativeProjectPermissions && { nativeProjectPermissionSelection: true }),
           ...(availableModels.length ? {} : { message: modelUnavailableMessage }) };
       } catch (error) {
         if (!(error instanceof DomainError)) throw error;
