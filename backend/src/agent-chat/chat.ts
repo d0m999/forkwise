@@ -36,6 +36,7 @@ const pendingCardReceipt = '回合已发送，正在核对附加项记录。';
 const selectionUnavailable = '本轮模型尚未获准读取画布选区。';
 const pdfUnavailable = '本轮模型尚未获准读取固定 PDF。';
 const terminalTurnStatus = z.enum(['completed', 'failed', 'interrupted']);
+const nativeFailureReason = z.enum(['usageLimitExceeded', 'rateLimitExceeded', 'unauthorized']);
 const unconfirmedTerminal = '原生历史尚未确认本轮结果，请重新读取会话。';
 export type MaterialStatus = {state:'ready';count:number} | {state:'pending';count?:number} | {state:'blocked';reason:string};
 const savedDispatches = z.array(z.object({ threadId: z.string(), before: z.string(), count: z.int().nonnegative(), predecessor: z.string().nullable(), record: cardTurn,
@@ -49,7 +50,7 @@ const nativeProjectDispatch = z.object({
 });
 type NativeProjectDispatch = z.infer<typeof nativeProjectDispatch>;
 const nativeProjectReceipt = z.object({
-  requestId: z.string(), turnId: z.string(), status: terminalTurnStatus, inputHash: z.string(),
+  requestId: z.string(), turnId: z.string(), status: terminalTurnStatus, inputHash: z.string(), failureReason: nativeFailureReason.optional(),
 });
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 export const nativeProjectCheckpointRecovery = z.strictObject({
@@ -127,7 +128,8 @@ const nativeItem = z.union([
   // Native reasoning and other non-display items have independent content schemas.
   itemIdentity.extend({ type: z.string().refine(type => !displayedItemTypes.has(type)) }).transform(({ id, type }) => ({ id, type: 'unprojected' as const, nativeType: type })),
 ]);
-const nativeTurn = z.object({ id: z.string(), status: z.string(), items: z.array(nativeItem) });
+const nativeTurnError = z.object({ message: z.string(), codexErrorInfo: z.unknown().optional() }).nullish();
+const nativeTurn = z.object({ id: z.string(), status: z.string(), error: nativeTurnError, items: z.array(nativeItem) });
 const nativeThread = z.object({ cwd: z.string().optional(), id: z.uuid(), path: z.string().nullable(), turns: z.array(nativeTurn),
   status: z.object({ type: z.string() }), model: z.string().nullable().optional() });
 const externalListParams = { sourceKinds: ['cli'], archived: false, currentAccountOnly: true, useStateDbOnly: true };
@@ -202,6 +204,14 @@ const nativeDispatchUnknownMessage = '暂无法确认发送结果。请重新读
 const nativeDispatchUnknown = () => new DomainError('CODEX_NATIVE_DISPATCH_UNCONFIRMED', nativeDispatchUnknownMessage, 503);
 const loginMessage = '请在终端运行 codex login，完成后回到见岔刷新。';
 const nativeProjectPlanLogin = '请在终端运行 codex login，用 ChatGPT 账户登录 Codex 后再发送。';
+function nativeFailureMessage(reason: z.infer<typeof nativeFailureReason> | undefined) {
+  switch (reason) {
+    case 'usageLimitExceeded': return '本机 Codex 已达到 ChatGPT 套餐用量限制。请在 Codex 查看恢复时间。';
+    case 'rateLimitExceeded': return '本轮触发了 Codex 速率限制，请稍后再试。';
+    case 'unauthorized': return nativeProjectPlanLogin;
+    default: return '此回合未完成，请检查 Codex、模型和网络后再试。';
+  }
+}
 const modelUnavailableMessage = '当前 Codex 未提供 gpt-6-luna 或 gpt-6.1-terra。请检查原生模型列表后刷新。';
 const rerouteGraceMs = 2_000;
 const turnHistoryReadAttempts = 5;
@@ -209,7 +219,7 @@ const turnHistoryRetryMs = 250;
 const modelRerouted = z.object({ threadId: z.string(), turnId: z.string(), toModel: z.string() });
 const readError = () => new DomainError('CODEX_HISTORY_UNAVAILABLE', '无法读取这段原生会话，请检查本机 Codex 会话位置。', 503);
 const completedEvent = z.object({ threadId: z.string(), turn: z.object({
-  id: z.string(), status: z.string(), error: z.object({ message: z.string(), codexErrorInfo: z.unknown().optional() }).nullish(),
+  id: z.string(), status: z.string(), error: nativeTurnError,
 }) });
 
 function matchingCompletion(params: unknown, threadId: string | null, turnId: string) {
@@ -1364,8 +1374,10 @@ export class AgentChat {
       status: chat.unverifiedResult ? 'blocked' as const : 'checking' as const, ...(dispatch.turnId && { turnId: dispatch.turnId }) }
       : receipt && { requestId: receipt.requestId, status: receipt.status, turnId: receipt.turnId };
     const pendingDispatch = dispatch && !this.running.has(chat.id) && !chat.unverifiedResult;
+    const restoredFailure = !failure?.terminal && !dispatch && !busy && receipt?.status === 'failed' && receipt.turnId === turn?.id
+      ? { turnId: receipt.turnId, status: receipt.status, message: nativeFailureMessage(receipt.failureReason) } : undefined;
     const parts = rejection !== undefined ? [rejection] :
-      [failure?.terminal, failure?.message, pendingDispatch ? nativeDispatchUnknownMessage : undefined, ...readbackErrors]
+      [failure?.terminal ?? restoredFailure, failure?.message, pendingDispatch ? nativeDispatchUnknownMessage : undefined, ...readbackErrors]
         .filter(part => part !== undefined);
     const warning = this.unsavedRejectionWarnings.get(chat.id);
     if (warning) parts.push(warning);
@@ -1907,7 +1919,8 @@ export class AgentChat {
     chat.checkpoint = checkpoint;
     chat.nativeProjectPlanThreadId = history.id;
     delete chat.nativeProjectDispatch;
-    chat.nativeProjectReceipt = { requestId: dispatch.clientId, turnId: turn.id, status, inputHash: dispatch.inputHash };
+    chat.nativeProjectReceipt = { requestId: dispatch.clientId, turnId: turn.id, status, inputHash: dispatch.inputHash,
+      failureReason: nativeFailureReason.safeParse(turn.error?.codexErrorInfo).data };
     delete chat.unverifiedResult;
     if (chat.terminalStatusConflict?.turnId === turn.id) delete chat.terminalStatusConflict;
     try { this.save(); } catch (error) { Object.assign(chat, previous); throw error; }
@@ -3204,11 +3217,13 @@ export class AgentChat {
       const priorPlanThread = chat.nativeProjectPlanThreadId;
       const priorNativeDispatch = chat.nativeProjectDispatch;
       const priorNativeReceipt = chat.nativeProjectReceipt;
+      const failureReason = active.nativeProjectPlan
+        ? nativeFailureReason.safeParse(confirmed.error?.codexErrorInfo ?? actual?.error?.codexErrorInfo).data : undefined;
       chat.checkpoint = checkpoint;
       if (active.nativeProjectPlan) {
         chat.nativeProjectPlanThreadId = thread.id;
         if (priorNativeDispatch && notifiedStatus) chat.nativeProjectReceipt = { requestId: priorNativeDispatch.clientId,
-          inputHash: priorNativeDispatch.inputHash, turnId: started.id, status: notifiedStatus };
+          inputHash: priorNativeDispatch.inputHash, turnId: started.id, status: notifiedStatus, failureReason };
         delete chat.nativeProjectDispatch;
       }
       delete chat.unverifiedResult;
@@ -3232,7 +3247,7 @@ export class AgentChat {
       if (this.errors.get(chat.id)?.message === pendingCardReceipt) this.errors.delete(chat.id);
       if (confirmed.status !== 'completed') {
         const status = confirmed.status === 'interrupted' ? 'interrupted' : 'failed';
-        const message = status === 'interrupted' ? '此回合已中断。' : '此回合未完成，请检查 Codex、模型和网络后再试。';
+        const message = status === 'interrupted' ? '此回合已中断。' : nativeFailureMessage(failureReason);
         this.errors.set(chat.id, {
           terminal: { turnId: started.id, status, message, announcement: message },
           draftFailureTurnId,

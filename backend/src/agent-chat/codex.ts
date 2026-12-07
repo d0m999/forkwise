@@ -42,7 +42,12 @@ const rpcMessage = z.object({
   params: z.unknown().optional(),
 });
 
-const rpcError = () => new DomainError('CODEX_UNAVAILABLE', '无法连接本机 Codex，请检查安装及网络后重试。', 503);
+const nativeWriterBusy = z.object({
+  code: z.literal(-32600), message: z.string().regex(/^thread [0-9a-f-]{36} already has an active writer[.!]?$/u),
+});
+const rpcError = (error?: unknown) => nativeWriterBusy.safeParse(error).success
+  ? new DomainError('CODEX_TURN_ACTIVE', '另一端正在使用这段原生 Codex 会话。请结束该端的会话，再回见岔继续。', 409)
+  : new DomainError('CODEX_UNAVAILABLE', '无法连接本机 Codex，请检查安装及网络后重试。', 503);
 const rpcTimeout = () => new DomainError('CODEX_TIMEOUT', '本机 Codex 等待超时。请先重新读取原生会话，再决定是否重发。', 503);
 
 async function listChatModels(list: (params: object) => Promise<unknown>, wanted: readonly ChatModel[]) {
@@ -324,7 +329,7 @@ export class CodexConnection {
       if (!request) return;
       this.pending.delete(id);
       clearTimeout(request.timer);
-      if (error !== undefined) request.reject(rpcError());
+      if (error !== undefined) request.reject(rpcError(error));
       else request.accept(result);
     });
   }
