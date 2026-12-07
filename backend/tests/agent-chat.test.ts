@@ -108,6 +108,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   interactive?: 'command' | 'file' | 'input';
   inputRecord?: 'verified' | 'wrongItem';
   toolStartBeforeApproval?: boolean;
+  retainInterruptedToolItems?: boolean;
   approvalFilePath?: string;
   legacyNamedReadOnly?: boolean;
   commandApproval?: { availableDecisions: string[]; networkApprovalContext?: { host: string; protocol: string } };
@@ -1290,7 +1291,8 @@ it('原生工具活动只显示当前回合，完成通知早到时迟到的开�
   const projectId = 'tool-activity-project';
   const projectDirectory = join(root, projectId);
   mkdirSync(projectDirectory);
-  setFixtureModels(availableModels, { recordsDirectory: nativeHome, streaming: true, contextUsage: 100_000 });
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome, streaming: true, contextUsage: 100_000,
+    retainInterruptedToolItems: true });
   const chat = chats = new AgentChat(directory, 'test', {
     projectDirectory: id => id === projectId ? inspectProjectDirectory(projectDirectory) : null,
     allowSyntheticDirectory: () => true,
@@ -1300,7 +1302,7 @@ it('原生工具活动只显示当前回合，完成通知早到时迟到的开�
   const signal = join(nativeHome, threadId + '-context-events');
   const command = { type: 'commandExecution', id: 'fixture-command', command: 'printf synthetic', cwd: projectDirectory,
     status: 'inProgress', aggregatedOutput: null, exitCode: null };
-  const events: object[] = [{ method: 'item/started', params: { item: command } },
+  const events: object[] = [{ method: 'item/started', persist: true, params: { item: command } },
     { method: 'item/started', params: { turnId: 'old-turn', item: { ...command, id: 'other-turn' } } },
     { method: 'item/started', params: { threadId: 'other-thread', item: { ...command, id: 'other-thread' } } }];
   async function emit(...next: object[]) {
@@ -1314,18 +1316,27 @@ it('原生工具活动只显示当前回合，完成通知早到时迟到的开�
   const running = await activity();
   expect(running).toHaveLength(1);
   expect(running[0]).toMatchObject({ text: expect.stringContaining(command.command), tool: {
-    threadId, turnId: nativeTurn!.id, itemId: command.id, kind: 'commandExecution', status: 'inProgress',
+    projectId, conversationId: id, threadId, turnId: nativeTurn!.id, itemId: command.id, model,
+    kind: 'commandExecution', status: 'inProgress',
   } });
 
   const complete = { method: 'item/completed', params: { item: {
     ...command, id: 'completed-first', status: 'failed', exitCode: 7, aggregatedOutput: '合成失败输出',
   } } };
-  await emit(complete, complete, { method: 'item/started', params: { item: { ...command, id: 'completed-first' } } });
+  await emit({ ...complete, persist: true }, complete, { method: 'item/started', params: { item: { ...command, id: 'completed-first' } } });
   const result = await activity();
   expect(result).toHaveLength(2);
   expect(result[1]).toMatchObject({ text: expect.stringContaining('合成失败输出'),
     tool: { itemId: 'completed-first', status: 'failed' } });
   expect(result[0]?.id).toBe(running[0]?.id);
+  await chat.interrupt(id, nativeTurn!.id, projectId);
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  const history = await chat.get(id, projectId);
+  expect(history.messages.filter(message => message.role === 'tool')).toMatchObject([
+    { id: command.id, text: expect.stringContaining('本轮已中断，工具结果未确认'), tool: { status: 'unverified' } },
+    { id: 'completed-first', text: expect.stringContaining('合成失败输出'), tool: { status: 'failed' } },
+  ]);
+  expect(history.messages).toContainEqual(expect.objectContaining({ role: 'turn-status', turnStatus: 'interrupted' }));
 });
 
 it('项目对话只采用同一回合的原生上下文报告，压缩后用新估值', async () => {

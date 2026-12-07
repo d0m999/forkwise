@@ -59,7 +59,7 @@ const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), report
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
   nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate, nativeToolDelta,
   answerWithMissingReference, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive, approvalAfterPreview,
-  commandApproval, blockedCommand, contextUsage, inputRecord, toolStartBeforeApproval,
+  commandApproval, blockedCommand, contextUsage, inputRecord, toolStartBeforeApproval, retainInterruptedToolItems,
   approvalFilePath = 'synthetic-marker', legacyNamedReadOnly,
   cancelApprovalUnapplied } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
 if (requireNoCardTools) assert.equal(process.env.FORKWISE_TURN_CARD_TOKEN, undefined);
@@ -230,6 +230,10 @@ for await (const line of createInterface({input: process.stdin})) {
       writeFileSync(join(process.env.CODEX_HOME, 'fixture-preview-held'), '');
       await waitForSignal(join(process.env.CODEX_HOME, 'fixture-release-preview'));
     }
+    if (params.includeTurns === false && !existsSync(join(recordsDirectory, params.threadId + '.json'))) {
+      print({ id, error: { code: -32600, message: 'thread has no readable history yet' } });
+      continue;
+    }
     if (verifyingResult || holdHistoryRead || (holdPreflight && resumedForTerminal)) await waitForSignal(${JSON.stringify(resultSignal)});
     const thread = load(params.threadId);
     if (pendingRecordedTurn?.threadId === params.threadId) {
@@ -255,6 +259,10 @@ for await (const line of createInterface({input: process.stdin})) {
         { status: { type: 'notLoaded' } }),
       ...(params.includeTurns === false && { turns: [] }) }});
   } else if (method === 'thread/turns/list') {
+    if (params.itemsView === 'notLoaded' && !existsSync(join(recordsDirectory, params.threadId + '.json'))) {
+      respond({ data: [], nextCursor: null });
+      continue;
+    }
     const { turns } = load(params.threadId);
     if (params.itemsView === 'notLoaded') {
       assert.deepEqual(params, { threadId: params.threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
@@ -708,7 +716,9 @@ for await (const line of createInterface({input: process.stdin})) {
       assert.deepEqual(params, { threadId: heldTurn.threadId, turnId: heldTurn.turn.id });
       clearInterval(heldTurn.waitForTest);
       heldTurn.turn.status = 'interrupted';
-      heldTurn.turn.items = abortBeforeMessage ? [] : heldTurn.turn.items.slice(0, 1);
+      heldTurn.turn.items = abortBeforeMessage ? [] : retainInterruptedToolItems
+        ? heldTurn.turn.items.filter(item => ['userMessage', 'commandExecution', 'fileChange'].includes(item.type))
+        : heldTurn.turn.items.slice(0, 1);
       respond({});
       heldTurn.complete();
       continue;

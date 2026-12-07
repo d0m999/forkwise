@@ -481,7 +481,7 @@
 .agent-chat-tool-toggle[aria-expanded="true"] svg:last-child { rotate: 180deg; }
 .agent-chat-tool-title { flex: none; font-weight: 500; }
 .agent-chat-tool-summary { color: var(--chat-text-secondary); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-chat-tool-status { flex: none; color: var(--chat-text-secondary); font-size: 0.85em; }
+.agent-chat-tool-status { flex: none; max-inline-size: 10em; color: var(--chat-text-secondary); font-size: 0.85em; }
 .agent-chat-tool-output {
   box-sizing: border-box;
   max-height: 200px;

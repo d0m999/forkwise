@@ -1581,7 +1581,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const hidePreview = previewRejected || previewUnverified || previewUnavailable ||
     projectedPreview?.state === 'withdrawn' || projectedPreview?.state === 'ended';
   const detailPreviewRevision = Math.max(current?.nativePreviewRevision ?? 0, detailCheck?.revision ?? 0);
-  const pushedPreview = projectedPreview?.state === 'active' && projectedPreview.revision >= detailPreviewRevision && latestCheck === projectedPreview
+  const pushedPreview = projectedPreview?.state === 'active' && projectedPreview.revision >= detailPreviewRevision
     ? projectedPreview : undefined;
   const contextReport = needsStatusReadback || hidePreview ? undefined :
     pushedPreview && latestCheck === pushedPreview ? pushedPreview.nativeContextUsage : current?.nativeContextUsage;
@@ -1592,8 +1592,19 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   let visibleDetail = current;
   if (current && (hidePreview || pushedPreview)) {
     const messages = current.messages.filter(message => !message.preview);
-    if (!hidePreview && pushedPreview)
-      messages.push(...pushedPreview.messages.map(message => ({ ...message, role: message.tool ? 'tool' as const : 'assistant' as const, preview: true })));
+    if (!hidePreview && pushedPreview) {
+      // A newer detail read can withdraw the tools while the existing text subscription is still valid.
+      const detailTools = latestCheck === pushedPreview ? undefined
+        : new Map(current.messages.filter(message => message.preview && message.tool).map(message => [message.id, message]));
+      for (const message of pushedPreview.messages) {
+        if (message.tool && detailTools) {
+          const verified = detailTools.get(message.id);
+          if (verified) messages.push(verified);
+          detailTools.delete(message.id);
+        } else messages.push({ ...message, role: message.tool ? 'tool' : 'assistant', preview: true });
+      }
+      if (detailTools) messages.push(...detailTools.values());
+    }
     visibleDetail = { ...current, messages };
   }
   const firstPreviewId = visibleDetail?.busy ? visibleDetail.messages.find(message => message.role === 'assistant' && message.preview)?.id : undefined;
@@ -3368,17 +3379,19 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
             }}>
             {!current && !detailError && <p className="agent-chat-muted">{selectedId ? "正在读取对话…" : conversations?.length === 0 ? "新建一段对话开始聊天。" : "正在读取对话列表…"}</p>}
             {current && messages.map(message => {
+              const messageId = message.tool
+                ? 'native-tool-' + JSON.stringify([message.tool.threadId, message.tool.turnId, message.tool.itemId]) : message.id;
               const approval = message.approval && approvalKey(approvalTarget(current, message.approval));
               const submission = approval && lifecycleScope ? approvalSubmissions.get(approval) : undefined;
               const model = modelByMessage.get(message.id);
               const modelLabel = model && (modelLabels[model] ?? model);
               const expanded = returning?.conversationId === current.id
-                ? returning.expanded.get(message.id)
-                : restoreExpansions?.get(message.id);
-              const toolExpanded = composerKey && transcriptPositions.get(composerKey)?.expanded?.get(message.id)?.includes('tool');
+                ? returning.expanded.get(messageId)
+                : restoreExpansions?.get(messageId);
+              const toolExpanded = composerKey && transcriptPositions.get(composerKey)?.expanded?.get(messageId)?.includes('tool');
               const navigate: NavigateChatSource = (action, visit) => navigateMessageSource(current, message, action, visit);
-              return <article key={message.id} tabIndex={-1} data-message-id={message.id} className="agent-chat-message" data-role={message.role}
-              data-search-highlight={message.id === searchLocation?.id || undefined}
+              return <article key={messageId} tabIndex={-1} data-message-id={messageId} className="agent-chat-message" data-role={message.role}
+              data-search-highlight={messageId === searchLocation?.id || undefined}
               onBlur={event => {
                 if (event.target === searchReadingFocus.current && event.relatedTarget) searchReadingFocus.current = undefined;
               }}
@@ -3405,8 +3418,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
                     const saved = transcriptPositions.get(composerKey);
                     if (!saved) return;
                     const tools = new Map(saved.expanded);
-                    if (next) tools.set(message.id, ['tool']);
-                    else tools.delete(message.id);
+                    if (next) tools.set(messageId, ['tool']);
+                    else tools.delete(messageId);
                     transcriptPositions.set(composerKey, { ...saved, expanded: tools });
                   }} /> : <>
               {message.role === 'assistant' && model &&
