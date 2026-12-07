@@ -3557,7 +3557,8 @@ it('手动接入外部会话、核对目录并归入项目，移除后按原身�
   setFixtureModels(availableModels, { recordsDirectory: nativeHome });
   const projectDirectory = (id: string) => mapping!.projectDirectory(id);
   const sample: { threadId: string; cwd: string; model: string; sha256: string } = { threadId: a.id, cwd: bound.path, model, sha256: createHash('sha256').update(readFileSync(a.path)).digest('hex') };
-  const chat = chats = new AgentChat(directory, 'test', { projectDirectory });
+  const verificationSource = { blockedReason: '测试未连接 SEC' };
+  const chat = chats = new AgentChat(directory, 'test', { projectDirectory, verificationSource });
   const app = createWorkspaceApp(mapping, origin, () => new Response(''), chat);
   async function api(route: string, body?: unknown, auth = token) {
     return app.request(endpoint + route, { method: body === undefined ? 'GET' : 'POST',
@@ -3570,6 +3571,10 @@ it('手动接入外部会话、核对目录并归入项目，移除后按原身�
   expect([...firstPage.sessions, ...secondPage.sessions].map(row => row.threadId).sort()).toEqual([a.id, b.id].sort());
   expect(chat.list()).toEqual([]);
   const opened = await (await api('/external?projectId=research', { threadId: a.id })).json() as {id: string};
+  const publicVerifications = '/conversations/' + opened.id + '/public-verifications';
+  const query = { cik: '1234', taxonomy: 'us-gaap', tag: 'Assets', unit: 'USD', periodStart: null,
+    periodEnd: '2024-12-31', knownByDate: '2025-03-19' };
+  expect((await api(publicVerifications, query)).status).toBe(409);
   expect(chat.list().map(row => row.id)).toEqual([opened.id]);
   expect(await chat.openExternal(a.id)).toMatchObject({ id: opened.id });
   const wrong = await chat.openExternal(b.id);
@@ -3577,6 +3582,13 @@ it('手动接入外部会话、核对目录并归入项目，移除后按原身�
   expect(chat.list().find(row => row.id === wrong.id)?.nativeCwd).toBe(otherCwd);
   expect(await (await api('/conversations/' + opened.id + '/assign?projectId=research', {})).json()).toMatchObject({ id: opened.id, threadId: a.id, projectId: 'research' });
   expect((await chat.get(opened.id, 'research')).messages.map(row => row.text)).toEqual(['终端种子', '种子回答']);
+  const prepared = await api(publicVerifications + '?projectId=research', query);
+  expect(prepared.status).toBe(201);
+  const receipt = await prepared.json() as { id: string };
+  expect(receipt).toMatchObject({ projectId: 'research', threadId: a.id, turnId: a.turns[0]!.id,
+    anchorMessageId: a.turns[0]!.items[2]!.id, state: 'pending', blockedReason: verificationSource.blockedReason });
+  const denied = await api(publicVerifications + '/' + receipt.id + '?projectId=research', { decision: 'deny' });
+  expect(await denied.json()).toMatchObject({ id: receipt.id, state: 'denied' });
   await expect(chat.send(opened.id, '生产宿主拦截', 'research')).rejects.toMatchObject({ code: 'CODEX_PROJECT_CONTEXT_BLOCKED' });
   expect(readFileSync(nativeRequests, 'utf8')).not.toMatch(/thread\/resume|turn\/start/);
   await chat.close();
@@ -3599,7 +3611,7 @@ it('手动接入外部会话、核对目录并归入项目，移除后按原身�
   expect(readFileSync(a.path)).toEqual(raw);
   await expect(restored.get(opened.id, 'research')).rejects.toMatchObject({ code: 'CODEX_CONVERSATION_NOT_FOUND' });
   await restored.close();
-  const reopened = chats = new AgentChat(directory, 'test', { projectDirectory });
+  const reopened = chats = new AgentChat(directory, 'test', { projectDirectory, verificationSource });
   expect(reopened.list('research')).toEqual([]);
   const projection = join(nativeHome, a.id + '.json');
   const terminal = JSON.parse(readFileSync(projection, 'utf8'));
@@ -3613,6 +3625,9 @@ it('手动接入外部会话、核对目录并归入项目，移除后按原身�
   expect(reopened.list('research')).toEqual([]);
   expect(await reopened.openExternal(a.id, 'research')).toMatchObject({ id: opened.id, threadId: a.id, projectId: 'research' });
   expect((await reopened.get(opened.id, 'research')).messages.map(row => row.text)).toEqual(['终端种子', '种子回答', '获准合成追问', '合成回答', '终端新增回答']);
+  expect(reopened.listPublicVerifications(opened.id, 'research')).toEqual([expect.objectContaining({
+    id: receipt.id, turnId: a.turns[0]!.id, state: 'denied',
+  })]);
 });
 
 it('无项目外部会话在工作台和受控终端续聊都要求原生回报原工作目录', async () => {

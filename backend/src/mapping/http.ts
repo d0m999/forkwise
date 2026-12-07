@@ -220,20 +220,24 @@ export function createWorkspaceApp(
       return c.json({ ...detail, ...chat.context(id, projectId, new CardReader(mapping, actor, projectId)) });
     });
     const publicVerifications = '/api/agent-chat/conversations/:id/public-verifications';
+    const authorizePublicVerification = (actor: Principal, projectId?: string) => {
+      mapping.access.validate(actor);
+      mapping.access.human(actor);
+      mapping.access.project(actor, projectId ?? '*');
+    };
     app.get(publicVerifications, c =>
       c.json(chat.listPublicVerifications(z.uuid().parse(c.req.param('id')), c.get('chatProject'))));
     app.post(publicVerifications, async c => {
       const projectId = c.get('chatProject');
       const query = VerificationQuery.parse(await c.req.json());
-      return c.json(await chat.preparePublicVerification(z.uuid().parse(c.req.param('id')), projectId, query, () => {
-        const actor = c.get('principal');
-        mapping.access.validate(actor);
-        mapping.access.project(actor, projectId ?? '*');
-      }), 201);
+      return c.json(await chat.preparePublicVerification(z.uuid().parse(c.req.param('id')), projectId, query,
+        () => authorizePublicVerification(c.get('principal'), projectId)), 201);
     });
     app.post(`${publicVerifications}/:receiptId`, async c => {
       const { decision } = z.strictObject({ decision: publicVerificationDecision }).parse(await c.req.json());
-      return c.json(chat.decidePublicVerification(z.uuid().parse(c.req.param('id')), c.get('chatProject'),
+      const projectId = c.get('chatProject');
+      authorizePublicVerification(c.get('principal'), projectId);
+      return c.json(chat.decidePublicVerification(z.uuid().parse(c.req.param('id')), projectId,
         z.uuid().parse(c.req.param('receiptId')), decision));
     });
     app.get(`${publicVerifications}/:receiptId/source`, c => {

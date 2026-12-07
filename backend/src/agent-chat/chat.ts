@@ -1618,17 +1618,17 @@ export class AgentChat {
     }
   }
 
-  private summary({ id, threadId, model, projectId, nativeCwd, lastExecutionCwd, external, qualifiedOpenAI, derivedReadOnly }: SavedChat) {
+  private summary({ id, threadId, model, projectId, nativeCwd, lastExecutionCwd, external, qualifiedOpenAI }: SavedChat) {
     return { id, threadId, model, ...(projectId ? { projectId } : {}), ...(external ? { external } : {}),
       ...(qualifiedOpenAI ? { qualifiedOpenAI } : {}),
-      ...(this.publicVerifications && threadId && !external && !qualifiedOpenAI && !derivedReadOnly && { publicVerification: true as const }),
+      ...(this.publicVerifications && threadId && (!external || projectId) && !qualifiedOpenAI && { publicVerification: true as const }),
       ...(projectId || external ? { nativeCwd: lastExecutionCwd ?? nativeCwd } : {}) };
   }
 
   private publicVerificationScope(id: string, projectId?: string) {
     const chat = this.findEntry(id, projectId);
-    requireThat(this.publicVerifications && chat.threadId && !chat.external && !chat.qualifiedOpenAI && !chat.derivedReadOnly,
-      'PUBLIC_VERIFICATION_UNAVAILABLE', '请在已有本机 Codex 记录的对话中使用公开查证。', 409);
+    requireThat(this.publicVerifications && chat.threadId && !chat.qualifiedOpenAI && (!chat.external || chat.projectId),
+      'PUBLIC_VERIFICATION_UNAVAILABLE', '请打开已有本机 Codex 记录的对话。外部会话需先核验并归入项目。', 409);
     return { chat, service: this.publicVerifications, scope: { conversationId: id, projectId,
       threadId: chat.threadId, inheritedThreadId: chat.toolInputOriginThreadId } };
   }
@@ -1641,18 +1641,21 @@ export class AgentChat {
     const directory = this.boundInferenceDirectory(chat);
     requireThat(!chat.nativeProjectDirectoryIdentity || chat.nativeProjectDirectoryIdentity === directory.identity,
       'PROJECT_DIRECTORY_CHANGED', '当前项目的工作目录与这段原生对话不一致。', 409);
+    requireThat(!chat.external || (directory.identity === chat.directoryIdentity && directory.path === chat.nativeCwd),
+      'PROJECT_DIRECTORY_CHANGED', '当前项目的工作目录与已核验的外部会话不一致。', 409);
     return directory.identity;
   }
 
   async preparePublicVerification(id: string, projectId: string | undefined, query: VerificationQuery, authorize: () => void) {
     const { chat, service, scope } = this.publicVerificationScope(id, projectId);
     const directoryIdentity = this.publicVerificationDirectory(chat);
-    const detail = await this.get(id, projectId);
+    let anchorMessageId: string | undefined;
+    const detail = await this.get(id, projectId, messageId => { anchorMessageId = messageId; });
     authorize();
     requireThat(this.findEntry(id, projectId) === chat && detail.threadId === scope.threadId && chat.threadId === scope.threadId &&
       !detail.busy && !detail.nativeTurnUnconfirmed && directoryIdentity === this.publicVerificationDirectory(chat),
       'PUBLIC_VERIFICATION_UNAVAILABLE', '当前原生对话未确认，请重新读取后预览。', 409);
-    return service.prepare({ ...scope, directoryIdentity, turnId: detail.nativeTurn?.id }, query);
+    return service.prepare({ ...scope, directoryIdentity, turnId: detail.nativeTurn?.id, anchorMessageId }, query);
   }
 
   listPublicVerifications(id: string, projectId?: string) {
@@ -2042,6 +2045,7 @@ export class AgentChat {
     requireThat(!this.publicVerifications?.isRunning(id), 'PUBLIC_VERIFICATION_ACTIVE', '请等当前公开查证结束。', 409);
     const assigned = { ...chat, projectId, nativeCwd: metadata.cwd, toolInputOriginThreadId: chat.threadId };
     this.replaceEntry(chat, assigned);
+    this.publicVerifications?.expirePreviews(id);
     if (lease) { this.terminals.delete(id); await lease.close(); }
     return this.summary(assigned);
   }
@@ -2202,6 +2206,7 @@ export class AgentChat {
     requireThat(!this.running.has(id) && !this.qualifiedRunning.has(id) && (!lease || lease.state === 'offered' || lease.state === 'expired'), 'CODEX_TURN_ACTIVE', '请先结束当前回合或终端接续。', 409);
     requireThat(!this.publicVerifications?.isRunning(id), 'PUBLIC_VERIFICATION_ACTIVE', '请等当前公开查证结束。', 409);
     this.replaceEntry(chat, chat.threadId || chat.qualifiedOpenAI ? { ...chat, removed: true } : undefined);
+    this.publicVerifications?.expirePreviews(id);
     if (!chat.threadId && !chat.qualifiedOpenAI) {
       // A failed first index write can leave an unindexed sidecar for this same draft ID.
       try { unlinkSync(join(dirname(this.file), `card-context-${id}.json`)); }
@@ -2688,7 +2693,7 @@ export class AgentChat {
       ...(state === 'active' && preview?.usage && { nativeContextUsage: preview.usage }) });
   }
 
-  async get(id: string, projectId?: string): Promise<ReturnType<AgentChat['runningDetail']> &
+  async get(id: string, projectId?: string, locateVerifiedTurn?: (messageId: string) => void): Promise<ReturnType<AgentChat['runningDetail']> &
     Pick<ReturnType<AgentChat['qualifiedDetail']>, 'qualifiedReceipt' | 'qualifiedAttempt'> & {
       nativePreviewCheck?: NativePreviewCheck; nativeContextUsage?: NativeContextUsage; nativeProjectPermissionUnverified?: true;
     }> {
@@ -2817,7 +2822,13 @@ export class AgentChat {
         turnId !== chat.rejectedModelTurnId && !conflicting.has(turnId) &&
         thread.turns.some(turn => turn.id === turnId && turn.status === status);
       if (confirmedPermissionIssue && !chat.unverifiedResult) readbackErrors.push('原生回合已结束，实际权限尚未核验，暂无法续发。');
-      const detail = this.detail(chat, this.historyMessages(chat, thread, conflicting), thread.status.type === 'active', thread.model ?? chat.model,
+      const messages = this.historyMessages(chat, thread, conflicting);
+      if (locateVerifiedTurn && nativeTurn && !nativeTurnUnconfirmed && thread.status.type !== 'active') {
+        const itemIds = new Set(nativeTurn.items.map(item => item.id));
+        const anchor = messages.findLast(message => (message.role === 'user' || message.role === 'assistant') && itemIds.has(message.id));
+        if (anchor) locateVerifiedTurn(anchor.id);
+      }
+      const detail = this.detail(chat, messages, thread.status.type === 'active', thread.model ?? chat.model,
         rejection, nativeTurn, readbackErrors, matchesHistory, !!confirmedPermissionIssue);
       return { ...detail,
         ...(nativeProjectPermissions && { nativeProjectPermissions }),

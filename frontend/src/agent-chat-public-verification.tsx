@@ -27,7 +27,8 @@ function verificationPath(conversationId: string) {
   return '/conversations/' + encodeURIComponent(conversationId) + '/public-verifications';
 }
 
-export function usePublicVerificationActivities(scope: PublicVerificationScope | undefined, refresh: number, request: Request) {
+export function usePublicVerificationActivities(scope: PublicVerificationScope | undefined, refresh: number, request: Request,
+  readDenied: (error: unknown) => boolean) {
   const { conversationId, projectId, threadId } = scope ?? {};
   const key = JSON.stringify([projectId, conversationId, threadId]);
   const [snapshot, setSnapshot] = useState<{ key: string; value: ActivityState }>();
@@ -36,6 +37,7 @@ export function usePublicVerificationActivities(scope: PublicVerificationScope |
     if (!conversationId || !threadId) return;
     const controller = new AbortController();
     let timeout: number | undefined;
+    let retryDelay = 600;
     window.addEventListener('online', () => setReadVersion(version => version + 1), { signal: controller.signal });
     async function read() {
       try {
@@ -44,15 +46,22 @@ export function usePublicVerificationActivities(scope: PublicVerificationScope |
         if (controller.signal.aborted) return;
         const scoped = activities.filter(row => row.conversationId === conversationId && row.threadId === threadId);
         setSnapshot({ key, value: { activities: scoped } });
+        retryDelay = 600;
         if (scoped.some(row => row.state === 'running')) timeout = window.setTimeout(() => void read(), 600);
       } catch (error) {
         if (controller.signal.aborted) return;
-        setSnapshot({ key, value: { activities: [], error: (error as Error).message } });
+        const denied = readDenied(error);
+        setSnapshot(previous => ({ key, value: {
+          activities: !denied && previous?.key === key ? previous.value.activities : [],
+          error: (error as Error).message,
+        } }));
+        if (!denied) timeout = window.setTimeout(() => void read(), retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 5000);
       }
     }
     void read();
     return () => { controller.abort(); window.clearTimeout(timeout); };
-  }, [conversationId, projectId, threadId, key, refresh, readVersion, request]);
+  }, [conversationId, projectId, threadId, key, refresh, readVersion, request, readDenied]);
   return { value: snapshot?.key === key ? snapshot.value : undefined, reload: () => setReadVersion(version => version + 1) };
 }
 
@@ -70,12 +79,13 @@ function QueryDisclosure({ row }: { row: PublicVerificationActivity }) {
   </>;
 }
 
-export function PublicVerificationForm({ scope, request, disabled, onClose, onReadback }: {
+export function PublicVerificationForm({ scope, request, disabled, initialPreview, onClose, onReadback }: {
   scope: PublicVerificationScope; request: Request; disabled: boolean; onClose: () => void;
+  initialPreview?: PublicVerificationActivity | undefined;
   onReadback: (receiptId: string, notice?: string) => void;
 }) {
   const [draft, setDraft] = useState(emptyVerificationDraft);
-  const [preview, setPreview] = useState<PublicVerificationActivity>();
+  const [preview, setPreview] = useState(initialPreview);
   const [invalid, setInvalid] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const form = useRef<HTMLFormElement>(null);
@@ -153,16 +163,20 @@ export function PublicVerificationForm({ scope, request, disabled, onClose, onRe
   </section>;
 }
 
-export function PublicVerificationDetails({ row, projectId }: { row: PublicVerificationActivity; projectId?: string | undefined }) {
+export function PublicVerificationDetails({ row, projectId, resume }: {
+  row: PublicVerificationActivity; projectId?: string | undefined; resume?: (() => void) | undefined;
+}) {
   const query = projectId ? '?' + new URLSearchParams({ projectId }) : '';
   const source = '/api/agent-chat' + verificationPath(row.conversationId) + '/' + encodeURIComponent(row.id) + '/source' + query;
   return <>
     <p>预览时间 <time dateTime={row.createdAt}>{row.createdAt}</time></p>
     {row.decidedAt && <p>{row.decision === 'approve' ? '批准时间' : '决定时间'} <time dateTime={row.decidedAt}>{row.decidedAt}</time></p>}
     <QueryDisclosure row={row} />
+    {row.state === 'pending' && <button type="button" disabled={!resume} onClick={resume}>继续确认原预览</button>}
     {row.result && <>
       <VerificationReview query={row.query} result={row.result.verification} fixture={!!row.fixture} sourceHref={source}
         {...(row.result.status === 'no_result' && { coverageLabel: '无结果，未找到符合本次期间和已知截止日的披露。' })} />
+      {row.openSourceUrl && <a href={row.openSourceUrl} target="_blank" rel="noreferrer">在 SEC 打开当前原文</a>}
       {!!row.result.gaps.length && <ul>{row.result.gaps.map((gap, index) => <li key={index}>{gap}</li>)}</ul>}
     </>}
   </>;

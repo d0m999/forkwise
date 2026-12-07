@@ -240,6 +240,10 @@ function accessDenied(error: unknown) {
   return error instanceof ChatRequestError && (error.status === 401 || error.status === 403);
 }
 
+function publicVerificationReadDenied(error: unknown) {
+  return error instanceof ChatRequestError && error.status >= 400 && error.status < 500 && error.status !== 429;
+}
+
 function scopeAccessDenied(error: unknown) {
   // A detail endpoint can refuse one conversation independently of the project list.
   return error instanceof ChatRequestError && accessDenied(error) &&
@@ -632,16 +636,23 @@ function ChatModelPicker({ model, nativeModels, qualified, disabled, blockedByTu
 
 const chatToolLabels = { commandExecution: '命令执行', fileChange: '文件变更', requestUserInput: 'Codex 提问' };
 
-function ChatToolRecord({ text, tool, onToggle, restoreExpanded, restoreTop, verification, projectId }: {
+function ChatToolRecord({ text, tool, onToggle, restoreExpanded, restoreTop, verification, projectId, atConversation, resumeVerification }: {
   text: string; tool?: NativeToolActivity | undefined; onToggle: (expanded: boolean) => void; restoreExpanded: boolean; restoreTop?: number | undefined;
-  verification?: PublicVerificationActivity; projectId?: string | undefined;
+  verification?: PublicVerificationActivity; projectId?: string | undefined; atConversation?: boolean;
+  resumeVerification?: (() => void) | undefined;
 }) {
   const [expanded, setExpanded] = useState(restoreExpanded);
   useLayoutEffect(() => { if (restoreExpanded) setExpanded(true); }, [restoreExpanded]);
   const output = useRef<HTMLPreElement>(null);
-  useLayoutEffect(() => { if (output.current && expanded && restoreTop !== undefined) output.current.scrollTop = restoreTop; }, [expanded, restoreTop]);
+  const verificationOutput = useRef<HTMLDivElement>(null);
+  const hasVerification = !!verification;
+  useLayoutEffect(() => {
+    const element = hasVerification ? verificationOutput.current : output.current;
+    if (element && expanded && restoreTop !== undefined) element.scrollTop = restoreTop;
+  }, [expanded, restoreTop, hasVerification]);
   const outputId = useId();
-  const excerpt = verification ? 'SEC · ' + verification.query.tag : tool ? tool.summary : text.trim().split(/\r?\n/, 2).map(line => line.trim()).filter(Boolean).join(' · ');
+  const excerpt = verification ? 'SEC · ' + verification.query.tag + (atConversation ? ' · 对话级记录' : '')
+    : tool ? tool.summary : text.trim().split(/\r?\n/, 2).map(line => line.trim()).filter(Boolean).join(' · ');
   const summary = excerpt && excerpt.length > 96 ? excerpt.slice(0, 96) + '…' : excerpt;
   // Summary icon, label, value and status adapted from CodexMonitor MessageRows ToolRow (MIT, see NOTICE).
   return <>
@@ -655,8 +666,9 @@ function ChatToolRecord({ text, tool, onToggle, restoreExpanded, restoreTop, ver
       {tool && <span className="agent-chat-tool-status" data-status={tool.status}>{text.split('\n', 1)[0]}</span>}
       <ChatMessageIcon name="chevron" />
     </button>
-    {verification ? <div id={outputId} className="agent-chat-tool-output agent-chat-verification-output" hidden={!expanded}>
-      {expanded && <PublicVerificationDetails row={verification} projectId={projectId} />}
+    {verification ? <div id={outputId} ref={verificationOutput} tabIndex={0} aria-label="公开查证明细"
+      className="agent-chat-tool-output agent-chat-verification-output" hidden={!expanded}>
+      {expanded && <PublicVerificationDetails row={verification} projectId={projectId} resume={resumeVerification} />}
     </div> : <pre id={outputId} ref={output} className="agent-chat-tool-output" tabIndex={0} hidden={!expanded} aria-label="完整工具记录">{text}</pre>}
   </>;
 }
@@ -1195,7 +1207,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const listId = useId();
   const [detailError, setDetailError] = useState("");
   const [actionError, setActionError] = useState("");
-  const [publicVerificationKey, setPublicVerificationKey] = useState<string>();
+  const [publicVerificationForm, setPublicVerificationForm] = useState<{ key: string; receiptId?: string }>();
   const [publicVerificationNotice, setPublicVerificationNotice] = useState<{ key: string; id: string; text: string }>();
   const [openPins,setOpenPins] = useState(false);
   useEffect(() => setOpenPins(false), [selectedId]);
@@ -1402,6 +1414,16 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     position.following = false;
     transcriptPositions.set(position.key, { ...transcriptPositions.get(position.key), top: log.scrollTop, following: false });
   }
+  function rememberToolExpansion(messageId: string, expanded: boolean) {
+    pauseTranscriptFollowing();
+    if (!composerKey) return;
+    const saved = transcriptPositions.get(composerKey);
+    if (!saved) return;
+    const tools = new Map(saved.expanded);
+    if (expanded) tools.set(messageId, ['tool']);
+    else tools.delete(messageId);
+    transcriptPositions.set(composerKey, { ...saved, expanded: tools });
+  }
   function revokeApprovalAccess() {
     approvalReadBoundary.current.abort();
     approvalReadBoundary.current = new AbortController();
@@ -1555,10 +1577,12 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     ? { conversationId: publicVerificationEntry.id, threadId: publicVerificationEntry.threadId, projectId } : undefined;
   const publicVerificationScopeKey = publicVerificationScope
     ? JSON.stringify([projectId, publicVerificationScope.conversationId, publicVerificationScope.threadId, layoutControl.opened]) : undefined;
-  const publicVerification = usePublicVerificationActivities(publicVerificationScope, refresh, chatRequest);
+  const publicVerification = usePublicVerificationActivities(publicVerificationScope, refresh, chatRequest, publicVerificationReadDenied);
   const publicVerificationActivities = publicVerification.value?.activities ?? [];
-  const publicVerificationDisabled = !current?.publicVerification || !!(detailError || current.busy || pending || stopping ||
+  const publicVerificationDisabled = !current?.publicVerification || !!(detailError || publicVerification.value?.error || current.busy || pending || stopping ||
     current.nativeTurnUnconfirmed || current.nativeDispatch?.status === 'checking' || current.nativeDispatch?.status === 'blocked');
+  const resumedVerification = publicVerificationForm?.receiptId
+    ? publicVerificationActivities.find(row => row.id === publicVerificationForm.receiptId && row.state === 'pending') : undefined;
   const searchIdentity = open && conversationVisible && currentEntry
     ? JSON.stringify([projectId, currentEntry.id, currentEntry.threadId, layoutControl.opened]) : undefined;
   const searchScope = searchRead?.state === 'denied' ? undefined : searchIdentity;
@@ -3073,10 +3097,35 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     if (latest?.requestId === attempt.requestId) updateInterrupt(composerKey, latest, { ...latest, ...result });
   }
 
-  function renderPublicVerification(row: PublicVerificationActivity) {
+  const verificationAnchors = new Map<string, number>();
+  for (const message of messages) {
+    if (message.role === 'user' || message.role === 'assistant')
+      verificationAnchors.set(message.id, (verificationAnchors.get(message.id) ?? 0) + 1);
+  }
+  const publicActivityByMessage = new Map<string, PublicVerificationActivity[]>();
+  const conversationPublicActivities: PublicVerificationActivity[] = [];
+  for (const row of publicVerificationActivities) {
+    if (!row.anchorMessageId || verificationAnchors.get(row.anchorMessageId) !== 1) {
+      conversationPublicActivities.push(row);
+      continue;
+    }
+    const anchored = publicActivityByMessage.get(row.anchorMessageId);
+    if (anchored) anchored.push(row);
+    else publicActivityByMessage.set(row.anchorMessageId, [row]);
+  }
+
+  function renderPublicVerification(row: PublicVerificationActivity, atConversation = false) {
+    const reading = composerKey ? transcriptPositions.get(composerKey) : undefined;
+    const resume = row.state === 'pending' && publicVerificationScopeKey && !publicVerificationDisabled
+      ? () => {
+        setPublicVerificationForm({ key: publicVerificationScopeKey, receiptId: row.id });
+        setPublicVerificationNotice(undefined);
+      } : undefined;
     return <article key={row.id} className="agent-chat-message" data-role="tool" data-message-id={row.id}>
       <ChatToolRecord text={publicVerificationLabel(row)} verification={row} projectId={projectId}
-        restoreExpanded={false} onToggle={pauseTranscriptFollowing} />
+        atConversation={atConversation} resumeVerification={resume}
+        restoreExpanded={reading?.expanded?.get(row.id)?.includes('tool') ?? false} restoreTop={reading?.toolTops?.get(row.id)}
+        onToggle={expanded => rememberToolExpansion(row.id, expanded)} />
     </article>;
   }
 
@@ -3284,7 +3333,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
           ...(publicVerificationScopeKey ? [{ label: '公开查证', disabled: publicVerificationDisabled,
             run: () => {
               if (listOpen) closeConversationList(false);
-              setPublicVerificationKey(publicVerificationScopeKey);
+              setPublicVerificationForm({ key: publicVerificationScopeKey });
               setPublicVerificationNotice(undefined);
             } }] : []),
           ...(layoutControl.setSidebarWidth ? [320, 360, 420, 520].map(width => ({
@@ -3483,16 +3532,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
                 : message.role === 'tool' ? <ChatToolRecord key={current.id} text={message.text} tool={message.tool}
                   restoreExpanded={!!toolExpanded || (expanded?.includes('tool') ?? false)}
                   restoreTop={reading?.toolTops?.get(messageId)}
-                  onToggle={next => {
-                    pauseTranscriptFollowing();
-                    if (!composerKey) return;
-                    const saved = transcriptPositions.get(composerKey);
-                    if (!saved) return;
-                    const tools = new Map(saved.expanded);
-                    if (next) tools.set(messageId, ['tool']);
-                    else tools.delete(messageId);
-                    transcriptPositions.set(composerKey, { ...saved, expanded: tools });
-                  }} /> : <>
+                  onToggle={next => rememberToolExpansion(messageId, next)} /> : <>
               {message.role === 'assistant' && model &&
                 <div className="agent-chat-reply-model"><ChatMessageIcon name="model" />
                   <span title={modelLabel === model ? undefined : model}>{modelLabel}</span>
@@ -3530,23 +3570,24 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
                 restoreExpanded={expanded?.includes('sources') ?? false} navigate={navigate} />
               </>}
             </article>
-            {message.turnStatus && publicVerificationActivities.filter(row => turnStatusPrefix + row.turnId === message.id).map(renderPublicVerification)}
+            {publicActivityByMessage.get(messageId)?.map(row => renderPublicVerification(row))}
             </Fragment>;
             })}
-            {publicVerificationActivities.filter(row => !current || !messages.some(message =>
-              message.turnStatus && turnStatusPrefix + row.turnId === message.id)).map(renderPublicVerification)}
+            {conversationPublicActivities.map(row => renderPublicVerification(row, true))}
             {publicVerification.value?.error && <p className="agent-chat-muted" role="status">{publicVerification.value.error}</p>}
             {publicVerificationNotice && publicVerificationNotice.key === publicVerificationScopeKey &&
               !publicVerificationActivities.some(row => row.id === publicVerificationNotice.id && row.state !== 'pending') &&
               <p className="agent-chat-muted" role="status">{publicVerificationNotice.text}</p>}
-            {publicVerificationScope && publicVerificationScopeKey && publicVerificationKey === publicVerificationScopeKey && !listOpen &&
-              <PublicVerificationForm key={publicVerificationScopeKey} scope={publicVerificationScope} request={chatRequest} disabled={publicVerificationDisabled}
+            {publicVerificationScope && publicVerificationForm && publicVerificationForm.key === publicVerificationScopeKey && !listOpen &&
+              (!publicVerificationForm.receiptId || resumedVerification) &&
+              <PublicVerificationForm key={JSON.stringify([publicVerificationScopeKey, publicVerificationForm.receiptId])}
+                scope={publicVerificationScope} request={chatRequest} disabled={publicVerificationDisabled} initialPreview={resumedVerification}
                 onClose={() => {
-                  setPublicVerificationKey(undefined);
+                  setPublicVerificationForm(undefined);
                   moreTrigger.current?.focus({ preventScroll: true });
                 }}
                 onReadback={(id, notice) => {
-                  if (notice) setPublicVerificationNotice({ key: publicVerificationScopeKey, id, text: notice });
+                  if (notice) setPublicVerificationNotice({ key: publicVerificationForm.key, id, text: notice });
                   publicVerification.reload();
                 }} />}
           </div>

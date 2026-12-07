@@ -15,6 +15,7 @@ const Result = z.object({
 });
 const recordFields = {
   id: z.uuid(), projectId: z.string().optional(), conversationId: z.uuid(), threadId: z.uuid(), turnId: z.string().optional(),
+  anchorMessageId: z.string().optional(),
   query: VerificationQuery, createdAt: z.iso.datetime(), url: z.url(), catalogVersion: z.string(), fixture: z.literal(true).optional(),
   generation: z.uuid(), directoryIdentity: z.string(),
 };
@@ -27,7 +28,7 @@ const verificationRecords = z.array(z.discriminatedUnion('state', [
 type Record = z.infer<typeof verificationRecords>[number];
 type Result = z.infer<typeof Result>;
 type Scope = { conversationId: string; threadId: string; projectId?: string | undefined; inheritedThreadId?: string | undefined };
-type PreparedScope = Scope & { directoryIdentity: string; turnId?: string | undefined };
+type PreparedScope = Scope & { directoryIdentity: string; turnId?: string | undefined; anchorMessageId?: string | undefined };
 type StoredResult = Extract<Record, { state: 'finished' }>;
 const maxRecordsBytes = 4 * 1024 * 1024;
 const previewLifetimeMs = 10 * 60 * 1000;
@@ -38,10 +39,11 @@ export type PublicVerificationActivity = Omit<Record, 'generation' | 'directoryI
   decidedAt?: string;
   result?: Result;
   blockedReason?: string;
+  openSourceUrl?: string;
 };
 
 export class PublicVerifications {
-  private readonly generation = randomUUID();
+  private readonly generations = new Map<string, string>();
   private readonly running = new Map<string, { conversationId: string; abort: AbortController; done: Promise<void> }>();
 
   constructor(private readonly directory: string, private readonly source: VerificationSource,
@@ -78,7 +80,7 @@ export class PublicVerifications {
   }
 
   private previewIsCurrent(row: Record, scope: Scope) {
-    return row.projectId === scope.projectId && row.generation === this.generation &&
+    return row.projectId === scope.projectId && row.generation === this.generations.get(scope.conversationId) &&
       Date.now() - Date.parse(row.createdAt) < previewLifetimeMs;
   }
 
@@ -89,6 +91,11 @@ export class PublicVerifications {
       if (!this.source.client) return { ...activity, blockedReason: this.source.blockedReason ?? SEC_UNCONFIGURED };
     }
     if (row.state === 'running' && !this.running.has(row.id)) return { ...activity, state: 'unconfirmed' };
+    if (row.state === 'finished' && !row.fixture) {
+      const evidence = row.result.verification.evidence;
+      const accessed = evidence.status === 'accessed' ? evidence.receipt.url : evidence.status === 'not_retained' ? evidence.url : undefined;
+      if (accessed === row.url && row.url === secUrl(row.query.cik, 'companyfacts')) return { ...activity, openSourceUrl: row.url };
+    }
     return activity;
   }
 
@@ -99,8 +106,10 @@ export class PublicVerifications {
   prepare(scope: PreparedScope, query: VerificationQuery) {
     const { inheritedThreadId: _inherited, ...identity } = scope;
     const now = new Date().toISOString();
+    const generation = this.generations.get(scope.conversationId) ?? randomUUID();
+    this.generations.set(scope.conversationId, generation);
     const row: Record = {
-      ...identity, id: randomUUID(), state: 'pending', generation: this.generation, createdAt: now,
+      ...identity, id: randomUUID(), state: 'pending', generation, createdAt: now,
       query, url: secUrl(query.cik, 'companyfacts'), catalogVersion: sourceCatalog.version,
       ...(this.source.fixture && { fixture: true }),
     };
@@ -182,6 +191,10 @@ export class PublicVerifications {
 
   isRunning(conversationId: string) {
     return [...this.running.values()].some(row => row.conversationId === conversationId);
+  }
+
+  expirePreviews(conversationId: string) {
+    this.generations.delete(conversationId);
   }
 
   async close() {
