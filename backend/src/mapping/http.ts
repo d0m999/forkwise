@@ -22,6 +22,7 @@ import { versionDomains } from './read-contracts.js';
 import { readableMarkdown } from './readable-summary.js';
 import { chatModelName } from '../agent-chat/codex.js';
 import { nativeAnswer } from '../agent-chat/turn-controls.js';
+import { nativePreviewStream } from '../agent-chat/preview-stream.js';
 import type { AgentChat } from '../agent-chat/chat.js';
 
 // 命令接口的 JSON 请求体上限（asset.save、canvas.paste、project.import 共用）。
@@ -193,10 +194,26 @@ export function createWorkspaceApp(
       z.object({}).strict().parse(await c.req.json());
       return c.json(chat.create(c.get('chatProject')), 201);
     });
+    app.get('/api/agent-chat/conversations/:id/preview', c => {
+      const projectId = c.get('chatProject');
+      requireThat(projectId, 'PROJECT_REQUIRED', '请打开当前项目的对话。', 400);
+      const id = z.uuid().parse(c.req.param('id'));
+      const actor = c.get('principal');
+      const signal = shutdown ? AbortSignal.any([shutdown, c.req.raw.signal]) : c.req.raw.signal;
+      const stream = nativePreviewStream(chat, id, projectId, () => {
+        mapping.access.validate(actor);
+        mapping.access.project(actor, projectId);
+        mapping.projectDirectory(projectId);
+      }, signal);
+      return c.body(stream, 200, { 'Content-Type': 'text/event-stream' });
+    });
     app.get('/api/agent-chat/conversations/:id', async c => {
       const id = z.uuid().parse(c.req.param('id')), projectId = c.get('chatProject');
       const detail = await chat.get(id,projectId);
-      return c.json(projectId ? {...detail,...chat.context(id,projectId,new CardReader(mapping,c.get('principal'),projectId))} : detail);
+      if (!projectId) return c.json(detail);
+      const actor = c.get('principal');
+      mapping.access.validate(actor);
+      return c.json({ ...detail, ...chat.context(id, projectId, new CardReader(mapping, actor, projectId)) });
     });
     app.post('/api/agent-chat/conversations/:id/material-status', async c => {
       const projectId = c.get('chatProject');

@@ -14,7 +14,8 @@ import { BackgroundApprovalStatus, ChatHeader, RemoveConversationDialog } from '
 import { ConversationList, type ConversationListRow, type ConversationListState } from './agent-chat-conversation-list';
 import { ChatConversationSearch, chatMessageMatchesSearch, type ChatSearchState } from './agent-chat-search';
 import type { CardChip, CardSource, FixedMaterial, PinnedPdf, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
-import type { ChatErrorPresentation, MaterialStatus, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
+import { readNativePreview } from './agent-chat-preview';
+import type { ChatErrorPresentation, MaterialStatus, NativePreviewUpdate, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
 import { knownExternalSendRejections, materialFingerprint, materialKey as disclosureMaterialKey, type ConfirmedMaterial } from '../../backend/src/agent-chat/disclosure';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { ChatDraftEditor, editDraft, emptyDraft, insertDraft, type ChatDraft, type DraftPart } from "./chat-draft";
@@ -79,7 +80,7 @@ type PinOperation = PinRemoval & (
   | { phase: 'undoable'; deadline: number; timer: number }
 ) | PinReadback;
 type PinFocus = { conversationId: string; targetKey: string; node: HTMLElement; stage: 'awaiting-undo' | 'action' };
-type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PinnedPdf[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
+type ConversationDetail = Conversation & { nativePreviewRevision?: number; previewReadOrder?: number; handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PinnedPdf[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
   approvalWarning?: string; errorPresentation?: ChatErrorPresentation; nativeTurn?: NativeTurnReceipt; draftFailureTurnId?: string; rejectedTurnId?: string;
   nativeProject?: true;
   nativeDispatch?: { requestId: string; turnId?: string; status: 'checking' | 'blocked' | 'completed' | 'interrupted' | 'failed' | 'not-sent' };
@@ -1068,6 +1069,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [detail, setDetail] = useState<ConversationDetail>();
+  const [livePreview, setLivePreview] = useState<{ key: string; update?: NativePreviewUpdate; minimumRead?: number }>();
+  const [previewReadback, setPreviewReadback] = useState(0);
   const lastSelectedDetail = useRef<Pick<ConversationDetail, 'id' | 'threadId'> | undefined>(undefined);
   const [localPins, setLocalPins] = useState<{id: string; cards: PinnedCard[]; pdfs:PinnedPdf[]; objects:ObjectChip[]}>();
   const [actionPending, setPending] = useState(false);
@@ -1312,6 +1315,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     setDirectory(undefined);
     setListedApprovals([]);
     setDetail(undefined);
+    setLivePreview(undefined);
     lastSelectedDetail.current = undefined;
     setSearchRead(undefined);
     setLocalPins(undefined);
@@ -1482,9 +1486,26 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const lifecycleScope = current?.threadId && current.projectId === projectId
     ? JSON.stringify([projectId, current.id, current.threadId]) : undefined;
   const nativeTurn = current?.nativeTurn;
-  const firstPreviewId = current?.busy ? current.messages.find(message => message.preview)?.id : undefined;
-  const lastPreviewId = current?.busy && !approvalWaiting && !current.request && !current.interrupting
-    ? current.messages.findLast(message => message.preview)?.id : undefined;
+  const previewKey = open && conversationVisible && !detailError && projectId && current?.busy && current.threadId &&
+    current.nativePreviewRevision !== undefined && nativeTurn
+    ? JSON.stringify([projectId, current.id, current.threadId, nativeTurn.id, layoutControl.opened]) : undefined;
+  const observedPreview = previewKey && livePreview?.key === previewKey ? livePreview : undefined;
+  const update = observedPreview?.update;
+  const projectedPreview = current && nativeTurn?.status === 'inProgress' && update && update.state !== 'idle' &&
+    update.threadId === current.threadId && update.turnId === nativeTurn.id && update.model === current.model
+    ? update : undefined;
+  let visibleDetail = current;
+  if (current && observedPreview && (projectedPreview || update?.state === 'idle' ||
+    (observedPreview.minimumRead ?? 0) > (current.previewReadOrder ?? 0))) {
+    const messages = current.messages.filter(message => !message.preview);
+    if (projectedPreview?.state === 'active' && projectedPreview.revision >= current.nativePreviewRevision!)
+      messages.push(...projectedPreview.messages.map(message => ({ ...message, role: 'assistant' as const, preview: true })));
+    else if (projectedPreview?.state === 'active') messages.push(...current.messages.filter(message => message.preview));
+    visibleDetail = { ...current, messages };
+  }
+  const firstPreviewId = visibleDetail?.busy ? visibleDetail.messages.find(message => message.preview)?.id : undefined;
+  const lastPreviewId = visibleDetail?.busy && !approvalWaiting && !visibleDetail.request && !visibleDetail.interrupting
+    ? visibleDetail.messages.findLast(message => message.preview)?.id : undefined;
   // A native preview is emitted only after the backend checks this turn and its actual model.
   const previewModel = firstPreviewId && nativeTurn?.status === 'inProgress' ? current?.model : undefined;
   const previewTurnId = nativeTurn?.id;
@@ -1503,7 +1524,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const qualifiedAnswerId = qualified && current?.messages.find(message => message.role === 'assistant')?.id;
   if (qualified && qualifiedAnswerId) modelByMessage.set(qualifiedAnswerId, qualified.model);
   if (previewModel && firstPreviewId) modelByMessage.set(firstPreviewId, previewModel);
-  const projectedMessages = useTranscriptMessages(current, conversationVisible ? lifecycleScope : undefined, !!detailError, transcriptEvidence.dividers);
+  const projectedMessages = useTranscriptMessages(visibleDetail, conversationVisible ? lifecycleScope : undefined, !!detailError, transcriptEvidence.dividers);
   const settlingPreviews = stopAttempt && current?.busy && !current.error && !detailError && current.threadId === stopAttempt.threadId &&
     current.nativeTurn?.id === stopAttempt.turnId && current.nativeTurn.status !== 'inProgress' && current.rejectedTurnId !== stopAttempt.turnId
     ? stopAttempt.previews.filter(preview => !projectedMessages.some(message => message.id === preview.id)) : [];
@@ -1855,6 +1876,56 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     };
   }, [open, closedApprovalsReady, lastKnownLogin, scopeReady, loggedIn, actionPending, refresh, projectId]);
 
+  const previewTurn = nativeTurn?.id;
+  const previewThread = current?.threadId;
+  useEffect(() => {
+    if (!previewKey || !projectId || !selectedId) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, approvalReadBoundary.current.signal]);
+    let retry: number | undefined;
+    let needsReadback = true;
+    const query = new URLSearchParams({ projectId });
+    const path = '/api/agent-chat/conversations/' + encodeURIComponent(selectedId) + '/preview?' + query;
+
+    async function connect() {
+      let latest: NativePreviewUpdate | undefined;
+      try {
+        const response = await fetch(path, { credentials: 'same-origin', signal });
+        if (signal.aborted) return;
+        if (response.status === 401 || response.status === 403) {
+          revokeApprovalAccess();
+          return;
+        }
+        if (!response.ok) throw new Error('暂时无法读取原生对话预览。');
+        await readNativePreview(response, update => {
+          if (signal.aborted || update.projectId !== projectId || update.conversationId !== selectedId ||
+              (update.state !== 'idle' && (update.threadId !== previewThread || update.turnId !== previewTurn)) ||
+              (latest && update.revision < latest.revision)) return;
+          const previous = latest;
+          latest = update;
+          needsReadback = true;
+          setLivePreview({ key: previewKey!, update });
+          if (update.state !== 'active' && (!previous || previous.state === 'active'))
+            setPreviewReadback(value => value + 1);
+        });
+      } catch { /* The existing detail reader also works while the preview stream is unavailable. */ }
+      if (signal.aborted) return;
+      if (needsReadback) {
+        needsReadback = false;
+        setLivePreview({ key: previewKey!, minimumRead: approvalReadOrder.current + 1 });
+        setPreviewReadback(value => value + 1);
+      }
+      retry = window.setTimeout(() => void connect(), 1000);
+    }
+
+    void connect();
+    return () => {
+      controller.abort();
+      window.clearTimeout(retry);
+      setLivePreview(previous => previous?.key === previewKey ? undefined : previous);
+    };
+  }, [previewKey, projectId, selectedId, previewThread, previewTurn]);
+
   function separateOutgoingDraft(sent: ComposerSend, id: string) {
     if (!sent.editingNext && drafts.get(id)?.parts === sent.draft.parts) writeDraft(id, emptyDraft);
   }
@@ -1891,7 +1962,10 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
       const probe = answerReturnCheck.current;
       const returnCheck = probe && probe.answer.conversationId === selectedId && probe.answer.projectId === projectId ? probe : undefined;
       try {
-        const readback = await chatRequest<ConversationDetail>(path, "暂时无法读取对话。", { signal, projectId });
+        const readback = {
+          ...await chatRequest<ConversationDetail>(path, "暂时无法读取对话。", { signal, projectId }),
+          previewReadOrder: order,
+        };
         if (!canApply() || (supplemental && supplemental !== answerReturnCheck.current)) return;
         if (order < (latestApprovalReads.current.get(conversationId) ?? 0)) {
           timeout = window.setTimeout(() => void readDetail(supplemental), 1000);
@@ -2081,7 +2155,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     };
   }, [open, conversationVisible, selectedId, actionPending, sending, sendingConversations, composerKey, outgoingRequest, interrupts,
     interruptRequest, interruptState, updateInterrupt, updateSend, deferSend, activePinScope, pinResult, refresh, projectId, pinRevision, transcriptEvidence,
-    layoutControl.opened, detailThreadRevision]);
+    layoutControl.opened, detailThreadRevision, previewReadback]);
 
   const previousTranscript = transcriptScroll.current;
   const retainedTranscript = previousTranscript && previousTranscript.key === composerKey && previousTranscript.log === transcript.current;
@@ -2731,7 +2805,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   async function interruptTurn() {
     if (!current?.activeTurnId || !composerKey || approvalWaiting || pending || stopping) return;
     const attempt: ComposerInterrupt = { requestId: Symbol(), threadId: current.threadId, turnId: current.activeTurnId, state: 'requesting',
-      previews: current.messages.filter(message => message.preview),
+      previews: visibleDetail?.messages.filter(message => message.preview) ?? [],
       history: current.messages.filter(message => !message.preview && message.approval?.state !== 'pending') };
     if (!updateInterrupt(composerKey, undefined, attempt)) return;
     focusStoppedDraft.current = current.id;

@@ -1,11 +1,12 @@
 import { createTestProject, projectFixtureHome, releaseProjectFixtureHome } from "./project-fixture";
 import { test as base, expect, type Page } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, readFileSync, appendFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createServer } from "node:net";
 import type { ProjectState } from "../src/api";
+import { installCodexAppServerFixture } from "../../backend/tests/fixtures/codex-app-server";
 import { openMapping } from "../../backend/src/mapping/storage";
 import { createMcpServer, httpTransport } from "../../backend/src/mcp-server";
 import { Client } from "../../backend/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
@@ -27,14 +28,18 @@ export type Workspace = {
   installOriginalTagColor: (id: string, color: string) => Promise<void>;
   installOriginalShapeItem: (id: string, itemId: string) => Promise<void>;
 };
-export const test = base.extend<{ workspace: Workspace; metadataTransport: boolean | 'offline'; bilibiliTransport: boolean; verificationTransport: boolean | 'denied-retry' | 'gaps-on-retry'; workspaceStartsEmpty: boolean }>({
+export const test = base.extend<{ workspace: Workspace; metadataTransport: boolean | 'offline'; bilibiliTransport: boolean; verificationTransport: boolean | 'denied-retry' | 'gaps-on-retry'; workspaceStartsEmpty: boolean; codexStreamingFixture: boolean }>({
   metadataTransport: [false, { option: true }],
   bilibiliTransport: [false, { option: true }],
   verificationTransport: [false, { option: true }],
   workspaceStartsEmpty: [false, { option: true }],
-  workspace: async ({ page, verificationTransport, metadataTransport, bilibiliTransport, workspaceStartsEmpty }, use, testInfo) => {
+  codexStreamingFixture: [false, { option: true }],
+  workspace: async ({ page, verificationTransport, metadataTransport, bilibiliTransport, workspaceStartsEmpty, codexStreamingFixture }, use, testInfo) => {
     if (metadataTransport === 'offline') await page.context().route('**/api/mapping/video/metadata', route => route.abort('internetdisconnected'));
     const directory = mkdtempSync(join(tmpdir(), "forkwise-issue10-"));
+    const fixtureHome = projectFixtureHome(directory);
+    const nativeHome = join(fixtureHome, ".codex");
+    const codexExecutable = join(fixtureHome, "codex-test.mjs");
     const evidence = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
     const record = (event: Record<string, unknown>) => {
       if (evidence) appendFileSync(evidence, JSON.stringify({ at: new Date().toISOString(), fixturePID: process.pid, fixturePPID: process.ppid, directory, ...event }) + "\n");
@@ -63,7 +68,8 @@ export const test = base.extend<{ workspace: Workspace; metadataTransport: boole
           FORKWISE_METADATA_FIXTURE: metadataTransport ? String(metadataTransport) : undefined,
           FORKWISE_BILIBILI_FIXTURE_DIR: bilibiliTransport ? projectFixtureHome(directory) : undefined,
           FORKWISE_TEST_SEC_RETRY_SCENARIO: typeof verificationTransport === 'string' ? verificationTransport : undefined,
-          HOME: projectFixtureHome(directory),
+          HOME: fixtureHome,
+          ...(codexStreamingFixture && { CODEX_HOME: nativeHome, CODEX_SQLITE_HOME: nativeHome, FORKWISE_CODEX_BINARY: codexExecutable }),
           FORKWISE_DATA_DIR: directory,
           FORKWISE_PORT: new URL(origin).port,
         },
@@ -129,6 +135,16 @@ export const test = base.extend<{ workspace: Workspace; metadataTransport: boole
       }
     }
     try {
+      if (codexStreamingFixture) {
+        mkdirSync(nativeHome, { mode: 0o700 });
+        installCodexAppServerFixture(codexExecutable, nativeHome);
+        writeFileSync(join(nativeHome, "native-account.json"), JSON.stringify({ expiresAt: Date.now() + 300_000 }), { mode: 0o600 });
+        writeFileSync(join(nativeHome, "fixture-models.json"), JSON.stringify({
+          models: [{ model: "gpt-6-luna", hidden: false, isDefault: true }],
+          recordsDirectory: nativeHome, firstSessionHeader: 'native', rolloutMessages: 'pagedItems', textRollout: 'native',
+          requireNoCardTools: true, verifiedNativeWriter: true, nativeProjectInstructions: 'missing-source', streaming: true,
+        }), { mode: 0o600 });
+      }
       const port = await new Promise<number>((resolve) =>
         socket.listen(0, "127.0.0.1", () => {
           const port = (socket.address() as { port: number }).port;

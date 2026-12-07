@@ -172,6 +172,13 @@ type RecordingStart = { size: number; checkpoint: string; baseInstructions?: str
 type CreatedRecording = { model: ChatModel; path: string; cwd: string; source: string; modelProvider: string;
   originator: string; cliVersion: string; historyMode: string };
 type AgentMessage = { id: string; text: string; phase?: z.infer<typeof phase> };
+export type NativePreviewUpdate = { projectId: string; conversationId: string; revision: number } & (
+  { state: 'idle' } |
+  { state: 'active' | 'withdrawn' | 'ended'; threadId: string; turnId: string; model: string; messages: { id: string; text: string }[] }
+);
+
+type NativePreviewObserver = { changed: (urgent: boolean) => void; close: () => void };
+
 type RunningChat = {
   cardContext?: CardTurnContext | undefined;
   cardRecord?: CardTurn | undefined;
@@ -195,7 +202,7 @@ type RunningChat = {
   usageUpdates: TurnUsage[];
   userMessageId?: string;
   agentMessages: Map<string, AgentMessage>;
-  streaming?: { writer: CodexConnection; turnId: string; items: Map<string, string>; receivedCharacters: number; rejectModel: () => void };
+  streaming?: { writer: CodexConnection; turnId: string; revision: number; ended?: true; items: Map<string, string>; receivedCharacters: number; rejectModel: () => void };
 };
 const blockedHistory = () => new DomainError(
   'CODEX_HISTORY_UNVERIFIED',
@@ -1115,6 +1122,8 @@ export class AgentChat {
   private readonly attemptedCards = new WeakMap<CardTurn, z.infer<typeof cardChip>[]>();
   private readonly pendingCards = new Map<string, z.infer<typeof cardChip>[]>();
   private readonly running = new Map<string, RunningChat>();
+  private readonly previewObservers = new Map<string, Set<NativePreviewObserver>>();
+  private previewRevision = 0;
   private readonly qualifiedOffers = new Map<string, { questionHash: string; expires: number;
     choices: Map<string, Pick<QualifiedParagraph, 'source' | 'sha256'>> }>();
   private readonly qualifiedRunning = new Map<string, { controller: AbortController; done: Promise<void>; turnId?: string }>();
@@ -1465,18 +1474,19 @@ export class AgentChat {
       draftFailureTurnId: failure?.draftFailureTurnId };
   }
 
-  private runningDetail(chat: SavedChat, active: RunningChat) {
+  private runningDetail(chat: SavedChat, active: RunningChat, previewRevision = active.streaming?.revision) {
     const messages = active.question && !active.rejectedModelTurnId
       ? [...active.messages, displayCardContext(active.question, active.cardRecord), ...(active.controls?.approvalCards().map(approvalMessage) ?? [])]
       : active.messages;
     const rejection = active.rejectedModelTurnId
       ? rejectedModelMessage(active.rejectedModelTurnId === chat.rejectedModelTurnId ? chat.rejectedModelTurnStatus : undefined, active.expectedModel)
       : undefined;
-    const characters = !active.completedTurn && !rejection ? active.streaming?.receivedCharacters : 0;
+    const characters = !active.completedTurn && !active.streaming?.ended && !rejection ? active.streaming?.receivedCharacters : 0;
     const turn = active.streaming && { id: active.streaming.turnId, status: active.completedTurn?.status ?? 'inProgress' };
     return { ...this.detail(chat, messages, true, chat.model, rejection, turn), ...active.controls?.detail(),
       ...(active.controls?.hasPendingApproval() ? { pendingApproval: true } : {}),
-      ...(characters ? { receivedCharacters: characters } : {}) };
+      ...(characters ? { receivedCharacters: characters } : {}),
+      ...(chat.projectId && previewRevision !== undefined ? { nativePreviewRevision: previewRevision } : {}) };
   }
 
   list(projectId?: string) {
@@ -1921,6 +1931,7 @@ export class AgentChat {
       }
       this.savedCardFiles.delete(id);
     }
+    for (const observer of this.previewObservers.get(id) ?? []) observer.close();
     this.errors.delete(id);
     this.qualifiedOffers.delete(id);
     this.pendingCards.delete(id);
@@ -2227,41 +2238,84 @@ export class AgentChat {
     } finally { await connection.close(); }
   }
 
+  observeNativePreview(id: string, projectId: string, observer: NativePreviewObserver) {
+    this.findEntry(id, projectId);
+    requireThat(!this.closing, 'CODEX_UNAVAILABLE', '工作台正在关闭。', 503);
+    const observers = this.previewObservers.get(id) ?? new Set<NativePreviewObserver>();
+    this.previewObservers.set(id, observers);
+    observers.add(observer);
+    return () => {
+      observers.delete(observer);
+      if (!observers.size) this.previewObservers.delete(id);
+    };
+  }
+
+  private nativePreviewChanged(id: string, urgent = false) {
+    const revision = ++this.previewRevision;
+    const stream = this.running.get(id)?.streaming;
+    if (stream) stream.revision = revision;
+    for (const observer of this.previewObservers.get(id) ?? []) observer.changed(urgent);
+  }
+
+  private async verifiedNativePreview(chat: SavedChat, active: RunningChat) {
+    const { streaming, completedTurn, rejectedModelTurnId } = active;
+    const threadId = chat.threadId;
+    if (!streaming?.receivedCharacters || streaming.ended || !threadId || completedTurn || rejectedModelTurnId) return;
+    // The native reader can omit unfinished items. Only item/started and deltas
+    // already associated with this writer's active turn contribute to previews.
+    const record = active.cardRecord;
+    const messages = [...streaming.items].filter(([, text]) => text.length > 0)
+      .map(([id, text]) => ({ id, text: record ? previewCardAnswer(text, record) : text }))
+      .filter(({ text }) => text.trim().length > 0);
+    const [header, page] = await Promise.all([
+      streaming.writer.call('thread/read', { threadId, includeTurns: false }),
+      streaming.writer.call('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }),
+    ]);
+    if (this.running.get(chat.id) !== active || chat.threadId !== threadId || streaming.ended ||
+        active.completedTurn || active.rejectedModelTurnId) return;
+    const summary = liveThreadHeader.safeParse(header);
+    const turns = liveTurnPage.safeParse(page);
+    const turn = turns.success ? turns.data.data[0] : undefined;
+    if (!summary.success || summary.data.thread.id !== threadId || summary.data.thread.status.type !== 'active' ||
+        turn?.id !== streaming.turnId || turn.status !== 'inProgress') return;
+    const model = summary.data.thread.model;
+    if (model === active.expectedModel) return messages;
+    if (model) streaming.rejectModel();
+  }
+
+  async publishNativePreview(id: string, projectId: string, publish: (update: NativePreviewUpdate) => void) {
+    const chat = this.findEntry(id, projectId);
+    const active = this.running.get(id);
+    const threadId = chat.threadId;
+    const revision = active?.streaming?.revision ?? this.previewRevision;
+    const scope = { projectId, conversationId: id, revision };
+    if (!active?.streaming || !threadId) {
+      publish({ ...scope, state: 'idle' });
+      return;
+    }
+    const { turnId } = active.streaming;
+    const messages = await this.verifiedNativePreview(chat, active).catch(() => undefined);
+    // A change during verification schedules another snapshot. Never publish the
+    // old bytes if that change retired the writer or revoked the model.
+    if (this.findEntry(id, projectId) !== chat || this.running.get(id) !== active || chat.threadId !== threadId) return;
+    const state = active.rejectedModelTurnId ? 'withdrawn' : active.completedTurn || active.streaming.ended ? 'ended'
+      : !messages && active.streaming.receivedCharacters ? 'withdrawn' : 'active';
+    publish({ ...scope, state, threadId, turnId, model: active.expectedModel, messages: state === 'active' ? messages ?? [] : [] });
+  }
+
   async get(id: string, projectId?: string): Promise<ReturnType<AgentChat['runningDetail']> &
-    Pick<ReturnType<AgentChat['qualifiedDetail']>, 'qualifiedReceipt' | 'qualifiedAttempt'> & { rejectedTurnId?: string }> {
+    Pick<ReturnType<AgentChat['qualifiedDetail']>, 'qualifiedReceipt' | 'qualifiedAttempt'> & { rejectedTurnId?: string; nativePreviewRevision?: number }> {
     const chat = this.find(id, projectId);
     if (chat.qualifiedOpenAI) return this.qualifiedDetail(chat);
     let active = this.running.get(id);
     if (active) {
-      const stream = active.streaming;
-      if (stream?.receivedCharacters && chat.threadId && !active.completedTurn && !active.rejectedModelTurnId) {
-        // Live thread/read can omit the assistant item until it completes. The same
-        // writer already identified each item/started and delta. Recheck the active
-        // turn and reported model before returning these bytes as a temporary preview.
-        const record = active.cardRecord;
-        const partial: Message[] = [...stream.items].filter(([, text]) => text.length > 0)
-          .map(([id, text]) => ({ id, text:record ? previewCardAnswer(text,record) : text, role: 'assistant', preview: true }));
-        const threadId = chat.threadId;
-        const [header, page] = await Promise.all([
-          stream.writer.call('thread/read', { threadId, includeTurns: false }),
-          stream.writer.call('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }),
-        ]);
-        if (this.running.get(id) !== active) return this.get(id, projectId);
-        const summary = liveThreadHeader.safeParse(header);
-        const turns = liveTurnPage.safeParse(page);
-        const turn = turns.success ? turns.data.data[0] : undefined;
-        if (!active.completedTurn && !active.rejectedModelTurnId && summary.success && summary.data.thread.id === threadId &&
-            summary.data.thread.status.type === 'active' && turn?.id === stream.turnId && turn.status === 'inProgress') {
-          const model = summary.data.thread.model;
-          if (model === active.expectedModel) {
-            const detail = this.runningDetail(chat, active);
-            detail.messages.push(...partial);
-            return detail;
-          }
-          if (model) stream.rejectModel();
-        }
-      }
-      return this.runningDetail(chat, active);
+      const revision = active.streaming?.revision;
+      const partial = await this.verifiedNativePreview(chat, active);
+      if (this.findEntry(id, projectId) !== chat || this.running.get(id) !== active) return this.get(id, projectId);
+      const detail = this.runningDetail(chat, active, revision);
+      if (partial && !active.streaming?.ended && !active.completedTurn && !active.rejectedModelTurnId)
+        detail.messages.push(...partial.map(message => ({ ...message, role: 'assistant' as const, preview: true as const })));
+      return detail;
     }
     if (!chat.threadId) return this.detail(chat, [], false);
     const connection = this.connect();
@@ -2725,6 +2779,7 @@ export class AgentChat {
       active.cardTools?.cancelReads();
       active.controls?.stop();
       active.rejectedModelTurnId = turnId;
+      this.nativePreviewChanged(id, true);
       this.saveModelRejection(chat, turnId, active.previousTurnIds.at(-1) ?? null);
       // Give turn/completed a short window even if the interrupt RPC fails or never replies.
       rerouteDeadline = setTimeout(beginFinish, rerouteGraceMs);
@@ -2757,20 +2812,21 @@ export class AgentChat {
             earlyEvents?.push({ method, params });
           return;
         }
-        if (method === 'item/started' && active.streaming && !active.completedTurn && !active.rejectedModelTurnId) {
+        if (method === 'item/started' && active.streaming && !active.streaming.ended && !active.completedTurn && !active.rejectedModelTurnId) {
           const agent = startedAgentItem.safeParse(params);
           if (agent.success && agent.data.threadId === chat.threadId && agent.data.turnId === turn.id &&
               !active.streaming.items.has(agent.data.item.id)) active.streaming.items.set(agent.data.item.id, '');
         }
-        if (method === 'item/agentMessage/delta' && active.streaming && !active.rejectedModelTurnId && !active.completedTurn) {
+        if (method === 'item/agentMessage/delta' && active.streaming && !active.streaming.ended && !active.rejectedModelTurnId && !active.completedTurn) {
           const delta = agentDelta.safeParse(params);
           if (delta.success && delta.data.threadId === chat.threadId && delta.data.turnId === turn.id) {
             const { itemId, delta: text } = delta.data;
             const items = active.streaming.items;
             const previous = items.get(itemId);
-            if (previous !== undefined) {
+            if (previous !== undefined && text) {
               items.set(itemId, previous + text);
               active.streaming.receivedCharacters += [...text].length;
+              this.nativePreviewChanged(id);
             }
           }
           return;
@@ -2804,6 +2860,7 @@ export class AgentChat {
           if (completed) {
             active.controls?.stop();
             active.completedTurn = completed;
+            this.nativePreviewChanged(id, true);
             beginFinish();
           }
         }
@@ -3033,10 +3090,11 @@ export class AgentChat {
         this.pendingCards.delete(id);
         this.pendingObjects.delete(id);
         const writer = connection, threadId = chat.threadId!, turnId = turn.id;
-        active.streaming = { writer, turnId, items: new Map(), receivedCharacters: 0, rejectModel: () => {
+        active.streaming = { writer, turnId, revision: this.previewRevision, items: new Map(), receivedCharacters: 0, rejectModel: () => {
           rejectModelTurn(turnId);
           void writer.call('turn/interrupt', { threadId, turnId }).catch(() => {});
         } };
+        this.nativePreviewChanged(id);
       }
       active.controls?.started(turn.id);
       if (earlyRerouteId === turn.id) rejectModelTurn(turn.id);
@@ -3081,6 +3139,7 @@ export class AgentChat {
         active.openSettings, nativeProjectPlan ? directory : undefined);
       clearTimeout(rerouteDeadline);
       this.running.delete(id);
+      this.nativePreviewChanged(id, true);
       if (journaledNative && !turn && !earlyRerouteId) {
         const rejection = error instanceof DomainError && error.code === 'CODEX_DISPATCH_NOT_STARTED' ? error : undefined;
         if (attemptedNativeFrame && !rejection)
@@ -3168,6 +3227,10 @@ export class AgentChat {
       })]);
       checking = false;
       clearTimeout(poll);
+      if (active.streaming && !active.completedTurn && !active.rejectedModelTurnId) {
+        active.streaming.ended = true;
+        this.nativePreviewChanged(chat.id, true);
+      }
       const confirmed = active.completedTurn?.id === started.id ? active.completedTurn : readbackCompletion;
       const notifiedStatus = terminalTurnStatus.safeParse(confirmed?.status).data;
       pendingTerminalStatus = notifiedStatus;
@@ -3366,11 +3429,13 @@ export class AgentChat {
       }
       await active.cardTools?.close();
       this.running.delete(chat.id);
+      this.nativePreviewChanged(chat.id, true);
     }
   }
 
   async close() {
     this.closing = true;
+    for (const observers of this.previewObservers.values()) for (const observer of observers) observer.close();
     const qualified = [...this.qualifiedRunning.values()];
     for (const active of qualified) active.controller.abort();
     for (const active of this.running.values()) active.cardTools?.cancelReads();
