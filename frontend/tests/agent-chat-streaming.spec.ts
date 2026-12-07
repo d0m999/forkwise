@@ -1,6 +1,6 @@
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { chooseConversation } from './agent-chat-header-fixture';
+import { chooseConversation, conversationSwitcher, openConversationList } from './agent-chat-header-fixture';
 import { createTestProject, projectFixtureHome } from './project-fixture';
 import { expect, test } from './writing-board-fixture';
 
@@ -189,6 +189,7 @@ test('活动 SSE 断线后先用详情读回，重连补最新正文且终态仍
 const interruptionCases = {
   before: '中断前较早的详情不能截短已经显示的第二段',
   during: '等待中断回执时收到并显示的第二段在确认后仍保留',
+  background: '等待中断回执时列表遮住的第二段不会留作已显示片段',
   unverified: '等待中断回执时核验失败的片段在确认后不会复活',
 };
 for (const [scenario, title] of Object.entries(interruptionCases)) test(title, async ({ page, workspace }) => {
@@ -246,6 +247,12 @@ for (const [scenario, title] of Object.entries(interruptionCases)) test(title, a
     if (scenario === 'during') {
       releaseSecond();
       await expect(transcript.getByText(second, { exact: true })).toBeVisible();
+    } else if (scenario === 'background') {
+      await openConversationList(chat);
+      releaseSecond();
+      const hiddenReply = chat.locator('.agent-chat-conversation .agent-chat-reply').filter({ hasText: second });
+      await expect(hiddenReply).toHaveCount(1);
+      await expect(hiddenReply).toBeHidden();
     } else if (scenario === 'unverified') {
       writeFileSync(join(nativeHome, 'fixture-reject-preview-read'), '', { mode: 0o600 });
       releaseSecond();
@@ -253,6 +260,10 @@ for (const [scenario, title] of Object.entries(interruptionCases)) test(title, a
     }
     await expect.poll(() => delivered).toBeGreaterThan(1);
   } finally { sendInterrupt(); }
+  if (scenario === 'background') {
+    await expect(chat.getByRole('separator', { name: '本轮已中断', includeHidden: true })).toHaveCount(1);
+    await conversationSwitcher(chat).click();
+  }
   await expect(transcript.getByRole('separator', { name: '本轮已中断' })).toBeVisible({ timeout: 10_000 });
   const retained = transcript.getByText('中断前已显示的片段');
   if (scenario === 'unverified') {
@@ -260,7 +271,10 @@ for (const [scenario, title] of Object.entries(interruptionCases)) test(title, a
     await expect(assistants).toHaveCount(0);
   } else {
     await expect(retained).toBeVisible({ timeout: 4000 });
-    await expect(transcript.getByText(second, { exact: true })).toBeVisible({ timeout: 4000 });
+    if (scenario === 'background') {
+      await expect(transcript.getByText(first, { exact: true })).toBeVisible({ timeout: 4000 });
+      await expect(transcript.getByText(second, { exact: true })).toHaveCount(0);
+    } else await expect(transcript.getByText(second, { exact: true })).toBeVisible({ timeout: 4000 });
   }
 });
 
@@ -365,10 +379,13 @@ for (const scenario of ['失败', '模型改派', '访问失效', '先待批准'
     const first = '正在生成的合成片段';
     let holdDetail = false;
     let firstDetail: object | undefined;
+    let holdAfterFailedCheck = false;
+    const releaseDetail = Promise.withResolvers<void>();
     if (scenario !== '先待批准') await page.route(detailPath, async route => {
       const response = await route.fetch();
       if (!response.ok()) return route.fulfill({ response });
       const detail = await response.json();
+      if (holdAfterFailedCheck) await releaseDetail.promise;
       if (holdDetail && firstDetail) return route.fulfill({ response, json: firstDetail });
       const messages = detail.messages.filter((message: { preview?: boolean }) => !message.preview);
       if (detail.messages.some((message: { text: string }) => message.text === first) && !firstDetail)
@@ -402,8 +419,31 @@ for (const scenario of ['失败', '模型改派', '访问失效', '先待批准'
       else await expect(partial).toBeVisible();
       await expect(chat.getByRole('button', { name: '发送', exact: true })).toBeDisabled();
       await expect(chat.getByRole('button', { name: '中断本轮' })).toHaveCount(0);
-      await card.getByRole('button', { name: '拒绝', exact: true }).click();
-      await expect(card.getByText('已拒绝')).toBeVisible();
+      if (scenario === '正文后待批准') {
+        const failRead = join(nativeHome, 'fixture-reject-preview-read');
+        writeFileSync(failRead, '', { mode: 0o600 });
+        try {
+          await expect(partial).toHaveCount(0, { timeout: 4000 });
+          holdAfterFailedCheck = true;
+          const accepted = page.waitForResponse(response => response.request().method() === 'POST' &&
+            new URL(response.url()).pathname.includes('/requests/'));
+          await card.getByRole('button', { name: '拒绝', exact: true }).click();
+          const action = await accepted;
+          expect(action.status()).toBe(200);
+          expect(await action.json()).not.toHaveProperty('nativePreviewCheck');
+          await expect(card.getByText('正在等待原生确认…', { exact: true })).toBeVisible({ timeout: 4000 });
+          await expect(partial).toHaveCount(0);
+        } finally {
+          unlinkSync(failRead);
+          holdAfterFailedCheck = false;
+          releaseDetail.resolve();
+        }
+        await expect(card.getByText('已拒绝')).toBeVisible();
+        await expect(partial).toBeVisible({ timeout: 5000 });
+      } else {
+        await card.getByRole('button', { name: '拒绝', exact: true }).click();
+        await expect(card.getByText('已拒绝')).toBeVisible();
+      }
       const answer = transcript.getByText(first + '，第二段。', { exact: true });
       if (scenario === '正文后待批准') {
         writeFileSync(join(nativeHome, threadId + '-second'), '', { mode: 0o600 });

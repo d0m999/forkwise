@@ -17,7 +17,7 @@ import type { CardChip, CardSource, FixedMaterial, PinnedPdf, QuestionPart, Reco
 import { readNativePreview } from './agent-chat-preview';
 import type { ChatErrorPresentation, MaterialStatus, NativePreviewCheck, NativePreviewUpdate, NativePreviewVersion, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
 import { knownExternalSendRejections, materialFingerprint, materialKey as disclosureMaterialKey, type ConfirmedMaterial } from '../../backend/src/agent-chat/disclosure';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { ChatDraftEditor, editDraft, emptyDraft, insertDraft, type ChatDraft, type DraftPart } from "./chat-draft";
 import type { ChatMentionCandidate } from "./chat-mention-picker";
 import "./agent-chat.css";
@@ -1073,7 +1073,24 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const [externalId, setExternalId] = useState("");
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const [detail, setDetail] = useState<ConversationDetail>();
+  const [detail, updateDetail] = useState<ConversationDetail>();
+  const setDetail = useCallback((action: SetStateAction<ConversationDetail | undefined>) => {
+    updateDetail(previous => {
+      const next = typeof action === 'function' ? action(previous) : action;
+      const check = previous?.nativePreviewCheck;
+      const turn = next?.nativeTurn;
+      if (!previous || !next?.busy || turn?.status !== 'inProgress' ||
+          previous.id !== next.id || previous.projectId !== next.projectId || previous.threadId !== next.threadId ||
+          previous.nativeTurn?.id !== turn.id) return next;
+      if (previous.rejectedTurnId === turn.id && next.rejectedTurnId !== turn.id) return previous;
+      if (!check || next.rejectedTurnId === turn.id ||
+          (next.nativePreviewCheck && comparePreview(next.nativePreviewCheck, check) >= 0)) return next;
+      // A newer action receipt can update controls without having checked the native preview.
+      const messages = next.messages.filter(message => !message.preview);
+      if (!check.unverified) messages.push(...previous.messages.filter(message => message.preview));
+      return { ...next, messages, nativePreviewCheck: check };
+    });
+  }, []);
   const [livePreview, setLivePreview] = useState<{ key: string; update?: NativePreviewUpdate; minimumRead?: number }>();
   const [previewReadback, setPreviewReadback] = useState(0);
   const lastSelectedDetail = useRef<Pick<ConversationDetail, 'id' | 'threadId'> | undefined>(undefined);
@@ -1510,7 +1527,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     (observedPreview.minimumRead ?? 0) > (current?.previewReadOrder ?? 0));
   const hidePreview = previewRejected || previewUnverified || previewUnavailable ||
     projectedPreview?.state === 'withdrawn' || projectedPreview?.state === 'ended';
-  const pushedPreview = projectedPreview?.state === 'active' && projectedPreview.revision >= (current?.nativePreviewRevision ?? 0)
+  const detailPreviewRevision = Math.max(current?.nativePreviewRevision ?? 0, detailCheck?.revision ?? 0);
+  const pushedPreview = projectedPreview?.state === 'active' && projectedPreview.revision >= detailPreviewRevision
     ? projectedPreview : undefined;
   let visibleDetail = current;
   if (current && (hidePreview || pushedPreview)) {
@@ -1542,13 +1560,13 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   if (previewModel && firstPreviewId) modelByMessage.set(firstPreviewId, previewModel);
   const projectedMessages = useTranscriptMessages(visibleDetail, conversationVisible ? lifecycleScope : undefined, !!detailError, transcriptEvidence.dividers);
   useLayoutEffect(() => {
-    if (!composerKey || !previewKey || !nativeTurn || !latestCheck || hidePreview) return;
+    if (listOpen || !composerKey || !previewKey || !nativeTurn || !latestCheck || hidePreview) return;
     const attempt = interrupts.get(composerKey);
     if (!attempt || attempt.threadId !== current?.threadId || attempt.turnId !== nativeTurn.id ||
         comparePreview(latestCheck, attempt.previewCheck) <= 0) return;
     const previews = projectedMessages.filter(message => message.preview);
     if (previews.length) updateInterrupt(composerKey, attempt, { ...attempt, previews, previewCheck: latestCheck });
-  }, [composerKey, previewKey, nativeTurn, latestCheck, hidePreview, current?.threadId, projectedMessages, interrupts, updateInterrupt]);
+  }, [listOpen, composerKey, previewKey, nativeTurn, latestCheck, hidePreview, current?.threadId, projectedMessages, interrupts, updateInterrupt]);
   const settlingPreviews = stopAttempt && current?.busy && !current.error && !detailError && current.threadId === stopAttempt.threadId &&
     current.nativeTurn?.id === stopAttempt.turnId && current.nativeTurn.status !== 'inProgress' && current.rejectedTurnId !== stopAttempt.turnId
     ? stopAttempt.previews.filter(preview => !projectedMessages.some(message => message.id === preview.id)) : [];
