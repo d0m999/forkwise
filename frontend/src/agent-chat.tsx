@@ -13,9 +13,10 @@ import { ChatCardLinks, ChatQuestion, type NavigateChatSource, type OpenChatCard
 import { BackgroundApprovalStatus, ChatHeader, RemoveConversationDialog } from './agent-chat-header';
 import { ConversationList, type ConversationListRow, type ConversationListState } from './agent-chat-conversation-list';
 import { ChatConversationSearch, chatMessageMatchesSearch, type ChatSearchState } from './agent-chat-search';
+import { ChatMetaBar, type ChatRunState } from './agent-chat-meta-bar';
 import type { CardChip, CardSource, FixedMaterial, PinnedPdf, QuestionPart, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 import { readNativePreview } from './agent-chat-preview';
-import type { ChatErrorPresentation, MaterialStatus, NativePreviewCheck, NativePreviewUpdate, NativePreviewVersion, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
+import type { ChatErrorPresentation, MaterialStatus, NativePreviewCheck, NativePreviewUpdate, NativePreviewVersion, NativeProjectPermissions, NativeTurnReceipt } from '../../backend/src/agent-chat/chat';
 import { knownExternalSendRejections, materialFingerprint, materialKey as disclosureMaterialKey, type ConfirmedMaterial } from '../../backend/src/agent-chat/disclosure';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { ChatDraftEditor, editDraft, emptyDraft, insertDraft, type ChatDraft, type DraftPart } from "./chat-draft";
@@ -83,6 +84,8 @@ type PinFocus = { conversationId: string; targetKey: string; node: HTMLElement; 
 type ConversationDetail = Conversation & { nativePreviewRevision?: number; nativePreviewCheck?: NativePreviewCheck; previewReadOrder?: number; handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PinnedPdf[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
   approvalWarning?: string; errorPresentation?: ChatErrorPresentation; nativeTurn?: NativeTurnReceipt; draftFailureTurnId?: string; rejectedTurnId?: string;
   nativeProject?: true;
+  nativeProjectPermissions?: NativeProjectPermissions;
+  nativeTurnUnconfirmed?: true;
   nativeDispatch?: { requestId: string; turnId?: string; status: 'checking' | 'blocked' | 'completed' | 'interrupted' | 'failed' | 'not-sent' };
   qualifiedReceipt?: { projectId: string; model: string; requestId: string; turnId: string; cited: boolean;
     usage?: { input_tokens?: number; output_tokens?: number } };
@@ -152,9 +155,9 @@ type ComposerSend = {
   bound?: { threadId: string | null; turnId: string | undefined };
   outcomes: ReadonlyMap<string, ComposerSendOutcome>;
 };
-type ComposerSendOutcome = { restoreDraft: boolean; failureMessage?: string };
-type ComposerSendRecovery = { message?: string; original?: ChatDraft };
-type ComposerDraftRecoveries = { message: string | undefined; originals: ChatDraft[] };
+type ComposerSendOutcome = { restoreDraft: boolean; failureMessage?: string; deliveryUnconfirmed?: boolean };
+type ComposerSendRecovery = { message?: string; original?: ChatDraft; deliveryUnconfirmed?: boolean };
+type ComposerDraftRecoveries = { message: string | undefined; originals: ChatDraft[]; deliveryUnconfirmed: boolean };
 type ComposerInterrupt = { requestId: symbol; threadId: string | null; turnId: string; previews: Message[]; previewCheck: NativePreviewVersion | undefined; history: Message[] } & (
   { state: 'requesting' | 'accepted' } | { state: 'checking'; error: string }
 );
@@ -883,7 +886,7 @@ export function AgentChat({ open, enabled, project, entryApproval, layoutControl
     else sendingConversations.delete(key);
     const saved = sendErrors.get(key)?.originals ?? [];
     const originals = error?.original ? [...saved, error.original] : saved;
-    if (error || originals.length) sendErrors.set(key, { message: error?.message, originals });
+    if (error || originals.length) sendErrors.set(key, { message: error?.message, originals, deliveryUnconfirmed: !!error?.deliveryUnconfirmed });
     else sendErrors.delete(key);
     refreshSends(value => value + 1);
     return true;
@@ -1760,6 +1763,32 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     stopping ? '正在中断…' : current?.request?.type === 'input' ? '等待你回答工具请求' : preparingToSend ? '正在发送…' :
       current?.busy ? current.receivedCharacters ? `正在生成 · 已收到 ${current.receivedCharacters} 个字符` :
         'Codex 正在处理当前回合…' : sending ? '等待发送回执…' : undefined;
+  const needsStatusReadback = detailError || previewUnavailable || projectedPreview?.state === 'ended' ||
+    projectedPreview?.state === 'withdrawn' || current?.nativeTurnUnconfirmed;
+  const activeNativeTurn = current?.busy && (nativeTurn?.status === 'inProgress' || !!current.activeTurnId);
+  const dispatchStatus = current?.nativeDispatch?.status;
+  const runState: ChatRunState = needsStatusReadback ? 'unconfirmed'
+    : stopUnconfirmed ? 'stop-unconfirmed'
+    : stopping ? 'interrupting'
+    : approvalWaiting ? 'waiting-approval'
+    : current?.request?.type === 'input' ? 'waiting-input'
+    : preparingToSend && sendAttempt?.isTurn ? 'sending'
+    : activeNativeTurn && !previewRejected ? 'running'
+    : sending && sendAttempt?.isTurn ? 'sending-receipt'
+    : dispatchStatus === 'checking' || dispatchStatus === 'blocked' || sendAttempt?.awaitingNativeDispatch ||
+        unconfirmedDisclosure || sendError?.deliveryUnconfirmed
+      ? 'dispatch-unconfirmed'
+    : current?.rejectedTurnId ? confirmedRejectedTurn(current, current.rejectedTurnId) ? 'failed' : 'unconfirmed'
+    : current?.busy || nativeTurn?.status === 'inProgress' ? 'unconfirmed'
+    : dispatchStatus === 'not-sent' ? 'send-failed'
+    : terminalStatus === 'failed' || terminalStatus === 'interrupted' ? terminalStatus
+    : sendError?.message && !paragraph ? 'send-failed'
+    : terminalStatus ?? (current?.threadId ? 'idle' : 'unsent');
+  const permissionProof = current?.nativeProjectPermissions;
+  const nativePermissions = permissionProof && projectId && activeNativeTurn && !needsStatusReadback && !previewUnverified &&
+    !previewRejected && !stopUnconfirmed && permissionProof.cwd === workspaceDirectory &&
+    current?.threadId === permissionProof.threadId && nativeTurn?.id === permissionProof.turnId && nativeTurn.status === 'inProgress'
+    ? permissionProof : undefined;
   useEffect(() => {
     if (!materialPath || !materialKey) return;
     const controller = new AbortController();
@@ -1983,7 +2012,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
 
   function settleOutgoingDraft(key: string, id: string, sent: ComposerSend, outcome?: ComposerSendOutcome, preserveOriginal = false) {
     const next = drafts.get(id) ?? emptyDraft;
-    let recovery: ComposerSendRecovery | undefined = outcome?.failureMessage ? { message: outcome.failureMessage } : undefined;
+    let recovery: ComposerSendRecovery | undefined = outcome?.failureMessage
+      ? { message: outcome.failureMessage, deliveryUnconfirmed: !!outcome.deliveryUnconfirmed } : undefined;
     if (outcome?.restoreDraft && sent.editingNext && next.parts !== sent.draft.parts) {
       if (!next.parts.length) writeDraft(id, sent.draft);
       else recovery = { ...recovery, original: sent.draft };
@@ -2731,8 +2761,12 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
           awaitingReadback = { ...outgoing, pending: false, editingNext: true, bound: { threadId: result.threadId, turnId } };
       }
     } catch (error) {
-      outcome = { restoreDraft: true, failureMessage: (error as Error).message };
       const response = error instanceof ChatRequestError ? error : undefined;
+      const rejectedBeforeTurn = !!response?.code && knownExternalSendRejections.has(response.code);
+      const couldHaveSent = dispatched && !rejectedBeforeTurn && !response?.dispatchNotStarted &&
+        response?.code !== 'CODEX_DISPATCH_NOT_STARTED' &&
+        (!response || response.status < 400 || response.status === 408 || response.status >= 500);
+      outcome = { restoreDraft: true, failureMessage: (error as Error).message, deliveryUnconfirmed: couldHaveSent };
       if (nativeRequestId && dispatched && (!response?.code || response.status < 400 ||
           [408, 502, 504].includes(response.status) || response.code === 'CODEX_NATIVE_DISPATCH_UNCONFIRMED')) {
         awaitingReadback = { ...submitted, pending: false, awaitingNativeDispatch: true };
@@ -2741,7 +2775,6 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
           setRefresh(value => value + 1);
         }
       }
-      const rejectedBeforeTurn = !!response?.code && knownExternalSendRejections.has(response.code);
       const refreshStatus = response?.code === 'CODEX_MODEL_UNAVAILABLE' || response?.code === 'CODEX_LOGIN_REQUIRED';
       if (externalCard && externalTarget) {
         externalFailed = true;
@@ -3320,10 +3353,9 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
                 <button type="button" disabled={pending || writingPins || current.busy} aria-label={`移除${object.title}`}
                   onClick={()=>void updateContext({removeObject:{kind:object.kind,id:object.id}})}>移除</button></div>)}
             </section>}
-            {(generationSummary || materialSummary || (sendConstraint && !externalCard && !offer) || refusedExternal || (plan && planHintFor === current.id)) &&
+            {(previewModel || (approvalWaiting && !!current.receivedCharacters) || materialSummary ||
+                (sendConstraint && !externalCard && !offer) || refusedExternal || (plan && planHintFor === current.id)) &&
               <div className="agent-chat-compose-status">
-                {generationSummary && <p role={generationSummary === 'Codex 正在处理当前回合…' ? 'status' : undefined}
-                  aria-live={generationSummary === 'Codex 正在处理当前回合…' ? 'off' : undefined}>{generationSummary}</p>}
                 {approvalWaiting && !!current.receivedCharacters && <p>已收到 {current.receivedCharacters} 个字符</p>}
                 {previewModel && <p title="本轮实际模型">{modelLabels[previewModel] ?? previewModel}</p>}
                 {sendConstraint && !externalCard && !offer && <p id="agent-chat-send-constraint">{sendConstraint}</p>}
@@ -3420,6 +3452,10 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
                   type="submit" className="agent-chat-compose-action agent-chat-primary" aria-label="发送" title="发送" disabled={!canSend}
                   aria-describedby={sendConstraint && !externalCard && !offer ? 'agent-chat-send-constraint' : undefined}><ChatMessageIcon name="send" size={20} /></button>}
               </div>} />
+            <ChatMetaBar key={current.id} state={runState} receivedCharacters={current.receivedCharacters}
+              projectDirectory={projectId ? workspaceDirectory : undefined} recordedDirectory={current.nativeCwd}
+              permissions={nativePermissions} defaultReadOnly={!!current.nativeProject && !current.busy && !needsStatusReadback &&
+                dispatchStatus !== 'checking' && dispatchStatus !== 'blocked'} />
             {!offer && canChooseParagraph && <button type="button" disabled={pending || !question.trim()} onClick={() => void previewOpenAI()}>选择授权段落</button>}
           </form>}
         </>

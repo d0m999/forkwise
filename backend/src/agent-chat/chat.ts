@@ -181,6 +181,8 @@ export type NativePreviewUpdate = NativePreviewVersion & { projectId: string; co
 
 type NativePreviewObserver = { changed: (urgent: boolean) => void; close: () => void };
 
+export type NativeProjectPermissions = NonNullable<ReturnType<CodexConnection['checkProfile']>> & { threadId: string; turnId: string };
+
 type RunningChat = {
   cardContext?: CardTurnContext | undefined;
   cardRecord?: CardTurn | undefined;
@@ -191,6 +193,8 @@ type RunningChat = {
   expectedModel: ChatModel;
   plan: boolean;
   nativeProjectPlan?: { cwd: string; path?: string; verifiedInstructionSources?: boolean; rolloutVersion?: string; ownedStart?: RecordingStart };
+  nativeProjectPermissions?: NativeProjectPermissions;
+  unconfirmedStart?: true;
   controls?: TurnControls;
   messages: Message[];
   previousTurnIds: string[];
@@ -1486,7 +1490,13 @@ export class AgentChat {
       : undefined;
     const characters = !active.completedTurn && !active.streaming?.ended && !rejection ? active.streaming?.receivedCharacters : 0;
     const turn = active.streaming && { id: active.streaming.turnId, status: active.completedTurn?.status ?? 'inProgress' };
+    const permissions = active.nativeProjectPermissions;
+    const nativeProjectPermissions = !rejection && !active.streaming?.ended && turn?.status === 'inProgress' &&
+      permissions?.threadId === chat.threadId && permissions?.turnId === turn.id &&
+      active.streaming?.writer.canWitnessNativeProjectThread(permissions.threadId) ? permissions : undefined;
     return { ...this.detail(chat, messages, true, chat.model, rejection, turn), ...active.controls?.detail(),
+      ...(nativeProjectPermissions && { nativeProjectPermissions }),
+      ...((active.unconfirmedStart || active.streaming?.ended || active.completedTurn) && { nativeTurnUnconfirmed: true as const }),
       ...(active.controls?.hasPendingApproval() ? { pendingApproval: true } : {}),
       ...(characters ? { receivedCharacters: characters } : {}),
       ...(active.rejectedModelTurnId ? { rejectedTurnId: active.rejectedModelTurnId } : {}),
@@ -2360,6 +2370,8 @@ export class AgentChat {
       }
       const rejectedTurnId = rejection ? chat.rejectedModelTurnId : undefined;
       const { expected, conflicting } = terminalReadbackFacts(chat, thread);
+      const lastVisibleTurn = thread.turns.findLast(turn => turn.id !== chat.rejectedModelTurnId);
+      let nativeTurnUnconfirmed = !!lastVisibleTurn && conflicting.has(lastVisibleTurn.id);
       const failure = this.errors.get(id);
       const readbackErrors: DetailErrorPart[] = [];
       if (!rejection) {
@@ -2376,6 +2388,8 @@ export class AgentChat {
         const sourceStatus = sourceTurn && sourceTurn.status === expectedSourceStatus
           ? terminalTurnStatus.safeParse(sourceTurn.status).data : undefined;
         const terminalPending = conflicting.size > 0 || pendingReadback || (restricted && !sourceStatus);
+        nativeTurnUnconfirmed ||= !!pendingReadback && (!readbackTurn || readbackTurn === lastVisibleTurn) ||
+          !!restricted && !sourceStatus && (!sourceTurn || sourceTurn === lastVisibleTurn);
         if (pendingReadback?.rpcError) readbackErrors.push(pendingReadback.rpcError);
         if (terminalPending) readbackErrors.push(unconfirmedTerminal);
         if (sourceRestriction && restricted) {
@@ -2386,7 +2400,6 @@ export class AgentChat {
           readbackErrors.push('原生历史中有见岔无法核实来源的记录，暂无法续发。可在此查看结果。');
         }
       }
-      const lastVisibleTurn = thread.turns.findLast(turn => turn.id !== chat.rejectedModelTurnId);
       const nativeTurn = lastVisibleTurn && !conflicting.has(lastVisibleTurn.id) ? lastVisibleTurn : undefined;
       // A restricted earlier turn stays identifiable after another native turn is appended.
       const matchesHistory = ({ turnId, status }: TerminalErrorPart) =>
@@ -2394,6 +2407,7 @@ export class AgentChat {
         thread.turns.some(turn => turn.id === turnId && turn.status === status);
       return { ...this.detail(chat, this.historyMessages(chat, thread, conflicting), thread.status.type === 'active', thread.model ?? chat.model,
         rejection, nativeTurn, readbackErrors, matchesHistory),
+        ...(nativeTurnUnconfirmed && { nativeTurnUnconfirmed: true as const }),
         ...(rejectedTurnId ? { rejectedTurnId } : {}) };
     } finally { await connection.close(); }
   }
@@ -2778,6 +2792,7 @@ export class AgentChat {
     let confirmedPrivateCwd: string | undefined;
     let reopenedTerminal: { history: NativeThread; checkpoint: string | null } | undefined;
     let previousNativeHistory: NativeThread | undefined;
+    let verifiedPermissions: ReturnType<CodexConnection['checkProfile']>;
     let rerouteDeadline: ReturnType<typeof setTimeout> | undefined;
     let beginFinish: () => void = () => {};
     const terminalEvents: { method: string; params: unknown }[] = [];
@@ -2953,7 +2968,7 @@ export class AgentChat {
           cwd, model: expected, ...(nativeProjectPlan ? nativeProjectPlanSettings : {}),
           ...(connection.derivedProfile ? { permissions: connection.derivedProfile } : {}),
         });
-        connection.checkProfile(result);
+        verifiedPermissions = connection.checkProfile(result);
         const opened = openResult.safeParse(result);
         requireThat(opened.success && (!previous || opened.data.thread.id === previous),
           'CODEX_THREAD_UNAVAILABLE', '无法启动或恢复这段原生 Codex 会话。', 503);
@@ -3086,6 +3101,11 @@ export class AgentChat {
       const started = z.object({ turn: z.object({ id: z.string(), status: z.string() }) }).safeParse(response);
       requireThat(started.success, 'CODEX_TURN_UNKNOWN', '无法确认发送结果，请重新读取会话后再试。', 503);
       turn = { id: started.data.turn.id, status: 'inProgress', items: [] };
+      const verifiedStart = started.data.turn.status === 'inProgress' && !!turn.id.trim() && !active.previousTurnIds.includes(turn.id);
+      if (!verifiedStart) active.unconfirmedStart = true;
+      if (!terminal && verifiedPermissions && chat.threadId && verifiedStart) {
+        active.nativeProjectPermissions = { ...verifiedPermissions, threadId: chat.threadId, turnId: turn.id };
+      }
       if (chat.nativeProjectDispatch) {
         chat.nativeProjectDispatch.turnId = turn.id;
         try { this.save(); } catch { /* The durable client input identity can still reconcile this turn. */ }

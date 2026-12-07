@@ -540,6 +540,88 @@
   overflow-wrap: anywhere;
 }
 .agent-chat-compose-status p { margin: 0; }
+.agent-chat-meta-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  min-height: 32px;
+  padding-inline: 4px;
+  color: var(--chat-text-secondary);
+  font-size: 11px;
+  line-height: 16px;
+}
+.agent-chat-meta-state {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.agent-chat-meta-state::before {
+  content: "";
+  flex: 0 0 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.agent-chat-meta-state[data-tone="active"] { color: var(--chat-accent); }
+.agent-chat-meta-state[data-tone="waiting"] { color: var(--chat-warning); }
+.agent-chat-meta-state[data-tone="failed"] { color: var(--chat-danger); }
+.agent-chat-permissions { flex: none; }
+.agent-chat-permissions-trigger {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding-inline: 4px;
+  border-radius: 6px;
+  color: var(--chat-text);
+  cursor: pointer;
+  list-style: none;
+}
+.agent-chat-permissions-trigger::-webkit-details-marker { display: none; }
+.agent-chat-permissions-trigger:hover,
+.agent-chat-permissions[open] .agent-chat-permissions-trigger { background: var(--chat-surface-hover); }
+.agent-chat-permissions-trigger:focus-visible {
+  outline: 2px solid var(--chat-focus);
+  outline-offset: 1px;
+}
+.agent-chat-permissions-summary { color: var(--chat-text-secondary); }
+.agent-chat-permissions-details {
+  position: absolute;
+  z-index: 4;
+  inset-inline-end: 0;
+  inset-block-end: calc(100% + 4px);
+  box-sizing: border-box;
+  width: min(100%, 340px);
+  max-height: 42dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  border: 1px solid var(--chat-border);
+  border-radius: 8px;
+  background: var(--chat-surface);
+  box-shadow: 0 3px 12px var(--chat-shadow);
+  font-size: 12px;
+  line-height: 18px;
+}
+.agent-chat-permissions-details dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 0;
+}
+.agent-chat-permissions-details dd {
+  margin: 0;
+  color: var(--chat-text);
+  overflow-wrap: anywhere;
+}
+.agent-chat-permissions-details p { margin: 6px 0 0; }
+@media (pointer: coarse) { .agent-chat-permissions-trigger { min-height: 44px; } }
 #agent-chat-send-constraint { color: var(--chat-accent); }
 .agent-chat-qualified-controls .agent-chat-muted { padding: 0; }
 .agent-chat-draft {

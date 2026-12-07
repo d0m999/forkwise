@@ -1,0 +1,74 @@
+import type { NativeProjectPermissions } from '../../backend/src/agent-chat/chat';
+
+const turnStates = {
+  unsent: { label: '尚未发送', tone: 'quiet' },
+  idle: { label: '暂无活动回合', tone: 'quiet' },
+  sending: { label: '正在发送…', tone: 'active', announce: '正在将消息发给 Codex。' },
+  'sending-receipt': { label: '等待发送回执…', tone: 'active', announce: '正在等待 Codex 确认已收到消息。' },
+  running: { label: 'Codex 正在处理当前回合…', tone: 'active' },
+  'waiting-approval': { label: '等待你批准', tone: 'waiting' },
+  'waiting-input': { label: '等待你回答工具请求', tone: 'waiting', announce: 'Codex 需要你回答工具请求。' },
+  interrupting: { label: '正在中断…', tone: 'waiting', announce: '已请求中断 Codex 回合。' },
+  completed: { label: '本轮已完成', tone: 'quiet' },
+  interrupted: { label: '本轮已中断', tone: 'quiet' },
+  failed: { label: '本轮失败', tone: 'failed' },
+  'send-failed': { label: '发送失败', tone: 'failed', announce: '未能发出本轮消息。' },
+  unconfirmed: { label: '回合状态未确认', tone: 'waiting', announce: '暂时无法确认 Codex 正在运行还是已经结束。' },
+  'dispatch-unconfirmed': { label: '发送结果未确认', tone: 'waiting', announce: '暂时无法确认 Codex 是否收到消息。' },
+  'stop-unconfirmed': { label: '中断结果尚未确认。请刷新对话。', tone: 'waiting', announce: '暂时无法确认 Codex 是否已中断回合。' },
+};
+export type ChatRunState = keyof typeof turnStates;
+
+// Adapted from ComposerMetaBar.tsx at CodexMonitor dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5.
+// Copyright (c) 2026 Thomas Ricouard. MIT license, see NOTICE.
+export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recordedDirectory, permissions, defaultReadOnly }: {
+  state: ChatRunState;
+  receivedCharacters: number | undefined;
+  projectDirectory: string | null | undefined;
+  recordedDirectory: string | undefined;
+  permissions: NativeProjectPermissions | undefined;
+  defaultReadOnly: boolean;
+}) {
+  const row = turnStates[state];
+  const status = state === 'running' && receivedCharacters ? `正在生成 · 已收到 ${receivedCharacters} 个字符` : row.label;
+  return <div className="agent-chat-meta-bar" role="group" aria-label="Codex 运行状态">
+    <p className="agent-chat-meta-state" data-tone={row.tone}>{status}</p>
+    <div className="agent-chat-visually-hidden" role="status" aria-atomic="true">{'announce' in row && row.announce}</div>
+    <details className="agent-chat-permissions" onKeyDown={event => {
+      if (event.key !== 'Escape' || !event.currentTarget.open) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.currentTarget.open = false;
+    }}>
+      <summary className="agent-chat-permissions-trigger">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" width="14" height="14">
+          <path d="M12 4l7 3v5c0 4.5-3 7.5-7 8-4-0.5-7-3.5-7-8V7l7-3z"
+            stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+          {permissions && <path d="M9.5 12.5l1.8 1.8 3.7-4" stroke="currentColor" strokeWidth="1.4"
+            strokeLinecap="round" strokeLinejoin="round" />}
+        </svg>
+        <span>权限详情</span>
+        <span className="agent-chat-permissions-summary">{permissions ? '已核验 · 只读' : '权限未核验'}</span>
+      </summary>
+      <div className="agent-chat-permissions-details">
+        <dl>
+          {projectDirectory !== undefined && <>
+            <dt>项目绑定目录</dt><dd>{projectDirectory ?? '尚未绑定'}</dd>
+          </>}
+          {!permissions && recordedDirectory && <>
+            <dt>会话记录的目录</dt><dd>{recordedDirectory}</dd>
+          </>}
+          {permissions && <>
+            <dt>实际工作目录</dt><dd>{permissions.cwd}</dd>
+            <dt>可读范围</dt><dd>工作目录与必要的运行文件</dd>
+            <dt>工具沙箱写入</dt><dd>禁止写入</dd>
+            <dt>联网</dt><dd>禁止工具沙箱联网</dd>
+            <dt>询问</dt><dd>按请求由你审核</dd>
+          </>}
+        </dl>
+        <p>{permissions ? '本轮沿用已核验的会话权限' : '实际权限未核验'}</p>
+        {defaultReadOnly && !permissions && <p>项目对话默认只读，发送时核验。</p>}
+      </div>
+    </details>
+  </div>;
+}

@@ -320,6 +320,7 @@ export class CodexConnection {
       ...(projectPlan ? { modelProvider: z.literal('openai') } : {}) }).safeParse(result);
     if (!valid.success) throw new DomainError('CODEX_PROJECT_CONTEXT_BLOCKED', '原生会话的实际权限与已核验的材料隔离设置不符。', 403);
     this.projectPlanHasInstructionSources = !!projectPlan && opened.data.instructionSources.length > 0;
+    if (projectPlan) return { profile: 'project-read-only' as const, cwd: this.cwd };
   }
 
   private readonly child: ChildProcessWithoutNullStreams;
