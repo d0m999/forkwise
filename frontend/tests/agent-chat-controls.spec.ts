@@ -1889,3 +1889,51 @@ for (const keyboard of [true, false]) {
     expect(await log.evaluate(node => node.scrollTop)).toBe(before);
   });
 }
+
+test('项目原生启动回执丢失时保留原稿，只有同一次派发的完成回读才清空', async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  const row = { id: 'native-unknown', projectId, threadId: 'same-native-thread', model: luna, nativeProject: true };
+  const question = '从同一份本机资料继续核对';
+  let phase: 'idle' | 'checking' | 'different' | 'completed' = 'idle';
+  let requestId = '';
+  let sends = 0;
+  const unknown = '暂无法确认发送结果。请重新读取这段对话，核对此次发送。';
+  await page.route('**/api/agent-chat/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: [luna] } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [row] } });
+    if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
+    if (path.endsWith('/turns')) {
+      sends++;
+      requestId = route.request().postDataJSON().nativeRequestId;
+      phase = 'checking';
+      return route.fulfill({ status: 503, json: { code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED', message: unknown } });
+    }
+    const status = phase === 'checking' ? 'checking' : 'completed';
+    const receipt = phase === 'idle' ? undefined : {
+      requestId: phase === 'different' ? '另一次派发' : requestId, status,
+      ...(status === 'completed' && { turnId: 'native-confirmed-turn' }),
+    };
+    return route.fulfill({ json: { ...row, busy: false, nativeDispatch: receipt,
+      ...(phase === 'checking' && { error: unknown }),
+      messages: phase === 'completed' ? [{ id: 'native-user-message', role: 'user', text: question }] : [] } });
+  });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+  const send = chat.getByRole('button', { name: '发送', exact: true });
+  await editor.fill(question);
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect.poll(() => requestId).toMatch(/^[0-9a-f-]{36}$/);
+  await expect(chat.getByText(unknown).first()).toBeVisible();
+  await expect(editor).toHaveText(question);
+  await expect(send).toBeDisabled();
+  await editor.press('Enter');
+  phase = 'different';
+  await expect(editor).toHaveText(question);
+  phase = 'completed';
+  await expect(chat.getByRole('log').getByText(question)).toBeVisible();
+  await expect(editor).toBeEmpty();
+  expect(sends).toBe(1);
+});

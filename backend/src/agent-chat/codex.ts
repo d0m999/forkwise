@@ -375,7 +375,10 @@ export class CodexConnection {
   }
 
   call(method: string, params: object): Promise<unknown> {
-    if (this.stopped || !this.child.stdin.writable) return Promise.reject(rpcError());
+    if (this.stopped || !this.child.stdin.writable || this.child.stdin.destroyed) {
+      return Promise.reject(method === 'turn/start'
+        ? new DomainError('CODEX_DISPATCH_NOT_STARTED', '本机 Codex 已断开，本轮未发送。请重试。', 503) : rpcError());
+    }
     const id = ++this.sequence;
     return new Promise((accept, reject) => {
       const timer = setTimeout(() => {

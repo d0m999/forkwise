@@ -65,3 +65,20 @@ export function applyVerifiedToolState(tools: Map<string, string>, payload: unkn
     else tools.set(name, description);
   }
 }
+
+const filesystemState = z.object({ environments: z.object({ filesystem: z.string() }) });
+const filesystemPatch = z.strictObject({ environments: z.strictObject({ filesystem: z.string() }) });
+const projectInstructionPatch = z.strictObject({ agents_md: z.strictObject({ text: z.string().min(1) }) });
+
+export function verifiedProjectFilesystem(state: unknown) {
+  return filesystemState.safeParse(state).data?.environments.filesystem;
+}
+
+export function matchesResumedProjectWorldState(state: unknown, priorFilesystem: string | undefined, verifiedInstructions: boolean) {
+  if (verifiedInstructions && projectInstructionPatch.safeParse(state).success) return true;
+  const filesystem = filesystemPatch.safeParse(state).data?.environments.filesystem;
+  if (filesystem === undefined || priorFilesystem === undefined) return false;
+  const stable = (value: string) =>
+    value.replace(/(\/tmp\/arg0-macos\/codex-arg0)[a-zA-Z0-9]{6}(?=<\/path>)/gu, '$1');
+  return stable(filesystem) === stable(priorFilesystem);
+}

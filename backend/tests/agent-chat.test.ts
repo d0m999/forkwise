@@ -64,7 +64,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   omitNativeCompletion?: boolean;
   legacyProjectedCommand?: boolean;
   verifiedNativeWriter?: boolean;
-  nativeResumeAppend?: 'hidden' | 'settings';
+  nativeResumeAppend?: 'hidden' | 'hiddenSettings' | 'settings';
   ownedRolloutTelemetry?: boolean;
   holdPreflight?: boolean;
   holdHistoryRead?: boolean;
@@ -82,7 +82,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   nativeReadPaths?: readonly string[];
   changedNativeInput?: boolean;
   nativeConfigurationUpdate?: 'reasoning' | 'foreignEffort' | 'foreignSetting';
-  nativeToolDelta?: 'paired' | 'unpaired' | 'wrongKey' | 'newTool' | 'foreignText';
+  nativeToolDelta?: 'paired' | 'unpaired' | 'wrongKey' | 'newTool' | 'foreignText' | 'preInputTool' | 'hiddenWorld';
   changedNativeProfile?: boolean;
   unchangedNativeIntegrations?: boolean;
   unchangedNativeHooks?: boolean;
@@ -198,7 +198,8 @@ const flushSettings = (thread, change) => {
   if (nativeProjectPlan) {
     const { ordinal } = JSON.parse(readFileSync(thread.path, 'utf8').trimEnd().split('\\n').at(-1));
     const payload = change === 'nativeHidden' ? { type: 'fixture_unknown_context', text: '未核验材料占位' }
-      : { type: 'thread_settings_applied', thread_id: thread.id, thread_settings: appliedPlanSettings };
+      : { type: 'thread_settings_applied', thread_id: thread.id, thread_settings: appliedPlanSettings,
+        ...(change === 'hiddenSettings' && { injected_messages: ['未核验材料占位'] }) };
     appendFileSync(thread.path, JSON.stringify({ timestamp, ordinal: ordinal + 1, type: 'event_msg', payload }) + '\\n');
   } else {
     appendFileSync(thread.path, eventLine(timestamp, change === 'unknown' ? { type: 'fixture_unknown_context', text: '未核验材料占位' }
@@ -274,7 +275,7 @@ for await (const line of createInterface({input: process.stdin})) {
     assert.ok(excludeTurns === undefined || excludeTurns === true);
     assert.deepEqual(openParams, { threadId: params.threadId, cwd, ...(nativeProjectPlan ? nativePlanParams : {}) });
     const thread = load(params.threadId);
-    if (excludeTurns && nativeResumeAppend) flushSettings(thread, nativeResumeAppend === 'hidden' ? 'nativeHidden' : 'onResume');
+    if (excludeTurns && nativeResumeAppend) flushSettings(thread, nativeResumeAppend === 'hidden' ? 'nativeHidden' : nativeResumeAppend);
     if (holdResume === 'all' || !excludeTurns && holdResume) await waitForSignal(${JSON.stringify(resultSignal)});
     if (!excludeTurns) {
       if (terminalSettings && terminalSettings !== 'onClose') flushSettings(thread, terminalSettings);
@@ -440,6 +441,12 @@ for await (const line of createInterface({input: process.stdin})) {
         if (nativeToolDelta && turns.length === 1) {
           appendRecord(timestamp, 'world_state', { full: true, state: { tools: { mcp__fixture__search: '合成说明。' } } });
         }
+        if (nativeToolDelta === 'preInputTool' && turns.length === 2) appendRecord(timestamp, 'response_item', {
+          type: 'additional_tools', role: 'developer', tools: [{ name: 'not-a-native-tool' }],
+        });
+        if (nativeToolDelta === 'hiddenWorld' && turns.length === 2) appendRecord(timestamp, 'world_state', {
+          full: false, state: { additional_context: '不在项目授权范围内的隐藏内容' },
+        });
         const id = 'msg_01900000-0000-7000-8000-000000000001';
         appendRecord(timestamp, 'response_item', { type: 'message', id, role: 'user',
           content: [{ type: 'input_text', text: params.input[0].text }],
@@ -483,7 +490,7 @@ for await (const line of createInterface({input: process.stdin})) {
               ...(nativeConfigurationUpdate === 'foreignSetting' ? { tools: ['foreign-context'] } : {}) },
             { history_sequence: 9, sampled_through_sequence: 5, client_authored: false, harness_authored_configuration: true });
         }
-        if (nativeToolDelta && turns.length === 2) {
+        if (nativeToolDelta && !['preInputTool', 'hiddenWorld'].includes(nativeToolDelta) && turns.length === 2) {
           const tool = nativeToolDelta === 'wrongKey' ? 'mcp__fixture__other' : 'mcp__fixture__search';
           appendRecord('2026-11-27T08:00:00Z', 'response_item', { type: 'message', id: randomUUID(), role: 'developer',
             content: [{ type: 'input_text', text: '<tools>\\nRemoved deferred tool namespaces:\\n- mcp__fixture__search: ' +
@@ -2569,6 +2576,8 @@ it.each([
   ['wrongKey', { nativeToolDelta: 'wrongKey' }, false],
   ['newTool', { nativeToolDelta: 'newTool' }, false],
   ['foreignText', { nativeToolDelta: 'foreignText' }, false],
+  ['preInputTool', { nativeToolDelta: 'preInputTool' }, false],
+  ['hiddenWorld', { nativeToolDelta: 'hiddenWorld' }, false],
 ] as const)('原生上下文更新 %s 的项目历史续聊', async (_, behavior, allowed) => {
   const projectId = 'native-settings';
   const cwd = join(root, projectId);
@@ -2611,7 +2620,7 @@ it.each(['afterRecord','beforeRecord'] as const)('起始回执丢失 %s 后重�
   setFixtureModels(availableModels, { ...behavior, loseNativeStartReply });
   let chat = chats = new AgentChat(directory, 'test', host);
   const { id } = chat.create(projectId);
-  await expect(chat.send(id, '相同问题', projectId)).rejects.toMatchObject({ code: 'CODEX_TURN_UNKNOWN' });
+  await expect(chat.send(id, '相同问题', projectId)).rejects.toMatchObject({ code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED' });
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
   await chat.close();
   setFixtureModels(availableModels, behavior);
@@ -2627,7 +2636,7 @@ it.each(['afterRecord','beforeRecord'] as const)('起始回执丢失 %s 后重�
     expect(users[0]?.id).not.toBe(users[1]?.id);
   } else {
     expect(history.error).toContain('暂无法确认发送结果');
-    await expect(chat.send(id, '相同问题', projectId)).rejects.toMatchObject({ code: 'CODEX_TURN_UNKNOWN' });
+    await expect(chat.send(id, '相同问题', projectId)).rejects.toMatchObject({ code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED' });
   }
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(loseNativeStartReply === 'afterRecord' ? 2 : 1);
 });
@@ -2705,7 +2714,7 @@ it('只重验同一个旧项目线程的第二轮并幂等更新目标恢复记�
   expect((await chat.get(id, projectId)).error).toBeUndefined();
 });
 
-it('原生 writer 接续前再次核验完整记录；前一次回读后新增隐藏项不会发送', async () => {
+it.each(['hidden','hiddenSettings'] as const)('原生 writer 接续前再次核验完整记录；前一次回读后新增 %s 不会发送', async nativeResumeAppend => {
   const projectId = 'native-writer';
   const cwd = join(root, projectId);
   mkdirSync(cwd);
@@ -2720,7 +2729,7 @@ it('原生 writer 接续前再次核验完整记录；前一次回读后新增�
   const { id } = chat.create(projectId);
   await chat.send(id, '此前已核验的项目输入', projectId);
   await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
-  setFixtureModels(availableModels, { ...behavior, nativeResumeAppend: 'hidden' });
+  setFixtureModels(availableModels, { ...behavior, nativeResumeAppend });
   await expect(chat.send(id, '会话被另一个写入方修改', projectId)).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
 });

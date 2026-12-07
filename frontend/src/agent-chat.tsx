@@ -42,6 +42,7 @@ const approvalActionLabels = { accept: '批准', decline: '拒绝', cancel: '取
 const approvalActions = ['accept', 'decline', 'cancel'] as const;
 const expiredApprovalMessage = '这项待批准请求已结束或暂时不可读取。';
 const turnStatusLabels = { completed: '本轮已完成', interrupted: '本轮已中断', failed: '本轮失败' };
+const unknownNativeDispatch = '暂无法确认发送结果。请重新读取这段对话，核对此次发送。';
 const turnStatusPrefix = 'turn-status-';
 type LiveAnswerModel = { turnId: string; messageId: string; model: string };
 type TurnDivider = { turnId: string; status: NonNullable<Message['turnStatus']> };
@@ -80,6 +81,8 @@ type PinOperation = PinRemoval & (
 type PinFocus = { conversationId: string; targetKey: string; node: HTMLElement; stage: 'awaiting-undo' | 'action' };
 type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PinnedPdf[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
   approvalWarning?: string; errorPresentation?: ChatErrorPresentation; nativeTurn?: NativeTurnReceipt; draftFailureTurnId?: string; rejectedTurnId?: string;
+  nativeProject?: true;
+  nativeDispatch?: { requestId: string; turnId?: string; status: 'checking' | 'blocked' | 'completed' | 'interrupted' | 'failed' };
   qualifiedReceipt?: { projectId: string; model: string; requestId: string; turnId: string; cited: boolean;
     usage?: { input_tokens?: number; output_tokens?: number } };
   qualifiedAttempt?: { projectId: string; requestId: string; httpStatus: number } };
@@ -137,6 +140,8 @@ function externalConversationInputs(detail: ConversationDetail) {
 }
 type ComposerSend = {
   requestId: symbol;
+  nativeRequestId?: string;
+  awaitingNativeDispatch?: true;
   draft: ChatDraft;
   threadId: string | null;
   precedingTurnId: string | undefined;
@@ -1630,7 +1635,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const unconfirmedDisclosure = externalTarget ? unconfirmedDisclosures.get(externalTarget) : undefined;
   const canSubmit = !!current && (modelAvailable || !!paragraph) && (hasInlineCards || !!question.trim()) &&
     !pending && !sendAttempt && !current.busy && !current.request && !approvalWaiting && !current.qualifiedOpenAI && !offer &&
-    !writingPins && !waitingOnRemovedPin && !awaitingStop && !sendCoolingDown;
+    !writingPins && !waitingOnRemovedPin && !awaitingStop && !sendCoolingDown &&
+    current.nativeDispatch?.status !== 'checking' && current.nativeDispatch?.status !== 'blocked';
   const canSend = canSubmit && !externalCard;
   const sendConstraint = approvalWaiting ? '先处理待批准请求' : checkingPins ? '确认固定材料的保存状态后可发送。'
     : waitingOnRemovedPin ? '取消固定保存前暂缓发送。可撤销取消固定，或等待保存。' : writingPins ? '正在保存固定材料…'
@@ -1902,11 +1908,20 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
         }
         let result = readback;
         const outgoing = composerKey ? sendingConversations.get(composerKey) : undefined;
-        let awaitingReadback = !!outgoing?.isTurn;
+        let awaitingReadback = !!outgoing?.isTurn || result.nativeDispatch?.status === 'checking';
         if (composerKey && outgoing?.isTurn && result.id === selectedId && result.projectId === projectId &&
           (!outgoing.threadId || outgoing.threadId === result.threadId)) {
           const bound = outgoing.bound;
-          if (bound && result.threadId === bound.threadId) {
+          if (outgoing.awaitingNativeDispatch) {
+            const receipt = result.nativeDispatch;
+            if (receipt && receipt.requestId === outgoing.nativeRequestId && receipt.status !== 'checking') {
+              const restoreDraft = receipt.status !== 'completed';
+              if (!restoreDraft) separateOutgoingDraft(outgoing, result.id);
+              settleOutgoingDraft(composerKey, result.id, outgoing, { restoreDraft });
+              setActionError(previous => previous === unknownNativeDispatch ? '' : previous);
+              awaitingReadback = false;
+            }
+          } else if (bound && result.threadId === bound.threadId) {
             const outcome = bound.turnId ? outgoingOutcome(result, bound.turnId) :
               bound === boundBeforeRead && result.busy ? { restoreDraft: false } : undefined;
             const laterId = result.nativeTurn?.id;
@@ -2526,7 +2541,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
       }
       if (!externalAgreement || !(await checkExternalReview(current, externalAgreement))) return;
     }
-    const submitted: ComposerSend = { requestId: Symbol(), draft, threadId: current.threadId,
+    const nativeRequestId = current.nativeProject && !paragraph && !hasInlineCards ? crypto.randomUUID() : undefined;
+    const submitted: ComposerSend = { requestId: Symbol(), ...(nativeRequestId && { nativeRequestId }), draft, threadId: current.threadId,
       precedingTurnId: current.nativeTurn?.id, isTurn: !paragraph, pending: true, editingNext: false, outcomes: new Map() };
     if (!updateSend(composerKey, undefined, submitted)) return;
     setActionError("");
@@ -2563,7 +2579,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
             const currentTitle = targetProject?.id === projectId ? canvasContext.readCard({project:targetProject,cardId})?.title : undefined;
             return {kind:"card",projectId,cardId,...(currentTitle !== part.title && {label:part.title})};
           }) }
-        : { text: question };
+        : { text: question, ...(nativeRequestId && { nativeRequestId }) };
       const imageLayout = projectId ? canvasContext.captureImages([...(current.pendingObjects ?? []),...(pinnedObjects ?? [])]) : undefined;
       dispatched = true;
       const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { ...body, ...(imageLayout ? {imageLayout} : {}), ...(projectId && canvasContext.raisedCards.length ? {raisedCards:canvasContext.raisedCards} : {}), ...(choice || selectedModel === terra ? { model: selectedModel } : {}), ...(plan ? { plan: true } : {}),
@@ -2584,6 +2600,13 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     } catch (error) {
       outcome = { restoreDraft: true, failureMessage: (error as Error).message };
       const response = error instanceof ChatRequestError ? error : undefined;
+      if (nativeRequestId && dispatched && (!response || response.code === 'CODEX_NATIVE_DISPATCH_UNCONFIRMED')) {
+        awaitingReadback = { ...submitted, pending: false, awaitingNativeDispatch: true };
+        if (mounted.current) {
+          setActionError(unknownNativeDispatch);
+          setRefresh(value => value + 1);
+        }
+      }
       const rejectedBeforeTurn = !!response?.code && knownExternalSendRejections.has(response.code);
       const refreshStatus = response?.code === 'CODEX_MODEL_UNAVAILABLE' || response?.code === 'CODEX_LOGIN_REQUIRED';
       if (externalCard && externalTarget) {

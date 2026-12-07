@@ -268,7 +268,8 @@ export function createWorkspaceApp(
     app.post('/api/agent-chat/conversations/:id/turns', async (c) => {
       const options = z.strictObject({ imageLayout: imageLayoutSchema.optional(), raisedCards: z.array(z.string().min(1).max(160)).optional(),
         model: chatModelName.optional(), plan: z.boolean().optional(), confirmedMaterials: confirmedMaterials.optional() });
-      const input = z.union([options.extend({ text: z.string().trim().min(1).max(32_000) }), options.extend({ questionParts })]).parse(await c.req.json());
+      const plainTurn = options.extend({ text: z.string().trim().min(1).max(32_000), nativeRequestId: z.uuid().optional() });
+      const input = z.union([plainTurn, options.extend({ questionParts })]).parse(await c.req.json());
       const { model, plan, raisedCards, imageLayout } = input;
       const projectId = c.get('chatProject');
       const parts = 'questionParts' in input ? input.questionParts : undefined;
@@ -277,7 +278,7 @@ export function createWorkspaceApp(
       const id = z.uuid().parse(c.req.param('id'));
       const reader = projectId ? new CardReader(mapping,c.get('principal'),projectId) : undefined;
       const detail = await chat.send(id,'text' in input ? input.text : '',projectId,undefined,model,plan,reader,raisedCards,imageLayout,parts,
-        { confirmedMaterials: input.confirmedMaterials,
+        { confirmedMaterials: input.confirmedMaterials, nativeRequestId: 'text' in input ? input.nativeRequestId : undefined,
           onDispatchNotStarted: () => c.header('X-Forkwise-Codex-Dispatch', 'not-started') });
       return c.json(projectId && reader ? {...detail,...chat.context(id,projectId,reader)} : detail,202);
     });
