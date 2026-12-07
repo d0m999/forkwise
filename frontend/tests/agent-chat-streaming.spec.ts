@@ -615,7 +615,8 @@ for (const outcome of ['权限已核验', '权限失配'] as const) {
   });
 }
 
-test('原生版本资格未知时仍可使用默认只读', async ({ page }) => {
+test('原生版本资格未知时仍可使用默认只读', async ({ page, workspace }) => {
+  await expect(page).toHaveURL(url => url.origin === workspace.origin);
   await page.route(url => url.pathname === '/api/agent-chat/status', route =>
     route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: ['gpt-6-luna'] } }));
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
