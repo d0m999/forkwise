@@ -26,7 +26,8 @@ import { openTerminalSocket } from './terminal-socket.js';
 import { nativePermissions, requireTerminalPermissions, terminalProtocol, type TerminalTurnSettings } from './terminal-protocol.js';
 
 import { verifyQuestionRecords } from './rollout-interaction.js';
-import { matchesReasoningUpdate, nativeProjectRolloutVersion } from './native-project-rollout.js';
+import { applyVerifiedToolState, declaredToolRemoval, matchesReasoningUpdate, matchesToolTombstone,
+  nativeProjectRolloutVersion } from './native-project-rollout.js';
 import { approvalReceipt, TurnControls, type ApprovalCard, type ApprovalReceipt, type nativeAnswer } from './turn-controls.js';
 import { openAIChatAttempt, openAIChatQualification, openAIChatReceipt, type OpenAIChatProvider } from './openai-chat.js';
 
@@ -589,6 +590,8 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
   const version = readPlanRecord(bytes.toString('utf8', 0, bytes.indexOf(10))).payload.cli_version;
   let turnEffort: unknown;
   let reasoningUpdated = false;
+  let removal: NonNullable<ReturnType<typeof declaredToolRemoval>> | undefined;
+  let knownTools: Map<string, string> | undefined;
   const calls = new Map<string, string>();
   const verifyQuestion = verifyQuestionRecords(turn.id, active.controls?.answeredQuestions ?? []);
   const rows = bytes.toString('utf8', start.size, bytes.length - 1).split('\n');
@@ -608,6 +611,12 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
         ((row.thread_id !== undefined && row.thread_id !== thread.id) ||
          (row.turn_id !== undefined && row.turn_id !== turn.id) ||
          (row.root_turn_id != null && row.root_turn_id !== turn.id)))) throw blockedHistory();
+    if (removal) {
+      if (type !== 'world_state' || !matchesToolTombstone(payload, metadata, removal.name)) throw blockedHistory();
+      knownTools!.delete(removal.name);
+      removal = undefined;
+      continue;
+    }
     if (type === 'event_msg' && payload.type === 'thread_settings_applied') {
       if ((!started && !start.size) || !matchesNativeProjectSettings(record, thread.id, active.expectedModel, scope.cwd))
         throw blockedHistory();
@@ -629,6 +638,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
     if (type === 'world_state') {
       const state = planWorldState.safeParse(payload).data?.state;
       if (rawInput || !state) throw blockedHistory();
+      if (version === nativeProjectRolloutVersion && start.size && Object.hasOwn(state, 'tools')) throw blockedHistory();
       if (Object.hasOwn(state, 'agents_md')) nativeInstructionText = planWorldInstructions.safeParse(state.agents_md).data?.text;
       continue;
     }
@@ -647,6 +657,21 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
         if (version !== nativeProjectRolloutVersion || !witnessedInput || reasoningUpdated ||
             !matchesReasoningUpdate(payload, metadata, turnEffort)) throw blockedHistory();
         reasoningUpdated = true;
+        continue;
+      }
+      if (payload.type === 'message' && payload.role === 'developer' && rawInput) {
+        if (version !== nativeProjectRolloutVersion || !witnessedInput) throw blockedHistory();
+        removal = declaredToolRemoval(payload, metadata, turn.id);
+        if (!removal) throw blockedHistory();
+        if (!knownTools) {
+          knownTools = new Map();
+          for (const prior of bytes.toString('utf8', 0, start.size).trimEnd().split('\n')) {
+            if (!prior) continue;
+            const previous = readPlanRecord(prior);
+            if (previous.type === 'world_state') applyVerifiedToolState(knownTools, previous.payload);
+          }
+        }
+        if (knownTools.get(removal.name) !== removal.description) throw blockedHistory();
         continue;
       }
       const inner = planResponseMetadata.safeParse(payload.internal_chat_message_metadata_passthrough).data;
@@ -737,7 +762,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
       default: throw blockedHistory();
     }
   }
-  if (!finished || !verifyQuestion.complete()) throw blockedHistory();
+  if (!finished || removal || !verifyQuestion.complete()) throw blockedHistory();
   if (bundledInstructions !== undefined) {
     if (!nativeInstructionText) throw blockedHistory();
     const instructions = `\n\n<INSTRUCTIONS>\n${nativeInstructionText}\n</INSTRUCTIONS>`;

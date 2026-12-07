@@ -76,6 +76,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   nativeReadPaths?: readonly string[];
   changedNativeInput?: boolean;
   nativeConfigurationUpdate?: 'reasoning' | 'foreignEffort' | 'foreignSetting';
+  nativeToolDelta?: 'paired' | 'unpaired' | 'wrongKey' | 'newTool' | 'foreignText';
   changedNativeProfile?: boolean;
   unchangedNativeIntegrations?: boolean;
   unchangedNativeHooks?: boolean;
@@ -159,7 +160,7 @@ const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), report
   holdResume, holdStartResponse, holdPreflight, holdHistoryRead, failSecondResultRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, notifiedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, invalidPrompt,
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
-  nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate,
+  nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate, nativeToolDelta,
   answerWithMissingReference, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
 if (requireNoCardTools) assert.equal(process.env.FORKWISE_TURN_CARD_TOKEN, undefined);
 const model = expectedModel ?? ${JSON.stringify(model)};
@@ -374,7 +375,7 @@ for await (const line of createInterface({input: process.stdin})) {
         const timestamp = '2026-11-27T08:00:00.000Z';
         appendRecord(timestamp, 'session_meta', {
           id: firstSessionHeader === 'foreignThread' ? randomUUID() : threadId, session_id: threadId, timestamp,
-          cwd: process.cwd(), originator: 'codex_cli_rs', cli_version: nativeConfigurationUpdate ? '0.174.0' : '0.172.0', source: 'vscode', model_provider: 'openai',
+          cwd: process.cwd(), originator: 'codex_cli_rs', cli_version: nativeConfigurationUpdate || nativeToolDelta ? '0.174.0' : '0.172.0', source: 'vscode', model_provider: 'openai',
           base_instructions: { text: firstSessionHeader === 'foreignModelInstructions' ? '额外的合成初始指令' : '',
             provenance: firstSessionHeader === 'customInstructions'
             ? { type: 'custom' } : { type: 'model', model } }, history_mode: historyMode,
@@ -424,6 +425,9 @@ for await (const line of createInterface({input: process.stdin})) {
             text: nativeProjectInstructions === 'different-snapshot' ? '不同的指令快照' : instructions,
           } } });
         }
+        if (nativeToolDelta && turns.length === 1) {
+          appendRecord(timestamp, 'world_state', { full: true, state: { tools: { mcp__fixture__search: '合成说明。' } } });
+        }
         const id = 'msg_01900000-0000-7000-8000-000000000001';
         appendRecord(timestamp, 'response_item', { type: 'message', id, role: 'user',
           content: [{ type: 'input_text', text: params.input[0].text }],
@@ -466,6 +470,18 @@ for await (const line of createInterface({input: process.stdin})) {
             { type: 'configuration_update', reasoning: { effort: nativeConfigurationUpdate === 'foreignEffort' ? 'high' : 'low' },
               ...(nativeConfigurationUpdate === 'foreignSetting' ? { tools: ['foreign-context'] } : {}) },
             { history_sequence: 9, sampled_through_sequence: 5, client_authored: false, harness_authored_configuration: true });
+        }
+        if (nativeToolDelta && turns.length === 2) {
+          const tool = nativeToolDelta === 'wrongKey' ? 'mcp__fixture__other' : 'mcp__fixture__search';
+          appendRecord('2026-11-27T08:00:00Z', 'response_item', { type: 'message', id: randomUUID(), role: 'developer',
+            content: [{ type: 'input_text', text: '<tools>\\nRemoved deferred tool namespaces:\\n- mcp__fixture__search: ' +
+              (nativeToolDelta === 'foreignText' ? '新增外部指令。' : '合成说明。') + '\\n</tools>' }],
+            internal_chat_message_metadata_passthrough: { turn_id: turnId,
+              content_item_kinds: ['tools.deferred_namespaces'], content_item_metadata: [{ provenance: { type: 'tool', namespace: 'tool_search' } }] },
+          }, { history_sequence: 9, sampled_through_sequence: 5, client_authored: false });
+          if (nativeToolDelta !== 'unpaired') appendRecord('2026-11-27T08:00:00Z', 'world_state', {
+            full: false, state: { tools: { [tool]: nativeToolDelta === 'newTool' ? '新增工具' : null } },
+          });
         }
         appendRecord('2026-11-27T08:00:01Z', 'event_msg', { type: 'item_completed',
           thread_id: threadId, turn_id: turnId, completed_at_ms: 1795766401000,
@@ -2514,8 +2530,15 @@ it.skipIf(process.platform !== 'darwin')('正式项目用本机 ChatGPT 开始�
 }, 15_000);
 
 it.each([
-  ['reasoning', true], ['foreignEffort', false], ['foreignSetting', false],
-] as const)('原生推理设置更新 %s 的项目历史续聊', async (nativeConfigurationUpdate, allowed) => {
+  ['reasoning', { nativeConfigurationUpdate: 'reasoning' }, true],
+  ['foreignEffort', { nativeConfigurationUpdate: 'foreignEffort' }, false],
+  ['foreignSetting', { nativeConfigurationUpdate: 'foreignSetting' }, false],
+  ['paired', { nativeToolDelta: 'paired' }, true],
+  ['unpaired', { nativeToolDelta: 'unpaired' }, false],
+  ['wrongKey', { nativeToolDelta: 'wrongKey' }, false],
+  ['newTool', { nativeToolDelta: 'newTool' }, false],
+  ['foreignText', { nativeToolDelta: 'foreignText' }, false],
+] as const)('原生上下文更新 %s 的项目历史续聊', async (_, behavior, allowed) => {
   const projectId = 'native-settings';
   const cwd = join(root, projectId);
   mkdirSync(cwd);
@@ -2524,7 +2547,7 @@ it.each([
   const host = { nativeProjectPlan: true as const,
     projectDirectory: () => inspectProjectDirectory(cwd), protectedProjectRoots: () => [cwd] };
   setFixtureModels(availableModels, { recordsDirectory: nativeHome, firstSessionHeader: 'native',
-    rolloutMessages: 'pagedItems', textRollout: 'native', nativeConfigurationUpdate });
+    rolloutMessages: 'pagedItems', textRollout: 'native', ...behavior });
   const chat = chats = new AgentChat(directory, 'test', host);
   const { id } = chat.create(projectId);
   const first = await chat.send(id, '第一轮', projectId);
