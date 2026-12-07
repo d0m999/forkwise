@@ -49,9 +49,11 @@ const nativeProjectDispatch = z.object({
   path: z.string().optional(), instructionSources: z.boolean(), rolloutVersion: z.string().optional(), turnId: z.string().optional(),
 });
 type NativeProjectDispatch = z.infer<typeof nativeProjectDispatch>;
-const nativeProjectReceipt = z.object({
-  requestId: z.string(), turnId: z.string(), status: terminalTurnStatus, inputHash: z.string(), failureReason: nativeFailureReason.optional(),
-});
+const nativeProjectReceipt = z.discriminatedUnion('status', [
+  z.object({ requestId: z.string(), turnId: z.string(), status: terminalTurnStatus,
+    inputHash: z.string(), failureReason: nativeFailureReason.optional() }),
+  z.object({ requestId: z.string(), status: z.literal('not-sent'), inputHash: z.string(), message: z.string() }),
+]);
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 export const nativeProjectCheckpointRecovery = z.strictObject({
   id: z.uuid(), projectId: z.string().min(1), threadId: z.uuid(), cwd: z.string().refine(isAbsolute),
@@ -660,6 +662,9 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
   let abortMarker = false;
   const version = evidence.rolloutVersion ?? readPlanRecord(bytes.toString('utf8', 0, bytes.indexOf(10))).payload.cli_version;
   const resumedSupportedVersion = version === nativeProjectRolloutVersion && start.size > 0;
+  // A matching client message attests to the input. A first-turn recovery has
+  // no verified prefix for opaque bootstrap rules, tool state or instructions.
+  const unownedBootstrap = start.size === 0 && evidence.requireClientIdentity;
   let turnEffort: unknown;
   let reasoningUpdated = false;
   let removal: NonNullable<ReturnType<typeof declaredToolRemoval>> | undefined;
@@ -689,6 +694,12 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
     if (!start.size && index === 0) {
       const session = z.object({ id: z.literal(thread.id), cwd: z.literal(evidence.cwd), model_provider: z.literal('openai') });
       if (type !== 'session_meta' || !session.safeParse(payload).success) throw blockedHistory();
+      if (unownedBootstrap) {
+        const header = sessionHeader.safeParse(record).data?.payload;
+        if (!header || header.session_id !== thread.id || header.base_instructions.provenance.model !== evidence.model ||
+            header.base_instructions.text !== '' ||
+            (header.runtime_workspace_roots && !isDeepStrictEqual(header.runtime_workspace_roots, [evidence.cwd]))) throw blockedHistory();
+      }
       continue;
     }
     if (finished || (abortMarker && (type !== 'event_msg' || payload.type !== 'turn_aborted')) ||
@@ -716,13 +727,14 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
     }
     if (rawInput && verifyQuestion(record)) continue;
     if (type === 'turn_context') {
-      if (rawInput || payload.turn_id !== turn.id || payload.model !== evidence.model || payload.cwd !== evidence.cwd) throw blockedHistory();
+      if (unownedBootstrap || rawInput || payload.turn_id !== turn.id || payload.model !== evidence.model || payload.cwd !== evidence.cwd)
+        throw blockedHistory();
       turnEffort = payload.effort;
       continue;
     }
     if (type === 'world_state') {
       const world = planWorldState.safeParse(payload).data;
-      if (rawInput || !world) throw blockedHistory();
+      if (unownedBootstrap || rawInput || !world) throw blockedHistory();
       const { state } = world;
       if (resumedSupportedVersion && (world.full || !matchesResumedProjectWorldState(state,
         verifiedWorldBeforeTurn().filesystem, evidence.verifiedInstructionSources === true))) throw blockedHistory();
@@ -736,7 +748,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
     }
     if (type === 'response_item') {
       if (payload.type === 'additional_tools') {
-        if (rawInput || resumedSupportedVersion || nativeTools || payload.role !== 'developer' || !Array.isArray(payload.tools))
+        if (unownedBootstrap || rawInput || resumedSupportedVersion || nativeTools || payload.role !== 'developer' || !Array.isArray(payload.tools))
           throw blockedHistory();
         nativeTools = true;
         continue;
@@ -771,8 +783,9 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
             : isDeepStrictEqual(inner.content_item_kinds, ['environments.environment_context']) &&
               isDeepStrictEqual(inner.content_item_metadata, [environmentProvenance]) ? text : undefined;
           if (!earlyAbort && !rawInput && text === question && isDeepStrictEqual(inner.content_item_kinds, ['user.text'])) {
+            if (unownedBootstrap && verifiedTextPayload(record, turn.id)?.role !== 'user') throw blockedHistory();
             rawInput = true;
-          } else if (!rawInput && !environment && context?.startsWith('<environment_context>') &&
+          } else if (!unownedBootstrap && !rawInput && !environment && context?.startsWith('<environment_context>') &&
               context.trimEnd().endsWith('</environment_context>')) {
             if (trustedBundle) {
               const cwd = evidence.cwd.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
@@ -786,7 +799,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
           } else throw blockedHistory();
         } else {
           const content = planMessageContent.safeParse(payload.content).data;
-          const valid = content && (payload.role === 'developer' && !rawInput && !resumedSupportedVersion && content.every(part => part.type === 'input_text') ||
+          const valid = content && (payload.role === 'developer' && !rawInput && !resumedSupportedVersion && !unownedBootstrap && content.every(part => part.type === 'input_text') ||
             payload.role === 'assistant' && rawInput && content.every(part => part.type === 'output_text'));
           if (!valid) throw blockedHistory();
         }
@@ -810,7 +823,8 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
       case 'model_reroute':
         throw blockedHistory();
       case 'task_started':
-        if (started || payload.turn_id !== turn.id) throw blockedHistory();
+        if (started || payload.turn_id !== turn.id || (unownedBootstrap &&
+            (metadata !== undefined || !eventPayload.safeParse(payload).success))) throw blockedHistory();
         started = true;
         break;
       case 'item_completed': {
@@ -1379,12 +1393,14 @@ export class AgentChat {
     const receipt = chat.nativeProjectReceipt;
     const nativeDispatch = dispatch ? { requestId: dispatch.clientId,
       status: chat.unverifiedResult ? 'blocked' as const : 'checking' as const, ...(dispatch.turnId && { turnId: dispatch.turnId }) }
-      : receipt && { requestId: receipt.requestId, status: receipt.status, turnId: receipt.turnId };
+      : receipt && { requestId: receipt.requestId, status: receipt.status,
+        ...(receipt.status !== 'not-sent' && { turnId: receipt.turnId }) };
     const pendingDispatch = dispatch && !this.running.has(chat.id) && !chat.unverifiedResult;
     const restoredFailure = !failure?.terminal && !dispatch && !busy && receipt?.status === 'failed' && receipt.turnId === turn?.id
       ? { turnId: receipt.turnId, status: receipt.status, message: nativeFailureMessage(receipt.failureReason) } : undefined;
     const parts = rejection !== undefined ? [rejection] :
-      [failure?.terminal ?? restoredFailure, failure?.message, pendingDispatch ? nativeDispatchUnknownMessage : undefined, ...readbackErrors]
+      [failure?.terminal ?? restoredFailure, failure?.message ?? (!dispatch && !busy && receipt?.status === 'not-sent' ? receipt.message : undefined),
+        pendingDispatch ? nativeDispatchUnknownMessage : undefined, ...readbackErrors]
         .filter(part => part !== undefined);
     const warning = this.unsavedRejectionWarnings.get(chat.id);
     if (warning) parts.push(warning);
@@ -3002,8 +3018,9 @@ export class AgentChat {
             if (event.method !== 'turn/completed') terminal.notify(event.method, event.params);
           }
           terminal.notify('turn/completed', completion?.params ?? { threadId: chat.threadId, turn: {
-            id: verified.id, status: verified.status, error: verified.error ?? null, itemsView: 'partial',
-            items: verified.items.filter(item => item.type === 'userMessage' || item.type === 'agentMessage'),
+            id: verified.id, status: verified.status, error: verified.error ?? null, itemsView: 'summary',
+            items: [verified.items.find(item => item.type === 'userMessage'),
+              verified.items.findLast(item => item.type === 'agentMessage')].filter(item => item !== undefined),
           } });
         } else if (terminal) {
           terminal.notify('error', { threadId: chat.threadId, turnId: started.data.turn.id, willRetry: false,
@@ -3031,11 +3048,15 @@ export class AgentChat {
       clearTimeout(rerouteDeadline);
       this.running.delete(id);
       if (journaledNative && !turn && !earlyRerouteId) {
-        if (attemptedNativeFrame && (!(error instanceof DomainError) || error.code !== 'CODEX_DISPATCH_NOT_STARTED'))
+        const rejection = error instanceof DomainError && error.code === 'CODEX_DISPATCH_NOT_STARTED' ? error : undefined;
+        if (attemptedNativeFrame && !rejection)
           throw nativeDispatchUnknown();
         const previous = { ...chat };
+        const dispatch = chat.nativeProjectDispatch!;
         delete chat.nativeProjectDispatch;
         Object.assign(chat, priorNativeThread);
+        chat.nativeProjectReceipt = { requestId: dispatch.clientId, inputHash: dispatch.inputHash, status: 'not-sent',
+          message: rejection?.message ?? '本轮未发送。请重试。' };
         try { this.save(); } catch (saveError) {
           Object.assign(chat, previous);
           throw nativeDispatchUnknown();
@@ -3202,6 +3223,7 @@ export class AgentChat {
         checkpoint = witnessedBytes ? digest(witnessedBytes) : nativeProjectPlanCheckpoint(thread, confirmed, {
           ...active.nativeProjectPlan, start: active.recordingStart, model: active.expectedModel,
           question: active.question?.text, userMessageId: active.userMessageId, clientId: clientUserMessageId,
+          requireClientIdentity: active.nativeProjectPlan.ownedStart !== undefined, knownTurnId: started.id,
           answeredQuestions: active.controls?.answeredQuestions,
         }, bytes);
       } else if (active.cardContext?.image || retried || chat.cardDispatches?.length || active.cardToolReceipts?.length || needsContentVerification(bytes, active)) {

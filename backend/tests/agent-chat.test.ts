@@ -61,6 +61,8 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   holdResume?: boolean | 'all';
   holdStartResponse?: boolean;
   loseNativeStartReply?: 'beforeRecord' | 'afterRecord';
+  firstNativeBootstrap?: 'textOnly' | 'developerText' | 'worldState';
+  nativeStartRejection?: 'missingThread' | 'draining' | 'unrelatedThread';
   omitNativeCompletion?: boolean;
   legacyProjectedCommand?: boolean;
   verifiedNativeWriter?: boolean;
@@ -166,7 +168,7 @@ const accountPath = join(process.env.CODEX_HOME, 'native-account.json');
 
 const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), reportedCwd = process.cwd(), omitResumeCwd, nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, omitRecordedTurn,
   terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, preview, abortBeforeMessage,
-  holdResume, holdStartResponse, loseNativeStartReply, omitNativeCompletion, legacyProjectedCommand, verifiedNativeWriter, nativeResumeAppend, ownedRolloutTelemetry, holdPreflight, holdHistoryRead, failSecondResultRead,
+  holdResume, holdStartResponse, loseNativeStartReply, firstNativeBootstrap, nativeStartRejection, omitNativeCompletion, legacyProjectedCommand, verifiedNativeWriter, nativeResumeAppend, ownedRolloutTelemetry, holdPreflight, holdHistoryRead, failSecondResultRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, notifiedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, nativeFailureReason, nativeWriterBusy, invalidPrompt,
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
   nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate, nativeToolDelta,
@@ -425,11 +427,19 @@ for await (const line of createInterface({input: process.stdin})) {
           disabled_plugin_ids: [], collaboration_mode: { mode: 'default', settings: { model, reasoning_effort: 'low',
             developer_instructions: textRollout === 'foreignInstructions' ? '其他材料' : null } } };
         const timestamp = '2026-11-27T08:00:00.000Z';
-        appendRecord(timestamp, 'turn_context', { ...shared, turn_id: turnId, root_turn_id: turnId, comp_hash: '3000',
-          multi_agent_version: 'disabled', realtime_active: false, effort: 'low', summary: 'none', sandbox_policy: { type: 'read-only' } });
+        if (turns.length !== 1 || !firstNativeBootstrap)
+          appendRecord(timestamp, 'turn_context', { ...shared, turn_id: turnId, root_turn_id: turnId, comp_hash: '3000',
+            multi_agent_version: 'disabled', realtime_active: false, effort: 'low', summary: 'none', sandbox_policy: { type: 'read-only' } });
         appendRecord(timestamp, 'event_msg', { type: 'thread_settings_applied', thread_id: threadId, thread_settings: {
           ...shared, model_provider_id: 'openai', requested_approvals_reviewer: 'user', runtime_workspace_roots: [cwd], reasoning_effort: 'low',
         } });
+        if (turns.length === 1 && firstNativeBootstrap === 'developerText') appendRecord(timestamp, 'response_item', {
+          type: 'message', role: 'developer', content: [{ type: 'input_text', text: '未核实开发者上下文' }],
+          internal_chat_message_metadata_passthrough: { turn_id: turnId },
+        });
+        if (turns.length === 1 && firstNativeBootstrap === 'worldState') appendRecord(timestamp, 'world_state', {
+          full: true, state: { additional_context: '未核实世界状态内容' },
+        });
         if (nativeProjectInstructions) {
           const instructions = '本项目原生指令';
           const environmentCwd = nativeProjectInstructions === 'foreign-directory' ? '/other-project' : cwd;
@@ -611,6 +621,13 @@ for await (const line of createInterface({input: process.stdin})) {
           print({ method: 'serverRequest/resolved', params: { threadId, requestId: 0 } });
         complete();
       };
+      continue;
+    }
+    if (nativeStartRejection) {
+      if (nativeStartRejection === 'unrelatedThread') saveTurn();
+      print({ id, error: nativeStartRejection === 'draining'
+        ? { code: -32600, message: 'Server is draining; retry after reconnecting', data: { reason: 'serverShuttingDown' } }
+        : { code: -32600, message: 'thread not found: ' + (nativeStartRejection === 'missingThread' ? threadId : randomUUID()) } });
       continue;
     }
     if (loseNativeStartReply) {
@@ -2616,7 +2633,12 @@ it.skipIf(process.platform !== 'darwin').each([
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(allowed ? 3 : 2);
 });
 
-it.skipIf(process.platform !== 'darwin').each(['afterRecord','beforeRecord'] as const)('起始回执丢失 %s 后重开只对账原生派发', async (loseNativeStartReply) => {
+it.skipIf(process.platform !== 'darwin').each([
+  ['afterRecord', 'textOnly', true],
+  ['afterRecord', 'developerText', false],
+  ['afterRecord', 'worldState', false],
+  ['beforeRecord', 'textOnly', false],
+] as const)('起始回执丢失 %s（首轮上下文 %s）后重开只对账原生派发', async (loseNativeStartReply, firstNativeBootstrap, mayContinue) => {
   const projectId = 'native-dispatch';
   const cwd = join(root, projectId);
   mkdirSync(cwd);
@@ -2626,7 +2648,7 @@ it.skipIf(process.platform !== 'darwin').each(['afterRecord','beforeRecord'] as 
     protectedProjectRoots: () => [cwd] };
   const behavior = { recordsDirectory: nativeHome, firstSessionHeader: 'native',
     rolloutMessages: 'pagedItems', textRollout: 'native' } as const;
-  setFixtureModels(availableModels, { ...behavior, loseNativeStartReply });
+  setFixtureModels(availableModels, { ...behavior, loseNativeStartReply, firstNativeBootstrap });
   let chat = chats = new AgentChat(directory, 'test', host);
   const { id } = chat.create(projectId);
   await expect(chat.send(id, '相同问题', projectId)).rejects.toMatchObject({ code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED' });
@@ -2635,7 +2657,7 @@ it.skipIf(process.platform !== 'darwin').each(['afterRecord','beforeRecord'] as 
   setFixtureModels(availableModels, behavior);
   chat = chats = new AgentChat(directory, 'test', host);
   const history = await chat.get(id, projectId);
-  if (loseNativeStartReply === 'afterRecord') {
+  if (mayContinue) {
     expect(history.error).toBeUndefined();
     const second = await chat.send(id, '相同问题', projectId);
     expect(second.threadId).toBe(history.threadId);
@@ -2644,10 +2666,10 @@ it.skipIf(process.platform !== 'darwin').each(['afterRecord','beforeRecord'] as 
     expect(users.map(message => message.text)).toEqual(['相同问题', '相同问题']);
     expect(users[0]?.id).not.toBe(users[1]?.id);
   } else {
-    expect(history.error).toContain('暂无法确认发送结果');
+    expect(history).toMatchObject({ nativeDispatch: { status: 'checking' }, error: expect.stringContaining('暂无法确认发送结果') });
     await expect(chat.send(id, '相同问题', projectId)).rejects.toMatchObject({ code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED' });
   }
-  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(loseNativeStartReply === 'afterRecord' ? 2 : 1);
+  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(mayContinue ? 2 : 1);
 });
 
 it.skipIf(process.platform !== 'darwin')('原生完成通知缺失时以官方回读结案，并在重启后继续原线程', async () => {
@@ -2866,6 +2888,47 @@ it.skipIf(process.platform !== 'darwin')('区分原生线程被另一端占用�
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
 });
 
+it.skipIf(process.platform !== 'darwin').each(['missingThread', 'draining', 'unrelatedThread'] as const)(
+  '原生 turn/start 拒绝 %s 只有明确未入队才可保存为未发送', async nativeStartRejection => {
+  const projectId = 'native-start-rejection';
+  const cwd = join(root, projectId);
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'AGENTS.md'), '本项目合成指令');
+  writeFileSync(join(nativeHome, 'AGENTS.md'), '本机合成指令');
+  const host = { nativeProjectPlan: true as const, projectDirectory: () => inspectProjectDirectory(cwd),
+    protectedProjectRoots: () => [cwd] };
+  const behavior = { recordsDirectory: nativeHome, firstSessionHeader: 'native',
+    rolloutMessages: 'pagedItems', textRollout: 'native' } as const;
+  setFixtureModels(availableModels, behavior);
+  let chat = chats = new AgentChat(directory, 'test', host);
+  const { id } = chat.create(projectId);
+  const { threadId } = await chat.send(id, '既有项目回合', projectId);
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  const requestId = randomUUID();
+  const question = '核对明确拒绝后的项目输入';
+  const submit = (nativeRequestId: string) => chat.send(id, question, projectId, undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined, { nativeRequestId, confirmedMaterials: undefined, onDispatchNotStarted: () => {} });
+  setFixtureModels(availableModels, { ...behavior, nativeStartRejection });
+  await expect(submit(requestId)).rejects.toMatchObject({
+    code: nativeStartRejection === 'unrelatedThread' ? 'CODEX_NATIVE_DISPATCH_UNCONFIRMED' : 'CODEX_DISPATCH_NOT_STARTED',
+  });
+  await chat.close();
+  setFixtureModels(availableModels, behavior);
+  chat = chats = new AgentChat(directory, 'test', host);
+  const admitted = nativeStartRejection === 'unrelatedThread';
+  const status = admitted ? 'completed' : 'not-sent';
+  expect(await chat.get(id, projectId)).toMatchObject({ threadId, nativeDispatch: { requestId, status } });
+  expect(await submit(requestId)).toMatchObject({ threadId, nativeDispatch: { requestId, status } });
+  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(2);
+  if (!admitted) {
+    expect(await submit(randomUUID())).toMatchObject({ threadId });
+    await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+    expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(3);
+  }
+  expect((await chat.get(id, projectId)).messages.filter(message => message.role === 'user').map(message => message.text))
+    .toEqual(['既有项目回合', question]);
+});
+
 it.skipIf(process.platform !== 'darwin').each(['thread/start','turn/start'] as const)('在原生 %s 回执边界索引写入失败可按证据恢复', async fault => {
   const projectId = 'native-index-write';
   const cwd = join(root, projectId);
@@ -2875,7 +2938,7 @@ it.skipIf(process.platform !== 'darwin').each(['thread/start','turn/start'] as c
   const host = { nativeProjectPlan: true as const, projectDirectory: () => inspectProjectDirectory(cwd),
     protectedProjectRoots: () => [cwd] };
   setFixtureModels(availableModels, { recordsDirectory: nativeHome, firstSessionHeader: 'native',
-    rolloutMessages: 'pagedItems', textRollout: 'native' });
+    rolloutMessages: 'pagedItems', textRollout: 'native', firstNativeBootstrap: 'textOnly' });
   const chat = chats = new AgentChat(directory, 'test', host);
   const { id } = chat.create(projectId);
   const original = CodexConnection.prototype.call;

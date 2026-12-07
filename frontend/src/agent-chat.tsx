@@ -82,7 +82,7 @@ type PinFocus = { conversationId: string; targetKey: string; node: HTMLElement; 
 type ConversationDetail = Conversation & { handoff?:HandoffView; pendingObjects?:ObjectChip[]; pinnedObjects?:ObjectChip[]; pinnedCards?: PinnedCard[]; pinnedPdfs?: PinnedPdf[]; pendingCards?: CardChip[]; receivedCharacters?: number; activeTurnId?: string; interrupting?: boolean; request?: NativePrompt; busy: boolean; messages: Message[]; error?: string; resumeCommand?: string;
   approvalWarning?: string; errorPresentation?: ChatErrorPresentation; nativeTurn?: NativeTurnReceipt; draftFailureTurnId?: string; rejectedTurnId?: string;
   nativeProject?: true;
-  nativeDispatch?: { requestId: string; turnId?: string; status: 'checking' | 'blocked' | 'completed' | 'interrupted' | 'failed' };
+  nativeDispatch?: { requestId: string; turnId?: string; status: 'checking' | 'blocked' | 'completed' | 'interrupted' | 'failed' | 'not-sent' };
   qualifiedReceipt?: { projectId: string; model: string; requestId: string; turnId: string; cited: boolean;
     usage?: { input_tokens?: number; output_tokens?: number } };
   qualifiedAttempt?: { projectId: string; requestId: string; httpStatus: number } };

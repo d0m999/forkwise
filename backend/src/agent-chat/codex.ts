@@ -48,6 +48,22 @@ const nativeWriterBusy = z.object({
 const rpcError = (error?: unknown) => nativeWriterBusy.safeParse(error).success
   ? new DomainError('CODEX_TURN_ACTIVE', '另一端正在使用这段原生 Codex 会话。请结束该端的会话，再回见岔继续。', 409)
   : new DomainError('CODEX_UNAVAILABLE', '无法连接本机 Codex，请检查安装及网络后重试。', 503);
+const turnStartRejection = z.object({ code: z.literal(-32600), message: z.string(),
+  data: z.object({ reason: z.literal('serverShuttingDown') }).optional(),
+});
+
+function turnStartError(error: unknown, params: object) {
+  // Codex 0.174 also uses -32600 after invoking start_or_steer_turn. Only
+  // the loaded-thread lookup and explicit shutdown admission error prove rejection.
+  const rejection = turnStartRejection.safeParse(error).data;
+  if (rejection && 'threadId' in params && rejection.data === undefined &&
+      rejection.message === `thread not found: ${params.threadId}`)
+    return new DomainError('CODEX_DISPATCH_NOT_STARTED', '本机 Codex 未找到已恢复的原生会话，本轮未发送。请重试。', 503);
+  if (rejection?.data?.reason === 'serverShuttingDown' && rejection.message === 'Server is draining; retry after reconnecting')
+    return new DomainError('CODEX_DISPATCH_NOT_STARTED', '本机 Codex 正在关闭，本轮未发送。请重连后重试。', 503);
+  return rpcError(error);
+}
+
 const rpcTimeout = () => new DomainError('CODEX_TIMEOUT', '本机 Codex 等待超时。请先重新读取原生会话，再决定是否重发。', 503);
 
 async function listChatModels(list: (params: object) => Promise<unknown>, wanted: readonly ChatModel[]) {
@@ -262,6 +278,7 @@ export class CodexConnection {
   private readonly pending = new Map<number, {
     accept: (value: unknown) => void;
     reject: (error: Error) => void;
+    rejectResponse: (error: unknown) => void;
     timer: ReturnType<typeof setTimeout>;
   }>();
 
@@ -329,7 +346,7 @@ export class CodexConnection {
       if (!request) return;
       this.pending.delete(id);
       clearTimeout(request.timer);
-      if (error !== undefined) request.reject(rpcError(error));
+      if (error !== undefined) request.rejectResponse(error);
       else request.accept(result);
     });
   }
@@ -390,7 +407,8 @@ export class CodexConnection {
         this.pending.delete(id);
         reject(rpcTimeout());
       }, 30_000);
-      this.pending.set(id, { accept, reject, timer });
+      this.pending.set(id, { accept, reject, timer,
+        rejectResponse: error => reject(method === 'turn/start' ? turnStartError(error, params) : rpcError(error)) });
       this.write({ id, method, params });
     });
   }
