@@ -61,8 +61,9 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   holdResume?: boolean | 'all';
   holdStartResponse?: boolean;
   loseNativeStartReply?: 'beforeRecord' | 'afterRecord';
-  firstNativeBootstrap?: 'textOnly' | 'developerText' | 'worldState';
+  firstNativeBootstrap?: 'textOnly' | 'developerText' | 'worldState' | 'overbroadFilesystem' | 'missingInlineSettings';
   hiddenNativeOutput?: 'reasoning' | 'exec';
+  overbroadNativeTurnContext?: boolean;
   nativeStartRejection?: 'missingThread' | 'draining' | 'unrelatedThread';
   omitNativeCompletion?: boolean;
   legacyProjectedCommand?: boolean;
@@ -169,7 +170,7 @@ const accountPath = join(process.env.CODEX_HOME, 'native-account.json');
 
 const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), reportedCwd = process.cwd(), omitResumeCwd, nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, omitRecordedTurn,
   terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, preview, abortBeforeMessage,
-  holdResume, holdStartResponse, loseNativeStartReply, firstNativeBootstrap, hiddenNativeOutput, nativeStartRejection, omitNativeCompletion, legacyProjectedCommand, verifiedNativeWriter, nativeResumeAppend, ownedRolloutTelemetry, holdPreflight, holdHistoryRead, failSecondResultRead,
+  holdResume, holdStartResponse, loseNativeStartReply, firstNativeBootstrap, hiddenNativeOutput, overbroadNativeTurnContext, nativeStartRejection, omitNativeCompletion, legacyProjectedCommand, verifiedNativeWriter, nativeResumeAppend, ownedRolloutTelemetry, holdPreflight, holdHistoryRead, failSecondResultRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, notifiedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, nativeFailureReason, nativeWriterBusy, invalidPrompt,
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
   nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate, nativeToolDelta,
@@ -437,9 +438,11 @@ for await (const line of createInterface({input: process.stdin})) {
       if (textRollout && !(nativeProjectPlan && abortBeforeMessage)) {
         // Codex 0.172.0 paginated text turn. The response message ID and the
         // completed UserMessage item ID are separate native identifiers.
-        const permission_profile = { type: 'managed', file_system: { type: 'restricted', entries: [
+        const broadProfile = { type: 'managed', file_system: { type: 'restricted', entries: [
           { path: { type: 'special', value: { kind: 'root' } }, access: 'read' },
         ] }, network: 'restricted' };
+        const permission_profile = nativeProjectPlan && firstNativeBootstrap !== 'overbroadFilesystem'
+          ? appliedPlanSettings.permission_profile : broadProfile;
         const shared = { cwd: textRollout === 'foreignRoot' ? '/other-project' : cwd, model, approval_policy: 'on-request',
           approvals_reviewer: 'user', permission_profile, active_permission_profile: { id: nativeProjectPlan ? profile : ':read-only' },
           disabled_plugin_ids: [], collaboration_mode: { mode: 'default', settings: { model, reasoning_effort: 'low',
@@ -447,10 +450,12 @@ for await (const line of createInterface({input: process.stdin})) {
         const timestamp = '2026-11-27T08:00:00.000Z';
         if (turns.length !== 1 || !firstNativeBootstrap)
           appendRecord(timestamp, 'turn_context', { ...shared, turn_id: turnId, root_turn_id: turnId, comp_hash: '3000',
+            ...(overbroadNativeTurnContext && { permission_profile: broadProfile }),
             multi_agent_version: 'disabled', realtime_active: false, effort: 'low', summary: 'none', sandbox_policy: { type: 'read-only' } });
-        appendRecord(timestamp, 'event_msg', { type: 'thread_settings_applied', thread_id: threadId, thread_settings: {
-          ...shared, model_provider_id: 'openai', requested_approvals_reviewer: 'user', runtime_workspace_roots: [cwd], reasoning_effort: 'low',
-        } });
+        if (turns.length !== 1 || firstNativeBootstrap !== 'missingInlineSettings')
+          appendRecord(timestamp, 'event_msg', { type: 'thread_settings_applied', thread_id: threadId, thread_settings: {
+            ...shared, model_provider_id: 'openai', requested_approvals_reviewer: 'user', runtime_workspace_roots: [cwd], reasoning_effort: 'low',
+          } });
         if (turns.length === 1 && firstNativeBootstrap === 'developerText') appendRecord(timestamp, 'response_item', {
           type: 'message', role: 'developer', content: [{ type: 'input_text', text: '未核实开发者上下文' }],
           internal_chat_message_metadata_passthrough: { turn_id: turnId },
@@ -2670,6 +2675,8 @@ it.skipIf(process.platform !== 'darwin').each([
   ['afterRecord', 'textOnly', true],
   ['afterRecord', 'developerText', false],
   ['afterRecord', 'worldState', false],
+  ['afterRecord', 'overbroadFilesystem', false],
+  ['afterRecord', 'missingInlineSettings', false],
   ['beforeRecord', 'textOnly', false],
 ] as const)('起始回执丢失 %s（首轮上下文 %s）后重开只对账原生派发', async (loseNativeStartReply, firstNativeBootstrap, mayContinue) => {
   const projectId = 'native-dispatch';
@@ -2729,8 +2736,8 @@ it.skipIf(process.platform !== 'darwin')('原生完成通知缺失时以官方�
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(2);
 });
 
-it.skipIf(process.platform !== 'darwin').each(['reasoning', 'exec'] as const)(
-  '原生派发断线后，可见问答相同但仅 rollout 含 %s 时保留原请求待核对', async hiddenNativeOutput => {
+it.skipIf(process.platform !== 'darwin').each(['reasoning', 'exec', 'overbroadNativeTurnContext'] as const)(
+  '原生派发断线后，可见问答相同但仅 rollout 含 %s 时保留原请求待核对', async change => {
   const projectId = 'native-dispatch-hidden-output';
   const cwd = join(root, projectId);
   mkdirSync(cwd);
@@ -2740,19 +2747,28 @@ it.skipIf(process.platform !== 'darwin').each(['reasoning', 'exec'] as const)(
     protectedProjectRoots: () => [cwd] };
   const behavior = { recordsDirectory: nativeHome, firstSessionHeader: 'native',
     rolloutMessages: 'pagedItems', textRollout: 'native' } as const;
-  setFixtureModels(availableModels, { ...behavior, firstNativeBootstrap: 'textOnly', hiddenNativeOutput, loseNativeStartReply: 'afterRecord' });
+  const useResumedThread = change === 'overbroadNativeTurnContext';
+  setFixtureModels(availableModels, behavior);
   let chat = chats = new AgentChat(directory, 'test', host);
   const { id } = chat.create(projectId);
+  if (useResumedThread) {
+    await chat.send(id, '已核验的第一轮', projectId);
+    await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  }
+  setFixtureModels(availableModels, { ...behavior, loseNativeStartReply: 'afterRecord',
+    ...(useResumedThread ? { overbroadNativeTurnContext: true } : { firstNativeBootstrap: 'textOnly', hiddenNativeOutput: change }) });
   await expect(chat.send(id, '可见的本机问题', projectId)).rejects.toMatchObject({ code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED' });
   await chat.close();
 
   setFixtureModels(availableModels, behavior);
   chat = chats = new AgentChat(directory, 'test', host);
   const result = await chat.get(id, projectId);
-  expect(result.messages.map(message => message.text)).toEqual(['可见的本机问题', '合成回答']);
+  expect(result.messages.map(message => message.text)).toEqual([
+    ...(useResumedThread ? ['已核验的第一轮', '合成回答'] : []), '可见的本机问题', '合成回答',
+  ]);
   expect(result).toMatchObject({ nativeDispatch: { status: 'checking' }, error: expect.stringContaining('暂无法确认发送结果') });
   await expect(chat.send(id, '可见的本机问题', projectId)).rejects.toMatchObject({ code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED' });
-  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
+  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(useResumedThread ? 2 : 1);
 });
 
 it.skipIf(process.platform !== 'darwin').each([true, false])('受控终端通过原生回读按顺序收到一次终态（通知缺失：%s）', async omitNativeCompletion => {

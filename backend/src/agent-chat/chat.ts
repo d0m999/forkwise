@@ -572,6 +572,8 @@ function readPlanRecord(line: string) {
 }
 
 const nativeReasoningEffort = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const nativePlanPermissionProfile = z.strictObject({ type: z.literal('managed'), network: z.literal('restricted'),
+  file_system: nativeProjectRecordedFilesystem.optional() });
 const planSettings = z.strictObject({ model: chatModelName, model_provider_id: z.literal('openai'),
   cwd: z.string(), runtime_workspace_roots: z.tuple([z.string()]), approval_policy: z.literal('on-request'),
   approvals_reviewer: z.literal('user'), requested_approvals_reviewer: z.literal('user').optional(),
@@ -580,7 +582,7 @@ const planSettings = z.strictObject({ model: chatModelName, model_provider_id: z
     model: chatModelName, reasoning_effort: nativeReasoningEffort.nullish(), developer_instructions: z.null().optional(),
   }) }).nullish(),
   active_permission_profile: z.strictObject({ id: z.literal(nativeProjectPlanSettings.permissions) }),
-  permission_profile: z.strictObject({ type: z.literal('managed'), network: z.literal('restricted'), file_system: nativeProjectRecordedFilesystem.optional() }),
+  permission_profile: nativePlanPermissionProfile,
 });
 const appliedNativeProjectSettings = z.strictObject({
   type: z.literal('thread_settings_applied'), thread_id: z.string(), thread_settings: planSettings,
@@ -623,12 +625,12 @@ type NativeProjectTurnEvidence = {
   cwd: string; path?: string | undefined; verifiedInstructionSources?: boolean | undefined; rolloutVersion?: string | undefined;
   start?: RecordingStart | undefined; model: ChatModel; question?: string | undefined; userMessageId?: string | undefined;
   clientId?: string | undefined; requireClientIdentity?: boolean; knownTurnId?: string | undefined;
-  withoutWriter?: boolean;
+  recoveryScope?: CodexConnection['projectPlanScope'];
   answeredQuestions?: NonNullable<RunningChat['controls']>['answeredQuestions'] | undefined;
 };
 
 function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence: NativeProjectTurnEvidence, bytes: Buffer) {
-  const { start, question } = evidence;
+  const { start, question, recoveryScope } = evidence;
   const actual = thread.turns.at(-1);
   const inputs = actual?.items.filter(item => item.type === 'userMessage') ?? [];
   const input = inputs[0];
@@ -643,7 +645,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
       bytes.length <= start.size || bytes.at(-1) !== 10 ||
       (start.size > 0 && bytes[start.size - 1] !== 10) || digest(bytes.subarray(0, start.size)) !== start.checkpoint)
     throw blockedHistory();
-  if (actual.items.some(item => evidence.withoutWriter
+  if (actual.items.some(item => recoveryScope
     ? item.type !== 'userMessage' && item.type !== 'agentMessage'
     : item.type === 'unprojected' && !['reasoning', 'functionCallOutput'].includes(item.nativeType))) throw blockedHistory();
 
@@ -660,11 +662,12 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
   let nativeInstructionText: string | undefined;
   let nativeTools = false;
   let abortMarker = false;
+  let verifiedScope = false;
   const version = evidence.rolloutVersion ?? readPlanRecord(bytes.toString('utf8', 0, bytes.indexOf(10))).payload.cli_version;
   const resumedSupportedVersion = version === nativeProjectRolloutVersion && start.size > 0;
   // A matching client message attests to the input. A first-turn recovery has
   // no verified prefix for opaque bootstrap rules, tool state or instructions.
-  const unownedBootstrap = start.size === 0 && evidence.withoutWriter;
+  const unownedBootstrap = start.size === 0 && recoveryScope !== undefined;
   const answers = actual.items.flatMap(item => item.type === 'agentMessage' ? [item] : []);
   let turnEffort: unknown;
   let reasoningUpdated = false;
@@ -715,8 +718,9 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
       continue;
     }
     if (type === 'event_msg' && payload.type === 'thread_settings_applied') {
-      if ((!started && !start.size) || !matchesNativeProjectSettings(record, thread.id, evidence.model, evidence.cwd))
+      if ((!started && !start.size) || !matchesNativeProjectSettings(record, thread.id, evidence.model, evidence.cwd, recoveryScope))
         throw blockedHistory();
+      if (recoveryScope) verifiedScope = true;
       continue;
     }
     if (!started && !(type === 'event_msg' && payload.type === 'task_started')) throw blockedHistory();
@@ -730,6 +734,11 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
     if (type === 'turn_context') {
       if (unownedBootstrap || rawInput || payload.turn_id !== turn.id || payload.model !== evidence.model || payload.cwd !== evidence.cwd)
         throw blockedHistory();
+      if (recoveryScope) {
+        const profile = nativePlanPermissionProfile.safeParse(payload.permission_profile).data;
+        if (!matchesNativeProjectRecordedFilesystem(profile?.file_system, recoveryScope)) throw blockedHistory();
+        verifiedScope = true;
+      }
       turnEffort = payload.effort;
       continue;
     }
@@ -743,7 +752,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
       continue;
     }
     if (type === 'token_usage_record') {
-      if (evidence.withoutWriter || !rawInput || payload.thread_id !== thread.id || payload.session_id !== thread.id || payload.turn_id !== turn.id)
+      if (recoveryScope || !rawInput || payload.thread_id !== thread.id || payload.session_id !== thread.id || payload.turn_id !== turn.id)
         throw blockedHistory();
       continue;
     }
@@ -803,7 +812,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
           const valid = content && (payload.role === 'developer' && !rawInput && !resumedSupportedVersion && !unownedBootstrap && content.every(part => part.type === 'input_text') ||
             payload.role === 'assistant' && rawInput && content.every(part => part.type === 'output_text'));
           if (!valid) throw blockedHistory();
-          if (evidence.withoutWriter && payload.role === 'assistant') {
+          if (recoveryScope && payload.role === 'assistant') {
             const answer = verifiedTextPayload(record, turn.id);
             if (answer?.role !== 'assistant' || !answers.some(item => item.id === answer.id &&
                 item.text === answer.content.map(part => part.text).join('') && (item.phase ?? null) === (answer.phase ?? null)))
@@ -811,11 +820,11 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
           }
         }
       } else if (payload.type === 'reasoning') {
-        if (evidence.withoutWriter || !rawInput) throw blockedHistory();
+        if (recoveryScope || !rawInput) throw blockedHistory();
       } else if (payload.type === 'custom_tool_call' || payload.type === 'function_call') {
         const trustedTool = payload.type === 'custom_tool_call' ? payload.name === 'exec'
           : ['exec_command', 'write_stdin', 'update_plan'].some(name => name === payload.name);
-        if (evidence.withoutWriter || !rawInput || typeof payload.call_id !== 'string' || calls.has(payload.call_id) ||
+        if (recoveryScope || !rawInput || typeof payload.call_id !== 'string' || calls.has(payload.call_id) ||
             !trustedTool || (payload.namespace !== undefined && payload.namespace !== 'functions')) throw blockedHistory();
         calls.set(payload.call_id, payload.type + '_output');
       } else if (payload.type === 'custom_tool_call_output' || payload.type === 'function_call_output') {
@@ -839,7 +848,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
         if (!rawInput || !item || payload.thread_id !== thread.id || payload.turn_id !== turn.id) throw blockedHistory();
         if (item.type !== 'UserMessage') {
           if (!planEventItems.has(item.type)) throw blockedHistory();
-          if (evidence.withoutWriter) {
+          if (recoveryScope) {
             const parsed = eventPayload.safeParse(payload).data;
             if (metadata !== undefined || parsed?.type !== 'item_completed' || parsed.item.type !== 'AgentMessage') throw blockedHistory();
             const answer = parsed.item;
@@ -851,7 +860,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
         const content = z.object({ id: z.literal(input!.id),
           content: z.tuple([z.object({ type: z.literal('text'), text: z.literal(question) })]),
           client_id: z.string().nullish() }).safeParse(item);
-        if ((evidence.withoutWriter && (metadata !== undefined || !eventPayload.safeParse(payload).success)) ||
+        if ((recoveryScope && (metadata !== undefined || !eventPayload.safeParse(payload).success)) ||
             witnessedInput || !content.success || (content.data.client_id != null && content.data.client_id !== evidence.clientId) ||
             (evidence.requireClientIdentity && input?.clientId !== evidence.clientId && content.data.client_id !== evidence.clientId))
           throw blockedHistory();
@@ -859,14 +868,14 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
         break;
       }
       case 'token_count':
-        if (!rawInput || (evidence.withoutWriter && !isTurnUsageRecord(record, thread.id, turn.id, [], new Map()))) throw blockedHistory();
+        if (!rawInput || (recoveryScope && !isTurnUsageRecord(record, thread.id, turn.id, [], new Map()))) throw blockedHistory();
         break;
       case 'task_complete':
       case 'turn_aborted': {
         const terminal = payload.type === 'turn_aborted' ? 'interrupted' : payload.error ? 'failed' : 'completed';
         if ((!witnessedInput && !earlyAbort) || payload.turn_id !== turn.id || turn.status !== terminal ||
             (terminal === 'completed' && calls.size)) throw blockedHistory();
-        if (evidence.withoutWriter) {
+        if (recoveryScope) {
           const event = eventPayload.safeParse(payload).data;
           if (metadata !== undefined || (event?.type !== 'task_complete' && event?.type !== 'turn_aborted')) throw blockedHistory();
           if (event.type === 'task_complete' &&
@@ -880,7 +889,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
       default: throw blockedHistory();
     }
   }
-  if (!finished || removal || !verifyQuestion.complete() ||
+  if (!finished || removal || !verifyQuestion.complete() || (recoveryScope && !verifiedScope) ||
       (resumedSupportedVersion && nativeInstructionText !== undefined && !bundledInstructions)) throw blockedHistory();
   if (bundledInstructions !== undefined) {
     if (!nativeInstructionText) throw blockedHistory();
@@ -1958,7 +1967,7 @@ export class AgentChat {
 
     const checkpoint = nativeProjectPlanCheckpoint(history, turn, {
       cwd: dispatch.cwd, path: dispatch.path, start: dispatch.start, model: dispatch.model, question,
-      clientId: dispatch.clientId, requireClientIdentity: true, withoutWriter: true, knownTurnId: dispatch.turnId,
+      clientId: dispatch.clientId, requireClientIdentity: true, recoveryScope: scope, knownTurnId: dispatch.turnId,
       rolloutVersion: dispatch.rolloutVersion, verifiedInstructionSources: dispatch.instructionSources,
     }, recording(history));
     const previous = { checkpoint: chat.checkpoint, nativeProjectPlanThreadId: chat.nativeProjectPlanThreadId,
@@ -3249,7 +3258,7 @@ export class AgentChat {
           ...active.nativeProjectPlan, start: active.recordingStart, model: active.expectedModel,
           question: active.question?.text, userMessageId: active.userMessageId, clientId: clientUserMessageId,
           requireClientIdentity: active.nativeProjectPlan.ownedStart !== undefined,
-          withoutWriter: active.nativeProjectPlan.ownedStart !== undefined, knownTurnId: started.id,
+          recoveryScope: active.nativeProjectPlan.ownedStart ? connection.projectPlanScope : undefined, knownTurnId: started.id,
           answeredQuestions: active.controls?.answeredQuestions,
         }, bytes);
       } else if (active.cardContext?.image || retried || chat.cardDispatches?.length || active.cardToolReceipts?.length || needsContentVerification(bytes, active)) {
