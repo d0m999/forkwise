@@ -142,7 +142,7 @@ export const test = base.extend<{ workspace: Workspace; metadataTransport: boole
         writeFileSync(join(nativeHome, "fixture-models.json"), JSON.stringify({
           models: [{ model: "gpt-6-luna", hidden: false, isDefault: true }],
           recordsDirectory: nativeHome, firstSessionHeader: 'native', rolloutMessages: 'pagedItems', textRollout: 'native',
-          requireNoCardTools: true, verifiedNativeWriter: true, nativeProjectInstructions: 'missing-source', streaming: true,
+          requireNoCardTools: true, verifiedNativeWriter: true, nativeProjectInstructions: 'missing-source', streaming: true, nativePermissionRollout: true,
         }), { mode: 0o600 });
       }
       const port = await new Promise<number>((resolve) =>

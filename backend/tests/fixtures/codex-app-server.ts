@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const nativeArgs = process.argv.slice(2);
@@ -54,7 +54,7 @@ const accountPath = join(process.env.CODEX_HOME, 'native-account.json');
 
 const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), reportedCwd = process.cwd(), omitResumeCwd, nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, omitRecordedTurn,
   terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, disconnectAfterAcceptedTurn, preview, streaming, abortBeforeMessage,
-  holdResume, holdStartResponse, loseNativeStartReply, firstNativeBootstrap, hiddenNativeOutput, overbroadNativeTurnContext, nativeStartRejection, omitNativeCompletion, legacyProjectedCommand, verifiedNativeWriter, nativeResumeAppend, ownedRolloutTelemetry, holdPreflight, holdHistoryRead, failSecondResultRead,
+  holdResume, holdStartResponse, loseNativeStartReply, firstNativeBootstrap, hiddenNativeOutput, overbroadNativeTurnContext, nativeStartRejection, omitNativeCompletion, legacyProjectedCommand, verifiedNativeWriter, nativeResumeAppend, ownedRolloutTelemetry, holdPreflight, holdHistoryRead, failSecondResultRead, nativeOpenApprovalMismatch, nativeTurnPermission, nativePermissionRollout,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, notifiedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, nativeFailureReason, nativeWriterBusy, invalidPrompt,
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
   nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate, nativeToolDelta,
@@ -77,12 +77,14 @@ const nativePlanOpen = { ...openSettings, activePermissionProfile: { id: profile
   instructionSources: nativeProjectInstructions === 'missing-source' ? [] :
     [join(process.env.CODEX_HOME, 'AGENTS.md'), nativeInstructionSource ?? join(cwd, 'AGENTS.md')] };
 const nativePlanParams = { modelProvider: 'openai', permissions: profile, approvalPolicy: 'on-request', approvalsReviewer: 'user' };
+let nativeApprovalPolicy = 'on-request';
 const mcpOverride = 'mcp_servers.fixture_mcp.enabled=false';
 const pluginOverride = 'plugins.fixture-plugin@catalog.enabled=false';
 const integrationsDisabled = [mcpOverride, pluginOverride].every(name => integrationOverrides.includes(name));
 const environments = [{ environmentId: 'local', cwd, runtimeWorkspaceRoots: [cwd] }];
 const settings = (threadId, approvalPolicy = 'never') => ({ type: 'thread_settings_applied', thread_id: threadId,
   thread_settings: { model, approval_policy: approvalPolicy } });
+const recordedHome = realpathSync(process.env.CODEX_HOME);
 const appliedPlanSettings = { cwd, model, model_provider_id: 'openai', runtime_workspace_roots: [cwd],
   approval_policy: 'on-request', approvals_reviewer: 'user', active_permission_profile: { id: profile },
   permission_profile: { type: 'managed', network: 'restricted', file_system: {
@@ -90,8 +92,8 @@ const appliedPlanSettings = { cwd, model, model_provider_id: 'openai', runtime_w
       ...(nativeProjectPlan ? Object.entries(planFilesystem).filter(([, access]) => access === 'deny')
         .map(([path, access]) => ({ path: { type: 'path', path }, access })) : []),
       { path: { type: 'special', value: { kind: 'minimal' } }, access: 'read' },
-      ...[cwd, join(process.env.CODEX_HOME, 'tmp', 'arg0-macos', 'codex-arg0aBc123'),
-        join(process.env.CODEX_HOME, 'memories')].map(path => ({ path: { type: 'path', path }, access: 'read' })),
+      ...[cwd, join(recordedHome, 'tmp', 'arg0-macos', 'codex-arg0aBc123'),
+        join(recordedHome, 'memories')].map(path => ({ path: { type: 'path', path }, access: 'read' })),
     ],
   } } };
 const flushSettings = (thread, change) => {
@@ -99,7 +101,7 @@ const flushSettings = (thread, change) => {
   if (nativeProjectPlan) {
     const { ordinal } = JSON.parse(readFileSync(thread.path, 'utf8').trimEnd().split('\\n').at(-1));
     const payload = change === 'nativeHidden' ? { type: 'fixture_unknown_context', text: '未核验材料占位' }
-      : { type: 'thread_settings_applied', thread_id: thread.id, thread_settings: appliedPlanSettings,
+      : { type: 'thread_settings_applied', thread_id: thread.id, thread_settings: { ...appliedPlanSettings, approval_policy: nativeApprovalPolicy },
         ...(change === 'hiddenSettings' && { injected_messages: ['未核验材料占位'] }) };
     if (change === 'missingFilesystemDeny' || change === 'addedFilesystemRead') {
       const profile = appliedPlanSettings.permission_profile;
@@ -173,7 +175,11 @@ for await (const line of createInterface({input: process.stdin})) {
     if (nativeProjectPlan) assert.equal(integrationsDisabled, true);
     const { model: requested, ...openParams } = params;
     assert.equal(requested, model);
-    assert.deepEqual(openParams, { cwd, ...(nativeProjectPlan ? nativePlanParams : {}) });
+    if (nativeProjectPlan) {
+      assert.ok(['on-request', 'never'].includes(openParams.approvalPolicy));
+      nativeApprovalPolicy = openParams.approvalPolicy;
+    }
+    assert.deepEqual(openParams, { cwd, ...(nativeProjectPlan ? { ...nativePlanParams, approvalPolicy: nativeApprovalPolicy } : {}) });
     const id = startId ?? randomUUID();
     if (delayedRecordedTurn) {
       const path = join(recordsDirectory, id + '.json');
@@ -183,7 +189,7 @@ for await (const line of createInterface({input: process.stdin})) {
       status: {type: 'idle'}, source: 'vscode', originator: 'codex_cli_rs', cliVersion: '0.172.0', historyMode,
       ...(textRollout || legacyNamedReadOnly ? { cwd, model, modelProvider: 'openai', environments } : {})},
       ...(textRollout ? openSettings : {}), cwd: reportedCwd, modelProvider: 'openai', model: openedModel ?? requested ?? nativeDefault,
-      ...(nativeProjectPlan ? { ...nativePlanOpen, cwd: reportedCwd } : {}),
+      ...(nativeProjectPlan ? { ...nativePlanOpen, cwd: reportedCwd, approvalPolicy: nativeOpenApprovalMismatch ? 'on-request' : nativeApprovalPolicy } : {}),
       ...(legacyNamedReadOnly ? { ...openSettings, activePermissionProfile: { id: 'fixture-read-only', extends: null } } : {})});
   } else if (method === 'thread/resume') {
     assert.equal(authenticated, true);
@@ -191,7 +197,11 @@ for await (const line of createInterface({input: process.stdin})) {
     const { model: requested, excludeTurns, ...openParams } = params;
     assert.equal(requested, model);
     assert.ok(excludeTurns === undefined || excludeTurns === true);
-    assert.deepEqual(openParams, { threadId: params.threadId, cwd, ...(nativeProjectPlan ? nativePlanParams : {}) });
+    if (nativeProjectPlan) {
+      assert.ok(['on-request', 'never'].includes(openParams.approvalPolicy));
+      nativeApprovalPolicy = openParams.approvalPolicy;
+    }
+    assert.deepEqual(openParams, { threadId: params.threadId, cwd, ...(nativeProjectPlan ? { ...nativePlanParams, approvalPolicy: nativeApprovalPolicy } : {}) });
     if (nativeWriterBusy) {
       print({ id, error: { code: -32600, message: 'thread ' + params.threadId + ' already has an active writer' } });
       continue;
@@ -209,7 +219,7 @@ for await (const line of createInterface({input: process.stdin})) {
       model: openedModel ?? requested ?? nativeDefault, approvalPolicy: restrictReopenedTerminal ? 'never' : 'on-request',
       approvalsReviewer: 'user',
       sandbox: { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
-      reasoningEffort: 'medium', ...(nativeProjectPlan ? nativePlanOpen : {}) });
+      reasoningEffort: 'medium', ...(nativeProjectPlan ? { ...nativePlanOpen, approvalPolicy: nativeOpenApprovalMismatch ? 'on-request' : nativeApprovalPolicy } : {}) });
   } else if (method === 'thread/list') {
     assert.deepEqual(params.sourceKinds, ['cli']);
     assert.equal(params.archived, false);
@@ -327,6 +337,37 @@ for await (const line of createInterface({input: process.stdin})) {
         options: [{ label: '甲', description: '合成选项甲' }] }]
       : [{ id: 'which', header: '合成选择', question: '选择一个合成值', options: [{ label: 'A', description: '选项 A' }] }];
     let inputResult;
+    const taskStarted = { type: 'task_started', turn_id: turnId, root_turn_id: turnId,
+      model_context_window: contextUsage ?? null, collaboration_mode_kind: 'default' };
+    const broadProfile = { type: 'managed', file_system: { type: 'restricted', entries: [
+      { path: { type: 'special', value: { kind: 'root' } }, access: 'read' },
+    ] }, network: 'restricted' };
+    const permission_profile = nativeProjectPlan && firstNativeBootstrap !== 'overbroadFilesystem'
+      ? appliedPlanSettings.permission_profile : broadProfile;
+    const shared = { cwd: textRollout === 'foreignRoot' ? '/other-project' : cwd, model, approval_policy: nativeApprovalPolicy,
+      approvals_reviewer: 'user', permission_profile, active_permission_profile: { id: nativeProjectPlan ? profile : ':read-only' },
+      disabled_plugin_ids: [], collaboration_mode: { mode: 'default', settings: { model, reasoning_effort: 'low',
+        developer_instructions: textRollout === 'foreignInstructions' ? '其他材料' : null } } };
+    const permissionContext = { ...shared, turn_id: turnId, root_turn_id: turnId, comp_hash: '3000',
+      ...(nativeTurnPermission === 'mismatch' && { approval_policy: 'on-request' }),
+      ...(overbroadNativeTurnContext && { permission_profile: broadProfile }),
+      multi_agent_version: 'disabled', realtime_active: false, effort: 'low', summary: 'none', sandbox_policy: { type: 'read-only' } };
+    const recordPermissionDuringTurn = nativeProjectPlan && nativePermissionRollout &&
+      !nativeStartRejection && !loseNativeStartReply && !abortBeforeMessage;
+    if (recordPermissionDuringTurn) {
+      const rollout = path + 'l';
+      const timestamp = '2026-11-27T08:00:00.000Z';
+      const first = !existsSync(rollout);
+      let ordinal = first ? 0 : JSON.parse(readFileSync(rollout, 'utf8').trimEnd().split('\\n').at(-1)).ordinal + 1;
+      const rows = [];
+      const record = (type, payload) => rows.push(JSON.stringify({ timestamp, ordinal: ordinal++, type, payload }));
+      if (first) record('session_meta', { id: threadId, session_id: threadId, timestamp, cwd, cli_version: '0.174.0',
+        model_provider: 'openai', source: 'vscode', originator: 'codex_cli_rs', history_mode: historyMode,
+        base_instructions: { text: '', provenance: { type: 'model', model } } });
+      record('event_msg', taskStarted);
+      if (nativeTurnPermission !== 'missing') record('turn_context', permissionContext);
+      appendFileSync(rollout, rows.join('\\n') + '\\n', { mode: 0o600 });
+    }
     const saveTurn = () => {
       if (!omitRecordedTurn) turns.push({ ...turn, status: recordedTurnStatus ?? turn.status });
       else if (existsSync(path)) return;
@@ -349,9 +390,8 @@ for await (const line of createInterface({input: process.stdin})) {
       }
       if (!existsSync(recording) && !firstDelayedTurn)
         writeFileSync(recording, eventLine('2026-11-27T08:00:00.111222333Z', settings(threadId)), {mode: 0o600});
-      if (contextUsage === undefined && (firstDelayedTurn || rolloutMessages || lifecycleMetadata || abortBeforeMessage)) {
-        const started = { type: 'task_started', turn_id: turn.id, root_turn_id: turn.id,
-          model_context_window: null, collaboration_mode_kind: 'default' };
+      if (!recordPermissionDuringTurn && contextUsage === undefined && (firstDelayedTurn || rolloutMessages || lifecycleMetadata || abortBeforeMessage)) {
+        const started = { ...taskStarted };
         if (lifecycleMetadata) Object.assign(started, {
           trace_id: 'a'.repeat(32), turn_attribution: { turn_id: turn.id, root_turn_id: turn.id, turn_trigger: null,
             parent_turn_id: lifecycleMetadata === 'foreignAttribution' ? 'other-turn' : null, initiating_agent_path: null },
@@ -361,20 +401,10 @@ for await (const line of createInterface({input: process.stdin})) {
       if (textRollout && !(nativeProjectPlan && abortBeforeMessage)) {
         // Codex 0.172.0 paginated text turn. The response message ID and the
         // completed UserMessage item ID are separate native identifiers.
-        const broadProfile = { type: 'managed', file_system: { type: 'restricted', entries: [
-          { path: { type: 'special', value: { kind: 'root' } }, access: 'read' },
-        ] }, network: 'restricted' };
-        const permission_profile = nativeProjectPlan && firstNativeBootstrap !== 'overbroadFilesystem'
-          ? appliedPlanSettings.permission_profile : broadProfile;
-        const shared = { cwd: textRollout === 'foreignRoot' ? '/other-project' : cwd, model, approval_policy: 'on-request',
-          approvals_reviewer: 'user', permission_profile, active_permission_profile: { id: nativeProjectPlan ? profile : ':read-only' },
-          disabled_plugin_ids: [], collaboration_mode: { mode: 'default', settings: { model, reasoning_effort: 'low',
-            developer_instructions: textRollout === 'foreignInstructions' ? '其他材料' : null } } };
         const timestamp = '2026-11-27T08:00:00.000Z';
-        if (turns.length !== 1 || !firstNativeBootstrap)
-          appendRecord(timestamp, 'turn_context', { ...shared, turn_id: turnId, root_turn_id: turnId, comp_hash: '3000',
-            ...(overbroadNativeTurnContext && { permission_profile: broadProfile }),
-            multi_agent_version: 'disabled', realtime_active: false, effort: 'low', summary: 'none', sandbox_policy: { type: 'read-only' } });
+        if (!recordPermissionDuringTurn && nativeTurnPermission !== 'missing' &&
+            (turns.length !== 1 || !firstNativeBootstrap || nativeTurnPermission === 'verified'))
+          appendRecord(timestamp, 'turn_context', permissionContext);
         if (turns.length !== 1 || firstNativeBootstrap !== 'missingInlineSettings')
           appendRecord(timestamp, 'event_msg', { type: 'thread_settings_applied', thread_id: threadId, thread_settings: {
             ...shared, model_provider_id: 'openai', requested_approvals_reviewer: 'user', runtime_workspace_roots: [cwd], reasoning_effort: 'low',
@@ -579,8 +609,7 @@ for await (const line of createInterface({input: process.stdin})) {
         } else if (historyMode === 'paginated') {
           ordinal = JSON.parse(readFileSync(rollout, 'utf8').trimEnd().split('\\n').at(-1)).ordinal + 1;
         }
-        contextRecord('event_msg', { type: 'task_started', turn_id: turnId, root_turn_id: turnId,
-          model_context_window: contextUsage, collaboration_mode_kind: 'default' });
+        if (!recordPermissionDuringTurn) contextRecord('event_msg', taskStarted);
       }
       const waitForTest = setInterval(() => {
         if (contextUsage !== undefined && existsSync(contextEventsPath)) {

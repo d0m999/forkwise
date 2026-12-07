@@ -21,12 +21,14 @@ const turnStates = {
 };
 export type ChatRunState = keyof typeof turnStates;
 
-// The wrapping metadata group, trailing context and access-control icon slot
+// The wrapping metadata group, trailing context and access-control selector presentation
 // adapt CodexMonitor ComposerMetaBar.tsx and composer.css at dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5.
 // Copyright (c) 2026 Thomas Ricouard. MIT license, see NOTICE.
 const tokenCount = new Intl.NumberFormat('zh-CN');
+const permissionLabels = { 'on-request': '默认只读 · 按请求审核', never: '严格只读 · 不申请提升权限' };
 
 export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recordedDirectory, permissions, permissionIcon, defaultReadOnly,
+  permissionActive, permissionMismatch, permissionSelection,
   nativeContextUsage, selectedModel }: {
   state: ChatRunState;
   receivedCharacters: number | undefined;
@@ -35,6 +37,9 @@ export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recor
   permissions: NativeProjectPermissions | undefined;
   permissionIcon: ReactNode;
   defaultReadOnly: boolean;
+  permissionActive: boolean;
+  permissionMismatch: boolean;
+  permissionSelection: { strict: boolean; locked: boolean; strictAvailable: boolean; select: (strict: boolean) => void } | undefined;
   nativeContextUsage: NativeContextUsage | undefined;
   selectedModel: string;
 }) {
@@ -47,6 +52,9 @@ export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recor
     ? `余量 ${contextFreePercent}%，${estimated ? '压缩后估计占用' : '占用'} ${tokenCount.format(window.usedTokens)} / ${tokenCount.format(window.windowTokens)} token`
     : '未报告';
   const contextHint = totalTokens === undefined ? contextDescription : `${contextDescription}。原生累计报告 ${tokenCount.format(totalTokens)} token`;
+  const actualPermission = permissions && permissionLabels[permissions.approvalPolicy];
+  const actualLabel = permissionActive ? '本轮实际权限' : '上轮实际权限';
+  const permissionStatus = permissionMismatch ? '实际权限与所选权限不符' : '实际权限未核验';
   return <div className="agent-chat-meta-bar" role="group" aria-label="Codex 运行状态">
     <div className="agent-chat-meta-items">
       <p className="agent-chat-meta-state" data-tone={row.tone}>{status}</p>
@@ -62,7 +70,7 @@ export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recor
       <summary className="agent-chat-permissions-trigger">
         <span className="agent-chat-permissions-icon" aria-hidden="true">{permissionIcon}</span>
         <span>权限详情</span>
-        <span className="agent-chat-permissions-summary">{permissions ? '已核验 · 只读' : '权限未核验'}</span>
+        <span className="agent-chat-permissions-summary">{permissions ? '已核验 · 只读' : permissionMismatch ? '权限失配' : '权限未核验'}</span>
       </summary>
       <div className="agent-chat-permissions-details" role="region" aria-label="权限范围" tabIndex={0}>
         <dl>
@@ -72,15 +80,26 @@ export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recor
           {!permissions && recordedDirectory && <>
             <dt>会话记录的目录</dt><dd>{recordedDirectory}</dd>
           </>}
+          {defaultReadOnly && <><dt>项目默认</dt><dd>{permissionLabels['on-request']}</dd></>}
+          {permissionSelection && <>
+            <dt>下一轮权限</dt><dd>
+              <select aria-label="下一轮权限" value={permissionSelection.strict ? 'never' : 'on-request'}
+                disabled={permissionSelection.locked} onChange={event => permissionSelection.select(event.target.value === 'never')}>
+                <option value="on-request">{permissionLabels['on-request']}</option>
+                <option value="never" disabled={!permissionSelection.strictAvailable}>{permissionLabels.never}</option>
+              </select>
+            </dd>
+          </>}
           {permissions && <>
+            <dt>{actualLabel}</dt><dd>{actualPermission}</dd>
             <dt>实际工作目录</dt><dd>{permissions.cwd}</dd>
             <dt>可读范围</dt><dd>工作目录与必要的运行文件</dd>
             <dt>工具沙箱写入</dt><dd>禁止写入</dd>
             <dt>联网</dt><dd>禁止工具沙箱联网</dd>
-            <dt>询问</dt><dd>按请求由你审核</dd>
+            <dt>询问</dt><dd>{permissions.approvalPolicy === 'never' ? '不申请提升权限' : '按请求由你审核'}</dd>
           </>}
         </dl>
-        <p>{permissions ? '本轮沿用已核验的会话权限' : '实际权限未核验'}</p>
+        {!permissions && <p role="status">{permissionStatus}</p>}
         {defaultReadOnly && !permissions && <p>项目对话默认只读，发送时核验。</p>}
       </div>
     </details>

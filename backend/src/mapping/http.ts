@@ -20,7 +20,7 @@ import { SearchQuerySchema } from './search-contracts.js';
 import { EXECUTE_FALLBACK_CODE } from './recovery-contract.js';
 import { versionDomains } from './read-contracts.js';
 import { readableMarkdown } from './readable-summary.js';
-import { chatModelName } from '../agent-chat/codex.js';
+import { chatModelName, nativeProjectApprovalPolicy } from '../agent-chat/codex.js';
 import { nativeAnswer } from '../agent-chat/turn-controls.js';
 import { nativePreviewStream } from '../agent-chat/preview-stream.js';
 import type { AgentChat } from '../agent-chat/chat.js';
@@ -287,7 +287,8 @@ export function createWorkspaceApp(
     app.post('/api/agent-chat/conversations/:id/turns', async (c) => {
       const options = z.strictObject({ imageLayout: imageLayoutSchema.optional(), raisedCards: z.array(z.string().min(1).max(160)).optional(),
         model: chatModelName.optional(), plan: z.boolean().optional(), confirmedMaterials: confirmedMaterials.optional() });
-      const plainTurn = options.extend({ text: z.string().trim().min(1).max(32_000), nativeRequestId: z.uuid().optional() });
+      const plainTurn = options.extend({ text: z.string().trim().min(1).max(32_000), nativeRequestId: z.uuid().optional(),
+        approvalPolicy: nativeProjectApprovalPolicy.optional() });
       const input = z.union([plainTurn, options.extend({ questionParts })]).parse(await c.req.json());
       const { model, plan, raisedCards, imageLayout } = input;
       const projectId = c.get('chatProject');
@@ -298,6 +299,7 @@ export function createWorkspaceApp(
       const reader = projectId ? new CardReader(mapping,c.get('principal'),projectId) : undefined;
       const detail = await chat.send(id,'text' in input ? input.text : '',projectId,undefined,model,plan,reader,raisedCards,imageLayout,parts,
         { confirmedMaterials: input.confirmedMaterials, nativeRequestId: 'text' in input ? input.nativeRequestId : undefined,
+          approvalPolicy: 'text' in input ? input.approvalPolicy : undefined,
           onDispatchNotStarted: () => c.header('X-Forkwise-Codex-Dispatch', 'not-started') });
       return c.json(projectId && reader ? {...detail,...chat.context(id,projectId,reader)} : detail,202);
     });

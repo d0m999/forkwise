@@ -424,6 +424,11 @@ test('正式右栏从原生回合显示实际权限，详情断线时只保留�
   await expect(bound).toHaveText(/\/Documents\/见岔\/未命名研究$/u);
   await expect(status.getByText('实际权限未核验')).toBeVisible();
   await expect(status.getByText('项目对话默认只读，发送时核验。')).toBeVisible();
+  const selection = status.getByRole('combobox', { name: '下一轮权限' });
+  expect(await selection.inputValue()).toBe('on-request');
+  await selection.selectOption('never');
+  await expect(status.getByText('实际权限未核验')).toBeVisible();
+  await expect(status.getByText('项目默认', { exact: true }).locator('+ dd')).toHaveText('默认只读 · 按请求审核');
   await page.keyboard.press('Escape');
   await expect(bound).toBeHidden();
   await chat.getByRole('button', { name: '更多对话操作' }).click();
@@ -440,8 +445,9 @@ test('正式右栏从原生回合显示实际权限，详情断线时只保留�
   await chat.getByRole('button', { name: '发送', exact: true }).click();
   const receipt = await sent;
   expect(receipt.status()).toBe(202);
+  expect(receipt.request().postDataJSON().approvalPolicy).toBe('never');
   const { threadId, activeTurnId, nativeProjectPermissions } = await receipt.json();
-  expect(nativeProjectPermissions).toMatchObject({ threadId, turnId: activeTurnId, profile: 'project-read-only' });
+  expect(nativeProjectPermissions).toMatchObject({ threadId, turnId: activeTurnId, profile: 'project-read-only', approvalPolicy: 'never' });
   await expect(status.getByText('已核验 · 只读', { exact: true })).toBeVisible();
   await permissions.click();
   await expect(bound).toHaveText(nativeProjectPermissions.cwd);
@@ -449,7 +455,9 @@ test('正式右栏从原生回合显示实际权限，详情断线时只保留�
   await expect(status.getByText('工作目录与必要的运行文件', { exact: true })).toBeVisible();
   await expect(status.getByText('禁止写入', { exact: true })).toBeVisible();
   await expect(status.getByText('禁止工具沙箱联网', { exact: true })).toBeVisible();
-  await expect(status.getByText('按请求由你审核', { exact: true })).toBeVisible();
+  await expect(status.getByText('本轮实际权限', { exact: true }).locator('+ dd')).toHaveText('严格只读 · 不申请提升权限');
+  await expect(status.getByText('询问', { exact: true }).locator('+ dd')).toHaveText('不申请提升权限');
+  await expect(selection).toBeDisabled();
   await expect(transcript.getByText('正在生成的合成片段', { exact: true })).toBeVisible();
   await draft.fill('等待期间保留的草稿');
   await draft.focus();
@@ -487,7 +495,11 @@ test('正式右栏从原生回合显示实际权限，详情断线时只保留�
   await page.reload();
   await page.getByRole('button', { name: '切换到聊天', exact: true }).click();
   await expect(status.getByText('本轮已完成', { exact: true })).toBeVisible();
-  await expect(status.getByText('权限未核验', { exact: true })).toBeVisible();
+  await expect(status.getByText('已核验 · 只读', { exact: true })).toBeVisible();
+  await permissions.click();
+  await expect(status.getByText('上轮实际权限', { exact: true }).locator('+ dd')).toHaveText('严格只读 · 不申请提升权限');
+  await expect(selection).toBeEnabled();
+  await expect(selection).toHaveValue('on-request');
 });
 
 test('项目右栏在详情正文更新前接收两段原生正文，最终只保留一条正式回复', async ({ page, workspace }) => {

@@ -20,7 +20,8 @@ import { inspectProjectDirectory, type ProjectDirectory } from '../mapping/proje
 import { DomainError, requireThat } from '../domain/errors.js';
 import { CodexConnection, chatModelName, codexChatModel, type ChatModel, projectReadBarrier, restrictedProjectProfile,
   codexModelArgs, codexStorageEnvironment, matchesNativeProjectRecordedFilesystem, nativeProjectIntegrationOverrides,
-  nativeProjectPlanProfile, nativeProjectPlanSettings, nativeProjectRecordedFilesystem } from './codex.js';
+  nativeProjectApprovalPolicy, nativeProjectPlanProfile, nativeProjectPlanSettings, nativeProjectRecordedFilesystem,
+  type NativeProjectApprovalPolicy } from './codex.js';
 import { bundledInstructions, repeatsScopedPreamble, createRolloutContextVerifier, rolloutOpenSettings, type RolloutOpenSettings } from './rollout-context.js';
 import { contextUsageNotification, isNativeTurnAbortMarker, isTurnUsageRecord, rolloutEnvelope, turnTextPhase as phase,
   verifiedTextPayload, type ContextUsageReport, type RolloutRecord, type TurnUsage } from './rollout-text.js';
@@ -45,18 +46,21 @@ const unconfirmedTerminal = '原生历史尚未确认本轮结果，请重新读
 export type MaterialStatus = {state:'ready';count:number} | {state:'pending';count?:number} | {state:'blocked';reason:string};
 const savedDispatches = z.array(z.object({ threadId: z.string(), before: z.string(), count: z.int().nonnegative(), predecessor: z.string().nullable(), record: cardTurn,
   textDispatch: z.object({ clientId:z.uuid(), beforeSize:z.int().nonnegative() }).optional() }));
+const rolloutStart = z.object({ checkpoint: z.string(), size: z.int().nonnegative() });
 const nativeProjectDispatch = z.object({
   threadId: z.uuid(), clientId: z.string(), inputHash: z.string(), model: chatModelName,
   previousTurnIds: z.array(z.string()),
-  start: z.object({ checkpoint: z.string(), size: z.int().nonnegative() }),
+  start: rolloutStart,
   cwd: z.string(), directoryIdentity: z.string(), scopeHash: z.string(),
   path: z.string().optional(), instructionSources: z.boolean(), rolloutVersion: z.string().optional(), turnId: z.string().optional(),
+  approvalPolicy: nativeProjectApprovalPolicy.optional(),
 });
 type NativeProjectDispatch = z.infer<typeof nativeProjectDispatch>;
 const nativeProjectReceipt = z.discriminatedUnion('status', [
   z.object({ requestId: z.string(), turnId: z.string(), status: terminalTurnStatus,
-    inputHash: z.string(), failureReason: nativeFailureReason.optional() }),
-  z.object({ requestId: z.string(), status: z.literal('not-sent'), inputHash: z.string(), message: z.string() }),
+    inputHash: z.string(), failureReason: nativeFailureReason.optional(), approvalPolicy: nativeProjectApprovalPolicy.optional() }),
+  z.object({ requestId: z.string(), status: z.literal('not-sent'), inputHash: z.string(), message: z.string(),
+    approvalPolicy: nativeProjectApprovalPolicy.optional() }),
 ]);
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 export const nativeProjectCheckpointRecovery = z.strictObject({
@@ -101,6 +105,8 @@ const savedChat = z.object({
   nativeProjectDirectoryIdentity: z.string().optional(),
   nativeProjectDispatch: nativeProjectDispatch.optional(),
   nativeProjectReceipt: nativeProjectReceipt.optional(),
+  nativeProjectPermission: z.object({ threadId: z.uuid(), turnId: z.string(), model: chatModelName, scopeHash: z.string(),
+    approvalPolicy: nativeProjectApprovalPolicy, start: rolloutStart }).optional(),
   toolInputOriginThreadId: z.uuid().optional(),
 }).transform(({ continuedAfterRejection, ...chat }) => {
   // The old flag attests only to the recording saved with it. Future sends replace checkpoint.
@@ -200,8 +206,10 @@ type RunningChat = {
   cardToolReceipts?: CardToolReceipt[];
   expectedModel: ChatModel;
   plan: boolean;
-  nativeProjectPlan?: { cwd: string; path?: string; verifiedInstructionSources?: boolean; rolloutVersion?: string; ownedStart?: RecordingStart };
+  nativeProjectPlan?: { cwd: string; path?: string; verifiedInstructionSources?: boolean; rolloutVersion?: string; ownedStart?: RecordingStart;
+    approvalPolicy?: NativeProjectApprovalPolicy };
   nativeProjectPermissions?: NativeProjectPermissions;
+  nativeProjectPermissionsMismatch?: true;
   unconfirmedStart?: true;
   controls?: TurnControls;
   messages: Message[];
@@ -658,7 +666,7 @@ const nativeReasoningEffort = z.enum(['none', 'minimal', 'low', 'medium', 'high'
 const nativePlanPermissionProfile = z.strictObject({ type: z.literal('managed'), network: z.literal('restricted'),
   file_system: nativeProjectRecordedFilesystem.optional() });
 const planSettings = z.strictObject({ model: chatModelName, model_provider_id: z.literal('openai'),
-  cwd: z.string(), runtime_workspace_roots: z.tuple([z.string()]), approval_policy: z.literal('on-request'),
+  cwd: z.string(), runtime_workspace_roots: z.tuple([z.string()]), approval_policy: nativeProjectApprovalPolicy,
   approvals_reviewer: z.literal('user'), requested_approvals_reviewer: z.literal('user').optional(),
   service_tier: z.string().nullish(), disabled_plugin_ids: z.array(z.string()).optional(), reasoning_effort: nativeReasoningEffort.nullish(),
   collaboration_mode: z.strictObject({ mode: z.enum(['default', 'plan']), settings: z.strictObject({
@@ -672,18 +680,19 @@ const appliedNativeProjectSettings = z.strictObject({
 });
 
 function matchesNativeProjectSettings(record: ReturnType<typeof readPlanRecord>, threadId: string, model: ChatModel, cwd: string,
-  scope?: Pick<ReturnType<typeof nativeProjectPlanProfile>, 'cwd' | 'denied'>) {
+  scope?: Pick<ReturnType<typeof nativeProjectPlanProfile>, 'cwd' | 'denied'>,
+  approvalPolicy: NativeProjectApprovalPolicy = nativeProjectPlanSettings.approvalPolicy) {
   if (record.type !== 'event_msg' || record.metadata !== undefined) return false;
   const event = appliedNativeProjectSettings.safeParse(record.payload).data;
   if (!event || event.thread_id !== threadId) return false;
   const settings = event.thread_settings;
-  return settings.model === model && settings.cwd === cwd && settings.runtime_workspace_roots[0] === cwd &&
+  return settings.approval_policy === approvalPolicy && settings.model === model && settings.cwd === cwd && settings.runtime_workspace_roots[0] === cwd &&
     (!settings.collaboration_mode || settings.collaboration_mode.settings.model === model) &&
     (!scope || matchesNativeProjectRecordedFilesystem(settings.permission_profile.file_system, scope));
 }
 
 function repeatsNativeProjectSettings(bytes: Buffer, checkpoint: string, threadId: string, model: ChatModel, cwd: string,
-  scope: Pick<ReturnType<typeof nativeProjectPlanProfile>, 'cwd' | 'denied'>) {
+  scope: Pick<ReturnType<typeof nativeProjectPlanProfile>, 'cwd' | 'denied'>, approvalPolicy?: NativeProjectApprovalPolicy) {
   if (bytes.at(-1) !== 10) return false;
   let start = bytes.length;
   for (let count = 1; count <= 2; count++) {
@@ -693,11 +702,38 @@ function repeatsNativeProjectSettings(bytes: Buffer, checkpoint: string, threadI
       const previous = readPlanRecord(bytes.toString('utf8', bytes.lastIndexOf(10, start - 2) + 1, start - 1));
       const appended = bytes.toString('utf8', start, bytes.length - 1).split('\n').map(readPlanRecord);
       return previous.ordinal !== undefined && appended.every((row, index) =>
-        row.ordinal === previous.ordinal! + index + 1 && matchesNativeProjectSettings(row, threadId, model, cwd, scope) &&
+        row.ordinal === previous.ordinal! + index + 1 && matchesNativeProjectSettings(row, threadId, model, cwd, scope, approvalPolicy) &&
         isDeepStrictEqual(row.payload.thread_settings, appended[0]!.payload.thread_settings));
     } catch { return false; }
   }
   return false;
+}
+
+const nativeProjectTurnPermission = z.object({ turn_id: z.string(), root_turn_id: z.string(), cwd: z.string(), model: chatModelName,
+  approval_policy: nativeProjectApprovalPolicy, approvals_reviewer: z.literal('user'),
+  active_permission_profile: z.strictObject({ id: z.literal(nativeProjectPlanSettings.permissions) }),
+  permission_profile: nativePlanPermissionProfile, sandbox_policy: z.strictObject({ type: z.literal('read-only') }),
+  file_system_sandbox_policy: nativeProjectRecordedFilesystem.omit({ type: true })
+    .extend({ kind: z.literal('restricted') }).optional(),
+});
+
+function readNativeProjectTurnPermission(bytes: Buffer, start: RecordingStart, turnId: string, model: ChatModel,
+  scope: Pick<ReturnType<typeof nativeProjectPlanProfile>, 'cwd' | 'denied'>, approvalPolicy: NativeProjectApprovalPolicy) {
+  const completeEnd = bytes.lastIndexOf(10);
+  if (completeEnd <= start.size || digest(bytes.subarray(0, start.size)) !== start.checkpoint) return 'unconfirmed';
+  let matched = false;
+  for (const line of bytes.toString('utf8', start.size, completeEnd).split('\n')) {
+    const record = readPlanRecord(line);
+    if (record.type !== 'turn_context') continue;
+    const context = nativeProjectTurnPermission.safeParse(record.payload).data;
+    if (matched || record.metadata !== undefined || !context || context.turn_id !== turnId || context.root_turn_id !== turnId ||
+        context.cwd !== scope.cwd || context.model !== model || context.approval_policy !== approvalPolicy ||
+        !matchesNativeProjectRecordedFilesystem(context.permission_profile.file_system, scope) ||
+        (context.file_system_sandbox_policy && !isDeepStrictEqual(context.file_system_sandbox_policy.entries,
+          context.permission_profile.file_system?.entries))) return 'mismatch';
+    matched = true;
+  }
+  return matched ? 'verified' : 'unconfirmed';
 }
 
 function nativeProjectScopeHash(scope: Pick<ReturnType<typeof nativeProjectPlanProfile>, 'cwd' | 'denied' | 'projectPaths'>) {
@@ -709,6 +745,7 @@ type NativeProjectTurnEvidence = {
   start?: RecordingStart | undefined; model: ChatModel; question?: string | undefined; userMessageId?: string | undefined;
   clientId?: string | undefined; requireClientIdentity?: boolean; knownTurnId?: string | undefined;
   recoveryScope?: CodexConnection['projectPlanScope'];
+  approvalPolicy?: NativeProjectApprovalPolicy | undefined;
   answeredQuestions?: NonNullable<RunningChat['controls']>['answeredQuestions'] | undefined;
 };
 
@@ -801,7 +838,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: Turn, evidence:
       continue;
     }
     if (type === 'event_msg' && payload.type === 'thread_settings_applied') {
-      if ((!started && !start.size) || !matchesNativeProjectSettings(record, thread.id, evidence.model, evidence.cwd, recoveryScope))
+      if ((!started && !start.size) || !matchesNativeProjectSettings(record, thread.id, evidence.model, evidence.cwd, recoveryScope, evidence.approvalPolicy))
         throw blockedHistory();
       if (recoveryScope) verifiedScope = true;
       continue;
@@ -1645,12 +1682,24 @@ export class AgentChat {
       : undefined;
     const characters = !active.completedTurn && !active.streaming?.ended && !rejection ? active.streaming?.receivedCharacters : 0;
     const turn = active.streaming && { id: active.streaming.turnId, status: active.completedTurn?.status ?? 'inProgress' };
-    const permissions = active.nativeProjectPermissions;
-    const nativeProjectPermissions = !rejection && !active.streaming?.ended && turn?.status === 'inProgress' &&
-      permissions?.threadId === chat.threadId && permissions?.turnId === turn.id &&
-      active.streaming?.writer.canWitnessNativeProjectThread(permissions.threadId) ? permissions : undefined;
+    const writer = active.streaming?.writer;
+    const threadId = chat.threadId;
+    const plan = active.nativeProjectPlan;
+    const verifying = !rejection && !active.streaming?.ended && turn?.status === 'inProgress' &&
+      !active.unconfirmedStart && threadId && writer?.canWitnessNativeProjectThread(threadId);
+    if (verifying && plan?.approvalPolicy && plan.ownedStart && plan.path && writer?.projectPlanScope &&
+        !active.nativeProjectPermissions && !active.nativeProjectPermissionsMismatch) {
+      try {
+        const proof = readNativeProjectTurnPermission(recording({ path: plan.path }), plan.ownedStart, turn.id,
+          active.expectedModel, writer.projectPlanScope, plan.approvalPolicy);
+        if (proof === 'verified') active.nativeProjectPermissions = { profile: 'project-read-only', cwd: plan.cwd,
+          approvalPolicy: plan.approvalPolicy, threadId, turnId: turn.id };
+        if (proof === 'mismatch') active.nativeProjectPermissionsMismatch = true;
+      } catch { /* Codex can still be writing the first complete context record. */ }
+    }
     return { ...this.detail(chat, messages, true, chat.model, rejection, turn), ...active.controls?.detail(),
-      ...(nativeProjectPermissions && { nativeProjectPermissions }),
+      ...(verifying && active.nativeProjectPermissions && { nativeProjectPermissions: active.nativeProjectPermissions }),
+      ...(verifying && active.nativeProjectPermissionsMismatch && { nativeProjectPermissionsMismatch: true as const }),
       ...((active.unconfirmedStart || active.streaming?.ended || active.completedTurn) && { nativeTurnUnconfirmed: true as const }),
       ...(active.controls?.hasPendingApproval() ? { pendingApproval: true } : {}),
       ...(characters ? { receivedCharacters: characters } : {}),
@@ -2146,20 +2195,26 @@ export class AgentChat {
     if (directory.path !== dispatch.cwd || directory.identity !== dispatch.directoryIdentity ||
         nativeProjectScopeHash(scope) !== dispatch.scopeHash) return;
 
+    const bytes = recording(history);
+    if (dispatch.approvalPolicy && readNativeProjectTurnPermission(bytes, dispatch.start, turn.id, dispatch.model, scope,
+        dispatch.approvalPolicy) !== 'verified') return;
     const checkpoint = nativeProjectPlanCheckpoint(history, turn, {
       cwd: dispatch.cwd, path: dispatch.path, start: dispatch.start, model: dispatch.model, question,
       clientId: dispatch.clientId, requireClientIdentity: true, recoveryScope: scope, knownTurnId: dispatch.turnId,
-      rolloutVersion: dispatch.rolloutVersion, verifiedInstructionSources: dispatch.instructionSources,
-    }, recording(history));
+      rolloutVersion: dispatch.rolloutVersion, verifiedInstructionSources: dispatch.instructionSources, approvalPolicy: dispatch.approvalPolicy,
+    }, bytes);
     const previous = { checkpoint: chat.checkpoint, nativeProjectPlanThreadId: chat.nativeProjectPlanThreadId,
       nativeProjectDirectoryIdentity: chat.nativeProjectDirectoryIdentity,
-      nativeProjectDispatch: dispatch, nativeProjectReceipt: chat.nativeProjectReceipt, unverifiedResult: chat.unverifiedResult, terminalStatusConflict: chat.terminalStatusConflict };
+      nativeProjectDispatch: dispatch, nativeProjectReceipt: chat.nativeProjectReceipt,
+      nativeProjectPermission: chat.nativeProjectPermission, unverifiedResult: chat.unverifiedResult, terminalStatusConflict: chat.terminalStatusConflict };
     chat.checkpoint = checkpoint;
     chat.nativeProjectPlanThreadId = history.id;
     chat.nativeProjectDirectoryIdentity = dispatch.directoryIdentity;
     delete chat.nativeProjectDispatch;
     chat.nativeProjectReceipt = { requestId: dispatch.clientId, turnId: turn.id, status, inputHash: dispatch.inputHash,
-      failureReason: nativeFailureReason.safeParse(turn.error?.codexErrorInfo).data };
+      failureReason: nativeFailureReason.safeParse(turn.error?.codexErrorInfo).data, approvalPolicy: dispatch.approvalPolicy };
+    if (dispatch.approvalPolicy) chat.nativeProjectPermission = { threadId: history.id, turnId: turn.id, model: dispatch.model,
+      scopeHash: dispatch.scopeHash, approvalPolicy: dispatch.approvalPolicy, start: dispatch.start };
     delete chat.unverifiedResult;
     if (chat.terminalStatusConflict?.turnId === turn.id) delete chat.terminalStatusConflict;
     try { this.save(); } catch (error) { Object.assign(chat, previous); throw error; }
@@ -2272,8 +2327,12 @@ export class AgentChat {
     if (current !== chat.checkpoint) {
       const prior = chat.checkpoint;
       const expected = chatModelName.safeParse(chat.model).data ?? codexChatModel;
+      const retained = chat.nativeProjectPermission;
+      const previousApproval = retained?.threadId === history.id && retained.turnId === history.turns.at(-1)?.id
+        ? retained.approvalPolicy : undefined;
       const verifiedTail = prior && (nativePlanDirectory && chat.nativeProjectPlanThreadId === history.id
-        ? repeatsNativeProjectSettings(bytes, prior, history.id, expected, nativePlanDirectory.path, this.nativeProjectScope(nativePlanDirectory))
+        ? repeatsNativeProjectSettings(bytes, prior, history.id, expected, nativePlanDirectory.path, this.nativeProjectScope(nativePlanDirectory),
+          ownResume ? nativeProjectPlanSettings.approvalPolicy : previousApproval)
         : ownResume && repeatsVerifiedSettings(bytes, prior, history.id, expected, open));
       if (!verifiedTail) throw nativePlanDirectory ? blockedNativeHistory() : blockedHistory();
       chat.checkpoint = current;
@@ -2624,6 +2683,34 @@ export class AgentChat {
         }
       }
       const nativeTurn = lastVisibleTurn && !conflicting.has(lastVisibleTurn.id) ? lastVisibleTurn : undefined;
+      let nativeProjectPermissions: NativeProjectPermissions | undefined;
+      let nativeProjectPermissionsMismatch: true | undefined;
+      const retainedPermission = chat.nativeProjectPermission;
+      const pendingPermission = chat.nativeProjectDispatch;
+      if (nativeTurn && nativeTurn.status !== 'inProgress' && thread.status.type !== 'active' && !nativeTurnUnconfirmed && !rejection &&
+          (pendingPermission?.approvalPolicy || retainedPermission && this.canUseNativeProjectPlan(chat))) {
+        try {
+          const directory = this.inferenceDirectory(chat, true);
+          const scope = this.nativeProjectScope(directory);
+          const scopeHash = nativeProjectScopeHash(scope);
+          if (pendingPermission?.approvalPolicy && pendingPermission.threadId === thread.id && pendingPermission.turnId === nativeTurn.id &&
+              pendingPermission.scopeHash === scopeHash && readNativeProjectTurnPermission(recording(thread), pendingPermission.start,
+                nativeTurn.id, pendingPermission.model, scope, pendingPermission.approvalPolicy) === 'mismatch')
+            nativeProjectPermissionsMismatch = true;
+          if (!pendingPermission && !chat.unverifiedResult && retainedPermission?.threadId === thread.id &&
+              retainedPermission.turnId === nativeTurn.id && retainedPermission.scopeHash === scopeHash) {
+            const bytes = recording(thread);
+            if (digest(bytes) === chat.checkpoint || chat.checkpoint && repeatsNativeProjectSettings(bytes, chat.checkpoint, thread.id,
+                retainedPermission.model, scope.cwd, scope, retainedPermission.approvalPolicy)) {
+              const valid = readNativeProjectTurnPermission(bytes, retainedPermission.start, nativeTurn.id,
+                retainedPermission.model, scope, retainedPermission.approvalPolicy);
+              if (valid === 'verified') nativeProjectPermissions = { profile: 'project-read-only', cwd: scope.cwd,
+                approvalPolicy: retainedPermission.approvalPolicy, threadId: thread.id, turnId: nativeTurn.id };
+              if (valid === 'mismatch') nativeProjectPermissionsMismatch = true;
+            }
+          }
+        } catch { /* A prior receipt does not establish the permission of unreadable or changed history. */ }
+      }
       const retained = this.confirmedContext.get(id);
       let nativeContextUsage: NativeContextUsage | undefined;
       if (retained && !nativeTurnUnconfirmed && !rejection && !chat.unverifiedResult &&
@@ -2640,6 +2727,8 @@ export class AgentChat {
         thread.turns.some(turn => turn.id === turnId && turn.status === status);
       return { ...this.detail(chat, this.historyMessages(chat, thread, conflicting), thread.status.type === 'active', thread.model ?? chat.model,
         rejection, nativeTurn, readbackErrors, matchesHistory),
+        ...(nativeProjectPermissions && { nativeProjectPermissions }),
+        ...(nativeProjectPermissionsMismatch && { nativeProjectPermissionsMismatch }),
         ...(nativeContextUsage && { nativeContextUsage }),
         ...(nativeTurnUnconfirmed && { nativeTurnUnconfirmed: true as const }),
         ...(rejectedTurnId ? { rejectedTurnId } : {}) };
@@ -2966,6 +3055,7 @@ export class AgentChat {
     raisedCards:string[] = [], imageLayout?:ImageLayout, questionParts?:QuestionPart[], http?: {
       confirmedMaterials: ConfirmedMaterial[] | undefined;
       nativeRequestId?: string | undefined;
+      approvalPolicy?: NativeProjectApprovalPolicy | undefined;
       onDispatchNotStarted: () => void;
     }) {
     const chat = this.findEntry(id, projectId);
@@ -2976,16 +3066,25 @@ export class AgentChat {
       this.loadCardHistory(chat);
       requireThat(!chat.qualifiedOpenAI, 'CODEX_OPENAI_READ_ONLY', qualifiedReadOnly, 403);
       requireThat(!http?.confirmedMaterials || confirmation, 'CODEX_DISCLOSURE_CHANGED', '目标已变化，请重新核对外部项目会话。', 409);
-      const previous = chat.nativeProjectReceipt;
-      if (http?.nativeRequestId && previous?.requestId === http.nativeRequestId) {
+      const requestId = http?.nativeRequestId;
+      const approvalPolicy = http?.approvalPolicy;
+      const pending = chat.nativeProjectDispatch;
+      const receipt = chat.nativeProjectReceipt;
+      const previous = pending?.clientId === requestId ? pending : receipt?.requestId === requestId ? receipt : undefined;
+      if (requestId && previous) {
         requireThat(previous.inputHash === hashText(text), 'CODEX_DISPATCH_INPUT_CHANGED', '该发送记录对应另一条消息。请重新读取对话。', 409);
-        return this.get(id, projectId);
+        const defaultPolicy = nativeProjectPlanSettings.approvalPolicy;
+        requireThat((previous.approvalPolicy ?? defaultPolicy) === (approvalPolicy ?? defaultPolicy),
+          'CODEX_DISPATCH_PERMISSION_CHANGED', '该发送记录对应另一项权限。请重新读取对话。', 409);
+        if (previous === receipt) return this.get(id, projectId);
       }
 
-      newNativeProjectDispatch = !!http?.nativeRequestId && !terminal && !questionParts && !imageLayout &&
-        !chat.nativeProjectDispatch && !this.running.has(id) && this.canUseNativeProjectPlan(chat);
+      const projectTurn = !terminal && !questionParts && !imageLayout && this.canUseNativeProjectPlan(chat);
+      requireThat(!approvalPolicy || (requestId && projectTurn), 'CODEX_PERMISSION_UNAVAILABLE',
+        '当前回合无法核验所选权限，请移除本轮材料或恢复默认发送设置。', 409);
+      newNativeProjectDispatch = !!requestId && projectTurn && !pending && !this.running.has(id);
       return await this.sendTurn(chat, text, terminal, selectedModel, plan, cards, raisedCards, imageLayout, questionParts, confirmation,
-        () => { dispatchAttempted = true; }, http?.nativeRequestId);
+        () => { dispatchAttempted = true; }, requestId, approvalPolicy);
     } catch (error) {
       const nativeProjectPreflight = newNativeProjectDispatch && !chat.nativeProjectDispatch;
       if (!dispatchAttempted && (confirmation || nativeProjectPreflight)) {
@@ -3012,7 +3111,8 @@ export class AgentChat {
 
   private async sendTurn(chat: SavedChat, text: string, terminal: TerminalTurn | undefined, selectedModel: ChatModel | undefined,
     plan: boolean, cards: CardReader | undefined, raisedCards: string[], imageLayout: ImageLayout | undefined,
-    questionParts: QuestionPart[] | undefined, confirmation: ConfirmedMaterial[] | undefined, beforeDispatch: () => void, nativeRequestId?: string) {
+    questionParts: QuestionPart[] | undefined, confirmation: ConfirmedMaterial[] | undefined, beforeDispatch: () => void,
+    nativeRequestId?: string, approvalPolicy?: NativeProjectApprovalPolicy) {
     const { id, projectId } = chat;
     if (chat.nativeProjectDispatch && !this.running.has(id)) {
       if (chat.unverifiedResult) throw blockedNativeHistory();
@@ -3026,7 +3126,8 @@ export class AgentChat {
     const existing = this.running.get(id);
     requireThat(!existing, 'CODEX_TURN_ACTIVE', existing?.controls?.hasPendingApproval() ? '请先处理待批准请求。' : '请等待当前回合结束。', 409);
     requireThat(lease?.state !== 'resuming', 'CODEX_TURN_ACTIVE', '请等待终端恢复当前会话。', 409);
-    const active: RunningChat = { expectedModel: expected, plan, ...(nativeProjectPlan ? { nativeProjectPlan: { cwd } } : {}),
+    const active: RunningChat = { expectedModel: expected, plan,
+      ...(nativeProjectPlan && { nativeProjectPlan: { cwd, ...(approvalPolicy && { approvalPolicy }) } }),
       messages: [], previousTurnIds: [], agentMessages: new Map(), nativeOrder: new Map(), usageUpdates: [],
       ...(!terminal && { contextUsage: { compactions: new Set<string>(), compacting: new Set<string>() } }) };
     this.running.set(id, active);
@@ -3263,12 +3364,15 @@ export class AgentChat {
       if (!terminal?.prepared) {
         const checkpoint = chat.checkpoint;
         this.requireCurrentDirectory(chat, directory, nativeProjectPlan);
+        requireThat(approvalPolicy !== 'never' || connection.canVerifyNativeProjectPermissions, 'CODEX_PERMISSION_UNAVAILABLE',
+          '当前 Codex 无法核验所选权限，本轮未发送。', 409);
         const result = await connection.call(previous ? 'thread/resume' : 'thread/start', {
           ...(previous ? { threadId: previous, excludeTurns: true } : {}),
           cwd, model: expected, ...(nativeProjectPlan ? nativeProjectPlanSettings : {}),
+          ...(approvalPolicy && { approvalPolicy }),
           ...(connection.derivedProfile ? { permissions: connection.derivedProfile } : {}),
         });
-        verifiedPermissions = connection.checkProfile(result);
+        verifiedPermissions = connection.checkProfile(result, approvalPolicy);
         const opened = openResult.safeParse(result);
         requireThat(opened.success && (!previous || opened.data.thread.id === previous),
           'CODEX_THREAD_UNAVAILABLE', '无法启动或恢复这段原生 Codex 会话。', 503);
@@ -3337,12 +3441,15 @@ export class AgentChat {
               throw blockedNativeHistory();
             const bytes = recording(held), checkpoint = digest(bytes);
             if (checkpoint !== start.checkpoint &&
-                !repeatsNativeProjectSettings(bytes, start.checkpoint, held.id, expected, cwd, connection.projectPlanScope!))
+                !repeatsNativeProjectSettings(bytes, start.checkpoint, held.id, expected, cwd, connection.projectPlanScope!, approvalPolicy))
               throw blockedNativeHistory();
             active.nativeProjectPlan.ownedStart = { size: bytes.length, checkpoint };
           } else active.nativeProjectPlan.ownedStart = active.recordingStart!;
         }
       }
+      requireThat(approvalPolicy !== 'never' || active.nativeProjectPlan?.ownedStart, 'CODEX_PERMISSION_UNAVAILABLE',
+        '当前 Codex 无法核验所选权限，本轮未发送。', 409);
+      if (active.nativeProjectPlan && !active.nativeProjectPlan.ownedStart) delete active.nativeProjectPlan.approvalPolicy;
       earlyEvents = [];
       if (!terminal) {
         const native = connection;
@@ -3394,7 +3501,7 @@ export class AgentChat {
           model: expected, previousTurnIds: active.previousTurnIds, start: { size: start.size, checkpoint: start.checkpoint },
           cwd, directoryIdentity: directory.identity, scopeHash: nativeProjectScopeHash(connection.projectPlanScope!),
           path: active.nativeProjectPlan.path, instructionSources: connection.projectPlanHasInstructionSources,
-          rolloutVersion: active.nativeProjectPlan.rolloutVersion };
+          rolloutVersion: active.nativeProjectPlan.rolloutVersion, approvalPolicy: active.nativeProjectPlan.approvalPolicy };
         chat.nativeProjectDirectoryIdentity = directory.identity;
         try { this.save(); } catch {
           delete chat.nativeProjectDispatch;
@@ -3414,7 +3521,7 @@ export class AgentChat {
       turn = { id: started.data.turn.id, status: 'inProgress', items: [] };
       const verifiedStart = started.data.turn.status === 'inProgress' && !!turn.id.trim() && !active.previousTurnIds.includes(turn.id);
       if (!verifiedStart) active.unconfirmedStart = true;
-      if (!terminal && verifiedPermissions && chat.threadId && verifiedStart) {
+      if (!approvalPolicy && !terminal && verifiedPermissions && chat.threadId && verifiedStart) {
         active.nativeProjectPermissions = { ...verifiedPermissions, threadId: chat.threadId, turnId: turn.id };
       }
       if (chat.nativeProjectDispatch) {
@@ -3493,7 +3600,7 @@ export class AgentChat {
         delete chat.nativeProjectDispatch;
         Object.assign(chat, priorNativeThread);
         chat.nativeProjectReceipt = { requestId: dispatch.clientId, inputHash: dispatch.inputHash, status: 'not-sent',
-          message: rejection?.message ?? '本轮未发送。请重试。' };
+          message: rejection?.message ?? '本轮未发送。请重试。', approvalPolicy: dispatch.approvalPolicy };
         try { this.save(); } catch (saveError) {
           Object.assign(chat, previous);
           throw nativeDispatchUnknown();
@@ -3665,6 +3772,9 @@ export class AgentChat {
       };
       let checkpoint: string;
       if (active.nativeProjectPlan) {
+        const { approvalPolicy, ownedStart } = active.nativeProjectPlan;
+        if (approvalPolicy && (!ownedStart || !connection.projectPlanScope || readNativeProjectTurnPermission(bytes, ownedStart,
+            started.id, active.expectedModel, connection.projectPlanScope, approvalPolicy) !== 'verified')) throw blockedNativeHistory();
         checkpoint = witnessedBytes ? digest(witnessedBytes) : nativeProjectPlanCheckpoint(thread, confirmed, {
           ...active.nativeProjectPlan, start: active.recordingStart, model: active.expectedModel,
           question: active.question?.text, userMessageId: active.userMessageId, clientId: clientUserMessageId,
@@ -3711,13 +3821,18 @@ export class AgentChat {
       const priorPlanThread = chat.nativeProjectPlanThreadId;
       const priorNativeDispatch = chat.nativeProjectDispatch;
       const priorNativeReceipt = chat.nativeProjectReceipt;
+      const priorNativePermission = chat.nativeProjectPermission;
       const failureReason = active.nativeProjectPlan
         ? nativeFailureReason.safeParse(confirmed.error?.codexErrorInfo ?? actual?.error?.codexErrorInfo).data : undefined;
       chat.checkpoint = checkpoint;
       if (active.nativeProjectPlan) {
         chat.nativeProjectPlanThreadId = thread.id;
         if (priorNativeDispatch && notifiedStatus) chat.nativeProjectReceipt = { requestId: priorNativeDispatch.clientId,
-          inputHash: priorNativeDispatch.inputHash, turnId: started.id, status: notifiedStatus, failureReason };
+          inputHash: priorNativeDispatch.inputHash, turnId: started.id, status: notifiedStatus, failureReason,
+          approvalPolicy: priorNativeDispatch.approvalPolicy };
+        if (priorNativeDispatch?.approvalPolicy && active.nativeProjectPlan.ownedStart)
+          chat.nativeProjectPermission = { threadId: thread.id, turnId: started.id, model: active.expectedModel,
+            scopeHash: priorNativeDispatch.scopeHash, approvalPolicy: priorNativeDispatch.approvalPolicy, start: active.nativeProjectPlan.ownedStart };
         delete chat.nativeProjectDispatch;
       }
       delete chat.unverifiedResult;
@@ -3733,6 +3848,7 @@ export class AgentChat {
           chat.checkpoint = priorCheckpoint;
           if (priorNativeDispatch) chat.nativeProjectDispatch = priorNativeDispatch;
           chat.nativeProjectReceipt = priorNativeReceipt;
+          chat.nativeProjectPermission = priorNativePermission;
           if (priorPlanThread === undefined) delete chat.nativeProjectPlanThreadId;
           else chat.nativeProjectPlanThreadId = priorPlanThread;
         }

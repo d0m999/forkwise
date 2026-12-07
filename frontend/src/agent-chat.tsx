@@ -87,6 +87,7 @@ type ConversationDetail = Conversation & { nativePreviewRevision?: number; nativ
   approvalWarning?: string; toolActivityWarning?: string; errorPresentation?: ChatErrorPresentation; nativeTurn?: NativeTurnReceipt; draftFailureTurnId?: string; rejectedTurnId?: string;
   nativeProject?: true;
   nativeProjectPermissions?: NativeProjectPermissions;
+  nativeProjectPermissionsMismatch?: true;
   nativeContextUsage?: NativeContextUsage;
   nativeTurnUnconfirmed?: true;
   nativeDispatch?: { requestId: string; turnId?: string; status: 'checking' | 'blocked' | 'completed' | 'interrupted' | 'failed' | 'not-sent' };
@@ -925,6 +926,7 @@ export function AgentChat({ open, enabled, project, entryApproval, layoutControl
   }
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
   const [planChoices, setPlanChoices] = useState<Record<string, boolean>>({});
+  const [strictPermissionDrafts, setStrictPermissionDrafts] = useState<ReadonlySet<string>>(() => new Set());
   const planHintSeen = useRef(false);
   const sendingConversations = useRef(new Map<string, ComposerSend>()).current;
   const sendErrors = useRef(new Map<string, ComposerDraftRecoveries>()).current;
@@ -1043,6 +1045,7 @@ export function AgentChat({ open, enabled, project, entryApproval, layoutControl
       if (project) setNoProjectFor(entry.projectId ? undefined : project.id);
     }}
     modelChoices={modelChoices} setModelChoices={setModelChoices} planChoices={planChoices} setPlanChoices={setPlanChoices} planHintSeen={planHintSeen}
+    strictPermissionDrafts={strictPermissionDrafts} setStrictPermissionDrafts={setStrictPermissionDrafts}
     interrupts={interrupts} updateInterrupt={updateInterrupt} sendingConversations={sendingConversations} updateSend={updateSend}
     sendErrors={sendErrors} restoreOriginalDraft={restoreOriginalDraft}
     sendCooldowns={sendCooldowns} deferSend={deferSend}
@@ -1063,7 +1066,7 @@ export function AgentChat({ open, enabled, project, entryApproval, layoutControl
     </select> : null} />;
 }
 
-function ConversationPanel({ canvasContext, open, enabled, projectId, entryApproval, lastKnownLogin, setLastKnownLogin, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, unconfirmedDisclosures, candidateAttempts, announcedStatus, answerApprovalReturn, focusAfterScopeChange, modelChoices, setModelChoices, planChoices, setPlanChoices, planHintSeen, interrupts, updateInterrupt, sendingConversations, updateSend, sendErrors, restoreOriginalDraft, sendCooldowns, deferSend, pinRemovals, transcriptEvidence, transcriptPositions, approvalSubmissions, setApprovalSubmission }: {
+function ConversationPanel({ canvasContext, open, enabled, projectId, entryApproval, lastKnownLogin, setLastKnownLogin, targetProject, initialSelection, rememberSelection, showEntry, scopeControl, layoutControl, drafts, writeDraft, acceptedDrafts, unconfirmedDisclosures, candidateAttempts, announcedStatus, answerApprovalReturn, focusAfterScopeChange, modelChoices, setModelChoices, planChoices, setPlanChoices, strictPermissionDrafts, setStrictPermissionDrafts, planHintSeen, interrupts, updateInterrupt, sendingConversations, updateSend, sendErrors, restoreOriginalDraft, sendCooldowns, deferSend, pinRemovals, transcriptEvidence, transcriptPositions, approvalSubmissions, setApprovalSubmission }: {
   canvasContext: CanvasContext; targetProject: ChatProject | undefined; initialSelection: string | undefined; rememberSelection:(id:string)=>void; showEntry: (entry: Conversation) => void;
   open: boolean; enabled: boolean; projectId: string | undefined; scopeControl: React.ReactNode; layoutControl: ChatLayoutControl;
   entryApproval: HTMLSpanElement | null; lastKnownLogin: boolean | undefined; setLastKnownLogin(loggedIn: boolean): void;
@@ -1080,6 +1083,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   focusAfterScopeChange: React.RefObject<boolean>;
   modelChoices: Record<string, string>; setModelChoices: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   planChoices: Record<string, boolean>; setPlanChoices: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
+  strictPermissionDrafts: ReadonlySet<string>;
+  setStrictPermissionDrafts: React.Dispatch<React.SetStateAction<ReadonlySet<string>>>;
   planHintSeen: React.RefObject<boolean>;
   interrupts: ReadonlyMap<string, ComposerInterrupt>;
   updateInterrupt(key: string, previous: ComposerInterrupt | undefined, next: ComposerInterrupt | undefined): boolean;
@@ -1860,10 +1865,24 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     : current?.rejectedTurnId ? confirmedRejectedTurn(current, current.rejectedTurnId) ? 'failed' : 'unconfirmed'
     : terminalStatus ?? (delivery?.state === 'failed' ? 'failed' : current?.threadId ? 'idle' : 'unsent');
   const permissionProof = current?.nativeProjectPermissions;
-  const nativePermissions = permissionProof && projectId && activeNativeTurn && !needsStatusReadback &&
+  const nativePermissions = permissionProof && projectId && !needsStatusReadback &&
     !previewRejected && !stopUnconfirmed && permissionProof.cwd === workspaceDirectory &&
-    current?.threadId === permissionProof.threadId && nativeTurn?.id === permissionProof.turnId && nativeTurn.status === 'inProgress'
+    current?.threadId === permissionProof.threadId && nativeTurn?.id === permissionProof.turnId &&
+    (activeNativeTurn ? nativeTurn.status === 'inProgress' : !current.busy && nativeTurn.status !== 'inProgress')
     ? permissionProof : undefined;
+  const supportsPermissionSelection = !!projectId && !!current?.nativeProject && !paragraph && !hasInlineCards;
+  const permissionLocked = modelAndPlanLocked || !!current?.request || runState === 'dispatch-unconfirmed' ||
+    runState === 'unconfirmed' || runState === 'stop-unconfirmed' || !!detailError;
+  const strictPermission = !!composerKey && strictPermissionDrafts.has(composerKey);
+  const selectPermission = (strict: boolean) => {
+    if (!composerKey) return;
+    setStrictPermissionDrafts(previous => {
+      const next = new Set(previous);
+      if (strict) next.add(composerKey);
+      else next.delete(composerKey);
+      return next;
+    });
+  };
   useEffect(() => {
     if (!materialPath || !materialKey) return;
     const controller = new AbortController();
@@ -2795,6 +2814,10 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   async function send(event?: FormEvent<HTMLFormElement>, confirmedExternal = false) {
     event?.preventDefault();
     if (!canSubmit || !current || !composerKey || sendingConversations.has(composerKey) || interrupts.has(composerKey)) return;
+    if (!paragraph && strictPermission && !supportsPermissionSelection) {
+      setActionError('本轮材料暂不支持严格只读。请移除材料或恢复默认发送设置。');
+      return;
+    }
     if (current.external && !paragraph) {
       if (!externalTarget || selection.current !== current.id || drafts.get(current.id)?.parts !== draft.parts) return;
       if (!confirmedExternal) {
@@ -2844,7 +2867,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
             const currentTitle = targetProject?.id === projectId ? canvasContext.readCard({project:targetProject,cardId})?.title : undefined;
             return {kind:"card",projectId,cardId,...(currentTitle !== part.title && {label:part.title})};
           }) }
-        : { text: question, ...(nativeRequestId && { nativeRequestId }) };
+        : { text: question, ...(nativeRequestId && { nativeRequestId }),
+          ...(supportsPermissionSelection && { approvalPolicy: strictPermission ? 'never' : 'on-request' }) };
       const imageLayout = projectId ? canvasContext.captureImages([...(current.pendingObjects ?? []),...(pinnedObjects ?? [])]) : undefined;
       dispatched = true;
       const result = await chatRequest<ConversationDetail>(`/conversations/${encodeURIComponent(current.id)}/turns`, "暂时无法发送消息。", { body: { ...body, ...(imageLayout ? {imageLayout} : {}), ...(projectId && canvasContext.raisedCards.length ? {raisedCards:canvasContext.raisedCards} : {}), ...(choice || selectedModel === terra ? { model: selectedModel } : {}), ...(plan ? { plan: true } : {}),
@@ -2854,6 +2878,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
       if (result.id !== current.id || (result.projectId !== undefined && result.projectId !== projectId) ||
         (outgoing.threadId && outgoing.threadId !== result.threadId))
         throw new Error('未收到匹配当前对话的发送回执。');
+      if (nativeRequestId && strictPermission && result.nativeDispatch?.status !== 'not-sent') selectPermission(false);
       const turnId = result.activeTurnId ?? result.nativeTurn?.id;
       outcome = turnId ? outgoing.outcomes.get(JSON.stringify([result.threadId, turnId])) : undefined;
       if (!outcome && !result.busy && result.error) outcome = { restoreDraft: true, failureMessage: result.error };
@@ -3587,9 +3612,11 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
               metadata={<ChatMetaBar state={runState} receivedCharacters={current.receivedCharacters}
                 projectDirectory={projectId ? workspaceDirectory : undefined} recordedDirectory={current.nativeCwd}
                 permissions={nativePermissions} permissionIcon={<ChatMessageIcon name="shield" />}
+                permissionActive={!!activeNativeTurn} permissionMismatch={!!current.nativeProjectPermissionsMismatch}
+                permissionSelection={supportsPermissionSelection || strictPermission ? { strict: strictPermission,
+                  locked: permissionLocked, strictAvailable: supportsPermissionSelection, select: selectPermission } : undefined}
                 nativeContextUsage={runState === 'dispatch-unconfirmed' ? undefined : nativeContextUsage} selectedModel={selectedModel}
-                defaultReadOnly={!!current.nativeProject && !current.busy && !needsStatusReadback &&
-                  dispatchStatus !== 'checking' && dispatchStatus !== 'blocked'} />} />
+                defaultReadOnly={!!current.nativeProject} />} />
             {!offer && canChooseParagraph && <button type="button" disabled={pending || !question.trim()} onClick={() => void previewOpenAI()}>选择授权段落</button>}
           </form>}
         </>

@@ -43,8 +43,8 @@ CodexMonitor ComposerMetaBar display adapted in `frontend/src/agent-chat-meta-ba
 adapted in `frontend/src/agent-chat.tsx`.
 Source and license at commit `dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5`:
 
-- Access-control icon slot, adapted to Forkwise's read-only disclosure and Lucide icon:
-  https://github.com/Dimillian/CodexMonitor/blob/dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5/src/features/composer/components/ComposerMetaBar.tsx#L242-L275
+- Access-control icon slot and native selector, adapted to Forkwise's permission disclosure and scope:
+  https://github.com/Dimillian/CodexMonitor/blob/dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5/src/features/composer/components/ComposerMetaBar.tsx#L242-L273
 - Wrapping metadata and trailing context layout:
   https://github.com/Dimillian/CodexMonitor/blob/dd61b9abd37de5ded86e82b9fe8a83fd49d46fa5/src/styles/composer.css#L673-L695
 - Context remainder ring markup, conic and radial gradients, and hover hint adapted for keyboard and screen reader access:

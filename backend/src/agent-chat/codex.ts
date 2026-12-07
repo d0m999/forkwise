@@ -19,6 +19,8 @@ export type QualifiedCodexEnvironment = { home: string; token: string };
 // Native delegation can select a different model for a child agent.
 export const codexModelArgs = ['-c', 'agents.enabled=false', '-c', 'features.multi_agent_v2=false'] as const;
 const projectPlanProfileName = 'forkwise-native-project';
+export const nativeProjectApprovalPolicy = z.enum(['on-request', 'never']);
+export type NativeProjectApprovalPolicy = z.infer<typeof nativeProjectApprovalPolicy>;
 export const nativeProjectPlanSettings = {
   modelProvider: 'openai', permissions: projectPlanProfileName, approvalPolicy: 'on-request', approvalsReviewer: 'user',
 } as const;
@@ -285,11 +287,15 @@ export class CodexConnection {
   private nativeProjectWriterVersion = false;
   private readonly closedThreads = new Set<string>();
 
-  canWitnessNativeProjectThread(threadId: string) {
-    return this.nativeProjectWriterVersion && !this.stopped && !this.closedThreads.has(threadId);
+  get canVerifyNativeProjectPermissions() {
+    return this.nativeProjectWriterVersion && !this.stopped;
   }
 
-  checkProfile(result: unknown) {
+  canWitnessNativeProjectThread(threadId: string) {
+    return this.canVerifyNativeProjectPermissions && !this.closedThreads.has(threadId);
+  }
+
+  checkProfile(result: unknown, approvalPolicy: NativeProjectApprovalPolicy = nativeProjectPlanSettings.approvalPolicy) {
     if (!this.requiredProfile && !this.projectBarrier) return;
     const projectPlan = this.projectPlanScope;
     const root = z.string().refine(path => path === this.cwd || path === realpathSync(this.cwd));
@@ -314,13 +320,13 @@ export class CodexConnection {
       throw new DomainError('CODEX_PROJECT_CONTEXT_BLOCKED', '此原生会话包含未经核验的工作环境或指令来源。', 403);
     }
     if (!this.requiredProfile) return;
-    const valid = z.object({ approvalPolicy: z.literal('on-request'), approvalsReviewer: z.literal('user'),
+    const valid = z.object({ approvalPolicy: z.literal(approvalPolicy), approvalsReviewer: z.literal('user'),
       sandbox: z.strictObject({ type: z.literal('readOnly'), networkAccess: z.literal(false) }),
       activePermissionProfile: z.strictObject({ id: z.literal(this.requiredProfile), extends: z.null() }),
       ...(projectPlan ? { modelProvider: z.literal('openai') } : {}) }).safeParse(result);
     if (!valid.success) throw new DomainError('CODEX_PROJECT_CONTEXT_BLOCKED', '原生会话的实际权限与已核验的材料隔离设置不符。', 403);
     this.projectPlanHasInstructionSources = !!projectPlan && opened.data.instructionSources.length > 0;
-    if (projectPlan) return { profile: 'project-read-only' as const, cwd: this.cwd };
+    if (projectPlan) return { profile: 'project-read-only' as const, cwd: this.cwd, approvalPolicy };
   }
 
   private readonly child: ChildProcessWithoutNullStreams;
