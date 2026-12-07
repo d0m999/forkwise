@@ -2042,9 +2042,10 @@ export class AgentChat {
     if (current !== chat.checkpoint) {
       const prior = chat.checkpoint;
       const expected = chatModelName.safeParse(chat.model).data ?? codexChatModel;
-      if (!ownResume || !prior || !(nativePlanCwd && chat.nativeProjectPlanThreadId === history.id
+      const verifiedTail = prior && (nativePlanCwd && chat.nativeProjectPlanThreadId === history.id
         ? repeatsNativeProjectSettings(bytes, prior, history.id, expected, nativePlanCwd)
-        : repeatsVerifiedSettings(bytes, prior, history.id, expected, open))) throw nativePlanCwd ? blockedNativeHistory() : blockedHistory();
+        : ownResume && repeatsVerifiedSettings(bytes, prior, history.id, expected, open));
+      if (!verifiedTail) throw nativePlanCwd ? blockedNativeHistory() : blockedHistory();
       chat.checkpoint = current;
       try { this.save(); } catch (error) {
         if (nativePlanCwd) chat.checkpoint = prior;
@@ -2399,7 +2400,7 @@ export class AgentChat {
             requireThat(!closed && this.terminals.get(id) === lease, 'CODEX_TERMINAL_EXPIRED', '终端接续已结束。', 409);
             requireThat(await connection.loggedIn(nativeProjectPlan), 'CODEX_LOGIN_REQUIRED', nativeProjectPlan ? nativeProjectPlanLogin : loginMessage, 401);
             requireThat(await connection.chatModel(expected), 'CODEX_MODEL_UNAVAILABLE', modelUnavailableMessage, 503);
-            await this.verifiedHistory(connection, chat, threadId,false,undefined,expected,cards);
+            await this.verifiedHistory(connection, chat, threadId, false, undefined, expected, cards, nativeProjectPlan ? cwd : undefined);
             this.requireCurrentDirectory(chat, directory, nativeProjectPlan);
             cards?.validate();
             beforeResume = chat.checkpoint;
@@ -2995,7 +2996,15 @@ export class AgentChat {
       earlyEvents = undefined;
       void this.finish(chat, active, connection, readyToFinish, turn, clientUserMessageId).then(verified => {
         if (terminal && verified) {
-          for (const event of terminalEvents) terminal.notify(event.method, event.params);
+          const completion = terminalEvents.find(event => event.method === 'turn/completed' &&
+            matchingCompletion(event.params, chat.threadId, verified.id)?.status === verified.status);
+          for (const event of terminalEvents) {
+            if (event.method !== 'turn/completed') terminal.notify(event.method, event.params);
+          }
+          terminal.notify('turn/completed', completion?.params ?? { threadId: chat.threadId, turn: {
+            id: verified.id, status: verified.status, error: verified.error ?? null, itemsView: 'partial',
+            items: verified.items.filter(item => item.type === 'userMessage' || item.type === 'agentMessage'),
+          } });
         } else if (terminal) {
           terminal.notify('error', { threadId: chat.threadId, turnId: started.data.turn.id, willRetry: false,
             error: { message: '见岔未能核验本轮结果。请回到右栏查看。', codexErrorInfo: null, additionalDetails: null } });
@@ -3180,7 +3189,7 @@ export class AgentChat {
         draftFailureTurnId = started.id;
       // Classify, verify and hash the same bytes, even if another native writer appends later.
       const bytes = witnessedBytes ?? recording(thread);
-      const actual = thread.turns.find(turn => turn.id === started.id);
+      const actual = thread.turns[active.previousTurnIds.length]!;
       const confirmAnswers = (delivered?: ReadonlySet<string>) => {
         if (!active.cardContext || confirmed.status !== 'completed') return;
         for (const item of actual?.items ?? []) {
@@ -3269,7 +3278,7 @@ export class AgentChat {
           draftFailureTurnId,
         });
       }
-      return true;
+      return actual;
     } catch (error) {
       const message = error instanceof DomainError ? error.message : '无法确认原生会话结果，请重新读取。';
       if (terminalReadbackError && error === terminalReadbackError) {

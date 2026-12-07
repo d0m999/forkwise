@@ -2674,6 +2674,41 @@ it.skipIf(process.platform !== 'darwin')('原生完成通知缺失时以官方�
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(2);
 });
 
+it.skipIf(process.platform !== 'darwin').each([true, false])('受控终端通过原生回读按顺序收到一次终态（通知缺失：%s）', async omitNativeCompletion => {
+  const projectId = 'native-terminal-completion';
+  const cwd = join(root, projectId);
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'AGENTS.md'), '本项目合成指令');
+  writeFileSync(join(nativeHome, 'AGENTS.md'), '本机合成指令');
+  const host = { nativeProjectPlan: true as const, projectDirectory: () => inspectProjectDirectory(cwd),
+    protectedProjectRoots: () => [cwd] };
+  const behavior = { recordsDirectory: nativeHome, firstSessionHeader: 'native',
+    rolloutMessages: 'pagedItems', textRollout: 'native' } as const;
+  setFixtureModels(availableModels, behavior);
+  const chat = chats = new AgentChat(directory, 'test', host);
+  const { id } = chat.create(projectId);
+  const { threadId } = await chat.send(id, '右栏的问题', projectId);
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+
+  setFixtureModels(availableModels, { ...behavior, omitNativeCompletion });
+  const offer = await chat.terminal(id, projectId);
+  const terminal = await connectTerminal(Response.json(offer, { status: 201 }), threadId!);
+  expect(await terminal.request('thread/resume', { threadId })).toHaveProperty('result');
+  const question = '受控终端的问题';
+  const start = await terminal.request('turn/start', { threadId, input: [{ type: 'text', text: question }] });
+  const turnId = (start.result as { turn: { id: string } }).turn.id;
+  expect(await terminal.waitFor(frame => frame.method === 'turn/completed')).toMatchObject({
+    params: { threadId, turn: { id: turnId, status: 'completed', items: [
+      { type: 'userMessage', content: [{ text: question }] },
+      { type: 'agentMessage', text: '合成回答' },
+    ] } },
+  });
+  await terminal.close();
+  expect(terminal.frames.filter(frame => frame.method?.startsWith('turn/') || frame.method?.startsWith('item/'))
+    .map(frame => frame.method)).toEqual(['turn/started', 'item/completed', 'item/completed', 'turn/completed']);
+  expect(await chat.get(id, projectId)).toMatchObject({ threadId, nativeTurn: { id: turnId, status: 'completed' } });
+});
+
 it.skipIf(process.platform !== 'darwin')('原生项目线程重启后保留目录身份，同一路径被替换时只能回看原对话', async () => {
   const projectId = 'native-folder-identity';
   const cwd = join(root, projectId);
@@ -2867,6 +2902,46 @@ it.skipIf(process.platform !== 'darwin').each(['thread/start','turn/start'] as c
   if (fault === 'thread/start') await chat.send(id, '保存后才可派发', projectId);
   await expect.poll(async () => (await chat.get(id, projectId)).nativeDispatch?.status).toBe('completed');
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
+});
+
+it.skipIf(process.platform !== 'darwin')('原生 resume 只追加设置且派发索引写入失败后，可以重启并续发原对话', async () => {
+  const projectId = 'native-resume-index-write';
+  const cwd = join(root, projectId);
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'AGENTS.md'), '本项目合成指令');
+  writeFileSync(join(nativeHome, 'AGENTS.md'), '本机合成指令');
+  const host = { nativeProjectPlan: true as const, projectDirectory: () => inspectProjectDirectory(cwd),
+    protectedProjectRoots: () => [cwd] };
+  const behavior = { recordsDirectory: nativeHome, firstSessionHeader: 'native',
+    rolloutMessages: 'pagedItems', textRollout: 'native', verifiedNativeWriter: true } as const;
+  setFixtureModels(availableModels, behavior);
+  let chat = chats = new AgentChat(directory, 'test', host);
+  const { id } = chat.create(projectId);
+  const first = await chat.send(id, '已核验的先前回合', projectId);
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+
+  setFixtureModels(availableModels, { ...behavior, nativeResumeAppend: 'settings' });
+  const original = CodexConnection.prototype.call;
+  let restoreIndex: (() => void) | undefined;
+  const faulted = vi.spyOn(CodexConnection.prototype, 'call').mockImplementation(async function(this: CodexConnection, method, params) {
+    const response = await original.call(this, method, params);
+    if (method === 'thread/resume') restoreIndex = blockIndexWrites();
+    return response;
+  });
+  try {
+    await expect(chat.send(id, '保留未发出的原稿', projectId)).rejects.toMatchObject({ code: 'CODEX_DISPATCH_NOT_STARTED' });
+    expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
+  } finally {
+    faulted.mockRestore();
+    restoreIndex?.();
+  }
+  await chat.close();
+  setFixtureModels(availableModels, behavior);
+  chat = chats = new AgentChat(directory, 'test', host);
+  expect(await chat.send(id, '保留未发出的原稿', projectId)).toMatchObject({ threadId: first.threadId });
+  await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  expect((await chat.get(id, projectId)).error).toBeUndefined();
+  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(2);
 });
 
 it('隔离宿主的项目双会话分别在绑定 cwd 启动和恢复，核验回显、文件身份和独立历史', async () => {
