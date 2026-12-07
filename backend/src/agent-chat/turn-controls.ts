@@ -57,9 +57,9 @@ function newFilesUnder(cwd: string, files: FileChanges) {
 type Answer = z.infer<typeof nativeAnswer>;
 type InputPrompt = { type: 'input'; questions: z.infer<typeof questions>['questions'] };
 type InputActivity = { turnId: string; itemId: string; questions: Pick<z.infer<typeof question>, 'header' | 'question'>[];
-  state: 'waiting' | 'sent' | 'resolved' };
+  state: 'waiting' | 'sent' | 'resolved' | 'conflict' };
 const approvalIdentity = owner.extend({
-  id: z.uuid(), requestId: nativeRequestId, type: z.enum(['command', 'file']),
+  id: z.uuid(), requestId: nativeRequestId, type: z.enum(['command', 'file']), afterItemId: z.string().optional(),
 });
 type ApprovalScope = z.infer<typeof approvalIdentity> & { description: string; reason?: string | null | undefined; details: {
   cwd: { path: string; source: 'operation' | 'turn' } | null;
@@ -86,7 +86,7 @@ export class TurnControls {
   private readonly pending = new Map<string | number, Pending>();
   private readonly seen = new Set<string | number>();
   private readonly approvals = new Map<string, ApprovalCard>();
-  private readonly inputs = new Map<string, InputActivity>();
+  private readonly inputs = new Map<string, InputActivity & { requestQuestions: InputPrompt['questions'] }>();
   private readonly patches = new Map<string, { files: FileChanges; verified: boolean }>();
   private cancellation: { request: Pending; resolved: boolean } | undefined;
   private turnId?: string;
@@ -163,14 +163,24 @@ export class TurnControls {
       native.respond({ error: { code: -32601, message: 'Unsupported native request' } });
       return;
     }
+    const inputKey = JSON.stringify([scope.data.turnId, scope.data.itemId]);
+    const existingInput = prompt.type === 'input' ? this.inputs.get(inputKey) : undefined;
+    if (existingInput && prompt.type === 'input') {
+      this.seen.add(native.id);
+      if (!isDeepStrictEqual(existingInput.requestQuestions, prompt.questions)) existingInput.state = 'conflict';
+      native.respond({ error: { code: -32602, message: 'Input item already has a request' } });
+      return;
+    }
     const token = randomUUID();
     this.seen.add(native.id);
     this.pending.set(native.id, { native, prompt, turnId: scope.data.turnId, itemId: scope.data.itemId, token, checkFiles, ...(fileRequest ? { fileRequest } : {}) });
     if (prompt.type === 'input') {
       const { turnId, itemId } = scope.data;
-      this.inputs.set(JSON.stringify([turnId, itemId]), { turnId, itemId, state: 'waiting',
+      this.inputs.set(inputKey, { turnId, itemId, state: 'waiting', requestQuestions: prompt.questions,
         questions: prompt.questions.map(({ header, question }) => ({ header, question })) });
+      return { turnId, itemId, kind: 'tool' as const };
     } else this.approvals.set(prompt.id, { ...prompt, token, state: 'pending' });
+    return { turnId: prompt.turnId, itemId: `approval-${prompt.id}`, kind: 'approval' as const };
   }
 
   private fileApproval(identity: Pick<ApprovalPrompt, 'id' | 'requestId' | 'threadId' | 'turnId' | 'itemId'>,
@@ -202,7 +212,7 @@ export class TurnControls {
     const { prompt, sent } = pending;
     if (prompt.type === 'input') {
       const input = this.inputs.get(JSON.stringify([pending.turnId, pending.itemId]));
-      if (input && acknowledged) input.state = 'resolved';
+      if (input?.state === 'waiting' && acknowledged) input.state = 'resolved';
       return;
     }
     const { id, threadId, turnId, itemId, requestId, type } = prompt;
@@ -249,7 +259,8 @@ export class TurnControls {
   }
 
   inputActivities() {
-    return this.turnId ? [...this.inputs.values()].filter(input => input.turnId === this.turnId) : [];
+    return this.turnId ? [...this.inputs.values()].map(({ turnId, itemId, questions, state }): InputActivity =>
+      ({ turnId, itemId, questions, state })) : [];
   }
 
   observe(method: string, params: unknown) {
@@ -331,7 +342,7 @@ export class TurnControls {
       this.pending.delete(native.id);
       requireThat(native.respond({ result }), 'CODEX_UNAVAILABLE', '原生连接已结束，未能发送工具回答。', 503);
       const input = this.inputs.get(JSON.stringify([pending.turnId, pending.itemId]));
-      if (input) input.state = 'sent';
+      if (input?.state === 'waiting') input.state = 'sent';
       this.answeredQuestions.push({ itemId: pending.itemId, questions: prompt.questions, answers: answer.answers });
     } else {
       requireThat('decision' in answer && prompt.decisions.includes(answer.decision), 'CODEX_APPROVAL_INVALID', '原生请求不支持此决定。', 400);

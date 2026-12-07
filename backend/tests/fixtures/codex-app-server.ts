@@ -128,6 +128,7 @@ let heldTurn;
 let pendingRecordedTurn;
 let resultReads;
 let answerNative;
+let inputTurnFinished = false;
 for await (const line of createInterface({input: process.stdin})) {
   const {id, method, params, result: nativeReply} = JSON.parse(line);
   if (id === 0 && !method && nativeReply && answerNative) {
@@ -217,6 +218,7 @@ for await (const line of createInterface({input: process.stdin})) {
     const offset = params.cursor ? Number(params.cursor) : 0;
     respond({ data: rows.slice(offset, offset + 1), nextCursor: rows.length > offset + 1 ? String(offset + 1) : null });
   } else if (method === 'thread/read') {
+    if (inputRecord === 'readDisconnect' && inputTurnFinished) process.exit(0);
     if (failSecondResultRead && resultReads !== undefined && ++resultReads === 2) {
       print({ id, error: { code: -32000, message: 'synthetic thread/read failure' } });
       continue;
@@ -499,10 +501,13 @@ for await (const line of createInterface({input: process.stdin})) {
       });
       if (inputRecord && inputResult) {
         const callId = 'interactive-tool';
-        const metadata = { history_sequence: 20, sampled_through_sequence: 15, client_authored: false, model_search_state: 'unused' };
+        const metadata = { history_sequence: 20, sampled_through_sequence: 15, client_authored: false,
+          ...(inputRecord === 'searchUsed' ? { model_search_state: 'used' } : {}) };
         const identity = { call_id: callId, internal_chat_message_metadata_passthrough: { turn_id: turnId, create_time: 1795766400.1 } };
         appendRecord('2026-11-27T08:00:01Z', 'response_item', { ...identity, type: 'function_call', status: 'completed',
-          id: 'fc_synthetic', name: 'request_user_input', arguments: JSON.stringify({ questions: inputQuestions }) }, metadata);
+          id: 'fc_synthetic', name: 'request_user_input', arguments: JSON.stringify({
+            questions: inputQuestions.map(({ isSecret, isOther, ...question }) => question),
+          }) }, metadata);
         appendRecord('2026-11-27T08:00:01Z', 'retained_context', { type: 'verified_answer', turn_id: turnId, call_id: callId,
           questions: [{ question: inputQuestions[0].question, answer: inputResult.answers.which.answers[0] }], acceptance_order: 0 });
         appendRecord('2026-11-27T08:00:01Z', 'response_item', { ...identity, type: 'function_call_output',
@@ -546,6 +551,7 @@ for await (const line of createInterface({input: process.stdin})) {
       if (rolloutMessages === 'pagedItems') print({method: 'item/completed', params: {threadId, turnId, item: turn.items[0]}});
       if (turn.items[1]) print({method: 'item/completed', params: {threadId, turnId, item: turn.items[1]}});
       verifyingResult = !!completedModel;
+      inputTurnFinished = interactive === 'input';
       resultReads = 0;
       if (!omitNativeCompletion) print({method: 'turn/completed', params: {threadId, turn: notifiedTurnStatus ? { ...turn, status: notifiedTurnStatus } : turn}});
     };
@@ -653,6 +659,15 @@ for await (const line of createInterface({input: process.stdin})) {
         if (interactive === 'input') {
           if (inputRecord) inputResult = result;
           else assert.deepEqual(result, { answers: { which: { answers: ['A'] } } });
+          if (inputRecord === 'conflict' || inputRecord === 'equivalent') {
+            print({ id: 1, method: 'item/tool/requestUserInput', params: { ...params,
+              questions: inputRecord === 'conflict' ? [{ ...inputQuestions[0], question: '同一工具项的不同问题' }] : inputQuestions } });
+          }
+          if (inputRecord === 'readDisconnect') {
+            const item = { id: 'after-input', type: 'commandExecution', status: 'completed', command: 'printf synthetic', exitCode: 0 };
+            turn.items.splice(1, 0, item);
+            print({ method: 'item/completed', params: { threadId, turnId, item } });
+          }
         }
         else {
           assert.ok(['accept', 'decline', 'cancel'].includes(result.decision));

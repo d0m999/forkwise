@@ -20,6 +20,9 @@ const retained = z.strictObject({ type: z.literal('verified_answer'), turn_id: z
 const output = z.strictObject({ type: z.literal('function_call_output'), id: z.templateLiteral(['fco_', z.uuidv7()]), call_id: z.string(),
   output: z.string(), internal_chat_message_metadata_passthrough: z.strictObject({turn_id: z.string(), create_time: z.number().positive()}) });
 const outputSequence = sequence.extend({ fallback_token_limit_override: z.literal(12000) });
+const activitySequence = sequence.partial({ model_search_state: true });
+const activityOutputSequence = activitySequence.extend({ fallback_token_limit_override: z.literal(12000) });
+const answerOutput = z.strictObject({ answers: z.record(z.string(), z.strictObject({ answers: z.tuple([z.string()]) })) });
 
 // Replay only the questions actually delivered on this connection and the
 // replies it sent. A matching call ID without that content is insufficient.
@@ -28,7 +31,6 @@ export function verifyQuestionRecords(turnId: string, responses: TurnControls['a
   let callId: string | undefined;
   let seenRetained = false;
   const used = new Set<string>();
-  const confirmedItems = new Set<string>();
   const accept = (record: RolloutRecord) => {
     const expected = responses[offset];
     if (!expected) return false;
@@ -67,11 +69,66 @@ export function verifyQuestionRecords(turnId: string, responses: TurnControls['a
         result.data.call_id !== callId || result.data.internal_chat_message_metadata_passthrough.turn_id !== turnId) return false;
     const expectedOutput = { answers: Object.fromEntries(Object.entries(expected.answers).map(([key, text]) => [key, { answers: [text] }])) };
     if (result.data.output !== JSON.stringify(expectedOutput)) return false;
-    confirmedItems.add(callId);
     offset++;
     callId = undefined;
     seenRetained = false;
     return true;
   };
-  return Object.assign(accept, { complete: () => offset === responses.length && !callId, confirmedItems });
+  return Object.assign(accept, { complete: () => offset === responses.length && !callId });
+}
+
+// This read-only witness is for displaying a question receipt. The material
+// authorization verifier above still requires the exact input that our writer sent.
+export function observedQuestionResults(turnId: string,
+  inputs: readonly { itemId: string; questions: { header: string; question: string }[] }[]) {
+  const expected = new Map(inputs.map(input => [input.itemId, input.questions]));
+  const calls = new Map<string, { questions: z.infer<typeof nativeQuestion>[]; retained?: z.infer<typeof retained>['questions']; proven?: true } | null>();
+  function observe(record: RolloutRecord & { payload: { call_id?: unknown; type?: unknown } }) {
+    const itemId = record.payload.call_id;
+    if (typeof itemId !== 'string' || !expected.has(itemId)) return;
+    if (record.type === 'response_item' && record.payload.type === 'function_call') {
+      const call = called.safeParse(record.payload).data;
+      const meta = activitySequence.safeParse(record.metadata).data;
+      if (calls.has(itemId) || !call || !meta || meta.history_sequence <= meta.sampled_through_sequence ||
+          call.internal_chat_message_metadata_passthrough.turn_id !== turnId) {
+        calls.set(itemId, null);
+        return;
+      }
+      const args = z.strictObject({ questions: z.array(nativeQuestion) }).safeParse(JSON.parse(call.arguments)).data;
+      const summary = args?.questions.map(({ header, question }) => ({ header, question }));
+      calls.set(itemId, args && equal(summary, expected.get(itemId)) && new Set(args.questions.map(q => q.id)).size === args.questions.length
+        ? { questions: args.questions } : null);
+      return;
+    }
+    const call = calls.get(itemId);
+    if (!call) return;
+    if (record.type === 'retained_context') {
+      const retainedAnswer = retained.safeParse(record.payload).data;
+      if (record.metadata !== undefined || !retainedAnswer || retainedAnswer.turn_id !== turnId || call.retained || call.proven)
+        calls.set(itemId, null);
+      else call.retained = retainedAnswer.questions;
+    } else if (record.type === 'response_item' && record.payload.type === 'function_call_output') {
+      const result = output.safeParse(record.payload).data;
+      const meta = activityOutputSequence.safeParse(record.metadata).data;
+      if (!result || !meta || meta.history_sequence <= meta.sampled_through_sequence ||
+          result.internal_chat_message_metadata_passthrough.turn_id !== turnId || !call.retained || call.proven) {
+        calls.set(itemId, null);
+        return;
+      }
+      const response = answerOutput.safeParse(JSON.parse(result.output)).data;
+      if (!response || Object.keys(response.answers).length !== call.questions.length ||
+          call.questions.some(question => !Object.hasOwn(response.answers, question.id))) {
+        calls.set(itemId, null);
+        return;
+      }
+      const witnessed = call.questions.map(question => {
+        const answer = response.answers[question.id]!.answers[0];
+        const option = question.options?.find(value => value.label === answer);
+        return { question: option ? `${question.question}\n${option.label}: ${option.description}` : question.question, answer };
+      });
+      if (equal(call.retained, witnessed)) call.proven = true;
+      else calls.set(itemId, null);
+    }
+  }
+  return { observe, confirmed: (itemId: string) => calls.get(itemId)?.proven === true };
 }

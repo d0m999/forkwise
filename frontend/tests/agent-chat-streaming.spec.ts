@@ -54,7 +54,7 @@ test('正式右栏在原回合更新工具活动，展开时保留焦点和阅�
   await detail.focus();
   const scrollTop = await transcript.evaluate(node => node.scrollTop);
   const completion = { method: 'item/completed', persist: true, params: { item: {
-    ...command, status: 'failed', exitCode: 7, aggregatedOutput: '合成工具失败输出',
+    ...command, status: 'failed', exitCode: 7, aggregatedOutput: '合成工具失败输出\n' + '合成输出行\n'.repeat(30),
   } } };
   emit(start, completion, start);
   await expect(row).toContainText('失败');
@@ -62,6 +62,9 @@ test('正式右栏在原回合更新工具活动，展开时保留焦点和阅�
   await expect(detail).toContainText('合成工具失败输出');
   await expect(detail).toBeFocused();
   expect(await transcript.evaluate(node => node.scrollTop)).toBe(scrollTop);
+  await detail.evaluate(node => { node.scrollTop = 140; });
+  const editor = chat.getByRole('textbox', { name: '消息', exact: true });
+  await editor.focus();
 
   const release = Promise.withResolvers<void>();
   await page.route(detailPath, async route => {
@@ -75,7 +78,8 @@ test('正式右栏在原回合更新工具活动，展开时保留焦点和阅�
     await expect(row).toHaveCount(0);
   } finally { release.resolve(); }
   await expect(row).toHaveAttribute('aria-expanded', 'true');
-  await expect(detail).toBeFocused();
+  await expect(editor).toBeFocused();
+  await expect.poll(() => detail.evaluate(node => node.scrollTop)).toBe(140);
   await page.unroute(detailPath);
 
   const file = { type: 'fileChange', id: 'browser-file-tool', status: 'completed', changes: [
@@ -84,6 +88,7 @@ test('正式右栏在原回合更新工具活动，展开时保留焦点和阅�
   emit(start, completion, start, { method: 'item/completed', persist: true, params: { item: file } });
   const fileRow = transcript.getByRole('button', { name: /文件变更.*synthetic-before.txt.*已完成/u });
   await expect(fileRow).toHaveAttribute('aria-expanded', 'false');
+  await detail.focus();
   writeFileSync(join(nativeHome, threadId + '-second'), '', { mode: 0o600 });
   writeFileSync(join(nativeHome, threadId + '-finish'), '', { mode: 0o600 });
   await expect(transcript.getByRole('separator', { name: '本轮已完成' })).toBeVisible();

@@ -106,7 +106,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   expectedModel?: string;
   plan?: boolean;
   interactive?: 'command' | 'file' | 'input';
-  inputRecord?: 'verified' | 'wrongItem';
+  inputRecord?: 'verified' | 'wrongItem' | 'searchUsed' | 'readDisconnect' | 'conflict' | 'equivalent';
   toolStartBeforeApproval?: boolean;
   retainInterruptedToolItems?: boolean;
   approvalFilePath?: string;
@@ -1319,6 +1319,13 @@ it('原生工具活动只显示当前回合，完成通知早到时迟到的开�
     projectId, conversationId: id, threadId, turnId: nativeTurn!.id, itemId: command.id, model,
     kind: 'commandExecution', status: 'inProgress',
   } });
+  const capture = vi.fn<(update: NativePreviewUpdate) => void>();
+  await chat.publishNativePreview(id, projectId, capture);
+  expect(capture).toHaveBeenCalledWith(expect.objectContaining({ state: 'active',
+    activities: [expect.objectContaining({ id: command.id })],
+  }));
+  const update = capture.mock.calls[0]![0];
+  expect(update.state !== 'idle' && update.messages.every(message => !message.text.includes(command.command))).toBe(true);
 
   const complete = { method: 'item/completed', params: { item: {
     ...command, id: 'completed-first', status: 'failed', exitCode: 7, aggregatedOutput: '合成失败输出',
@@ -1453,9 +1460,11 @@ it.each([undefined, 'synthetic-project'])('对话 %s 的工具和用量核验失
   const { id } = chat.create(projectId);
   const started = await chat.send(id, '生成合成记录', projectId);
   const { threadId } = started;
-  expect((await chat.get(id, projectId)).messages).toContainEqual(expect.objectContaining({
+  const beforeFailure = (await chat.get(id, projectId)).messages;
+  expect(beforeFailure).toContainEqual(expect.objectContaining({
     tool: expect.objectContaining({ kind: 'commandExecution', status: 'waitingApproval' }),
   }));
+  expect(beforeFailure.findIndex(message => message.role === 'tool')).toBeLessThan(beforeFailure.findIndex(message => message.role === 'approval'));
   const breakdown = { totalTokens: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0,
     cacheWriteInputTokens: 0, reasoningOutputTokens: 0 };
   const signal = join(nativeHome, threadId + '-context-events');
@@ -1479,11 +1488,16 @@ it.each([undefined, 'synthetic-project'])('对话 %s 的工具和用量核验失
   }
 });
 
-it.each([['verified', 'completed'], ['wrongItem', 'unverified']] as const)(
+it.each([
+  ['verified', 'completed'], ['equivalent', 'completed'], ['readDisconnect', 'completed'],
+  ['wrongItem', 'unverified'], ['searchUsed', 'unverified'], ['conflict', 'unverified'],
+] as const)(
   '原生提问冷开只显示问题摘要，独立核验原工具项回执 %s', async (inputRecord, status) => {
     setFixtureModels(availableModels, { recordsDirectory: nativeHome, streaming: true, contextUsage: 100_000,
       interactive: 'input', inputRecord });
-    const chat = chats = new AgentChat(directory, 'test');
+    const projectId = 'promoted-project';
+    const host = { projectDirectory: (id: string) => id === projectId ? inspectProjectDirectory(join(directory, 'no-project')) : null };
+    const chat = chats = new AgentChat(directory, 'test', host);
     const { id } = chat.create();
     const started = await chat.send(id, '合成工具问题');
     const { request, threadId, nativeTurn } = started;
@@ -1495,14 +1509,25 @@ it.each([['verified', 'completed'], ['wrongItem', 'unverified']] as const)(
     chat.answer(id, request!.token, { answers: { which: secret } });
     await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
     await chat.close();
-    const reopened = chats = new AgentChat(directory, 'test');
+    const reopened = chats = new AgentChat(directory, 'test', host);
     const history = await reopened.get(id);
-    expect(history.messages.filter(message => message.role === 'tool')).toEqual([expect.objectContaining({
+    const expected = expect.objectContaining({
       id: live!.id, text: expect.stringContaining('请输入合成回答'), tool: expect.objectContaining({ ...identity, model, status }),
-    })]);
+    });
+    const activities = history.messages.filter(message => message.role === 'tool');
+    expect(activities).toEqual(inputRecord === 'readDisconnect'
+      ? [expected, expect.objectContaining({ id: 'after-input', tool: expect.objectContaining({ status: 'completed' }) })] : [expected]);
+    if (inputRecord === 'verified') {
+      await reopened.assign(id, projectId);
+      await expect(reopened.get(id)).rejects.toMatchObject({ code: 'CODEX_CONVERSATION_NOT_FOUND' });
+      await expect(reopened.get(id, 'other-project')).rejects.toMatchObject({ code: 'CODEX_CONVERSATION_NOT_FOUND' });
+      const assigned = await reopened.get(id, projectId);
+      expect(assigned.messages.find(message => message.id === live!.id)?.tool).toMatchObject({ ...identity, projectId, status });
+    }
     for (const contents of [JSON.stringify(history), readFileSync(join(directory, `tool-inputs-${id}.json`), 'utf8')]) {
       expect(contents).not.toContain(secret);
       expect(contents).not.toContain(request!.token);
+      expect(contents).not.toContain('同一工具项的不同问题');
     }
   });
 

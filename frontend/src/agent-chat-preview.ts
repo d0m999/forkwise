@@ -32,7 +32,10 @@ function isNativePreviewUpdate(value: unknown): value is NativePreviewUpdate {
     typeof update.threadId === 'string' && typeof update.turnId === 'string' && typeof update.model === 'string' &&
     (update.nativeContextUsage === undefined || isNativeContextUsage(update.nativeContextUsage)) &&
     Array.isArray(update.messages) && update.messages.every(message => message && typeof message.id === 'string' &&
-      typeof message.text === 'string' && (message.tool === undefined || isNativeToolActivity(message.tool, update)));
+      typeof message.text === 'string' && (message.nativeOrder === undefined || Number.isSafeInteger(message.nativeOrder))) &&
+    (update.activities === undefined || Array.isArray(update.activities) && update.activities.every(activity => activity &&
+      typeof activity.id === 'string' && typeof activity.text === 'string' &&
+      (activity.nativeOrder === undefined || Number.isSafeInteger(activity.nativeOrder)) && isNativeToolActivity(activity.tool, update)));
 }
 
 export async function readNativePreview(response: Response, onUpdate: (update: NativePreviewUpdate) => void) {

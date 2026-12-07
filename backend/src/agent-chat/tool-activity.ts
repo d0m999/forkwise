@@ -19,8 +19,10 @@ export type NativeToolActivity = ActivityScope & {
 };
 const inputQuestions = z.array(z.object({ header: z.string(), question: z.string() }));
 export const inputActivityReceipt = activityScope.extend({
-  questions: inputQuestions, turnStatus: z.enum(['completed', 'failed', 'interrupted']),
+  questions: inputQuestions, turnStatus: z.enum(['completed', 'failed', 'interrupted']).optional(),
   status: z.enum(['completed', 'interrupted', 'unverified']),
+  beforeItemId: z.string().optional(),
+  start: z.object({ size: z.int().nonnegative(), checkpoint: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
 });
 export type InputActivityReceipt = z.infer<typeof inputActivityReceipt>;
 
@@ -54,8 +56,8 @@ export function nativeToolMessage(item: NativeToolItem, scope: Omit<ActivityScop
 }
 
 export function inputActivityMessage(scope: ActivityScope, questions: z.infer<typeof inputQuestions>,
-  status: NativeToolStatus) {
+  status: NativeToolStatus, positionUnknown = false) {
   const summary = questions[0]?.header || questions[0]?.question || '';
   return toolActivityMessage({ ...scope, kind: 'requestUserInput', status, summary },
-    questions.flatMap(({ header, question }) => [header, question]));
+    [...questions.flatMap(({ header, question }) => [header, question]), ...(positionUnknown ? ['同回合内的具体位置未确认。'] : [])]);
 }

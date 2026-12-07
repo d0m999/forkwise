@@ -37,7 +37,7 @@ type ExternalPage = { sessions: { threadId: string; cwd: string }[]; nextCursor:
 type ImageSource = import("../../backend/src/agent-chat/card-context").ImageSource;
 type ApprovalCard = import("../../backend/src/agent-chat/turn-controls").ApprovalCard;
 type NativeToolActivity = import("../../backend/src/agent-chat/tool-activity").NativeToolActivity;
-type Message = { questionParts?: RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; imageSources?:ImageSource[]; attachedObjects?:CanvasChip[]; selectionSources?:(CanvasTarget & {version:string})[]; attached?: CardChip[]; sources?: CardSource[]; pdfSources?: PdfSource[]; preview?: boolean; interruptedPreview?: true; id: string; role: "user" | "assistant" | "tool" | "approval" | "turn-status"; text: string; approval?: ApprovalCard; tool?: NativeToolActivity; turnStatus?: 'completed' | 'interrupted' | 'failed' };
+type Message = { questionParts?: RecordedQuestionPart[]; fixedSnapshot?:FixedMaterial[]; answerRef?:AnswerReference; imageSources?:ImageSource[]; attachedObjects?:CanvasChip[]; selectionSources?:(CanvasTarget & {version:string})[]; attached?: CardChip[]; sources?: CardSource[]; pdfSources?: PdfSource[]; preview?: boolean; interruptedPreview?: true; id: string; role: "user" | "assistant" | "tool" | "approval" | "turn-status"; text: string; approval?: ApprovalCard; tool?: NativeToolActivity; nativeOrder?: number; turnStatus?: 'completed' | 'interrupted' | 'failed' };
 type InputPrompt = { token: string; type: "input"; questions: { id: string; header: string; question: string; isSecret?: boolean; isOther?: boolean;
   options?: { label: string; description: string }[] | null }[] };
 type NativePrompt = InputPrompt | Extract<ApprovalCard, {state:'pending'}>;
@@ -625,11 +625,13 @@ function ChatModelPicker({ model, nativeModels, qualified, disabled, blockedByTu
 
 const chatToolLabels = { commandExecution: '命令执行', fileChange: '文件变更', requestUserInput: 'Codex 提问' };
 
-function ChatToolRecord({ text, tool, onToggle, restoreExpanded }: {
-  text: string; tool: NativeToolActivity | undefined; onToggle: (expanded: boolean) => void; restoreExpanded: boolean;
+function ChatToolRecord({ text, tool, onToggle, restoreExpanded, restoreTop }: {
+  text: string; tool: NativeToolActivity | undefined; onToggle: (expanded: boolean) => void; restoreExpanded: boolean; restoreTop?: number | undefined;
 }) {
   const [expanded, setExpanded] = useState(restoreExpanded);
   useLayoutEffect(() => { if (restoreExpanded) setExpanded(true); }, [restoreExpanded]);
+  const output = useRef<HTMLPreElement>(null);
+  useLayoutEffect(() => { if (output.current && expanded && restoreTop !== undefined) output.current.scrollTop = restoreTop; }, [expanded, restoreTop]);
   const outputId = useId();
   const excerpt = tool ? tool.summary : text.trim().split(/\r?\n/, 2).map(line => line.trim()).filter(Boolean).join(' · ');
   const summary = excerpt && excerpt.length > 96 ? excerpt.slice(0, 96) + '…' : excerpt;
@@ -643,21 +645,26 @@ function ChatToolRecord({ text, tool, onToggle, restoreExpanded }: {
       {tool && <span className="agent-chat-tool-status" data-status={tool.status}>{text.split('\n', 1)[0]}</span>}
       <ChatMessageIcon name="chevron" />
     </button>
-    <pre id={outputId} className="agent-chat-tool-output" tabIndex={0} hidden={!expanded} aria-label="完整工具记录">{text}</pre>
+    <pre id={outputId} ref={output} className="agent-chat-tool-output" tabIndex={0} hidden={!expanded} aria-label="完整工具记录">{text}</pre>
   </>;
+}
+
+function transcriptMessageId(message: Message) {
+  return message.tool ? 'native-tool-' + JSON.stringify([message.tool.threadId, message.tool.turnId, message.tool.itemId]) : message.id;
 }
 
 function useTranscriptMessages(current: ConversationDetail | undefined, scope: string | undefined,
   detailUnavailable: boolean, observed: TranscriptEvidence['dividers']): readonly Message[] {
   const projected = current?.messages ?? [];
   const native = current?.nativeTurn;
-  const lastId = projected.at(-1)?.id;
+  const lastMessage = projected.at(-1);
+  const lastId = lastMessage && transcriptMessageId(lastMessage);
   const verified = scope && !current?.busy && native && native.id !== current?.rejectedTurnId && native.status !== 'inProgress'
     ? { turnId: native.id, status: native.status } : undefined;
   const qualifiedReceipt = current?.qualifiedOpenAI ? current.qualifiedReceipt : undefined;
   const latest: TurnDivider | undefined = qualifiedReceipt
     ? { turnId: qualifiedReceipt.turnId, status: 'completed' } : verified;
-  const messagesById = new Map(projected.map(message => [message.id, message]));
+  const messagesById = new Map(projected.map(message => [transcriptMessageId(message), message]));
   const latestTurnId = verified?.turnId;
   const latestStatus = verified?.status;
   const answerMessageId = latestTurnId && projected.findLast(message => message.answerRef?.turnId === latestTurnId)?.id;
@@ -699,7 +706,7 @@ function useTranscriptMessages(current: ConversationDetail | undefined, scope: s
     output.push({ id: turnStatusPrefix + turnId, role: 'turn-status', text: '', turnStatus: status });
   for (const message of projected) {
     output.push(message);
-    older.get(message.id)?.forEach(appendDivider);
+    older.get(transcriptMessageId(message))?.forEach(appendDivider);
   }
   if (latest && !messagesById.has(turnStatusPrefix + latest.turnId)) appendDivider(latest);
   return output;
@@ -1135,6 +1142,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
       // A newer action receipt can update controls without having checked the native preview.
       const messages = next.messages.filter(message => !message.preview);
       if (!check.unverified) messages.push(...previous.messages.filter(message => message.preview));
+      messages.sort((first, second) => (first.nativeOrder ?? 0) - (second.nativeOrder ?? 0));
       const nativeContextUsage = next.nativePreviewRevision === previous.nativePreviewRevision ? previous.nativeContextUsage : undefined;
       return { ...next, messages, nativePreviewCheck: check, ...(nativeContextUsage && { nativeContextUsage }) };
     });
@@ -1594,16 +1602,11 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     const messages = current.messages.filter(message => !message.preview);
     if (!hidePreview && pushedPreview) {
       // A newer detail read can withdraw the tools while the existing text subscription is still valid.
-      const detailTools = latestCheck === pushedPreview ? undefined
-        : new Map(current.messages.filter(message => message.preview && message.tool).map(message => [message.id, message]));
-      for (const message of pushedPreview.messages) {
-        if (message.tool && detailTools) {
-          const verified = detailTools.get(message.id);
-          if (verified) messages.push(verified);
-          detailTools.delete(message.id);
-        } else messages.push({ ...message, role: message.tool ? 'tool' : 'assistant', preview: true });
-      }
-      if (detailTools) messages.push(...detailTools.values());
+      const tools: Message[] = latestCheck === pushedPreview
+        ? (pushedPreview.activities ?? []).map(activity => ({ ...activity, role: 'tool', preview: true }))
+        : current.messages.filter(message => message.preview && message.tool);
+      messages.push(...pushedPreview.messages.map((message): Message => ({ ...message, role: 'assistant', preview: true })), ...tools);
+      messages.sort((first, second) => (first.nativeOrder ?? 0) - (second.nativeOrder ?? 0));
     }
     visibleDetail = { ...current, messages };
   }
@@ -3379,8 +3382,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
             }}>
             {!current && !detailError && <p className="agent-chat-muted">{selectedId ? "正在读取对话…" : conversations?.length === 0 ? "新建一段对话开始聊天。" : "正在读取对话列表…"}</p>}
             {current && messages.map(message => {
-              const messageId = message.tool
-                ? 'native-tool-' + JSON.stringify([message.tool.threadId, message.tool.turnId, message.tool.itemId]) : message.id;
+              const messageId = transcriptMessageId(message);
               const approval = message.approval && approvalKey(approvalTarget(current, message.approval));
               const submission = approval && lifecycleScope ? approvalSubmissions.get(approval) : undefined;
               const model = modelByMessage.get(message.id);
@@ -3388,7 +3390,8 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
               const expanded = returning?.conversationId === current.id
                 ? returning.expanded.get(messageId)
                 : restoreExpansions?.get(messageId);
-              const toolExpanded = composerKey && transcriptPositions.get(composerKey)?.expanded?.get(messageId)?.includes('tool');
+              const reading = composerKey ? transcriptPositions.get(composerKey) : undefined;
+              const toolExpanded = reading?.expanded?.get(messageId)?.includes('tool');
               const navigate: NavigateChatSource = (action, visit) => navigateMessageSource(current, message, action, visit);
               return <article key={messageId} tabIndex={-1} data-message-id={messageId} className="agent-chat-message" data-role={message.role}
               data-search-highlight={messageId === searchLocation?.id || undefined}
@@ -3412,6 +3415,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
                   aria-label={turnStatusLabels[message.turnStatus]}>{turnStatusLabels[message.turnStatus]}</div>
                 : message.role === 'tool' ? <ChatToolRecord key={current.id} text={message.text} tool={message.tool}
                   restoreExpanded={!!toolExpanded || (expanded?.includes('tool') ?? false)}
+                  restoreTop={reading?.toolTops?.get(messageId)}
                   onToggle={next => {
                     pauseTranscriptFollowing();
                     if (!composerKey) return;

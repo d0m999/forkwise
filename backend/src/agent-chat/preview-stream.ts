@@ -51,7 +51,8 @@ export function nativePreviewStream(chat: AgentChat, id: string, projectId: stri
             if (closed || ticket !== generation) return;
             authorize();
             if (last?.revision === update.revision && last.state === update.state &&
-                (last.state === 'idle' || update.state === 'idle' || last.messages.length === update.messages.length)) return;
+                (last.state === 'idle' || update.state === 'idle' ||
+                  (last.activities?.length ?? 0) === (update.activities?.length ?? 0))) return;
             last = update;
             controller.enqueue(encoder.encode('data: ' + JSON.stringify(update) + '\n\n'));
           });
