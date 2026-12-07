@@ -142,6 +142,58 @@ export function nativeProjectPlanProfile(dataRoot: string, cwd: string, projectR
   ] };
 }
 
+export const nativeProjectRecordedFilesystem = z.strictObject({
+  type: z.literal('restricted'),
+  entries: z.array(z.strictObject({
+    path: z.discriminatedUnion('type', [
+      z.strictObject({ type: z.literal('path'), path: z.string().refine(isAbsolute) }),
+      z.strictObject({ type: z.literal('special'), value: z.strictObject({ kind: z.enum(['minimal', 'root']) }) }),
+    ]),
+    access: z.enum(['read', 'deny']),
+  })),
+});
+
+export function matchesNativeProjectRecordedFilesystem(
+  filesystem: z.infer<typeof nativeProjectRecordedFilesystem> | undefined,
+  scope: Pick<ReturnType<typeof nativeProjectPlanProfile>, 'cwd' | 'denied'>,
+) {
+  if (!filesystem) return false;
+  const home = process.env.CODEX_HOME ?? join(homedir(), '.codex');
+  // Codex serializes resolved helper and memory locations. The per-process
+  // helper can already be gone when a new GUI process verifies the tail.
+  const resolveKnownPath = (path: string) => {
+    try { return seatbeltPath(realpathSync.native(path)); } catch { return seatbeltPath(path); }
+  };
+  const homePath = resolveKnownPath(home);
+  const helperRoot = resolveKnownPath(join(homePath, 'tmp', 'arg0-macos'));
+  const memories = resolveKnownPath(join(homePath, 'memories'));
+  const denies = new Set<string>();
+  const reads = new Set<string>();
+  let minimal = false;
+  let helper = false;
+  for (const { path, access } of filesystem.entries) {
+    if (path.type === 'special') {
+      if (minimal || path.value.kind !== 'minimal' || access !== 'read') return false;
+      minimal = true;
+      continue;
+    }
+    if (normalize(path.path) !== path.path || path.path.includes('*')) return false;
+    const absolute = seatbeltPath(path.path);
+    if (access === 'deny') {
+      if (denies.has(absolute)) return false;
+      denies.add(absolute);
+      continue;
+    }
+    if (reads.has(absolute)) return false;
+    if (absolute !== scope.cwd && absolute !== memories) {
+      if (helper || dirname(absolute) !== helperRoot || !/^codex-arg0[A-Za-z0-9]{6}$/.test(basename(absolute))) return false;
+      helper = true;
+    }
+    reads.add(absolute);
+  }
+  return minimal && reads.has(scope.cwd) && denies.size === scope.denied.length && scope.denied.every(path => denies.has(path));
+}
+
 const integrationConfig = z.record(z.string(), z.object({ enabled: z.boolean().nullish() }));
 const projectIntegrations = z.object({ config: z.object({
   features: z.object({ hooks: z.literal(false), plugins: z.literal(false), apps: z.literal(false) }),

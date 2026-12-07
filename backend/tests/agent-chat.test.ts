@@ -62,11 +62,12 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   holdStartResponse?: boolean;
   loseNativeStartReply?: 'beforeRecord' | 'afterRecord';
   firstNativeBootstrap?: 'textOnly' | 'developerText' | 'worldState';
+  hiddenNativeOutput?: 'reasoning' | 'exec';
   nativeStartRejection?: 'missingThread' | 'draining' | 'unrelatedThread';
   omitNativeCompletion?: boolean;
   legacyProjectedCommand?: boolean;
   verifiedNativeWriter?: boolean;
-  nativeResumeAppend?: 'hidden' | 'hiddenSettings' | 'settings';
+  nativeResumeAppend?: 'hidden' | 'hiddenSettings' | 'settings' | 'missingFilesystemDeny' | 'addedFilesystemRead';
   ownedRolloutTelemetry?: boolean;
   holdPreflight?: boolean;
   holdHistoryRead?: boolean;
@@ -168,7 +169,7 @@ const accountPath = join(process.env.CODEX_HOME, 'native-account.json');
 
 const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), reportedCwd = process.cwd(), omitResumeCwd, nextModelPage, modelListError, openedModel, reroutedModel, completedModel, interruptOutcome, holdClose, omitRecordedTurn,
   terminalSettings, restrictReopenedTerminal, failModelAfterResume, holdTurn, preview, abortBeforeMessage,
-  holdResume, holdStartResponse, loseNativeStartReply, firstNativeBootstrap, nativeStartRejection, omitNativeCompletion, legacyProjectedCommand, verifiedNativeWriter, nativeResumeAppend, ownedRolloutTelemetry, holdPreflight, holdHistoryRead, failSecondResultRead,
+  holdResume, holdStartResponse, loseNativeStartReply, firstNativeBootstrap, hiddenNativeOutput, nativeStartRejection, omitNativeCompletion, legacyProjectedCommand, verifiedNativeWriter, nativeResumeAppend, ownedRolloutTelemetry, holdPreflight, holdHistoryRead, failSecondResultRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, notifiedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, nativeFailureReason, nativeWriterBusy, invalidPrompt,
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
   nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate, nativeToolDelta,
@@ -196,7 +197,15 @@ const settings = (threadId, approvalPolicy = 'never') => ({ type: 'thread_settin
   thread_settings: { model, approval_policy: approvalPolicy } });
 const appliedPlanSettings = { cwd, model, model_provider_id: 'openai', runtime_workspace_roots: [cwd],
   approval_policy: 'on-request', approvals_reviewer: 'user', active_permission_profile: { id: profile },
-  permission_profile: { type: 'managed', network: 'restricted' } };
+  permission_profile: { type: 'managed', network: 'restricted', file_system: {
+    type: 'restricted', entries: [
+      ...(nativeProjectPlan ? Object.entries(planFilesystem).filter(([, access]) => access === 'deny')
+        .map(([path, access]) => ({ path: { type: 'path', path }, access })) : []),
+      { path: { type: 'special', value: { kind: 'minimal' } }, access: 'read' },
+      ...[cwd, join(process.env.CODEX_HOME, 'tmp', 'arg0-macos', 'codex-arg0aBc123'),
+        join(process.env.CODEX_HOME, 'memories')].map(path => ({ path: { type: 'path', path }, access: 'read' })),
+    ],
+  } } };
 const flushSettings = (thread, change) => {
   const timestamp = '2026-11-27T08:01:00.111222333Z';
   if (nativeProjectPlan) {
@@ -204,6 +213,15 @@ const flushSettings = (thread, change) => {
     const payload = change === 'nativeHidden' ? { type: 'fixture_unknown_context', text: '未核验材料占位' }
       : { type: 'thread_settings_applied', thread_id: thread.id, thread_settings: appliedPlanSettings,
         ...(change === 'hiddenSettings' && { injected_messages: ['未核验材料占位'] }) };
+    if (change === 'missingFilesystemDeny' || change === 'addedFilesystemRead') {
+      const profile = appliedPlanSettings.permission_profile;
+      const entries = [...profile.file_system.entries];
+      if (change === 'missingFilesystemDeny') entries.splice(entries.findIndex(entry => entry.access === 'deny'), 1);
+      else entries.push({ path: { type: 'path', path: dirname(process.env.CODEX_HOME) }, access: 'read' });
+      payload.thread_settings = { ...appliedPlanSettings, permission_profile: {
+        ...profile, file_system: { ...profile.file_system, entries },
+      } };
+    }
     appendFileSync(thread.path, JSON.stringify({ timestamp, ordinal: ordinal + 1, type: 'event_msg', payload }) + '\\n');
   } else {
     appendFileSync(thread.path, eventLine(timestamp, change === 'unknown' ? { type: 'fixture_unknown_context', text: '未核验材料占位' }
@@ -554,6 +572,21 @@ for await (const line of createInterface({input: process.stdin})) {
       if (ownedRolloutTelemetry) appendRecord('2026-11-27T08:00:01Z', 'event_msg', {
         type: 'new_fixture_telemetry', turn_id: turnId,
       });
+      if (hiddenNativeOutput) {
+        const identity = { internal_chat_message_metadata_passthrough: { turn_id: turnId } };
+        if (hiddenNativeOutput === 'reasoning') appendRecord('2026-11-27T08:00:01Z', 'response_item', {
+          ...identity, type: 'reasoning', summary: [{ type: 'summary_text', text: '未核实的推理记录' }],
+        });
+        else {
+          const call_id = randomUUID();
+          appendRecord('2026-11-27T08:00:01Z', 'response_item', {
+            ...identity, type: 'custom_tool_call', call_id, name: 'exec', input: '/bin/pwd',
+          });
+          appendRecord('2026-11-27T08:00:01Z', 'response_item', {
+            ...identity, type: 'custom_tool_call_output', call_id, output: '官方工具列表不可见的内容',
+          });
+        }
+      }
       const codexErrorInfo = nativeFailureReason ? 'usage_limit_exceeded' : invalidPrompt ? 'invalid_prompt' : !lifecycleMetadata ? null : { http_connection_failed: {
         http_status_code: lifecycleMetadata === 'foreignErrorCode' ? 502 : 503,
       } };
@@ -2696,6 +2729,32 @@ it.skipIf(process.platform !== 'darwin')('原生完成通知缺失时以官方�
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(2);
 });
 
+it.skipIf(process.platform !== 'darwin').each(['reasoning', 'exec'] as const)(
+  '原生派发断线后，可见问答相同但仅 rollout 含 %s 时保留原请求待核对', async hiddenNativeOutput => {
+  const projectId = 'native-dispatch-hidden-output';
+  const cwd = join(root, projectId);
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'AGENTS.md'), '本项目合成指令');
+  writeFileSync(join(nativeHome, 'AGENTS.md'), '本机合成指令');
+  const host = { nativeProjectPlan: true as const, projectDirectory: () => inspectProjectDirectory(cwd),
+    protectedProjectRoots: () => [cwd] };
+  const behavior = { recordsDirectory: nativeHome, firstSessionHeader: 'native',
+    rolloutMessages: 'pagedItems', textRollout: 'native' } as const;
+  setFixtureModels(availableModels, { ...behavior, firstNativeBootstrap: 'textOnly', hiddenNativeOutput, loseNativeStartReply: 'afterRecord' });
+  let chat = chats = new AgentChat(directory, 'test', host);
+  const { id } = chat.create(projectId);
+  await expect(chat.send(id, '可见的本机问题', projectId)).rejects.toMatchObject({ code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED' });
+  await chat.close();
+
+  setFixtureModels(availableModels, behavior);
+  chat = chats = new AgentChat(directory, 'test', host);
+  const result = await chat.get(id, projectId);
+  expect(result.messages.map(message => message.text)).toEqual(['可见的本机问题', '合成回答']);
+  expect(result).toMatchObject({ nativeDispatch: { status: 'checking' }, error: expect.stringContaining('暂无法确认发送结果') });
+  await expect(chat.send(id, '可见的本机问题', projectId)).rejects.toMatchObject({ code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED' });
+  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
+});
+
 it.skipIf(process.platform !== 'darwin').each([true, false])('受控终端通过原生回读按顺序收到一次终态（通知缺失：%s）', async omitNativeCompletion => {
   const projectId = 'native-terminal-completion';
   const cwd = join(root, projectId);
@@ -2788,19 +2847,21 @@ it.skipIf(process.platform !== 'darwin')('只重验同一个旧项目线程的�
   await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
   const beforeIndex = JSON.parse(readFileSync(indexPath, 'utf8'));
   const beforeBytes = readFileSync(file);
-  const second = await chat.send(id, '已完成但被旧版本封锁', projectId);
+  await chat.send(id, '已完成但被旧版本封锁', projectId);
   await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
+  const secondTurn = (await chat.get(id, projectId)).nativeTurn;
+  expect(secondTurn).toMatchObject({ id: expect.any(String), status: 'completed' });
   const found = JSON.parse(readFileSync(join(nativeHome, threadId + '.json'), 'utf8'));
   const bytes = readFileSync(file);
   const digest = (content: Buffer) => createHash('sha256').update(content).digest('hex');
   await chat.close();
   const target = beforeIndex.find((entry: { id: string }) => entry.id === id);
   delete target.nativeProjectDirectoryIdentity;
-  target.unverifiedResult = { turnId: second.activeTurnId, status: 'completed' };
+  target.unverifiedResult = { turnId: secondTurn!.id, status: 'completed' };
   writeFileSync(indexPath, JSON.stringify(beforeIndex));
   chat = chats = new AgentChat(directory, 'test', host);
   const proof = { id, projectId, threadId, cwd, directoryIdentity: binding.identity, path: file, model,
-    predecessorId: first.activeTurnId!, turnId: second.activeTurnId!, clientId: found.turns[1].items[0].clientId,
+    predecessorId: found.turns[0].id, turnId: secondTurn!.id, clientId: found.turns[1].items[0].clientId,
     inputHash: hashText('已完成但被旧版本封锁'), oldCheckpoint: digest(beforeBytes), beforeSize: beforeBytes.length,
     rolloutHash: digest(bytes) } as const;
   await expect(chat.recoverNativeProjectCheckpoint({ ...proof, rolloutHash: '0'.repeat(64) }, true))
@@ -2818,7 +2879,8 @@ it.skipIf(process.platform !== 'darwin')('只重验同一个旧项目线程的�
   expect((await chat.get(id, projectId)).error).toBeUndefined();
 });
 
-it.skipIf(process.platform !== 'darwin').each(['hidden','hiddenSettings'] as const)('原生 writer 接续前再次核验完整记录；前一次回读后新增 %s 不会发送', async nativeResumeAppend => {
+it.skipIf(process.platform !== 'darwin').each(['hidden','hiddenSettings','missingFilesystemDeny','addedFilesystemRead'] as const)(
+  '原生 writer 接续前再次核验完整记录；前一次回读后新增 %s 不会发送', async nativeResumeAppend => {
   const projectId = 'native-writer';
   const cwd = join(root, projectId);
   mkdirSync(cwd);
@@ -2829,12 +2891,16 @@ it.skipIf(process.platform !== 'darwin').each(['hidden','hiddenSettings'] as con
   const behavior = { recordsDirectory: nativeHome, firstSessionHeader: 'native',
     rolloutMessages: 'pagedItems', textRollout: 'native', verifiedNativeWriter: true } as const;
   setFixtureModels(availableModels, behavior);
-  const chat = chats = new AgentChat(directory, 'test', host);
+  let chat = chats = new AgentChat(directory, 'test', host);
   const { id } = chat.create(projectId);
   await chat.send(id, '此前已核验的项目输入', projectId);
   await expect.poll(async () => (await chat.get(id, projectId)).busy).toBe(false);
   setFixtureModels(availableModels, { ...behavior, nativeResumeAppend });
   await expect(chat.send(id, '会话被另一个写入方修改', projectId)).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
+  await chat.close();
+  setFixtureModels(availableModels, behavior);
+  chat = chats = new AgentChat(directory, 'test', host);
+  await expect(chat.send(id, '重启后同样不能运行', projectId)).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
 });
 
