@@ -114,6 +114,20 @@ test('正式右栏的原生上下文余量随回合、模型、对话、重连�
   await expect(context).toHaveText('60%');
   await page.unroute(nextTurn);
 
+  await page.route(nextTurn, route => route.fulfill({ status: 503,
+    json: { code: 'CODEX_TURN_UNKNOWN', message: '无法确认发送结果，请重新读取会话后再试。' } }));
+  const unknownDispatch = page.waitForResponse(response => response.request().method() === 'POST' &&
+    nextTurn(new URL(response.url())), { timeout: 10_000 });
+  await editor.fill('同模型合成回执未确认');
+  await chat.getByRole('button', { name: '发送', exact: true }).click();
+  const unknownReceipt = await unknownDispatch;
+  expect(unknownReceipt.status()).toBe(503);
+  expect(unknownReceipt.headers()['x-forkwise-codex-dispatch']).toBeUndefined();
+  expect(unknownReceipt.request().postDataJSON().nativeRequestId).toEqual(expect.any(String));
+  await expect(chat.getByRole('group', { name: 'Codex 运行状态' }).getByText('发送结果未确认', { exact: true })).toBeVisible();
+  await expect(context).toHaveText('未报告', { timeout: 4_000 });
+  await page.unroute(nextTurn);
+
   for (const file of [signal, join(nativeHome, threadId + '-second'), join(nativeHome, threadId + '-finish')]) unlinkSync(file);
   events = [];
   const compactTurn = page.waitForResponse(response => response.request().method() === 'POST' && nextTurn(new URL(response.url())), { timeout: 10_000 });

@@ -3531,7 +3531,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
               metadata={<ChatMetaBar state={runState} receivedCharacters={current.receivedCharacters}
                 projectDirectory={projectId ? workspaceDirectory : undefined} recordedDirectory={current.nativeCwd}
                 permissions={nativePermissions} permissionIcon={<ChatMessageIcon name="shield" />}
-                nativeContextUsage={nativeContextUsage} selectedModel={selectedModel}
+                nativeContextUsage={runState === 'dispatch-unconfirmed' ? undefined : nativeContextUsage} selectedModel={selectedModel}
                 defaultReadOnly={!!current.nativeProject && !current.busy && !needsStatusReadback &&
                   dispatchStatus !== 'checking' && dispatchStatus !== 'blocked'} />} />
             {!offer && canChooseParagraph && <button type="button" disabled={pending || !question.trim()} onClick={() => void previewOpenAI()}>选择授权段落</button>}
