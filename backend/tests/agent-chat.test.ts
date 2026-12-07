@@ -14,6 +14,7 @@ import { AgentChat, openAgentChatDirectory } from '../src/agent-chat/chat.js';
 import { DomainError } from '../src/domain/errors.js';
 import { createWorkspaceApp } from '../src/mapping/http.js';
 import { openMapping } from '../src/mapping/storage.js';
+import { inspectProjectDirectory } from '../src/mapping/project-directory.js';
 
 const origin = 'http://127.0.0.1:18923';
 const endpoint = origin + '/api/agent-chat';
@@ -74,6 +75,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   requireNoCardTools?: boolean;
   nativeReadPaths?: readonly string[];
   changedNativeInput?: boolean;
+  nativeConfigurationUpdate?: 'reasoning' | 'foreignEffort' | 'foreignSetting';
   changedNativeProfile?: boolean;
   unchangedNativeIntegrations?: boolean;
   unchangedNativeHooks?: boolean;
@@ -157,7 +159,7 @@ const { models, startId, inheritedTurn, recordsDirectory = process.cwd(), report
   holdResume, holdStartResponse, holdPreflight, holdHistoryRead, failSecondResultRead,
   startReplyAfterReroute, onlyUnrelatedCompletion, recordedTurnStatus, notifiedTurnStatus, delayedRecordedTurn, externalTurnModel, failedTurn, invalidPrompt,
   rolloutMessages, requireNoCardTools, nativeReadPaths, changedNativeInput, changedNativeProfile, unchangedNativeIntegrations, unchangedNativeHooks,
-  nativeInstructionSource, nativeProjectInstructions,
+  nativeInstructionSource, nativeProjectInstructions, nativeConfigurationUpdate,
   answerWithMissingReference, lifecycleMetadata, firstSessionHeader, textRollout, expectedEffort, expectedModel, plan, interactive } = JSON.parse(readFileSync(${JSON.stringify(modelSettings)}, 'utf8'));
 if (requireNoCardTools) assert.equal(process.env.FORKWISE_TURN_CARD_TOKEN, undefined);
 const model = expectedModel ?? ${JSON.stringify(model)};
@@ -372,7 +374,7 @@ for await (const line of createInterface({input: process.stdin})) {
         const timestamp = '2026-11-27T08:00:00.000Z';
         appendRecord(timestamp, 'session_meta', {
           id: firstSessionHeader === 'foreignThread' ? randomUUID() : threadId, session_id: threadId, timestamp,
-          cwd: process.cwd(), originator: 'codex_cli_rs', cli_version: '0.172.0', source: 'vscode', model_provider: 'openai',
+          cwd: process.cwd(), originator: 'codex_cli_rs', cli_version: nativeConfigurationUpdate ? '0.174.0' : '0.172.0', source: 'vscode', model_provider: 'openai',
           base_instructions: { text: firstSessionHeader === 'foreignModelInstructions' ? '额外的合成初始指令' : '',
             provenance: firstSessionHeader === 'customInstructions'
             ? { type: 'custom' } : { type: 'model', model } }, history_mode: historyMode,
@@ -459,6 +461,12 @@ for await (const line of createInterface({input: process.stdin})) {
           thread_id: threadId, turn_id: turnId, completed_at_ms: 1795766400000,
           item: { type: 'UserMessage', id: turn.items[0].id, content: params.input,
             ...(clientUserMessageId ? {client_id:clientUserMessageId} : {}) } });
+        if (nativeConfigurationUpdate && turns.length === 2) {
+          appendRecord('2026-11-27T08:00:00Z', 'response_item',
+            { type: 'configuration_update', reasoning: { effort: nativeConfigurationUpdate === 'foreignEffort' ? 'high' : 'low' },
+              ...(nativeConfigurationUpdate === 'foreignSetting' ? { tools: ['foreign-context'] } : {}) },
+            { history_sequence: 9, sampled_through_sequence: 5, client_authored: false, harness_authored_configuration: true });
+        }
         appendRecord('2026-11-27T08:00:01Z', 'event_msg', { type: 'item_completed',
           thread_id: threadId, turn_id: turnId, completed_at_ms: 1795766401000,
           item: { type: 'AgentMessage', id: itemId, content: [{ type: 'Text', text: answer }] } });
@@ -2504,6 +2512,37 @@ it.skipIf(process.platform !== 'darwin')('正式项目用本机 ChatGPT 开始�
     expect((await chat.get(badContext.id, projectId)).error).toContain('无法核实来源的记录');
   }
 }, 15_000);
+
+it.each([
+  ['reasoning', true], ['foreignEffort', false], ['foreignSetting', false],
+] as const)('原生推理设置更新 %s 的项目历史续聊', async (nativeConfigurationUpdate, allowed) => {
+  const projectId = 'native-settings';
+  const cwd = join(root, projectId);
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'AGENTS.md'), '本项目合成指令');
+  writeFileSync(join(nativeHome, 'AGENTS.md'), '本机合成指令');
+  const host = { nativeProjectPlan: true as const,
+    projectDirectory: () => inspectProjectDirectory(cwd), protectedProjectRoots: () => [cwd] };
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome, firstSessionHeader: 'native',
+    rolloutMessages: 'pagedItems', textRollout: 'native', nativeConfigurationUpdate });
+  const chat = chats = new AgentChat(directory, 'test', host);
+  const { id } = chat.create(projectId);
+  const first = await chat.send(id, '第一轮', projectId);
+  expect(first.threadId).toBeTruthy();
+  const read = () => chat.get(id, projectId);
+  await expect.poll(async () => (await read()).busy).toBe(false);
+  await chat.send(id, '第二轮', projectId);
+  await expect.poll(async () => (await read()).busy).toBe(false);
+  if (allowed) {
+    expect((await read()).error).toBeUndefined();
+    expect(await chat.send(id, '第三轮', projectId)).toMatchObject({ threadId: first.threadId });
+    await expect.poll(async () => (await read()).busy).toBe(false);
+  } else {
+    expect((await read()).error).toContain('无法核实来源');
+    await expect(chat.send(id, '第三轮', projectId)).rejects.toMatchObject({ code: 'CODEX_HISTORY_UNVERIFIED' });
+  }
+  expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(allowed ? 3 : 2);
+});
 
 it('隔离宿主的项目双会话分别在绑定 cwd 启动和恢复，核验回显、文件身份和独立历史', async () => {
   mapping!.close();

@@ -26,6 +26,7 @@ import { openTerminalSocket } from './terminal-socket.js';
 import { nativePermissions, requireTerminalPermissions, terminalProtocol, type TerminalTurnSettings } from './terminal-protocol.js';
 
 import { verifyQuestionRecords } from './rollout-interaction.js';
+import { matchesReasoningUpdate, nativeProjectRolloutVersion } from './native-project-rollout.js';
 import { approvalReceipt, TurnControls, type ApprovalCard, type ApprovalReceipt, type nativeAnswer } from './turn-controls.js';
 import { openAIChatAttempt, openAIChatQualification, openAIChatReceipt, type OpenAIChatProvider } from './openai-chat.js';
 
@@ -585,6 +586,9 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
   let nativeInstructionText: string | undefined;
   let nativeTools = false;
   let abortMarker = false;
+  const version = readPlanRecord(bytes.toString('utf8', 0, bytes.indexOf(10))).payload.cli_version;
+  let turnEffort: unknown;
+  let reasoningUpdated = false;
   const calls = new Map<string, string>();
   const verifyQuestion = verifyQuestionRecords(turn.id, active.controls?.answeredQuestions ?? []);
   const rows = bytes.toString('utf8', start.size, bytes.length - 1).split('\n');
@@ -619,6 +623,7 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
     if (rawInput && verifyQuestion(record)) continue;
     if (type === 'turn_context') {
       if (rawInput || payload.turn_id !== turn.id || payload.model !== active.expectedModel || payload.cwd !== scope.cwd) throw blockedHistory();
+      turnEffort = payload.effort;
       continue;
     }
     if (type === 'world_state') {
@@ -636,6 +641,12 @@ function nativeProjectPlanCheckpoint(thread: NativeThread, turn: NonNullable<Run
       if (payload.type === 'additional_tools') {
         if (rawInput || nativeTools || payload.role !== 'developer' || !Array.isArray(payload.tools)) throw blockedHistory();
         nativeTools = true;
+        continue;
+      }
+      if (payload.type === 'configuration_update') {
+        if (version !== nativeProjectRolloutVersion || !witnessedInput || reasoningUpdated ||
+            !matchesReasoningUpdate(payload, metadata, turnEffort)) throw blockedHistory();
+        reasoningUpdated = true;
         continue;
       }
       const inner = planResponseMetadata.safeParse(payload.internal_chat_message_metadata_passthrough).data;
