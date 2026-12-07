@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 const nativeStatus = z.enum(['inProgress', 'completed', 'failed', 'declined']);
@@ -18,10 +19,20 @@ export type NativeToolActivity = ActivityScope & {
   kind: NativeToolItem['type'] | 'requestUserInput'; status: NativeToolStatus; summary: string;
 };
 const inputQuestions = z.array(z.object({ header: z.string(), question: z.string() }));
+export function questionFingerprint(questions: readonly { id: string; header: string; question: string;
+  isOther: boolean; isSecret: boolean; options?: { label: string; description: string }[] | null | undefined }[]) {
+  const shape = questions.map(({ id, header, question, isOther, isSecret, options }) =>
+    [id, header, question, isOther, isSecret, options?.map(({ label, description }) => [label, description]) ?? null]);
+  return createHash('sha256').update(JSON.stringify(shape)).digest('hex');
+}
 export const inputActivityReceipt = activityScope.extend({
   questions: inputQuestions, turnStatus: z.enum(['completed', 'failed', 'interrupted']).optional(),
   status: z.enum(['completed', 'interrupted', 'unverified']),
+  nativeOrder: z.int().positive().optional(),
+  afterItemId: z.string().optional(),
   beforeItemId: z.string().optional(),
+  awaitingAnswer: z.literal(true).optional(),
+  questionFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   start: z.object({ size: z.int().nonnegative(), checkpoint: z.string().regex(/^[a-f0-9]{64}$/) }).optional(),
 });
 export type InputActivityReceipt = z.infer<typeof inputActivityReceipt>;

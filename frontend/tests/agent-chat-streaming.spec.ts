@@ -1,6 +1,6 @@
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { chooseConversation, conversationSwitcher, openConversationList } from './agent-chat-header-fixture';
+import { chatMenuAction, chooseConversation, conversationSwitcher, openConversationList } from './agent-chat-header-fixture';
 import { createTestProject, projectFixtureHome } from './project-fixture';
 import { expect, test } from './writing-board-fixture';
 
@@ -104,6 +104,12 @@ test('正式右栏在原回合更新工具活动，展开时保留焦点和阅�
   await expect(row).toContainText('失败');
   await fileRow.press('Enter');
   await expect(fileRow.locator('..').getByLabel('完整工具记录')).toContainText('移动至 synthetic-after.txt');
+  await (await chatMenuAction(chat, '搜索本对话')).click();
+  const search = chat.getByRole('search', { name: '搜索本对话' });
+  await search.getByRole('searchbox').fill('printf synthetic');
+  await search.getByRole('option', { name: /printf synthetic/u }).click();
+  await expect(row.locator('..')).toBeFocused();
+  await expect(row.locator('..')).toHaveAttribute('data-search-highlight', 'true');
 });
 
 test('正式右栏的原生上下文余量随回合、模型、对话、重连和压缩更新', async ({ page, workspace }) => {

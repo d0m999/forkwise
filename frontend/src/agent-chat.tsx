@@ -1677,7 +1677,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   function locateSearchMessage(target: HTMLElement, keyword: string) {
     if (!searchSession || searchTranscript() !== target.parentElement) return;
     const id = target.dataset.messageId;
-    if (id === undefined || !messages.some(message => message.id === id)) return;
+    if (id === undefined || !messages.some(message => transcriptMessageId(message) === id)) return;
     pauseTranscriptFollowing();
     setSearchSession({ ...searchSession, location: { id, keyword } });
     searchReadingFocus.current = target;

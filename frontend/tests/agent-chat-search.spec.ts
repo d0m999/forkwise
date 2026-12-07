@@ -119,7 +119,12 @@ test('只查找当前已显示的正文、引用标题与工具摘要，原件�
 
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
   const requests: string[] = [];
-  page.on('request', request => requests.push(request.method() + ' ' + new URL(request.url()).pathname));
+  page.on('request', request => {
+    const target = new URL(request.url()).pathname;
+    // The workspace also syncs its own canvas when Chrome restores window focus.
+    if (request.method() !== 'GET' || target !== `/api/mapping/projects/${project.id}/changes`)
+      requests.push(request.method() + ' ' + target);
+  });
   await (await chatMenuAction(chat, '搜索本对话')).click();
   const search = chat.getByRole('search', { name: '搜索本对话' });
   const input = search.getByRole('searchbox');

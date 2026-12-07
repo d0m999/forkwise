@@ -218,7 +218,7 @@ for await (const line of createInterface({input: process.stdin})) {
     const offset = params.cursor ? Number(params.cursor) : 0;
     respond({ data: rows.slice(offset, offset + 1), nextCursor: rows.length > offset + 1 ? String(offset + 1) : null });
   } else if (method === 'thread/read') {
-    if (inputRecord === 'readDisconnect' && inputTurnFinished) process.exit(0);
+    if (['readDisconnect', 'unansweredReadDisconnect'].includes(inputRecord) && inputTurnFinished) process.exit(0);
     if (failSecondResultRead && resultReads !== undefined && ++resultReads === 2) {
       print({ id, error: { code: -32000, message: 'synthetic thread/read failure' } });
       continue;
@@ -323,7 +323,8 @@ for await (const line of createInterface({input: process.stdin})) {
     }
     const delta = {method: 'item/agentMessage/delta', params: {threadId, turnId, itemId, delta: answer}};
     const inputQuestions = inputRecord
-      ? [{ id: 'which', header: '合成私密选择', question: '请输入合成回答', isSecret: true, isOther: false }]
+      ? [{ id: 'which', header: '合成私密选择', question: '请输入合成回答', isSecret: inputRecord !== 'verified', isOther: true,
+        options: [{ label: '甲', description: '合成选项甲' }] }]
       : [{ id: 'which', header: '合成选择', question: '选择一个合成值', options: [{ label: 'A', description: '选项 A' }] }];
     let inputResult;
     const saveTurn = () => {
@@ -501,17 +502,23 @@ for await (const line of createInterface({input: process.stdin})) {
       });
       if (inputRecord && inputResult) {
         const callId = 'interactive-tool';
+        const questions = inputRecord === 'wrongShape' ? [{ ...inputQuestions[0], id: 'different',
+          options: [{ label: '乙', description: '合成选项乙' }] }] : inputQuestions;
+        const result = inputRecord === 'wrongShape' ? { answers: { different: { answers: ['乙'] } } } : inputResult;
+        const question = questions[0];
+        const answer = result.answers[question.id].answers[0];
+        const option = question.options.find(value => value.label === answer);
         const metadata = { history_sequence: 20, sampled_through_sequence: 15, client_authored: false,
           ...(inputRecord === 'searchUsed' ? { model_search_state: 'used' } : {}) };
         const identity = { call_id: callId, internal_chat_message_metadata_passthrough: { turn_id: turnId, create_time: 1795766400.1 } };
         appendRecord('2026-11-27T08:00:01Z', 'response_item', { ...identity, type: 'function_call', status: 'completed',
           id: 'fc_synthetic', name: 'request_user_input', arguments: JSON.stringify({
-            questions: inputQuestions.map(({ isSecret, isOther, ...question }) => question),
+            questions: questions.map(({ isSecret, isOther, ...question }) => ({ ...question, ...(isSecret ? { isSecret } : {}) })),
           }) }, metadata);
         appendRecord('2026-11-27T08:00:01Z', 'retained_context', { type: 'verified_answer', turn_id: turnId, call_id: callId,
-          questions: [{ question: inputQuestions[0].question, answer: inputResult.answers.which.answers[0] }], acceptance_order: 0 });
+          questions: [{ question: option ? question.question + '\\n' + option.label + ': ' + option.description : question.question, answer }], acceptance_order: 0 });
         appendRecord('2026-11-27T08:00:01Z', 'response_item', { ...identity, type: 'function_call_output',
-          id: 'fco_01900000-0000-7000-8000-000000000001', output: JSON.stringify(inputResult),
+          id: 'fco_01900000-0000-7000-8000-000000000001', output: JSON.stringify(result),
           ...(inputRecord === 'wrongItem' ? { call_id: 'another-item' } : {}) },
           { ...metadata, history_sequence: 22, fallback_token_limit_override: 12000 });
       }
@@ -611,7 +618,7 @@ for await (const line of createInterface({input: process.stdin})) {
       print({ method: 'item/started', params: { threadId, turnId, item: { type: 'agentMessage', id: itemId } } });
       for (const wrong of [{ threadId: randomUUID() }, { turnId: randomUUID() }, { itemId: randomUUID() }])
         print({ ...delta, params: { ...delta.params, ...wrong, delta: '其他来源' } });
-      if (!streaming || !interactive || approvalAfterPreview)
+      if (!streaming || !interactive || approvalAfterPreview || inputRecord === 'readDisconnect')
         print({ ...delta, params: { ...delta.params, delta: streaming ? firstChunk : '正在生成的合成片段' } });
     }
     if (startReplyAfterReroute) {
@@ -633,6 +640,11 @@ for await (const line of createInterface({input: process.stdin})) {
       const toolId = 'interactive-tool';
       const command = 'create synthetic marker';
       const scope = { threadId, turnId, itemId: toolId };
+      if (inputRecord === 'readDisconnect') {
+        const item = { id: 'before-input', type: 'commandExecution', status: 'completed', command: 'printf before', exitCode: 0 };
+        turn.items.push(item);
+        print({ method: 'item/completed', params: { threadId, turnId, item } });
+      }
       if (interactive === 'file') print({ method: 'item/started', params: { threadId, turnId, item:
         { id: toolId, type: 'fileChange', ...(toolStartBeforeApproval ? { status: 'inProgress' } : {}),
           changes: [{ path: approvalFilePath, diff: '+synthetic', kind: { type: 'add' } }] } } });
@@ -664,8 +676,10 @@ for await (const line of createInterface({input: process.stdin})) {
               questions: inputRecord === 'conflict' ? [{ ...inputQuestions[0], question: '同一工具项的不同问题' }] : inputQuestions } });
           }
           if (inputRecord === 'readDisconnect') {
+            print({ id: 1, method: 'item/commandExecution/requestApproval', params: { threadId, turnId, itemId: 'approval-after-input',
+              command: '合成待批命令', cwd, availableDecisions: ['cancel'] } });
             const item = { id: 'after-input', type: 'commandExecution', status: 'completed', command: 'printf synthetic', exitCode: 0 };
-            turn.items.splice(1, 0, item);
+            turn.items.push(item);
             print({ method: 'item/completed', params: { threadId, turnId, item } });
           }
         }

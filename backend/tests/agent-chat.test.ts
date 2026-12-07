@@ -106,7 +106,7 @@ function setFixtureModels(models: FixtureModel[], behavior: {
   expectedModel?: string;
   plan?: boolean;
   interactive?: 'command' | 'file' | 'input';
-  inputRecord?: 'verified' | 'wrongItem' | 'searchUsed' | 'readDisconnect' | 'conflict' | 'equivalent';
+  inputRecord?: 'verified' | 'wrongItem' | 'wrongShape' | 'searchUsed' | 'readDisconnect' | 'unansweredReadDisconnect' | 'conflict' | 'equivalent';
   toolStartBeforeApproval?: boolean;
   retainInterruptedToolItems?: boolean;
   approvalFilePath?: string;
@@ -1490,7 +1490,7 @@ it.each([undefined, 'synthetic-project'])('对话 %s 的工具和用量核验失
 
 it.each([
   ['verified', 'completed'], ['equivalent', 'completed'], ['readDisconnect', 'completed'],
-  ['wrongItem', 'unverified'], ['searchUsed', 'unverified'], ['conflict', 'unverified'],
+  ['wrongItem', 'unverified'], ['wrongShape', 'unverified'], ['searchUsed', 'unverified'], ['conflict', 'unverified'],
 ] as const)(
   '原生提问冷开只显示问题摘要，独立核验原工具项回执 %s', async (inputRecord, status) => {
     setFixtureModels(availableModels, { recordsDirectory: nativeHome, streaming: true, contextUsage: 100_000,
@@ -1502,9 +1502,11 @@ it.each([
     const started = await chat.send(id, '合成工具问题');
     const { request, threadId, nativeTurn } = started;
     expect(request).toMatchObject({ type: 'input' });
-    const live = (await chat.get(id)).messages.find(message => message.role === 'tool');
+    const source = (await chat.get(id)).messages;
+    const live = source.find(message => message.tool?.kind === 'requestUserInput');
     const identity = { conversationId: id, threadId, turnId: nativeTurn!.id, itemId: 'interactive-tool', kind: 'requestUserInput' };
     expect(live).toMatchObject({ tool: { ...identity, model, status: 'waitingInput' } });
+    if (inputRecord === 'readDisconnect') expect(source.map(message => message.role)).toEqual(['user', 'assistant', 'tool', 'tool']);
     const secret = '合成回答，仅供原生夹具核对';
     chat.answer(id, request!.token, { answers: { which: secret } });
     await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
@@ -1514,9 +1516,12 @@ it.each([
     const expected = expect.objectContaining({
       id: live!.id, text: expect.stringContaining('请输入合成回答'), tool: expect.objectContaining({ ...identity, model, status }),
     });
-    const activities = history.messages.filter(message => message.role === 'tool');
-    expect(activities).toEqual(inputRecord === 'readDisconnect'
-      ? [expected, expect.objectContaining({ id: 'after-input', tool: expect.objectContaining({ status: 'completed' }) })] : [expected]);
+    const activities = history.messages.filter(message => message.role === 'tool' || message.role === 'approval');
+    expect(activities).toEqual(inputRecord === 'readDisconnect' ? [
+      expect.objectContaining({ id: 'before-input', tool: expect.objectContaining({ status: 'completed' }) }), expected,
+      expect.objectContaining({ approval: expect.objectContaining({ itemId: 'approval-after-input', state: 'unconfirmed' }) }),
+      expect.objectContaining({ id: 'after-input', tool: expect.objectContaining({ status: 'completed' }) }),
+    ] : [expected]);
     if (inputRecord === 'verified') {
       await reopened.assign(id, projectId);
       await expect(reopened.get(id)).rejects.toMatchObject({ code: 'CODEX_CONVERSATION_NOT_FOUND' });
@@ -1530,6 +1535,24 @@ it.each([
       expect(contents).not.toContain('同一工具项的不同问题');
     }
   });
+
+it('原生提问等待回答时中断且写入连接失去读回，按原回合冷读并省略未经确认的模型', async () => {
+  setFixtureModels(availableModels, { recordsDirectory: nativeHome, streaming: true, contextUsage: 100_000,
+    interactive: 'input', inputRecord: 'unansweredReadDisconnect' });
+  const chat = chats = new AgentChat(directory, 'test');
+  const { id } = chat.create();
+  const { nativeTurn, threadId, request } = await chat.send(id, '合成问题，留在等待');
+  expect(request?.type).toBe('input');
+  await chat.interrupt(id, nativeTurn!.id);
+  await expect.poll(async () => (await chat.get(id)).busy).toBe(false);
+  await chat.close();
+  const reopened = chats = new AgentChat(directory, 'test');
+  const detail = await reopened.get(id);
+  const input = detail.messages.find(message => message.tool?.kind === 'requestUserInput');
+  expect(input?.tool).toMatchObject({ threadId, turnId: nativeTurn!.id, itemId: 'interactive-tool', status: 'interrupted' });
+  expect(input?.tool?.model).toBeUndefined();
+  expect(detail.messages).toContainEqual(expect.objectContaining({ role: 'turn-status', turnStatus: 'interrupted' }));
+});
 
 it('项目预览流核验权限、续接同一回合并清理订阅', async () => {
   mapping!.close();

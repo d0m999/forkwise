@@ -2,6 +2,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { z } from 'zod';
 import type { RolloutRecord } from './rollout-text.js';
 import type { TurnControls } from './turn-controls.js';
+import { questionFingerprint } from './tool-activity.js';
 
 const count = z.int().nonnegative();
 const sequence = z.strictObject({
@@ -80,8 +81,8 @@ export function verifyQuestionRecords(turnId: string, responses: TurnControls['a
 // This read-only witness is for displaying a question receipt. The material
 // authorization verifier above still requires the exact input that our writer sent.
 export function observedQuestionResults(turnId: string,
-  inputs: readonly { itemId: string; questions: { header: string; question: string }[] }[]) {
-  const expected = new Map(inputs.map(input => [input.itemId, input.questions]));
+  inputs: readonly { itemId: string; questionFingerprint?: string | undefined }[]) {
+  const expected = new Map(inputs.map(input => [input.itemId, input.questionFingerprint]));
   const calls = new Map<string, { questions: z.infer<typeof nativeQuestion>[]; retained?: z.infer<typeof retained>['questions']; proven?: true } | null>();
   function observe(record: RolloutRecord & { payload: { call_id?: unknown; type?: unknown } }) {
     const itemId = record.payload.call_id;
@@ -95,8 +96,10 @@ export function observedQuestionResults(turnId: string,
         return;
       }
       const args = z.strictObject({ questions: z.array(nativeQuestion) }).safeParse(JSON.parse(call.arguments)).data;
-      const summary = args?.questions.map(({ header, question }) => ({ header, question }));
-      calls.set(itemId, args && equal(summary, expected.get(itemId)) && new Set(args.questions.map(q => q.id)).size === args.questions.length
+      // Codex 0.174 normalizes every synchronous question to allow "Other" before emitting the request.
+      const deliveredShape = args?.questions.map(question => ({ ...question, isOther: true }));
+      calls.set(itemId, args && deliveredShape && questionFingerprint(deliveredShape) === expected.get(itemId) &&
+          new Set(args.questions.map(q => q.id)).size === args.questions.length
         ? { questions: args.questions } : null);
       return;
     }

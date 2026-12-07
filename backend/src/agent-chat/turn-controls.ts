@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { requireThat } from '../domain/errors.js';
 import { nativeRequestId, type NativeRequest } from './codex.js';
+import { questionFingerprint } from './tool-activity.js';
 
 const owner = z.object({ threadId: z.string(), turnId: z.string(), itemId: z.string() });
 const question = z.object({
@@ -57,9 +58,10 @@ function newFilesUnder(cwd: string, files: FileChanges) {
 type Answer = z.infer<typeof nativeAnswer>;
 type InputPrompt = { type: 'input'; questions: z.infer<typeof questions>['questions'] };
 type InputActivity = { turnId: string; itemId: string; questions: Pick<z.infer<typeof question>, 'header' | 'question'>[];
-  state: 'waiting' | 'sent' | 'resolved' | 'conflict' };
+  questionFingerprint: string; state: 'waiting' | 'sent' | 'resolved' | 'conflict' };
 const approvalIdentity = owner.extend({
-  id: z.uuid(), requestId: nativeRequestId, type: z.enum(['command', 'file']), afterItemId: z.string().optional(),
+  id: z.uuid(), requestId: nativeRequestId, type: z.enum(['command', 'file']),
+  afterItemId: z.string().optional(), nativeOrder: z.int().positive().optional(),
 });
 type ApprovalScope = z.infer<typeof approvalIdentity> & { description: string; reason?: string | null | undefined; details: {
   cwd: { path: string; source: 'operation' | 'turn' } | null;
@@ -86,7 +88,7 @@ export class TurnControls {
   private readonly pending = new Map<string | number, Pending>();
   private readonly seen = new Set<string | number>();
   private readonly approvals = new Map<string, ApprovalCard>();
-  private readonly inputs = new Map<string, InputActivity & { requestQuestions: InputPrompt['questions'] }>();
+  private readonly inputs = new Map<string, InputActivity>();
   private readonly patches = new Map<string, { files: FileChanges; verified: boolean }>();
   private cancellation: { request: Pending; resolved: boolean } | undefined;
   private turnId?: string;
@@ -167,7 +169,7 @@ export class TurnControls {
     const existingInput = prompt.type === 'input' ? this.inputs.get(inputKey) : undefined;
     if (existingInput && prompt.type === 'input') {
       this.seen.add(native.id);
-      if (!isDeepStrictEqual(existingInput.requestQuestions, prompt.questions)) existingInput.state = 'conflict';
+      if (existingInput.questionFingerprint !== questionFingerprint(prompt.questions)) existingInput.state = 'conflict';
       native.respond({ error: { code: -32602, message: 'Input item already has a request' } });
       return;
     }
@@ -176,7 +178,7 @@ export class TurnControls {
     this.pending.set(native.id, { native, prompt, turnId: scope.data.turnId, itemId: scope.data.itemId, token, checkFiles, ...(fileRequest ? { fileRequest } : {}) });
     if (prompt.type === 'input') {
       const { turnId, itemId } = scope.data;
-      this.inputs.set(inputKey, { turnId, itemId, state: 'waiting', requestQuestions: prompt.questions,
+      this.inputs.set(inputKey, { turnId, itemId, state: 'waiting', questionFingerprint: questionFingerprint(prompt.questions),
         questions: prompt.questions.map(({ header, question }) => ({ header, question })) });
       return { turnId, itemId, kind: 'tool' as const };
     } else this.approvals.set(prompt.id, { ...prompt, token, state: 'pending' });
@@ -259,8 +261,7 @@ export class TurnControls {
   }
 
   inputActivities() {
-    return this.turnId ? [...this.inputs.values()].map(({ turnId, itemId, questions, state }): InputActivity =>
-      ({ turnId, itemId, questions, state })) : [];
+    return this.turnId ? [...this.inputs.values()] : [];
   }
 
   observe(method: string, params: unknown) {
