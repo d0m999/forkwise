@@ -1061,7 +1061,7 @@ for (const { width, height, split, reason } of [
   });
 }
 
-for (const { width, height, mode, confirm, foreign, resize } of [
+for (const { width, height, mode, confirm, foreign, resize, unconfirmed } of [
   { width: 390, height: 500, mode: 'canvas', confirm: false },
   { width: 700, height: 360, mode: 'body', confirm: false },
   { width: 1360, height: 850, mode: 'body', confirm: true },
@@ -1073,6 +1073,8 @@ for (const { width, height, mode, confirm, foreign, resize } of [
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'close-warning' },
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'scope-away' },
   { width: 390, height: 500, mode: 'canvas', confirm: false, foreign: 'confirm-away' },
+  { width: 390, height: 500, mode: 'canvas', confirm: true, unconfirmed: true },
+  { width: 390, height: 500, mode: 'canvas', confirm: false, foreign: 'unconfirmed-away', unconfirmed: true },
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'replace' },
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'close' },
   { width: 390, height: 500, mode: 'canvas', confirm: true, foreign: 'manual-project' },
@@ -1082,7 +1084,7 @@ for (const { width, height, mode, confirm, foreign, resize } of [
   { width: 700, height: 360, mode: 'body', confirm: true, resize: true },
   { width: 700, height: 360, mode: 'body', confirm: true, resize: 'widen' },
 ]) {
-  const scenario = foreign ? ' · 交接 ' + foreign : resize === 'widen' ? ' · 来源期间放宽' : resize ? ' · 来源期间缩窗' : '';
+  const scenario = foreign ? ' · 交接 ' + foreign : unconfirmed ? ' · 未确认取消' : resize === 'widen' ? ' · 来源期间放宽' : resize ? ' · 来源期间缩窗' : '';
   test(`审批访问中打开旧回答来源并返回（${width}×${height}，${mode}${scenario}）`, async ({ page, workspace }) => {
     const title = '旧回复的来源卡';
     await place(page, title);
@@ -1100,8 +1102,8 @@ for (const { width, height, mode, confirm, foreign, resize } of [
     const writing = { id: 'source-origin-draft', projectId: project.id, threadId: null, model: luna };
     const waiting = { id: 'source-approval', projectId: project.id, threadId: 'approval-thread', model: luna };
     const request = { id: 'approval', threadId: waiting.threadId, turnId: 'active-turn', itemId: 'tool-item', requestId: 0,
-      type: 'file', state: 'pending', token: 'approval-token', description: '合成审批范围', reason: '合成审批理由',
-      approvalAvailable: true, decisions: ['accept', 'decline'] };
+      type: unconfirmed ? 'command' : 'file', state: 'pending', token: 'approval-token', description: '合成审批范围', reason: '合成审批理由',
+      approvalAvailable: !unconfirmed, decisions: unconfirmed ? ['cancel'] : ['accept', 'decline'] };
     const older = Array.from({ length: 12 }, (_, index) => ({
       id: 'older-' + index, role: 'assistant',
       text: ('较早的合成回答段落 ' + index + (resize ? '，用于检查长历史在窄窗重新换行后，打开来源再返回仍看得见原来的来源按钮' : '') + '。\n\n').repeat(6),
@@ -1111,6 +1113,7 @@ for (const { width, height, mode, confirm, foreign, resize } of [
       version: source.versionId, part: 'title',
     }] };
     let confirmed = false;
+    let submitting = false;
     let replacement = false;
     let returnDetailReads: number | undefined;
     const detailFailed = Promise.withResolvers<void>();
@@ -1128,10 +1131,13 @@ for (const { width, height, mode, confirm, foreign, resize } of [
     const delayedReference = foreign === 'resolve-switch';
     const checkedSource = Promise.withResolvers<void>(), releaseSource = Promise.withResolvers<void>();
     const detail = () => ({
-      ...waiting, handoff, busy: !confirmed, ...(!confirmed && { activeTurnId: request.turnId, request }),
+      ...waiting, handoff, busy: !confirmed, ...(!confirmed && { activeTurnId: request.turnId, ...(!submitting && { request }) }),
       messages: [...older.slice(0, 5), ...(foreign === 'detail-retry' ? [tool, nearby] : []), answer, ...older.slice(5), {
         id: 'approval-message', role: 'approval', text: '',
-        approval: confirmed ? { ...request, ...(replacement && { id: 'new-request', turnId: 'new-turn' }),
+        approval: confirmed && unconfirmed ? { id: request.id, threadId: request.threadId, turnId: request.turnId,
+          itemId: request.itemId, requestId: request.requestId, type: request.type, state: 'unconfirmed' }
+          : submitting && !confirmed ? { ...request, state: 'submitting' }
+          : confirmed ? { ...request, ...(replacement && { id: 'new-request', turnId: 'new-turn' }),
           state: 'confirmed', decision: 'accept' } : request,
       }],
     });
@@ -1186,7 +1192,8 @@ for (const { width, height, mode, confirm, foreign, resize } of [
         return route.fulfill({ json: detail() });
       }
       if (path.endsWith('/requests/' + request.token)) {
-        confirmed = true;
+        if (unconfirmed) submitting = true;
+        else confirmed = true;
         return route.fulfill({ json: detail() });
       }
       return route.continue();
@@ -1221,6 +1228,19 @@ for (const { width, height, mode, confirm, foreign, resize } of [
     const approval = panel.getByRole('region', { name: '原生工具审批' });
     await expect(approval.getByRole('heading')).toBeFocused();
     const returnDraft = approval.getByRole('button', { name: '返回原草稿' });
+    if (unconfirmed && !foreign) {
+      await approval.getByRole('button', { name: '取消本轮', exact: true }).press('Enter');
+      await expect(approval.getByText('正在等待原生确认…')).toBeVisible();
+      await expect(returnDraft).toHaveCount(0);
+      confirmed = true;
+      await expect(approval.getByText('请求已结束，未能确认决定。')).toBeVisible();
+      await expect(returnDraft).toBeVisible({ timeout: 3500 });
+      await returnDraft.press('Enter');
+      await expect(draft).toBeFocused();
+      await expect(draft).toHaveText('原草稿ABCDEF');
+      await expect.poll(originalSelection).toEqual(selection);
+      return;
+    }
     if (confirm) {
       await approval.getByRole('button', { name: '批准', exact: true }).click();
       await expect(returnDraft).toBeVisible();
@@ -1286,7 +1306,7 @@ for (const { width, height, mode, confirm, foreign, resize } of [
       await expect(page.getByRole('complementary', { name: '写字板' })).toBeVisible();
     } else if (resize) await page.setViewportSize({ width: 390, height: 500 });
     if (foreign === 'replace') replacement = true;
-    if (foreign === 'confirm-away') confirmed = true;
+    if (foreign === 'confirm-away' || foreign === 'unconfirmed-away') confirmed = true;
     if (foreign === 'close') await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
     if (foreign === 'manual-project') {
       await page.getByRole('tab', { name: project.name, exact: true }).click();
@@ -1348,7 +1368,10 @@ for (const { width, height, mode, confirm, foreign, resize } of [
     if (!resize) await expect.poll(scrollState).toEqual(before);
     await expect(sourceAction, JSON.stringify({ before, after: await scrollState() })).toBeInViewport();
 
-    if (!confirm && foreign !== 'confirm-away') {
+    if (foreign === 'unconfirmed-away') {
+      await expect(approval.getByText('请求已结束，未能确认决定。')).toBeVisible();
+      await expect(returnDraft).toBeVisible({ timeout: 3500 });
+    } else if (!confirm && foreign !== 'confirm-away') {
       await approval.getByRole('button', { name: '批准', exact: true }).click();
       await expect(approval.getByText('已批准', { exact: true })).toBeVisible();
     }
@@ -1650,7 +1673,7 @@ test('当前回合的模型选择、审批、输入和中断由所属对话处�
   await chat.getByRole('button', { name: '发送', exact: true }).click();
   const log = chat.getByRole('log', { name: '对话消息' });
   const card = log.getByRole('region', { name: '原生工具审批' });
-  await expect(card.getByText('命令待批准')).toBeVisible();
+  await expect(card.getByRole('heading', { name: '当前无法批准' })).toBeVisible();
   await expect(card.getByText('touch synthetic-marker')).toBeVisible();
   await expect(card.getByText('生成一个合成标记')).toBeVisible();
   const editor = chat.getByRole('textbox', { name: '消息', exact: true });

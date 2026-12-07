@@ -651,7 +651,7 @@ for (const scenario of ['失败', '模型改派', '访问失效', '先待批准'
         writeFileSync(join(nativeHome, threadId + '-approval'), '', { mode: 0o600 });
       }
       const card = transcript.getByRole('region', { name: '原生工具审批' });
-      await expect(card.getByText('命令待批准')).toBeVisible();
+      await expect(card.getByRole('heading', { name: '当前无法批准' })).toBeVisible();
       await expect(status.getByText('等待工具审批', { exact: true })).toBeVisible({ timeout: 5000 });
       if (scenario === '先待批准') await expect(transcript.locator('article[data-role="assistant"]')).toHaveCount(0);
       else await expect(partial).toBeVisible();

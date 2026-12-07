@@ -131,7 +131,7 @@ test('并发回答、待批准标记和未发草稿始终属于各自的对话',
   await waitingOption.press('Enter');
   await expect(transcript).toHaveAttribute('aria-live', 'off');
   const card = transcript.getByRole('region', { name: '原生工具审批' });
-  await expect(card.getByRole('heading', { name: '命令待批准' })).toBeFocused();
+  await expect(card.getByRole('heading', { name: '当前无法批准' })).toBeFocused();
   await expect(list).not.toHaveAccessibleDescription(/后台有.*待批准/);
   await page.keyboard.press('Tab');
   await expect(card.getByLabel('请求范围')).toBeFocused();
@@ -392,7 +392,7 @@ test('后台详情加载或暂时不可读时仍标记待批准，只有读到�
   await openConversationList(chat);
   await expect(option.getByText('待批准 1', { exact: true })).toBeVisible();
   await option.press('Enter');
-  await expect(chat.getByRole('heading', { name: '命令待批准' })).toBeFocused();
+  await expect(chat.getByRole('heading', { name: '当前无法批准' })).toBeFocused();
 });
 
 test('无项目窄栏区分已核验和待核验，登录失效后收回对话动作', async ({ page, workspace }) => {
@@ -565,7 +565,7 @@ for (const older of ['点击验证', '后台刷新']) {
     await expect(log.getByText(second.description)).toHaveCount(0);
     await activateEntry();
     await expect(log.getByText(second.description)).toBeVisible();
-    await expect(log.getByRole('heading', { name: '命令待批准' })).toBeFocused();
+    await expect(log.getByRole('heading', { name: '当前无法批准' })).toBeFocused();
   });
 }
 
@@ -646,7 +646,7 @@ test('主动直达失去原列表待批状态后，迟到详情不能导航到�
     await expect(picker).toHaveAccessibleDescription(/后台有 1 项待批准/);
     await conversationOption(await openConversationList(chat), waiting.id).press('Enter');
     await expect(log.getByText(latest.description)).toBeVisible();
-    await expect(log.getByRole('heading', { name: '命令待批准' })).toBeFocused();
+    await expect(log.getByRole('heading', { name: '当前无法批准' })).toBeFocused();
   } finally {
     releaseOld.resolve();
     releaseNew.resolve();
@@ -717,7 +717,7 @@ for (const newer of ['同一请求', '暂时不可读取']) {
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       release.resolve();
       if (newer === '同一请求') {
-        const heading = log.getByRole('heading', { name: '命令待批准' });
+        const heading = log.getByRole('heading', { name: '当前无法批准' });
         await expect(heading).toBeFocused({ timeout: 3000 });
         await expect(log.getByText(latest.description)).toBeVisible();
         await expect(log.getByText(older.description)).toHaveCount(0);
@@ -812,7 +812,7 @@ for (const newer of ['列表撤回待批准', '旧详情读回明确撤权']) {
         await refresh();
         await firstRead.started;
         await action.press('Enter');
-        await expect(chat.getByRole('heading', { name: '命令待批准' })).toBeFocused();
+        await expect(chat.getByRole('heading', { name: '当前无法批准' })).toBeFocused();
         firstRead.release();
         await firstRead.done;
         await expect(picker).not.toHaveAttribute('data-conversation-id');
@@ -869,7 +869,7 @@ test('取消列表、主动导航、关闭面板或移除目标会取消迟到�
   const picker = conversationSwitcher(chat);
   const editor = chat.getByRole('textbox', { name: '消息', exact: true });
   const entry = conversationOption(chat.getByRole('region', { name: '对话列表' }), waiting.id);
-  const heading = chat.getByRole('heading', { name: '命令待批准' });
+  const heading = chat.getByRole('heading', { name: '当前无法批准' });
   await editor.fill('原草稿');
 
   async function whileReading(change: () => Promise<void>) {

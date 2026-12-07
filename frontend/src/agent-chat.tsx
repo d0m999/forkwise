@@ -209,6 +209,10 @@ function approvalKey(target: ApprovalTarget) {
   return JSON.stringify([target.projectId, target.conversationId, target.threadId, target.turnId, target.approvalId]);
 }
 
+function canReturnFromApproval(card: ApprovalCard | undefined) {
+  return card?.state === 'confirmed' || card?.state === 'unconfirmed';
+}
+
 function pendingApprovalTargets(detail: ConversationDetail, expected: Conversation) {
   if (detail.id !== expected.id || detail.projectId !== expected.projectId || detail.threadId !== expected.threadId ||
     !detail.threadId || !detail.busy || !detail.activeTurnId || detail.interrupting) return [];
@@ -709,7 +713,7 @@ function ApprovalRequestCard({ card, disabled, queued, rememberedScope, submissi
   const actions = pending
     ? approvalActions.filter(decision => card.decisions.includes(decision) && (decision !== 'accept' || card.approvalAvailable))
     : [];
-  const cannotApprove = pending && (actions.length === 0 || (actions.length === 1 && actions[0] === 'cancel'));
+  const cannotApprove = pending && !actions.includes('accept');
   const operation = card.type === 'file' ? '文件更改' : details?.terminalInput ? '终端输入' : '命令';
   const verification = details?.verifiedScope === 'private-new-files' ? '已核验，仅在此对话的私有工作目录内新建所列文件。'
     : details?.verifiedScope === 'isolated-tool' ? '已核验隔离工具的执行范围。' : '尚未核验此操作的执行范围及可访问材料。';
@@ -1399,7 +1403,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     ? current.messages.find(({ approval }) => approval && approvalKey(approvalTarget(current, approval)) === approvalKey(visit.target))?.approval
     : undefined;
   const carriedCard = cardForVisit(carriedVisit);
-  const restoredApproval = originDraftIdOf(carriedVisit) && (carriedCard?.state === 'confirmed' ||
+  const restoredApproval = originDraftIdOf(carriedVisit) && (canReturnFromApproval(carriedCard) ||
     (carriedCard?.state === 'pending' && current?.busy && current.activeTurnId === carriedCard.turnId && !current.interrupting)) ? carriedVisit : undefined;
   const visitingApproval = approvalVisit && approvalVisit.target.conversationId === selectedId ? approvalVisit : restoredApproval;
   function rememberApprovalTargets(id: string, order: number, targets: ApprovalTarget[], detail?: ConversationDetail) {
@@ -2379,7 +2383,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   });
   const visitedCard = cardForVisit(visitingApproval);
   const originDraftId = originDraftIdOf(visitingApproval);
-  const returnToOriginalDraft = !pending && originDraftId && visitedCard?.state === 'confirmed' ? () => {
+  const returnToOriginalDraft = !pending && originDraftId && canReturnFromApproval(visitedCard) ? () => {
     selectConversation(originDraftId);
     setFocusDraft(originDraftId);
     setActionError("");
@@ -2400,7 +2404,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     const article = log.querySelector<HTMLElement>(`article[data-message-id="${CSS.escape(returning.messageId)}"]`);
     const check = answerReturnCheck.current;
     const checkingApproval = !!(carriedVisit && originDraftIdOf(carriedVisit));
-    const missingApproval = checkingApproval && !restoredApproval && carriedCard?.state !== 'resolved' && carriedCard?.state !== 'unconfirmed';
+    const missingApproval = checkingApproval && !restoredApproval && carriedCard?.state !== 'resolved';
     if ((!article || missingApproval) && !(check?.answer === returning && check.complete)) {
       // A temporary projection can omit the answer or the exact approval we were visiting.
       if (check?.answer !== returning) {
@@ -2455,7 +2459,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
     const foreign = sourceProjectId && message.sources?.some(source =>
       action === 'canvas:' + source.reference && parseCardReference(source.reference).projectId === sourceProjectId);
     answerApprovalReturn.current = answer && sourceProjectId && foreign && visitingApproval && originDraftId &&
-      (visitedCard?.state === 'pending' || visitedCard?.state === 'confirmed')
+      (visitedCard?.state === 'pending' || canReturnFromApproval(visitedCard))
       ? { answer, sourceProjectId, visit: { ...visitingApproval, focusPending: false } } : undefined;
     let visited = false;
     try {
