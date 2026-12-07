@@ -1897,6 +1897,7 @@ test('项目原生启动回执丢失时保留原稿，只有同一次派发的�
   let phase: 'idle' | 'checking' | 'different' | 'completed' = 'idle';
   let requestId = '';
   let sends = 0;
+  let differentReads = 0;
   const unknown = '暂无法确认发送结果。请重新读取这段对话，核对此次发送。';
   await page.route('**/api/agent-chat/**', async route => {
     const path = new URL(route.request().url()).pathname;
@@ -1905,10 +1906,11 @@ test('项目原生启动回执丢失时保留原稿，只有同一次派发的�
     if (path.endsWith('/material-status')) return route.fulfill({ json: { state: 'ready', count: 0 } });
     if (path.endsWith('/turns')) {
       sends++;
-      requestId = route.request().postDataJSON().nativeRequestId;
+      requestId = route.request().postDataJSON().nativeRequestId ?? '';
       phase = 'checking';
       return route.fulfill({ status: 503, json: { code: 'CODEX_NATIVE_DISPATCH_UNCONFIRMED', message: unknown } });
     }
+    if (phase === 'different') differentReads++;
     const status = phase === 'checking' ? 'checking' : 'completed';
     const receipt = phase === 'idle' ? undefined : {
       requestId: phase === 'different' ? '另一次派发' : requestId, status,
@@ -1931,6 +1933,7 @@ test('项目原生启动回执丢失时保留原稿，只有同一次派发的�
   await expect(send).toBeDisabled();
   await editor.press('Enter');
   phase = 'different';
+  await expect.poll(() => differentReads).toBeGreaterThan(0);
   await expect(editor).toHaveText(question);
   phase = 'completed';
   await expect(chat.getByRole('log').getByText(question)).toBeVisible();

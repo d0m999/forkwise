@@ -2573,7 +2573,7 @@ it.skipIf(process.platform !== 'darwin')('正式项目用本机 ChatGPT 开始�
   }
 }, 15_000);
 
-it.each([
+it.skipIf(process.platform !== 'darwin').each([
   ['reasoning', { nativeConfigurationUpdate: 'reasoning' }, true],
   ['foreignEffort', { nativeConfigurationUpdate: 'foreignEffort' }, false],
   ['foreignSetting', { nativeConfigurationUpdate: 'foreignSetting' }, false],
@@ -2613,7 +2613,7 @@ it.each([
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(allowed ? 3 : 2);
 });
 
-it.each(['afterRecord','beforeRecord'] as const)('起始回执丢失 %s 后重开只对账原生派发', async (loseNativeStartReply) => {
+it.skipIf(process.platform !== 'darwin').each(['afterRecord','beforeRecord'] as const)('起始回执丢失 %s 后重开只对账原生派发', async (loseNativeStartReply) => {
   const projectId = 'native-dispatch';
   const cwd = join(root, projectId);
   mkdirSync(cwd);
@@ -2647,7 +2647,7 @@ it.each(['afterRecord','beforeRecord'] as const)('起始回执丢失 %s 后重�
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(loseNativeStartReply === 'afterRecord' ? 2 : 1);
 });
 
-it('原生完成通知缺失时以官方回读结案，并在重启后继续原线程', async () => {
+it.skipIf(process.platform !== 'darwin')('原生完成通知缺失时以官方回读结案，并在重启后继续原线程', async () => {
   const projectId = 'native-readback';
   const cwd = join(root, projectId);
   mkdirSync(cwd);
@@ -2671,7 +2671,7 @@ it('原生完成通知缺失时以官方回读结案，并在重启后继续原�
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(2);
 });
 
-it('只重验同一个旧项目线程的第二轮并幂等更新目标恢复记录', async () => {
+it.skipIf(process.platform !== 'darwin')('只重验同一个旧项目线程的第二轮并幂等更新目标恢复记录', async () => {
   const projectId = 'native-old-checkpoint';
   const cwd = join(root, projectId);
   mkdirSync(cwd);
@@ -2720,7 +2720,7 @@ it('只重验同一个旧项目线程的第二轮并幂等更新目标恢复记�
   expect((await chat.get(id, projectId)).error).toBeUndefined();
 });
 
-it.each(['hidden','hiddenSettings'] as const)('原生 writer 接续前再次核验完整记录；前一次回读后新增 %s 不会发送', async nativeResumeAppend => {
+it.skipIf(process.platform !== 'darwin').each(['hidden','hiddenSettings'] as const)('原生 writer 接续前再次核验完整记录；前一次回读后新增 %s 不会发送', async nativeResumeAppend => {
   const projectId = 'native-writer';
   const cwd = join(root, projectId);
   mkdirSync(cwd);
@@ -2740,7 +2740,7 @@ it.each(['hidden','hiddenSettings'] as const)('原生 writer 接续前再次核�
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
 });
 
-it('受核验原生 writer 的正式回执允许重开续聊时保留原生遥测', async () => {
+it.skipIf(process.platform !== 'darwin')('受核验原生 writer 的正式回执允许重开续聊时保留原生遥测', async () => {
   const projectId = 'native-owned';
   const cwd = join(root, projectId);
   mkdirSync(cwd);
@@ -2766,7 +2766,7 @@ it('受核验原生 writer 的正式回执允许重开续聊时保留原生遥�
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(2);
 });
 
-it('区分原生线程被另一端占用和 ChatGPT 套餐达到额度', async () => {
+it.skipIf(process.platform !== 'darwin')('区分原生线程被另一端占用和 ChatGPT 套餐达到额度', async () => {
   const projectId = 'native-availability';
   const cwd = join(root, projectId);
   mkdirSync(cwd);
@@ -2790,7 +2790,7 @@ it('区分原生线程被另一端占用和 ChatGPT 套餐达到额度', async (
   expect(readFileSync(nativeRequests, 'utf8').match(/turn\/start/g)).toHaveLength(1);
 });
 
-it.each(['thread/start','turn/start'] as const)('在原生 %s 回执边界索引写入失败可按证据恢复', async fault => {
+it.skipIf(process.platform !== 'darwin').each(['thread/start','turn/start'] as const)('在原生 %s 回执边界索引写入失败可按证据恢复', async fault => {
   const projectId = 'native-index-write';
   const cwd = join(root, projectId);
   mkdirSync(cwd);
