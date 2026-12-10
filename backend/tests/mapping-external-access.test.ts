@@ -160,7 +160,7 @@ it('正式 stdio 与回环 HTTP 共用会话与卡片授权，丢失回执可重
     const effective = await http(self, { token: restricted.token });
     expect(effective.body).toMatchObject({ state: 'active', projectId: 'p', expiresAt: expect.any(String), effective: {
       ...limits, confirmation: expect.arrayContaining([
-        { action: 'canvas.layout', requirement: 'per_operation', available: false },
+        { action: 'canvas.layout', requirement: 'per_operation', available: true },
         { action: 'body.patch', requirement: 'none', available: true },
       ]),
     } });

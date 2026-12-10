@@ -217,6 +217,9 @@ it('本人预先授权单项，新标题相同也落最小回执，写入许可�
   expect(history().undo).toHaveLength(originalHistory.undo.length);
   expect(await http(`${titlePath}/receipt?commandId=${rename.commandId}`, undefined, token)).toMatchObject({ code: 403 });
   expect(await http(`${titlePath}/execute`, { ...rename, previewId: exact.previewId }, token)).toMatchObject({ code: 403 });
+  expect(await http(`${titlePath}/preview`, { ...rename, title: '同键改负载' }, token)).toMatchObject({
+    code: 403, data: { code: 'EXTERNAL_SCOPE_FORBIDDEN' },
+  });
   const ownerRecords = await ok(operationPath);
   expect(ownerRecords[0].receipt.externalTitle).toMatchObject({ status: 'unchanged', title: { before: '同名', after: '同名' } });
 });

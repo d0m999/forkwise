@@ -1,10 +1,14 @@
 import { canvasObjectKinds, canvasObjectRows, formatCanvasReference, type CanvasObjectRef } from './card-reference.js';
-import { endpointKey, endpointKind, type ConnectorEndpoint } from './connector-contracts.js';
+import { endpointKey, endpointKind, type ConnectorEndpoint, type EndpointKind } from './connector-contracts.js';
 import type { ProjectState } from './contracts.js';
-import { snapshotScope } from './snapshot-tree.js';
+import type { Containment } from './group-contracts.js';
 import { allowsExternalCard, type ExternalScope } from './external-access-contracts.js';
 
 export const objectKey = ({ kind, id }: CanvasObjectRef) => kind + ':' + id;
+export const spatialKey = (kind: EndpointKind, itemId: string) => `${kind}:${itemId}`;
+export const spatialKind = (target: CanvasObjectRef): EndpointKind =>
+  target.kind === 'frame' || target.kind === 'group' ? target.kind : 'item';
+export const targetKey = (target: CanvasObjectRef & { spatialId: string }) => spatialKey(spatialKind(target), target.spatialId);
 
 export function mayShare(scope: ExternalScope, ref: CanvasObjectRef) {
   return ref.kind === 'card'
@@ -18,6 +22,53 @@ function displayText(value: string) {
 
 type ShareObject = CanvasObjectRef & { versionId: string; reference: string; spatialId?: string;
   poseVersion?: string; label?: string; bodyVersion?: string; bodyId?: string };
+
+export type SpatialObject = ShareObject & { spatialId: string };
+
+export function typedSpatialIndex(objects: Map<string, ShareObject>) {
+  const byKey = new Map<string, SpatialObject>();
+  for (const object of objects.values()) {
+    if (object.spatialId === undefined) continue;
+    const target = { ...object, spatialId: object.spatialId };
+    byKey.set(targetKey(target), target);
+  }
+  return byKey;
+}
+
+// A containment row has an untyped member ID. ADR 0032 gives
+// ordinary items precedence; a parent or line end retains its type.
+export function spatialMember(index: Map<string, SpatialObject>, id: string) {
+  return index.get(spatialKey('item', id)) ?? index.get(spatialKey('group', id)) ?? index.get(spatialKey('frame', id));
+}
+
+export function sharedSubtree(state: ProjectState, spatial: Map<string, SpatialObject>, roots: SpatialObject[]) {
+  const selected = new Map(roots.map(root => [targetKey(root), root]));
+  for (const [key] of selected) {
+    for (const edge of state.containment ?? []) {
+      if (!edge.parent || spatialKey(edge.parent.kind, edge.parent.id) !== key) continue;
+      const member = spatialMember(spatial, edge.id);
+      if (member) selected.set(targetKey(member), member);
+    }
+  }
+  return [...selected.values()];
+}
+
+export function spatialAncestors(index: Map<string, SpatialObject>, containment: Containment[], member: SpatialObject) {
+  const ancestors: SpatialObject[] = [];
+  const visited = new Set([targetKey(member)]);
+  for (;;) {
+    const identity = spatialMember(index, member.spatialId);
+    const parent = identity && targetKey(identity) === targetKey(member)
+      ? containment.find(edge => edge.id === member.spatialId)?.parent : null;
+    if (!parent) return ancestors;
+    const key = spatialKey(parent.kind, parent.id);
+    const object = index.get(key);
+    if (!object || visited.has(key)) return;
+    visited.add(key);
+    ancestors.push(object);
+    member = object;
+  }
+}
 
 export function shareObjects(state: ProjectState) {
   const objects = new Map(canvasObjectKinds.flatMap(kind => canvasObjectRows(state, kind).map(row => {
@@ -34,8 +85,7 @@ export function shareObjects(state: ProjectState) {
     };
     return [objectKey(object), object] as const;
   })));
-  const spatial = new Map([...objects.values()].flatMap(value => value.spatialId === undefined ? [] : [[value.spatialId, value] as const]));
-  return { objects, spatial };
+  return { objects, spatial: typedSpatialIndex(objects) };
 }
 
 type VisibleEndpoint = { kind: 'restricted' } | { kind: 'free'; point: { x: number; y: number } } |
@@ -53,17 +103,21 @@ export function selectionMembers(state: ProjectState, targets: CanvasObjectRef[]
   objects: ReturnType<typeof shareObjects>['objects'], scope: ExternalScope, includeAdjacentConnectors: boolean) {
   const selected = targets.map(ref => objects.get(objectKey(ref)));
   const roots = selected.flatMap(value => value && mayShare(scope, value) ? [{ kind: value.kind, id: value.id }] : []);
-  const spatialRoots = roots.flatMap(ref => objects.get(objectKey(ref))?.spatialId ?? []);
-  const descendants = snapshotScope(state, spatialRoots).ids;
-  const rootKeys = new Set(roots.map(objectKey));
-  const selectedCards = new Set([...objects.values()].flatMap(value =>
-    value.kind === 'card' && value.spatialId && descendants.has(value.spatialId) && mayShare(scope, value) ? [value.spatialId] : []));
+  const spatial = typedSpatialIndex(objects);
+  const spatialRoots = roots.flatMap(ref => {
+    const selected = objects.get(objectKey(ref));
+    return selected?.spatialId === undefined ? [] : [{ ...selected, spatialId: selected.spatialId }];
+  });
+  const scoped = sharedSubtree(state, spatial, spatialRoots);
+  const included = new Set([...roots, ...scoped].map(objectKey));
+  const selectedCards = new Set(scoped.flatMap(value =>
+    value.kind === 'card' && mayShare(scope, value) ? [value.spatialId] : []));
   const adjacent = new Set(includeAdjacentConnectors ? state.connectors?.filter(line =>
     [line.start, line.end].some(endpoint => endpoint.kind === 'bound' && endpointKind(endpoint) === 'item' &&
       selectedCards.has(endpoint.itemId)),
   ).map(line => line.id) : []);
-  const candidates = [...objects.values()].filter(value => rootKeys.has(objectKey(value)) ||
-    (value.spatialId ? descendants.has(value.spatialId) : value.kind === 'connector' && adjacent.has(value.id)));
+  const candidates = [...objects.values()].filter(value => included.has(objectKey(value)) ||
+    value.kind === 'connector' && adjacent.has(value.id));
   const members = candidates.filter(value => mayShare(scope, value)).map(({ kind, id }) => ({ kind, id }));
   return { roots, members, restricted: selected.length !== roots.length || candidates.length !== members.length };
 }
@@ -71,26 +125,24 @@ export function selectionMembers(state: ProjectState, targets: CanvasObjectRef[]
 export function projectSharedObjects(state: ProjectState, members: CanvasObjectRef[], index: ReturnType<typeof shareObjects>) {
   const keys = new Set(members.map(objectKey));
   const visible = new Map([...index.spatial].filter(([, row]) => keys.has(objectKey(row))));
-  const spatialEndpoint = new Map([...visible].map(([id, row]) => [
-    (row.kind === 'group' || row.kind === 'frame' ? row.kind : 'item') + ':' + id, row,
-  ]));
-  const children = new Map<string, string[]>();
+  const hiddenChildren = new Set<string>();
   const parents = new Map<string, NonNullable<SharedObject['containment']>>();
   for (const edge of state.containment ?? []) {
     if (!edge.parent) continue;
-    const parent = visible.get(edge.parent.id);
-    if (!parent || (parent.kind !== 'frame' && parent.kind !== 'group')) continue;
-    const ids = children.get(edge.parent.id) ?? [];
-    ids.push(edge.id);
-    children.set(edge.parent.id, ids);
-    if (visible.has(edge.id)) parents.set(edge.id, { parent: { kind: parent.kind, id: parent.id }, versionId: edge.versionId });
+    const parent = visible.get(spatialKey(edge.parent.kind, edge.parent.id));
+    if (!parent) continue;
+    const child = spatialMember(index.spatial, edge.id);
+    if (child && keys.has(objectKey(child))) parents.set(objectKey(child), {
+      parent: { kind: parent.kind, id: parent.id }, versionId: edge.versionId,
+    });
+    else hiddenChildren.add(objectKey(parent));
   }
 
   const neighbors = new Map<string, { lineKeys: string[]; restricted: boolean }>();
   const lines = new Map<string, NonNullable<SharedObject['endpoints']>>();
   function endpointView(endpoint: ConnectorEndpoint): VisibleEndpoint {
     if (endpoint.kind === 'free') return endpoint;
-    const row = spatialEndpoint.get(endpointKey(endpoint));
+    const row = visible.get(endpointKey(endpoint));
     return row ? { kind: 'bound', reference: row.reference, target: { kind: row.kind, id: row.id },
       itemId: endpoint.itemId, side: endpoint.side } : { kind: 'restricted' };
   }
@@ -100,7 +152,7 @@ export function projectSharedObjects(state: ProjectState, members: CanvasObjectR
     if (allowed) lines.set(lineKey, { start: endpointView(line.start), end: endpointView(line.end) });
     for (const end of [line.start, line.end]) {
       if (end.kind !== 'bound') continue;
-      const row = spatialEndpoint.get(endpointKey(end));
+      const row = visible.get(endpointKey(end));
       if (row?.kind !== 'card') continue;
       const result = neighbors.get(row.id) ?? { lineKeys: [], restricted: false };
       if (!allowed) result.restricted = true;
@@ -113,9 +165,9 @@ export function projectSharedObjects(state: ProjectState, members: CanvasObjectR
     const key = objectKey(ref), row = index.objects.get(key);
     if (!row) return [key, { ...ref, versionId: null, availability: 'deleted', reference: formatCanvasReference(state.project.id, ref) }];
     const { spatialId, ...fields } = row;
-    const containment = spatialId ? parents.get(spatialId) : undefined;
+    const containment = parents.get(key);
     const endpoints = lines.get(key);
-    const gap = spatialId && children.get(spatialId)?.some(id => !visible.has(id)) ||
+    const gap = hiddenChildren.has(key) ||
       endpoints && (endpoints.start.kind === 'restricted' || endpoints.end.kind === 'restricted');
     return [key, { ...fields, availability: 'available', ...(containment && { containment }),
       ...(endpoints && { endpoints }), ...(gap && { gap: 'restricted' }) }];

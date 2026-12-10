@@ -1,10 +1,12 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { formatCanvasReference, parseCanvasReference, type CanvasObjectRef } from '../src/mapping/card-reference.js';
 import type { ExternalLayoutIntent } from '../src/mapping/external-layout-contracts.js';
 import { createWorkspaceApp } from '../src/mapping/http.js';
+import { captureSpatial } from '../src/mapping/frame-spatial.js';
 import { openMapping } from '../src/mapping/storage.js';
 
 const projectId = 'layout-project', origin = 'http://127.0.0.1:8987';
@@ -247,6 +249,10 @@ it('组合与分区保留单父成员和刚体布局，解组把绑定点冻结�
     .toMatchObject({ code: 403, data: { code: 'DERIVED_SCOPE_REQUIRED' } });
 
   shareId = share(agent.id, [...cardObjects(all), object('group', group.id)]);
+  const beforeSingleGroup = history();
+  expect(await http(agents + '/preview', request(shareId, { kind: 'group-create', targets: [groupRef] }), token))
+    .toMatchObject({ code: 400, data: { code: 'INVALID_COMMAND' } });
+  expect(history()).toEqual(beforeSingleGroup);
   await apply(shareId, { kind: 'group-add', group: groupRef, targets: cardRefs(['c']) }, token);
   expect(parentOf(card('c').item.id)).toEqual({ kind: 'group', id: group.itemId });
   await apply(shareId, { kind: 'group-remove', group: groupRef, target: ref('card', 'c') }, token);
@@ -346,4 +352,149 @@ it('普通连线保留自由端、固定边和用户标签，支持几何闭环�
   expect(readLine()).toEqual({ ...previous, versionId: expect.any(String) });
   travel('redo');
   expect(readLine()).toBeUndefined();
+});
+
+it('同串分区与普通项按各自类型分享，连线端点位置只能随真正获准的普通项返回', async () => {
+  const hidden = card('other');
+  const sharedId = hidden.item.id;
+  execute('frame.create', { frame: null, groups: {}, containment: {}, poses: {} },
+    { id: sharedId, parentId: null, itemIds: [], pose: { x: -5200, y: -4600, width: 250, height: 180 } });
+  execute('connector.create', null, { id: 'typed-line', start: { kind: 'bound', itemId: sharedId, side: 'left' },
+    end: { kind: 'free', point: { x: -50, y: -60 } } });
+  const { token, session: agent } = session();
+  const frame = object('frame', sharedId), line = object('connector', 'typed-line');
+  const externalShares = '/api/mapping/external-access/projects/' + projectId + '/shares/';
+  const invalidShare = share(agent.id, [frame, line]);
+  const descriptor = await ok(externalShares + invalidShare + '/open', {}, token);
+  const view = await ok(externalShares + invalidShare + '/read', { view: 'selection', snapshot: descriptor.snapshot }, token);
+  expect(view.items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'frame', id: sharedId }),
+    expect.objectContaining({ kind: 'connector', id: line.id, endpoints: { start: { kind: 'restricted' }, end: { kind: 'free', point: { x: -50, y: -60 } } } }),
+  ]));
+  expect(view.items).not.toContainEqual(expect.objectContaining({ kind: 'card', id: hidden.id }));
+
+  const layout = request(invalidShare, { kind: 'connector-label', connector: ref('connector', line.id), text: '只可见的文字' });
+  const restricted = await http(agents + '/preview', layout, token);
+  expect(restricted).toMatchObject({ code: 403, data: { code: 'DERIVED_SCOPE_REQUIRED' } });
+  expect(JSON.stringify(restricted)).not.toContain(String(hidden.item.pose.x));
+  expect(JSON.stringify(restricted)).not.toContain(ref('card', hidden.id));
+
+  const legacy = new Database(join(directory, 'workspace.sqlite'));
+  try {
+    legacy.prepare('UPDATE workspace_external_shares SET roots=?, members=? WHERE id=?')
+      .run(JSON.stringify([frame, frame, line]), JSON.stringify([frame, line, object('card', hidden.id)]), invalidShare);
+  } finally { legacy.close(); }
+  mapping.close();
+  open();
+  owner = mapping.access.authenticate(ownerToken);
+  const recovered = await ok(externalShares + invalidShare + '/open', {}, token);
+  expect(recovered.requiresReshare).toBe(true);
+  const restrictedView = await ok(externalShares + invalidShare + '/read', { view: 'selection', snapshot: recovered.snapshot }, token);
+  expect(restrictedView.items).not.toContainEqual(expect.objectContaining({ kind: 'card', id: hidden.id }));
+  expect(await http(agents + '/preview', layout, token)).toEqual(restricted);
+
+  const validShare = share(agent.id, [object('card', hidden.id), line]);
+  const updated = await apply(validShare, layout.intent, token);
+  expect(updated.pending.diff.connectors[0].before.start)
+    .toMatchObject({ reference: ref('card', hidden.id), point: { x: hidden.item.pose.x } });
+  expect(JSON.stringify(updated.result.receipt)).not.toContain(ref('frame', sharedId));
+  const moved = await apply(validShare, { kind: 'move', targets: cardRefs([hidden.id]), dx: 50, dy: 10 }, token);
+  expect(moved.pending.diff.objects.map((value: { reference: string }) => value.reference)).toEqual(cardRefs([hidden.id]));
+  expect(moved.pending.diff.connectors[0].after.start.reference).toBe(ref('card', hidden.id));
+  expect(state().frames![0]!.pose.x).toBe(-5200);
+  execute('frame.delete', { frame: state().frames![0]!.versionId, containment: {} }, { id: sharedId });
+  const reopened = await ok(externalShares + invalidShare + '/open', {}, token);
+  expect(reopened.requiresReshare).toBe(true);
+  const afterDelete = await ok(externalShares + invalidShare + '/read', { view: 'selection', snapshot: reopened.snapshot }, token);
+  expect(afterDelete.items).not.toContainEqual(expect.objectContaining({ kind: 'card', id: hidden.id }));
+  expect(await http(agents + '/preview', layout, token)).toEqual(restricted);
+});
+
+it.each(['horizontal', 'vertical'] as const)('重叠的异尺寸对象按原顺序无空隙展开 %s', async axis => {
+  const coordinate = axis === 'horizontal' ? 'x' : 'y';
+  const dimension = axis === 'horizontal' ? 'width' : 'height';
+  const positions = [['a', 0, 500], ['b', 10, 120], ['c', 20, 120]] as const;
+  execute('pose.batch', Object.fromEntries(positions.map(([id]) => [id, card(id).item.versionId])), {
+    poses: positions.map(([id, start, size]) => ({ id, ...card(id).item.pose, [coordinate]: start, [dimension]: size })),
+  });
+  // The workbench retains card minimum size. Use its actual saved extent.
+  const extent = positions.reduce((sum, [id]) => sum + card(id).item.pose[dimension], 0);
+  const { token, session: agent } = session();
+  const targets = cardRefs(positions.map(([id]) => id));
+  const output = await apply(share(agent.id, cardObjects(positions.map(([id]) => id))), { kind: 'distribute', targets, axis }, token);
+  expect(output.pending.diff.basis).toMatchObject({ gap: 0, span: [0, extent], targets: targets.map(reference => ({ reference })) });
+  expect(card('a').item.pose[coordinate]).toBe(0);
+  expect(card('b').item.pose[coordinate]).toBe(card('a').item.pose[dimension]);
+  expect(card('c').item.pose[coordinate]).toBe(card('b').item.pose[coordinate] + card('b').item.pose[dimension]);
+});
+
+it('固定当前父分区及落点版本，远处分区变化仍可提交', async () => {
+  const a = card('a');
+  const frame = (id: string, x: number, itemIds: string[]) => execute('frame.create', {
+    frame: null, groups: {}, poses: Object.fromEntries(itemIds.map(id => [id, a.item.versionId])),
+    containment: Object.fromEntries(itemIds.map(id => [id, null])),
+  }, { id, parentId: null, itemIds, pose: { x, y: -90, width: 1500, height: 1320 } });
+  frame('here', -100, [a.item.id]);
+  frame('far', 6000, []);
+  const { token, session: agent } = session();
+  const shared = share(agent.id, [object('frame', 'here')]);
+  const input = request(shared, { kind: 'move', targets: cardRefs(['a']), dx: 50, dy: 0 });
+  const stale = await preview(input, token);
+  const resize = (id: string) => {
+    const scene = state(), frame = scene.frames!.find(frame => frame.id === id)!;
+    const pose = { ...frame.pose, width: frame.pose.width + 50 };
+    return mapping.execute({ commandId: crypto.randomUUID(), projectId, type: 'frame.resize',
+      expected: frame.versionId, placement: { expected: captureSpatial(scene, { rect: pose, frameId: id }) }, payload: { id, pose } }, owner);
+  };
+  resize('here');
+  const before = history();
+  expect(await http(owners, { action: 'execute', previewId: stale.previewId })).toMatchObject({ code: 409, data: { code: 'VERSION_CONFLICT' } });
+  expect(history()).toEqual(before);
+  await decide('cancel', stale.previewId);
+  const fresh = await preview(input, token);
+  resize('far');
+  await decide('execute', fresh.previewId);
+  expect(card('a').item.pose.x).toBe(a.item.pose.x + 50);
+  expect(parentOf(a.item.id)).toEqual({ kind: 'frame', id: 'here' });
+});
+
+it('分区重挂会核对后代的间接归属，不连带要求目标框里其他未变成员', async () => {
+  const create = (id: string, parentId: string | null, x: number, y: number) => execute('frame.create',
+    { frame: null, groups: {}, containment: {}, poses: {} }, { id, parentId, itemIds: [], pose: { x, y, width: 740, height: 700 } });
+  create('outer', null, -1750, -1750);
+  create('inner', 'outer', -1500, -1500);
+  create('destination', null, 4500, 4500);
+  execute('thought.create', null, { id: 'descendant', title: '只放内层', text: '', x: -1380, y: -1360 });
+  execute('thought.create', null, { id: 'unrelated-destination-child', title: '目标框原成员', text: '', x: 4600, y: 4600 });
+  const targets = [object('frame', 'outer'), object('frame', 'destination')];
+  const partial = session(['a']);
+  const intent = { kind: 'frame-membership' as const, targets: [ref('frame', 'outer')], frame: ref('frame', 'destination') };
+  const before = history();
+  const denied = await http(agents + '/preview', request(share(partial.session.id, targets), intent), partial.token);
+  expect(denied).toMatchObject({ code: 403, data: { code: 'DERIVED_SCOPE_REQUIRED' } });
+  expect(JSON.stringify(denied)).not.toContain('descendant');
+  expect(history()).toEqual(before);
+  const offered = session(['descendant']);
+  const completed = await apply(share(offered.session.id, targets), intent, offered.token);
+  const descendant = completed.pending.diff.objects.find((value: { reference: string }) => value.reference === ref('card', 'descendant'));
+  expect(descendant.before.ancestors).toEqual([ref('frame', 'inner'), ref('frame', 'outer')]);
+  expect(descendant.after.ancestors).toEqual([...descendant.before.ancestors, ref('frame', 'destination')]);
+  expect(JSON.stringify(completed.pending)).not.toContain('unrelated-destination-child');
+  expect(parentOf('outer')).toEqual({ kind: 'frame', id: 'destination' });
+  expect(parentOf(card('descendant').item.id)).toEqual({ kind: 'frame', id: 'inner' });
+});
+
+it('普通线保留视频固定边，摆放仍按现有不相容类型处理', async () => {
+  execute('video.create', null, { id: 'video', url: 'https://youtu.be/dQw4w9WgXcQ',
+    pose: { x: -400, y: 300, width: 272, height: 172 } });
+  const { token, session: agent } = session();
+  const target = ref('video', 'video');
+  const shared = share(agent.id, [object('video', 'video')]);
+  expect(await http(agents + '/preview', request(shared, { kind: 'move', targets: [target], dx: 5, dy: 5 }), token))
+    .toMatchObject({ code: 400, data: { code: 'INVALID_LAYOUT_TARGETS' } });
+  const linked = await apply(shared, { kind: 'connector-create', start: { kind: 'free', point: { x: 0, y: 0 } },
+    end: { kind: 'bound', reference: target, side: 'right' } }, token);
+  const video = state().videos![0]!;
+  expect(linked.pending.diff.connectors[0].after.end).toMatchObject({ kind: 'bound', reference: target,
+    side: 'right', point: { x: video.item.pose.x + video.item.pose.width } });
 });

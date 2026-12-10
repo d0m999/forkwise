@@ -4,6 +4,7 @@ import { ContainerEndpointExpected } from './container-endpoints.js';
 import { z } from 'zod';
 
 const Id = z.string().min(1).max(160);
+export const minGroupCreationTargets = 2;
 export const DeleteMember = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('card'), thought: Id, body: Id, pose: Id, appearance: Id.nullable(), cardTags: Id.nullable() }).strict(),
   z.object({ kind: z.literal('text'), text: Id, pose: Id }).strict(),
@@ -38,7 +39,7 @@ export const GroupCommands = z.discriminatedUnion('type', [
   z.object({
     commandId: Id, projectId: Id, placement: FramePlacement.optional(), type: z.literal('group.create'),
     expected: z.object({ endpoints: ContainerEndpointExpected.optional(), groups: z.record(Id, Id.nullable()), containment: z.record(Id, Id.nullable()) }).strict(),
-    payload: z.object({ id: Id, itemIds: z.array(Id).min(2).refine(ids => new Set(ids).size === ids.length) }).strict(),
+    payload: z.object({ id: Id, itemIds: z.array(Id).min(minGroupCreationTargets).refine(ids => new Set(ids).size === ids.length) }).strict(),
   }).strict(),
   z.object({
     commandId: Id, projectId: Id, placement: FramePlacement.optional(), ...FollowerFields, type: z.literal('group.move'),

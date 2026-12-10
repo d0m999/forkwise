@@ -18,8 +18,8 @@ import { searchProject, searchSegmentsFor } from './search.js';
 import { readRetainedBody } from './versions.js';
 
 type Share = { shareId: string; projectId: string; sharedRevision: number; initialSnapshot: string;
-  roots: CanvasObjectRef[]; members: CanvasObjectRef[] };
-type StoredShare = Omit<Share, 'roots' | 'members'> & { roots: string; members: string };
+  roots: CanvasObjectRef[]; members: CanvasObjectRef[]; typed: boolean; requiresReshare?: true };
+type StoredShare = Omit<Share, 'roots' | 'members' | 'typed' | 'requiresReshare'> & { roots: string; members: string };
 type SharedCard = ProjectState['cards'][number];
 type Snapshot = {
   sessionKey: string; scopeKey: string; share: Share; id: string; expiresAt: number; bytes: number;
@@ -28,7 +28,10 @@ type Snapshot = {
 };
 type PageRequest = Pick<SharedRead, 'snapshot' | 'cursor' | 'budget' | 'limit'>;
 const columns = 'id AS shareId, project_id AS projectId, revision AS sharedRevision, initial_snapshot AS initialSnapshot, roots, members';
-const readShare = (row: StoredShare): Share => ({ ...row, roots: JSON.parse(row.roots), members: JSON.parse(row.members) });
+function readShare(row: StoredShare): Share {
+  const members = JSON.parse(row.members) as CanvasObjectRef[] | { typed: true; objects: CanvasObjectRef[] };
+  return { ...row, roots: JSON.parse(row.roots), members: Array.isArray(members) ? members : members.objects, typed: !Array.isArray(members) };
+}
 const scopeKey = (scope: ExternalScope) => JSON.stringify(scope);
 function targetIsVisible(row: SharedObject | undefined): asserts row is SharedObject {
   requireThat(row, 'SHARED_OBJECT_UNAVAILABLE', '固定选区没有这个对象，或会话无权读取', 404);
@@ -64,7 +67,7 @@ export class ExternalShares {
           const share = this.requireShare(projectId, saved.shareId, sessionKey);
           this.expire();
           const fixed = this.snapshots.get(share.initialSnapshot);
-          return { status: 200 as const, body: this.confirmed(share, fixed?.scopeKey === scopeKey(scope) ? fixed : undefined) };
+          return { status: 200 as const, body: this.confirmed(share, fixed?.scopeKey === scopeKey(scope) && fixed.share.requiresReshare === share.requiresReshare ? fixed : undefined) };
         }
         requireThat(input.revision === project.revision, 'SHARE_REVISION_CHANGED', '保存状态已变化，请重新核对分享范围', 409);
       }
@@ -81,10 +84,10 @@ export class ExternalShares {
           }) } };
       }
       const share: Share = { shareId: randomUUID(), projectId, sharedRevision: project.revision, initialSnapshot: randomUUID(),
-        roots, members };
+        roots, members, typed: true };
       const fixed = this.capture(state, share, scope, sessionKey, share.initialSnapshot, index);
       this.db.prepare('INSERT INTO workspace_external_shares VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(share.shareId, projectId, sessionKey, project.revision, share.initialSnapshot, JSON.stringify(roots), JSON.stringify(members));
+        .run(share.shareId, projectId, sessionKey, project.revision, share.initialSnapshot, JSON.stringify(roots), JSON.stringify({ typed: true, objects: members }));
       this.db.prepare('INSERT INTO workspace_external_share_requests VALUES (?, ?, ?, ?, ?)')
         .run(projectId, owner.actor.id, input.requestKey, request, share.shareId);
       return { status: 201 as const, body: this.confirmed(share, fixed), fixed };
@@ -110,10 +113,9 @@ export class ExternalShares {
   }
 
   coversSharedRelations(projectId: string, sessionKey: string, scope: ExternalScope, relations: CanvasObjectRef[][]) {
-    const rows = this.db.prepare('SELECT members FROM workspace_external_shares WHERE project_id=? AND session_key=?')
-      .all(projectId, sessionKey) as { members: string }[];
-    const shares = rows.map(row => new Set((JSON.parse(row.members) as CanvasObjectRef[])
-      .filter(ref => mayShare(scope, ref)).map(objectKey)));
+    const rows = this.db.prepare(`SELECT ${columns} FROM workspace_external_shares WHERE project_id=? AND session_key=?`)
+      .all(projectId, sessionKey) as StoredShare[];
+    const shares = rows.map(row => new Set(this.safeShare(readShare(row)).members.filter(ref => mayShare(scope, ref)).map(objectKey)));
     return relations.every(relation => {
       const keys = relation.map(objectKey);
       return shares.some(shared => keys.every(key => shared.has(key)));
@@ -129,7 +131,7 @@ export class ExternalShares {
       const authority = scopeKey(scope);
       for (const fixed of this.snapshots.values()) {
         if (fixed.share.shareId === shareId && fixed.sessionKey === actor.tokenHash && fixed.scopeKey === authority &&
-          fixed.state.project.revision === project.revision) return this.descriptor(fixed);
+          fixed.state.project.revision === project.revision && fixed.share.requiresReshare === share.requiresReshare) return this.descriptor(fixed);
       }
       const state = readProjectState(this.db, project);
       const fixed = this.capture(state, share, scope, actor.tokenHash, randomUUID(), shareObjects(state));
@@ -258,15 +260,45 @@ export class ExternalShares {
     const row = this.db.prepare(`SELECT ${columns} FROM workspace_external_shares WHERE id=? AND project_id=? AND session_key=?`)
       .get(shareId, projectId, sessionKey) as StoredShare | undefined;
     requireThat(row, 'SHARE_UNAVAILABLE', '没有可供此外部会话读取的选区', 404);
-    return readShare(row);
+    return this.safeShare(readShare(row));
+  }
+
+  private safeShare(share: Share): Share {
+    const roots = new Set(share.roots.map(objectKey));
+    if (share.typed || share.members.every(ref => roots.has(objectKey(ref)))) return share;
+    const index = shareObjects(readProjectState(this.db, this.project(share.projectId)));
+    const history = this.db.prepare(`SELECT 'frame' AS kind, id, id AS slot FROM mapping_frame_ids WHERE project_id=?
+      UNION SELECT 'item', id, id FROM mapping_versions WHERE project_id=? AND domain='pose'
+      UNION SELECT 'group', id, json_extract(value, '$.itemId') FROM mapping_versions WHERE project_id=? AND domain='group'`)
+      .all(share.projectId, share.projectId, share.projectId) as { kind: 'item' | 'group' | 'frame'; id: string; slot: string }[];
+    const kinds = new Map<string, Set<string>>();
+    const historicalContainers = new Map<string, string>();
+    for (const row of history) {
+      const domains = kinds.get(row.slot) ?? new Set<string>();
+      domains.add(row.kind);
+      kinds.set(row.slot, domains);
+      if (row.kind !== 'item') historicalContainers.set(objectKey({ kind: row.kind, id: row.id }), row.slot);
+    }
+    const ambiguous = new Set([...kinds].filter(([, domains]) => domains.size > 1).map(([id]) => id));
+    if (!ambiguous.size) return share;
+    const unprovable = share.members.some(ref => {
+      const key = objectKey(ref);
+      const slot = index.objects.get(key)?.spatialId ?? historicalContainers.get(key);
+      return slot ? ambiguous.has(slot) : ref.kind !== 'connector' && roots.has(key);
+    });
+    if (!unprovable) return share;
+    // Earlier raw-ID traversal could include a different object and its
+    // descendants. Persisted roots are the only provably intentional members.
+    return { ...share, members: share.roots, requiresReshare: true };
   }
 
   private requireSnapshot(projectId: string, shareId: string, id: string, actor: Principal, action?: 'card.read') {
     const scope = this.grant(projectId, actor, action);
-    this.requireShare(projectId, shareId, actor.tokenHash);
+    const share = this.requireShare(projectId, shareId, actor.tokenHash);
     this.expire();
     const fixed = this.snapshots.get(id);
-    requireThat(fixed && fixed.share.shareId === shareId && fixed.sessionKey === actor.tokenHash && fixed.scopeKey === scopeKey(scope),
+    requireThat(fixed && fixed.share.shareId === shareId && fixed.sessionKey === actor.tokenHash && fixed.scopeKey === scopeKey(scope) &&
+      fixed.share.requiresReshare === share.requiresReshare,
       'SNAPSHOT_EXPIRED', '快照已失效，请在原分享范围重新开启快照', 409);
     return fixed;
   }
@@ -313,12 +345,14 @@ export class ExternalShares {
 
   private descriptor(fixed: Snapshot) {
     const { shareId, projectId, sharedRevision } = fixed.share;
-    return { shareId, projectId, snapshot: fixed.id, sharedRevision, revision: fixed.state.project.revision, expiresAt: fixed.expiresAt };
+    return { shareId, projectId, snapshot: fixed.id, sharedRevision, revision: fixed.state.project.revision, expiresAt: fixed.expiresAt,
+      ...(fixed.share.requiresReshare && { requiresReshare: true }) };
   }
 
   private confirmed(share: Share, fixed: Snapshot | undefined) {
     return { action: 'share' as const, shareId: share.shareId, projectId: share.projectId, sharedRevision: share.sharedRevision,
-      revision: share.sharedRevision, memberCount: share.members.length, snapshot: fixed?.id ?? null, expiresAt: fixed?.expiresAt ?? null };
+      revision: share.sharedRevision, memberCount: share.members.length, snapshot: fixed?.id ?? null, expiresAt: fixed?.expiresAt ?? null,
+      ...(share.requiresReshare && { requiresReshare: true }) };
   }
 
   private page<T, Meta extends object>(fixed: Snapshot, input: PageRequest, view: string | (string | string[] | boolean | null)[],

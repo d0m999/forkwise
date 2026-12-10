@@ -627,9 +627,10 @@ export class Mapping {
           title: { before: old.title, after: current.title, beforeVersion: old.versionId, afterVersion: current.versionId },
           ...(approval.layout ? { layout: { ...approval.layout.impact, afterVersion: current.item.versionId } } : {}),
         });
+        let layoutState: ProjectState | undefined;
         const layoutOutcome = (status: 'applied' | 'unchanged'): NonNullable<Receipt['externalLayout']> => {
           const approval = layoutApproval!;
-          const state = readProjectState(this.db, this.project(command.projectId));
+          const state = layoutState = readProjectState(this.db, this.project(command.projectId));
           verifyLayoutResult(state, approval.plan.diff, status);
           return { action: 'canvas.layout', status, actor: { id: actor.actor.id, type: 'agent' },
             shareId: approval.request.shareId, intent: approval.request.intent.kind, diff: approval.plan.diff,
@@ -1370,18 +1371,18 @@ export class Mapping {
             ...[textChange, shapeChange, imageChange].filter(v => v?.before && v.after),
             ...(cardChanges ?? []), ...(textChanges ?? []), ...(shapeChanges ?? []), ...(imageChanges ?? []), ...(strokeChanges ?? []),
           ].flatMap(v => v?.before && v.after && (v.before.item.pose.x !== v.after.item.pose.x || v.before.item.pose.y !== v.after.item.pose.y) ? [v.after] : []);
-          const targets = moved.map(v => ({ id: v.item.id, point: pointer ?? { x: v.item.pose.x + v.item.pose.width / 2, y: v.item.pose.y + v.item.pose.height / 2 } }));
+          const targets = moved.map(v => ({ id: v.item.id, kind: 'item' as 'item' | 'group' | 'frame', point: pointer ?? { x: v.item.pose.x + v.item.pose.width / 2, y: v.item.pose.y + v.item.pose.height / 2 } }));
           if (command.type === 'group.move' || command.type === 'canvas.move-selection') {
             const ids = command.type === 'group.move' ? [command.payload.id] : command.payload.groupIds;
             for (const group of readGroups(this.db, command.projectId).filter(g => ids.includes(g.id))) {
               const members = new Set(group.memberItemIds);
               for (let i = targets.length - 1; i >= 0; i--) if (members.has(targets[i]!.id)) targets.splice(i, 1);
-              targets.push({ id: group.itemId, point: pointer ?? { x: group.bounds.x + group.bounds.width / 2, y: group.bounds.y + group.bounds.height / 2 } });
+              targets.push({ id: group.itemId, kind: 'group', point: pointer ?? { x: group.bounds.x + group.bounds.width / 2, y: group.bounds.y + group.bounds.height / 2 } });
             }
           }
           if (command.type === 'frame.move') {
             targets.splice(0); const frame = frameChanges!.find(v => v.after?.id === command.payload.id)!.after!;
-            targets.push({ id: frame.id, point: pointer ?? { x: frame.pose.x + frame.pose.width / 2, y: frame.pose.y + frame.pose.height / 2 } });
+            targets.push({ id: frame.id, kind: 'frame', point: pointer ?? { x: frame.pose.x + frame.pose.width / 2, y: frame.pose.y + frame.pose.height / 2 } });
           }
           const movedMemberships = updateFrameParents(this.db, command.projectId, targets);
           if (movedMemberships.length) containmentChanges = [...(containmentChanges ?? []), ...movedMemberships];
@@ -1510,7 +1511,7 @@ export class Mapping {
           actor: actor.actor,
           writtenAt: new Date().toISOString(),
         };
-        if (layoutApproval) verifyLayoutWrites(change, layoutApproval.plan);
+        if (layoutApproval && layoutState) verifyLayoutWrites(layoutState, change, layoutApproval.plan);
         this.options.checkpoint?.('versions', structuredClone(change));
         if (derivedVideo && videoChange)
           completeVideoHistory(this.db, command.projectId, videoChange.before!.id, command.commandId, revision);

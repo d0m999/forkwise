@@ -43,13 +43,14 @@ export function planLayoutGeometry(intent: Placement, targets: LayoutGeometry['t
     .sort((a, b) => a.rect[axis] - b.rect[axis] || a.index - b.index);
   const start = ordered[0]!.rect[axis];
   const last = ordered.at(-1)!.rect;
-  const end = last[axis] + last[size];
-  const gap = (end - start - ordered.reduce((sum, v) => sum + v.rect[size], 0)) / (ordered.length - 1);
+  const occupied = ordered.reduce((sum, value) => sum + value.rect[size], 0);
+  const gap = Math.max(0, (last[axis] + last[size] - start - occupied) / (ordered.length - 1));
   let next = start;
   const positions: { x: number; y: number }[] = [];
   for (const { rect, index } of ordered) {
     positions[index] = at(rect, next);
     next += rect[size] + gap;
   }
+  const end = positions[ordered.at(-1)!.index]![axis] + last[size];
   return { basis: { ...basis, targets: ordered.map(({ reference, rect }) => ({ reference, rect })), span: [start, end] as [number, number], gap }, positions };
 }

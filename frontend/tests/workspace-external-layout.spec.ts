@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Client } from '../../backend/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js';
 import { StdioClientTransport } from '../../backend/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js';
-import { formatCanvasReference } from '../../backend/src/mapping/card-reference';
+import { formatCanvasReference, parseCanvasReference } from '../../backend/src/mapping/card-reference';
 import { createFrameCommand } from '../src/canvas-frame-commands';
 import { expect, test } from './writing-board-fixture';
 
@@ -74,6 +74,9 @@ test('正式工作台批准固定选区两列布局，编译 MCP 恢复回执并
     await dialog.getByRole('button', { name: '审阅授权' }).click();
     await dialog.getByRole('button', { name: '批准授权' }).click();
     await expect(dialog.getByRole('heading', { name: '选区整理验证 有效' })).toBeVisible();
+    expect(await ok('forkwise_external_access')).toMatchObject({ state: 'active', effective: {
+      confirmation: expect.arrayContaining([{ action: 'canvas.layout', requirement: 'per_operation', available: true }]),
+    } });
     await dialog.getByRole('button', { name: '关闭', exact: true }).click();
     if (await navigation.getAttribute('aria-expanded') === 'true') await navigation.click();
 
@@ -183,10 +186,40 @@ test('正式工作台批准固定选区两列布局，编译 MCP 恢复回执并
     expect(await ok('forkwise_execute_canvas_layout', submission)).toEqual(receipt);
     await openAccess();
     await expect(operation).toContainText('已有回执');
+    const structure = { projectId, commandId: crypto.randomUUID(), shareId,
+      intent: { kind: 'group-create', targets: targets.slice(0, 2) } };
+    const grouped = await ok('forkwise_preview_canvas_layout', structure);
+    const created = grouped.diff.objects.find((change: { kind: string }) => change.kind === 'group');
+    const groupId = parseCanvasReference(created.reference).id;
+    const groupRecord = operations.getByRole('article', { name: '选区整理 ' + structure.commandId, exact: true });
+    await operations.getByRole('button', { name: '刷新选区整理记录' }).click();
+    await expect(groupRecord).toContainText('成员 合成卡片 card-a、合成卡片 card-b');
+    await groupRecord.getByRole('button', { name: '批准并执行整理', exact: true }).click();
+    await expect(groupRecord).toContainText('已有回执');
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+    const outline = page.locator(`.canvas-group-outline[data-group-id="${groupId}"]`);
+    await expect(outline).toBeVisible();
+    const structured = await workspace.state();
+    const group = structured.groups!.find(candidate => candidate.id === groupId)!;
+    const members = original.cards.filter(card => cards.slice(0, 2).includes(card.id)).map(card => card.item.id);
+    expect(group.memberItemIds).toEqual(members);
+    expect(structured.frames![0]!.memberItemIds).toContain(group.itemId);
+    expect(structured.frames![0]!.memberItemIds).not.toContain(members[0]);
+    expect((await history()).undo.at(-1)).toMatchObject({ id: structure.commandId, approvedBy: 'local-owner' });
+    await page.getByRole('button', { name: '撤销', exact: true }).click();
+    await expect(outline).toHaveCount(0);
+    await expect.poll(async () => (await workspace.state()).frames![0]!.memberItemIds).toEqual(moved.frames![0]!.memberItemIds);
+    await page.getByRole('button', { name: '重做', exact: true }).click();
+    await expect(outline).toBeVisible();
+    await expect.poll(async () => (await workspace.state()).groups!.find(candidate => candidate.id === groupId)?.memberItemIds)
+      .toEqual(members);
+    expect((await workspace.state()).connectors).toEqual(moved.connectors);
+    await page.screenshot({ path: testInfo.outputPath('layout-group-redone.png') });
+    await openAccess();
     await dialog.getByRole('button', { name: '撤销授权' }).click();
     await expect(dialog.getByRole('heading', { name: '选区整理验证 已撤销' })).toBeVisible();
     expect(await call('forkwise_canvas_layout_receipt', { projectId, commandId: input.commandId })).toMatchObject({ isError: true });
-    Object.assign(evidence, { commandId: input.commandId, shareId, projectId, revision: receipt.revision });
+    Object.assign(evidence, { commandId: input.commandId, shareId, projectId, revision: receipt.revision, groupCommandId: structure.commandId, groupId });
   } finally {
     try { await client.close(); } finally { await transport?.close(); }
     if (pid !== null) {

@@ -74,6 +74,8 @@ export function WorkspaceExternalLayout({ projectId, cards, locate, committed }:
       value.rect && `${position(value.rect)} · ${value.rect.width} × ${value.rect.height}`,
       'parent' in value && `归属 ${value.parent ? name(value.parent) : '画布顶层'}`,
       value.members && `成员 ${value.members.length ? value.members.map(name).join('、') : '无'}`,
+      value.affectedMembers && `影响成员 ${value.affectedMembers.length ? value.affectedMembers.map(name).join('、') : '无'}`,
+      value.ancestors && `所在容器 ${value.ancestors.length ? value.ancestors.map(name).join('、') : '画布顶层'}`,
       value.attachedTo && `附着于 ${name(value.attachedTo)}`,
     ].filter(Boolean).join(' · ');
   }

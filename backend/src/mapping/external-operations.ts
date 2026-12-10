@@ -22,13 +22,14 @@ type Review = { id: string; measurement: Measurement; layout: ExternalTitleLayou
 type OperationData = { reference: string; before: string; label: string;
   state: 'pending' | 'approved' | 'cancelled'; expiresAt: string; preauthorized: boolean; review?: Review; approvedBy?: string };
 type Operation = OperationData & { command: TitleCommand };
-type Row = { preview_id: string; session_key: string; actor_id: string; request: string; value: string; receipt: string | null };
+type Row = { preview_id: string; session_key: string; actor_id: string; request: string; value: string; receipt: string | null; operation_kind?: string | null };
 
 type LayoutApproval = { update: LayoutUpdate; impact: ExternalTitleLayoutImpact; required: CanvasObjectRef[][]; groupFingerprint: string | null };
 export type ApprovedExternalTitle = { approvedBy: string; reference: string; layout: LayoutApproval | undefined };
 const PREVIEW_LIFETIME = 15 * 60_000;
 const REPREVIEW = '请在工作台取消原预览，再重新预览';
-const rows = `SELECT o.preview_id, o.session_key, o.actor_id, o.request, o.value, r.receipt
+const rows = `SELECT o.preview_id, o.session_key, o.actor_id, o.request, o.value, r.receipt,
+  json_extract(o.value, '$.kind') AS operation_kind
   FROM workspace_external_operations o LEFT JOIN mapping_receipts r
   ON r.project_id=o.project_id AND r.command_id=o.command_id AND r.actor_id=o.actor_id AND r.request=o.request
     AND json_extract(r.receipt, '$.externalTitle.action')='card.title'`;
@@ -164,9 +165,10 @@ export class ExternalOperations {
     const previous = this.db.prepare(`${rows} WHERE o.project_id=? AND o.command_id=?`).get(projectId, command.commandId) as Row | undefined;
     if (previous) {
       this.requireSameActor(previous, actor);
-      this.matchCommand(previous, command);
+      requireThat(!previous.operation_kind, 'IDEMPOTENCY_MISMATCH', '命令编号已用于不同请求', 409);
       const operation = readOperation(previous);
       if (previous.receipt && !owner) this.requireRead(operation, scope);
+      this.matchCommand(previous, command);
       if (previous.receipt) return { row: previous, operation };
       this.requireUnusedCommand(command);
       if (operation.state !== 'cancelled' && !this.expired(operation)) return { row: previous, operation };

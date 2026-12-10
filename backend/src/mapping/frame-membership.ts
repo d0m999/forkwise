@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { canonical } from '../domain/canonical.js';
 import { requireThat } from '../domain/errors.js';
-import { captureSpatial, frameCandidate, frameDescendants, normalizeFrameRoots, type SpatialState } from './frame-spatial.js';
+import { captureSpatial, frameCandidate, frameDescendants, normalizeFrameRoots, spatialItems, type SpatialState } from './frame-spatial.js';
 import type { Command } from './contracts.js';
 import type { FrameCommand } from './frame-contracts.js';
 import type { Containment, ContainmentChange } from './group-contracts.js';
@@ -44,19 +44,27 @@ export function validateSpatial(db: Database.Database, command: Command, expecte
     'VERSION_CONFLICT', '移动对象归属已更新，请重新预览', 409);
 }
 
-export function planFrameParents(targets: { id: string; point: { x: number; y: number } }[],
-  scene: SpatialState, attached: ReadonlySet<string>): ContainmentChange[] {
+type FrameParentTarget = { id: string; kind?: 'item' | 'group' | 'frame'; point: { x: number; y: number } };
+
+export function planFrameParents(targets: FrameParentTarget[], scene: SpatialState, attached: ReadonlySet<string>) {
   const changes: ContainmentChange[] = [];
+  const frameIds = new Set<string>();
   for (const target of targets) {
-    if (attached.has(target.id)) continue;
+    const isFrame = target.kind === 'frame' ||
+      target.kind === undefined && (scene.frames ?? []).some(v => v.id === target.id);
+    // A shared identity belongs to the ordinary item in containment rows.
+    if (isFrame && spatialItems(scene).some(value => value.item.id === target.id)) continue;
+    if (target.kind !== 'frame' && attached.has(target.id)) continue;
     const before = scene.containment?.find(v => v.id === target.id) ?? null;
     if (before?.parent?.kind === 'group') continue;
-    const frame = frameCandidate(scene, target.point, (scene.frames ?? []).some(v => v.id === target.id) ? [target.id] : []);
+    const frame = frameCandidate(scene, target.point, isFrame ? [target.id] : []);
+    if (before?.parent?.kind === 'frame') frameIds.add(before.parent.id);
+    if (frame) frameIds.add(frame.id);
     if ((before?.parent?.id ?? null) === (frame?.id ?? null)) continue;
     const after: Containment = { id: target.id, versionId: randomUUID(), parent: frame ? { kind: 'frame', id: frame.id } : null };
     changes.push({ before, after });
   }
-  return changes;
+  return { changes, frameIds: [...frameIds] };
 }
 
 export function applyFrameParents(db: Database.Database, projectId: string, changes: ContainmentChange[]) {
@@ -65,9 +73,9 @@ export function applyFrameParents(db: Database.Database, projectId: string, chan
 }
 
 export function updateFrameParents(db: Database.Database, projectId: string,
-  targets: { id: string; point: { x: number; y: number } }[], scene = readSpatialScene(db, projectId)) {
+  targets: FrameParentTarget[], scene = readSpatialScene(db, projectId)) {
   return applyFrameParents(db, projectId, planFrameParents(targets, scene,
-    new Set(readAttachments(db, projectId).map(value => value.id))));
+    new Set(readAttachments(db, projectId).map(value => value.id))).changes);
 }
 
 export function planExplicitFrameMembership(db: Database.Database, command: Extract<FrameCommand, { type: 'frame.membership' }>) {

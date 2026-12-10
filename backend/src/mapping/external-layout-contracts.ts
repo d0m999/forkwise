@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { CanvasObjectKind } from './card-reference.js';
 import type { Rect } from './frame-spatial.js';
+import { minGroupCreationTargets } from './group-contracts.js';
 
 const Id = z.string().min(1).max(160);
 const Reference = z.string().min(1).max(1200);
@@ -19,7 +20,7 @@ export const ExternalLayoutIntent = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('align'), targets: References, axis: Axis, edge: z.enum(['start', 'center', 'end']) }),
   z.strictObject({ kind: z.literal('distribute'), targets: References, axis: Axis }),
   z.strictObject({ kind: z.literal('two-columns'), targets: References, gap: z.number().finite().nonnegative() }),
-  z.strictObject({ kind: z.literal('group-create'), targets: References }),
+  z.strictObject({ kind: z.literal('group-create'), targets: ReferenceList.min(minGroupCreationTargets) }),
   z.strictObject({ kind: z.literal('group-ungroup'), group: Reference }),
   z.strictObject({ kind: z.literal('group-add'), group: Reference, targets: References }),
   z.strictObject({ kind: z.literal('group-remove'), group: Reference, target: Reference }),
@@ -55,6 +56,8 @@ export type LayoutObjectView = {
   rect?: Rect;
   parent?: string | null;
   members?: string[];
+  affectedMembers?: string[];
+  ancestors?: string[];
   attachedTo?: string;
   name?: string;
 };
