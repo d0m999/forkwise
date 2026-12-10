@@ -46,13 +46,13 @@ async function seed(page: Page, workspace: Workspace, single = false, anotherPro
     await createTestProject(page);
     await expect(page.getByRole('tab')).toHaveCount(tabCount + 1);
     await expect.poll(async () => {
-      const id = await page.getByRole('tab', { selected: true }).getAttribute('title');
+      const id = await page.getByRole('tab', { selected: true }).getAttribute('data-project-id');
       return !!id && id !== projectId;
     }).toBe(true);
-    otherProjectId = (await page.getByRole('tab', { selected: true }).getAttribute('title'))!;
+    otherProjectId = (await page.getByRole('tab', { selected: true }).getAttribute('data-project-id'))!;
     expect(otherProjectId).not.toBe(projectId);
-    await page.locator('[role="tab"][title="' + projectId + '"]').click();
-    await expect(page.locator('[role="tab"][title="' + projectId + '"]')).toHaveAttribute('aria-selected', 'true');
+    await page.locator('[role="tab"][data-project-id="' + projectId + '"]').click();
+    await expect(page.locator('[role="tab"][data-project-id="' + projectId + '"]')).toHaveAttribute('aria-selected', 'true');
   }
   const current = await read(page, workspace, projectId), cardA = current.cards.find(card => card.id === 'follow-a')!,
     cardB = current.cards.find(card => card.id === 'follow-b')!, cardC = current.cards.find(card => card.id === 'follow-c')!;
@@ -170,10 +170,10 @@ test('dirty甲保存等待时乙再切项目，旧乙不在目标项目重开写
   const data = await seed(page, workspace, false, true), held = await heldSave(page, workspace, data);
   try {
     const pending = await held.start();
-    await page.locator('[role="tab"][title="' + data.otherProjectId + '"]').click();
-    await expect(page.locator('[role="tab"][title="' + data.projectId + '"]')).toHaveAttribute('aria-selected', 'true');
+    await page.locator('[role="tab"][data-project-id="' + data.otherProjectId + '"]').click();
+    await expect(page.locator('[role="tab"][data-project-id="' + data.projectId + '"]')).toHaveAttribute('aria-selected', 'true');
     await held.finish(pending);
-    await expect(page.locator('[role="tab"][title="' + data.otherProjectId + '"]')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('[role="tab"][data-project-id="' + data.otherProjectId + '"]')).toHaveAttribute('aria-selected', 'true');
     await expect(page).toHaveURL(new RegExp('project=' + data.otherProjectId));
     await frames(page); await expect(page.getByLabel('写字板', { exact: true })).toHaveCount(0);
   } finally { await held.close(); }

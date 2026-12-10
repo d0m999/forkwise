@@ -1,5 +1,6 @@
 import { createTestProject, submitTestProject } from './project-fixture';
 import { expect, place, test } from './writing-board-fixture';
+import { openExportMenu } from './topbar-fixture';
 
 test('旧宽度按可用空间显示，分隔线和更多菜单只保存主动调整', async ({ page, workspace }) => {
   const preferences = workspace.origin + '/api/workspace/chat-layout';
@@ -340,7 +341,7 @@ test('聊天占满后隐藏卡片工具，打开旧引用仍能直接读到该�
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
   await page.getByRole('button', { name: '占满内容区', exact: true }).click();
   await expect(toolbar).toBeHidden();
-  for (const name of ['撤销', '重做']) await expect(page.getByRole('button', { name, exact: true })).toBeDisabled();
+  for (const name of ['撤销', '重做']) await expect(page.locator(`.canvas-history-tools button[aria-label="${name}"]`)).toBeDisabled();
   await page.getByRole('button', { name: '打开卡片引用', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '打开卡片引用' });
   await dialog.getByRole('textbox', { name: '卡片引用' }).fill(
@@ -507,7 +508,7 @@ test('拖动时 Escape 保留原宽度，窄窗导出仍可操作', async ({ pag
   await page.setViewportSize({ width: 590, height: 720 });
   await expect(handle).toHaveCount(0);
   await page.mouse.up();
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await openExportMenu(page);
   const item = page.getByRole('menuitem', { name: '下载可读摘要（Markdown）', exact: true });
   const download = page.waitForEvent('download');
   await item.click();

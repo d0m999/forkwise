@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { projectFixtureHome } from './project-fixture';
+import { createTestProject, projectFixtureHome } from './project-fixture';
 import { expect, place, test } from './writing-board-fixture';
+import { openProjectMenu } from './topbar-fixture';
 
 test('原工作目录消失时仍可看原画布，取消重选保留绑定，主动换绑后文件留在原处', async ({ page, workspace }) => {
   const project = (await workspace.state()).project;
@@ -21,14 +22,15 @@ test('原工作目录消失时仍可看原画布，取消重选保留绑定，�
 
   renameSync(original, moved);
   await page.reload();
-  await expect(page.getByText('找不到工作目录', { exact: false }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: '工作目录缺失，重新选择文件夹', exact: true })).toBeVisible();
+  await openProjectMenu(page);
   await expect(page.getByRole('button', { name: '搬走前的原卡', exact: true })).toBeVisible();
-  const reselect = page.getByRole('button', { name: '重新选择文件夹', exact: true });
+  const reselect = page.getByRole('menuitem', { name: '重新选择文件夹', exact: true });
   await reselect.click();
   await expect(reselect).toBeEnabled();
   choice = moved;
   await reselect.click();
-  const change = page.getByRole('button', { name: '更换工作文件夹', exact: true });
+  const change = page.getByRole('menuitem', { name: '更换工作文件夹', exact: true });
   await expect(change).toBeVisible();
   choice = replacement;
   await change.click();
@@ -37,6 +39,7 @@ test('原工作目录消失时仍可看原画布，取消重选保留绑定，�
 
   await workspace.restart();
   await page.reload();
+  await openProjectMenu(page);
   await expect(change).toBeVisible();
   expect((await (await page.request.get(stateUrl)).json()).binding.path).toBe(replacement);
   expect((await workspace.state()).cards.map(card => card.id)).toContain(originalCard.id);
@@ -51,11 +54,85 @@ test('目录状态读取恢复后撤回旧的错误提示', async ({ page, works
     ? route.fulfill({ status: 503, json: { message: '合成目录读取失败' } })
     : route.continue());
   await page.reload();
-  const retry = page.getByRole('button', { name: '重新读取工作目录' });
+  await openProjectMenu(page);
+  const retry = page.getByRole('menuitem', { name: '重新读取工作目录' });
   await expect(retry).toBeVisible();
-  await expect(page.getByText('合成目录读取失败')).toBeVisible();
+  await expect(page.locator('.project-directory-alert')).toHaveText('合成目录读取失败');
   failRead = false;
   await retry.click();
-  await expect(page.getByRole('button', { name: '更换工作文件夹' })).toBeVisible();
-  await expect(page.getByText('合成目录读取失败')).toBeHidden();
+  await expect(page.getByRole('menuitem', { name: '更换工作文件夹' })).toBeVisible();
+  await expect(page.locator('.project-directory-alert')).toHaveCount(0);
 });
+
+for (const pendingPhase of ['目录选择', '目录绑定'] as const) {
+  test(`A 的${pendingPhase}迟到时切到 B，不污染 B 的目录状态和后续请求`, async ({ page, workspace }) => {
+    const projectA = (await workspace.state()).project.id;
+    const home = realpathSync(projectFixtureHome(workspace.directory));
+    const stalePath = join(home, 'A 迟到目录');
+    const nextPath = join(home, 'B 后续目录');
+    mkdirSync(stalePath);
+    mkdirSync(nextPath);
+    const reads: string[] = [];
+    const binds: string[] = [];
+    const pending = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    page.on('request', request => {
+      const match = new URL(request.url()).pathname.match(/^\/api\/mapping\/projects\/([^/]+)\/directory$/);
+      if (match) reads.push(decodeURIComponent(match[1]!));
+    });
+    await page.route('**/api/mapping/project-directory/choose', async route => {
+      const { projectId } = route.request().postDataJSON();
+      if (projectId !== projectA) return route.fulfill({ json: { path: nextPath } });
+      if (pendingPhase === '目录选择') {
+        started.resolve();
+        await pending.promise;
+        return route.fulfill({ json: { path: stalePath } });
+      }
+      return route.fulfill({ json: { path: stalePath } });
+    });
+    await page.route('**/api/mapping/execute', async route => {
+      const command = route.request().postDataJSON();
+      if (command.type !== 'project.directory.bind') return route.continue();
+      binds.push(command.projectId);
+      if (command.projectId !== projectA || pendingPhase === '目录选择') return route.continue();
+      started.resolve();
+      const response = await route.fetch();
+      await pending.promise;
+      return route.fulfill({ response });
+    });
+
+    let menu = await openProjectMenu(page);
+    const actionA = menu.getByRole('menuitem', { name: '更换工作文件夹', exact: true });
+    await expect(actionA).toBeVisible();
+    await actionA.click();
+    await started.promise;
+
+    await createTestProject(page, '目录隔离项目 B');
+    const projectB = (await page.getByRole('tab', { selected: true }).getAttribute('data-project-id'))!;
+    expect(projectB).not.toBe(projectA);
+    menu = await openProjectMenu(page);
+    const actionB = menu.getByRole('menuitem', { name: '更换工作文件夹', exact: true });
+    await expect(actionB).toBeVisible();
+    await expect(menu.locator('.project-directory-path')).toContainText('目录隔离项目 B');
+    const pathB = await menu.locator('.project-directory-path').textContent();
+    const readsAAtSwitch = reads.filter(id => id === projectA).length;
+    await expect(page.locator('.project-directory-chip')).toHaveCount(0);
+    await expect(page.locator('.project-directory-alert')).toHaveCount(0);
+
+    pending.resolve();
+    await page.waitForTimeout(100);
+    expect(reads.filter(id => id === projectA)).toHaveLength(readsAAtSwitch);
+    if (pendingPhase === '目录选择') expect(binds).not.toContain(projectA);
+    await expect(menu.locator('.project-directory-path')).toHaveText(pathB!);
+    await expect(actionB).toHaveText('更换工作文件夹');
+    await expect(page.locator('.project-directory-chip')).toHaveCount(0);
+    await expect(page.locator('.project-directory-alert')).toHaveCount(0);
+
+    await actionB.click();
+    await expect.poll(() => binds.filter(id => id === projectB).length).toBe(1);
+    await expect.poll(async () => (await (await page.request.get(
+      workspace.origin + '/api/mapping/projects/' + projectB + '/directory')).json()).binding.path).toBe(nextPath);
+    await expect(menu.locator('.project-directory-path')).toHaveText(nextPath);
+    expect(reads.filter(id => id === projectA)).toHaveLength(readsAAtSwitch);
+  });
+}

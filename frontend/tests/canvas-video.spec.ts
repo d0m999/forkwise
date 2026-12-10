@@ -11,6 +11,7 @@ import { connectorGesture, connectorSurfaceBox, connectorSvgEnds, seedConnectorC
 import { CANVAS_CLIPBOARD_TYPE } from '../src/canvas-snapshot';
 import { createTestProject, projectFixtureHome } from './project-fixture';
 import { test, expect } from './writing-board-fixture';
+import { openExportMenu, openImport } from './topbar-fixture';
 
 test.use({ metadataTransport: 'offline' });
 
@@ -238,7 +239,7 @@ test.describe('逐项补齐', () => {
     expect(first.item.pose.width / (first.item.pose.height - 34)).toBeCloseTo(360 / 640, 8);
     expect(first.content).toMatchObject({ title: '竖屏分 P', coverAssetId: null, part: 2, startSeconds: 75, aspect: { width: 360, height: 640 } });
     async function pinkPixels() {
-      await button(page, '导出').click();
+      await openExportMenu(page);
       const pending = page.waitForEvent('download');
       await page.getByRole('menuitem', { name: '下载画布图像（PNG）' }).click();
       const image = await loadImage(readFileSync((await (await pending).path())!));
@@ -270,7 +271,7 @@ test.describe('逐项补齐', () => {
     await expect(node.getByRole('img')).toBeVisible();
     expect(await workspace.state()).toEqual(source);
     const pending = page.waitForEvent('download');
-    await button(page, '导出').click();
+    await openExportMenu(page);
     await page.getByRole('menuitem', { name: '下载完整项目包（ZIP）' }).click();
     const path = (await (await pending).path())!;
     const sha = verifyDownload(path);
@@ -340,7 +341,7 @@ async function addVideo(page: Page, input: string) {
 
 async function importPackage(page: Page, path: string, name: string, videoCount: number) {
   const chooser = page.waitForEvent('filechooser');
-  await button(page, '导入项目包').click();
+  await openImport(page);
   await (await chooser).setFiles(path);
   const dialog = page.getByRole('dialog', { name: '导入项目包' });
   await expect(dialog.locator('.import-scope > div').filter({ has: page.getByText('视频', { exact: true }) }).locator('dd'))
@@ -485,7 +486,7 @@ test('显式添加的视频独立于卡片，刷新、重启和完整项目包�
   await expect(nodes).toHaveCount(2);
 
   const download = page.waitForEvent('download');
-  await button(page, '导出').click();
+  await openExportMenu(page);
   await page.getByRole('menuitem', { name: '下载完整项目包（ZIP）', exact: true }).click();
   const path = (await (await download).path())!;
   const sha256 = verifyDownload(path);
@@ -771,7 +772,7 @@ test('正式画布移动、四角缩放、叠放并复制连线视频，删除�
   await page.screenshot({ path: testInfo.outputPath('source-after-restart.png') });
 
   const download = page.waitForEvent('download');
-  await button(page, '导出').click();
+  await openExportMenu(page);
   await page.getByRole('menuitem', { name: '下载完整项目包（ZIP）', exact: true }).click();
   const path = (await (await download).path())!;
   const packageSha256 = verifyDownload(path);

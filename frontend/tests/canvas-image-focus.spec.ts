@@ -1,5 +1,6 @@
 import { test, expect, place } from './writing-board-fixture';
 import type { Locator } from '@playwright/test';
+import { openRename } from './topbar-fixture';
 
 async function pasteImage(editor: Locator) {
   await editor.evaluate(element => {
@@ -21,7 +22,7 @@ test('空值contenteditable仍优先接收粘贴，画布不截走文字或单�
 });
 
 test('已有input保持焦点时画布不接管合成单图事件，项目名称输入不变', async ({ page, workspace }) => {
-  await page.getByRole('button', { name: '重命名当前项目', exact: true }).click();
+  await openRename(page);
   const input = page.getByRole('textbox', { name: '项目名称', exact: true }); await input.fill('保留当前名称输入');
   const claimed = await page.locator('.react-flow__pane').evaluate(element => {
     const data = new DataTransfer(); data.items.add(new File(['<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"/>'], 'input焦点.svg', { type: 'image/svg+xml' }));

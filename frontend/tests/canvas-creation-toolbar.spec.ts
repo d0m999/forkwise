@@ -1,4 +1,5 @@
 import { expect, place, test } from './writing-board-fixture';
+import { openProjectMenu, openRename } from './topbar-fixture';
 
 test('创作工具从指针或 Tab 显示名称，Escape 取消放置后恢复选择', async ({ page, workspace: _workspace }) => {
   await page.setViewportSize({ width: 760, height: 900 });
@@ -72,6 +73,7 @@ test('侧栏打开且画布收窄时，历史、缩放和创作入口均可实�
   await expect(board.getByRole('separator', { name: '调整写字板宽度' })).toHaveAttribute('aria-valuenow', '480');
   await expect(dock).toBeVisible();
   await expect(zoomTools).toBeVisible();
+  await expect(history).toBeVisible();
   await page.getByRole('button', { name: '撤销', exact: true }).click({ timeout: 3000 });
   await expect.poll(async () => (await workspace.state()).cards.length).toBe(0);
   await page.getByRole('button', { name: '重做', exact: true }).click();
@@ -180,14 +182,12 @@ test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文�
 
   const search = button('搜索当前项目卡片');
   const searchDialog = page.getByRole('dialog', { name: '搜索当前项目卡片' });
-  const importButton = button('导入项目包');
   const importDialog = page.getByRole('dialog', { name: '导入项目包' });
-  const exportButton = button('导出');
   const exportMenu = page.getByRole('menu', { name: '导出当前项目' });
   const history = button('撤销');
   const historyTip = page.getByRole('tooltip', { name: '撤销', exact: true });
   const topbar = page.getByRole('banner');
-  const actions = page.locator('.workspace-actions');
+  const projectMenu = button('项目菜单');
   for (const viewport of [
     { width: 760, height: 500 }, { width: 700, height: 360 }, { width: 640, height: 500 },
     { width: 390, height: 500 }, { width: 320, height: 500 },
@@ -204,8 +204,14 @@ test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文�
     await page.keyboard.press('Tab');
     await expect(button('打开卡片引用')).toBeFocused();
     await page.keyboard.press('Tab');
-    await expect(importButton).toBeFocused();
-    await expect(importButton).toBeInViewport({ ratio: 1 });
+    await expect(projectMenu).toBeFocused();
+    await expect(projectMenu).toBeInViewport({ ratio: 1 });
+    const menu = await openProjectMenu(page);
+    const importItem = menu.getByRole('menuitem', { name: '导入项目包', exact: true });
+    await expect(menu.getByRole('menuitem', { name: '重命名当前项目', exact: true })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(importItem).toBeFocused();
+    await expect(importItem).toBeInViewport({ ratio: 1 });
     const [chooser] = await Promise.all([
       page.waitForEvent('filechooser'),
       page.keyboard.press('Enter'),
@@ -213,19 +219,34 @@ test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文�
     await chooser.setFiles([]);
     await expect(importDialog).toBeVisible();
     await importDialog.getByRole('button', { name: '关闭', exact: true }).click();
+    await expect(projectMenu).toBeFocused();
 
-    await actions.hover();
-    await page.mouse.wheel(1000, 0);
-    await expect(exportButton).toBeInViewport({ ratio: 1 });
-    await exportButton.click({ timeout: 4000 });
+    const reopened = await openProjectMenu(page);
+    const exportItem = reopened.getByRole('menuitem', { name: '导出…', exact: true });
+    await expect(reopened.getByRole('menuitem', { name: '重命名当前项目', exact: true })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await expect(exportItem).toBeFocused();
+    await page.keyboard.press('Enter');
     await expect(exportMenu).toBeVisible();
+    const packageAction = exportMenu.getByRole('menuitem', { name: '下载完整项目包（ZIP）', exact: true });
+    await packageAction.scrollIntoViewIfNeeded();
+    await expect(packageAction).toBeInViewport({ ratio: 1 });
     await page.keyboard.press('Escape');
     await expect(exportMenu).toBeHidden();
+    await expect(exportItem).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(reopened).toBeHidden();
+    await expect(projectMenu).toBeFocused();
 
+    if (await projectMenu.getAttribute('aria-expanded') === 'true') await page.keyboard.press('Escape');
+    if (await button('项目导航').getAttribute('aria-expanded') === 'true') await button('项目导航').click();
+    await expect(navigation).toBeHidden();
     await history.hover({ timeout: 4000 });
     await expect(historyTip).toBeInViewport({ ratio: 1 });
     const [tipBox, topbarBox] = await Promise.all([historyTip.boundingBox(), topbar.boundingBox()]);
     expect(tipBox!.y).toBeGreaterThanOrEqual(topbarBox!.y + topbarBox!.height - 1);
+    await button('项目导航').click();
     await expect(navigation).toBeVisible();
   }
 });
@@ -273,6 +294,8 @@ test('从宽窗并排缩到 900px 后项目入口可点，320px 可重做，返�
   const create = page.getByRole('dialog', { name: '创建项目' });
   await expect(create).toBeVisible();
   await create.getByRole('button', { name: '取消', exact: true }).click();
+  await button('项目导航').click();
+  await expect(navigation).toBeHidden();
 
   const cardTitles = async () => {
     const state = await (await page.request.get(workspace.origin + '/api/mapping/projects/' + project.id)).json();
@@ -371,11 +394,12 @@ test('Tab 从形状菜单进入画笔时关闭前一菜单，Escape 只关闭当
 
 test('从画笔菜单离开后，Escape 由标题栏的原生改名对话框处理', async ({ page, workspace: _workspace }) => {
   const pen = page.getByRole('button', { name: '画笔', exact: true });
-  const rename = page.getByRole('button', { name: '重命名当前项目', exact: true });
+  const rename = page.getByRole('button', { name: '项目菜单', exact: true });
   await pen.press('Enter');
   await expect(page.getByRole('menu', { name: '画笔类型', exact: true })).toBeVisible();
   await rename.focus();
   await page.keyboard.press('Enter');
+  await page.getByRole('menuitem', { name: '重命名当前项目', exact: true }).press('Enter');
   const dialog = page.getByRole('dialog', { name: '重命名项目', exact: true });
   await expect(dialog).toBeVisible();
   await page.keyboard.press('Escape');
@@ -402,10 +426,15 @@ test('760px 重新打开有真实未确认草稿的研究，项目历史和草�
   const undo = page.getByRole('button', { name: '撤销', exact: true });
   const redo = page.getByRole('button', { name: '重做', exact: true });
   const topbar = page.getByRole('banner');
-  const recoveryTop = (await recovery.boundingBox())!.y;
-  const historyBottom = (await redo.boundingBox())!;
-  expect(historyBottom.y + historyBottom.height).toBeLessThan(recoveryTop);
-  expect(historyBottom.y).toBeLessThan((await topbar.boundingBox())!.height);
+  await page.setViewportSize({ width: 390, height: 900 });
+  await expect(undo).toBeInViewport({ ratio: 1 });
+  await expect(redo).toBeInViewport({ ratio: 1 });
+  const recoveryBox = (await recovery.boundingBox())!;
+  const historyBox = (await redo.boundingBox())!;
+  const overlaps = historyBox.x < recoveryBox.x + recoveryBox.width && recoveryBox.x < historyBox.x + historyBox.width &&
+    historyBox.y < recoveryBox.y + recoveryBox.height && recoveryBox.y < historyBox.y + historyBox.height;
+  expect(overlaps).toBe(false);
+  expect(historyBox.y).toBeGreaterThan((await topbar.boundingBox())!.height);
   await undo.click({ timeout: 3000 });
   await expect.poll(async () => (await workspace.state()).cards.map(card => card.title)).toEqual(['保留草稿的卡片']);
   let releaseRedo!: () => void;

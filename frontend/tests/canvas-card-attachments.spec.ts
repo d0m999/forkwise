@@ -1,5 +1,6 @@
 import { test, expect, place } from './writing-board-fixture';
 import { openMapping } from '../../backend/src/mapping/storage';
+import { openExportMenu } from './topbar-fixture';
 
 const pdf = '%PDF-1.4\n';
 const html = '<p>不应内联</p>';
@@ -498,7 +499,7 @@ for (const [outcome, name] of Object.entries(attachmentOutcomes)) test(name, asy
   const readDestination = async () => (await page.request.get(`${workspace.origin}/api/mapping/projects/${destinationId}`)).json();
   const startingPose = (await readDestination()).cards[0]?.item.pose;
   await page.reload();
-  await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('title', source.id);
+  await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', source.id);
   await page.getByRole('button', { name: '原项目卡片', exact: true }).click();
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
   const board = page.getByRole('complementary', { name: '写字板' });
@@ -561,7 +562,7 @@ for (const [outcome, name] of Object.entries(attachmentOutcomes)) test(name, asy
     await expect.poll(() => attempts.map(entry => entry.type)).toEqual(['asset.save']);
     await destinationTab.click();
     await expect.poll(() => destinationRequested).toBe(true);
-    await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('title', source.id);
+    await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', source.id);
     if (assetAfter) {
       releaseDestination();
       await expect(destinationTab).toHaveAttribute('aria-selected', 'true');
@@ -601,7 +602,7 @@ for (const [outcome, name] of Object.entries(attachmentOutcomes)) test(name, asy
     await expect(destinationTab).toHaveAttribute('aria-selected', 'true');
     await expect(page).toHaveURL(new RegExp(`[?&]project=${destinationId}$`));
 
-    const exportButton = page.getByRole('button', { name: '导出', exact: true });
+    const exportButton = { click: () => openExportMenu(page) };
     const exportSummary = page.getByRole('menuitem', { name: '下载可读摘要（Markdown）' });
     const retry = page.getByRole('button', { name: '重试上一项目保存' });
     await exportButton.click();
@@ -746,7 +747,7 @@ test('项目切换等待原卡正文保存时，旧写字板附件仍可读并�
     const nextTab = page.getByRole('tab', { name: '切到目标', exact: true });
     await nextTab.click();
     await expect.poll(() => bodySent).toBe(true);
-    await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('title', source.id);
+    await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', source.id);
     await expect(board.getByRole('button', { name: '打开 保护.pdf' })).toBeEnabled();
     const detach = board.getByRole('button', { name: '解除 保护.pdf' });
     await expect.soft(detach).toBeDisabled({ timeout: 3000 });
@@ -771,7 +772,7 @@ test('上传晚到遇到新项目待确认动作，原卡提示重做且重做�
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: targetId,
     type: 'project.create', expected: null, payload: { workspaceDirectory: { mode: 'default' }, name: '独立项目' } });
   await page.reload();
-  const sourceTab = page.locator(`[role="tab"][title="${source.id}"]`);
+  const sourceTab = page.locator(`[role="tab"][data-project-id="${source.id}"]`);
   const targetTab = page.getByRole('tab', { name: '独立项目', exact: true });
   const board = page.getByRole('complementary', { name: '写字板' });
   await page.getByRole('button', { name: '恢复原卡', exact: true }).click();
@@ -905,7 +906,7 @@ for (const [read, next] of [['map', 'reread'], ['history', 'reread'], ['map', 'w
       const target = page.getByRole('tab', { name: '等待读取的目标项目', exact: true });
       await target.click();
       await expect(target).toHaveAttribute('aria-selected', 'false');
-      await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('title', project.id);
+      await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', project.id);
       await expect(page.getByRole('status')).toHaveText('附件已保存，列表读取失败', { timeout: 4000 });
     }
     await reread.click();
@@ -913,7 +914,7 @@ for (const [read, next] of [['map', 'reread'], ['history', 'reread'], ['map', 'w
     await expect(page.getByRole('status')).toHaveText('已保存到本机');
     await expect(reread).toHaveCount(0);
     if (next === 'switch') {
-      await page.getByRole('button', { name: '导出', exact: true }).click();
+      await openExportMenu(page);
       await expect(page.getByRole('menuitem', { name: '下载可读摘要（Markdown）' })).toBeEnabled();
     }
     expect(sends).toBe(1);

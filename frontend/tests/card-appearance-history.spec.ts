@@ -1,5 +1,6 @@
 import { test, expect, place } from "./card-appearance-fixture";
 import { writeFileSync } from "node:fs";
+import { openRename } from './topbar-fixture';
 
 test("A9-R1 预览checkbox保留焦点时快捷键沿单一Mapping历史撤销和重做", async ({
   page,
@@ -142,7 +143,7 @@ test("A9-R1 标题和项目名称保留原生文本撤销，不同时撤销项�
   );
   await title.press("Enter");
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
-  await page.getByRole("button", { name: "重命名当前项目" }).click();
+  await openRename(page);
   const saved = await workspace.state();
   const name = page.getByRole("dialog", { name: "重命名项目" }).getByRole("textbox", { name: "项目名称", exact: true });
   await name.press("Meta+a");

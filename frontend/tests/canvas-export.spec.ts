@@ -5,6 +5,7 @@ import type { Page } from '@playwright/test';
 import { test, expect, place, type Workspace } from './writing-board-fixture';
 import { seedCanvasExportSample } from './canvas-export-fixture';
 import { EXPORT_CAPTURE_EVENT, EXPORT_CONTENT_SELECTOR, EXPORT_IGNORE_SELECTOR, EXPORT_PADDING } from '../src/canvas-export-markers';
+import { openExportMenu, openProjectMenu } from './topbar-fixture';
 
 // 内容范围用 querySelectorAll 命中后代，这里用 matches 命中控件自身。连线文字因此两边都有。
 // 内容只按控件自己判定：会话容器里的 textarea 祖先虽带 .connector-label，也不能算内容。
@@ -24,7 +25,7 @@ test('同一导出入口在摘要生成失败时不显示下载成功，重试�
     payload: { id: card.id, text: '这是已保存的长正文第一段。\n这是第二段，用于真实 Markdown 下载。' },
   });
   await page.reload();
-  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  await expect(page.locator('.save-state').getByRole('status').first()).toHaveText('已保存到本机');
   const saved = await workspace.state();
   let fail = true;
   const downloads: string[] = [];
@@ -36,24 +37,28 @@ test('同一导出入口在摘要生成失败时不显示下载成功，重试�
     } else await route.continue();
   });
 
-  const trigger = page.getByRole('button', { name: '导出', exact: true });
-  await trigger.focus();
-  await page.keyboard.press('Enter');
+  const trigger = page.getByRole('button', { name: '项目菜单', exact: true });
+  await openExportMenu(page);
   const action = page.getByRole('menuitem', { name: '下载可读摘要（Markdown）', exact: true });
   const imageAction = page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true });
   await expect(action).toBeFocused();
-  await page.keyboard.press('Tab');
+  await page.keyboard.press('ArrowDown');
   await expect(imageAction).toBeFocused();
-  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('ArrowUp');
   await expect(action).toBeFocused();
   const packageAction = page.getByRole('menuitem', { name: '下载完整项目包（ZIP）', exact: true });
   await page.keyboard.press('End');
-  await expect(packageAction).toBeFocused();
+  await expect(page.getByRole('menuitem', { name: '返回项目菜单', exact: true })).toBeFocused();
   await page.keyboard.press('Home');
   await expect(action).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await expect(packageAction).toBeFocused();
+  await page.keyboard.press('Home');
   await expect(page.getByText('只导出当前已保存状态；未保存草稿不包含在内。')).toBeVisible();
   await action.click();
-  await expect(page.getByRole('status')).toHaveText('摘要生成失败，请重试；项目未修改');
+  await expect(page.locator('.export-operation-status')).toHaveText('摘要生成失败，请重试；项目未修改');
+  await expect(page.locator('.save-state').getByRole('status').first()).toHaveText('已保存到本机');
   expect(downloads).toEqual([]);
 
   await expect(action).toBeFocused();
@@ -67,15 +72,17 @@ test('同一导出入口在摘要生成失败时不显示下载成功，重试�
   expect(markdown).toContain('导出卡');
   expect(markdown).toContain('这是已保存的长正文第一段。\n这是第二段，用于真实 Markdown 下载。');
   expect(markdown).toContain('这是可读摘要，不是完整恢复，也不是备份');
-  await expect(page.getByRole('status')).toHaveText('可读摘要下载已开始');
+  await expect(page.locator('.export-operation-status')).toHaveText('可读摘要下载已开始');
   expect((await workspace.state()).project.revision).toBe(saved.project.revision);
 
   await page.keyboard.press('Escape');
+  await expect(page.getByRole('menuitem', { name: '导出…', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
-  await expect(action).toHaveCount(0);
+  await expect(action).toBeHidden();
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
   await page.getByRole('textbox', { name: '卡片正文', exact: true }).fill('导出后的新正文');
-  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  await expect(page.locator('.save-state').getByRole('status').first()).toHaveText('已保存到本机');
   expect((await workspace.state()).project.revision).toBe(saved.project.revision + 1);
 });
 
@@ -256,7 +263,7 @@ test('混合样本分别下载摘要与真实画布 PNG，遮挡和重启后的�
   const coveredTitle = intersection(layout.topCard.title, layout.bottom.card);
   expect(coveredTitle, '上层标题应落在底层卡片范围内').not.toBeNull();
 
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await openExportMenu(page);
   const markdownDownload = page.waitForEvent('download');
   await page.getByRole('menuitem', { name: '下载可读摘要（Markdown）', exact: true }).click();
   const markdown = await markdownDownload;
@@ -296,7 +303,7 @@ test('混合样本分别下载摘要与真实画布 PNG，遮挡和重启后的�
 
   await workspace.restart();
   await workspace.open(page);
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await openExportMenu(page);
   const secondDownload = page.waitForEvent('download');
   await page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true }).click();
   const secondPath = resolve(`../backend/artifacts/issue37-20261115/downloads/canvas-r${revision}-restarted.png`);
@@ -320,7 +327,7 @@ test('聊天占满及写字板单区均可从顶栏导出同一画布图像', as
   const sample = await seedCanvasExportSample(page, workspace);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   async function exportPng() {
-    await button('导出').click();
+    await openExportMenu(page);
     const pending = page.waitForEvent('download');
     await page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true }).click();
     const png = await decodedPng((await (await pending).path())!);
@@ -355,11 +362,11 @@ test('画布光栅化失败不显示成功，同一已保存状态可重试下�
       return original.call(this, callback, type, quality);
     };
   });
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await openExportMenu(page);
   const action = page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true });
   await action.click();
-  await expect(page.getByRole('status')).toHaveText(/画布图像生成失败：受控光栅化失败/);
-  await expect(page.getByRole('status')).not.toHaveText(/下载已开始/);
+  await expect(page.locator('.export-operation-status')).toHaveText(/画布图像生成失败：受控光栅化失败/);
+  await expect(page.locator('.export-operation-status')).not.toHaveText(/下载已开始/);
   expect(downloads).toEqual([]);
   expect((await workspace.state()).project.revision).toBe(revision);
 
@@ -368,7 +375,7 @@ test('画布光栅化失败不显示成功，同一已保存状态可重试下�
   const download = await retry;
   const path = resolve(`../backend/artifacts/issue37-20261115/downloads/canvas-r${revision}-retry.png`);
   await download.saveAs(path);
-  await expect(page.getByRole('status')).toHaveText('画布图像下载已开始');
+  await expect(page.locator('.export-operation-status')).toHaveText('画布图像下载已开始');
   expect((await workspace.state()).project.revision).toBe(revision);
   expect((await decodedPng(path)).greenPixels).toBeGreaterThan(100);
 });
@@ -406,10 +413,15 @@ test('导出进行中开始拖动时不下载未保存预览，取消后同一 r
   if (!rest) throw new Error('卡片尚未出现');
   const downloads: string[] = [];
   page.on('download', download => downloads.push(download.suggestedFilename()));
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await openExportMenu(page);
   await holdCanvasExport(page);
   await page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true }).click();
-  await expect(page.getByRole('status')).toHaveText('正在生成画布图像…');
+  await expect(page.locator('.export-operation-status')).toHaveText('正在生成画布图像…');
+  await page.keyboard.press('Escape');
+  const exportEntry = page.getByRole('menuitem', { name: '导出…', exact: true });
+  await expect(exportEntry).toBeFocused();
+  await exportEntry.press('Enter');
+  await expect(page.getByRole('menuitem', { name: '返回项目菜单', exact: true })).toBeFocused();
   const box = await node.boundingBox();
   if (!box) throw new Error('卡片尚未出现');
 
@@ -421,7 +433,7 @@ test('导出进行中开始拖动时不下载未保存预览，取消后同一 r
   expect(moved!.x).toBeGreaterThan(box.x + 40);
 
   await releaseCanvasExport(page);
-  await expect(page.getByRole('status')).toHaveText(/尚未保存的编辑/);
+  await expect(page.locator('.export-operation-status')).toHaveText(/尚未保存的编辑/);
   expect(downloads).toEqual([]);
   expect(await page.locator('.workspace').getAttribute('data-revision')).toBe(String(revision));
   expect((await workspace.state()).project.revision).toBe(revision);
@@ -435,13 +447,13 @@ test('导出进行中开始拖动时不下载未保存预览，取消后同一 r
   }).toBe(true);
   expect((await workspace.state()).project.revision).toBe(revision);
 
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await openExportMenu(page);
   const retry = page.waitForEvent('download');
   await page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true }).click();
   const download = await retry;
   expect(download.suggestedFilename()).toBe(`${saved.project.name}-r${revision}.png`);
   expect(await download.path()).not.toBeNull();
-  await expect(page.getByRole('status')).toHaveText('画布图像下载已开始');
+  await expect(page.locator('.export-operation-status')).toHaveText('画布图像下载已开始');
   expect((await workspace.state()).project.revision).toBe(revision);
   expect(downloads).toEqual([`${saved.project.name}-r${revision}.png`]);
 });
@@ -452,10 +464,10 @@ test('导出进行中输入尚未保存的正文时，不把草稿下载为旧 r
   const revision = saved.project.revision;
   const downloads: string[] = [];
   page.on('download', download => downloads.push(download.suggestedFilename()));
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await openExportMenu(page);
   await holdCanvasExport(page);
   await page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true }).click();
-  await expect(page.getByRole('status')).toHaveText('正在生成画布图像…');
+  await expect(page.locator('.export-operation-status')).toHaveText('正在生成画布图像…');
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
   await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   const body = page.getByRole('textbox', { name: '卡片正文', exact: true });
@@ -463,7 +475,7 @@ test('导出进行中输入尚未保存的正文时，不把草稿下载为旧 r
   await expect(page.locator('.react-flow__node').first()).toContainText('这是尚未保存的预览正文');
   await releaseCanvasExport(page);
   expect(await page.locator('.workspace').getAttribute('data-revision')).toBe(String(revision));
-  await expect(page.getByRole('status')).toHaveText(/尚未保存的编辑/);
+  await expect(page.locator('.export-operation-status')).toHaveText(/尚未保存的编辑/);
   expect(downloads).toEqual([]);
 });
 
@@ -475,7 +487,7 @@ async function drawFrame(page: Page, workspace: Workspace) {
   await page.mouse.move(bounds.x + 960, bounds.y + 430, { steps: 6 });
   await page.mouse.up();
   await expect.poll(async () => (await workspace.state()).frames?.length ?? 0).toBe(1);
-  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  await expect(page.locator('.save-state').getByRole('status').first()).toHaveText('已保存到本机');
   await page.getByRole('button', { name: '分区1', exact: true }).dblclick();
   await expect(page.getByRole('textbox', { name: '分区名称', exact: true })).toHaveValue('分区1');
 }
@@ -488,7 +500,7 @@ test('分区名称未按 Enter 保存时，导出动作不可用且不下载', a
   page.on('download', download => downloads.push(download.suggestedFilename()));
   await page.getByRole('textbox', { name: '分区名称', exact: true }).fill('未保存的分区名');
   await expect(page.locator('.canvas-frame')).toContainText('未保存的分区名');
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await openExportMenu(page);
   await expect(page.getByRole('menuitem', { name: '下载可读摘要（Markdown）', exact: true })).toBeDisabled();
   await expect(page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true })).toBeDisabled();
   await expect(page.getByRole('note')).toHaveText('当前有未保存内容，请先完成保存；导出只读取已保存状态。');
@@ -502,16 +514,16 @@ test('导出进行中修改分区名称时，不下载未保存标题', async ({
   const revision = (await workspace.state()).project.revision;
   const downloads: string[] = [];
   page.on('download', download => downloads.push(download.suggestedFilename()));
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await openExportMenu(page);
   await holdCanvasExport(page);
   await page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true }).click();
-  await expect(page.getByRole('status')).toHaveText('正在生成画布图像…');
+  await expect(page.locator('.export-operation-status')).toHaveText('正在生成画布图像…');
   const name = page.getByRole('textbox', { name: '分区名称', exact: true });
   await name.fill('生成途中的分区名');
   await expect(page.locator('.canvas-frame')).toContainText('生成途中的分区名');
   await releaseCanvasExport(page);
   expect(await page.locator('.workspace').getAttribute('data-revision')).toBe(String(revision));
-  await expect(page.getByRole('status')).toHaveText(/尚未保存的编辑/);
+  await expect(page.locator('.export-operation-status')).toHaveText(/尚未保存的编辑/);
   expect(downloads).toEqual([]);
   expect((await workspace.state()).project.revision).toBe(revision);
   expect((await workspace.state()).frames![0]!.name).toBe('分区1');
@@ -524,7 +536,7 @@ test('导出进行中修改连线文字时，不把草稿下载为旧 revision �
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'connector.label', expected: created.connectorVersions['export-inflight-line'],
     payload: { id: 'export-inflight-line', label: { text: '已保存连线', position: 0.5, fontSize: 16, color: '#252933', bold: false } } });
   await page.reload();
-  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  await expect(page.locator('.save-state').getByRole('status').first()).toHaveText('已保存到本机');
   const revision = (await workspace.state()).project.revision;
   let releaseSave = () => undefined;
   await page.route('**/api/mapping/execute', async route => {
@@ -535,10 +547,10 @@ test('导出进行中修改连线文字时，不把草稿下载为旧 revision �
   const downloads: string[] = [];
   page.on('download', download => downloads.push(download.suggestedFilename()));
   try {
-    await page.getByRole('button', { name: '导出', exact: true }).click();
+    await openExportMenu(page);
     await holdCanvasExport(page);
     await page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true }).click();
-    await expect(page.getByRole('status')).toHaveText('正在生成画布图像…');
+    await expect(page.locator('.export-operation-status')).toHaveText('正在生成画布图像…');
     await page.getByRole('button', { name: '连线文字', exact: true }).dblclick();
     const input = page.getByRole('textbox', { name: '连线文字', exact: true });
     await expect(input).toHaveValue('已保存连线');
@@ -547,7 +559,7 @@ test('导出进行中修改连线文字时，不把草稿下载为旧 revision �
     await releaseCanvasExport(page);
     expect(await page.locator('.workspace').getAttribute('data-revision')).toBe(String(revision));
     expect(downloads).toEqual([]);
-    await expect(page.getByRole('status')).toHaveText(/尚未保存的编辑/);
+    await expect(page.locator('.export-operation-status')).toHaveText(/尚未保存的编辑/);
   } finally {
     releaseSave();
     await page.unrouteAll({ behavior: 'wait' });
@@ -561,14 +573,14 @@ test('导出进行中拖动连线文字位置时，不下载未保存的位置�
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'connector.label', expected: created.connectorVersions['export-label-move'],
     payload: { id: 'export-label-move', label: { text: '沿曲线移动', position: 0.25, fontSize: 16, color: '#252933', bold: false } } });
   await page.reload();
-  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  await expect(page.locator('.save-state').getByRole('status').first()).toHaveText('已保存到本机');
   const revision = (await workspace.state()).project.revision;
   const downloads: string[] = [];
   page.on('download', download => downloads.push(download.suggestedFilename()));
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await openExportMenu(page);
   await holdCanvasExport(page);
   await page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true }).click();
-  await expect(page.getByRole('status')).toHaveText('正在生成画布图像…');
+  await expect(page.locator('.export-operation-status')).toHaveText('正在生成画布图像…');
   const curve = page.getByRole('button', { name: '普通连线', exact: true }).locator('path');
   const target = await curve.evaluate(element => {
     const path = element as SVGPathElement;
@@ -586,7 +598,7 @@ test('导出进行中拖动连线文字位置时，不下载未保存的位置�
   }).toBe(true);
   await releaseCanvasExport(page);
   expect(await page.locator('.workspace').getAttribute('data-revision')).toBe(String(revision));
-  await expect(page.getByRole('status')).toHaveText(/尚未保存的编辑/);
+  await expect(page.locator('.export-operation-status')).toHaveText(/尚未保存的编辑/);
   expect(downloads).toEqual([]);
   expect((await workspace.state()).project.revision).toBe(revision);
   expect((await workspace.state()).connectors![0]!.label!.position).toBe(0.25);
@@ -602,7 +614,7 @@ test('正文保存失败时松开标签，位置预览退出且正文保存后�
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'connector.label', expected: created.connectorVersions['export-label-reject'],
     payload: { id: 'export-label-reject', label: { text: '沿曲线移动', position: 0.25, fontSize: 16, color: '#252933', bold: false } } });
   await page.reload();
-  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  await expect(page.locator('.save-state').getByRole('status').first()).toHaveText('已保存到本机');
   let failBody = true;
   await page.route('**/api/mapping/execute', async route => {
     const command = route.request().postDataJSON() as { type?: string };
@@ -621,7 +633,7 @@ test('正文保存失败时松开标签，位置预览退出且正文保存后�
     await page.getByRole('button', { name: '编辑正文', exact: true }).click();
     await page.getByRole('button', { name: '与画布并排', exact: true }).click();
     await page.getByRole('textbox', { name: '卡片正文', exact: true }).fill('尚未保存的正文');
-    await expect(page.getByRole('status')).toHaveText('保存未完成');
+    await expect(page.locator('.save-state').getByRole('status').first()).toHaveText('保存未完成');
     const curve = page.getByRole('button', { name: '普通连线', exact: true }).locator('path');
     const target = await curve.evaluate(element => {
       const path = element as SVGPathElement;
@@ -647,20 +659,20 @@ test('正文保存失败时松开标签，位置预览退出且正文保存后�
     expect((await workspace.state()).connectors!.find(item => item.id === 'export-label-reject')!.label!.position).toBe(0.25);
     failBody = false;
     await page.getByRole('button', { name: '重试保存', exact: true }).click();
-    await expect(page.getByRole('status')).toHaveText('已保存到本机');
+    await expect(page.locator('.save-state').getByRole('status').first()).toHaveText('已保存到本机');
     expect(labelCommands).toEqual([]);
     expect((await workspace.state()).connectors!.find(item => item.id === 'export-label-reject')!.label!.position).toBe(0.25);
     await page.getByRole('button', { name: '关闭正文', exact: true }).click();
     await expect(page.getByRole('complementary', { name: '写字板', exact: true })).toHaveCount(0);
     const downloads: string[] = [];
     page.on('download', download => downloads.push(download.suggestedFilename()));
-    await page.getByRole('button', { name: '导出', exact: true }).click();
+    await openExportMenu(page);
     const image = page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true });
     await expect(image).toBeEnabled();
     const png = page.waitForEvent('download');
     await image.click();
     expect((await png).suggestedFilename()).toContain('.png');
-    await expect(page.getByRole('status')).toHaveText('画布图像下载已开始');
+    await expect(page.locator('.export-operation-status')).toHaveText('画布图像下载已开始');
     expect(downloads).toHaveLength(1);
     expect((await workspace.state()).connectors!.find(item => item.id === 'export-label-reject')!.label!.position).toBe(0.25);
   } finally {
@@ -681,7 +693,9 @@ test('未确认保存时导出动作都禁用，保存完成后才恢复且草�
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
   await page.getByRole('textbox', { name: '卡片正文', exact: true }).fill('尚未确认保存的草稿');
   await expect.poll(() => release !== undefined).toBe(true);
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  const projectMenu = await openProjectMenu(page);
+  await projectMenu.getByRole('menuitem', { name: '导出…', exact: true }).press('Enter');
+  await expect(page.getByRole('menuitem', { name: '返回项目菜单', exact: true })).toBeFocused();
   const markdown = page.getByRole('menuitem', { name: '下载可读摘要（Markdown）', exact: true });
   const image = page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true });
   const fullPackage = page.getByRole('menuitem', { name: '下载完整项目包（ZIP）', exact: true });
@@ -691,7 +705,7 @@ test('未确认保存时导出动作都禁用，保存完成后才恢复且草�
   await expect(page.getByRole('note')).toHaveText('当前有未保存内容，请先完成保存；导出只读取已保存状态。');
   expect((await workspace.state()).project.revision).toBe(before.project.revision);
   release!();
-  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  await expect(page.locator('.save-state').getByRole('status').first()).toHaveText('已保存到本机');
   await expect(markdown).toBeEnabled();
   await expect(image).toBeEnabled();
   await expect(fullPackage).toBeEnabled();
@@ -707,14 +721,14 @@ test('裁剪进行中不下载图像，取消后导出动作恢复', async ({ pa
     payload: { id: 'export-crop-image', content: { assetId: 'export-crop', crop: { x: 0, y: 0, width: 1, height: 1 } },
       pose: { x: 120, y: 120, width: 160, height: 120, rotation: 0 } } });
   await page.reload();
-  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  await expect(page.locator('.save-state').getByRole('status').first()).toHaveText('已保存到本机');
   const revision = (await workspace.state()).project.revision;
   await page.getByRole('img', { name: '导出裁剪.svg', exact: true }).click();
   await page.getByRole('toolbar', { name: '图片操作', exact: true }).getByRole('button', { name: '裁剪', exact: true }).click();
   await expect(page.getByRole('region', { name: '图片裁剪', exact: true })).toBeVisible();
   const downloads: string[] = [];
   page.on('download', download => downloads.push(download.suggestedFilename()));
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await openExportMenu(page);
   const markdown = page.getByRole('menuitem', { name: '下载可读摘要（Markdown）', exact: true });
   const image = page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true });
   const fullPackage = page.getByRole('menuitem', { name: '下载完整项目包（ZIP）', exact: true });
@@ -741,20 +755,20 @@ test('导出进行中打开连线文字编辑框但不输入时，不把编辑�
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'connector.label', expected: created.connectorVersions['export-idle-label'],
     payload: { id: 'export-idle-label', label: { text: '导出时的连线文字', position: 0.5, fontSize: 16, color: '#252933', bold: false } } });
   await page.reload();
-  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  await expect(page.locator('.save-state').getByRole('status').first()).toHaveText('已保存到本机');
   const revision = (await workspace.state()).project.revision;
   const downloads: string[] = [];
   page.on('download', download => downloads.push(download.suggestedFilename()));
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await openExportMenu(page);
   await holdCanvasExport(page);
   await page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true }).click();
-  await expect(page.getByRole('status')).toHaveText('正在生成画布图像…');
+  await expect(page.locator('.export-operation-status')).toHaveText('正在生成画布图像…');
   await page.getByRole('button', { name: '连线文字', exact: true }).dblclick();
   // 打开但未输入：hasPending() 为假，编辑框本身仍会被画进图像。
   await expect(page.getByRole('textbox', { name: '连线文字', exact: true })).toHaveValue('导出时的连线文字');
   await releaseCanvasExport(page);
   expect(await page.locator('.workspace').getAttribute('data-revision')).toBe(String(revision));
   expect(downloads).toEqual([]);
-  await expect(page.getByRole('status')).toHaveText(/尚未保存的编辑/);
+  await expect(page.locator('.export-operation-status')).toHaveText(/尚未保存的编辑/);
   expect((await workspace.state()).project.revision).toBe(revision);
 });

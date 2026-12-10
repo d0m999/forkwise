@@ -282,11 +282,11 @@ test('结构owner确认写入后补读失败先保项目A，补读完成才切�
   const f = await fiveMembers(page, workspace), projectId = f.before.project.id;
   await createTestProject(page);
   await expect.poll(async () => {
-    const id = await page.getByRole('tab', { selected: true }).getAttribute('title'); return !!id && id !== projectId;
+    const id = await page.getByRole('tab', { selected: true }).getAttribute('data-project-id'); return !!id && id !== projectId;
   }).toBe(true);
-  const otherId = (await page.getByRole('tab', { selected: true }).getAttribute('title'))!;
+  const otherId = (await page.getByRole('tab', { selected: true }).getAttribute('data-project-id'))!;
   expect(otherId).toBeTruthy(); expect(otherId).not.toBe(projectId);
-  const tabA = page.locator('[role="tab"][title="' + projectId + '"]'), tabB = page.locator('[role="tab"][title="' + otherId + '"]');
+  const tabA = page.locator('[role="tab"][data-project-id="' + projectId + '"]'), tabB = page.locator('[role="tab"][data-project-id="' + otherId + '"]');
   const readState = async (id: string) => {
     const response = await page.request.get(workspace.origin + '/api/mapping/projects/' + id);
     expect(response.status()).toBe(200); return response.json();

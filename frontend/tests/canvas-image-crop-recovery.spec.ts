@@ -1,6 +1,7 @@
 import { createTestProject } from "./project-fixture";
 import { test, expect } from './writing-board-fixture';
 import { seedCrop } from './canvas-image-crop-fixture';
+import { openRename } from './topbar-fixture';
 
 test('已应用裁剪的预览用取消按钮Enter放弃draft并回到原图焦点', async ({ page, workspace }) => {
   const projectId = (await workspace.state()).project.id;
@@ -145,7 +146,7 @@ test('A裁剪在途切B仍可画布输入和独立历史，晚ACK只A且不抢B�
   await createTestProject(page);
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).not.toBe(f.projectId);
   const bId = new URL(page.url()).searchParams.get('project')!;
-  await page.locator(`[role="tab"][title="${f.projectId}"]`).click();
+  await page.locator(`[role="tab"][data-project-id="${f.projectId}"]`).click();
   let reached = false, release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   await page.route('**/api/mapping/execute', async route => {
@@ -158,7 +159,7 @@ test('A裁剪在途切B仍可画布输入和独立历史，晚ACK只A且不抢B�
     await crop.getByRole('button', { name: '调整裁剪范围：右', exact: true }).press('Shift+ArrowLeft');
     await crop.getByRole('button', { name: '完成', exact: true }).click();
     await expect.poll(() => reached).toBe(true);
-    await page.locator(`[role="tab"][title="${bId}"]`).click();
+    await page.locator(`[role="tab"][data-project-id="${bId}"]`).click();
     await page.getByRole('button', { name: '卡片', exact: true }).click();
     await page.locator('.react-flow__pane').click({ position: { x: 350, y: 250 } });
     const title = page.getByLabel('卡片标题', { exact: true });
@@ -169,7 +170,7 @@ test('A裁剪在途切B仍可画布输入和独立历史，晚ACK只A且不抢B�
     await expect.poll(async () => (await read(bId)).cards.length).toBe(0);
     await page.getByRole('button', { name: '重做', exact: true }).click();
     await expect.poll(async () => (await read(bId)).cards.length).toBe(1);
-    await page.getByRole('button', { name: '重命名当前项目', exact: true }).click();
+    await openRename(page);
     const input = page.getByRole('textbox', { name: '项目名称', exact: true });
     await input.fill('B输入保持'); const beforeACK = { state: await read(bId), history: await read(bId, '/history') };
     release(); await expect(page.getByRole('status')).toHaveText('已保存到本机');

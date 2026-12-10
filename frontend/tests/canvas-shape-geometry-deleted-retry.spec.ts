@@ -27,9 +27,9 @@ test("形状移动与尺寸已提交丢ACK后被对方删除，原冻结请求�
   const original = await read(), protectedShape = original.shapes.find((value: any) => value.id === "protected-shape");
   await createTestProject(page);
   await expect(page.getByRole("tab")).toHaveCount(2);
-  await expect.poll(() => page.getByRole("tab", { selected: true }).getAttribute("title")).not.toBe(projectId);
-  const otherId = (await page.getByRole("tab", { selected: true }).getAttribute("title"))!;
-  const tab = (id: string) => page.locator('[role="tab"][title="' + id + '"]');
+  await expect.poll(() => page.getByRole("tab", { selected: true }).getAttribute("data-project-id")).not.toBe(projectId);
+  const otherId = (await page.getByRole("tab", { selected: true }).getAttribute("data-project-id"))!;
+  const tab = (id: string) => page.locator('[role="tab"][data-project-id="' + id + '"]');
   await tab(projectId).click(); await expect(tab(projectId)).toHaveAttribute("aria-selected", "true");
   let active: { type: string; id: string; attempts: any[] } | null = null;
   await page.route("**/api/mapping/execute", async route => {

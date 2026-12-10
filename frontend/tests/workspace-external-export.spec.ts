@@ -92,7 +92,7 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
   }
   await workspace.execute(page, createFrameCommand(await workspace.state(), [], { x: 70, y: 610, width: 6000, height: 140 }));
   await createTestProject(page, '选区渲染的另一项目');
-  const otherProject = (await page.getByRole('tab', { selected: true }).getAttribute('title'))!;
+  const otherProject = (await page.getByRole('tab', { selected: true }).getAttribute('data-project-id'))!;
   await apply('thought.create', { id: 'private-other', title: 'OTHER_PROJECT_CONTENT', text: 'CROSS_PROJECT_PRIVATE', x: 100, y: 180 }, null, otherProject);
   await page.getByRole('tab', { name: projectName, exact: true }).click();
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).toBe(projectId);

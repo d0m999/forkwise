@@ -104,7 +104,7 @@ test('图片旋转与切项目同时开始，晚ACK只确认原图且不抢回�
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).not.toBe(original.projectId);
   const currentId = new URL(page.url()).searchParams.get('project')!;
   const before = await (await page.request.get(workspace.origin + '/api/mapping/projects/' + currentId)).json();
-  await page.locator(`[role="tab"][title="${original.projectId}"]`).click();
+  await page.locator(`[role="tab"][data-project-id="${original.projectId}"]`).click();
   const visual = page.getByRole('img', { name: '已裁剪拉伸.svg', exact: true }); await visual.click();
   await expect(page.getByRole('button', { name: '向右旋转90°', exact: true })).toBeEnabled();
   let reached = false, release!: () => void;
@@ -117,10 +117,10 @@ test('图片旋转与切项目同时开始，晚ACK只确认原图且不抢回�
     // Two public controls start before their asynchronous save boundaries settle.
     await page.evaluate(currentId => {
       Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent === '向右旋转90°')!.click();
-      document.querySelector<HTMLButtonElement>(`[role="tab"][title="${currentId}"]`)!.click();
+      document.querySelector<HTMLButtonElement>(`[role="tab"][data-project-id="${currentId}"]`)!.click();
     }, currentId);
     await expect.poll(() => reached).toBe(true);
-    const selected = page.locator(`[role="tab"][title="${currentId}"]`);
+    const selected = page.locator(`[role="tab"][data-project-id="${currentId}"]`);
     await expect(selected).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByRole('status'), '原图布局尚未确认时不能声称所有保存已完成').not.toHaveText('已保存到本机');
     release(); await expect(page.getByRole('status')).toHaveText('已保存到本机');

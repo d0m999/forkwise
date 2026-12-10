@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { ProjectDirectoryField } from './project-directory-field';
 import { api, MappingError } from './api';
 import { WorkspaceProjectDialog } from './workspace-project-dialog';
+import { createPortal } from 'react-dom';
 import { UNKNOWN_RESULT_CODES } from '../../backend/src/mapping/recovery-contract';
 import type { ImportPreview } from '../../backend/src/mapping/package-import';
 import type { PackageFailure } from '../../backend/src/mapping/package-verify';
@@ -54,9 +55,12 @@ function readAttempt(key: string): Attempt | null {
     ...(value.workspacePath !== undefined ? { workspacePath: value.workspacePath } : {}) };
 }
 
-export function ImportPackage({ disabled, onImported }: {
+export function ImportPackage({ disabled, onImported, menuItem = false, returnFocus, onOpen }: {
   disabled: boolean;
   onImported: (projectId: string, notice?: string) => Promise<void>;
+  menuItem?: boolean;
+  returnFocus?: RefObject<HTMLButtonElement | null>;
+  onOpen?: () => void;
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -100,7 +104,7 @@ export function ImportPackage({ disabled, onImported }: {
   useEffect(() => {
     if (!restoreTriggerFocus || disabled) return;
     setRestoreTriggerFocus(false);
-    if (!open && document.activeElement === document.body) trigger.current?.focus({ preventScroll: true });
+    if (!open && document.activeElement === document.body) (returnFocus?.current ?? trigger.current)?.focus({ preventScroll: true });
   }, [disabled, open, restoreTriggerFocus]);
 
   function close() {
@@ -114,7 +118,7 @@ export function ImportPackage({ disabled, onImported }: {
     setReadError('');
     setFailures([]);
     setPhase('idle');
-    requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => (returnFocus?.current ?? trigger.current)?.focus({ preventScroll: true }));
   }
 
   function trapTab(event: ReactKeyboardEvent<HTMLFormElement>) {
@@ -268,7 +272,8 @@ export function ImportPackage({ disabled, onImported }: {
           if (file) void choose(file);
         }}
       />
-      <button ref={trigger} type="button" disabled={disabled} onClick={() => {
+      <button ref={trigger} type="button" role={menuItem ? 'menuitem' : undefined} tabIndex={menuItem ? -1 : undefined} disabled={disabled} onClick={() => {
+        onOpen?.();
         setOpen(true);
         setSource(null);
         setMessage('');
@@ -279,7 +284,7 @@ export function ImportPackage({ disabled, onImported }: {
       }}>
         导入项目包
       </button>
-      {open && (
+      {open && createPortal(
         <WorkspaceProjectDialog dialog={dialog} label="导入项目包" dismiss={close}>
           <form ref={form} className="import-dialog" tabIndex={-1} onSubmit={(event) => void submit(event)} onKeyDown={trapTab}>
             <h2>导入项目包</h2>
@@ -390,7 +395,8 @@ export function ImportPackage({ disabled, onImported }: {
               </div>
             )}
           </form>
-        </WorkspaceProjectDialog>
+        </WorkspaceProjectDialog>,
+        document.body,
       )}
     </span>
   );

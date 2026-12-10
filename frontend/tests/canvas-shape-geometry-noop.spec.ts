@@ -23,10 +23,10 @@ test("形状移动与尺寸真实409确认同一目标的no-op回执释放保存
   const original = await read(), shape = original.shapes[0];
   await createTestProject(page);
   await expect(page.getByRole("tab")).toHaveCount(2);
-  await expect.poll(() => page.getByRole("tab", { selected: true }).getAttribute("title")).not.toBe(projectId);
-  const otherId = await page.getByRole("tab", { selected: true }).getAttribute("title");
+  await expect.poll(() => page.getByRole("tab", { selected: true }).getAttribute("data-project-id")).not.toBe(projectId);
+  const otherId = await page.getByRole("tab", { selected: true }).getAttribute("data-project-id");
   expect(otherId).not.toBe(projectId);
-  const tab = (id: string) => page.locator('[role="tab"][title="' + id + '"]');
+  const tab = (id: string) => page.locator('[role="tab"][data-project-id="' + id + '"]');
   await tab(projectId).click(); await expect(tab(projectId)).toHaveAttribute("aria-selected", "true");
   const visual = page.getByRole("img", { name: content.shortText, exact: true });
   await expect(visual).toBeVisible();

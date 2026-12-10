@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import type { Locator, Page } from '@playwright/test';
 import { add, button, clickSampleButton, controlledPlayer, mediaState, viewer, watch, yt } from './video-playback-fixture';
 import { expect, place, test } from './writing-board-fixture';
+import { openExportMenu } from './topbar-fixture';
 
 test.use({ metadataTransport: true, viewport: null });
 
@@ -102,7 +103,7 @@ test('原对象部分可见、完全移出与接回分别保持原会话、缩�
   await button(page, '关闭观看').press('Enter');
   await expect(page.locator('main.canvas')).toBeFocused();
   expect(await geometry(page)).toEqual(offscreenView);
-  await expect(page.locator(viewer + ', iframe')).toHaveCount(0);
+  await expect(page.locator(`${viewer}, iframe[title$=" 视频播放器"]`)).toHaveCount(0);
   const final = await workspace.state();
   expect(final.connectors).toEqual(lines);
   expect(final.videos![0]!.item).toEqual(video.item);
@@ -176,7 +177,7 @@ for (const width of [1250, 850]) test(width + 'px 真实窗口在写字板占满
   await expect(body).toBeFocused();
   await button(page, '关闭观看').press('Enter');
   await expect(board.getByRole('button', { name: wide ? '与画布并排' : '返回画布' })).toBeFocused();
-  await expect(page.locator(viewer + ', iframe')).toHaveCount(0);
+  await expect(page.locator(`${viewer}, iframe[title$=" 视频播放器"]`)).toHaveCount(0);
   await expect.poll(async () => (await workspace.state()).cards[0]!.body.blocks[0]!.text).toBe('边看边记，保持输入');
   writeFileSync(info.outputPath('board-return.json'), JSON.stringify({ windowBounds, zoom, before, after, final }));
 });
@@ -218,10 +219,16 @@ test('连续切小窗和全屏保留返回来源，工作台导航在小窗上�
   await button(page, '项目导航').click();
   await title.focus();
   for (let n = 0; n < 65; n++) await page.keyboard.press('ArrowRight');
-  await button(page, '导出').click();
-  const menu = page.getByRole('menu', { name: '导出当前项目' });
+  await openExportMenu(page);
+  const menu = page.getByRole('menu', { name: '导出当前项目', exact: true });
   await menuOverMini(menu.getByRole('menuitem').last());
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
+  const exportEntry = page.getByRole('menuitem', { name: '导出…', exact: true });
+  await expect(exportEntry).toBeFocused();
+  await menuOverMini(exportEntry);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu', { name: '项目菜单', exact: true })).toBeHidden();
+  await expect(button(page, '项目菜单')).toBeFocused();
   expect((await workspace.state()).videos).toHaveLength(1);
 });

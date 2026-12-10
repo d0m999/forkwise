@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import { test, expect, type Workspace } from './writing-board-fixture';
+import { openExportMenu } from './topbar-fixture';
 
 async function createUnmeasuredCards(page: Page, workspace: Workspace, total: number) {
   const { project } = await workspace.state();
@@ -40,7 +41,7 @@ test('首开一批未测量卡片，保留独立布局确认且不逐张重读�
   expect(after.project.revision).toBe(project.revision + total * 2);
   expect(after.cards.every(value => (value.item.heightPolicy?.necessaryHeight ?? 0) > 0)).toBe(true);
   expect((await timeline()).undo.map((action: { id: string }) => action.id)).toEqual(before.undo.map((action: { id: string }) => action.id));
-  await page.getByRole('button', { name: '导出', exact: true }).press('Enter');
+  await openExportMenu(page);
   await expect(page.getByRole('menuitem', { name: '下载可读摘要（Markdown）', exact: true })).toBeEnabled();
   expect(indexReads).toBeLessThan(total);
 });

@@ -33,8 +33,9 @@ export function WorkspaceSelectionShare({ project, targets, disabled, dialog }: 
     } catch { /* The live dialog still retains the fixed confirmation. */ }
   }
   return <>
-    <button type="button" aria-haspopup="dialog" disabled={disabled || !targets.length && !pending}
-      onMouseDown={event => event.preventDefault()} onClick={() => setSelection(pending?.input.targets ?? targets)}>分享选区给外部 Agent</button>
+    <button type="button" className="topbar-share" aria-label="分享选区给外部 Agent" aria-haspopup="dialog" disabled={disabled || !targets.length && !pending}
+      title={disabled ? '完成当前操作后可分享选区' : !targets.length && !pending ? '选择卡片或画布对象后可分享' : '分享选区给外部 Agent'}
+      onMouseDown={event => event.preventDefault()} onClick={() => setSelection(pending?.input.targets ?? targets)}><span className="topbar-full-label">分享选区给外部 Agent</span><span className="topbar-short-label">分享</span></button>
     {selection && <SelectionDialog project={project} targets={selection} dialog={dialog} close={() => setSelection(undefined)}
       pending={pending} retainPending={retainPending} />}
   </>;

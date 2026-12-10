@@ -36,11 +36,11 @@ async function createProject(page: Page, previous: string) {
   }).not.toBeNull();
   const targetId = new URL(page.url()).searchParams.get('project')!;
   expect(targetId).not.toBe(previous);
-  await expect(page.locator(`[role="tab"][title="${targetId}"]`)).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator(`[role="tab"][data-project-id="${targetId}"]`)).toHaveAttribute('aria-selected', 'true');
   return targetId;
 }
 async function switchProject(page: Page, projectId: string) {
-  await page.locator(`[role="tab"][title="${projectId}"]`).click();
+  await page.locator(`[role="tab"][data-project-id="${projectId}"]`).click();
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).toBe(projectId);
   await expect(page.getByRole('status')).toHaveText('已保存到本机');
 }
@@ -83,7 +83,7 @@ async function cutMoved(page: Page, workspace: Workspace, sourceId: string, nati
   return envelope.cut as { cutId: string; sourceProjectId: string };
 }
 async function pasteInto(page: Page, targetId: string, native?: NativeCanvasClipboard) {
-  await expect(page.locator(`[role="tab"][title="${targetId}"]`)).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator(`[role="tab"][data-project-id="${targetId}"]`)).toHaveAttribute('aria-selected', 'true');
   const pane = (await page.locator('.react-flow__pane').boundingBox())!;
   await page.mouse.move(pane.x + 420, pane.y + 260);
   await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });

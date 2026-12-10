@@ -1,4 +1,5 @@
 import { test, expect } from "./writing-board-fixture";
+import { openExportMenu } from "./topbar-fixture";
 
 test("形状工具以五个预设点击创建真实几何，一次撤销重做保持身份和保护对象，服务重开后仍可见", async ({ page, workspace }) => {
   const projectId = (await workspace.state()).project.id;
@@ -193,7 +194,7 @@ for (const flow of ["before", "after", "retry", "retry-edit", "retry-title"] as 
     const destinationTab = page.getByRole("tab", { name: "切换目标项目", exact: true });
     const tool = (name: string) => page.getByRole("button", { name, exact: true });
     const canvas = page.locator(".react-flow__pane");
-    await expect(page.getByRole("tab", { selected: true })).toHaveAttribute("title", source.id);
+    await expect(page.getByRole("tab", { selected: true })).toHaveAttribute("data-project-id", source.id);
     await tool("文字").click(); await canvas.click({ position: { x: 275, y: 230 } });
     const editor = page.getByRole("textbox", { name: "独立文字", exact: true });
     await expect(editor).toBeFocused();
@@ -308,8 +309,9 @@ for (const flow of ["before", "after", "retry", "retry-edit", "retry-title"] as 
           const saved = await (await page.request.get(`${workspace.origin}/api/mapping/projects/${destinationId}`)).json();
           expect(saved.texts[0].content.runs).toEqual([{ text: "新项目仍在编辑自己的草稿" }]);
         } else await expect(tool("文字")).toHaveAttribute("aria-pressed", "true");
-        await expect(tool("导出")).toBeEnabled();
         await expect(page.getByRole("status")).toHaveText("已保存到本机");
+        const exportMenu = await openExportMenu(page);
+        await expect(exportMenu.getByRole("menuitem", { name: "下载可读摘要（Markdown）", exact: true })).toBeEnabled();
       } else if (switchFirst) {
         const ack = page.waitForResponse(response => response.request().postDataJSON()?.type === "shape.create");
         releaseShape();

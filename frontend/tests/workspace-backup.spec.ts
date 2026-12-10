@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
 import Database from '../../backend/node_modules/better-sqlite3/lib/index.js';
 import { place } from './writing-board-fixture';
+import { openExportMenu } from './topbar-fixture';
 
 const ageDirectory = process.env.FORKWISE_TEST_AGE_DIR;
 
@@ -167,7 +168,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     const before = sourceFingerprints(sourceFiles);
     const dataDirectories = () => readdirSync(root).filter(name => name.startsWith('forkwise-restored-') || name.startsWith('.forkwise-'));
 
-    await page.getByRole('button', { name: '导出', exact: true }).press('Enter');
+    await openExportMenu(page);
     await expect(page.getByRole('menu', { name: '导出当前项目' })).toContainText('它不是加密备份');
     await page.keyboard.press('Escape');
     const { dialog, trigger } = await openBackup(page);
@@ -189,7 +190,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     await expect(trigger).toBeFocused();
     const exportMenu = page.getByRole('menu', { name: '导出当前项目' });
     if (width === 760) {
-      await page.getByRole('button', { name: '导出', exact: true }).press('Enter');
+      await openExportMenu(page);
       await expect(exportMenu).toBeVisible();
       for (let index = 0; index < 30; index++) {
         if (await trigger.evaluate(button => button === document.activeElement)) break;

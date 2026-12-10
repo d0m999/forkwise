@@ -219,7 +219,7 @@ test('从正式画布固定分享混合选区，外部 MCP 续页、定位和重
     await page.screenshot({ path: testInfo.outputPath('workspace-reference-located.png') });
     const clipboard = await preserveClipboard(page, testInfo, reference, false);
     try {
-      await page.getByRole('button', { name: '复制画布对象引用', exact: true }).click();
+      await page.getByRole('button', { name: '复制对象引用', exact: true }).click();
       await clipboard.wrote(reference);
       expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(reference);
     } finally { await clipboard.restore(); }
@@ -274,7 +274,7 @@ test('同项目与跨项目卡片及非卡片引用均保留未提交的分区�
   await shape(projectId, '本项目对象');
   await card(projectId, '本项目卡片');
   await createTestProject(page, '另一研究项目');
-  const otherId = (await page.getByRole('tab', { selected: true }).getAttribute('title'))!;
+  const otherId = (await page.getByRole('tab', { selected: true }).getAttribute('data-project-id'))!;
   await shape(otherId, '另一项目对象');
   await card(otherId, '另一项目卡片');
   await page.getByRole('tab').filter({ hasText: state.project.name }).click();
@@ -297,7 +297,7 @@ test('同项目与跨项目卡片及非卡片引用均保留未提交的分区�
     await refDialog.getByRole('button', { name: '取消', exact: true }).click();
     await expect(name).toHaveValue('未提交的分区名称');
     await expect(background).toHaveValue('#ddeeff');
-    await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('title', projectId);
+    await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', projectId);
   }
 
   await page.getByRole('button', { name: '保存分区' }).click();
@@ -311,7 +311,7 @@ test('同项目与跨项目卡片及非卡片引用均保留未提交的分区�
     .fill(`forkwise:card/${encodeURIComponent(otherId)}/${encodeURIComponent('另一项目卡片')}`);
   await refDialog.getByRole('button', { name: '打开', exact: true }).click();
   await expect(refDialog).toBeHidden();
-  await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('title', otherId);
+  await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', otherId);
   await expect(page.getByRole('complementary', { name: '写字板' }).getByRole('heading', { name: '另一项目卡片' })).toBeVisible();
 });
 

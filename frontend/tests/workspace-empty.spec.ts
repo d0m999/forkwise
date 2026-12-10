@@ -1,6 +1,7 @@
 import { createTestProject } from "./project-fixture";
 import { expect, test, type Workspace } from './writing-board-fixture';
 import type { Page, Request } from '@playwright/test';
+import { openImport } from './topbar-fixture';
 
 test.use({ workspaceStartsEmpty: true });
 
@@ -21,6 +22,16 @@ async function history(page: Page, workspace: Workspace) {
   const id = (await workspace.state()).project.id;
   return (await page.request.get(`${workspace.origin}/api/mapping/projects/${id}/history`)).json();
 }
+
+test('空工作台隐藏项目作用域动作，项目菜单仍可到达隔离导入', async ({ page, workspace: _workspace }) => {
+  await expect(page.getByRole('button', { name: '搜索当前项目卡片', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '分享选区给外部 Agent', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '复制对象引用', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '打开卡片引用', exact: true })).toBeVisible();
+  const chooser = page.waitForEvent('filechooser');
+  await openImport(page);
+  expect((await chooser).isMultiple()).toBe(false);
+});
 
 test('新建空研究后可跳过引导，从中央入口落点建卡，保留选中及一次撤销', async ({ page, workspace }) => {
   await expect(research(page)).toBeVisible();
@@ -181,6 +192,7 @@ for (const method of ['GET', 'PUT']) {
 
 
 test('未携带启动凭证且无有效会话时，隐藏引导和新建研究空态', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 480, height: 800 });
   await page.context().clearCookies();
   const endpoint = workspace.origin + '/api/mapping/projects';
   const denied = page.waitForResponse(response => response.url() === endpoint);
@@ -189,7 +201,8 @@ test('未携带启动凭证且无有效会话时，隐藏引导和新建研究�
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
   await expect(page.locator('.project-nav').getByRole('button', { name: '画布引导', exact: true })).toHaveCount(0);
   await expect(research(page)).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '新建研究', exact: true })).toBeDisabled();
+  await expect(page.getByRole('complementary', { name: '项目导航', exact: true })
+    .getByRole('button', { name: '新建研究', exact: true })).toBeDisabled();
 });
 
 test('引导撤权后，已完成但延迟送达的研究交接不能重新显示项目', async ({ page, workspace }) => {

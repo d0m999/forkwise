@@ -57,7 +57,7 @@ async function runCopyFlow(page: Page, workspace: Workspace, native?: NativeCanv
   target = await read(targetId);
   const reusedVersion = target.tags.find((tag: { id: string }) => tag.id === 'dst-ai').versionId;
 
-  await page.locator(`[role="tab"][title="${sourceId}"]`).click();
+  await page.locator(`[role="tab"][data-project-id="${sourceId}"]`).click();
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).toBe(sourceId);
   await page.reload();
   await expect(page.getByRole('status')).toHaveText('已保存到本机');
@@ -109,7 +109,7 @@ async function runCopyFlow(page: Page, workspace: Workspace, native?: NativeCanv
   checks.denied = { status: 'EXECUTED', via: `HTTP 403 PROJECT_FORBIDDEN 且目标不变；library 来源 ${deniedSource}` };
 
   const frozen = await read(sourceId);
-  await page.locator(`[role="tab"][title="${targetId}"]`).click();
+  await page.locator(`[role="tab"][data-project-id="${targetId}"]`).click();
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).toBe(targetId);
   checks.switch = { status: 'EXECUTED', via: 'tab 点击切换源→目标→源→目标，按 URL project 参数校验' };
   await expect(page.locator('.react-flow__node')).toHaveCount(0);

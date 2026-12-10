@@ -2,6 +2,7 @@ import { createTestProject } from "./project-fixture";
 import { test, expect } from './writing-board-fixture';
 import type { Command } from '../../backend/src/mapping/contracts';
 import { seedConnectorCard } from './connector-ui-fixture';
+import { selectProject } from './topbar-fixture';
 
 test('图片删除丢ACK后只在当前会话重试原闭包', async ({ page, workspace }) => {
   const card = await seedConnectorCard(page, workspace, 'image-ack-protected', 700, 400), projectId = (await workspace.state()).project.id;
@@ -86,7 +87,7 @@ test('图片删除未知结果在切项目后按原请求确认', async ({ page,
   const before = await read(projectId), incident = before.connectors[0], originalHistory = await read(projectId, '/history');
   await createTestProject(page); await expect.poll(() => new URL(page.url()).searchParams.get('project')).not.toBe(projectId);
   const currentId = new URL(page.url()).searchParams.get('project')!, current = await read(currentId), currentHistory = await read(currentId, '/history');
-  await page.getByRole("tab").and(page.getByTitle(projectId, { exact: true })).click();
+  await selectProject(page, projectId);
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).toBe(projectId);
   const attempts: { command: Command; status: number; receipt: unknown }[] = [];
   await page.route('**/api/mapping/execute', async route => {
@@ -99,7 +100,7 @@ test('图片删除未知结果在切项目后按原请求确认', async ({ page,
     const retry = page.getByRole('button', { name: '重试图片调整', exact: true }); await expect(retry).toBeVisible(); expect(attempts).toHaveLength(1); expect(attempts[0]!.status).toBe(200);
     expect(attempts[0]!.command).toMatchObject({ projectId, type: 'image.delete', payload: { id: image.id }, expected: { image: image.versionId, pose: image.item.versionId, connectors: { [incident.id]: incident.versionId } } });
     const committed = await read(projectId), committedHistory = await read(projectId, '/history'); expect(committed.images).toEqual([]); expect(committed.connectors).toEqual([]); expect(committed.cards).toEqual(before.cards); expect(committedHistory.undo).toHaveLength(originalHistory.undo.length + 1);
-    const currentTab = page.getByRole("tab").and(page.getByTitle(currentId, { exact: true })); await currentTab.click();
+    const currentTab = page.locator(`.project-tabs [data-project-id="${currentId}"]`); await selectProject(page, currentId);
     await expect(currentTab).toHaveAttribute('aria-selected', 'true'); expect(new URL(page.url()).searchParams.get('project')).toBe(currentId); await expect(retry).toBeVisible(); await expect(page.getByRole('status')).not.toHaveText('已保存到本机');
     expect(attempts).toHaveLength(1); expect(await read(currentId)).toEqual(current); expect(await read(currentId, '/history')).toEqual(currentHistory);
     await retry.click(); await expect(retry).toHaveCount(0); await expect(page.getByRole('status')).toHaveText('已保存到本机');

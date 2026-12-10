@@ -137,7 +137,7 @@ test('引导的真实步骤可只用键盘浏览，重看带回原项目、选�
     if (request.method() === 'POST' && request.url().endsWith('/api/mapping/execute')) writes.push(request.postDataJSON());
   });
   await expect(selected).toHaveAttribute('data-id', state.cards[0]!.item.id);
-  await expect(project).toHaveAttribute('title', projectId);
+  await expect(project).toHaveAttribute('data-project-id', projectId);
   for (const name of ['新建研究', '卡片', '分区']) await expect(page.getByRole('button', { name, exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
@@ -180,7 +180,7 @@ test('引导的真实步骤可只用键盘浏览，重看带回原项目、选�
   await expect(editor).toBeFocused();
   await expect(board).toContainText('保持原卡片');
   await expect(selected).toHaveAttribute('data-id', state.cards[0]!.item.id);
-  await expect(project).toHaveAttribute('title', projectId);
+  await expect(project).toHaveAttribute('data-project-id', projectId);
   await expect(page.getByRole('region', { name: '画布引导' })).toHaveCount(0);
   await replay.focus();
   await page.keyboard.press('Enter');

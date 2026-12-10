@@ -14,11 +14,13 @@ import type { MiniPosition, VideoDisplay } from './canvas-video-player';
 import { AddVideoLink, CanvasVideoNode, useShortLinkRequests, useVideoMetadata, videoNodes } from "./canvas-video";
 import { useVideoResize, VIDEO_DEFAULT_SIZE } from "./video-resize";
 import { CanvasToolButton } from "./canvas-tool-button";
-import { ExportMenu } from "./export-menu";
-import { ImportPackage, importDialogOpen } from "./import-package";
+import { ProjectMenu } from "./export-menu";
+import { importDialogOpen } from "./import-package";
 import { WorkspaceProjectDialog } from './workspace-project-dialog';
 import { WorkspaceGuide, type GuideAccessResult } from './workspace-guide';
-import { ProjectDirectoryControl } from "./project-directory-control";
+import { directoryIssue, ProjectDirectoryControl } from "./project-directory-control";
+import { ProjectTabs } from "./project-tabs";
+import { TopbarContext, type TopbarContextAction } from "./topbar-context";
 import { NewProject, type CreateProject } from "./new-project";
 import { WorkspacePortal } from "./workspace-portal";
 import { ChatDivider, useChatLayout } from "./chat-layout";
@@ -529,22 +531,7 @@ function Workspace() {
   const activeProjectName = state?.project.name;
   const activeProjectListed = projects.some(project => project.id === activeProjectId);
   const navigationProjects = projects.map(project => project.id === state?.project.id ? state.project : project);
-  const [focusedTabId, setFocusedTabId] = useState<string | null>(null);
-  const tabStopId = focusedTabId ?? (activeProjectListed ? activeProjectId : projects[0]?.id);
-  useEffect(() => {
-    projectTabs.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [activeProjectId, activeProjectName, activeProjectListed]);
-  useEffect(() => {
-    const tabs = projectTabs.current;
-    if (!tabs) return;
-    const observer = new ResizeObserver(() => {
-      const focused = document.activeElement;
-      const visible = tabs.contains(focused) ? focused : tabs.querySelector('[aria-selected="true"]');
-      visible?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    });
-    observer.observe(tabs);
-    return () => observer.disconnect();
-  }, []);
+  const [topbarPopover, setTopbarPopover] = useState<'project' | 'context' | null>(null);
   const [addedCandidate, setAddedCandidate] = useState<{ projectId: string; itemId: string }>();
   const [organizing, setOrganizing] = useState<{ projectId: string; source?: Card; verification?: true } | null>(null);
   const [organizeCancellationJournal] = useState(createOrganizeCancellationJournal);
@@ -598,7 +585,8 @@ function Workspace() {
   const [layerHold, setLayerHold] = useState<{ projectId: string; generation: number } | null>(null);
   const layerHoldActive = !!state && layerHold?.projectId === state.project.id && layerHold.generation === canvasSelection.generation();
   const [syncNotice, setSyncNotice] = useState("");
-  const [exportStatus, setExportStatus] = useState("");
+  const [exportStatus, setExportStatus] = useState({ message: "", failed: false });
+  const reportExport = (message: string, failed = false) => setExportStatus({ message, failed });
   const [exportVisual, setExportVisual] = useState<CanvasExportVisual | null>(null);
   const frameDraft = useRef(false);
   const [frameDrafting, setFrameDrafting] = useState(false);
@@ -613,6 +601,9 @@ function Workspace() {
   }
   const [nav, setNav] = useState(false),
     [pinned, setPinned] = useState(false);
+  useEffect(() => {
+    if (topbarPopover && !pinned) setNav(false);
+  }, [topbarPopover, pinned]);
   const projectNavList = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (nav) projectNavList.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
@@ -2560,7 +2551,7 @@ function Workspace() {
         : "媒体处理中 · 尚未保存"
       : status);
   useEffect(() => {
-    setExportStatus('');
+    setExportStatus({ message: '', failed: false });
   }, [state?.project.id, state?.project.revision, saveStatus]);
   async function copyOriginalBody(cardId: string, before: Block[], after: Block[]) {
     const projectId=authority.current?.project.id;
@@ -4209,6 +4200,22 @@ function Workspace() {
   function openGuide() {
     if (canOpenGuide && !guideEditInProgress && !composition.current) guideDialog.current?.showModal();
   }
+  const contextActions: TopbarContextAction[] = [
+    ...(layout.loaded && layout.narrow && layout.value.visible && layout.chatVisible ? [{
+      id: 'main', label: '切换到主工作区', shortLabel: '主工作区', run: () => { finishAnswerReturn(); layout.switchPane(); },
+    }] : []),
+    ...(answerVisit && state?.project.id === answerVisit.projectId && layout.mainVisible ? [{
+      id: 'answer', label: '返回回答', run: () => returnToChatAnswer(answerVisit.origin),
+    }] : []),
+    ...(panelCard && visibleMainView === 'canvas' && layout.mainVisible ? [{
+      id: 'board', label: '返回写字板', shortLabel: '写字板', run: () => changeMainView(mainView === 'split' ? 'split' : 'board'),
+    }] : []),
+    ...(layout.loaded && layout.narrow && layout.value.visible && !layout.chatVisible ? [{
+      id: 'chat', label: '切换到聊天', shortLabel: '聊天', run: () => { finishAnswerReturn(); layout.switchPane(); },
+    }] : []),
+  ];
+  const copyReferenceReason = selectedReferences.length !== 1 ? '复制对象引用仅用于单个非卡片对象' :
+    selectedReferences[0]!.kind === 'card' ? '卡片引用请从卡片菜单复制' : busy || historyBlocked ? '完成当前保存后可复制对象引用' : undefined;
   return (
     <div
       className="workspace"
@@ -4216,7 +4223,7 @@ function Workspace() {
       data-agent-chat-open={layout.chatVisible || undefined}
       data-chat-only={!layout.mainVisible || undefined}
       data-narrow-layout={layout.narrow || undefined}
-      data-compact-topbar={layout.narrow || layout.viewport <= 850 || undefined}
+      data-compact-topbar={layout.viewport <= 850 || undefined}
       onPointerDownCapture={event => layout.interact(event.target)}
       onKeyDownCapture={event => layout.interact(event.target)}
       onInput={event => {
@@ -4270,7 +4277,11 @@ function Workspace() {
               setAddedCandidate({ projectId, itemId: candidate.item.id });
             }
           }} />}
-      <header className="topbar">
+      <header className="topbar" onPointerDownCapture={event => {
+        if (!(event.target as Element).closest('[data-popover-root]')) setTopbarPopover(null);
+      }} onKeyDownCapture={event => {
+        if ((event.key === 'Enter' || event.key === ' ') && !(event.target as Element).closest('[data-popover-root]')) setTopbarPopover(null);
+      }}>
         <div className="workspace-projects">
           <button
             ref={navigation}
@@ -4282,64 +4293,20 @@ function Workspace() {
             title="项目导航"
             data-workspace-guide
             onMouseDown={event => event.preventDefault()}
-            onClick={() => setNav(!nav)}
+            onClick={() => { setTopbarPopover(null); setNav(!nav); }}
           >
-            <img src={brandMark} width="28" height="28" alt="" />
+            <img src={brandMark} width="32" height="32" alt="" />
             <strong>见岔</strong>
           </button>
-          <div className="project-tabs" ref={projectTabs} role="tablist" aria-label="研究项目" onBlur={event => {
-            if (!event.currentTarget.contains(event.relatedTarget)) setFocusedTabId(null);
-          }} onKeyDown={event => {
-            const key = event.key;
-            if (key !== 'Home' && key !== 'End' && key !== 'ArrowLeft' && key !== 'ArrowRight') return;
-            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.defaultPrevented || busy || historyBlocked) return;
-            const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-            const current = tabs.indexOf(event.target as HTMLButtonElement);
-            if (current === -1) return;
-            const next = { Home: 0, End: tabs.length - 1, ArrowLeft: (current + tabs.length - 1) % tabs.length, ArrowRight: (current + 1) % tabs.length }[key];
-            event.preventDefault();
-            tabs[next]?.focus({ preventScroll: true });
-            tabs[next]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-          }}>
-            {navigationProjects.map(project => {
-              const selected = project.id === activeProjectId;
-              const duplicate = navigationProjects.some(other => other.id !== project.id && other.name === project.name);
-              return (
-                <button
-                  role="tab"
-                  key={project.id}
-                  aria-selected={selected}
-                  aria-controls="project-canvas"
-                  aria-disabled={busy || historyBlocked || undefined}
-                  tabIndex={project.id === tabStopId ? 0 : -1}
-                  onFocus={() => setFocusedTabId(project.id)}
-                  onClick={() => {
-                    if (busy || historyBlocked) return;
-                    finishAnswerReturn();
-                    void select(project.id);
-                  }}
-                  title={project.id}
-                >
-                  <span className="project-name" title={project.name}>{project.name}</span>
-                  {(duplicate || project.name.length > 10) && <small aria-hidden={!duplicate}>{project.id.slice(0, 6)}</small>}
-                </button>
-              );
-            })}
-          </div>
+          <ProjectTabs projects={navigationProjects} activeProjectId={activeProjectId} disabled={busy || historyBlocked}
+            compact={layout.viewport <= 850} containerRef={projectTabs}
+            onSelect={id => { finishAnswerReturn(); void select(id); }}
+            onMore={() => { setTopbarPopover(null); setNav(true); }} />
           <NewProject trigger={newProjectTrigger} disabled={busy || historyBlocked} unavailable={projectCreationUnavailable} create={createProject}
             retry={pendingAction.current?.command.type === "project.create" ? pendingAction.current.command : undefined} />
-          <div className="canvas-history-tools" role="group" aria-label="项目历史">
-            <CanvasToolButton label="撤销"
-              disabled={!layout.mainVisible || !state || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
-              onMouseDown={e => e.preventDefault()}
-              onClick={() => void travel("undo")}
-            />
-            <CanvasToolButton label="重做"
-              disabled={!layout.mainVisible || !state || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
-              onMouseDown={e => e.preventDefault()}
-              onClick={() => void travel("redo")}
-            />
-          </div>
+        </div>
+        <div className="workspace-search">
+          {state && <ProjectSearch key={`search:${state.project.id}`} projectId={state.project.id} revision={state.project.revision} tags={state.tags ?? []} cards={state.cards} onOpen={openSearch} onLaunch={() => { setTopbarPopover(null); if (!pinned) setNav(false); }} disabled={busy || historyBlocked} />}
         </div>
         <div className="workspace-controls">
           <div className="workspace-actions" onFocus={event => {
@@ -4348,58 +4315,52 @@ function Workspace() {
               !target.matches('button:focus-visible') || target.closest('dialog, [role="menu"], [role="alert"]')) return;
             target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
           }}>
-            {state && <ProjectSearch key={`search:${state.project.id}`} projectId={state.project.id} revision={state.project.revision} tags={state.tags ?? []} cards={state.cards} onOpen={openSearch} disabled={busy || historyBlocked} />}
             <CardReference onOpen={openWorkspaceReference} disabled={!layout.loaded || busy || historyBlocked} />
             {state && workspaceAccess === 'ready' && <WorkspaceSelectionShare key={state.project.id} project={state.project}
               targets={selectedReferences} disabled={busy || historyBlocked || !!attachmentPick || guideEditInProgress} dialog={selectionShareDialog} />}
-            {state && selectedReferences.length === 1 && selectedReferences[0]!.kind !== 'card' &&
-              <button type="button" disabled={busy || historyBlocked} onMouseDown={event => event.preventDefault()}
-                onClick={() => void navigator.clipboard.writeText(formatCanvasReference(state.project.id, selectedReferences[0]!))
-                  .then(() => setStatus('已复制画布对象引用'), () => setStatus('复制画布对象引用失败，请重试'))}>复制画布对象引用</button>}
-            <ImportPackage
-              disabled={busy || historyBlocked}
-              onImported={async (id, notice) => {
-                try {
-                  if (await select(id) && notice) setStatus(notice);
-                } finally {
-                  if (!workspaceRevoked.current) void api.projects().then(publishProjects).catch(() => { /* 保留当前可见项目 */ });
-                }
+            {state && <button type="button" className="topbar-copy-reference" aria-label="复制对象引用" disabled={!!copyReferenceReason}
+              title={copyReferenceReason ?? '复制对象引用'} onMouseDown={event => event.preventDefault()}
+              onClick={() => {
+                if (copyReferenceReason) return;
+                void navigator.clipboard.writeText(formatCanvasReference(state.project.id, selectedReferences[0]!))
+                  .then(() => setStatus('已复制画布对象引用'), () => setStatus('复制画布对象引用失败，请重试'));
+              }}><span className="topbar-full-label">复制对象引用</span><span className="topbar-short-label">复制</span><svg className="topbar-copy-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg></button>}
+            <ProjectDirectoryControl projectId={state?.project.id} disabled={busy || historyBlocked}>
+              {directory => {
+                const issue = directoryIssue(directory);
+                return <>
+                  {state && issue && <button type="button" className="project-directory-chip" data-kind={issue.kind} aria-label={issue.label} title={issue.label}
+                    onClick={() => setTopbarPopover('project')}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 3.7 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0Z" /></svg><span>{issue.short}</span></button>}
+                  <ProjectMenu project={state?.project} disabled={busy || historyBlocked} exportDisabled={exportBlocked} report={reportExport}
+                    open={topbarPopover === 'project'} onOpenChange={open => setTopbarPopover(open ? 'project' : null)}
+                    trigger={renameTrigger} onRename={() => {
+                      if (!state || busy || historyBlocked) return;
+                      setRenaming(state.project.id);
+                      setName(state.project.name);
+                    }} importDisabled={busy || historyBlocked} onImported={async (id, notice) => {
+                      try {
+                        if (await select(id) && notice) setStatus(notice);
+                      } finally {
+                        if (!workspaceRevoked.current) void api.projects().then(publishProjects).catch(() => { /* 保留当前可见项目 */ });
+                      }
+                    }} directory={state ? directory : undefined} directoryDisabled={busy || historyBlocked}
+                    image={async () => {
+                      if (!state) throw new Error('当前没有可导出的项目');
+                      const snapshot = state;
+                      const root = document.querySelector<HTMLElement>('.canvas .react-flow');
+                      if (!root) throw new Error('画布尚未完成绘制，无法导出');
+                      return renderCanvasPng(root, setExportVisual, () => exportCaptureIntact(snapshot.snapshot));
+                    }} />
+                  {state && (directory.error || directory.readError) && <div className="project-directory-alert" role="alert">
+                    {directory.error || directory.readError}
+                  </div>}
+                </>;
               }}
-            />
-            {state && (
-              <button
-                ref={renameTrigger}
-                aria-label="重命名当前项目"
-                aria-disabled={busy || historyBlocked || undefined}
-                onClick={() => {
-                  if (busy || historyBlocked) return;
-                  setRenaming(state.project.id);
-                  setName(state.project.name);
-                }}
-              >
-                重命名
-              </button>
-            )}
-            {state && <ProjectDirectoryControl key={`directory:${state.project.id}`} projectId={state.project.id} disabled={busy || historyBlocked} />}
-            {state && <ExportMenu project={state.project} disabled={exportBlocked} report={setExportStatus} image={async () => {
-              const snapshot = state;
-              const root = document.querySelector<HTMLElement>('.canvas .react-flow');
-              if (!root) throw new Error('画布尚未完成绘制，无法导出');
-              return renderCanvasPng(root, setExportVisual, () => exportCaptureIntact(snapshot.snapshot));
-            }} />}
-            {panelCard && visibleMainView === "canvas" && layout.mainVisible &&
-              <button type="button" onClick={() => changeMainView(mainView === 'split' ? 'split' : 'board')}>返回写字板</button>}
+            </ProjectDirectoryControl>
           </div>
           <div className="chat-layout-actions" data-chat-layout-control>
-            {answerVisit && state?.project.id === answerVisit.projectId && layout.mainVisible &&
-              <button type="button" onClick={() => void returnToChatAnswer(answerVisit.origin)}>返回回答</button>}
-            {layout.loaded && layout.narrow && layout.value.visible && <button type="button" onClick={() => {
-              finishAnswerReturn();
-              layout.switchPane();
-            }}>
-              {layout.chatVisible ? "切换到主工作区" : "切换到聊天"}
-            </button>}
-            <button ref={chatEntry} type="button" disabled={!layout.loaded} aria-label="Codex 对话"
+            <TopbarContext actions={contextActions} open={topbarPopover === 'context'} onOpenChange={open => setTopbarPopover(open ? 'context' : null)} />
+            <button ref={chatEntry} type="button" className="chat-entry" disabled={!layout.loaded} aria-label="Codex 对话"
               aria-expanded={layout.loaded && layout.value.visible} aria-controls="agent-chat"
               aria-describedby={!layout.value.visible ? 'chat-entry-approval-description' : undefined} onClick={() => {
               if (layout.value.visible) closeChat();
@@ -4408,7 +4369,7 @@ function Workspace() {
                 setChatOpened(opened => opened + 1);
               }
             }}>
-              Codex 对话
+              Codex
               <span ref={setChatEntryApproval} className="chat-entry-approval" />
             </button>
           </div>
@@ -4499,6 +4460,8 @@ function Workspace() {
               {pinned ? "取消固定" : "固定"}
             </button>
           </div>
+          <button type="button" className="project-nav-create" aria-haspopup="dialog" disabled={busy || historyBlocked}
+            aria-disabled={projectCreationUnavailable || undefined} onClick={() => newProjectTrigger.current?.click()}>新建研究</button>
           {canOpenGuide && <button type="button" aria-haspopup="dialog" data-workspace-guide aria-disabled={guideEditInProgress}
             title={guideEditInProgress ? '结束当前操作后可查看引导' : undefined}
             onMouseDown={event => event.preventDefault()} onClick={openGuide}>画布引导</button>}
@@ -4515,6 +4478,7 @@ function Workspace() {
             {navigationProjects.map((project) => (
               <button
                 key={project.id}
+                data-project-id={project.id}
                 aria-disabled={busy || historyBlocked || undefined}
                 aria-current={project.id === activeProjectId}
                 onClick={event => {
@@ -4534,6 +4498,14 @@ function Workspace() {
       <div ref={setBoardTools} data-workspace-tools="board" hidden={!boardVisible} inert={!boardVisible} />
       <WorkspacePortal.Provider value={canvasTools}>
       <div className="workspace-main" inert={!layout.mainVisible}>
+      {state && <div className="canvas-history-tools" role="group" aria-label="项目历史">
+        <CanvasToolButton label="撤销"
+          disabled={!layout.mainVisible || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
+          onMouseDown={event => event.preventDefault()} onClick={() => void travel('undo')} />
+        <CanvasToolButton label="重做"
+          disabled={!layout.mainVisible || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
+          onMouseDown={event => event.preventDefault()} onClick={() => void travel('redo')} />
+      </div>}
       <main
         id="project-canvas"
         aria-label={state ? `${state.project.name}画布` : '画布'}
@@ -5295,7 +5267,7 @@ function Workspace() {
         {texts.createRejected && <button onClick={texts.abandonCreate}>放弃本次文字创建</button>}
         {mediaQueue.hasUnconfirmed && <button onClick={mediaQueue.retryUnconfirmed} disabled={historyBlocked}>重试媒体保存确认</button>}
         <span role="status" aria-live="polite">
-          {exportStatus || (connectorCreate.working ? '正在保存…' : shapeMove.status || shapeText.status || texts.status || (appearance.error
+          {(connectorCreate.working ? '正在保存…' : shapeMove.status || shapeText.status || texts.status || (appearance.error
             ? "外观保存未完成"
             : appearance.pending
               ? "外观等待保存…"
@@ -5311,6 +5283,9 @@ function Workspace() {
                         ? "部分恢复记录未确认"
                         : saveStatus))}
         </span>
+        {exportStatus.message && <span className="export-operation-status" role={exportStatus.failed ? 'alert' : 'status'} aria-live={exportStatus.failed ? 'assertive' : 'polite'}>
+          {exportStatus.message}
+        </span>}
         {(appearance.error || appearance.pending || cardLayout.error) && (
           <>
             {(appearance.error || cardLayout.error) && (

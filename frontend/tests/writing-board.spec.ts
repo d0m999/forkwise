@@ -1,5 +1,6 @@
 import { createTestProject } from './project-fixture';
 import { test, expect, place } from './writing-board-fixture';
+import { selectProject } from './topbar-fixture';
 
 test('项目首次宽度为 440，旧值独立保留，临时限制和恢复默认可重开验证', async ({ page, workspace }) => {
   const board = page.getByRole('complementary', { name: '写字板', exact: true });
@@ -9,7 +10,7 @@ test('项目首次宽度为 440，旧值独立保留，临时限制和恢复默�
   };
   const expectWidth = (width: number) => expect.poll(async () => (await board.boundingBox())?.width).toBe(width);
   const firstProject = page.getByRole('tab', { selected: true });
-  const firstId = (await firstProject.getAttribute('title'))!;
+  const firstId = (await firstProject.getAttribute('data-project-id'))!;
   await place(page, '原项目卡', 80, 120);
   await open();
   await expectWidth(440);
@@ -36,25 +37,26 @@ test('项目首次宽度为 440，旧值独立保留，临时限制和恢复默�
   await expectWidth(544);
 
   await createTestProject(page);
-  const secondProject = page.getByRole('tab').and(page.locator(`[title]:not([title="${firstId}"])`));
+  const secondProject = page.getByRole('tab', { selected: true });
+  const secondId = (await secondProject.getAttribute('data-project-id'))!;
   await expect(secondProject).toHaveAttribute('aria-selected', 'true');
   await place(page, '另一项目卡', 80, 120);
   await open();
   await expectWidth(440);
   await page.getByRole('separator', { name: '调整写字板宽度' }).press('ArrowLeft');
   await expectWidth(460);
-  await page.locator('.project-tabs').getByTitle(firstId).click();
+  await selectProject(page, firstId);
   await page.getByRole('button', { name: '原项目卡', exact: true }).click();
   await open();
   await expectWidth(544);
   await board.getByText('详情', { exact: true }).click();
   await board.getByRole('button', { name: '恢复默认宽度' }).click();
   await expectWidth(440);
-  await secondProject.click();
+  await selectProject(page, secondId);
   await page.getByRole('button', { name: '另一项目卡', exact: true }).click();
   await open();
   await expectWidth(460);
-  await page.locator('.project-tabs').getByTitle(firstId).click();
+  await selectProject(page, firstId);
   await page.getByRole('button', { name: '原项目卡', exact: true }).click();
   await open();
   await expectWidth(440);

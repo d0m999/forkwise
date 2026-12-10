@@ -131,7 +131,7 @@ test('图片资源待确认只阻原项目历史，另一项目独立撤销且�
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: otherId, type: 'thought.create', expected: null,
     payload: { id: 'independent-import-card', title: 'B独立卡', text: '', x: 100, y: 100 } });
   await page.reload(); await expect(page.getByRole('button', { name: 'B独立卡', exact: true })).toBeVisible();
-  await page.locator(`[role="tab"][title="${projectId}"]`).click();
+  await page.locator(`[role="tab"][data-project-id="${projectId}"]`).click();
   await expect(page.getByRole('button', { name: 'A先前卡', exact: true })).toBeVisible();
   const before = await read(projectId), beforeHistory = await read(projectId, '/history');
   const placement = await page.locator('.react-flow').evaluate(element => {
@@ -156,7 +156,7 @@ test('图片资源待确认只阻原项目历史，另一项目独立撤销且�
     expect(await read(projectId)).toEqual(before); expect(await read(projectId, '/history')).toEqual(beforeHistory);
     await expect(undo, '图片资源已保存但创建仍在等待时，原项目撤销必须等待导入确认').toBeDisabled();
     await expect(redo).toBeDisabled(); await page.keyboard.press('ControlOrMeta+z');
-    await page.locator(`[role="tab"][title="${otherId}"]`).click();
+    await page.locator(`[role="tab"][data-project-id="${otherId}"]`).click();
     await expect(undo, 'A的导入意图不能锁住B的独立历史').toBeEnabled(); await undo.click();
     await expect(page.getByRole('button', { name: 'B独立卡', exact: true })).toHaveCount(0);
     await expect.poll(async () => (await read(otherId)).cards.length).toBe(0);
@@ -166,12 +166,12 @@ test('图片资源待确认只阻原项目历史，另一项目独立撤销且�
     const viewport = await page.locator('.react-flow__viewport').getAttribute('style');
     release(); await expect.poll(async () => (await read(projectId)).images.length).toBe(1);
     await expect(page.getByRole('status')).toHaveText('已保存到本机');
-    await expect(page.locator(`[role="tab"][title="${otherId}"]`)).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator(`[role="tab"][data-project-id="${otherId}"]`)).toHaveAttribute('aria-selected', 'true');
     await expect(navigation).toBeFocused(); expect(await page.locator('.react-flow__viewport').getAttribute('style')).toBe(viewport);
     expect(await read(otherId)).toEqual(otherState); expect(await read(otherId, '/history')).toEqual(otherHistory);
     const created = (await read(projectId)).images[0];
     expect(created.item.pose).toMatchObject({ ...placement, width: 80, height: 40, rotation: 0 });
-    await page.locator(`[role="tab"][title="${projectId}"]`).click();
+    await page.locator(`[role="tab"][data-project-id="${projectId}"]`).click();
     await expect(page.getByRole('img', { name: '历史等待.svg', exact: true })).toBeVisible();
     await expect(undo).toBeEnabled(); await undo.click();
     await expect.poll(async () => (await read(projectId)).images).toEqual([]);

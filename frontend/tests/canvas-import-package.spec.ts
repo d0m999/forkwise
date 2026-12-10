@@ -8,6 +8,7 @@ import { test, expect, place } from './writing-board-fixture';
 import { seedCanvasExportSample } from './canvas-export-fixture';
 import { readZip, writeZip } from '../../backend/src/mapping/zip-store';
 import { verifyPackage } from '../../backend/src/mapping/package-verify';
+import { openExportMenu, openImport, openProjectMenu } from './topbar-fixture';
 
 function manifestOf(bytes: Buffer) {
   return JSON.parse(readZip(bytes).get('forkwise-project.json')!.toString('utf8')) as Record<string, any>;
@@ -26,9 +27,9 @@ async function projectsOf(page: import('@playwright/test').Page, origin: string)
 }
 
 async function openPackage(page: import('@playwright/test').Page, path: string) {
-  const trigger = page.getByRole('button', { name: '导入项目包', exact: true });
+  const trigger = page.getByRole('button', { name: '项目菜单', exact: true });
   const chooserPromise = page.waitForEvent('filechooser');
-  await trigger.click();
+  await openImport(page);
   const chooser = await chooserPromise;
   await chooser.setFiles(path);
   const dialog = page.getByRole('dialog', { name: '导入项目包' });
@@ -48,7 +49,7 @@ async function selectSeparateDirectory(page: Page, dialog: Locator, workspace: s
 
 async function exportPackage(page: import('@playwright/test').Page): Promise<string> {
   const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await openExportMenu(page);
   await page.getByRole('menuitem', { name: '下载完整项目包（ZIP）', exact: true }).click();
   const download = await downloadPromise;
   const path = await download.path();
@@ -174,7 +175,7 @@ test('预览校验后导入隔离研究：取消无副作用、确认后逐项�
   const sourceRevision = source.project.revision;
 
   const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await openExportMenu(page);
   await page.getByRole('menuitem', { name: '下载完整项目包（ZIP）', exact: true }).click();
   const download = await downloadPromise;
   const packagePath = await download.path();
@@ -226,15 +227,18 @@ test('预览校验后导入隔离研究：取消无副作用、确认后逐项�
   try {
     await page.keyboard.press('Enter');
     await expect(third.dialog).toHaveCount(0);
-    await expect(third.trigger).toBeDisabled();
+    const menu = await openProjectMenu(page);
+    await expect(menu.getByRole('menuitem', { name: '导入项目包', exact: true })).toBeDisabled();
+    await page.keyboard.press('Escape');
   } finally {
     release();
   }
   await expect(page.getByRole('tab', { selected: true })).toContainText('导入副本·中文');
   await page.unroute(openingMap);
   await expect(third.trigger).toBeFocused({ timeout: 4000 });
-  await expect(page.getByRole('tab')).toHaveCount(tabsBefore + 1);
-  await expect(page.getByRole('tab', { name: new RegExp(manifest.mapping.project.name) })).toBeVisible();
+  expect(await projectsOf(page, workspace.origin)).toHaveLength(tabsBefore + 1);
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await expect(page.locator('.project-nav-list').getByRole('button', { name: new RegExp(manifest.mapping.project.name) })).toBeVisible();
 
   const projects = await projectsOf(page, workspace.origin);
   const importedProject = projects.find((project) => project.name === '导入副本·中文')!;
@@ -301,7 +305,9 @@ test('预览校验后导入隔离研究：取消无副作用、确认后逐项�
     expect(asset.hash).toBe(resource.sha256);
   }
 
-  await page.getByRole('tab', { name: new RegExp(manifest.mapping.project.name) }).click();
+  const navigation = page.getByRole('button', { name: '项目导航', exact: true });
+  if (await navigation.getAttribute('aria-expanded') !== 'true') await navigation.click();
+  await page.locator('.project-nav-list').getByRole('button', { name: new RegExp(manifest.mapping.project.name) }).click();
   await expect(page.getByRole('tab', { selected: true })).toContainText(manifest.mapping.project.name);
   const sourceAfter = await stateOf(page, workspace.origin, source.project.id);
   expect(sourceAfter.project.revision).toBe(sourceRevision);
@@ -310,7 +316,8 @@ test('预览校验后导入隔离研究：取消无副作用、确认后逐项�
   expect(sourceAfter.connectors!.map((connector: any) => [connector.id, connector.versionId]))
     .toEqual(source.connectors!.map((connector: any) => [connector.id, connector.versionId]));
 
-  await page.getByRole('tab', { name: /导入副本·中文/ }).click();
+  if (await navigation.getAttribute('aria-expanded') !== 'true') await navigation.click();
+  await page.locator('.project-nav-list').getByRole('button', { name: /导入副本·中文/ }).click();
   await expect(page.getByRole('tab', { selected: true })).toContainText('导入副本·中文');
   await workspace.restart();
   await page.reload();
@@ -439,7 +446,7 @@ test('响应丢失后刷新并重选同包同名，用原命令和项目编号�
   await next.dialog.getByLabel('新研究名称').fill('重试导入');
   await selectSeparateDirectory(page, next.dialog, workspace.directory);
   await next.dialog.getByRole('button', { name: '导入为新研究', exact: true }).click();
-  await expect(page.getByRole('tab')).toHaveCount(tabsBefore + 3);
+  await expect.poll(async () => (await projectsOf(page, workspace.origin)).length).toBe(tabsBefore + 3);
   expect(attempts[3]!.projectId).not.toBe(attempts[0]!.projectId);
   expect(attempts[3]!.commandId).not.toBe(attempts[0]!.commandId);
   await page.unroute('**/api/mapping/execute');
@@ -616,7 +623,7 @@ test('会话存储拒写时不发送导入，已导入但清理失败时仍能�
   expect(projects.filter((project) => project.name === '会话存储测试')).toHaveLength(2);
   expect(projects).toHaveLength(tabsBefore + 2);
   const secondCopy = projects.find((project) => !firstProjects.some((first) => first.id === project.id))!;
-  await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('title', secondCopy.id);
+  await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', secondCopy.id);
 });
 
 test('导入对话框打开期间撤销快捷键不改动源研究', async ({ page, workspace }) => {
@@ -652,9 +659,9 @@ test('校验未完成时可以关闭预览，迟到的校验结果不会重新�
     await new Promise<void>((resolve) => { release = resolve; });
     await route.continue();
   });
-  const trigger = page.getByRole('button', { name: '导入项目包', exact: true });
+  const trigger = page.getByRole('button', { name: '项目菜单', exact: true });
   const chooserPromise = page.waitForEvent('filechooser');
-  await trigger.click();
+  await openImport(page);
   await (await chooserPromise).setFiles(packagePath);
   const dialog = page.getByRole('dialog', { name: '导入项目包' });
   await expect(dialog.getByText('正在校验完整项目包…', { exact: false })).toBeVisible();

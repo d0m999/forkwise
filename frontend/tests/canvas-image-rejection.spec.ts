@@ -1,6 +1,7 @@
 import { createTestProject } from "./project-fixture";
 import { test, expect, place } from './writing-board-fixture';
 import { croppedCanvasImage } from './canvas-image-reading-fixture';
+import { openRename } from './topbar-fixture';
 
 test('图片真实404后放弃只读取原项目，读取失败保留意图且晚读不抢当前项目输入', async ({ page, workspace }) => {
   const fixture = await croppedCanvasImage(page, workspace), projectId = fixture.projectId;
@@ -11,7 +12,7 @@ test('图片真实404后放弃只读取原项目，读取失败保留意图且�
   const currentId = new URL(page.url()).searchParams.get('project')!;
   await execute(currentId, 'asset.save', { id: 'current-asset', name: '当前项目.svg', mime: 'image/svg+xml', base64: Buffer.from(fixture.source).toString('base64') });
   await execute(currentId, 'image.create', { id: 'current-image', content: { assetId: 'current-asset', crop: { x: 0, y: 0, width: 1, height: 1 } }, pose: { x: 140, y: 80, width: 120, height: 80, rotation: 0 } });
-  await page.locator(`[role="tab"][title="${projectId}"]`).click();
+  await page.locator(`[role="tab"][data-project-id="${projectId}"]`).click();
   let reached = false, release!: () => void, failRead = false, failedReads = 0;
   const gate = new Promise<void>(resolve => { release = resolve; }), attempts: any[] = [];
   await page.route('**/api/mapping/execute', async route => {
@@ -36,8 +37,8 @@ test('图片真实404后放弃只读取原项目，读取失败保留意图且�
     const deleted = await read(projectId), deletedHistory = await read(projectId, '/history'); release();
     await expect.poll(() => attempts.length).toBe(1);
     expect(attempts[0]).toMatchObject({ status: 404, body: { code: 'NOT_FOUND' } }); await expect(abandon).toBeVisible();
-    await page.locator(`[role="tab"][title="${currentId}"]`).click();
-    await page.getByRole('button', { name: '重命名当前项目', exact: true }).click();
+    await page.locator(`[role="tab"][data-project-id="${currentId}"]`).click();
+    await openRename(page);
     const input = page.getByRole('textbox', { name: '项目名称', exact: true }); await input.fill('当前组合输入'); await input.dispatchEvent('compositionstart');
     const before = await read(currentId), beforeHistory = await read(currentId, '/history');
     failRead = true; await activateWithoutMovingFocus();

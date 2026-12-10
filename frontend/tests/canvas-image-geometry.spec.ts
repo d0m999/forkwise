@@ -117,7 +117,7 @@ test('图片调整待确认只阻原项目历史，另一项目独立撤销且AC
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: otherId, type: 'thought.create', expected: null,
     payload: { id: 'independent-history-card', title: 'B独立卡', text: '', x: 100, y: 100 } });
   await page.reload(); await expect(page.getByRole('button', { name: 'B独立卡', exact: true })).toBeVisible();
-  await page.locator(`[role="tab"][title="${projectId}"]`).click();
+  await page.locator(`[role="tab"][data-project-id="${projectId}"]`).click();
   const visual = page.getByRole('img', { name: '已裁剪拉伸.svg', exact: true }); await visual.click();
   let reached = false, release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; }), responses: number[] = [];
@@ -136,7 +136,7 @@ test('图片调整待确认只阻原项目历史，另一项目独立撤销且AC
     await expect(undo, '图片请求送达Mapping前，原项目撤销必须等待确认').toBeDisabled();
     await expect(redo).toBeDisabled();
     await page.keyboard.press('ControlOrMeta+z');
-    await page.locator(`[role="tab"][title="${otherId}"]`).click();
+    await page.locator(`[role="tab"][data-project-id="${otherId}"]`).click();
     await expect(undo, 'A未确认图片不能锁住B的独立历史').toBeEnabled(); await undo.click();
     await expect(page.getByRole('button', { name: 'B独立卡', exact: true })).toHaveCount(0);
     await expect.poll(async () => (await read(otherId)).cards.length).toBe(0);
@@ -146,12 +146,12 @@ test('图片调整待确认只阻原项目历史，另一项目独立撤销且AC
     const viewport = await page.locator('.react-flow__viewport').getAttribute('style');
     release(); await expect.poll(() => responses).toEqual([200]);
     await expect(page.getByRole('status')).toHaveText('已保存到本机');
-    await expect(page.locator(`[role="tab"][title="${otherId}"]`)).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator(`[role="tab"][data-project-id="${otherId}"]`)).toHaveAttribute('aria-selected', 'true');
     await expect(navigation).toBeFocused(); expect(await page.locator('.react-flow__viewport').getAttribute('style')).toBe(viewport);
     expect(await read(otherId)).toEqual(otherState); expect(await read(otherId, '/history')).toEqual(otherHistory);
     const rotated = (await read(projectId)).images[0]; expect(rotated.item.pose.rotation).toBe(90);
     expect(rotated.id).toBe(original.image.id); expect(rotated.content).toEqual(original.image.content);
-    await page.locator(`[role="tab"][title="${projectId}"]`).click(); await expect(visual).toBeVisible();
+    await page.locator(`[role="tab"][data-project-id="${projectId}"]`).click(); await expect(visual).toBeVisible();
     await expect(undo).toBeEnabled(); await undo.click();
     await expect.poll(async () => (await read(projectId)).images[0]?.item.pose).toEqual(original.image.item.pose);
     const restored = (await read(projectId)).images[0]; expect(restored.id).toBe(original.image.id); expect(restored.content).toEqual(original.image.content);

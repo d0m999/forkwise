@@ -1,4 +1,5 @@
 import { createTestProject, projectFixtureHome, releaseProjectFixtureHome } from "./project-fixture";
+import { openRename } from './topbar-fixture';
 import { expectTextValue, readTextValue, commandBodyText } from "./text-editor-assertions";
 import { observeBodyInput, bodyInputObservations } from "./body-input-fixture";
 import { test, expect, type Page } from "@playwright/test";
@@ -122,7 +123,7 @@ test("真实 React Flow 卡片经服务重启和新浏览器上下文保持项�
   ).toBe(403);
   await createTestProject(page);
   await expect(page.getByRole("tab", { name: /未命名研究/ })).toBeVisible();
-  await page.getByRole("button", { name: "重命名当前项目" }).click();
+  await openRename(page);
   await page.getByRole("dialog", { name: "重命名项目" }).getByRole("textbox", { name: "项目名称", exact: true }).fill("芯片研究");
   await page.getByRole("button", { name: "保存名称" }).click();
   await page.getByRole("button", { name: "卡片", exact: true }).click();
@@ -1129,7 +1130,7 @@ async function historyState(page: Page) {
   return page.evaluate(async () => {
     const id = document
       .querySelector("[role=tab][aria-selected=true]")!
-      .getAttribute("title");
+      .getAttribute("data-project-id");
     return (await fetch(`/api/mapping/projects/${id}/history`)).json();
   });
 }
@@ -1251,9 +1252,9 @@ test("H4 跨卡撤销提示实际目标，保留当前正文面板及项目独�
   await historyCard(page, "独立项目卡");
   await page.getByRole("button", { name: "撤销", exact: true }).click();
   await expect(page.locator(".react-flow__node")).toHaveCount(0);
-  await page.locator(`[role=tab][title="${projectId}"]`).click();
+  await page.locator(`[role=tab][data-project-id="${projectId}"]`).click();
   await expect(
-    page.locator(`[role=tab][title="${projectId}"]`),
+    page.locator(`[role=tab][data-project-id="${projectId}"]`),
   ).toHaveAttribute("aria-selected", "true");
   expect(await historyState(page)).toEqual(originalHistory);
   await page.getByRole("button", { name: "重做", exact: true }).click();
@@ -2309,7 +2310,7 @@ async function draftProject(page: Page) {
   return page.evaluate(async () => {
     const id = document
       .querySelector("[role=tab][aria-selected=true]")!
-      .getAttribute("title");
+      .getAttribute("data-project-id");
     return (await fetch(`/api/mapping/projects/${id}`)).json();
   });
 }

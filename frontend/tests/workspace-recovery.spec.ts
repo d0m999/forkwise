@@ -128,7 +128,7 @@ async function historyState(page: Page) {
   return page.evaluate(async () => {
     const id = document
       .querySelector("[role=tab][aria-selected=true]")!
-      .getAttribute("title");
+      .getAttribute("data-project-id");
     return (await fetch(`/api/mapping/projects/${id}/history`)).json();
   });
 }
@@ -154,7 +154,7 @@ async function draftProject(page: Page) {
   return page.evaluate(async () => {
     const id = document
       .querySelector("[role=tab][aria-selected=true]")!
-      .getAttribute("title");
+      .getAttribute("data-project-id");
     return (await fetch(`/api/mapping/projects/${id}`)).json();
   });
 }
@@ -829,9 +829,9 @@ for (const boundary of ["card", "project", "close"] as const) {
         .poll(() => new URL(page.url()).searchParams.get("project"))
         .not.toBe(projectId);
       otherProjectId = new URL(page.url()).searchParams.get("project")!;
-      await page.locator(`[role=tab][title="${projectId}"]`).click();
+      await page.locator(`[role=tab][data-project-id="${projectId}"]`).click();
       await expect(
-        page.locator(`[role=tab][title="${projectId}"]`),
+        page.locator(`[role=tab][data-project-id="${projectId}"]`),
       ).toHaveAttribute("aria-selected", "true");
     }
     await seedRecoveryJournal(
@@ -874,13 +874,13 @@ for (const boundary of ["card", "project", "close"] as const) {
           originalCard.title,
         );
       } else if (boundary === "project") {
-        await page.locator(`[role=tab][title="${otherProjectId}"]`).click();
+        await page.locator(`[role=tab][data-project-id="${otherProjectId}"]`).click();
         await expect(
-          page.locator(`[role=tab][title="${otherProjectId}"]`),
+          page.locator(`[role=tab][data-project-id="${otherProjectId}"]`),
         ).toHaveAttribute("aria-selected", "true");
-        await page.locator(`[role=tab][title="${projectId}"]`).click();
+        await page.locator(`[role=tab][data-project-id="${projectId}"]`).click();
         await expect(
-          page.locator(`[role=tab][title="${projectId}"]`),
+          page.locator(`[role=tab][data-project-id="${projectId}"]`),
         ).toHaveAttribute("aria-selected", "true");
         await openBody(originalCard);
       } else {
@@ -1305,7 +1305,7 @@ test("S5-R3 损坏原串与已提交未确认正文共存，重开明确重试�
   }, null, 2) + "\n";
   await page.evaluate(({ key, raw }) => localStorage.setItem(key, raw), { key: damagedKey, raw });
   await page.reload();
-  await expect(page.getByRole("tab", { selected: true })).toHaveAttribute("title", projectId);
+  await expect(page.getByRole("tab", { selected: true })).toHaveAttribute("data-project-id", projectId);
   await expect(page.getByText("部分恢复记录损坏，原件已保留；其他草稿仍可恢复")).toBeVisible();
   await expect(page.getByRole("button", { name: "恢复草稿", exact: true })).toHaveCount(0);
   expect(await draftProject(page)).toEqual(before);
@@ -1364,7 +1364,7 @@ test("S5-R3 损坏原串与已提交未确认正文共存，重开明确重试�
     expect(await page.evaluate((key) => localStorage.getItem(key), damagedKey)).toBe(raw);
     // A committed server write still has no delivered receipt in this browser.
     await page.reload();
-    await expect(page.getByRole("tab", { selected: true })).toHaveAttribute("title", projectId);
+    await expect(page.getByRole("tab", { selected: true })).toHaveAttribute("data-project-id", projectId);
     release();
     await firstFinished;
     const restore = page.getByRole("button", { name: "恢复草稿", exact: true });
@@ -1425,7 +1425,7 @@ test("S5-R3 损坏原串与已提交未确认正文共存，重开明确重试�
       before: card.item.versionId, after: changes[0].after.item.versionId,
     });
     await page.reload();
-    await expect(page.getByRole("tab", { selected: true })).toHaveAttribute("title", projectId);
+    await expect(page.getByRole("tab", { selected: true })).toHaveAttribute("data-project-id", projectId);
     await expect(restore).toHaveCount(0);
     expect((await draftProject(page)).cards[0].body.blocks[0].text).toBe(text);
     expect(await page.evaluate((key) => localStorage.getItem(key), damagedKey)).toBe(raw);
@@ -3527,7 +3527,7 @@ for (const refusal of [
             target: projectId,
             selected: await reopened
               .getByRole("tab", { selected: true })
-              .getAttribute("title"),
+              .getAttribute("data-project-id"),
           });
           await reopened
             .getByRole("tab")
@@ -3542,12 +3542,12 @@ for (const refusal of [
             target: projectId,
             selected: await reopened
               .getByRole("tab", { selected: true })
-              .getAttribute("title"),
+              .getAttribute("data-project-id"),
           });
           // A tab click starts an async handoff; bind the editor to its target.
           await expect(
             reopened.getByRole("tab", { selected: true }),
-          ).toHaveAttribute("title", projectId);
+          ).toHaveAttribute("data-project-id", projectId);
           await reopened
             .getByRole("button", { name: "编辑正文", exact: true })
             .click();
@@ -3556,7 +3556,7 @@ for (const refusal of [
             target: projectId,
             selected: await reopened
               .getByRole("tab", { selected: true })
-              .getAttribute("title"),
+              .getAttribute("data-project-id"),
             bodyCount: await reopened
               .getByLabel("卡片正文", { exact: true })
               .count(),

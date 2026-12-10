@@ -7,6 +7,7 @@ import { test, expect, place } from './writing-board-fixture';
 import { seedCanvasExportSample } from './canvas-export-fixture';
 import { readZip, writeZip } from '../../backend/src/mapping/zip-store';
 import Database from '../../backend/node_modules/better-sqlite3/lib/index.js';
+import { openExportMenu } from './topbar-fixture';
 
 const verifier = resolve('../scripts/verify-package.ts');
 
@@ -69,15 +70,14 @@ test('官方入口下载的完整项目包可离开数据目录验证，四种�
   expect(before.revision).toBe(saved.project.revision);
   const access = JSON.parse(readFileSync(join(workspace.directory, 'local-access.json'), 'utf8')) as { url: string };
   const token = new URLSearchParams(new URL(access.url).hash.slice(1)).get('token')!;
-  const trigger = page.getByRole('button', { name: '导出', exact: true });
-  await trigger.click();
+  await openExportMenu(page);
   await expect(page.getByText('完整项目包包含已保存的数据和资源文件，可离开本机读取；它不是加密备份，导入时会新建一份独立研究。')).toBeVisible();
   const action = page.getByRole('menuitem', { name: '下载完整项目包（ZIP）', exact: true });
   const downloadPromise = page.waitForEvent('download');
   await action.click();
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toBe(`未命名研究-r${saved.project.revision}.zip`);
-  await expect(page.getByRole('status')).toHaveText('完整项目包下载已开始');
+  await expect(page.locator('.export-operation-status')).toHaveText('完整项目包下载已开始');
   const downloaded = await download.path();
   expect(downloaded).toBeTruthy();
 
@@ -184,10 +184,10 @@ test('界面收到不可恢复标注时仍完成下载，并说明不能从本�
     });
   });
   const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await openExportMenu(page);
   await page.getByRole('menuitem', { name: '下载完整项目包（ZIP）', exact: true }).click();
   const download = await downloadPromise;
   expect(await download.path()).toBeTruthy();
-  await expect(page.getByRole('status')).toContainText('不能在这里导入恢复');
+  await expect(page.locator('.export-operation-status')).toContainText('不能在这里导入恢复');
   await page.unroute(packageRoute);
 });

@@ -4,6 +4,7 @@ import type { ProjectState } from '../../backend/src/mapping/contracts';
 import { makeTextPaste } from './video-paste-fixture';
 import { openOriginalPage, recordPublicCover, stubVideoPlayer, youtubeWidgetUrl } from './video-player-fixture';
 import { test, expect } from './writing-board-fixture';
+import { openImport } from './topbar-fixture';
 
 test.describe('哔哩哔哩官方站点实测', () => {
   test.skip(process.env.FORKWISE_LIVE_BILIBILI !== '1', '需使用真实公开多 P 样本及 Mac 正式 Chrome');
@@ -131,13 +132,13 @@ test('系列节目地址在粘贴时完整保留，显式添加时可打开原�
       writeFileSync(info.outputPath('public-original-page.json'), JSON.stringify({ openedUrl: tab.url(), input: url }));
     } finally { await tab.close(); }
   }
-  await expect(page.locator('iframe')).toHaveCount(0);
+  await expect(page.locator('iframe[title$=" 视频播放器"]')).toHaveCount(0);
   expect((await workspace.state()).videos).toHaveLength(0);
 });
 
 async function importLegacyVideos(page: Page, origin: string, path: string, name: string) {
   const picker = page.waitForEvent('filechooser');
-  await page.getByRole('button', { name: '导入项目包' }).click();
+  await openImport(page);
   await (await picker).setFiles(path);
   const dialog = page.getByRole('dialog', { name: '导入项目包' });
   await dialog.getByLabel('新研究名称').fill(name);

@@ -86,8 +86,8 @@ test("取消后晚到的引用不会打开卡片，可以从另一个项目重�
   });
   await createTestProject(page);
   const activeProject = page.getByRole("tab", { selected: true });
-  await expect(activeProject).not.toHaveAttribute("title", sourceId);
-  const otherId = await activeProject.getAttribute("title");
+  await expect(activeProject).not.toHaveAttribute("data-project-id", sourceId);
+  const otherId = await activeProject.getAttribute("data-project-id");
   const reference = `forkwise:card/${sourceId}/${cardId}`;
   const endpoint = "**/api/mapping/card-reference?*";
   let arrived!: () => void, release!: () => void;
@@ -107,7 +107,7 @@ test("取消后晚到的引用不会打开卡片，可以从另一个项目重�
     const result = page.waitForResponse(response => new URL(response.url()).pathname === "/api/mapping/card-reference");
     release();
     await result;
-    await expect(activeProject).toHaveAttribute("title", otherId!);
+    await expect(activeProject).toHaveAttribute("data-project-id", otherId!);
     await expect(page.getByRole("complementary", { name: "写字板" })).toHaveCount(0);
   } finally {
     release();
@@ -115,7 +115,7 @@ test("取消后晚到的引用不会打开卡片，可以从另一个项目重�
   }
   const dialog = await openReferenceDialog(page, reference);
   await expect(dialog).not.toBeVisible();
-  await expect(activeProject).toHaveAttribute("title", sourceId);
+  await expect(activeProject).toHaveAttribute("data-project-id", sourceId);
   const board = page.getByRole("complementary", { name: "写字板" });
   await expect(board.getByRole("textbox", { name: "卡片正文" })).toHaveText("原项目的正文");
   await expect(page.locator(".react-flow__node.selected")).toHaveAttribute("data-id", (await workspace.state()).cards[0]!.item.id);
@@ -135,7 +135,7 @@ test("工作台没有打开项目时也能通过引用打开目标", async ({ pa
   await expect(page.getByRole("tab", { selected: true })).toHaveCount(0);
   const dialog = await openReferenceDialog(page, `forkwise:card/${projectId}/${cardId}`);
   await expect(dialog).not.toBeVisible();
-  await expect(page.getByRole("tab", { selected: true })).toHaveAttribute("title", projectId);
+  await expect(page.getByRole("tab", { selected: true })).toHaveAttribute("data-project-id", projectId);
   const board = page.getByRole("complementary", { name: "写字板" });
   await expect(board.getByRole("textbox", { name: "卡片正文" })).toHaveText("引用打开的正文");
 });

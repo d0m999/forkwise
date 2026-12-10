@@ -28,7 +28,7 @@ test('工作台授权 PDF 页段，编译 stdio 和 HTTP 读同一原件，精�
   const replaced = 'pdf-replaced';
   const replacementVersion = await save(replaced, '新版合成报表.pdf', pdf(['REPLACEMENT_PDF']));
   await createTestProject(page, '另一隔离项目');
-  const otherProject = (await page.getByRole('tab', { selected: true }).getAttribute('title'))!;
+  const otherProject = (await page.getByRole('tab', { selected: true }).getAttribute('data-project-id'))!;
   const otherVersion = await save(primaryAsset, '跨项目同 ID.pdf', pdf(['OTHER_PROJECT_MARKER']), otherProject);
   await page.getByRole('tab', { name: projectName, exact: true }).click();
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).toBe(projectId);

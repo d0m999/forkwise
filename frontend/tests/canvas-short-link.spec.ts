@@ -6,6 +6,7 @@ import { createTestProject, projectFixtureHome } from './project-fixture';
 import { makeTextPaste } from './video-paste-fixture';
 import { blockNextPopup, openOriginalPage, stubVideoPlayer } from './video-player-fixture';
 import { test, expect } from './writing-board-fixture';
+import { openImport } from './topbar-fixture';
 
 const short = 'https://b23.tv/';
 async function paste(page: Page, input: string) {
@@ -277,7 +278,7 @@ test.describe('可控 B 站逐跳响应', () => {
     const path = info.outputPath('short-link.zip');
     writeFileSync(path, await archive.body());
     const chooser = page.waitForEvent('filechooser');
-    await page.getByRole('button', { name: '导入项目包', exact: true }).click();
+    await openImport(page);
     await (await chooser).setFiles(path);
     const dialog = page.getByRole('dialog', { name: '导入项目包' });
     for (const label of ['视频', '卡片'])

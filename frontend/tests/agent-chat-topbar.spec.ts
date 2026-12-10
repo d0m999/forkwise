@@ -13,21 +13,21 @@ const approval = (row: ReturnType<typeof conversation>, id: string): PendingAppr
 });
 const message = (card: ApprovalCard) => ({ id: 'approval-' + card.id, role: 'approval', text: '', approval: card });
 
-test('顶栏以 28px 正式品牌标识打开原项目导航，窄窗保留语义', async ({ page, workspace }) => {
+test('顶栏以 32px 正式品牌标识打开原项目导航，窄窗保留语义', async ({ page, workspace }) => {
   const brand = page.getByRole('button', { name: '项目导航', exact: true });
   const label = brand.getByText('见岔', { exact: true });
   const logo = brand.locator('img');
   await expect(brand).toHaveAccessibleDescription('见岔');
   await expect(page.locator('.topbar button').first()).toHaveAttribute('aria-label', '项目导航');
   await expect(logo).toHaveAttribute('src', /logo-mark|data:image\/svg\+xml/);
-  await expect(logo).toHaveCSS('width', '28px');
-  await expect(logo).toHaveCSS('height', '28px');
+  await expect(logo).toHaveCSS('width', '32px');
+  await expect(logo).toHaveCSS('height', '32px');
   await expect(label).toBeVisible();
   await expect(brand.getByText('Forkwise', { exact: true })).toHaveCount(0);
   await page.setViewportSize({ width: 320, height: 550 });
   await expect(label).toBeHidden();
-  await expect(logo).toHaveCSS('width', '28px');
-  await expect(logo).toHaveCSS('height', '28px');
+  await expect(logo).toHaveCSS('width', '32px');
+  await expect(logo).toHaveCSS('height', '32px');
   const brandBounds = (await brand.boundingBox())!;
   expect(brandBounds.width).toBeGreaterThanOrEqual(40);
   expect(brandBounds.height).toBeGreaterThanOrEqual(40);
@@ -128,6 +128,18 @@ test('关闭后同范围审批从无到已核验或未知，再重开原选区�
   await expect(entry.locator('[aria-live], [role="status"], [role="alert"]')).toHaveCount(0);
   await expect(notices).toBeHidden();
 
+  const projectMenu = page.getByRole('button', { name: '项目菜单', exact: true });
+  for (const width of [390, 850, 851, 900]) {
+    await page.setViewportSize({ width, height: 550 });
+    const workspaceShell = page.locator('.workspace');
+    if (width <= 850) await expect(workspaceShell).toHaveAttribute('data-compact-topbar', 'true');
+    else await expect(workspaceShell).not.toHaveAttribute('data-compact-topbar', 'true');
+    await expect.poll(async () => {
+      const [menu, codex] = await Promise.all([projectMenu.boundingBox(), entry.boundingBox()]);
+      return menu && codex ? codex.x - menu.x - menu.width : -1;
+    }, { message: `${width}px 下 Codex 待批准状态不能遮挡项目菜单` }).toBeGreaterThanOrEqual(0);
+    await projectMenu.click({ trial: true });
+  }
   await page.setViewportSize({ width: 390, height: 550 });
   await expect(page.locator('.workspace')).toHaveAttribute('data-compact-topbar', 'true');
   await expect(entry).toHaveAccessibleDescription(/后台有 2 项待批准/);
@@ -175,7 +187,7 @@ test('恢复已打开面板后可在关闭时读新范围，忽略迟到详情�
   await createTestProject(page, '审批范围乙');
   const inProjectA = page.getByRole('tab', { name: a.name, exact: true });
   const inProjectB = page.getByRole('tab', { name: '审批范围乙', exact: true });
-  const projectB = (await inProjectB.getAttribute('title'))!;
+  const projectB = (await inProjectB.getAttribute('data-project-id'))!;
   expect(projectB).not.toBe(a.id);
   await inProjectA.click();
   await expect(inProjectA).toHaveAttribute('aria-selected', 'true');

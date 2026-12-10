@@ -103,7 +103,7 @@ test('真实 Codex CLI 与正式有窗工作台贯穿同一分享的五项能力
   await workspace.execute(page, { ...frame, payload: { ...frame.payload, parentId: null },
     placement: { expected: captureSpatial(seeded, { itemIds }) } });
   await createTestProject(page, 'CLI 隔离第二项目');
-  const otherProject = (await page.getByRole('tab', { selected: true }).getAttribute('title'))!;
+  const otherProject = (await page.getByRole('tab', { selected: true }).getAttribute('data-project-id'))!;
   await apply('thought.create', { id: 'cli-other', title: 'PRIVATE_OTHER_PROJECT', text: 'PRIVATE_OTHER_PROJECT_BODY', x: 115, y: 170 }, null, otherProject);
   await page.getByRole('tab', { name: projectName, exact: true }).click();
   await expect.poll(() => new URL(page.url()).searchParams.get('project')).toBe(projectId);

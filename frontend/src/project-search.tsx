@@ -114,6 +114,7 @@ export function ProjectSearch({
   tags,
   cards,
   onOpen,
+  onLaunch,
 }: {
   projectId: string;
   revision: number;
@@ -121,6 +122,7 @@ export function ProjectSearch({
   tags: Tag[];
   cards: Card[];
   onOpen: (reading: SearchReading, valid: () => boolean) => Promise<boolean>;
+  onLaunch?: () => void;
 }) {
   const [open, setOpen] = useState(false),
     [text, setText] = useState("");
@@ -140,6 +142,8 @@ export function ProjectSearch({
   });
   const leaving = useRef({ open, text, tagIds, composing, records });
   leaving.current = { open, text, tagIds, composing, records };
+  const launch = useRef(onLaunch);
+  launch.current = onLaunch;
   useEffect(() => {
     const leave = () => {
       const latest = leaving.current;
@@ -373,6 +377,7 @@ export function ProjectSearch({
       )
         return;
       event.preventDefault();
+      launch.current?.();
       setOpen(true);
       input.current?.focus();
     };
@@ -406,12 +411,12 @@ export function ProjectSearch({
         aria-keyshortcuts="Control+K Meta+K"
         title="搜索当前项目卡片"
         disabled={disabled}
-        onClick={() => setOpen(true)}
+        onClick={() => { launch.current?.(); setOpen(true); }}
       >
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
           <circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" />
         </svg>
-        <span>搜索当前项目卡片</span>
+        <span className="project-search-full-label">搜索当前项目卡片</span><span className="project-search-short-label">搜索卡片</span>
         <kbd aria-hidden="true">{navigator.userAgent.includes('Mac') ? '⌘ K' : 'Ctrl K'}</kbd>
       </button>
       {!open && records.error && (

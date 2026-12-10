@@ -3,6 +3,7 @@ import type { Locator } from '@playwright/test';
 import { add, button, controlledPlayer, mediaState, clickSampleButton, viewer, watch, yt } from './video-playback-fixture';
 import { openOriginalPage } from './video-player-fixture';
 import { expect, test } from './writing-board-fixture';
+import { openExportMenu } from './topbar-fixture';
 
 test.use({ metadataTransport: true });
 const portrait = 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&t=2';
@@ -50,11 +51,15 @@ test('播放和暂停在原地、小窗、全屏之间连续，编辑与菜单�
   }
   expect(await media.evaluate((el, first) => el === first, handle)).toBe(true);
   await expect(cover.getByText('小窗观看中')).toBeVisible();
-  await button(page, '导出').click();
-  await expect(page.getByRole('menu', { name: '导出当前项目' })).toBeVisible();
+  await openExportMenu(page);
+  const exportMenu = page.getByRole('menu', { name: '导出当前项目', exact: true });
+  await expect(exportMenu).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(button(page, '导出')).toBeFocused();
-  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(exportMenu).toBeHidden();
+  await expect(page.getByRole('menuitem', { name: '导出…', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu', { name: '项目菜单', exact: true })).toBeHidden();
+  await expect(button(page, '项目菜单')).toBeFocused();
   await button(page, '添加视频链接').click();
   const edit = page.getByRole('dialog', { name: '添加视频链接' });
   await edit.getByLabel('视频链接').fill('尚未提交的输入');
@@ -214,7 +219,7 @@ for (const site of ['YouTube', '哔哩哔哩']) test(site + '中断重试留在�
     await button(page, '打开原页').press('Enter');
     const tab = await popup;
     await expect(tab).toHaveURL(url);
-    await expect(page.locator(viewer + ', iframe')).toHaveCount(0);
+    await expect(page.locator(`${viewer}, iframe[title$=" 视频播放器"]`)).toHaveCount(0);
     await expect(page.getByText('小窗观看中')).toHaveCount(0);
     await diag.bringToFront();
     await expect(controllers).toHaveCount(0);

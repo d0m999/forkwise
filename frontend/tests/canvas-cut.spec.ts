@@ -349,7 +349,7 @@ test.describe('跨项目剪切包边界', () => {
     await createTestProject(page);
     await expect.poll(async () => (await listProjects()).length).toBe(before.length + 1);
     const targetId = (await listProjects()).find(project => !before.some(previous => previous.id === project.id))!.id;
-    await expect(page.locator(`[role="tab"][title="${targetId}"]`)).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator(`[role="tab"][data-project-id="${targetId}"]`)).toHaveAttribute('aria-selected', 'true');
     const pane = (await page.locator('.react-flow__pane').boundingBox())!;
     await page.mouse.move(pane.x + 420, pane.y + 300);
     await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });

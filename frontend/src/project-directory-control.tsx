@@ -1,58 +1,103 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ProjectDirectoryStatus } from "../../backend/src/mapping/contracts";
 import { api } from "./api";
 
-export function ProjectDirectoryControl({ projectId, disabled }: { projectId: string; disabled: boolean }) {
+export type ProjectDirectoryValue = {
+  status: ProjectDirectoryStatus | undefined;
+  readError: string;
+  error: string;
+  choosing: boolean;
+  refresh: () => Promise<void>;
+  choose: () => Promise<void>;
+};
+
+export function ProjectDirectoryControl({ projectId, disabled, children }: {
+  projectId: string | undefined;
+  disabled: boolean;
+  children: (directory: ProjectDirectoryValue) => ReactNode;
+}) {
   const [status, setStatus] = useState<ProjectDirectoryStatus>();
   const [readError, setReadError] = useState("");
   const [error, setError] = useState("");
   const [choosing, setChoosing] = useState(false);
   const mounted = useRef(false);
   const readId = useRef(0);
+  const identity = useRef({ projectId, generation: 0 });
+  if (identity.current.projectId !== projectId) {
+    identity.current = { projectId, generation: identity.current.generation + 1 };
+    readId.current = 0;
+  }
+  const owner = { projectId, generation: identity.current.generation };
+  const isOwner = () => mounted.current && identity.current.projectId === owner.projectId &&
+    identity.current.generation === owner.generation;
 
   async function refresh() {
+    if (!owner.projectId || !isOwner()) return;
     const id = ++readId.current;
     try {
-      const current = await api.projectDirectory(projectId);
-      if (mounted.current && id === readId.current) { setStatus(current); setReadError(""); }
+      const current = await api.projectDirectory(owner.projectId);
+      if (isOwner() && id === readId.current) {
+        setStatus(current);
+        setReadError("");
+      }
     } catch (failure) {
-      if (mounted.current && id === readId.current) setReadError((failure as Error).message);
+      if (isOwner() && id === readId.current) {
+        setStatus(undefined);
+        setReadError((failure as Error).message);
+      }
     }
   }
 
   useEffect(() => {
     mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useLayoutEffect(() => {
+    setStatus(undefined);
+    setReadError("");
+    setError("");
+    setChoosing(false);
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!projectId) return;
     void refresh();
     const onFocus = () => { void refresh(); };
     window.addEventListener("focus", onFocus);
-    return () => { mounted.current = false; window.removeEventListener("focus", onFocus); };
+    return () => window.removeEventListener("focus", onFocus);
   }, [projectId]);
 
   async function choose() {
+    if (!owner.projectId || !isOwner()) return;
     if (!status) { await refresh(); return; }
+    if (disabled || choosing) return;
     setChoosing(true);
     setError("");
     try {
-      const { path } = await api.chooseProjectDirectory(projectId);
-      if (path && mounted.current) {
-        await api.execute({ projectId, commandId: crypto.randomUUID(), type: "project.directory.bind",
+      const { path } = await api.chooseProjectDirectory(owner.projectId);
+      if (!isOwner()) return;
+      if (path) {
+        await api.execute({ projectId: owner.projectId, commandId: crypto.randomUUID(), type: "project.directory.bind",
           expected: status.binding, payload: { path } });
       }
     } catch (failure) {
-      if (mounted.current) setError((failure as Error).message);
+      if (isOwner()) setError((failure as Error).message);
     } finally {
-      if (mounted.current) { await refresh(); setChoosing(false); }
+      if (isOwner()) {
+        await refresh();
+        if (isOwner()) setChoosing(false);
+      }
     }
   }
 
-  if (!status && !readError) return null;
-  return <>
-    {status?.state === "missing" && <span role="status">找不到工作目录</span>}
-    {status?.state === "unbound" && <span>尚未绑定工作目录</span>}
-    <button type="button" disabled={disabled || choosing} title={status?.binding?.path} onClick={() => void choose()}>
-      {!status ? "重新读取工作目录" : status.state === "missing" ? "重新选择文件夹" :
-        status.state === "unbound" ? "选择工作文件夹" : "更换工作文件夹"}
-    </button>
-    {(error || readError) && <span role="alert">{error || readError}</span>}
-  </>;
+  return <>{children({ status, readError, error, choosing, refresh, choose })}</>;
+}
+
+export function directoryIssue(directory: ProjectDirectoryValue) {
+  if (directory.error) return { label: "工作目录操作失败，查看详情", short: "目录操作失败", kind: "danger" as const };
+  if (directory.readError) return { label: "工作目录状态读取失败，查看详情", short: "目录读取失败", kind: "danger" as const };
+  if (directory.status?.state === "missing") return { label: "工作目录缺失，重新选择文件夹", short: "目录缺失", kind: "warning" as const };
+  if (directory.status?.state === "unbound") return { label: "尚未绑定工作目录，选择工作文件夹", short: "未绑定目录", kind: "warning" as const };
+  return undefined;
 }

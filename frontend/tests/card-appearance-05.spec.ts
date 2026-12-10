@@ -1,5 +1,6 @@
 import { createTestProject } from "./project-fixture";
 import { test, expect, place } from "./card-appearance-fixture";
+import { openRename } from './topbar-fixture';
 
 test("A9-05 边缘菜单避卡且外点还合理焦点，打开菜单跨undo/redo重取当前外观与项目身份", async ({
   page,
@@ -45,7 +46,7 @@ test("A9-05 边缘菜单避卡且外点还合理焦点，打开菜单跨undo/red
   await expect(
     popup.getByRole("button", { name: "绿色", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: "重命名当前项目" }).click();
+  await openRename(page);
   await expect(popup).toHaveCount(0);
   await expect(page.getByRole("dialog", { name: "重命名项目" }).getByRole("textbox", { name: "项目名称", exact: true })).toBeFocused();
   await page.getByRole("button", { name: "取消", exact: true }).click();
