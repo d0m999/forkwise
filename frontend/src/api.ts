@@ -109,6 +109,10 @@ export const api = {
     request<CardIdentity & { projectId: string; cardId: string }>(
       `/card-reference?${new URLSearchParams({ reference })}`,
     ),
+  resolveObjectReference: (reference: string) =>
+    request<ReturnType<import('../../backend/src/mapping/mapping').Mapping['resolveObjectReference']>>(
+      `/object-reference?${new URLSearchParams({ reference })}`,
+    ),
   history: (id: string) =>
     request<ProjectHistory>("/projects/" + encodeURIComponent(id) + "/history"),
   cutState: (projectId: string, cutId: string) =>
@@ -152,6 +156,17 @@ export function workspaceApprovalHeaders(): Record<string, string> {
   } catch {
     return {};
   }
+}
+
+export async function requestWorkspaceApproval<T>(path: string, method = 'GET', payload?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, {
+    method, credentials: 'same-origin', ...(signal ? { signal } : {}),
+    headers: { ...workspaceApprovalHeaders(), ...(payload ? { 'Content-Type': 'application/json' } : {}) },
+    ...(payload ? { body: JSON.stringify(payload) } : {}),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new MappingError(result.code, result.message ?? '外部会话暂时不可用。', result.details, response.status);
+  return result as T;
 }
 
 export async function authorizeLocalSession() {

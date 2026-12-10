@@ -1,7 +1,14 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { DomainError, requireThat } from '../domain/errors.js';
-import type { CompactPage } from './compact-contracts.js';
-
+export interface PageEnvelope<T> {
+  snapshot: string;
+  totalItems: number;
+  budgetUnit: 'utf8_bytes';
+  bytes: number;
+  items: T[];
+  coverage: { start: number; end: number; complete: boolean };
+  nextCursor: string | null;
+}
 type Position = { snapshot: string; view: string; offset: number };
 export class CompactPages {
   private readonly secret = randomBytes(32);
@@ -45,16 +52,17 @@ export class CompactPages {
     );
     return position.offset;
   }
-  page<T>(
-    base: Omit<CompactPage<T>, 'bytes' | 'items' | 'coverage' | 'nextCursor'>,
+  page<T, Base extends Pick<PageEnvelope<T>, 'snapshot' | 'totalItems' | 'budgetUnit'>>(
+    base: Base,
     items: T[],
     start: number,
     budget: number,
     view: string,
-  ): CompactPage<T> {
+    limit = items.length,
+  ): Base & PageEnvelope<T> {
     requireThat(start <= items.length, 'INVALID_CURSOR', '分页游标越界', 409);
     const make = (end: number) => {
-      const page: CompactPage<T> = {
+      const page = {
         ...base,
         bytes: 0,
         items: items.slice(start, end),
@@ -71,7 +79,8 @@ export class CompactPages {
     };
     // The terminal page has no cursor and can be smaller than an intermediate
     // prefix. Check it before assuming prefix sizes are monotone.
-    const full = make(items.length);
+    const endLimit = Math.min(items.length, start + limit);
+    const full = make(endLimit);
     if (full.bytes <= budget) return structuredClone(full);
     const empty = make(start);
     if (empty.bytes > budget)
@@ -80,7 +89,7 @@ export class CompactPages {
         requiredBytes: empty.bytes,
       });
     let result = empty;
-    for (let end = start + 1; end <= items.length; end++) {
+    for (let end = start + 1; end <= endLimit; end++) {
       const candidate = make(end);
       if (candidate.bytes > budget) {
         if (end === start + 1)

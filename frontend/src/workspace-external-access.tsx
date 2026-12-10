@@ -3,13 +3,14 @@ import type { AccessService } from '../../backend/src/services/access';
 import type { ExternalAction, ExternalScope } from '../../backend/src/mapping/external-access-contracts';
 import type { Card, Project } from '../../backend/src/mapping/contracts';
 import { validBodyPatchRange } from '../../backend/src/mapping/body-text';
-import { workspaceApprovalHeaders } from './api';
+import { requestWorkspaceApproval } from './api';
 import './workspace-external-access.css';
 
 type Session = ReturnType<AccessService['externalForProject']>[number];
 type Decision = Parameters<AccessService['manageExternal']>[3];
 const actionNames: Record<ExternalAction, string> = {
   'card.read': '查阅卡片',
+  'canvas.read': '查阅本人分享的非卡片对象',
   'card.title': '改标题',
   'body.patch': '修改指定正文区间',
   'canvas.layout': '整理布局与结构',
@@ -55,14 +56,7 @@ function ExternalAccessDialog({ project, cards, selection, dialog, close }: Omit
   const [review, setReview] = useState<string>();
 
   async function request<T>(method = 'GET', payload?: unknown, signal?: AbortSignal): Promise<T> {
-    const response = await fetch(endpoint, {
-      method, credentials: 'same-origin', ...(signal ? { signal } : {}),
-      headers: { ...workspaceApprovalHeaders(), ...(payload ? { 'Content-Type': 'application/json' } : {}) },
-      ...(payload ? { body: JSON.stringify(payload) } : {}),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.message ?? '外部会话授权暂时不可用。');
-    return result as T;
+    return requestWorkspaceApproval<T>(endpoint, method, payload, signal);
   }
 
   useLayoutEffect(() => {

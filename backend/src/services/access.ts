@@ -266,6 +266,15 @@ export class AccessService {
       .all(JSON.stringify([projectId])) as SessionRow[];
     return rows.map(row => this.externalView(row, this.requireExternalSession(row)));
   }
+  externalShareRecipient(owner: Principal, projectId: string, sessionId: string) {
+    this.requireExternalOwner(owner, projectId);
+    const row = this.db.prepare("SELECT token_hash,actor_id,type,projects,expires_at,capabilities FROM sessions WHERE type='agent' AND actor_id=? AND projects=? AND json_type(capabilities, '$.external') IS NOT NULL")
+      .get(sessionId, JSON.stringify([projectId])) as (SessionRow & { token_hash: string }) | undefined;
+    requireThat(row, 'NOT_FOUND', '当前项目没有此外部会话', 404);
+    const session = this.requireExternalSession(row);
+    this.activeExternal(row, session);
+    return { sessionKey: row.token_hash, scope: session.approved };
+  }
   externalSelf(token: string) {
     const row = this.session(this.hash(token));
     requireThat(row, 'UNAUTHORIZED', '外部会话凭据无效', 401);
@@ -345,7 +354,7 @@ export class AccessService {
       effective: state === 'active' && external.state === 'active' ? {
         ...external.approved,
         confirmation: external.approved.actions.map(action => ({ action, requirement: externalConfirmation[action],
-          available: action === 'card.read' || action === 'body.patch' })),
+          available: action === 'card.read' || action === 'canvas.read' || action === 'body.patch' })),
       } : null,
     };
   }

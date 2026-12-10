@@ -2,11 +2,12 @@ import { z } from 'zod';
 import { BodyPatchRange } from './contracts.js';
 
 const Id = z.string().min(1).max(160);
-export const externalActions = ['card.read', 'card.title', 'body.patch', 'canvas.layout',
+export const externalActions = ['card.read', 'canvas.read', 'card.title', 'body.patch', 'canvas.layout',
   'candidate.add', 'pdf.segment', 'export.png', 'export.markdown'] as const;
 export type ExternalAction = (typeof externalActions)[number];
 export const externalConfirmation = {
   'card.read': 'none',
+  'canvas.read': 'none',
   'card.title': 'per_operation',
   'body.patch': 'none',
   'canvas.layout': 'per_operation',

@@ -1,10 +1,15 @@
 import { DomainError } from '../domain/errors.js';
+import type { ProjectState } from './contracts.js';
+
+export const canvasObjectKinds = ['card', 'connector', 'group', 'frame', 'text', 'shape', 'stroke', 'image', 'video'] as const;
+export type CanvasObjectKind = (typeof canvasObjectKinds)[number];
+export type CanvasObjectRef = { kind: CanvasObjectKind; id: string };
 
 export function formatCardReference(projectId: string, cardId: string) {
   return `forkwise:card/${encodeURIComponent(projectId)}/${encodeURIComponent(cardId)}`;
 }
 
-function parseReference(reference:string | undefined, kind:'card'|'pdf') {
+function parseReference(reference:string | undefined, kind:CanvasObjectKind | 'pdf') {
   const [prefix, encodedProjectId, encodedCardId, extra] = reference?.split('/') ?? [];
   if (prefix === 'forkwise:'+kind && encodedProjectId && encodedCardId && extra === undefined) {
     try {
@@ -18,7 +23,9 @@ function parseReference(reference:string | undefined, kind:'card'|'pdf') {
       // 无效的 URI 转义或字符编码。
     }
   }
-  throw new DomainError(kind === 'card' ? 'INVALID_CARD_REFERENCE' : 'INVALID_PDF_REFERENCE',kind === 'card' ? '卡片引用格式无效' : 'PDF 引用格式无效',400);
+  if (kind === 'card') throw new DomainError('INVALID_CARD_REFERENCE', '卡片引用格式无效', 400);
+  if (kind === 'pdf') throw new DomainError('INVALID_PDF_REFERENCE', 'PDF 引用格式无效', 400);
+  throw new DomainError('INVALID_OBJECT_REFERENCE', '画布对象引用格式无效', 400);
 }
 
 export function parseCardReference(reference:string | undefined) {
@@ -30,4 +37,31 @@ export function formatPdfReference(projectId:string,assetId:string) {
 export function parsePdfReference(reference:string) {
   const {projectId,cardId:assetId} = parseReference(reference,'pdf');
   return {projectId,assetId};
+}
+
+export function formatCanvasReference(projectId: string, target: CanvasObjectRef) {
+  return `forkwise:${target.kind}/${encodeURIComponent(projectId)}/${encodeURIComponent(target.id)}`;
+}
+
+export function parseCanvasReference(reference: string | undefined) {
+  const kind = canvasObjectKinds.find(kind => reference?.startsWith(`forkwise:${kind}/`));
+  if (!kind) throw new DomainError('INVALID_OBJECT_REFERENCE', '画布对象引用格式无效', 400);
+  const { projectId, cardId: id } = parseReference(reference, kind);
+  return { projectId, kind, id };
+}
+
+const objectCollections = {
+  card: 'cards', connector: 'connectors', group: 'groups', frame: 'frames',
+  text: 'texts', shape: 'shapes', stroke: 'strokes', image: 'images', video: 'videos',
+} as const;
+
+export function canvasObjectRows<K extends CanvasObjectKind>(state: ProjectState, kind: K) {
+  return state[objectCollections[kind]] ?? [];
+}
+
+export function objectForCanvasItem(state: ProjectState, itemId: string): CanvasObjectRef | undefined {
+  for (const kind of ['card', 'text', 'shape', 'stroke', 'image', 'video'] as const) {
+    const object = canvasObjectRows(state, kind).find(row => row.item.id === itemId);
+    if (object) return { kind, id: object.id };
+  }
 }

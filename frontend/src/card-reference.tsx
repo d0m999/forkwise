@@ -57,9 +57,10 @@ export function CardReference({
         onKeyDown={event => event.stopPropagation()}>
         <form onSubmit={event => void submit(event)}>
           <h2 id="card-reference-title">打开卡片引用</h2>
+          <p id="card-reference-hint">可粘贴卡片、PDF 或其他画布对象的引用。</p>
           <label htmlFor="card-reference-input">卡片引用</label>
           <input id="card-reference-input" ref={input} value={reference}
-            autoComplete="off" spellCheck={false} readOnly={pending}
+            autoComplete="off" spellCheck={false} readOnly={pending} aria-describedby="card-reference-hint"
             onChange={event => { setReference(event.target.value); setError(""); }} />
           {error && <p role="alert">{error}</p>}
           <footer>

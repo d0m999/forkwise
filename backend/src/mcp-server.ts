@@ -18,6 +18,7 @@ import { DrawingOperations } from './contracts/drawing.js';
 import { registerCompactMapTool } from './mapping/compact-mcp.js';
 import { ApiTransportError } from './api-transport-error.js';
 import { ExternalScope } from './mapping/external-access-contracts.js';
+import { ShareId, SharedRead, SharedSearch } from './mapping/external-share-contracts.js';
 import { SearchQuerySchema } from './mapping/search-contracts.js';
 
 export interface ApiTransport {
@@ -104,6 +105,28 @@ export function createMcpServer(transport: ApiTransport) {
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, ({ projectId, ...query }) =>
     result(() => transport.call(`/api/mapping/external-access/projects/${encodeURIComponent(projectId)}/search`, 'POST', query)));
+  const shares = (projectId: string) => `/api/mapping/external-access/projects/${encodeURIComponent(projectId)}/shares`;
+  const shared = project.extend(ShareId.shape);
+  server.registerTool('forkwise_list_workspace_shares', {
+    description: '列出本人交给此外部会话的工作台选区及其初始快照。初始快照过期后可按原成员重开。',
+    inputSchema: project,
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, ({ projectId }) => result(() => transport.call(shares(projectId))));
+  server.registerTool('forkwise_open_workspace_share', {
+    description: '在原已分享成员集合内开启最新保存版本的快照，不加入后来新增的对象。',
+    inputSchema: shared,
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, ({ projectId, shareId }) => result(() => transport.call(`${shares(projectId)}/${shareId}/open`, 'POST', {})));
+  server.registerTool('forkwise_search_shared_cards', {
+    description: '在分享的同一保存快照和会话范围内搜卡片标题、正文与标签。续页使用同样的搜索条件和返回游标。',
+    inputSchema: shared.extend({ query: SharedSearch }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, ({ projectId, shareId, query }) => result(() => transport.call(`${shares(projectId)}/${shareId}/search`, 'POST', query)));
+  server.registerTool('forkwise_read_workspace_share', {
+    description: '读取固定分享选区、单个对象、标签、分区成员、卡片一跳连线或正文块文字。游标绑定同一目标和快照，预算计 JSON UTF-8 字节。',
+    inputSchema: shared.extend({ query: SharedRead }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, ({ projectId, shareId, query }) => result(() => transport.call(`${shares(projectId)}/${shareId}/read`, 'POST', query)));
   server.registerTool(
     'forkwise_begin_external_research',
     {

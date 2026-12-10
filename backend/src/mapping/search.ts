@@ -16,7 +16,7 @@ function ranges(text: string, unit: string, language: SearchLanguage): SearchRan
   return result;
 }
 
-function segmentsFor(blocks: Block[]): SearchSegment[] {
+export function searchSegmentsFor(blocks: Block[]): SearchSegment[] {
   return blocks.flatMap((block) => {
     if (!editableBlock(block)) return [];
     if (
@@ -49,6 +49,7 @@ export function searchProject(
   query: SearchQuery,
   language: SearchLanguage,
   editTimes: Map<string, string>,
+  segmentsFor = (card: ProjectState['cards'][number]) => searchSegmentsFor(card.body.blocks),
 ): SearchResult {
   const parsed = parseSearch(query.text, language, query.literal),
     { units } = parsed;
@@ -70,7 +71,7 @@ export function searchProject(
   const results: SearchResult['results'] = [];
   for (const card of state.cards) {
     if (tagIds.some((id) => !card.cardTags?.tagIds.includes(id))) continue;
-    const segments = segmentsFor(card.body.blocks);
+    const segments = segmentsFor(card);
     const byUnit = units.map((unit) => ({
       title: ranges(card.title, unit.text, language),
       body: segments.flatMap((segment, index) =>

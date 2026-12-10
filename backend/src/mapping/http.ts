@@ -2,12 +2,12 @@ import { serveYouTubePlayer, youtubePlayerOrigin, youtubePlayerPath } from './vi
 import { handoffRequest, handoffAccess } from '../agent-chat/handoff.js';
 import { candidateParagraph, candidateRequest } from './chat-candidate.js';
 import { imageLayout as imageLayoutSchema } from '../agent-chat/image-context.js';
-import { parseCardReference } from './card-reference.js';
+import { parseCanvasReference, parseCardReference } from './card-reference.js';
 import { CardReader, changeContext, hashText, questionParts } from '../agent-chat/card-context.js';
 import { confirmedMaterials } from '../agent-chat/disclosure.js';
 import { chatLayoutPatch } from './chat-layout.js';
 import { chooseProjectDirectory } from './project-directory.js';
-import { Hono } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import { bodyLimit } from 'hono/body-limit';
 import { z, ZodError } from 'zod';
@@ -27,6 +27,7 @@ import { publicVerificationDecision } from '../agent-chat/public-verification.js
 import { VerificationQuery } from './verification-contracts.js';
 import type { AgentChat } from '../agent-chat/chat.js';
 import { ExternalScope, OpenExternalSession } from './external-access-contracts.js';
+import { ShareId, ShareSelection, SharedRead, SharedSearch } from './external-share-contracts.js';
 
 // 命令接口的 JSON 请求体上限（asset.save、canvas.paste、project.import 共用）。
 export const EXECUTE_BODY_LIMIT = 48 * 1024 * 1024;
@@ -37,6 +38,8 @@ const externalSelfPath = '/api/mapping/external-access/self';
 const externalProjectsPath = '/api/mapping/external-access/projects';
 const externalSearchPath = `${externalProjectsPath}/:id/search` as const;
 const externalProjectPath = '/api/mapping/projects/:id/external-access';
+const ownerSharePath = '/api/mapping/projects/:id/external-shares';
+const externalSharePath = `${externalProjectsPath}/:id/shares` as const;
 const externalDecision = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('approve'), scope: ExternalScope }),
   z.strictObject({ action: z.literal('cancel') }),
@@ -45,8 +48,10 @@ const externalDecision = z.discriminatedUnion('action', [
 
 function restrictedWorkspaceRoute(method: string, path: string): boolean {
   if (method === 'GET') return path === externalProjectsPath || path === '/api/mapping/projects' || path === '/api/mapping/card-reference' ||
+    /^\/api\/mapping\/external-access\/projects\/[^/]+\/shares$/.test(path) ||
     /^\/api\/mapping\/projects\/[^/]+\/(map|cards\/[^/]+\/identity)$/.test(path);
   return method === 'POST' && (path === '/api/mapping/execute' ||
+    /^\/api\/mapping\/external-access\/projects\/[^/]+\/shares\/[^/]+\/(open|read|search)$/.test(path) ||
     /^\/api\/mapping\/(external-access\/)?projects\/[^/]+\/search$/.test(path));
 }
 
@@ -146,14 +151,16 @@ export function createWorkspaceApp(
     const token = c.req.header('authorization')?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1] ?? '';
     return c.json(mapping.access.requestExternal(token, ExternalScope.parse(await c.req.json())));
   });
-  app.use(externalProjectPath, async (c, next) => {
+  const requireWorkspaceApproval: MiddlewareHandler<{ Variables: { principal: Principal } }> = async (c, next) => {
     const owner = c.get('principal');
     mapping.access.human(owner);
     requireThat(!c.req.header('authorization') && c.req.header('sec-fetch-site') === 'same-origin' &&
       mapping.access.matchesWorkspaceProof(owner, c.req.header('x-forkwise-workspace-approval') ?? ''),
       'WORKSPACE_SESSION_REQUIRED', '请从本机启动入口重新打开工作台，再管理外部授权', 403);
     await next();
-  });
+  };
+  app.use(externalProjectPath, requireWorkspaceApproval);
+  app.use(ownerSharePath, requireWorkspaceApproval);
   app.get(externalProjectPath, c =>
     c.json(mapping.access.externalForProject(c.get('principal'), c.req.param('id'))));
   app.post(externalProjectPath, async c =>
@@ -163,6 +170,24 @@ export function createWorkspaceApp(
       sessionId: z.string().min(1).max(160), decision: externalDecision,
     }).parse(await c.req.json());
     return c.json(mapping.access.manageExternal(c.get('principal'), c.req.param('id'), sessionId, decision));
+  });
+  app.post(ownerSharePath, async c => {
+    const input = ShareSelection.parse(await c.req.json());
+    const result = mapping.externalShares.select(c.req.param('id'), input, c.get('principal'));
+    return c.json(result, result.action === 'share' ? 201 : 200);
+  });
+  app.get(externalSharePath, c => c.json(mapping.externalShares.list(c.req.param('id'), c.get('principal'))));
+  app.post(`${externalSharePath}/:shareId/open`, c => {
+    const { shareId } = ShareId.parse({ shareId: c.req.param('shareId') });
+    return c.json(mapping.externalShares.reopen(c.req.param('id'), shareId, c.get('principal')));
+  });
+  app.post(`${externalSharePath}/:shareId/read`, async c => {
+    const { shareId } = ShareId.parse({ shareId: c.req.param('shareId') });
+    return c.json(mapping.externalShares.read(c.req.param('id'), shareId, SharedRead.parse(await c.req.json()), c.get('principal')));
+  });
+  app.post(`${externalSharePath}/:shareId/search`, async c => {
+    const { shareId } = ShareId.parse({ shareId: c.req.param('shareId') });
+    return c.json(await mapping.externalShares.search(c.req.param('id'), shareId, SharedSearch.parse(await c.req.json()), c.get('principal')));
   });
   app.get('/api/workspace/chat-layout', c => c.json(mapping.readChatLayout(c.get('principal'))));
   app.put('/api/workspace/chat-layout', async c => {
@@ -448,6 +473,12 @@ export function createWorkspaceApp(
     const { projectId, cardId } = parseCardReference(reference);
     const identity = mapping.read({ type: 'card.identity', projectId, id: cardId }, c.get('principal'));
     return c.json({ projectId, cardId, ...identity });
+  });
+  app.get('/api/mapping/object-reference', (c) => {
+    const query = c.req.queries();
+    const reference = Object.keys(query).length === 1 && query.reference?.length === 1 ? query.reference[0] : undefined;
+    const { projectId, ...target } = parseCanvasReference(reference);
+    return c.json(mapping.resolveObjectReference(projectId, target, c.get('principal')));
   });
   app.get('/api/mapping/projects/:id/cards/:cardId/identity', (c) =>
     c.json(

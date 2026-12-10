@@ -63,6 +63,8 @@ import { createTagSelection, readTags, updateTag, writeCardTags, deleteTag } fro
 import { addCardAttachment, removeCardAttachment } from './card-attachment.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { searchProject } from './search.js';
+import { ExternalShares } from './external-shares.js';
+import type { CanvasObjectRef } from './card-reference.js';
 import { SearchLibraries, type SearchAssetReader } from './search-language.js';
 import { contentEditTimes } from './search-edits.js';
 import { readSearchState, saveSearchState, isSearchStateCommand } from './search-state.js';
@@ -115,6 +117,7 @@ export interface CommitOptions {
 }
 export class Mapping {
   readonly access: AccessService;
+  readonly externalShares: ExternalShares;
   readonly organize: OrganizeTasks;
   readonly backup?: WorkspaceBackup;
   private readonly metadataRequests = new Map<string, AbortController>();
@@ -129,11 +132,22 @@ export class Mapping {
     this.organize = new OrganizeTasks(db, this.access, options.organizeModel, options.organizeBlockedReason, options.verificationSource);
     this.compact = new CompactMaps(db, options.compact);
     this.searchLibraries = new SearchLibraries(options.searchAssetReader);
+    this.externalShares = new ExternalShares(db, this.access, id => this.project(id), this.searchLibraries, options.compact);
   }
   close() {
     for (const request of this.metadataRequests.values()) request.abort();
     this.organize.close();
     this.db.close();
+  }
+
+  resolveObjectReference(projectId: string, target: CanvasObjectRef, actor: Principal) {
+    this.access.validate(actor);
+    this.access.human(actor);
+    this.access.project(actor, projectId);
+    const table = target.kind === 'card' ? 'card' : target.kind;
+    const identity = this.db.prepare(`SELECT 1 FROM mapping_${table}_ids WHERE project_id=? AND id=?`).get(projectId, target.id);
+    const body = identity && this.db.prepare(`SELECT 1 FROM mapping_${table}s WHERE project_id=? AND id=?`).get(projectId, target.id);
+    return { projectId, ...target, availability: body ? 'available' as const : identity ? 'deleted' as const : 'not_found' as const };
   }
 
   projectDirectory(projectId: string): ProjectDirectory | null {

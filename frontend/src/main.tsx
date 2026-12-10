@@ -1,4 +1,4 @@
-import { formatCardReference, parseCardReference } from '../../backend/src/mapping/card-reference';
+import { canvasObjectRows, formatCanvasReference, formatCardReference, objectForCanvasItem, parseCardReference, parsePdfReference, type CanvasObjectRef } from '../../backend/src/mapping/card-reference';
 import { chatImageLayout } from './chat-image-layout';
 import { captureSpatial, frameCandidate, frameCreationParent, spatialItems } from '../../backend/src/mapping/frame-spatial';
 import { canvasPasteAllowed, canvasPlainText } from "./canvas-paste";
@@ -30,6 +30,7 @@ import type { OpenChatCard } from './chat-card-links';
 import { CardReference } from "./card-reference";
 import { WorkspaceBackup } from "./workspace-backup";
 import { WorkspaceExternalAccess } from "./workspace-external-access";
+import { WorkspaceSelectionShare } from "./workspace-selection-share";
 import { renderCanvasPng, type CanvasExportVisual } from "./canvas-export";
 import { useCanvasImageInput } from "./canvas-image-input";
 import { droppedFilePlan, fileAssetPayload, runDroppedFiles } from "./canvas-drop";
@@ -463,7 +464,8 @@ function Workspace() {
   const guideDialog = useRef<HTMLDialogElement>(null);
   const backupDialog = useRef<HTMLDialogElement>(null);
   const externalAccessDialog = useRef<HTMLDialogElement>(null);
-  const workspaceModalOpen = () => backupDialog.current?.open || externalAccessDialog.current?.open;
+  const selectionShareDialog = useRef<HTMLDialogElement>(null);
+  const workspaceModalOpen = () => backupDialog.current?.open || externalAccessDialog.current?.open || selectionShareDialog.current?.open;
   const navigation = useRef<HTMLButtonElement>(null);
   type AnnotationPick = { projectId: string; itemId: string; trigger: HTMLButtonElement };
   const [annotationPick, setAnnotationPickView] = useState<AnnotationPick | null>(null);
@@ -2893,7 +2895,8 @@ function Workspace() {
   const highlightedReference = state?.project.id === referenceHighlight?.projectId && referenceHighlight
     ? (referenceHighlight.kind === 'image' ? state?.images : state?.cards)?.find(row=>row.item.id === referenceHighlight.itemId) : undefined;
   const [canvasLocation, setCanvasLocation] = useState<{
-    projectId: string; target: {kind:'card' | 'image';itemId:string;highlight?:boolean} | {kind:'group'|'frame'|'connector';id:string}; epoch: number; generation: number;
+    projectId: string; target: {kind: 'card' | 'image' | 'text' | 'shape' | 'stroke' | 'video'; itemId:string; highlight?:boolean} |
+      {kind:'group'|'frame'|'connector';id:string}; epoch: number; generation: number;
   } | null>(null);
   function locateCardOnCanvas(projectId: string, card: Card, highlight = false) {
     layout.revealMain();
@@ -2943,6 +2946,15 @@ function Workspace() {
     canvasSelection.value.targets.every(target => target.kind === 'item')
     ? canvasSelection.directItemIds.filter(id=>imageIds.has(id) || imageMarks.has(id)) : [];
   const selectedPdfCard = selectedChatCards.length === 1 ? state?.cards.find(card => card.id === selectedChatCards[0] && card.attachments?.items.length) : undefined;
+  const selectedReferences: CanvasObjectRef[] = state ? [
+    ...canvasSelection.value.targets.flatMap(target => {
+      if (target.kind === 'group') return [target];
+      const object = objectForCanvasItem(state, target.itemId);
+      return object ? [object] : [];
+    }),
+    ...selectedFrameIds.map(id => ({ kind: 'frame' as const, id })),
+    ...selectedConnectors.map(id => ({ kind: 'connector' as const, id })),
+  ] : [];
   async function openCardReference(reference: string, valid: () => boolean, mode?: Parameters<OpenChatCard>[1], inline?: true) {
     const sourceProject = authority.current?.project.id, epoch = editorEpoch.current;
     const stillInSource = () => valid() && authority.current?.project.id === sourceProject;
@@ -2973,20 +2985,12 @@ function Workspace() {
     if (mode === "canvas") revealChatCanvas();
     locateCardOnCanvas(target.projectId, card,mode === 'canvas');
   }
-  async function openChatObject(target: ContextTarget) {
-    const projectId = authority.current?.project.id, epoch = editorEpoch.current;
-    const interrupted = '暂时无法定位这个画布对象';
-    if (!projectId || composition.current || historyLock.current || pendingAction.current || !(await flush())) throw new Error(interrupted);
-    await refresh(projectId);
-    const live = authority.current;
-    if (live?.project.id !== projectId || editorEpoch.current !== epoch) throw new Error(interrupted);
-    if (target.kind === 'image') {
-      const itemId = live.images?.find(row=>row.item.id === target.id)?.item.id ?? live.attachments?.find(row=>row.id === target.id)?.target?.itemId;
-      if (!itemId || !live.images?.some(row=>row.item.id === itemId)) throw new Error('这个画布对象已删除');
-      setCanvasLocation({projectId,target:{kind:'image',itemId},epoch,generation:canvasSelection.generation()});
-    } else {
-      const entries = target.kind === 'group' ? live.groups : target.kind === 'frame' ? live.frames : live.connectors;
-      if (!entries?.some(row=>row.id === target.id)) throw new Error('这个画布对象已删除');
+  function locateCanvasObject(live: ProjectState, target: CanvasObjectRef, retainSelection = false) {
+    const projectId = live.project.id;
+    const row = canvasObjectRows(live, target.kind).find(row => row.id === target.id);
+    if (!row) throw new Error('这个画布对象已删除');
+    awaitBodySelection.current = true;
+    if (target.kind === 'group' || target.kind === 'frame' || target.kind === 'connector') {
       if (target.kind === 'frame') chooseFrame(target.id);
       else {
         setFrameSelection(null);
@@ -2995,9 +2999,64 @@ function Workspace() {
         if (target.kind === 'connector') setSelectedConnector(target.id);
       }
       setCanvasLocation({projectId,target:{kind:target.kind,id:target.id},epoch:editorEpoch.current,generation:canvasSelection.generation()});
+    } else if ('item' in row) {
+      if (!retainSelection) {
+        setFrameSelection(null);
+        clearConnectorSelection();
+        canvasSelection.set({ targets: [{ kind: 'item', itemId: row.item.id }], enteredGroupId: null });
+      }
+      setCanvasLocation({ projectId, target: { kind: target.kind, itemId: row.item.id, highlight: true },
+        epoch: editorEpoch.current, generation: canvasSelection.generation() });
     }
     layout.revealMain();
     revealChatCanvas();
+  }
+  async function openChatObject(target: ContextTarget) {
+    const projectId = authority.current?.project.id, epoch = editorEpoch.current;
+    const interrupted = '暂时无法定位这个画布对象';
+    if (!projectId || composition.current || historyLock.current || pendingAction.current || !(await flush())) throw new Error(interrupted);
+    await refresh(projectId);
+    const live = authority.current;
+    if (live?.project.id !== projectId || editorEpoch.current !== epoch) throw new Error(interrupted);
+    if (target.kind === 'image') {
+      const itemId = live.images?.find(row => row.item.id === target.id)?.item.id ?? live.attachments?.find(row => row.id === target.id)?.target?.itemId;
+      const image = live.images?.find(row => row.item.id === itemId);
+      if (!image) throw new Error('这个画布对象已删除');
+      locateCanvasObject(live, { kind: 'image', id: image.id }, true);
+    } else locateCanvasObject(live, target);
+  }
+  async function openWorkspaceReference(reference: string, valid: () => boolean) {
+    if (reference.startsWith('forkwise:card/')) return openCardReference(reference, valid);
+    if (reference.startsWith('forkwise:pdf/')) {
+      const { projectId, assetId } = parsePdfReference(reference);
+      const opened = window.open('', '_blank');
+      const outcome = await openCardAttachment({ projectId, assetId, origin: location.origin, opened,
+        fetchImpl: async (input, options) => {
+          const response = await fetch(input, options);
+          if (valid()) return response;
+          await response.body?.cancel();
+          throw new Error('已取消打开引用');
+        } });
+      if (!outcome.ok) throw new Error(outcome.message);
+      return;
+    }
+    const sourceProject = authority.current?.project.id, epoch = editorEpoch.current;
+    const stillInSource = () => valid() && authority.current?.project.id === sourceProject;
+    const unchanged = () => stillInSource() && editorEpoch.current === epoch;
+    const interrupted = '画布对象引用打开已中断，请重试';
+    if (composition.current || historyLock.current || historyCommand.current || pendingAction.current) throw new Error(interrupted);
+    const target = await api.resolveObjectReference(reference);
+    if (!unchanged()) throw new Error(interrupted);
+    if (target.availability === 'deleted') throw new Error('这个画布对象已删除');
+    if (target.availability === 'not_found') throw new Error('找不到引用的画布对象');
+    if (target.projectId === sourceProject) {
+      if (!(await flush()) || !unchanged()) throw new Error(interrupted);
+      await refresh(sourceProject);
+      if (!unchanged()) throw new Error(interrupted);
+    } else if (!(await select(target.projectId, stillInSource))) throw new Error(interrupted);
+    const live = authority.current;
+    if (!valid() || live?.project.id !== target.projectId) throw new Error(interrupted);
+    locateCanvasObject(live, target);
   }
   async function openSearch(reading: SearchReading, valid: () => boolean) {
     const projectId = authority.current?.project.id;
@@ -3907,11 +3966,11 @@ function Workspace() {
       let pose:FrameRect | undefined;
       let element:HTMLElement | SVGElement | null | undefined;
       if ('itemId' in target) {
-        const rows = target.kind === 'image' ? authority.current?.images : authority.current?.cards;
-        pose = rows?.find(row=>row.item.id === target.itemId)?.item.pose;
+        const live = authority.current;
+        pose = (live && canvasObjectRows(live, target.kind).find(row => row.item.id === target.itemId)?.item.pose) ?? undefined;
         const node = view.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(target.itemId)}"]`);
-        element = node?.querySelector<HTMLElement>(target.kind === 'image' ? '.canvas-image-object' : 'article');
-        if (pose && (target.kind === 'image' || target.highlight))
+        element = node?.querySelector<HTMLElement>(target.kind === 'image' ? '.canvas-image-object' : target.kind === 'card' ? 'article' : '[tabindex]') ?? node;
+        if (pose && (target.kind === 'image' || target.kind === 'card' && target.highlight))
           setReferenceHighlight({projectId,itemId:target.itemId,kind:target.kind,key:crypto.randomUUID()});
       } else {
         element = view.querySelector<HTMLElement | SVGElement>(`[data-${target.kind}-id="${CSS.escape(target.id)}"]`);
@@ -4246,7 +4305,13 @@ function Workspace() {
             target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
           }}>
             {state && <ProjectSearch key={`search:${state.project.id}`} projectId={state.project.id} revision={state.project.revision} tags={state.tags ?? []} cards={state.cards} onOpen={openSearch} disabled={busy || historyBlocked} />}
-            <CardReference onOpen={openCardReference} disabled={!layout.loaded || busy || historyBlocked} />
+            <CardReference onOpen={openWorkspaceReference} disabled={!layout.loaded || busy || historyBlocked} />
+            {state && workspaceAccess === 'ready' && <WorkspaceSelectionShare key={state.project.id} project={state.project}
+              targets={selectedReferences} disabled={busy || historyBlocked || !!attachmentPick || guideEditInProgress} dialog={selectionShareDialog} />}
+            {state && selectedReferences.length === 1 && selectedReferences[0]!.kind !== 'card' &&
+              <button type="button" disabled={busy || historyBlocked} onMouseDown={event => event.preventDefault()}
+                onClick={() => void navigator.clipboard.writeText(formatCanvasReference(state.project.id, selectedReferences[0]!))
+                  .then(() => setStatus('已复制画布对象引用'), () => setStatus('复制画布对象引用失败，请重试'))}>复制画布对象引用</button>}
             <ImportPackage
               disabled={busy || historyBlocked}
               onImported={async (id, notice) => {

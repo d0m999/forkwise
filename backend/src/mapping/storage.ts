@@ -142,6 +142,10 @@ export function openMapping(directory: string, options: CommitOptions = {}): Map
       CREATE TABLE IF NOT EXISTS workspace_chat_layout(slot INTEGER PRIMARY KEY CHECK(slot=1), visible INTEGER NOT NULL CHECK(visible IN (0,1)), mode TEXT NOT NULL CHECK(mode IN ('sidebar','full')), width INTEGER NOT NULL CHECK(width BETWEEN 280 AND 720));
       CREATE TABLE IF NOT EXISTS workspace_guide(slot INTEGER PRIMARY KEY CHECK(slot = 1), preference TEXT NOT NULL CHECK(preference IN ('skipped', 'completed')));
       CREATE TABLE IF NOT EXISTS mapping_projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, version_id TEXT NOT NULL, revision INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS workspace_external_shares(id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES mapping_projects(id),
+        session_key TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
+        revision INTEGER NOT NULL, initial_snapshot TEXT NOT NULL, roots TEXT NOT NULL, members TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS workspace_external_shares_session ON workspace_external_shares(session_key, project_id);
       CREATE TABLE IF NOT EXISTS mapping_project_directories(project_id TEXT PRIMARY KEY REFERENCES mapping_projects(id), path TEXT NOT NULL UNIQUE, identity TEXT NOT NULL UNIQUE);
       CREATE TABLE IF NOT EXISTS mapping_cards(id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES mapping_projects(id), value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mapping_receipts(project_id TEXT NOT NULL REFERENCES mapping_projects(id), command_id TEXT NOT NULL, actor_id TEXT NOT NULL, request TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(project_id, command_id));
