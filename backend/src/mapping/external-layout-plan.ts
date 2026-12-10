@@ -18,7 +18,7 @@ import { objectKey, sharedSubtree, shareObjects, spatialAncestors, spatialKey, s
   type SpatialObject } from './external-share-projection.js';
 import { planFrameCreation } from './frame.js';
 import { planExplicitFrameMembership, planFrameParents } from './frame-membership.js';
-import { frameDescendants, normalizeFrameRoots, spatialItems, type Rect, type SpatialState } from './frame-spatial.js';
+import { frameDescendants, spatialItems, type Rect, type SpatialState } from './frame-spatial.js';
 import { planGroupAddition, planGroupCreation } from './group.js';
 import { type CanvasGroup, type Containment, type ContainmentChange } from './group-contracts.js';
 import { planGroupRelease } from './group-lifecycle.js';
@@ -179,7 +179,9 @@ export function planExternalLayout(db: Database.Database, state: ProjectState, r
         'INVALID_LAYOUT_TARGETS', '组合可整体移动。对齐、均匀分布和两列布局请选择普通画布对象', 400);
       requireThat(intent.kind !== 'two-columns' || targets.every(target => target.kind === 'card'),
         'INVALID_LAYOUT_TARGETS', '两列布局只整理卡片', 400);
-      requireThat(normalizeFrameRoots(spatial, targets.map(target => target.spatialId)).length === targets.length,
+      const selectedKeys = new Set(targets.map(targetKey));
+      requireThat(targets.every(target =>
+        spatialAncestors(byKey, edges, target)?.every(parent => !selectedKeys.has(targetKey(parent)))),
         'INVALID_LAYOUT_TARGETS', '容器与其成员不能在同次摆放中重复选中', 400);
       const geometry = planLayoutGeometry(intent, targets.map(target => ({ reference: ref(target), rect: savedRect(target) })));
       basis = geometry.basis;

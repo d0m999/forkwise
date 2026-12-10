@@ -594,3 +594,26 @@ it('组内摆放不动组合轮廓时不要求读取组内无关成员', async (
   const affected = await http(agents + '/preview', request(shared, { kind: 'move', targets: cardRefs(['a']), dx: -1500, dy: -100 }), limited.token);
   expect(affected).toMatchObject({ code: 403, data: { code: 'DERIVED_SCOPE_REQUIRED' } });
 });
+
+it('两张获准普通卡可以对齐，即使其中一张的摆放编号与另一张所在分区相同', async () => {
+  const a = card('a'), b = card('b');
+  execute('frame.create', { frame: null, groups: {}, containment: {}, poses: {} },
+    { id: a.item.id, parentId: null, itemIds: [], pose: { x: 400, y: -80, width: 900, height: 480 } });
+  execute('pose.move', b.item.versionId, { id: b.id, x: b.item.pose.x + 10, y: b.item.pose.y });
+  expect(parentOf(b.item.id)).toEqual({ kind: 'frame', id: a.item.id });
+  const { token, session: agent } = session();
+  const shared = share(agent.id, [...cardObjects(['a', 'b']), object('frame', a.item.id)]);
+  const aligned = await apply(shared, { kind: 'align', targets: cardRefs(['a', 'b']), axis: 'vertical', edge: 'start' }, token);
+  expect(aligned.pending.diff.basis.targets).toEqual(cardRefs(['a', 'b']).map(reference => expect.objectContaining({ reference })));
+  expect(card('a').item.pose.y).toBe(b.item.pose.y);
+  expect(parentOf(b.item.id)).toEqual({ kind: 'frame', id: a.item.id });
+
+  const members = share(agent.id, cardObjects(['d', 'e']));
+  await apply(members, { kind: 'group-create', targets: cardRefs(['d', 'e']) }, token);
+  const group = state().groups![0]!;
+  const grouped = share(agent.id, [object('group', group.id)]);
+  const before = history();
+  const overlap = request(grouped, { kind: 'move', targets: [ref('group', group.id), ref('card', 'd')], dx: 15, dy: 20 });
+  expect(await http(agents + '/preview', overlap, token)).toMatchObject({ code: 400, data: { code: 'INVALID_LAYOUT_TARGETS' } });
+  expect(history()).toEqual(before);
+});
