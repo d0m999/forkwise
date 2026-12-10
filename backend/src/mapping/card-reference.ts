@@ -1,5 +1,6 @@
-import { DomainError } from '../domain/errors.js';
+import { DomainError, requireThat } from '../domain/errors.js';
 import type { ProjectState } from './contracts.js';
+import { pdfTextNormalizer, type PdfSegmentRange } from './pdf-segment-contracts.js';
 
 export const canvasObjectKinds = ['card', 'connector', 'group', 'frame', 'text', 'shape', 'stroke', 'image', 'video'] as const;
 export type CanvasObjectKind = (typeof canvasObjectKinds)[number];
@@ -37,6 +38,22 @@ export function formatPdfReference(projectId:string,assetId:string) {
 export function parsePdfReference(reference:string) {
   const {projectId,cardId:assetId} = parseReference(reference,'pdf');
   return {projectId,assetId};
+}
+
+export function formatPdfSegmentReference(projectId: string, assetId: string, version: string, page: number, range: PdfSegmentRange) {
+  return formatPdfReference(projectId, assetId) + `#${pdfTextNormalizer}/${version}/${page}/${range.start}/${range.end}`;
+}
+
+export function parsePdfSegmentReference(reference: string) {
+  const [base, fragment, extra] = reference.split('#');
+  const { projectId, assetId } = parsePdfReference(base!);
+  const [, version, pageField, startField, endField] = fragment?.split('/') ?? [];
+  const page = Number(pageField), start = Number(startField), end = Number(endField);
+  requireThat(version && /^[a-f0-9]{64}$/.test(version) && extra === undefined &&
+    Number.isSafeInteger(page) && page > 0 && Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) && start < end &&
+    formatPdfSegmentReference(projectId, assetId, version, page, { start, end }) === reference,
+    'INVALID_PDF_REFERENCE', 'PDF 页段引用格式无效', 400);
+  return { projectId, assetId, version, page, range: { start, end } };
 }
 
 export function formatCanvasReference(projectId: string, target: CanvasObjectRef) {

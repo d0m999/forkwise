@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BodyPatchRange } from './contracts.js';
+import { ExternalPdfTarget } from './pdf-segment-contracts.js';
 
 const Id = z.string().min(1).max(160);
 export const externalActions = ['card.read', 'canvas.read', 'card.title', 'body.patch', 'canvas.layout',
@@ -25,9 +26,7 @@ export const ExternalScope = z.strictObject({
   actions: z.array(z.enum(externalActions)).min(1).max(externalActions.length)
     .refine(actions => new Set(actions).size === actions.length),
   body: z.array(z.strictObject({ cardId: Id, blockId: Id, bodyVersionId: Id, range: BodyPatchRange })).min(1).max(200).optional(),
-  pdf: z.array(z.strictObject({ assetId: Id, version: z.string().regex(/^[a-f0-9]{64}$/),
-    firstPage: z.int().positive(), lastPage: z.int().positive(),
-  }).refine(value => value.firstPage <= value.lastPage)).min(1).max(200).optional(),
+  pdf: z.array(ExternalPdfTarget).min(1).max(200).optional(),
 }).superRefine((scope, ctx) => {
   if (scope.actions.includes('body.patch') !== !!scope.body ||
     scope.actions.includes('pdf.segment') !== !!scope.pdf)

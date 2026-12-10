@@ -125,6 +125,14 @@ FORKWISE_OPENAI_ORGANIZE_QUALIFICATION='{"projectId":"proj_…","model":{"id":"g
 
 新会话的卡片投影限于获准卡片及其可见标签和文字。整项目数据、历史、原件、旧版和完整项目包需其他入口权限。使用旧凭据的项目读写、标签、布局和正文委托沿用原约定。工作台服务重启后，通过新的本机启动入口重新打开授权管理，可以查阅原会话状态。
 
+### 分享 PDF 的指定页段
+
+在待授权会话的「审阅授权」里选择 PDF 所在卡片并添加原件，也可以从 Agent 已申请的页段开始。设置起始页和末页。只分享同一页的一段时，勾选「仅分享页内指定区间」，填写起点和不含终点，核对原件、版本及提取文字后批准。
+
+Agent 可从 `forkwise_external_access` 核对 `assetId`、`version` 和获准页段。调用 `forkwise_read_pdf_segment` 时，填写 `projectId`、`reference`（`forkwise:pdf/<项目>/<原件>`）、`version` 和从 1 起的 `page`。可加单页 `range: { start, end }`，使用从 0 起的 UTF-16 半开区间。省略区间时从最早获准的连续片段开头读起，单次至多取 3000 个 UTF-16 单位，并保留完整字符。
+
+把返回的精确 `reference` 粘贴到「打开卡片引用」，可核对原件版本和实际片段，也可在浏览器打开对应页。卡片改用新版附件后，已批准的页段及引用仍指向原件。卡片查阅、PDF 页段读取和完整原件下载分别检查各自的授权。
+
 ### 通过原引用改标题
 
 给会话授予目标卡片的「改标题」权限。Agent 用 `forkwise_preview_card_title` 提交 `projectId`、原卡片 `reference`、`expectedTitleVersion`、新 `title` 和独立的 `commandId`。标题版本可从卡片读取的 `card.versionId`、项目搜索的 `thoughtVersion` 或分享选区搜索的 `titleVersion` 取得。同名卡各用自己的引用。

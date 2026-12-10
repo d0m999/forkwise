@@ -1,16 +1,35 @@
-export function pdf(lines: string[]) {
+export function pdf(lines: (string | null)[], mapAtToEmoji = false) {
+  const toUnicode = mapAtToEmoji ? ` /ToUnicode ${4 + lines.length * 2} 0 R` : '';
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     `<< /Type /Pages /Kids [${lines.map((_, i) => `${4 + i * 2} 0 R`).join(' ')}] /Count ${lines.length} >>`,
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica${toUnicode} >>`,
   ];
   lines.forEach((line, i) => {
-    const stream = `BT /F1 18 Tf 50 700 Td (${line}) Tj ET`;
+    const stream = line === null ? 'q 120 0 0 120 50 500 cm BI /W 2 /H 2 /CS /G /BPC 8 /F /AHx ID 33AAEE66> EI Q'
+      : `BT /F1 18 Tf 50 700 Td (${line}) Tj ET`;
+    const width = Math.max(612, 50 + (line?.length ?? 0) * 18);
     objects.push(
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>`,
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>`,
       `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
     );
   });
+  if (mapAtToEmoji) {
+    const map = `/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+1 begincodespacerange
+<00> <FF>
+endcodespacerange
+1 beginbfchar
+<40> <D83DDE00>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end`;
+    objects.push(`<< /Length ${map.length} >>\nstream\n${map}\nendstream`);
+  }
   let text = '%PDF-1.4\n';
   const offsets = [0];
   objects.forEach((o, i) => {

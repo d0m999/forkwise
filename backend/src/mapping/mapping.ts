@@ -38,6 +38,8 @@ import { reconcileMediaTasks, completeMediaTask, shouldReconcileCardMediaTasks }
 import { completeMediaHistory } from './history.js';
 import { readImageChips, readCanvasSelection, type CanvasTarget } from './canvas-context.js';
 import { readAsset, readPdfMetadata, saveAsset, validateImageAssets } from './media.js';
+import { readPdfSegment } from './pdf-segment.js';
+import type { PdfSegmentRequest } from './pdf-segment-contracts.js';
 import { buildFullPackage } from './full-package.js';
 import { decodeArchive, importPackage, previewImport as previewPackageSource, type ImportPreview } from './package-import.js';
 import { DEFAULT_APPEARANCE, DEFAULT_PREVIEW_HEIGHT, INITIAL_CARD_SIZE } from './presentation-values.js';
@@ -164,6 +166,10 @@ export class Mapping {
     const identity = this.db.prepare(`SELECT 1 FROM mapping_${table}_ids WHERE project_id=? AND id=?`).get(projectId, target.id);
     const body = identity && this.db.prepare(`SELECT 1 FROM mapping_${table}s WHERE project_id=? AND id=?`).get(projectId, target.id);
     return { projectId, ...target, availability: body ? 'available' as const : identity ? 'deleted' as const : 'not_found' as const };
+  }
+
+  readPdfSegment(projectId: string, input: PdfSegmentRequest, actor: Principal, signal: AbortSignal) {
+    return readPdfSegment(this.db, this.access, projectId, input, actor, signal);
   }
 
   projectDirectory(projectId: string): ProjectDirectory | null {

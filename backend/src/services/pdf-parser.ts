@@ -38,6 +38,7 @@ export function parsePdf(
   signal: AbortSignal,
   pageLimit = 1000,
   firstPage = 1,
+  options?: { segment: true },
 ): Promise<PdfResult> {
   requireThat(
     bytes.byteLength > 0 && bytes.byteLength <= 25_000_000,
@@ -84,7 +85,8 @@ export function parsePdf(
             503,
           ),
         ),
-      60_000,
+      // Leave time for the structured timeout to reach the 30-second stdio HTTP transport.
+      options?.segment ? 20_000 : 60_000,
     );
     signal.addEventListener('abort', abort, { once: true });
     worker.once('error', () =>
@@ -96,6 +98,10 @@ export function parsePdf(
     });
     worker.once('message', (message: { ok: boolean; result?: unknown; code?: string }) => {
       if (!message.ok) {
+        if (options?.segment && message.code === 'TextLimit') {
+          finish(new DomainError('PDF_SEGMENT_BUDGET_EXCEEDED', '本页文本超过提取预算', 422));
+          return;
+        }
         finish(
           new DomainError(
             message.code === 'PasswordException' ? 'PDF_PASSWORD_REQUIRED' : 'PDF_INVALID',

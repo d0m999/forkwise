@@ -2,8 +2,11 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { AccessService } from '../../backend/src/services/access';
 import type { ExternalAction, ExternalScope } from '../../backend/src/mapping/external-access-contracts';
 import type { Card, Project } from '../../backend/src/mapping/contracts';
+import { formatPdfReference } from '../../backend/src/mapping/card-reference';
+import type { ExternalPdfTarget, PdfSegmentRange, PdfSegmentResult } from '../../backend/src/mapping/pdf-segment-contracts';
+import type { PdfChip } from '../../backend/src/agent-chat/pdf-context';
 import { validBodyPatchRange } from '../../backend/src/mapping/body-text';
-import { requestWorkspaceApproval } from './api';
+import { api, requestWorkspaceApproval } from './api';
 import { ExternalCardTitleOperations } from './workspace-external-card-title';
 import { WorkspaceExternalLayout } from './workspace-external-layout';
 import { WorkspaceExternalCandidates } from './workspace-external-candidates';
@@ -166,7 +169,9 @@ function ExternalAccessDialog({ project, cards, selection, dialog, locate, commi
           </ul>}
           {session.approved.pdf && <ul aria-label="已批准的 PDF 页段">
             {session.approved.pdf.map((target, index) => <li key={index}>
-              {pdfName(cards, target.assetId)} · 第 {target.firstPage}–{target.lastPage} 页
+              {session.pdfOriginals.find(pdf => pdf.assetId === target.assetId && pdf.version === target.version)?.name ?? target.assetId}
+              {' · '}{target.range ? `第 ${target.firstPage} 页` : `第 ${target.firstPage}–${target.lastPage} 页`}
+              {target.range && ` · UTF-16 [${target.range.start}, ${target.range.end})`}
               <small>版本 {target.version}</small>
             </li>)}
           </ul>}
@@ -201,14 +206,12 @@ function ExternalAccessDialog({ project, cards, selection, dialog, locate, commi
 }
 
 type RangeChoice = { included: boolean; from: number; to: number };
+type PdfChoice = RangeChoice & { range?: PdfSegmentRange | undefined };
+type PdfRow = { target: ExternalPdfTarget; choice: PdfChoice; picked?: PdfChip };
 
 function validRange(choice: RangeChoice, min: number, max: number) {
   return Number.isSafeInteger(choice.from) && Number.isSafeInteger(choice.to) &&
     choice.from >= min && choice.to <= max && choice.from <= choice.to;
-}
-
-function pdfName(cards: Card[], assetId: string) {
-  return cards.flatMap(card => card.attachments?.items ?? []).find(item => item.assetId === assetId)?.name ?? assetId;
 }
 
 function ScopeRange({ kind, choice, min, max, change }: {
@@ -234,8 +237,11 @@ function ReviewScope({ session, cards, selectedCardIds, busy, approve }: {
   const [actions, setActions] = useState<ExternalAction[]>(session.requested?.actions ?? ['card.read']);
   const [bodyChoices, setBodyChoices] = useState(() => (session.requested?.body ?? [])
     .map(target => ({ included: true, from: target.range.start, to: target.range.end })));
-  const [pdfChoices, setPdfChoices] = useState(() => (session.requested?.pdf ?? [])
-    .map(target => ({ included: true, from: target.firstPage, to: target.lastPage })));
+  const [pdfTargets, setPdfTargets] = useState<PdfRow[]>(() => (session.requested?.pdf ?? [])
+    .map(target => ({ target, choice: { included: true, from: target.firstPage, to: target.lastPage, range: target.range } })));
+  function choosePdf(index: number, choice: PdfChoice) {
+    setPdfTargets(rows => rows.with(index, { ...rows[index]!, choice }));
+  }
   const bodyRows = (session.requested?.body ?? []).flatMap((target, index) => {
     if (kind === 'cards' && !cardIds.includes(target.cardId)) return [];
     const card = cards.find(value => value.id === target.cardId);
@@ -246,10 +252,15 @@ function ReviewScope({ session, cards, selectedCardIds, busy, approve }: {
     const valid = text !== undefined && validRange(choice, target.range.start, target.range.end) && validBodyPatchRange(text, range);
     return [{ target: { ...target, range }, requested: target.range, card, text, choice, valid, index }];
   });
-  const pdfRows = (session.requested?.pdf ?? []).map((target, index) => {
-    const choice = pdfChoices[index]!;
-    return { target: { ...target, firstPage: choice.from, lastPage: choice.to }, requested: target,
-      choice, valid: validRange(choice, target.firstPage, target.lastPage), index };
+  const pdfRows = pdfTargets.map(({ target, choice, picked }, index) => {
+    const original = picked ?? session.pdfOriginals.find(pdf => pdf.assetId === target.assetId && pdf.version === target.version);
+    const range = choice.range;
+    const lastPage = picked ? Number.MAX_SAFE_INTEGER : target.lastPage;
+    const validSegment = range ? choice.from === choice.to && Number.isSafeInteger(range.start) && Number.isSafeInteger(range.end) &&
+      range.start >= (target.range?.start ?? 0) && range.end <= (target.range?.end ?? Number.MAX_SAFE_INTEGER) && range.start < range.end
+      : !target.range;
+    return { target: { ...target, firstPage: choice.from, lastPage: choice.to, range }, requested: target,
+      choice, original, lastPage, valid: !!original && validSegment && validRange(choice, target.firstPage, lastPage), index };
   });
   const body = bodyRows.filter(row => row.choice.included);
   const pdf = pdfRows.filter(row => row.choice.included);
@@ -309,20 +320,94 @@ function ReviewScope({ session, cards, selectedCardIds, busy, approve }: {
         </li>)}
       </ul>}
       {effectiveActions.includes('pdf.segment') && <ul className="external-access-targets" aria-label="PDF 授权对象">
-        {pdfRows.map(({ target, requested, choice, valid, index }) => <li key={index}>
+        {pdfRows.map(({ target, requested, choice, original, lastPage, valid, index }) => <li key={index}>
           <label>
             <input type="checkbox" checked={choice.included} onChange={event =>
-              setPdfChoices(pdfChoices.with(index, { ...choice, included: event.target.checked }))} />
-            <span>{pdfName(cards, target.assetId)} <small>版本 {target.version}</small></span>
+              choosePdf(index, { ...choice, included: event.target.checked })} />
+            <span>{original?.name ?? target.assetId} <small>版本 {target.version}</small></span>
           </label>
           {choice.included && <>
-            <ScopeRange kind="PDF" choice={choice} min={requested.firstPage} max={requested.lastPage}
-              change={next => setPdfChoices(pdfChoices.with(index, next))} />
-            {!valid && <p>请在申请的页段内选择起始页和末页。</p>}
+            <ScopeRange kind="PDF" choice={choice} min={requested.firstPage} max={lastPage}
+              change={next => choosePdf(index, { ...choice, ...next })} />
+            {choice.from === choice.to && <>
+              <label><input type="checkbox" checked={!!choice.range} disabled={!!requested.range} onChange={event =>
+                choosePdf(index, { ...choice, range: event.target.checked ? { start: 0, end: NaN } : undefined })} />
+                仅分享页内指定区间</label>
+              {choice.range && <div className="external-access-range">
+                <label>PDF 页内起点（UTF-16）<input type="number" required min={requested.range?.start ?? 0} max={requested.range?.end}
+                  value={Number.isNaN(choice.range.start) ? '' : choice.range.start} onChange={event =>
+                    choosePdf(index, { ...choice, range: { ...choice.range!, start: event.target.valueAsNumber } })} /></label>
+                <label>PDF 页内终点（不含）<input type="number" required min={1} max={requested.range?.end}
+                  value={Number.isNaN(choice.range.end) ? '' : choice.range.end} onChange={event =>
+                    choosePdf(index, { ...choice, range: { ...choice.range!, end: event.target.valueAsNumber } })} /></label>
+              </div>}
+              {valid && <PdfScopePreview key={JSON.stringify(target)} projectId={session.projectId} target={target} />}
+            </>}
+            {!valid && <p>{original ? '请在申请范围内选择页码和有效的单页区间。' : '当前项目找不到此版本的 PDF 原件。'}</p>}
           </>}
         </li>)}
       </ul>}
+      {!session.requested?.pdf?.length && pdfTargets.length < 200 && <PdfOriginalPicker projectId={session.projectId} cards={cards} add={picked => {
+        setPdfTargets(rows => [...rows, { picked, target: { assetId: picked.assetId, version: picked.version, firstPage: 1, lastPage: 1 },
+          choice: { included: true, from: 1, to: 1 } }]);
+        if (!actions.includes('pdf.segment')) setActions([...actions, 'pdf.segment']);
+      }} />}
     </fieldset>
     <button type="submit" disabled={busy || !valid}>批准授权</button>
   </form>;
+}
+
+function PdfOriginalPicker({ projectId, cards, add }: { projectId: string; cards: Card[]; add: (pdf: PdfChip) => void }) {
+  const [pdfs, setPdfs] = useState<PdfChip[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const withAttachments = cards.filter(card => card.attachments?.items.length);
+  if (!withAttachments.length) return null;
+  async function selectCard(cardId: string) {
+    setPdfs([]);
+    setStatus('');
+    if (!cardId) return;
+    setBusy(true);
+    try {
+      const originals = await api.cardPdfs(projectId, cardId);
+      setPdfs(originals);
+      if (!originals.length) setStatus('这张卡片没有 PDF 附件。');
+    } catch (cause) { setStatus(requestError(cause)); }
+    finally { setBusy(false); }
+  }
+  return <div>
+    <label>选择 PDF 所在卡片 <select defaultValue="" disabled={busy} onChange={event => void selectCard(event.target.value)}>
+      <option value="">请选择卡片</option>
+      {withAttachments.map(card => <option key={card.id} value={card.id}>{card.title || card.id}</option>)}
+    </select></label>
+    {status && <p role="status">{status}</p>}
+    {pdfs.map(pdf => <button type="button" key={pdf.assetId} onClick={() => add(pdf)}>授权 {pdf.name}</button>)}
+  </div>;
+}
+
+function PdfScopePreview({ projectId, target }: { projectId: string; target: NonNullable<ExternalScope['pdf']>[number] }) {
+  const [preview, setPreview] = useState<PdfSegmentResult>();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function inspect() {
+    setBusy(true);
+    setError('');
+    setPreview(undefined);
+    try {
+      setPreview(await api.readPdfSegment(projectId, {
+        reference: formatPdfReference(projectId, target.assetId), version: target.version, page: target.firstPage, range: target.range,
+      }));
+    } catch (cause) { setError(requestError(cause)); }
+    finally { setBusy(false); }
+  }
+
+  return <div>
+    <button type="button" disabled={busy} onClick={() => void inspect()}>{busy ? '正在提取 PDF 文本…' : '核对 PDF 文本'}</button>
+    {error && <p role="alert">{error}</p>}
+    {preview && <>
+      <p>实际 UTF-16 [{preview.range.start}, {preview.range.end}){preview.coverage.complete ? '' : ' · 本次展示部分内容'}</p>
+      <blockquote className="card-reference-excerpt">{preview.text}</blockquote>
+    </>}
+  </div>;
 }

@@ -23,6 +23,7 @@ import { SearchQuerySchema } from './mapping/search-contracts.js';
 import { ExternalCommandKey, ExternalTitleRequest, ExternalTitleSubmission } from './mapping/external-operation-contracts.js';
 import { ExternalLayoutRequest, ExternalLayoutSubmission } from './mapping/external-layout-contracts.js';
 import { ExternalCandidateRequest, ExternalCandidateSubmission } from './mapping/external-candidate-contracts.js';
+import { maxPdfSegmentLength, PdfSegmentProjectId, PdfSegmentRequest } from './mapping/pdf-segment-contracts.js';
 
 export interface ApiTransport {
   call(path: string, method?: string, body?: unknown, key?: string): Promise<unknown>;
@@ -98,6 +99,12 @@ export function createMcpServer(transport: ApiTransport) {
     inputSchema: z.strictObject({ scope: ExternalScope }),
     annotations: { openWorldHint: false },
   }, ({ scope }) => result(() => transport.call('/api/mapping/external-access/self', 'POST', scope)));
+  server.registerTool('forkwise_read_pdf_segment', {
+    description: `读取外部会话获准的不可变 PDF 页段。使用 forkwise:pdf/<项目>/<原件> 引用并指定 version、从 1 起的 page；range 为单页内从 0 起的 UTF-16 半开区间。省略区间时从最早获准的连续片段起点读至其末端，单次至多 ${maxPdfSegmentLength} 个 UTF-16 单位。也可直接使用返回的精确页段引用。`,
+    inputSchema: PdfSegmentRequest.extend({ projectId: PdfSegmentProjectId }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, ({ projectId, ...request }) => result(() => transport.call(
+    `/api/mapping/external-access/projects/${encodeURIComponent(projectId)}/pdf-segment`, 'POST', request), '读取 PDF 页段失败'));
   server.registerTool('forkwise_list_workspace_projects', {
     description: '列出当前会话可见的开放工作台项目。',
     inputSchema: z.strictObject({}),

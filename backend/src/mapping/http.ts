@@ -31,6 +31,7 @@ import { ShareId, ShareRequestKey, ShareSelection, SharedRead, SharedSearch } fr
 import { ExternalCommandKey, ExternalOwnerDecision, ExternalTitleRequest, ExternalTitleSubmission } from './external-operation-contracts.js';
 import { ExternalLayoutDecision, ExternalLayoutRequest, ExternalLayoutSubmission } from './external-layout-contracts.js';
 import { ExternalCandidateBodyRead, ExternalCandidateDecision, ExternalCandidateRequest, ExternalCandidateSubmission } from './external-candidate-contracts.js';
+import { PdfSegmentProjectId, PdfSegmentRequest } from './pdf-segment-contracts.js';
 
 // 命令接口的 JSON 请求体上限（asset.save、canvas.paste、project.import 共用）。
 export const EXECUTE_BODY_LIMIT = 48 * 1024 * 1024;
@@ -47,6 +48,7 @@ const ownerLayoutPath = '/api/mapping/projects/:id/external-layout';
 const externalLayoutPath = `${externalProjectsPath}/:id/canvas-layout` as const;
 const ownerCandidatePath = '/api/mapping/projects/:id/external-candidates';
 const externalCandidatePath = `${externalProjectsPath}/:id/candidate` as const;
+const pdfSegmentPath = `${externalProjectsPath}/:id/pdf-segment` as const;
 const externalTitlePath = `${externalProjectsPath}/:id/card-title` as const;
 const externalSharePath = `${externalProjectsPath}/:id/shares` as const;
 const externalDecision = z.discriminatedUnion('action', [
@@ -61,6 +63,7 @@ function restrictedWorkspaceRoute(method: string, path: string): boolean {
     /^\/api\/mapping\/external-access\/projects\/[^/]+\/(card-title|canvas-layout|candidate)\/receipt$/.test(path) ||
     /^\/api\/mapping\/projects\/[^/]+\/(map|cards\/[^/]+\/identity)$/.test(path);
   return method === 'POST' && (path === '/api/mapping/execute' ||
+    /^\/api\/mapping\/external-access\/projects\/[^/]+\/pdf-segment$/.test(path) ||
     /^\/api\/mapping\/external-access\/projects\/[^/]+\/shares\/[^/]+\/(open|read|search)$/.test(path) ||
     /^\/api\/mapping\/external-access\/projects\/[^/]+\/(card-title|canvas-layout|candidate)\/(preview|execute)$/.test(path) ||
     /^\/api\/mapping\/(external-access\/)?projects\/[^/]+\/search$/.test(path));
@@ -184,6 +187,11 @@ export function createWorkspaceApp(
       sessionId: z.string().min(1).max(160), decision: externalDecision,
     }).parse(await c.req.json());
     return c.json(mapping.access.manageExternal(c.get('principal'), c.req.param('id'), sessionId, decision));
+  });
+  app.post(pdfSegmentPath, async c => {
+    const signal = shutdown ? AbortSignal.any([shutdown, c.req.raw.signal]) : c.req.raw.signal;
+    return c.json(await mapping.readPdfSegment(PdfSegmentProjectId.parse(c.req.param('id')), PdfSegmentRequest.parse(await c.req.json()),
+      c.get('principal'), signal));
   });
   app.get(ownerOperationPath, c => c.json(mapping.externalOperations.forProject(c.req.param('id'), c.get('principal'))));
   app.post(ownerOperationPath, async c => c.json(mapping.externalOperations.decide(c.req.param('id'),
@@ -715,6 +723,7 @@ export function createWorkspaceApp(
   });
   app.onError((error, c) => {
     const searching = c.req.path.endsWith('/search');
+    const readingPdfSegment = c.req.path.endsWith('/pdf-segment');
     const previewing = c.req.path.endsWith('/import.preview');
     const packageExport = c.req.path.endsWith('/export.package');
     const exporting = packageExport || c.req.path.endsWith('/export.md');
@@ -740,12 +749,14 @@ export function createWorkspaceApp(
       return exporting ? c.json({ code: 'INVALID_EXPORT_REQUEST', message: '导出请求格式无效；项目未修改' }, 400)
         : previewing ? c.json({ code: 'INVALID_IMPORT_REQUEST', message: '导入预览请求格式无效；项目未修改' }, 400)
         : searching ? c.json({ code: 'INVALID_QUERY', message: '搜索条件格式无效；原输入未修改' }, 400)
+        : readingPdfSegment ? c.json({ code: 'INVALID_PDF_SEGMENT', message: 'PDF 页段读取请求格式无效' }, 400)
         : c.req.path.endsWith('/map') || c.req.path.endsWith('/changes')
         ? c.json({ code: 'INVALID_QUERY', message: '地图读取请求格式无效' }, 400)
         : c.json({ code: 'INVALID_COMMAND', message: '保存请求格式无效；原内容未修改' }, 400);
     return packageExport ? c.json({ code: 'EXPORT_FAILED', message: '完整项目包生成失败，请重试；项目未修改' }, 503)
       : exporting ? c.json({ code: 'EXPORT_FAILED', message: '摘要生成失败，请重试；项目未修改' }, 503)
       : searching ? c.json({ code: 'SEARCH_FAILED', message: '搜索暂时不可用，请保留当前条件并重试' }, 503)
+      : readingPdfSegment ? c.json({ code: 'PDF_SEGMENT_UNAVAILABLE', message: '暂时无法读取此 PDF 页段，请重试' }, 503)
       : c.json({ code: EXECUTE_FALLBACK_CODE, message: '保存失败，请保留当前输入并重试' }, 503);
   });
   return app;

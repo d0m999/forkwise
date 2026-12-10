@@ -258,13 +258,13 @@ export class AccessService {
     const external: ExternalSession = { mode: 'external-v1', state: 'pending', label: input.label };
     this.db.prepare('INSERT INTO sessions(token_hash,actor_id,type,projects,expires_at,capabilities) VALUES(?,?,?,?,?,?)')
       .run(this.hash(token), row.actor_id, row.type, row.projects, expiresAt, JSON.stringify({ external }));
-    return { token, session: this.externalView(row, external) };
+    return { token, session: this.externalOwnerView(row, external) };
   }
   externalForProject(owner: Principal, projectId: string) {
     this.requireExternalOwner(owner, projectId);
     const rows = this.db.prepare("SELECT actor_id,type,projects,expires_at,capabilities FROM sessions WHERE type='agent' AND projects=? AND json_type(capabilities, '$.external') IS NOT NULL ORDER BY rowid DESC")
       .all(JSON.stringify([projectId])) as SessionRow[];
-    return rows.map(row => this.externalView(row, this.requireExternalSession(row)));
+    return rows.map(row => this.externalOwnerView(row, this.requireExternalSession(row)));
   }
   externalShareRecipient(owner: Principal, projectId: string, sessionId: string) {
     const { principal, session } = this.externalActorForProject(owner, projectId, sessionId);
@@ -321,7 +321,7 @@ export class AccessService {
       }
       this.db.prepare("UPDATE sessions SET capabilities=? WHERE type='agent' AND actor_id=? AND projects=?")
         .run(JSON.stringify({ external: next }), agentId, row.projects);
-      return this.externalView(row, next);
+      return this.externalOwnerView(row, next);
     }).immediate();
   }
   private requireExternalOwner(owner: Principal, projectId: string) {
@@ -347,6 +347,13 @@ export class AccessService {
       requireThat(readPdfMetadata(this.db, projectId, target.assetId)?.version === target.version,
         'INVALID_SCOPE', '指定 PDF 原件版本不存在于当前项目', 403);
   }
+  private externalOwnerView(row: SessionRow, external: ExternalSession) {
+    const view = this.externalView(row, external);
+    const targets = view.approved?.pdf ?? view.requested?.pdf ?? [];
+    const pdfOriginals = [...new Set(targets.map(target => target.assetId))]
+      .flatMap(assetId => readPdfMetadata(this.db, view.projectId, assetId) ?? []);
+    return { ...view, pdfOriginals };
+  }
   private externalView(row: SessionRow, external: ExternalSession) {
     const state = (external.state === 'active' || external.state === 'pending') && Date.parse(row.expires_at) <= this.clock()
       ? 'expired' as const : external.state;
@@ -360,7 +367,7 @@ export class AccessService {
         ...external.approved,
         confirmation: external.approved.actions.map(action => ({ action, requirement: externalConfirmation[action],
           available: action === 'card.read' || action === 'canvas.read' || action === 'body.patch' || action === 'card.title' ||
-            action === 'canvas.layout' || action === 'candidate.add' })),
+            action === 'canvas.layout' || action === 'candidate.add' || action === 'pdf.segment' })),
       } : null,
     };
   }

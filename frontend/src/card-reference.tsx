@@ -1,4 +1,8 @@
 import { useRef, useState, type FormEvent } from "react";
+import { parsePdfSegmentReference } from "../../backend/src/mapping/card-reference";
+import type { PdfSegmentResult } from "../../backend/src/mapping/pdf-segment-contracts";
+import { api } from "./api";
+import { openCardAttachment } from "./card-attachments";
 import "./card-reference.css";
 
 export function CardReference({
@@ -14,6 +18,7 @@ export function CardReference({
   const [reference, setReference] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [pdf, setPdf] = useState<{ projectId: string; result: PdfSegmentResult }>();
 
   function close() {
     request.current?.abort();
@@ -22,6 +27,7 @@ export function CardReference({
     setPending(false);
     setReference("");
     setError("");
+    setPdf(undefined);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -34,6 +40,12 @@ export function CardReference({
     setPending(true);
     setError("");
     try {
+      if (value.startsWith('forkwise:pdf/') && value.includes('#')) {
+        const { projectId } = parsePdfSegmentReference(value);
+        const result = await api.readPdfSegment(projectId, { reference: value }, controller.signal);
+        if (valid()) setPdf({ projectId, result });
+        return;
+      }
       await onOpen(value, valid);
       if (valid()) close();
     } catch (failure) {
@@ -44,6 +56,14 @@ export function CardReference({
         setPending(false);
       }
     }
+  }
+
+  async function openPdfPage() {
+    if (!pdf) return;
+    const { projectId, result: { assetId, page, version } } = pdf;
+    const opened = window.open('', '_blank');
+    const outcome = await openCardAttachment({ projectId, assetId, page, version, origin: location.origin, opened });
+    if (!outcome.ok) setError(outcome.message);
   }
 
   return (
@@ -61,7 +81,13 @@ export function CardReference({
           <label htmlFor="card-reference-input">卡片引用</label>
           <input id="card-reference-input" ref={input} value={reference}
             autoComplete="off" spellCheck={false} readOnly={pending} aria-describedby="card-reference-hint"
-            onChange={event => { setReference(event.target.value); setError(""); }} />
+            onChange={event => { setReference(event.target.value); setError(""); setPdf(undefined); }} />
+          {pdf && <section aria-label="PDF 页段核对">
+            <p>{pdf.result.name} · 第 {pdf.result.page} 页 · UTF-16 [{pdf.result.range.start}, {pdf.result.range.end})</p>
+            <p>原件版本 {pdf.result.version}</p>
+            <blockquote className="card-reference-excerpt">{pdf.result.text}</blockquote>
+            <button type="button" onClick={() => void openPdfPage()}>在浏览器打开原件第 {pdf.result.page} 页</button>
+          </section>}
           {error && <p role="alert">{error}</p>}
           <footer>
             <button type="button" onClick={close}>取消</button>

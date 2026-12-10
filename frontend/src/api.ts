@@ -4,6 +4,7 @@ import type { CutStateView } from '../../backend/src/mapping/cut-contracts';
 import type { ImportPreview } from '../../backend/src/mapping/package-import';
 import type { CanvasShape } from '../../backend/src/mapping/shape-contracts';
 import type { ExternalCandidateBodyRead, ExternalCandidateTitleVersion } from '../../backend/src/mapping/external-candidate-contracts';
+import type { PdfSegmentRequest, PdfSegmentResult } from '../../backend/src/mapping/pdf-segment-contracts';
 import type { OrganizeRequest, OrganizeStatus, OrganizeSummary, OrganizeTask, OrganizeTaskView } from '../../backend/src/mapping/organize-contracts';
 import type {
   Card,
@@ -77,6 +78,8 @@ export const api = {
     request('/video/resolve', { type: 'video.resolve', commandId: crypto.randomUUID(), projectId, expected, payload: { id } }, false, signal),
   cardPdfs: (projectId:string, cardId:string) => request<import('../../backend/src/agent-chat/pdf-context').PdfChip[]>(
     `/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(cardId)}/pdfs`),
+  readPdfSegment: (projectId: string, input: PdfSegmentRequest, signal?: AbortSignal) => request<PdfSegmentResult>(
+    `/external-access/projects/${encodeURIComponent(projectId)}/pdf-segment`, input, false, signal),
   chooseProjectDirectory: (projectId?: string) => request<{ path: string | null }>("/project-directory/choose", { projectId }),
   projectDirectory: (projectId: string) => request<ProjectDirectoryStatus>(`/projects/${encodeURIComponent(projectId)}/directory`),
   organizeStatus: (projectId: string, verification = false) => request<OrganizeStatus>(`${organizePath(projectId)}/status${verification ? '?kind=verification' : ''}`),
