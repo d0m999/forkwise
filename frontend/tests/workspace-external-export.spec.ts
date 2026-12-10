@@ -2,9 +2,11 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createCanvas, loadImage } from '../../backend/node_modules/@napi-rs/canvas/index.js';
+import Database from '../../backend/node_modules/better-sqlite3/lib/index.js';
 import { Client } from '../../backend/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js';
 import { StdioClientTransport } from '../../backend/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js';
 import { captureSpatial } from '../../backend/src/mapping/frame-spatial';
+import { EXPORT_CLAIM_PATH, EXPORT_COMPLETE_PATH } from '../../backend/src/mapping/external-export-contracts';
 import { createFrameCommand } from '../src/canvas-frame-commands';
 import { EXPORT_PADDING } from '../src/canvas-export-markers';
 import { createTestProject } from './project-fixture';
@@ -12,7 +14,6 @@ import { expect, test } from './writing-board-fixture';
 
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const rendererPath = '**/workspace/selection-export-renderer';
-const renderClaim = '/api/workspace/external-exports/claim';
 
 test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢复隔离 PNG 渲染', async ({ page, workspace }, testInfo) => {
   const backend = resolve('../backend');
@@ -60,6 +61,9 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
   ] as const) {
     await apply('image.create', { id, content: { assetId, crop }, pose: { ...positions.image, width: 120, height: 80, rotation: 0 } });
   }
+  for (const [id, x] of [['chosen-shape-a', 635], ['chosen-shape-b', 770]] as const)
+    await apply('shape.create', { id, content: { shapeType: 'rectangle', shortText: id }, pose: { x, y: 410, width: 120, height: 70 } });
+  await apply('thought.create', { id: 'label-front', title: '最上层卡片', text: '前景卡片', x: 230, y: 275 });
   for (const [id, end, label] of [
     ['allowed-relation', top, '公开关系'],
     ['private-relation', hidden, 'PRIVATE_EDGE_LABEL'],
@@ -67,14 +71,25 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
     await apply('connector.create', { id, start: { kind: 'bound', itemId: bottom.item.id, side: 'bottom' },
       end: { kind: 'bound', itemId: end.item.id, side: 'right' } });
     const line = (await workspace.state()).connectors!.find(value => value.id === id)!;
-    await apply('connector.label', { id, label: { text: label, position: 0.5, fontSize: 16, color: '#626e81', bold: false } }, line.versionId);
+    await apply('connector.label', { id, label: { text: label, position: 0.5, fontSize: 20, color: '#9929ae', bold: true } }, line.versionId);
   }
   const before = await workspace.state();
   const image = before.images!.find(value => value.id === 'chosen-image')!;
-  const itemIds = [bottom.item.id, top.item.id, image.item.id];
+  const itemIds = [bottom.item.id, top.item.id, image.item.id, ...before.shapes!.map(shape => shape.item.id),
+    before.cards.find(card => card.id === 'label-front')!.item.id];
   const frame = createFrameCommand(before, itemIds, framePose);
   await workspace.execute(page, { ...frame, payload: { ...frame.payload, parentId: null },
     placement: { expected: captureSpatial(before, { itemIds }) } });
+  // Legacy or package values can use general strings. Only established colors enter the render projection.
+  const database = new Database(resolve(workspace.directory, 'workspace.sqlite'));
+  try {
+    database.prepare("UPDATE mapping_frames SET value=json_set(value, '$.background', ?) WHERE project_id=? AND id=?")
+      .run('linear-gradient(red, blue)', projectId, frame.payload.id);
+    database.prepare("UPDATE mapping_cards SET value=json_set(value, '$.appearance', json(?)) WHERE project_id=? AND id=?")
+      .run(JSON.stringify({ id: 'legacy-appearance', versionId: crypto.randomUUID(), titleColor: 'tomato', showPreview: true }), projectId, 'label-front');
+  } finally {
+    database.close();
+  }
   await workspace.execute(page, createFrameCommand(await workspace.state(), [], { x: 70, y: 610, width: 6000, height: 140 }));
   await createTestProject(page, '选区渲染的另一项目');
   const otherProject = (await page.getByRole('tab', { selected: true }).getAttribute('title'))!;
@@ -107,13 +122,14 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
   const endpoint = (id = projectId) => workspace.origin + '/api/mapping/external-access/projects/' + id + '/exports';
   const receiptUrl = (task: string, format: string, id?: string) => endpoint(id) + '/' + task + '?format=' + format;
   const bearer = (token: string) => ({ Authorization: 'Bearer ' + token });
-  const ownerComplete = (targetProject: string, taskId: string, completion: object) => page.evaluate(async ({ targetProject, taskId, completion }) => {
-    const result = await fetch('/api/mapping/projects/' + targetProject + '/external-exports/' + taskId + '/complete', {
+  const ownerComplete = (targetProject: string, taskId: string, completion: object) => page.evaluate(async ({ path, targetProject, taskId, completion }) => {
+    const result = await fetch(path, {
       method: 'POST', headers: { 'Content-Type': 'application/json',
-        'X-Forkwise-Workspace-Approval': sessionStorage.getItem('forkwise.workspaceApproval')! }, body: JSON.stringify(completion),
+        'X-Forkwise-Workspace-Approval': sessionStorage.getItem('forkwise.workspaceApproval')! },
+      body: JSON.stringify({ ...completion, projectId: targetProject, taskId }),
     });
     return { status: result.status, body: await result.json() };
-  }, { targetProject, taskId, completion });
+  }, { path: EXPORT_COMPLETE_PATH, targetProject, taskId, completion });
   const getBytes = async (taskId: string, format: 'png' | 'markdown') => {
     const result = await call(downloadName, same(taskId, format));
     expect(result.isError).toBeFalsy();
@@ -139,10 +155,14 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
     if (resourceLog) appendFileSync(resourceLog, JSON.stringify({ event: 'mcp-spawn', pid: processId, directory: workspace.directory }) + '\n');
     expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(expect.arrayContaining([prepareName, downloadName, 'forkwise_read_map']));
     await response('forkwise_request_external_access', { scope: {
-      objects: { kind: 'project' }, actions: ['card.read', 'canvas.read', 'export.png', 'export.markdown'],
+      objects: { kind: 'project' }, actions: ['export.png', 'export.markdown'],
     } });
     await authorization.getByRole('button', { name: '刷新', exact: true }).click();
     await authorization.getByRole('button', { name: '审阅授权' }).click();
+    await expect(authorization.getByRole('button', { name: '批准授权' })).toBeDisabled();
+    await expect(authorization.getByText('导出选区需要启用', { exact: false })).toBeVisible();
+    await authorization.getByRole('checkbox', { name: '查阅卡片', exact: true }).check();
+    await authorization.getByRole('checkbox', { name: '查阅本人分享的非卡片对象', exact: true }).check();
     await authorization.getByRole('button', { name: '批准授权' }).click();
     const session = authorization.locator('article').filter({ has: page.getByRole('heading', { name: '选区成品联验 有效' }) });
     await expect(session).toBeVisible();
@@ -179,7 +199,7 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
     const png = await response(prepareName, pngRequest);
     const second = await response(prepareName, { ...pngRequest, requestId: crypto.randomUUID() });
     expect(markdown).toMatchObject({ revision, snapshot, shareId, status: 'ready',
-      coverage: { total: 6, included: 5, gaps: expect.arrayContaining(['restricted_relations', 'restricted_materials']) } });
+      coverage: { total: 9, included: 8, gaps: expect.arrayContaining(['restricted_relations', 'restricted_materials']) } });
     expect(png).toMatchObject({ revision, snapshot, shareId, scopeDigest: markdown.scopeDigest, status: 'pending',
       coverage: markdown.coverage, recovery: { path: '/?project=' + projectId } });
     expect(await response(prepareName, pngRequest)).toEqual(png);
@@ -193,9 +213,9 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
     expect(await response(downloadName, same(png.taskId, 'png'))).toEqual(png);
     expect((await fetch(receiptUrl(png.taskId, 'png', otherProject), { headers: bearer(token) })).status).toBe(403);
     expect((await fetch(receiptUrl(png.taskId, 'markdown'), { headers: bearer(token) })).status).toBe(404);
-    const selfReported = await fetch(workspace.origin + '/api/mapping/projects/' + projectId + '/external-exports/' + png.taskId + '/complete', {
+    const selfReported = await fetch(workspace.origin + EXPORT_COMPLETE_PATH, {
       method: 'POST', headers: { ...bearer(token), Origin: workspace.origin, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lease: crypto.randomUUID(), result: { status: 'ready', base64: privateMedia } }),
+      body: JSON.stringify({ projectId, taskId: png.taskId, lease: crypto.randomUUID(), result: { status: 'ready', base64: privateMedia } }),
     });
     expect(selfReported.status).toBe(403);
 
@@ -207,7 +227,11 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
     expect(mdText).toContain('合成正文标签');
     expect(mdText).toContain('公开关系');
     expect(mdText).toContain('已写图注');
-    expect(mdText).toContain('纳入 5 / 6 个分享对象');
+    expect(mdText).toContain('纳入 8 / 9 个分享对象');
+    const frameSummary = mdText.split('## 分区\n\n')[1]!.split('\n## ')[0]!;
+    expect(frameSummary).toContain('  - 橘皮研究');
+    expect(frameSummary).toContain('  - 图片 chosen\\-image');
+    expect(frameSummary).not.toContain('UNSELECTED');
     expect(mdText).toContain('超出分享范围的关系已省略');
     expect(mdText).toContain('revision：' + revision);
     expect(mdText).toContain('固定选区校验值：' + png.scopeDigest);
@@ -219,29 +243,46 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
     page.on('request', request => {
       if (request.frame().url().endsWith('/workspace/selection-export-renderer')) rendererRequests.push(request.url());
     });
-    const claimResponse = page.waitForResponse(result => result.url().endsWith(renderClaim) && result.ok());
+    const claimResponse = page.waitForResponse(result => result.url().endsWith(EXPORT_CLAIM_PATH) && result.ok());
+    const frameResponse = page.waitForResponse(result => result.url().endsWith('/workspace/selection-export-renderer') && result.ok());
     let allowCompletion!: () => void;
     const held = new Promise<void>(resolve => { allowCompletion = resolve; });
     let recordCompletion!: (completion: object) => void;
     const seenCompletion = new Promise<object>(resolve => { recordCompletion = resolve; });
-    await page.route('**/external-exports/' + png.taskId + '/complete', async route => {
-      if (route.request().frame().url().endsWith('/workspace/selection-export-renderer')) {
-        recordCompletion(route.request().postDataJSON());
+    await page.route('**' + EXPORT_COMPLETE_PATH, async route => {
+      const data = route.request().postDataJSON();
+      if (data.taskId === png.taskId && route.request().frame().url().endsWith('/workspace/selection-export-renderer')) {
+        recordCompletion(data);
         await held;
       }
       await route.continue();
     });
     await page.unroute(rendererPath);
     await page.reload();
+    const rendererCsp = (await (await frameResponse).headerValue('content-security-policy'))!;
+    expect(rendererCsp.split(';').find(directive => directive.trim().startsWith('connect-src '))?.trim())
+      .toBe('connect-src ' + workspace.origin + EXPORT_CLAIM_PATH + ' ' + workspace.origin + EXPORT_COMPLETE_PATH);
     const assignment = await (await claimResponse).json();
     expect(assignment).toMatchObject({ taskId: png.taskId, projectId, scene: { project: { id: projectId, revision },
-      cards: [{ id: bottomId, title: '橘皮研究' }, { id: topId, title: '双层观察' }],
+      cards: [{ id: bottomId, title: '橘皮研究' }, { id: topId, title: '双层观察' },
+        { id: 'label-front', appearance: { titleColor: '#edf1fa' } }],
+      frames: [{ id: frame.payload.id, background: null }],
       images: [{ id: 'chosen-image' }], connectors: [{ id: 'allowed-relation' }] },
       media: [{ id: 'allowed-media', mime: 'image/png', base64: chosenMedia }] });
-    for (const marker of ['UNSELECTED', 'UNAUTHORIZED_ALT', 'private-overlap', 'private-media', 'private-relation', 'OTHER_PROJECT_CONTENT', '快照后改名'])
+    for (const marker of ['UNSELECTED', 'UNAUTHORIZED_ALT', 'private-overlap', 'private-media', 'private-relation', 'OTHER_PROJECT_CONTENT',
+      '快照后改名', 'linear-gradient', 'tomato'])
       expect(JSON.stringify(assignment)).not.toContain(marker);
+    let layerEvidence: { cardRank: number; labelRank: number } | undefined;
     try {
       const completion = await seenCompletion;
+      const renderer = page.frames().find(value => value.url().endsWith('/workspace/selection-export-renderer'))!;
+      layerEvidence = await renderer.evaluate(() => ({
+        cardRank: Number(getComputedStyle([...document.querySelectorAll<HTMLElement>('.react-flow__node')]
+          .find(node => node.textContent?.includes('最上层卡片'))!).zIndex),
+        labelRank: Number(getComputedStyle(document.querySelector('.connector-label')!).zIndex),
+      }));
+      expect(layerEvidence.cardRank).toBeGreaterThanOrEqual(6);
+      expect(layerEvidence.labelRank).toBe(layerEvidence.cardRank + 1);
       expect(await ownerComplete(projectId, second.taskId, completion)).toMatchObject({ status: 409,
         body: { code: 'EXPORT_RENDER_LEASE_INVALID' } });
       expect(await ownerComplete(otherProject, png.taskId, completion)).toMatchObject({ status: 404 });
@@ -261,7 +302,8 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
     expect(directPng.artifact.sha256).toBe(picture.meta.artifact.sha256);
     const directMd = await (await fetch(receiptUrl(markdown.taskId, 'markdown'), { headers: bearer(token) })).json();
     expect(Buffer.from(directMd.artifact.base64, 'base64')).toEqual(md.bytes);
-    expect(rendererRequests.some(url => url.endsWith(renderClaim))).toBeTruthy();
+    expect(rendererRequests.some(url => url.endsWith(EXPORT_CLAIM_PATH))).toBeTruthy();
+    expect(rendererRequests.some(url => url.endsWith(EXPORT_COMPLETE_PATH))).toBeTruthy();
     expect(rendererRequests.filter(url => !url.startsWith(workspace.origin) || /\/assets\/.*\/content|\/map\?|DO_NOT_FETCH/.test(url))).toEqual([]);
 
     const decoded = await loadImage(picture.bytes);
@@ -280,11 +322,15 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
     expect(pixel(765, 232)).not.toEqual([24, 212, 73, 255]);
     const data = ctx.getImageData(0, 0, decoded.width, decoded.height).data;
     let forbiddenPixels = 0;
+    let labelPixelsAboveFrontCard = 0;
     for (let index = 0; index < data.length; index += 4) {
       if (data[index] === 237 && data[index + 1] === 35 && data[index + 2] === 18 ||
           data[index] === 175 && data[index + 1] === 35 && data[index + 2] === 220 ||
           data[index] === 247 && data[index + 1] === 233 && data[index + 2] === 189) forbiddenPixels++;
     }
+    for (let y = 278; y < 327; y++) for (let x = 350; x < 460; x++)
+      if (pixel(x, y).slice(0, 3).join(',') === '153,41,174') labelPixelsAboveFrontCard++;
+    expect(labelPixelsAboveFrontCard).toBeGreaterThan(10);
     expect(forbiddenPixels).toBe(0);
     writeFileSync(testInfo.outputPath('selection.png'), picture.bytes, { mode: 0o600 });
     writeFileSync(testInfo.outputPath('selection.md'), md.bytes, { mode: 0o600 });
@@ -330,7 +376,7 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
     expect(await history()).toEqual(historyBefore);
     writeFileSync(testInfo.outputPath('selection-evidence.json'), JSON.stringify({
       build, shareId, snapshot, revision, coverage: png.coverage, markdown: md.meta, png: picture.meta,
-      forbiddenPixels, rendererRequests, oversizedResult,
+      forbiddenPixels, rendererRequests, rendererCsp, layerEvidence, labelPixelsAboveFrontCard, oversizedResult,
     }, null, 2), { mode: 0o600 });
   } finally {
     if (transport) {

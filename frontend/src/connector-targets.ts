@@ -9,11 +9,13 @@ import type { ConnectorPoint } from './connector-geometry';
 type Side = Extract<ConnectorEndpoint, { kind: 'bound' }>['side'];
 export type ConnectorTarget = { itemId: string; targetKind?: 'group' | 'frame'; side: Side; point: ConnectorPoint; label: string };
 const SNAP_DISTANCE = 12;
+export const connectorControlsLayer = (nodes: { zIndex?: number | undefined }[]) =>
+  nodes.reduce((layer, node) => Math.max(layer, (node.zIndex ?? 0) + 1), 5);
+
 export function useConnectorTargets(state: ProjectState | null, world: (client: ConnectorPoint) => ConnectorPoint) {
   const nodesInitialized = useNodesInitialized();
   // Object ranks and the temporary selected-card lift can exceed the default control layer.
-  const controlsLayer = useStore(store => store.nodes.reduce(
-    (layer, node) => Math.max(layer, (node.zIndex ?? 0) + 1), 5));
+  const controlsLayer = useStore(store => connectorControlsLayer(store.nodes));
   const nodeGeometry = useStore(store => JSON.stringify(store.nodes.map(node => [
     node.id, node.position.x, node.position.y, node.measured?.width, node.measured?.height, node.width, node.height, node.hidden,
   ])));

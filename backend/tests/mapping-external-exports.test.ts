@@ -3,7 +3,7 @@ import { createCanvas } from '@napi-rs/canvas';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import type { ExternalAction } from '../src/mapping/external-access-contracts.js';
-import { MAX_EXPORT_UPLOAD, type ExportFormat } from '../src/mapping/external-export-contracts.js';
+import { EXPORT_COMPLETE_PATH, MAX_EXPORT_UPLOAD, type ExportFormat } from '../src/mapping/external-export-contracts.js';
 import { createWorkspaceApp } from '../src/mapping/http.js';
 import { closeCompactFixtures, compactFixture } from './compact-fixture.js';
 
@@ -24,9 +24,9 @@ function fixture(maxSnapshotBytes?: number) {
     return { Cookie: 'forkwise_workspace_32177=' + token, 'Sec-Fetch-Site': 'same-origin',
       'X-Forkwise-Workspace-Approval': f.mapping.access.workspaceProof(f.mapping.access.authenticate(token)) };
   };
-  async function send(path: string, headers: Record<string, string>, input?: unknown) {
+  async function send(path: string, headers: Record<string, string>, input?: unknown, method = 'POST') {
     const result = await app.request(origin + path, {
-      ...(input === undefined ? {} : { method: 'POST', body: JSON.stringify(input) }),
+      ...(input === undefined ? {} : { method, body: JSON.stringify(input) }),
       headers: { ...(input === undefined ? {} : { Origin: origin, 'Content-Type': 'application/json' }), ...headers },
     });
     return { status: result.status, data: await result.json() };
@@ -45,12 +45,61 @@ function fixture(maxSnapshotBytes?: number) {
   const prepare = (token: string, fixed: { shareId: string; snapshot: string }, format: ExportFormat, requestId = crypto.randomUUID()) =>
     external(token, '/exports', { ...fixed, requestId, format });
   const claim = (headers: Record<string, string> = owner) => send('/api/workspace/external-exports/claim', headers, {});
-  const complete = (taskId: string, input: unknown, headers: Record<string, string> = owner) =>
-    send('/api/mapping/projects/p/external-exports/' + taskId + '/complete', headers, input);
-  const apply = (type: string, payload: object) => f.mapping.execute({ projectId: 'p', commandId: crypto.randomUUID(), type,
-    expected: null, payload }, f.human);
-  return { ...f, session, owner, proof, apply, share, prepare, claim, complete, external, advance: (ms: number) => { now += ms; } };
+  const complete = (taskId: string, input: object, headers: Record<string, string> = owner) =>
+    send(EXPORT_COMPLETE_PATH, headers, { ...input, projectId: 'p', taskId });
+  const apply = (type: string, payload: object, expected: unknown = null) => f.mapping.execute({
+    projectId: 'p', commandId: crypto.randomUUID(), type, expected, payload,
+  }, f.human);
+  return { ...f, session, owner, proof, apply, share, prepare, claim, complete, external, send, advance: (ms: number) => { now += ms; } };
 }
+
+it('Markdown 分区列出获准成员和真实子分区，与同 ID 的普通对象保持各自身份', async () => {
+  const f = fixture();
+  f.create('collisionMember', '获准正文');
+  f.create('privateMember', '未选正文');
+  const { cards: [card] } = f.mapping.read({ type: 'project', projectId: 'p' }, f.human);
+  const item = card!.item;
+  const expected = { frame: null, groups: {}, containment: {}, poses: {} };
+  f.apply('frame.create', { id: 'parentFrame', parentId: null, itemIds: [item.id], pose: { x: 0, y: 0, width: 420, height: 240 } },
+    { ...expected, containment: { [item.id]: null }, poses: { [item.id]: item.versionId } });
+  f.apply('frame.create', { id: item.id, parentId: null, itemIds: [], pose: { x: 500, y: 60, width: 140, height: 100 } }, expected);
+  f.apply('frame.create', { id: 'childFrame', parentId: 'parentFrame', itemIds: [], pose: { x: 320, y: 20, width: 80, height: 60 } }, expected);
+  const { token, sessionId } = f.session(['card.read', 'canvas.read', 'export.markdown']);
+  const share = await f.share(sessionId, [{ kind: 'frame', id: 'parentFrame' }, { kind: 'frame', id: item.id }]);
+  const task = await f.prepare(token, share, 'markdown');
+  const downloaded = await f.external(token, '/exports/' + task.data.taskId + '?format=markdown');
+  expect(downloaded.status).toBe(200);
+  const text = Buffer.from(downloaded.data.artifact.base64, 'base64').toString('utf8');
+  const section = text.split('## 分区\n\n')[1]!.split('\n## ')[0]!;
+  expect(section).toMatch(/^- 分区1（parentFrame）\n  - 标题 collisionMember（collisionMember）\n  - 分区3（childFrame）\n- 分区2（/m);
+  expect(section).not.toContain('privateMember');
+  expect(text).not.toContain('未选正文');
+});
+
+it('新审批须同时具备选区读取权限，旧会话如实显示导出不可用', async () => {
+  const f = fixture();
+  const { session, token } = f.mapping.access.openExternal(f.human, 'p', { label: '只申请成品', lifetimeMinutes: 60 });
+  const scope = { objects: { kind: 'project' as const }, actions: ['export.png', 'export.markdown'] as const };
+  const approve = (actions: readonly ExternalAction[]) => f.send('/api/mapping/projects/p/external-access', f.owner, {
+    sessionId: session.id, decision: { action: 'approve', scope: { ...scope, actions } },
+  }, 'PUT');
+  expect(await approve(scope.actions)).toMatchObject({ status: 403, data: { code: 'INVALID_SCOPE', message: expect.stringContaining('查阅') } });
+  expect(await approve(['canvas.read', 'export.png'])).toMatchObject({ status: 200, data: { effective: {
+    actions: ['canvas.read', 'export.png'], confirmation: expect.arrayContaining([{ action: 'export.png', available: true, requirement: 'none' }]),
+  } } });
+  const database = new Database(join(f.directory, 'workspace.sqlite'));
+  try {
+    database.prepare("UPDATE sessions SET capabilities=json_set(capabilities, '$.external.approved', json(?)) WHERE actor_id=?")
+      .run(JSON.stringify(scope), session.id);
+  } finally {
+    database.close();
+  }
+  expect(await f.send('/api/mapping/external-access/self', { Authorization: 'Bearer ' + token })).toMatchObject({
+    status: 200, data: { state: 'active', effective: {
+      actions: scope.actions, confirmation: scope.actions.map(action => ({ action, available: false, blockedReason: expect.stringContaining('查阅') })),
+    } },
+  });
+});
 
 it('只由获准项目及原领取工作台交付，掉线后换租约并恢复固定任务，过期后旧成品失效', async () => {
   const f = fixture();

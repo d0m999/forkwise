@@ -1,14 +1,15 @@
 import type Database from 'better-sqlite3';
 import type { ProjectState } from './contracts.js';
-import type { SharedExportScene } from './external-export-contracts.js';
+import type { ExportFrameMember, SharedExportScene } from './external-export-contracts.js';
 import { objectKey, spatialKey, spatialMember, type projectSharedObjects, type shareObjects } from './external-share-projection.js';
 import type { CanvasObjectRef } from './card-reference.js';
-import type { ConnectorEndpoint } from './connector-contracts.js';
+import { DEFAULT_CONNECTOR_STYLE, type ConnectorEndpoint } from './connector-contracts.js';
 import { editableBlock, type TableCell } from './general-blocks.js';
 import { groupOutlineBounds } from './container-endpoints.js';
 import { readRetainedBody } from './versions.js';
 import { requireThat } from '../domain/errors.js';
 import { EXPORT_SIZE_MESSAGE } from './external-export-contracts.js';
+import { DEFAULT_APPEARANCE, TITLE_COLORS } from './presentation-values.js';
 
 export type ExportGap = 'restricted_relations' | 'deleted_objects' | 'restricted_materials' | 'unsupported_body' | 'unavailable_tags' | 'unsaved_cover';
 export const exportGapLabels: Record<ExportGap, string> = {
@@ -34,6 +35,8 @@ function nodeItem<T extends { id: string; versionId: string; createdOrder?: numb
 }
 const lineEndpoint = (end: ConnectorEndpoint): ConnectorEndpoint => end.kind === 'free'
   ? { kind: end.kind, point: fields(end.point, 'x', 'y') } : fields(end, 'kind', 'targetKind', 'itemId', 'side');
+const canvasColor = (color: string | null | undefined) => color && /^#[0-9a-f]{6}$/i.test(color) ? color : undefined;
+const titleColors = new Set<string>(Object.values(TITLE_COLORS));
 
 export function captureExportSelection(db: Database.Database, state: ProjectState,
   index: ReturnType<typeof shareObjects>, view: ReturnType<typeof projectSharedObjects>) {
@@ -53,21 +56,23 @@ export function captureExportSelection(db: Database.Database, state: ProjectStat
     if (cardTags && cardTags.tagIds.length !== tagIds.length) gaps.add('unavailable_tags');
     return { id, title, versionId, item: nodeItem(item),
       ...(cardTags && { cardTags: { ...fields(cardTags, 'id', 'versionId'), tagIds } }),
-      ...(appearance && { appearance: fields(appearance, 'id', 'versionId', 'titleColor', 'showPreview') }),
+      ...(appearance && { appearance: { ...fields(appearance, 'id', 'versionId', 'showPreview'),
+        titleColor: titleColors.has(appearance.titleColor) ? appearance.titleColor : DEFAULT_APPEARANCE.titleColor } }),
       body: { id: body.id, versionId: body.versionId, blocks: [] },
       ...(card.aiOrigin && { aiOrigin: { mode: card.aiOrigin.mode } }) };
   });
   const tagIds = new Set(cards.flatMap(row => row.cardTags?.tagIds ?? []));
   const tags = (state.tags ?? []).filter(row => tagIds.has(row.id) && !row.deleted)
-    .map(row => fields(row, 'id', 'versionId', 'name', 'color', 'deleted'));
+    .map(row => ({ ...fields(row, 'id', 'versionId', 'name', 'deleted'), color: canvasColor(row.color) ?? '#dceee2' }));
   const texts = (state.texts ?? []).filter(row => includes('text', row.id)).map(({ id, kind, versionId, item, content }) => ({
     id, kind, versionId, item: nodeItem(item), content: {
       ...fields(content, 'fontSize', 'lineHeight', 'align', 'widthMode', 'width'),
-      runs: content.runs.map(run => fields(run, 'text', 'bold', 'color')),
+      runs: content.runs.map(run => ({ ...fields(run, 'text', 'bold'), color: canvasColor(run.color) })),
     },
   }));
   const shapes = (state.shapes ?? []).filter(row => includes('shape', row.id)).map(({ id, kind, versionId, item, content }) => ({
-    id, kind, versionId, item: nodeItem(item), content: fields(content, 'shapeType', 'shortText', 'fill', 'stroke', 'strokeWidth'),
+    id, kind, versionId, item: nodeItem(item), content: { ...fields(content, 'shapeType', 'shortText', 'strokeWidth'),
+      fill: canvasColor(content.fill), stroke: canvasColor(content.stroke) },
   }));
   const images = (state.images ?? []).filter(row => includes('image', row.id)).map(({ id, kind, versionId, item, content }) => ({
     id, kind, versionId, item: { ...nodeItem(item), pose: { ...rect(item.pose), rotation: item.pose.rotation } },
@@ -75,7 +80,8 @@ export function captureExportSelection(db: Database.Database, state: ProjectStat
   }));
   const strokes = (state.strokes ?? []).filter(row => includes('stroke', row.id)).map(({ id, kind, versionId, item, content }) => ({
     id, kind, versionId, item: nodeItem(item),
-    content: { ...fields(content, 'penKind', 'color', 'width', 'opacity'), path: content.path.map(point => fields(point, 'x', 'y')) },
+    content: { ...fields(content, 'penKind', 'width', 'opacity'), color: canvasColor(content.color) ?? '#626e81',
+      path: content.path.map(point => fields(point, 'x', 'y')) },
   }));
   const videos = (state.videos ?? []).filter(row => includes('video', row.id)).map(({ id, versionId, item, kind, content }) => {
     gaps.add('restricted_materials');
@@ -89,7 +95,7 @@ export function captureExportSelection(db: Database.Database, state: ProjectStat
     return parent?.kind === kind && parent.id === id;
   };
   const frames = (state.frames ?? []).filter(row => includes('frame', row.id)).map(row => ({
-    ...fields(row, 'id', 'kind', 'name', 'versionId', 'background'), pose: rect(row.pose),
+    ...fields(row, 'id', 'kind', 'name', 'versionId'), pose: rect(row.pose), background: canvasColor(row.background) ?? null,
     memberItemIds: row.memberItemIds.filter(id => containWithin('frame', row.id, id)),
   }));
   const poses = new Map([...cards, ...texts, ...shapes, ...images, ...strokes, ...videos].map(row => [row.item.id, row.item.pose]));
@@ -105,6 +111,15 @@ export function captureExportSelection(db: Database.Database, state: ProjectStat
   const containment = (state.containment ?? []).flatMap(({ id, versionId, parent }) =>
     parent && containWithin(parent.kind, parent.id, id) ? [{ id, versionId, parent: fields(parent, 'kind', 'id') }] : []);
   const renderableGroups = new Set(groups.map(row => spatialKey('group', row.itemId)));
+  const frameMembers = [...view.rows].flatMap(([key, row]): ExportFrameMember[] => {
+    const parent = row.containment?.parent;
+    if (parent?.kind !== 'frame' || row.availability !== 'available') return [];
+    if (row.kind === 'frame') return [{ frameId: parent.id, kind: 'frame', id: row.id }];
+    const spatial = index.objects.get(key)?.spatialId;
+    if (row.kind === 'group') return spatial && renderableGroups.has(spatialKey('group', spatial))
+      ? [{ frameId: parent.id, kind: 'group', id: row.id }] : [];
+    return spatial ? [{ frameId: parent.id, kind: 'item', id: spatial }] : [];
+  });
   const connectors = (state.connectors ?? []).flatMap(line => {
     const row = view.rows.get(objectKey({ kind: 'connector', id: line.id }));
     if (!row?.endpoints) return [];
@@ -112,8 +127,10 @@ export function captureExportSelection(db: Database.Database, state: ProjectStat
       (endpoint.kind !== 'bound' || endpoint.target.kind !== 'group' || renderableGroups.has(spatialKey('group', endpoint.itemId))))) {
       const { style, label } = line;
       return [{ ...fields(line, 'id', 'kind', 'versionId', 'path'), start: lineEndpoint(line.start), end: lineEndpoint(line.end),
-        ...(style && { style: fields(style, 'startMarker', 'endMarker', 'color', 'width', 'dash') }),
-        ...(label && { label: fields(label, 'text', 'position', 'fontSize', 'color', 'bold') }) }];
+        ...(style && { style: { ...fields(style, 'startMarker', 'endMarker', 'width', 'dash'),
+          color: canvasColor(style.color) ?? DEFAULT_CONNECTOR_STYLE.color } }),
+        ...(label && { label: { ...fields(label, 'text', 'position', 'fontSize', 'bold'),
+          color: canvasColor(label.color) ?? DEFAULT_CONNECTOR_STYLE.color } }) }];
     }
     gaps.add('restricted_relations');
     return [];
@@ -138,7 +155,7 @@ export function captureExportSelection(db: Database.Database, state: ProjectStat
     ({ kind, id, versionId, poseVersion, bodyVersion }));
   const rendered = cards.length + texts.length + shapes.length + images.length + strokes.length + videos.length +
     frames.length + renderableGroups.size + connectors.length;
-  return { scene, gaps: [...gaps], assets, targets, rendered };
+  return { scene, gaps: [...gaps], assets, targets, rendered, frameMembers };
 }
 
 export function readExportBodies(db: Database.Database, fixed: ReturnType<typeof captureExportSelection>, budget: number) {

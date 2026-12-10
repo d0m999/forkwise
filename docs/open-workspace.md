@@ -161,7 +161,7 @@ Agent 可从 `forkwise_external_access` 核对 `assetId`、`version` 和获准�
 
 ### 取回分享选区的 PNG 和 Markdown
 
-在「外部 Agent 授权」勾选所需的「导出 PNG」和「导出 Markdown」，再把选区分享给该会话。用 `forkwise_prepare_selection_export` 提交 `projectId`、`shareId`、同一份 `snapshot` 和 `format`（`png` 或 `markdown`），各用一个 `requestId`（UUID）。准备请求丢失时，按原参数和编号重试。
+在「外部 Agent 授权」启用卡片查阅或已分享非卡片对象查阅，再勾选所需的「导出 PNG」或「导出 Markdown」，并把选区分享给该会话。用 `forkwise_prepare_selection_export` 提交 `projectId`、`shareId`、同一份 `snapshot` 和 `format`（`png` 或 `markdown`），各用一个 `requestId`（UUID）。准备请求丢失时，按原参数和编号重试。
 
 用 `forkwise_download_selection_export` 提交 `projectId`、返回的 `taskId` 和原格式。PNG 以 MCP 图像内容返回，Markdown 以 UTF-8 文本返回。两份成品可按 `revision`、`snapshot` 和 `scopeDigest` 核对同一保存范围，并各自带覆盖、缺口和 SHA-256。Markdown 包含获准卡片的标题、正文、标签及可安全显示的关系。PNG 使用固定画布位置、叠放和已保存的获准素材。
 

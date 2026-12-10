@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Background, ReactFlow, ReactFlowProvider, ViewportPortal, type Node, type NodeProps } from '@xyflow/react';
 import {
-  MAX_EXPORT_DIMENSION, MAX_EXPORT_PIXELS, MAX_EXPORT_PNG_BYTES,
+  EXPORT_CLAIM_PATH, EXPORT_COMPLETE_PATH, MAX_EXPORT_DIMENSION, MAX_EXPORT_PIXELS, MAX_EXPORT_PNG_BYTES,
   type RenderAssignment, type SharedExportCompletion,
 } from '../../backend/src/mapping/external-export-contracts';
 import { endpointBounds, sidePoint } from '../../backend/src/mapping/container-endpoints';
@@ -12,6 +12,7 @@ import { MappingError, requestWorkspaceApproval, workspaceApprovalHeaders } from
 import { CanvasExportSizeError, renderCanvasPng, type CanvasExportVisual } from './canvas-export';
 import { orderCanvas } from './canvas-order';
 import { CanvasConnector } from './canvas-connector';
+import { connectorControlsLayer } from './connector-targets';
 import type { LabelEditor } from './connector-label';
 import { CanvasShapeNode, shapeNodes } from './canvas-shape';
 import { CanvasStrokeNode, strokeNodes } from './canvas-stroke';
@@ -68,7 +69,7 @@ export function SelectionExportRenderer({ thought }: { thought: Thought }) {
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
-        const assigned = await requestWorkspaceApproval<RenderAssignment | null>('/api/workspace/external-exports/claim', 'POST',
+        const assigned = await requestWorkspaceApproval<RenderAssignment | null>(EXPORT_CLAIM_PATH, 'POST',
           undefined, lifecycle.signal);
         if (lifecycle.signal.aborted) return;
         if (assigned) { setJob(assigned); return; }
@@ -84,9 +85,8 @@ export function SelectionExportRenderer({ thought }: { thought: Thought }) {
   return <ReactFlowProvider>
     <ExportScene key={job.lease} job={job} thought={thought} finish={async (result, signal) => {
       try {
-        await requestWorkspaceApproval(
-          `/api/mapping/projects/${encodeURIComponent(job.projectId)}/external-exports/${job.taskId}/complete`,
-          'POST', { lease: job.lease, result }, signal);
+        await requestWorkspaceApproval(EXPORT_COMPLETE_PATH, 'POST',
+          { projectId: job.projectId, taskId: job.taskId, lease: job.lease, result }, signal);
       } catch {
         // A lost connection releases the lease on expiry. The original request can be read again.
       } finally {
@@ -142,7 +142,9 @@ function ExportScene({ job, thought, finish }: {
         return { status: 'failed', code: 'EXPORT_MEDIA_UNAVAILABLE' };
       }
       try {
-        const blob = await renderCanvasPng(root, setVisual, current, { dimension: MAX_EXPORT_DIMENSION, pixels: MAX_EXPORT_PIXELS });
+        const blob = await renderCanvasPng(root, setVisual, current, {
+          limits: { dimension: MAX_EXPORT_DIMENSION, pixels: MAX_EXPORT_PIXELS }, embeddedMediaOnly: true,
+        });
         if (blob.size > MAX_EXPORT_PNG_BYTES) return { status: 'failed', code: 'EXPORT_SIZE_LIMIT' };
         const base64 = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
@@ -162,11 +164,11 @@ function ExportScene({ job, thought, finish }: {
   return <section ref={section} className="canvas" style={{ inset: 0 }} data-exporting={visual ? 'true' : undefined}>
     <ReactFlow nodes={nodes} nodeTypes={nodeTypes} defaultViewport={{ x: 0, y: 0, zoom: 1 }}
       nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} panOnDrag={false} zoomOnScroll={false}
-      style={{ '--export-viewport-transform': visual?.transform } as CSSProperties}>
+      style={{ '--export-viewport-transform': visual?.transform, '--connector-controls-layer': connectorControlsLayer(nodes) } as CSSProperties}>
       <Background gap={24} size={1.5} color="var(--canvas-grid-color)" />
       <ViewportPortal>
         {scene.frames?.map(frame => <div key={frame.id} className="canvas-frame"
-          style={{ left: frame.pose.x, top: frame.pose.y, width: frame.pose.width, height: frame.pose.height, background: frame.background ?? 'transparent' }}>
+          style={{ left: frame.pose.x, top: frame.pose.y, width: frame.pose.width, height: frame.pose.height, backgroundColor: frame.background ?? 'transparent' }}>
           <div className="canvas-frame-header"><div className="canvas-frame-name">{frame.name}</div></div>
         </div>)}
         {scene.groups?.filter(group => group.memberItemIds.length).map(group => <div key={group.id} className="canvas-group-outline"

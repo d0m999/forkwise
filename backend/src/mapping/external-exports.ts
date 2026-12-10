@@ -72,7 +72,7 @@ export class ExternalExports {
     let state: State, bytes: number;
     if (request.format === 'markdown') {
       const data = Buffer.from(readableMarkdown(scene, new Date(this.now()).toISOString(), {
-        ...coverage, scopeDigest, gaps: gaps.map(gap => exportGapLabels[gap]),
+        ...coverage, scopeDigest, gaps: gaps.map(gap => exportGapLabels[gap]), frameMembers: fixed.frameMembers,
       }));
       requireThat(data.length <= MAX_EXPORT_MARKDOWN_BYTES, 'EXPORT_SIZE_LIMIT', EXPORT_SIZE_MESSAGE, 413);
       bytes = data.length;
@@ -143,7 +143,8 @@ export class ExternalExports {
     return null;
   }
 
-  complete(projectId: string, taskId: string, completion: SharedExportCompletion, owner: Principal) {
+  complete(completion: SharedExportCompletion, owner: Principal) {
+    const { projectId, taskId } = completion;
     this.access.human(owner);
     this.access.project(owner, projectId);
     const task = this.task(projectId, taskId);

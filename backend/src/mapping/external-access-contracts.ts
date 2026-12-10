@@ -6,6 +6,11 @@ const Id = z.string().min(1).max(160);
 export const externalActions = ['card.read', 'canvas.read', 'card.title', 'body.patch', 'canvas.layout',
   'candidate.add', 'pdf.segment', 'export.png', 'export.markdown'] as const;
 export type ExternalAction = (typeof externalActions)[number];
+export const EXPORT_READ_REQUIRED = '导出选区需要启用「查阅卡片」或「查阅本人分享的非卡片对象」。';
+export function exportReadMissing(actions: readonly ExternalAction[]) {
+  return (actions.includes('export.png') || actions.includes('export.markdown')) &&
+    !actions.includes('card.read') && !actions.includes('canvas.read');
+}
 export const externalConfirmation = {
   'card.read': 'none',
   'canvas.read': 'none',

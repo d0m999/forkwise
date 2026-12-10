@@ -5,7 +5,7 @@ import type { Actor } from '../contracts/entities.js';
 import { requireThat } from '../domain/errors.js';
 import { plainParagraph, validBodyPatchRange } from '../mapping/body-text.js';
 import { BodyPatchRange, type Card } from '../mapping/contracts.js';
-import { ExternalSession, externalConfirmation, type ActiveExternalSession,
+import { EXPORT_READ_REQUIRED, ExternalSession, exportReadMissing, externalConfirmation, type ActiveExternalSession,
   type ExternalScope, type OpenExternalSession } from '../mapping/external-access-contracts.js';
 import { readPdfMetadata } from '../mapping/media.js';
 
@@ -331,6 +331,7 @@ export class AccessService {
     requireThat(this.db.prepare('SELECT 1 FROM mapping_projects WHERE id=?').get(projectId), 'NOT_FOUND', '项目不存在', 404);
   }
   private requireExternalScope(projectId: string, scope: ExternalScope) {
+    requireThat(!exportReadMissing(scope.actions), 'INVALID_SCOPE', EXPORT_READ_REQUIRED, 403);
     const cardRow = this.db.prepare('SELECT value FROM mapping_cards WHERE project_id=? AND id=?');
     if (scope.objects.kind === 'cards') for (const id of scope.objects.cardIds)
       requireThat(cardRow.get(projectId, id), 'INVALID_SCOPE', '指定卡片已删除或不在当前项目', 403);
@@ -365,7 +366,11 @@ export class AccessService {
       endedBy: 'endedBy' in external ? external.endedBy : null,
       effective: state === 'active' && external.state === 'active' ? {
         ...external.approved,
-        confirmation: external.approved.actions.map(action => ({ action, requirement: externalConfirmation[action], available: true })),
+        confirmation: external.approved.actions.map(action => {
+          const unavailable = action.startsWith('export.') && exportReadMissing(external.approved.actions);
+          return { action, requirement: externalConfirmation[action], available: !unavailable,
+            ...(unavailable && { blockedReason: EXPORT_READ_REQUIRED }) };
+        }),
       } : null,
     };
   }

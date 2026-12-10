@@ -1,10 +1,10 @@
 import type { Block, ProjectState } from './contracts.js';
 import { blockPlainText } from './body-text.js';
 import type { ConnectorEndpoint } from './connector-contracts.js';
-import type { SharedExportScene } from './external-export-contracts.js';
+import type { ExportFrameMember, SharedExportScene } from './external-export-contracts.js';
 
 type SummaryState = ProjectState | SharedExportScene;
-type SelectionSummary = { scopeDigest: string; total: number; included: number; gaps: string[] };
+type SelectionSummary = { scopeDigest: string; total: number; included: number; gaps: string[]; frameMembers: ExportFrameMember[] };
 
 function oneLine(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').trim();
@@ -113,6 +113,7 @@ export function readableMarkdown(state: SummaryState, exportedAt: string, select
   if (state.frames?.length) {
     lines.push('## 分区', '');
     const frames = new Map(state.frames.map((frame) => [frame.id, frame]));
+    const nestedFrames = new Set(selection?.frameMembers.flatMap(member => member.kind === 'frame' ? [member.id] : []));
     const visit = (id: string, depth: number, ancestors: ReadonlySet<string>) => {
       const frame = frames.get(id);
       if (!frame || ancestors.has(id)) {
@@ -121,11 +122,22 @@ export function readableMarkdown(state: SummaryState, exportedAt: string, select
       }
       lines.push(`${'  '.repeat(depth)}- ${line(frame.name)}（${line(frame.id)}）`);
       const nextAncestors = new Set([...ancestors, id]);
+      if (selection) {
+        for (const member of selection.frameMembers.filter(row => row.frameId === id)) {
+          if (member.kind === 'frame') visit(member.id, depth + 1, nextAncestors);
+          else {
+            const label = member.kind === 'group' ? `组合（${member.id}）` : itemLabel(state, member.id, true);
+            lines.push(`${'  '.repeat(depth + 1)}- ${line(label)}`);
+          }
+        }
+        return;
+      }
       for (const child of state.frames!.filter((candidate) =>
         state.containment?.some((row) => row.id === candidate.id && row.parent?.kind === 'frame' && row.parent.id === id),
       )) visit(child.id, depth + 1, nextAncestors);
     };
     const roots = state.frames.filter((frame) => {
+      if (selection) return !nestedFrames.has(frame.id);
       const parent = state.containment?.find((row) => row.id === frame.id)?.parent;
       return parent?.kind !== 'frame';
     });

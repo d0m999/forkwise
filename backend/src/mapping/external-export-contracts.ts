@@ -3,6 +3,8 @@ import type { ProjectState } from './contracts.js';
 import type { CanvasVideo } from './video-contracts.js';
 
 export const EXPORT_RENDERER_PATH = '/workspace/selection-export-renderer';
+export const EXPORT_CLAIM_PATH = '/api/workspace/external-exports/claim';
+export const EXPORT_COMPLETE_PATH = '/api/workspace/external-exports/complete';
 export const ExportFormat = z.enum(['png', 'markdown']);
 export type ExportFormat = z.infer<typeof ExportFormat>;
 export const ExportTaskId = z.uuid();
@@ -20,6 +22,8 @@ export const EXPORT_SIZE_MESSAGE = '成品尺寸超过本机选区导出上限�
 
 export const RenderFailure = z.enum(['EXPORT_SIZE_LIMIT', 'EXPORT_MEDIA_UNAVAILABLE', 'EXPORT_RENDER_FAILED']);
 export const SharedExportCompletion = z.strictObject({
+  projectId: z.string().min(1).max(160),
+  taskId: ExportTaskId,
   lease: z.uuid(),
   result: z.discriminatedUnion('status', [
     z.strictObject({ status: z.literal('ready'), base64: z.string().min(1).max(Math.ceil(MAX_EXPORT_PNG_BYTES / 3) * 4) }),
@@ -27,6 +31,8 @@ export const SharedExportCompletion = z.strictObject({
   ]),
 });
 export type SharedExportCompletion = z.infer<typeof SharedExportCompletion>;
+
+export type ExportFrameMember = { frameId: string; kind: 'frame' | 'group' | 'item'; id: string };
 
 type ExportVideo = Pick<CanvasVideo, 'id' | 'versionId' | 'item' | 'kind'> & {
   content: Pick<CanvasVideo['content'], 'site' | 'title' | 'coverAssetId'>;

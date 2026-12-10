@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { AccessService } from '../../backend/src/services/access';
-import type { ExternalAction, ExternalScope } from '../../backend/src/mapping/external-access-contracts';
+import { EXPORT_READ_REQUIRED, exportReadMissing, type ExternalAction, type ExternalScope } from '../../backend/src/mapping/external-access-contracts';
 import type { Card, Project } from '../../backend/src/mapping/contracts';
 import { formatPdfReference } from '../../backend/src/mapping/card-reference';
 import type { ExternalPdfTarget, PdfSegmentRange, PdfSegmentResult } from '../../backend/src/mapping/pdf-segment-contracts';
@@ -157,7 +157,7 @@ function ExternalAccessDialog({ project, cards, selection, dialog, locate, commi
             {session.approved.actions.map(action => {
               const permission = session.effective?.confirmation.find(value => value.action === action);
               return <li key={action}>{actionNames[action]}{permission && <small>
-                {permission.available ? '已开放' : '执行入口尚未开放'}
+                {permission.available ? '已开放' : permission.blockedReason ?? '执行入口尚未开放'}
                 {' · '}{permission.requirement === 'per_operation' ? '每次需本人确认' : '无需逐次确认'}
               </small>}</li>;
             })}
@@ -266,7 +266,8 @@ function ReviewScope({ session, cards, selectedCardIds, busy, approve }: {
   const pdf = pdfRows.filter(row => row.choice.included);
   const effectiveActions = actions.filter(action => (action !== 'body.patch' || bodyRows.length) &&
     (action !== 'pdf.segment' || pdfRows.length));
-  const valid = effectiveActions.length > 0 && (kind === 'project' || cardIds.length > 0 && cardIds.length <= 200) &&
+  const missingExportRead = exportReadMissing(effectiveActions);
+  const valid = effectiveActions.length > 0 && !missingExportRead && (kind === 'project' || cardIds.length > 0 && cardIds.length <= 200) &&
     (!effectiveActions.includes('body.patch') || body.length > 0 && body.every(row => row.valid)) &&
     (!effectiveActions.includes('pdf.segment') || pdf.length > 0 && pdf.every(row => row.valid));
   return <form className="external-access-review" onSubmit={event => {
@@ -353,6 +354,7 @@ function ReviewScope({ session, cards, selectedCardIds, busy, approve }: {
         if (!actions.includes('pdf.segment')) setActions([...actions, 'pdf.segment']);
       }} />}
     </fieldset>
+    {missingExportRead && <p role="status">{EXPORT_READ_REQUIRED}</p>}
     <button type="submit" disabled={busy || !valid}>批准授权</button>
   </form>;
 }

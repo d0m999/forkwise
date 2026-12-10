@@ -46,11 +46,12 @@ export async function renderCanvasPng(
   root: HTMLElement,
   setExportViewport: (visual: CanvasExportVisual | null) => void,
   isCurrent: () => boolean,
-  limits?: { dimension: number; pixels: number },
+  options?: { limits: { dimension: number; pixels: number }; embeddedMediaOnly: boolean },
 ): Promise<Blob> {
   const bounds = contentBounds(root);
   const width = Math.max(1, Math.ceil(bounds.width + EXPORT_PADDING * 2));
   const height = Math.max(1, Math.ceil(bounds.height + EXPORT_PADDING * 2));
+  const limits = options?.limits;
   if (limits && (width > limits.dimension || height > limits.dimension || width * height > limits.pixels))
     throw new CanvasExportSizeError('画布图像超过允许尺寸');
   setExportViewport({
@@ -69,7 +70,7 @@ export async function renderCanvasPng(
       pixelRatio: 1,
       skipFonts: true,
       includeQueryParams: true,
-      fetchRequestInit: { credentials: 'same-origin' },
+      fetchRequestInit: { credentials: options?.embeddedMediaOnly ? 'omit' : 'same-origin' },
       filter: node => !(node instanceof Element) || !node.closest(EXPORT_IGNORE_SELECTOR),
     });
     if (!isCurrent()) throw new Error('导出时出现尚未保存的编辑或已保存状态已变化，已取消下载；请重新导出，项目未修改');
