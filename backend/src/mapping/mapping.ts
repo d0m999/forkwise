@@ -64,6 +64,8 @@ import { addCardAttachment, removeCardAttachment } from './card-attachment.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { searchProject } from './search.js';
 import { ExternalShares } from './external-shares.js';
+import { ExternalOperations, type ApprovedExternalTitle } from './external-operations.js';
+import { measuredCardLayout } from './card-layout.js';
 import type { CanvasObjectRef } from './card-reference.js';
 import { SearchLibraries, type SearchAssetReader } from './search-language.js';
 import { contentEditTimes } from './search-edits.js';
@@ -118,6 +120,7 @@ export interface CommitOptions {
 export class Mapping {
   readonly access: AccessService;
   readonly externalShares: ExternalShares;
+  readonly externalOperations: ExternalOperations;
   readonly organize: OrganizeTasks;
   readonly backup?: WorkspaceBackup;
   private readonly metadataRequests = new Map<string, AbortController>();
@@ -133,6 +136,8 @@ export class Mapping {
     this.compact = new CompactMaps(db, options.compact);
     this.searchLibraries = new SearchLibraries(options.searchAssetReader);
     this.externalShares = new ExternalShares(db, this.access, id => this.project(id), this.searchLibraries, options.compact);
+    this.externalOperations = new ExternalOperations(db, this.access, (command, actor, approval) =>
+      this.commit(command, actor, undefined, undefined, undefined, approval));
   }
   close() {
     for (const request of this.metadataRequests.values()) request.abort();
@@ -472,6 +477,11 @@ export class Mapping {
   }
 
   execute(input: unknown, actor: Principal, candidate?: {text:string; origin:ChatCandidateOrigin}, recognition?: ShortLinkResult, metadata?: MetadataResult): Receipt {
+    return this.commit(input, actor, candidate, recognition, metadata);
+  }
+
+  private commit(input: unknown, actor: Principal, candidate?: {text:string; origin:ChatCandidateOrigin},
+    recognition?: ShortLinkResult, metadata?: MetadataResult, titleApproval?: ApprovedExternalTitle): Receipt {
     return this.db
       .transaction(() => {
         // Re-read the session row once per execute: project, edit and layout
@@ -493,10 +503,11 @@ export class Mapping {
         if (external) {
           this.access.project(actor, command.projectId);
           const scope = external.approved;
-          requireThat(command.type === 'body.patch' && scope.actions.includes('body.patch'),
+          requireThat(command.type === 'body.patch' && scope.actions.includes('body.patch') ||
+            command.type === 'thought.title' && titleApproval && scope.actions.includes('card.title'),
             'EXTERNAL_SCOPE_FORBIDDEN', '此外部授权未允许直接执行此命令', 403);
           requireExternalCard(scope, command.payload.id);
-          requireContentWrite(actor, command, {
+          if (command.type === 'body.patch') requireContentWrite(actor, command, {
             contentDelegations: (scope.body ?? []).map(target => ({
               ...target, projectId: command.projectId, operations: ['body.patch'], objectKinds: ['card'],
             })),
@@ -504,7 +515,7 @@ export class Mapping {
         }
         const scopedAgent = actor.actor.type === 'agent' &&
           (capabilities.layoutDelegations !== undefined || capabilities.contentDelegations !== undefined);
-        if (command.type === 'body.patch' || scopedAgent)
+        if (command.type === 'body.patch' || scopedAgent || titleApproval)
           this.access.project(actor, command.projectId);
         else
           this.access.mappingWrite(actor, command.projectId, capabilities);
@@ -602,7 +613,16 @@ export class Mapping {
         }
         if (command.type === 'body.edit')
           for (const id of command.payload.requiredAssetIds ?? []) readAsset(this.db, command.projectId, id);
-        const unchanged = (revision: number): Receipt => {
+        const titleOutcome = (approval: ApprovedExternalTitle, old: Card, current: Card): NonNullable<Receipt['externalTitle']> => ({
+          action: 'card.title', status: old.versionId === current.versionId ? 'unchanged' : 'applied',
+          actor: { id: actor.actor.id, type: 'agent' }, reference: approval.reference,
+          title: { before: old.title, after: current.title, beforeVersion: old.versionId, afterVersion: current.versionId },
+          ...(approval.layout ? { layout: { beforeHeight: old.item.pose.height, afterHeight: current.item.pose.height,
+            beforeNecessaryHeight: old.item.heightPolicy?.necessaryHeight ?? null,
+            afterNecessaryHeight: approval.layout.heightPolicy.necessaryHeight,
+            beforeVersion: old.item.versionId, afterVersion: current.item.versionId } } : {}),
+        });
+        const unchanged = (revision: number, card?: Card): Receipt => {
           if (!external && command.type !== 'card.layout' && command.type !== 'text.layout' && !derivedVideo)
             interruptGroup(this.db, command, actor.tokenHash);
           const receipt = {
@@ -610,7 +630,8 @@ export class Mapping {
             projectId: command.projectId,
             revision,
             changedIds: [],
-            ...(external ? { approvedBy: external.approvedBy } : {}),
+            ...(external ? { approvedBy: titleApproval?.approvedBy ?? external.approvedBy } : {}),
+            ...(titleApproval && card ? { externalTitle: titleOutcome(titleApproval, card, card) } : {}),
           };
           this.db
             .prepare('INSERT INTO mapping_receipts VALUES(?,?,?,?,?)')
@@ -1157,26 +1178,9 @@ export class Mapping {
                 '卡面测量依据已更新，请重新读取',
                 409,
               );
-              const policy = card.item.heightPolicy ?? {
-                manualHeight: card.item.pose.height,
-                necessaryHeight: 0,
-              };
-              const previewFloor = hasPreviewText(card.body)
-                ? (policy.previewFloor ?? 0)
-                : 0;
-              const height = Math.max(
-                command.payload.necessaryHeight,
-                policy.manualHeight ?? previewFloor,
-              );
-              // Old records have no manual-height provenance. A fitting
-              // measurement must not stamp them merely because they were read.
-              if (!card.item.heightPolicy && height === card.item.pose.height)
-                return unchanged(project.revision);
-              if (
-                policy.necessaryHeight === command.payload.necessaryHeight &&
-                card.item.pose.height === height
-              )
-                return unchanged(project.revision);
+              const layout = measuredCardLayout(card, command.payload.necessaryHeight);
+              if (!layout) return unchanged(project.revision);
+              const { height, heightPolicy } = layout;
               const layoutDy = (height - card.item.pose.height) / 2;
               const followed = followCardMotions(this.db, project.id, command.commandId, layoutDy === 0 ? [] : [{ itemId: card.item.id, dx: 0, dy: layoutDy }], new Map(), command.followers, command.expectedFollowers);
               if (followed.textChanges.length) textChanges = followed.textChanges;
@@ -1186,11 +1190,7 @@ export class Mapping {
               card.item = {
                 ...card.item,
                 versionId: randomUUID(),
-                heightPolicy: {
-                  ...policy,
-                  necessaryHeight: command.payload.necessaryHeight,
-                  previewFloor,
-                },
+                heightPolicy,
                 pose: { ...card.item.pose, height },
               };
               changedIds = [card.item.id, ...(textChanges ?? []).map(change => change.after!.item.id), ...(shapeChanges ?? []).map(change => change.after!.item.id), ...(imageChanges ?? []).map(change => change.after!.item.id), ...(strokeChanges ?? []).map(change => change.after!.item.id)];
@@ -1221,10 +1221,15 @@ export class Mapping {
                 '标题已更新，请重新读取',
                 409,
               );
-              if (command.payload.title === card.title) return unchanged(project.revision);
+              if (command.payload.title === card.title) return unchanged(project.revision, card);
               card.title = command.payload.title;
               card.versionId = randomUUID();
               changedIds = [card.id];
+              if (titleApproval?.layout) {
+                const { height, heightPolicy } = titleApproval.layout;
+                card.item = { ...card.item, versionId: randomUUID(), heightPolicy, pose: { ...card.item.pose, height } };
+                changedIds.push(card.item.id);
+              }
             } else {
               // Validate the entire read/write set before constructing any version.
               if (command.type !== 'pose.move')
@@ -1411,7 +1416,9 @@ export class Mapping {
           projectId: command.projectId,
           revision,
           changedIds,
-          ...(external ? { approvedBy: external.approvedBy } : {}),
+          ...(external ? { approvedBy: titleApproval?.approvedBy ?? external.approvedBy } : {}),
+          ...(titleApproval && before && 'body' in before && after && 'body' in after
+            ? { externalTitle: titleOutcome(titleApproval, before, after) } : {}),
           ...(shortLinkReason && videoChange ? { shortLinkReason, deletedIds: [videoChange.before!.id] } : {}),
           ...(derivedPoseVersions ? { derivedPoseVersions } : {}),
           ...(movedPoses.length ? { itemPoseVersions: Object.fromEntries(movedPoses) } : {}),
@@ -1433,7 +1440,7 @@ export class Mapping {
           ...(command.type === 'thought.delete' ? { deletedIds: changedIds, historyTarget: { id: command.payload.id, title: before && 'body' in before ? before.title : '', label: command.type } } : {}),
           ...(travel ? { deletedIds: travel.deletedIds, historyTarget: travel.target } : {}),
           ...(cut ? { cut } : {}),
-          ...(after && 'body' in after && external ? { bodyVersionId: after.body.versionId } : {}),
+          ...(after && 'body' in after && external && !titleApproval ? { bodyVersionId: after.body.versionId } : {}),
           ...(after && 'body' in after && !external
             ? {
                 versions: {

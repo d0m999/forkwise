@@ -267,13 +267,18 @@ export class AccessService {
     return rows.map(row => this.externalView(row, this.requireExternalSession(row)));
   }
   externalShareRecipient(owner: Principal, projectId: string, sessionId: string) {
+    const { principal, session } = this.externalActorForProject(owner, projectId, sessionId);
+    return { sessionKey: principal.tokenHash, scope: session.approved };
+  }
+  externalActorForProject(owner: Principal, projectId: string, sessionId: string) {
     this.requireExternalOwner(owner, projectId);
     const row = this.db.prepare("SELECT token_hash,actor_id,type,projects,expires_at,capabilities FROM sessions WHERE type='agent' AND actor_id=? AND projects=? AND json_type(capabilities, '$.external') IS NOT NULL")
       .get(sessionId, JSON.stringify([projectId])) as (SessionRow & { token_hash: string }) | undefined;
     requireThat(row, 'NOT_FOUND', '当前项目没有此外部会话', 404);
     const session = this.requireExternalSession(row);
     this.activeExternal(row, session);
-    return { sessionKey: row.token_hash, scope: session.approved };
+    const principal: Principal = { tokenHash: row.token_hash, actor: { id: row.actor_id, type: 'agent' }, projects: [projectId], restricted: true };
+    return { principal, session };
   }
   externalSelf(token: string) {
     const row = this.session(this.hash(token));
@@ -354,7 +359,7 @@ export class AccessService {
       effective: state === 'active' && external.state === 'active' ? {
         ...external.approved,
         confirmation: external.approved.actions.map(action => ({ action, requirement: externalConfirmation[action],
-          available: action === 'card.read' || action === 'canvas.read' || action === 'body.patch' })),
+          available: action === 'card.read' || action === 'canvas.read' || action === 'body.patch' || action === 'card.title' })),
       } : null,
     };
   }

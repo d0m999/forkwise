@@ -20,6 +20,7 @@ import { ApiTransportError } from './api-transport-error.js';
 import { ExternalScope } from './mapping/external-access-contracts.js';
 import { ShareId, SharedRead, SharedSearch } from './mapping/external-share-contracts.js';
 import { SearchQuerySchema } from './mapping/search-contracts.js';
+import { ExternalCommandKey, ExternalTitleRequest, ExternalTitleSubmission } from './mapping/external-operation-contracts.js';
 
 export interface ApiTransport {
   call(path: string, method?: string, body?: unknown, key?: string): Promise<unknown>;
@@ -106,6 +107,22 @@ export function createMcpServer(transport: ApiTransport) {
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, ({ projectId, ...query }) =>
     result(() => transport.call(`/api/mapping/external-access/projects/${encodeURIComponent(projectId)}/search`, 'POST', query)));
+  const cardTitle = (projectId: string) => `/api/mapping/external-access/projects/${encodeURIComponent(projectId)}/card-title`;
+  server.registerTool('forkwise_preview_card_title', {
+    description: '按原卡片引用及独立标题版本申请改标题。在正式工作台核对前后标题和卡面影响并确认。预览不改变研究历史。',
+    inputSchema: project.extend(ExternalTitleRequest.shape).strict(),
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, ({ projectId, ...request }) => result(() => transport.call(`${cardTitle(projectId)}/preview`, 'POST', request), '预览改标题失败'));
+  server.registerTool('forkwise_execute_card_title', {
+    description: '使用本人已批准的精确操作改标题。通过工作台预先授权时可直接提交原命令编号、引用、期望标题版本及同一标题；由 Agent 发起的请求还需携带最新预览编号。回应丢失时复用原请求。',
+    inputSchema: project.extend(ExternalTitleSubmission.shape).strict(),
+    annotations: { idempotentHint: true, openWorldHint: false },
+  }, ({ projectId, ...request }) => result(() => transport.call(`${cardTitle(projectId)}/execute`, 'POST', request), '改标题失败'));
+  server.registerTool('forkwise_card_title_receipt', {
+    description: '有卡片查阅权的原 Agent 按原命令编号读取持久改标题回执。',
+    inputSchema: project.extend(ExternalCommandKey.shape).strict(),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, ({ projectId, commandId }) => result(() => transport.call(`${cardTitle(projectId)}/receipt?${new URLSearchParams({ commandId })}`), '读取改标题回执失败'));
   const shares = (projectId: string) => `/api/mapping/external-access/projects/${encodeURIComponent(projectId)}/shares`;
   const shared = project.extend(ShareId.shape);
   server.registerTool('forkwise_list_workspace_shares', {

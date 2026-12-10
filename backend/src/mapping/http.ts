@@ -28,6 +28,7 @@ import { VerificationQuery } from './verification-contracts.js';
 import type { AgentChat } from '../agent-chat/chat.js';
 import { ExternalScope, OpenExternalSession } from './external-access-contracts.js';
 import { ShareId, ShareRequestKey, ShareSelection, SharedRead, SharedSearch } from './external-share-contracts.js';
+import { ExternalCommandKey, ExternalOwnerDecision, ExternalTitleRequest, ExternalTitleSubmission } from './external-operation-contracts.js';
 
 // 命令接口的 JSON 请求体上限（asset.save、canvas.paste、project.import 共用）。
 export const EXECUTE_BODY_LIMIT = 48 * 1024 * 1024;
@@ -39,6 +40,8 @@ const externalProjectsPath = '/api/mapping/external-access/projects';
 const externalSearchPath = `${externalProjectsPath}/:id/search` as const;
 const externalProjectPath = '/api/mapping/projects/:id/external-access';
 const ownerSharePath = '/api/mapping/projects/:id/external-shares';
+const ownerOperationPath = '/api/mapping/projects/:id/external-operations';
+const externalTitlePath = `${externalProjectsPath}/:id/card-title` as const;
 const externalSharePath = `${externalProjectsPath}/:id/shares` as const;
 const externalDecision = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('approve'), scope: ExternalScope }),
@@ -49,9 +52,11 @@ const externalDecision = z.discriminatedUnion('action', [
 function restrictedWorkspaceRoute(method: string, path: string): boolean {
   if (method === 'GET') return path === externalProjectsPath || path === '/api/mapping/projects' || path === '/api/mapping/card-reference' ||
     /^\/api\/mapping\/external-access\/projects\/[^/]+\/shares$/.test(path) ||
+    /^\/api\/mapping\/external-access\/projects\/[^/]+\/card-title\/receipt$/.test(path) ||
     /^\/api\/mapping\/projects\/[^/]+\/(map|cards\/[^/]+\/identity)$/.test(path);
   return method === 'POST' && (path === '/api/mapping/execute' ||
     /^\/api\/mapping\/external-access\/projects\/[^/]+\/shares\/[^/]+\/(open|read|search)$/.test(path) ||
+    /^\/api\/mapping\/external-access\/projects\/[^/]+\/card-title\/(preview|execute)$/.test(path) ||
     /^\/api\/mapping\/(external-access\/)?projects\/[^/]+\/search$/.test(path));
 }
 
@@ -161,6 +166,7 @@ export function createWorkspaceApp(
   };
   app.use(externalProjectPath, requireWorkspaceApproval);
   app.use(ownerSharePath, requireWorkspaceApproval);
+  app.use(ownerOperationPath, requireWorkspaceApproval);
   app.get(externalProjectPath, c =>
     c.json(mapping.access.externalForProject(c.get('principal'), c.req.param('id'))));
   app.post(externalProjectPath, async c =>
@@ -170,6 +176,17 @@ export function createWorkspaceApp(
       sessionId: z.string().min(1).max(160), decision: externalDecision,
     }).parse(await c.req.json());
     return c.json(mapping.access.manageExternal(c.get('principal'), c.req.param('id'), sessionId, decision));
+  });
+  app.get(ownerOperationPath, c => c.json(mapping.externalOperations.forProject(c.req.param('id'), c.get('principal'))));
+  app.post(ownerOperationPath, async c => c.json(mapping.externalOperations.decide(c.req.param('id'),
+    ExternalOwnerDecision.parse(await c.req.json()), c.get('principal'))));
+  app.post(`${externalTitlePath}/preview`, async c => c.json(mapping.externalOperations.previewTitle(c.req.param('id'),
+    ExternalTitleRequest.parse(await c.req.json()), c.get('principal'))));
+  app.post(`${externalTitlePath}/execute`, async c => c.json(mapping.externalOperations.executeTitle(c.req.param('id'),
+    ExternalTitleSubmission.parse(await c.req.json()), c.get('principal'))));
+  app.get(`${externalTitlePath}/receipt`, c => {
+    const { commandId } = ExternalCommandKey.parse(c.req.query());
+    return c.json(mapping.externalOperations.titleReceipt(c.req.param('id'), commandId, c.get('principal')));
   });
   app.post(ownerSharePath, async c => {
     const input = ShareSelection.parse(await c.req.json());

@@ -29,7 +29,7 @@ type HistoryAction = {
 };
 type History = Record<'undo' | 'redo', HistoryAction[]>;
 
-function workspaceSchema(db: Database.Database, beforeProjectDirectories = false, beforeChatLayout = false, beforeVideos = false, beforeShares = false, beforeShareRequests = false) {
+function workspaceSchema(db: Database.Database, beforeProjectDirectories = false, beforeChatLayout = false, beforeVideos = false, beforeShares = false, beforeShareRequests = false, beforeExternalOperations = false) {
   return JSON.stringify(db.prepare(`
     SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'
       AND (? = 0 OR name <> 'mapping_project_directories')
@@ -37,8 +37,9 @@ function workspaceSchema(db: Database.Database, beforeProjectDirectories = false
       AND (? = 0 OR name NOT IN ('mapping_videos', 'mapping_video_ids'))
       AND (? = 0 OR tbl_name <> 'workspace_external_shares')
       AND (? = 0 OR tbl_name <> 'workspace_external_share_requests')
+      AND (? = 0 OR tbl_name <> 'workspace_external_operations')
     ORDER BY type,name
-  `).all(Number(beforeProjectDirectories), Number(beforeChatLayout), Number(beforeVideos), Number(beforeShares), Number(beforeShareRequests)));
+  `).all(Number(beforeProjectDirectories), Number(beforeChatLayout), Number(beforeVideos), Number(beforeShares), Number(beforeShareRequests), Number(beforeExternalOperations)));
 }
 
 function records(values: unknown) {
@@ -313,9 +314,10 @@ export function checkWorkspaceRestore(source: Database.Database, path: string) {
     const beforeVideos = !db.prepare("SELECT 1 FROM sqlite_schema WHERE name IN ('mapping_videos', 'mapping_video_ids')").get();
     const beforeShares = !db.prepare("SELECT 1 FROM sqlite_schema WHERE tbl_name='workspace_external_shares'").get();
     const beforeShareRequests = !db.prepare("SELECT 1 FROM sqlite_schema WHERE tbl_name='workspace_external_share_requests'").get();
+    const beforeExternalOperations = !db.prepare("SELECT 1 FROM sqlite_schema WHERE tbl_name='workspace_external_operations'").get();
     requireThat((!beforeBindings || beforeChatLayout) &&
       (!beforeShares || beforeShareRequests) &&
-      workspaceSchema(db) === workspaceSchema(source, beforeBindings, beforeChatLayout, beforeVideos, beforeShares, beforeShareRequests),
+      workspaceSchema(db) === workspaceSchema(source, beforeBindings, beforeChatLayout, beforeVideos, beforeShares, beforeShareRequests, beforeExternalOperations),
       'BACKUP_DATABASE_FORMAT', '备份数据库结构与当前版本不兼容');
     if (beforeVideos) {
       requireThat(!db.prepare("SELECT 1 FROM mapping_versions WHERE domain='video' LIMIT 1").get(),

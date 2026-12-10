@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { Card } from "./api";
-import { bodyText } from "../../backend/src/mapping/body-text";
+import { bodyText, hasPreviewText } from "../../backend/src/mapping/body-text";
 
 // Current Body adapter: full text blocks, with their boundaries. Future rich
 // blocks must supply their own explicit projection here, never a second summary
@@ -21,6 +21,28 @@ export function measureCardPresentation(element: HTMLElement) {
   const lineHeight = preview ? parseFloat(getComputedStyle(preview).lineHeight) : 22;
   return { necessaryHeight: Math.ceil(title.offsetHeight + tagHeight + attachmentHeight + borders),
     lines: Math.max(0, Math.floor((element.clientHeight - title.offsetHeight - tagHeight - attachmentHeight - 24) / lineHeight)) };
+}
+
+export async function measureCardTitleChange(card: Card, title: string) {
+  await document.fonts.ready;
+  const source = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(card.item.id)}"] .thought-card`);
+  const button = source?.querySelector<HTMLButtonElement>('.title-button');
+  if (!source || !button || button.textContent !== (card.title || '未命名卡片') ||
+      Math.abs(source.offsetWidth - card.item.pose.width) > 1)
+    throw new Error('请先结束目标卡片的编辑，等画布同步后再核对卡面。');
+  const before = measureCardPresentation(source).necessaryHeight;
+  const copy = source.cloneNode(true) as HTMLElement;
+  copy.inert = true;
+  copy.style.position = 'absolute';
+  copy.style.inset = '0';
+  copy.style.visibility = 'hidden';
+  copy.querySelector<HTMLButtonElement>('.title-button')!.textContent = title || '未命名卡片';
+  source.after(copy);
+  try {
+    return { width: card.item.pose.width, poseVersion: card.item.versionId,
+      cardTagsVersion: card.cardTags?.versionId ?? null, attachmentsVersion: card.attachments?.versionId ?? null,
+      hasPreviewText: hasPreviewText(card.body), before, after: measureCardPresentation(copy).necessaryHeight };
+  } finally { copy.remove(); }
 }
 
 // A future tag owner renders its single visible row in .card-visible-tags;

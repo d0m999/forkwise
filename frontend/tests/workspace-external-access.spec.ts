@@ -200,7 +200,7 @@ test('正式工作台批准或取消 Agent 申请，stdio 可见范围随撤销�
     expect((await sent).postDataJSON().decision.scope).toEqual(approved);
     await expect(dialog.getByRole('heading', { name: '外部工具 A 有效' })).toBeVisible();
     const permissions = dialog.getByRole('list', { name: '已批准的操作' });
-    await expect(permissions.getByText('改标题', { exact: false })).toContainText('执行入口尚未开放 · 每次需本人确认');
+    await expect(permissions.getByText('改标题', { exact: false })).toContainText('已开放 · 每次需本人确认');
     await expect(permissions.getByText('查阅卡片', { exact: false })).toContainText('已开放 · 无需逐次确认');
     await expect(dialog.getByRole('list', { name: '已批准的正文区间' })).toContainText('正文块 body-one · 字符 [2, 3)');
     await expect(dialog.getByRole('list', { name: '已批准的 PDF 页段' })).toContainText('research-a.pdf · 第 2–2 页');

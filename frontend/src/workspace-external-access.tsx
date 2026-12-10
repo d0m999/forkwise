@@ -4,6 +4,7 @@ import type { ExternalAction, ExternalScope } from '../../backend/src/mapping/ex
 import type { Card, Project } from '../../backend/src/mapping/contracts';
 import { validBodyPatchRange } from '../../backend/src/mapping/body-text';
 import { requestWorkspaceApproval } from './api';
+import { ExternalCardTitleOperations } from './workspace-external-card-title';
 import './workspace-external-access.css';
 
 type Session = ReturnType<AccessService['externalForProject']>[number];
@@ -25,7 +26,9 @@ const stateNames: Record<Session['state'], string> = {
 const confirmedActions = new Set<ExternalAction>(['card.title', 'canvas.layout', 'candidate.add']);
 
 type Props = { project: Project; cards: Card[]; selection: readonly string[]; disabled: boolean;
-  dialog: RefObject<HTMLDialogElement | null> };
+  dialog: RefObject<HTMLDialogElement | null>;
+  locate: (reference: string, valid: () => boolean) => Promise<void>;
+  committed: () => Promise<void> };
 
 function requestError(cause: unknown) {
   return cause instanceof Error ? cause.message : '暂时无法打开外部会话授权。';
@@ -44,7 +47,7 @@ export function WorkspaceExternalAccess({ disabled, ...props }: Props) {
   </>;
 }
 
-function ExternalAccessDialog({ project, cards, selection, dialog, close }: Omit<Props, 'disabled'> & { close: () => void }) {
+function ExternalAccessDialog({ project, cards, selection, dialog, locate, committed, close }: Omit<Props, 'disabled'> & { close: () => void }) {
   const endpoint = `/api/mapping/projects/${encodeURIComponent(project.id)}/external-access`;
   const [sessions, setSessions] = useState<Session[]>([]);
   const [busy, setBusy] = useState(true);
@@ -177,6 +180,11 @@ function ExternalAccessDialog({ project, cards, selection, dialog, close }: Omit
             approve={scope => void decide(session.id, { action: 'approve', scope })} />}
       </article>)}
     </section>
+    <ExternalCardTitleOperations projectId={project.id} cards={cards} sessions={sessions} committed={committed}
+      locate={async reference => {
+        await locate(reference, () => dialog.current?.open === true);
+        if (dialog.current?.open) requestClose();
+      }} />
   </dialog>;
 }
 

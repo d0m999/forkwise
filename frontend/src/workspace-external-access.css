@@ -67,3 +67,16 @@
 .workspace-external-access input[readonly] {
   width: 100%;
 }
+.external-title-operation dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--search-space-xs) var(--search-space-md);
+}
+.external-title-operation dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.external-title-operation p {
+  overflow-wrap: anywhere;
+}

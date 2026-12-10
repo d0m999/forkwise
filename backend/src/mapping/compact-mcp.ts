@@ -20,7 +20,7 @@ export function registerCompactMapTool(server: McpServer, transport: ApiTranspor
     'forkwise_read_card_reference',
     {
       description:
-        '粘贴见岔复制的 forkwise:card/… 普通文本引用，读取当前授权项目内同一卡片的已保存最新版。结果提供 projectId、cardId、可用状态和实际正文版本 card.body.versionId。只有明确要求读旧版时，才使用现有版本接口 GET /api/mapping/projects/{projectId}/versions/body/{bodyId}/{versionId}。',
+        '粘贴见岔复制的 forkwise:card/… 普通文本引用，读取当前授权项目内同一卡片的已保存最新版。结果提供 projectId、cardId、可用状态、独立标题版本 card.versionId 和正文版本 card.body.versionId。只有明确要求读旧版时，才使用现有版本接口 GET /api/mapping/projects/{projectId}/versions/body/{bodyId}/{versionId}。',
       inputSchema: z.object({ reference: z.string() }).strict(),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
