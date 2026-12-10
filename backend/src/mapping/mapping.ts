@@ -136,7 +136,7 @@ export class Mapping {
     this.compact = new CompactMaps(db, options.compact);
     this.searchLibraries = new SearchLibraries(options.searchAssetReader);
     this.externalShares = new ExternalShares(db, this.access, id => this.project(id), this.searchLibraries, options.compact);
-    this.externalOperations = new ExternalOperations(db, this.access, (command, actor, approval) =>
+    this.externalOperations = new ExternalOperations(db, this.access, this.externalShares, (command, actor, approval) =>
       this.commit(command, actor, undefined, undefined, undefined, approval));
   }
   close() {
@@ -617,10 +617,7 @@ export class Mapping {
           action: 'card.title', status: old.versionId === current.versionId ? 'unchanged' : 'applied',
           actor: { id: actor.actor.id, type: 'agent' }, reference: approval.reference,
           title: { before: old.title, after: current.title, beforeVersion: old.versionId, afterVersion: current.versionId },
-          ...(approval.layout ? { layout: { beforeHeight: old.item.pose.height, afterHeight: current.item.pose.height,
-            beforeNecessaryHeight: old.item.heightPolicy?.necessaryHeight ?? null,
-            afterNecessaryHeight: approval.layout.heightPolicy.necessaryHeight,
-            beforeVersion: old.item.versionId, afterVersion: current.item.versionId } } : {}),
+          ...(approval.layout ? { layout: { ...approval.layout.impact, afterVersion: current.item.versionId } } : {}),
         });
         const unchanged = (revision: number, card?: Card): Receipt => {
           if (!external && command.type !== 'card.layout' && command.type !== 'text.layout' && !derivedVideo)
@@ -1226,7 +1223,7 @@ export class Mapping {
               card.versionId = randomUUID();
               changedIds = [card.id];
               if (titleApproval?.layout) {
-                const { height, heightPolicy } = titleApproval.layout;
+                const { height, heightPolicy } = titleApproval.layout.update;
                 card.item = { ...card.item, versionId: randomUUID(), heightPolicy, pose: { ...card.item.pose, height } };
                 changedIds.push(card.item.id);
               }

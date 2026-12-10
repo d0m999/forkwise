@@ -4472,7 +4472,8 @@ function Workspace() {
           {workspaceAccess === 'ready' && <WorkspaceBackup dialog={backupDialog} disabled={!!attachmentPick || guideEditInProgress} />}
           {workspaceAccess === 'ready' && state && <WorkspaceExternalAccess key={state.project.id}
             dialog={externalAccessDialog} project={state.project} cards={state.cards} selection={selection} disabled={!!attachmentPick || guideEditInProgress}
-            locate={(reference, valid) => openCardReference(reference, valid, 'canvas')} committed={async () => { await refresh(state.project.id); }} />}
+            locate={(reference, valid) => reference.startsWith('forkwise:card/') ? openCardReference(reference, valid, 'canvas') : openWorkspaceReference(reference, valid)}
+            committed={async () => { await refresh(state.project.id); }} />}
           <div className="project-nav-list" ref={projectNavList}>
             {navigationProjects.map((project) => (
               <button

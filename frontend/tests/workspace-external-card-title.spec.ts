@@ -57,7 +57,7 @@ test('正式工作台和编译 stdio 精确授权改标题，确认卡面影响�
     handle.pid = transport.pid;
     const tool = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args });
     const requested = await success(await tool('forkwise_request_external_access', { scope: {
-      objects: { kind: 'cards', cardIds: ['target-a', 'target-b'] }, actions: ['card.read', 'card.title'],
+      objects: { kind: 'cards', cardIds: ['target-a', 'target-b'] }, actions: ['card.read', 'card.title', 'canvas.read'],
     } }));
     await dialog.getByRole('button', { name: '刷新', exact: true }).click();
     const row = dialog.locator('article').filter({ has: page.getByRole('heading', { name: `${label} 待审批`, exact: true }) });
@@ -132,17 +132,64 @@ test('正式工作台和编译 stdio 精确授权改标题，确认卡面影响�
     expect(await history()).toEqual(beforeBlocked);
     expect((await workspace.state()).shapes![0]!.item).toEqual(note);
 
+    await execute('thought.create', null, { id: 'private-other-end', title: '私有对侧', text: '不交付的正文', x: 900, y: 190 });
+    const foreign = await card('private-other-end');
+    await execute('shape.create', null, { id: 'authorized-group-member', content: { shapeType: 'rectangle', shortText: '组合成员' },
+      pose: { x: 515, y: 205, width: 40, height: 55 } });
+    const member = (await workspace.state()).shapes!.find(shape => shape.id === 'authorized-group-member')!;
+    await execute('group.create', { groups: { 'title-group': null }, containment: { [former.item.id]: null, [member.item.id]: null } },
+      { id: 'title-group', itemIds: [former.item.id, member.item.id] });
+    const group = (await workspace.state()).groups!.find(value => value.id === 'title-group')!;
+    const opposite = { kind: 'bound', itemId: foreign.item.id, side: 'left' };
+    for (const [id, start] of [
+      ['title-line', { kind: 'bound', itemId: former.item.id, side: 'bottom' }],
+      ['group-line', { kind: 'bound', targetKind: 'group', itemId: group.itemId, side: 'bottom' }],
+      ['fixed-top', { kind: 'bound', itemId: former.item.id, side: 'top' }],
+    ] as const) await execute('connector.create', null, { id, start, end: opposite });
+
     const rename = await request('target-a', longTitle);
-    const preview = await success(await originalAgent.tool('forkwise_preview_card_title', rename));
+    const firstPreview = await success(await originalAgent.tool('forkwise_preview_card_title', rename));
     commands.push(rename.commandId);
+    await refresh();
+    await operation(rename.commandId).getByRole('button', { name: '核对卡面影响', exact: true }).click();
+    await expect(operations.getByRole('alert')).toContainText('请先与此外部会话分享受影响的组合、成员及连线');
+    const sharingRevision = (await workspace.state()).project.revision;
+    const shared = await page.evaluate(async ({ url, sessionId, revision, members }) => {
+      const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json',
+        'X-Forkwise-Workspace-Approval': sessionStorage.getItem('forkwise.workspaceApproval')!, 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({ action: 'share', sessionId, revision, targets: members, includeAdjacentConnectors: false }) });
+      return { status: response.status, data: await response.json() };
+    }, { url: `${projectPath}/external-shares`, sessionId: originalAgent.id, revision: sharingRevision,
+      members: [{ kind: 'group', id: group.id }, { kind: 'connector', id: 'title-line' }, { kind: 'connector', id: 'group-line' }] });
+    expect(shared.status, JSON.stringify(shared.data)).toBe(201);
+    await operation(rename.commandId).getByRole('button', { name: '核对卡面影响', exact: true }).click();
+    await expect(operation(rename.commandId).getByRole('button', { name: '定位连线 title-line', exact: true })).toBeVisible();
+    await operation(rename.commandId).getByRole('button', { name: '仅授权 Agent 执行', exact: true }).click();
+    await expect(operation(rename.commandId)).toContainText('已授权执行');
+    const bound = (await workspace.state()).connectors!.find(line => line.id === 'title-line')!;
+    await execute('connector.reconnect', bound.versionId, { id: bound.id, endpoint: 'start',
+      value: { kind: 'bound', itemId: former.item.id, side: 'right' } });
+    expect(await originalAgent.tool('forkwise_execute_card_title', { ...rename, previewId: firstPreview.previewId }))
+      .toMatchObject({ isError: true, structuredContent: { error: { code: 'VERSION_CONFLICT' } } });
+    expect(await readTitle('target-a')).toBe('只改 A');
+    await operation(rename.commandId).getByRole('button', { name: '取消改标题', exact: true }).click();
+    await expect(operation(rename.commandId)).toContainText('已取消');
+    const preview = await success(await originalAgent.tool('forkwise_preview_card_title', rename));
+    expect(preview.previewId).not.toBe(firstPreview.previewId);
     const submission = { ...rename, previewId: preview.previewId };
     await refresh();
     await operation(rename.commandId).getByRole('button', { name: '核对卡面影响', exact: true }).click();
     await expect(operation(rename.commandId)).toContainText(/卡面高度 \d+ → \d+/);
+    await expect(operation(rename.commandId).getByRole('button', { name: '定位组合 title-group', exact: true })).toBeVisible();
+    await expect(operation(rename.commandId).getByRole('button', { name: '定位连线 group-line', exact: true })).toBeVisible();
+    await expect(operation(rename.commandId)).not.toContainText('fixed-top');
     await operation(rename.commandId).screenshot({ path: testInfo.outputPath('card-title-preview.png') });
     await operation(rename.commandId).getByRole('button', { name: '仅授权 Agent 执行', exact: true }).click();
     await expect(operation(rename.commandId)).toContainText('已授权执行');
-    const unrelated = await execute('thought.title', other.versionId, { id: other.id, title: '无关修改' });
+    await execute('thought.title', other.versionId, { id: other.id, title: '无关修改' });
+    const fixed = (await workspace.state()).connectors!.find(line => line.id === 'fixed-top')!;
+    const unrelated = await execute('connector.style', fixed.versionId, { id: fixed.id, style: { color: '#ff0000' } });
+    const connectors = (await workspace.state()).connectors;
     const route = `${workspace.origin}${projectPath}/external-operations`;
     // Let Chrome deliver the request and its real origin headers, then lose
     // only this write acknowledgement at the calling page.
@@ -174,6 +221,11 @@ test('正式工作台和编译 stdio 精确授权改标题，确认卡面影响�
     expect(receipt).toMatchObject({ revision: unrelated.revision + 1, commandId: rename.commandId,
       approvedBy: 'local-owner', externalTitle: { actor: { id: originalAgent.id, type: 'agent' }, title: { after: longTitle }, layout: {} } });
     expect(receipt.externalTitle.layout.afterHeight).toBeGreaterThan(receipt.externalTitle.layout.beforeHeight);
+    expect(receipt.externalTitle.layout.connectors.map(({ id, end }: { id: string; end: string }) => [id, end]))
+      .toEqual([['title-line', 'start'], ['group-line', 'start']]);
+    expect(JSON.stringify(receipt)).not.toContain(foreign.id);
+    expect(JSON.stringify(receipt)).not.toContain(foreign.item.id);
+    expect((await workspace.state()).connectors).toEqual(connectors);
     expect((await card('target-a')).item.pose.height).toBe(receipt.externalTitle.layout.afterHeight);
     expect((await card('target-a')).body).toEqual(former.body);
     expect(await readTitle('target-b')).toBe('无关修改');
@@ -189,17 +241,25 @@ test('正式工作台和编译 stdio 精确授权改标题，确认卡面影响�
     await record.getByRole('button', { name: '定位卡片', exact: true }).click();
     await expect(dialog).not.toBeVisible();
     await expect(page.locator(`.react-flow__node.selected[data-id="${former.item.id}"] .title-button`)).toContainText('第 11 行');
+    const worldStart = (id: string) => page.locator(`.canvas-connector[data-connector-id="${id}"]`).evaluate((svg: SVGSVGElement) => {
+      const start = svg.querySelector('path')!.getPointAtLength(0);
+      return { x: start.x + parseFloat(svg.style.left), y: start.y + parseFloat(svg.style.top) };
+    });
+    for (const change of receipt.externalTitle.layout.connectors) await expect.poll(() => worldStart(change.id)).toEqual(change.after);
     const afterRename = await history();
     expect(afterRename.revision).toBe(receipt.revision);
     expect(afterRename.undo.at(-1)).toMatchObject({ id: rename.commandId, label: 'thought.title', approvedBy: 'local-owner' });
     await page.getByRole('button', { name: '撤销', exact: true }).click();
     await expect.poll(() => readTitle('target-a')).toBe('只改 A');
     expect((await card('target-a')).item.pose.height).toBe(receipt.externalTitle.layout.beforeHeight);
+    for (const change of receipt.externalTitle.layout.connectors) await expect.poll(() => worldStart(change.id)).toEqual(change.before);
     await page.getByRole('button', { name: '重做', exact: true }).click();
     await expect.poll(() => readTitle('target-a')).toBe(longTitle);
     const final = await history();
     expect(final.revision).toBe(receipt.revision + 2);
     expect((await card('target-a')).item.pose.height).toBe(receipt.externalTitle.layout.afterHeight);
+    for (const change of receipt.externalTitle.layout.connectors) await expect.poll(() => worldStart(change.id)).toEqual(change.after);
+    expect((await workspace.state()).connectors).toEqual(connectors);
 
     await workspace.restart();
     await page.goto('about:blank');

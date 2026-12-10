@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { hasPreviewText } from '../src/mapping/body-text.js';
 import { formatCardReference } from '../src/mapping/card-reference.js';
@@ -8,6 +9,7 @@ import type { ExternalTitleRequest, ExternalOwnerDecision } from '../src/mapping
 import { createWorkspaceApp } from '../src/mapping/http.js';
 import { EXECUTE_FALLBACK_CODE } from '../src/mapping/recovery-contract.js';
 import { openMapping } from '../src/mapping/storage.js';
+import { checkWorkspaceRestore, writeWorkspaceSnapshot } from '../src/mapping/workspace-backup-snapshot.js';
 
 const projectId = 'p';
 const origin = 'http://127.0.0.1:8987';
@@ -239,4 +241,126 @@ it('同一 Agent 复用正文补丁的命令编号不能读到不相干的回执
   }
   expect((await ok(operationPath))[0]).toMatchObject({ status: 'pending', receipt: null });
   expect(card().title).toBe('同名');
+});
+
+it('改标题核对直接和组合端点的实移，在授权内投影并精确校验相关几何', async () => {
+  const original = card();
+  const sibling = card('b');
+  const opened = mapping.access.openExternal(owner, projectId, { label: '连线影响复核', lifetimeMinutes: 60 });
+  const token = opened.token;
+  mapping.access.manageExternal(owner, projectId, opened.session.id, { action: 'approve', scope: {
+    actions: ['card.read', 'card.title', 'canvas.read'], objects: { kind: 'cards', cardIds: ['a', 'b'] },
+  } });
+  change('thought.create', null, { id: 'private-endpoint', title: '不得披露的对侧卡片', text: '越权正文', x: 800, y: 300 });
+  change('group.create', { groups: { 'affected-group': null }, containment: { [original.item.id]: null, [sibling.item.id]: null } },
+    { id: 'affected-group', itemIds: [original.item.id, sibling.item.id] });
+  const state = () => mapping.read({ type: 'project', projectId }, owner);
+  const group = state().groups![0]!;
+  const farEnd = { kind: 'bound', itemId: card('private-endpoint').item.id, side: 'left' };
+  for (const [id, start] of [
+    ['moving-card-end', { kind: 'bound', itemId: original.item.id, side: 'bottom' }],
+    ['moving-group-end', { kind: 'bound', targetKind: 'group', itemId: group.itemId, side: 'bottom' }],
+    ['fixed-top-end', { kind: 'bound', itemId: original.item.id, side: 'top' }],
+  ] as const) change('connector.create', null, { id, start, end: farEnd });
+  const requestTitle = request('长标题\n移动端点');
+  const attempt = await ok(`${titlePath}/preview`, requestTitle, token);
+  const before = history();
+  const blocked = await http(operationPath, measure(attempt.previewId, 60, 360));
+  expect(blocked).toMatchObject({ code: 403, data: { code: 'DERIVED_SCOPE_REQUIRED' } });
+  expect(JSON.stringify(blocked)).not.toContain('private-endpoint');
+  expect(history()).toEqual(before);
+
+  const shareAffectedObjects = (sessionId: string) => mapping.externalShares.select(projectId, { action: 'share', revision: before.revision, sessionId,
+    includeAdjacentConnectors: false, requestKey: crypto.randomUUID(), targets: [
+      { kind: 'connector', id: 'moving-card-end' }, { kind: 'connector', id: 'moving-group-end' }, { kind: 'group', id: group.id },
+    ] }, owner);
+  const partial = mapping.access.openExternal(owner, projectId, { label: '看不到组合内第二张卡', lifetimeMinutes: 60 });
+  mapping.access.manageExternal(owner, projectId, partial.session.id, { action: 'approve', scope: {
+    actions: ['card.read', 'card.title', 'canvas.read'], objects: { kind: 'cards', cardIds: ['a'] },
+  } });
+  shareAffectedObjects(partial.session.id);
+  const partialPreview = await ok(`${titlePath}/preview`, request('改名不能暴露组内私有几何'), partial.token);
+  expect(await http(operationPath, measure(partialPreview.previewId, 60, 360))).toEqual(blocked);
+  expect(history()).toEqual(before);
+  shareAffectedObjects(opened.session.id);
+  const prepared = await ok(operationPath, measure(attempt.previewId, 60, 360));
+  const endpoints = prepared.review.layout.connectors;
+  expect(endpoints.map((end: { id: string }) => end.id)).toEqual(['moving-card-end', 'moving-group-end']);
+  expect(prepared.review.layout.groups).toEqual([expect.objectContaining({ id: group.id, versionId: group.versionId,
+    before: expect.objectContaining({ height: original.item.pose.height + 20 }), after: expect.objectContaining({ height: 380 }) })]);
+  expect(endpoints).toMatchObject([
+    { end: 'start', before: { y: original.item.pose.height }, after: { y: 360 } },
+    { end: 'start', before: { y: original.item.pose.height + 10 }, after: { y: 370 } },
+  ]);
+  const disclosed = await ok(`${titlePath}/preview`, requestTitle, token);
+  expect(disclosed.layout.connectors).toEqual(endpoints);
+  expect(JSON.stringify(disclosed)).not.toContain('private-endpoint');
+  const confirmationId = prepared.review.id;
+  await ok(operationPath, { action: 'approve', previewId: attempt.previewId, confirmationId });
+  const firstLine = state().connectors!.find(line => line.id === 'moving-card-end')!;
+  change('connector.reconnect', firstLine.versionId, { id: firstLine.id, endpoint: 'start',
+    value: { kind: 'bound', itemId: original.item.id, side: 'right' } });
+  expect(await http(`${titlePath}/execute`, { ...requestTitle, previewId: attempt.previewId }, token))
+    .toMatchObject({ code: 409, data: { code: 'VERSION_CONFLICT' } });
+  expect(card().title).toBe(original.title);
+  await ok(operationPath, { action: 'cancel', previewId: attempt.previewId });
+  const retry = await ok(`${titlePath}/preview`, requestTitle, token);
+  expect(retry.previewId).not.toBe(attempt.previewId);
+  const refreshed = await ok(operationPath, measure(retry.previewId, 60, 360));
+  const unrelated = state().connectors!.find(line => line.id === 'fixed-top-end')!;
+  change('connector.style', unrelated.versionId, { id: unrelated.id, style: { color: '#ff0000' } });
+  const lines = state().connectors;
+  const result = await ok(operationPath, { action: 'execute', previewId: retry.previewId, confirmationId: refreshed.review.id });
+  expect(result.receipt.externalTitle.layout.connectors).toEqual(refreshed.review.layout.connectors);
+  expect(state().connectors).toEqual(lines);
+  expect(state().groups![0]!.versionId).toBe(group.versionId);
+  expect(JSON.stringify(result.receipt)).not.toContain('private-endpoint');
+});
+
+it('批准后卡面宽度改变，先取消旧预览再重新承认卡面测量', async () => {
+  const { token } = session();
+  const rename = request('高度不会变化的另一标题');
+  const preview = await ok(`${titlePath}/preview`, rename, token);
+  const checked = await ok(operationPath, measure(preview.previewId));
+  await ok(operationPath, { action: 'approve', previewId: preview.previewId, confirmationId: checked.review.id });
+  const before = card();
+  change('pose.batch', { a: before.item.versionId }, { poses: [{ id: 'a', ...before.item.pose, width: before.item.pose.width + 50 }] });
+  const failure = await http(`${titlePath}/execute`, { ...rename, previewId: preview.previewId }, token);
+  expect(failure).toMatchObject({ code: 409, data: { code: 'VERSION_CONFLICT' } });
+  expect(failure.data.message).toContain('请在工作台取消原预览，再重新预览');
+  expect(card().title).toBe(before.title);
+  await ok(operationPath, { action: 'cancel', previewId: preview.previewId });
+  const fresh = await ok(`${titlePath}/preview`, rename, token);
+  expect(fresh.previewId).not.toBe(preview.previewId);
+  const remeasured = await ok(operationPath, measure(fresh.previewId));
+  const applied = await ok(operationPath, { action: 'execute', previewId: fresh.previewId, confirmationId: remeasured.review.id });
+  expect(applied.receipt.externalTitle.title.after).toBe(rename.title);
+  expect(card().item.pose.width).toBe(before.item.pose.width + 50);
+});
+
+it('隔离备份恢复保留本人已提交的改标题回执，原会话和未批准预览被清除', async () => {
+  const { token } = session();
+  const rename = request('保留历史回执');
+  const preview = await ok(`${titlePath}/preview`, rename, token);
+  const checked = await ok(operationPath, measure(preview.previewId));
+  const result = await ok(operationPath, { action: 'execute', previewId: preview.previewId, confirmationId: checked.review.id });
+  await ok(`${titlePath}/preview`, request('不恢复未批准请求'), token);
+  const target = mkdtempSync(join(tmpdir(), 'forkwise-title-restore-'));
+  const source = new Database(join(directory, 'workspace.sqlite'), { fileMustExist: true });
+  try {
+    const path = join(target, 'workspace.sqlite');
+    await writeWorkspaceSnapshot(source, path);
+    checkWorkspaceRestore(source, path);
+    const restored = openMapping(target);
+    try {
+      expect(() => restored.access.authenticate(token)).toThrowError(expect.objectContaining({ code: 'UNAUTHORIZED' }));
+      const restoredOwner = restored.access.authenticate(restored.access.issue('human', ['*']));
+      expect(restored.externalOperations.forProject(projectId, restoredOwner)).toEqual([expect.objectContaining({
+        status: 'committed', commandId: rename.commandId, receipt: result.receipt,
+      })]);
+    } finally { restored.close(); }
+  } finally {
+    source.close();
+    rmSync(target, { recursive: true, force: true });
+  }
 });

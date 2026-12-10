@@ -89,10 +89,12 @@ export function ExternalCardTitleOperations({ projectId, sessions, cards, locate
     </details>}
     {operations.map(operation => {
       const card = cards.find(value => value.id === operation.cardId && value.versionId === operation.expectedTitleVersion);
-      const actionable = operation.status === 'pending' || operation.status === 'approved';
+      const previewId = operation.previewId;
+      const actionable = previewId !== null && (operation.status === 'pending' || operation.status === 'approved');
       const confirmationId = operation.review?.id;
       const outcome = operation.receipt?.externalTitle;
-      return <article key={operation.previewId} className="external-title-operation" aria-label={`改标题 ${operation.commandId}`}>
+      const layout = operation.review?.layout ?? outcome?.layout;
+      return <article key={previewId ?? operation.commandId} className="external-title-operation" aria-label={`改标题 ${operation.commandId}`}>
         <h4>{operation.actor.label} <small>{statuses[operation.status]}</small></h4>
         <p>执行 Agent {operation.actor.id}</p>
         <dl>
@@ -102,24 +104,32 @@ export function ExternalCardTitleOperations({ projectId, sessions, cards, locate
           <dt>命令编号</dt><dd>{operation.commandId}</dd>
           <dt>期望标题版本</dt><dd>{operation.expectedTitleVersion}</dd>
         </dl>
-        {operation.review && (operation.review.layout
-          ? <p>卡面高度 {operation.review.layout.beforeHeight} → {operation.review.layout.afterHeight}，内容所需高度 {operation.review.layout.beforeNecessaryHeight ?? '未记录'} → {operation.review.layout.afterNecessaryHeight}</p>
+        {(operation.review || outcome) && (layout
+          ? <p>卡面高度 {layout.beforeHeight} → {layout.afterHeight}，内容所需高度 {layout.beforeNecessaryHeight ?? '未记录'} → {layout.afterNecessaryHeight}</p>
           : <p>卡面高度和布局不变</p>)}
-        {actionable && <p>有效至 <time dateTime={operation.expiresAt}>{new Date(operation.expiresAt).toLocaleString('zh-CN', { hour12: false })}</time></p>}
+        {layout?.groups?.map(({ id, reference, before, after }) => <p key={id}>
+          <button type="button" disabled={busy} onClick={() => void update(() => locate(reference))}>定位组合 {id}</button>
+          {' '}轮廓（{before.x}, {before.y}）{before.width} × {before.height} → （{after.x}, {after.y}）{after.width} × {after.height}
+        </p>)}
+        {layout?.connectors?.map(({ id, reference, end, before, after }) => <p key={`${id}:${end}`}>
+          <button type="button" disabled={busy} onClick={() => void update(() => locate(reference))}>定位连线 {id}</button>
+          {' '}{end === 'start' ? '起点' : '终点'}（{before.x}, {before.y}）→（{after.x}, {after.y}）
+        </p>)}
+        {actionable && operation.expiresAt && <p>有效至 <time dateTime={operation.expiresAt}>{new Date(operation.expiresAt).toLocaleString('zh-CN', { hour12: false })}</time></p>}
         {operation.status === 'pending' && !card && <p>当前卡片或标题版本已变化。请重新准备改标题。</p>}
         <div className="workspace-backup-actions">
           <button type="button" disabled={busy} onClick={() => void update(() => locate(operation.reference))}>定位卡片</button>
-          {operation.status === 'pending' && card && <button type="button" disabled={busy} onClick={() => void update(async () => {
+          {operation.status === 'pending' && previewId && card && <button type="button" disabled={busy} onClick={() => void update(async () => {
             const measurement = await measureCardTitleChange(card, operation.title.after);
-            await decide({ action: 'measure', previewId: operation.previewId, measurement });
+            await decide({ action: 'measure', previewId, measurement });
           })}>{operation.review ? '重新核对卡面影响' : '核对卡面影响'}</button>}
           {actionable && <button type="button" disabled={busy} onClick={() => void update(() =>
-            decide({ action: 'cancel', previewId: operation.previewId }))}>取消改标题</button>}
+            decide({ action: 'cancel', previewId }))}>取消改标题</button>}
           {actionable && confirmationId && card && <>
             <button type="button" disabled={busy} onClick={() => void update(() =>
-              decide({ action: 'execute', previewId: operation.previewId, confirmationId }))}>批准并执行</button>
+              decide({ action: 'execute', previewId, confirmationId }))}>批准并执行</button>
             {operation.status === 'pending' && <button type="button" disabled={busy} onClick={() => void update(() =>
-              decide({ action: 'approve', previewId: operation.previewId, confirmationId }))}>仅授权 Agent 执行</button>}
+              decide({ action: 'approve', previewId, confirmationId }))}>仅授权 Agent 执行</button>}
           </>}
           {operation.status === 'approved' && <button type="button" disabled={busy} onClick={() => void update(async () => {
             await navigator.clipboard.writeText(JSON.stringify({ projectId, commandId: operation.commandId,

@@ -25,12 +25,22 @@ export const ExternalOwnerDecision = z.discriminatedUnion('action', [
 ]);
 export type ExternalOwnerDecision = z.infer<typeof ExternalOwnerDecision>;
 
+type Point = { x: number; y: number };
+type Bounds = Point & { width: number; height: number };
+export type ExternalTitleGeometry = {
+  groups: { id: string; reference: string; versionId: string; before: Bounds; after: Bounds }[];
+  connectors: { id: string; reference: string; versionId: string; end: 'start' | 'end'; before: Point; after: Point }[];
+};
+export type ExternalTitleLayoutImpact = Partial<ExternalTitleGeometry> & {
+  beforeHeight: number; afterHeight: number; beforeNecessaryHeight: number | null;
+  afterNecessaryHeight: number; beforeVersion: string;
+};
+
 export interface ExternalTitleOutcome {
   action: 'card.title';
   status: 'applied' | 'unchanged';
   actor: { id: string; type: 'agent' };
   reference: string;
   title: { before: string; after: string; beforeVersion: string; afterVersion: string };
-  layout?: { beforeHeight: number; afterHeight: number; beforeNecessaryHeight: number | null;
-    afterNecessaryHeight: number; beforeVersion: string; afterVersion: string };
+  layout?: ExternalTitleLayoutImpact & { afterVersion: string };
 }
