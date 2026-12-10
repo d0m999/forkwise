@@ -1,14 +1,17 @@
 import { useLayoutEffect, useState, type RefObject } from 'react';
 import type { CanvasObjectRef } from '../../backend/src/mapping/card-reference';
 import type { Project } from '../../backend/src/mapping/contracts';
+import { ShareConfirmationAttempt } from '../../backend/src/mapping/external-share-contracts';
 import type { ExternalShares } from '../../backend/src/mapping/external-shares';
 import type { AccessService } from '../../backend/src/services/access';
-import { requestWorkspaceApproval } from './api';
+import { MappingError, requestWorkspaceApproval } from './api';
 import './workspace-external-access.css';
 
 type Session = ReturnType<AccessService['externalForProject']>[number];
-type Result = ReturnType<ExternalShares['select']>;
+type Result = ReturnType<ExternalShares['select']>['body'];
 type Props = { project: Project; targets: CanvasObjectRef[]; disabled: boolean; dialog: RefObject<HTMLDialogElement | null> };
+const terminalShareErrors = new Set(['SHARE_REVISION_CHANGED', 'IDEMPOTENCY_MISMATCH', 'NOT_FOUND',
+  'EXTERNAL_ACCESS_INACTIVE', 'EMPTY_SHARED_SELECTION', 'SHARED_SELECTION_TOO_LARGE']);
 
 const labels: Record<CanvasObjectRef['kind'], string> = {
   card: '卡片', connector: '连线', group: '组合', frame: '分区', text: '独立文字',
@@ -17,14 +20,29 @@ const labels: Record<CanvasObjectRef['kind'], string> = {
 
 export function WorkspaceSelectionShare({ project, targets, disabled, dialog }: Props) {
   const [selection, setSelection] = useState<CanvasObjectRef[]>();
+  const journalKey = 'forkwise.pendingShare:' + project.id;
+  const [pending, setPending] = useState<ShareConfirmationAttempt | undefined>(() => {
+    try { return ShareConfirmationAttempt.safeParse(JSON.parse(sessionStorage.getItem(journalKey) ?? 'null')).data; }
+    catch { return undefined; }
+  });
+  function retainPending(attempt: ShareConfirmationAttempt | undefined) {
+    setPending(attempt);
+    try {
+      if (attempt) sessionStorage.setItem(journalKey, JSON.stringify(attempt));
+      else sessionStorage.removeItem(journalKey);
+    } catch { /* The live dialog still retains the fixed confirmation. */ }
+  }
   return <>
-    <button type="button" aria-haspopup="dialog" disabled={disabled || !targets.length}
-      onMouseDown={event => event.preventDefault()} onClick={() => setSelection(targets)}>分享选区给外部 Agent</button>
-    {selection && <SelectionDialog project={project} targets={selection} dialog={dialog} close={() => setSelection(undefined)} />}
+    <button type="button" aria-haspopup="dialog" disabled={disabled || !targets.length && !pending}
+      onMouseDown={event => event.preventDefault()} onClick={() => setSelection(pending?.input.targets ?? targets)}>分享选区给外部 Agent</button>
+    {selection && <SelectionDialog project={project} targets={selection} dialog={dialog} close={() => setSelection(undefined)}
+      pending={pending} retainPending={retainPending} />}
   </>;
 }
 
-function SelectionDialog({ project, targets, dialog, close }: Omit<Props, 'disabled'> & { close: () => void }) {
+function SelectionDialog({ project, targets, dialog, close, pending, retainPending }: Omit<Props, 'disabled'> & {
+  close: () => void; pending: ShareConfirmationAttempt | undefined; retainPending: (attempt: ShareConfirmationAttempt | undefined) => void;
+}) {
   const base = '/api/mapping/projects/' + encodeURIComponent(project.id);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [sessionId, setSessionId] = useState('');
@@ -49,22 +67,37 @@ function SelectionDialog({ project, targets, dialog, close }: Omit<Props, 'disab
   }, [base, dialog]);
 
   async function submit() {
-    if (!sessionId || busy || shared) return;
+    if ((!sessionId && !pending) || busy || shared) return;
+    const input = { sessionId, targets, includeAdjacentConnectors };
+    const attempt = pending ?? (preview && { key: crypto.randomUUID(), input: {
+      ...input, action: 'share' as const, revision: preview.revision,
+    } });
     setBusy(true);
     setError('');
     try {
-      const input = { sessionId, targets, includeAdjacentConnectors };
-      const result = await requestWorkspaceApproval<Result>(base + '/external-shares', 'POST', preview
-        ? { ...input, action: 'share', revision: preview.revision }
-        : { ...input, action: 'preview' });
+      if (attempt && !pending) retainPending(attempt);
+      const result = await requestWorkspaceApproval<Result>(base + '/external-shares', 'POST',
+        attempt?.input ?? { ...input, action: 'preview' }, undefined, attempt?.key);
       if (result.action === 'preview') setPreview(result);
-      else setShared(result);
+      else {
+        retainPending(undefined);
+        setShared(result);
+      }
     } catch (cause) {
-      setPreview(undefined);
-      setError(cause instanceof Error ? cause.message : '暂时无法分享选区。');
+      if (cause instanceof MappingError && terminalShareErrors.has(cause.code)) {
+        retainPending(undefined);
+        setPreview(undefined);
+      }
+      setError(cause instanceof MappingError ? cause.message : attempt ? '未收到分享结果，请重试确认。' : '暂时无法核对分享范围。');
     } finally {
       setBusy(false);
     }
+  }
+
+  const labelCounts = new Map<string, number>();
+  for (const row of preview?.members ?? []) {
+    const key = `${row.kind}:${row.label}`;
+    labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1);
   }
 
   return <dialog ref={dialog} className="workspace-backup workspace-external-access" aria-labelledby="selection-share-title"
@@ -77,9 +110,13 @@ function SelectionDialog({ project, targets, dialog, close }: Omit<Props, 'disab
     {error && <p role="alert">{error}</p>}
     {shared ? <section>
       <p role="status">{notice || `已分享 ${shared.memberCount} 个保存对象 · 修订 ${shared.revision}`}</p>
+      {shared.snapshot === null && <p>初始快照已失效，可凭分享编号在原范围开启最新保存版本。</p>}
       <label>分享编号<input readOnly value={shared.shareId} onFocus={event => event.currentTarget.select()} /></label>
       <button type="button" onClick={() => void navigator.clipboard.writeText(shared.shareId)
         .then(() => setNotice('已复制分享编号'), () => setError('复制分享编号失败，请手动选取。'))}>复制分享编号</button>
+    </section> : pending ? <section>
+      <p>上次确认分享的结果待核对。重试会沿用此前确认的会话和范围。</p>
+      <button type="button" disabled={busy} onClick={() => void submit()}>重试确认分享</button>
     </section> : <form onSubmit={event => { event.preventDefault(); void submit(); }}>
       {!busy && !sessions.length && <p>请先在「外部 Agent 授权」批准可读取当前项目的会话。</p>}
       {sessions.length > 0 && <>
@@ -103,7 +140,8 @@ function SelectionDialog({ project, targets, dialog, close }: Omit<Props, 'disab
           <p>将分享以下 {preview.members.length} 个已保存对象 · 修订 {preview.revision}</p>
           {preview.restricted && <p>有对象超出会话范围或已不可用。</p>}
           <ul className="external-access-options" aria-label="将分享的已保存对象">
-            {preview.members.map(row => <li key={row.reference}>{labels[row.kind]} · {row.label || row.id}</li>)}
+            {preview.members.map(row => <li key={row.reference}><span>{labels[row.kind]} · {row.label || row.id}</span>
+              {row.label && (labelCounts.get(`${row.kind}:${row.label}`) ?? 0) > 1 && <small> · {row.id}</small>}</li>)}
           </ul>
         </> : <p>分区与组合按已保存的成员展开。之后的草稿和新增成员留在工作台。</p>}
         <button type="submit" disabled={!sessionId || busy}>{preview ? '确认分享' : '核对分享范围'}</button>

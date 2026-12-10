@@ -4,6 +4,8 @@ import { Client } from '../../backend/node_modules/@modelcontextprotocol/sdk/dis
 import { StdioClientTransport } from '../../backend/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js';
 import { pdf } from '../../backend/tests/fixtures/pdf';
 import { createFrameCommand } from '../src/canvas-frame-commands';
+import { createTestProject } from './project-fixture';
+import { preserveClipboard } from './clipboard-fixture';
 import { expect, test } from './writing-board-fixture';
 
 test('从正式画布固定分享混合选区，外部 MCP 续页、定位和重开均受保存版本与会话限制', async ({ page, workspace }, testInfo) => {
@@ -27,6 +29,8 @@ test('从正式画布固定分享混合选区，外部 MCP 续页、定位和重
   const outside = before.cards.find(card => card.id === 'outside-card')!;
   await execute('connector.create', { id: 'audited-line', start: { kind: 'bound', itemId: cardA.item.id, side: 'right' },
     end: { kind: 'bound', itemId: outside.item.id, side: 'left' } });
+  await execute('connector.create', { id: 'visible-line', start: { kind: 'bound', itemId: cardA.item.id, side: 'bottom' },
+    end: { kind: 'bound', itemId: before.cards.find(card => card.id === 'beta')!.item.id, side: 'left' } });
   await page.reload();
   await expect(page.getByRole('button', { name: '共同观察', exact: true })).toHaveCount(2);
   const navigation = page.getByRole('button', { name: '项目导航', exact: true });
@@ -76,16 +80,55 @@ test('从正式画布固定分享混合选区，外部 MCP 续页、定位和重
     await modal.getByRole('button', { name: '核对分享范围' }).click();
     const members = modal.getByRole('list', { name: '将分享的已保存对象' });
     await expect(members.getByText('卡片 · 共同观察', { exact: true })).toHaveCount(2);
+    await expect(members.locator('li').filter({ hasText: '共同观察' })).toHaveText([
+      /共同观察.*alpha/, /共同观察.*beta/,
+    ]);
     await expect(members.getByText('形状 · 定位形状', { exact: true })).toBeVisible();
     await expect(members).not.toContainText('隐私标题');
     const historyBefore = await history();
+    // Use Chrome's own same-origin request and withhold only its completed
+    // confirmation from the client. Fetch Metadata remains browser-owned.
+    await page.evaluate(() => {
+      const send = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const response = await send(input, init);
+        if (typeof input === 'string' && input.endsWith('/external-shares') &&
+          typeof init?.body === 'string' && JSON.parse(init.body).action === 'share' && response.status === 201) {
+          await response.text();
+          throw new TypeError('synthetic loss after committed share');
+        }
+        return response;
+      };
+    });
+    const initialAck = page.waitForResponse(response => response.url().endsWith('/external-shares') &&
+      response.request().postDataJSON().action === 'share');
     await modal.getByRole('button', { name: '确认分享' }).click();
+    const initialResponse = await initialAck;
+    expect(initialResponse.status()).toBe(201);
+    const persistedShareId = (await initialResponse.json()).shareId;
+    await expect(modal.getByRole('button', { name: '重试确认分享' })).toBeEnabled();
+    await modal.getByRole('button', { name: '关闭', exact: true }).click();
+    await page.reload();
+    await shareButton.click();
+    const retryAck = page.waitForResponse(response => response.url().endsWith('/external-shares') &&
+      response.request().postDataJSON().action === 'share');
+    await modal.getByRole('button', { name: '重试确认分享' }).click();
+    const retryResponse = await retryAck;
+    expect(retryResponse.status()).toBe(200);
+    const originalKey = await initialResponse.request().headerValue('idempotency-key');
+    expect(originalKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await retryResponse.request().headerValue('idempotency-key')).toBe(originalKey);
+    expect(retryResponse.request().postDataJSON()).toEqual(initialResponse.request().postDataJSON());
+    await expect(modal.getByLabel('分享编号')).toBeVisible();
     const shareId = await modal.getByLabel('分享编号').inputValue();
+    expect(shareId).toBe(persistedShareId);
     expect(await history()).toEqual(historyBefore);
     await page.screenshot({ path: testInfo.outputPath('workspace-share-confirmed.png') });
     await modal.getByRole('button', { name: '关闭', exact: true }).click();
 
-    const [definition] = await output('forkwise_list_workspace_shares', { projectId });
+    const definitions = await output('forkwise_list_workspace_shares', { projectId });
+    expect(definitions).toHaveLength(1);
+    const [definition] = definitions;
     expect(definition).toMatchObject({ shareId, projectId, sharedRevision: historyBefore.revision });
     const snapshot = definition.initialSnapshot;
     const args = { projectId, shareId };
@@ -102,12 +145,34 @@ test('从正式画布固定分享混合选区，外部 MCP 续页、定位和重
       expect.objectContaining({ kind: 'frame', id: inner.payload.id }), expect.objectContaining({ kind: 'shape', id: 'saved-shape' }),
     ]) });
     expect(JSON.stringify(frame)).not.toContain('outside-card');
+    const frameFirst = await read({ view: 'frame', frameId: outer.payload.id, limit: 1 });
+    const frameSecond = await read({ view: 'frame', frameId: outer.payload.id, limit: 1, cursor: frameFirst.nextCursor });
+    expect([...frameFirst.items, ...frameSecond.items]).toEqual(frame.items.slice(0, 2));
+    expect(frameSecond).toMatchObject({ revision: frameFirst.revision, coverage: { start: 1, end: 2 } });
     const links = await read({ view: 'neighbors', cardId: 'alpha' });
-    expect(links).toMatchObject({ gap: 'restricted', totalItems: 1,
-      items: [{ kind: 'connector', id: 'audited-line', endpoints: {
-        start: { kind: 'bound', itemId: cardA.item.id, target: { kind: 'card', id: cardA.id } }, end: { kind: 'restricted' },
-      } }] });
+    expect(links).toMatchObject({ gap: 'restricted', totalItems: 2 });
+    expect(links.items.find((line: { id: string }) => line.id === 'audited-line')).toMatchObject({ kind: 'connector', endpoints: {
+      start: { kind: 'bound', itemId: cardA.item.id, target: { kind: 'card', id: cardA.id } }, end: { kind: 'restricted' },
+    } });
     expect(JSON.stringify(links)).not.toContain(outside.item.id);
+    const linksFirst = await read({ view: 'neighbors', cardId: 'alpha', limit: 1 });
+    const linksSecond = await read({ view: 'neighbors', cardId: 'alpha', limit: 1, cursor: linksFirst.nextCursor });
+    expect([...linksFirst.items, ...linksSecond.items]).toEqual(links.items);
+    expect(linksSecond).toMatchObject({ revision: linksFirst.revision, coverage: { start: 1, end: 2, complete: true } });
+    const smallSearch = await tool('forkwise_search_shared_cards', { ...args, query: { snapshot, text: '共同观察', tagIds: [], budget: 1 } });
+    expect(smallSearch).toMatchObject({ isError: true, structuredContent: { error: {
+      code: 'BUDGET_TOO_SMALL', details: { budgetUnit: 'utf8_bytes', requiredBytes: expect.any(Number) },
+    } } });
+    const tinyReadArgs = { view: 'frame', frameId: outer.payload.id, snapshot, budget: 1 };
+    const smallRead = await tool('forkwise_read_workspace_share', { ...args, query: tinyReadArgs });
+    expect(smallRead).toMatchObject({ isError: true, structuredContent: { error: {
+      code: 'BUDGET_TOO_SMALL', details: { budgetUnit: 'utf8_bytes', requiredBytes: expect.any(Number) },
+    } } });
+    const availableBytes = (smallRead.structuredContent as { error: { details: { requiredBytes: number } } }).error.details.requiredBytes;
+    expect(await tool('forkwise_read_workspace_share', { ...args, query: { ...tinyReadArgs, budget: availableBytes } }))
+      .toMatchObject({ isError: true, structuredContent: { error: {
+        code: 'ITEM_EXCEEDS_BUDGET', details: { budgetUnit: 'utf8_bytes', requiredBytes: expect.any(Number) },
+      } } });
 
     // Move the UI selection and save changes after pinning the first page.
     await page.getByRole('img', { name: '定位形状', exact: true }).click();
@@ -152,13 +217,12 @@ test('从正式画布固定分享混合选区，外部 MCP 续页、定位和重
     await expect.poll(async () => (await workspace.state()).cards.find(card => card.id === 'beta')?.title).toBe('未发送到外部的草稿');
     expect(JSON.stringify(await read({ snapshot: reopened.snapshot, view: 'selection' }))).not.toContain('未发送到外部的草稿');
     await page.screenshot({ path: testInfo.outputPath('workspace-reference-located.png') });
-    await page.evaluate(() => {
-      Object.defineProperty(navigator.clipboard, 'writeText', { value: async (value: string) => {
-        document.body.dataset.testCopiedReference = value;
-      } });
-    });
-    await page.getByRole('button', { name: '复制画布对象引用', exact: true }).click();
-    await expect(page.locator('body')).toHaveAttribute('data-test-copied-reference', reference);
+    const clipboard = await preserveClipboard(page, testInfo, reference, false);
+    try {
+      await page.getByRole('button', { name: '复制画布对象引用', exact: true }).click();
+      await clipboard.wrote(reference);
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(reference);
+    } finally { await clipboard.restore(); }
 
     const assetId = 'saved-pdf';
     await execute('asset.save', { id: assetId, kind: 'file', name: '原件.pdf', mime: 'application/pdf',
@@ -192,4 +256,44 @@ test('从正式画布固定分享混合选区，外部 MCP 续页、定位和重
     await testInfo.attach('workspace-share-stdio', { contentType: 'application/json',
       body: JSON.stringify({ ...shareEvidence, stdioPid: pid, stdioReclaimed: true }) });
   }
+});
+
+test('同项目与跨项目非卡片引用均保留未提交的分区名称和背景', async ({ page, workspace }) => {
+  const state = await workspace.state();
+  const projectId = state.project.id;
+  const frame = createFrameCommand(state, [], { x: 90, y: 100, width: 510, height: 380 });
+  await workspace.execute(page, frame);
+  const shape = (projectId: string, id: string) => workspace.execute(page, {
+    commandId: crypto.randomUUID(), projectId, type: 'shape.create', expected: null,
+    payload: { id, content: { shapeType: 'rectangle', shortText: id }, pose: { x: 670, y: 315, width: 150, height: 70 } },
+  });
+  await shape(projectId, '本项目对象');
+  await createTestProject(page, '另一研究项目');
+  const otherId = (await page.getByRole('tab', { selected: true }).getAttribute('title'))!;
+  await shape(otherId, '另一项目对象');
+  await page.getByRole('tab').filter({ hasText: state.project.name }).click();
+  await page.getByRole('button', { name: '分区1', exact: true }).dblclick();
+  const name = page.getByRole('textbox', { name: '分区名称' });
+  const background = page.getByRole('textbox', { name: '分区背景' });
+  await name.fill('未提交的分区名称');
+  await background.fill('#ddeeff');
+
+  for (const [project, id] of [[otherId, '另一项目对象'], [projectId, '本项目对象']] as const) {
+    await page.getByRole('button', { name: '打开卡片引用', exact: true }).click();
+    const refDialog = page.getByRole('dialog', { name: '打开卡片引用' });
+    await refDialog.getByRole('textbox', { name: '卡片引用' })
+      .fill(`forkwise:shape/${encodeURIComponent(project)}/${encodeURIComponent(id)}`);
+    await refDialog.getByRole('button', { name: '打开', exact: true }).click();
+    await expect(refDialog.getByRole('alert')).toContainText('请先保存分区修改');
+    await refDialog.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(name).toHaveValue('未提交的分区名称');
+    await expect(background).toHaveValue('#ddeeff');
+    await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('title', projectId);
+  }
+
+  await page.getByRole('button', { name: '保存分区' }).click();
+  await expect(page.getByRole('button', { name: '未提交的分区名称', exact: true })).toBeVisible();
+  expect((await workspace.state()).frames).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: frame.payload.id, name: '未提交的分区名称', background: '#ddeeff' }),
+  ]));
 });

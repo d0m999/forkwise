@@ -15,7 +15,7 @@ import { ExternalSubmit, ExternalEvaluationInput } from './contracts/external-re
 import { PathImportInput } from './services/local-import.js';
 import { ExternalTranscriptionInput } from './contracts/transcription.js';
 import { DrawingOperations } from './contracts/drawing.js';
-import { registerCompactMapTool } from './mapping/compact-mcp.js';
+import { readError, registerCompactMapTool } from './mapping/compact-mcp.js';
 import { ApiTransportError } from './api-transport-error.js';
 import { ExternalScope } from './mapping/external-access-contracts.js';
 import { ShareId, SharedRead, SharedSearch } from './mapping/external-share-contracts.js';
@@ -66,7 +66,7 @@ export function createMcpServer(transport: ApiTransport) {
   registerCompactMapTool(server, transport);
   const project = z.object({ projectId: Id });
   const target = project.extend({ id: Id });
-  const result = async (run: () => Promise<unknown>) => {
+  const result = async (run: () => Promise<unknown>, readFailure?: string) => {
     try {
       const data = await run();
       return {
@@ -74,6 +74,7 @@ export function createMcpServer(transport: ApiTransport) {
         structuredContent: { response: data },
       };
     } catch (error) {
+      if (readFailure) return readError(error, readFailure);
       return {
         content: [
           { type: 'text' as const, text: error instanceof Error ? error.message : '操作失败' },
@@ -121,12 +122,12 @@ export function createMcpServer(transport: ApiTransport) {
     description: '在分享的同一保存快照和会话范围内搜卡片标题、正文与标签。续页使用同样的搜索条件和返回游标。',
     inputSchema: shared.extend({ query: SharedSearch }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, ({ projectId, shareId, query }) => result(() => transport.call(`${shares(projectId)}/${shareId}/search`, 'POST', query)));
+  }, ({ projectId, shareId, query }) => result(() => transport.call(`${shares(projectId)}/${shareId}/search`, 'POST', query), '分享搜索失败'));
   server.registerTool('forkwise_read_workspace_share', {
     description: '读取固定分享选区、单个对象、标签、分区成员、卡片一跳连线或正文块文字。游标绑定同一目标和快照，预算计 JSON UTF-8 字节。',
     inputSchema: shared.extend({ query: SharedRead }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, ({ projectId, shareId, query }) => result(() => transport.call(`${shares(projectId)}/${shareId}/read`, 'POST', query)));
+  }, ({ projectId, shareId, query }) => result(() => transport.call(`${shares(projectId)}/${shareId}/read`, 'POST', query), '分享读取失败'));
   server.registerTool(
     'forkwise_begin_external_research',
     {

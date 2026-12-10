@@ -1,19 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { requireThat } from '../domain/errors.js';
+import { digest } from '../domain/canonical.js';
 import type { AccessService, Principal } from '../services/access.js';
 import { type CanvasObjectRef } from './card-reference.js';
 import { CompactPages } from './compact-pages.js';
 import type { CompactOptions } from './compact.js';
 import type { Project, ProjectState } from './contracts.js';
-import type { SharedRead, SharedSearch, ShareSelection } from './external-share-contracts.js';
+import type { SharedRead, SharedSearch, ShareSubmission } from './external-share-contracts.js';
 import type { ExternalScope } from './external-access-contracts.js';
 import { mayShare, objectKey, projectSharedObjects, selectionMembers, shareObjects, type SharedObject } from './external-share-projection.js';
 import { readProjectState } from './project-state.js';
-import type { SearchResult, SearchSegment } from './search-contracts.js';
+import type { SearchResult } from './search-contracts.js';
 import { contentEditTimes } from './search-edits.js';
 import type { SearchLibraries } from './search-language.js';
 import { searchProject, searchSegmentsFor } from './search.js';
+import { readRetainedBody } from './versions.js';
 
 type Share = { shareId: string; projectId: string; sharedRevision: number; initialSnapshot: string;
   roots: CanvasObjectRef[]; members: CanvasObjectRef[] };
@@ -21,7 +23,7 @@ type StoredShare = Omit<Share, 'roots' | 'members'> & { roots: string; members: 
 type SharedCard = ProjectState['cards'][number];
 type Snapshot = {
   sessionKey: string; scopeKey: string; share: Share; id: string; expiresAt: number; bytes: number;
-  state: ProjectState; segments: Map<string, SearchSegment[]>; editTimes: Map<string, string>;
+  state: ProjectState; editTimes: Map<string, string>;
   view: ReturnType<typeof projectSharedObjects>;
 };
 type PageRequest = Pick<SharedRead, 'snapshot' | 'cursor' | 'budget' | 'limit'>;
@@ -48,32 +50,47 @@ export class ExternalShares {
     private readonly options: CompactOptions = {},
   ) {}
 
-  select(projectId: string, input: ShareSelection, owner: Principal) {
-    return this.db.transaction(() => {
+  select(projectId: string, input: ShareSubmission, owner: Principal) {
+    const result = this.db.transaction(() => {
       const { sessionKey, scope } = this.access.externalShareRecipient(owner, projectId, input.sessionId);
       const project = this.project(projectId);
-      if (input.action === 'share') requireThat(input.revision === project.revision,
-        'SHARE_REVISION_CHANGED', '保存状态已变化，请重新核对分享范围', 409);
+      const request = input.action === 'share' ? digest([input.sessionId, input.revision, input.targets, input.includeAdjacentConnectors]) : null;
+      if (input.action === 'share') {
+        const saved = this.db.prepare(`SELECT share_id AS shareId, request_digest AS requestDigest FROM workspace_external_share_requests
+          WHERE project_id=? AND owner_id=? AND request_key=?`).get(projectId, owner.actor.id, input.requestKey) as
+          { shareId: string; requestDigest: string } | undefined;
+        if (saved) {
+          requireThat(saved.requestDigest === request, 'IDEMPOTENCY_MISMATCH', '确认编号已用于不同的分享请求', 409);
+          const share = this.requireShare(projectId, saved.shareId, sessionKey);
+          this.expire();
+          const fixed = this.snapshots.get(share.initialSnapshot);
+          return { status: 200 as const, body: this.confirmed(share, fixed?.scopeKey === scopeKey(scope) ? fixed : undefined) };
+        }
+        requireThat(input.revision === project.revision, 'SHARE_REVISION_CHANGED', '保存状态已变化，请重新核对分享范围', 409);
+      }
       const state = readProjectState(this.db, project);
       const index = shareObjects(state);
       const { roots, members, restricted } = selectionMembers(state, input.targets, index.objects, scope, input.includeAdjacentConnectors);
       requireThat(roots.length && members.length, 'EMPTY_SHARED_SELECTION', '当前保存选区没有此外部会话可读取的对象', 409);
       requireThat(members.length <= 2000, 'SHARED_SELECTION_TOO_LARGE', '选区包含超过 2000 个获准对象，请缩小后重新分享', 413);
       if (input.action === 'preview') {
-        return { action: 'preview' as const, revision: project.revision, restricted,
+        return { status: 200 as const, body: { action: 'preview' as const, revision: project.revision, restricted,
           members: members.map(ref => {
             const row = index.objects.get(objectKey(ref))!;
             return { ...ref, label: row.label, reference: row.reference };
-          }) };
+          }) } };
       }
       const share: Share = { shareId: randomUUID(), projectId, sharedRevision: project.revision, initialSnapshot: randomUUID(),
         roots, members };
       const fixed = this.capture(state, share, scope, sessionKey, share.initialSnapshot, index);
       this.db.prepare('INSERT INTO workspace_external_shares VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(share.shareId, projectId, sessionKey, project.revision, share.initialSnapshot, JSON.stringify(roots), JSON.stringify(members));
-      this.store(fixed);
-      return { action: 'share' as const, ...this.descriptor(fixed), memberCount: members.length };
+      this.db.prepare('INSERT INTO workspace_external_share_requests VALUES (?, ?, ?, ?, ?)')
+        .run(projectId, owner.actor.id, input.requestKey, request, share.shareId);
+      return { status: 201 as const, body: this.confirmed(share, fixed), fixed };
     }).immediate();
+    if ('fixed' in result) this.store(result.fixed);
+    return { status: result.status, body: result.body };
   }
 
   list(projectId: string, actor: Principal) {
@@ -90,8 +107,15 @@ export class ExternalShares {
   reopen(projectId: string, shareId: string, actor: Principal) {
     return this.db.transaction(() => {
       const scope = this.grant(projectId, actor);
-      const share = this.requireShare(projectId, shareId, actor);
-      const state = readProjectState(this.db, this.project(projectId));
+      const share = this.requireShare(projectId, shareId, actor.tokenHash);
+      const project = this.project(projectId);
+      this.expire();
+      const authority = scopeKey(scope);
+      for (const fixed of this.snapshots.values()) {
+        if (fixed.share.shareId === shareId && fixed.sessionKey === actor.tokenHash && fixed.scopeKey === authority &&
+          fixed.state.project.revision === project.revision) return this.descriptor(fixed);
+      }
+      const state = readProjectState(this.db, project);
       const fixed = this.capture(state, share, scope, actor.tokenHash, randomUUID(), shareObjects(state));
       this.store(fixed);
       return this.descriptor(fixed);
@@ -144,7 +168,9 @@ export class ExternalShares {
       case 'body': {
         const card = rows.get(objectKey({ kind: 'card', id: input.cardId }));
         targetIsVisible(card);
-        const visible = (fixed.segments.get(input.cardId) ?? []).filter(row => !input.blockId || row.blockId === input.blockId);
+        const body = card.bodyId !== undefined && card.bodyVersion !== undefined
+          ? readRetainedBody(this.db, projectId, { id: card.bodyId, versionId: card.bodyVersion }) : undefined;
+        const visible = body ? searchSegmentsFor(body.blocks).filter(row => !input.blockId || row.blockId === input.blockId) : [];
         const items = visible.flatMap(({ text, ...segment }) => {
           const points = [...text];
           const chunks = [];
@@ -179,7 +205,7 @@ export class ExternalShares {
       return this.page(fixed, input, view, [], { state: 'failed', capabilities, message: '搜索库加载失败 · 重试' }, false);
     }
     const result = searchProject(fixed.state, { type: 'search', projectId, text, tagIds, literal }, loaded.language,
-      fixed.editTimes, card => fixed.segments.get(card.id)!);
+      fixed.editTimes, card => searchSegmentsFor(readRetainedBody(this.db, projectId, card.body).blocks));
     return this.page(fixed, input, view, result.results.map(hit => this.searchHit(fixed, hit)), {
       state: literal && result.state === 'ready' ? 'degraded' : result.state, capabilities,
       invalidTagIds: result.invalidTagIds,
@@ -212,16 +238,16 @@ export class ExternalShares {
     return external.approved;
   }
 
-  private requireShare(projectId: string, shareId: string, actor: Principal) {
+  private requireShare(projectId: string, shareId: string, sessionKey: string) {
     const row = this.db.prepare(`SELECT ${columns} FROM workspace_external_shares WHERE id=? AND project_id=? AND session_key=?`)
-      .get(shareId, projectId, actor.tokenHash) as StoredShare | undefined;
+      .get(shareId, projectId, sessionKey) as StoredShare | undefined;
     requireThat(row, 'SHARE_UNAVAILABLE', '没有可供此外部会话读取的选区', 404);
     return readShare(row);
   }
 
   private requireSnapshot(projectId: string, shareId: string, id: string, actor: Principal, action?: 'card.read') {
     const scope = this.grant(projectId, actor, action);
-    this.requireShare(projectId, shareId, actor);
+    this.requireShare(projectId, shareId, actor.tokenHash);
     this.expire();
     const fixed = this.snapshots.get(id);
     requireThat(fixed && fixed.share.shareId === shareId && fixed.sessionKey === actor.tokenHash && fixed.scopeKey === scopeKey(scope),
@@ -246,9 +272,7 @@ export class ExternalShares {
     const members = share.members.filter(ref => mayShare(scope, ref));
     const view = projectSharedObjects(state, members, index);
     const keys = new Set(members.filter(ref => ref.kind === 'card').map(ref => ref.id));
-    const segments = new Map<string, SearchSegment[]>();
     const cards = state.cards.filter(card => keys.has(card.id)).map(({ id, title, versionId, item, cardTags, body }): SharedCard => {
-      segments.set(id, searchSegmentsFor(body.blocks));
       const { x, y, width, height } = item.pose;
       return { id, title, versionId, body: { id: body.id, versionId: body.versionId, blocks: [] },
         item: { id: item.id, versionId: item.versionId, pose: { x, y, width, height } }, ...(cardTags && { cardTags }) };
@@ -258,12 +282,12 @@ export class ExternalShares {
       .map(({ id, name, versionId, color, deleted }) => ({ id, name, versionId, color, deleted }));
     const editTimes = new Map([...contentEditTimes(this.db, share.projectId)].filter(([cardId]) => keys.has(cardId)));
     const safeState = { project: state.project, cards, tags };
-    const bytes = Buffer.byteLength(JSON.stringify([share, safeState, [...segments], [...view.rows], [...view.neighbors], [...editTimes]]), 'utf8');
+    const bytes = Buffer.byteLength(JSON.stringify([share, safeState, [...view.rows], [...view.neighbors], [...editTimes]]), 'utf8');
     requireThat(this.snapshots.size < (this.options.maxSnapshots ?? 1024) &&
       this.snapshotBytes + bytes <= (this.options.maxSnapshotBytes ?? 67_108_864),
     'SNAPSHOT_CAPACITY', '固定快照容量不足，请缩小选区或等待旧快照失效', 503);
     return { share, sessionKey, scopeKey: scopeKey(scope), id, expiresAt: this.now() + (this.options.snapshotTtlMs ?? 300_000),
-      state: safeState, segments, editTimes, view, bytes };
+      state: safeState, editTimes, view, bytes };
   }
 
   private store(fixed: Snapshot) {
@@ -274,6 +298,11 @@ export class ExternalShares {
   private descriptor(fixed: Snapshot) {
     const { shareId, projectId, sharedRevision } = fixed.share;
     return { shareId, projectId, snapshot: fixed.id, sharedRevision, revision: fixed.state.project.revision, expiresAt: fixed.expiresAt };
+  }
+
+  private confirmed(share: Share, fixed: Snapshot | undefined) {
+    return { action: 'share' as const, shareId: share.shareId, projectId: share.projectId, sharedRevision: share.sharedRevision,
+      revision: share.sharedRevision, memberCount: share.members.length, snapshot: fixed?.id ?? null, expiresAt: fixed?.expiresAt ?? null };
   }
 
   private page<T, Meta extends object>(fixed: Snapshot, input: PageRequest, view: string | (string | string[] | boolean | null)[],

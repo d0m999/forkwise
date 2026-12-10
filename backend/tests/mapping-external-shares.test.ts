@@ -6,13 +6,14 @@ import { afterEach, expect, it } from 'vitest';
 import { createWorkspaceApp } from '../src/mapping/http.js';
 import { canvasObjectKinds, formatCanvasReference, parseCanvasReference } from '../src/mapping/card-reference.js';
 import { checkWorkspaceRestore, writeWorkspaceSnapshot } from '../src/mapping/workspace-backup-snapshot.js';
+import { openMapping } from '../src/mapping/storage.js';
 import { closeCompactFixtures, compactFixture } from './compact-fixture.js';
 
 afterEach(closeCompactFixtures);
 
-function externalShareFixture() {
+function externalShareFixture(compact: { maxSnapshotBytes?: number; maxSnapshots?: number } = {}) {
   let clock = Date.now();
-  const f = compactFixture({ compact: { clock: () => clock, snapshotTtlMs: 500 } });
+  const f = compactFixture({ compact: { clock: () => clock, snapshotTtlMs: 500, ...compact } });
   const { mapping, human } = f;
   const origin = 'http://127.0.0.1:32177';
   const app = createWorkspaceApp(mapping, origin, () => new Response(''));
@@ -40,13 +41,84 @@ function externalShareFixture() {
   };
   const owner = { Cookie: cookie, 'Sec-Fetch-Site': 'same-origin', 'X-Forkwise-Workspace-Approval': proof };
   const bearer = (token: string) => ({ Authorization: 'Bearer ' + token });
-  const share = (sessionId: string, targets: { kind: string; id: string }[], revision = state().project.revision) =>
-    get('/projects/p/external-shares', owner, { action: 'share', sessionId, targets, includeAdjacentConnectors: false, revision });
+  const share = (sessionId: string, targets: { kind: string; id: string }[], revision = state().project.revision, key = crypto.randomUUID()) =>
+    get('/projects/p/external-shares', { ...owner, 'Idempotency-Key': key }, { action: 'share', sessionId, targets, includeAdjacentConnectors: false, revision });
   const remote = (token: string, shareId: string, route: string, input: unknown) =>
     get('/external-access/projects/p/shares/' + shareId + '/' + route, bearer(token), input);
-  return { ...f, projectId, execute, state, card, session, share, remote, get, bearer, owner,
-    expire: () => { clock += 501; } };
+  return { ...f, projectId, execute, state, card, session, share, remote, get, bearer, owner, origin,
+    advance: (ms: number) => { clock += ms; }, expire: () => { clock += 501; } };
 }
+
+it('丢失确认响应后按原键返回原分享，项目修订变化、到期和撤销均不会重写分享', async () => {
+  const f = externalShareFixture();
+  f.create('a'); f.create('b');
+  const { sessionId, token } = f.session('retry', ['a', 'b']);
+  const targets = [{ kind: 'card', id: 'a' }], revision = f.state().project.revision;
+  const key = crypto.randomUUID();
+  const first = await f.share(sessionId, targets, revision, key);
+  expect(first.status).toBe(201);
+  f.execute('thought.title', { id: 'b', title: '其他保存' }, f.card('b').versionId);
+  expect(await f.share(sessionId, targets, revision, key)).toMatchObject({ status: 200, data: first.data });
+  expect(await f.share(sessionId, [{ kind: 'card', id: 'b' }], revision, key))
+    .toMatchObject({ status: 409, data: { code: 'IDEMPOTENCY_MISMATCH' } });
+  f.expire();
+  expect(await f.share(sessionId, targets, revision, key)).toMatchObject({ status: 200, data: {
+    shareId: first.data.shareId, sharedRevision: revision, snapshot: null, expiresAt: null,
+  } });
+  const reopened = openMapping(f.directory);
+  try {
+    const freshToken = reopened.access.issue('human', ['p']);
+    const app = createWorkspaceApp(reopened, f.origin, () => new Response(''));
+    const recovered = await app.request(f.origin + '/api/mapping/projects/p/external-shares', {
+      method: 'POST', headers: { Origin: f.origin, 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin',
+        Cookie: 'forkwise_workspace_32177=' + freshToken, 'Idempotency-Key': key,
+        'X-Forkwise-Workspace-Approval': reopened.access.workspaceProof(reopened.access.authenticate(freshToken)),
+      }, body: JSON.stringify({ action: 'share', sessionId, targets, includeAdjacentConnectors: false, revision }),
+    });
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toMatchObject({ shareId: first.data.shareId, sharedRevision: revision, snapshot: null });
+  } finally { reopened.close(); }
+  const list = await f.get('/external-access/projects/p/shares', f.bearer(token));
+  expect(list.data).toHaveLength(1);
+  f.mapping.access.manageExternal(f.human, 'p', sessionId, { action: 'revoke' });
+  expect(await f.share(sessionId, targets, revision, key)).toMatchObject({ status: 403 });
+});
+
+it('同分享同修订复用原 TTL，长正文从跨 revision 的不可变版本按需读取', async () => {
+  const f = externalShareFixture({ maxSnapshotBytes: 16_384, maxSnapshots: 2 });
+  const long = 'x'.repeat(100_000) + ' 末尾固定旧字';
+  f.create('a', long);
+  const { sessionId, token } = f.session('large', ['a']);
+  const { data: initial, status } = await f.share(sessionId, [{ kind: 'card', id: 'a' }]);
+  expect(status).toBe(201);
+  const open = () => f.remote(token, initial.shareId, 'open', {});
+  f.advance(400);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    expect(await open()).toMatchObject({ status: 200, data: { snapshot: initial.snapshot, expiresAt: initial.expiresAt } });
+  }
+  const card = f.card('a');
+  f.execute('body.edit', { id: 'a', text: '已保存全新正文' }, card.body.versionId);
+  const { data: latest } = await open();
+  expect(latest.snapshot).not.toBe(initial.snapshot);
+  const search = { text: '“末尾固定旧字”', tagIds: [], literal: true };
+  expect(await f.remote(token, initial.shareId, 'search', { ...search, snapshot: initial.snapshot }))
+    .toMatchObject({ data: { totalItems: 1, items: [{ bodyVersion: card.body.versionId }] } });
+  expect(await f.remote(token, initial.shareId, 'search', { ...search, snapshot: latest.snapshot }))
+    .toMatchObject({ data: { totalItems: 0 } });
+  let oldText = '', cursor: string | null = null;
+  do {
+    const page = await f.remote(token, initial.shareId, 'read', { snapshot: initial.snapshot, view: 'body', cardId: 'a',
+      ...(cursor ? { cursor } : {}), limit: 200 });
+    expect(page).toMatchObject({ status: 200, data: { target: { bodyVersion: card.body.versionId } } });
+    oldText += page.data.items.map((part: { text: string }) => part.text).join('');
+    cursor = page.data.nextCursor;
+  } while (cursor);
+  expect(oldText).toBe(long);
+  f.advance(101);
+  expect(await f.remote(token, initial.shareId, 'read', { snapshot: initial.snapshot, view: 'selection' }))
+    .toMatchObject({ status: 409, data: { code: 'SNAPSHOT_EXPIRED' } });
+  expect(await open()).toMatchObject({ data: { snapshot: latest.snapshot, expiresAt: latest.expiresAt } });
+});
 
 it('授权后才计算简繁、标签、公开图注和完整正文命中，跨查询、范围和会话不能复用续页', async () => {
   const f = externalShareFixture();
@@ -104,7 +176,11 @@ it('授权后才计算简繁、标签、公开图注和完整正文命中，跨�
     coverage: { start: 0, end: 1, complete: false }, fidelity: 'visible_text_only' } });
   expect(page1.data.items[0].text + page2.data.items[0].text).toBe(longText);
   expect(await read({ ...block, blockId: 'caption', cursor: page1.data.nextCursor })).toMatchObject({ status: 409 });
-  expect(await read({ ...block, budget: 20 })).toMatchObject({ status: 413, data: { code: 'BUDGET_TOO_SMALL' } });
+  const tiny = await read({ ...block, budget: 20 });
+  expect(tiny).toMatchObject({ status: 413, data: { code: 'BUDGET_TOO_SMALL', details: { budgetUnit: 'utf8_bytes', requiredBytes: expect.any(Number) } } });
+  expect(await read({ ...block, budget: tiny.data.details.requiredBytes })).toMatchObject({ status: 413, data: {
+    code: 'ITEM_EXCEEDS_BUDGET', details: { budgetUnit: 'utf8_bytes', requiredBytes: expect.any(Number) },
+  } });
   expect(await read({ ...block, cardId: 'allowed-unshared' })).toMatchObject({ status: 404 });
   const hidden = await f.get('/projects/p/external-shares', f.bearer(session.token), {
     action: 'preview', sessionId: session.sessionId, targets, includeAdjacentConnectors: true,
@@ -160,8 +236,9 @@ it('引用区分稳定对象、画布项和可见性，分享用确认修订且�
     const exported = new Database(target);
     try {
       expect(exported.prepare('SELECT 1 FROM workspace_external_shares').get()).toBeUndefined();
+      expect(exported.prepare('SELECT 1 FROM workspace_external_share_requests').get()).toBeUndefined();
       expect(exported.prepare('SELECT 1 FROM sessions').get()).toBeUndefined();
-      exported.exec('DROP TABLE workspace_external_shares');
+      exported.exec('DROP TABLE workspace_external_share_requests; DROP TABLE workspace_external_shares');
     } finally { exported.close(); }
     expect(() => checkWorkspaceRestore(database, target)).not.toThrow();
   } finally {

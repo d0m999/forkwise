@@ -31,6 +31,7 @@ import { CompactPages } from './compact-pages.js';
 import { blockPlainText } from './body-text.js';
 import { allowsExternalCard, type ExternalScope } from './external-access-contracts.js';
 import { projectExternalBlocks, readExternalCards, requireExternalCard } from './external-projection.js';
+import { readRetainedBody } from './versions.js';
 
 // Read-only copies of one SQLite read transaction. No projection accepts writes.
 export interface CompactOptions {
@@ -260,18 +261,7 @@ export class CompactMaps {
         fidelity = query.view === 'body' ? 'partial_body' : 'lossless_json_chunks';
         items = [];
       } else {
-        const retained = this.db
-          .prepare(
-            "SELECT value FROM mapping_versions WHERE project_id=? AND domain='body' AND id=? AND version_id=?",
-          )
-          .get(query.projectId, card.body.id, card.body.versionId) as { value: string } | undefined;
-        requireThat(
-          retained,
-          'SNAPSHOT_UNAVAILABLE',
-          '固定正文版本不可读取，请保留缺口并重新开始',
-          503,
-        );
-        const body = JSON.parse(retained.value) as Card['body'];
+        const body = readRetainedBody(this.db, query.projectId, card.body);
         target = { cardId: card.id, bodyId: card.body.id, versionId: card.body.versionId };
         if (query.view === 'body') {
           fidelity = 'partial_body';

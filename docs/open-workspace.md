@@ -129,6 +129,8 @@ FORKWISE_OPENAI_ORGANIZE_QUALIFICATION='{"projectId":"proj_…","model":{"id":"g
 
 在画布选中对象，点「分享选区给外部 Agent」，选择会话并核对实际分享的对象，再点「确认分享」。分区和组合按已保存的成员展开。可主动加入获准卡片的一跳连线。卡片限于会话批准的查阅范围，连线和其他非卡片对象需要「查阅本人分享的非卡片对象」。分享时的修订和对象集合会保留，随后切换选区、输入草稿或添加分区成员不会扩展它。分享不占撤销步。
 
+确认后若连接断开，在同一标签页重新打开分享窗口，点「重试确认分享」核对原编号与结果。
+
 - `forkwise_list_workspace_shares` 返回交给当前会话的分享编号和可用的初始快照。重启或快照过期后，用 `forkwise_open_workspace_share` 在原对象集合内读取最新保存版本。
 - `forkwise_search_shared_cards` 接收 `projectId`、`shareId` 和包含 `snapshot`、`text`、`tagIds` 的 `query`，返回获准卡片的匹配片段、版本和引用。按原查询条件携带 `nextCursor` 继续。同名卡各有独立引用。
 - `forkwise_read_workspace_share` 使用同一快照读取选择范围（`selection`）、单项（`object`）、标签（`tags`）、指定分区（`frame`）、指定卡片的一跳连线（`neighbors`）或卡片的可见正文文字（`body`，可加 `blockId`）。返回的 `coverage` 表示该查询的分页范围，`gap` 标明授权裁剪。正文续页按块、表格单元和码点位置拼接，媒体原件及隐藏信息有各自的权限。

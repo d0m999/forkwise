@@ -2985,7 +2985,11 @@ function Workspace() {
     if (mode === "canvas") revealChatCanvas();
     locateCardOnCanvas(target.projectId, card,mode === 'canvas');
   }
+  function requireSavedFrameDraft() {
+    if (frameDraft.current) throw new Error('请先保存分区修改，再打开画布对象引用');
+  }
   function locateCanvasObject(live: ProjectState, target: CanvasObjectRef, retainSelection = false) {
+    requireSavedFrameDraft();
     const projectId = live.project.id;
     const row = canvasObjectRows(live, target.kind).find(row => row.id === target.id);
     if (!row) throw new Error('这个画布对象已删除');
@@ -3012,6 +3016,7 @@ function Workspace() {
     revealChatCanvas();
   }
   async function openChatObject(target: ContextTarget) {
+    requireSavedFrameDraft();
     const projectId = authority.current?.project.id, epoch = editorEpoch.current;
     const interrupted = '暂时无法定位这个画布对象';
     if (!projectId || composition.current || historyLock.current || pendingAction.current || !(await flush())) throw new Error(interrupted);
@@ -3044,6 +3049,7 @@ function Workspace() {
     const stillInSource = () => valid() && authority.current?.project.id === sourceProject;
     const unchanged = () => stillInSource() && editorEpoch.current === epoch;
     const interrupted = '画布对象引用打开已中断，请重试';
+    requireSavedFrameDraft();
     if (composition.current || historyLock.current || historyCommand.current || pendingAction.current) throw new Error(interrupted);
     const target = await api.resolveObjectReference(reference);
     if (!unchanged()) throw new Error(interrupted);
@@ -3053,7 +3059,10 @@ function Workspace() {
       if (!(await flush()) || !unchanged()) throw new Error(interrupted);
       await refresh(sourceProject);
       if (!unchanged()) throw new Error(interrupted);
-    } else if (!(await select(target.projectId, stillInSource))) throw new Error(interrupted);
+    } else if (!(await select(target.projectId, () => !frameDraft.current && stillInSource()))) {
+      requireSavedFrameDraft();
+      throw new Error(interrupted);
+    }
     const live = authority.current;
     if (!valid() || live?.project.id !== target.projectId) throw new Error(interrupted);
     locateCanvasObject(live, target);

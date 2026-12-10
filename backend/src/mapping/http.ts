@@ -27,7 +27,7 @@ import { publicVerificationDecision } from '../agent-chat/public-verification.js
 import { VerificationQuery } from './verification-contracts.js';
 import type { AgentChat } from '../agent-chat/chat.js';
 import { ExternalScope, OpenExternalSession } from './external-access-contracts.js';
-import { ShareId, ShareSelection, SharedRead, SharedSearch } from './external-share-contracts.js';
+import { ShareId, ShareRequestKey, ShareSelection, SharedRead, SharedSearch } from './external-share-contracts.js';
 
 // 命令接口的 JSON 请求体上限（asset.save、canvas.paste、project.import 共用）。
 export const EXECUTE_BODY_LIMIT = 48 * 1024 * 1024;
@@ -173,8 +173,9 @@ export function createWorkspaceApp(
   });
   app.post(ownerSharePath, async c => {
     const input = ShareSelection.parse(await c.req.json());
-    const result = mapping.externalShares.select(c.req.param('id'), input, c.get('principal'));
-    return c.json(result, result.action === 'share' ? 201 : 200);
+    const submission = input.action === 'share' ? { ...input, requestKey: ShareRequestKey.parse(c.req.header('Idempotency-Key')) } : input;
+    const result = mapping.externalShares.select(c.req.param('id'), submission, c.get('principal'));
+    return c.json(result.body, result.status);
   });
   app.get(externalSharePath, c => c.json(mapping.externalShares.list(c.req.param('id'), c.get('principal'))));
   app.post(`${externalSharePath}/:shareId/open`, c => {
@@ -666,6 +667,7 @@ export function createWorkspaceApp(
     const packageExport = c.req.path.endsWith('/export.package');
     const exporting = packageExport || c.req.path.endsWith('/export.md');
     const importing = previewing || c.req.path.endsWith('/execute');
+    const sharedRead = /^\/api\/mapping\/external-access\/projects\/[^/]+\/shares\/[^/]+\/(read|search)$/.test(c.req.path);
     if (error instanceof DomainError)
       return c.json(
         {
@@ -673,6 +675,7 @@ export function createWorkspaceApp(
           message: error.message,
           ...(error.details !== null &&
           ((c.req.path.endsWith('/map') || c.req.path.endsWith('/changes')) ||
+            (sharedRead && (error.code === 'BUDGET_TOO_SMALL' || error.code === 'ITEM_EXCEEDS_BUDGET')) ||
             (importing && (error.code === 'INVALID_PACKAGE' || error.code === 'IMPORT_CLOSURE_FAILED')) ||
             (c.req.path === '/api/mapping/execute' && error.code === 'ID_CONFLICT' &&
               typeof error.details === 'object' && 'priorImport' in error.details))

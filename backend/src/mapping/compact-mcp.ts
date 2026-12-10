@@ -6,7 +6,7 @@ import { FollowerFields } from './attachment-contracts.js';
 import { ObserveQuerySchema } from './observe-contracts.js';
 import { BodyPatchCommand, BodyPatchPayload, MAX_AGENT_BATCH_POSES, TagCommandSchema } from './contracts.js';
 
-function readError(error: unknown, fallback: string) {
+export function readError(error: unknown, fallback: string) {
   return {
     content: [{ type: 'text' as const, text: error instanceof Error ? error.message : fallback }],
     ...(error instanceof ApiTransportError ? { structuredContent: { error: error.response } } : {}),

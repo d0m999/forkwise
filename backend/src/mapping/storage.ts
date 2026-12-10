@@ -146,6 +146,10 @@ export function openMapping(directory: string, options: CommitOptions = {}): Map
         session_key TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
         revision INTEGER NOT NULL, initial_snapshot TEXT NOT NULL, roots TEXT NOT NULL, members TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS workspace_external_shares_session ON workspace_external_shares(session_key, project_id);
+      CREATE TABLE IF NOT EXISTS workspace_external_share_requests(
+        project_id TEXT NOT NULL, owner_id TEXT NOT NULL, request_key TEXT NOT NULL, request_digest TEXT NOT NULL,
+        share_id TEXT NOT NULL UNIQUE REFERENCES workspace_external_shares(id) ON DELETE CASCADE,
+        PRIMARY KEY(project_id, owner_id, request_key));
       CREATE TABLE IF NOT EXISTS mapping_project_directories(project_id TEXT PRIMARY KEY REFERENCES mapping_projects(id), path TEXT NOT NULL UNIQUE, identity TEXT NOT NULL UNIQUE);
       CREATE TABLE IF NOT EXISTS mapping_cards(id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES mapping_projects(id), value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mapping_receipts(project_id TEXT NOT NULL REFERENCES mapping_projects(id), command_id TEXT NOT NULL, actor_id TEXT NOT NULL, request TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(project_id, command_id));

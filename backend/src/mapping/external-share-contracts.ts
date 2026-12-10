@@ -10,11 +10,15 @@ const input = {
   targets: z.array(objectRef).min(1).max(200),
   includeAdjacentConnectors: z.boolean(),
 };
-export const ShareSelection = z.discriminatedUnion('action', [
-  z.strictObject({ ...input, action: z.literal('preview') }),
-  z.strictObject({ ...input, action: z.literal('share'), revision: z.int().nonnegative() }),
-]);
+const SharePreview = z.strictObject({ ...input, action: z.literal('preview') });
+export const ShareConfirmation = z.strictObject({ ...input, action: z.literal('share'), revision: z.int().nonnegative() });
+export const ShareSelection = z.discriminatedUnion('action', [SharePreview, ShareConfirmation]);
 export type ShareSelection = z.infer<typeof ShareSelection>;
+export const ShareRequestKey = z.string().min(8).max(128);
+export const ShareConfirmationAttempt = z.strictObject({ key: ShareRequestKey, input: ShareConfirmation });
+export type ShareConfirmationAttempt = z.infer<typeof ShareConfirmationAttempt>;
+export type ShareSubmission = z.infer<typeof SharePreview> |
+  (z.infer<typeof ShareConfirmation> & { requestKey: string });
 
 const page = {
   snapshot,

@@ -1,7 +1,15 @@
 import type Database from 'better-sqlite3';
 import { digest } from '../domain/canonical.js';
+import { requireThat } from '../domain/errors.js';
 import type { Card, Change } from './contracts.js';
 import type { VerificationBinding, VerificationOrigin } from './verification-contracts.js';
+
+export function readRetainedBody(db: Database.Database, projectId: string, body: { id: string; versionId: string }) {
+  const retained = db.prepare("SELECT value FROM mapping_versions WHERE project_id=? AND domain='body' AND id=? AND version_id=?")
+    .get(projectId, body.id, body.versionId) as { value: string } | undefined;
+  requireThat(retained, 'SNAPSHOT_UNAVAILABLE', '固定正文版本不可读取，请保留缺口并重新开始', 503);
+  return JSON.parse(retained.value) as Card['body'];
+}
 
 export function verificationBindingVersion(thoughtVersionId: string, bodyVersionId: string) {
   return JSON.stringify([thoughtVersionId, bodyVersionId]);

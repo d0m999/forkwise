@@ -158,10 +158,12 @@ export function workspaceApprovalHeaders(): Record<string, string> {
   }
 }
 
-export async function requestWorkspaceApproval<T>(path: string, method = 'GET', payload?: unknown, signal?: AbortSignal): Promise<T> {
+export async function requestWorkspaceApproval<T>(path: string, method = 'GET', payload?: unknown, signal?: AbortSignal,
+  idempotencyKey?: string): Promise<T> {
   const response = await fetch(path, {
     method, credentials: 'same-origin', ...(signal ? { signal } : {}),
-    headers: { ...workspaceApprovalHeaders(), ...(payload ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { ...workspaceApprovalHeaders(), ...(payload ? { 'Content-Type': 'application/json' } : {}),
+      ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}) },
     ...(payload ? { body: JSON.stringify(payload) } : {}),
   });
   const result = await response.json();
