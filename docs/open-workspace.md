@@ -125,6 +125,33 @@ FORKWISE_OPENAI_ORGANIZE_QUALIFICATION='{"projectId":"proj_…","model":{"id":"g
 
 新会话的卡片投影限于获准卡片及其可见标签和文字。整项目数据、历史、原件、旧版和完整项目包需其他入口权限。使用旧凭据的项目读写、标签、布局和正文委托沿用原约定。工作台服务重启后，通过新的本机启动入口重新打开授权管理，可以查阅原会话状态。
 
+### 从外部 Codex CLI 接入
+
+先按本页「安装与启动」构建并打开正式工作台，再为合成项目创建待授权会话。下面的命令用既有 Codex 登录开启一个临时连接。把示例中的路径替换为本机 `node` 和仓库构建文件的绝对路径。工作台若使用其他回环端口，同步修改 `FORKWISE_URL`。
+
+```sh
+(
+  export FORKWISE_URL=http://127.0.0.1:8790
+  printf '粘贴工作台生成的待授权凭据，然后回车：'
+  read -rs FORKWISE_AGENT_TOKEN
+  export FORKWISE_AGENT_TOKEN
+  printf '\n'
+  codex exec --ignore-user-config --skip-git-repo-check --json \
+    --disable shell_tool --disable apps --disable plugins --disable hooks \
+    -c 'mcp_servers.forkwise.command="/绝对路径/node"' \
+    -c 'mcp_servers.forkwise.args=["/绝对路径/forkwise/backend/dist/src/mcp.js"]' \
+    -c 'mcp_servers.forkwise.env_vars=["FORKWISE_URL","FORKWISE_AGENT_TOKEN"]' \
+    -c 'mcp_servers.forkwise.default_tools_approval_mode="approve"' \
+    '请用 Forkwise MCP 查询此会话的授权状态，等待我在工作台确认。'
+)
+```
+
+示例中的 `default_tools_approval_mode` 只允许该客户端向见岔发起 MCP 请求。会话范围、写入和撤销仍由见岔工作台判断并记录。把 `thread.started` 给出的 `thread_id` 传给 `codex exec resume`，并沿用同一 MCP 参数和凭据，即可在后续回合接上。
+
+在交给 Codex 前，先明确本次实际会外发给哪一个模型服务、用途、必要材料和适用留存政策。实际研究材料只交给满足项目数据处理要求且已为本次任务授权的客户端与模型服务。
+
+工作台显示「待审批」时，按上节核对申请范围。用同一凭据重连后，Agent 可再查 `forkwise_external_access`。连接失败时，先确认工作台仍在运行、回环地址和编译入口可用。会话撤销、取消或到期时，在工作台建立并审批新的会话。重复写入前先按原命令编号查询原回执。
+
 ### 分享 PDF 的指定页段
 
 在待授权会话的「审阅授权」里选择 PDF 所在卡片并添加原件，也可以从 Agent 已申请的页段开始。设置起始页和末页。只分享同一页的一段时，勾选「仅分享页内指定区间」，填写起点和不含终点，核对原件、版本及提取文字后批准。
@@ -159,11 +186,60 @@ Agent 可从 `forkwise_external_access` 核对 `assetId`、`version` 和获准�
 
 选中单个非卡片对象可点「复制画布对象引用」。在工作台顶部「打开卡片引用」可粘贴卡片、PDF 或其他画布对象的引用。其他对象按其稳定身份定位，原文件与各个画布项身份仍各自独立。
 
+### 整理分享的卡片
+
+给会话授予「整理布局与结构」，分享本次要处理的卡片。Agent 用 `forkwise_preview_canvas_layout` 提交 `projectId`、`shareId`、`commandId` 和 `intent`。两列整理使用 `intent.kind: "two-columns"`，按期望的排列顺序提供 `targets` 中的卡片引用。
+
+在「外部 Agent 授权」的「选区整理记录」核对布局基准、对象前后位置和连带影响。可取消、批准并执行，或「仅授权 Agent 执行整理」。Agent 执行时，`forkwise_execute_canvas_layout` 使用原请求和最新 `previewId`。成功后可在回执中定位对象，并用工作台的「撤销」一步恢复整个批次。回应丢失时，用同一会话和原 `commandId` 查询 `forkwise_canvas_layout_receipt`。对象或版本变化导致预览失效时，重新核对和批准新的预览。
+
+### 添加已选中的 AI 候选
+
+给会话授予「添加 AI 候选」。Agent 用 `forkwise_preview_candidate` 提议一段文字、来源引用和版本，以及目标坐标。在「外部 Agent 授权」的「外部 AI 候选记录」展开对应请求，核对实际段落、来源和目标，点「选中这段内容」。可以直接「添加到画布」，也可以「仅批准 Agent 添加」后让原会话用 `forkwise_execute_candidate` 提交原 `commandId` 和 `previewId`。
+
+在回执中选择「定位候选卡」，可核对保存的 AI 归属、来源及来源缺口。回执丢失时，用原会话和 `commandId` 查询 `forkwise_candidate_receipt`。重新换段落、来源或位置时，发起新预览并重新选择。
+
 ### 取回分享选区的 PNG 和 Markdown
 
 在「外部 Agent 授权」启用卡片查阅或已分享非卡片对象查阅，再勾选所需的「导出 PNG」或「导出 Markdown」，并把选区分享给该会话。用 `forkwise_prepare_selection_export` 提交 `projectId`、`shareId`、同一份 `snapshot` 和 `format`（`png` 或 `markdown`），各用一个 `requestId`（UUID）。准备请求丢失时，按原参数和编号重试。
 
 用 `forkwise_download_selection_export` 提交 `projectId`、返回的 `taskId` 和原格式。PNG 以 MCP 图像内容返回，Markdown 以 UTF-8 文本返回。两份成品可按 `revision`、`snapshot` 和 `scopeDigest` 核对同一保存范围，并各自带覆盖、缺口和 SHA-256。Markdown 包含获准卡片的标题、正文、标签及可安全显示的关系。PNG 使用固定画布位置、叠放和已保存的获准素材。
+
+用 Codex CLI 时，将这一次分享的下载回合用 `--json` 输出到本人可读的 JSONL 文件。下面的命令读取 `forkwise-download.jsonl`，校验两份工具结果的固定范围和内容摘要，并在当前目录写入 `forkwise-selection.png` 与 `forkwise-selection.md`。两份成品分回合取回时，将两个回合的事件追加到同一个文件。
+
+```sh
+umask 077
+python3 - forkwise-download.jsonl <<'PY'
+import base64, hashlib, json, sys
+from pathlib import Path
+
+exports = {}
+with open(sys.argv[1], encoding="utf-8") as log:
+    for line in log:
+        event = json.loads(line)
+        item = event.get("item", {})
+        if event["type"] != "item.completed" or item.get("server") != "forkwise" or item.get("tool") != "forkwise_download_selection_export":
+            continue
+        result = item.get("result") or {}
+        receipt = (result.get("structured_content") or {}).get("response") or {}
+        if receipt.get("status") == "ready":
+            content, = result["content"]
+            data = base64.b64decode(content["data"], validate=True) if receipt["format"] == "png" else content["text"].encode("utf-8")
+            exports[receipt["format"]] = (receipt, data)
+
+if set(exports) != {"png", "markdown"}:
+    sys.exit("需要同一次分享已取回的 PNG 和 Markdown")
+if len({tuple(row[key] for key in ("projectId", "revision", "shareId", "snapshot", "scopeDigest")) for row, _ in exports.values()}) != 1:
+    sys.exit("两份成品来自不同的保存范围")
+for receipt, data in exports.values():
+    artifact = receipt["artifact"]
+    if len(data) != artifact["bytes"] or hashlib.sha256(data).hexdigest() != artifact["sha256"]:
+        sys.exit("成品内容与工具回执不一致")
+for format_name, (_, data) in exports.items():
+    path = Path("forkwise-selection." + ("png" if format_name == "png" else "md"))
+    with path.open("xb") as output:
+        output.write(data)
+PY
+```
 
 PNG 显示 `pending` 时，从本机启动入口打开工作台，再读取原任务。工作台可继续切项目、视口或选区，已准备任务仍用原快照。成品与快照同期限，工作台服务重启后可重开原分享并明确使用新的保存快照。尺寸超限时缩小选区后重新分享。取回时仍需原会话和有效的格式授权。准备及取回成品均不占撤销步。
 
