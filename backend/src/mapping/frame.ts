@@ -120,7 +120,10 @@ export function moveFrame(db: Database.Database, command: Extract<FrameCommand, 
   requireThat(before, 'NOT_FOUND', '分区不存在于当前项目', 404);
   requireThat(expected.frame === before.versionId, 'VERSION_CONFLICT', '分区已更新，请重新读取', 409);
   const memberships = readContainment(db, projectId), groups = readGroupRecords(db, projectId);
-  const allFrames = readFrames(db, projectId), descendants = frameDescendants({ frames: allFrames, containment: memberships, cards: [] }, [before.id]);
+  const items = groupItems(db, projectId);
+  const allFrames = readFrames(db, projectId), descendants = frameDescendants({
+    frames: allFrames, containment: memberships, cards: items.map(value => value.value),
+  }, [before.id]);
   const direct = memberships.filter(value => value.parent?.kind === 'frame' && descendants.has(value.parent.id));
   const relatedGroups = groups.filter(group => direct.some(value => value.id === group.itemId));
   const internal = memberships.filter(value => value.parent?.kind === 'group' && relatedGroups.some(group => group.itemId === value.parent!.id));
@@ -132,7 +135,7 @@ export function moveFrame(db: Database.Database, command: Extract<FrameCommand, 
     'VERSION_CONFLICT', '须校验全部后代组合及成员归属', 409);
   const ordinaryIds = new Set(internal.map(value => value.id));
   for (const value of direct) if (!relatedGroups.some(group => group.itemId === value.id) && !descendants.has(value.id)) ordinaryIds.add(value.id);
-  const ordinary = groupItems(db, projectId).filter(({ value }) => ordinaryIds.has(value.item.id));
+  const ordinary = items.filter(({ value }) => ordinaryIds.has(value.item.id));
   requireThat(ordinary.length === ordinaryIds.size, 'NOT_FOUND', '分区成员不存在于当前项目', 404);
   const { dx, dy } = payload;
   const followed = followMemberMotions(db, projectId, command.commandId, ordinary, dx, dy, command.followers, command.expectedFollowers);

@@ -289,7 +289,7 @@ export class ExternalShares {
     if (!unprovable) return share;
     // Earlier raw-ID traversal could include a different object and its
     // descendants. Persisted roots are the only provably intentional members.
-    return { ...share, members: share.roots, requiresReshare: true };
+    return { ...share, members: [...new Map(share.roots.map(ref => [objectKey(ref), ref])).values()], requiresReshare: true };
   }
 
   private requireSnapshot(projectId: string, shareId: string, id: string, actor: Principal, action?: 'card.read') {

@@ -37,12 +37,13 @@ export function captureSpatial(state: SpatialState, scope?: { rect?: Rect; frame
 }
 export function frameDescendants(state: SpatialState, roots: string[]) {
   const ids = new Set(roots);
+  const ordinaryIds = new Set(spatialItems(state).map(value => value.item.id));
   let changed = true;
   while (changed) {
     changed = false;
     for (const frame of state.frames ?? []) {
       const parent = state.containment?.find(v => v.id === frame.id)?.parent;
-      if (!ids.has(frame.id) && parent?.kind === 'frame' && ids.has(parent.id)) { ids.add(frame.id); changed = true; }
+      if (!ids.has(frame.id) && !ordinaryIds.has(frame.id) && parent?.kind === 'frame' && ids.has(parent.id)) { ids.add(frame.id); changed = true; }
     }
   }
   return ids;
@@ -72,21 +73,23 @@ export function frameCreationParent(state: SpatialState, rect: Rect) {
 
 export function normalizeFrameRoots(state: SpatialState, ids: string[]) {
   const selected = new Set(ids);
+  const ordinaryIds = new Set(spatialItems(state).map(value => value.item.id));
   return [...selected].filter(id => {
     let parent = state.containment?.find(v => v.id === id)?.parent;
     while (parent) {
       if (selected.has(parent.id)) return false;
-      parent = state.containment?.find(v => v.id === parent!.id)?.parent;
+      parent = ordinaryIds.has(parent.id) ? null : state.containment?.find(v => v.id === parent!.id)?.parent;
     }
     return true;
   });
 }
 export function frameAncestors(state: SpatialState, parentId: string | null) {
   const ancestors = new Set<string>();
+  const ordinaryIds = new Set(spatialItems(state).map(value => value.item.id));
   let id = parentId;
   while (id) {
     ancestors.add(id);
-    const parent = state.containment?.find(v => v.id === id)?.parent;
+    const parent = ordinaryIds.has(id) ? null : state.containment?.find(v => v.id === id)?.parent;
     id = parent?.kind === 'frame' ? parent.id : null;
   }
   return ancestors;

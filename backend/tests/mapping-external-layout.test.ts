@@ -498,3 +498,99 @@ it('普通线保留视频固定边，摆放仍按现有不相容类型处理', a
   expect(linked.pending.diff.connectors[0].after.end).toMatchObject({ kind: 'bound', reference: target,
     side: 'right', point: { x: video.item.pose.x + video.item.pose.width } });
 });
+
+it('组合只接受卡片加入和实际普通成员移出，不能用同串分区引用改变卡片归属', async () => {
+  const { token, session: agent } = session();
+  const seeded = share(agent.id, cardObjects(['a', 'b', 'c']));
+  await apply(seeded, { kind: 'group-create', targets: cardRefs(['a', 'b']) }, token);
+  const group = state().groups![0]!, groupRef = ref('group', group.id);
+  const [a, c] = [card('a'), card('c')];
+  for (const [index, id] of [a.item.id, c.item.id].entries()) {
+    execute('frame.create', { frame: null, groups: {}, containment: {}, poses: {} }, { id, parentId: null, itemIds: [],
+      pose: { x: -8000 - index * 1500, y: -4400, width: 400, height: 280 } });
+  }
+  const shared = share(agent.id, [object('group', group.id), object('card', 'c'), object('frame', a.item.id), object('frame', c.item.id)]);
+  const before = history();
+  for (const intent of [
+    { kind: 'group-add', group: groupRef, targets: [ref('frame', c.item.id)] },
+    { kind: 'group-remove', group: groupRef, target: ref('frame', a.item.id) },
+  ] as const) {
+    expect(await http(agents + '/preview', { commandId: crypto.randomUUID(), shareId: shared, intent }, token))
+      .toMatchObject({ code: 400, data: { code: 'INVALID_GROUP_MEMBER' } });
+  }
+  expect(history()).toEqual(before);
+  await apply(shared, { kind: 'group-add', group: groupRef, targets: cardRefs(['c']) }, token);
+  await apply(shared, { kind: 'group-remove', group: groupRef, target: ref('card', 'a') }, token);
+  expect(parentOf(a.item.id)).toBeNull();
+  expect(parentOf(c.item.id)).toEqual({ kind: 'group', id: group.itemId });
+  expect(state().frames).toHaveLength(2);
+});
+
+it('普通卡移入嵌套分区和新建分区时核对祖先，只披露实际改变归属的成员', async () => {
+  const addFrame = (id: string, parentId: string | null, rect: { x: number; y: number; width: number; height: number }) =>
+    execute('frame.create', { frame: null, groups: {}, containment: {}, poses: {} },
+      { id, parentId, itemIds: [], pose: rect });
+  addFrame('outer', null, { x: 4000, y: 2000, width: 2000, height: 1700 });
+  addFrame('inner', 'outer', { x: 4200, y: 2200, width: 1300, height: 1130 });
+  execute('thought.create', null, { id: 'private-neighbor', title: '同层私有邻卡', text: '', x: 4980, y: 2680 });
+  const hidden = card('private-neighbor');
+  const a = card('a');
+  const { token, session: agent } = session(['a']);
+  const intent = { kind: 'move' as const, targets: cardRefs(['a']), dx: 4360, dy: 2140 };
+  const withoutOuter = share(agent.id, [object('card', 'a'), object('frame', 'inner')]);
+  const blocked = await http(agents + '/preview', request(withoutOuter, intent), token);
+  expect(blocked).toMatchObject({ code: 403, data: { code: 'DERIVED_SCOPE_REQUIRED' } });
+  expect(JSON.stringify(blocked)).not.toContain(ref('frame', 'outer'));
+  const full = share(agent.id, [object('card', 'a'), object('frame', 'outer')]);
+  const moved = await apply(full, intent, token);
+  const outputs = moved.pending.diff.objects;
+  expect(outputs.find((value: { reference: string }) => value.reference === ref('card', 'a'))).toMatchObject({
+    before: { ancestors: [] }, after: { ancestors: [ref('frame', 'inner'), ref('frame', 'outer')] },
+  });
+  expect(outputs.find((value: { reference: string }) => value.reference === ref('frame', 'inner'))).toMatchObject({
+    before: { affectedMembers: [] }, after: { affectedMembers: cardRefs(['a']) },
+  });
+  expect(JSON.stringify(outputs)).not.toContain('private-neighbor');
+  expect(card('private-neighbor').item).toEqual(hidden.item);
+  expect(parentOf(a.item.id)).toEqual({ kind: 'frame', id: 'inner' });
+
+  const placed = card('a').item.pose;
+  const created = await apply(full, { kind: 'frame-create', parent: ref('frame', 'inner'), targets: cardRefs(['a']),
+    rect: { x: placed.x - 20, y: placed.y - 20, width: placed.width + 40, height: placed.height + 40 } }, token);
+  const nested = created.pending.diff.objects.find((value: { before: unknown; kind: string }) => value.before === null && value.kind === 'frame');
+  expect(nested.after).toMatchObject({ members: cardRefs(['a']), ancestors: [ref('frame', 'inner'), ref('frame', 'outer')] });
+  expect(JSON.stringify(created.pending.diff)).not.toContain('private-neighbor');
+  expect(card('private-neighbor').item).toEqual(hidden.item);
+});
+
+it('重叠分区以保存层级决定落点，不将同串普通成员当作另一个分区', async () => {
+  const { token, session: agent } = session(['a']);
+  const other = card('other'), a = card('a');
+  const add = (id: string, x: number) => execute('frame.create', { frame: null, groups: {}, containment: {}, poses: {} },
+    { id, parentId: null, itemIds: [], pose: { x, y: 5100, width: 1130, height: 900 } });
+  add(other.item.id, 4900);
+  add('foreground', 5100);
+  execute('pose.move', other.item.versionId, { id: other.id, x: 5220, y: 5230 });
+  expect(parentOf(other.item.id)).toEqual({ kind: 'frame', id: 'foreground' });
+  const shared = share(agent.id, [object('card', 'a'), object('frame', 'foreground')]);
+  const moved = await apply(shared, { kind: 'move', targets: cardRefs(['a']), dx: 5180, dy: 5080 }, token);
+  expect(parentOf(a.item.id)).toEqual({ kind: 'frame', id: 'foreground' });
+  expect(JSON.stringify(moved.pending.diff)).not.toContain(ref('frame', other.item.id));
+  expect(JSON.stringify(moved.pending.diff)).not.toContain(ref('card', other.id));
+});
+
+it('组内摆放不动组合轮廓时不要求读取组内无关成员', async () => {
+  const a = card('a');
+  execute('pose.move', a.item.versionId, { id: a.id, x: 620, y: 175 });
+  const { token, session: agent } = session();
+  const ids = ['a', 'b', 'c'];
+  await apply(share(agent.id, cardObjects(ids)), { kind: 'group-create', targets: cardRefs(ids) }, token);
+  const group = state().groups![0]!;
+  const limited = session(['a']);
+  const shared = share(limited.session.id, cardObjects(['a']));
+  const unchangedOutline = await apply(shared, { kind: 'move', targets: cardRefs(['a']), dx: 10, dy: 10 }, limited.token);
+  expect(unchangedOutline.pending.diff.objects.map((value: { reference: string }) => value.reference)).toEqual(cardRefs(['a']));
+  expect(state().groups![0]!.bounds).toEqual(group.bounds);
+  const affected = await http(agents + '/preview', request(shared, { kind: 'move', targets: cardRefs(['a']), dx: -1500, dy: -100 }), limited.token);
+  expect(affected).toMatchObject({ code: 403, data: { code: 'DERIVED_SCOPE_REQUIRED' } });
+});

@@ -301,12 +301,16 @@ export function planExternalLayout(db: Database.Database, state: ProjectState, r
       requireUnambiguousMember(bySpatial('group', selected.itemId)!);
       const common = { group: selected.versionId, parentContainment: expect(selected.itemId) };
       if (intent.kind === 'group-add') {
+        requireThat(targets.every(target => target.kind === 'card'), 'INVALID_GROUP_MEMBER', '只能向既有组合加入普通卡片', 400);
         const itemIds = targets.map(target => target.spatialId);
         const command = { ...envelope, type: 'group.add-members' as const, expected: { ...common, containment: expectedContainment(itemIds) },
           payload: { id: selected.id, itemIds } };
         return { command, group: planGroupAddition(db, command) };
       }
-      const itemIds = intent.kind === 'group-remove' ? [checkedSpatial(intent.target).spatialId] : selected.memberItemIds;
+      const removed = intent.kind === 'group-remove' ? checkedSpatial(intent.target) : null;
+      requireThat(!removed || spatialKind(removed) === 'item' && selected.memberItemIds.includes(removed.spatialId),
+        'INVALID_GROUP_MEMBER', '请选择这个组合中的普通成员', 400);
+      const itemIds = removed ? [removed.spatialId] : selected.memberItemIds;
       const expected = { ...common, containment: expectedContainment(itemIds) as Record<string, string>,
         endpoints: captureOptionalContainerEndpoints(state, itemIds.length === selected.memberItemIds.length ? ['group:' + selected.itemId] : []) };
       const command = intent.kind === 'group-remove'
@@ -387,17 +391,20 @@ export function planExternalLayout(db: Database.Database, state: ProjectState, r
     return ancestors.map(ref);
   }
   const ancestryRoots = memberships.flatMap(({ after }) => {
-    const target = after && spatialMember(byKey, after.id);
-    return target && (plan.command.type === 'frame.membership' || target.kind === 'frame' || target.kind === 'group') ? [target] : [];
+    const target = after && spatialMember(nextIndex, after.id);
+    return target ? [target] : [];
   });
-  for (const target of sharedSubtree(state, byKey, ancestryRoots)) {
-    readTarget(target, 'containers');
-    const before = readAncestors(target, edges), after = readAncestors(target, nextEdges);
+  for (const target of sharedSubtree(state, nextIndex, ancestryRoots)) {
+    const key = targetKey(target);
+    const before = byKey.has(key) ? readAncestors(target, edges) : [];
+    const after = readAncestors(target, nextEdges);
+    if (byKey.has(key)) readTarget(target, 'containers');
     if (!changed(before, after)) continue;
     ancestryChanges.set(targetKey(target), { before, after });
     touched.add(targetKey(target));
   }
 
+  const affectedFrames = new Set<string>();
   for (const { before, after } of memberships) {
     const id = (after ?? before!).id;
     const member = spatialMember(byKey, id);
@@ -409,8 +416,10 @@ export function planExternalLayout(db: Database.Database, state: ProjectState, r
     if (updated) touched.add(targetKey(updated));
     for (const relation of [before?.parent, after?.parent]) {
       if (relation && bySpatial(relation.kind, relation.id)) {
-        if (plan.command.type === 'frame.membership') readTarget(bySpatial(relation.kind, relation.id), 'containers');
-        else readContainer(relation.kind, relation.id, relation.kind === 'group');
+        if (relation.kind === 'frame') {
+          readTarget(bySpatial('frame', relation.id), 'containers');
+          affectedFrames.add(relation.id);
+        } else readContainer('group', relation.id, true);
         touched.add(spatialKey(relation.kind, relation.id));
       }
     }
@@ -419,6 +428,8 @@ export function planExternalLayout(db: Database.Database, state: ProjectState, r
   // without changing the group's own version or its membership.
   for (const group of groups) {
     if (!group.memberItemIds.some(id => nextRects.has(id))) continue;
+    const bounds = groupRect(group.memberItemIds.map(id => nextRects.get(id) ?? indexByItem.get(id)!.pose));
+    if (!changed(rectangle(group.bounds), bounds)) continue;
     readContainer('group', group.itemId, true);
     touched.add(spatialKey('group', group.itemId));
   }
@@ -466,7 +477,7 @@ export function planExternalLayout(db: Database.Database, state: ProjectState, r
     const parent = relation && nextIndex.get(spatialKey(relation.kind, relation.id));
     const target = spatialKind(object) === 'item' && followerIds.has(id) ? bySpatial('item', attachments.find(row => row.id === id)?.target?.itemId ?? '') : undefined;
     const ancestry = ancestryChanges.get(key);
-    const partial = plan.command.type === 'frame.membership';
+    const partial = kind === 'frame' && affectedFrames.has(id);
     const members = kind === 'frame' || kind === 'group' ? children(kind, id, containment)
       .filter(member => !partial || replaced.has(member))
       .map(id => ref(spatialMember(nextIndex, id)!)).sort() : undefined;
@@ -618,7 +629,10 @@ export function verifyLayoutResult(state: ProjectState, diff: ExternalLayoutDiff
       const members = containment.filter(edge => edge.parent?.kind === object.kind && edge.parent.id === id)
         .map(edge => referenceFor(spatialMember(index.spatial, edge.id))).sort();
       if (target.members) assertMatch(members, target.members);
-      if (target.affectedMembers) assertMatch(members.filter(value => value && target.affectedMembers!.includes(value)), target.affectedMembers);
+      if (target.affectedMembers) {
+        const affected = new Set([...(change.before?.affectedMembers ?? []), ...target.affectedMembers]);
+        assertMatch(members.filter(value => value && affected.has(value)), target.affectedMembers);
+      }
     }
     if (target.attachedTo) {
       const targetId = state.attachments?.find(edge => edge.id === id)?.target?.itemId;
