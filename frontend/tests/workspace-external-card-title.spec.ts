@@ -152,7 +152,7 @@ test('正式工作台和编译 stdio 精确授权改标题，确认卡面影响�
     commands.push(rename.commandId);
     await refresh();
     await operation(rename.commandId).getByRole('button', { name: '核对卡面影响', exact: true }).click();
-    await expect(operations.getByRole('alert')).toContainText('请先与此外部会话分享受影响的组合、成员及连线');
+    await expect(operations.getByRole('alert')).toContainText('一起置于同一固定选区分享');
     const sharingRevision = (await workspace.state()).project.revision;
     const shared = await page.evaluate(async ({ url, sessionId, revision, members }) => {
       const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json',

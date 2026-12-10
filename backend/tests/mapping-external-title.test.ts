@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { hasPreviewText } from '../src/mapping/body-text.js';
-import { formatCardReference } from '../src/mapping/card-reference.js';
+import { formatCardReference, type CanvasObjectRef } from '../src/mapping/card-reference.js';
 import type { ExternalTitleRequest, ExternalOwnerDecision } from '../src/mapping/external-operation-contracts.js';
 import { createWorkspaceApp } from '../src/mapping/http.js';
 import { EXECUTE_FALLBACK_CODE } from '../src/mapping/recovery-contract.js';
@@ -270,10 +270,14 @@ it('改标题核对直接和组合端点的实移，在授权内投影并精确�
   expect(JSON.stringify(blocked)).not.toContain('private-endpoint');
   expect(history()).toEqual(before);
 
-  const shareAffectedObjects = (sessionId: string) => mapping.externalShares.select(projectId, { action: 'share', revision: before.revision, sessionId,
-    includeAdjacentConnectors: false, requestKey: crypto.randomUUID(), targets: [
-      { kind: 'connector', id: 'moving-card-end' }, { kind: 'connector', id: 'moving-group-end' }, { kind: 'group', id: group.id },
-    ] }, owner);
+  const affected: CanvasObjectRef[] = [{ kind: 'connector', id: 'moving-card-end' },
+    { kind: 'connector', id: 'moving-group-end' }, { kind: 'group', id: group.id }];
+  const shareAffectedObjects = (sessionId: string, targets = affected) => mapping.externalShares.select(projectId, {
+    action: 'share', revision: before.revision, sessionId, includeAdjacentConnectors: false, requestKey: crypto.randomUUID(), targets,
+  }, owner);
+  shareAffectedObjects(opened.session.id, affected.slice(0, 2));
+  shareAffectedObjects(opened.session.id, affected.slice(2));
+  expect(await http(operationPath, measure(attempt.previewId, 60, 360))).toEqual(blocked);
   const partial = mapping.access.openExternal(owner, projectId, { label: '看不到组合内第二张卡', lifetimeMinutes: 60 });
   mapping.access.manageExternal(owner, projectId, partial.session.id, { action: 'approve', scope: {
     actions: ['card.read', 'card.title', 'canvas.read'], objects: { kind: 'cards', cardIds: ['a'] },
@@ -315,6 +319,66 @@ it('改标题核对直接和组合端点的实移，在授权内投影并精确�
   expect(state().connectors).toEqual(lines);
   expect(state().groups![0]!.versionId).toBe(group.versionId);
   expect(JSON.stringify(result.receipt)).not.toContain('private-endpoint');
+});
+
+it('仅分享直绑连线或分开分享线与卡均不能读取关系或执行，需同一固定选区', async () => {
+  const original = card();
+  const opened = mapping.access.openExternal(owner, projectId, { label: '关联范围复核', lifetimeMinutes: 60 });
+  const token = opened.token;
+  mapping.access.manageExternal(owner, projectId, opened.session.id, { action: 'approve', scope: {
+    actions: ['card.read', 'card.title', 'canvas.read'], objects: { kind: 'cards', cardIds: ['a'] },
+  } });
+  change('connector.create', null, { id: 'bound-line', start: { kind: 'bound', itemId: original.item.id, side: 'bottom' },
+    end: { kind: 'free', point: { x: 800, y: 390 } } });
+  const makeShare = (targets: CanvasObjectRef[]) => mapping.externalShares.select(projectId, { action: 'share', revision: history().revision,
+    sessionId: opened.session.id, includeAdjacentConnectors: false, requestKey: crypto.randomUUID(), targets }, owner);
+  const line = { kind: 'connector', id: 'bound-line' } as const;
+  const target = { kind: 'card', id: original.id } as const;
+  const rename = request('作用于绑线的长标题');
+  const preview = await ok(`${titlePath}/preview`, rename, token);
+  makeShare([line]);
+  expect(await http(operationPath, measure(preview.previewId, 60, 360))).toMatchObject({ code: 403, data: { code: 'DERIVED_SCOPE_REQUIRED' } });
+  makeShare([target]);
+  expect(await http(operationPath, measure(preview.previewId, 60, 360))).toMatchObject({ code: 403, data: { code: 'DERIVED_SCOPE_REQUIRED' } });
+  change('connector.create', null, { id: 'another-bound-line', start: { kind: 'bound', itemId: original.item.id, side: 'left' },
+    end: { kind: 'free', point: { x: -280, y: 80 } } });
+  makeShare([line, target]);
+  makeShare([{ kind: 'connector', id: 'another-bound-line' }, target]);
+  const checked = await ok(operationPath, measure(preview.previewId, 60, 360));
+  expect(checked.review.layout.connectors.map(({ id }: CanvasObjectRef) => id)).toEqual(['bound-line', 'another-bound-line']);
+  const result = await ok(operationPath, { action: 'execute', previewId: preview.previewId, confirmationId: checked.review.id });
+  expect(result.receipt.externalTitle.layout.connectors).toEqual(checked.review.layout.connectors);
+  expect(await ok(`${titlePath}/receipt?commandId=${rename.commandId}`, undefined, token)).toEqual(result.receipt);
+});
+
+it('实际受影响组合中间的成员移动即使轮廓数值未变，也会使原批准失效', async () => {
+  const original = card();
+  const opened = mapping.access.openExternal(owner, projectId, { label: '组合读依赖', lifetimeMinutes: 60 });
+  const token = opened.token;
+  mapping.access.manageExternal(owner, projectId, opened.session.id, { action: 'approve', scope: {
+    actions: ['card.read', 'card.title', 'canvas.read'], objects: { kind: 'cards', cardIds: ['a'] },
+  } });
+  change('shape.create', null, { id: 'inner-member', content: { shapeType: 'rectangle', shortText: '位于轮廓内部' },
+    pose: { x: 35, y: 30, width: 40, height: 40 } });
+  const state = () => mapping.read({ type: 'project', projectId }, owner);
+  const inner = state().shapes![0]!;
+  change('group.create', { groups: { 'move-group': null }, containment: { [original.item.id]: null, [inner.item.id]: null } },
+    { id: 'move-group', itemIds: [original.item.id, inner.item.id] });
+  mapping.externalShares.select(projectId, { action: 'share', revision: history().revision, sessionId: opened.session.id,
+    includeAdjacentConnectors: false, requestKey: crypto.randomUUID(), targets: [{ kind: 'group', id: 'move-group' }] }, owner);
+  const rename = request('改标题受实际组合依赖约束');
+  const preview = await ok(`${titlePath}/preview`, rename, token);
+  const checked = await ok(operationPath, measure(preview.previewId, 60, 360));
+  await ok(operationPath, { action: 'approve', previewId: preview.previewId, confirmationId: checked.review.id });
+  const groupBefore = state().groups![0];
+  change('shape.move', inner.item.versionId, { id: inner.id, x: 35, y: 40 });
+  expect(state().groups![0]).toEqual(groupBefore);
+  expect(state().shapes![0]!.item.versionId).not.toBe(inner.item.versionId);
+  const historyBefore = history();
+  expect(await http(`${titlePath}/execute`, { ...rename, previewId: preview.previewId }, token))
+    .toMatchObject({ code: 409, data: { code: 'VERSION_CONFLICT' } });
+  expect(history()).toEqual(historyBefore);
+  expect(card().title).toBe(original.title);
 });
 
 it('批准后卡面宽度改变，先取消旧预览再重新承认卡面测量', async () => {

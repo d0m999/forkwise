@@ -104,11 +104,15 @@ export class ExternalShares {
     });
   }
 
-  sharedKeys(projectId: string, sessionKey: string, scope: ExternalScope) {
+  coversSharedRelations(projectId: string, sessionKey: string, scope: ExternalScope, relations: CanvasObjectRef[][]) {
     const rows = this.db.prepare('SELECT members FROM workspace_external_shares WHERE project_id=? AND session_key=?')
       .all(projectId, sessionKey) as { members: string }[];
-    return new Set(rows.flatMap(row => (JSON.parse(row.members) as CanvasObjectRef[])
+    const shares = rows.map(row => new Set((JSON.parse(row.members) as CanvasObjectRef[])
       .filter(ref => mayShare(scope, ref)).map(objectKey)));
+    return relations.every(relation => {
+      const keys = relation.map(objectKey);
+      return shares.some(shared => keys.every(key => shared.has(key)));
+    });
   }
 
   reopen(projectId: string, shareId: string, actor: Principal) {

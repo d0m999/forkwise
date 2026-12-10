@@ -42,8 +42,9 @@ export function selectionItems(db: Database.Database, projectId: string) {
   return [...groupItems(db, projectId), ...readVideos(db, projectId).map(value => ({ kind: 'video' as const, value }))];
 }
 
-export function readGroups(db: Database.Database, projectId: string): CanvasGroup[] {
-  const containment = readContainment(db, projectId), items = groupItems(db, projectId);
+export function readGroups(db: Database.Database, projectId: string,
+  state?: { containment: Containment[]; items: ReturnType<typeof groupItems> }): CanvasGroup[] {
+  const { containment, items } = state ?? { containment: readContainment(db, projectId), items: groupItems(db, projectId) };
   return readGroupRecords(db, projectId).map(group => {
     const ids = new Set(containment.filter(value => value.parent?.kind === 'group' && value.parent.id === group.itemId).map(value => value.id));
     const members = items.filter(value => ids.has(value.value.item.id));

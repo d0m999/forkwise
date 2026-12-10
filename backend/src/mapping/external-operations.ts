@@ -11,20 +11,20 @@ import type { Card, Command, Receipt } from './contracts.js';
 import type { ExternalScope } from './external-access-contracts.js';
 import type { ExternalOwnerDecision, ExternalTitleLayoutImpact, ExternalTitleRequest } from './external-operation-contracts.js';
 import { requireExternalCard } from './external-projection.js';
-import { objectKey } from './external-share-projection.js';
 import type { ExternalShares } from './external-shares.js';
 import { planExternalTitleGeometry } from './external-title-geometry.js';
 
 type TitleCommand = Extract<Command, { type: 'thought.title' }>;
 type Measurement = Extract<ExternalOwnerDecision, { action: 'measure' }>['measurement'];
 type LayoutUpdate = NonNullable<ReturnType<typeof measuredCardLayout>>;
-type Review = { id: string; measurement: Measurement; layout: ExternalTitleLayoutImpact | null; required?: CanvasObjectRef[] };
+type Review = { id: string; measurement: Measurement; layout: ExternalTitleLayoutImpact | null;
+  required?: CanvasObjectRef[][]; groupFingerprint?: string };
 type OperationData = { reference: string; before: string; label: string;
   state: 'pending' | 'approved' | 'cancelled'; expiresAt: string; preauthorized: boolean; review?: Review; approvedBy?: string };
 type Operation = OperationData & { command: TitleCommand };
 type Row = { preview_id: string; session_key: string; actor_id: string; request: string; value: string; receipt: string | null };
 
-type LayoutApproval = { update: LayoutUpdate; impact: ExternalTitleLayoutImpact; required: CanvasObjectRef[] };
+type LayoutApproval = { update: LayoutUpdate; impact: ExternalTitleLayoutImpact; required: CanvasObjectRef[][]; groupFingerprint: string | null };
 export type ApprovedExternalTitle = { approvedBy: string; reference: string; layout: LayoutApproval | undefined };
 const PREVIEW_LIFETIME = 15 * 60_000;
 const REPREVIEW = '请在工作台取消原预览，再重新预览';
@@ -139,7 +139,8 @@ export class ExternalOperations {
         const layout = this.planLayout(operation.command, card, decision.measurement);
         this.requireGeometryScope(projectId, principal, session.approved, layout?.required);
         operation.review = { id: randomUUID(), measurement: decision.measurement, layout: layout?.impact ?? null,
-          ...(layout?.required.length ? { required: layout.required } : {}) };
+          ...(layout?.required.length ? { required: layout.required } : {}),
+          ...(layout?.groupFingerprint ? { groupFingerprint: layout.groupFingerprint } : {}) };
       } else {
         requireThat(operation.review?.id === decision.confirmationId, 'PREVIEW_CHANGED', '卡面影响已更新，请重新核对预览', 409);
         if (row.receipt) return this.view(row, operation);
@@ -189,7 +190,8 @@ export class ExternalOperations {
     const layout = this.planLayout(operation.command, card, review.measurement);
     this.requireGeometryScope(operation.command.projectId, actor, scope, layout?.required);
     requireThat(canonical(layout?.impact ?? null) === canonical(review.layout) &&
-      canonical(layout?.required ?? []) === canonical(review.required ?? []),
+      canonical(layout?.required ?? []) === canonical(review.required ?? []) &&
+      (layout?.groupFingerprint ?? null) === (review.groupFingerprint ?? null),
       'VERSION_CONFLICT', `卡面或连线影响已变化，${REPREVIEW}`, 409);
     return layout;
   }
@@ -209,19 +211,18 @@ export class ExternalOperations {
     if (update.height !== card.item.pose.height) {
       requireThat(!readAttachments(this.db, command.projectId).some(attachment => attachment.target?.itemId === card.item.id),
         'FOLLOWER_SCOPE_REQUIRED', '这个标题会改变卡片高度并移动附着批注，当前改标题授权无法执行这项改动', 403);
-      const { geometry, required } = planExternalTitleGeometry(this.db, command.projectId, card, update.height);
+      const { geometry, required, groupFingerprint } = planExternalTitleGeometry(this.db, command.projectId, card, update.height);
       if (geometry.groups.length) impact.groups = geometry.groups;
       if (geometry.connectors.length) impact.connectors = geometry.connectors;
-      return { update, impact, required };
+      return { update, impact, required, groupFingerprint };
     }
-    return { update, impact, required: [] };
+    return { update, impact, required: [], groupFingerprint: null };
   }
 
-  private requireGeometryScope(projectId: string, actor: Principal, scope: ExternalScope, required: CanvasObjectRef[] | undefined) {
+  private requireGeometryScope(projectId: string, actor: Principal, scope: ExternalScope, required: CanvasObjectRef[][] | undefined) {
     if (!required?.length) return;
-    const shared = this.shares.sharedKeys(projectId, actor.tokenHash, scope);
-    requireThat(required.every(ref => shared.has(objectKey(ref))), 'DERIVED_SCOPE_REQUIRED',
-      '此改标题会改变组合轮廓或连线端点。请先与此外部会话分享受影响的组合、成员及连线，再重新核对', 403);
+    requireThat(this.shares.coversSharedRelations(projectId, actor.tokenHash, scope, required), 'DERIVED_SCOPE_REQUIRED',
+      '此改标题会改变组合轮廓或连线端点。请把每处受影响的组合及其成员、或连线及其移动端一起置于同一固定选区分享，再重新核对', 403);
   }
 
   private card(command: TitleCommand) {

@@ -2,19 +2,24 @@ import type Database from 'better-sqlite3';
 import { formatCanvasReference, type CanvasObjectRef } from './card-reference.js';
 import { readConnectors } from './connector.js';
 import { endpointKind } from './connector-contracts.js';
-import { endpointBounds, sidePoint, type EndpointState } from './container-endpoints.js';
+import { endpointBounds, endpointFingerprint, sidePoint, type EndpointState } from './container-endpoints.js';
 import type { Card } from './contracts.js';
 import { groupItems, readContainment, readGroups } from './group.js';
 import type { ExternalTitleGeometry } from './external-operation-contracts.js';
 
 export function planExternalTitleGeometry(db: Database.Database, projectId: string, card: Card, height: number) {
-  const parent = readContainment(db, projectId).find(edge => edge.id === card.item.id)?.parent;
-  const group = parent?.kind === 'group' ? readGroups(db, projectId).find(row => row.itemId === parent.id) : undefined;
-  const members = group ? groupItems(db, projectId).filter(row => group.memberItemIds.includes(row.value.item.id)) : [];
+  const containment = readContainment(db, projectId);
+  const parent = containment.find(edge => edge.id === card.item.id)?.parent;
+  const items = parent?.kind === 'group' ? groupItems(db, projectId) : [];
+  const group = parent?.kind === 'group' ? readGroups(db, projectId, { containment, items }).find(row => row.itemId === parent.id) : undefined;
+  const members = group ? items.filter(row => group.memberItemIds.includes(row.value.item.id)) : [];
   const before: EndpointState = { cards: group ? members.map(row => row.value) : [card], groups: group ? [group] : [] };
   const after: EndpointState = { ...before, cards: before.cards.map(row => row.item.id !== card.item.id ? row :
     { item: { ...row.item, pose: { ...row.item.pose, height } } }) };
-  const required: CanvasObjectRef[] = [];
+  const required: CanvasObjectRef[][] = [];
+  const target: CanvasObjectRef = { kind: 'card', id: card.id };
+  let groupRelation: CanvasObjectRef[] = [];
+  let groupFingerprint: string | null = null;
   const geometry: ExternalTitleGeometry = { groups: [], connectors: [] };
   // Check actual bounds and actual moved endpoints, so a fixed top edge and
   // its connector version do not become dependencies of a bottom expansion.
@@ -24,7 +29,9 @@ export function planExternalTitleGeometry(db: Database.Database, projectId: stri
     const next = endpointBounds(after, anchor)!;
     if (old.x !== next.x || old.y !== next.y || old.width !== next.width || old.height !== next.height) {
       const ref = { kind: 'group', id: group.id } as const;
-      required.push(ref, ...members.map(row => ({ kind: row.kind, id: row.value.id })));
+      groupRelation = [ref, ...members.map(row => ({ kind: row.kind, id: row.value.id }))];
+      required.push(groupRelation);
+      groupFingerprint = endpointFingerprint(before, 'group', group.itemId);
       geometry.groups.push({ id: group.id, versionId: group.versionId, reference: formatCanvasReference(projectId, ref), before: old, after: next });
     }
   }
@@ -40,8 +47,8 @@ export function planExternalTitleGeometry(db: Database.Database, projectId: stri
       if (old.x === next.x && old.y === next.y) continue;
       geometry.connectors.push({ id: line.id, versionId: line.versionId, reference: formatCanvasReference(projectId, ref),
         end, before: old, after: next });
+      required.push([ref, ...(kind === 'group' ? groupRelation : [target])]);
     }
-    if (geometry.connectors.at(-1)?.id === line.id) required.push(ref);
   }
-  return { geometry, required };
+  return { geometry, required, groupFingerprint };
 }
