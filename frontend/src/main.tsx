@@ -161,7 +161,8 @@ type CardData = {
   showMenu: boolean;
   verificationAvailable: boolean;
   onChatSource:(source:ChatOrigin)=>void;
-  onExternalCandidateSource: (source: ExternalCandidateOrigin) => void;
+  externalCandidate?: true;
+  onExternalCandidateSource: () => void;
   tags: Tag[];
   card: Card;
   previewBody: Card["body"];
@@ -361,12 +362,11 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
       {data.card.aiOrigin && 'chat' in data.card.aiOrigin ? <button className="card-ai-origin nodrag nopan"
         aria-label={`查看 AI 候选的来源回答，第 ${data.card.aiOrigin.chat.paragraph} 段`}
         onClick={event=>{event.stopPropagation();if (data.card.aiOrigin && 'chat' in data.card.aiOrigin) data.onChatSource(data.card.aiOrigin.chat);}}>
-        AI 候选</button> : data.card.aiOrigin && 'external' in data.card.aiOrigin ? <button type="button" className="card-ai-origin nodrag nopan"
+        AI 候选</button> : data.externalCandidate ? <button type="button" className="card-ai-origin nodrag nopan"
         aria-label="查看外部 AI 候选来源" aria-haspopup="dialog"
         onClick={event => {
           event.stopPropagation();
-          const origin = data.card.aiOrigin;
-          if (origin && 'external' in origin) data.onExternalCandidateSource(origin.external);
+          data.onExternalCandidateSource();
         }}>外部 AI 候选</button> : data.card.aiOrigin && <span className="card-ai-origin">
         {data.card.aiOrigin.mode === 'simulate' ? '模拟整理' : 'AI 候选'}
       </span>}
@@ -2917,6 +2917,21 @@ function Workspace() {
   }
   const [chatSource,setChatSource] = useState<{origin:ChatOrigin;key:string}>();
   const [externalCandidateSource, setExternalCandidateSource] = useState<{ projectId: string; origin: ExternalCandidateOrigin }>();
+  const candidateSourceRequest = useRef(0);
+  async function openExternalCandidateSource(projectId: string, cardId: string) {
+    const request = ++candidateSourceRequest.current, epoch = editorEpoch.current;
+    const stillCurrent = () => request === candidateSourceRequest.current && epoch === editorEpoch.current &&
+      !workspaceRevoked.current && authority.current?.project.id === projectId && authority.current.cards.some(card => card.id === cardId);
+    try {
+      const identity = await api.cardIdentity(projectId, cardId);
+      if (!stillCurrent()) return;
+      const origin = identity.availability === 'available' ? identity.card.aiOrigin : undefined;
+      if (!origin || !('external' in origin)) throw new Error('找不到这张候选卡的外部来源');
+      setExternalCandidateSource({ projectId, origin: origin.external });
+    } catch (cause) {
+      if (stillCurrent()) setError(cause instanceof Error ? cause.message : '暂时无法读取外部候选来源');
+    }
+  }
   const [answerVisit,setAnswerVisit] = useState<{origin:ChatAnswerReturn;projectId:string}>();
   const [returningAnswer,setReturningAnswer] = useState<ChatAnswerReturn>();
   const answerReturnRequest = useRef<ChatAnswerReturn | undefined>(undefined);
@@ -3834,7 +3849,8 @@ function Workspace() {
         setChatSource({origin:source,key:crypto.randomUUID()});
         if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane();
       },
-      onExternalCandidateSource: origin => setExternalCandidateSource({ projectId: state!.project.id, origin }),
+      ...(card.externalCandidate ? { externalCandidate: true as const } : {}),
+      onExternalCandidateSource: () => void openExternalCandidateSource(state!.project.id, card.id),
       card,
       previewBody: (() => {
         const draft = draftView[draftKey(state!.project.id, card.id, "body")];

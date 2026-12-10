@@ -41,6 +41,7 @@ export interface CompactOptions {
   maxSnapshotBytes?: number;
 }
 type PinnedCard = Omit<Card, 'body'> & {
+  externalCandidate?: true;
   body: { id: string; versionId: string; blockCount: number };
 };
 type Snapshot = {
@@ -119,12 +120,18 @@ export class CompactMaps {
           .prepare('SELECT id FROM mapping_card_ids WHERE project_id=?')
           .all(query.projectId) as { id: string }[];
         const cards: PinnedCard[] = sourceCards.map(card => {
+          const origin = card.aiOrigin;
+          const externalCandidate = origin !== undefined && 'external' in origin;
+          // The index uses whole items. External sources stay lossless in the
+          // card identity endpoint so their size cannot block canvas loading.
+          const aiOrigin = externalCandidate ? { mode: origin.mode } : origin;
           return {
             id: card.id,
             title: card.title,
             versionId: card.versionId,
             item: card.item,
-            ...(card.aiOrigin ? { aiOrigin: card.aiOrigin } : {}),
+            ...(aiOrigin ? { aiOrigin } : {}),
+            ...(externalCandidate ? { externalCandidate: true } : {}),
             ...(card.verificationOrigin ? { verificationOrigin: card.verificationOrigin } : {}),
             ...(card.cardTags ? { cardTags: card.cardTags } : {}),
             ...(card.appearance ? { appearance: card.appearance } : {}),
@@ -197,6 +204,7 @@ export class CompactMaps {
         },
         item: card.item,
         ...(card.aiOrigin ? { aiOrigin: card.aiOrigin } : {}),
+        ...(card.externalCandidate ? { externalCandidate: true as const } : {}),
         ...(card.verificationOrigin ? { verificationOrigin: card.verificationOrigin } : {}),
         ...(card.cardTags ? { cardTags: card.cardTags } : {}),
         ...(card.appearance ? { appearance: card.appearance } : {}),

@@ -20,7 +20,8 @@ import type {
 } from "../../backend/src/mapping/compact-contracts";
 import type { ObservePage } from "../../backend/src/mapping/observe-contracts";
 
-export type WorkspaceProjection = ProjectState & { snapshot: string };
+type WorkspaceCard = Card & { externalCandidate?: true };
+export type WorkspaceProjection = Omit<ProjectState, 'cards'> & { cards: WorkspaceCard[]; snapshot: string };
 type Reader = <T>(path: string) => Promise<T>;
 const budget = 131_072;
 
@@ -77,7 +78,7 @@ export async function readCompactMap(
     view: "index",
     ...(snapshot ? { snapshot } : {}),
   });
-  const cards: Card[] = [];
+  const cards: WorkspaceCard[] = [];
   for (const item of [...index.items].sort((a, b) => a.order - b.order)) {
     const detail = await collect<DetailChunk>({
       view: "detail",
@@ -107,6 +108,7 @@ export async function readCompactMap(
     cards.push({
       id: item.id,
       ...(item.aiOrigin ? { aiOrigin: item.aiOrigin } : {}),
+      ...(item.externalCandidate ? { externalCandidate: true } : {}),
       ...(item.verificationOrigin ? { verificationOrigin: item.verificationOrigin } : {}),
       title: item.title,
       versionId: item.versionId,

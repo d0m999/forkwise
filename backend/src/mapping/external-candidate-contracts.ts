@@ -18,10 +18,7 @@ const Target = z.union([
 
 export const ExternalCandidateRequest = z.strictObject({ commandId: Id,
   text: z.string().max(16_000).refine(text => text.trim().length > 0, '请选择非空段落'),
-  sources: z.array(CandidateSource).max(40)
-    .refine(sources => sources.reduce((length, source) => length + source.reference.length, 0) <= 72_000,
-      '来源引用总长度超过上限，请减少条数'),
-  target: Target });
+  sources: z.array(CandidateSource).max(40), target: Target });
 export const ExternalCandidateSubmission = z.strictObject({ commandId: Id, previewId: z.uuid() });
 export const ExternalCandidateDecision = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('cancel'), previewId: z.uuid() }),
