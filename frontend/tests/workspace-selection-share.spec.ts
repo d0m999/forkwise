@@ -258,7 +258,7 @@ test('从正式画布固定分享混合选区，外部 MCP 续页、定位和重
   }
 });
 
-test('同项目与跨项目非卡片引用均保留未提交的分区名称和背景', async ({ page, workspace }) => {
+test('同项目与跨项目卡片及非卡片引用均保留未提交的分区名称和背景', async ({ page, workspace }) => {
   const state = await workspace.state();
   const projectId = state.project.id;
   const frame = createFrameCommand(state, [], { x: 90, y: 100, width: 510, height: 380 });
@@ -267,10 +267,16 @@ test('同项目与跨项目非卡片引用均保留未提交的分区名称和�
     commandId: crypto.randomUUID(), projectId, type: 'shape.create', expected: null,
     payload: { id, content: { shapeType: 'rectangle', shortText: id }, pose: { x: 670, y: 315, width: 150, height: 70 } },
   });
+  const card = (projectId: string, id: string) => workspace.execute(page, {
+    commandId: crypto.randomUUID(), projectId, type: 'thought.create', expected: null,
+    payload: { id, title: id, text: '引用正文', x: 640, y: 180 },
+  });
   await shape(projectId, '本项目对象');
+  await card(projectId, '本项目卡片');
   await createTestProject(page, '另一研究项目');
   const otherId = (await page.getByRole('tab', { selected: true }).getAttribute('title'))!;
   await shape(otherId, '另一项目对象');
+  await card(otherId, '另一项目卡片');
   await page.getByRole('tab').filter({ hasText: state.project.name }).click();
   await page.getByRole('button', { name: '分区1', exact: true }).dblclick();
   const name = page.getByRole('textbox', { name: '分区名称' });
@@ -278,11 +284,14 @@ test('同项目与跨项目非卡片引用均保留未提交的分区名称和�
   await name.fill('未提交的分区名称');
   await background.fill('#ddeeff');
 
-  for (const [project, id] of [[otherId, '另一项目对象'], [projectId, '本项目对象']] as const) {
+  for (const [project, kind, id] of [
+    [otherId, 'card', '另一项目卡片'], [projectId, 'card', '本项目卡片'],
+    [otherId, 'shape', '另一项目对象'], [projectId, 'shape', '本项目对象'],
+  ] as const) {
     await page.getByRole('button', { name: '打开卡片引用', exact: true }).click();
     const refDialog = page.getByRole('dialog', { name: '打开卡片引用' });
     await refDialog.getByRole('textbox', { name: '卡片引用' })
-      .fill(`forkwise:shape/${encodeURIComponent(project)}/${encodeURIComponent(id)}`);
+      .fill(`forkwise:${kind}/${encodeURIComponent(project)}/${encodeURIComponent(id)}`);
     await refDialog.getByRole('button', { name: '打开', exact: true }).click();
     await expect(refDialog.getByRole('alert')).toContainText('请先保存分区修改');
     await refDialog.getByRole('button', { name: '取消', exact: true }).click();
@@ -296,4 +305,55 @@ test('同项目与跨项目非卡片引用均保留未提交的分区名称和�
   expect((await workspace.state()).frames).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: frame.payload.id, name: '未提交的分区名称', background: '#ddeeff' }),
   ]));
+  await page.getByRole('button', { name: '打开卡片引用', exact: true }).click();
+  const refDialog = page.getByRole('dialog', { name: '打开卡片引用' });
+  await refDialog.getByRole('textbox', { name: '卡片引用' })
+    .fill(`forkwise:card/${encodeURIComponent(otherId)}/${encodeURIComponent('另一项目卡片')}`);
+  await refDialog.getByRole('button', { name: '打开', exact: true }).click();
+  await expect(refDialog).toBeHidden();
+  await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('title', otherId);
+  await expect(page.getByRole('complementary', { name: '写字板' }).getByRole('heading', { name: '另一项目卡片' })).toBeVisible();
+});
+
+test('同名卡过滤后显示实际获准 ID，快照容量拒绝后可以重新核对范围', async ({ page, workspace }) => {
+  const state = await workspace.state();
+  const projectId = state.project.id;
+  await workspace.execute(page, createFrameCommand(state, [], { x: 60, y: 75, width: 680, height: 440 }));
+  for (const [id, x] of [['approved-only', 170], ['private-peer', 405]] as const) {
+    await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'thought.create', expected: null,
+      payload: { id, title: '同名聚焦', text: `正文 ${id}`, x, y: 190 } });
+  }
+  await page.reload();
+  await expect(page.getByRole('button', { name: '同名聚焦', exact: true })).toHaveCount(2);
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await page.getByRole('button', { name: '外部 Agent 授权', exact: true }).click();
+  const authorization = page.getByRole('dialog', { name: '外部 Agent 授权' });
+  await authorization.getByLabel('Agent 名称').fill('单卡复核会话');
+  await authorization.getByRole('button', { name: '生成待授权凭据' }).click();
+  await authorization.getByRole('button', { name: '审阅授权' }).click();
+  await authorization.getByRole('checkbox', { name: '同名聚焦 approved-only', exact: true }).check();
+  await authorization.getByRole('checkbox', { name: '查阅本人分享的非卡片对象', exact: true }).check();
+  await authorization.getByRole('button', { name: '批准授权' }).click();
+  await expect(authorization.getByRole('heading', { name: '单卡复核会话 有效' })).toBeVisible();
+  await authorization.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await page.getByRole('button', { name: '分区1', exact: true }).click();
+  await page.getByRole('button', { name: '分享选区给外部 Agent', exact: true }).click();
+  const modal = page.getByRole('dialog', { name: '分享选区给外部 Agent' });
+  await modal.getByLabel('接收会话').selectOption({ index: 1 });
+  await modal.getByRole('button', { name: '核对分享范围' }).click();
+  const members = modal.getByRole('list', { name: '将分享的已保存对象' });
+  const approved = members.locator('li').filter({ hasText: '同名聚焦' });
+  await expect(approved).toHaveCount(1);
+  await expect(approved).toContainText('approved-only');
+  await expect(members).not.toContainText('private-peer');
+
+  await page.route('**/api/mapping/projects/*/external-shares', route => route.fulfill({ status: 503,
+    json: { code: 'SNAPSHOT_CAPACITY', message: '固定快照容量不足，请缩小选区或等待旧快照失效' },
+  }), { times: 1 });
+  await modal.getByRole('button', { name: '确认分享' }).click();
+  await expect(modal.getByRole('alert')).toContainText('固定快照容量不足');
+  await expect(modal.getByRole('button', { name: '核对分享范围' })).toBeEnabled();
+  await modal.getByRole('button', { name: '核对分享范围' }).click();
+  await expect(approved).toContainText('approved-only');
 });

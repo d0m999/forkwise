@@ -2956,8 +2956,9 @@ function Workspace() {
     ...selectedConnectors.map(id => ({ kind: 'connector' as const, id })),
   ] : [];
   async function openCardReference(reference: string, valid: () => boolean, mode?: Parameters<OpenChatCard>[1], inline?: true) {
+    requireSavedFrameDraft();
     const sourceProject = authority.current?.project.id, epoch = editorEpoch.current;
-    const stillInSource = () => valid() && authority.current?.project.id === sourceProject;
+    const stillInSource = () => !frameDraft.current && valid() && authority.current?.project.id === sourceProject;
     const unchanged = () => stillInSource() && editorEpoch.current === epoch;
     const interrupted = "卡片引用打开已中断，请重试";
     if (composition.current || historyLock.current || historyCommand.current || pendingAction.current)
@@ -2975,10 +2976,11 @@ function Workspace() {
     }
     const currentTarget = () => {
       const current = authority.current;
-      if (valid() && current?.project.id === target.projectId) return current.cards.find(card => card.id === target.cardId);
+      if (!frameDraft.current && valid() && current?.project.id === target.projectId) return current.cards.find(card => card.id === target.cardId);
     };
     if (!currentTarget()) throw new Error("找不到引用的卡片");
     if (mode !== "canvas" && !(await editCard(target.cardId, "body", { valid: () => !!currentTarget() }))) throw new Error(interrupted);
+    requireSavedFrameDraft();
     const card = currentTarget();
     if (!card) throw new Error(interrupted);
     if (mode === "body") { layout.revealMain(); return; }

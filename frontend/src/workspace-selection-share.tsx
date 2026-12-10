@@ -11,7 +11,7 @@ type Session = ReturnType<AccessService['externalForProject']>[number];
 type Result = ReturnType<ExternalShares['select']>['body'];
 type Props = { project: Project; targets: CanvasObjectRef[]; disabled: boolean; dialog: RefObject<HTMLDialogElement | null> };
 const terminalShareErrors = new Set(['SHARE_REVISION_CHANGED', 'IDEMPOTENCY_MISMATCH', 'NOT_FOUND',
-  'EXTERNAL_ACCESS_INACTIVE', 'EMPTY_SHARED_SELECTION', 'SHARED_SELECTION_TOO_LARGE']);
+  'EXTERNAL_ACCESS_INACTIVE', 'EMPTY_SHARED_SELECTION', 'SHARED_SELECTION_TOO_LARGE', 'SNAPSHOT_CAPACITY']);
 
 const labels: Record<CanvasObjectRef['kind'], string> = {
   card: '卡片', connector: '连线', group: '组合', frame: '分区', text: '独立文字',
@@ -94,12 +94,6 @@ function SelectionDialog({ project, targets, dialog, close, pending, retainPendi
     }
   }
 
-  const labelCounts = new Map<string, number>();
-  for (const row of preview?.members ?? []) {
-    const key = `${row.kind}:${row.label}`;
-    labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1);
-  }
-
   return <dialog ref={dialog} className="workspace-backup workspace-external-access" aria-labelledby="selection-share-title"
     onCancel={event => { event.preventDefault(); if (!busy) close(); }} onKeyDown={event => event.stopPropagation()}>
     <header>
@@ -141,7 +135,7 @@ function SelectionDialog({ project, targets, dialog, close, pending, retainPendi
           {preview.restricted && <p>有对象超出会话范围或已不可用。</p>}
           <ul className="external-access-options" aria-label="将分享的已保存对象">
             {preview.members.map(row => <li key={row.reference}><span>{labels[row.kind]} · {row.label || row.id}</span>
-              {row.label && (labelCounts.get(`${row.kind}:${row.label}`) ?? 0) > 1 && <small> · {row.id}</small>}</li>)}
+              {row.label && row.label !== row.id && <small> · {row.id}</small>}</li>)}
           </ul>
         </> : <p>分区与组合按已保存的成员展开。之后的草稿和新增成员留在工作台。</p>}
         <button type="submit" disabled={!sessionId || busy}>{preview ? '确认分享' : '核对分享范围'}</button>
