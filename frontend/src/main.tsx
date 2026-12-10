@@ -2916,7 +2916,7 @@ function Workspace() {
     setCanvasLocation({ projectId, target:{kind:'card',itemId:card.item.id,highlight}, epoch: editorEpoch.current, generation: canvasSelection.generation() });
   }
   const [chatSource,setChatSource] = useState<{origin:ChatOrigin;key:string}>();
-  const [externalCandidateSource, setExternalCandidateSource] = useState<{ projectId: string; origin: ExternalCandidateOrigin }>();
+  const [externalCandidateSource, setExternalCandidateSource] = useState<{ projectId: string; cardId: string; origin: ExternalCandidateOrigin }>();
   const candidateSourceRequest = useRef(0);
   async function openExternalCandidateSource(projectId: string, cardId: string) {
     const request = ++candidateSourceRequest.current, epoch = editorEpoch.current;
@@ -2927,7 +2927,7 @@ function Workspace() {
       if (!stillCurrent()) return;
       const origin = identity.availability === 'available' ? identity.card.aiOrigin : undefined;
       if (!origin || !('external' in origin)) throw new Error('找不到这张候选卡的外部来源');
-      setExternalCandidateSource({ projectId, origin: origin.external });
+      setExternalCandidateSource({ projectId, cardId, origin: origin.external });
     } catch (cause) {
       if (stillCurrent()) setError(cause instanceof Error ? cause.message : '暂时无法读取外部候选来源');
     }
@@ -4482,7 +4482,7 @@ function Workspace() {
         } }} />}
       {layout.sidebar && <ChatDivider width={layout.width} maximum={layout.maximum} preview={layout.setPreviewWidth} commit={layout.rememberWidth} />}
       {externalCandidateSource && externalCandidateSource.projectId === state?.project.id &&
-        <ExternalCandidateSourceDialog projectId={externalCandidateSource.projectId} source={externalCandidateSource.origin}
+        <ExternalCandidateSourceDialog projectId={externalCandidateSource.projectId} cardId={externalCandidateSource.cardId} source={externalCandidateSource.origin}
           availableCardIds={new Set(state.cards.map(card => card.id))}
           close={() => setExternalCandidateSource(undefined)} locate={(reference, valid) => openCardReference(reference, valid, 'canvas')} />}
       {nav && (

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { blockPlainText } from '../../backend/src/mapping/body-text';
 import { parseCardReference } from '../../backend/src/mapping/card-reference';
+import type { Card } from '../../backend/src/mapping/contracts';
 import type { ExternalCandidateDecision, ExternalCandidateDisplaySource, ExternalCandidateOrigin } from '../../backend/src/mapping/external-candidate-contracts';
 import type { ExternalCandidateOperations } from '../../backend/src/mapping/external-candidate-operations';
 import { api, requestWorkspaceApproval } from './api';
@@ -17,8 +18,9 @@ function errorText(cause: unknown) {
   return cause instanceof Error ? cause.message : '暂时无法读取候选记录。';
 }
 
-function CandidateSources({ projectId, sources, gaps, locate, availableCardIds }: Pick<ExternalCandidateOrigin, 'gaps'> & {
+function CandidateSources({ projectId, sources, gaps, readBody, locate, availableCardIds }: Pick<ExternalCandidateOrigin, 'gaps'> & {
   projectId: string; sources: ExternalCandidateDisplaySource[]; locate?: (reference: string) => Promise<void>; availableCardIds?: Set<string>;
+  readBody: (sourceIndex: number) => Promise<Card['body']>;
 }) {
   const [read, setRead] = useState<{ index: number; text?: string; error?: string }>();
   const readRequest = useRef(0);
@@ -50,7 +52,7 @@ function CandidateSources({ projectId, sources, gaps, locate, availableCardIds }
               (await api.externalCandidateTitleVersion(projectId, reference.cardId, source.version)).title)}>查看保存的标题版本</button>
           </>}
           {source.part === 'body' && <button type="button" onClick={() => void openVersion(index, async () =>
-            (await api.bodyVersion(projectId, source.bodyId, source.version)).blocks.map(blockPlainText).join('\n\n'))}>
+            (await readBody(index)).blocks.map(blockPlainText).join('\n\n'))}>
             查看保存的正文版本</button>}
           {reference.projectId === projectId && availableCardIds?.has(reference.cardId) && locate && <button type="button" onClick={() => void locate(source.reference).catch(cause => {
             readRequest.current++;
@@ -66,8 +68,8 @@ function CandidateSources({ projectId, sources, gaps, locate, availableCardIds }
   </>;
 }
 
-export function ExternalCandidateSourceDialog({ projectId, source, availableCardIds, locate, close }: {
-  projectId: string; source: ExternalCandidateOrigin; availableCardIds: Set<string>;
+export function ExternalCandidateSourceDialog({ projectId, cardId, source, availableCardIds, locate, close }: {
+  projectId: string; cardId: string; source: ExternalCandidateOrigin; availableCardIds: Set<string>;
   locate: (reference: string, valid: () => boolean) => Promise<void>; close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -82,10 +84,12 @@ export function ExternalCandidateSourceDialog({ projectId, source, availableCard
     <p>外部 Agent {source.agent.label} · {source.agent.id}</p>
     <p>批准人 {source.approvedBy}</p>
     <p>展示版本 <code>{source.displayVersion}</code></p>
-    <CandidateSources projectId={projectId} sources={source.sources} gaps={source.gaps} availableCardIds={availableCardIds} locate={async reference => {
-      await locate(reference, () => dialog.current?.open === true);
-      if (dialog.current?.open) close();
-    }} />
+    <CandidateSources projectId={projectId} sources={source.sources} gaps={source.gaps} availableCardIds={availableCardIds}
+      readBody={sourceIndex => api.externalCandidateBodyVersion(projectId, { kind: 'card', cardId, displayVersion: source.displayVersion, sourceIndex })}
+      locate={async reference => {
+        await locate(reference, () => dialog.current?.open === true);
+        if (dialog.current?.open) close();
+      }} />
   </dialog>;
 }
 
@@ -144,7 +148,8 @@ export function WorkspaceExternalCandidates({ projectId, locate, committed }: {
         {display.target?.frame?.ancestors && <><h5>外层分区</h5>
           <ul>{display.target.frame.ancestors.map(frame => <li key={frame.reference}>{frame.name} <code>{frame.reference}</code> · 版本 <code>{frame.version}</code></li>)}</ul></>}
         {reviewError && <p role="status">{reviewError}</p>}
-        <CandidateSources projectId={projectId} sources={display.sources} gaps={display.gaps} />
+        <CandidateSources projectId={projectId} sources={display.sources} gaps={display.gaps}
+          readBody={sourceIndex => api.externalCandidateBodyVersion(projectId, { kind: 'preview', previewId, displayVersion, sourceIndex })} />
         {operation.approval && <p>批准人 {operation.approval}</p>}
         {outcome && <p>已添加于项目修订 {receipt.revision} <button type="button" disabled={busy}
           onClick={() => void update(() => locate(outcome.reference))}>定位候选卡</button></p>}

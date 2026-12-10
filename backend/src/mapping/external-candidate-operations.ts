@@ -6,7 +6,8 @@ import type { AccessService, Principal } from '../services/access.js';
 import { formatCardReference, formatCanvasReference, parseCanvasReference, parseCardReference } from './card-reference.js';
 import type { Card, Command, Receipt } from './contracts.js';
 import { allowsExternalCard, type ExternalScope } from './external-access-contracts.js';
-import type { ExternalCandidateDecision, ExternalCandidateDisplay, ExternalCandidateDisplaySource, ExternalCandidateOrigin, ExternalCandidateRequest } from './external-candidate-contracts.js';
+import type { ExternalCandidateBodyRead, ExternalCandidateDecision, ExternalCandidateDisplay, ExternalCandidateDisplaySource,
+  ExternalCandidateOrigin, ExternalCandidateRequest } from './external-candidate-contracts.js';
 import { objectKey } from './external-share-projection.js';
 import type { ExternalShares } from './external-shares.js';
 import { readSpatialScene } from './frame-membership.js';
@@ -106,6 +107,36 @@ export class ExternalCandidateOperations {
       const row = this.operation(projectId, commandId);
       this.requireActor(row, actor);
       return this.readReceipt(row, readRecord(row), actor, approved);
+    })();
+  }
+
+  bodySource(projectId: string, selection: ExternalCandidateBodyRead, owner: Principal) {
+    return this.db.transaction(() => {
+      this.requireOwner(projectId, owner);
+      let display: Pick<ExternalCandidateOrigin, 'displayVersion' | 'sources'> | undefined;
+      if (selection.kind === 'card') {
+        const current = this.db.prepare('SELECT value FROM mapping_cards WHERE project_id=? AND id=?')
+          .get(projectId, selection.cardId) as { value: string } | undefined;
+        const origin = current && (JSON.parse(current.value) as Card).aiOrigin;
+        if (origin && 'external' in origin) display = origin.external;
+      } else {
+        const row = this.db.prepare(`${rows} AND o.project_id=? AND o.preview_id=?`)
+          .get(projectId, selection.previewId) as Row | undefined;
+        if (row) {
+          const record = readRecord(row);
+          display = { displayVersion: record.displayVersion, sources: record.display.sources };
+        } else {
+          // Workspace restore drops proposal rows along with sessions.
+          const saved = this.db.prepare(`SELECT receipt FROM mapping_receipts WHERE project_id=?
+            AND json_extract(receipt, '$.externalCandidate.previewId')=?`)
+            .get(projectId, selection.previewId) as { receipt: string } | undefined;
+          display = saved && (JSON.parse(saved.receipt) as Receipt).externalCandidate?.origin;
+        }
+      }
+      const source = display?.sources[selection.sourceIndex];
+      requireThat(display?.displayVersion === selection.displayVersion && source?.part === 'body',
+        'NOT_FOUND', '找不到这次展示所引用的正文版本', 404);
+      return { id: source.bodyId, versionId: source.version };
     })();
   }
 

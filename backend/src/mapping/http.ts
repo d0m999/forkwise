@@ -30,7 +30,7 @@ import { ExternalScope, OpenExternalSession } from './external-access-contracts.
 import { ShareId, ShareRequestKey, ShareSelection, SharedRead, SharedSearch } from './external-share-contracts.js';
 import { ExternalCommandKey, ExternalOwnerDecision, ExternalTitleRequest, ExternalTitleSubmission } from './external-operation-contracts.js';
 import { ExternalLayoutDecision, ExternalLayoutRequest, ExternalLayoutSubmission } from './external-layout-contracts.js';
-import { ExternalCandidateDecision, ExternalCandidateRequest, ExternalCandidateSubmission } from './external-candidate-contracts.js';
+import { ExternalCandidateBodyRead, ExternalCandidateDecision, ExternalCandidateRequest, ExternalCandidateSubmission } from './external-candidate-contracts.js';
 
 // 命令接口的 JSON 请求体上限（asset.save、canvas.paste、project.import 共用）。
 export const EXECUTE_BODY_LIMIT = 48 * 1024 * 1024;
@@ -660,6 +660,11 @@ export function createWorkspaceApp(
   );
   app.get('/api/mapping/projects/:id/video-copy-pose/:itemId/:versionId', c =>
     c.json(mapping.videoClipboardPose(c.req.param('id'), c.req.param('itemId'), c.req.param('versionId'), c.get('principal'))));
+  app.post('/api/mapping/projects/:id/candidate-source/body-version', async c => {
+    const projectId = c.req.param('id'), owner = c.get('principal');
+    const source = mapping.externalCandidates.bodySource(projectId, ExternalCandidateBodyRead.parse(await c.req.json()), owner);
+    return c.json(mapping.read({ type: 'version', domain: 'body', projectId, ...source }, owner));
+  });
   app.get('/api/mapping/projects/:id/versions/:domain/:objectId/:versionId', (c) =>
     c.json(
       mapping.read(

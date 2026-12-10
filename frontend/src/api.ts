@@ -3,7 +3,7 @@ import type { MediaAsset, ImageAsset } from '../../backend/src/mapping/media';
 import type { CutStateView } from '../../backend/src/mapping/cut-contracts';
 import type { ImportPreview } from '../../backend/src/mapping/package-import';
 import type { CanvasShape } from '../../backend/src/mapping/shape-contracts';
-import type { ExternalCandidateTitleVersion } from '../../backend/src/mapping/external-candidate-contracts';
+import type { ExternalCandidateBodyRead, ExternalCandidateTitleVersion } from '../../backend/src/mapping/external-candidate-contracts';
 import type { OrganizeRequest, OrganizeStatus, OrganizeSummary, OrganizeTask, OrganizeTaskView } from '../../backend/src/mapping/organize-contracts';
 import type {
   Card,
@@ -145,8 +145,8 @@ export const api = {
   },
   poseVersion: (projectId: string, itemId: string, versionId: string) =>
     request<CanvasShape["item"]>(`/projects/${encodeURIComponent(projectId)}/versions/pose/${encodeURIComponent(itemId)}/${encodeURIComponent(versionId)}`),
-  bodyVersion: (projectId: string, bodyId: string, versionId: string) =>
-    request<Card['body']>(`/projects/${encodeURIComponent(projectId)}/versions/body/${encodeURIComponent(bodyId)}/${encodeURIComponent(versionId)}`),
+  externalCandidateBodyVersion: (projectId: string, selection: ExternalCandidateBodyRead) =>
+    request<Card['body']>(`/projects/${encodeURIComponent(projectId)}/candidate-source/body-version`, selection),
   externalCandidateTitleVersion: (projectId: string, cardId: string, versionId: string) =>
     request<ExternalCandidateTitleVersion>(`/projects/${encodeURIComponent(projectId)}/versions/externalCandidateTitle/${encodeURIComponent(cardId)}/${encodeURIComponent(versionId)}`),
   synchronize: (value: WorkspaceProjection) => syncCompactMap(value, request),

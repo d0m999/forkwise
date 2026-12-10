@@ -8,6 +8,7 @@ import type { ExternalAction } from '../src/mapping/external-access-contracts.js
 import type { ExternalCandidateRequest } from '../src/mapping/external-candidate-contracts.js';
 import { captureSpatial } from '../src/mapping/frame-spatial.js';
 import { createWorkspaceApp } from '../src/mapping/http.js';
+import { Mapping } from '../src/mapping/mapping.js';
 import { openMapping } from '../src/mapping/storage.js';
 import { readZip, writeZip } from '../src/mapping/zip-store.js';
 import { checkWorkspaceRestore, writeWorkspaceSnapshot } from '../src/mapping/workspace-backup-snapshot.js';
@@ -15,6 +16,7 @@ import { checkWorkspaceRestore, writeWorkspaceSnapshot } from '../src/mapping/wo
 const projectId = 'candidate-project', origin = 'http://127.0.0.1:8987';
 const agents = `/api/mapping/external-access/projects/${projectId}/candidate`;
 const owners = `/api/mapping/projects/${projectId}/external-candidates`;
+const bodyVersion = (project: string) => `/api/mapping/projects/${project}/candidate-source/body-version`;
 const sourceTitle = '合成原卡 ' + '甲'.repeat(144) + ' 必核的标题尾部';
 let directory: string;
 let mapping: ReturnType<typeof openMapping>, app: ReturnType<typeof createWorkspaceApp>;
@@ -139,6 +141,11 @@ it('冻结正文、可核来源和实际分区，竞交只建一卡一步，回�
     gaps: [{ index: 3, reason: 'unverified' }, { index: 4, reason: 'unverified' },
       { index: 5, reason: 'pdf-unverified' }, { index: 6, reason: 'unverified' }] });
   expect(JSON.stringify(pending)).not.toMatch(/禁止泄露|example\.invalid|javascript|other-project/);
+  const previewSource = { kind: 'preview', previewId: pending.previewId, displayVersion: pending.displayVersion, sourceIndex: 0 } as const;
+  expect(await http(bodyVersion(projectId), previewSource, undefined, false)).toEqual({ code: 200, data: card('source').body });
+  expect(await http(bodyVersion(projectId), previewSource, token)).toMatchObject({ code: 403 });
+  expect(await http(bodyVersion(projectId), { ...previewSource, displayVersion: crypto.randomUUID() })).toMatchObject({ code: 404 });
+  expect(await http(bodyVersion(projectId), { ...previewSource, sourceIndex: 1 })).toMatchObject({ code: 404 });
   const submission = { commandId: request.commandId, previewId: pending.previewId };
   expect(await http(agents + '/execute', submission, token)).toMatchObject({ code: 409, data: { code: 'APPROVAL_REQUIRED' } });
   const choice = { previewId: pending.previewId, displayVersion: pending.displayVersion };
@@ -163,6 +170,7 @@ it('冻结正文、可核来源和实际分区，竞交只建一卡一步，回�
   } });
   expect(JSON.stringify(receipt)).not.toContain('合成原卡');
   const id = parseCardReference(receipt.externalCandidate.reference).cardId;
+  const committedSource = { kind: 'card', cardId: id, displayVersion: pending.displayVersion, sourceIndex: 0 } as const;
   const created = card(id);
   expect(created).toMatchObject({ body: { blocks: [{ type: 'text', text: request.text }] }, item: { pose: { x: 430, y: 210 } },
     aiOrigin: { mode: 'real', external: { agent: { id: agent.id }, approvedBy: owner.actor.id, selectionId: selected.selectionId,
@@ -197,14 +205,20 @@ it('冻结正文、可核来源和实际分区，竞交只建一卡一步，回�
   const versionPath = `/versions/externalCandidateTitle/source/${source.versionId}`;
   const retained = { id: source.id, versionId: source.versionId, title: sourceTitle };
   expect(await ok('/api/mapping/projects/' + projectId + versionPath)).toEqual(retained);
+  expect(await http(bodyVersion(projectId), committedSource, undefined, false)).toEqual({ code: 200, data: source.body });
+  expect(await http(bodyVersion(projectId), committedSource, token)).toMatchObject({ code: 403 });
   expect(await http('/api/mapping/projects/' + projectId + versionPath, undefined, token)).toMatchObject({ code: 403 });
   const exported = mapping.fullPackage(projectId, owner, '2026-12-10T08:16:00Z').toString('base64');
   expect(mapping.previewImport(exported, owner).failures).toEqual([]);
   const restoredProject = 'restored-candidate';
   mapping.execute({ type: 'project.import', expected: null, commandId: crypto.randomUUID(), projectId: restoredProject,
     payload: { name: '候选恢复', base64: exported } }, owner);
-  expect(mapping.read({ type: 'project', projectId: restoredProject }, owner).cards.find(row => row.title === '后来编辑候选标题')?.aiOrigin)
-    .toEqual(created.aiOrigin);
+  const copy = mapping.read({ type: 'project', projectId: restoredProject }, owner).cards.find(row => row.title === '后来编辑候选标题')!;
+  expect(copy.aiOrigin).toEqual(created.aiOrigin);
+  expect(await http(bodyVersion(restoredProject), previewSource, undefined, false)).toMatchObject({ code: 404 });
+  expect(await http(bodyVersion(restoredProject), committedSource, undefined, false)).toMatchObject({ code: 404 });
+  expect(await http(bodyVersion(restoredProject), { ...committedSource, cardId: copy.id }, undefined, false))
+    .toEqual({ code: 200, data: source.body });
   expect(await ok('/api/mapping/projects/' + restoredProject + versionPath)).toEqual(retained);
   expect(await ok(`/api/mapping/projects/${restoredProject}/versions/body/${source.body.id}/${source.body.versionId}`)).toEqual(source.body);
   const malformed = rewritePackage(exported, manifest => {
@@ -231,6 +245,20 @@ it('冻结正文、可核来源和实际分区，竞交只建一卡一步，回�
   try {
     await writeWorkspaceSnapshot(live, snapshotPath);
     expect(() => checkWorkspaceRestore(live, snapshotPath)).not.toThrow();
+    const restoredDb = new Database(snapshotPath, { fileMustExist: true });
+    const restored = new Mapping(restoredDb);
+    try {
+      restoredDb.exec('BEGIN');
+      const local = restored.access.authenticate(restored.access.issue('human', [projectId]));
+      expect(restoredDb.prepare('SELECT 1 FROM workspace_external_operations').get()).toBeUndefined();
+      const key = restored.externalCandidates.bodySource(projectId, previewSource, local);
+      expect(restored.read({ type: 'version', domain: 'body', projectId, ...key }, local)).toEqual(source.body);
+      expect(() => restored.externalCandidates.bodySource(restoredProject, { ...committedSource, cardId: copy.id }, local))
+        .toThrow(expect.objectContaining({ code: 'PROJECT_FORBIDDEN' }));
+    } finally {
+      restoredDb.exec('ROLLBACK');
+      restored.close();
+    }
     const snapshot = new Database(snapshotPath, { fileMustExist: true });
     try {
       const broken = structuredClone(card(id));
