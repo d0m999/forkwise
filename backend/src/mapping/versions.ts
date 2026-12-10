@@ -3,7 +3,7 @@ import { digest } from '../domain/canonical.js';
 import { requireThat } from '../domain/errors.js';
 import type { Card, Change } from './contracts.js';
 import { parseCardReference } from './card-reference.js';
-import type { ExternalCandidateDisplaySource, ExternalCandidateTitleVersion } from './external-candidate-contracts.js';
+import { ExternalCandidateOrigin, ExternalCandidateTitleVersion, type ExternalCandidateDisplaySource } from './external-candidate-contracts.js';
 import type { VerificationBinding, VerificationOrigin } from './verification-contracts.js';
 
 export function readRetainedBody(db: Database.Database, projectId: string, body: { id: string; versionId: string }) {
@@ -70,6 +70,30 @@ export function retainExternalCandidateTitles(db: Database.Database, projectId: 
     const version: ExternalCandidateTitleVersion = { id: cardId, versionId: source.version, title: source.title };
     insert.run(projectId, cardId, source.version, JSON.stringify(version));
   }
+}
+
+export function externalCandidateSourceProblem(origin: unknown,
+  readVersion: (domain: 'body' | 'externalCandidateTitle', id: string, version: string) => unknown): string | undefined {
+  if (typeof origin !== 'object' || origin === null || !('external' in origin)) return;
+  const parsed = ExternalCandidateOrigin.safeParse(origin.external);
+  if (!parsed.success) return 'external';
+  for (const [index, source] of parsed.data.sources.entries()) {
+    const id = source.part === 'title' ? parseCardReference(source.reference).cardId : source.bodyId;
+    const stored = readVersion(source.part === 'title' ? 'externalCandidateTitle' : 'body', id, source.version);
+    if (source.part === 'title') {
+      const title = ExternalCandidateTitleVersion.safeParse(stored);
+      if (title.success && title.data.id === id && title.data.versionId === source.version) continue;
+    } else if (matchesRetainedCandidateBody(stored, id, source.version)) {
+      continue;
+    }
+    return `external.sources[${index}]`;
+  }
+}
+
+export function matchesRetainedCandidateBody(stored: unknown, id: string, versionId: string): boolean {
+  return !!stored && typeof stored === 'object' && 'id' in stored && stored.id === id &&
+    'versionId' in stored && stored.versionId === versionId && 'blocks' in stored && Array.isArray(stored.blocks) &&
+    stored.blocks.every(block => block && typeof block === 'object' && typeof block.type === 'string');
 }
 
 export function initializeVersions(db: Database.Database) {

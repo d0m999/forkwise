@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { formatCanvasReference, parseCardReference } from '../src/mapping/card-reference.js';
 import type { ExternalAction } from '../src/mapping/external-access-contracts.js';
@@ -9,6 +10,7 @@ import { captureSpatial } from '../src/mapping/frame-spatial.js';
 import { createWorkspaceApp } from '../src/mapping/http.js';
 import { openMapping } from '../src/mapping/storage.js';
 import { readZip, writeZip } from '../src/mapping/zip-store.js';
+import { checkWorkspaceRestore, writeWorkspaceSnapshot } from '../src/mapping/workspace-backup-snapshot.js';
 
 const projectId = 'candidate-project', origin = 'http://127.0.0.1:8987';
 const agents = `/api/mapping/external-access/projects/${projectId}/candidate`;
@@ -79,6 +81,14 @@ async function select({ previewId, displayVersion }: { previewId: string; displa
 function proposal(source = card('source')): ExternalCandidateRequest {
   return { commandId: crypto.randomUUID(), text: '  第一行保留空格\n第二行是合成文本', target: { x: 1400, y: 140, frame: null },
     sources: [{ kind: 'card', reference: ref('card', source.id), part: 'body', version: source.body.versionId }] };
+}
+
+function rewritePackage(base64: string, update: (manifest: Record<string, any>) => void) {
+  const files = readZip(Buffer.from(base64, 'base64'));
+  const manifest = JSON.parse(files.get('forkwise-project.json')!.toString('utf8'));
+  update(manifest);
+  files.set('forkwise-project.json', Buffer.from(JSON.stringify(manifest)));
+  return writeZip([...files].map(([name, data]) => ({ name, data }))).toString('base64');
 }
 
 beforeEach(() => {
@@ -197,16 +207,56 @@ it('冻结正文、可核来源和实际分区，竞交只建一卡一步，回�
     .toEqual(created.aiOrigin);
   expect(await ok('/api/mapping/projects/' + restoredProject + versionPath)).toEqual(retained);
   expect(await ok(`/api/mapping/projects/${restoredProject}/versions/body/${source.body.id}/${source.body.versionId}`)).toEqual(source.body);
-  const files = readZip(Buffer.from(exported, 'base64'));
-  const manifest = JSON.parse(files.get('forkwise-project.json')!.toString('utf8'));
-  const candidateIndex = manifest.mapping.cards.findIndex((row: { id: string }) => row.id === id);
-  manifest.mapping.cards[candidateIndex].aiOrigin.external.sources[0].reference = '无效的原卡引用';
-  manifest.mapping.stored.cards[candidateIndex].json = JSON.stringify(manifest.mapping.cards[candidateIndex]);
-  files.set('forkwise-project.json', Buffer.from(JSON.stringify(manifest)));
-  const malformed = writeZip([...files].map(([name, data]) => ({ name, data })));
-  expect(mapping.previewImport(malformed.toString('base64'), owner).failures).toEqual(expect.arrayContaining([
-    expect.objectContaining({ path: `mapping.cards[${candidateIndex}].aiOrigin`, code: 'RECORD_FIELD' }),
+  const malformed = rewritePackage(exported, manifest => {
+    const index = manifest.mapping.cards.findIndex((row: { id: string }) => row.id === id);
+    manifest.mapping.cards[index].aiOrigin.external.sources[0].reference = '无效的原卡引用';
+    manifest.mapping.stored.cards[index].json = JSON.stringify(manifest.mapping.cards[index]);
+  });
+  expect(mapping.previewImport(malformed, owner).failures).toEqual(expect.arrayContaining([
+    expect.objectContaining({ path: expect.stringMatching(/mapping\.cards\[\d+\]\.aiOrigin$/), code: 'RECORD_FIELD' }),
   ]));
+  const missingVersions = rewritePackage(exported, manifest => {
+    const index = manifest.mapping.versions.findIndex((row: { domain: string; versionId: string }) =>
+      row.domain === 'externalCandidateTitle' && row.versionId === source.versionId);
+    expect(index).toBeGreaterThanOrEqual(0);
+    manifest.mapping.versions.splice(index, 1);
+    manifest.mapping.stored.versions.splice(index, 1);
+  });
+  expect(mapping.previewImport(missingVersions, owner).failures).toEqual(expect.arrayContaining([
+    expect.objectContaining({ path: expect.stringMatching(/\.aiOrigin\.external\.sources\[1\]$/), code: 'VERSION_MISSING' }),
+  ]));
+
+  const live = new Database(join(directory, 'workspace.sqlite'), { fileMustExist: true });
+  const snapshotPath = join(directory, 'verify-candidate-sources.sqlite');
+  try {
+    await writeWorkspaceSnapshot(live, snapshotPath);
+    expect(() => checkWorkspaceRestore(live, snapshotPath)).not.toThrow();
+    const snapshot = new Database(snapshotPath, { fileMustExist: true });
+    try {
+      const broken = structuredClone(card(id));
+      if (!broken.aiOrigin || !('external' in broken.aiOrigin)) throw new Error('夹具缺少候选来历');
+      broken.aiOrigin.external.sources[0]!.version = 'missing-fixed-body-version';
+      snapshot.prepare('UPDATE mapping_cards SET value=? WHERE id=? AND project_id=?').run(JSON.stringify(broken), id, projectId);
+    } finally {
+      snapshot.close();
+    }
+    expect(() => checkWorkspaceRestore(live, snapshotPath)).toThrow('备份中的外部候选缺少一致的固定来源版本');
+    const receiptSnapshot = new Database(snapshotPath, { fileMustExist: true });
+    try {
+      receiptSnapshot.prepare('UPDATE mapping_cards SET value=? WHERE id=? AND project_id=?').run(JSON.stringify(card(id)), id, projectId);
+      const row = receiptSnapshot.prepare('SELECT receipt FROM mapping_receipts WHERE project_id=? AND command_id=?')
+        .get(projectId, request.commandId) as { receipt: string };
+      const invalid = JSON.parse(row.receipt);
+      invalid.externalCandidate.display.sources[1].title = '与固定记录不一致的标题';
+      receiptSnapshot.prepare('UPDATE mapping_receipts SET receipt=? WHERE project_id=? AND command_id=?')
+        .run(JSON.stringify(invalid), projectId, request.commandId);
+    } finally {
+      receiptSnapshot.close();
+    }
+    expect(() => checkWorkspaceRestore(live, snapshotPath)).toThrow('备份中的外部候选缺少一致的固定来源版本');
+  } finally {
+    live.close();
+  }
   expect(await http(agents + '/receipt?commandId=' + request.commandId, undefined, session(undefined, ['denied']).token)).toMatchObject({ code: 404 });
   mapping.access.manageExternal(owner, projectId, agent.id, { action: 'revoke' });
   expect(await http(agents + '/receipt?commandId=' + request.commandId, undefined, token)).toMatchObject({ code: 403 });
@@ -284,7 +334,7 @@ it('提议内容变化、真实落点变化、超范围、取消、过期和撤�
   expect(state().cards).toHaveLength(initialCount);
 });
 
-it('兼容正规长卡片引用，未展示的重叠分区改名可独立保存', async () => {
+it('兼容正规长卡片引用，未展示的重叠分区独立编辑且真正改变落点才拒绝', async () => {
   const identifier = '核'.repeat(160);
   run('thought.create', null, { id: identifier, title: '长引用来源', text: '', x: 1450, y: 140 });
   const source = card(identifier);
@@ -302,8 +352,17 @@ it('兼容正规长卡片引用，未展示的重叠分区改名可独立保存'
   await ok(owners, { action: 'approve', ...choice });
   const unrelated = state().frames!.find(frame => frame.id === 'frame')!;
   run('frame.edit', unrelated.versionId, { id: unrelated.id, name: '未展示的重叠分区改名', background: unrelated.background });
+  const moved = state().frames!.find(frame => frame.id === unrelated.id)!;
+  run('frame.move', { frame: moved.versionId, groups: {}, containment: {}, poses: {} }, { id: moved.id, dx: 0, dy: 245 });
   const result = await ok(agents + '/execute', { commandId: request.commandId, previewId: choice.previewId }, token);
   expect(result.externalCandidate.target.frame).toBe(request.target.frame);
+  const changedWinner = { ...request, commandId: crypto.randomUUID() };
+  const oldChoice = await select(await preview(changedWinner, token));
+  await ok(owners, { action: 'approve', ...oldChoice });
+  run('frame.create', { frame: null, groups: {}, containment: {}, poses: {} }, { id: 'winner-now', itemIds: [], pose, parentId: null },
+    { placement: { expected: captureSpatial(state(), { itemIds: [] }) } });
+  expect(await http(agents + '/execute', { commandId: changedWinner.commandId, previewId: oldChoice.previewId }, token))
+    .toMatchObject({ code: 409, data: { code: 'VERSION_CONFLICT', message: '候选需要在工作台重新核对并预览' } });
 });
 
 it('嵌套落点只向本人展示实际外层链，批准和写入要求同一固定分享覆盖各层', async () => {
@@ -336,4 +395,61 @@ it('嵌套落点只向本人展示实际外层链，批准和写入要求同一�
   const { itemId } = applied.receipt.externalCandidate;
   expect(state().containment?.find(edge => edge.id === itemId)?.parent).toEqual({ kind: 'frame', id: 'inner' });
   expect(state().frames!.find(frame => frame.id === outer.id)?.memberItemIds).toEqual(['inner']);
+});
+
+it('旧完整包已允许的长标题能保存候选来历并通过再次导出校验', () => {
+  const longTitle = '旧完整包标题 ' + '甲'.repeat(10_005) + ' 不能省略的尾部';
+  const longBodyId = 'legacy-body-id-' + 'a'.repeat(180);
+  const importedProjectId = 'long-title-import';
+  const old = mapping.fullPackage(projectId, owner, '2026-12-10T08:00:00Z').toString('base64');
+  const archive = rewritePackage(old, manifest => {
+    const index = manifest.mapping.cards.findIndex((row: { id: string }) => row.id === 'source');
+    const current = manifest.mapping.cards[index];
+    current.title = longTitle;
+    const bodyIndex = manifest.mapping.versions.findIndex((row: { domain: string; id: string }) => row.domain === 'body' && row.id === current.body.id);
+    const version = manifest.mapping.versions[bodyIndex];
+    current.body.id = longBodyId;
+    version.id = longBodyId;
+    version.value.id = longBodyId;
+    manifest.mapping.stored.cards[index].json = JSON.stringify(current);
+    manifest.mapping.stored.versions[bodyIndex].id = longBodyId;
+    manifest.mapping.stored.versions[bodyIndex].json = JSON.stringify(version.value);
+  });
+  expect(mapping.previewImport(archive, owner).failures).toEqual([]);
+  mapping.execute({ type: 'project.import', expected: null, commandId: crypto.randomUUID(), projectId: importedProjectId,
+    payload: { name: '合法长标题副本', base64: archive } }, owner);
+  const source = mapping.read({ type: 'project', projectId: importedProjectId }, owner).cards.find(row => row.title === longTitle)!;
+  const session = mapping.access.openExternal(owner, importedProjectId, { label: '长标题候选代理', lifetimeMinutes: 60 });
+  mapping.access.manageExternal(owner, importedProjectId, session.session.id, { action: 'approve', scope: {
+    objects: { kind: 'cards', cardIds: [source.id] }, actions: ['candidate.add', 'card.read'],
+  } });
+  const actor = mapping.access.authenticate(session.token);
+  const proposal = mapping.externalCandidates.preview(importedProjectId, { commandId: crypto.randomUUID(), text: '这是一段合成文本',
+    target: { x: 1450, y: 145, frame: null }, sources: [{ kind: 'card', reference: ref('card', source.id, importedProjectId),
+      part: 'title', version: source.versionId }, { kind: 'card', reference: ref('card', source.id, importedProjectId),
+      part: 'body', version: source.body.versionId }] }, actor);
+  if ('receipt' in proposal) throw new Error('夹具候选尚未批准');
+  const shown = mapping.externalCandidates.forProject(importedProjectId, owner).find(row => row.previewId === proposal.previewId)!;
+  expect(shown.display.sources).toMatchObject([{ title: longTitle }, { bodyId: longBodyId }]);
+  const { previewId, displayVersion } = shown;
+  const selected = mapping.externalCandidates.decide(importedProjectId, { action: 'select', previewId, displayVersion }, owner);
+  mapping.externalCandidates.decide(importedProjectId, { action: 'execute', previewId, displayVersion, selectionId: selected.selectionId! }, owner);
+  expect(mapping.read({ type: 'version', projectId: importedProjectId, domain: 'externalCandidateTitle',
+    id: source.id, versionId: source.versionId }, owner)).toMatchObject({ title: longTitle });
+  const exported = mapping.fullPackage(importedProjectId, owner, '2026-12-10T08:00:00Z').toString('base64');
+  expect(mapping.previewImport(exported, owner).failures).toEqual([]);
+});
+
+it('当前卡的正文没有真正保存同版本时只显示来源缺口', async () => {
+  const { token } = session();
+  const source = card('source');
+  const live = new Database(join(directory, 'workspace.sqlite'), { fileMustExist: true });
+  try {
+    source.body.versionId = '未保存的版本';
+    live.prepare('UPDATE mapping_cards SET value=? WHERE id=? AND project_id=?').run(JSON.stringify(source), source.id, projectId);
+  } finally {
+    live.close();
+  }
+  const candidate = await preview(proposal(source), token);
+  expect(candidate.display).toMatchObject({ sources: [], gaps: [{ index: 1, reason: 'unverified' }] });
 });

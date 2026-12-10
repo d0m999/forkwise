@@ -2,10 +2,12 @@ import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { chmod, stat } from 'node:fs/promises';
+import { canonical } from '../domain/canonical.js';
 import { requireThat } from '../domain/errors.js';
 import { isRestrictedCanvasImage } from '../services/redact-canvas.js';
 import { actionVideos, recognitionResult } from './video-recognition-history.js';
-import type { AssetChange, Change, Project } from './contracts.js';
+import type { AssetChange, Change, Project, Receipt } from './contracts.js';
+import { parseCardReference } from './card-reference.js';
 import { assetHash, readAsset, verifyAssetBytes } from './media.js';
 import { validImage } from './media-blocks.js';
 import { hasVideoChangeEvidence, isRecord, verifyConnectorTargets, verifyProjectRecords, verifyVideoPlacementArchive, verifyVideoRecord, type PackageFailure, type VideoRecordReferences } from './package-verify.js';
@@ -15,12 +17,16 @@ import { VerificationBinding } from './verification-contracts.js';
 import { invalidVerificationReferences, verificationReferences, type VerificationReference } from './verification-evidence.js';
 import { isVideoCoverAsset, VideoCreateHistoryImportCheck, type CanvasVideo } from './video-contracts.js';
 import { videoHistoryFailure } from './video-history-verify.js';
-import { matchesVerificationBinding, verificationBindingVersion } from './versions.js';
+import { externalCandidateSourceProblem, matchesVerificationBinding, verificationBindingVersion } from './versions.js';
 import { readProjectState } from './project-state.js';
 import { WORKSPACE_APPLICATION_ID, WORKSPACE_DATABASE_VERSION } from './workspace-storage-contract.js';
 
 type HistoryAction = {
   session: string;
+  before?: Change['before'];
+  after?: Change['after'];
+  cardLifecycleChanges?: Change['cardLifecycleChanges'];
+  cardChanges?: Change['cardChanges'];
   assetChanges?: AssetChange[];
   label?: string;
   videoChanges?: Change['videoChanges'];
@@ -156,6 +162,28 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
   const readVersion = db.prepare('SELECT value FROM mapping_versions WHERE project_id=? AND domain=? AND id=? AND version_id=?');
   const projects = db.prepare('SELECT id,name,version_id AS versionId,revision FROM mapping_projects').iterate() as Iterable<Project>;
   for (const project of projects) {
+    const versionForProject = (domain: string, id: string, versionId: string) => {
+      const row = readVersion.get(project.id, domain, id, versionId) as { value: string } | undefined;
+      return row && JSON.parse(row.value) as unknown;
+    };
+    const candidateEvidenceError = '备份中的外部候选缺少一致的固定来源版本';
+    const requireCandidateSources = (origin: unknown) => {
+      requireThat(!externalCandidateSourceProblem(origin, versionForProject), 'BACKUP_DATABASE_INTEGRITY', candidateEvidenceError);
+    };
+    for (const row of db.prepare('SELECT receipt FROM mapping_receipts WHERE project_id=?')
+      .iterate(project.id) as Iterable<{ receipt: string }>) {
+      const candidate = (JSON.parse(row.receipt) as Receipt).externalCandidate;
+      if (!candidate) continue;
+      requireCandidateSources({ external: candidate.origin });
+      const sources = candidate.display?.sources;
+      requireThat(Array.isArray(sources) && canonical(sources.map(({ title: _, ...source }) => source)) === canonical(candidate.origin.sources) &&
+        canonical(candidate.display.gaps) === canonical(candidate.origin.gaps),
+        'BACKUP_DATABASE_INTEGRITY', candidateEvidenceError);
+      for (const source of sources) if (source.part === 'title') {
+        const version = versionForProject('externalCandidateTitle', parseCardReference(source.reference).cardId, source.version);
+        requireThat(isRecord(version) && version.title === source.title, 'BACKUP_DATABASE_INTEGRITY', candidateEvidenceError);
+      }
+    }
     const videoReferences: VideoRecordReferences = {
       readVersion: (domain, id, versionId) => {
         const row = readVersion.get(project.id, domain, id, versionId) as { value: string } | undefined;
@@ -170,6 +198,10 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
       for (const direction of ['undo', 'redo'] as const) {
         for (const [index, action] of stack[direction].entries()) {
           requireThat(action.session === '', 'BACKUP_SESSIONS', '备份历史含会话身份记录');
+          for (const value of [action.before, action.after,
+            ...[...(action.cardLifecycleChanges ?? []), ...(action.cardChanges ?? [])].flatMap(pair => [pair.before, pair.after])]) {
+            if (value && 'body' in value) requireCandidateSources(value.aiOrigin);
+          }
           const failure = videoHistoryFailure(db, project.id, action, `mapping.history.${direction}[${index}]`);
           requireThat(!failure, 'BACKUP_DATABASE_INTEGRITY', `备份的可执行视频历史含不可重放的记录（${failure}）。`);
           for (const pair of actionVideos(action)) {
@@ -223,6 +255,7 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
     requireThat(failures.length === 0, 'BACKUP_DATABASE_INTEGRITY',
       `备份数据库含不可读取的项目记录（${failures[0]?.path ?? ''}）。`);
     for (const card of state.cards) {
+      requireCandidateSources(card.aiOrigin);
       for (const block of card.body.blocks)
         if (validImage(block)) requireAsset(project.id, block.assetId);
       for (const item of card.attachments?.items ?? []) requireAsset(project.id, item.assetId);

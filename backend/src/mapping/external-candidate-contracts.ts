@@ -36,7 +36,7 @@ const VerifiedReference = Reference.refine(reference => {
 }, '来源须使用正规卡片引用');
 const VerifiedSource = z.union([
   CardSource.extend({ reference: VerifiedReference, part: z.literal('title'), titlePreview: z.string().max(257) }),
-  CardSource.extend({ reference: VerifiedReference, part: z.literal('body'), bodyId: Id }),
+  CardSource.extend({ reference: VerifiedReference, part: z.literal('body'), bodyId: z.string().min(1) }),
 ]);
 const SourceGap = z.strictObject({ index: z.int().positive().nullable(),
   reason: z.enum(['unverified', 'pdf-unverified', 'unprovided']) });
@@ -47,7 +47,7 @@ export const ExternalCandidateOrigin = z.strictObject({ agent: Agent, commandId:
 export type ExternalCandidateRequest = z.infer<typeof ExternalCandidateRequest>;
 export type ExternalCandidateDecision = z.infer<typeof ExternalCandidateDecision>;
 export type ExternalCandidateOrigin = z.infer<typeof ExternalCandidateOrigin>;
-export const ExternalCandidateTitleVersion = z.strictObject({ id: Id, versionId: Id, title: z.string().max(10000) });
+export const ExternalCandidateTitleVersion = z.strictObject({ id: Id, versionId: Id, title: z.string() });
 export type ExternalCandidateTitleVersion = z.infer<typeof ExternalCandidateTitleVersion>;
 type OriginSource = ExternalCandidateOrigin['sources'][number];
 export type ExternalCandidateDisplaySource = OriginSource & { title?: string };

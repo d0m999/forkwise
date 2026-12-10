@@ -7,7 +7,7 @@ import { CardOrigin } from './organize-contracts.js';
 import { ExternalCandidateTitleVersion } from './external-candidate-contracts.js';
 import { VerificationBinding, VerificationOrigin } from './verification-contracts.js';
 import { invalidVerificationReferences, verificationReferences, type VerificationReference } from './verification-evidence.js';
-import { matchesVerificationBinding, verificationBindingVersion } from './versions.js';
+import { externalCandidateSourceProblem, matchesVerificationBinding, verificationBindingVersion } from './versions.js';
 import { SECRET_KEYS } from './secret-keys.js';
 import { isVideoCoverAsset, VideoPlacementArchive, VideoSnapshotPose, VideoContentImportCheck } from './video-contracts.js';
 import { ShapeContentImportCheck } from './shape-contracts.js';
@@ -634,6 +634,10 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
     const body = isRecord(value.body) ? value.body : undefined;
     const item = isRecord(value.item) ? value.item : undefined;
     if (body) requireVersion('body', body.id, body.versionId, `mapping.cards[${index}].body`);
+    const sourceProblem = externalCandidateSourceProblem(value.aiOrigin,
+      (domain, id, version) => versionValues.get(`${domain}\u0000${id}\u0000${version}`));
+    if (sourceProblem && sourceProblem !== 'external')
+      fail(failures, 'VERSION_MISSING', `mapping.cards[${index}].aiOrigin.${sourceProblem}`, '固定来源版本与身份一致', 'missing or invalid');
     const bound = typeof value.id === 'string' && typeof value.versionId === 'string' && typeof body?.versionId === 'string'
       ? verificationBindings.get(`verificationOrigin\u0000${value.id}\u0000${verificationBindingVersion(value.versionId, body.versionId)}`) : undefined;
     if (value.verificationOrigin !== undefined || bound) {

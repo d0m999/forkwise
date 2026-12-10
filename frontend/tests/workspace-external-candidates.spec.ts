@@ -219,8 +219,10 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
     await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: crypto.randomUUID(), type: 'project.import', expected: null,
       payload: { name: '候选来源副本', base64: (await archive.body()).toString('base64'), workspaceDirectory: { mode: 'default' } } });
     await page.reload();
-    if (await navigation.getAttribute('aria-expanded') !== 'true') await navigation.click();
-    await page.getByRole('button', { name: '候选来源副本', exact: true }).click();
+    const restoredTab = page.getByRole('tab', { name: '候选来源副本', exact: true });
+    await expect(restoredTab).toBeVisible();
+    await restoredTab.click();
+    await expect(restoredTab).toHaveAttribute('aria-selected', 'true');
     await page.getByRole('button', { name: '查看外部 AI 候选来源' }).click();
     await expect(provenance).toContainText(sourceRef);
     await expect(provenance.getByRole('button', { name: '定位原卡当前位置' })).toHaveCount(0);

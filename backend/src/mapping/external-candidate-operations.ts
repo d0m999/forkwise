@@ -10,8 +10,9 @@ import type { ExternalCandidateDecision, ExternalCandidateDisplay, ExternalCandi
 import { objectKey } from './external-share-projection.js';
 import type { ExternalShares } from './external-shares.js';
 import { readSpatialScene } from './frame-membership.js';
-import { containsRect, frameAncestors, frameCandidate, spatialItems } from './frame-spatial.js';
+import { frameAncestors, frameCandidate, spatialItems } from './frame-spatial.js';
 import { INITIAL_CARD_SIZE } from './presentation-values.js';
+import { matchesRetainedCandidateBody } from './versions.js';
 
 type CandidateCommand = Extract<Command, { type: 'external.candidate.add' }>;
 type Target = ExternalCandidateRequest['target'];
@@ -226,8 +227,12 @@ export class ExternalCandidateOperations {
       const titlePreview = characters.length > 128 ? characters.slice(0, 128).join('') + '…' : card.title;
       return { kind: 'card', reference, part: 'title', version: card.versionId, titlePreview, title: card.title };
     }
-    if (source.part === 'body' && source.version === card.body.versionId)
-      return { kind: 'card', reference, part: 'body', version: card.body.versionId, bodyId: card.body.id };
+    if (source.part === 'body' && source.version === card.body.versionId) {
+      const retained = this.db.prepare("SELECT value FROM mapping_versions WHERE project_id=? AND domain='body' AND id=? AND version_id=?")
+        .get(projectId, card.body.id, card.body.versionId) as { value: string } | undefined;
+      if (retained && matchesRetainedCandidateBody(JSON.parse(retained.value), card.body.id, card.body.versionId))
+        return { kind: 'card', reference, part: 'body', version: card.body.versionId, bodyId: card.body.id };
+    }
   }
 
   private position(projectId: string, target: Target) {
@@ -244,13 +249,11 @@ export class ExternalCandidateOperations {
       const row = framesById.get(id)!;
       return { reference: formatCanvasReference(projectId, { kind: 'frame', id: row.id }), version: row.versionId, name: row.name };
     });
-    const related = new Set(frames.filter(row => containsRect(row.pose, { ...point, width: 0, height: 0 }))
-      .flatMap(row => [...frameAncestors(scene, row.id)]));
     const ordinaryIds = new Set(spatialItems(scene).map(value => value.item.id));
     const frameEdges = new Map(scene.containment?.filter(edge => !ordinaryIds.has(edge.id)).map(edge => [edge.id, edge.versionId]));
-    const basis = digest(frames.filter(row => related.has(row.id)).map(row => [row.id,
-      displayed.has(row.id) ? row.versionId : row.pose,
-      frameEdges.get(row.id) ?? null]));
+    // Placement always chooses from the current scene. Only the resulting
+    // frame and its approved ancestors form the saved version dependency.
+    const basis = digest([...displayed].map(id => [id, framesById.get(id)!.versionId, frameEdges.get(id) ?? null]));
     return { basis, view: { x, y, frame: frame && reference ? { reference, version: frame.versionId, name: frame.name,
       ...(ancestors.length ? { ancestors } : {}) } : null } };
   }
