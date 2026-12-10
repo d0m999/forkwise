@@ -16,6 +16,8 @@ import { contentEditTimes } from './search-edits.js';
 import type { SearchLibraries } from './search-language.js';
 import { searchProject, searchSegmentsFor } from './search.js';
 import { readRetainedBody } from './versions.js';
+import { captureExportSelection } from './external-export-projection.js';
+import type { ExportFormat } from './external-export-contracts.js';
 
 type Share = { shareId: string; projectId: string; sharedRevision: number; initialSnapshot: string;
   roots: CanvasObjectRef[]; members: CanvasObjectRef[]; typed: boolean; requiresReshare?: true };
@@ -25,6 +27,7 @@ type Snapshot = {
   sessionKey: string; scopeKey: string; share: Share; id: string; expiresAt: number; bytes: number;
   state: ProjectState; editTimes: Map<string, string>;
   view: ReturnType<typeof projectSharedObjects>;
+  exportView: ReturnType<typeof captureExportSelection> | null | undefined;
 };
 type PageRequest = Pick<SharedRead, 'snapshot' | 'cursor' | 'budget' | 'limit'>;
 const columns = 'id AS shareId, project_id AS projectId, revision AS sharedRevision, initial_snapshot AS initialSnapshot, roots, members';
@@ -110,6 +113,14 @@ export class ExternalShares {
   layoutMembers(projectId: string, shareId: string, actor: Principal, scope: ExternalScope) {
     const share = this.requireShare(projectId, shareId, actor.tokenHash);
     return new Set(share.members.filter(ref => mayShare(scope, ref)).map(objectKey));
+  }
+
+  exportSnapshot(projectId: string, shareId: string, snapshot: string, format: ExportFormat, actor: Principal) {
+    const fixed = this.requireSnapshot(projectId, shareId, snapshot, actor, `export.${format}`);
+    requireThat(!fixed.share.requiresReshare, 'EXPORT_RESHARE_REQUIRED', '请在工作台重新分享选区再导出', 409);
+    requireThat(fixed.exportView !== null, 'EXPORT_SIZE_LIMIT', '选区数据超过导出上限，请缩小选区后重新分享', 413);
+    requireThat(fixed.exportView, 'EXPORT_RESHARE_REQUIRED', '此快照没有选区导出投影，请在工作台重新分享', 409);
+    return { ...this.descriptor(fixed), projection: fixed.exportView };
   }
 
   coversSharedRelations(projectId: string, sessionKey: string, scope: ExternalScope, relations: CanvasObjectRef[][]) {
@@ -246,13 +257,15 @@ export class ExternalShares {
       titleVersion: hit.thoughtVersion, bodyVersion: hit.bodyVersion, titleHits: hit.titleHits.slice(0, 16), snippets };
   }
 
-  private grant(projectId: string, actor: Principal, action?: 'card.read') {
+  private grant(projectId: string, actor: Principal, action?: 'card.read' | `export.${ExportFormat}`) {
     const { external } = this.access.validate(actor);
     this.access.project(actor, projectId);
     requireThat(external?.state === 'active', 'EXTERNAL_SESSION_REQUIRED', '请使用工作台授予的外部会话', 403);
-    requireThat(external.approved.actions.includes('card.read') ||
-      (!action && external.approved.actions.includes('canvas.read')),
+    requireThat(external.approved.actions.includes('card.read') || action !== 'card.read' &&
+      external.approved.actions.includes('canvas.read'),
     'EXTERNAL_SCOPE_FORBIDDEN', '此外部会话没有所需的读取授权', 403);
+    requireThat(!action || external.approved.actions.includes(action),
+      'EXTERNAL_SCOPE_FORBIDDEN', '此外部会话没有此成品格式的授权', 403);
     return external.approved;
   }
 
@@ -292,7 +305,7 @@ export class ExternalShares {
     return { ...share, members: [...new Map(share.roots.map(ref => [objectKey(ref), ref])).values()], requiresReshare: true };
   }
 
-  private requireSnapshot(projectId: string, shareId: string, id: string, actor: Principal, action?: 'card.read') {
+  private requireSnapshot(projectId: string, shareId: string, id: string, actor: Principal, action?: 'card.read' | `export.${ExportFormat}`) {
     const scope = this.grant(projectId, actor, action);
     const share = this.requireShare(projectId, shareId, actor.tokenHash);
     this.expire();
@@ -330,12 +343,23 @@ export class ExternalShares {
       .map(({ id, name, versionId, color, deleted }) => ({ id, name, versionId, color, deleted }));
     const editTimes = new Map([...contentEditTimes(this.db, share.projectId)].filter(([cardId]) => keys.has(cardId)));
     const safeState = { project: state.project, cards, tags };
-    const bytes = Buffer.byteLength(JSON.stringify([share, safeState, [...view.rows], [...view.neighbors], [...editTimes]]), 'utf8');
-    requireThat(this.snapshots.size < (this.options.maxSnapshots ?? 1024) &&
-      this.snapshotBytes + bytes <= (this.options.maxSnapshotBytes ?? 67_108_864),
+    let bytes = Buffer.byteLength(JSON.stringify([share, safeState, [...view.rows], [...view.neighbors], [...editTimes]]), 'utf8');
+    const remaining = (this.options.maxSnapshotBytes ?? 67_108_864) - this.snapshotBytes - bytes;
+    requireThat(this.snapshots.size < (this.options.maxSnapshots ?? 1024) && remaining >= 0,
     'SNAPSHOT_CAPACITY', '固定快照容量不足，请缩小选区或等待旧快照失效', 503);
+    let exportView: Snapshot['exportView'];
+    if (scope.actions.includes('export.png') || scope.actions.includes('export.markdown')) {
+      const projection = captureExportSelection(this.db, state, index, view);
+      const size = Buffer.byteLength(JSON.stringify(projection));
+      if (size <= Math.min(2 * 1024 * 1024, remaining)) {
+        exportView = projection;
+        bytes += size;
+      } else {
+        exportView = null;
+      }
+    }
     return { share, sessionKey, scopeKey: scopeKey(scope), id, expiresAt: this.now() + (this.options.snapshotTtlMs ?? 300_000),
-      state: safeState, editTimes, view, bytes };
+      state: safeState, editTimes, view, bytes, exportView };
   }
 
   private store(fixed: Snapshot) {

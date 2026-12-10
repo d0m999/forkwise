@@ -32,6 +32,9 @@ import { ExternalCommandKey, ExternalOwnerDecision, ExternalTitleRequest, Extern
 import { ExternalLayoutDecision, ExternalLayoutRequest, ExternalLayoutSubmission } from './external-layout-contracts.js';
 import { ExternalCandidateBodyRead, ExternalCandidateDecision, ExternalCandidateRequest, ExternalCandidateSubmission } from './external-candidate-contracts.js';
 import { PdfSegmentProjectId, PdfSegmentRequest } from './pdf-segment-contracts.js';
+import {
+  EXPORT_RENDERER_PATH, EXPORT_SIZE_MESSAGE, ExportFormat, ExportTaskId, MAX_EXPORT_UPLOAD, SharedExportCompletion, SharedExportRequest,
+} from './external-export-contracts.js';
 
 // 命令接口的 JSON 请求体上限（asset.save、canvas.paste、project.import 共用）。
 export const EXECUTE_BODY_LIMIT = 48 * 1024 * 1024;
@@ -51,6 +54,10 @@ const externalCandidatePath = `${externalProjectsPath}/:id/candidate` as const;
 const pdfSegmentPath = `${externalProjectsPath}/:id/pdf-segment` as const;
 const externalTitlePath = `${externalProjectsPath}/:id/card-title` as const;
 const externalSharePath = `${externalProjectsPath}/:id/shares` as const;
+const externalExportPath = `${externalProjectsPath}/:id/exports` as const;
+const ownerExportClaim = '/api/workspace/external-exports/claim';
+const ownerExportComplete = '/api/mapping/projects/:id/external-exports/:taskId/complete';
+const exportCompletionPath = /^\/api\/mapping\/projects\/[^/]+\/external-exports\/[^/]+\/complete$/;
 const externalDecision = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('approve'), scope: ExternalScope }),
   z.strictObject({ action: z.literal('cancel') }),
@@ -60,10 +67,12 @@ const externalDecision = z.discriminatedUnion('action', [
 function restrictedWorkspaceRoute(method: string, path: string): boolean {
   if (method === 'GET') return path === externalProjectsPath || path === '/api/mapping/projects' || path === '/api/mapping/card-reference' ||
     /^\/api\/mapping\/external-access\/projects\/[^/]+\/shares$/.test(path) ||
+    /^\/api\/mapping\/external-access\/projects\/[^/]+\/exports\/[^/]+$/.test(path) ||
     /^\/api\/mapping\/external-access\/projects\/[^/]+\/(card-title|canvas-layout|candidate)\/receipt$/.test(path) ||
     /^\/api\/mapping\/projects\/[^/]+\/(map|cards\/[^/]+\/identity)$/.test(path);
   return method === 'POST' && (path === '/api/mapping/execute' ||
     /^\/api\/mapping\/external-access\/projects\/[^/]+\/pdf-segment$/.test(path) ||
+    /^\/api\/mapping\/external-access\/projects\/[^/]+\/exports$/.test(path) ||
     /^\/api\/mapping\/external-access\/projects\/[^/]+\/shares\/[^/]+\/(open|read|search)$/.test(path) ||
     /^\/api\/mapping\/external-access\/projects\/[^/]+\/(card-title|canvas-layout|candidate)\/(preview|execute)$/.test(path) ||
     /^\/api\/mapping\/(external-access\/)?projects\/[^/]+\/search$/.test(path));
@@ -122,7 +131,9 @@ export function createWorkspaceApp(
     c.header('Referrer-Policy', 'no-referrer');
     c.header(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self' " + playerOrigin + youtubePlayerPath + " https://player.bilibili.com/player.html; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+      c.req.path === EXPORT_RENDERER_PATH
+        ? "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; frame-src 'none'; object-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+        : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self' " + playerOrigin + youtubePlayerPath + " https://player.bilibili.com/player.html; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     );
     await next();
   });
@@ -140,10 +151,13 @@ export function createWorkspaceApp(
     c.json({ code: 'TOO_LARGE', message: '内容超过本次保存上限' }, 413);
   const smallBody = bodyLimit({ maxSize: 1_000_000, onError: tooLarge });
   const executeBody = bodyLimit({ maxSize: EXECUTE_BODY_LIMIT, onError: tooLarge });
+  const exportUpload = bodyLimit({ maxSize: MAX_EXPORT_UPLOAD,
+    onError: c => c.json({ code: 'EXPORT_SIZE_LIMIT', message: EXPORT_SIZE_MESSAGE }, 413) });
   app.use('/api/*', async (c, next) => {
     if (c.req.method === 'POST' && (c.req.path === '/api/mapping/execute' ||
       c.req.path === '/api/mapping/import.preview' || c.req.path === '/api/workspace/backup/validate' ||
       c.req.path === '/api/workspace/backup/restore')) return next();
+    if (c.req.method === 'POST' && exportCompletionPath.test(c.req.path)) return exportUpload(c, next);
     return smallBody(c, next);
   });
   app.post('/api/session', (c) => {
@@ -178,6 +192,17 @@ export function createWorkspaceApp(
   app.use(ownerOperationPath, requireWorkspaceApproval);
   app.use(ownerLayoutPath, requireWorkspaceApproval);
   app.use(ownerCandidatePath, requireWorkspaceApproval);
+  app.use(ownerExportClaim, requireWorkspaceApproval);
+  app.use(ownerExportComplete, requireWorkspaceApproval);
+  app.post(externalExportPath, async c =>
+    c.json(mapping.externalExports.prepare(c.req.param('id'), SharedExportRequest.parse(await c.req.json()), c.get('principal'))));
+  app.get(`${externalExportPath}/:taskId`, c => {
+    const { format } = z.strictObject({ format: ExportFormat }).parse(c.req.query());
+    return c.json(mapping.externalExports.download(c.req.param('id'), ExportTaskId.parse(c.req.param('taskId')), format, c.get('principal')));
+  });
+  app.post(ownerExportClaim, c => c.json(mapping.externalExports.claim(c.get('principal'))));
+  app.post(ownerExportComplete, async c => c.json(mapping.externalExports.complete(c.req.param('id'), ExportTaskId.parse(c.req.param('taskId')),
+    SharedExportCompletion.parse(await c.req.json()), c.get('principal'))));
   app.get(externalProjectPath, c =>
     c.json(mapping.access.externalForProject(c.get('principal'), c.req.param('id'))));
   app.post(externalProjectPath, async c =>
@@ -717,6 +742,12 @@ export function createWorkspaceApp(
     const file = staticFile('/index.html');
     return c.newResponse(file.body, file);
   });
+  app.get(EXPORT_RENDERER_PATH, c => {
+    requireThat(c.req.header('sec-fetch-site') === 'same-origin' && c.req.header('sec-fetch-dest') === 'iframe',
+      'WORKSPACE_SESSION_REQUIRED', '请从本机启动入口打开工作台以生成选区图像', 403);
+    const file = staticFile('/index.html');
+    return c.newResponse(file.body, file);
+  });
   app.get('/assets/*', (c) => {
     const file = staticFile(c.req.path);
     return c.newResponse(file.body, file);
@@ -724,6 +755,8 @@ export function createWorkspaceApp(
   app.onError((error, c) => {
     const searching = c.req.path.endsWith('/search');
     const readingPdfSegment = c.req.path.endsWith('/pdf-segment');
+    const externalExport = /^\/api\/mapping\/external-access\/projects\/[^/]+\/exports(?:\/[^/]+)?$/.test(c.req.path) ||
+      exportCompletionPath.test(c.req.path) || c.req.path === ownerExportClaim;
     const previewing = c.req.path.endsWith('/import.preview');
     const packageExport = c.req.path.endsWith('/export.package');
     const exporting = packageExport || c.req.path.endsWith('/export.md');
@@ -750,6 +783,7 @@ export function createWorkspaceApp(
         : previewing ? c.json({ code: 'INVALID_IMPORT_REQUEST', message: '导入预览请求格式无效；项目未修改' }, 400)
         : searching ? c.json({ code: 'INVALID_QUERY', message: '搜索条件格式无效；原输入未修改' }, 400)
         : readingPdfSegment ? c.json({ code: 'INVALID_PDF_SEGMENT', message: 'PDF 页段读取请求格式无效' }, 400)
+        : externalExport ? c.json({ code: 'INVALID_EXPORT_REQUEST', message: '选区成品请求格式无效' }, 400)
         : c.req.path.endsWith('/map') || c.req.path.endsWith('/changes')
         ? c.json({ code: 'INVALID_QUERY', message: '地图读取请求格式无效' }, 400)
         : c.json({ code: 'INVALID_COMMAND', message: '保存请求格式无效；原内容未修改' }, 400);
@@ -757,6 +791,7 @@ export function createWorkspaceApp(
       : exporting ? c.json({ code: 'EXPORT_FAILED', message: '摘要生成失败，请重试；项目未修改' }, 503)
       : searching ? c.json({ code: 'SEARCH_FAILED', message: '搜索暂时不可用，请保留当前条件并重试' }, 503)
       : readingPdfSegment ? c.json({ code: 'PDF_SEGMENT_UNAVAILABLE', message: '暂时无法读取此 PDF 页段，请重试' }, 503)
+      : externalExport ? c.json({ code: 'EXPORT_UNAVAILABLE', message: '暂时无法处理选区成品，请重试' }, 503)
       : c.json({ code: EXECUTE_FALLBACK_CODE, message: '保存失败，请保留当前输入并重试' }, 503);
   });
   return app;

@@ -1,9 +1,11 @@
 import type { Node } from "@xyflow/react";
-import type { ProjectState } from "./api";
+import type { SharedExportScene } from "../../backend/src/mapping/external-export-contracts";
 
 export function orderCanvas(
   nodes: Node[],
-  state: ProjectState,
+  state: Pick<SharedExportScene, 'cards' | 'texts' | 'shapes' | 'images' | 'strokes'> & {
+    videos?: SharedExportScene['videos'];
+  },
   selection: string[],
   options: { temporaryRaise?: boolean } = {},
 ): Node[] {

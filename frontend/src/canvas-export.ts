@@ -7,6 +7,7 @@ import {
 } from './canvas-export-markers';
 
 export type CanvasExportVisual = { transform: string; width: number; height: number };
+export class CanvasExportSizeError extends Error {}
 type Rect = { x: number; y: number; width: number; height: number };
 type ExportCaptureDetail = { hold: (paused: Promise<void>) => void };
 
@@ -45,10 +46,13 @@ export async function renderCanvasPng(
   root: HTMLElement,
   setExportViewport: (visual: CanvasExportVisual | null) => void,
   isCurrent: () => boolean,
+  limits?: { dimension: number; pixels: number },
 ): Promise<Blob> {
   const bounds = contentBounds(root);
   const width = Math.max(1, Math.ceil(bounds.width + EXPORT_PADDING * 2));
   const height = Math.max(1, Math.ceil(bounds.height + EXPORT_PADDING * 2));
+  if (limits && (width > limits.dimension || height > limits.dimension || width * height > limits.pixels))
+    throw new CanvasExportSizeError('画布图像超过允许尺寸');
   setExportViewport({
     width,
     height,

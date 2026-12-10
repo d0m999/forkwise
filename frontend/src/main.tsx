@@ -34,6 +34,8 @@ import { ExternalCandidateSourceDialog } from './workspace-external-candidates';
 import type { ExternalCandidateOrigin } from '../../backend/src/mapping/external-candidate-contracts';
 import { WorkspaceSelectionShare } from "./workspace-selection-share";
 import { renderCanvasPng, type CanvasExportVisual } from "./canvas-export";
+import { EXPORT_RENDERER_PATH } from "../../backend/src/mapping/external-export-contracts";
+import { SelectionExportRenderer } from "./external-export-renderer";
 import { useCanvasImageInput } from "./canvas-image-input";
 import { droppedFilePlan, fileAssetPayload, runDroppedFiles } from "./canvas-drop";
 import { openCardAttachment } from "./card-attachments";
@@ -110,6 +112,7 @@ import {
   api,
   MappingError,
   authorizeLocalSession,
+  workspaceApprovalHeaders,
   type Card,
   type Command,
   type Project,
@@ -157,7 +160,7 @@ type ActionOptions = {
 };
 
 type ChatOrigin = import('../../backend/src/mapping/chat-candidate').ChatCandidateOrigin;
-type CardData = {
+export type CardData = {
   showMenu: boolean;
   verificationAvailable: boolean;
   onChatSource:(source:ChatOrigin)=>void;
@@ -4234,6 +4237,9 @@ function Workspace() {
         }
       }}
     >
+      {workspaceAccess === 'ready' && Object.keys(workspaceApprovalHeaders()).length > 0 &&
+        <iframe src={EXPORT_RENDERER_PATH} title="选区图像渲染" aria-hidden="true" tabIndex={-1}
+          style={{ position: 'fixed', inset: '0 auto auto 0', width: 960, height: 720, opacity: 0, border: 0, pointerEvents: 'none' }} />}
       <WorkspaceGuide ready={workspaceAccess === 'ready'} showInvitation={layout.mainVisible && canOpenGuide && showNoProjects && !nav}
         editInProgress={guideEditInProgress} open={openGuide} dialog={guideDialog} navigation={navigation}
         onAccess={handleGuideAccess} />
@@ -5400,7 +5406,7 @@ function Workspace() {
   );
 }
 createRoot(document.getElementById("root")!).render(
-  <ReactFlowProvider>
+  location.pathname === EXPORT_RENDERER_PATH ? <SelectionExportRenderer thought={ThoughtCard} /> : <ReactFlowProvider>
     <Workspace />
   </ReactFlowProvider>,
 );

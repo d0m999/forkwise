@@ -2,13 +2,14 @@ import { useEffect, useRef, type CSSProperties } from 'react';
 import type { CanvasImage } from '../../backend/src/mapping/image-contracts';
 import { animateBodyImage } from './animated-body-image';
 type Animation = { naturalWidth: number; naturalHeight: number; preferences: Map<string, boolean>; key: string; inactive?: boolean };
-export function ImageSurface({ projectId, value, width, height, style, onError, animation }: {
-  projectId: string; value: CanvasImage; width: number; height: number; style?: CSSProperties; onError?: () => void;
+export function ImageSurface({ projectId, source, value, width, height, style, onError, animation }: {
+  value: CanvasImage; width: number; height: number; style?: CSSProperties; onError?: () => void;
   animation?: Animation | undefined;
-}) {
+} & ({ projectId: string; source?: never } | { projectId?: never; source: string })) {
   const quarter = value.item.pose.rotation, odd = quarter === 90 || quarter === 270;
   const w = odd ? height : width, h = odd ? width : height, crop = value.content.crop;
-  const url = `/api/mapping/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(value.content.assetId)}/content`;
+  const url = source ?? `/api/mapping/projects/${encodeURIComponent(projectId!)}` +
+    `/assets/${encodeURIComponent(value.content.assetId)}/content`;
   const canvas = useRef<HTMLCanvasElement>(null), controller = useRef<ReturnType<typeof animateBodyImage> | null>(null);
   useEffect(() => {
     if (!canvas.current || !animation) return;

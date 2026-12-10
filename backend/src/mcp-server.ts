@@ -24,6 +24,8 @@ import { ExternalCommandKey, ExternalTitleRequest, ExternalTitleSubmission } fro
 import { ExternalLayoutRequest, ExternalLayoutSubmission } from './mapping/external-layout-contracts.js';
 import { ExternalCandidateRequest, ExternalCandidateSubmission } from './mapping/external-candidate-contracts.js';
 import { maxPdfSegmentLength, PdfSegmentProjectId, PdfSegmentRequest } from './mapping/pdf-segment-contracts.js';
+import { ExportFormat, ExportTaskId, SharedExportRequest } from './mapping/external-export-contracts.js';
+import type { ExternalExports } from './mapping/external-exports.js';
 
 export interface ApiTransport {
   call(path: string, method?: string, body?: unknown, key?: string): Promise<unknown>;
@@ -165,6 +167,31 @@ export function createMcpServer(transport: ApiTransport) {
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, ({ projectId, commandId }) => result(() => transport.call(`${candidate(projectId)}/receipt?${new URLSearchParams({ commandId })}`), '读取候选回执失败'));
   const shares = (projectId: string) => `/api/mapping/external-access/projects/${encodeURIComponent(projectId)}/shares`;
+  const exports = (projectId: string) => `/api/mapping/external-access/projects/${encodeURIComponent(projectId)}/exports`;
+  server.registerTool('forkwise_prepare_selection_export', {
+    description: '从同一个工作台分享编号和固定快照准备本机选区成品。分别用不同请求 UUID 选择 png 或 markdown，重试复用原 UUID。PNG 待处理时请打开本人工作台。使用返回的任务编号与相同格式取回实际成品。',
+    inputSchema: project.extend(SharedExportRequest.shape).strict(),
+    annotations: { idempotentHint: true, openWorldHint: false },
+  }, ({ projectId, ...request }) => result(() => transport.call(exports(projectId), 'POST', request), '准备选区成品失败'));
+  server.registerTool('forkwise_download_selection_export', {
+    description: '用原外部会话、项目、任务编号和格式读取实际成品。PNG 为 MCP image 原始数据，Markdown 为 UTF-8 文本；同时返回修订、固定范围校验值、成品字节数和 SHA-256。待处理时按恢复提示打开本人工作台并重读同一任务。',
+    inputSchema: project.extend({ taskId: ExportTaskId, format: ExportFormat }).strict(),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async ({ projectId, taskId, format }) => {
+    try {
+      const view = await transport.call(`${exports(projectId)}/${taskId}?format=${format}`) as ReturnType<ExternalExports['download']>;
+      if (!('artifact' in view))
+        return { content: [{ type: 'text' as const, text: JSON.stringify(view) }], structuredContent: { response: view } };
+      const { artifact: { base64, ...artifact }, ...receipt } = view;
+      const response = { ...receipt, artifact };
+      const content = format === 'png'
+        ? { type: 'image' as const, data: base64, mimeType: artifact.mimeType }
+        : { type: 'text' as const, text: Buffer.from(base64, 'base64').toString('utf8') };
+      return { content: [content], structuredContent: { response } };
+    } catch (error) {
+      return readError(error, '读取选区成品失败');
+    }
+  });
   const shared = project.extend(ShareId.shape);
   server.registerTool('forkwise_list_workspace_shares', {
     description: '列出本人交给此外部会话的工作台选区及其初始快照。初始快照过期后可按原成员重开。',

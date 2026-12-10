@@ -39,6 +39,7 @@ import { completeMediaHistory } from './history.js';
 import { readImageChips, readCanvasSelection, type CanvasTarget } from './canvas-context.js';
 import { readAsset, readPdfMetadata, saveAsset, validateImageAssets } from './media.js';
 import { readPdfSegment } from './pdf-segment.js';
+import { ExternalExports } from './external-exports.js';
 import type { PdfSegmentRequest } from './pdf-segment-contracts.js';
 import { buildFullPackage } from './full-package.js';
 import { decodeArchive, importPackage, previewImport as previewPackageSource, type ImportPreview } from './package-import.js';
@@ -126,6 +127,7 @@ export interface CommitOptions {
 export class Mapping {
   readonly access: AccessService;
   readonly externalShares: ExternalShares;
+  readonly externalExports: ExternalExports;
   readonly externalOperations: ExternalOperations;
   readonly externalLayout: ExternalLayoutOperations;
   readonly externalCandidates: ExternalCandidateOperations;
@@ -144,6 +146,7 @@ export class Mapping {
     this.compact = new CompactMaps(db, options.compact);
     this.searchLibraries = new SearchLibraries(options.searchAssetReader);
     this.externalShares = new ExternalShares(db, this.access, id => this.project(id), this.searchLibraries, options.compact);
+    this.externalExports = new ExternalExports(db, this.access, this.externalShares, options.compact?.clock);
     this.externalOperations = new ExternalOperations(db, this.access, this.externalShares, (command, actor, approval) =>
       this.commit(command, actor, undefined, undefined, undefined, approval));
     this.externalLayout = new ExternalLayoutOperations(db, this.access, this.externalShares,
@@ -154,6 +157,7 @@ export class Mapping {
   }
   close() {
     for (const request of this.metadataRequests.values()) request.abort();
+    this.externalExports.close();
     this.organize.close();
     this.db.close();
   }

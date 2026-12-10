@@ -159,6 +159,14 @@ Agent 可从 `forkwise_external_access` 核对 `assetId`、`version` 和获准�
 
 选中单个非卡片对象可点「复制画布对象引用」。在工作台顶部「打开卡片引用」可粘贴卡片、PDF 或其他画布对象的引用。其他对象按其稳定身份定位，原文件与各个画布项身份仍各自独立。
 
+### 取回分享选区的 PNG 和 Markdown
+
+在「外部 Agent 授权」勾选所需的「导出 PNG」和「导出 Markdown」，再把选区分享给该会话。用 `forkwise_prepare_selection_export` 提交 `projectId`、`shareId`、同一份 `snapshot` 和 `format`（`png` 或 `markdown`），各用一个 `requestId`（UUID）。准备请求丢失时，按原参数和编号重试。
+
+用 `forkwise_download_selection_export` 提交 `projectId`、返回的 `taskId` 和原格式。PNG 以 MCP 图像内容返回，Markdown 以 UTF-8 文本返回。两份成品可按 `revision`、`snapshot` 和 `scopeDigest` 核对同一保存范围，并各自带覆盖、缺口和 SHA-256。Markdown 包含获准卡片的标题、正文、标签及可安全显示的关系。PNG 使用固定画布位置、叠放和已保存的获准素材。
+
+PNG 显示 `pending` 时，从本机启动入口打开工作台，再读取原任务。工作台可继续切项目、视口或选区，已准备任务仍用原快照。成品与快照同期限，工作台服务重启后可重开原分享并明确使用新的保存快照。尺寸超限时缩小选区后重新分享。取回时仍需原会话和有效的格式授权。准备及取回成品均不占撤销步。
+
 ## 验证
 
 ```sh

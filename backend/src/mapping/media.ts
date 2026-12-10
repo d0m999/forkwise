@@ -154,7 +154,7 @@ export function restoreAsset(
   else writeAssetRow(db, projectId, change.after);
 }
 
-function completePng(bytes: Buffer): boolean {
+export function completePng(bytes: Buffer): boolean {
   if (bytes.length < 20) return false;
   for (let at = 8; at + 12 <= bytes.length; ) {
     const size = bytes.readUInt32BE(at),
