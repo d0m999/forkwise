@@ -589,7 +589,8 @@ export class Mapping {
         if (command.type === 'body.edit')
           for (const id of command.payload.requiredAssetIds ?? []) readAsset(this.db, command.projectId, id);
         const unchanged = (revision: number): Receipt => {
-          if (command.type !== 'card.layout' && command.type !== 'text.layout' && !derivedVideo) interruptGroup(this.db, command, actor.tokenHash);
+          if (!external && command.type !== 'card.layout' && command.type !== 'text.layout' && !derivedVideo)
+            interruptGroup(this.db, command, actor.tokenHash);
           const receipt = {
             commandId: command.commandId,
             projectId: command.projectId,

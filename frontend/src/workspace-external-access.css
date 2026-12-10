@@ -49,6 +49,21 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+.external-access-targets {
+  padding-inline-start: var(--search-space-md);
+}
+.external-access-range {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--search-space-md);
+}
+.external-access-range label {
+  display: grid;
+  flex: 1 1 8rem;
+}
+.external-access-range input {
+  min-width: 0;
+}
 .workspace-external-access input[readonly] {
   width: 100%;
 }

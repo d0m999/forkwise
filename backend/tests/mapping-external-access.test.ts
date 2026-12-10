@@ -28,6 +28,7 @@ it('正式 stdio 与回环 HTTP 共用会话与卡片授权，丢失回执可重
   const project = '/api/mapping/projects/p';
   const management = project + '/external-access';
   const execute = '/api/mapping/execute';
+  const proofs = new Map<string, string>();
   const apply = (type: string, expected: unknown, payload: object, projectId = 'p') =>
     mapping.execute({ commandId: crypto.randomUUID(), type, expected, payload, projectId }, owner);
   const card = (id: string) => {
@@ -42,6 +43,7 @@ it('正式 stdio 与回环 HTTP 共用会话与卡片授权，丢失回执可重
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(cookie ? { Cookie: cookie, 'Sec-Fetch-Site': 'same-origin' } : {}),
+        ...(cookie && proofs.has(cookie) ? { 'X-Forkwise-Workspace-Approval': proofs.get(cookie)! } : {}),
         ...(method !== 'GET' ? { Origin: origin } : {}),
         ...(data === undefined ? {} : { 'Content-Type': 'application/json' }),
         ...extra,
@@ -53,18 +55,22 @@ it('正式 stdio 与回环 HTTP 共用会话与卡片授权，丢失回执可重
   async function browserCookie(token: string) {
     const session = await http('/api/session', { token, method: 'POST', extra: { 'Sec-Fetch-Site': 'same-origin' } });
     expect(session.status).toBe(200);
-    expect(session.cookies).toHaveLength(2);
-    return session.cookies.map(value => value.split(';')[0]).join('; ');
+    expect(session.cookies).toHaveLength(1);
+    expect(session.body).toEqual({ authorized: true });
+    const cookie = session.cookies[0]!.split(';')[0]!;
+    proofs.set(cookie, mapping.access.workspaceProof(mapping.access.authenticate(token)));
+    expect(cookie).not.toContain(proofs.get(cookie)!);
+    return cookie;
   }
-  const clients: { client: Client; transport: StdioClientTransport; pid: number }[] = [];
+  const clients: { client: Client; transport: StdioClientTransport }[] = [];
   async function mcp(token: string) {
     const client = new Client({ name: 'external-access-test', version: '1.0.0' });
     const transport = new StdioClientTransport({
       command: process.execPath, args: ['--import', 'tsx', 'src/mcp.ts'], cwd: process.cwd(),
       env: { PATH: process.env.PATH ?? '', FORKWISE_URL: origin, FORKWISE_AGENT_TOKEN: token }, stderr: 'pipe',
     });
+    clients.push({ client, transport });
     await client.connect(transport);
-    clients.push({ client, transport, pid: transport.pid! });
     return (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args });
   }
   const scope = (cardIds: string[]): ExternalScope => ({ actions: ['card.read'], objects: { kind: 'cards', cardIds } });
@@ -85,6 +91,11 @@ it('正式 stdio 与回环 HTTP 共用会话与卡片授权，丢失回执可重
     apply('thought.create', null, { id: 'other-card', title: 'PRIVATE_PROJECT', text: 'outside', x: 0, y: 0 }, 'private');
     apply('tag.create', { cardTags: null }, { id: 'kept-tag', name: 'visible tag', cardId: 'in-a' });
     apply('tag.create', { cardTags: null }, { id: 'hidden-tag', name: 'PRIVATE_TAG', cardId: 'out' });
+    apply('body.edit', card('in-b').body.versionId, { id: 'in-b', blocks: [
+      { id: 'heading', type: 'heading', level: 2, text: 'Heading' },
+      { id: 'list', type: 'listItem', listType: 'todo', checked: true, text: 'Item' },
+      { id: 'quote', type: 'quote', text: 'Quote' },
+    ] });
     apply('search.save', null, { query: { text: 'PRIVATE_QUERY', tagIds: ['hidden-tag'] } });
 
     let cookie = await browserCookie(ownerToken);
@@ -108,7 +119,7 @@ it('正式 stdio 与回环 HTTP 共用会话与卡片授权，丢失回执可重
     } } });
     expect((await http(project + '/map?view=index', { token: restricted.token })).status).toBe(403);
     expect((await http(management, { token: ownerToken, extra: { 'Sec-Fetch-Site': 'same-origin' } })).status).toBe(403);
-    expect((await http(management, { cookie: cookie.split('; ')[0]! })).status).toBe(403);
+    expect((await http(management, { cookie, extra: { 'X-Forkwise-Workspace-Approval': '' } })).status).toBe(403);
     expect((await http(management, { cookie, extra: { 'Sec-Fetch-Site': 'cross-site' } })).status).toBe(403);
     const wrongHost = await new Promise<number | undefined>((resolve, reject) => {
       get(origin + management, { headers: { Host: 'forged.invalid:' + port, Cookie: cookie } }, response => {
@@ -173,8 +184,17 @@ it('正式 stdio 与回环 HTTP 共用会话与卡片授权，丢失回执可重
       snapshot: page.body.snapshot, items: [{ id: 'in-b' }],
     } } });
     expect((await http(nextPath, { token: readOnlyTwin.token })).body.code).toBe('AUTHORIZATION_CHANGED');
+    const richBody = await run('forkwise_read_map', {
+      projectId: 'p', view: 'body', cardId: 'in-b', snapshot: page.body.snapshot,
+    });
+    expect(richBody).toMatchObject({ structuredContent: { response: { items: [
+      { id: 'heading', type: 'heading' }, { id: 'list', type: 'listItem' }, { id: 'quote', type: 'quote' },
+    ] } } });
     expect((await http(project + '/map?view=index', { token: broad.token })).body.totalItems).toBe(4);
     const legacy = mapping.access.issue('agent', ['p']);
+    const runLegacy = await mcp(legacy);
+    expect(await runLegacy('forkwise_list_workspace_projects')).toMatchObject({ isError: true });
+    expect(await runLegacy('forkwise_search_workspace_cards', { projectId: 'p', text: 'shared' })).toMatchObject({ isError: true });
     const legacyMap = await http(project + '/map?view=index', { token: legacy });
     expect(legacyMap.body.totalItems).toBe(4);
     expect((await http(project + '/map?view=index&snapshot=' + legacyMap.body.snapshot, { token: restricted.token })).body.code)
@@ -239,6 +259,21 @@ it('正式 stdio 与回环 HTTP 共用会话与卡片授权，丢失回执可重
     expect(state()).toEqual(before);
     expect(mapping.access.db.prepare('SELECT 1 FROM mapping_receipts WHERE command_id=?').get(write.commandId)).toBeUndefined();
 
+    const editGroup = 'owner-established-edit-group';
+    const editOwnerBody = (text: string) => mapping.execute({
+      type: 'body.edit', projectId: 'p', expected: card('out').body.versionId, commandId: crypto.randomUUID(),
+      editGroup, payload: { id: 'out', text },
+    }, owner);
+    editOwnerBody('owner draft one');
+    const history = () => mapping.read({ type: 'history', projectId: 'p' }, owner);
+    const ownerHistory = history();
+    expect((await attempt(patch('authorized-no-op', bodyTarget, 'o'))).body)
+      .toMatchObject({ changedIds: [], revision: ownerHistory.revision });
+    editOwnerBody('owner draft two');
+    expect(history().undo).toHaveLength(ownerHistory.undo.length);
+    apply('history.undo', history().revision, { actionId: ownerHistory.undo.at(-1)!.id });
+    expect(card('out').body.blocks[0]!.text).toBe('PRIVATE_BODY');
+
     const edit = patch('authorized-body-edit');
     const edited = await attempt(edit);
     expect(edited.body).toMatchObject({ approvedBy: owner.actor.id, bodyVersionId: expect.any(String) });
@@ -277,17 +312,28 @@ it('正式 stdio 与回环 HTTP 共用会话与卡片授权，丢失回执可重
     expect((await http(project + '/map?view=index', { token: broad.token })).body.totalItems).toBe(4);
     expect(card('in-a').body.blocks[0]!.text).toBe('dne');
   } finally {
-    for (const { client, transport, pid } of clients) {
-      await client.close();
-      expect(transport.pid).toBeNull();
-      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
-    }
-    await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
-    const probe = createServer().listen(port, '127.0.0.1');
-    await once(probe, 'listening');
-    await new Promise<void>(resolve => probe.close(() => resolve()));
-    mapping.close();
-    expect(lstatSync(directory).isDirectory()).toBe(true);
-    rmSync(directory, { recursive: true });
+    const closed = await Promise.allSettled([
+      ...clients.map(async ({ client, transport }) => {
+        const pid = transport.pid;
+        try { await client.close(); } finally { await transport.close(); }
+        expect(transport.pid).toBeNull();
+        if (pid !== null) expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+      }),
+      new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve())),
+    ]);
+    const final = await Promise.allSettled([
+      (async () => {
+        const probe = createServer().listen(port, '127.0.0.1');
+        try { await once(probe, 'listening'); }
+        finally { await new Promise<void>(resolve => probe.close(() => resolve())); }
+      })(),
+      Promise.resolve().then(() => {
+        mapping.close();
+        expect(lstatSync(directory).isDirectory()).toBe(true);
+        rmSync(directory, { recursive: true });
+      }),
+    ]);
+    const errors = [...closed, ...final].flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+    if (errors.length) throw new AggregateError(errors, '回归资源清理失败');
   }
 }, 30_000);

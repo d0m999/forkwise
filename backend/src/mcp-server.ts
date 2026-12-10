@@ -97,13 +97,13 @@ export function createMcpServer(transport: ApiTransport) {
     description: '列出当前会话可见的开放工作台项目。',
     inputSchema: z.strictObject({}),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, () => result(() => transport.call('/api/mapping/projects')));
+  }, () => result(() => transport.call('/api/mapping/external-access/projects')));
   server.registerTool('forkwise_search_workspace_cards', {
     description: '在已授权的开放工作台卡片中搜索标题、正文与标签。返回本次可见命中。',
     inputSchema: SearchQuerySchema.omit({ type: true }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, ({ projectId, ...query }) =>
-    result(() => transport.call(`/api/mapping/projects/${encodeURIComponent(projectId)}/search`, 'POST', query)));
+    result(() => transport.call(`/api/mapping/external-access/projects/${encodeURIComponent(projectId)}/search`, 'POST', query)));
   server.registerTool(
     'forkwise_begin_external_research',
     {

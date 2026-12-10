@@ -173,8 +173,10 @@ export async function startWorkspace(host: {
       )
         throw new Error('启动凭证文件权限不安全');
       const token = mapping.access.issue('human', ['*']);
+      const workspaceApproval = mapping.access.workspaceProof(mapping.access.authenticate(token));
+      const fragment = new URLSearchParams({ token, workspaceApproval });
       ftruncateSync(fd, 0);
-      writeFileSync(fd, JSON.stringify({ url: `${origin}/#token=${token}`, origin }));
+      writeFileSync(fd, JSON.stringify({ url: `${origin}/#${fragment}`, origin }));
       console.log(
         `见岔开放工作台 ${version}：${origin}（仅本机）。请用本机账户打开 ${accessPath} 中的 url；凭证不会输出到日志。`,
       );

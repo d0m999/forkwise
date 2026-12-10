@@ -1,7 +1,9 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { AccessService } from '../../backend/src/services/access';
 import type { ExternalAction, ExternalScope } from '../../backend/src/mapping/external-access-contracts';
 import type { Card, Project } from '../../backend/src/mapping/contracts';
+import { validBodyPatchRange } from '../../backend/src/mapping/body-text';
+import { workspaceApprovalHeaders } from './api';
 import './workspace-external-access.css';
 
 type Session = ReturnType<AccessService['externalForProject']>[number];
@@ -21,7 +23,8 @@ const stateNames: Record<Session['state'], string> = {
 };
 const confirmedActions = new Set<ExternalAction>(['card.title', 'canvas.layout', 'candidate.add']);
 
-type Props = { project: Project; cards: Card[]; selection: readonly string[]; disabled: boolean };
+type Props = { project: Project; cards: Card[]; selection: readonly string[]; disabled: boolean;
+  dialog: RefObject<HTMLDialogElement | null> };
 
 function requestError(cause: unknown) {
   return cause instanceof Error ? cause.message : '暂时无法打开外部会话授权。';
@@ -40,8 +43,7 @@ export function WorkspaceExternalAccess({ disabled, ...props }: Props) {
   </>;
 }
 
-function ExternalAccessDialog({ project, cards, selection, close }: Omit<Props, 'disabled'> & { close: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+function ExternalAccessDialog({ project, cards, selection, dialog, close }: Omit<Props, 'disabled'> & { close: () => void }) {
   const endpoint = `/api/mapping/projects/${encodeURIComponent(project.id)}/external-access`;
   const [sessions, setSessions] = useState<Session[]>([]);
   const [busy, setBusy] = useState(true);
@@ -55,7 +57,8 @@ function ExternalAccessDialog({ project, cards, selection, close }: Omit<Props, 
   async function request<T>(method = 'GET', payload?: unknown, signal?: AbortSignal): Promise<T> {
     const response = await fetch(endpoint, {
       method, credentials: 'same-origin', ...(signal ? { signal } : {}),
-      ...(payload ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {}),
+      headers: { ...workspaceApprovalHeaders(), ...(payload ? { 'Content-Type': 'application/json' } : {}) },
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.message ?? '外部会话授权暂时不可用。');
@@ -92,13 +95,18 @@ function ExternalAccessDialog({ project, cards, selection, close }: Omit<Props, 
     });
   }
 
+  function requestClose() {
+    dialog.current?.close();
+    close();
+  }
+
   const cardName = (id: string) => cards.find(card => card.id === id)?.title || id;
   const selectedCardIds = cards.filter(card => selection.includes(card.item.id)).map(card => card.id);
   return <dialog ref={dialog} className="workspace-backup workspace-external-access" aria-labelledby="external-access-title"
-    onCancel={event => { event.preventDefault(); close(); }}>
+    onCancel={event => { event.preventDefault(); requestClose(); }}>
     <header>
       <h2 id="external-access-title">外部 Agent 授权</h2>
-      <button type="button" autoFocus onClick={close}>关闭</button>
+      <button type="button" autoFocus onClick={requestClose}>关闭</button>
     </header>
     <p className="workspace-backup-version">当前项目 · {project.name}</p>
     <p>撤销或到期会停止后续访问。Agent 已取得的内容仍由对方保留。</p>
@@ -141,10 +149,29 @@ function ExternalAccessDialog({ project, cards, selection, close }: Omit<Props, 
         <p className="workspace-backup-version"><time dateTime={session.expiresAt}>
           {new Date(session.expiresAt).toLocaleString('zh-CN', { hour12: false })}
         </time> 到期</p>
-        {session.approved && <p>
-          {session.approved.objects.kind === 'project' ? '整个项目' : session.approved.objects.cardIds.map(cardName).join('、')}
-          {' · '}{session.approved.actions.map(action => actionNames[action]).join('、')}
-        </p>}
+        {session.approved && <>
+          <p>{session.approved.objects.kind === 'project' ? '整个项目' : session.approved.objects.cardIds.map(cardName).join('、')}</p>
+          <ul aria-label="已批准的操作">
+            {session.approved.actions.map(action => {
+              const permission = session.effective?.confirmation.find(value => value.action === action);
+              return <li key={action}>{actionNames[action]}{permission && <small>
+                {permission.available ? '已开放' : '执行入口尚未开放'}
+                {' · '}{permission.requirement === 'per_operation' ? '每次需本人确认' : '无需逐次确认'}
+              </small>}</li>;
+            })}
+          </ul>
+          {session.approved.body && <ul aria-label="已批准的正文区间">
+            {session.approved.body.map((target, index) => <li key={index}>
+              {cardName(target.cardId)} · 正文块 {target.blockId} · 字符 [{target.range.start}, {target.range.end})
+            </li>)}
+          </ul>}
+          {session.approved.pdf && <ul aria-label="已批准的 PDF 页段">
+            {session.approved.pdf.map((target, index) => <li key={index}>
+              {pdfName(cards, target.assetId)} · 第 {target.firstPage}–{target.lastPage} 页
+              <small>版本 {target.version}</small>
+            </li>)}
+          </ul>}
+        </>}
         {session.state === 'pending' && <div className="workspace-backup-actions">
           <button type="button" disabled={busy} onClick={() => setReview(session.id)}>审阅授权</button>
           <button type="button" disabled={busy} onClick={() => void decide(session.id, { action: 'cancel' })}>取消申请</button>
@@ -159,6 +186,31 @@ function ExternalAccessDialog({ project, cards, selection, close }: Omit<Props, 
   </dialog>;
 }
 
+type RangeChoice = { included: boolean; from: number; to: number };
+
+function validRange(choice: RangeChoice, min: number, max: number) {
+  return Number.isSafeInteger(choice.from) && Number.isSafeInteger(choice.to) &&
+    choice.from >= min && choice.to <= max && choice.from <= choice.to;
+}
+
+function pdfName(cards: Card[], assetId: string) {
+  return cards.flatMap(card => card.attachments?.items ?? []).find(item => item.assetId === assetId)?.name ?? assetId;
+}
+
+function ScopeRange({ kind, choice, min, max, change }: {
+  kind: '正文' | 'PDF'; choice: RangeChoice; min: number; max: number;
+  change: (choice: RangeChoice) => void;
+}) {
+  return <div className="external-access-range">
+    <label>{kind === '正文' ? '正文起点' : 'PDF 起始页'}<input type="number" min={min} max={max} required
+      value={Number.isNaN(choice.from) ? '' : choice.from}
+      onChange={event => change({ ...choice, from: event.target.valueAsNumber })} /></label>
+    <label>{kind === '正文' ? '正文终点（不含）' : 'PDF 末页'}<input type="number" min={min} max={max} required
+      value={Number.isNaN(choice.to) ? '' : choice.to}
+      onChange={event => change({ ...choice, to: event.target.valueAsNumber })} /></label>
+  </div>;
+}
+
 function ReviewScope({ session, cards, selectedCardIds, busy, approve }: {
   session: Session; cards: Card[]; selectedCardIds: string[]; busy: boolean; approve: (scope: ExternalScope) => void;
 }) {
@@ -166,18 +218,39 @@ function ReviewScope({ session, cards, selectedCardIds, busy, approve }: {
   const [cardIds, setCardIds] = useState(session.requested?.objects.kind === 'cards'
     ? session.requested.objects.cardIds.filter(id => cards.some(card => card.id === id)) : selectedCardIds);
   const [actions, setActions] = useState<ExternalAction[]>(session.requested?.actions ?? ['card.read']);
-  const requestedBody = session.requested?.body?.filter(target => kind === 'project' || cardIds.includes(target.cardId)) ?? [];
-  const requestedPdf = session.requested?.pdf ?? [];
-  const effectiveActions = actions.filter(action => (action !== 'body.patch' || requestedBody.length) &&
-    (action !== 'pdf.segment' || requestedPdf.length));
-  const valid = effectiveActions.length > 0 && (kind === 'project' || cardIds.length > 0 && cardIds.length <= 200);
+  const [bodyChoices, setBodyChoices] = useState(() => (session.requested?.body ?? [])
+    .map(target => ({ included: true, from: target.range.start, to: target.range.end })));
+  const [pdfChoices, setPdfChoices] = useState(() => (session.requested?.pdf ?? [])
+    .map(target => ({ included: true, from: target.firstPage, to: target.lastPage })));
+  const bodyRows = (session.requested?.body ?? []).flatMap((target, index) => {
+    if (kind === 'cards' && !cardIds.includes(target.cardId)) return [];
+    const card = cards.find(value => value.id === target.cardId);
+    const text = card?.body.versionId === target.bodyVersionId
+      ? card.body.blocks.find(block => block.id === target.blockId)?.text : undefined;
+    const choice = bodyChoices[index]!;
+    const range = { start: choice.from, end: choice.to };
+    const valid = text !== undefined && validRange(choice, target.range.start, target.range.end) && validBodyPatchRange(text, range);
+    return [{ target: { ...target, range }, requested: target.range, card, text, choice, valid, index }];
+  });
+  const pdfRows = (session.requested?.pdf ?? []).map((target, index) => {
+    const choice = pdfChoices[index]!;
+    return { target: { ...target, firstPage: choice.from, lastPage: choice.to }, requested: target,
+      choice, valid: validRange(choice, target.firstPage, target.lastPage), index };
+  });
+  const body = bodyRows.filter(row => row.choice.included);
+  const pdf = pdfRows.filter(row => row.choice.included);
+  const effectiveActions = actions.filter(action => (action !== 'body.patch' || bodyRows.length) &&
+    (action !== 'pdf.segment' || pdfRows.length));
+  const valid = effectiveActions.length > 0 && (kind === 'project' || cardIds.length > 0 && cardIds.length <= 200) &&
+    (!effectiveActions.includes('body.patch') || body.length > 0 && body.every(row => row.valid)) &&
+    (!effectiveActions.includes('pdf.segment') || pdf.length > 0 && pdf.every(row => row.valid));
   return <form className="external-access-review" onSubmit={event => {
     event.preventDefault();
     if (valid) approve({
       objects: kind === 'project' ? { kind } : { kind, cardIds },
       actions: effectiveActions,
-      ...(effectiveActions.includes('body.patch') ? { body: requestedBody } : {}),
-      ...(effectiveActions.includes('pdf.segment') ? { pdf: requestedPdf } : {}),
+      ...(effectiveActions.includes('body.patch') ? { body: body.map(row => row.target) } : {}),
+      ...(effectiveActions.includes('pdf.segment') ? { pdf: pdf.map(row => row.target) } : {}),
     });
   }}>
     <h4>授予 {session.label} 的范围</h4>
@@ -198,7 +271,7 @@ function ReviewScope({ session, cards, selectedCardIds, busy, approve }: {
     <fieldset disabled={busy}>
       <legend>允许的操作</legend>
       {(Object.keys(actionNames) as ExternalAction[]).map(action => {
-        const disabled = action === 'body.patch' && !requestedBody.length || action === 'pdf.segment' && !requestedPdf.length;
+        const disabled = action === 'body.patch' && !bodyRows.length || action === 'pdf.segment' && !pdfRows.length;
         return <label key={action}>
           <input type="checkbox" checked={!disabled && actions.includes(action)} disabled={disabled}
             onChange={event => setActions(event.target.checked ? [...actions, action] : actions.filter(value => value !== action))} />
@@ -206,22 +279,34 @@ function ReviewScope({ session, cards, selectedCardIds, busy, approve }: {
             {disabled && <small>需 Agent 提供具体范围</small>}</span>
         </label>;
       })}
-      {effectiveActions.includes('body.patch') && <ul>
-        {requestedBody.map((target, index) => {
-          const card = cards.find(card => card.id === target.cardId);
-          const text = card?.body.versionId === target.bodyVersionId
-            ? card.body.blocks.find(block => block.id === target.blockId)?.text : undefined;
-          return <li key={index}>{card?.title || target.cardId}，字符 {target.range.start}–{target.range.end}
-            {text !== undefined ? <blockquote>{text.slice(target.range.start, target.range.end) || '插入点'}</blockquote>
-              : '，正文版本已变化'}</li>;
-        })}
+      {effectiveActions.includes('body.patch') && <ul className="external-access-targets" aria-label="正文授权对象">
+        {bodyRows.map(({ target, requested, text, card, choice, valid, index }) => <li key={index}>
+          <label>
+            <input type="checkbox" checked={choice.included} onChange={event =>
+              setBodyChoices(bodyChoices.with(index, { ...choice, included: event.target.checked }))} />
+            <span>{card?.title || target.cardId} <small>正文块 {target.blockId}</small></span>
+          </label>
+          {choice.included && <>
+            <ScopeRange kind="正文" choice={choice} min={requested.start} max={requested.end}
+              change={next => setBodyChoices(bodyChoices.with(index, next))} />
+            {valid ? <blockquote>{text!.slice(choice.from, choice.to) || '插入点'}</blockquote>
+              : <p>{text === undefined ? '请让 Agent 以当前正文版本重新申请。' : '请在申请范围内选择完整字符。'}</p>}
+          </>}
+        </li>)}
       </ul>}
-      {effectiveActions.includes('pdf.segment') && <ul>
-        {requestedPdf.map((target, index) => {
-          const name = cards.flatMap(card => card.attachments?.items ?? []).find(item => item.assetId === target.assetId)?.name;
-          return <li key={index}>{name ?? target.assetId}，第 {target.firstPage}–{target.lastPage} 页
-            <small>版本 {target.version}</small></li>;
-        })}
+      {effectiveActions.includes('pdf.segment') && <ul className="external-access-targets" aria-label="PDF 授权对象">
+        {pdfRows.map(({ target, requested, choice, valid, index }) => <li key={index}>
+          <label>
+            <input type="checkbox" checked={choice.included} onChange={event =>
+              setPdfChoices(pdfChoices.with(index, { ...choice, included: event.target.checked }))} />
+            <span>{pdfName(cards, target.assetId)} <small>版本 {target.version}</small></span>
+          </label>
+          {choice.included && <>
+            <ScopeRange kind="PDF" choice={choice} min={requested.firstPage} max={requested.lastPage}
+              change={next => setPdfChoices(pdfChoices.with(index, next))} />
+            {!valid && <p>请在申请的页段内选择起始页和末页。</p>}
+          </>}
+        </li>)}
       </ul>}
     </fieldset>
     <button type="submit" disabled={busy || !valid}>批准授权</button>

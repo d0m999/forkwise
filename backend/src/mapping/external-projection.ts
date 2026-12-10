@@ -11,10 +11,12 @@ export function requireExternalCard(scope: ExternalScope, cardId: string) {
 
 export function projectExternalCard(card: Card, tags: readonly Tag[]): Card {
   const { id, title, versionId, body, item, cardTags } = card;
+  const { x, y, width, height } = item.pose;
   return {
     id, title, versionId,
-    item: { id: item.id, versionId: item.versionId, pose: item.pose },
-    ...(cardTags ? { cardTags: { ...cardTags, tagIds: cardTags.tagIds.filter(id => tags.some(tag => tag.id === id && !tag.deleted)) } } : {}),
+    item: { id: item.id, versionId: item.versionId, pose: { x, y, width, height } },
+    ...(cardTags ? { cardTags: { id: cardTags.id, versionId: cardTags.versionId,
+      tagIds: cardTags.tagIds.filter(id => tags.some(tag => tag.id === id && !tag.deleted)) } } : {}),
     body: { id: body.id, versionId: body.versionId, blocks: projectExternalBlocks(body.blocks) },
   };
 }
@@ -23,11 +25,13 @@ export function projectExternalBlocks(blocks: Card['body']['blocks']): Card['bod
   // Retain displayed text and table cells, with explicit fields. Rich media,
   // references, opaque extension JSON and material provenance have other scopes.
   return blocks.filter(block => ['text', 'heading', 'listItem', 'quote', 'code', 'table'].includes(block.type) && editableBlock(block))
-    .map(({ id, type, text, rows, header, language, wrap }) => {
+    .map(({ id, type, text, rows, header, language, wrap, level, listType, checked }) => {
       if (type === 'table') return { id, type, header, rows: (rows as { text: string }[][])
         .map(row => row.map(cell => ({ text: cell.text }))) };
       if (type === 'code') return { id, type, text, language, wrap };
-      return { id, type: 'text', text };
+      if (type === 'heading') return { id, type, text, level };
+      if (type === 'listItem') return { id, type, text, listType, ...(listType === 'todo' ? { checked } : {}) };
+      return { id, type, text };
     });
 }
 

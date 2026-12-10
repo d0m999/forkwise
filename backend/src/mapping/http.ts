@@ -34,6 +34,8 @@ export const EXECUTE_BODY_LIMIT = 48 * 1024 * 1024;
 const PACKAGE_REQUEST_OVERHEAD = 4 * 1024;
 export const PACKAGE_MAX_BYTES = Math.floor((EXECUTE_BODY_LIMIT - PACKAGE_REQUEST_OVERHEAD) / 4) * 3;
 const externalSelfPath = '/api/mapping/external-access/self';
+const externalProjectsPath = '/api/mapping/external-access/projects';
+const externalSearchPath = `${externalProjectsPath}/:id/search` as const;
 const externalProjectPath = '/api/mapping/projects/:id/external-access';
 const externalDecision = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('approve'), scope: ExternalScope }),
@@ -42,10 +44,10 @@ const externalDecision = z.discriminatedUnion('action', [
 ]);
 
 function restrictedWorkspaceRoute(method: string, path: string): boolean {
-  if (method === 'GET') return path === '/api/mapping/projects' || path === '/api/mapping/card-reference' ||
+  if (method === 'GET') return path === externalProjectsPath || path === '/api/mapping/projects' || path === '/api/mapping/card-reference' ||
     /^\/api\/mapping\/projects\/[^/]+\/(map|cards\/[^/]+\/identity)$/.test(path);
   return method === 'POST' && (path === '/api/mapping/execute' ||
-    /^\/api\/mapping\/projects\/[^/]+\/search$/.test(path));
+    /^\/api\/mapping\/(external-access\/)?projects\/[^/]+\/search$/.test(path));
 }
 
 function isVerificationKind(kind: string | undefined) {
@@ -70,7 +72,6 @@ export function createWorkspaceApp(
   const playerOrigin = youtubePlayerOrigin(url);
   const playerHost = new URL(playerOrigin).host;
   const cookieName = `forkwise_workspace_${url.port}`;
-  const proofCookieName = `${cookieName}_browser`;
   const app = new Hono<{ Variables: { principal: Principal; chatProject?: string } }>();
   app.use('*', async (c, next) => {
     const host = c.req.header('host') ?? new URL(c.req.url).host;
@@ -131,15 +132,12 @@ export function createWorkspaceApp(
     const token = c.req.header('authorization')?.replace(/^Bearer /, '') ?? '';
     // Navigation headers establish origin context, never the OS user's identity.
     mapping.access.human(mapping.access.authenticate(token));
-    const settings = {
+    setCookie(c, cookieName, token, {
       httpOnly: true,
-      sameSite: 'Strict' as const,
+      sameSite: 'Strict',
       path: '/',
       maxAge: 8 * 60 * 60,
-    };
-    setCookie(c, cookieName, token, settings);
-    if (c.req.header('sec-fetch-site') === 'same-origin')
-      setCookie(c, proofCookieName, mapping.access.workspaceProof(c.get('principal')), settings);
+    });
     return c.json({ authorized: true });
   });
   app.get(externalSelfPath, c =>
@@ -152,7 +150,7 @@ export function createWorkspaceApp(
     const owner = c.get('principal');
     mapping.access.human(owner);
     requireThat(!c.req.header('authorization') && c.req.header('sec-fetch-site') === 'same-origin' &&
-      mapping.access.matchesWorkspaceProof(owner, getCookie(c, proofCookieName) ?? ''),
+      mapping.access.matchesWorkspaceProof(owner, c.req.header('x-forkwise-workspace-approval') ?? ''),
       'WORKSPACE_SESSION_REQUIRED', '请从本机启动入口重新打开工作台，再管理外部授权', 403);
     await next();
   });
@@ -414,9 +412,12 @@ export function createWorkspaceApp(
       return c.json(await backup.restore(actor, c.req.raw.body), 201);
     });
   }
-  app.get('/api/mapping/projects', (c) =>
-    c.json(mapping.read({ type: 'projects' }, c.get('principal'))),
-  );
+  app.on('GET', ['/api/mapping/projects', externalProjectsPath], c => {
+    const actor = c.get('principal');
+    requireThat(c.req.path !== externalProjectsPath || actor.restricted,
+      'EXTERNAL_SESSION_REQUIRED', '请使用工作台授予的新外部会话', 403);
+    return c.json(mapping.read({ type: 'projects' }, actor));
+  });
   app.get('/api/mapping/projects/:id', (c) =>
     c.json(mapping.read({ type: 'project', projectId: c.req.param('id') }, c.get('principal'))),
   );
@@ -430,9 +431,12 @@ export function createWorkspaceApp(
     });
     return c.json(mapping.read(query, c.get('principal')));
   });
-  app.post('/api/mapping/projects/:id/search', async (c) => {
+  app.on('POST', ['/api/mapping/projects/:id/search', externalSearchPath], async c => {
+    const actor = c.get('principal');
+    requireThat(!c.req.path.startsWith(externalProjectsPath + '/') || actor.restricted,
+      'EXTERNAL_SESSION_REQUIRED', '请使用工作台授予的新外部会话', 403);
     const input = SearchQuerySchema.omit({ type: true, projectId: true }).parse(await c.req.json());
-    return c.json(await mapping.read({ ...input, type: 'search', projectId: c.req.param('id') }, c.get('principal')));
+    return c.json(await mapping.read({ ...input, type: 'search', projectId: c.req.param('id') }, actor));
   });
   app.get('/api/mapping/projects/:id/search-state', (c) =>
     c.json(mapping.read({ type: 'search.state', projectId: c.req.param('id') }, c.get('principal'))),

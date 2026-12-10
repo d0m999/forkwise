@@ -143,8 +143,21 @@ export const api = {
   execute: (command: Command, options?: { keepalive?: boolean }) => request<Receipt>("/execute", command, options?.keepalive),
 };
 
+const workspaceApprovalKey = 'forkwise.workspaceApproval';
+
+export function workspaceApprovalHeaders(): Record<string, string> {
+  try {
+    const approval = sessionStorage.getItem(workspaceApprovalKey);
+    return approval ? { 'X-Forkwise-Workspace-Approval': approval } : {};
+  } catch {
+    return {};
+  }
+}
+
 export async function authorizeLocalSession() {
-  const token = new URLSearchParams(location.hash.slice(1)).get("token");
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const token = fragment.get("token");
+  const workspaceApproval = fragment.get("workspaceApproval");
   if (!token) return;
   history.replaceState(null, "", location.pathname + location.search);
   const response = await fetch("/api/session", {
@@ -154,4 +167,10 @@ export async function authorizeLocalSession() {
   });
   if (!response.ok)
     throw new MappingError(TRANSPORT_FALLBACK_CODE, "本机启动凭证无效，请从 local-access.json 重新打开", undefined, response.status);
+  try {
+    if (workspaceApproval) sessionStorage.setItem(workspaceApprovalKey, workspaceApproval);
+    else sessionStorage.removeItem(workspaceApprovalKey);
+  } catch {
+    // Regular workspace access still works when the browser disables storage.
+  }
 }

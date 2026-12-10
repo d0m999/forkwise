@@ -462,6 +462,8 @@ function Workspace() {
   const [guideAccess, setGuideAccess] = useState<'pending' | 'allowed' | 'retry' | 'denied'>('pending');
   const guideDialog = useRef<HTMLDialogElement>(null);
   const backupDialog = useRef<HTMLDialogElement>(null);
+  const externalAccessDialog = useRef<HTMLDialogElement>(null);
+  const workspaceModalOpen = () => backupDialog.current?.open || externalAccessDialog.current?.open;
   const navigation = useRef<HTMLButtonElement>(null);
   type AnnotationPick = { projectId: string; itemId: string; trigger: HTMLButtonElement };
   const [annotationPick, setAnnotationPickView] = useState<AnnotationPick | null>(null);
@@ -1060,7 +1062,7 @@ function Workspace() {
       if (event.isComposing || event.keyCode === 229 || composition.current)
         return;
       const target = event.target as HTMLElement;
-      if (!layout.mainVisible || videoViewing?.display.full || backupDialog.current?.open || target.closest(
+      if (!layout.mainVisible || videoViewing?.display.full || workspaceModalOpen() || target.closest(
         ".agent-chat, [data-chat-layout-control], .link-popover, dialog.card-reference-dialog, dialog.project-search, dialog.shape-appearance-dialog, dialog.organize-dialog, dialog.attachment-copy-dialog",
       )) return;
       // 导入和改名是模态表单：打开期间画布动作历史一律不动。
@@ -1668,7 +1670,7 @@ function Workspace() {
         event.isComposing ||
         event.keyCode === 229 ||
         composition.current ||
-        backupDialog.current?.open ||
+        workspaceModalOpen() ||
         (event.target as HTMLElement).closest(
           "input, textarea, [contenteditable=true], dialog.organize-dialog, dialog.workspace-project-dialog",
         )
@@ -3343,7 +3345,7 @@ function Workspace() {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.repeat || event.isComposing || event.keyCode === 229) return;
       const key = event.key.toLowerCase();
       if (key !== "c" && key !== "d" && key !== "x") return;
-      if (!canvasVisible || backupDialog.current?.open || editing(event.target) || busy || historyBlocked || composition.current || pendingAction.current) return;
+      if (!canvasVisible || workspaceModalOpen() || editing(event.target) || busy || historyBlocked || composition.current || pendingAction.current) return;
       const current = authority.current;
       if (!current) return;
       const canAct = key === "x"
@@ -3355,7 +3357,7 @@ function Workspace() {
       if (key === "x") void cutSelection(); else if (key === "c") void copySelection(); else void duplicateSelection();
     };
     const paste = (event: ClipboardEvent) => {
-      if (!canvasVisible || backupDialog.current?.open || !canvasPasteAllowed(event) || busy || historyBlocked || composition.current || pendingAction.current) return;
+      if (!canvasVisible || workspaceModalOpen() || !canvasPasteAllowed(event) || busy || historyBlocked || composition.current || pendingAction.current) return;
       const projectId = authority.current?.project.id;
       if (!projectId) return;
       const data = event.clipboardData;
@@ -4393,7 +4395,7 @@ function Workspace() {
             disabled={busy || historyBlocked} aria-haspopup="dialog">公开查证记录</button>}
           {workspaceAccess === 'ready' && <WorkspaceBackup dialog={backupDialog} disabled={!!attachmentPick || guideEditInProgress} />}
           {workspaceAccess === 'ready' && state && <WorkspaceExternalAccess key={state.project.id}
-            project={state.project} cards={state.cards} selection={selection} disabled={!!attachmentPick || guideEditInProgress} />}
+            dialog={externalAccessDialog} project={state.project} cards={state.cards} selection={selection} disabled={!!attachmentPick || guideEditInProgress} />}
           <div className="project-nav-list" ref={projectNavList}>
             {navigationProjects.map((project) => (
               <button
@@ -4466,7 +4468,7 @@ function Workspace() {
           })();
         }}
         onPaste={event => {
-          if (!canvasVisible || backupDialog.current?.open || busy || historyBlocked || composition.current || pendingAction.current || !state) return;
+          if (!canvasVisible || workspaceModalOpen() || busy || historyBlocked || composition.current || pendingAction.current || !state) return;
           if (imageInput.paste(event)) return;
           const text = canvasPlainText(event);
           if (text === null) return;
