@@ -59,12 +59,16 @@
       const bottom = top + (viewport?.height || window.innerHeight) - 16;
       const below = Math.max(0, bottom - caret.bottom - 4);
       const above = Math.max(0, caret.top - top - 4);
-      list.style.width = Math.min(320, right - left) + 'px';
+      // 输入区上沿：选择器宽度跟随输入框（左右各留 12px），向上展开时底部不压住输入框。
+      const anchor = editor.closest('.agent-compose-box') || editor;
+      const anchorBox = anchor.getBoundingClientRect();
+      const width = Math.min(right - left, Math.max(200, anchorBox.width - 24));
+      list.style.width = width + 'px';
       const height = Math.min(list.scrollHeight + 2, 288);
       const placeAbove = below < height && above > below;
-      list.style.maxHeight = Math.min(288, placeAbove ? above : below) + 'px';
-      list.style.left = Math.max(left, Math.min(caret.left, right - list.offsetWidth)) + 'px';
-      list.style.top = (placeAbove ? caret.top - list.offsetHeight - 4 : caret.bottom + 4) + 'px';
+      list.style.maxHeight = Math.min(288, placeAbove ? Math.min(above, anchorBox.top - top - 8) : below) + 'px';
+      list.style.left = Math.max(left, Math.min(anchorBox.left + 12, right - list.offsetWidth)) + 'px';
+      list.style.top = (placeAbove ? Math.min(caret.top - list.offsetHeight - 4, anchorBox.top - list.offsetHeight - 8) : caret.bottom + 4) + 'px';
     }
 
     function select(index) {

@@ -27,3 +27,8 @@
 .fw-write-body{display:inline-flex;align-items:center;gap:6px;min-height:32px;margin:4px 0 24px;padding:4px 9px;border:1px solid #D8C7B2;border-radius:7px;background:#FFF8EF;color:#7A4A1F;font:500 12px/18px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;cursor:pointer;pointer-events:auto}
 .fw-write-body:hover{background:#FBE9D4}.fw-write-body:focus-visible{outline:2px solid #B47A35;outline-offset:2px}
 .fw-node.fw-card:focus-visible{outline:2px solid #B47A35;outline-offset:4px}
+
+/* 卡面来源标记：AI 推断（虚线，待采用）与我的论证（实线）在同一位置区分。 */
+.fw-node.fw-origin-ai{border-left:3px dashed #F3AC64}
+.fw-node.fw-origin-self{border-left:3px solid #F3AC64}
+.fw-origin-badge{font-size:11px;line-height:16px;padding:0 6px;border-radius:6px;background:#FFF0DE;color:#7A4A1F;display:inline-block;margin-bottom:6px}
