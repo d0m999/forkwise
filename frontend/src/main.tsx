@@ -4467,6 +4467,7 @@ function Workspace() {
       {layout.sidebar && <ChatDivider width={layout.width} maximum={layout.maximum} preview={layout.setPreviewWidth} commit={layout.rememberWidth} />}
       {externalCandidateSource && externalCandidateSource.projectId === state?.project.id &&
         <ExternalCandidateSourceDialog projectId={externalCandidateSource.projectId} source={externalCandidateSource.origin}
+          availableCardIds={new Set(state.cards.map(card => card.id))}
           close={() => setExternalCandidateSource(undefined)} locate={(reference, valid) => openCardReference(reference, valid, 'canvas')} />}
       {nav && (
         <aside className="project-nav" id="project-navigation" aria-label="项目导航">

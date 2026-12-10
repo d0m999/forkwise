@@ -2,6 +2,8 @@ import type Database from 'better-sqlite3';
 import { digest } from '../domain/canonical.js';
 import { requireThat } from '../domain/errors.js';
 import type { Card, Change } from './contracts.js';
+import { parseCardReference } from './card-reference.js';
+import type { ExternalCandidateDisplaySource, ExternalCandidateTitleVersion } from './external-candidate-contracts.js';
 import type { VerificationBinding, VerificationOrigin } from './verification-contracts.js';
 
 export function readRetainedBody(db: Database.Database, projectId: string, body: { id: string; versionId: string }) {
@@ -55,6 +57,19 @@ export function retainCardVersions(db: Database.Database, projectId: string, car
       card.appearance.versionId,
       JSON.stringify(card.appearance),
     );
+}
+
+export function retainExternalCandidateTitles(db: Database.Database, projectId: string, sources: ExternalCandidateDisplaySource[]) {
+  const insert = db.prepare(`INSERT OR IGNORE INTO mapping_versions(project_id,domain,id,version_id,value)
+    VALUES(?,'externalCandidateTitle',?,?,?)`);
+  for (const source of sources) {
+    if (source.part !== 'title' || source.title === undefined) continue;
+    // Keep the original card identity in the evidence, also after project
+    // import, where the current live card receives a different identity.
+    const { cardId } = parseCardReference(source.reference);
+    const version: ExternalCandidateTitleVersion = { id: cardId, versionId: source.version, title: source.title };
+    insert.run(projectId, cardId, source.version, JSON.stringify(version));
+  }
 }
 
 export function initializeVersions(db: Database.Database) {

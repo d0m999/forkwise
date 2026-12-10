@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { Client } from '../../backend/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js';
 import { StdioClientTransport } from '../../backend/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js';
 import { formatCanvasReference, parseCardReference } from '../../backend/src/mapping/card-reference';
+import { captureSpatial } from '../../backend/src/mapping/frame-spatial';
 import { createFrameCommand } from '../src/canvas-frame-commands';
 import { expect, test } from './writing-board-fixture';
 
@@ -36,10 +37,16 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
   }
 
   try {
-    const frameRequest = createFrameCommand(await workspace.state(), [], { x: 80, y: 100, width: 1050, height: 690 });
-    await workspace.execute(page, { ...frameRequest, payload: { ...frameRequest.payload, parentId: null } });
+    const outerRequest = createFrameCommand(await workspace.state(), [], { x: 80, y: 100, width: 1050, height: 690 });
+    await workspace.execute(page, { ...outerRequest, payload: { ...outerRequest.payload, parentId: null } });
+    const outerState = await workspace.state();
+    const outer = outerState.frames!.find(row => row.id === outerRequest.payload.id)!;
+    const frameRequest = createFrameCommand(outerState, [], { x: 120, y: 145, width: 910, height: 590 });
+    await workspace.execute(page, { ...frameRequest, placement: { expected: captureSpatial(outerState, { itemIds: [] }) },
+      payload: { ...frameRequest.payload, parentId: outer.id } });
     const frame = (await workspace.state()).frames!.find(row => row.id === frameRequest.payload.id)!;
-    await run('thought.create', null, { id: 'candidate-source', title: '候选的合成原卡', text: '可回查的已保存原文', x: 165, y: 230 });
+    const sourceTitle = '候选的合成原卡 ' + '甲'.repeat(135) + ' 可回查的标题尾部';
+    await run('thought.create', null, { id: 'candidate-source', title: sourceTitle, text: '可回查的已保存原文', x: 165, y: 230 });
     await run('thought.create', null, { id: 'scope-secret', title: '不足权限原卡名称', text: '不足权限原卡正文', x: 1320, y: 250 });
     const initial = await workspace.state();
     const source = initial.cards.find(row => row.id === 'candidate-source')!;
@@ -70,7 +77,7 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
     await closeAccess();
     if (await navigation.getAttribute('aria-expanded') === 'true') await navigation.click();
 
-    await page.getByRole('button', { name: frame.name, exact: true }).click();
+    await page.getByRole('button', { name: outer.name, exact: true }).click();
     await page.getByRole('button', { name: '分享选区给外部 Agent', exact: true }).click();
     const share = page.getByRole('dialog', { name: '分享选区给外部 Agent' });
     await share.getByLabel('接收会话').selectOption(sessionId);
@@ -87,6 +94,7 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
     const input = { projectId, commandId: crypto.randomUUID(), text: paragraph, target: { x: 515, y: 320, frame: frameRef, shareId },
       sources: [
         { kind: 'card', reference: sourceRef, part: 'body', version: source.body.versionId },
+        { kind: 'card', reference: sourceRef, part: 'title', version: source.versionId },
         { kind: 'card', reference: formatCanvasReference(projectId, { kind: 'card', id: denied.id }), part: 'title', version: denied.versionId },
         { kind: 'pdf', reference: 'https://example.invalid/not-a-local-pdf', version: 'unavailable', firstPage: 1, lastPage: 2 },
       ] };
@@ -96,7 +104,10 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
     await openAccess();
     await expect(operation.getByLabel('待添加段落')).toHaveJSProperty('textContent', paragraph);
     await expect(operation).toContainText(`目标位置（515, 320） · 分区 ${frame.name}`);
+    await expect(operation).toContainText('外层分区');
+    await expect(operation).toContainText(formatCanvasReference(projectId, { kind: 'frame', id: outer.id }));
     await expect(operation).toContainText(source.body.versionId);
+    await expect(operation.getByLabel('保存的标题版本')).toHaveJSProperty('textContent', sourceTitle);
     await expect(operation).toContainText('未能核验指定 PDF 原件和页段');
     await expect(operation).not.toContainText('不足权限原卡名称');
     await expect(operation).not.toContainText('example.invalid');
@@ -115,8 +126,7 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
     await expect(operation.getByRole('button', { name: '添加到画布', exact: true })).toBeEnabled();
     expect(await history()).toEqual(oldHistory);
 
-    // Let the real owner and compiled stdio clients submit concurrently.
-    // Drop the owner response after persistence so the original MCP key must recover it.
+    // Both clients submit, and both successful response deliveries are dropped.
     await page.evaluate(() => {
       const send = window.fetch.bind(window);
       window.fetch = async (resource, init) => {
@@ -129,10 +139,24 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
         return response;
       };
     });
-    const [, receipt] = await Promise.all([
-      operation.getByRole('button', { name: '添加到画布', exact: true }).click(), ok('forkwise_execute_candidate', submission),
+    const receive = transport.onmessage!;
+    let sawDroppedResult = false;
+    transport.onmessage = message => {
+      if ('result' in message &&
+          (message.result.structuredContent as { response?: { commandId?: string } } | undefined)?.response?.commandId === input.commandId) {
+        sawDroppedResult = true;
+        transport!.onmessage = receive;
+        return;
+      }
+      receive(message);
+    };
+    const lost = client.callTool({ name: 'forkwise_execute_candidate', arguments: submission }, undefined, { timeout: 3000 });
+    await Promise.all([
+      operation.getByRole('button', { name: '添加到画布', exact: true }).click(), expect(lost).rejects.toThrow('Request timed out'),
     ]);
+    expect(sawDroppedResult).toBe(true);
     await expect(operations.getByRole('alert')).toContainText('测试丢弃已写入的候选回执');
+    const receipt = await ok('forkwise_execute_candidate', submission);
     expect(await ok('forkwise_execute_candidate', submission)).toEqual(receipt);
     expect(await ok('forkwise_candidate_receipt', { projectId, commandId: input.commandId })).toEqual(receipt);
     expect(receipt).toMatchObject({ approvedBy: 'local-owner', externalCandidate: { action: 'candidate.add', actor: { id: sessionId },
@@ -147,7 +171,8 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
     const saved = (await workspace.state()).cards.find(row => row.id === candidateId)!;
     expect(saved).toMatchObject({ item: { id: receipt.externalCandidate.itemId, pose: { x: 515, y: 320 } },
       body: { blocks: [{ type: 'text', text: paragraph }] }, aiOrigin: { mode: 'real', external: { approvedBy: 'local-owner', agent: { id: sessionId },
-        sources: [{ kind: 'card', reference: sourceRef, version: source.body.versionId }], gaps: [{ reason: 'unverified' }, { reason: 'pdf-unverified' }] } } });
+        sources: [{ kind: 'card', reference: sourceRef, version: source.body.versionId }, { kind: 'card', reference: sourceRef, version: source.versionId }],
+        gaps: [{ reason: 'unverified' }, { reason: 'pdf-unverified' }] } } });
     const after = await workspace.state(), finalHistory = await history();
     expect(after.cards.filter(row => row.id !== candidateId)).toEqual(oldState.cards);
     expect(after.connectors).toEqual(oldState.connectors);
@@ -166,6 +191,7 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
     expect((await workspace.state()).containment?.find(row => row.id === saved.item.id)?.parent).toEqual({ kind: 'frame', id: frame.id });
 
     await run('body.edit', source.body.versionId, { id: source.id, blocks: [{ ...source.body.blocks[0], text: '原卡后来编辑过的正文' }] });
+    await run('thought.title', source.versionId, { id: source.id, title: '原卡后来改过的标题' });
     await workspace.restart();
     await page.goto('about:blank');
     await workspace.open(page);
@@ -176,6 +202,8 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
     await expect(provenance).toContainText(receipt.externalCandidate.displayVersion);
     await expect(provenance).toContainText(source.body.versionId);
     await expect(provenance).toContainText('来源缺口');
+    await provenance.getByRole('button', { name: '查看保存的标题版本' }).click();
+    await expect(provenance.getByLabel('保存的标题版本')).toHaveJSProperty('textContent', sourceTitle);
     await provenance.getByRole('button', { name: '查看保存的正文版本' }).click();
     await expect(provenance.getByLabel('保存的正文版本')).toHaveText('可回查的已保存原文');
     await provenance.screenshot({ path: testInfo.outputPath('candidate-provenance.png') });
@@ -184,6 +212,22 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
     await dialog.getByRole('button', { name: '撤销授权', exact: true }).click();
     await expect(dialog.getByRole('heading', { name: '候选提交验证 已撤销' })).toBeVisible();
     expect(await call('forkwise_candidate_receipt', { projectId, commandId: input.commandId })).toMatchObject({ isError: true });
+    await closeAccess();
+    const revision = (await workspace.state()).project.revision;
+    const archive = await page.request.get(`${workspace.origin}/api/mapping/projects/${projectId}/export.package?revision=${revision}`);
+    expect(archive.ok()).toBe(true);
+    await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: crypto.randomUUID(), type: 'project.import', expected: null,
+      payload: { name: '候选来源副本', base64: (await archive.body()).toString('base64'), workspaceDirectory: { mode: 'default' } } });
+    await page.reload();
+    if (await navigation.getAttribute('aria-expanded') !== 'true') await navigation.click();
+    await page.getByRole('button', { name: '候选来源副本', exact: true }).click();
+    await page.getByRole('button', { name: '查看外部 AI 候选来源' }).click();
+    await expect(provenance).toContainText(sourceRef);
+    await expect(provenance.getByRole('button', { name: '定位原卡当前位置' })).toHaveCount(0);
+    await provenance.getByRole('button', { name: '查看保存的标题版本' }).click();
+    await expect(provenance.getByLabel('保存的标题版本')).toHaveJSProperty('textContent', sourceTitle);
+    await provenance.getByRole('button', { name: '查看保存的正文版本' }).click();
+    await expect(provenance.getByLabel('保存的正文版本')).toHaveText('可回查的已保存原文');
     Object.assign(evidence, { projectId, commandId: input.commandId, candidateId, shareId, revision: receipt.revision,
       displayVersion: receipt.externalCandidate.displayVersion });
   } finally {

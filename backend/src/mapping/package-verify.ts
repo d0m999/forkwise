@@ -4,6 +4,7 @@ import { ConnectorPointImportCheck } from './connector-contracts.js';
 import { ImageContentImportCheck } from './image-contracts.js';
 import { OrganizeArchiveImportCheck } from './organize-archive.js';
 import { CardOrigin } from './organize-contracts.js';
+import { ExternalCandidateTitleVersion } from './external-candidate-contracts.js';
 import { VerificationBinding, VerificationOrigin } from './verification-contracts.js';
 import { invalidVerificationReferences, verificationReferences, type VerificationReference } from './verification-evidence.js';
 import { matchesVerificationBinding, verificationBindingVersion } from './versions.js';
@@ -455,7 +456,7 @@ function verifyAssets(mapping: Record<string, unknown>, resources: Record<string
 const VERSION_DOMAINS = new Set([
   'body', 'pose', 'appearance', 'cardTags', 'attachments', 'attachment',
   'tag', 'shape', 'stroke', 'image', 'video', 'connector', 'group', 'containment', 'frame', 'text',
-  'verificationOrigin',
+  'verificationOrigin', 'externalCandidateTitle',
 ]);
 
 function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Buffer>, failures: PackageFailure[]): PackageFailure[] {
@@ -608,6 +609,11 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
     const key = `${value.domain}\u0000${value.id}\u0000${value.versionId}`;
     if (versionValues.has(key)) fail(failures, 'DUPLICATE_ID', path, 'unique (domain,id,versionId)', key.replaceAll('\u0000', '/'));
     versionValues.set(key, value.value);
+    if (value.domain === 'externalCandidateTitle') {
+      const parsed = ExternalCandidateTitleVersion.safeParse(value.value);
+      if (!parsed.success || parsed.data.versionId !== value.versionId)
+        fail(failures, 'VERSION_FIELD', path, '冻结的外部候选标题来源', 'invalid');
+    }
     if (value.domain === 'verificationOrigin') {
       const parsed = VerificationBinding.safeParse(value.value);
       if (!parsed.success) fail(failures, 'VERSION_FIELD', path, '冻结的查证卡来源', 'invalid');

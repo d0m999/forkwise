@@ -54,7 +54,7 @@ import type {
   DetailChunk,
 } from './compact-contracts.js';
 import { completeVideoHistory, readHistory, recordAction, travelHistory, interruptGroup } from './history.js';
-import { retainCardVersions } from './versions.js';
+import { retainCardVersions, retainExternalCandidateTitles } from './versions.js';
 import { writeGeometry } from './geometry.js';
 import { canonical } from '../domain/canonical.js';
 import { editedBlocks, requireBlockOwnership, bodyContentUnchanged, originalCopySources } from './body.js';
@@ -69,6 +69,7 @@ import { layoutVersions, verifyLayoutResult, verifyLayoutWrites } from './extern
 import { ExternalOperations, type ApprovedExternalTitle } from './external-operations.js';
 import { measuredCardLayout } from './card-layout.js';
 import { formatCardReference, formatCanvasReference, type CanvasObjectRef } from './card-reference.js';
+import type { ExternalCandidateTitleVersion } from './external-candidate-contracts.js';
 import { ExternalCandidateOperations, type ApprovedExternalCandidate } from './external-candidate-operations.js';
 import { SearchLibraries, type SearchAssetReader } from './search-language.js';
 import { contentEditTimes } from './search-edits.js';
@@ -256,7 +257,8 @@ export class Mapping {
   read(query: VersionQuery & { domain: 'group' }, actor: Principal): GroupRecord;
   read(query: VersionQuery & { domain: 'containment' }, actor: Principal): Containment;
   read(query: VersionQuery & { domain: 'frame' }, actor: Principal): FrameRecord;
-  read(query: VersionQuery, actor: Principal): Card['body'] | Card['item'] | Card['appearance'] | Tag | NonNullable<Card['cardTags']> | NonNullable<Card['attachments']> | ShapeVersion | StrokeVersion | ImageVersion | VideoVersion | CanvasConnector | GroupRecord | Containment | FrameRecord;
+  read(query: VersionQuery & { domain: 'externalCandidateTitle' }, actor: Principal): ExternalCandidateTitleVersion;
+  read(query: VersionQuery, actor: Principal): Card['body'] | Card['item'] | Card['appearance'] | Tag | NonNullable<Card['cardTags']> | NonNullable<Card['attachments']> | ShapeVersion | StrokeVersion | ImageVersion | VideoVersion | CanvasConnector | GroupRecord | Containment | FrameRecord | ExternalCandidateTitleVersion;
   read(
     query: ReadQuery,
     actor: Principal,
@@ -280,6 +282,7 @@ export class Mapping {
     | GroupRecord
     | Containment
     | FrameRecord
+    | ExternalCandidateTitleVersion
     | MediaAsset
     | ReturnType<typeof readImageChips>
     | ReturnType<typeof readCanvasSelection>
@@ -350,6 +353,7 @@ export class Mapping {
         return { availability: 'deleted' as const };
       }
       if (query.type === 'version') {
+        if (query.domain === 'externalCandidateTitle') this.access.human(actor);
         const row = this.db
           .prepare(
             'SELECT value FROM mapping_versions WHERE project_id=? AND domain=? AND id=? AND version_id=?',
@@ -358,7 +362,7 @@ export class Mapping {
           | { value: string }
           | undefined;
         requireThat(row, 'NOT_FOUND', '版本不存在于当前项目', 404);
-        return JSON.parse(row.value) as Card['body'] | Card['item'] | NonNullable<Card['cardTags']> | NonNullable<Card['attachments']> | ShapeVersion | StrokeVersion | ImageVersion | CanvasConnector | GroupRecord | Containment | FrameRecord;
+        return JSON.parse(row.value) as Card['body'] | Card['item'] | NonNullable<Card['cardTags']> | NonNullable<Card['attachments']> | ShapeVersion | StrokeVersion | ImageVersion | CanvasConnector | GroupRecord | Containment | FrameRecord | ExternalCandidateTitleVersion;
       }
       const project = this.project(query.projectId);
       if (query.type === 'history') return readHistory(this.db, project);
@@ -1168,6 +1172,7 @@ export class Mapping {
           this.db
             .prepare('INSERT INTO mapping_cards VALUES(?,?,?)')
             .run(card.id, project.id, JSON.stringify(card));
+          if (candidateApproval) retainExternalCandidateTitles(this.db, project.id, candidateApproval.display.sources);
           revision = project.revision + 1;
           this.db
             .prepare('UPDATE mapping_projects SET revision=? WHERE id=?')
