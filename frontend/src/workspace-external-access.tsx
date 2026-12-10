@@ -5,6 +5,7 @@ import type { Card, Project } from '../../backend/src/mapping/contracts';
 import { validBodyPatchRange } from '../../backend/src/mapping/body-text';
 import { requestWorkspaceApproval } from './api';
 import { ExternalCardTitleOperations } from './workspace-external-card-title';
+import { WorkspaceExternalLayout } from './workspace-external-layout';
 import './workspace-external-access.css';
 
 type Session = ReturnType<AccessService['externalForProject']>[number];
@@ -180,6 +181,11 @@ function ExternalAccessDialog({ project, cards, selection, dialog, locate, commi
             approve={scope => void decide(session.id, { action: 'approve', scope })} />}
       </article>)}
     </section>
+    <WorkspaceExternalLayout projectId={project.id} cards={cards} committed={committed}
+      locate={async reference => {
+        await locate(reference, () => dialog.current?.open === true);
+        if (dialog.current?.open) requestClose();
+      }} />
     <ExternalCardTitleOperations projectId={project.id} cards={cards} sessions={sessions} committed={committed}
       locate={async reference => {
         await locate(reference, () => dialog.current?.open === true);

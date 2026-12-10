@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { requireThat } from '../domain/errors.js';
 import type { GroupCommand, GroupChange, ContainmentChange } from './group-contracts.js';
-import { readGroupRecords, readContainment, writeGroup, writeContainment, groupItems, type selectionItems } from './group.js';
+import { readGroupRecords, readContainment, applyGroupMembership, groupItems, type selectionItems } from './group.js';
 import { readFrames } from './frame.js';
 import type { MembershipDependency } from './containment-contracts.js';
 import type { Card, Change } from './contracts.js';
@@ -15,7 +15,7 @@ import { deleteStroke } from './stroke.js';
 import { prepareIncidentConnectorDeletion, applyIncidentConnectorDeletion } from './connector.js';
 import { releaseAttachments } from './attachment.js';
 
-export function releaseMembers(db: Database.Database, projectId: string, id: string, itemIds: string[], expected: Extract<GroupCommand, { type: 'group.ungroup' }>['expected'], deleted = false) {
+export function planGroupRelease(db: Database.Database, projectId: string, id: string, itemIds: string[], expected: Extract<GroupCommand, { type: 'group.ungroup' }>['expected'], deleted = false) {
   const group = readGroupRecords(db, projectId).find(value => value.id === id);
   requireThat(group, 'NOT_FOUND', '组合不存在于当前项目', 404);
   requireThat(group.versionId === expected.group, 'VERSION_CONFLICT', '组合已更新，请重新读取', 409);
@@ -27,19 +27,19 @@ export function releaseMembers(db: Database.Database, projectId: string, id: str
   if (!remains) requireThat((expected.parentContainment ?? null) === (ownMembership?.versionId ?? null),
     'VERSION_CONFLICT', '组合外层归属已更新，请重新读取', 409);
   const after = remains ? { ...group, versionId: randomUUID() } : null;
-  if (after) writeGroup(db, projectId, after);
-  else db.prepare('DELETE FROM mapping_groups WHERE id=? AND project_id=?').run(id, projectId);
   const containmentChanges: ContainmentChange[] = members.filter(value => selected.has(value.id)).map(before => {
     const after = deleted ? null : { ...before, parent: null, versionId: randomUUID() };
-    if (after) writeContainment(db, projectId, after);
-    else db.prepare('DELETE FROM mapping_containment WHERE project_id=? AND item_id=?').run(projectId, before.id);
     return { before, after };
   });
   if (!after && ownMembership) {
-    db.prepare('DELETE FROM mapping_containment WHERE project_id=? AND item_id=?').run(projectId, group.itemId);
     containmentChanges.push({ before: ownMembership, after: null });
   }
   return { groupChanges: [{ before: group, after }] as GroupChange[], containmentChanges, changedIds: [group.id, group.itemId, ...itemIds] };
+}
+
+export function releaseMembers(db: Database.Database, projectId: string, id: string, itemIds: string[],
+  expected: Extract<GroupCommand, { type: 'group.ungroup' }>['expected'], deleted = false) {
+  return applyGroupMembership(db, projectId, planGroupRelease(db, projectId, id, itemIds, expected, deleted));
 }
 
 export function removeMember(db: Database.Database, command: Extract<GroupCommand, { type: 'group.remove-member' }>) {

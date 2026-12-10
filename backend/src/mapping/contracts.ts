@@ -333,6 +333,7 @@ export interface ProjectState {
 }
 export interface Receipt {
   approvedBy?: string;
+  externalLayout?: import('./external-layout-contracts.js').ExternalLayoutOutcome;
   externalTitle?: import('./external-operation-contracts.js').ExternalTitleOutcome;
   bodyVersionId?: string;
   // 剪切资格随回执返回，前端据此确认首次搬动是否被服务端接受。

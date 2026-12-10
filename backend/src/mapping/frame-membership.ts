@@ -2,8 +2,9 @@ import type Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { canonical } from '../domain/canonical.js';
 import { requireThat } from '../domain/errors.js';
-import { captureSpatial, frameCandidate, type SpatialState } from './frame-spatial.js';
+import { captureSpatial, frameCandidate, frameDescendants, normalizeFrameRoots, type SpatialState } from './frame-spatial.js';
 import type { Command } from './contracts.js';
+import type { FrameCommand } from './frame-contracts.js';
 import type { Containment, ContainmentChange } from './group-contracts.js';
 import { groupItems, readContainment, readGroups, writeContainment } from './group.js';
 import { readFrames } from './frame.js';
@@ -43,10 +44,9 @@ export function validateSpatial(db: Database.Database, command: Command, expecte
     'VERSION_CONFLICT', '移动对象归属已更新，请重新预览', 409);
 }
 
-export function updateFrameParents(db: Database.Database, projectId: string,
-  targets: { id: string; point: { x: number; y: number } }[], scene = readSpatialScene(db, projectId)): ContainmentChange[] {
+export function planFrameParents(targets: { id: string; point: { x: number; y: number } }[],
+  scene: SpatialState, attached: ReadonlySet<string>): ContainmentChange[] {
   const changes: ContainmentChange[] = [];
-  const attached = new Set(readAttachments(db, projectId).map(value => value.id));
   for (const target of targets) {
     if (attached.has(target.id)) continue;
     const before = scene.containment?.find(v => v.id === target.id) ?? null;
@@ -54,7 +54,44 @@ export function updateFrameParents(db: Database.Database, projectId: string,
     const frame = frameCandidate(scene, target.point, (scene.frames ?? []).some(v => v.id === target.id) ? [target.id] : []);
     if ((before?.parent?.id ?? null) === (frame?.id ?? null)) continue;
     const after: Containment = { id: target.id, versionId: randomUUID(), parent: frame ? { kind: 'frame', id: frame.id } : null };
-    writeContainment(db, projectId, after); changes.push({ before, after });
+    changes.push({ before, after });
   }
   return changes;
+}
+
+export function applyFrameParents(db: Database.Database, projectId: string, changes: ContainmentChange[]) {
+  for (const { after } of changes) writeContainment(db, projectId, after!);
+  return changes;
+}
+
+export function updateFrameParents(db: Database.Database, projectId: string,
+  targets: { id: string; point: { x: number; y: number } }[], scene = readSpatialScene(db, projectId)) {
+  return applyFrameParents(db, projectId, planFrameParents(targets, scene,
+    new Set(readAttachments(db, projectId).map(value => value.id))));
+}
+
+export function planExplicitFrameMembership(db: Database.Database, command: Extract<FrameCommand, { type: 'frame.membership' }>) {
+  const { projectId, payload, expected } = command;
+  const scene = readSpatialScene(db, projectId);
+  const attached = new Set(readAttachments(db, projectId).map(value => value.id));
+  const parent = payload.frameId === null ? null : scene.frames!.find(frame => frame.id === payload.frameId);
+  requireThat(payload.frameId === null || parent, 'INVALID_FRAME_MEMBER', '目标分区不存在于当前项目', 400);
+  const roots = new Set([...scene.cards.map(value => value.item.id), ...scene.groups!.map(v => v.itemId), ...scene.frames!.map(v => v.id)]);
+  requireThat(normalizeFrameRoots(scene, payload.itemIds).length === payload.itemIds.length,
+    'INVALID_FRAME_MEMBER', '不能同时改变分区及其后代的归属', 400);
+  requireThat(Object.keys(expected.containment).length === payload.itemIds.length &&
+    payload.itemIds.every(id => Object.hasOwn(expected.containment, id)),
+    'EXPECTED_DOMAINS', '须校验所有对象的原有归属', 400);
+  return payload.itemIds.flatMap(id => {
+    const before = scene.containment!.find(row => row.id === id) ?? null;
+    requireThat(roots.has(id) && !attached.has(id) && before?.parent?.kind !== 'group',
+      'INVALID_FRAME_MEMBER', '成员须为独立画布对象、完整组合或分区', 400);
+    requireThat((before?.versionId ?? null) === expected.containment[id],
+      'VERSION_CONFLICT', '成员归属已更新，请重新读取', 409);
+    requireThat(parent === null || !frameDescendants(scene, [id]).has(parent!.id),
+      'INVALID_FRAME_MEMBER', '分区不能归入自身或后代分区', 400);
+    if ((before?.parent?.id ?? null) === payload.frameId) return [];
+    const after: Containment = { id, versionId: randomUUID(), parent: parent ? { kind: 'frame', id: parent.id } : null };
+    return [{ before, after }];
+  });
 }

@@ -96,7 +96,7 @@ export class ExternalOperations {
 
   forProject(projectId: string, owner: Principal) {
     this.requireOwner(projectId, owner);
-    const current = (this.db.prepare(`${rows} WHERE o.project_id=? ORDER BY o.rowid DESC`).all(projectId) as Row[])
+    const current = (this.db.prepare(`${rows} WHERE o.project_id=? AND json_extract(o.value, '$.kind') IS NULL ORDER BY o.rowid DESC`).all(projectId) as Row[])
       .map(row => this.view(row, readOperation(row)));
     // Full-workspace restore removes sessions and their pending requests. The
     // original Mapping ledger still carries completed operations for the owner.
@@ -124,7 +124,7 @@ export class ExternalOperations {
         const { row, operation } = this.prepare(projectId, decision.request, principal, session.approved, session.label, true);
         return this.view(row, operation);
       }
-      const row = this.db.prepare(`${rows} WHERE o.project_id=? AND o.preview_id=?`).get(projectId, decision.previewId) as Row | undefined;
+      const row = this.db.prepare(`${rows} WHERE o.project_id=? AND o.preview_id=? AND json_extract(o.value, '$.kind') IS NULL`).get(projectId, decision.previewId) as Row | undefined;
       requireThat(row, 'NOT_FOUND', '当前项目没有这份改标题预览', 404);
       const operation = readOperation(row);
       if (decision.action === 'cancel') {
@@ -164,9 +164,9 @@ export class ExternalOperations {
     const previous = this.db.prepare(`${rows} WHERE o.project_id=? AND o.command_id=?`).get(projectId, command.commandId) as Row | undefined;
     if (previous) {
       this.requireSameActor(previous, actor);
+      this.matchCommand(previous, command);
       const operation = readOperation(previous);
       if (previous.receipt && !owner) this.requireRead(operation, scope);
-      this.matchCommand(previous, command);
       if (previous.receipt) return { row: previous, operation };
       this.requireUnusedCommand(command);
       if (operation.state !== 'cancelled' && !this.expired(operation)) return { row: previous, operation };
@@ -270,7 +270,7 @@ export class ExternalOperations {
   }
 
   private ownedRow(projectId: string, commandId: string, actor: Principal) {
-    const row = this.db.prepare(`${rows} WHERE o.project_id=? AND o.command_id=?`).get(projectId, commandId) as Row | undefined;
+    const row = this.db.prepare(`${rows} WHERE o.project_id=? AND o.command_id=? AND json_extract(o.value, '$.kind') IS NULL`).get(projectId, commandId) as Row | undefined;
     this.requireSameActor(row, actor);
     return row;
   }

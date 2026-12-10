@@ -11,6 +11,10 @@ const Pose = z.object({
   height: z.number().finite().positive(),
 }).strict();
 export const FrameCommands = z.discriminatedUnion('type', [
+  z.strictObject({ commandId: Id, projectId: Id, type: z.literal('frame.membership'),
+    expected: z.strictObject({ containment: z.record(Id, Id.nullable()) }),
+    payload: z.strictObject({ frameId: Id.nullable(),
+      itemIds: z.array(Id).min(1).refine(ids => new Set(ids).size === ids.length) }) }),
   z.object({ commandId: Id, projectId: Id, type: z.literal('frame.resize'), placement: FramePlacement, expected: Id,
     payload: z.object({ id: Id, pose: Pose }).strict() }).strict(),
   z.object({

@@ -67,7 +67,7 @@ export function writeContainment(db: Database.Database, projectId: string, value
   db.prepare('INSERT OR IGNORE INTO mapping_versions VALUES(?,?,?,?,?)').run(projectId, 'containment', value.id, value.versionId, JSON.stringify(value));
 }
 
-export function addGroupMembers(db:Database.Database,command:Extract<GroupCommand,{type:'group.add-members'}>) {
+export function planGroupAddition(db:Database.Database,command:Extract<GroupCommand,{type:'group.add-members'}>) {
   const {projectId,expected,payload} = command;
   const group = readGroupRecords(db,projectId).find(row=>row.id === payload.id);
   requireThat(group && group.versionId === expected.group,'VERSION_CONFLICT','原组合已更新，请重新读取',409);
@@ -88,12 +88,10 @@ export function addGroupMembers(db:Database.Database,command:Extract<GroupComman
   });
   rejectAttachedMembers(db,projectId,new Set(payload.itemIds));
   const after = {...group,versionId:randomUUID()};
-  writeGroup(db,projectId,after);
-  for (const change of containmentChanges) writeContainment(db,projectId,change.after);
   return {groupChanges:[{before:group,after}],containmentChanges,changedIds:[group.id,group.itemId,...payload.itemIds]};
 }
 
-export function createGroup(db: Database.Database, command: Extract<GroupCommand, { type: 'group.create' }>) {
+export function planGroupCreation(db: Database.Database, command: Extract<GroupCommand, { type: 'group.create' }>, itemId = randomUUID() as string) {
   const { projectId, payload, expected } = command;
   requireThat(!db.prepare('SELECT 1 FROM mapping_group_ids WHERE id=?').get(payload.id), 'ID_CONFLICT', '组合身份已使用，请重新创建', 409);
   const items = groupItems(db, projectId), memberships = readContainment(db, projectId), groups = readGroupRecords(db, projectId);
@@ -135,34 +133,51 @@ export function createGroup(db: Database.Database, command: Extract<GroupCommand
     return { before, after: null };
   });
   const project = db.prepare('SELECT revision FROM mapping_projects WHERE id=?').get(projectId) as { revision: number };
-  const group: GroupRecord = { id: payload.id, itemId: randomUUID(), versionId: randomUUID(), createdOrder: project.revision + 1 };
+  const group: GroupRecord = { id: payload.id, itemId, versionId: randomUUID(), createdOrder: project.revision + 1 };
   const groupChanges: GroupChange[] = [{ before: null, after: group }];
   for (const before of affected) {
     const remains = memberships.some(value => !selected.has(value.id) && value.parent?.kind === 'group' && value.parent.id === before.itemId);
     const after = remains ? { ...before, versionId: randomUUID() } : null;
-    if (after) writeGroup(db, projectId, after);
-    else db.prepare('DELETE FROM mapping_groups WHERE id=? AND project_id=?').run(before.id, projectId);
     groupChanges.push({ before, after });
   }
-  writeGroup(db, projectId, group);
   const ids = [...selected];
   for (let index = 0; index < containmentChanges.length; index++) {
     const after: Containment = { id: ids[index]!, versionId: randomUUID(), parent: { kind: 'group', id: group.itemId } };
     containmentChanges[index]!.after = after;
-    writeContainment(db, projectId, after);
   }
   for (const change of groupChanges.filter(value => !value.after)) {
     const before = memberships.find(value => value.id === change.before!.itemId);
     if (!before) continue;
-    db.prepare('DELETE FROM mapping_containment WHERE project_id=? AND item_id=?').run(projectId, before.id);
     containmentChanges.push({ before, after: null });
   }
   if (commonFrame) {
     const after: Containment = { id: group.itemId, versionId: randomUUID(), parent: commonFrame };
-    writeContainment(db, projectId, after); containmentChanges.push({ before: null, after });
+    containmentChanges.push({ before: null, after });
   }
   return { groupChanges, containmentChanges, changedIds: [...new Set([...groupChanges.flatMap(value => [(value.after ?? value.before!).id, (value.after ?? value.before!).itemId]), ...ids])],
     deletedIds: groupChanges.filter(value => !value.after).flatMap(value => [value.before!.id, value.before!.itemId]) };
+}
+
+export function applyGroupMembership<T extends { groupChanges: GroupChange[]; containmentChanges: ContainmentChange[] }>(
+  db: Database.Database, projectId: string, plan: T,
+): T {
+  for (const { before, after } of plan.groupChanges) {
+    if (after) writeGroup(db, projectId, after);
+    else db.prepare('DELETE FROM mapping_groups WHERE id=? AND project_id=?').run(before!.id, projectId);
+  }
+  for (const { before, after } of plan.containmentChanges) {
+    if (after) writeContainment(db, projectId, after);
+    else db.prepare('DELETE FROM mapping_containment WHERE project_id=? AND item_id=?').run(projectId, before!.id);
+  }
+  return plan;
+}
+
+export function createGroup(db: Database.Database, command: Extract<GroupCommand, { type: 'group.create' }>) {
+  return applyGroupMembership(db, command.projectId, planGroupCreation(db, command));
+}
+
+export function addGroupMembers(db: Database.Database, command: Extract<GroupCommand, { type: 'group.add-members' }>) {
+  return applyGroupMembership(db, command.projectId, planGroupAddition(db, command));
 }
 
 export function restoreGroups(db: Database.Database, projectId: string, groups: GroupChange[], memberships: ContainmentChange[], type: 'history.undo' | 'history.redo') {

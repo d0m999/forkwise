@@ -21,6 +21,7 @@ import { ExternalScope } from './mapping/external-access-contracts.js';
 import { ShareId, SharedRead, SharedSearch } from './mapping/external-share-contracts.js';
 import { SearchQuerySchema } from './mapping/search-contracts.js';
 import { ExternalCommandKey, ExternalTitleRequest, ExternalTitleSubmission } from './mapping/external-operation-contracts.js';
+import { ExternalLayoutRequest, ExternalLayoutSubmission } from './mapping/external-layout-contracts.js';
 
 export interface ApiTransport {
   call(path: string, method?: string, body?: unknown, key?: string): Promise<unknown>;
@@ -123,6 +124,22 @@ export function createMcpServer(transport: ApiTransport) {
     inputSchema: project.extend(ExternalCommandKey.shape).strict(),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, ({ projectId, commandId }) => result(() => transport.call(`${cardTitle(projectId)}/receipt?${new URLSearchParams({ commandId })}`), '读取改标题回执失败'));
+  const canvasLayout = (projectId: string) => `/api/mapping/external-access/projects/${encodeURIComponent(projectId)}/canvas-layout`;
+  server.registerTool('forkwise_preview_canvas_layout', {
+    description: '以已保存画布中的同一固定分享和对象引用预览一次整理。支持移动、对齐、均匀分布、依所列卡片次序排两列、组合、分区和普通连线。先在工作台由本人核对实际差异。',
+    inputSchema: project.extend(ExternalLayoutRequest.shape).strict(),
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, ({ projectId, ...request }) => result(() => transport.call(`${canvasLayout(projectId)}/preview`, 'POST', request), '预览选区整理失败'));
+  server.registerTool('forkwise_execute_canvas_layout', {
+    description: '执行本人已经批准的同一项选区整理，提交原分享、意图、命令编号和最新预览编号。响应丢失时复用原请求。',
+    inputSchema: project.extend(ExternalLayoutSubmission.shape).strict(),
+    annotations: { idempotentHint: true, openWorldHint: false },
+  }, ({ projectId, ...request }) => result(() => transport.call(`${canvasLayout(projectId)}/execute`, 'POST', request), '执行选区整理失败'));
+  server.registerTool('forkwise_canvas_layout_receipt', {
+    description: '由原外部会话用原命令编号读取选区整理回执。回执记录当时实际提交的对象、版本、执行者与本人批准。',
+    inputSchema: project.extend(ExternalCommandKey.shape).strict(),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, ({ projectId, commandId }) => result(() => transport.call(`${canvasLayout(projectId)}/receipt?${new URLSearchParams({ commandId })}`), '读取选区整理回执失败'));
   const shares = (projectId: string) => `/api/mapping/external-access/projects/${encodeURIComponent(projectId)}/shares`;
   const shared = project.extend(ShareId.shape);
   server.registerTool('forkwise_list_workspace_shares', {

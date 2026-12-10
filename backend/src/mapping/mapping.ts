@@ -3,13 +3,13 @@ import { centerMotion } from './image-placement.js';
 import { initialChatLayout, type ChatLayout, type ChatLayoutPatch } from './chat-layout.js';
 import { bindProjectDirectory, inspectProjectDirectory, setProjectDirectory, type ProjectDirectory } from './project-directory.js';
 import { resizeFrame } from './frame-resize.js';
-import { updateFrameParents, validateSpatial } from './frame-membership.js';
+import { applyFrameParents, planExplicitFrameMembership, updateFrameParents, validateSpatial } from './frame-membership.js';
 import { planContainerConnectorRemoval, applyContainerConnectorRemoval } from './container-connector-lifecycle.js';
-import { createFrame, deleteFrame, editFrame, moveFrame } from './frame.js';
+import { applyFrameCreation, createFrame, deleteFrame, editFrame, moveFrame } from './frame.js';
 import type { FrameRecord } from './frame-contracts.js';
 import { removeMember, ungroup, removeDeletedMember, groupOutcome, deleteGroup } from './group-lifecycle.js';
 import { deleteSelection } from './selection-delete.js';
-import { addGroupMembers, createGroup, moveGroup, moveSelection, readGroups } from './group.js';
+import { addGroupMembers, applyGroupMembership, createGroup, moveGroup, moveSelection, readGroups } from './group.js';
 import { scaleGroup, rotateGroup } from './group-geometry.js';
 import type { GroupRecord, Containment } from './group-contracts.js';
 import type { CanvasConnector } from './connector-contracts.js';
@@ -64,6 +64,8 @@ import { addCardAttachment, removeCardAttachment } from './card-attachment.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { searchProject } from './search.js';
 import { ExternalShares } from './external-shares.js';
+import { ExternalLayoutOperations, type ApprovedExternalLayout } from './external-layout-operations.js';
+import { layoutVersions, verifyLayoutResult, verifyLayoutWrites } from './external-layout-plan.js';
 import { ExternalOperations, type ApprovedExternalTitle } from './external-operations.js';
 import { measuredCardLayout } from './card-layout.js';
 import type { CanvasObjectRef } from './card-reference.js';
@@ -121,6 +123,7 @@ export class Mapping {
   readonly access: AccessService;
   readonly externalShares: ExternalShares;
   readonly externalOperations: ExternalOperations;
+  readonly externalLayout: ExternalLayoutOperations;
   readonly organize: OrganizeTasks;
   readonly backup?: WorkspaceBackup;
   private readonly metadataRequests = new Map<string, AbortController>();
@@ -138,6 +141,9 @@ export class Mapping {
     this.externalShares = new ExternalShares(db, this.access, id => this.project(id), this.searchLibraries, options.compact);
     this.externalOperations = new ExternalOperations(db, this.access, this.externalShares, (command, actor, approval) =>
       this.commit(command, actor, undefined, undefined, undefined, approval));
+    this.externalLayout = new ExternalLayoutOperations(db, this.access, this.externalShares,
+      id => readProjectState(db, this.project(id)), (command, actor, approval) =>
+        this.commit(command, actor, undefined, undefined, undefined, undefined, approval));
   }
   close() {
     for (const request of this.metadataRequests.values()) request.abort();
@@ -481,7 +487,7 @@ export class Mapping {
   }
 
   private commit(input: unknown, actor: Principal, candidate?: {text:string; origin:ChatCandidateOrigin},
-    recognition?: ShortLinkResult, metadata?: MetadataResult, titleApproval?: ApprovedExternalTitle): Receipt {
+    recognition?: ShortLinkResult, metadata?: MetadataResult, titleApproval?: ApprovedExternalTitle, layoutApproval?: ApprovedExternalLayout): Receipt {
     return this.db
       .transaction(() => {
         // Re-read the session row once per execute: project, edit and layout
@@ -504,9 +510,10 @@ export class Mapping {
           this.access.project(actor, command.projectId);
           const scope = external.approved;
           requireThat(command.type === 'body.patch' && scope.actions.includes('body.patch') ||
-            command.type === 'thought.title' && titleApproval && scope.actions.includes('card.title'),
+            command.type === 'thought.title' && titleApproval && scope.actions.includes('card.title') ||
+            layoutApproval && scope.actions.includes('canvas.layout'),
             'EXTERNAL_SCOPE_FORBIDDEN', '此外部授权未允许直接执行此命令', 403);
-          requireExternalCard(scope, command.payload.id);
+          if (command.type === 'body.patch' || command.type === 'thought.title') requireExternalCard(scope, command.payload.id);
           if (command.type === 'body.patch') requireContentWrite(actor, command, {
             contentDelegations: (scope.body ?? []).map(target => ({
               ...target, projectId: command.projectId, operations: ['body.patch'], objectKinds: ['card'],
@@ -515,7 +522,7 @@ export class Mapping {
         }
         const scopedAgent = actor.actor.type === 'agent' &&
           (capabilities.layoutDelegations !== undefined || capabilities.contentDelegations !== undefined);
-        if (command.type === 'body.patch' || scopedAgent || titleApproval)
+        if (command.type === 'body.patch' || scopedAgent || titleApproval || layoutApproval)
           this.access.project(actor, command.projectId);
         else
           this.access.mappingWrite(actor, command.projectId, capabilities);
@@ -526,6 +533,7 @@ export class Mapping {
           command.type === 'project.import' || derivedVideo || command.type === 'video.create' || command.type === 'video.resize' ||
           (command.type === 'canvas.duplicate' || command.type === 'canvas.paste') && command.payload.objects.some(object => object.kind === 'video') ||
           command.type === 'organize.add' || command.type === 'chat.candidate.add' ||
+          command.type === 'frame.membership' && !layoutApproval ||
           isSearchStateCommand(command) ||
           command.type === 'history.undo' ||
           command.type === 'history.redo'
@@ -569,7 +577,7 @@ export class Mapping {
             400,
           );
         }
-        requireLayoutWrite(this.db, actor, command, capabilities);
+        if (!layoutApproval) requireLayoutWrite(this.db, actor, command, capabilities);
         if (isSearchStateCommand(command)) {
           const project = this.project(command.projectId);
           let expected = command.expected;
@@ -619,6 +627,14 @@ export class Mapping {
           title: { before: old.title, after: current.title, beforeVersion: old.versionId, afterVersion: current.versionId },
           ...(approval.layout ? { layout: { ...approval.layout.impact, afterVersion: current.item.versionId } } : {}),
         });
+        const layoutOutcome = (status: 'applied' | 'unchanged'): NonNullable<Receipt['externalLayout']> => {
+          const approval = layoutApproval!;
+          const state = readProjectState(this.db, this.project(command.projectId));
+          verifyLayoutResult(state, approval.plan.diff, status);
+          return { action: 'canvas.layout', status, actor: { id: actor.actor.id, type: 'agent' },
+            shareId: approval.request.shareId, intent: approval.request.intent.kind, diff: approval.plan.diff,
+            beforeVersions: approval.plan.beforeVersions, versions: layoutVersions(state, approval.plan.diff) };
+        };
         const unchanged = (revision: number, card?: Card): Receipt => {
           if (!external && command.type !== 'card.layout' && command.type !== 'text.layout' && !derivedVideo)
             interruptGroup(this.db, command, actor.tokenHash);
@@ -627,8 +643,9 @@ export class Mapping {
             projectId: command.projectId,
             revision,
             changedIds: [],
-            ...(external ? { approvedBy: titleApproval?.approvedBy ?? external.approvedBy } : {}),
+            ...(external ? { approvedBy: layoutApproval?.approvedBy ?? titleApproval?.approvedBy ?? external.approvedBy } : {}),
             ...(titleApproval && card ? { externalTitle: titleOutcome(titleApproval, card, card) } : {}),
+            ...(layoutApproval ? { externalLayout: layoutOutcome('unchanged') } : {}),
           };
           this.db
             .prepare('INSERT INTO mapping_receipts VALUES(?,?,?,?,?)')
@@ -672,10 +689,19 @@ export class Mapping {
         let travel: ReturnType<typeof travelHistory> | undefined;
         let revision: number;
         let changedIds: string[];
-        if (command.type === 'frame.resize' || command.type === 'frame.create' || command.type === 'frame.edit' || command.type === 'frame.move' || command.type === 'frame.delete') {
+        if (command.type === 'frame.membership') {
+          const project = this.project(command.projectId);
+          const planned = layoutApproval?.plan.frameMembership ?? planExplicitFrameMembership(this.db, command);
+          if (!planned.length) return unchanged(project.revision);
+          containmentChanges = applyFrameParents(this.db, command.projectId, planned);
+          changedIds = containmentChanges.map(change => change.after!.id);
+          after = null; revision = project.revision + 1;
+          this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
+        } else if (command.type === 'frame.resize' || command.type === 'frame.create' || command.type === 'frame.edit' || command.type === 'frame.move' || command.type === 'frame.delete') {
           const project = this.project(command.projectId);
           if (command.type === 'frame.create') {
-            const created = createFrame(this.db, command);
+            const created = layoutApproval?.plan.frame
+              ? applyFrameCreation(this.db, command.projectId, layoutApproval.plan.frame) : createFrame(this.db, command);
             frameChanges = [{ before: null, after: created.frame }];
             if (created.containmentChanges.length) containmentChanges = created.containmentChanges;
             changedIds = created.changedIds;
@@ -715,7 +741,9 @@ export class Mapping {
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
         } else if (command.type === 'group.create' || command.type === 'group.add-members' || command.type === 'group.remove-member' || command.type === 'group.ungroup') {
           const project = this.project(command.projectId);
-          if (command.type === 'group.add-members') ({groupChanges,containmentChanges,changedIds} = addGroupMembers(this.db,command));
+          if (layoutApproval?.plan.group) ({ groupChanges, containmentChanges, changedIds } =
+            applyGroupMembership(this.db, command.projectId, layoutApproval.plan.group));
+          else if (command.type === 'group.add-members') ({groupChanges,containmentChanges,changedIds} = addGroupMembers(this.db,command));
           else ({ groupChanges, containmentChanges, changedIds } = command.type === 'group.create' ? createGroup(this.db, command) : command.type === 'group.remove-member' ? removeMember(this.db, command) : ungroup(this.db, command));
           after = null; revision = project.revision + 1;
           this.db.prepare('UPDATE mapping_projects SET revision=? WHERE id=?').run(revision, project.id);
@@ -1372,7 +1400,7 @@ export class Mapping {
         }
         // A scoped body patch can resize its card preview and move annotations.
         // Those objects have their own authorization, so roll back the native write.
-        if (external)
+        if (external && !layoutApproval)
           requireThat(!textChanges?.length && !shapeChanges?.length && !imageChanges?.length && !strokeChanges?.length,
             'EXTERNAL_SCOPE_FORBIDDEN', '此修改会同时移动授权范围之外的画布对象', 403);
         // 外端指纹在容器连线合并之后取：挂在被删组合/分区上的线此时才算真正删除。
@@ -1413,7 +1441,8 @@ export class Mapping {
           projectId: command.projectId,
           revision,
           changedIds,
-          ...(external ? { approvedBy: titleApproval?.approvedBy ?? external.approvedBy } : {}),
+          ...(external ? { approvedBy: layoutApproval?.approvedBy ?? titleApproval?.approvedBy ?? external.approvedBy } : {}),
+          ...(layoutApproval ? { externalLayout: layoutOutcome('applied') } : {}),
           ...(titleApproval && before && 'body' in before && after && 'body' in after
             ? { externalTitle: titleOutcome(titleApproval, before, after) } : {}),
           ...(shortLinkReason && videoChange ? { shortLinkReason, deletedIds: [videoChange.before!.id] } : {}),
@@ -1481,6 +1510,7 @@ export class Mapping {
           actor: actor.actor,
           writtenAt: new Date().toISOString(),
         };
+        if (layoutApproval) verifyLayoutWrites(change, layoutApproval.plan);
         this.options.checkpoint?.('versions', structuredClone(change));
         if (derivedVideo && videoChange)
           completeVideoHistory(this.db, command.projectId, videoChange.before!.id, command.commandId, revision);

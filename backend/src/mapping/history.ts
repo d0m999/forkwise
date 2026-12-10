@@ -1,3 +1,4 @@
+import { parseCanvasReference } from './card-reference.js';
 import { MAX_HISTORY_ACTIONS } from './history-contracts.js';
 import { actionVideos, recognitionResult, restoredVideoPose } from './video-recognition-history.js';
 import type { CanvasVideo } from './video-contracts.js';
@@ -199,6 +200,11 @@ export function recordAction(
       : change.imageChange?.before ? { id: change.imageChange.before.id, title: '图片' }
       : change.strokeChange?.before ? { id: change.strokeChange.before.id, title: change.strokeChange.before.content.penKind === 'highlighter' ? '荧光笔' : '笔迹' }
       : { id: value?.id ?? command.commandId, title: '组合' };
+    if (command.type === 'frame.membership') {
+      const reference = change.externalLayout?.diff.objects.find(value => value.after && 'parent' in value.after)?.reference;
+      selected = { id: reference ? parseCanvasReference(reference).id : command.payload.itemIds[0]!,
+        title: command.payload.frameId ? '移入分区' : '移出分区' };
+    }
     if (command.type === 'canvas.delete-selection') {
       const groupId = command.payload.groupIds[0];
       selected = groupId ? { id: groupId, title: '组合' }
@@ -222,7 +228,7 @@ export function recordAction(
       previous.connectorChanges[0]!.after = change.connectorChanges[0]!.after;
       previous.lastRevision = change.revision;
     } else stack.undo.push({ session, lastRevision: change.revision, ...(editGroup ? { editGroup } : {}), id: command.commandId, label: command.type,
-      target: { id: value.id, title: '连线' }, actor: change.actor, before: null, after: null,
+      target: { id: value.id, title: '连线' }, actor: change.actor, ...change.approvedBy && { approvedBy: change.approvedBy }, before: null, after: null,
       connectorChanges: change.connectorChanges, changedIds: change.changedIds });
     return finishAction();
   }
@@ -275,7 +281,7 @@ export function recordAction(
       : selected.kind === 'stroke' ? strokeTitle(selected.after)
       : selected.kind === 'video' ? selected.after.content.site
       : '图片';
-    stack.undo.push({ session, lastRevision: change.revision, id: command.commandId, label: command.type, target: { id: selected.after.id, title }, actor: change.actor, before: null, after: null, cardChanges: change.cardChanges ?? [], textChanges: change.textChanges ?? [], shapeChanges: change.shapeChanges ?? [], imageChanges: change.imageChanges ?? [], ...(change.videoChanges?.length ? { videoChanges: change.videoChanges } : {}), strokeChanges: change.strokeChanges ?? [], changedIds: change.changedIds });
+    stack.undo.push({ session, lastRevision: change.revision, id: command.commandId, label: command.type, target: { id: selected.after.id, title }, actor: change.actor, ...change.approvedBy && { approvedBy: change.approvedBy }, before: null, after: null, cardChanges: change.cardChanges ?? [], textChanges: change.textChanges ?? [], shapeChanges: change.shapeChanges ?? [], imageChanges: change.imageChanges ?? [], ...(change.videoChanges?.length ? { videoChanges: change.videoChanges } : {}), strokeChanges: change.strokeChanges ?? [], changedIds: change.changedIds });
     return finishAction();
   }
   if (change.textChange) {

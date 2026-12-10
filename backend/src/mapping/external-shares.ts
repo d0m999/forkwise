@@ -104,6 +104,11 @@ export class ExternalShares {
     });
   }
 
+  layoutMembers(projectId: string, shareId: string, actor: Principal, scope: ExternalScope) {
+    const share = this.requireShare(projectId, shareId, actor.tokenHash);
+    return new Set(share.members.filter(ref => mayShare(scope, ref)).map(objectKey));
+  }
+
   coversSharedRelations(projectId: string, sessionKey: string, scope: ExternalScope, relations: CanvasObjectRef[][]) {
     const rows = this.db.prepare('SELECT members FROM workspace_external_shares WHERE project_id=? AND session_key=?')
       .all(projectId, sessionKey) as { members: string }[];

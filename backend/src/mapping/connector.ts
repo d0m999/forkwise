@@ -16,7 +16,7 @@ export function readConnectors(db: Database.Database, projectId: string): Canvas
   return rows.map(row => JSON.parse(row.value));
 }
 
-export function createConnector(db: Database.Database, command: Extract<ConnectorCommand, { type: 'connector.create' }>): CanvasConnector {
+export function planConnectorCreation(db: Database.Database, command: Extract<ConnectorCommand, { type: 'connector.create' }>): CanvasConnector {
   const { projectId, payload } = command;
   requireThat(!db.prepare('SELECT 1 FROM mapping_connector_ids WHERE id=?').get(payload.id),
     'ID_CONFLICT', '身份已使用，请重新创建', 409);
@@ -25,9 +25,13 @@ export function createConnector(db: Database.Database, command: Extract<Connecto
   requireDistinctFreeEndpoints(payload.start, payload.end);
   requireConnectorEndpoint(db, projectId, payload.start);
   requireConnectorEndpoint(db, projectId, payload.end);
-  const value: CanvasConnector = { ...payload, kind: 'connector', versionId: randomUUID(), style: { ...DEFAULT_CONNECTOR_STYLE } };
-  db.prepare('INSERT INTO mapping_connector_ids VALUES(?,?)').run(value.id, projectId);
-  saveConnector(db, projectId, value);
+  return { ...payload, kind: 'connector', versionId: randomUUID(), style: { ...DEFAULT_CONNECTOR_STYLE } };
+}
+
+export function createConnector(db: Database.Database, command: Extract<ConnectorCommand, { type: 'connector.create' }>): CanvasConnector {
+  const value = planConnectorCreation(db, command);
+  db.prepare('INSERT INTO mapping_connector_ids VALUES(?,?)').run(value.id, command.projectId);
+  saveConnector(db, command.projectId, value);
   return value;
 }
 
@@ -97,13 +101,18 @@ export function reverseConnectors(db: Database.Database, command: Extract<Connec
   });
 }
 
-export function labelConnector(db: Database.Database, command: Extract<ConnectorCommand, { type: 'connector.label' }>): ConnectorChange | null {
+export function planConnectorLabel(db: Database.Database, command: Extract<ConnectorCommand, { type: 'connector.label' }>): ConnectorChange | null {
   const before = requireConnector(db, command);
   const label = command.payload.label?.text.trim() ? command.payload.label : null;
   if (JSON.stringify(before.label ?? null) === JSON.stringify(label)) return null;
   const after = { ...before, label, versionId: randomUUID() };
-  saveConnector(db, command.projectId, after);
   return { before, after };
+}
+
+export function labelConnector(db: Database.Database, command: Extract<ConnectorCommand, { type: 'connector.label' }>): ConnectorChange | null {
+  const change = planConnectorLabel(db, command);
+  if (change?.after) saveConnector(db, command.projectId, change.after);
+  return change;
 }
 
 export function deleteConnector(db: Database.Database, command: Extract<ConnectorCommand, { type: 'connector.delete' }>): ConnectorChange {

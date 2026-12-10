@@ -33,7 +33,7 @@ function retainFrameVersion(db: Database.Database, projectId: string, frame: Fra
     .run(projectId, 'frame', frame.id, frame.versionId, JSON.stringify(frame));
 }
 
-export function createFrame(db: Database.Database, command: Extract<FrameCommand, { type: 'frame.create' }>) {
+export function planFrameCreation(db: Database.Database, command: Extract<FrameCommand, { type: 'frame.create' }>) {
   const { projectId, payload, expected } = command;
   requireThat(!db.prepare('SELECT 1 FROM mapping_frame_ids WHERE id=?').get(payload.id),
     'ID_CONFLICT', '分区身份已使用，请重新创建', 409);
@@ -89,20 +89,29 @@ export function createFrame(db: Database.Database, command: Extract<FrameCommand
     background: null,
     pose: payload.pose,
   };
-  db.prepare('INSERT INTO mapping_frame_ids VALUES(?,?)').run(frame.id, projectId);
-  db.prepare('INSERT INTO mapping_frames VALUES(?,?,?)').run(frame.id, projectId, JSON.stringify(frame));
-  retainFrameVersion(db, projectId, frame);
   const containmentChanges: ContainmentChange[] = directIds.map(id => {
     const before = memberships.find(value => value.id === id) ?? null;
     const after: Containment = { id, versionId: randomUUID(), parent: { kind: 'frame', id: frame.id } };
-    writeContainment(db, projectId, after);
     return { before, after };
   });
   if (parent) {
     const after: Containment = { id: frame.id, versionId: randomUUID(), parent: { kind: 'frame', id: parent.id } };
-    writeContainment(db, projectId, after); containmentChanges.push({ before: null, after });
+    containmentChanges.push({ before: null, after });
   }
   return { frame, containmentChanges, changedIds: [frame.id, ...directIds] };
+}
+
+export function applyFrameCreation(db: Database.Database, projectId: string, plan: ReturnType<typeof planFrameCreation>) {
+  const { frame, containmentChanges } = plan;
+  db.prepare('INSERT INTO mapping_frame_ids VALUES(?,?)').run(frame.id, projectId);
+  db.prepare('INSERT INTO mapping_frames VALUES(?,?,?)').run(frame.id, projectId, JSON.stringify(frame));
+  retainFrameVersion(db, projectId, frame);
+  for (const { after } of containmentChanges) writeContainment(db, projectId, after!);
+  return plan;
+}
+
+export function createFrame(db: Database.Database, command: Extract<FrameCommand, { type: 'frame.create' }>) {
+  return applyFrameCreation(db, command.projectId, planFrameCreation(db, command));
 }
 
 export function moveFrame(db: Database.Database, command: Extract<FrameCommand, { type: 'frame.move' }>) {
