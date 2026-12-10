@@ -25,11 +25,13 @@ const forbidden = ['PRIVATE_OVERLAP', 'PRIVATE_ADJACENT', 'PRIVATE_OTHER_PROJECT
   'PRIVATE_PREVIOUS', 'PRIVATE_NEXT', 'PRIVATE_OTHER_ATTACHMENT', 'cli-private-image'];
 const actions = ['card.read', 'canvas.read', 'card.title', 'canvas.layout', 'candidate.add', 'pdf.segment', 'export.png', 'export.markdown'];
 test.skip(!realCodexConfigured, '此专项需要显式提供真实 Codex 可执行文件及已授权的登录文件');
+test.use({ screenshot: 'off', trace: 'off', video: 'off' });
 
 test('真实 Codex CLI 与正式有窗工作台贯穿同一分享的五项能力', async ({ page, workspace, browser, headless }, testInfo) => {
   test.setTimeout(900_000);
   expect(headless).toBe(false);
   const build = JSON.parse(readFileSync(resolve('../backend/dist/workspace/build-info.json'), 'utf8'));
+  // Archive only explicit evidence in native/. Default Playwright failure context can include form values.
   const evidence = testInfo.outputPath('native');
   const { id: projectId, name: projectName } = (await workspace.state()).project;
   const projectPath = `/api/mapping/projects/${projectId}`;
@@ -113,7 +115,13 @@ test('真实 Codex CLI 与正式有窗工作台贯穿同一分享的五项能力
   await dialog.getByLabel('Agent 名称').fill(label);
   await dialog.getByLabel('从创建起有效的分钟数').fill('30');
   await dialog.getByRole('button', { name: '生成待授权凭据' }).click();
-  const token = await dialog.getByLabel('待授权凭据').inputValue();
+  let token: string;
+  try {
+    token = await dialog.getByLabel('待授权凭据').inputValue();
+  } finally {
+    await closeAccess();
+  }
+  await expect(dialog.getByLabel('待授权凭据')).toHaveCount(0);
   const titleCommand = crypto.randomUUID(), layoutCommand = crypto.randomUUID(), candidateCommand = crypto.randomUUID();
   const title = '蓝标观察';
   const sourceRef = formatCardReference(projectId, 'cli-a');
@@ -128,6 +136,8 @@ test('真实 Codex CLI 与正式有窗工作台贯穿同一分享的五项能力
     const application = request.find(row => row.call.name === 'forkwise_request_external_access');
     expect(application).toMatchObject({ call: { arguments: { scope } }, isError: false });
     const sessionId = application!.structuredContent!.response.id;
+    await openAccess();
+    await expect(dialog.getByLabel('待授权凭据')).toHaveCount(0);
     const session = dialog.locator('article').filter({ has: page.getByRole('heading', { name: new RegExp('^' + label + ' ') }) });
     await dialog.getByRole('button', { name: '刷新', exact: true }).click();
     await session.getByRole('button', { name: '审阅授权' }).click();

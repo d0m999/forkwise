@@ -127,10 +127,11 @@ FORKWISE_OPENAI_ORGANIZE_QUALIFICATION='{"projectId":"proj_…","model":{"id":"g
 
 ### 从外部 Codex CLI 接入
 
-先按本页「安装与启动」构建并打开正式工作台，再为合成项目创建待授权会话。下面的命令用既有 Codex 登录开启一个临时连接。把示例中的路径替换为本机 `node` 和仓库构建文件的绝对路径。工作台若使用其他回环端口，同步修改 `FORKWISE_URL`。
+先按本页「安装与启动」构建并打开正式工作台，再为合成项目创建待授权会话。下面的命令使用 Codex CLI 0.175.0 和本机已有登录。准备一个本人可读的空目录作为本次合成会话的工作目录，并替换示例路径。工作台若使用其他回环端口，同步修改 `FORKWISE_URL`。
 
 ```sh
 (
+  cd "/绝对路径/空合成工作目录" || exit
   export FORKWISE_URL=http://127.0.0.1:8790
   printf '粘贴工作台生成的待授权凭据，然后回车：'
   read -rs FORKWISE_AGENT_TOKEN
@@ -138,6 +139,8 @@ FORKWISE_OPENAI_ORGANIZE_QUALIFICATION='{"projectId":"proj_…","model":{"id":"g
   printf '\n'
   codex exec --ignore-user-config --skip-git-repo-check --json \
     --disable shell_tool --disable apps --disable plugins --disable hooks \
+    --disable memories --disable multi_agent --disable multi_agent_v2 \
+    --enable skip_host_skill_discovery \
     -c 'mcp_servers.forkwise.command="/绝对路径/node"' \
     -c 'mcp_servers.forkwise.args=["/绝对路径/forkwise/backend/dist/src/mcp.js"]' \
     -c 'mcp_servers.forkwise.env_vars=["FORKWISE_URL","FORKWISE_AGENT_TOKEN"]' \
@@ -146,7 +149,7 @@ FORKWISE_OPENAI_ORGANIZE_QUALIFICATION='{"projectId":"proj_…","model":{"id":"g
 )
 ```
 
-示例中的 `default_tools_approval_mode` 只允许该客户端向见岔发起 MCP 请求。会话范围、写入和撤销仍由见岔工作台判断并记录。把 `thread.started` 给出的 `thread_id` 传给 `codex exec resume`，并沿用同一 MCP 参数和凭据，即可在后续回合接上。
+示例中的 `default_tools_approval_mode` 只允许该客户端向见岔发起 MCP 请求。会话范围、写入和撤销仍由见岔工作台判断并记录。验收另外使用了临时的 Codex 状态目录，下面的续聊步骤沿用示例所用的已有登录。把 `thread.started` 给出的 `thread_id` 传给 `codex exec resume`，并沿用同一 MCP 参数和凭据，即可在后续回合接上。
 
 在交给 Codex 前，先明确本次实际会外发给哪一个模型服务、用途、必要材料和适用留存政策。实际研究材料只交给满足项目数据处理要求且已为本次任务授权的客户端与模型服务。
 
@@ -204,7 +207,7 @@ Agent 可从 `forkwise_external_access` 核对 `assetId`、`version` 和获准�
 
 用 `forkwise_download_selection_export` 提交 `projectId`、返回的 `taskId` 和原格式。PNG 以 MCP 图像内容返回，Markdown 以 UTF-8 文本返回。两份成品可按 `revision`、`snapshot` 和 `scopeDigest` 核对同一保存范围，并各自带覆盖、缺口和 SHA-256。Markdown 包含获准卡片的标题、正文、标签及可安全显示的关系。PNG 使用固定画布位置、叠放和已保存的获准素材。
 
-用 Codex CLI 时，将这一次分享的下载回合用 `--json` 输出到本人可读的 JSONL 文件。下面的命令读取 `forkwise-download.jsonl`，校验两份工具结果的固定范围和内容摘要，并在当前目录写入 `forkwise-selection.png` 与 `forkwise-selection.md`。两份成品分回合取回时，将两个回合的事件追加到同一个文件。
+用 Codex CLI 时，每次准备一个本人可读的空目录和一个新 JSONL 文件，用 `--json` 保存这一次分享的下载回合。两种成品分回合取回时，把本次两个回合的事件追加到同一个文件。下面的命令读取 `forkwise-download.jsonl`，校验固定范围及内容摘要，并写入当前目录的 `forkwise-selection.png` 与 `forkwise-selection.md`。目录已有同名成品时，请换一个空目录再运行。
 
 ```sh
 umask 077

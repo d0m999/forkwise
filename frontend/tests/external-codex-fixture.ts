@@ -4,6 +4,7 @@ import { appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, 
   readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { expect } from '@playwright/test';
 
 export const realCodexConfigured = Boolean(process.env.FORKWISE_REAL_CODEX_BIN && process.env.FORKWISE_REAL_CODEX_AUTH_FILE);
@@ -122,20 +123,44 @@ export async function withExternalCodex(
       nativeCursor = native.length;
       const turns = turnEvents.filter(row => row.type === 'turn_context').map(row =>
         ({ turnId: row.payload.turn_id, model: row.payload.model }));
-      const reroutes = turnEvents.filter(row => row.type === 'event_msg' && row.payload?.type === 'model_reroute').map(row => row.payload);
+      const rerouteTypes = ['model_reroute', 'model_rerouted'];
+      const reroutes = turnEvents.filter(row => rerouteTypes.includes(row.payload?.type) || rerouteTypes.includes(row.type));
       expect(turns).toHaveLength(1);
       const [identity] = turns;
-      expect(identity).toMatchObject({ turnId: expect.stringMatching(/^[0-9a-f-]{36}$/), model: expect.any(String) });
+      expect(identity).toMatchObject({ turnId: expect.stringMatching(/^[0-9a-f-]{36}$/), model });
       expect(knownTurns.has(identity.turnId)).toBe(false);
+      expect(reroutes).toEqual([]);
       knownTurns.add(identity.turnId);
       runs.push({ stage, ...status, usage: completed.usage, ...identity, reroutes });
       writeFileSync(identityPath, JSON.stringify({ version, provider: 'openai', model, threadId, runs }, null, 2) + '\n', { mode: 0o600 });
       const wire = readFileSync(join(evidence, 'stdio.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
       const calls = wire.slice(cursor).filter((row): row is ToolRecord => row.event === 'tool');
       expect(calls.length).toBeGreaterThan(0);
-      expect(events.some(event => event.type === 'item.completed' && event.item?.type === 'mcp_tool_call')).toBe(true);
       expect(calls.every(row => tools.includes(row.call.name))).toBe(true);
       expect(wire.slice(cursor).some(row => row.event === 'initialize' && row.clientInfo?.version === version.replace('codex-cli ', ''))).toBe(true);
+      const completedItems = events.filter(event => event.type === 'item.completed').map(event => event.item);
+      const nativeCalls = completedItems.filter(item => item.type === 'mcp_tool_call');
+      expect(completedItems.some(item => ['command_execution', 'file_change', 'web_search', 'collab_tool_call'].includes(item.type))).toBe(false);
+      expect(nativeCalls).toHaveLength(calls.length);
+      for (const row of calls) {
+        const match = nativeCalls.findIndex(item => item.server === 'forkwise' && item.tool === row.call.name &&
+          isDeepStrictEqual(item.arguments, row.call.arguments));
+        expect(match, row.call.name).toBeGreaterThanOrEqual(0);
+        const [item] = nativeCalls.splice(match, 1);
+        expect(item.status).toBe(row.isError ? 'failed' : 'completed');
+        expect(item.result?.structured_content).toEqual(row.structuredContent);
+        const receipt = row.structuredContent?.response;
+        if (row.call.name !== 'forkwise_download_selection_export' || receipt?.status !== 'ready') continue;
+        expect(receipt).toMatchObject({ taskId: row.call.arguments.taskId, format: row.call.arguments.format });
+        expect(item.result.content).toHaveLength(1);
+        const [content] = item.result.content;
+        const png = receipt.format === 'png';
+        expect(content).toMatchObject(png ? { type: 'image', mimeType: 'image/png', data: expect.any(String) } :
+          { type: 'text', text: expect.any(String) });
+        const bytes = png ? Buffer.from(content.data, 'base64') : Buffer.from(content.text, 'utf8');
+        expect(receipt.artifact).toMatchObject({ bytes: bytes.length, sha256: hash(bytes) });
+        expect(bytes).toEqual(readFileSync(join(evidence, `export-${receipt.taskId}.${png ? 'png' : 'md'}`)));
+      }
       cursor = wire.length;
       return calls;
     };
