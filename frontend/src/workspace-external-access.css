@@ -1,6 +1,17 @@
 .workspace-external-access {
   width: min(38rem, calc(100% - var(--search-compact-gutter)));
 }
+.external-candidate-dialog,
+.external-candidate-record {
+  overflow-wrap: anywhere;
+}
+.external-candidate-record blockquote,
+.external-candidate-dialog blockquote {
+  margin: var(--search-space-xs) 0 var(--search-space-md);
+  padding-inline-start: var(--search-space-md);
+  border-inline-start: var(--search-border-width) solid var(--card-menu-border);
+  white-space: break-spaces;
+}
 .workspace-external-access h4 {
   margin: var(--search-space-md) 0 var(--search-space-xs);
 }

@@ -30,6 +30,7 @@ import { ExternalScope, OpenExternalSession } from './external-access-contracts.
 import { ShareId, ShareRequestKey, ShareSelection, SharedRead, SharedSearch } from './external-share-contracts.js';
 import { ExternalCommandKey, ExternalOwnerDecision, ExternalTitleRequest, ExternalTitleSubmission } from './external-operation-contracts.js';
 import { ExternalLayoutDecision, ExternalLayoutRequest, ExternalLayoutSubmission } from './external-layout-contracts.js';
+import { ExternalCandidateDecision, ExternalCandidateRequest, ExternalCandidateSubmission } from './external-candidate-contracts.js';
 
 // 命令接口的 JSON 请求体上限（asset.save、canvas.paste、project.import 共用）。
 export const EXECUTE_BODY_LIMIT = 48 * 1024 * 1024;
@@ -44,6 +45,8 @@ const ownerSharePath = '/api/mapping/projects/:id/external-shares';
 const ownerOperationPath = '/api/mapping/projects/:id/external-operations';
 const ownerLayoutPath = '/api/mapping/projects/:id/external-layout';
 const externalLayoutPath = `${externalProjectsPath}/:id/canvas-layout` as const;
+const ownerCandidatePath = '/api/mapping/projects/:id/external-candidates';
+const externalCandidatePath = `${externalProjectsPath}/:id/candidate` as const;
 const externalTitlePath = `${externalProjectsPath}/:id/card-title` as const;
 const externalSharePath = `${externalProjectsPath}/:id/shares` as const;
 const externalDecision = z.discriminatedUnion('action', [
@@ -55,11 +58,11 @@ const externalDecision = z.discriminatedUnion('action', [
 function restrictedWorkspaceRoute(method: string, path: string): boolean {
   if (method === 'GET') return path === externalProjectsPath || path === '/api/mapping/projects' || path === '/api/mapping/card-reference' ||
     /^\/api\/mapping\/external-access\/projects\/[^/]+\/shares$/.test(path) ||
-    /^\/api\/mapping\/external-access\/projects\/[^/]+\/(card-title|canvas-layout)\/receipt$/.test(path) ||
+    /^\/api\/mapping\/external-access\/projects\/[^/]+\/(card-title|canvas-layout|candidate)\/receipt$/.test(path) ||
     /^\/api\/mapping\/projects\/[^/]+\/(map|cards\/[^/]+\/identity)$/.test(path);
   return method === 'POST' && (path === '/api/mapping/execute' ||
     /^\/api\/mapping\/external-access\/projects\/[^/]+\/shares\/[^/]+\/(open|read|search)$/.test(path) ||
-    /^\/api\/mapping\/external-access\/projects\/[^/]+\/(card-title|canvas-layout)\/(preview|execute)$/.test(path) ||
+    /^\/api\/mapping\/external-access\/projects\/[^/]+\/(card-title|canvas-layout|candidate)\/(preview|execute)$/.test(path) ||
     /^\/api\/mapping\/(external-access\/)?projects\/[^/]+\/search$/.test(path));
 }
 
@@ -171,6 +174,7 @@ export function createWorkspaceApp(
   app.use(ownerSharePath, requireWorkspaceApproval);
   app.use(ownerOperationPath, requireWorkspaceApproval);
   app.use(ownerLayoutPath, requireWorkspaceApproval);
+  app.use(ownerCandidatePath, requireWorkspaceApproval);
   app.get(externalProjectPath, c =>
     c.json(mapping.access.externalForProject(c.get('principal'), c.req.param('id'))));
   app.post(externalProjectPath, async c =>
@@ -202,6 +206,17 @@ export function createWorkspaceApp(
   app.get(`${externalLayoutPath}/receipt`, c => {
     const { commandId } = ExternalCommandKey.parse(c.req.query());
     return c.json(mapping.externalLayout.receipt(c.req.param('id'), commandId, c.get('principal')));
+  });
+  app.get(ownerCandidatePath, c => c.json(mapping.externalCandidates.forProject(c.req.param('id'), c.get('principal'))));
+  app.post(ownerCandidatePath, async c => c.json(mapping.externalCandidates.decide(c.req.param('id'),
+    ExternalCandidateDecision.parse(await c.req.json()), c.get('principal'))));
+  app.post(`${externalCandidatePath}/preview`, async c => c.json(mapping.externalCandidates.preview(c.req.param('id'),
+    ExternalCandidateRequest.parse(await c.req.json()), c.get('principal'))));
+  app.post(`${externalCandidatePath}/execute`, async c => c.json(mapping.externalCandidates.execute(c.req.param('id'),
+    ExternalCandidateSubmission.parse(await c.req.json()), c.get('principal'))));
+  app.get(`${externalCandidatePath}/receipt`, c => {
+    const { commandId } = ExternalCommandKey.parse(c.req.query());
+    return c.json(mapping.externalCandidates.receipt(c.req.param('id'), commandId, c.get('principal')));
   });
   app.post(ownerSharePath, async c => {
     const input = ShareSelection.parse(await c.req.json());

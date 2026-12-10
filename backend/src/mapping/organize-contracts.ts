@@ -1,6 +1,7 @@
 import { chatCandidateOrigin } from './chat-candidate.js';
 import { z } from 'zod';
 import { VerificationQuery, VerificationResult } from './verification-contracts.js';
+import { ExternalCandidateOrigin } from './external-candidate-contracts.js';
 
 const Id = z.string().min(1).max(160);
 const DisclosureId = z.string().regex(/^[a-f0-9]{64}$/).optional();
@@ -34,7 +35,8 @@ export const OrganizeOrigin = z.object({
   mode: Mode,
 }).strict();
 
-export const CardOrigin = z.union([OrganizeOrigin, z.strictObject({mode:z.literal('real'),chat:chatCandidateOrigin})]);
+export const CardOrigin = z.union([OrganizeOrigin, z.strictObject({mode:z.literal('real'),chat:chatCandidateOrigin}),
+  z.strictObject({ mode: z.literal('real'), external: ExternalCandidateOrigin })]);
 export type CardOrigin = z.infer<typeof CardOrigin>;
 export type OrganizeRequest = z.infer<typeof OrganizeRequest>;
 export type OrganizeSendDisclosure = { id: string; retention: string };

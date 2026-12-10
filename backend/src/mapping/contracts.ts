@@ -20,6 +20,7 @@ import { TITLE_COLORS } from './presentation-values.js';
 import { bodyText } from './body-text.js';
 import { SearchConditionsSchema, type SearchStateView } from './search-contracts.js';
 import { answerReference } from './chat-candidate.js';
+import { ExternalCandidatePayload, type ExternalCandidateOutcome } from './external-candidate-contracts.js';
 import type { CardOrigin } from './organize-contracts.js';
 import type { VerificationOrigin } from './verification-contracts.js';
 const Id = z.string().min(1).max(160);
@@ -271,6 +272,7 @@ export const MappingCommand = z.discriminatedUnion('type', [
     ...Envelope, type:z.literal('chat.candidate.add'), expected:z.null(),
     payload:answerReference.extend({conversationId:z.uuid(),paragraph:z.int().positive(),x:z.number().finite(),y:z.number().finite()}),
   }),
+  z.strictObject({ ...Envelope, type: z.literal('external.candidate.add'), expected: z.null(), payload: ExternalCandidatePayload }),
   z.object({
     ...Envelope,
     type: z.literal('organize.add'),
@@ -333,6 +335,7 @@ export interface ProjectState {
 }
 export interface Receipt {
   approvedBy?: string;
+  externalCandidate?: ExternalCandidateOutcome;
   externalLayout?: import('./external-layout-contracts.js').ExternalLayoutOutcome;
   externalTitle?: import('./external-operation-contracts.js').ExternalTitleOutcome;
   bodyVersionId?: string;

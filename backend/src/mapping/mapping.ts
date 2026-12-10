@@ -40,7 +40,7 @@ import { readImageChips, readCanvasSelection, type CanvasTarget } from './canvas
 import { readAsset, readPdfMetadata, saveAsset, validateImageAssets } from './media.js';
 import { buildFullPackage } from './full-package.js';
 import { decodeArchive, importPackage, previewImport as previewPackageSource, type ImportPreview } from './package-import.js';
-import { DEFAULT_APPEARANCE, DEFAULT_PREVIEW_HEIGHT } from './presentation-values.js';
+import { DEFAULT_APPEARANCE, DEFAULT_PREVIEW_HEIGHT, INITIAL_CARD_SIZE } from './presentation-values.js';
 import { hasPreviewText } from './body-text.js';
 import type Database from 'better-sqlite3';
 import { CompactMaps, type CompactOptions } from './compact.js';
@@ -68,7 +68,8 @@ import { ExternalLayoutOperations, type ApprovedExternalLayout } from './externa
 import { layoutVersions, verifyLayoutResult, verifyLayoutWrites } from './external-layout-plan.js';
 import { ExternalOperations, type ApprovedExternalTitle } from './external-operations.js';
 import { measuredCardLayout } from './card-layout.js';
-import type { CanvasObjectRef } from './card-reference.js';
+import { formatCardReference, formatCanvasReference, type CanvasObjectRef } from './card-reference.js';
+import { ExternalCandidateOperations, type ApprovedExternalCandidate } from './external-candidate-operations.js';
 import { SearchLibraries, type SearchAssetReader } from './search-language.js';
 import { contentEditTimes } from './search-edits.js';
 import { readSearchState, saveSearchState, isSearchStateCommand } from './search-state.js';
@@ -124,6 +125,7 @@ export class Mapping {
   readonly externalShares: ExternalShares;
   readonly externalOperations: ExternalOperations;
   readonly externalLayout: ExternalLayoutOperations;
+  readonly externalCandidates: ExternalCandidateOperations;
   readonly organize: OrganizeTasks;
   readonly backup?: WorkspaceBackup;
   private readonly metadataRequests = new Map<string, AbortController>();
@@ -144,6 +146,8 @@ export class Mapping {
     this.externalLayout = new ExternalLayoutOperations(db, this.access, this.externalShares,
       id => readProjectState(db, this.project(id)), (command, actor, approval) =>
         this.commit(command, actor, undefined, undefined, undefined, undefined, approval));
+    this.externalCandidates = new ExternalCandidateOperations(db, this.access, this.externalShares, (command, actor, approval) =>
+      this.commit(command, actor, undefined, undefined, undefined, undefined, undefined, approval));
   }
   close() {
     for (const request of this.metadataRequests.values()) request.abort();
@@ -487,7 +491,8 @@ export class Mapping {
   }
 
   private commit(input: unknown, actor: Principal, candidate?: {text:string; origin:ChatCandidateOrigin},
-    recognition?: ShortLinkResult, metadata?: MetadataResult, titleApproval?: ApprovedExternalTitle, layoutApproval?: ApprovedExternalLayout): Receipt {
+    recognition?: ShortLinkResult, metadata?: MetadataResult, titleApproval?: ApprovedExternalTitle,
+    layoutApproval?: ApprovedExternalLayout, candidateApproval?: ApprovedExternalCandidate): Receipt {
     return this.db
       .transaction(() => {
         // Re-read the session row once per execute: project, edit and layout
@@ -506,12 +511,17 @@ export class Mapping {
           ? parseBodyPatch(input)
           : MappingCommand.parse(input);
         const external = capabilities.external?.state === 'active' ? capabilities.external : undefined;
+        if (command.type === 'external.candidate.add') requireThat(external && candidateApproval &&
+          candidateApproval.origin.agent.id === actor.actor.id && candidateApproval.origin.commandId === command.commandId &&
+          candidateApproval.origin.displayVersion === command.payload.displayVersion,
+        'CANDIDATE_APPROVAL_REQUIRED', '请从正式工作台选中并批准候选', 403);
         if (external) {
           this.access.project(actor, command.projectId);
           const scope = external.approved;
           requireThat(command.type === 'body.patch' && scope.actions.includes('body.patch') ||
             command.type === 'thought.title' && titleApproval && scope.actions.includes('card.title') ||
-            layoutApproval && scope.actions.includes('canvas.layout'),
+            layoutApproval && scope.actions.includes('canvas.layout') ||
+            command.type === 'external.candidate.add' && candidateApproval && scope.actions.includes('candidate.add'),
             'EXTERNAL_SCOPE_FORBIDDEN', '此外部授权未允许直接执行此命令', 403);
           if (command.type === 'body.patch' || command.type === 'thought.title') requireExternalCard(scope, command.payload.id);
           if (command.type === 'body.patch') requireContentWrite(actor, command, {
@@ -522,7 +532,7 @@ export class Mapping {
         }
         const scopedAgent = actor.actor.type === 'agent' &&
           (capabilities.layoutDelegations !== undefined || capabilities.contentDelegations !== undefined);
-        if (command.type === 'body.patch' || scopedAgent || titleApproval || layoutApproval)
+        if (command.type === 'body.patch' || scopedAgent || titleApproval || layoutApproval || candidateApproval)
           this.access.project(actor, command.projectId);
         else
           this.access.mappingWrite(actor, command.projectId, capabilities);
@@ -1096,12 +1106,15 @@ export class Mapping {
           bindProjectDirectory(this.db, this.options.defaultProjectParent, command.projectId, command.payload);
           changedIds = [command.projectId];
           after = this.project(command.projectId);
-        } else if (command.type === 'thought.create' || command.type === 'organize.add' || command.type === 'chat.candidate.add') {
+        } else if (command.type === 'thought.create' || command.type === 'organize.add' || command.type === 'chat.candidate.add' || command.type === 'external.candidate.add') {
           const project = this.project(command.projectId);
           const p = command.type === 'thought.create'
             ? { ...command.payload, aiOrigin: undefined, verificationOrigin: undefined }
             : command.type === 'chat.candidate.add' ? {id:randomUUID(),title:`回答 · 第 ${command.payload.paragraph} 段`,
                 text:candidate!.text,aiOrigin:{mode:'real' as const,chat:candidate!.origin},attachment:undefined,verificationOrigin:undefined}
+            : command.type === 'external.candidate.add' ? { id: command.payload.id, title: candidateApproval!.display.title,
+                text: candidateApproval!.display.text, aiOrigin: { mode: 'real' as const, external: candidateApproval!.origin },
+                attachment: undefined, verificationOrigin: undefined }
             : { ...this.organize.takeCandidate(
               project.id, command.payload.taskId, command.payload.attempt, command.payload.copyWhileCut, command.payload.outputAttempt,
             ), attachment: undefined };
@@ -1134,7 +1147,7 @@ export class Mapping {
               createdOrder: nextCreatedOrder(this.db, project.id, project.revision),
               id: randomUUID(),
               versionId: randomUUID(),
-              pose: { x: command.payload.x, y: command.payload.y, width: 280, height: 160 },
+              pose: { x: command.payload.x, y: command.payload.y, ...INITIAL_CARD_SIZE },
               heightPolicy: {
                 manualHeight: null,
                 necessaryHeight: 0,
@@ -1359,9 +1372,15 @@ export class Mapping {
           ...[textChange, shapeChange, imageChange, strokeChange].flatMap(v => v?.after && !v.before ? [v.after] : []),
           ...[...(cardLifecycleChanges ?? []), ...(textChanges ?? []), ...(shapeChanges ?? []), ...(imageChanges ?? []), ...(strokeChanges ?? [])].flatMap(v => v.after && !v.before ? [v.after] : []),
         ];
-        if (createdItems.length && ['thought.create', 'organize.add', 'chat.candidate.add', 'text.create', 'text.copy', 'shape.create', 'image.create', 'stroke.create'].includes(command.type)) {
+        if (createdItems.length && ['thought.create', 'organize.add', 'chat.candidate.add', 'external.candidate.add', 'text.create', 'text.copy', 'shape.create', 'image.create', 'stroke.create'].includes(command.type)) {
           const added = updateFrameParents(this.db, command.projectId, createdItems.map(v => ({ id: v.item.id,
             point: { x: v.item.pose.x + v.item.pose.width / 2, y: v.item.pose.y + v.item.pose.height / 2 } })));
+          if (candidateApproval) {
+            const parent = added[0]?.after?.parent;
+            const actual = parent ? formatCanvasReference(command.projectId, { kind: 'frame', id: parent.id }) : null;
+            requireThat(actual === (candidateApproval.display.target.frame?.reference ?? null),
+              'VERSION_CONFLICT', '候选实际落点已变化，请重新预览', 409);
+          }
           if (added.length) containmentChanges = [...(containmentChanges ?? []), ...added];
         }
         if (['canvas.move', 'canvas.move-selection', 'group.move', 'frame.move', 'pose.move', 'pose.batch', 'text.move', 'shape.move', 'image.transform'].includes(command.type) || command.type === 'text.transform' && command.placement) {
@@ -1442,7 +1461,13 @@ export class Mapping {
           projectId: command.projectId,
           revision,
           changedIds,
-          ...(external ? { approvedBy: layoutApproval?.approvedBy ?? titleApproval?.approvedBy ?? external.approvedBy } : {}),
+          ...(external ? { approvedBy: candidateApproval?.origin.approvedBy ?? layoutApproval?.approvedBy ?? titleApproval?.approvedBy ?? external.approvedBy } : {}),
+          ...(candidateApproval && after && 'body' in after ? { externalCandidate: {
+            action: 'candidate.add' as const, status: 'applied' as const, ...candidateApproval,
+            reference: formatCardReference(command.projectId, after.id), itemId: after.item.id,
+            versions: { title: after.versionId, body: after.body.versionId, pose: after.item.versionId,
+              containment: containmentChanges?.[0]?.after?.versionId ?? null },
+          } } : {}),
           ...(layoutApproval ? { externalLayout: layoutOutcome('applied') } : {}),
           ...(titleApproval && before && 'body' in before && after && 'body' in after
             ? { externalTitle: titleOutcome(titleApproval, before, after) } : {}),

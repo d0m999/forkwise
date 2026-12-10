@@ -22,6 +22,7 @@ import { ShareId, SharedRead, SharedSearch } from './mapping/external-share-cont
 import { SearchQuerySchema } from './mapping/search-contracts.js';
 import { ExternalCommandKey, ExternalTitleRequest, ExternalTitleSubmission } from './mapping/external-operation-contracts.js';
 import { ExternalLayoutRequest, ExternalLayoutSubmission } from './mapping/external-layout-contracts.js';
+import { ExternalCandidateRequest, ExternalCandidateSubmission } from './mapping/external-candidate-contracts.js';
 
 export interface ApiTransport {
   call(path: string, method?: string, body?: unknown, key?: string): Promise<unknown>;
@@ -140,6 +141,22 @@ export function createMcpServer(transport: ApiTransport) {
     inputSchema: project.extend(ExternalCommandKey.shape).strict(),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, ({ projectId, commandId }) => result(() => transport.call(`${canvasLayout(projectId)}/receipt?${new URLSearchParams({ commandId })}`), '读取选区整理回执失败'));
+  const candidate = (projectId: string) => `/api/mapping/external-access/projects/${encodeURIComponent(projectId)}/candidate`;
+  server.registerTool('forkwise_preview_candidate', {
+    description: '提议一段文字、来源和保存画布中的目标坐标。顶层目标用 frame: null；分区使用分区引用和本人固定分享编号。来源填卡片引用与标题或正文版本，无法核验的来源在工作台显示缺口。请本人在工作台查看并选中。',
+    inputSchema: project.extend(ExternalCandidateRequest.shape).strict(),
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, ({ projectId, ...request }) => result(() => transport.call(`${candidate(projectId)}/preview`, 'POST', request), '预览候选失败'));
+  server.registerTool('forkwise_execute_candidate', {
+    description: '按原命令编号和有效预览编号添加本人已选中并批准的 AI 候选。提交只读取批准的展示记录；响应丢失时复用原请求。',
+    inputSchema: project.extend(ExternalCandidateSubmission.shape).strict(),
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, ({ projectId, ...request }) => result(() => transport.call(`${candidate(projectId)}/execute`, 'POST', request), '添加候选失败'));
+  server.registerTool('forkwise_candidate_receipt', {
+    description: '由原外部会话按原命令编号恢复已添加候选的项目修订、执行者、批准人和定位引用。',
+    inputSchema: project.extend(ExternalCommandKey.shape).strict(),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, ({ projectId, commandId }) => result(() => transport.call(`${candidate(projectId)}/receipt?${new URLSearchParams({ commandId })}`), '读取候选回执失败'));
   const shares = (projectId: string) => `/api/mapping/external-access/projects/${encodeURIComponent(projectId)}/shares`;
   const shared = project.extend(ShareId.shape);
   server.registerTool('forkwise_list_workspace_shares', {

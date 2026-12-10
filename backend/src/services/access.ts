@@ -359,7 +359,8 @@ export class AccessService {
       effective: state === 'active' && external.state === 'active' ? {
         ...external.approved,
         confirmation: external.approved.actions.map(action => ({ action, requirement: externalConfirmation[action],
-          available: action === 'card.read' || action === 'canvas.read' || action === 'body.patch' || action === 'card.title' || action === 'canvas.layout' })),
+          available: action === 'card.read' || action === 'canvas.read' || action === 'body.patch' || action === 'card.title' ||
+            action === 'canvas.layout' || action === 'candidate.add' })),
       } : null,
     };
   }

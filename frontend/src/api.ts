@@ -5,6 +5,7 @@ import type { ImportPreview } from '../../backend/src/mapping/package-import';
 import type { CanvasShape } from '../../backend/src/mapping/shape-contracts';
 import type { OrganizeRequest, OrganizeStatus, OrganizeSummary, OrganizeTask, OrganizeTaskView } from '../../backend/src/mapping/organize-contracts';
 import type {
+  Card,
   CardIdentity,
   Command,
   Project,
@@ -143,6 +144,8 @@ export const api = {
   },
   poseVersion: (projectId: string, itemId: string, versionId: string) =>
     request<CanvasShape["item"]>(`/projects/${encodeURIComponent(projectId)}/versions/pose/${encodeURIComponent(itemId)}/${encodeURIComponent(versionId)}`),
+  bodyVersion: (projectId: string, bodyId: string, versionId: string) =>
+    request<Card['body']>(`/projects/${encodeURIComponent(projectId)}/versions/body/${encodeURIComponent(bodyId)}/${encodeURIComponent(versionId)}`),
   synchronize: (value: WorkspaceProjection) => syncCompactMap(value, request),
   execute: (command: Command, options?: { keepalive?: boolean }) => request<Receipt>("/execute", command, options?.keepalive),
 };

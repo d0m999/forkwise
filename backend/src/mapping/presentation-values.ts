@@ -10,3 +10,4 @@ export const TITLE_COLORS = {
 } as const;
 export const DEFAULT_APPEARANCE = { titleColor: TITLE_COLORS.默认蓝, showPreview: true } as const;
 export const DEFAULT_PREVIEW_HEIGHT = 160;
+export const INITIAL_CARD_SIZE = { width: 280, height: 160 } as const;

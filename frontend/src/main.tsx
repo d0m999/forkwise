@@ -30,6 +30,8 @@ import type { OpenChatCard } from './chat-card-links';
 import { CardReference } from "./card-reference";
 import { WorkspaceBackup } from "./workspace-backup";
 import { WorkspaceExternalAccess } from "./workspace-external-access";
+import { ExternalCandidateSourceDialog } from './workspace-external-candidates';
+import type { ExternalCandidateOrigin } from '../../backend/src/mapping/external-candidate-contracts';
 import { WorkspaceSelectionShare } from "./workspace-selection-share";
 import { renderCanvasPng, type CanvasExportVisual } from "./canvas-export";
 import { useCanvasImageInput } from "./canvas-image-input";
@@ -159,6 +161,7 @@ type CardData = {
   showMenu: boolean;
   verificationAvailable: boolean;
   onChatSource:(source:ChatOrigin)=>void;
+  onExternalCandidateSource: (source: ExternalCandidateOrigin) => void;
   tags: Tag[];
   card: Card;
   previewBody: Card["body"];
@@ -358,7 +361,13 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
       {data.card.aiOrigin && 'chat' in data.card.aiOrigin ? <button className="card-ai-origin nodrag nopan"
         aria-label={`查看 AI 候选的来源回答，第 ${data.card.aiOrigin.chat.paragraph} 段`}
         onClick={event=>{event.stopPropagation();if (data.card.aiOrigin && 'chat' in data.card.aiOrigin) data.onChatSource(data.card.aiOrigin.chat);}}>
-        AI 候选</button> : data.card.aiOrigin && <span className="card-ai-origin">
+        AI 候选</button> : data.card.aiOrigin && 'external' in data.card.aiOrigin ? <button type="button" className="card-ai-origin nodrag nopan"
+        aria-label="查看外部 AI 候选来源" aria-haspopup="dialog"
+        onClick={event => {
+          event.stopPropagation();
+          const origin = data.card.aiOrigin;
+          if (origin && 'external' in origin) data.onExternalCandidateSource(origin.external);
+        }}>外部 AI 候选</button> : data.card.aiOrigin && <span className="card-ai-origin">
         {data.card.aiOrigin.mode === 'simulate' ? '模拟整理' : 'AI 候选'}
       </span>}
       {data.card.verificationOrigin && <button type="button" className="card-ai-origin nodrag nopan"
@@ -413,7 +422,7 @@ function deletesCard(action: HistoryAction, cardId: string) {
 }
 function redoRestoresCard(action: HistoryAction, cardId: string) {
   return action.restoredCardIds?.includes(cardId) || action.target.id === cardId &&
-    ["thought.create", "organize.add", "chat.candidate.add", "thought.delete"].includes(action.label);
+    ["thought.create", "organize.add", "chat.candidate.add", "external.candidate.add", "thought.delete"].includes(action.label);
 }
 type CardSaveOwner = Pick<Draft, "projectId" | "cardId" | "field"> & { commandId: string };
 type DraftSaveFailure = { message: string; owner: CardSaveOwner; generation: number; commandRejected: boolean };
@@ -2907,6 +2916,7 @@ function Workspace() {
     setCanvasLocation({ projectId, target:{kind:'card',itemId:card.item.id,highlight}, epoch: editorEpoch.current, generation: canvasSelection.generation() });
   }
   const [chatSource,setChatSource] = useState<{origin:ChatOrigin;key:string}>();
+  const [externalCandidateSource, setExternalCandidateSource] = useState<{ projectId: string; origin: ExternalCandidateOrigin }>();
   const [answerVisit,setAnswerVisit] = useState<{origin:ChatAnswerReturn;projectId:string}>();
   const [returningAnswer,setReturningAnswer] = useState<ChatAnswerReturn>();
   const answerReturnRequest = useRef<ChatAnswerReturn | undefined>(undefined);
@@ -3824,6 +3834,7 @@ function Workspace() {
         setChatSource({origin:source,key:crypto.randomUUID()});
         if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane();
       },
+      onExternalCandidateSource: origin => setExternalCandidateSource({ projectId: state!.project.id, origin }),
       card,
       previewBody: (() => {
         const draft = draftView[draftKey(state!.project.id, card.id, "body")];
@@ -4454,6 +4465,9 @@ function Workspace() {
           }, mode, inline);
         } }} />}
       {layout.sidebar && <ChatDivider width={layout.width} maximum={layout.maximum} preview={layout.setPreviewWidth} commit={layout.rememberWidth} />}
+      {externalCandidateSource && externalCandidateSource.projectId === state?.project.id &&
+        <ExternalCandidateSourceDialog projectId={externalCandidateSource.projectId} source={externalCandidateSource.origin}
+          close={() => setExternalCandidateSource(undefined)} locate={(reference, valid) => openCardReference(reference, valid, 'canvas')} />}
       {nav && (
         <aside className="project-nav" id="project-navigation" aria-label="项目导航">
           <div className="nav-heading">
