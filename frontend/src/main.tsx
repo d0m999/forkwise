@@ -29,6 +29,7 @@ import type { ContextTarget } from '../../backend/src/mapping/canvas-context';
 import type { OpenChatCard } from './chat-card-links';
 import { CardReference } from "./card-reference";
 import { WorkspaceBackup } from "./workspace-backup";
+import { WorkspaceExternalAccess } from "./workspace-external-access";
 import { renderCanvasPng, type CanvasExportVisual } from "./canvas-export";
 import { useCanvasImageInput } from "./canvas-image-input";
 import { droppedFilePlan, fileAssetPayload, runDroppedFiles } from "./canvas-drop";
@@ -567,7 +568,7 @@ function Workspace() {
     };
     const outside = (event: PointerEvent) => {
       const target = event.target as Element;
-      if (!attachmentPick.trigger.contains(target) && !target.closest(".react-flow__node-thought, .react-flow__node-canvasImage, [data-workspace-guide], [data-workspace-backup]")) setAnnotationPick(null);
+      if (!attachmentPick.trigger.contains(target) && !target.closest(".react-flow__node-thought, .react-flow__node-canvasImage, [data-workspace-guide], [data-workspace-backup], [data-workspace-external-access]")) setAnnotationPick(null);
     };
     window.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", outside, true);
@@ -4126,7 +4127,7 @@ function Workspace() {
       data-revision={state?.project.revision}
       onClickCapture={event => {
         const target = event.target as Element;
-        if (target.closest('[data-workspace-guide], [data-workspace-backup], [data-chat-layout-control], .agent-chat')) return;
+        if (target.closest('[data-workspace-guide], [data-workspace-backup], [data-workspace-external-access], [data-chat-layout-control], .agent-chat')) return;
         if (connectorLabel.currentSession() && !connectorLabelHistoryBusy && !target.closest('.connector-label-session') &&
           (!target.closest('.connector-tools') || target.closest('.connector-label-position input')) &&
           (target.closest('.react-flow__controls') || !target.closest('.react-flow__node, .react-flow__pane, .canvas-connector, .connector-label'))) {
@@ -4391,6 +4392,8 @@ function Workspace() {
           {state && <button onClick={() => setOrganizing({ projectId: state.project.id, verification: true })}
             disabled={busy || historyBlocked} aria-haspopup="dialog">公开查证记录</button>}
           {workspaceAccess === 'ready' && <WorkspaceBackup dialog={backupDialog} disabled={!!attachmentPick || guideEditInProgress} />}
+          {workspaceAccess === 'ready' && state && <WorkspaceExternalAccess key={state.project.id}
+            project={state.project} cards={state.cards} selection={selection} disabled={!!attachmentPick || guideEditInProgress} />}
           <div className="project-nav-list" ref={projectNavList}>
             {navigationProjects.map((project) => (
               <button

@@ -26,12 +26,27 @@ import { nativePreviewStream } from '../agent-chat/preview-stream.js';
 import { publicVerificationDecision } from '../agent-chat/public-verification.js';
 import { VerificationQuery } from './verification-contracts.js';
 import type { AgentChat } from '../agent-chat/chat.js';
+import { ExternalScope, OpenExternalSession } from './external-access-contracts.js';
 
 // 命令接口的 JSON 请求体上限（asset.save、canvas.paste、project.import 共用）。
 export const EXECUTE_BODY_LIMIT = 48 * 1024 * 1024;
 // base64 膨胀后能装回这个请求体的 ZIP 上限；扣掉命令外壳与名称的余量。
 const PACKAGE_REQUEST_OVERHEAD = 4 * 1024;
 export const PACKAGE_MAX_BYTES = Math.floor((EXECUTE_BODY_LIMIT - PACKAGE_REQUEST_OVERHEAD) / 4) * 3;
+const externalSelfPath = '/api/mapping/external-access/self';
+const externalProjectPath = '/api/mapping/projects/:id/external-access';
+const externalDecision = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('approve'), scope: ExternalScope }),
+  z.strictObject({ action: z.literal('cancel') }),
+  z.strictObject({ action: z.literal('revoke') }),
+]);
+
+function restrictedWorkspaceRoute(method: string, path: string): boolean {
+  if (method === 'GET') return path === '/api/mapping/projects' || path === '/api/mapping/card-reference' ||
+    /^\/api\/mapping\/projects\/[^/]+\/(map|cards\/[^/]+\/identity)$/.test(path);
+  return method === 'POST' && (path === '/api/mapping/execute' ||
+    /^\/api\/mapping\/projects\/[^/]+\/search$/.test(path));
+}
 
 function isVerificationKind(kind: string | undefined) {
   requireThat(kind === undefined || kind === 'organize' || kind === 'verification',
@@ -55,6 +70,7 @@ export function createWorkspaceApp(
   const playerOrigin = youtubePlayerOrigin(url);
   const playerHost = new URL(playerOrigin).host;
   const cookieName = `forkwise_workspace_${url.port}`;
+  const proofCookieName = `${cookieName}_browser`;
   const app = new Hono<{ Variables: { principal: Principal; chatProject?: string } }>();
   app.use('*', async (c, next) => {
     const host = c.req.header('host') ?? new URL(c.req.url).host;
@@ -91,9 +107,13 @@ export function createWorkspaceApp(
     await next();
   });
   app.use('/api/*', async (c, next) => {
+    if (c.req.path === externalSelfPath && (c.req.method === 'GET' || c.req.method === 'POST')) return next();
     const token =
       c.req.header('authorization')?.replace(/^Bearer /, '') ?? getCookie(c, cookieName) ?? '';
-    c.set('principal', mapping.access.authenticate(token));
+    const principal = mapping.access.authenticate(token);
+    requireThat(!principal.restricted || restrictedWorkspaceRoute(c.req.method, c.req.path),
+      'EXTERNAL_SCOPE_FORBIDDEN', '此外部授权不包含此工作台入口', 403);
+    c.set('principal', principal);
     await next();
   });
   const tooLarge = (c: { json: (body: { code: string; message: string }, status: 413) => Response }) =>
@@ -111,13 +131,40 @@ export function createWorkspaceApp(
     const token = c.req.header('authorization')?.replace(/^Bearer /, '') ?? '';
     // Navigation headers establish origin context, never the OS user's identity.
     mapping.access.human(mapping.access.authenticate(token));
-    setCookie(c, cookieName, token, {
+    const settings = {
       httpOnly: true,
-      sameSite: 'Strict',
+      sameSite: 'Strict' as const,
       path: '/',
       maxAge: 8 * 60 * 60,
-    });
+    };
+    setCookie(c, cookieName, token, settings);
+    if (c.req.header('sec-fetch-site') === 'same-origin')
+      setCookie(c, proofCookieName, mapping.access.workspaceProof(c.get('principal')), settings);
     return c.json({ authorized: true });
+  });
+  app.get(externalSelfPath, c =>
+    c.json(mapping.access.externalSelf(c.req.header('authorization')?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1] ?? '')));
+  app.post(externalSelfPath, async c => {
+    const token = c.req.header('authorization')?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1] ?? '';
+    return c.json(mapping.access.requestExternal(token, ExternalScope.parse(await c.req.json())));
+  });
+  app.use(externalProjectPath, async (c, next) => {
+    const owner = c.get('principal');
+    mapping.access.human(owner);
+    requireThat(!c.req.header('authorization') && c.req.header('sec-fetch-site') === 'same-origin' &&
+      mapping.access.matchesWorkspaceProof(owner, getCookie(c, proofCookieName) ?? ''),
+      'WORKSPACE_SESSION_REQUIRED', '请从本机启动入口重新打开工作台，再管理外部授权', 403);
+    await next();
+  });
+  app.get(externalProjectPath, c =>
+    c.json(mapping.access.externalForProject(c.get('principal'), c.req.param('id'))));
+  app.post(externalProjectPath, async c =>
+    c.json(mapping.access.openExternal(c.get('principal'), c.req.param('id'), OpenExternalSession.parse(await c.req.json())), 201));
+  app.put(externalProjectPath, async c => {
+    const { sessionId, decision } = z.strictObject({
+      sessionId: z.string().min(1).max(160), decision: externalDecision,
+    }).parse(await c.req.json());
+    return c.json(mapping.access.manageExternal(c.get('principal'), c.req.param('id'), sessionId, decision));
   });
   app.get('/api/workspace/chat-layout', c => c.json(mapping.readChatLayout(c.get('principal'))));
   app.put('/api/workspace/chat-layout', async c => {

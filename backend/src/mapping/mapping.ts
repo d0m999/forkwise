@@ -69,6 +69,7 @@ import { readSearchState, saveSearchState, isSearchStateCommand } from './search
 import type { SearchStateView, SearchStateQuery } from './search-contracts.js';
 import { SearchQuerySchema, type SearchQuery, type SearchResult } from './search-contracts.js';
 import { AccessService, type Principal } from '../services/access.js';
+import { projectExternalCard, readExternalCards, requireExternalCard } from './external-projection.js';
 import { requireLayoutWrite } from './layout-scope.js';
 import { parseBodyPatch, patchedBlocks, requireContentWrite } from './content-scope.js';
 import { DomainError, requireThat } from '../domain/errors.js';
@@ -260,7 +261,7 @@ export class Mapping {
     if (query.type === 'search')
       return this.readSearch(SearchQuerySchema.parse(query), actor);
     return this.db.transaction(() => {
-      this.access.validate(actor);
+      const { external } = this.access.validate(actor);
       if (query.type === 'projects') {
         const rows = this.db
           .prepare(
@@ -274,6 +275,16 @@ export class Mapping {
         );
       }
       this.access.project(actor, query.projectId);
+      const scope = external?.state === 'active' ? external.approved : undefined;
+      if (scope) {
+        requireThat(scope.actions.includes('card.read') && (query.type === 'map' || query.type === 'card.identity'),
+          'EXTERNAL_SCOPE_FORBIDDEN', '此外部授权不包含此读取入口', 403);
+        if (query.type === 'map') {
+          const authority = createHash('sha256').update(canonical([actor.tokenHash, scope])).digest('hex');
+          return this.compact.read(query, { authority, scope });
+        }
+        requireExternalCard(scope, query.id);
+      }
       if (query.type === 'search.state') {
         const project = this.project(query.projectId);
         return { ...readSearchState(this.db, query.projectId), projectRevision: project.revision, tags: readTags(this.db, project.id) };
@@ -293,8 +304,11 @@ export class Mapping {
         const row = this.db
           .prepare('SELECT value FROM mapping_cards WHERE id=? AND project_id=?')
           .get(query.id, query.projectId) as { value: string } | undefined;
-        if (row) return { availability: 'available' as const, card: JSON.parse(row.value) as Card };
-        if (query.deletedTitle) {
+        if (row) {
+          const card = JSON.parse(row.value) as Card;
+          return { availability: 'available' as const, card: scope ? projectExternalCard(card, readTags(this.db, query.projectId)) : card };
+        }
+        if (!scope && query.deletedTitle) {
           // Both a direct deletion and a batch lifecycle operation retain the actual card in the write ledger.
           const last = this.db.prepare(`SELECT coalesce(
             CASE WHEN receipt ->> '$.before.id' = @id AND receipt ->> '$.after' IS NULL THEN receipt ->> '$.before.title' END,
@@ -330,7 +344,7 @@ export class Mapping {
 
   fullPackage(projectId: string, actor: Principal, exportedAt: string, research?: unknown): Buffer {
     return this.db.transaction(() => {
-      this.access.validate(actor);
+      requireThat(!this.access.validate(actor).external, 'EXTERNAL_SCOPE_FORBIDDEN', '此外部授权不包含完整项目包', 403);
       this.access.project(actor, projectId);
       return buildFullPackage(this.db, projectId, exportedAt, research,
         actor.actor.type === 'human' ? this.organize.archive(projectId) : null);
@@ -346,13 +360,22 @@ export class Mapping {
   }
 
   private async readSearch(query: SearchQuery, actor: Principal): Promise<SearchResult> {
-    this.access.validate(actor);
+    const initial = this.access.validate(actor).external;
     this.access.project(actor, query.projectId);
+    requireThat(!initial || initial.state === 'active' && initial.approved.actions.includes('card.read'),
+      'EXTERNAL_SCOPE_FORBIDDEN', '此外部授权不包含搜索', 403);
     const loaded = await this.searchLibraries.load(query.retry);
     return this.db.transaction(() => {
       // Reauthorize after the asynchronous boundary, then read all current facts
       // and edit times within this one SQLite snapshot.
-      const state = this.read({ type: 'project', projectId: query.projectId }, actor);
+      const { external } = this.access.validate(actor);
+      this.access.project(actor, query.projectId);
+      requireThat(!external || external.state === 'active' && external.approved.actions.includes('card.read'),
+        'EXTERNAL_SCOPE_FORBIDDEN', '此外部授权不包含搜索', 403);
+      const project = this.project(query.projectId);
+      const state = external?.state === 'active'
+        ? readExternalCards(this.db, project, external.approved)
+        : readProjectState(this.db, project);
       const capabilities: SearchResult['capabilities'] = {
         normalization: loaded.normalization ? 'ready' : 'failed',
         segmentation: loaded.segmentation ? 'ready' : 'failed',
@@ -452,6 +475,19 @@ export class Mapping {
         const command = input && typeof input === 'object' && 'type' in input && input.type === 'body.patch'
           ? parseBodyPatch(input)
           : MappingCommand.parse(input);
+        const external = capabilities.external?.state === 'active' ? capabilities.external : undefined;
+        if (external) {
+          this.access.project(actor, command.projectId);
+          const scope = external.approved;
+          requireThat(command.type === 'body.patch' && scope.actions.includes('body.patch'),
+            'EXTERNAL_SCOPE_FORBIDDEN', '此外部授权未允许直接执行此命令', 403);
+          requireExternalCard(scope, command.payload.id);
+          requireContentWrite(actor, command, {
+            contentDelegations: (scope.body ?? []).map(target => ({
+              ...target, projectId: command.projectId, operations: ['body.patch'], objectKinds: ['card'],
+            })),
+          });
+        }
         const scopedAgent = actor.actor.type === 'agent' &&
           (capabilities.layoutDelegations !== undefined || capabilities.contentDelegations !== undefined);
         if (command.type === 'body.patch' || scopedAgent)
@@ -499,7 +535,7 @@ export class Mapping {
         if (saved) return saved;
         // A stored receipt records an already committed command. A narrowed
         // layout or content grant still permits replay by the original actor.
-        requireContentWrite(actor, command, capabilities);
+        if (!external) requireContentWrite(actor, command, capabilities);
         if (actor.actor.type === 'agent' && command.type === 'pose.batch') {
           requireThat(
             command.payload.poses.length <= MAX_AGENT_BATCH_POSES,
@@ -559,6 +595,7 @@ export class Mapping {
             projectId: command.projectId,
             revision,
             changedIds: [],
+            ...(external ? { approvedBy: external.approvedBy } : {}),
           };
           this.db
             .prepare('INSERT INTO mapping_receipts VALUES(?,?,?,?,?)')
@@ -1316,6 +1353,11 @@ export class Mapping {
           connectorChanges = applyContainerConnectorRemoval(this.db, command.projectId, containerConnectorPlan, connectorChanges);
           changedIds = [...new Set([...changedIds, ...connectorChanges.map(change => (change.after ?? change.before!).id)])];
         }
+        // A scoped body patch can resize its card preview and move annotations.
+        // Those objects have their own authorization, so roll back the native write.
+        if (external)
+          requireThat(!textChanges?.length && !shapeChanges?.length && !imageChanges?.length && !strokeChanges?.length,
+            'EXTERNAL_SCOPE_FORBIDDEN', '此修改会同时移动授权范围之外的画布对象', 403);
         // 外端指纹在容器连线合并之后取：挂在被删组合/分区上的线此时才算真正删除。
         if (command.type === 'canvas.cut') cutOuterEnds = freezeOuterEnds(this.db, command.projectId, connectorChanges ?? []);
         for (const c of cardLifecycleChanges ?? []) {
@@ -1354,6 +1396,7 @@ export class Mapping {
           projectId: command.projectId,
           revision,
           changedIds,
+          ...(external ? { approvedBy: external.approvedBy } : {}),
           ...(shortLinkReason && videoChange ? { shortLinkReason, deletedIds: [videoChange.before!.id] } : {}),
           ...(derivedPoseVersions ? { derivedPoseVersions } : {}),
           ...(movedPoses.length ? { itemPoseVersions: Object.fromEntries(movedPoses) } : {}),
@@ -1375,7 +1418,8 @@ export class Mapping {
           ...(command.type === 'thought.delete' ? { deletedIds: changedIds, historyTarget: { id: command.payload.id, title: before && 'body' in before ? before.title : '', label: command.type } } : {}),
           ...(travel ? { deletedIds: travel.deletedIds, historyTarget: travel.target } : {}),
           ...(cut ? { cut } : {}),
-          ...(after && 'body' in after
+          ...(after && 'body' in after && external ? { bodyVersionId: after.body.versionId } : {}),
+          ...(after && 'body' in after && !external
             ? {
                 versions: {
                   thought: after.versionId,
@@ -1443,7 +1487,7 @@ export class Mapping {
 
   observe(query: ObserveQuery, actor: Principal) {
     return this.db.transaction(() => {
-      this.access.validate(actor);
+      requireThat(!this.access.validate(actor).external, 'EXTERNAL_SCOPE_FORBIDDEN', '此外部授权不包含项目变更记录', 403);
       this.access.project(actor, query.projectId);
       return observeChanges(this.db, this.compact, query, this.options.observe);
     })();

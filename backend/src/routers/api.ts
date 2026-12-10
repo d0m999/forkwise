@@ -93,7 +93,7 @@ export function createApi(
     c.header('X-Content-Type-Options', 'nosniff');
     if (c.req.path !== '/health') {
       const token = c.req.header('authorization')?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1] ?? '';
-      c.set('principal', controller.access.authenticate(token));
+      c.set('principal', controller.access.authenticate(token, 'legacy'));
     }
     await next();
   });

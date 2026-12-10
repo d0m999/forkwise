@@ -8,6 +8,7 @@ export interface HistoryAction {
   label: string;
   target: { id: string; title: string };
   actor: Change['actor'];
+  approvedBy?: string;
 }
 export interface ProjectHistory {
   revision: number;

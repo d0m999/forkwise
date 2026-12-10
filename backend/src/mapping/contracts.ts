@@ -332,6 +332,8 @@ export interface ProjectState {
   attachments?: Attachment[];
 }
 export interface Receipt {
+  approvedBy?: string;
+  bodyVersionId?: string;
   // 剪切资格随回执返回，前端据此确认首次搬动是否被服务端接受。
   cut?: import('./cut-contracts.js').CutStateView;
   itemPoseVersions?: Record<string, string>;

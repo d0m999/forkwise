@@ -120,6 +120,7 @@ export function readHistory(db: Database.Database, project: Project): ProjectHis
     const deletedCardIds = [...new Set(restorableCardIds(projected, 'undo'))];
     const restoredCardIds = direction === 'redo' && projected !== action ? restorableCardIds(projected, 'redo') : [];
     return { id: action.id, label: action.label, target: action.target, actor: action.actor,
+      ...(action.approvedBy ? { approvedBy: action.approvedBy } : {}),
       ...(deletedCardIds.length ? { deletedCardIds } : {}), ...(restoredCardIds.length ? { restoredCardIds } : {}) };
   };
   return {
@@ -388,6 +389,7 @@ export function recordAction(
       label: command.type,
       target: { id: target.id, title: 'body' in target ? target.title : target.name },
       actor: change.actor,
+      ...(change.approvedBy ? { approvedBy: change.approvedBy } : {}),
       before: change.before,
       after,
       ...(change.tagChange ? { tagChange: change.tagChange } : {}),

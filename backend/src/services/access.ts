@@ -1,15 +1,19 @@
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import type { Actor } from '../contracts/entities.js';
 import { requireThat } from '../domain/errors.js';
 import { plainParagraph, validBodyPatchRange } from '../mapping/body-text.js';
 import { BodyPatchRange, type Card } from '../mapping/contracts.js';
+import { ExternalSession, externalConfirmation, type ActiveExternalSession,
+  type ExternalScope, type OpenExternalSession } from '../mapping/external-access-contracts.js';
+import { readPdfMetadata } from '../mapping/media.js';
 
 export interface Principal {
   actor: Actor;
   projects: string[];
   tokenHash: string;
+  restricted?: true;
 }
 
 export const LAYOUT_OPERATIONS = ['pose.move', 'pose.batch'] as const;
@@ -45,7 +49,11 @@ export interface SessionCapabilities {
   personalRecordProjects?: string[];
   layoutDelegations?: LayoutDelegation[];
   contentDelegations?: ContentDelegation[];
+  external?: ExternalSession;
 }
+
+type SessionRow = { actor_id: string; type: 'human' | 'agent'; projects: string; expires_at: string; capabilities: string };
+
 export class AccessService {
   constructor(
     readonly db: Database.Database,
@@ -130,23 +138,25 @@ export class AccessService {
       );
     return token;
   }
-  authenticate(token: string): Principal {
+  authenticate(token: string, surface: 'workspace' | 'legacy' = 'workspace'): Principal {
     const hash = this.hash(token);
-    const row = this.db
-      .prepare('SELECT actor_id,type,projects,expires_at FROM sessions WHERE token_hash=?')
-      .get(hash) as
-      | { actor_id: string; type: 'human' | 'agent'; projects: string; expires_at: string }
-      | undefined;
+    const row = this.session(hash);
     requireThat(
       row && Date.parse(row.expires_at) > this.clock(),
       'UNAUTHORIZED',
       '本机会话无效或已过期，请从本机启动入口重新打开',
       401,
     );
+    const external = this.externalSession(row);
+    if (external) {
+      this.activeExternal(row, external);
+      requireThat(surface === 'workspace', 'EXTERNAL_SCOPE_FORBIDDEN', '此外部授权仅适用于开放工作台', 403);
+    }
     return {
       actor: { id: row.actor_id, type: row.type },
       projects: JSON.parse(row.projects),
       tokenHash: hash,
+      ...(external ? { restricted: true } : {}),
     };
   }
   // A Principal is only a transport context, never self-authenticating. Recheck
@@ -154,11 +164,7 @@ export class AccessService {
   // The same query returns the capabilities so one execute checks the session
   // row once instead of once per authorization step.
   validate(principal: Principal): SessionCapabilities {
-    const row = this.db
-      .prepare('SELECT actor_id,type,projects,expires_at,capabilities FROM sessions WHERE token_hash=?')
-      .get(principal?.tokenHash ?? '') as
-      | { actor_id: string; type: string; projects: string; expires_at: string; capabilities: string }
-      | undefined;
+    const row = this.session(principal?.tokenHash ?? '');
     requireThat(
       row && Date.parse(row.expires_at) > this.clock(),
       'UNAUTHORIZED',
@@ -174,6 +180,11 @@ export class AccessService {
       403,
     );
     const capabilities = JSON.parse(row.capabilities) as SessionCapabilities;
+    const external = this.externalSession(row, capabilities);
+    if (external) {
+      this.activeExternal(row, external);
+      return { external };
+    }
     if (capabilities.contentDelegations !== undefined) {
       const scopes = ContentScopes.safeParse(capabilities.contentDelegations);
       // 旧的正文委托缺少区间和版本，需要本人重新签发。仍按正文受限会话处理。
@@ -186,6 +197,7 @@ export class AccessService {
     if (principal.actor.type === 'human') return;
     requireThat(
       principal.actor.type === 'agent' &&
+        !capabilities.external &&
         (capabilities.personalRecordProjects ?? []).includes(projectId),
       'EDIT_DELEGATION_REQUIRED',
       '此操作需要本机会话确认或明确的项目编辑委托',
@@ -205,12 +217,12 @@ export class AccessService {
     requireThat(principal.actor.type === 'human', 'HUMAN_REQUIRED', '此操作需要本机会话确认', 403);
   }
   revoke(tokenHash: string): void {
-    this.db.prepare('DELETE FROM sessions WHERE token_hash=?').run(tokenHash);
+    this.db.prepare("DELETE FROM sessions WHERE token_hash=? AND json_type(capabilities, '$.external') IS NULL").run(tokenHash);
   }
   grants() {
     const rows = this.db
       .prepare(
-        "SELECT actor_id AS id,projects,expires_at AS expiresAt,capabilities FROM sessions WHERE type='agent' ORDER BY expires_at DESC",
+        "SELECT actor_id AS id,projects,expires_at AS expiresAt,capabilities FROM sessions WHERE type='agent' AND json_type(capabilities, '$.external') IS NULL ORDER BY expires_at DESC",
       )
       .all() as { id: string; projects: string; expiresAt: string; capabilities: string }[];
     return rows.map((row) => ({
@@ -221,13 +233,139 @@ export class AccessService {
     }));
   }
   revokeGrant(id: string) {
-    this.db.prepare("DELETE FROM sessions WHERE type='agent' AND actor_id=?").run(id);
+    this.db.prepare("DELETE FROM sessions WHERE type='agent' AND actor_id=? AND json_type(capabilities, '$.external') IS NULL").run(id);
     return { id, revoked: true };
   }
   grantToken(actorId: string, key: string): string {
     return createHmac('sha256', this.secret)
       .update(JSON.stringify(['agent-grant', actorId, key]))
       .digest('base64url');
+  }
+  workspaceProof(owner: Principal): string {
+    return createHmac('sha256', this.secret).update(JSON.stringify(['workspace-browser', owner.tokenHash])).digest('base64url');
+  }
+  matchesWorkspaceProof(owner: Principal, proof: string): boolean {
+    const expected = Buffer.from(this.workspaceProof(owner));
+    const provided = Buffer.from(proof);
+    return expected.length === provided.length && timingSafeEqual(expected, provided);
+  }
+  openExternal(owner: Principal, projectId: string, input: z.infer<typeof OpenExternalSession>) {
+    this.requireExternalOwner(owner, projectId);
+    const token = randomBytes(32).toString('base64url');
+    const expiresAt = new Date(this.clock() + input.lifetimeMinutes * 60_000).toISOString();
+    const row = { actor_id: `agent_${randomUUID()}`, type: 'agent' as const, projects: JSON.stringify([projectId]),
+      expires_at: expiresAt, capabilities: '' };
+    const external: ExternalSession = { mode: 'external-v1', state: 'pending', label: input.label };
+    this.db.prepare('INSERT INTO sessions(token_hash,actor_id,type,projects,expires_at,capabilities) VALUES(?,?,?,?,?,?)')
+      .run(this.hash(token), row.actor_id, row.type, row.projects, expiresAt, JSON.stringify({ external }));
+    return { token, session: this.externalView(row, external) };
+  }
+  externalForProject(owner: Principal, projectId: string) {
+    this.requireExternalOwner(owner, projectId);
+    const rows = this.db.prepare("SELECT actor_id,type,projects,expires_at,capabilities FROM sessions WHERE type='agent' AND projects=? AND json_type(capabilities, '$.external') IS NOT NULL ORDER BY rowid DESC")
+      .all(JSON.stringify([projectId])) as SessionRow[];
+    return rows.map(row => this.externalView(row, this.requireExternalSession(row)));
+  }
+  externalSelf(token: string) {
+    const row = this.session(this.hash(token));
+    requireThat(row, 'UNAUTHORIZED', '外部会话凭据无效', 401);
+    const { approved: _, endedBy: _endedBy, ...view } = this.externalView(row, this.requireExternalSession(row));
+    return view;
+  }
+  requestExternal(token: string, scope: ExternalScope) {
+    const hash = this.hash(token);
+    return this.db.transaction(() => {
+      const row = this.session(hash);
+      requireThat(row, 'UNAUTHORIZED', '外部会话凭据无效', 401);
+      const external = this.requireExternalSession(row);
+      requireThat(this.externalView(row, external).state === 'pending', 'EXTERNAL_SESSION_NOT_PENDING', '此外部会话已结束申请', 409);
+      const requested = { ...external, requested: scope };
+      this.db.prepare('UPDATE sessions SET capabilities=? WHERE token_hash=?').run(JSON.stringify({ external: requested }), hash);
+      return this.externalView(row, requested);
+    }).immediate();
+  }
+  manageExternal(owner: Principal, projectId: string, agentId: string,
+    decision: { action: 'approve'; scope: ExternalScope } | { action: 'cancel' } | { action: 'revoke' }) {
+    return this.db.transaction(() => {
+      this.requireExternalOwner(owner, projectId);
+      const row = this.db.prepare("SELECT actor_id,type,projects,expires_at,capabilities FROM sessions WHERE type='agent' AND actor_id=? AND projects=? AND json_type(capabilities, '$.external') IS NOT NULL")
+        .get(agentId, JSON.stringify([projectId])) as SessionRow | undefined;
+      requireThat(row, 'NOT_FOUND', '当前项目没有此外部会话', 404);
+      const external = this.requireExternalSession(row);
+      const view = this.externalView(row, external);
+      let next: ExternalSession;
+      if (decision.action === 'revoke') {
+        requireThat(external.state === 'active' && view.state === 'active', 'EXTERNAL_SESSION_NOT_ACTIVE', '此外部会话当前无有效授权', 409);
+        next = { ...external, state: 'revoked', endedBy: owner.actor.id };
+      } else {
+        requireThat(external.state === 'pending' && view.state === 'pending', 'EXTERNAL_SESSION_NOT_PENDING', '此外部会话已结束申请', 409);
+        if (decision.action === 'cancel') next = { ...external, state: 'cancelled', endedBy: owner.actor.id };
+        else {
+          this.requireExternalScope(projectId, decision.scope);
+          next = { ...external, state: 'active', approvedBy: owner.actor.id, approved: decision.scope };
+        }
+      }
+      this.db.prepare("UPDATE sessions SET capabilities=? WHERE type='agent' AND actor_id=? AND projects=?")
+        .run(JSON.stringify({ external: next }), agentId, row.projects);
+      return this.externalView(row, next);
+    }).immediate();
+  }
+  private requireExternalOwner(owner: Principal, projectId: string) {
+    this.validate(owner);
+    this.human(owner);
+    this.project(owner, projectId);
+    requireThat(this.db.prepare('SELECT 1 FROM mapping_projects WHERE id=?').get(projectId), 'NOT_FOUND', '项目不存在', 404);
+  }
+  private requireExternalScope(projectId: string, scope: ExternalScope) {
+    const cardRow = this.db.prepare('SELECT value FROM mapping_cards WHERE project_id=? AND id=?');
+    if (scope.objects.kind === 'cards') for (const id of scope.objects.cardIds)
+      requireThat(cardRow.get(projectId, id), 'INVALID_SCOPE', '指定卡片已删除或不在当前项目', 403);
+    for (const target of scope.body ?? []) {
+      const row = cardRow.get(projectId, target.cardId) as { value: string } | undefined;
+      requireThat(row, 'INVALID_SCOPE', '指定正文卡片已删除或不在当前项目', 403);
+      const { body } = JSON.parse(row.value) as Card;
+      requireThat(body.versionId === target.bodyVersionId, 'INVALID_SCOPE', '正文版本已更新，请重新选择授权区间', 403);
+      const block = body.blocks.find(block => block.id === target.blockId);
+      requireThat(block && plainParagraph(block) && validBodyPatchRange(block.text, target.range),
+        'INVALID_SCOPE', '请选择卡片内有效的纯文本段落区间', 403);
+    }
+    for (const target of scope.pdf ?? [])
+      requireThat(readPdfMetadata(this.db, projectId, target.assetId)?.version === target.version,
+        'INVALID_SCOPE', '指定 PDF 原件版本不存在于当前项目', 403);
+  }
+  private externalView(row: SessionRow, external: ExternalSession) {
+    const state = (external.state === 'active' || external.state === 'pending') && Date.parse(row.expires_at) <= this.clock()
+      ? 'expired' as const : external.state;
+    return {
+      id: row.actor_id, label: external.label, projectId: (JSON.parse(row.projects) as string[])[0]!,
+      state, expiresAt: row.expires_at, requested: external.requested ?? null,
+      approved: 'approved' in external ? external.approved : null,
+      approvedBy: 'approvedBy' in external ? external.approvedBy : null,
+      endedBy: 'endedBy' in external ? external.endedBy : null,
+      effective: state === 'active' && external.state === 'active' ? {
+        ...external.approved,
+        confirmation: external.approved.actions.map(action => ({ action, requirement: externalConfirmation[action],
+          available: action === 'card.read' || action === 'body.patch' })),
+      } : null,
+    };
+  }
+  private session(hash: string): SessionRow | undefined {
+    return this.db.prepare('SELECT actor_id,type,projects,expires_at,capabilities FROM sessions WHERE token_hash=?').get(hash) as SessionRow | undefined;
+  }
+  private externalSession(row: SessionRow, capabilities: SessionCapabilities = JSON.parse(row.capabilities)): ExternalSession | undefined {
+    if (!Object.hasOwn(capabilities, 'external')) return undefined;
+    const parsed = ExternalSession.safeParse(capabilities.external);
+    requireThat(row.type === 'agent' && parsed.success, 'UNAUTHORIZED', '外部会话记录无效', 401);
+    return parsed.data;
+  }
+  private requireExternalSession(row: SessionRow): ExternalSession {
+    const external = this.externalSession(row);
+    requireThat(external, 'EXTERNAL_SESSION_REQUIRED', '请在工作台建立外部会话', 403);
+    return external;
+  }
+  private activeExternal(row: SessionRow, external: ExternalSession): asserts external is ActiveExternalSession {
+    requireThat(external.state === 'active' && Date.parse(row.expires_at) > this.clock(),
+      'EXTERNAL_ACCESS_INACTIVE', '外部会话尚未获准、已取消或已撤销', 403);
   }
   private hash(token: string): string {
     return createHash('sha256').update(token).digest('hex');

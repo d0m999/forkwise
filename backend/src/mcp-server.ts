@@ -17,6 +17,8 @@ import { ExternalTranscriptionInput } from './contracts/transcription.js';
 import { DrawingOperations } from './contracts/drawing.js';
 import { registerCompactMapTool } from './mapping/compact-mcp.js';
 import { ApiTransportError } from './api-transport-error.js';
+import { ExternalScope } from './mapping/external-access-contracts.js';
+import { SearchQuerySchema } from './mapping/search-contracts.js';
 
 export interface ApiTransport {
   call(path: string, method?: string, body?: unknown, key?: string): Promise<unknown>;
@@ -81,6 +83,27 @@ export function createMcpServer(transport: ApiTransport) {
   };
   const root = (id: string) => `/api/v1/projects/${encodeURIComponent(id)}`;
   const key = z.string().min(8).max(128);
+  server.registerTool('forkwise_external_access', {
+    description: '查看当前外部会话的审批状态、有效项目、卡片范围、动作、期限与本人确认要求。',
+    inputSchema: z.strictObject({}),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, () => result(() => transport.call('/api/mapping/external-access/self')));
+  server.registerTool('forkwise_request_external_access', {
+    description: '用由本人从工作台发放的待授权凭据提交本会话的任务范围，请本人审批。',
+    inputSchema: z.strictObject({ scope: ExternalScope }),
+    annotations: { openWorldHint: false },
+  }, ({ scope }) => result(() => transport.call('/api/mapping/external-access/self', 'POST', scope)));
+  server.registerTool('forkwise_list_workspace_projects', {
+    description: '列出当前会话可见的开放工作台项目。',
+    inputSchema: z.strictObject({}),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, () => result(() => transport.call('/api/mapping/projects')));
+  server.registerTool('forkwise_search_workspace_cards', {
+    description: '在已授权的开放工作台卡片中搜索标题、正文与标签。返回本次可见命中。',
+    inputSchema: SearchQuerySchema.omit({ type: true }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, ({ projectId, ...query }) =>
+    result(() => transport.call(`/api/mapping/projects/${encodeURIComponent(projectId)}/search`, 'POST', query)));
   server.registerTool(
     'forkwise_begin_external_research',
     {

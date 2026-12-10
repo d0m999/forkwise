@@ -29,6 +29,8 @@ import {
 } from './compact-contracts.js';
 import { CompactPages } from './compact-pages.js';
 import { blockPlainText } from './body-text.js';
+import { allowsExternalCard, type ExternalScope } from './external-access-contracts.js';
+import { projectExternalBlocks, readExternalCards, requireExternalCard } from './external-projection.js';
 
 // Read-only copies of one SQLite read transaction. No projection accepts writes.
 export interface CompactOptions {
@@ -41,6 +43,7 @@ type PinnedCard = Omit<Card, 'body'> & {
   body: { id: string; versionId: string; blockCount: number };
 };
 type Snapshot = {
+  authority?: string;
   frames: CanvasFrame[];
   groups: CanvasGroup[];
   containment: Containment[];
@@ -71,8 +74,13 @@ export class CompactMaps {
     private readonly options: CompactOptions = {},
   ) {}
 
-  read(input: CompactQuery): CompactPage {
+  read(input: CompactQuery, external?: { authority: string; scope: ExternalScope }): CompactPage {
     const query = CompactQuerySchema.parse(input);
+    if (external) {
+      requireThat(query.view === 'index' || query.view === 'body' || query.view === 'tags',
+        'EXTERNAL_SCOPE_FORBIDDEN', '此外部授权不包含此地图视图', 403);
+      if (query.view === 'body') requireExternalCard(external.scope, query.cardId);
+    }
     const now = (this.options.clock ?? Date.now)();
     for (const [token, state] of this.snapshots)
       if (state.expiresAt <= now) this.snapshots.delete(token);
@@ -87,7 +95,8 @@ export class CompactMaps {
       requireThat(project, 'NOT_FOUND', '项目不存在', 404);
       const cached = [...this.snapshots].find(
         ([, value]) =>
-          value.project.id === project.id && value.project.revision === project.revision,
+          value.project.id === project.id && value.project.revision === project.revision &&
+          value.authority === external?.authority,
       );
       if (cached) {
         token = cached[0];
@@ -99,16 +108,16 @@ export class CompactMaps {
           '读取快照容量已满，请等待过期后重新开始',
           503,
         );
-        const rows = this.db
+        const projection = external ? readExternalCards(this.db, project, external.scope) : undefined;
+        const sourceCards = projection?.cards ?? (this.db
           .prepare(
             'SELECT c.value FROM mapping_cards c JOIN mapping_card_ids i ON i.id=c.id WHERE c.project_id=? ORDER BY i.rowid',
           )
-          .all(query.projectId) as { value: string }[];
+          .all(query.projectId) as { value: string }[]).map(row => JSON.parse(row.value) as Card);
         const identities = this.db
           .prepare('SELECT id FROM mapping_card_ids WHERE project_id=?')
           .all(query.projectId) as { id: string }[];
-        const cards: PinnedCard[] = rows.map((r) => {
-          const card = JSON.parse(r.value) as Card;
+        const cards: PinnedCard[] = sourceCards.map(card => {
           return {
             id: card.id,
             title: card.title,
@@ -126,18 +135,21 @@ export class CompactMaps {
             },
           };
         });
-        const tags = readTags(this.db, query.projectId);
-        const texts = textIndex(this.db, query.projectId);
-        const textIds = this.db.prepare('SELECT id FROM mapping_text_ids WHERE project_id=?').all(query.projectId) as { id: string }[];
-        const { items: shapes, knownIds: shapeIds } = shapeIndex(this.db, query.projectId);
-        const { items: strokes, knownIds: strokeIds } = strokeIndex(this.db, query.projectId);
-        const { items: images, knownIds: imageIds } = imageIndex(this.db, query.projectId);
-        const { items: connectors, knownIds: connectorIds } = connectorIndex(this.db, query.projectId);
-        const videos = readVideos(this.db, query.projectId);
-        const frames = readFrames(this.db, query.projectId);
-        const groups = readGroups(this.db, query.projectId), containment = readContainment(this.db, query.projectId);
-        const attachments = readAttachments(this.db, query.projectId).flatMap(value => value.target ? [{ id: value.id, versionId: value.versionId, targetItemId: value.target.itemId }] : []);
-        const bytes = Buffer.byteLength(JSON.stringify({ frames, groups, containment, attachments, project, cards, identities, tags, texts, textIds, shapes, shapeIds, strokes, strokeIds, images, imageIds, videos, connectors, connectorIds }), 'utf8');
+        const tags = projection ? projection.tags : readTags(this.db, query.projectId);
+        const empty = { items: [], knownIds: [] };
+        const texts = external ? [] : textIndex(this.db, query.projectId);
+        const textIds = external ? [] : this.db.prepare('SELECT id FROM mapping_text_ids WHERE project_id=?').all(query.projectId) as { id: string }[];
+        const { items: shapes, knownIds: shapeIds } = external ? empty : shapeIndex(this.db, query.projectId);
+        const { items: strokes, knownIds: strokeIds } = external ? empty : strokeIndex(this.db, query.projectId);
+        const { items: images, knownIds: imageIds } = external ? empty : imageIndex(this.db, query.projectId);
+        const { items: connectors, knownIds: connectorIds } = external ? empty : connectorIndex(this.db, query.projectId);
+        const videos = external ? [] : readVideos(this.db, query.projectId);
+        const frames = external ? [] : readFrames(this.db, query.projectId);
+        const groups = external ? [] : readGroups(this.db, query.projectId);
+        const containment = external ? [] : readContainment(this.db, query.projectId);
+        const attachments = external ? [] : readAttachments(this.db, query.projectId).flatMap(value => value.target ? [{ id: value.id, versionId: value.versionId, targetItemId: value.target.itemId }] : []);
+        const visibleIds = external ? identities.filter(({ id }) => allowsExternalCard(external.scope, id)) : identities;
+        const bytes = Buffer.byteLength(JSON.stringify({ frames, groups, containment, attachments, project, cards, identities: visibleIds, tags, texts, textIds, shapes, shapeIds, strokes, strokeIds, images, imageIds, videos, connectors, connectorIds }), 'utf8');
         const retainedBytes = [...this.snapshots.values()].reduce(
           (sum, value) => sum + value.bytes,
           0,
@@ -149,6 +161,7 @@ export class CompactMaps {
           503,
         );
         state = {
+          ...(external ? { authority: external.authority } : {}),
           frames, groups, containment, attachments,
           connectors, knownConnectorIds: new Set(connectorIds),
           videos,
@@ -160,13 +173,14 @@ export class CompactMaps {
           project,
           cards,
           bytes,
-          knownIds: new Set(identities.map((i) => i.id)),
+          knownIds: new Set(visibleIds.map((i) => i.id)),
           expiresAt: now + (this.options.snapshotTtlMs ?? 300_000),
         };
         this.snapshots.set(token, state);
       }
     }
     requireThat(state.project.id === query.projectId, 'INVALID_SNAPSHOT', '快照不属于此项目', 409);
+    requireThat(state.authority === external?.authority, 'AUTHORIZATION_CHANGED', '快照不属于当前授权，请重新开始', 403);
     let items: CompactItem[] = state.cards
       .map((card, order) => ({
         id: card.id,
@@ -261,7 +275,8 @@ export class CompactMaps {
         target = { cardId: card.id, bodyId: card.body.id, versionId: card.body.versionId };
         if (query.view === 'body') {
           fidelity = 'partial_body';
-          items = body.blocks.map((block): BodySlice => {
+          const blocks = external ? projectExternalBlocks(body.blocks) : body.blocks;
+          items = blocks.map((block): BodySlice => {
             const points = Array.from(blockPlainText(block));
             return {
               id: block.id,
