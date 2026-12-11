@@ -1,5 +1,5 @@
 import { expect, place, test } from './writing-board-fixture';
-import { openProjectMenu, openRename } from './topbar-fixture';
+import { openExportMenu, openProjectMenu, openRename } from './topbar-fixture';
 
 test('创作工具从指针或 Tab 显示名称，Escape 取消放置后恢复选择', async ({ page, workspace: _workspace }) => {
   await page.setViewportSize({ width: 760, height: 900 });
@@ -171,6 +171,48 @@ test('长项目导航或同步提示展开时，项目历史仍可点按和键�
   } finally {
     await page.unrouteAll({ behavior: 'wait' });
   }
+});
+
+for (const width of [480, 320]) test(`${width}×320 打开项目导航后，导航按钮完整可见且历史工具可点按`, async ({ page, workspace }) => {
+  await place(page, '矮视口历史操作目标');
+  await page.setViewportSize({ width, height: 320 });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const navigation = page.getByRole('complementary', { name: '项目导航' });
+  const create = navigation.getByRole('button', { name: '新建研究', exact: true });
+  const guide = navigation.getByRole('button', { name: '画布引导', exact: true });
+  const currentProject = navigation.getByRole('button').and(page.locator('[aria-current="true"]'));
+  await button('项目导航').click();
+
+  for (const entry of [create, guide, currentProject]) {
+    await entry.scrollIntoViewIfNeeded();
+    await expect(entry).toBeInViewport({ ratio: 1, timeout: 3000 });
+  }
+  await button('撤销').click({ timeout: 3000 });
+  await expect.poll(async () => (await workspace.state()).cards.length).toBe(0);
+  await button('重做').click({ timeout: 3000 });
+  await expect.poll(async () => (await workspace.state()).cards.length).toBe(1);
+  await button('放大').click({ timeout: 3000 });
+  await button('移动').click({ timeout: 3000 });
+  await expect(button('移动')).toHaveAttribute('aria-pressed', 'true');
+  await expect(navigation).toBeVisible();
+
+  await create.click({ timeout: 3000 });
+  await expect(page.getByRole('dialog', { name: '创建项目', exact: true })).toBeVisible();
+});
+
+test('320×320 导航展开时，导出失败提示不会挡住项目历史', async ({ page, workspace }) => {
+  await place(page, '状态提示旁的历史操作目标');
+  await page.setViewportSize({ width: 320, height: 320 });
+  const message = '下载可读摘要失败，暂时无法读取项目数据，请稍后重试。';
+  await page.route('**/api/mapping/projects/*/export.md?*', route => route.fulfill({ status: 503, json: { message } }));
+  const menu = await openExportMenu(page);
+  await menu.getByRole('menuitem', { name: '下载可读摘要（Markdown）', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await expect(page.getByRole('alert')).toHaveText(message);
+  await page.getByRole('button', { name: '撤销', exact: true }).click({ timeout: 3000 });
+  await expect.poll(async () => (await workspace.state()).cards.length).toBe(0);
 });
 
 test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文件和打开导出菜单', async ({ page, workspace }) => {

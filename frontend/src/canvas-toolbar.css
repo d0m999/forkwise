@@ -3,6 +3,8 @@
   --canvas-corner-bottom: 38px;
   --canvas-tool-size: 38px;
   --canvas-tool-gap: 3px;
+  --canvas-history-clearance: 96px;
+  --canvas-wrapped-dock-clearance: calc(var(--canvas-dock-bottom) + 2 * var(--canvas-tool-size) + var(--canvas-tool-gap) + 20px);
   --canvas-tool-active: #fff0de;
   --canvas-tool-active-ink: #623c2a;
   --canvas-tool-shadow: 0 8px 30px #292b290a, 0 2px 6px #292b2905;
@@ -56,7 +58,7 @@
   inset-inline-start: calc(24px + min(420px, calc(100vw - 48px)) + 8px);
 }
 .workspace:has(.canvas-history-tools) > .recovery-error {
-  left: calc(var(--workspace-gutter) + 96px);
+  left: calc(var(--workspace-gutter) + var(--canvas-history-clearance));
 }
 @media (max-width: 540px) {
   .workspace:has(> .workspace-main > .recovery-panel) .canvas-history-tools {
@@ -65,6 +67,30 @@
   .workspace-main > .recovery-panel {
     right: 24px;
     bottom: calc(var(--canvas-corner-bottom) + var(--canvas-tool-size) + 12px);
+  }
+}
+
+@media (max-height: 360px) {
+  .workspace:not([data-chat-only]):has(.canvas-history-tools) > .project-nav {
+    /* Keep a full row scrollable above the dock, with room for zoom alongside it. */
+    max-height: max(44px, calc(100% - var(--workspace-topbar-height) - max(var(--canvas-corner-bottom), var(--canvas-wrapped-dock-clearance)) - 8px));
+    max-width: calc(100% - var(--board-width, 0px) - var(--agent-chat-width, 0px)
+      - 2 * var(--workspace-gutter) - 3 * var(--canvas-tool-size) - 2 * var(--canvas-tool-gap) - 14px);
+  }
+  /* Use the bottom gutter below the creation dock for the history controls. */
+  .workspace:not([data-chat-only]):has(> .project-nav) .canvas-history-tools {
+    bottom: 0;
+    inset-inline-start: var(--workspace-gutter);
+    height: var(--canvas-dock-bottom);
+    padding-block: 0;
+  }
+  .workspace:not([data-chat-only]):has(> .project-nav) .canvas-history-tools > .canvas-tool-button {
+    max-height: 100%;
+  }
+  .workspace:not([data-chat-only]):has(> .project-nav):has(.canvas-history-tools) .save-state {
+    max-width: min(600px, calc(100% - var(--board-width, 0px) - var(--agent-chat-width, 0px)
+      - var(--workspace-gutter) - var(--canvas-history-clearance) - 16px));
+    overflow-wrap: anywhere;
   }
 }
 
@@ -226,7 +252,7 @@
 
 /* Leave room for the creation dock to wrap to two rows beside the board. */
 .workspace:has(.canvas.with-editor) {
-  --canvas-corner-bottom: calc(var(--canvas-dock-bottom) + 2 * var(--canvas-tool-size) + var(--canvas-tool-gap) + 20px);
+  --canvas-corner-bottom: var(--canvas-wrapped-dock-clearance);
   --canvas-tool-size: 34px;
   --canvas-tool-gap: 2px;
 }
