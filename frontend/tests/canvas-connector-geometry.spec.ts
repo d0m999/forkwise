@@ -2,6 +2,40 @@ import { test, expect } from './writing-board-fixture';
 import type { Command } from '../../backend/src/mapping/contracts';
 import { connectorSurfaceBox, connectorSvgEnds, seedConnectorCard } from './connector-ui-fixture';
 
+test('写字板保存不改变卡片尺寸的正文后，返回画布恢复连线和连接入口', async ({ page, workspace }) => {
+  const a = await seedConnectorCard(page, workspace, 'return-a', 130, 150);
+  const b = await seedConnectorCard(page, workspace, 'return-b', 700, 400);
+  const projectId = (await workspace.state()).project.id;
+  const id = 'return-line';
+  await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'connector.create', expected: null,
+    payload: { id, start: { kind: 'bound', itemId: a.item.id, side: 'right' }, end: { kind: 'bound', itemId: b.item.id, side: 'left' } } });
+  await page.reload();
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  const before = await workspace.state();
+  const path = page.locator(`[data-connector-id="${id}"] path`);
+  await expect(path).toHaveCount(1);
+  const original = await connectorSvgEnds(path);
+  const node = page.locator(`.react-flow__node[data-id="${a.item.id}"]`);
+  await node.getByRole('button', { name: '编辑正文', exact: true }).click();
+  const canvas = page.locator('#project-canvas');
+  await expect(canvas).toHaveAttribute('inert', '');
+  const body = page.getByRole('textbox', { name: '卡片正文', exact: true });
+  await body.fill('改过卡片正文');
+  await expect.poll(async () => (await workspace.state()).cards.find(card => card.id === a.id)?.body.blocks[0]?.text).toBe('改过卡片正文');
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  const after = await workspace.state();
+  expect(after.cards.find(card => card.id === a.id)?.item.pose).toEqual(a.item.pose);
+  expect(after.connectors).toEqual(before.connectors);
+  await expect(path).toHaveCount(0);
+  await page.getByRole('button', { name: '返回画布', exact: true }).click();
+  await expect(canvas).not.toHaveAttribute('inert', '');
+  await expect(path).toHaveCount(1, { timeout: 3000 });
+  expect(await connectorSvgEnds(path)).toEqual(original);
+  await page.getByRole('button', { name: '连线', exact: true }).click();
+  await expect(canvas.locator(`.connector-entry[data-connector-item="${a.item.id}"][data-connector-side="right"]`)).toBeVisible();
+  await expect(canvas.locator(`.connector-entry[data-connector-item="${b.item.id}"][data-connector-side="left"]`)).toBeVisible();
+});
+
 test('卡片移动预览时连线沿原固定边同步跟随', async ({ page, workspace }) => {
   const a = await seedConnectorCard(page, workspace, 'moving-a', 130, 150), b = await seedConnectorCard(page, workspace, 'moving-b', 700, 400);
   const projectId = (await workspace.state()).project.id;

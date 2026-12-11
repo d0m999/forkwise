@@ -12,33 +12,62 @@ import type { ImageAsset } from '../../backend/src/mapping/media';
 import { GifToggle } from './gif-toggle';
 import type { LayerMenuProps } from './layer-menu';
 
-type ImageData = { value: CanvasImage; projectId: string; choose: (extend: boolean) => void; move: (dx: number, dy: number) => void; blocked: boolean; resizable: boolean; geometry: ImageGeometry;
+export type ImageNodeGeometry = Pick<ImageGeometry, "poses" | "cropping" | "pending" | "start" | "finish" | "preview" | "adjust" | "operate" | "beginCrop" | "finishCrop" | "cancel">;
+type ImageData = { value: CanvasImage; exporting: boolean; projectId: string; choose: (extend: boolean) => void; move: (dx: number, dy: number) => void; blocked: boolean; resizable: boolean; geometry: ImageNodeGeometry;
   annotation?: ReactNode; removeFromGroup?: (() => void) | undefined; layer?: LayerMenuProps | undefined };
-export function CanvasImageNode({ data, selected }: NodeProps<Node<ImageData>>) {
+export function CanvasImageNode(props: NodeProps<Node<ImageData>>) {
+  return <CanvasImageContent key={JSON.stringify([props.data.projectId, props.data.value.content.assetId])} {...props} />;
+}
+function CanvasImageContent({ data, selected }: NodeProps<Node<ImageData>>) {
   const anchor = useRef<HTMLDivElement>(null);
   const resize = useImageResize(data.value, anchor, data.geometry, data.blocked || data.geometry.pending);
-  const [name, setName] = useState('独立图片');
+  const [requested, setRequested] = useState(false);
+  useLayoutEffect(() => {
+    if (requested) return;
+    if (data.exporting || selected) { setRequested(true); return; }
+    const surface = anchor.current;
+    if (!surface) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) { observer.disconnect(); setRequested(true); }
+    }, { root: surface.closest('.react-flow'), rootMargin: '256px' });
+    observer.observe(surface);
+    return () => observer.disconnect();
+  }, [requested, data.exporting, selected]);
   const [asset, setAsset] = useState<ImageAsset | null>(null), [assetError, setAssetError] = useState<string | null>(null), [viewer, setViewer] = useState<CanvasImage | null>(null);
+  const [metadataAttempt, setMetadataAttempt] = useState(0), [contentAttempt, setContentAttempt] = useState(0);
+  const [contentFailed, setContentFailed] = useState(false);
+  // A new export can retry failed reads or replace reads that outlasted the previous export.
+  useLayoutEffect(() => {
+    if (!data.exporting) return;
+    if (requested && !asset) { setAssetError(null); setMetadataAttempt(attempt => attempt + 1); }
+    const image = anchor.current?.querySelector('img');
+    const gifNeedsRetry = anchor.current?.querySelector('[data-gif-frame="error"], [data-gif-frame="pending"]');
+    if (contentFailed || (image && !image.complete) || gifNeedsRetry) {
+      setContentFailed(false);
+      setContentAttempt(attempt => attempt + 1);
+    }
+  }, [data.exporting]);
   const [playbackPreferences] = useState(() => new Map<string, boolean>()), wasViewing = useRef(false);
   useLayoutEffect(() => {
     if (!viewer && wasViewing.current) anchor.current?.focus({ preventScroll: true });
     wasViewing.current = !!viewer;
   }, [viewer]);
   useEffect(() => {
-    let active = true;
-    void api.imageAsset(data.projectId, data.value.content.assetId).then(asset => {
-      if (active) { setName(asset.name); setAsset(asset); setAssetError(null); }
+    if (!requested) return;
+    const request = new AbortController();
+    void api.imageAsset(data.projectId, data.value.content.assetId, request.signal).then(asset => {
+      if (!request.signal.aborted) { setAsset(asset); setAssetError(null); }
     }).catch((error: unknown) => {
-      if (!active) return;
+      if (request.signal.aborted) return;
       setAsset(null);
       setAssetError(error instanceof MappingError && error.code === 'MEDIA_NOT_PERSISTED'
         ? '图片原件缺失'
         : error instanceof MappingError && error.code === 'ASSET_CORRUPT'
           ? '图片原件字节损坏'
-          : missingImageSizeMessage(error));
+          : missingImageSizeMessage(error) ?? '图片原件读取失败');
     });
-    return () => { active = false; };
-  }, [data.projectId, data.value.content.assetId]);
+    return () => request.abort();
+  }, [requested, data.projectId, data.value.content.assetId, metadataAttempt]);
   const cropping = data.geometry.cropping?.projectId === data.projectId && data.geometry.cropping.value.id === data.value.id ? data.geometry.cropping : null;
   const wasCropping = useRef(false);
   useLayoutEffect(() => {
@@ -47,7 +76,8 @@ export function CanvasImageNode({ data, selected }: NodeProps<Node<ImageData>>) 
   }, [cropping]);
   function view() { if (!data.blocked && !data.geometry.pending && asset) setViewer(structuredClone(data.value)); }
   return <><div data-gif-scope="" inert={viewer || cropping ? true : undefined} style={{ position: 'relative', width: '100%', height: '100%', visibility: cropping ? 'hidden' : undefined }}>
-  <div ref={anchor} role="img" aria-label={name} aria-disabled={data.blocked || data.geometry.pending} className="canvas-image-object nopan" tabIndex={data.blocked ? -1 : 0}
+  <div ref={anchor} data-canvas-image={assetError || contentFailed ? "error" : !asset ? "pending" : asset.mime === "image/gif" ? "gif" : "image"} role="img" aria-label={asset?.name ?? '独立图片'} aria-disabled={data.blocked || data.geometry.pending} className="canvas-image-object nopan" tabIndex={data.blocked ? -1 : 0}
+    onFocus={() => setRequested(true)}
     onClick={event => { event.stopPropagation(); if (!data.blocked) { event.currentTarget.focus({ preventScroll: true }); data.choose(event.shiftKey); } }}
     onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); view(); }}
     onKeyDown={event => {
@@ -58,9 +88,9 @@ export function CanvasImageNode({ data, selected }: NodeProps<Node<ImageData>>) 
       if (selected && data.resizable && event.key === 'Delete') { event.preventDefault(); event.stopPropagation(); data.geometry.operate(data.value, 'delete'); }
     }}
     style={{ width: '100%', height: '100%', outline: selected ? 'var(--body-focus-outline-width) solid var(--canvas-selection-color)' : undefined, outlineOffset: 'var(--image-selection-offset)' }}>
-    {asset && <ImageSurface projectId={data.projectId} value={data.value} width={data.value.item.pose.width} height={data.value.item.pose.height}
+    {asset && <ImageSurface key={contentAttempt} requestAttempt={contentAttempt} onError={() => setContentFailed(true)} projectId={data.projectId} value={data.value} width={data.value.item.pose.width} height={data.value.item.pose.height}
       animation={asset.mime === 'image/gif' ? { naturalWidth: asset.width, naturalHeight: asset.height, preferences: playbackPreferences, key: data.value.id, inactive: !!viewer || !!cropping } : undefined} />}
-  </div>{assetError && <p role="alert">{assetError}</p>}{asset?.mime === 'image/gif' && <GifToggle className="canvas-gif-control nodrag nopan" />}</div>
+  </div>{(assetError || contentFailed) && <p role="alert">{assetError ?? '图片原件加载失败'}</p>}{asset?.mime === 'image/gif' && <GifToggle className="canvas-gif-control nodrag nopan" />}</div>
   {selected && data.resizable && !cropping && Object.entries(imageHandles).map(([handle, label]) => <button key={handle}
     className="image-resize nodrag nopan" aria-label={'调整图片尺寸：' + label} aria-disabled={data.blocked || data.geometry.pending}
     onPointerDown={event => resize.begin(event, handle as keyof typeof imageHandles)} onKeyDown={event => resize.key(event, handle as keyof typeof imageHandles)}
@@ -74,9 +104,9 @@ export function CanvasImageNode({ data, selected }: NodeProps<Node<ImageData>>) 
     {cropping && asset && <ImageCrop key={cropping.value.versionId} projectId={cropping.projectId} value={cropping.value} asset={asset} playbackPreferences={playbackPreferences} blocked={data.geometry.pending} complete={data.geometry.finishCrop} cancel={data.geometry.cancel} />}
     {viewer && asset && <CanvasImageViewer projectId={data.projectId} value={viewer} asset={asset} playbackPreferences={playbackPreferences} onClose={() => setViewer(null)} />}</>;
 }
-export function imageNodes(images: CanvasImage[], projectId: string, selection: string[], choose: (id: string, extend: boolean) => void, blocked: boolean, geometry: ImageGeometry, move: (value: CanvasImage, dx: number, dy: number) => void, singleItemId: string | null, memberAction: (itemId: string) => (() => void) | undefined, annotationAction: (itemId: string) => ReactNode, layer?: LayerMenuProps | undefined): Node<ImageData>[] {
+export function imageNodes(images: CanvasImage[], projectId: string, selection: string[], choose: (id: string, extend: boolean) => void, blocked: boolean, geometry: ImageNodeGeometry, move: (value: CanvasImage, dx: number, dy: number) => void, singleItemId: string | null, memberAction: (itemId: string) => (() => void) | undefined, annotationAction: (itemId: string) => ReactNode, layer?: LayerMenuProps | undefined, exporting = false): Node<ImageData>[] {
   return images.map(saved => { const original = geometry.cropping?.projectId === projectId && geometry.cropping.value.id === saved.id ? geometry.cropping.value : saved; const value = { ...original, item: { ...original.item, pose: geometry.poses[original.item.id] ?? original.item.pose } }; return ({ id: value.item.id, type: 'canvasImage', position: value.item.pose,
     initialWidth: value.item.pose.width, initialHeight: value.item.pose.height,
     style: { width: value.item.pose.width, height: value.item.pose.height }, draggable: !blocked && !geometry.pending && !geometry.cropping,
-    selected: selection.includes(value.item.id), data: { value, projectId, choose: extend => choose(value.item.id, extend), move: (dx, dy) => move(value, dx, dy), blocked, resizable: singleItemId === value.item.id, geometry, removeFromGroup: memberAction(value.item.id), annotation: annotationAction(value.item.id), layer } }); });
+    selected: selection.includes(value.item.id), data: { value, projectId, exporting, choose: extend => choose(value.item.id, extend), move: (dx, dy) => move(value, dx, dy), blocked, resizable: singleItemId === value.item.id, geometry, removeFromGroup: memberAction(value.item.id), annotation: annotationAction(value.item.id), layer } }); });
 }

@@ -1,14 +1,15 @@
 import type { Node } from "@xyflow/react";
 import type { SharedExportScene } from "../../backend/src/mapping/external-export-contracts";
 
-export function orderCanvas(
-  nodes: Node[],
-  state: Pick<SharedExportScene, 'cards' | 'texts' | 'shapes' | 'images' | 'strokes'> & {
-    videos?: SharedExportScene['videos'];
-  },
+type Scene = Pick<SharedExportScene, 'cards' | 'texts' | 'shapes' | 'images' | 'strokes'> & {
+  videos?: SharedExportScene['videos'];
+};
+
+export function canvasRanks(
+  state: Scene,
   selection: string[],
   options: { temporaryRaise?: boolean } = {},
-): Node[] {
+): Map<string, number> {
   const items = [...state.cards, ...(state.texts ?? []), ...(state.shapes ?? []), ...(state.images ?? []), ...(state.strokes ?? []), ...(state.videos ?? [])].map(
     (value) => value.item,
   );
@@ -18,10 +19,11 @@ export function orderCanvas(
     state.cards.some((card) => card.item.id === id),
   );
   const raise = options.temporaryRaise !== false && cardsOnly;
-  return nodes.map((node) => ({
-    ...node,
-    zIndex:
-      (rank.get(node.id) ?? 0) +
-      (raise && selection.includes(node.id) ? items.length : 0),
-  }));
+  if (raise) for (const id of selection) rank.set(id, rank.get(id)! + items.length);
+  return rank;
+}
+
+export function orderCanvas(nodes: Node[], state: Scene, selection: string[], options: { temporaryRaise?: boolean } = {}): Node[] {
+  const rank = canvasRanks(state, selection, options);
+  return nodes.map(node => ({ ...node, zIndex: rank.get(node.id) ?? 0 }));
 }

@@ -1,18 +1,18 @@
-import { useRef, type ReactNode } from "react";
+import { useMemo, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNearbyCanvasControls } from "./nearby-canvas-controls";
-import { useViewport, type Node, type NodeProps } from "@xyflow/react";
+import { useStore, type Node, type NodeProps } from "@xyflow/react";
 import type { CanvasStroke } from "../../backend/src/mapping/stroke-contracts";
 
 type StrokeData = { value: CanvasStroke; blocked: boolean; single: boolean; choose: (extend: boolean) => void; remove: () => void; annotation?: ReactNode; removeFromGroup?: (() => void) | undefined };
 
 export function CanvasStrokeNode({ data, selected }: NodeProps<Node<StrokeData>>) {
-  const { content, item } = data.value, { zoom } = useViewport();
+  const { content, item } = data.value, zoom = useStore(state => state.transform[2]);
   const anchor = useRef<HTMLDivElement>(null), toolbar = useRef<HTMLDivElement>(null);
   const showToolbar = selected && data.single && !data.blocked;
   const { positions } = useNearbyCanvasControls(anchor, toolbar, undefined, showToolbar);
   const first = content.path[0]!, label = content.penKind === "highlighter" ? "荧光笔笔迹" : "普通笔笔迹";
-  const path = content.path.map((point, index) => `${index ? "L" : "M"}${point.x} ${point.y}`).join(" ");
+  const path = useMemo(() => content.path.map((point, index) => `${index ? "L" : "M"}${point.x} ${point.y}`).join(" "), [content.path]);
   // Keep a six-CSS-pixel hit radius around thin paths at every canvas zoom.
   const hitWidth = Math.max(content.width, 12 / zoom);
   return <><div ref={anchor} role="button" aria-label={"选择" + label} aria-pressed={!!selected} aria-disabled={data.blocked}

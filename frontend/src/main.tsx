@@ -43,7 +43,7 @@ import { droppedFilePlan, fileAssetPayload, runDroppedFiles } from "./canvas-dro
 import { openCardAttachment } from "./card-attachments";
 import { CardAttachmentList } from "./card-attachment-list";
 import { ImageWriteRejected, useImageGeometry } from "./image-geometry";
-import { CanvasImageNode, imageNodes } from "./canvas-image";
+import { CanvasImageNode, imageNodes, type ImageNodeGeometry } from "./canvas-image";
 import { ShapeAppearanceRecovery } from "./shape-appearance-recovery";
 import { ShapeAppearance, type ShapeAppearanceBinding } from "./shape-appearance";
 import { useShapeTextSave } from "./shape-text-save";
@@ -53,7 +53,7 @@ import type { CanvasShape } from "../../backend/src/mapping/shape-contracts";
 import type { CanvasStroke } from "../../backend/src/mapping/stroke-contracts";
 import { TextConflictPanel } from "./text-conflict";
 import { CanvasMoveConflictPanel } from "./canvas-move-conflict";
-import { orderCanvas } from './canvas-order';
+import { canvasRanks } from './canvas-order';
 import { useCanvasMove } from './canvas-move';
 import { selectedItemIds, useCanvasSelection } from './canvas-selection';
 import { layerAvailability, layerItemIds, layerItems, type LayerOperation } from './layer-order';
@@ -93,7 +93,7 @@ import { bodyText } from "../../backend/src/mapping/body-text";
 import { WritingBoard } from "./writing-board";
 import { ParagraphEditor, type TextCursor } from "./paragraph-editor";
 import type { Block, HistoryAction } from "../../backend/src/mapping/contracts";
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { centeredViewport, videoIntersectsPane } from './canvas-video-layout';
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -219,6 +219,42 @@ export type CardData = {
     direction: string,
   ) => void;
 };
+type CardActions = Required<Pick<CardData, Extract<keyof CardData, `on${string}`>>> & { onRemoveFromGroup: () => void };
+type CardActionBinding = { projectId: string | undefined; actions: { [K in keyof CardActions]: (card: Card, ...args: Parameters<CardActions[K]>) => void } };
+
+// Keep the view projection stable during a gesture. Resolve each action against
+// the current workspace at invocation, including editing, project and write gates.
+function bindCardActions(card: Card, current: React.RefObject<CardActionBinding>, projectId: string): CardActions {
+  function bind<K extends keyof CardActions>(key: K) {
+    return (...args: Parameters<CardActions[K]>) => {
+      if (current.current.projectId === projectId) current.current.actions[key](card, ...args);
+    };
+  }
+  return {
+    onChatSource: bind("onChatSource"),
+    onExternalCandidateSource: bind("onExternalCandidateSource"),
+    onTitle: bind("onTitle"),
+    onFinish: bind("onFinish"),
+    onEdit: bind("onEdit"),
+    onBody: bind("onBody"),
+    onCopyReference: bind("onCopyReference"),
+    onAI: bind("onAI"),
+    onOpenAttachment: bind("onOpenAttachment"),
+    onRemoveAttachment: bind("onRemoveAttachment"),
+    onCopyAttachment: bind("onCopyAttachment"),
+    onAddAttachment: bind("onAddAttachment"),
+    onCanvasChoice: bind("onCanvasChoice"),
+    onChatContextMenu: bind("onChatContextMenu"),
+    onDelete: bind("onDelete"),
+    onMeasure: bind("onMeasure"),
+    onAppearance: bind("onAppearance"),
+    onComposition: bind("onComposition"),
+    onResize: bind("onResize"),
+    onResizeKey: bind("onResizeKey"),
+    onMove: bind("onMove"),
+    onRemoveFromGroup: bind("onRemoveFromGroup"),
+  };
+}
 function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
   const anchor = useRef<HTMLElement>(null);
   const titleButton = useRef<HTMLButtonElement>(null);
@@ -433,7 +469,7 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
     </article>
   );
 }
-const nodeTypes = { canvasVideo: CanvasVideoNode, thought: ThoughtCard, canvasText: CanvasTextNode, canvasShape: CanvasShapeNode, canvasStroke: CanvasStrokeNode, canvasImage: CanvasImageNode };
+const nodeTypes = { canvasVideo: CanvasVideoNode, thought: memo(ThoughtCard), canvasText: CanvasTextNode, canvasShape: CanvasShapeNode, canvasStroke: memo(CanvasStrokeNode), canvasImage: memo(CanvasImageNode) };
 type SelectionIntent = { projectId: string; generation: number };
 function deletesCard(action: HistoryAction, cardId: string) {
   return action.deletedCardIds?.includes(cardId) || action.label === 'thought.delete' && action.target.id === cardId;
@@ -530,8 +566,14 @@ function Workspace() {
     cards: Card[];
     anchor: Card;
     raw?: Position;
-    aligned?: Position;
+    bypass?: boolean;
   } | null>(null);
+  const moveFrame = useRef<number | null>(null);
+  function cancelMoveFrame() {
+    if (moveFrame.current !== null) cancelAnimationFrame(moveFrame.current);
+    moveFrame.current = null;
+  }
+  useLayoutEffect(() => cancelMoveFrame, [state?.project.id]);
   const bypass = useRef(false);
   const [dimensions, setDimensions] = useState<
     Record<string, { width: number; height: number }>
@@ -601,6 +643,9 @@ function Workspace() {
   const [exportStatus, setExportStatus] = useState({ message: "", failed: false });
   const reportExport = (message: string, failed = false) => setExportStatus({ message, failed });
   const [exportVisual, setExportVisual] = useState<CanvasExportVisual | null>(null);
+  const [exportEndpoints, setExportEndpoints] = useState<{
+    snapshot: string; resolve: ReturnType<typeof useConnectorTargets>['resolve'];
+  } | null>(null);
   const frameDraft = useRef(false);
   const [frameDrafting, setFrameDrafting] = useState(false);
   const labelPositionPreview = useRef(new Set<string>());
@@ -1466,7 +1511,12 @@ function Workspace() {
       cardLayout.hasPending() || pose.hasPending(),
     point: client => flow.screenToFlowPosition(client), commit: action,
   });
-  const connectorTargets = useConnectorTargets(state, client => flow.screenToFlowPosition(client, { snapToGrid: false }));
+  const currentBody = bodyCard ? state?.cards.find(card => card.id === bodyCard) : undefined;
+  const panelCard = currentBody ?? (deletedBody && deletedBody.projectId === state?.project.id && deletedBody.card.id === bodyCard
+    ? deletedBody.card : undefined);
+  const canvasVisible = layout.mainVisible && (!panelCard || visibleMainView === "canvas" || (visibleMainView === "split" && !narrowBoard));
+  const connectorTargets = useConnectorTargets(state, canvasVisible, client => flow.screenToFlowPosition(client, { snapToGrid: false }));
+  const drawnEndpoint = exportEndpoints && exportEndpoints.snapshot === state?.snapshot ? exportEndpoints.resolve : connectorTargets.resolve;
   function connectorCreationBlocked() {
     return busy || historyBusy || !!historyCommand.current || composition.current || !!pendingAction.current || strokeDraw.hasPending() ||
       shapeMove.hasPending() || !!shapeText.session || texts.hasPending() || appearance.hasPending() || cardLayout.hasPending() || pose.hasPending();
@@ -1630,6 +1680,7 @@ function Workspace() {
     zoom: () => flow.getZoom(),
   });
   function cancelGesture() {
+    cancelMoveFrame();
     groupGeometry.cancel();
     connectorEdit.cancel();
     connectorCreate.cancelDraft();
@@ -1744,26 +1795,25 @@ function Workspace() {
       document.removeEventListener("visibilitychange", hidden);
     };
   });
+  function alignedMove(position: Position, temporaryBypass: boolean) {
+    const current = moving.current;
+    return current && snap && !temporaryBypass
+      ? alignMove(current.cards, current.anchor, position, authority.current?.cards ?? [], flow.getZoom())
+      : { position, guides: [] };
+  }
   function previewMove(position: Position, temporaryBypass = bypass.current) {
     const current = moving.current;
     if (!current) return;
     current.raw = position;
-    const result =
-      snap && !temporaryBypass
-        ? alignMove(
-            current.cards,
-            current.anchor,
-            position,
-            authority.current?.cards ?? [],
-            flow.getZoom(),
-          )
-        : { position, guides: [] };
-    current.aligned = result.position;
-    setGuides(result.guides);
-    const dx = result.position.x - current.anchor.item.pose.x,
-      dy = result.position.y - current.anchor.item.pose.y;
-    for (const c of current.cards)
-      pose.preview(c.item.id, { x: c.item.pose.x + dx, y: c.item.pose.y + dy });
+    current.bypass = temporaryBypass;
+    if (moveFrame.current !== null) return;
+    moveFrame.current = requestAnimationFrame(() => {
+      moveFrame.current = null;
+      if (moving.current !== current || !current.raw) return;
+      const result = alignedMove(current.raw, !!current.bypass);
+      setGuides(previous => previous.length || result.guides.length ? result.guides : previous);
+      pose.previewTranslation(result.position);
+    });
   }
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
@@ -3755,16 +3805,21 @@ function Workspace() {
     window.addEventListener('keydown', groupShortcut, true);
     return () => window.removeEventListener('keydown', groupShortcut, true);
   });
-  const layerSelection = state ? layerItemIds(state, flowSelection) : [];
+  const layerSelection = useMemo(() => state ? layerItemIds(state, flowSelection) : [], [state, flowSelection]);
   const pureCardSelection = canvasSelection.value.targets.length > 0 && canvasSelection.value.targets.every(target =>
     target.kind === 'item' && !!state?.cards.some(card => card.item.id === target.itemId));
   const raiseSelectedCards = !exportVisual && pureCardSelection && !layerHoldActive;
-  const layerProps: LayerMenuProps | undefined = state && layerSelection.length ? {
-    availability: layerAvailability(state, layerSelection),
-    blocked: busy || historyBlocked || !!pendingAction.current || composition.current || !!shapeText.session ||
-      !!connectorLabel.session || !!imageGeometry.cropping || texts.hasPending(),
-    apply: (operation: LayerOperation) => { void applyLayer(operation); },
-  } : undefined;
+  const ranks = useMemo(() => state ? canvasRanks(state, selection, { temporaryRaise: raiseSelectedCards }) : new Map<string, number>(),
+    [state, selection, raiseSelectedCards]);
+  const runLayer = useRef(applyLayer);
+  useLayoutEffect(() => { runLayer.current = applyLayer; });
+  const layerBlocked = busy || historyBlocked || !!pendingAction.current || composition.current || !!shapeText.session ||
+    !!connectorLabel.session || !!imageGeometry.cropping || texts.hasPending();
+  const availability = useMemo(() => state && layerSelection.length ? layerAvailability(state, layerSelection) : undefined,
+    [state, layerSelection]);
+  const layerProps: LayerMenuProps | undefined = useMemo(() => availability && ({
+    availability, blocked: layerBlocked, apply: operation => { void runLayer.current(operation); },
+  }), [availability, layerBlocked]);
   function annotationTargetAvailable() {
     return authority.current?.project.id === attachmentPick?.projectId && !busy && !historyBlocked &&
       !historyLock.current && !historyCommand.current && !composition.current && !pendingAction.current &&
@@ -3834,50 +3889,17 @@ function Workspace() {
       expected: { attachments: target.attachments?.versionId ?? null },
       payload: { id: target.id, assetId, name } });
   }
-  const nodes: Node<CardData>[] = (state?.cards ?? []).map((card) => ({
-    id: card.item.id,
-    selected: selection.includes(card.item.id),
-    style: {
-      width: pose.positions[card.item.id]?.width ?? card.item.pose.width,
-      height: pose.positions[card.item.id]?.height ?? card.item.pose.height,
-    },
-    type: "thought",
-    // Flow uses these before its first node measurement; keep that fallback
-    // on the same Pose/gesture projection as the rendered dimensions.
-    initialWidth: pose.positions[card.item.id]?.width ?? card.item.pose.width,
-    initialHeight: pose.positions[card.item.id]?.height ?? card.item.pose.height,
-    ...(dimensions[card.item.id]
-      ? { measured: dimensions[card.item.id]! }
-      : {}),
-    position: pose.positions[card.item.id] ?? {
-      x: card.item.pose.x,
-      y: card.item.pose.y,
-    },
-    draggable:
-      !busy && !historyBlocked && !pose.pending && !placing && !panTool,
-    data: {
-      showMenu: exclusiveItemId === card.item.id,
-      verificationAvailable: canvasSelection.value.targets.length === 1,
-      layer: layerProps,
-      onChatSource:source=>{
+  const actionBinding: CardActionBinding = {
+    projectId: state?.project.id,
+    actions: {
+      onChatSource: (_card, source) =>{
         if (source.projectId !== authority.current?.project.id) {setError('来源对话属于其他项目。');return;}
         setChatSource({origin:source,key:crypto.randomUUID()});
         if (!layout.value.visible) layout.toggle(); else if (!layout.chatVisible) layout.switchPane();
       },
-      ...(card.externalCandidate ? { externalCandidate: true as const } : {}),
-      onExternalCandidateSource: () => void openExternalCandidateSource(state!.project.id, card.id),
-      card,
-      previewBody: (() => {
-        const draft = draftView[draftKey(state!.project.id, card.id, "body")];
-        return draft ? { ...card.body, blocks: draft.blocks ?? [{ ...card.body.blocks[0]!, text: draft.value }] } : card.body;
-      })(),
-      tags: state!.tags ?? [],
-      editing: editing === card.id,
-      title:
-        draftView[draftKey(state!.project.id, card.id, "title")]?.value ??
-        card.title,
-      onTitle: (value) => change("title", card, value),
-      onFinish: () => {
+      onExternalCandidateSource: (card) => void openExternalCandidateSource(state!.project.id, card.id),
+      onTitle: (card, value) => change("title", card, value),
+      onFinish: (card) => {
         if (!composition.current) {
           editorEpoch.current++;
           setEditing(null);
@@ -3885,9 +3907,9 @@ function Workspace() {
           void flush();
         }
       },
-      onEdit: origin => void editCard(card.id, "title", { origin }),
-      onBody: () => void editCard(card.id, "body"),
-      onCopyReference: async () => {
+      onEdit: (card, origin) => void editCard(card.id, "title", { origin }),
+      onBody: (card) => void editCard(card.id, "body"),
+      onCopyReference: async card => {
         const projectId = state!.project.id;
         if (authority.current?.project.id !== projectId) return;
         try {
@@ -3897,7 +3919,7 @@ function Workspace() {
           if (authority.current?.project.id === projectId) setStatus("复制卡片引用失败，请重试");
         }
       },
-      onAI: (verification) => {
+      onAI: (card, verification) => {
         const current = authority.current;
         const source = current?.cards.find(item => item.id === card.id);
         if (!current || !source || composition.current || busy || historyBlocked) return;
@@ -3909,7 +3931,7 @@ function Workspace() {
           }
         })();
       },
-      onOpenAttachment: (assetId) => {
+      onOpenAttachment: (card, assetId) => {
         const projectId = authority.current?.project.id;
         if (!projectId) return;
         // 空白标签必须在这次点击里打开。等预检返回再 window.open，无头浏览器会丢掉句柄，却仍然弹出一个空页。
@@ -3918,7 +3940,7 @@ function Workspace() {
           if (!result.ok) setStatus(result.message);
         });
       },
-      onRemoveAttachment: (attachmentId) => {
+      onRemoveAttachment: (card, attachmentId) => {
         const current = authority.current;
         const target = current?.cards.find(value => value.id === card.id);
         if (!current || current.project.id !== state?.project.id || !target?.attachments || attachmentWriteBlocked) return;
@@ -3926,12 +3948,10 @@ function Workspace() {
           expected: { attachments: target.attachments.versionId },
           payload: { id: target.id, attachmentId } });
       },
-      attachmentTargets: state!.cards,
-      attachmentWriteBlocked,
-      onCopyAttachment: (targetId, item) => {
+      onCopyAttachment: (card, targetId, item) => {
         if (!attachmentWriteBlocked) void addAttachment(state!.project.id, targetId, item.assetId, item.name);
       },
-      onAddAttachment: (file) => {
+      onAddAttachment: (card, file) => {
         const current = authority.current;
         const target = current?.cards.find(value => value.id === card.id);
         if (!current || current.project.id !== state?.project.id || !target || attachmentWriteBlocked) return;
@@ -3955,55 +3975,129 @@ function Workspace() {
           }
         })();
       },
-      onCanvasChoice: () => { editorEpoch.current++; },
-      onChatContextMenu: (anchor, x, y, keyboard) => {
+      onCanvasChoice: (card) => { editorEpoch.current++; },
+      onChatContextMenu: (card, anchor, x, y, keyboard) => {
         if (!layout.loaded || !state || authority.current?.project.id !== state.project.id) return;
         if (!keyboard && !document.activeElement?.closest(".canvas")) anchor.focus({ preventScroll: true });
         setChatCardMenu({ key: crypto.randomUUID(), project: state.project, cardId: card.id, anchor, x, y, keyboard });
       },
-      onDelete: () => void removeCard(card.id),
-      onRemoveFromGroup: memberAction(card.item.id),
-      onMeasure: cardLayout.measure,
-      measurable: !groupGeometry.active && !busy && !historyBlocked && !pose.pending && !pose.dragging && !shapeMove.hasPending(),
-      onAppearance: (value) => {
+      onDelete: (card) => void removeCard(card.id),
+      onMeasure: (_card, measured, height) => cardLayout.measure(measured, height),
+      onAppearance: (card, value) => {
         const current = authority.current;
         const target = current?.cards.find((c) => c.id === card.id);
         if (!current || !target || current.project.id !== state?.project.id)
           return;
         appearance.change(current.project.id, target.id, value);
       },
-      appearanceValue: appearance.value(state!.project.id, card.id) ?? {
-        titleColor:
-          card.appearance?.titleColor ?? DEFAULT_APPEARANCE.titleColor,
-        showPreview:
-          card.appearance?.showPreview ?? DEFAULT_APPEARANCE.showPreview,
-      },
-      onComposition: compose,
-      strokeSelected,
-      movingDisabled: strokeSelected || busy || historyBlocked || pose.pending || shapeMove.pending || shapeMove.dragging || texts.geometryBlocked || !!shapeText.session,
-      historyBlocked,
-      resizable: exclusiveItemId === card.item.id,
-      onResize: (event, direction) => resize.start(event, card, direction),
-      onResizeKey: (event, direction) => resize.key(event, card, direction),
-      onMove: (dx, dy) => {
+      onComposition: (_card, value) => compose(value),
+      onResize: (card, event, direction) => resize.start(event, card, direction),
+      onResizeKey: (card, event, direction) => resize.key(event, card, direction),
+      onMove: (card, dx, dy) => {
         if (canvasMove.start(card.item.id)) { canvasMove.finish({ x: card.item.pose.x + dx, y: card.item.pose.y + dy }); return; }
         if (startMove(state!.project.id, card)) {
           pose.finish({ x: card.item.pose.x + dx, y: card.item.pose.y + dy });
           moving.current = null;
         }
       },
+      onRemoveFromGroup: (card) => { void releaseSelectedMember(card.item.id); },
     },
-  }));
+  };
+  const latestActions = useRef(actionBinding);
+  useLayoutEffect(() => { latestActions.current = actionBinding; });
+  const cardMeasurable = !groupGeometry.active && !busy && !historyBlocked && !pose.pending && !pose.dragging && !shapeMove.hasPending();
+  const cardMoveBlocked = strokeSelected || busy || historyBlocked || pose.pending || shapeMove.pending || shapeMove.dragging || texts.geometryBlocked || !!shapeText.session;
+  const cardDraggable = !busy && !historyBlocked && !pose.pending && !placing && !panTool;
+  const singleTargetSelected = !!singleTarget;
+  const appearanceFor = appearance.value;
+  const nodes = useMemo(() => (state?.cards ?? []).map((card): Node<CardData> => {
+    const handlers = bindCardActions(card, latestActions, state!.project.id);
+    return {
+      id: card.item.id,
+      zIndex: ranks.get(card.item.id) ?? 0,
+      selected: selection.includes(card.item.id),
+      style: {
+        width: card.item.pose.width,
+        height: card.item.pose.height,
+      },
+      type: "thought",
+      // Flow uses these before its first node measurement; keep that fallback
+      // on the same Pose/gesture projection as the rendered dimensions.
+      initialWidth: card.item.pose.width,
+      initialHeight: card.item.pose.height,
+      ...(dimensions[card.item.id]
+        ? { measured: dimensions[card.item.id]! }
+        : {}),
+      position: {
+        x: card.item.pose.x,
+        y: card.item.pose.y,
+      },
+      draggable: cardDraggable,
+      data: {
+        ...handlers,
+        showMenu: exclusiveItemId === card.item.id,
+        verificationAvailable: singleTargetSelected,
+        layer: layerProps,
+        ...(card.externalCandidate ? { externalCandidate: true as const } : {}),
+        card,
+        previewBody: (() => {
+          const draft = draftView[draftKey(state!.project.id, card.id, "body")];
+          return draft ? { ...card.body, blocks: draft.blocks ?? [{ ...card.body.blocks[0]!, text: draft.value }] } : card.body;
+        })(),
+        tags: state!.tags ?? [],
+        editing: editing === card.id,
+        title:
+          draftView[draftKey(state!.project.id, card.id, "title")]?.value ??
+          card.title,
+        attachmentTargets: state!.cards,
+        attachmentWriteBlocked,
+        onRemoveFromGroup: singleItemId === card.item.id && state?.containment?.some(value => value.id === card.item.id && value.parent?.kind === "group")
+          ? handlers.onRemoveFromGroup : undefined,
+        measurable: cardMeasurable,
+        appearanceValue: appearanceFor(state!.project.id, card.id) ?? {
+          titleColor:
+            card.appearance?.titleColor ?? DEFAULT_APPEARANCE.titleColor,
+          showPreview:
+            card.appearance?.showPreview ?? DEFAULT_APPEARANCE.showPreview,
+        },
+        strokeSelected,
+        movingDisabled: cardMoveBlocked,
+        historyBlocked,
+        resizable: exclusiveItemId === card.item.id,
+      },
+    };
+  }), [state, selection, ranks, dimensions, singleItemId, exclusiveItemId, singleTargetSelected, layerProps, draftView, editing,
+    attachmentWriteBlocked, cardMeasurable, cardMoveBlocked, cardDraggable, historyBlocked, strokeSelected, appearanceFor]);
+  const mediaActions = { chooseCanvasItem, chooseStrokeItem, removeStroke, canvasMove, imageGeometry };
+  const currentMedia = useRef(mediaActions);
+  useLayoutEffect(() => { currentMedia.current = mediaActions; });
+  const imageControls = useMemo<ImageNodeGeometry>(() => ({
+    poses: imageGeometry.poses, cropping: imageGeometry.cropping, pending: imageGeometry.pending,
+    start: value => currentMedia.current.imageGeometry.start(value),
+    preview: pose => currentMedia.current.imageGeometry.preview(pose),
+    finish: pose => currentMedia.current.imageGeometry.finish(pose),
+    adjust: (...args) => currentMedia.current.imageGeometry.adjust(...args),
+    operate: (...args) => currentMedia.current.imageGeometry.operate(...args),
+    beginCrop: value => currentMedia.current.imageGeometry.beginCrop(value),
+    finishCrop: value => currentMedia.current.imageGeometry.finishCrop(value),
+    cancel: () => currentMedia.current.imageGeometry.cancel(),
+  }), [imageGeometry.poses, imageGeometry.cropping, imageGeometry.pending]);
+  const imageBlocked = busy || historyBlocked || composition.current || !!pendingAction.current || placing || !!shapePreset ||
+    texts.placing || panTool || !!strokeDraw.mode || !!shapeText.session || texts.geometryBlocked;
+  const strokeBlocked = busy || historyBlocked || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode;
+  const exportingImages = !!exportVisual;
+  const canvasImages = useMemo(() => state ? imageNodes(state.images ?? [], state.project.id, selection,
+    (id, extend) => void currentMedia.current.chooseCanvasItem(id, extend), imageBlocked, imageControls, (value, dx, dy) => {
+      const move = currentMedia.current.canvasMove;
+      if (move.start(value.item.id)) move.finish({ x: value.item.pose.x + dx, y: value.item.pose.y + dy });
+    }, singleItemId, () => undefined, () => undefined, layerProps, exportingImages).map(node => ({ ...node, zIndex: ranks.get(node.id) ?? 0 })) : [],
+    [state, selection, imageBlocked, imageControls, singleItemId, layerProps, exportingImages, ranks]);
+  const canvasStrokes = useMemo(() => state ? strokeNodes(state.strokes ?? [], selection,
+    (id, extend) => void currentMedia.current.chooseStrokeItem(id, extend), value => void currentMedia.current.removeStroke(value),
+    strokeBlocked, singleItemId, () => undefined, () => undefined,
+    id => !!state.groups?.some(group => group.memberItemIds.includes(id)) || (flowSelection.length > 1 && flowSelection.includes(id))).map(node => ({ ...node, zIndex: ranks.get(node.id) ?? 0 })) : [],
+    [state, selection, strokeBlocked, singleItemId, flowSelection, ranks]);
   const currentBodyData = nodes.find(node => node.data.card.id === bodyCard)?.data;
-  const currentBody = currentBodyData?.card;
-  const panelCard =
-    currentBody ??
-    (deletedBody &&
-    deletedBody.projectId === state?.project.id &&
-    deletedBody.card.id === bodyCard
-      ? deletedBody.card
-      : undefined);
-  const canvasVisible = layout.mainVisible && (!panelCard || visibleMainView === "canvas" || (visibleMainView === "split" && !narrowBoard));
   const boardVisible = layout.mainVisible && !!panelCard && visibleMainView !== "canvas";
   // A reference can open a document while the canvas is hidden. Center once
   // its real viewport is visible, provided the user still has that selection.
@@ -4206,7 +4300,7 @@ function Workspace() {
   const draftEnd = connectorDraft?.endEndpoint;
   const draftStart = connectorDraft?.startEndpoint;
   const connectorSnap = draftEnd?.kind === 'bound' && (draftStart?.kind !== 'bound' || endpointKey(draftStart) !== endpointKey(draftEnd))
-    ? connectorTargets.values.find(value => value.itemId === draftEnd.itemId && value.targetKind === draftEnd.targetKind && value.side === draftEnd.side)
+    ? connectorTargets.findBound(draftEnd)
     : undefined;
   // Opening a modal shifts focus, which would end these editing rounds.
   const guideEditInProgress = !!editing || !!connectorLabel.session || frameMove.hasKeyboardResize() ||
@@ -4369,7 +4463,13 @@ function Workspace() {
                       const snapshot = state;
                       const root = document.querySelector<HTMLElement>('.canvas .react-flow');
                       if (!root) throw new Error('画布尚未完成绘制，无法导出');
-                      return renderCanvasPng(root, setExportVisual, () => exportCaptureIntact(snapshot.snapshot));
+                      const endpoints = { snapshot: snapshot.snapshot, resolve: connectorTargets.measureForExport() };
+                      // Include measured connector labels and free ends in the bounds,
+                      // including when the writing board or chat covers the canvas.
+                      flushSync(() => setExportEndpoints(endpoints));
+                      try {
+                        return await renderCanvasPng(root, setExportVisual, () => exportCaptureIntact(snapshot.snapshot));
+                      } finally { setExportEndpoints(current => current === endpoints ? null : current); }
                     }} />
                   {state && (directory.error || directory.readError) && <div className="project-directory-alert" role="alert">
                     {directory.error || directory.readError}
@@ -4757,10 +4857,24 @@ function Workspace() {
               "controls.zoomOut.ariaLabel": "缩小",
               "controls.fitView.ariaLabel": "适应画布",
             }}
-            nodes={orderCanvas([...nodes, ...textNodes, ...canvasVideos, ...imageNodes(state.images ?? [], state.project.id, selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || composition.current || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode || !!shapeText.session || texts.geometryBlocked, imageGeometry, (value, dx, dy) => { if (canvasMove.start(value.item.id)) canvasMove.finish({ x: value.item.pose.x + dx, y: value.item.pose.y + dy }); }, singleItemId, memberAction, annotationAction, layerProps), ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, annotationAction, layerProps), ...strokeNodes(state.strokes ?? [], selection, (id, extend) => void chooseStrokeItem(id, extend), value => void removeStroke(value), busy || historyBlocked || !!pendingAction.current || placing || !!shapePreset || texts.placing || panTool || !!strokeDraw.mode, singleItemId, memberAction, annotationAction, itemId => !!state.groups?.some(group => group.memberItemIds.includes(itemId)) || (flowSelection.includes(itemId) && flowSelection.length > 1))].map(node => groupGeometry.project({ ...node,
-              // A captured connector keeps shape interaction locked, but its hit test must still see foreground shapes.
-              ...(connectorCreate.pointerActive && node.type === 'canvasShape' && { style: { ...node.style, pointerEvents: 'auto' } }),
-              selected: exportVisual ? false : flowSelection.includes(node.id), position: frameMove.positions[node.id] ?? canvasMove.positions[node.id] ?? shapeMove.positions[node.id] ?? attachmentPreview[node.id] ?? node.position, draggable: node.draggable !== false && !groupGeometry.active && !strokeDraw.mode && !busy && !historyBlocked && !panTool && !placing && !shapePreset && !texts.placing && !texts.geometryBlocked && !shapeText.session && !connectorLabel.session && !shapeMove.pending })), state, selection, { temporaryRaise: raiseSelectedCards })}
+            nodes={[...nodes, ...textNodes, ...canvasVideos, ...canvasImages, ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, annotationAction, layerProps), ...canvasStrokes].map((node: Node) => {
+              // Only the single selection can display attachment/group actions.
+              if (node.id === singleItemId && (node.type === "canvasImage" || node.type === "canvasStroke")) {
+                node = { ...node, data: { ...node.data, annotation: annotationAction(node.id), removeFromGroup: memberAction(node.id) } };
+              }
+              const cardPose = node.type === "thought" ? pose.positions[node.id] : undefined;
+              const position = frameMove.positions[node.id] ?? canvasMove.positions[node.id] ?? shapeMove.positions[node.id] ?? attachmentPreview[node.id] ?? cardPose ?? node.position;
+              const selected = !exportVisual && flowSelection.includes(node.id);
+              const draggable = node.draggable !== false && !groupGeometry.active && !strokeDraw.mode && !busy && !historyBlocked && !panTool && !placing && !shapePreset && !texts.placing && !texts.geometryBlocked && !shapeText.session && !connectorLabel.session && !shapeMove.pending;
+              if ((node.type === "thought" || node.type === "canvasImage" || node.type === "canvasStroke") && !cardPose && position === node.position && selected === node.selected && draggable === node.draggable) {
+                return groupGeometry.project(node);
+              }
+              return groupGeometry.project({ ...node, position, selected, draggable, zIndex: ranks.get(node.id) ?? 0,
+                ...(cardPose && { initialWidth: cardPose.width, initialHeight: cardPose.height, style: { ...node.style, width: cardPose.width, height: cardPose.height } }),
+                // Connector hit testing still sees foreground shapes during capture.
+                ...(connectorCreate.pointerActive && node.type === 'canvasShape' && { style: { ...node.style, pointerEvents: 'auto' } }),
+              });
+            })}
             onNodeClick={(event, node) => {
               awaitBodySelection.current = false;
               clearConnectorSelection(event.shiftKey);
@@ -4802,8 +4916,8 @@ function Workspace() {
               if (canvasMove.finish(point, canvasDragPoint(event))) return;
               if (node.type === "canvasShape") { shapeMove.finish(node.id, point, canvasDragPoint(event)); return; }
               if (texts.finishMove(point, canvasDragPoint(event))) return;
-              previewMove(point, 'altKey' in event && event.altKey);
-              pose.finish(moving.current?.aligned ?? point, canvasDragPoint(event));
+              cancelMoveFrame();
+              pose.finish(alignedMove(point, 'altKey' in event && event.altKey).position, canvasDragPoint(event));
               moving.current = null;
               setGuides([]);
             }}
@@ -4815,17 +4929,22 @@ function Workspace() {
                   if (state.shapes?.some(shape => shape.item.id === change.id)) {
                     shapeMove.preview(change.id, change.position); continue;
                   }
-                  if (!texts.previewMove(change.id, change.position)) pose.preview(change.id, change.position);
+                  // XYDrag also delivers these raw positions to onNodeDrag, including auto-pan.
+                  if (!texts.previewMove(change.id, change.position) && !moving.current) pose.preview(change.id, change.position);
                 }
               const measured = changes.filter(
                 (change) => change.type === "dimensions" && change.dimensions,
               );
               if (measured.length)
                 setDimensions((previous) => {
-                  const next = { ...previous };
-                  for (const change of measured)
-                    if (change.type === "dimensions" && change.dimensions)
-                      next[change.id] = change.dimensions;
+                  let next = previous;
+                  for (const change of measured) {
+                    if (change.type !== "dimensions" || !change.dimensions) continue;
+                    const current = next[change.id];
+                    if (current?.width === change.dimensions.width && current.height === change.dimensions.height) continue;
+                    if (next === previous) next = { ...previous };
+                    next[change.id] = change.dimensions;
+                  }
                   return next;
                 });
             }}
@@ -4874,7 +4993,8 @@ function Workspace() {
                 remove={id => void deleteSelectedCanvas(id)}
                 enter={id => canvasSelection.set({ targets: [], enteredGroupId: id })}
                 layer={layerProps} />
-              {(state.connectors ?? []).map(value => <CanvasConnector key={value.id} value={value} selected={!exportVisual && selectedConnectors.includes(value.id)} resolve={connectorTargets.resolve}
+              {(state.connectors ?? []).map(value => <CanvasConnector key={value.id} value={value} selected={!exportVisual && selectedConnectors.includes(value.id)}
+                resolve={drawnEndpoint}
                 labelEditor={{ ...connectorLabel, begin: origin => void beginConnectorLabel(value.id, origin), finish: () => void finishConnectorLabel(),
                   history: travelConnectorLabel, locked: connectorLabelHistoryBusy,
                   blocked: busy || historyBlocked || composition.current || !!pendingAction.current || !!connectorLabel.session || connectorEdit.hasPending(),

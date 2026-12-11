@@ -1,10 +1,11 @@
-import { useCallback, useLayoutEffect, useState, type RefObject } from "react";
-import { useViewport } from "@xyflow/react";
+import { useCallback, useLayoutEffect, useState, useSyncExternalStore, type RefObject } from "react";
+import { useStoreApi } from "@xyflow/react";
 
 type Position = { left: number; top: number };
 type Side = "top" | "bottom" | "right" | "left";
 
 const gap = 12;
+const inactiveSubscription = () => () => {};
 const horizontal = (side: Side) => side === "top" || side === "bottom";
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(value, Math.max(low, high)));
 const overlaps = (a: DOMRect, b: DOMRect) =>
@@ -128,7 +129,9 @@ export function useNearbyCanvasControls(
   popup?: RefObject<HTMLElement | null>,
   active = true,
 ) {
-  useViewport();
+  const store = useStoreApi();
+  useSyncExternalStore(active ? store.subscribe : inactiveSubscription,
+    () => active ? store.getState().transform : null);
   const [positions, setPositions] = useState<{
     toolbar: Position;
     popup?: Position | undefined;
@@ -151,6 +154,7 @@ export function useNearbyCanvasControls(
 
   useLayoutEffect(position);
   useLayoutEffect(() => {
+    if (!active) return;
     const surface = anchor.current, bar = toolbar.current, panel = popup?.current;
     const canvas = surface?.closest(".canvas");
     if (!surface || !bar || !canvas) return;
@@ -166,6 +170,6 @@ export function useNearbyCanvasControls(
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [anchor, popup, position, toolbar]);
+  }, [active, anchor, popup, position, toolbar]);
   return { positions, placePopup };
 }

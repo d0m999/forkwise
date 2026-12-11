@@ -193,6 +193,17 @@ export function usePoseSave(
       setPositions((previous) => ({ ...previous, [itemId]: pose }));
     }
   }
+  function previewTranslation(position: Position) {
+    const cards = gesture.current?.cards, anchor = cards?.[0];
+    if (!cards || !anchor) return;
+    const previous = previewPoses.current[anchor.item.id];
+    if (previous?.x === position.x && previous.y === position.y) return;
+    const dx = position.x - anchor.item.pose.x, dy = position.y - anchor.item.pose.y;
+    const next = { ...previewPoses.current };
+    for (const { item } of cards) next[item.id] = { ...item.pose, x: item.pose.x + dx, y: item.pose.y + dy };
+    previewPoses.current = next;
+    setPositions({ ...next });
+  }
   function finish(position?: Position, pointer?: Position, resize?: (pose: Pose) => Pose) {
     const current = gesture.current;
     if (!current) return;
@@ -298,6 +309,7 @@ export function usePoseSave(
     flush,
     start,
     preview,
+    previewTranslation,
     finish,
     cancel,
     hasPending: () => !!(command.current || gesture.current || saving.current),

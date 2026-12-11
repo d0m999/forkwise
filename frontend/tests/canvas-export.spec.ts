@@ -4,6 +4,7 @@ import { loadImage, createCanvas } from '../../backend/node_modules/@napi-rs/can
 import type { Page } from '@playwright/test';
 import { test, expect, place, type Workspace } from './writing-board-fixture';
 import { seedCanvasExportSample } from './canvas-export-fixture';
+import { connectorSvgEnds, connectorSurfaceBox, seedConnectorCard } from './connector-ui-fixture';
 import { EXPORT_CAPTURE_EVENT, EXPORT_CONTENT_SELECTOR, EXPORT_IGNORE_SELECTOR, EXPORT_PADDING } from '../src/canvas-export-markers';
 import { openExportMenu, openProjectMenu } from './topbar-fixture';
 
@@ -344,6 +345,87 @@ test('聊天占满及写字板单区均可从顶栏导出同一画布图像', as
   const card = page.locator('.react-flow__node[data-id="' + sample.bottom.item.id + '"]');
   await card.getByRole('button', { name: '编辑正文', exact: true }).click();
   expect((await exportPng()).data.equals(baseline.data)).toBe(true);
+});
+
+test('画布被遮住且缩放时，整图 PNG 保留固定锚点、线条和标签', async ({ page, workspace }, info) => {
+  const start = await seedConnectorCard(page, workspace, 'export-start', 120, 180);
+  const end = await seedConnectorCard(page, workspace, 'export-end', 740, 250);
+  const { project } = await workspace.state();
+  const id = 'export-frozen-endpoints';
+  const labelText = 'MMMM 固定端点 MMMM';
+  const lineColor = '#a315aa', labelColor = '#01683c';
+  const execute = (command: Record<string, unknown>) => workspace.execute(page, { commandId: crypto.randomUUID(), projectId: project.id, ...command });
+  await execute({ type: 'connector.create', expected: null, payload: {
+    id, start: { kind: 'bound', itemId: start.item.id, side: 'right' }, end: { kind: 'bound', itemId: end.item.id, side: 'left' },
+  } });
+  await execute({ type: 'connector.style', expected: (await workspace.state()).connectors![0]!.versionId, payload: {
+    id, style: { color: lineColor, width: 8, endMarker: 'none' },
+  } });
+  await execute({ type: 'connector.label', expected: (await workspace.state()).connectors![0]!.versionId, payload: {
+    id, label: { text: labelText, position: 0.5, fontSize: 20, color: labelColor, bold: true },
+  } });
+  await page.reload();
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  const saved = await workspace.state();
+  const canvas = page.locator('#project-canvas');
+  const flow = canvas.locator('.react-flow');
+  const viewport = flow.locator('.react-flow__viewport');
+  const zoom = () => viewport.evaluate(el => new DOMMatrix(getComputedStyle(el).transform).a);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('放大').click();
+  await expect.poll(zoom).toBeGreaterThan(1);
+  const path = canvas.locator(`[data-connector-id="${id}"] path`);
+  const label = canvas.getByText(labelText, { exact: true });
+  const documentAssets = await page.evaluate(() => performance.getEntriesByType('resource')
+    .map(entry => new URL(entry.name).pathname).filter(path => /^\/assets\/index-.*\.(?:css|js)$/.test(path)));
+  await info.attach('实际加载的正式工作台资源', { body: JSON.stringify(documentAssets), contentType: 'application/json' });
+  expect(documentAssets.some(asset => asset.endsWith('.js'))).toBe(true);
+
+  async function exportPng() {
+    await openExportMenu(page);
+    await holdCanvasExport(page);
+    const pending = page.waitForEvent('download');
+    await page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true }).click();
+    try {
+      await expect(canvas).toHaveAttribute('data-exporting', 'true');
+      expect(await zoom()).toBe(1);
+      const endpoints = await connectorSvgEnds(path);
+      const a = await connectorSurfaceBox(page, start.item.id), b = await connectorSurfaceBox(page, end.item.id);
+      expect(endpoints.start.x).toBeCloseTo(a.x + a.width, 1);
+      expect(endpoints.start.y).toBeCloseTo(a.y + a.height / 2, 1);
+      expect(endpoints.end.x).toBeCloseTo(b.x, 1);
+      expect(endpoints.end.y).toBeCloseTo(b.y + b.height / 2, 1);
+      const root = (await flow.boundingBox())!, labelBounds = (await label.boundingBox())!;
+      await releaseCanvasExport(page);
+      const png = await decodedPng((await (await pending).path())!);
+      for (const fraction of [0.04, 0.2, 0.8, 0.96]) {
+        const x = endpoints.start.x + fraction * (endpoints.end.x - endpoints.start.x) - root.x;
+        const y = endpoints.start.y + fraction * (endpoints.end.y - endpoints.start.y) - root.y;
+        expect(colorShare(png, { x: x - 3, y: y - 3, width: 6, height: 6 }, lineColor)).toBeGreaterThan(0.45);
+      }
+      expect(colorShare(png, { ...labelBounds, x: labelBounds.x - root.x, y: labelBounds.y - root.y }, labelColor, 55)).toBeGreaterThan(0.08);
+      await expect(canvas).not.toHaveAttribute('data-exporting', 'true');
+      await page.keyboard.press('Escape');
+    } finally { await releaseCanvasExport(page); }
+  }
+  await exportPng();
+  expect(await zoom()).toBeGreaterThan(1);
+  await button('Codex 对话').click();
+  await button('占满内容区').click();
+  await expect.poll(() => page.request.get(workspace.origin + '/api/workspace/chat-layout').then(response => response.json()))
+    .toMatchObject({ mode: 'full', visible: true });
+  await page.reload();
+  await expect(button('还原侧栏')).toBeVisible();
+  await expect(canvas).toHaveAttribute('inert', '');
+  await expect(path).toHaveCount(0);
+  await exportPng();
+  await button('还原侧栏').click();
+  await button('Codex 对话').click();
+  const card = canvas.locator(`.react-flow__node[data-id="${start.item.id}"]`);
+  await card.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await expect(canvas).toHaveAttribute('inert', '');
+  await exportPng();
+  expect(await workspace.state()).toEqual(saved);
 });
 
 test('画布光栅化失败不显示成功，同一已保存状态可重试下载', async ({ page, workspace }) => {

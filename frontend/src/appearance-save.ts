@@ -1,5 +1,5 @@
 import { TITLE_COLORS } from "../../backend/src/mapping/presentation-values";
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { Receipt } from "../../backend/src/mapping/contracts";
 import {
   api,
@@ -245,12 +245,12 @@ export function useAppearanceSave(
       resolving.current = false;
     }
   }
-  const visible = Object.keys(view).length
-    ? view
-    : Object.fromEntries(inputs.current);
+  const value = useCallback((projectId: string, cardId: string) => {
+    const id = key(projectId, cardId);
+    return view[id]?.value ?? inputs.current.get(id)?.value;
+  }, [view]);
   return {
-    value: (projectId: string, cardId: string) =>
-      visible[key(projectId, cardId)]?.value,
+    value,
     change,
     flush,
     reapply,

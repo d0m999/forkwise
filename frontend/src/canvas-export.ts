@@ -10,6 +10,7 @@ export type CanvasExportVisual = { transform: string; width: number; height: num
 export class CanvasExportSizeError extends Error {}
 type Rect = { x: number; y: number; width: number; height: number };
 type ExportCaptureDetail = { hold: (paused: Promise<void>) => void };
+const IMAGE_LOAD_TIMEOUT_MS = 15_000;
 
 async function waitForCapture(root: HTMLElement) {
   let paused = Promise.resolve();
@@ -18,6 +19,40 @@ async function waitForCapture(root: HTMLElement) {
   }));
   await paused;
   for (let frame = 0; frame < 2; frame++) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+}
+
+// The interactive canvas keeps off-screen shells mounted. Full-canvas capture
+// requests every original and waits for metadata, decoded pixels and GIF first frames.
+async function waitForCanvasImages(root: HTMLElement, isCurrent: () => boolean) {
+  if (!root.querySelector('[data-canvas-image]')) return;
+  await new Promise<void>((resolve, reject) => {
+    let decoding = false;
+    const observer = new MutationObserver(check);
+    const timeout = window.setTimeout(() => fail(new Error('等待图片原件超时')), IMAGE_LOAD_TIMEOUT_MS);
+    function release() { window.clearTimeout(timeout); observer.disconnect(); }
+    function fail(error: unknown) { release(); reject(error); }
+    function check() {
+      if (!root.isConnected || !isCurrent()) {
+        fail(new Error('导出时出现尚未保存的编辑或已保存状态已变化，已取消下载；请重新导出，项目未修改'));
+        return;
+      }
+      if (root.querySelector('[data-canvas-image="error"], [data-canvas-image] [data-gif-frame="error"]')) {
+        fail(new Error('图片原件不可用'));
+        return;
+      }
+      if (decoding || root.querySelector('[data-canvas-image="pending"], [data-canvas-image="gif"]:not(:has([data-gif-frame="ready"]))')) return;
+      decoding = true;
+      const images = root.querySelectorAll<HTMLImageElement>('[data-canvas-image="image"] img');
+      Promise.all([...images].map(image => image.decode())).then(() => {
+        release();
+        resolve();
+      }, fail);
+    }
+    // A project switch can remove the canvas while metadata or decode is pending.
+    observer.observe(root.ownerDocument.body, { subtree: true, childList: true, attributes: true,
+      attributeFilter: ['data-canvas-image', 'data-gif-frame', 'data-snapshot', 'data-revision'] });
+    check();
+  });
 }
 
 function contentBounds(root: HTMLElement): Rect {
@@ -61,6 +96,7 @@ export async function renderCanvasPng(
   });
   try {
     await waitForCapture(root);
+    await waitForCanvasImages(root, isCurrent);
     if (!isCurrent()) throw new Error('导出时出现尚未保存的编辑或已保存状态已变化，已取消下载；请重新导出，项目未修改');
     const blob = await toBlob(root, {
       width,

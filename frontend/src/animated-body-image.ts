@@ -95,6 +95,7 @@ export function animateBodyImage(
   function fail(message = '动图加载失败，请重试') {
     if (disposed) return;
     failed = true;
+    canvas.dataset.gifFrame = "error";
     generation++;
     clearTimeout(timer);
     playing = false;
@@ -140,6 +141,7 @@ export function animateBodyImage(
   observer.observe(canvas);
   async function load() {
     const version = ++loadVersion;
+    canvas.dataset.gifFrame = "pending";
     failed = false;
     generation++;
     clearTimeout(timer);
@@ -185,6 +187,7 @@ export function animateBodyImage(
         }
         if (disposed || version !== loadVersion) return;
         button.disabled = true;
+        canvas.dataset.gifFrame = 'ready';
         label('still', '当前浏览器仅显示动图首帧');
         return;
       }
@@ -194,6 +197,7 @@ export function animateBodyImage(
       await draw(0, generation);
       if (disposed || version !== loadVersion) return;
       ready = true;
+      canvas.dataset.gifFrame = "ready";
       button.disabled = false;
       update();
     } catch {

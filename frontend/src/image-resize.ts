@@ -16,7 +16,7 @@ function resized(pose: ImagePose, handle: Handle, dx: number, dy: number): Image
   const next = { ...pose, x: pose.x + (west ? pose.width - width : 0), y: pose.y + (north ? pose.height - height : 0), width, height };
   return Object.values(next).every(Number.isFinite) && width >= 1 && height >= 1 ? next : null;
 }
-export function useImageResize(value: CanvasImage, anchor: RefObject<HTMLElement | null>, api: ImageGeometry, blocked: boolean) {
+export function useImageResize(value: CanvasImage, anchor: RefObject<HTMLElement | null>, api: Pick<ImageGeometry, "start" | "finish" | "preview" | "adjust" | "cancel">, blocked: boolean) {
   const latest = useRef({ value, api, blocked }); latest.current = { value, api, blocked };
   const gesture = useRef<{ origin: ImagePose; next: ImagePose; handle: Handle; x: number; y: number; zoom: number; pointerId: number; element: HTMLElement } | null>(null);
   function cancel() {

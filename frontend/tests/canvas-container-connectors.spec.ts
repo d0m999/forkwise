@@ -2,6 +2,44 @@ import { test, expect } from './writing-board-fixture';
 import { connectorSvgEnds, connectorWorldPoint } from './connector-ui-fixture';
 import { readCanvasCopySample } from './clipboard-fixture';
 
+test('同 ID 的对象、组合和分区各自渲染真实锚点，旧绑定仍指向对象', async ({ page, workspace }) => {
+  const { project } = await workspace.state();
+  const execute = (command: Record<string, unknown>) => workspace.execute(page, { commandId: crypto.randomUUID(), projectId: project.id, ...command });
+  for (const [id, x] of [['collision-member-a', 160], ['collision-member-b', 340]] as const)
+    await execute({ type: 'shape.create', expected: null, payload: { id, content: { shapeType: 'rectangle', shortText: id }, pose: { x, y: 180, width: 100, height: 60 } } });
+  const itemIds = (await workspace.state()).shapes!.map(shape => shape.item.id);
+  await execute({ type: 'group.create', expected: { groups: { 'collision-group': null }, containment: Object.fromEntries(itemIds.map(id => [id, null])) },
+    payload: { id: 'collision-group', itemIds } });
+  const scene = await workspace.state();
+  const group = scene.groups![0]!;
+  const item = scene.shapes!.find(shape => shape.id === 'collision-member-a')!.item;
+  for (const [id, x] of [[item.id, 660], [group.itemId, 920]] as const)
+    await execute({ type: 'frame.create', expected: { frame: null, groups: {}, containment: {}, poses: {} },
+      payload: { id, itemIds: [], pose: { x, y: 350, width: 200, height: 160 }, parentId: null } });
+  const probes = [
+    { id: 'legacy-item', start: { kind: 'bound', itemId: item.id, side: 'right' }, selector: `.react-flow__node[data-id="${item.id}"] [role="img"]` },
+    { id: 'same-id-item-frame', start: { kind: 'bound', targetKind: 'frame', itemId: item.id, side: 'right' }, selector: `[data-frame-id="${item.id}"]` },
+    { id: 'typed-group', start: { kind: 'bound', targetKind: 'group', itemId: group.itemId, side: 'right' }, selector: `[data-group-id="${group.id}"]` },
+    { id: 'same-id-group-frame', start: { kind: 'bound', targetKind: 'frame', itemId: group.itemId, side: 'right' }, selector: `[data-frame-id="${group.itemId}"]` },
+  ] as const;
+  const end = { kind: 'free', point: { x: 550.25, y: -20.5 } };
+  for (const { id, start } of probes)
+    await execute({ type: 'connector.create', expected: null, payload: { id, start, end } });
+  await page.reload();
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  const saved = await workspace.state();
+  for (const { id, start, selector } of probes) {
+    const stored = saved.connectors!.find(connector => connector.id === id)!;
+    expect(stored.start).toEqual(start);
+    expect(stored.end).toEqual(end);
+    const surface = (await page.locator(selector).boundingBox())!;
+    const points = await connectorSvgEnds(page.locator(`[data-connector-id="${id}"] path`));
+    expect(points.start.x).toBeCloseTo(surface.x + surface.width, 1);
+    expect(points.start.y).toBeCloseTo(surface.y + surface.height / 2, 1);
+    expect(await connectorWorldPoint(page, points.end)).toEqual(end.point);
+  }
+});
+
 test('Card与容器单端连线支持两向Shift共同选择并将副本重新绑定新Card', async ({ page, workspace }, info) => {
   const projectId = (await workspace.state()).project.id;
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'thought.create', expected: null,

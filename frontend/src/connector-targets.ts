@@ -1,6 +1,6 @@
 import { sidePoint } from '../../backend/src/mapping/container-endpoints';
 import { endpointKey } from '../../backend/src/mapping/connector-contracts';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNodesInitialized, useStore } from '@xyflow/react';
 import type { ConnectorEndpoint } from '../../backend/src/mapping/connector-contracts';
 import type { ProjectState } from './api';
@@ -9,10 +9,29 @@ import type { ConnectorPoint } from './connector-geometry';
 type Side = Extract<ConnectorEndpoint, { kind: 'bound' }>['side'];
 export type ConnectorTarget = { itemId: string; targetKind?: 'group' | 'frame'; side: Side; point: ConnectorPoint; label: string };
 const SNAP_DISTANCE = 12;
+
+function boundSideKey(endpoint: Extract<ConnectorEndpoint, { kind: 'bound' }>) {
+  return endpointKey(endpoint) + ':' + endpoint.side;
+}
+
+export function indexConnectorTargets(targets: readonly ConnectorTarget[]) {
+  const bySide = new Map<string, ConnectorTarget>();
+  for (const target of targets) {
+    const { itemId, targetKind, side } = target;
+    bySide.set(boundSideKey({ kind: 'bound', itemId, targetKind, side }), target);
+  }
+  const findBound = (endpoint: Extract<ConnectorEndpoint, { kind: 'bound' }>) => bySide.get(boundSideKey(endpoint));
+  return {
+    findBound,
+    resolve: (endpoint: ConnectorEndpoint) =>
+      endpoint.kind === 'free' ? endpoint.point : findBound(endpoint)?.point ?? null,
+  };
+}
+
 export const connectorControlsLayer = (nodes: { zIndex?: number | undefined }[]) =>
   nodes.reduce((layer, node) => Math.max(layer, (node.zIndex ?? 0) + 1), 5);
 
-export function useConnectorTargets(state: ProjectState | null, world: (client: ConnectorPoint) => ConnectorPoint) {
+export function useConnectorTargets(state: ProjectState | null, visible: boolean, world: (client: ConnectorPoint) => ConnectorPoint) {
   const nodesInitialized = useNodesInitialized();
   // Object ranks and the temporary selected-card lift can exceed the default control layer.
   const controlsLayer = useStore(store => connectorControlsLayer(store.nodes));
@@ -21,7 +40,8 @@ export function useConnectorTargets(state: ProjectState | null, world: (client: 
   ])));
   const current = useRef({ state, world }); current.current = { state, world };
   const [targets, setTargets] = useState<ConnectorTarget[]>([]);
-  function read() {
+  const { findBound, resolve } = useMemo(() => indexConnectorTargets(targets), [targets]);
+  function read(forExport = false) {
     const project = current.current.state;
     const allowed = new Map<string, { selector: string; label: string }>([
       ...(project?.cards.map(card => [card.item.id, { selector: 'article.thought-card', label: '卡片 ' + card.title }] as const) ?? []),
@@ -35,7 +55,8 @@ export function useConnectorTargets(state: ProjectState | null, world: (client: 
       const itemId = node.dataset.id;
       if (!itemId || !allowed.has(itemId)) continue;
       const target = allowed.get(itemId)!, surface = node.querySelector<HTMLElement>(target.selector);
-      if (!surface || surface.closest('[inert]') || !surface.getClientRects().length || getComputedStyle(surface).visibility !== 'visible') continue;
+      if (!surface || (!forExport && surface.closest('[inert]'))) continue;
+      if (!surface.getClientRects().length || (!forExport && getComputedStyle(surface).visibility !== 'visible')) continue;
       const box = surface.getBoundingClientRect();
       if (!box.width || !box.height) continue;
       const sides: [Side, ConnectorPoint][] = [
@@ -69,10 +90,15 @@ export function useConnectorTargets(state: ProjectState | null, world: (client: 
     const movement = new MutationObserver(measure);
     for (const value of read().filter(value => value.targetKind)) movement.observe(value.surface, { attributes: true, attributeFilter: ['style'] });
     return () => { observer.disconnect(); movement.disconnect(); };
-  }, [state, nodesInitialized, nodeGeometry]);
+  }, [state, visible, nodesInitialized, nodeGeometry]);
   return {
     controlsLayer,
     values: targets,
+    measureForExport() {
+      // Measure before capture changes the viewport. Hidden workspace panes
+      // retain their real layout boxes, even though they cannot accept hits.
+      return indexConnectorTargets(read(true)).resolve;
+    },
     origin(client: ConnectorPoint, lookup?: 'card-edge') {
       const candidates = read();
       let nearest = candidates.map(value => ({ ...value, distance: Math.hypot(value.client.x - client.x, value.client.y - client.y) }))
@@ -100,8 +126,7 @@ export function useConnectorTargets(state: ProjectState | null, world: (client: 
       }
       return nearest ? { endpoint: { kind: 'bound' as const, itemId: nearest.itemId, ...(nearest.targetKind ? { targetKind: nearest.targetKind } : {}), side: nearest.side }, point: nearest.point } : null;
     },
-    resolve(endpoint: ConnectorEndpoint) {
-      return endpoint.kind === 'free' ? endpoint.point : targets.find(value => endpointKey({ kind: 'bound', ...value }) === endpointKey(endpoint) && value.side === endpoint.side)?.point ?? null;
-    },
+    findBound,
+    resolve,
   };
 }
