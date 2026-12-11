@@ -225,7 +225,6 @@ button[aria-current="true"] {
   padding: 4px 0;
   white-space: nowrap;
 }
-.workspace-brand strong { color: var(--chat-text); font-size: 19px; }
 .workspace-brand::after {
   content: '';
   width: 1px;
@@ -1028,7 +1027,6 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
     gap: 0 6px;
   }
   & .workspace-brand::after,
-  & .workspace-brand strong,
   & .project-search-trigger span,
   & .project-search-trigger kbd { display: none; }
   & .project-tabs { flex: 1 1 auto; max-width: none; }
@@ -1947,12 +1945,6 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   gap: 8px;
   border-radius: 8px;
 }
-.workspace-brand strong {
-  color: #292b29;
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 24px;
-}
 .workspace-brand::after { display: none; }
 .project-tabs {
   display: flex;
@@ -2270,7 +2262,6 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   width: 100%;
   padding-right: 220px;
 }
-.workspace[data-compact-topbar] .workspace-brand strong { display: inline; }
 .workspace[data-compact-topbar] .project-tabs { max-width: none; }
 .workspace[data-compact-topbar] .project-tabs > button { max-width: 160px; }
 .workspace[data-compact-topbar] .workspace-search {
@@ -2339,7 +2330,6 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   .workspace[data-compact-topbar] .topbar {
     grid-template-columns: minmax(0, 1fr) max-content max-content;
   }
-  .workspace[data-compact-topbar] .workspace-brand strong { display: none; }
   .workspace[data-compact-topbar] .workspace-projects {
     grid-column: 1 / -1;
     padding-right: 112px;

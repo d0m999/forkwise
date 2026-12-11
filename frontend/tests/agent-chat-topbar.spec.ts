@@ -15,17 +15,18 @@ const message = (card: ApprovalCard) => ({ id: 'approval-' + card.id, role: 'app
 
 test('顶栏以 32px 正式品牌标识打开原项目导航，窄窗保留语义', async ({ page, workspace }) => {
   const brand = page.getByRole('button', { name: '项目导航', exact: true });
-  const label = brand.getByText('见岔', { exact: true });
+  const label = brand.locator('strong');
   const logo = brand.locator('img');
   await expect(brand).toHaveAccessibleDescription('见岔');
   await expect(page.locator('.topbar button').first()).toHaveAttribute('aria-label', '项目导航');
   await expect(logo).toHaveAttribute('src', /logo-mark|data:image\/svg\+xml/);
   await expect(logo).toHaveCSS('width', '32px');
   await expect(logo).toHaveCSS('height', '32px');
-  await expect(label).toBeVisible();
+  await expect(label).toHaveCount(0);
+  await expect(brand.getByText('见岔', { exact: true })).toHaveCount(0);
   await expect(brand.getByText('Forkwise', { exact: true })).toHaveCount(0);
   await page.setViewportSize({ width: 320, height: 550 });
-  await expect(label).toBeHidden();
+  await expect(label).toHaveCount(0);
   await expect(logo).toHaveCSS('width', '32px');
   await expect(logo).toHaveCSS('height', '32px');
   const brandBounds = (await brand.boundingBox())!;

@@ -4304,7 +4304,6 @@ function Workspace() {
             onClick={() => { setTopbarPopover(null); setNav(!nav); }}
           >
             <img src={brandMark} width="32" height="32" alt="" />
-            <strong>见岔</strong>
           </button>
           <ProjectTabs projects={navigationProjects} activeProjectId={activeProjectId} disabled={busy || historyBlocked}
             compact={layout.viewport <= 850} containerRef={projectTabs}
