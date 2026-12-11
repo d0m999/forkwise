@@ -75,6 +75,10 @@
 }
 
 @media (max-height: 360px) {
+  /* Show the active hint above the status panel without shrinking its scroll area. */
+  .workspace:has(> .project-nav) .canvas-tool-dock:has(.canvas-tool-button:is(:hover, :focus-visible)) {
+    z-index: 11;
+  }
   .workspace {
     --canvas-nav-width: min(280px, calc((100% - var(--board-width, 0px) - var(--agent-chat-width, 0px)
       - 2 * var(--workspace-gutter) - var(--search-space-sm)) / 2));

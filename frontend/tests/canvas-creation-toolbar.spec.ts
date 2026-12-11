@@ -318,9 +318,12 @@ for (const [width, height] of [[320, 320], [320, 360], [640, 240]]) test(`${widt
   const navigation = page.getByRole('complementary', { name: '项目导航' });
   const [navBox, panelBox] = await Promise.all([navigation.boundingBox(), panel.boundingBox()]);
   expect(panelBox!.x).toBeGreaterThanOrEqual(navBox!.x + navBox!.width);
+  const close = board.getByRole('button', { name: '关闭正文', exact: true });
+  await expect(panel.getByRole('alert')).toBeVisible();
+  await close.click({ trial: true, timeout: 3000 });
   await page.getByRole('button', { name: '撤销', exact: true }).click({ timeout: 3000 });
   await expect.poll(async () => (await workspace.state()).cards.length).toBe(0);
-  await board.getByRole('button', { name: '关闭正文', exact: true }).click({ timeout: 3000 });
+  await close.click({ timeout: 3000 });
   await expect(board).toBeHidden();
 });
 
@@ -342,6 +345,38 @@ for (const width of [550, 640]) test(`${width}×240 项目导航展开时，保�
   await panel.hover();
   await page.mouse.wheel(0, 160);
   await expect.poll(() => panel.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+
+  const image = dock.getByRole('button', { name: '图片', exact: true });
+  const hint = image.getByRole('tooltip', { name: '图片', exact: true });
+  const expectImageHintReadable = async () => {
+    await expect(hint).toBeInViewport({ ratio: 1 });
+    // Tooltips ignore pointer events. Hit-test their painted area without moving the pointer.
+    const unobscured = await hint.evaluate(node => {
+      const { left, top, right, bottom } = node.getBoundingClientRect();
+      const x = (left + right) / 2;
+      node.style.pointerEvents = 'auto';
+      try {
+        return [top + 1, bottom - 1].every(y => document.elementFromPoint(x, y) === node);
+      } finally {
+        node.style.removeProperty('pointer-events');
+      }
+    });
+    expect(unobscured).toBe(true);
+  };
+  await image.hover();
+  await expectImageHintReadable();
+  await panel.hover();
+  await expect(hint).toBeHidden();
+  await dock.getByRole('button', { name: '画笔', exact: true }).press('Tab');
+  await expect(image).toBeFocused();
+  await expectImageHintReadable();
+
+  await dock.getByRole('button', { name: '移动', exact: true }).press('Tab');
+  const snapHint = dock.getByRole('tooltip', { name: /对齐吸附/ });
+  await expect(snapHint).toBeVisible();
+  const snapBox = (await snapHint.boundingBox())!;
+  const frameIcon = dock.getByRole('button', { name: '分区', exact: true }).locator('svg');
+  expect(snapBox.y + snapBox.height).toBeLessThanOrEqual((await frameIcon.boundingBox())!.y);
 });
 
 test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文件和打开导出菜单', async ({ page, workspace }) => {
