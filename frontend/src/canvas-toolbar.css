@@ -71,6 +71,9 @@
 }
 
 @media (max-height: 360px) {
+  .workspace:has(> .project-nav) .canvas-tool-dock:has(.canvas-preset-menu) {
+    z-index: 11;
+  }
   .workspace:not([data-chat-only]):has(.canvas-history-tools) > .project-nav {
     /* Keep a full row scrollable above the dock, with room for zoom alongside it. */
     max-height: max(44px, calc(100% - var(--workspace-topbar-height) - max(var(--canvas-corner-bottom), var(--canvas-wrapped-dock-clearance)) - 8px));
@@ -87,9 +90,14 @@
   .workspace:not([data-chat-only]):has(> .project-nav) .canvas-history-tools > .canvas-tool-button {
     max-height: 100%;
   }
+  .workspace:has(> .project-nav):has(.canvas-history-tools) .react-flow__attribution {
+    left: calc(var(--workspace-gutter) + var(--canvas-history-clearance));
+  }
   .workspace:not([data-chat-only]):has(> .project-nav):has(.canvas-history-tools) .save-state {
+    /* Keep the attribution link clear even when a long status wraps. */
+    --canvas-attribution-clearance: 60px;
     max-width: min(600px, calc(100% - var(--board-width, 0px) - var(--agent-chat-width, 0px)
-      - var(--workspace-gutter) - var(--canvas-history-clearance) - 16px));
+      - var(--workspace-gutter) - var(--canvas-history-clearance) - var(--canvas-attribution-clearance) - 16px));
     overflow-wrap: anywhere;
   }
 }

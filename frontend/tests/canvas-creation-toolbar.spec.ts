@@ -200,6 +200,34 @@ for (const width of [480, 320]) test(`${width}×320 打开项目导航后，导�
   await expect(page.getByRole('dialog', { name: '创建项目', exact: true })).toBeVisible();
 });
 
+for (const [tool, preset, hint] of [
+  ['形状', '椭圆', '点击画布放置椭圆'],
+  ['画笔', '普通笔', '拖动绘制普通笔迹'],
+] as const) test(`320×320 导航展开时，可点击${tool}预设「${preset}」`, async ({ page, workspace: _workspace }) => {
+  await page.setViewportSize({ width: 320, height: 320 });
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await page.getByRole('button', { name: tool, exact: true }).click();
+  await page.getByRole('menuitem', { name: preset, exact: true }).click({ timeout: 3000 });
+  await expect(page.getByText(hint, { exact: true })).toBeVisible();
+  await expect(page.getByRole('complementary', { name: '项目导航' })).toBeVisible();
+});
+
+test('960×320 导航展开时，可点击项目历史右侧的 React Flow 署名链接', async ({ page, workspace: _workspace }) => {
+  await page.setViewportSize({ width: 960, height: 320 });
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  const link = page.getByRole('link', { name: 'React Flow attribution' });
+  const history = page.getByRole('group', { name: '项目历史', exact: true });
+  const linkBox = (await link.boundingBox())!;
+  const historyBox = (await history.boundingBox())!;
+  expect(linkBox.x).toBeGreaterThanOrEqual(historyBox.x + historyBox.width);
+  await page.context().route('https://reactflow.dev/**', route => route.fulfill({ body: '' }));
+  const [attributionPage] = await Promise.all([
+    page.waitForEvent('popup'),
+    link.click({ timeout: 3000 }),
+  ]);
+  await expect(attributionPage).toHaveURL(/^https:\/\/reactflow\.dev\//);
+});
+
 test('320×320 导航展开时，导出失败提示不会挡住项目历史', async ({ page, workspace }) => {
   await place(page, '状态提示旁的历史操作目标');
   await page.setViewportSize({ width: 320, height: 320 });
@@ -211,6 +239,7 @@ test('320×320 导航展开时，导出失败提示不会挡住项目历史', as
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
   await expect(page.getByRole('alert')).toHaveText(message);
+  await page.getByRole('link', { name: 'React Flow attribution' }).click({ trial: true, timeout: 3000 });
   await page.getByRole('button', { name: '撤销', exact: true }).click({ timeout: 3000 });
   await expect.poll(async () => (await workspace.state()).cards.length).toBe(0);
 });
