@@ -64,7 +64,7 @@ export function TopbarContext({ actions, open, onOpenChange }: {
       event.preventDefault();
       onOpenChange(false);
       const controls = [...document.querySelectorAll<HTMLButtonElement>('.topbar button:not(:disabled)')]
-        .filter(item => item.offsetParent !== null && item.tabIndex >= 0 && getComputedStyle(item).visibility !== 'hidden' && (!root.current?.contains(item) || item === trigger.current));
+        .filter(item => item.offsetParent !== null && item.tabIndex >= 0 && getComputedStyle(item).visibility !== 'hidden' && !item.closest('[role="menu"]'));
       const index = controls.indexOf(trigger.current!);
       controls[Math.max(0, Math.min(controls.length - 1, index + (event.shiftKey ? -1 : 1)))]?.focus({ preventScroll: true });
       return;
@@ -79,7 +79,7 @@ export function TopbarContext({ actions, open, onOpenChange }: {
     items[next]?.focus({ preventScroll: true });
   }}>
     <button ref={primaryButton} type="button" className="topbar-context-primary" aria-label={primary.label}
-      title={primary.label} onClick={primary.run}>
+      title={primary.label} onClick={() => { onOpenChange(false); void primary.run(); }}>
       {primary.shortLabel ? <><span className="topbar-full-label">{primary.label}</span><span className="topbar-short-label">{primary.shortLabel}</span></> : primary.label}
     </button>
     {!!rest.length && <>

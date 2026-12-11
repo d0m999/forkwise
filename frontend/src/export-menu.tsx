@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { api, type Project } from './api';
 import { downloadBlob, exportFilename } from './download';
 import { ImportPackage } from './import-package';
@@ -78,8 +78,12 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
 
   function focusItem(item: HTMLButtonElement | undefined) {
     if (!item) return;
-    for (const candidate of enabledItems()) candidate.tabIndex = candidate === item ? 0 : -1;
+    root.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"][tabindex="0"]').forEach(candidate => {
+      candidate.tabIndex = -1;
+    });
+    item.tabIndex = 0;
     item.focus({ preventScroll: true });
+    item.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
   function closeAndFocus() {
@@ -88,10 +92,13 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
     trigger.current?.focus({ preventScroll: true });
   }
 
+  useLayoutEffect(() => {
+    if (open) focusItem(enabledItems()[0]);
+  }, [open]);
+
   useEffect(() => {
     if (!open) { setView('main'); return; }
     report('');
-    requestAnimationFrame(() => focusItem(enabledItems()[0]));
   }, [open]);
 
   useEffect(() => {
@@ -199,7 +206,10 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
           {directory.status?.state === 'missing' && <p className="project-directory-warning">找不到已绑定的工作目录，可重新选择文件夹。</p>}
           {directory.status?.state === 'unbound' && <p className="project-directory-warning">项目会话将使用所选文件夹作为工作目录。</p>}
           {(directory.error || directory.readError) && <p className="project-directory-warning">{directory.error || directory.readError}</p>}
-          <button type="button" role="menuitem" tabIndex={-1} disabled={directoryDisabled || directory.choosing} onClick={() => void directory.choose()}>
+          <button type="button" role="menuitem" tabIndex={-1} disabled={directoryDisabled}
+            aria-disabled={directory.choosing || undefined} onClick={() => {
+              if (!directory.choosing) void directory.choose();
+            }}>
             {directory.choosing ? '正在选择…' : directoryLabel}
           </button>
         </section>}

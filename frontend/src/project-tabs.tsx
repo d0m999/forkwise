@@ -51,10 +51,11 @@ export function ProjectTabs({ projects, activeProjectId, disabled, compact, cont
         }
       }
       const next = projects.filter(project => ids.includes(project.id)).map(project => project.id);
-      setVisibleIds(current => current.length === next.length && current.every((id, index) => id === next[index]) ? current : next);
       const focused = document.activeElement as HTMLElement | null;
-      if (focused?.dataset.projectId && !next.includes(focused.dataset.projectId)) {
+      setVisibleIds(current => current.length === next.length && current.every((id, index) => id === next[index]) ? current : next);
+      if (focused?.dataset.projectId && tabs.contains(focused) && !next.includes(focused.dataset.projectId)) {
         requestAnimationFrame(() => {
+          if (focused.isConnected || document.activeElement !== document.body) return;
           const activeTab = tabs.querySelector<HTMLElement>('[aria-selected="true"]') ?? tabs.querySelector<HTMLElement>('[role="tab"]');
           activeTab?.focus({ preventScroll: true });
         });

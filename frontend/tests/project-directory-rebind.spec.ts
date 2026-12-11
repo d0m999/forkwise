@@ -26,8 +26,17 @@ test('原工作目录消失时仍可看原画布，取消重选保留绑定，�
   await openProjectMenu(page);
   await expect(page.getByRole('button', { name: '搬走前的原卡', exact: true })).toBeVisible();
   const reselect = page.getByRole('menuitem', { name: '重新选择文件夹', exact: true });
-  await reselect.click();
+  await page.keyboard.press('End');
+  await expect(reselect).toBeFocused();
+  const cancelled = page.waitForResponse('**/api/mapping/project-directory/choose');
+  await page.keyboard.press('Enter');
+  await cancelled;
   await expect(reselect).toBeEnabled();
+  await expect(reselect).toBeFocused({ timeout: 3000 });
+  await page.keyboard.press('Home');
+  await expect(page.getByRole('menuitem', { name: '重命名当前项目' })).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(reselect).toBeFocused();
   choice = moved;
   await reselect.click();
   const change = page.getByRole('menuitem', { name: '更换工作文件夹', exact: true });

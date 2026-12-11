@@ -606,7 +606,15 @@ function Workspace() {
   }, [topbarPopover, pinned]);
   const projectNavList = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (nav) projectNavList.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+    const list = projectNavList.current;
+    const activeRow = list?.querySelector('[aria-current="true"]');
+    if (!nav || !list || !activeRow) return;
+    // Keep the navigation actions in place when its outer panel also scrolls.
+    const top = list.getBoundingClientRect().top + list.clientTop;
+    const bottom = top + list.clientHeight;
+    const row = activeRow.getBoundingClientRect();
+    if (row.top < top) list.scrollTop += row.top - top;
+    else if (row.bottom > bottom) list.scrollTop += row.bottom - bottom;
   }, [nav, activeProjectId, activeProjectName, activeProjectListed]);
   const [renaming, setRenaming] = useState<string | null>(null),
     [name, setName] = useState("");

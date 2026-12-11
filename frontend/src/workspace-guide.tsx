@@ -9,7 +9,7 @@ type PreferenceSave = { value: WorkspaceGuidePreference; status: 'saving' | 'fai
 const steps = [
   {
     title: '新建研究与卡片',
-    instructions: <p>在顶栏点击<b>新建研究</b>。在空画布点击<b>新建卡片</b>，也可以在底部选<b>卡片</b>。点击画布放置卡片，输入标题后按 Enter。</p>,
+    instructions: <p>在顶栏点击<b>新建研究</b>。如果顶栏看不到这个按钮，打开左上角的<b>项目导航</b>，需要时向下滚动，再点击<b>新建研究</b>。在空画布点击<b>新建卡片</b>，也可以在底部选<b>卡片</b>。点击画布放置卡片，输入标题后按 Enter。</p>,
   },
   {
     title: '用分区组织内容',

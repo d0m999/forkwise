@@ -138,13 +138,27 @@ test('长项目导航或同步提示展开时，项目历史仍可点按和键�
   await page.keyboard.press('Shift+Tab');
   await expect(undo).toBeFocused();
   await expect(undoTip).toBeInViewport({ ratio: 1 });
-  await undo.click({ timeout: 3000 });
-  await expect.poll(async () => (await workspace.state()).cards.length).toBe(0);
-  await expect(redo).toBeEnabled();
-  await redo.focus();
-  await expect(redo).toBeFocused();
-  await page.keyboard.press('Enter');
-  await expect.poll(async () => (await workspace.state()).cards.length).toBe(1);
+  for (const viewport of [{ width: 760, height: 900 }, { width: 900, height: 800 }, { width: 390, height: 500 }]) {
+    await page.setViewportSize(viewport);
+    await undo.hover({ timeout: 3000 });
+    await expect(undoTip).toBeInViewport({ ratio: 1 });
+    const [tipBounds, navBounds] = await Promise.all([undoTip.boundingBox(), navigation.boundingBox()]);
+    expect(tipBounds!.y).toBeGreaterThanOrEqual(navBounds!.y + navBounds!.height);
+    const snap = button('对齐吸附');
+    const wasEnabled = await snap.getAttribute('aria-pressed');
+    await snap.click({ timeout: 3000 });
+    await expect(snap).toHaveAttribute('aria-pressed', wasEnabled === 'true' ? 'false' : 'true');
+    await expect.poll(async () => (await workspace.state()).cards.length).toBe(1);
+    await expect(navigation).toBeVisible();
+    await undo.click({ timeout: 3000 });
+    await expect.poll(async () => (await workspace.state()).cards.length).toBe(0);
+    await expect(redo).toBeEnabled();
+    await redo.focus();
+    await expect(redo).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => (await workspace.state()).cards.length).toBe(1);
+    await expect(navigation).toBeVisible();
+  }
   await button('项目导航').click();
   await expect(navigation).toBeHidden();
   await page.setViewportSize({ width: 1360, height: 900 });

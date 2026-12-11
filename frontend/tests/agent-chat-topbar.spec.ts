@@ -129,15 +129,15 @@ test('关闭后同范围审批从无到已核验或未知，再重开原选区�
   await expect(notices).toBeHidden();
 
   const projectMenu = page.getByRole('button', { name: '项目菜单', exact: true });
-  for (const width of [390, 850, 851, 900]) {
+  for (const width of [320, 390, 850, 851, 900]) {
     await page.setViewportSize({ width, height: 550 });
     const workspaceShell = page.locator('.workspace');
     if (width <= 850) await expect(workspaceShell).toHaveAttribute('data-compact-topbar', 'true');
     else await expect(workspaceShell).not.toHaveAttribute('data-compact-topbar', 'true');
     await expect.poll(async () => {
       const [menu, codex] = await Promise.all([projectMenu.boundingBox(), entry.boundingBox()]);
-      return menu && codex ? codex.x - menu.x - menu.width : -1;
-    }, { message: `${width}px 下 Codex 待批准状态不能遮挡项目菜单` }).toBeGreaterThanOrEqual(0);
+      return !!menu && !!codex && (menu.x + menu.width <= codex.x || menu.y + menu.height <= codex.y);
+    }, { message: `${width}px 下 Codex 待批准状态不能遮挡项目菜单` }).toBe(true);
     await projectMenu.click({ trial: true });
   }
   await page.setViewportSize({ width: 390, height: 550 });

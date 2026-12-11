@@ -6,10 +6,9 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rea
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import Database from '../../backend/node_modules/better-sqlite3/lib/index.js';
 import { place } from './writing-board-fixture';
-import { openExportMenu } from './topbar-fixture';
 
 const ageDirectory = process.env.FORKWISE_TEST_AGE_DIR;
 
@@ -168,9 +167,15 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     const before = sourceFingerprints(sourceFiles);
     const dataDirectories = () => readdirSync(root).filter(name => name.startsWith('forkwise-restored-') || name.startsWith('.forkwise-'));
 
-    await openExportMenu(page);
-    await expect(page.getByRole('menu', { name: '导出当前项目' })).toContainText('它不是加密备份');
+    const projectMenuTrigger = page.getByRole('button', { name: '项目菜单', exact: true });
+    const projectMenu = page.getByRole('menu', { name: '项目菜单', exact: true });
+    const exportMenu = page.getByRole('menu', { name: '导出当前项目' });
+    const exportAction = projectMenu.getByRole('menuitem', { name: '导出…', exact: true });
+    await projectMenuTrigger.click();
+    await exportAction.click({ timeout: 5000 });
+    await expect(exportMenu).toContainText('它不是加密备份');
     await page.keyboard.press('Escape');
+    await expect(exportAction).toBeFocused();
     const { dialog, trigger } = await openBackup(page);
     await expect(dialog).toContainText('单项目导出位于项目顶部，只包含当前研究。');
     const close = dialog.getByRole('button', { name: '关闭', exact: true });
@@ -188,15 +193,31 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await expect(trigger).toBeFocused();
-    const exportMenu = page.getByRole('menu', { name: '导出当前项目' });
     if (width === 760) {
-      await openExportMenu(page);
-      await expect(exportMenu).toBeVisible();
-      for (let index = 0; index < 30; index++) {
-        if (await trigger.evaluate(button => button === document.activeElement)) break;
-        await page.keyboard.press('Tab');
-      }
-      await expect(trigger).toBeFocused();
+      const navigation = page.getByRole('button', { name: '项目导航', exact: true });
+      const tabTo = async (control: Locator, key: 'Tab' | 'Shift+Tab') => {
+        for (let index = 0; index < 30; index++) {
+          if (await control.evaluate(button => button === document.activeElement)) break;
+          await page.keyboard.press(key);
+        }
+        await expect(control).toBeFocused();
+      };
+      await tabTo(projectMenuTrigger, 'Shift+Tab');
+      await page.keyboard.press('Enter');
+      await expect(projectMenu.getByRole('menuitem', { name: '重命名当前项目' })).toBeFocused();
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
+      await expect(exportAction).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(exportMenu.getByRole('menuitem', { name: '下载可读摘要（Markdown）' })).toBeFocused();
+      await expect(navigation).toHaveAttribute('aria-expanded', 'false');
+      await page.keyboard.press('Tab');
+      await expect(exportMenu).toBeHidden();
+      await expect(page.getByRole('button', { name: 'Codex 对话', exact: true })).toBeFocused();
+      await tabTo(navigation, 'Shift+Tab');
+      await page.keyboard.press('Enter');
+      await expect(trigger).toBeVisible();
+      await tabTo(trigger, 'Tab');
       await page.keyboard.press('Enter');
       await expect(close).toBeFocused();
     } else {
@@ -260,15 +281,10 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     await expect(restore).toBeDisabled();
     expect(dataDirectories()).toEqual([]);
     await capture(page, 'invalid-backup');
-    if (width === 760) await expect(exportMenu).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0, { timeout: 3000 });
     await expect(trigger).toBeFocused();
-    if (width === 760) {
-      await expect(exportMenu).toBeVisible();
-      await page.keyboard.press('Escape');
-      await expect(exportMenu).toHaveCount(0);
-    }
+    await expect(exportMenu).toBeHidden();
     await trigger.press('Enter');
     await expect(chooser).toBeEnabled();
 

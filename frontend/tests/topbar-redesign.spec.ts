@@ -119,7 +119,7 @@ test('其他项目溢出保持原顺序与手动激活，当前项目缩窄后�
   await page.keyboard.press('Enter');
   await expect(tabs.locator(`[data-project-id="${focusedId}"]`)).toHaveAttribute('aria-selected', 'true');
   const overflow = page.getByRole('button', { name: /^更多项目 \d+$/ });
-  for (const width of [900, 850, 481, 390]) {
+  for (const width of [900, 850, 481, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(async () => {
       const activeBox = await selected.boundingBox();
@@ -129,13 +129,72 @@ test('其他项目溢出保持原顺序与手动激活，当前项目缩窄后�
   }
   await expect(tabs.getByRole('tab')).toHaveCount(1);
   await expect(tabs.locator(`[data-project-id="${focusedId}"]`)).toBeVisible();
+  expect(await selected.locator('.project-name').evaluate(name => name.getBoundingClientRect().width)).toBeGreaterThanOrEqual(42);
+  await selected.click({ timeout: 3000 });
   const device = await page.context().newCDPSession(page);
   await device.send('Emulation.setTouchEmulationEnabled', { enabled: true });
   expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
   const [touchTab, touchOverflow] = await Promise.all([selected.boundingBox(), overflow.boundingBox()]);
   expect(touchTab!.width).toBeGreaterThanOrEqual(44);
   expect(touchTab!.x + touchTab!.width).toBeLessThanOrEqual(touchOverflow!.x);
+  expect(await selected.locator('.project-name').evaluate(name => name.getBoundingClientRect().width)).toBeGreaterThanOrEqual(42);
+  await device.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: touchOverflow!.x + touchOverflow!.width / 2, y: touchOverflow!.y + touchOverflow!.height / 2 }],
+  });
+  await device.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect(page.getByRole('complementary', { name: '项目导航' })).toBeVisible();
   expect(selectedId).toBeTruthy();
+});
+
+test('缩窄窗口时保留项目导航中的焦点，Enter 仍切换到原项目', async ({ page, workspace }) => {
+  const projectId = crypto.randomUUID();
+  await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'project.create', expected: null,
+    payload: { name: '导航内聚焦的研究', workspaceDirectory: { mode: 'default' } } });
+  await page.setViewportSize({ width: 760, height: 800 });
+  await page.reload();
+  await page.getByRole('button', { name: '项目导航', exact: true }).press('Enter');
+  const row = page.getByRole('complementary', { name: '项目导航' }).getByRole('button', { name: /导航内聚焦的研究/ });
+  await row.focus();
+  await expect(page.getByRole('tab', { name: '导航内聚焦的研究' })).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(page.locator('.workspace')).toHaveAttribute('data-compact-topbar', 'true');
+  // Wait for the resize observer and any focus restoration it scheduled.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(row).toBeFocused({ timeout: 3000 });
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', projectId);
+});
+
+test('320×360 项目和导出菜单随 Home、End 和方向键滚动', async ({ page, workspace: _workspace }) => {
+  await page.setViewportSize({ width: 320, height: 360 });
+  const trigger = page.getByRole('button', { name: '项目菜单', exact: true });
+  await trigger.press('Enter');
+  const main = page.getByRole('menu', { name: '项目菜单', exact: true });
+  const rename = main.getByRole('menuitem', { name: '重命名当前项目' });
+  const directory = main.getByRole('menuitem', { name: '更换工作文件夹' });
+  await expect(directory).toBeVisible();
+  await expect(rename).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(directory).toBeFocused();
+  await expect(directory).toBeInViewport({ ratio: 1, timeout: 3000 });
+  await page.keyboard.press('Home');
+  await expect(rename).toBeFocused();
+  await expect(rename).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('ArrowUp');
+  await expect(directory).toBeFocused();
+  await expect(directory).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('ArrowUp');
+  await expect(main.getByRole('menuitem', { name: '导出…' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  const exportMenu = page.getByRole('menu', { name: '导出当前项目' });
+  await expect(exportMenu.getByRole('menuitem', { name: /下载可读摘要/ })).toBeFocused();
+  await page.keyboard.press('End');
+  const back = exportMenu.getByRole('menuitem', { name: '返回项目菜单' });
+  await expect(back).toBeFocused();
+  await expect(back).toBeInViewport({ ratio: 1, timeout: 3000 });
+  await page.keyboard.press('Enter');
+  await expect(main.getByRole('menuitem', { name: '导出…' })).toBeFocused();
 });
 
 test('目录读取异常 chip、独立 alert 与恢复共用同一请求状态', async ({ page, workspace }) => {
@@ -339,6 +398,10 @@ test('情境槽位按优先级显示，更多菜单动作不把焦点留在隐�
   const chatAction = menu.getByRole('menuitem', { name: '切换到聊天', exact: true });
   await expect(boardAction).toBeFocused();
   await expect(chatAction).toBeVisible();
+  await page.keyboard.press('Shift+Tab');
+  await expect(menu).toBeHidden();
+  await expect(primary).toBeFocused({ timeout: 3000 });
+  await more.click();
   await boardAction.click();
   await expect(menu).toBeHidden();
   await expect(board).toBeVisible();
@@ -355,8 +418,14 @@ test('情境槽位按优先级显示，更多菜单动作不把焦点留在隐�
   await page.getByRole('button', { name: '切换到主工作区', exact: true }).click();
   await expect(chat).toBeHidden();
   await expect(primary).toHaveText('返回回答');
+  await more.click();
+  await expect(menu).toBeVisible();
   await primary.click();
   await expect(chat).toBeVisible();
   await expect(locate).toBeFocused();
   await expect(more).toHaveCount(0);
+  await page.getByRole('button', { name: '切换到主工作区', exact: true }).click();
+  await expect(chat).toBeHidden();
+  await expect(more).toHaveAttribute('aria-expanded', 'false', { timeout: 3000 });
+  await expect(menu).toBeHidden();
 });

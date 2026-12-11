@@ -44,17 +44,19 @@
 }
 .workspace[data-chat-only] .canvas-history-tools { display: none; }
 
-.workspace:has(> .project-nav) .canvas-history-tools {
-  inset-inline-start: calc(var(--workspace-gutter) + min(280px, calc(100vw - 2 * var(--workspace-gutter))) + 8px);
+/* Leave room below the navigation for the history controls and their hints. */
+.workspace:not([data-chat-only]):has(.canvas-history-tools) > .project-nav {
+  max-height: calc(100% - var(--workspace-topbar-height) - var(--canvas-corner-bottom) - var(--canvas-tool-size) - 46px);
+  overflow-y: auto;
+}
+.workspace:not([data-chat-only]):has(.canvas-history-tools) .project-nav-list {
+  min-height: 44px;
 }
 .workspace:has(> .workspace-main > .recovery-panel) .canvas-history-tools {
   inset-inline-start: calc(24px + min(420px, calc(100vw - 48px)) + 8px);
 }
 .workspace:has(.canvas-history-tools) > .recovery-error {
   left: calc(var(--workspace-gutter) + 96px);
-}
-@media (max-width: 480px) {
-  .workspace:has(> .project-nav) .canvas-history-tools { inset-inline-start: var(--workspace-gutter); }
 }
 @media (max-width: 540px) {
   .workspace:has(> .workspace-main > .recovery-panel) .canvas-history-tools {

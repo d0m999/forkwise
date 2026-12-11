@@ -193,6 +193,31 @@ test('引导的真实步骤可只用键盘浏览，重看带回原项目、选�
   expect(await history()).toEqual(before);
 });
 
+for (const height of [440, 360]) test(`320×${height} 可按引导经项目导航新建研究`, async ({ page, workspace: _workspace }) => {
+  await page.setViewportSize({ width: 320, height });
+  const guide = await openReplay(page);
+  await expect(guide).toContainText(/项目导航.*向下滚动.*新建研究/, { timeout: 3000 });
+  await page.keyboard.press('Escape');
+  await expect(guide).toBeHidden();
+  const toggle = page.getByRole('button', { name: '项目导航', exact: true });
+  const navigation = page.getByRole('complementary', { name: '项目导航', exact: true });
+  await toggle.click();
+  await expect(navigation).toBeHidden();
+  await toggle.click();
+  const create = navigation.getByRole('button', { name: '新建研究', exact: true });
+  if (height === 360) {
+    await navigation.hover();
+    const distance = await create.evaluate(button => {
+      const panel = button.closest('aside')!;
+      return button.getBoundingClientRect().top - panel.getBoundingClientRect().top - panel.clientTop;
+    });
+    await page.mouse.wheel(0, Math.ceil(distance));
+  }
+  await expect(create).toBeInViewport({ ratio: 1, timeout: 3000 });
+  await create.click();
+  await expect(page.getByRole('dialog', { name: '创建项目', exact: true })).toBeVisible();
+});
+
 test('批注等待附着时 Esc 只关引导，回到画布后原 Escape 仍可用', async ({ page, workspace }) => {
   await place(page, '批注目标', 310, 200);
   await page.getByRole('button', { name: '文字', exact: true }).click();
