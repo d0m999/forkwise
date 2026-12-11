@@ -201,6 +201,27 @@ for (const width of [480, 320]) test(`${width}×320 打开项目导航后，导�
   await expect(page.getByRole('dialog', { name: '创建项目', exact: true })).toBeVisible();
 });
 
+test('320×220 导航展开且创作工具换行时，仍可点按卡片工具', async ({ page, workspace: _workspace }) => {
+  await page.setViewportSize({ width: 320, height: 220 });
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  const card = page.getByRole('button', { name: '卡片', exact: true });
+  await card.click({ timeout: 3000 });
+  await expect(card).toHaveAttribute('aria-pressed', 'true');
+});
+
+for (const exit of ['返回画布', '关闭正文']) test(`320×320 项目导航展开时，写字板可通过「${exit}」退出`, async ({ page, workspace: _workspace }) => {
+  await place(page, '窄窗写字板');
+  await page.getByRole('button', { name: '写字板', exact: true }).click();
+  await page.setViewportSize({ width: 320, height: 320 });
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await expect(page.getByRole('complementary', { name: '项目导航' })).toBeVisible();
+
+  const board = page.getByRole('complementary', { name: '写字板', exact: true });
+  await board.getByRole('button', { name: exit, exact: true }).click({ timeout: 3000 });
+  await expect(board).toBeHidden();
+  await expect(page.getByRole('group', { name: '创作工具', exact: true })).toBeVisible();
+});
+
 for (const [size, tool, preset, hint] of [
   [320, '形状', '椭圆', '点击画布放置椭圆'],
   [320, '画笔', '普通笔', '拖动绘制普通笔迹'],
@@ -248,7 +269,6 @@ test('960×320 导航展开时，可点击项目历史右侧的 React Flow 署�
 });
 
 async function openNavigationAfterExportFailure(page: Page, message: string) {
-  await page.setViewportSize({ width: 320, height: 320 });
   await page.route('**/api/mapping/projects/*/export.md?*', route => route.fulfill({ status: 503, json: { message } }));
   const menu = await openExportMenu(page);
   await menu.getByRole('menuitem', { name: '下载可读摘要（Markdown）', exact: true }).click();
@@ -260,6 +280,7 @@ async function openNavigationAfterExportFailure(page: Page, message: string) {
 
 test('320×320 导航展开时，导出失败提示不会挡住项目历史', async ({ page, workspace }) => {
   await place(page, '状态提示旁的历史操作目标');
+  await page.setViewportSize({ width: 320, height: 320 });
   await openNavigationAfterExportFailure(page, '下载可读摘要失败，暂时无法读取项目数据，请稍后重试。');
   await page.getByRole('link', { name: 'React Flow attribution' }).click({ trial: true, timeout: 3000 });
   await page.getByRole('button', { name: '撤销', exact: true }).click({ timeout: 3000 });
@@ -267,6 +288,7 @@ test('320×320 导航展开时，导出失败提示不会挡住项目历史', as
 });
 
 test('320×320 空白项目导出失败后，导航展开时仍可使用卡片和分区', async ({ page, workspace: _workspace }) => {
+  await page.setViewportSize({ width: 320, height: 320 });
   await openNavigationAfterExportFailure(page, '下载可读摘要失败，无法读取当前项目的完整摘要，请确认项目数据可用后再重试。');
   const alert = page.getByRole('alert');
   await alert.scrollIntoViewIfNeeded();
@@ -277,6 +299,44 @@ test('320×320 空白项目导出失败后，导航展开时仍可使用卡片�
     await expect(tool).toHaveAttribute('aria-pressed', 'true');
   }
   await expect(page.getByRole('complementary', { name: '项目导航' })).toBeVisible();
+});
+
+for (const [width, height] of [[320, 320], [640, 240]]) test(`${width}×${height} 写字板中的长导出提示可滚动，退出按钮仍可点按`, async ({ page, workspace: _workspace }) => {
+  await place(page, '写字板长导出提示');
+  await page.getByRole('button', { name: '写字板', exact: true }).click();
+  await page.setViewportSize({ width, height });
+  await openNavigationAfterExportFailure(page, '下载可读摘要失败，请检查项目文件后再试。'.repeat(20));
+
+  const board = page.getByRole('complementary', { name: '写字板', exact: true });
+  await board.getByRole('button', { name: '返回画布', exact: true }).click({ trial: true, timeout: 3000 });
+  const panel = page.locator('.save-state');
+  await expect(panel.getByRole('status')).toBeInViewport({ ratio: 1, timeout: 3000 });
+  await panel.focus();
+  await expect(panel).toBeFocused({ timeout: 3000 });
+  await page.keyboard.press('End');
+  await expect.poll(() => panel.evaluate(node => node.scrollTop), { timeout: 3000 }).toBeGreaterThan(0);
+  await board.getByRole('button', { name: '关闭正文', exact: true }).click({ timeout: 3000 });
+  await expect(board).toBeHidden();
+});
+
+test('640×240 项目导航展开时，保存状态完整可读，长导出提示可滚动', async ({ page, workspace: _workspace }) => {
+  await page.setViewportSize({ width: 640, height: 240 });
+  const navigation = page.getByRole('button', { name: '项目导航', exact: true });
+  const panel = page.locator('.save-state');
+  const saved = panel.getByRole('status');
+  const dock = page.getByRole('group', { name: '创作工具', exact: true });
+  await navigation.click();
+  await expect(saved).toHaveText('已保存到本机');
+  await expect(saved).toBeInViewport({ ratio: 1, timeout: 3000 });
+
+  await navigation.click();
+  await openNavigationAfterExportFailure(page, '下载可读摘要失败，请检查项目文件后再试。'.repeat(6));
+  const panelBox = (await panel.boundingBox())!;
+  const dockBox = (await dock.boundingBox())!;
+  expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(dockBox.y);
+  await panel.hover();
+  await page.mouse.wheel(0, 160);
+  await expect.poll(() => panel.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
 });
 
 test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文件和打开导出菜单', async ({ page, workspace }) => {

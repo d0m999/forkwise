@@ -4,7 +4,8 @@
   --canvas-tool-size: 38px;
   --canvas-tool-gap: 3px;
   --canvas-history-clearance: 96px;
-  --canvas-wrapped-dock-clearance: calc(var(--canvas-dock-bottom) + 2 * var(--canvas-tool-size) + var(--canvas-tool-gap) + 20px);
+  --canvas-single-row-dock-clearance: calc(var(--canvas-dock-bottom) + var(--canvas-tool-size) + 20px);
+  --canvas-wrapped-dock-clearance: calc(var(--canvas-single-row-dock-clearance) + var(--canvas-tool-size) + var(--canvas-tool-gap));
   --canvas-tool-active: #fff0de;
   --canvas-tool-active-ink: #623c2a;
   --canvas-tool-shadow: 0 8px 30px #292b290a, 0 2px 6px #292b2905;
@@ -111,16 +112,31 @@
   .workspace:has(> .project-nav):has(.canvas-history-tools) .react-flow__attribution {
     left: calc(var(--workspace-gutter) + var(--canvas-history-clearance));
   }
-  .workspace:not([data-chat-only]):has(> .project-nav):has(.canvas-history-tools) .save-state {
-    top: calc(var(--workspace-topbar-height) + var(--search-space-sm));
-    bottom: auto;
-    left: calc(var(--workspace-gutter) + var(--canvas-nav-width) + var(--search-space-sm));
-    max-width: 600px;
-    width: fit-content;
-    margin-left: auto;
-    max-height: calc(100% - var(--workspace-topbar-height) - var(--canvas-wrapped-dock-clearance) - var(--search-space-sm));
-    overflow: auto;
-    overflow-wrap: anywhere;
+  .workspace:not([data-chat-only]):has(> .project-nav):has(.canvas-history-tools) {
+    .save-state {
+      overflow: auto;
+      overflow-wrap: anywhere;
+    }
+    &[data-board-full="true"] .save-state {
+      /* A long bottom notice must leave the writing-board toolbar clear. */
+      max-height: calc((100% - var(--workspace-topbar-height)) / 2);
+    }
+    &:not([data-board-full="true"]) .save-state {
+      top: calc(var(--workspace-topbar-height) + var(--search-space-sm));
+      bottom: auto;
+      left: calc(var(--workspace-gutter) + var(--canvas-nav-width) + var(--search-space-sm));
+      max-width: 600px;
+      width: fit-content;
+      margin-left: auto;
+      max-height: calc(100% - var(--workspace-topbar-height) - var(--search-space-sm)
+        - var(--canvas-status-dock-clearance, var(--canvas-wrapped-dock-clearance)));
+    }
+  }
+  @media (min-width: 560px) {
+    /* The creation dock fits on one row at this width when it has the full canvas. */
+    .workspace:not([data-agent-chat-open], :has(.canvas.with-editor)) {
+      --canvas-status-dock-clearance: var(--canvas-single-row-dock-clearance);
+    }
   }
 }
 
