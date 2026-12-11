@@ -70,34 +70,56 @@
   }
 }
 
+.workspace:has(> .project-nav) .canvas-tool-dock:has(.canvas-preset-menu) {
+  z-index: 11;
+}
+
 @media (max-height: 360px) {
-  .workspace:has(> .project-nav) .canvas-tool-dock:has(.canvas-preset-menu) {
-    z-index: 11;
+  .workspace {
+    --canvas-nav-width: min(280px, calc((100% - var(--board-width, 0px) - var(--agent-chat-width, 0px)
+      - 2 * var(--workspace-gutter) - var(--search-space-sm)) / 2));
   }
   .workspace:not([data-chat-only]):has(.canvas-history-tools) > .project-nav {
-    /* Keep a full row scrollable above the dock, with room for zoom alongside it. */
-    max-height: max(44px, calc(100% - var(--workspace-topbar-height) - max(var(--canvas-corner-bottom), var(--canvas-wrapped-dock-clearance)) - 8px));
-    max-width: calc(100% - var(--board-width, 0px) - var(--agent-chat-width, 0px)
-      - 2 * var(--workspace-gutter) - 3 * var(--canvas-tool-size) - 2 * var(--canvas-tool-gap) - 14px);
+    /* Keep a full navigation row scrollable alongside the status, above the dock. */
+    max-height: max(44px, calc(100% - var(--workspace-topbar-height) - max(var(--canvas-corner-bottom), var(--canvas-wrapped-dock-clearance)) - var(--search-space-sm)));
+    max-width: var(--canvas-nav-width);
   }
-  /* Use the bottom gutter below the creation dock for the history controls. */
-  .workspace:not([data-chat-only]):has(> .project-nav) .canvas-history-tools {
+  /* Share the bottom gutter between history, attribution and zoom. */
+  .workspace:not([data-chat-only]):has(> .project-nav) :is(.canvas-history-tools, .react-flow__controls.canvas-zoom-tools) {
     bottom: 0;
-    inset-inline-start: var(--workspace-gutter);
     height: var(--canvas-dock-bottom);
     padding-block: 0;
   }
-  .workspace:not([data-chat-only]):has(> .project-nav) .canvas-history-tools > .canvas-tool-button {
+  .workspace:not([data-chat-only]):has(> .project-nav) .canvas-history-tools {
+    inset-inline-start: var(--workspace-gutter);
+  }
+  .workspace:not([data-chat-only]):has(> .project-nav) :is(.canvas-history-tools, .canvas-zoom-tools) > button {
     max-height: 100%;
+  }
+  /* Use the focused button's own space for its name in the shared bottom row. */
+  .workspace:has(> .project-nav) .canvas-zoom-tools > button:focus-visible svg {
+    display: none;
+  }
+  .workspace:has(> .project-nav) .canvas-zoom-tools > button:focus-visible::after {
+    position: static;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    line-height: 1.15;
+    white-space: normal;
   }
   .workspace:has(> .project-nav):has(.canvas-history-tools) .react-flow__attribution {
     left: calc(var(--workspace-gutter) + var(--canvas-history-clearance));
   }
   .workspace:not([data-chat-only]):has(> .project-nav):has(.canvas-history-tools) .save-state {
-    /* Keep the attribution link clear even when a long status wraps. */
-    --canvas-attribution-clearance: 60px;
-    max-width: min(600px, calc(100% - var(--board-width, 0px) - var(--agent-chat-width, 0px)
-      - var(--workspace-gutter) - var(--canvas-history-clearance) - var(--canvas-attribution-clearance) - 16px));
+    top: calc(var(--workspace-topbar-height) + var(--search-space-sm));
+    bottom: auto;
+    left: calc(var(--workspace-gutter) + var(--canvas-nav-width) + var(--search-space-sm));
+    max-width: 600px;
+    width: fit-content;
+    margin-left: auto;
+    max-height: calc(100% - var(--workspace-topbar-height) - var(--canvas-wrapped-dock-clearance) - var(--search-space-sm));
+    overflow: auto;
     overflow-wrap: anywhere;
   }
 }

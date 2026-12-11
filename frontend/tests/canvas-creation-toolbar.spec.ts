@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { expect, place, test } from './writing-board-fixture';
 import { openExportMenu, openProjectMenu, openRename } from './topbar-fixture';
 
@@ -200,16 +201,34 @@ for (const width of [480, 320]) test(`${width}×320 打开项目导航后，导�
   await expect(page.getByRole('dialog', { name: '创建项目', exact: true })).toBeVisible();
 });
 
-for (const [tool, preset, hint] of [
-  ['形状', '椭圆', '点击画布放置椭圆'],
-  ['画笔', '普通笔', '拖动绘制普通笔迹'],
-] as const) test(`320×320 导航展开时，可点击${tool}预设「${preset}」`, async ({ page, workspace: _workspace }) => {
-  await page.setViewportSize({ width: 320, height: 320 });
+for (const [size, tool, preset, hint] of [
+  [320, '形状', '椭圆', '点击画布放置椭圆'],
+  [320, '画笔', '普通笔', '拖动绘制普通笔迹'],
+  [375, '形状', '圆角矩形', '点击画布放置圆角矩形'],
+] as const) test(`${size}×${size} 导航展开时，可点击${tool}预设「${preset}」`, async ({ page, workspace: _workspace }) => {
+  await page.setViewportSize({ width: size, height: size });
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
   await page.getByRole('button', { name: tool, exact: true }).click();
   await page.getByRole('menuitem', { name: preset, exact: true }).click({ timeout: 3000 });
   await expect(page.getByText(hint, { exact: true })).toBeVisible();
   await expect(page.getByRole('complementary', { name: '项目导航' })).toBeVisible();
+});
+
+test('320×320 导航展开时，键盘聚焦缩放按钮仍显示名称', async ({ page, workspace: _workspace }) => {
+  await page.setViewportSize({ width: 320, height: 320 });
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await page.getByRole('button', { name: '缩小', exact: true }).focus();
+  await page.keyboard.press('Shift+Tab');
+  const hint = '.canvas-zoom-tools :focus-visible::after';
+  for (const name of ['放大', '缩小', '适应画布']) {
+    const button = page.getByRole('button', { name, exact: true });
+    await expect(button).toBeFocused();
+    // Only the label changes color, so hidden text cannot pass on its background alone.
+    const lightText = await button.screenshot({ style: hint + ' { color: white !important; }' });
+    const darkText = await button.screenshot({ style: hint + ' { color: black !important; }' });
+    expect(lightText.equals(darkText)).toBe(false);
+    await page.keyboard.press('Tab');
+  }
 });
 
 test('960×320 导航展开时，可点击项目历史右侧的 React Flow 署名链接', async ({ page, workspace: _workspace }) => {
@@ -228,10 +247,8 @@ test('960×320 导航展开时，可点击项目历史右侧的 React Flow 署�
   await expect(attributionPage).toHaveURL(/^https:\/\/reactflow\.dev\//);
 });
 
-test('320×320 导航展开时，导出失败提示不会挡住项目历史', async ({ page, workspace }) => {
-  await place(page, '状态提示旁的历史操作目标');
+async function openNavigationAfterExportFailure(page: Page, message: string) {
   await page.setViewportSize({ width: 320, height: 320 });
-  const message = '下载可读摘要失败，暂时无法读取项目数据，请稍后重试。';
   await page.route('**/api/mapping/projects/*/export.md?*', route => route.fulfill({ status: 503, json: { message } }));
   const menu = await openExportMenu(page);
   await menu.getByRole('menuitem', { name: '下载可读摘要（Markdown）', exact: true }).click();
@@ -239,9 +256,27 @@ test('320×320 导航展开时，导出失败提示不会挡住项目历史', as
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
   await expect(page.getByRole('alert')).toHaveText(message);
+}
+
+test('320×320 导航展开时，导出失败提示不会挡住项目历史', async ({ page, workspace }) => {
+  await place(page, '状态提示旁的历史操作目标');
+  await openNavigationAfterExportFailure(page, '下载可读摘要失败，暂时无法读取项目数据，请稍后重试。');
   await page.getByRole('link', { name: 'React Flow attribution' }).click({ trial: true, timeout: 3000 });
   await page.getByRole('button', { name: '撤销', exact: true }).click({ timeout: 3000 });
   await expect.poll(async () => (await workspace.state()).cards.length).toBe(0);
+});
+
+test('320×320 空白项目导出失败后，导航展开时仍可使用卡片和分区', async ({ page, workspace: _workspace }) => {
+  await openNavigationAfterExportFailure(page, '下载可读摘要失败，无法读取当前项目的完整摘要，请确认项目数据可用后再重试。');
+  const alert = page.getByRole('alert');
+  await alert.scrollIntoViewIfNeeded();
+  await expect(alert).toBeInViewport({ ratio: 1, timeout: 3000 });
+  for (const name of ['卡片', '分区']) {
+    const tool = page.getByRole('button', { name, exact: true });
+    await tool.click({ timeout: 3000 });
+    await expect(tool).toHaveAttribute('aria-pressed', 'true');
+  }
+  await expect(page.getByRole('complementary', { name: '项目导航' })).toBeVisible();
 });
 
 test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文件和打开导出菜单', async ({ page, workspace }) => {
