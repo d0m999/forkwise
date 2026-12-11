@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type PointerEvent } from 'react';
+import { memo, useId, useLayoutEffect, useMemo, useRef, type PointerEvent, type RefObject } from 'react';
 import { DEFAULT_CONNECTOR_STYLE, type CanvasConnector as Connector, type ConnectorEndpoint, type ConnectorStyle } from '../../backend/src/mapping/connector-contracts';
 import type { ConnectorDraft } from './connector-create';
 import { freeLineGeometry, type ConnectorPoint } from './connector-geometry';
@@ -18,19 +18,65 @@ export function ConnectorEntries({ values, direct, choose, preview }: { values: 
     style={{ left: value.point.x, top: value.point.y }} />)}</>;
 }
 
-export function CanvasConnector({ value, selected, choose, resolve, drag, focus, focused, labelEditor, onPositionPreview }: {
+type ConnectorProps = {
   value: Connector; selected: boolean; choose: (extend: boolean) => void; resolve: (endpoint: ConnectorEndpoint) => ConnectorPoint | null;
   drag: (event: PointerEvent<SVGSVGElement>) => void;
   focus: boolean; focused: () => void;
   labelEditor: LabelEditor;
   onPositionPreview?: (id: string, active: boolean) => void;
-}) {
+};
+type EditorState = Pick<LabelEditor, 'session' | 'error' | 'working' | 'locked' | 'blocked' | 'conflict'>;
+type DrawingActions = Pick<ConnectorProps, 'choose' | 'drag'> & {
+  onPositionPreview: (id: string, active: boolean) => void;
+  editor: Omit<LabelEditor, keyof EditorState>;
+};
+
+export function CanvasConnector(props: ConnectorProps) {
+  const { value, selected, resolve, focus, focused, labelEditor } = props;
   const element = useRef<SVGSVGElement>(null);
+  // A reused drawing still dispatches events to the latest committed canvas.
+  const committed = useRef(props);
+  useLayoutEffect(() => { committed.current = props; });
+  useLayoutEffect(() => { if (focus && selected && element.current) { element.current.focus(); focused(); } }, [focus, selected, focused]);
+  const actions = useMemo<DrawingActions>(() => ({
+    choose: extend => committed.current.choose(extend),
+    drag: event => committed.current.drag(event),
+    onPositionPreview: (id, active) => committed.current.onPositionPreview?.(id, active),
+    editor: {
+      begin: origin => committed.current.labelEditor.begin(origin),
+      change: text => committed.current.labelEditor.change(text),
+      boundary: () => committed.current.labelEditor.boundary(),
+      compose: active => committed.current.labelEditor.compose(active),
+      finish: () => committed.current.labelEditor.finish(),
+      history: direction => committed.current.labelEditor.history(direction),
+      move: (original, position) => committed.current.labelEditor.move(original, position),
+      resolve: choice => committed.current.labelEditor.resolve(choice),
+      stash: () => committed.current.labelEditor.stash(),
+    },
+  }), []);
+  const start = resolve(value.start), end = resolve(value.end);
+  const session = labelEditor.session?.value.id === value.id ? labelEditor.session : null;
+  return <ConnectorDrawing value={value} selected={selected} element={element} actions={actions}
+    startX={start?.x} startY={start?.y} endX={end?.x} endY={end?.y} session={session}
+    error={session ? labelEditor.error : ''} working={!!session && labelEditor.working}
+    locked={!!session && labelEditor.locked} conflict={session ? labelEditor.conflict : null}
+    blocked={!!value.label && labelEditor.blocked} />;
+}
+
+type DrawingProps = Pick<ConnectorProps, 'value' | 'selected'> & EditorState & {
+  element: RefObject<SVGSVGElement | null>; actions: DrawingActions;
+  startX: number | undefined; startY: number | undefined;
+  endX: number | undefined; endY: number | undefined;
+};
+const ConnectorDrawing = memo(function ConnectorDrawing({
+  value, selected, element, actions, startX, startY, endX, endY, ...editorState
+}: DrawingProps) {
   const path = useRef<SVGPathElement>(null);
   const markerId = useId();
-  useLayoutEffect(() => { if (focus && selected && element.current) { element.current.focus(); focused(); } }, [focus, selected, focused]);
-  const start = resolve(value.start), end = resolve(value.end);
-  if (!start || !end) return null;
+  if (startX === undefined || startY === undefined || endX === undefined || endY === undefined) return null;
+  const start = { x: startX, y: startY }, end = { x: endX, y: endY };
+  const { choose, drag, onPositionPreview } = actions;
+  const labelEditor = { ...actions.editor, ...editorState };
   const line = freeLineGeometry(start, end, value.path);
   const style = value.style ?? DEFAULT_CONNECTOR_STYLE;
   function marker(side: 'start' | 'end', kind: ConnectorStyle['startMarker']) {
@@ -54,7 +100,7 @@ export function CanvasConnector({ value, selected, choose, resolve, drag, focus,
       markerStart={style.startMarker === 'none' ? undefined : `url(#${markerId}-start)`}
       markerEnd={style.endMarker === 'none' ? undefined : `url(#${markerId}-end)`} />
   </svg><ConnectorLabel value={value} path={path} origin={line} geometry={line.path} editor={labelEditor} choose={choose} onPositionPreview={onPositionPreview} /></>;
-}
+});
 
 export function ConnectorPreview({ draft, snap }: { draft: ConnectorDraft | null; snap?: ConnectorTarget | undefined }) {
   if (!draft) return null;

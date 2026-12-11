@@ -93,7 +93,7 @@ import { bodyText } from "../../backend/src/mapping/body-text";
 import { WritingBoard } from "./writing-board";
 import { ParagraphEditor, type TextCursor } from "./paragraph-editor";
 import type { Block, HistoryAction } from "../../backend/src/mapping/contracts";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { centeredViewport, videoIntersectsPane } from './canvas-video-layout';
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -563,6 +563,7 @@ function Workspace() {
   const [snap, setSnap] = useState(true);
   const [guides, setGuides] = useState<Guide[]>([]);
   const moving = useRef<{
+    projectId: string;
     cards: Card[];
     anchor: Card;
     raw?: Position;
@@ -1667,7 +1668,7 @@ function Workspace() {
     )
       return false;
     layoutBarrier.current = barrier;
-    moving.current = resizing ? null : { cards, anchor: card };
+    moving.current = resizing ? null : { projectId, cards, anchor: card };
     return true;
   }
   const resize = useCardResize({
@@ -4331,6 +4332,66 @@ function Workspace() {
   ];
   const copyReferenceReason = selectedReferences.length !== 1 ? '复制对象引用仅用于单个非卡片对象' :
     selectedReferences[0]!.kind === 'card' ? '卡片引用请从卡片菜单复制' : busy || historyBlocked ? '完成当前保存后可复制对象引用' : undefined;
+  const nodeDragEnabled = !groupGeometry.active && !strokeDraw.mode && !busy && !historyBlocked &&
+    !panTool && !placing && !shapePreset && !texts.placing && !texts.geometryBlocked &&
+    !shapeText.session && !connectorLabel.session && !shapeMove.pending;
+
+  const projectFlowNode = useCallback((node: Node, position = node.position, cardPose?: Card["item"]["pose"]): Node => {
+    const selected = !exportVisual && flowSelection.includes(node.id);
+    const draggable = node.draggable !== false && nodeDragEnabled;
+    if ((node.type === "thought" || node.type === "canvasImage" || node.type === "canvasStroke") &&
+        !cardPose && position === node.position && selected === node.selected && draggable === node.draggable) {
+      return node;
+    }
+    return { ...node, position, selected, draggable, zIndex: ranks.get(node.id) ?? 0,
+      ...(cardPose && { initialWidth: cardPose.width, initialHeight: cardPose.height, style: { ...node.style, width: cardPose.width, height: cardPose.height } }),
+      // Connector hit testing still sees foreground shapes during capture.
+      ...(node.type === 'canvasShape' && connectorCreate.pointerActive && { style: { ...node.style, pointerEvents: 'auto' } }),
+    };
+  }, [exportVisual, flowSelection, nodeDragEnabled, ranks, connectorCreate.pointerActive]);
+
+  function projectCanvasNode(node: Node) {
+    // Only the single selection can display attachment/group actions.
+    if (node.id === singleItemId && (node.type === "canvasImage" || node.type === "canvasStroke")) {
+      node = { ...node, data: { ...node.data, annotation: annotationAction(node.id), removeFromGroup: memberAction(node.id) } };
+    }
+    const cardPose = node.type === "thought" ? pose.positions[node.id] : undefined;
+    const position = frameMove.positions[node.id] ?? canvasMove.positions[node.id] ?? shapeMove.positions[node.id] ??
+      attachmentPreview[node.id] ?? cardPose ?? node.position;
+    return groupGeometry.project(projectFlowNode(node, position, cardPose));
+  }
+
+  const cardMove = moving.current;
+  const dragCard = cardMove && cardMove.projectId === state?.project.id && cardMove.cards.length === 1 ? cardMove.anchor : null;
+  const dragCardId = dragCard?.item.id;
+  const dragPose = dragCardId ? pose.positions[dragCardId] : undefined;
+  // The shared base has no gesture previews. Keep the full projection whenever
+  // another object or a separate geometry operation can affect what is drawn.
+  const canReuseDragBase = !!state && !!dragPose && canvasVisible && !exportVisual && nodeDragEnabled &&
+    pose.dragging && !pose.pending && singleItemId === dragCardId && flowSelection[0] === dragCardId && flowSelection.length === 1 &&
+    !state.groups?.length && !state.frames?.length && !state.containment?.length && !state.attachments?.length &&
+    !state.shapes?.length && !textNodes.length && !canvasVideos.length && !canvasMove.dragging && !imageGeometry.dragging &&
+    !imageGeometry.cropping && !imageGeometry.pending && !Object.keys(imageGeometry.poses).length &&
+    !Object.keys(groupGeometry.poses).length && !Object.keys(frameMove.positions).length &&
+    !Object.keys(canvasMove.positions).length && !Object.keys(shapeMove.positions).length &&
+    !Object.keys(attachmentPreview).length && Object.keys(pose.positions).every(id => id === dragCardId);
+  const dragBase = useMemo(() => {
+    if (!canReuseDragBase) return null;
+    const index = nodes.findIndex(node => node.id === dragCardId);
+    const node = nodes[index];
+    if (!node || node.data.card.item.versionId !== dragCard?.item.versionId) return null;
+    const rows = [...nodes, ...canvasImages, ...canvasStrokes].map(node => projectFlowNode(node));
+    return { index, rows, node };
+  }, [canReuseDragBase, dragCardId, dragCard, nodes, canvasImages, canvasStrokes, projectFlowNode]);
+  const singleCardDragNodes = useMemo(() => {
+    if (!dragBase || !dragPose) return null;
+    const { index, rows, node } = dragBase;
+    if (dragPose.width !== node.initialWidth || dragPose.height !== node.initialHeight) return null;
+    const next = rows.slice();
+    next[index] = projectFlowNode(node, dragPose, dragPose);
+    return next;
+  }, [dragBase, dragPose, projectFlowNode]);
+
   return (
     <div
       className="workspace"
@@ -4857,24 +4918,7 @@ function Workspace() {
               "controls.zoomOut.ariaLabel": "缩小",
               "controls.fitView.ariaLabel": "适应画布",
             }}
-            nodes={[...nodes, ...textNodes, ...canvasVideos, ...canvasImages, ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, annotationAction, layerProps), ...canvasStrokes].map((node: Node) => {
-              // Only the single selection can display attachment/group actions.
-              if (node.id === singleItemId && (node.type === "canvasImage" || node.type === "canvasStroke")) {
-                node = { ...node, data: { ...node.data, annotation: annotationAction(node.id), removeFromGroup: memberAction(node.id) } };
-              }
-              const cardPose = node.type === "thought" ? pose.positions[node.id] : undefined;
-              const position = frameMove.positions[node.id] ?? canvasMove.positions[node.id] ?? shapeMove.positions[node.id] ?? attachmentPreview[node.id] ?? cardPose ?? node.position;
-              const selected = !exportVisual && flowSelection.includes(node.id);
-              const draggable = node.draggable !== false && !groupGeometry.active && !strokeDraw.mode && !busy && !historyBlocked && !panTool && !placing && !shapePreset && !texts.placing && !texts.geometryBlocked && !shapeText.session && !connectorLabel.session && !shapeMove.pending;
-              if ((node.type === "thought" || node.type === "canvasImage" || node.type === "canvasStroke") && !cardPose && position === node.position && selected === node.selected && draggable === node.draggable) {
-                return groupGeometry.project(node);
-              }
-              return groupGeometry.project({ ...node, position, selected, draggable, zIndex: ranks.get(node.id) ?? 0,
-                ...(cardPose && { initialWidth: cardPose.width, initialHeight: cardPose.height, style: { ...node.style, width: cardPose.width, height: cardPose.height } }),
-                // Connector hit testing still sees foreground shapes during capture.
-                ...(connectorCreate.pointerActive && node.type === 'canvasShape' && { style: { ...node.style, pointerEvents: 'auto' } }),
-              });
-            })}
+            nodes={singleCardDragNodes ?? [...nodes, ...textNodes, ...canvasVideos, ...canvasImages, ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, annotationAction, layerProps), ...canvasStrokes].map(projectCanvasNode)}
             onNodeClick={(event, node) => {
               awaitBodySelection.current = false;
               clearConnectorSelection(event.shiftKey);
