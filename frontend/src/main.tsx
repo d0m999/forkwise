@@ -146,6 +146,19 @@ import type { Tag } from "../../backend/src/mapping/contracts";
 
 const brandMark = new URL('../../assets/brand/forkwise-basic-kit/01-logos/logo-mark.svg', import.meta.url).href;
 
+function observeCreationDockHeight(dock: HTMLDivElement | null) {
+  if (!dock) return;
+  const workspace = dock.closest<HTMLElement>('.workspace')!;
+  const observer = new ResizeObserver(() => {
+    workspace.style.setProperty('--canvas-dock-height', `${dock.offsetHeight}px`);
+  });
+  observer.observe(dock, { box: 'border-box' });
+  return () => {
+    observer.disconnect();
+    workspace.style.removeProperty('--canvas-dock-height');
+  };
+}
+
 // 结构类命令的读已过期失败靠一次刷新收敛：命令集与错误码集中在这里，新增错误码不必改条件里的长行。
 const ATTACHMENT_READ_FAILED = "附件已保存，列表读取失败";
 const STALE_READ_COMMANDS = new Set(['attachment.attach', 'attachment.detach', 'connector.reconnect', 'connector.path', 'connector.move', 'connector.delete', 'connector.style', 'connector.reverse', 'connector.label', 'canvas.layer', 'canvas.duplicate', 'canvas.paste', 'canvas.cut', 'canvas.paste-cut']);
@@ -4955,7 +4968,7 @@ function Workspace() {
           <span>已选 {selectedConnectors.length} 条连线</span><button type="button" disabled={busy || historyBlocked || composition.current || !!pendingAction.current || connectorEdit.hasPending()} onClick={reverseConnectors}>反转方向</button>
         </div>}
         {state && (
-          <div className="canvas-tool-dock" role="group" aria-label="创作工具">
+          <div className="canvas-tool-dock" ref={observeCreationDockHeight} role="group" aria-label="创作工具">
             <SnapshotMenu canCopy={canCopySelection(state, canvasSelection.value, selectedConnectors, selectedFrameIds)}
               canCut={canCutSelection(state, canvasSelection.value, selectedConnectors, selectedFrameIds)}
               blocked={busy || historyBlocked || composition.current || !!pendingAction.current}

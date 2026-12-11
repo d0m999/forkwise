@@ -301,7 +301,7 @@ test('320×320 空白项目导出失败后，导航展开时仍可使用卡片�
   await expect(page.getByRole('complementary', { name: '项目导航' })).toBeVisible();
 });
 
-for (const [width, height] of [[320, 320], [640, 240]]) test(`${width}×${height} 写字板中的长导出提示可滚动，退出按钮仍可点按`, async ({ page, workspace: _workspace }) => {
+for (const [width, height] of [[320, 320], [320, 360], [640, 240]]) test(`${width}×${height} 写字板中的长导出提示可滚动，撤销和退出仍可点按`, async ({ page, workspace }) => {
   await place(page, '写字板长导出提示');
   await page.getByRole('button', { name: '写字板', exact: true }).click();
   await page.setViewportSize({ width, height });
@@ -315,12 +315,17 @@ for (const [width, height] of [[320, 320], [640, 240]]) test(`${width}×${height
   await expect(panel).toBeFocused({ timeout: 3000 });
   await page.keyboard.press('End');
   await expect.poll(() => panel.evaluate(node => node.scrollTop), { timeout: 3000 }).toBeGreaterThan(0);
+  const navigation = page.getByRole('complementary', { name: '项目导航' });
+  const [navBox, panelBox] = await Promise.all([navigation.boundingBox(), panel.boundingBox()]);
+  expect(panelBox!.x).toBeGreaterThanOrEqual(navBox!.x + navBox!.width);
+  await page.getByRole('button', { name: '撤销', exact: true }).click({ timeout: 3000 });
+  await expect.poll(async () => (await workspace.state()).cards.length).toBe(0);
   await board.getByRole('button', { name: '关闭正文', exact: true }).click({ timeout: 3000 });
   await expect(board).toBeHidden();
 });
 
-test('640×240 项目导航展开时，保存状态完整可读，长导出提示可滚动', async ({ page, workspace: _workspace }) => {
-  await page.setViewportSize({ width: 640, height: 240 });
+for (const width of [550, 640]) test(`${width}×240 项目导航展开时，保存状态完整可读，长导出提示可滚动`, async ({ page, workspace: _workspace }) => {
+  await page.setViewportSize({ width, height: 240 });
   const navigation = page.getByRole('button', { name: '项目导航', exact: true });
   const panel = page.locator('.save-state');
   const saved = panel.getByRole('status');
