@@ -4129,7 +4129,10 @@ function Workspace() {
       }
       const zoom = flow.getZoom();
       if (!pose) return;
-      void flow.setViewport(centeredViewport(view, pose, zoom), { duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180 });
+      void flow.setViewport(centeredViewport(view, pose, zoom), {
+        duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180,
+        interpolate: "linear",
+      });
       element?.focus({preventScroll:true});
     });
     return () => cancelAnimationFrame(frame);

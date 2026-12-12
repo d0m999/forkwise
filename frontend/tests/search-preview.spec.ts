@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { test, expect } from "./writing-board-fixture";
 
 test("正文查找前置命中增删后仍选原命中而不是旧序号", async ({ page, workspace }) => {
@@ -281,6 +282,140 @@ test("40/60只读全文首命中导航，切卡不动地图，窄窗列表与预
   ).toBeVisible();
   await expect(dialog.locator(".search-results")).not.toBeVisible();
 });
+
+for (const mode of ["普通画布", "写字板并排", "减少动态效果", "中键接管", "形状引用"]) {
+  test(`远距离定位全程保持缩放：${mode}`, async ({ page, workspace, browser }, info) => {
+    const reduced = mode === "减少动态效果", shape = mode === "形状引用";
+    await page.emulateMedia({ reducedMotion: reduced ? "reduce" : "no-preference" });
+    const projectId = (await workspace.state()).project.id;
+    const far = { x: 2400, y: 1350 };
+    if (shape) {
+      await workspace.execute(page, {
+        type: "shape.create", projectId, commandId: "far", expected: null,
+        payload: { id: "far", content: { shapeType: "rectangle", shortText: "远处形状" },
+          pose: { ...far, width: 180, height: 100 } },
+      });
+    } else {
+      for (const payload of [
+        { id: "far", title: "远处卡片", text: "库存变化", ...far },
+        { id: "near", title: "库存", text: "当前卡片", x: 120, y: 120 },
+      ]) await workspace.execute(page, {
+        type: "thought.create", projectId, commandId: payload.id, expected: null, payload,
+      });
+    }
+    await page.reload();
+    const before = await workspace.state();
+    const item = shape ? before.shapes![0]!.item : before.cards.find(c => c.id === "far")!.item;
+    const target = page.locator(`.react-flow__node[data-id="${item.id}"]`);
+    const board = page.getByRole("complementary", { name: "写字板", exact: true });
+    const near = page.locator(".react-flow__node").filter({ hasText: "当前卡片" });
+    if (!shape) await near.click();
+    if (mode === "写字板并排") {
+      await near.getByRole("button", { name: "编辑正文", exact: true }).click();
+      await page.getByRole("button", { name: "与画布并排", exact: true }).click();
+      await expect(board).toBeVisible();
+    }
+    const viewport = page.locator(".react-flow__viewport");
+    await page.getByRole("button", { name: "缩小", exact: true }).click();
+    await expect.poll(() => viewport.evaluate(el => new DOMMatrixReadOnly(getComputedStyle(el).transform).a))
+      .toBeCloseTo(1 / 1.2, 5);
+    await expect(target).not.toBeInViewport();
+    const pane = (await page.locator(".canvas .react-flow").boundingBox())!;
+    const capture = await viewport.evaluateHandle(el => {
+      const read = () => {
+        const m = new DOMMatrixReadOnly(getComputedStyle(el).transform);
+        return { t: performance.now(), x: m.e, y: m.f, zoom: m.a,
+          focused: document.hasFocus(), visibility: document.visibilityState };
+      };
+      const frames = [read()];
+      let down: ReturnType<typeof read> | undefined, releasedAt: number | undefined;
+      const middle = (event: MouseEvent) => {
+        if (!event.isTrusted || event.button !== 1) return;
+        if (event.type === "mousedown") down = read();
+        else releasedAt = performance.now();
+      };
+      window.addEventListener("mousedown", middle, true);
+      window.addEventListener("mouseup", middle, true);
+      let raf = requestAnimationFrame(function sample() {
+        frames.push(read());
+        raf = requestAnimationFrame(sample);
+      });
+      return { frames, stop() {
+        cancelAnimationFrame(raf);
+        window.removeEventListener("mousedown", middle, true);
+        window.removeEventListener("mouseup", middle, true);
+        const entry = document.querySelector<HTMLScriptElement>('script[src*="/assets/index-"]')!;
+        return { frames, down, releasedAt, entry: new URL(entry.src).pathname };
+      } };
+    });
+    const dialog = page.getByRole("dialog", { name: shape ? "打开卡片引用" : "搜索当前项目卡片" });
+    if (shape) {
+      await page.getByRole("button", { name: "打开卡片引用", exact: true }).click();
+      await dialog.getByRole("textbox", { name: "卡片引用" }).fill(`forkwise:shape/${projectId}/far`);
+    } else {
+      await page.getByRole("button", { name: "搜索当前项目卡片", exact: true }).click();
+      await dialog.getByRole("searchbox", { name: "关键词", exact: true }).fill("库存");
+      const preview = dialog.getByRole("region", { name: "卡片只读预览" });
+      await expect(preview.getByRole("heading", { name: "库存", exact: true })).toBeVisible();
+      await dialog.locator("[data-card-id=far]").click();
+      await expect(preview.getByRole("heading", { name: "远处卡片", exact: true })).toBeVisible();
+      await expect(page.locator(".react-flow__node.selected")).toContainText("当前卡片");
+      if (mode === "写字板并排") await expect(board).toContainText("当前卡片");
+    }
+    const previewCount = await capture.evaluate(t => t.frames.length);
+    await dialog.getByRole("button", { name: shape ? "打开" : "在画布中打开", exact: true }).click();
+    if (mode === "中键接管") {
+      const x = pane.x + 100, y = pane.y + pane.height / 2;
+      await page.mouse.move(x, y);
+      await page.waitForFunction(({ frames }) => frames.at(-1)!.x < frames[0]!.x - 10, capture);
+      await page.mouse.down({ button: "middle" });
+      try { await page.mouse.move(x + 120, y + 60, { steps: 3 }); }
+      finally { await page.mouse.up({ button: "middle" }); }
+    }
+    await expect(dialog).toBeHidden();
+    await expect(target).toHaveClass(/selected/);
+    // 拖动可能恰好抵消先前的平移。操作后继续采样，覆盖完整定位时长。
+    const from = await capture.evaluate(t => t.frames.length);
+    await page.waitForFunction(({ trace, from }) => {
+      const { frames } = trace;
+      return frames.length >= from + 4 && frames.at(-1)!.t - frames[from]!.t >= 300;
+    }, { trace: capture, from });
+    const trace = await capture.evaluate(t => t.stop());
+    const { frames, down, releasedAt } = trace;
+    const start = frames[0]!, end = frames.at(-1)!;
+    const box = (await target.boundingBox())!;
+    writeFileSync(info.outputPath("viewport.json"), JSON.stringify({
+      mode, browser: browser.version(), ...trace, previewCount, pane, box, pose: item.pose,
+    }));
+    expect(frames.slice(0, previewCount).every(f =>
+      f.x === start.x && f.y === start.y && f.zoom === start.zoom)).toBe(true);
+    const steady = mode === "中键接管" ? frames.filter(f => f.t > releasedAt!) : frames.slice(-4);
+    expect(steady.length).toBeGreaterThanOrEqual(4);
+    expect(steady.every(f => f.x === end.x && f.y === end.y)).toBe(true);
+    const after = await workspace.state();
+    const located = shape ? after.shapes![0]!.item : after.cards.find(c => c.id === "far")!.item;
+    expect(located.pose).toEqual(item.pose);
+    if (mode === "中键接管") {
+      expect(down!.x).toBeLessThan(start.x - 1);
+      expect(down!.x).toBeGreaterThan(pane.width / 2 - (item.pose.x + item.pose.width / 2) * start.zoom + 1);
+      expect(end.x - down!.x).toBeCloseTo(120, 1);
+      expect(end.y - down!.y).toBeCloseTo(60, 1);
+    } else {
+      await expect(target.locator(shape ? '[role="img"]' : "article")).toBeFocused();
+      if (mode === "写字板并排") await expect(board).toContainText("库存变化");
+      else await expect(board).toBeHidden();
+      expect(Math.abs(box.x + box.width / 2 - (pane.x + pane.width / 2))).toBeLessThan(2);
+      expect(Math.abs(box.y + box.height / 2 - (pane.y + pane.height / 2))).toBeLessThan(2);
+      expect(start.x - end.x).toBeGreaterThan(500);
+      if (reduced) {
+        expect(frames.every(f => f.x === start.x && f.y === start.y || f.x === end.x && f.y === end.y)).toBe(true);
+      } else {
+        expect(frames.some(f => f.x < start.x - 1 && f.x > end.x + 1)).toBe(true);
+      }
+    }
+    expect(Math.max(...frames.map(f => Math.abs(f.zoom - start.zoom)))).toBeLessThan(1e-6);
+  });
+}
 
 test("明确打开保持缩放几何并临时置前，外点关闭不穿透，输入与结果键盘可达", async ({
   page,
