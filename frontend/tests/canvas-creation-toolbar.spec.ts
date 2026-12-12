@@ -101,6 +101,64 @@ test('建卡等待落点时，Escape 先关闭形状或画笔菜单，下一次�
   expect((await workspace.state()).cards).toHaveLength(0);
 });
 
+test('建卡时用 Enter 打开预设后立即按 Tab，焦点进入第一项', async ({ page, workspace: _workspace }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const dock = page.getByRole('group', { name: '创作工具' });
+  const button = (name: string) => dock.getByRole('button', { name, exact: true });
+  await button('卡片').click();
+  for (const [tool, first] of [['形状', '矩形'], ['画笔', '普通笔']]) {
+    await button(tool).press('Enter');
+    await page.keyboard.press('Tab');
+    await expect(dock.getByRole('menuitem', { name: first, exact: true })).toBeFocused({ timeout: 2000 });
+    await page.keyboard.press('Escape');
+    await expect(button(tool)).toBeFocused();
+    await expect(button('卡片')).toHaveAttribute('aria-pressed', 'true');
+  }
+});
+
+for (const [width, height, motion, tool, preset] of [
+  [390, 620, 'no-preference', '形状', '菱形'],
+  [320, 320, 'reduce', '画笔', '普通笔'],
+] as const) test(`${width}×${height} 建卡时可快速重开、切换菜单并直接点选${preset}`, async ({ page, workspace }) => {
+  await page.setViewportSize({ width, height });
+  await page.emulateMedia({ reducedMotion: motion });
+  const dock = page.getByRole('group', { name: '创作工具' });
+  const button = (name: string) => dock.getByRole('button', { name, exact: true });
+  const other = button(tool === '形状' ? '画笔' : '形状');
+  const trigger = button(tool);
+  await button('卡片').click();
+  await other.press('Enter');
+  await page.keyboard.press('Escape');
+  await expect(other).toBeFocused();
+  await page.keyboard.press('Enter');
+  await trigger.click();
+  await expect(other).toHaveAttribute('aria-expanded', 'false');
+  await expect(button('卡片')).toHaveAttribute('aria-pressed', 'true');
+  await expect(trigger).toHaveAttribute('aria-pressed', 'false');
+  const menu = dock.getByRole('menu');
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  const [popup, bar] = await Promise.all([menu.boundingBox(), dock.boundingBox()]);
+  expect(popup!.y + popup!.height).toBeLessThanOrEqual(bar!.y);
+  await menu.getByRole('menuitem', { name: preset, exact: true }).click({ timeout: 3000 });
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveAttribute('aria-pressed', 'true');
+  await expect(button('卡片')).toHaveAttribute('aria-pressed', 'false');
+  await expect(menu).toBeHidden();
+  expect((await workspace.state()).cards).toHaveLength(0);
+});
+
+test('卡片操作栏与预设菜单相交时，仍可点击椭圆', async ({ page, workspace: _workspace }) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await place(page, '靠近底部工具栏', 710, 660);
+  await page.getByRole('button', { name: '靠近底部工具栏', exact: true }).click();
+  await expect(page.getByRole('toolbar', { name: '卡片操作' })).toBeVisible();
+  const shape = page.getByRole('button', { name: '形状', exact: true });
+  await shape.click();
+  await page.getByRole('menuitem', { name: '椭圆', exact: true }).click({ timeout: 3000 });
+  await expect(shape).toBeFocused();
+  await expect(page.getByText('点击画布放置椭圆', { exact: true })).toBeVisible();
+});
+
 test('切换分区到移动后，画布拖动只平移视口', async ({ page, workspace }) => {
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const before = await workspace.state();
@@ -115,6 +173,46 @@ test('切换分区到移动后，画布拖动只平移视口', async ({ page, wo
   await expect.poll(transform, { timeout: 2000 }).not.toBe(oldTransform);
   await expect(button('分区')).toHaveAttribute('aria-pressed', 'false');
   expect(await workspace.state()).toEqual(before);
+});
+
+test('工具栏换行后，指针和键盘切换移动与选择可立即平移和框选', async ({ page, workspace: _workspace }) => {
+  await page.setViewportSize({ width: 520, height: 640 });
+  await place(page, '立即框选', 80, 120);
+  const card = page.getByRole('article').filter({ hasText: '立即框选' });
+  const actions = page.getByRole('toolbar', { name: '卡片操作' });
+  const move = page.getByRole('button', { name: '移动', exact: true });
+  const select = page.getByRole('button', { name: '选择', exact: true });
+  for (const keyboardMove of [true, false]) {
+    await page.mouse.click(40, 165);
+    await expect(actions).toBeHidden();
+    const before = (await card.boundingBox())!;
+    if (keyboardMove) await move.press('Enter');
+    else await move.click();
+    await page.mouse.move(40, 165);
+    await page.mouse.down();
+    await page.mouse.move(65, 180, { steps: 3 });
+    await page.mouse.up();
+    await expect(move).toHaveAttribute('aria-pressed', 'true');
+    const after = (await card.boundingBox())!;
+    expect(after.x).toBeGreaterThan(before.x);
+    expect(after.y).toBeGreaterThan(before.y);
+
+    if (keyboardMove) await select.click({ timeout: 3000 });
+    else {
+      for (let step = 0; step < 20 && !await select.evaluate(node => node === document.activeElement); step++) {
+        await page.keyboard.press('Tab');
+      }
+      await expect(select).toBeFocused();
+      await page.keyboard.press('Space');
+    }
+    await page.mouse.move(after.x - 20, after.y - 20);
+    await page.mouse.down();
+    await page.mouse.move(after.x + after.width + 20, after.y + after.height + 20, { steps: 5 });
+    await page.mouse.up();
+    await expect(select).toHaveAttribute('aria-pressed', 'true');
+    await expect(actions).toBeVisible();
+    expect(await card.boundingBox()).toEqual(after);
+  }
 });
 
 test('长项目导航或同步提示展开时，项目历史仍可点按和键盘操作', async ({ page, workspace }) => {
@@ -534,6 +632,55 @@ test('从宽窗并排缩到 900px 后项目入口可点，320px 可重做，返�
   await expect(board.getByRole('button', { name: '仅显示写字板', exact: true })).toBeVisible();
   await expect(chat).toBeVisible();
   expect(await chatPreference()).toEqual(savedPreference);
+});
+
+test('移动卡片的回执迟到时，切回选择后仍可框选，不被先前的画笔覆盖', async ({ page, workspace }) => {
+  await place(page, '回执后仍可框选');
+  const card = page.getByRole('article').filter({ hasText: '回执后仍可框选' });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const status = page.getByRole('status');
+  const gate = Promise.withResolvers<void>();
+  let committed = false;
+  await page.route('**/api/mapping/execute', async route => {
+    if (route.request().postDataJSON()?.type !== 'pose.move') return route.continue();
+    const response = await route.fetch();
+    committed = response.ok();
+    await gate.promise;
+    await route.fulfill({ response });
+  });
+  try {
+    const box = (await card.boundingBox())!;
+    const x = box.x + 78, y = box.y + box.height - 12;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 75, y + 35, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(() => committed).toBe(true);
+    await expect(status).toHaveText('布局等待保存…');
+    await button('移动').click();
+    await button('画笔').click();
+    await page.getByRole('menuitem', { name: '普通笔', exact: true }).click();
+    await expect(button('移动')).toHaveAttribute('aria-pressed', 'true');
+    await button('选择').click();
+    await expect(button('选择')).toHaveAttribute('aria-pressed', 'true');
+    gate.resolve();
+    await expect(status).toHaveText('已保存到本机');
+    await expect(button('选择')).toHaveAttribute('aria-pressed', 'true', { timeout: 2000 });
+
+    const moved = (await card.boundingBox())!;
+    const actions = page.getByRole('toolbar', { name: '卡片操作' });
+    await page.mouse.click(moved.x + moved.width + 20, moved.y + moved.height + 40);
+    await expect(actions).toBeHidden();
+    await page.mouse.move(moved.x - 20, moved.y - 20);
+    await page.mouse.down();
+    await page.mouse.move(moved.x + moved.width + 20, moved.y + moved.height + 20, { steps: 5 });
+    await page.mouse.up();
+    await expect(actions).toBeVisible();
+    expect((await workspace.state()).strokes).toHaveLength(0);
+  } finally {
+    gate.resolve();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
 });
 
 test('画笔保存未确认时，选择和移动保持可聚焦并标明不可操作', async ({ page, workspace }) => {

@@ -1587,6 +1587,7 @@ function Workspace() {
   }
   function chooseSelectionTool() {
     if (strokeDraw.hasPending() || connectorCreate.hasPending()) return false;
+    editorEpoch.current++;
     setAnnotationPick(null);
     connectorEdit.cancel();
     connectorCreate.deactivate();

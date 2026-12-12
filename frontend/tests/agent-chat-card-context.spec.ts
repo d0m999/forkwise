@@ -151,8 +151,12 @@ test('回答只列本轮实际来源，第三项就地展开，用户消息仍�
   await expect(transcript).toContainText('后来主动选的对话');
   await page.getByRole('main').getByRole('button', { name: titles[1]!, exact: true }).click();
   await page.setViewportSize({ width: 320, height: 500 });
-  const switchToChat = page.getByRole('button', { name: '切换到聊天', exact: true });
   await expect(returnToAnswer).toBeInViewport();
+  const more = page.getByRole('button', { name: '更多情境操作', exact: true });
+  await expect(more).toBeInViewport();
+  await more.click();
+  const switchToChat = page.getByRole('menu', { name: '更多情境操作', exact: true })
+    .getByRole('menuitem', { name: '切换到聊天', exact: true });
   await expect(switchToChat).toBeInViewport();
   await switchToChat.click();
   await expect(transcript).toContainText('后来主动选的对话');

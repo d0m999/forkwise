@@ -1166,7 +1166,7 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   position: fixed;
   z-index: 30;
 }
-body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:not([hidden]))
+body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:not([hidden]), .canvas-tool-presets > [aria-expanded="true"])
   :is(.card-floating, .text-actions, .shape-text-actions--floating, .layer-menu-popup) { z-index: 9; }
 .card-actions button {
   min-height: 32px;
@@ -1735,7 +1735,6 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   --canvas-chrome-muted: #58677e;
   --canvas-chrome-heading-font-size: 16px;
 }
-.canvas-preset-menu { padding: var(--body-tool-gap); background: var(--card-color-ffffff); border: var(--text-tool-stroke) solid var(--card-menu-border); border-radius: var(--body-panel-radius); box-shadow: 0 5px 18px var(--card-menu-shadow); }
 .shape-appearance-dialog {
   box-sizing: border-box;
   width: min(320px, calc(100vw - 32px));

@@ -70,7 +70,7 @@
   }
 }
 
-.workspace:has(> .project-nav) .canvas-tool-dock:has(.canvas-preset-menu) {
+.canvas-tool-dock:has(.canvas-tool-presets > [aria-expanded="true"]) {
   z-index: 11;
 }
 
@@ -182,6 +182,12 @@
   box-shadow: inset 0 -2px currentColor;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .canvas-tool-button[data-mode-tool] {
+    transition: background-color 120ms ease-out;
+  }
+}
+
 .canvas-tool-button:not(:disabled, [aria-disabled="true"], [aria-pressed="true"]):hover,
 .canvas-zoom-tools .react-flow__controls-button:hover:not(:disabled) {
   background: var(--canvas-grid-surface);
@@ -218,8 +224,66 @@
   background: var(--workspace-line);
 }
 
-.canvas-tool-presets {
-  position: relative;
+.canvas-preset-menu {
+  --preset-width: min(144px, 100%);
+  position: absolute;
+  z-index: 3;
+  bottom: calc(100% + 6px);
+  left: clamp(0px, var(--preset-center, 50%) - var(--preset-width) / 2, 100% - var(--preset-width));
+  width: var(--preset-width);
+  max-height: calc(100dvh - var(--canvas-dock-bottom) - var(--canvas-dock-height, 0px) - 12px);
+}
+
+.canvas-preset-menu[aria-hidden="true"] {
+  z-index: 2;
+  visibility: hidden;
+  pointer-events: none;
+  opacity: 0;
+}
+
+/* Move only the panel and its text. The hit areas and focus rings stay at their final positions. */
+.canvas-preset-menu::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--card-color-ffffff);
+  border: var(--text-tool-stroke) solid var(--card-menu-border);
+  border-radius: var(--body-panel-radius);
+  box-shadow: 0 5px 18px var(--card-menu-shadow);
+}
+
+.canvas-preset-items {
+  display: grid;
+  max-height: inherit;
+  overflow-y: auto;
+  padding: calc(var(--body-tool-gap) + var(--text-tool-stroke));
+}
+
+.canvas-preset-items button { text-align: left; }
+.canvas-preset-items button:focus-visible { outline-offset: -2px; }
+.canvas-preset-items button span { display: block; pointer-events: none; }
+
+@media (max-height: 360px) {
+  .canvas-preset-items button { padding-block: 5px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .canvas-preset-menu {
+    transition: opacity 120ms ease-out;
+  }
+  /* Opening must admit Tab before the first animation frame. Only delay hiding on exit. */
+  .canvas-preset-menu[aria-hidden="true"] {
+    transition: opacity 120ms ease-out, visibility 0s linear 120ms;
+  }
+  .canvas-preset-menu::before,
+  .canvas-preset-items button span {
+    transition: transform 120ms ease-out;
+  }
+  .canvas-preset-menu[aria-hidden="true"]::before,
+  .canvas-preset-menu[aria-hidden="true"] button span {
+    transform: translateY(3px);
+  }
 }
 
 .canvas-tool-hint,
@@ -307,7 +371,7 @@
 
 @media (max-width: 850px) {
   .workspace {
-    --canvas-corner-bottom: 94px;
+    --canvas-corner-bottom: calc(var(--canvas-dock-bottom) + var(--canvas-dock-height, 50px) + 10px);
     --canvas-tool-size: 36px;
   }
 }

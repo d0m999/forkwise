@@ -1,4 +1,4 @@
-import type { ComponentPropsWithRef } from 'react';
+import { useLayoutEffect, useRef, useState, type ComponentPropsWithRef } from 'react';
 
 // Outlines from the R2 prototype. See its vendor/LICENSE-lucide.txt.
 const icons = {
@@ -25,7 +25,8 @@ type ToolButtonProps = ComponentPropsWithRef<'button'> & {
 
 export function CanvasToolButton({ label, hint = label, children, ...props }: ToolButtonProps) {
   return (
-    <button type="button" className="canvas-tool-button" aria-label={label} {...props}>
+    <button type="button" className="canvas-tool-button" aria-label={label}
+      data-mode-tool={label === '选择' || label === '移动' || undefined} {...props}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
         strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         {icons[label]}
@@ -34,4 +35,61 @@ export function CanvasToolButton({ label, hint = label, children, ...props }: To
       <span role="tooltip" className="canvas-tool-hint">{hint}</span>
     </button>
   );
+}
+
+export function CanvasPresetTool<T extends string>({ label, menuLabel, options, active, disabled, choose }: {
+  label: '形状' | '画笔';
+  menuLabel: string;
+  options: Record<T, string>;
+  active: boolean;
+  disabled: boolean;
+  choose: (value: T) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const group = root.current!;
+    const button = trigger.current!;
+    // The dock is the positioning parent even when the button wraps onto a second row.
+    const position = () => group.style.setProperty('--preset-center', `${button.offsetLeft + button.offsetWidth / 2}px`);
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(group.parentElement!);
+    const outside = (event: PointerEvent) => {
+      if (!group.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', outside, true);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('pointerdown', outside, true);
+    };
+  }, [open]);
+
+  function closeAndFocus() {
+    setOpen(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
+
+  return <div ref={root} className="canvas-tool-presets"
+    onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+    }}
+    onKeyDown={event => {
+      if (!open || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeAndFocus();
+    }}>
+    <CanvasToolButton label={label} ref={trigger} disabled={disabled} aria-haspopup="menu" aria-expanded={open}
+      aria-pressed={active} onClick={() => setOpen(value => !value)} />
+    <div role="menu" aria-label={menuLabel} className="canvas-preset-menu" inert={!open} aria-hidden={!open}>
+      <div className="canvas-preset-items">
+        {(Object.entries(options) as [T, string][]).map(([value, name]) =>
+          <button type="button" key={value} role="menuitem" disabled={disabled}
+            onClick={() => { closeAndFocus(); choose(value); }}><span>{name}</span></button>)}
+      </div>
+    </div>
+  </div>;
 }
