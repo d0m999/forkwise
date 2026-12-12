@@ -20,15 +20,41 @@ test("复制同名卡的引用，改名、移位和更新正文后仍打开并�
       payload: { id, title: "同名卡片", text, x, y: 130 },
     });
   }
-  await page.reload();
   const initial = (await workspace.state()).cards.find(card => card.id === cardId)!;
   const node = page.locator(`.react-flow__node[data-id="${initial.item.id}"]`);
-  await expect(page.getByRole("button", { name: "同名卡片", exact: true })).toHaveCount(2);
+  const more = page.getByRole("button", { name: "更多", exact: true });
+  const entries = page.locator(`.connector-entry[data-connector-item="${initial.item.id}"]`);
+  // 选中卡片、显示操作栏后才放行另一张卡的布局回执，让连线入口随后出现。
+  const execute = "**/api/mapping/execute";
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let layoutStatus: number | undefined;
+  await page.route(execute, async route => {
+    const command = route.request().postDataJSON();
+    if (command.type !== "card.layout" || command.payload.id !== "other-card") return route.continue();
+    const response = await route.fetch();
+    layoutStatus = response.status();
+    await gate;
+    await route.fulfill({ response });
+  });
+  try {
+    await page.reload();
+    await expect(page.getByRole("button", { name: "同名卡片", exact: true })).toHaveCount(2);
+    await expect.poll(() => layoutStatus).toBe(200);
+    await node.getByRole("button", { name: "同名卡片", exact: true }).click();
+    await expect(more).toBeVisible();
+    await expect(entries).toHaveCount(0);
+    release();
+    await expect(entries).toHaveCount(4);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
   const expectedReference = `forkwise:card/${projectId}/card%2F%E7%94%B2%25`;
   const clipboard = await preserveClipboard(page, testInfo, expectedReference, false);
   try {
-    await node.getByRole("button", { name: "同名卡片", exact: true }).click();
-    await page.getByRole("button", { name: "更多", exact: true }).click();
+    await more.click();
+    await expect(more).toHaveAttribute("aria-expanded", "true");
     await page.getByRole("button", { name: "复制卡片引用", exact: true }).click();
     await clipboard.wrote(expectedReference);
     const reference = await page.evaluate(() => navigator.clipboard.readText());

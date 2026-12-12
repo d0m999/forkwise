@@ -1,4 +1,5 @@
 import { expect, place, test } from './writing-board-fixture';
+import { openProjectMenu } from './topbar-fixture';
 
 for (const width of [1360, 760]) {
   test(`模拟整理在 ${width}px 审阅后显示完整候选，保留原卡与既有连线`, async ({ page, workspace }, info) => {
@@ -44,13 +45,16 @@ for (const width of [1360, 760]) {
     expect(await workspace.state()).toEqual(before);
     expect(await viewport.evaluate(element => new DOMMatrix(getComputedStyle(element).transform).toString())).toBe(beforeLayout);
 
-    await page.getByRole('button', { name: '项目导航' }).click();
-    await page.getByRole('button', { name: 'AI 整理记录', exact: true }).click();
+    const entry = (await openProjectMenu(page)).getByRole('menuitem', { name: 'AI 整理记录', exact: true });
+    await entry.click();
     const records = page.getByRole('dialog', { name: 'AI 整理记录', exact: true });
     await expect(records.getByRole('option', { selected: true })).toHaveText(/模拟整理.*供应链观察/);
     await records.getByRole('button', { name: '添加为新卡' }).click();
     await expect(records.getByRole('status')).toContainText('已添加为新卡');
     await records.getByRole('button', { name: '关闭 AI 整理' }).click();
+    await expect(entry).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: '项目菜单', exact: true })).toBeFocused();
     const saved = await workspace.state();
     expect(saved.cards.filter(card => card.id !== source.id)).toHaveLength(1);
     expect(saved.cards.find(card => card.id === source.id)).toEqual(before.cards[0]);
@@ -65,6 +69,7 @@ for (const width of [1360, 760]) {
     expect(bounds!.y).toBeGreaterThanOrEqual(canvas!.y);
     expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(canvas!.x + canvas!.width);
     expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(canvas!.y + canvas!.height);
+    await candidate.click({ trial: true });
     await page.screenshot({ path: info.outputPath(`organize-candidate-${width}.png`) });
     console.log('issue63-organize', JSON.stringify({ width, height: 900, fixture: '本机模拟整理',
       input: { title: task.input.title, textLength: text.length }, state: expectedState, bounds, canvas }));

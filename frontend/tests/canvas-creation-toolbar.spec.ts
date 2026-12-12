@@ -527,6 +527,10 @@ test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文�
     const menu = await openProjectMenu(page);
     const importItem = menu.getByRole('menuitem', { name: '导入项目包', exact: true });
     await expect(menu.getByRole('menuitem', { name: '重命名当前项目', exact: true })).toBeFocused();
+    for (const name of ['AI 整理记录', '公开查证记录']) {
+      await page.keyboard.press('ArrowDown');
+      await expect(menu.getByRole('menuitem', { name, exact: true })).toBeFocused();
+    }
     await page.keyboard.press('ArrowDown');
     await expect(importItem).toBeFocused();
     await expect(importItem).toBeInViewport({ ratio: 1 });
@@ -542,6 +546,9 @@ test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文�
     const reopened = await openProjectMenu(page);
     const exportItem = reopened.getByRole('menuitem', { name: '导出…', exact: true });
     await expect(reopened.getByRole('menuitem', { name: '重命名当前项目', exact: true })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await expect(reopened.getByRole('menuitem', { name: '公开查证记录' })).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowDown');
     await expect(exportItem).toBeFocused();

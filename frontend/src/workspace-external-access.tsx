@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useLayoutEffect, useState, type RefObject } from 'react';
 import type { AccessService } from '../../backend/src/services/access';
 import { EXPORT_READ_REQUIRED, exportReadMissing, type ExternalAction, type ExternalScope } from '../../backend/src/mapping/external-access-contracts';
 import type { Card, Project } from '../../backend/src/mapping/contracts';
@@ -30,7 +30,7 @@ const stateNames: Record<Session['state'], string> = {
 };
 const confirmedActions = new Set<ExternalAction>(['card.title', 'canvas.layout', 'candidate.add']);
 
-type Props = { project: Project; cards: Card[]; selection: readonly string[]; disabled: boolean;
+type Props = { project: Project; cards: Card[]; selection: readonly string[]; close: () => void;
   dialog: RefObject<HTMLDialogElement | null>;
   locate: (reference: string, valid: () => boolean) => Promise<void>;
   committed: () => Promise<void> };
@@ -39,20 +39,7 @@ function requestError(cause: unknown) {
   return cause instanceof Error ? cause.message : '暂时无法打开外部会话授权。';
 }
 
-export function WorkspaceExternalAccess({ disabled, ...props }: Props) {
-  const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  return <>
-    <button type="button" ref={trigger} data-workspace-external-access aria-haspopup="dialog" disabled={disabled}
-      onClick={() => setOpen(true)}>外部 Agent 授权</button>
-    {open && <ExternalAccessDialog {...props} close={() => {
-      setOpen(false);
-      trigger.current?.focus({ preventScroll: true });
-    }} />}
-  </>;
-}
-
-function ExternalAccessDialog({ project, cards, selection, dialog, locate, committed, close }: Omit<Props, 'disabled'> & { close: () => void }) {
+export function WorkspaceExternalAccess({ project, cards, selection, dialog, locate, committed, close }: Props) {
   const endpoint = `/api/mapping/projects/${encodeURIComponent(project.id)}/external-access`;
   const [sessions, setSessions] = useState<Session[]>([]);
   const [busy, setBusy] = useState(true);

@@ -68,7 +68,7 @@ export function CardReference({
 
   return (
     <>
-      <button type="button" className="topbar-reference" aria-label="打开卡片引用" disabled={disabled} aria-haspopup="dialog" onClick={() => {
+      <button type="button" className="topbar-reference" data-workspace-required aria-label="打开卡片引用" disabled={disabled} aria-haspopup="dialog" onClick={() => {
         dialog.current?.showModal();
         input.current?.focus();
       }}><span className="topbar-full-label">打开卡片引用</span><span className="topbar-short-label">引用</span></button>

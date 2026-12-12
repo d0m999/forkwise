@@ -4,6 +4,7 @@ import { Client } from '../../backend/node_modules/@modelcontextprotocol/sdk/dis
 import { StdioClientTransport } from '../../backend/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js';
 import { formatCardReference } from '../../backend/src/mapping/card-reference';
 import { expect, test } from './writing-board-fixture';
+import { openExternalAccess } from './topbar-fixture';
 
 test.use({ actionTimeout: 10_000 });
 
@@ -28,12 +29,6 @@ test('正式工作台和编译 stdio 精确授权改标题，确认卡面影响�
   const commands: string[] = [];
   const request = async (id: string, title: string) => ({ commandId: crypto.randomUUID(), projectId,
     reference: formatCardReference(projectId, id), expectedTitleVersion: (await card(id)).versionId, title });
-  const openAccess = async () => {
-    const navigation = page.getByRole('button', { name: '项目导航', exact: true });
-    if (await navigation.getAttribute('aria-expanded') !== 'true') await navigation.click();
-    await page.getByRole('button', { name: '外部 Agent 授权', exact: true }).click();
-    return page.getByRole('dialog', { name: '外部 Agent 授权' });
-  };
   const dialog = page.getByRole('dialog', { name: '外部 Agent 授权' });
   const operations = dialog.getByRole('region', { name: '改标题记录' });
   const operation = (commandId: string) => operations.getByRole('article', { name: `改标题 ${commandId}`, exact: true });
@@ -81,7 +76,7 @@ test('正式工作台和编译 stdio 精确授权改标题，确认卡面影响�
     await execute('attachment.attach', { attachment: null, containment: null,
       target: { itemId: other.item.id, versionId: other.item.versionId } }, { itemId: note.id, targetItemId: other.item.id });
 
-    await openAccess();
+    await openExternalAccess(page);
     const originalAgent = await authorize('标题执行代理');
     const peer = await authorize('另一独立代理');
     await expect(operations).toBeVisible();
@@ -245,20 +240,23 @@ test('正式工作台和编译 stdio 精确授权改标题，确认卡面影响�
       const start = svg.querySelector('path')!.getPointAtLength(0);
       return { x: start.x + parseFloat(svg.style.left), y: start.y + parseFloat(svg.style.top) };
     });
-    for (const change of receipt.externalTitle.layout.connectors) await expect.poll(() => worldStart(change.id)).toEqual(change.after);
+    // During the camera pan, Chrome's projected SVG start can differ by 0.00000763 canvas units.
+    const expectWorldStart = (id: string, point: { x: number; y: number }) =>
+      expect.poll(() => worldStart(id)).toEqual({ x: expect.closeTo(point.x, 4), y: expect.closeTo(point.y, 4) });
+    for (const change of receipt.externalTitle.layout.connectors) await expectWorldStart(change.id, change.after);
     const afterRename = await history();
     expect(afterRename.revision).toBe(receipt.revision);
     expect(afterRename.undo.at(-1)).toMatchObject({ id: rename.commandId, label: 'thought.title', approvedBy: 'local-owner' });
     await page.getByRole('button', { name: '撤销', exact: true }).click();
     await expect.poll(() => readTitle('target-a')).toBe('只改 A');
     expect((await card('target-a')).item.pose.height).toBe(receipt.externalTitle.layout.beforeHeight);
-    for (const change of receipt.externalTitle.layout.connectors) await expect.poll(() => worldStart(change.id)).toEqual(change.before);
+    for (const change of receipt.externalTitle.layout.connectors) await expectWorldStart(change.id, change.before);
     await page.getByRole('button', { name: '重做', exact: true }).click();
     await expect.poll(() => readTitle('target-a')).toBe(longTitle);
     const final = await history();
     expect(final.revision).toBe(receipt.revision + 2);
     expect((await card('target-a')).item.pose.height).toBe(receipt.externalTitle.layout.afterHeight);
-    for (const change of receipt.externalTitle.layout.connectors) await expect.poll(() => worldStart(change.id)).toEqual(change.after);
+    for (const change of receipt.externalTitle.layout.connectors) await expectWorldStart(change.id, change.after);
     expect((await workspace.state()).connectors).toEqual(connectors);
 
     await workspace.restart();
@@ -266,7 +264,7 @@ test('正式工作台和编译 stdio 精确授权改标题，确认卡面影响�
     await workspace.open(page);
     await expect(page.locator('.thought-card .title-button').filter({ hasText: '第 11 行' })).toBeVisible();
     expect(await success(await originalAgent.tool('forkwise_execute_card_title', submission))).toEqual(receipt);
-    await openAccess();
+    await openExternalAccess(page);
     await expect(operation(rename.commandId)).toContainText(receipt.externalTitle.title.afterVersion);
     await operation(rename.commandId).screenshot({ path: testInfo.outputPath('card-title-receipt.png') });
     const grant = dialog.locator('article').filter({ has: page.getByRole('heading', { name: '标题执行代理 有效', exact: true }) });

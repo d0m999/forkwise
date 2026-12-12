@@ -1,11 +1,17 @@
 import { createCanvas } from '../../backend/node_modules/@napi-rs/canvas/index.js';
 import type { Page } from '@playwright/test';
 import { createFrameCommand, createFrameSelectionCommand } from '../src/canvas-frame-commands';
-import { place, type Workspace } from './writing-board-fixture';
+import { expect, place, type Workspace } from './writing-board-fixture';
 
 export async function seedCanvasExportSample(page: Page, workspace: Workspace) {
   await place(page, '底层研究卡', 100, 180);
   await place(page, '上层研究卡', 220, 290);
+  // 两卡首测落盘后再离开画布，避免批量写入时自动测量改掉分区或附着依据的版本。
+  await expect.poll(async () => (await workspace.state()).cards.filter(card =>
+    (card.item.heightPolicy?.necessaryHeight ?? 0) > 0).length).toBe(2);
+  const projectUrl = new URL(page.url());
+  projectUrl.hash = '';
+  await page.goto('about:blank');
   let state = await workspace.state();
   const projectId = state.project.id;
   const bottom = state.cards.find(card => card.title === '底层研究卡')!;
@@ -57,8 +63,19 @@ export async function seedCanvasExportSample(page: Page, workspace: Workspace) {
   state = await workspace.state();
   await execute({ type: 'connector.label', expected: state.connectors![0]!.versionId, payload: { id: 'export-connector', label: { text: '后续观察', position: 0.5, fontSize: 16, color: '#626e81', bold: false } } });
 
-  await page.reload();
+  const layouts = [['card.layout', bottom.id], ['text.layout', annotation.id]].map(([type, id]) =>
+    page.waitForResponse(response => {
+      const request = response.request();
+      if (request.method() !== 'POST' || !request.url().endsWith('/api/mapping/execute')) return false;
+      const command = request.postDataJSON();
+      return command.projectId === projectId && command.type === type && command.payload.id === id;
+    }));
+  // 保留原项目页的查询参数，让后续重启后打开工作台仍会加载新页面。
+  await page.goto(projectUrl.href);
+  for (const response of await Promise.all(layouts)) expect(response.status()).toBe(200);
   await page.getByRole('status').filter({ hasText: '已保存到本机' }).waitFor();
   state = await workspace.state();
+  expect(state.project.id).toBe(projectId);
+  await expect(page.locator('.workspace')).toHaveAttribute('data-revision', String(state.project.revision));
   return { state, bottom: state.cards.find(card => card.id === bottom.id)!, top, annotation, independentImage, outerId: outer.payload.id, innerId: inner.payload.id };
 }

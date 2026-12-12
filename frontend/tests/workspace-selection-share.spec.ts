@@ -7,6 +7,7 @@ import { createFrameCommand } from '../src/canvas-frame-commands';
 import { createTestProject } from './project-fixture';
 import { preserveClipboard } from './clipboard-fixture';
 import { expect, test } from './writing-board-fixture';
+import { openExternalAccess } from './topbar-fixture';
 
 test('从正式画布固定分享混合选区，外部 MCP 续页、定位和重开均受保存版本与会话限制', async ({ page, workspace }, testInfo) => {
   const projectId = (await workspace.state()).project.id;
@@ -33,12 +34,6 @@ test('从正式画布固定分享混合选区，外部 MCP 续页、定位和重
     end: { kind: 'bound', itemId: before.cards.find(card => card.id === 'beta')!.item.id, side: 'left' } });
   await page.reload();
   await expect(page.getByRole('button', { name: '共同观察', exact: true })).toHaveCount(2);
-  const navigation = page.getByRole('button', { name: '项目导航', exact: true });
-  async function openAccess() {
-    if (await navigation.getAttribute('aria-expanded') !== 'true') await navigation.click();
-    await page.getByRole('button', { name: '外部 Agent 授权', exact: true }).click();
-    return page.getByRole('dialog', { name: '外部 Agent 授权' });
-  }
 
   const client = new Client({ name: 'workspace-share-fixture', version: '1.0.0' });
   let transport: StdioClientTransport | undefined;
@@ -51,7 +46,7 @@ test('从正式画布固定分享混合选区，外部 MCP 续页、定位和重
   };
   const shareEvidence: Record<string, unknown> = { buildInfo };
   try {
-    const authorization = await openAccess();
+    const authorization = await openExternalAccess(page);
     await authorization.getByLabel('Agent 名称').fill('本机复核会话');
     await authorization.getByRole('button', { name: '生成待授权凭据' }).click();
     const token = await authorization.getByLabel('待授权凭据').inputValue();
@@ -66,7 +61,7 @@ test('从正式画布固定分享混合选区，外部 MCP 续页、定位和重
     await authorization.getByRole('button', { name: '批准授权' }).click();
     await expect(authorization.getByRole('heading', { name: '本机复核会话 有效' })).toBeVisible();
     await authorization.getByRole('button', { name: '关闭', exact: true }).click();
-    if (await navigation.getAttribute('aria-expanded') === 'true') await navigation.click();
+    await page.keyboard.press('Escape');
     const oldIndex = await output('forkwise_read_map', { projectId, view: 'index' });
     expect(oldIndex.items.map((item: { id: string }) => item.id)).toEqual(['alpha', 'beta']);
 
@@ -243,7 +238,7 @@ test('从正式画布固定分享混合选区，外部 MCP 续页、定位和重
     const restarted = await output('forkwise_open_workspace_share', args);
     expect((await read({ snapshot: restarted.snapshot, view: 'selection' })).items.map((row: { id: string }) => row.id))
       .toEqual(expect.arrayContaining(['alpha', 'beta', 'saved-shape', 'audited-line', outer.payload.id, inner.payload.id]));
-    const management = await openAccess();
+    const management = await openExternalAccess(page);
     await management.getByRole('button', { name: '撤销授权' }).click();
     await expect(management.getByRole('heading', { name: '本机复核会话 已撤销' })).toBeVisible();
     expect(await tool('forkwise_open_workspace_share', args)).toMatchObject({ isError: true });
@@ -325,9 +320,7 @@ test('同名卡过滤后显示实际获准 ID，快照容量拒绝后可以重�
   }
   await page.reload();
   await expect(page.getByRole('button', { name: '同名聚焦', exact: true })).toHaveCount(2);
-  await page.getByRole('button', { name: '项目导航', exact: true }).click();
-  await page.getByRole('button', { name: '外部 Agent 授权', exact: true }).click();
-  const authorization = page.getByRole('dialog', { name: '外部 Agent 授权' });
+  const authorization = await openExternalAccess(page);
   await authorization.getByLabel('Agent 名称').fill('单卡复核会话');
   await authorization.getByRole('button', { name: '生成待授权凭据' }).click();
   await authorization.getByRole('button', { name: '审阅授权' }).click();
@@ -336,7 +329,7 @@ test('同名卡过滤后显示实际获准 ID，快照容量拒绝后可以重�
   await authorization.getByRole('button', { name: '批准授权' }).click();
   await expect(authorization.getByRole('heading', { name: '单卡复核会话 有效' })).toBeVisible();
   await authorization.getByRole('button', { name: '关闭', exact: true }).click();
-  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '分区1', exact: true }).click();
   await page.getByRole('button', { name: '分享选区给外部 Agent', exact: true }).click();
   const modal = page.getByRole('dialog', { name: '分享选区给外部 Agent' });

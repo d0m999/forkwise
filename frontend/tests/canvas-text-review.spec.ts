@@ -814,9 +814,11 @@ test("独立文字可真实Tab聚焦并方向键平移撤销，尺寸及编辑IM
   await expect(editor).toHaveCount(0);
   const target = page.locator(".canvas-text-content");
   for (let index = 0; index < 50 && !(await target.evaluate((element) => element === document.activeElement)); index++) await page.keyboard.press("Tab");
+  await expect(page.getByRole("status")).toHaveText("已保存到本机");
+  await expect(target).toHaveAttribute("aria-disabled", "false");
   await expect(target).toBeFocused();
   const initial = ((await workspace.state()) as any).texts[0];
-  await target.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
   await expect.poll(async () => ((await workspace.state()) as any).texts[0].item.pose.x).toBe(initial.item.pose.x + 10);
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
   await target.press("ArrowDown");

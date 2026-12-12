@@ -10,6 +10,7 @@ import type { ProjectState } from '../src/api';
 import { realCodexConfigured, withExternalCodex } from './external-codex-fixture';
 import { createTestProject } from './project-fixture';
 import { expect, test } from './writing-board-fixture';
+import { openExternalAccess } from './topbar-fixture';
 
 const tools = [
   'forkwise_external_access', 'forkwise_request_external_access', 'forkwise_list_workspace_projects',
@@ -42,15 +43,9 @@ test('真实 Codex CLI 与正式有窗工作台贯穿同一分享的五项能力
     workspace.execute(page, { commandId: crypto.randomUUID(), projectId: targetProject, type, expected, payload });
   const card = async (id: string) => (await state()).cards.find(item => item.id === id)!;
   const dialog = page.getByRole('dialog', { name: '外部 Agent 授权' });
-  const navigation = page.getByRole('button', { name: '项目导航', exact: true });
-  const openAccess = async () => {
-    if (await navigation.getAttribute('aria-expanded') !== 'true') await navigation.click();
-    await page.getByRole('button', { name: '外部 Agent 授权', exact: true }).click();
-    await expect(dialog).toBeVisible();
-  };
   const closeAccess = async () => {
     await dialog.getByRole('button', { name: '关闭', exact: true }).click();
-    if (await navigation.getAttribute('aria-expanded') === 'true') await navigation.click();
+    await page.keyboard.press('Escape');
   };
   const endpoint = (path: string, credential: string, data?: object) => fetch(workspace.origin + path, {
     method: data ? 'POST' : 'GET',
@@ -110,7 +105,7 @@ test('真实 Codex CLI 与正式有窗工作台贯穿同一分享的五项能力
   await page.reload();
   await expect.poll(async () => (await card('cli-a')).item.heightPolicy?.necessaryHeight).toBeGreaterThan(0);
 
-  await openAccess();
+  await openExternalAccess(page);
   const label = '真实外部 Codex';
   await dialog.getByLabel('Agent 名称').fill(label);
   await dialog.getByLabel('从创建起有效的分钟数').fill('30');
@@ -136,7 +131,7 @@ test('真实 Codex CLI 与正式有窗工作台贯穿同一分享的五项能力
     const application = request.find(row => row.call.name === 'forkwise_request_external_access');
     expect(application).toMatchObject({ call: { arguments: { scope } }, isError: false });
     const sessionId = application!.structuredContent!.response.id;
-    await openAccess();
+    await openExternalAccess(page);
     await expect(dialog.getByLabel('待授权凭据')).toHaveCount(0);
     const session = dialog.locator('article').filter({ has: page.getByRole('heading', { name: new RegExp('^' + label + ' ') }) });
     await dialog.getByRole('button', { name: '刷新', exact: true }).click();
@@ -190,7 +185,7 @@ test('真实 Codex CLI 与正式有窗工作台贯穿同一分享的五项能力
       title, previewId: titlePreview.previewId };
     expect(searchCalls.find(row => row.call.name === 'forkwise_preview_card_title')?.call.arguments)
       .toEqual({ projectId, commandId: titleCommand, reference: sourceRef, expectedTitleVersion: beforeTitle.versionId, title });
-    await openAccess();
+    await openExternalAccess(page);
     const titleRow = dialog.getByRole('article', { name: '改标题 ' + titleCommand, exact: true });
     await expect(titleRow).toContainText('同名观察');
     await expect(titleRow).toContainText(sourceRef);
@@ -216,7 +211,7 @@ test('真实 Codex CLI 与正式有窗工作台贯穿同一分享的五项能力
     const layoutPreview = result(layoutCalls, 'forkwise_preview_canvas_layout');
     expect(layoutPreview.diff.basis.targets).toHaveLength(6);
     const original = await state(), originalHistory = await history();
-    await openAccess();
+    await openExternalAccess(page);
     const layoutSection = dialog.getByRole('region', { name: '选区整理记录' });
     const layoutRow = layoutSection.getByRole('article', { name: '选区整理 ' + layoutCommand, exact: true });
     await expect(layoutRow).toContainText('布局基准');
@@ -247,7 +242,7 @@ test('真实 Codex CLI 与正式有窗工作台贯穿同一分享的五项能力
     const appliedHistory = await history();
     expect(appliedHistory.undo).toHaveLength(originalHistory.undo.length + 1);
     expect(appliedHistory.undo.at(-1)).toMatchObject({ id: layoutCommand, approvedBy: 'local-owner', actor: { id: sessionId } });
-    await openAccess();
+    await openExternalAccess(page);
     await expect(layoutRow).toContainText('项目修订 ' + layoutReceipt.revision);
     await layoutRow.getByRole('button', { name: '定位', exact: true }).first().click();
     await expect(dialog).not.toBeVisible();
@@ -266,7 +261,7 @@ test('真实 Codex CLI 与正式有窗工作台贯穿同一分享的五项能力
     const proposed = candidateCalls.find(row => row.call.name === 'forkwise_preview_candidate')!.call.arguments;
     expect(proposed).toMatchObject({ text: expect.stringContaining('CLI_NATIVE_CANDIDATE'), sources: [candidateSource], target: candidateTarget });
     const beforeCandidate = await state();
-    await openAccess();
+    await openExternalAccess(page);
     const candidateRow = dialog.getByRole('article', { name: 'AI 候选 ' + candidateCommand, exact: true });
     await expect(candidateRow.getByLabel('待添加段落')).toHaveJSProperty('textContent', proposed.text);
     await expect(candidateRow).toContainText(beforeTitle.body.versionId);
@@ -290,7 +285,7 @@ test('真实 Codex CLI 与正式有窗工作台贯穿同一分享的五项能力
       aiOrigin: { mode: 'real', external: { approvedBy: 'local-owner', agent: { id: sessionId },
         selectionId: expect.any(String), sources: [candidateSource] } } });
     expect((await state()).cards.filter(item => item.id !== candidateId)).toEqual(beforeCandidate.cards);
-    await openAccess();
+    await openExternalAccess(page);
     await candidateRow.getByRole('button', { name: '定位候选卡' }).click();
     await expect(page.locator(`.react-flow__node[data-id="${saved.item.id}"]`)).toHaveClass(/selected/);
     const excerpt = result(candidateCallsApplied, 'forkwise_read_pdf_segment');
@@ -371,7 +366,7 @@ test('真实 Codex CLI 与正式有窗工作台贯穿同一分享的五项能力
     expect(colors.selectedImage).toBeGreaterThan(100);
     expect(colors.hiddenCard).toBe(0);
     expect(colors.hiddenImage).toBe(0);
-    await openAccess();
+    await openExternalAccess(page);
     await session.getByRole('button', { name: '撤销授权' }).click();
     await expect(dialog.getByRole('heading', { name: label + ' 已撤销', exact: true })).toBeVisible();
     const rejected = await turn('09-revoked', [

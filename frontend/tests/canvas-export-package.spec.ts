@@ -3,11 +3,13 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { test, expect, place } from './writing-board-fixture';
+import type { Page } from '@playwright/test';
+import { test, expect, place, type Workspace } from './writing-board-fixture';
 import { seedCanvasExportSample } from './canvas-export-fixture';
 import { readZip, writeZip } from '../../backend/src/mapping/zip-store';
 import Database from '../../backend/node_modules/better-sqlite3/lib/index.js';
-import { openExportMenu } from './topbar-fixture';
+import { openExportMenu, selectProject } from './topbar-fixture';
+import { createTestProject } from './project-fixture';
 
 const verifier = resolve('../scripts/verify-package.ts');
 
@@ -191,3 +193,154 @@ test('界面收到不可恢复标注时仍完成下载，并说明不能从本�
   await expect(page.locator('.export-operation-status')).toContainText('不能在这里导入恢复');
   await page.unroute(packageRoute);
 });
+
+async function preparePackageExport(page: Page, workspace: Workspace) {
+  await place(page, '同步前标题');
+  await expect.poll(async () => (await workspace.state()).cards[0]?.item.heightPolicy?.necessaryHeight ?? 0).toBeGreaterThan(0);
+  const { project, cards } = await workspace.state();
+  await expect(page.locator('.workspace')).toHaveAttribute('data-revision', String(project.revision));
+  const card = cards[0]!;
+  return {
+    project,
+    endpoint: '**/api/mapping/projects/' + project.id + '/export.package?*',
+    changeTitle: () => workspace.execute(page, { commandId: crypto.randomUUID(), projectId: project.id, type: 'thought.title',
+      expected: card.versionId, payload: { id: card.id, title: '同步后标题' } }),
+  };
+}
+
+test('项目包导出遇到真实版本冲突，同项目同步和重开菜单保留错误，重试才替换', async ({ page, workspace }) => {
+  const { project, endpoint, changeTitle } = await preparePackageExport(page, workspace);
+  const feedback = page.locator('.export-operation-status');
+  const failure = '项目已保存状态已变化，请重新打开导出菜单';
+  const action = page.getByRole('menuitem', { name: '下载完整项目包（ZIP）', exact: true });
+  let sync!: () => void, retry!: () => void;
+  const syncGate = new Promise<void>(resolve => { sync = resolve; });
+  const retryGate = new Promise<void>(resolve => { retry = resolve; });
+  const downloads: string[] = [];
+  page.on('download', download => downloads.push(download.suggestedFilename()));
+  async function saveTitle(before: string, after: string) {
+    await page.getByRole('button', { name: before, exact: true }).dblclick();
+    const editor = page.getByRole('textbox', { name: '卡片标题', exact: true });
+    await editor.fill(after);
+    await editor.press('Enter');
+    await expect(page.getByRole('button', { name: after, exact: true })).toBeVisible();
+    await expect(page.locator('.save-state').getByRole('status').first()).toHaveText('已保存到本机');
+  }
+  await page.route('**/api/mapping/projects/' + project.id + '/changes?*', async route => {
+    await syncGate;
+    await route.continue();
+  });
+  await page.route(endpoint, async route => {
+    await changeTitle();
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await openExportMenu(page);
+    const conflict = page.waitForResponse(endpoint);
+    await action.click();
+    const rejected = await conflict;
+    expect(new URL(rejected.url()).searchParams.get('revision')).toBe(String(project.revision));
+    expect(rejected.status()).toBe(409);
+    await expect(feedback).toHaveText(failure);
+    sync();
+    await expect(page.getByRole('button', { name: '同步后标题', exact: true })).toBeVisible();
+    await expect(feedback).toHaveText(failure);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: '项目菜单', exact: true })).toBeFocused();
+    await expect(feedback).toHaveText(failure);
+    await saveTitle('同步后标题', '本机新标题');
+    await expect(feedback).toHaveText(failure);
+    await openExportMenu(page);
+    await expect(feedback).toHaveText(failure);
+    expect(downloads).toEqual([]);
+    const saved = await workspace.state();
+    let retryStatus: number | undefined;
+    await page.route(endpoint, async route => {
+      const response = await route.fetch();
+      retryStatus = response.status();
+      await retryGate;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    const request = page.waitForRequest(endpoint);
+    await action.click();
+    expect(new URL((await request).url()).searchParams.get('revision')).toBe(String(saved.project.revision));
+    await expect.poll(() => retryStatus).toBe(200);
+    await expect(feedback).toHaveText('正在生成完整项目包…');
+    expect(await workspace.state()).toEqual(saved);
+    await saveTitle('本机新标题', '重试期间新标题');
+    const latest = await workspace.state();
+    expect(latest.project.revision).toBeGreaterThan(saved.project.revision);
+    await expect(feedback).toHaveText('正在生成完整项目包…');
+    const download = page.waitForEvent('download');
+    retry();
+    expect((await download).suggestedFilename()).toBe(`${project.name}-r${saved.project.revision}.zip`);
+    await expect(feedback).toHaveText('完整项目包下载已开始');
+    expect(downloads).toHaveLength(1);
+    expect(await workspace.state()).toEqual(latest);
+  } finally {
+    sync(); retry();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});
+
+for (const [change, expectedStatus] of [
+  ['切换项目', 409], ['切换再返回', 409], ['撤权', 409], ['切换项目', 200], ['撤权', 200],
+] as const) {
+  test(`${change}后迟到的项目包 ${expectedStatus} 回执不触发旧下载或干扰当前导出与焦点`, async ({ page, workspace }) => {
+    const projectId = (await workspace.state()).project.id;
+    let other = '';
+    if (change !== '撤权') {
+      await createTestProject(page, '另一项研究');
+      other = new URL(page.url()).searchParams.get('project')!;
+      await selectProject(page, projectId);
+    }
+    const { endpoint, changeTitle } = await preparePackageExport(page, workspace);
+    const downloads: string[] = [];
+    page.on('download', download => downloads.push(download.suggestedFilename()));
+    let release!: () => void, status: number | undefined;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route(endpoint, async route => {
+      if (expectedStatus === 409) await changeTitle();
+      const response = await route.fetch();
+      status = response.status();
+      await gate;
+      await route.fulfill({ response });
+    });
+    try {
+      await openExportMenu(page);
+      await page.getByRole('menuitem', { name: '下载完整项目包（ZIP）', exact: true }).click();
+      await expect.poll(() => status).toBe(expectedStatus);
+      const feedback = page.locator('.export-operation-status');
+      if (change === '撤权') {
+        workspace.revoke();
+        await expect(page.getByText(/授权已失效，请从本机启动入口重新打开/)).toBeVisible();
+        await expect(feedback).toHaveCount(0);
+      } else {
+        await selectProject(page, other);
+        if (change === '切换再返回') await selectProject(page, projectId);
+        await openExportMenu(page);
+        const summary = page.getByRole('menuitem', { name: '下载可读摘要（Markdown）', exact: true });
+        await expect(summary).toBeEnabled({ timeout: 2000 });
+        const download = page.waitForEvent('download');
+        await summary.click();
+        expect((await download).suggestedFilename()).toMatch(/\.md$/);
+        await expect(feedback).toHaveText('可读摘要下载已开始');
+      }
+      const focus = page.getByRole('button', { name: '项目导航', exact: true });
+      await focus.focus();
+      const late = page.waitForResponse(endpoint);
+      release();
+      await (await late).finished();
+      // 导出收尾会在动画帧还焦，等待回执处理和该帧完成后再检查。
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      expect(downloads).toHaveLength(change === '撤权' ? 0 : 1);
+      await expect(focus).toBeFocused();
+      if (change === '撤权') await expect(feedback).toHaveCount(0);
+      else await expect(feedback).toHaveText('可读摘要下载已开始');
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: 'wait' });
+    }
+  });
+}

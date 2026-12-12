@@ -1,5 +1,5 @@
 import { expect, place, test } from './writing-board-fixture';
-import { openExportMenu, openImport, openProjectMenu } from './topbar-fixture';
+import { openExportMenu, openExternalAccess, openImport, openProjectMenu } from './topbar-fixture';
 
 async function geometry(page: import('@playwright/test').Page) {
   return page.evaluate(() => {
@@ -54,12 +54,27 @@ test('项目菜单 roving tabindex、导出两级 Escape 与 Tab 相邻焦点', 
   const rename = menu.getByRole('menuitem', { name: '重命名当前项目', exact: true });
   const importItem = menu.getByRole('menuitem', { name: '导入项目包', exact: true });
   const exportItem = menu.getByRole('menuitem', { name: '导出…', exact: true });
+  await expect(menu.getByRole('heading')).toHaveText(['当前项目', '研究记录', '数据', '工作目录', '外部访问']);
   await expect(rename).toBeFocused();
   await expect(rename).toHaveAttribute('tabindex', '0');
   await expect(importItem).toHaveAttribute('tabindex', '-1');
+  for (const name of ['AI 整理记录', '公开查证记录']) {
+    await page.keyboard.press('ArrowDown');
+    await expect(menu.getByRole('menuitem', { name, exact: true })).toBeFocused();
+  }
   await page.keyboard.press('ArrowDown');
   await expect(importItem).toBeFocused();
   await page.keyboard.press('ArrowDown');
+  await expect(exportItem).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(menu.getByRole('menuitem', { name: '更换工作文件夹' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(menu.getByRole('menuitem', { name: '外部 Agent 授权' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(rename).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowUp');
   await expect(exportItem).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('menuitem', { name: '下载可读摘要（Markdown）', exact: true })).toBeFocused();
@@ -73,6 +88,137 @@ test('项目菜单 roving tabindex、导出两级 Escape 与 Tab 相邻焦点', 
   await page.keyboard.press('Tab');
   await expect(menu).toBeHidden();
   await expect(page.getByRole('button', { name: 'Codex 对话', exact: true })).toBeFocused();
+  await trigger.press('Enter');
+  await page.keyboard.press('Shift+Tab');
+  await expect(menu).toBeHidden();
+  await expect(page.getByRole('button', { name: '打开卡片引用', exact: true })).toBeFocused();
+});
+
+test('项目菜单的记录和授权对话框内点击、Esc 与关闭按钮逐层还焦', async ({ page, workspace }) => {
+  const trigger = page.getByRole('button', { name: '项目菜单', exact: true });
+  const before = await workspace.state();
+  for (const name of ['AI 整理记录', '公开查证记录', '外部 Agent 授权']) {
+    const menu = await openProjectMenu(page);
+    const entry = menu.getByRole('menuitem', { name, exact: true });
+    const dialog = page.getByRole('dialog', { name, exact: true });
+    await expect(entry).toHaveAttribute('aria-haspopup', 'dialog');
+    if (name === '外部 Agent 授权') {
+      await openExternalAccess(page);
+      const input = dialog.getByRole('textbox', { name: 'Agent 名称' });
+      await input.fill('只编辑，不提交');
+      await page.keyboard.press('Home');
+      await expect(input).toBeFocused();
+    } else {
+      await entry.click();
+      await dialog.getByRole('heading', { name, exact: true }).click();
+    }
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(entry).toBeFocused({ timeout: 3000 });
+    await expect(entry).toHaveAttribute('tabindex', '0');
+    await page.keyboard.press('Enter');
+    await dialog.getByRole('button', { name: /^关闭/ }).first().click();
+    await expect(entry).toBeFocused({ timeout: 3000 });
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(trigger).toBeFocused();
+  }
+  expect(await workspace.state()).toEqual(before);
+});
+
+test('批注等待附着时从顶栏打开项目菜单，保留附着选择并单独禁用外部授权', async ({ page, workspace }) => {
+  await place(page, '批注目标', 310, 200);
+  await page.getByRole('button', { name: '文字', exact: true }).click();
+  await page.locator('.react-flow__pane').click({ position: { x: 650, y: 220 } });
+  const text = page.getByRole('textbox', { name: '独立文字', exact: true });
+  await text.pressSequentially('独立批注');
+  // 退出编辑后才保存批注的实测尺寸，先等这次布局写入再比较开关菜单前后的完整状态。
+  const { project, texts } = await workspace.state();
+  const textId = texts![0]!.id;
+  const layoutSaved = page.waitForResponse(response => {
+    const request = response.request();
+    if (request.method() !== 'POST' || !request.url().endsWith('/api/mapping/execute')) return false;
+    const command = request.postDataJSON();
+    return command.type === 'text.layout' && command.projectId === project.id && command.payload.id === textId;
+  });
+  await text.press('Escape');
+  expect((await layoutSaved).status()).toBe(200);
+  await expect(page.locator('.canvas-text-content')).toHaveAttribute('aria-disabled', 'false');
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  await page.getByRole('button', { name: '附着到卡片', exact: true }).click();
+  const prompt = page.getByText('点击要附着的卡片', { exact: true });
+  await expect(prompt).toBeVisible();
+  const before = await workspace.state();
+  const menu = await openProjectMenu(page);
+  await expect(menu.getByRole('menuitem', { name: '外部 Agent 授权' })).toBeDisabled({ timeout: 2000 });
+  await expect(menu.getByRole('menuitem', { name: 'AI 整理记录' })).toBeEnabled();
+  await expect(menu.getByRole('menuitem', { name: '公开查证记录' })).toBeEnabled();
+  await page.keyboard.press('End');
+  await expect(menu.getByRole('menuitem', { name: '更换工作文件夹' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(prompt).toBeVisible();
+  expect(await workspace.state()).toEqual(before);
+  await page.getByRole('button', { name: '批注目标', exact: true }).click();
+  await expect.poll(async () => (await workspace.state()).attachments?.[0]?.target?.itemId).toBe(before.cards[0]!.item.id);
+});
+
+test('撤销等待回执时两类记录不可用，外部授权仍按自身条件开放', async ({ page, workspace }) => {
+  await place(page, '等待撤销的卡片');
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/mapping/execute', async route => {
+    if (route.request().postDataJSON().type === 'history.undo') await held;
+    await route.continue();
+  });
+  try {
+    const undo = page.waitForRequest(request => request.url().endsWith('/api/mapping/execute') &&
+      request.postDataJSON().type === 'history.undo');
+    await page.getByRole('button', { name: '撤销', exact: true }).click();
+    await undo;
+    const menu = await openProjectMenu(page);
+    for (const name of ['AI 整理记录', '公开查证记录']) {
+      await expect(menu.getByRole('menuitem', { name })).toBeDisabled();
+    }
+    await expect(menu.getByRole('menuitem', { name: '外部 Agent 授权' })).toBeEnabled();
+    await page.keyboard.press('Escape');
+  } finally { release(); }
+  await expect.poll(async () => (await workspace.state()).cards.length).toBe(0);
+});
+
+test('标题输入期间打开项目菜单不提前提交标题，外部授权保持禁用', async ({ page, workspace }) => {
+  await page.getByRole('button', { name: '卡片', exact: true }).click();
+  await page.locator('.react-flow__pane').click({ position: { x: 440, y: 180 } });
+  const title = page.getByRole('textbox', { name: '卡片标题', exact: true });
+  await expect(title).toBeFocused();
+  const before = await workspace.state();
+  await title.fill('尚未完成的输入');
+  const menu = await openProjectMenu(page);
+  await expect(menu.getByRole('menuitem', { name: '外部 Agent 授权' })).toBeDisabled({ timeout: 2000 });
+  await expect(title).toBeFocused({ timeout: 2000 });
+  await expect(title).toHaveValue('尚未完成的输入');
+  expect(await workspace.state()).toEqual(before);
+  await title.press('Enter');
+  await expect.poll(async () => (await workspace.state()).cards[0]?.title).toBe('尚未完成的输入');
+});
+
+test('查看授权入口时不提前提交清空的独立文字', async ({ page, workspace }) => {
+  await page.getByRole('button', { name: '文字', exact: true }).click();
+  await page.locator('.react-flow__pane').click({ position: { x: 580, y: 250 } });
+  const editor = page.getByRole('textbox', { name: '独立文字', exact: true });
+  await editor.fill('留下这条批注');
+  await editor.press('Escape');
+  await expect.poll(async () => (await workspace.state()).texts?.[0]?.content.runs[0]?.text).toBe('留下这条批注');
+  await page.locator('.canvas-text-content').dblclick();
+  await editor.fill(' ');
+  const menu = await openProjectMenu(page);
+  await expect(menu.getByRole('menuitem', { name: '外部 Agent 授权', exact: true })).toBeDisabled({ timeout: 2000 });
+  await expect(editor).toBeFocused({ timeout: 2000 });
+  expect((await workspace.state()).texts).toHaveLength(1);
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(editor).toBeFocused();
+  await editor.press('Escape');
+  await expect.poll(async () => (await workspace.state()).texts).toEqual([]);
 });
 
 test('单卡片、单非卡片和多选的分享/复制禁用矩阵保持稳定', async ({ page, workspace }) => {
@@ -98,6 +244,43 @@ test('单卡片、单非卡片和多选的分享/复制禁用矩阵保持稳定'
   await expect(copy).toBeDisabled();
   await expect(copy).toHaveAttribute('title', '复制对象引用仅用于单个非卡片对象');
 });
+
+for (const focus of ['选区分享', '选区分享对话框', '复制对象引用', '打开卡片引用', 'Codex 对话']) {
+  test(`项目菜单移至相邻控件后真实撤权，原控件移除或禁用时回到项目按钮 · ${focus}`, async ({ page, workspace }) => {
+    const sharing = focus.startsWith('选区分享');
+    if (sharing) {
+      await place(page, '待分享的卡片');
+      await page.getByRole('button', { name: '待分享的卡片', exact: true }).click();
+    } else if (focus === '复制对象引用') {
+      await page.getByRole('button', { name: '形状', exact: true }).click();
+      await page.getByRole('menuitem', { name: '矩形', exact: true }).click();
+      await page.locator('.react-flow__pane').click({ position: { x: 375, y: 235 } });
+      await page.getByRole('img', { name: '矩形', exact: true }).click();
+    }
+    const neighbor = page.getByRole('button', { name: sharing ? '分享选区给外部 Agent' : focus, exact: true });
+    await expect(neighbor).toBeEnabled();
+    const menu = await openProjectMenu(page);
+    await page.keyboard.press(focus === 'Codex 对话' ? 'Tab' : 'Shift+Tab');
+    await expect(menu).toBeHidden();
+    await expect(neighbor).toBeFocused();
+    const dialog = page.getByRole('dialog', { name: '分享选区给外部 Agent', exact: true });
+    if (focus === '选区分享对话框') {
+      await page.keyboard.press('Enter');
+      const close = dialog.getByRole('button', { name: '关闭', exact: true });
+      await expect(close).toBeEnabled();
+      await close.focus();
+      await expect(close).toBeFocused();
+    }
+    const refusal = page.waitForResponse(response => response.url().includes('/changes?') && response.status() === 401);
+    workspace.revoke();
+    expect(await (await refusal).json()).toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(page.getByText(/授权已失效，请从本机启动入口重新打开/)).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    if (sharing || focus === '复制对象引用') await expect(neighbor).toHaveCount(0);
+    else await expect(neighbor).toHaveJSProperty('disabled', true);
+    await expect(page.getByRole('button', { name: '项目菜单', exact: true })).toBeFocused({ timeout: 2000 });
+  });
+}
 
 test('其他项目溢出保持原顺序与手动激活，当前项目缩窄后始终保留', async ({ page, workspace }) => {
   for (let index = 0; index < 6; index++) {
@@ -173,14 +356,18 @@ test('320×360 项目和导出菜单随 Home、End 和方向键滚动', async ({
   const main = page.getByRole('menu', { name: '项目菜单', exact: true });
   const rename = main.getByRole('menuitem', { name: '重命名当前项目' });
   const directory = main.getByRole('menuitem', { name: '更换工作文件夹' });
+  const external = main.getByRole('menuitem', { name: '外部 Agent 授权' });
   await expect(directory).toBeVisible();
   await expect(rename).toBeFocused();
   await page.keyboard.press('End');
-  await expect(directory).toBeFocused();
-  await expect(directory).toBeInViewport({ ratio: 1, timeout: 3000 });
+  await expect(external).toBeFocused();
+  await expect(external).toBeInViewport({ ratio: 1, timeout: 3000 });
   await page.keyboard.press('Home');
   await expect(rename).toBeFocused();
   await expect(rename).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('ArrowUp');
+  await expect(external).toBeFocused();
+  await expect(external).toBeInViewport({ ratio: 1 });
   await page.keyboard.press('ArrowUp');
   await expect(directory).toBeFocused();
   await expect(directory).toBeInViewport({ ratio: 1 });
@@ -261,6 +448,52 @@ test('导入对话框关闭后焦点回项目菜单触发器', async ({ page, wo
   await dialog.getByRole('button', { name: '取消', exact: true }).click();
   await expect(page.getByRole('button', { name: '项目菜单', exact: true })).toBeFocused();
 });
+
+for (const focus of ['切换到主工作区', '更多情境操作子项']) {
+  test(`760px 从项目菜单 Tab 到情境操作后真实撤权，焦点回到项目按钮 · ${focus}`, async ({ page, workspace }) => {
+    if (focus === '更多情境操作子项') {
+      await place(page, '返回写字板的卡片');
+      await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+      await page.getByRole('complementary', { name: '写字板', exact: true })
+        .getByRole('button', { name: '返回画布', exact: true }).click();
+    }
+    await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+      route.fulfill({ json: { loggedIn: false, modelAvailable: false } }));
+    await page.setViewportSize({ width: 760, height: 800 });
+    const chat = page.getByRole('button', { name: 'Codex 对话', exact: true });
+    await chat.click();
+    const main = page.getByRole('button', { name: '切换到主工作区', exact: true });
+    await expect(main).toBeVisible();
+    const menu = await openProjectMenu(page);
+    await page.keyboard.press('Tab');
+    await expect(menu).toBeHidden();
+    await expect(main).toBeFocused();
+    const more = page.getByRole('button', { name: '更多情境操作', exact: true });
+    const item = page.getByRole('menuitem', { name: '切换到聊天', exact: true });
+    if (focus === '更多情境操作子项') {
+      await page.keyboard.press('Enter');
+      await expect(more).toBeVisible();
+      await openProjectMenu(page);
+      await page.keyboard.press('Tab');
+      await expect(page.getByRole('button', { name: '返回写字板', exact: true })).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(more).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(item).toBeFocused();
+    }
+    const refusal = page.waitForResponse(response => response.url().includes('/changes?') && response.status() === 401);
+    workspace.revoke();
+    expect(await (await refusal).json()).toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(page.getByText(/授权已失效，请从本机启动入口重新打开/)).toBeVisible();
+    await expect(main).toHaveCount(0);
+    await expect(more).toHaveCount(0);
+    await expect(item).toHaveCount(0);
+    await expect(chat).toHaveJSProperty('disabled', true);
+    const trigger = page.getByRole('button', { name: '项目菜单', exact: true });
+    await expect(trigger).toBeEnabled();
+    await expect(trigger).toBeFocused({ timeout: 2000 });
+  });
+}
 
 test('900px 分屏保持单行，目录异常与情境操作可读且保留全名', async ({ page, workspace }) => {
   const id = (await workspace.state()).project.id;

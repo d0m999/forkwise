@@ -8,6 +8,7 @@ import type { PdfSegmentResult } from '../../backend/src/mapping/pdf-segment-con
 import { pdf } from '../../backend/tests/fixtures/pdf';
 import { createTestProject } from './project-fixture';
 import { expect, test } from './writing-board-fixture';
+import { openExternalAccess } from './topbar-fixture';
 
 test('工作台授权 PDF 页段，编译 stdio 和 HTTP 读同一原件，精确引用可定位并可撤权', async ({ page, workspace }, testInfo) => {
   const backend = resolve('../backend');
@@ -39,12 +40,6 @@ test('工作台授权 PDF 页段，编译 stdio 和 HTTP 读同一原件，精�
   await page.reload();
 
   const dialog = page.getByRole('dialog', { name: '外部 Agent 授权' });
-  const nav = page.getByRole('button', { name: '项目导航', exact: true });
-  async function openAccess() {
-    if (await nav.getAttribute('aria-expanded') !== 'true') await nav.click();
-    await page.getByRole('button', { name: '外部 Agent 授权', exact: true }).click();
-    await expect(dialog).toBeVisible();
-  }
   const client = new Client({ name: 'workspace-pdf-stdio', version: '1.0.0' });
   let transport: StdioClientTransport | undefined;
   const resourceLog = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
@@ -57,7 +52,7 @@ test('工作台授权 PDF 页段，编译 stdio 和 HTTP 读同一原件，精�
     return (reply.structuredContent as { response: PdfSegmentResult }).response;
   };
   try {
-    await openAccess();
+    await openExternalAccess(page);
     await dialog.getByLabel('Agent 名称').fill('外部页段联验');
     await dialog.getByRole('button', { name: '生成待授权凭据' }).click();
     const token = await dialog.getByLabel('待授权凭据').inputValue();
@@ -151,7 +146,7 @@ test('工作台授权 PDF 页段，编译 stdio 和 HTTP 读同一原件，精�
     await pdfTab.close();
     await cited.getByRole('button', { name: '取消', exact: true }).click();
 
-    await openAccess();
+    await openExternalAccess(page);
     await dialog.getByRole('button', { name: '撤销授权' }).click();
     await expect(dialog.getByRole('heading', { name: '外部页段联验 已撤销' })).toBeVisible();
     expect(await segment({ reference: excerpt.reference })).toMatchObject({ isError: true, structuredContent: { error: { code: 'EXTERNAL_ACCESS_INACTIVE' } } });

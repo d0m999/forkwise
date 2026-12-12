@@ -11,6 +11,7 @@ import { createFrameCommand } from '../src/canvas-frame-commands';
 import { EXPORT_PADDING } from '../src/canvas-export-markers';
 import { createTestProject } from './project-fixture';
 import { expect, test } from './writing-board-fixture';
+import { openExternalAccess } from './topbar-fixture';
 
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const rendererPath = '**/workspace/selection-export-renderer';
@@ -100,12 +101,6 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
   await page.reload();
 
   const authorization = page.getByRole('dialog', { name: '外部 Agent 授权' });
-  const navigation = page.getByRole('button', { name: '项目导航', exact: true });
-  const openAccess = async () => {
-    if (await navigation.getAttribute('aria-expanded') !== 'true') await navigation.click();
-    await page.getByRole('button', { name: '外部 Agent 授权', exact: true }).click();
-    await expect(authorization).toBeVisible();
-  };
   const resourceLog = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
   const client = new Client({ name: 'workspace-selection-export-stdio', version: '1.0.0' });
   let transport: StdioClientTransport | undefined;
@@ -144,7 +139,7 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
   };
 
   try {
-    await openAccess();
+    await openExternalAccess(page);
     await authorization.getByLabel('Agent 名称').fill('选区成品联验');
     await authorization.getByRole('button', { name: '生成待授权凭据' }).click();
     const token = await authorization.getByLabel('待授权凭据').inputValue();
@@ -169,7 +164,7 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
     await expect(session.getByText('导出 PNG', { exact: false })).toContainText('已开放');
     const sessionId = (await response('forkwise_external_access')).id;
     await authorization.getByRole('button', { name: '关闭', exact: true }).click();
-    if (await navigation.getAttribute('aria-expanded') === 'true') await navigation.click();
+    await page.keyboard.press('Escape');
 
     await page.getByRole('button', { name: '分区1', exact: true }).click();
     await page.getByRole('button', { name: '分享选区给外部 Agent', exact: true }).click();
@@ -351,7 +346,7 @@ test('外部 stdio 从同一快照取回两种成品，并在正式工作台恢�
     expect(oversizedResult).not.toHaveProperty('artifact');
     expect((await getBytes(png.taskId, 'png')).bytes).toEqual(picture.bytes);
 
-    await openAccess();
+    await openExternalAccess(page);
     await authorization.getByLabel('Agent 名称').fill('同项目其他凭据');
     await authorization.getByRole('button', { name: '生成待授权凭据' }).click();
     const otherToken = await authorization.getByLabel('待授权凭据').inputValue();

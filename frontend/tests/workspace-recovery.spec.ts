@@ -1,4 +1,5 @@
 import { createTestProject, projectFixtureHome, releaseProjectFixtureHome } from "./project-fixture";
+import { selectProject } from "./topbar-fixture";
 import { expectTextValue, readTextValue, commandBodyText } from "./text-editor-assertions";
 import { observeBodyInput, bodyInputObservations } from "./body-input-fixture";
 import { test, expect, type Page } from "@playwright/test";
@@ -221,6 +222,38 @@ async function seedRecoveryJournal(
   return command;
 }
 
+async function seedRecoveryBesideDamagedJournal(
+  page: Page,
+  projectId: string,
+  card: Card,
+  text: string,
+) {
+  const keysBeforeValid = await page.evaluate(() => Object.keys(localStorage));
+  const valid = await seedRecoveryJournal(page, projectId, card, text);
+  const validKeys = await page.evaluate(
+    (beforeKeys) => Object.keys(localStorage).filter((key) => !beforeKeys.includes(key)),
+    keysBeforeValid,
+  );
+  expect(validKeys).toHaveLength(1);
+  const validKey = validKeys[0]!;
+  expect(validKey).toMatch(/^forkwise:recovery:v1:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+
+  async function waitForConfirmation(damagedKey: string, raw: string) {
+    // 服务端回读成功时，本页可能还没收到回执。刷新前保留损坏原串，等合法草稿和接管它的编辑器记录都清除。
+    await page.waitForFunction(({ damagedKey, raw, validKey, projectId, cardId }) => {
+      if (localStorage.getItem(damagedKey) !== raw) throw new Error("损坏恢复原串在确认期间改变");
+      if (localStorage.getItem(validKey) !== null) return false;
+      const prefix = "forkwise:recovery:v1:";
+      return !Object.keys(localStorage).some((key) => {
+        if (!key.startsWith(prefix + "[")) return false;
+        const owner = JSON.parse(key.slice(prefix.length));
+        return owner[1] === projectId && owner[2] === cardId;
+      });
+    }, { damagedKey, raw, validKey, projectId, cardId: card.id }, { timeout: 5000 });
+  }
+  return { valid, waitForConfirmation };
+}
+
 
 test("D5 保存失败继续输入，刷新从原卡恢复最新草稿并真实落盘", async ({
   page,
@@ -401,7 +434,7 @@ test("D5 SQLite已提交但丢ACK，重开先原请求重试再保存新generati
   await body.fill("后来继续输入");
   await page.reload();
   await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-    "title",
+    "data-project-id",
     projectId,
   );
   await page.unroute("**/api/mapping/execute");
@@ -829,10 +862,7 @@ for (const boundary of ["card", "project", "close"] as const) {
         .poll(() => new URL(page.url()).searchParams.get("project"))
         .not.toBe(projectId);
       otherProjectId = new URL(page.url()).searchParams.get("project")!;
-      await page.locator(`[role=tab][data-project-id="${projectId}"]`).click();
-      await expect(
-        page.locator(`[role=tab][data-project-id="${projectId}"]`),
-      ).toHaveAttribute("aria-selected", "true");
+      await selectProject(page, projectId);
     }
     await seedRecoveryJournal(
       page,
@@ -874,14 +904,8 @@ for (const boundary of ["card", "project", "close"] as const) {
           originalCard.title,
         );
       } else if (boundary === "project") {
-        await page.locator(`[role=tab][data-project-id="${otherProjectId}"]`).click();
-        await expect(
-          page.locator(`[role=tab][data-project-id="${otherProjectId}"]`),
-        ).toHaveAttribute("aria-selected", "true");
-        await page.locator(`[role=tab][data-project-id="${projectId}"]`).click();
-        await expect(
-          page.locator(`[role=tab][data-project-id="${projectId}"]`),
-        ).toHaveAttribute("aria-selected", "true");
+        await selectProject(page, otherProjectId!);
+        await selectProject(page, projectId);
         await openBody(originalCard);
       } else {
         await page.getByRole("button", { name: "关闭正文" }).click();
@@ -1197,7 +1221,7 @@ test("S5-R3 原请求缺省媒体要求的损坏恢复隔离原字节，合法�
   try {
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     const restore = page.getByRole("button", { name: "恢复草稿", exact: true });
@@ -1216,20 +1240,12 @@ test("S5-R3 原请求缺省媒体要求的损坏恢复隔离原字节，合法�
       raw,
     );
     await expect(page.getByRole("status")).not.toHaveText("已保存到本机");
-    const keysBeforeValid = await page.evaluate(() => Object.keys(localStorage));
-    const valid = await seedRecoveryJournal(
+    const { valid, waitForConfirmation } = await seedRecoveryBesideDamagedJournal(
       page,
       projectId,
       card,
       "同库合法恢复正文",
     );
-    const validKeys = await page.evaluate(
-      (beforeKeys) => Object.keys(localStorage).filter((key) => !beforeKeys.includes(key)),
-      keysBeforeValid,
-    );
-    expect(validKeys).toHaveLength(1);
-    const validKey = validKeys[0];
-    expect(validKey).toMatch(/^forkwise:recovery:v1:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
     await page.reload();
     await expect(restore).toHaveCount(1);
     await restore.click();
@@ -1241,21 +1257,10 @@ test("S5-R3 原请求缺省媒体要求的损坏恢复隔离原字节，合法�
     expect(await page.evaluate((key) => localStorage.getItem(key), key)).toBe(
       raw,
     );
-    // A durable server readback does not establish that this browser confirmed
-    // the receipt. Keep the damaged bytes while the seeded and owner journals clear.
-    await page.waitForFunction(({ damagedKey, raw, validKey, projectId, cardId }) => {
-      if (localStorage.getItem(damagedKey) !== raw) throw new Error("损坏恢复原串在确认期间改变");
-      if (localStorage.getItem(validKey) !== null) return false;
-      const prefix = "forkwise:recovery:v1:";
-      return !Object.keys(localStorage).some((key) => {
-        if (!key.startsWith(prefix + "[")) return false;
-        const owner = JSON.parse(key.slice(prefix.length));
-        return owner[1] === projectId && owner[2] === cardId;
-      });
-    }, { damagedKey: key, raw, validKey, projectId, cardId: card.id }, { timeout: 5000 });
+    await waitForConfirmation(key, raw);
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     await expect(restore).toHaveCount(0);
@@ -1566,7 +1571,7 @@ test("S5-R3 标题原请求夹带正文资源字段须隔离，不能拒绝后�
   try {
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     const restore = page.getByRole("button", { name: "恢复草稿", exact: true });
@@ -1968,7 +1973,7 @@ test("S5-R4 同目标generation不同文本的journal保留原件隔离，合法
   try {
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     const restore = page.getByRole("button", { name: "恢复草稿", exact: true });
@@ -1986,7 +1991,7 @@ test("S5-R4 同目标generation不同文本的journal保留原件隔离，合法
       raw,
     );
     await expect(page.getByRole("status")).not.toHaveText("已保存到本机");
-    const valid = await seedRecoveryJournal(
+    const { valid, waitForConfirmation } = await seedRecoveryBesideDamagedJournal(
       page,
       projectId,
       card,
@@ -2000,9 +2005,10 @@ test("S5-R4 同目标generation不同文本的journal保留原件隔离，合法
       .toBe("独立合法草稿可恢复");
     expect(requests).toEqual([valid]);
     await expect(page.getByRole("status")).not.toHaveText("已保存到本机");
+    await waitForConfirmation(key, raw);
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     expect((await draftProject(page)).cards[0].body.blocks[0].text).toBe(
@@ -2088,7 +2094,7 @@ test("S5-R4 同文本generation不同原commandId隔离，不能确认未执行�
   try {
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     const restore = page.getByRole("button", { name: "恢复草稿", exact: true });
@@ -2106,7 +2112,7 @@ test("S5-R4 同文本generation不同原commandId隔离，不能确认未执行�
       raw,
     );
     await expect(page.getByRole("status")).not.toHaveText("已保存到本机");
-    const valid = await seedRecoveryJournal(
+    const { valid, waitForConfirmation } = await seedRecoveryBesideDamagedJournal(
       page,
       projectId,
       card,
@@ -2120,9 +2126,10 @@ test("S5-R4 同文本generation不同原commandId隔离，不能确认未执行�
       .toBe("独立合法草稿可恢复");
     expect(requests).toEqual([valid]);
     await expect(page.getByRole("status")).not.toHaveText("已保存到本机");
+    await waitForConfirmation(key, raw);
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     expect((await draftProject(page)).cards[0].body.blocks[0].text).toBe(
@@ -2216,7 +2223,7 @@ test("S5-R4 同generation无command投影的expected不同须隔离", async ({
   try {
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     const restore = page.getByRole("button", { name: "恢复草稿", exact: true });
@@ -2234,7 +2241,7 @@ test("S5-R4 同generation无command投影的expected不同须隔离", async ({
       raw,
     );
     await expect(page.getByRole("status")).not.toHaveText("已保存到本机");
-    const valid = await seedRecoveryJournal(
+    const { valid, waitForConfirmation } = await seedRecoveryBesideDamagedJournal(
       page,
       projectId,
       card,
@@ -2248,9 +2255,10 @@ test("S5-R4 同generation无command投影的expected不同须隔离", async ({
       .toBe("独立合法草稿可恢复");
     expect(requests).toEqual([valid]);
     await expect(page.getByRole("status")).not.toHaveText("已保存到本机");
+    await waitForConfirmation(key, raw);
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     expect((await draftProject(page)).cards[0].body.blocks[0].text).toBe(
@@ -2354,7 +2362,7 @@ test("S5-R4 同卡不同field同generation各自确认，不吞掉标题原请�
     expect(requests).toEqual([bodyCommand, titleCommand]);
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     expect((await draftProject(page)).cards[0]).toEqual(saved.cards[0]);
@@ -2427,7 +2435,7 @@ test("S5-R4 合法无command重复投影恢复实际丢ACK原请求，不重建�
     expect(await draftProject(page)).toEqual(committed);
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     await expect(
@@ -2511,7 +2519,7 @@ test("S5-R4 同generation跨投影媒体要求不得被较弱原请求确认", a
   try {
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     const restore = page.getByRole("button", { name: "恢复草稿", exact: true });
@@ -2529,7 +2537,7 @@ test("S5-R4 同generation跨投影媒体要求不得被较弱原请求确认", a
       raw,
     );
     await expect(page.getByRole("status")).not.toHaveText("已保存到本机");
-    const valid = await seedRecoveryJournal(
+    const { valid, waitForConfirmation } = await seedRecoveryBesideDamagedJournal(
       page,
       projectId,
       card,
@@ -2543,9 +2551,10 @@ test("S5-R4 同generation跨投影媒体要求不得被较弱原请求确认", a
       .toBe("独立合法草稿可恢复");
     expect(requests).toEqual([valid]);
     await expect(page.getByRole("status")).not.toHaveText("已保存到本机");
+    await waitForConfirmation(key, raw);
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     expect((await draftProject(page)).cards[0].body.blocks[0].text).toBe(
@@ -2605,7 +2614,7 @@ test("S5-R4 正常pending和drafts重复投影原封重放，旧ACK只确认原g
   await page.unroute("**/api/mapping/execute");
   await page.reload();
   await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-    "title",
+    "data-project-id",
     projectId,
   );
   const requests: Command[] = [];
@@ -2641,7 +2650,7 @@ test("S5-R4 正常pending和drafts重复投影原封重放，旧ACK只确认原g
     ).toHaveLength(1);
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     expect(await draftProject(page)).toEqual(saved);
@@ -2720,7 +2729,7 @@ test("S5-R4 不同card的同generation恢复分别保存原卡并保留未执行
     expect(saved.cards[1].id).toBe(second.id);
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     expect(await draftProject(page)).toEqual(saved);
@@ -2794,7 +2803,7 @@ test("S5-R4 不同generation复用commandId却改变原请求须隔离", async (
   try {
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     const restore = page.getByRole("button", { name: "恢复草稿", exact: true });
@@ -2812,7 +2821,7 @@ test("S5-R4 不同generation复用commandId却改变原请求须隔离", async (
       raw,
     );
     await expect(page.getByRole("status")).not.toHaveText("已保存到本机");
-    const valid = await seedRecoveryJournal(
+    const { valid, waitForConfirmation } = await seedRecoveryBesideDamagedJournal(
       page,
       projectId,
       card,
@@ -2826,9 +2835,10 @@ test("S5-R4 不同generation复用commandId却改变原请求须隔离", async (
       .toBe("独立合法草稿可恢复");
     expect(requests).toEqual([valid]);
     await expect(page.getByRole("status")).not.toHaveText("已保存到本机");
+    await waitForConfirmation(key, raw);
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     expect((await draftProject(page)).cards[0].body.blocks[0].text).toBe(
@@ -2992,7 +3002,7 @@ test("S5-R4 非法command占位不能当作尚未生成的合法重复投影", a
   try {
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     const restore = page.getByRole("button", { name: "恢复草稿", exact: true });
@@ -3010,7 +3020,7 @@ test("S5-R4 非法command占位不能当作尚未生成的合法重复投影", a
       raw,
     );
     await expect(page.getByRole("status")).not.toHaveText("已保存到本机");
-    const valid = await seedRecoveryJournal(
+    const { valid, waitForConfirmation } = await seedRecoveryBesideDamagedJournal(
       page,
       projectId,
       card,
@@ -3024,9 +3034,10 @@ test("S5-R4 非法command占位不能当作尚未生成的合法重复投影", a
       .toBe("独立合法草稿可恢复");
     expect(requests).toEqual([valid]);
     await expect(page.getByRole("status")).not.toHaveText("已保存到本机");
+    await waitForConfirmation(key, raw);
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     expect((await draftProject(page)).cards[0].body.blocks[0].text).toBe(
@@ -3209,7 +3220,7 @@ test("S5-R5 closed-only媒体拒绝保留可见输入和缓存，原请求重试
   try {
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     await page.getByRole("button", { name: "恢复草稿", exact: true }).click();
@@ -3230,7 +3241,7 @@ test("S5-R5 closed-only媒体拒绝保留可见输入和缓存，原请求重试
     expect((await cache()).some((x) => x.raw.includes(text))).toBe(true);
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     await expect(page.getByLabel("草稿恢复")).toContainText(text);
@@ -3306,7 +3317,7 @@ test("S5-R5 queued-only丢ACK保留可见输入，明确重试原请求只持久
   try {
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     await page.getByRole("button", { name: "恢复草稿", exact: true }).click();
@@ -3337,7 +3348,7 @@ test("S5-R5 queued-only丢ACK保留可见输入，明确重试原请求只持久
     expect(requests[2].expected).toBe(committed.cards[0].body.versionId);
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     await page.getByRole("button", { name: "编辑正文", exact: true }).click();
@@ -3441,7 +3452,7 @@ for (const refusal of [
     try {
       await page.reload();
       await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-        "title",
+        "data-project-id",
         projectId,
       );
       await page.getByRole("button", { name: "恢复草稿", exact: true }).click();
@@ -3529,14 +3540,7 @@ for (const refusal of [
               .getByRole("tab", { selected: true })
               .getAttribute("data-project-id"),
           });
-          await reopened
-            .getByRole("tab")
-            .filter({
-              has: reopened.locator(
-                `small:text-is("${projectId.slice(0, 6)}")`,
-              ),
-            })
-            .click();
+          await selectProject(reopened, projectId);
           reopenedTimeline.push({
             phase: "after-tab-click-before-editor",
             target: projectId,
@@ -3582,7 +3586,7 @@ for (const refusal of [
         await expect(page).not.toHaveURL(/#token=/);
         // Removing the token precedes session authorization and project loading.
         await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-          "title",
+          "data-project-id",
           projectId,
         );
       }
@@ -3686,7 +3690,7 @@ for (const refusal of ["MEDIA_NOT_PERSISTED", "INVALID_COMMAND"] as const) {
     try {
       await page.reload();
       await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-        "title",
+        "data-project-id",
         projectId,
       );
       await page.getByRole("button", { name: "恢复草稿", exact: true }).click();
@@ -3759,7 +3763,7 @@ for (const refusal of ["MEDIA_NOT_PERSISTED", "INVALID_COMMAND"] as const) {
         ).toHaveLength(1);
         await page.reload();
         await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-          "title",
+          "data-project-id",
           projectId,
         );
         await page
@@ -3865,7 +3869,7 @@ test("S5-R6 active同字段不同generation逆序须隔离原字节，不能执�
   try {
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     const offered = page.getByRole("button", { name: "恢复草稿", exact: true });
@@ -3894,7 +3898,7 @@ test("S5-R6 active同字段不同generation逆序须隔离原字节，不能执�
     await expect(page.getByRole("status")).not.toHaveText("已保存到本机");
     await page.reload();
     await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-      "title",
+      "data-project-id",
       projectId,
     );
     expect(await page.evaluate((key) => localStorage.getItem(key), key)).toBe(
@@ -4029,7 +4033,7 @@ for (const scenario of [
     try {
       await page.reload();
       await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-        "title",
+        "data-project-id",
         projectId,
       );
       await expect(
@@ -4073,7 +4077,7 @@ for (const scenario of [
       ).toHaveLength(1);
       await page.reload();
       await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-        "title",
+        "data-project-id",
         projectId,
       );
       await expect(
@@ -4221,7 +4225,7 @@ for (const queue of ["pending", "closed"] as const) {
       await page.unroute("**/api/mapping/execute");
       await page.reload();
       await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-        "title",
+        "data-project-id",
         projectId,
       );
       await expect(page.getByRole("status")).toHaveText("有待恢复的未确认草稿");
@@ -4269,7 +4273,7 @@ for (const queue of ["pending", "closed"] as const) {
       ).toEqual([]);
       await page.reload();
       await expect(page.getByRole("tab", { selected: true })).toHaveAttribute(
-        "title",
+        "data-project-id",
         projectId,
       );
       await page.getByRole("button", { name: "编辑正文", exact: true }).click();

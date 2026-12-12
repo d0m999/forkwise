@@ -1131,6 +1131,7 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   padding: 16px;
   border-radius: 12px;
 }
+.workspace:has(> .project-nav) > .workspace-main > .recovery-panel { z-index: 9; }
 .recovery-panel pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { loadImage, createCanvas } from '../../backend/node_modules/@napi-rs/canvas/index.js';
 import type { Page } from '@playwright/test';
@@ -6,7 +6,8 @@ import { test, expect, place, type Workspace } from './writing-board-fixture';
 import { seedCanvasExportSample } from './canvas-export-fixture';
 import { connectorSvgEnds, connectorSurfaceBox, seedConnectorCard } from './connector-ui-fixture';
 import { EXPORT_CAPTURE_EVENT, EXPORT_CONTENT_SELECTOR, EXPORT_IGNORE_SELECTOR, EXPORT_PADDING } from '../src/canvas-export-markers';
-import { openExportMenu, openProjectMenu } from './topbar-fixture';
+import { openExportMenu, openProjectMenu, selectProject } from './topbar-fixture';
+import { createTestProject } from './project-fixture';
 
 // 内容范围用 querySelectorAll 命中后代，这里用 matches 命中控件自身。连线文字因此两边都有。
 // 内容只按控件自己判定：会话容器里的 textarea 祖先虽带 .connector-label，也不能算内容。
@@ -485,6 +486,74 @@ async function releaseCanvasExport(page: Page) {
     delete (window as unknown as { __releaseExportHold?: unknown }).__releaseExportHold;
   });
 }
+
+test('前一项目的 PNG 光栅化迟到时，切换后导出的屏外卡片仍与单独导出逐像素一致', async ({ page, workspace }, info) => {
+  await seedConnectorCard(page, workspace, 'far-export-card', 4000, 3000);
+  const second = (await workspace.state()).project;
+  const action = page.getByRole('menuitem', { name: '下载画布图像（PNG）', exact: true });
+  const viewport = () => page.locator('.canvas .react-flow__viewport').evaluate(element => ({
+    exporting: element.closest('.canvas')!.hasAttribute('data-exporting'),
+    transform: getComputedStyle(element).transform,
+  }));
+  const downloads: string[] = [];
+  page.on('download', download => downloads.push(download.suggestedFilename()));
+  const resting = await viewport();
+  await openExportMenu(page);
+  const baselineDownload = page.waitForEvent('download');
+  await action.click();
+  const baselinePath = info.outputPath('standalone.png');
+  await (await baselineDownload).saveAs(baselinePath);
+  const baseline = await decodedPng(baselinePath);
+  expect(inkPixels(baseline, { x: EXPORT_PADDING, y: EXPORT_PADDING, width: 160, height: 56 })).toBeGreaterThan(20);
+
+  await createTestProject(page, '先导出的研究');
+  await place(page, '等待光栅化的卡片');
+  await openExportMenu(page);
+  // 只暂缓第一张真实 PNG 的回调，后续导出仍使用原生光栅化。
+  const raster = await page.evaluateHandle(() => {
+    const original = HTMLCanvasElement.prototype.toBlob;
+    let release!: () => void;
+    const ready = new Promise<number>(resolve => {
+      HTMLCanvasElement.prototype.toBlob = function (callback, type, quality) {
+        HTMLCanvasElement.prototype.toBlob = original;
+        original.call(this, blob => {
+          release = () => callback(blob);
+          resolve(blob?.size ?? 0);
+        }, type, quality);
+      };
+    });
+    return { ready, release: () => release() };
+  });
+  await action.click();
+  expect(await raster.evaluate(hold => hold.ready)).toBeGreaterThan(8);
+  const first = await viewport();
+  await selectProject(page, second.id);
+  await expect(page.getByRole('button', { name: '连线的卡片', exact: true })).toBeAttached();
+  const switched = await viewport();
+  await openExportMenu(page);
+  await holdCanvasExport(page);
+  await action.click();
+  await expect(page.locator('.canvas[data-exporting]')).toHaveCount(1);
+  const capturing = await viewport();
+  await raster.evaluate(hold => hold.release());
+  await raster.dispose();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const afterRelease = await viewport();
+  await page.screenshot({ path: info.outputPath('after-release.png') });
+  const currentDownload = page.waitForEvent('download');
+  await releaseCanvasExport(page);
+  const currentPath = info.outputPath('overlap.png');
+  await (await currentDownload).saveAs(currentPath);
+  const actual = await decodedPng(currentPath);
+  await writeFile(info.outputPath('viewports.json'), JSON.stringify({ resting, first, switched, capturing, afterRelease, downloads }));
+  expect.soft(switched).toEqual(resting);
+  expect.soft(capturing.transform).not.toBe(resting.transform);
+  expect.soft(afterRelease).toEqual(capturing);
+  const filename = `${second.name}-r${second.revision}.png`;
+  expect.soft(downloads).toEqual([filename, filename]);
+  expect.soft([actual.width, actual.height]).toEqual([baseline.width, baseline.height]);
+  expect(actual.data.equals(baseline.data)).toBe(true);
+});
 
 test('导出进行中开始拖动时不下载未保存预览，取消后同一 revision 可重新导出', async ({ page, workspace }) => {
   await place(page, '在途拖动卡');

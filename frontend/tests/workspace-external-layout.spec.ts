@@ -5,6 +5,7 @@ import { StdioClientTransport } from '../../backend/node_modules/@modelcontextpr
 import { formatCanvasReference, parseCanvasReference } from '../../backend/src/mapping/card-reference';
 import { createFrameCommand } from '../src/canvas-frame-commands';
 import { expect, test } from './writing-board-fixture';
+import { openExternalAccess } from './topbar-fixture';
 
 test('正式工作台批准固定选区两列布局，编译 MCP 恢复回执并核对撤销重做', async ({ page, workspace }, testInfo) => {
   const backend = resolve('../backend');
@@ -16,12 +17,6 @@ test('正式工作台批准固定选区两列布局，编译 MCP 恢复回执并
   const history = async () => (await page.request.get(`${workspace.origin}/api/mapping/projects/${projectId}/history`)).json();
   const dialog = page.getByRole('dialog', { name: '外部 Agent 授权' });
   const operations = dialog.getByRole('region', { name: '选区整理记录' });
-  const navigation = page.getByRole('button', { name: '项目导航', exact: true });
-  async function openAccess() {
-    if (await navigation.getAttribute('aria-expanded') !== 'true') await navigation.click();
-    await page.getByRole('button', { name: '外部 Agent 授权', exact: true }).click();
-    await expect(dialog).toBeVisible();
-  }
   const evidence: Record<string, unknown> = { build };
   const client = new Client({ name: 'workspace-stdio-layout', version: '1.0.0' });
   let transport: StdioClientTransport | undefined, pid: number | null = null;
@@ -59,7 +54,7 @@ test('正式工作台批准固定选区两列布局，编译 MCP 恢复回执并
     for (const id of cards) await expect.poll(async () => (await workspace.state()).cards.find(card => card.id === id)?.item.heightPolicy?.necessaryHeight)
       .toBeGreaterThan(0);
 
-    await openAccess();
+    await openExternalAccess(page);
     await dialog.getByLabel('Agent 名称').fill('选区整理验证');
     await dialog.getByRole('button', { name: '生成待授权凭据' }).click();
     const token = await dialog.getByLabel('待授权凭据').inputValue();
@@ -78,7 +73,7 @@ test('正式工作台批准固定选区两列布局，编译 MCP 恢复回执并
       confirmation: expect.arrayContaining([{ action: 'canvas.layout', requirement: 'per_operation', available: true }]),
     } });
     await dialog.getByRole('button', { name: '关闭', exact: true }).click();
-    if (await navigation.getAttribute('aria-expanded') === 'true') await navigation.click();
+    await page.keyboard.press('Escape');
 
     await page.getByRole('img', { name: '随动批注', exact: true }).click();
     await page.getByRole('button', { name: frame.name, exact: true }).click({ modifiers: ['Shift'] });
@@ -109,7 +104,7 @@ test('正式工作台批准固定选区两列布局，编译 MCP 恢复回执并
       isError: true, structuredContent: { error: { code: 'APPROVAL_REQUIRED' } },
     });
     expect(await history()).toEqual(oldHistory);
-    await openAccess();
+    await openExternalAccess(page);
     const operation = operations.getByRole('article', { name: '选区整理 ' + input.commandId, exact: true });
     await expect(operation).toContainText('布局基准');
     await expect(operation).toContainText('附着于 合成卡片 card-c');
@@ -184,7 +179,7 @@ test('正式工作台批准固定选区两列布局，编译 MCP 恢复回执并
     await page.goto('about:blank');
     await workspace.open(page);
     expect(await ok('forkwise_execute_canvas_layout', submission)).toEqual(receipt);
-    await openAccess();
+    await openExternalAccess(page);
     await expect(operation).toContainText('已有回执');
     const structure = { projectId, commandId: crypto.randomUUID(), shareId,
       intent: { kind: 'group-create', targets: targets.slice(0, 2) } };
@@ -215,7 +210,7 @@ test('正式工作台批准固定选区两列布局，编译 MCP 恢复回执并
       .toEqual(members);
     expect((await workspace.state()).connectors).toEqual(moved.connectors);
     await page.screenshot({ path: testInfo.outputPath('layout-group-redone.png') });
-    await openAccess();
+    await openExternalAccess(page);
     await dialog.getByRole('button', { name: '撤销授权' }).click();
     await expect(dialog.getByRole('heading', { name: '选区整理验证 已撤销' })).toBeVisible();
     expect(await call('forkwise_canvas_layout_receipt', { projectId, commandId: input.commandId })).toMatchObject({ isError: true });

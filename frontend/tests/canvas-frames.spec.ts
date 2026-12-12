@@ -774,31 +774,44 @@ test('分区编辑固定进入时版本，外部同步后旧草稿409保留，�
 });
 
 
-test('分区编辑成功 ACK 在途改选空白后结束原会话，不抢回焦点或选择', async ({ page, workspace }) => {
-  const f = await frameWithGroup(page, workspace);
-  let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
-  const attempts: any[] = [];
-  await page.route('**/api/mapping/execute', async route => {
-    const command = route.request().postDataJSON();
-    if (command.type !== 'frame.edit') { await route.continue(); return; }
-    const response = await route.fetch(); attempts.push({ command, status: response.status() });
-    await gate; await route.fulfill({ response });
+for (const action of ['改选空白', '聚焦项目导航'] as const) {
+  test(`分区编辑成功 ACK 在途${action}后结束原会话，不抢回焦点或选择`, async ({ page, workspace }) => {
+    const f = await frameWithGroup(page, workspace);
+    let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+    const attempts: any[] = [];
+    await page.route('**/api/mapping/execute', async route => {
+      const command = route.request().postDataJSON();
+      if (command.type !== 'frame.edit') { await route.continue(); return; }
+      const response = await route.fetch(); attempts.push({ command, status: response.status() });
+      await gate; await route.fulfill({ response });
+    });
+    try {
+      await page.getByRole('button', { name: '分区1', exact: true }).dblclick();
+      const name = page.getByRole('textbox', { name: '分区名称', exact: true }); await name.fill('已确认的分区名称'); await name.press('Enter');
+      await expect.poll(() => attempts.length).toBe(1); expect(attempts[0].status).toBe(200);
+      const frame = page.locator('[data-frame-id="' + f.frame.id + '"]');
+      const navigation = page.getByRole('button', { name: '项目导航', exact: true });
+      if (action === '改选空白') {
+        const pane = (await page.locator('.react-flow__pane').boundingBox())!;
+        await page.mouse.click(pane.x + pane.width - 30, pane.y + pane.height - 130);
+      } else {
+        await navigation.focus();
+        await expect(navigation).toBeFocused();
+      }
+      const selected = action === '改选空白' ? 'false' : 'true';
+      await expect(frame).toHaveAttribute('data-selected', selected);
+      release(); await expect(page.getByRole('status')).toHaveText('已保存到本机');
+      await expect(name).toHaveCount(0);
+      const trigger = page.getByRole('button', { name: '已确认的分区名称', exact: true });
+      await expect(trigger).toBeEnabled();
+      await expect(trigger).toBeVisible(); await expect(trigger).not.toBeFocused();
+      await expect(frame).toHaveAttribute('data-selected', selected);
+      await expect(page.locator('.react-flow__node.selected')).toHaveCount(0);
+      expect(attempts).toHaveLength(1); expect((await workspace.state()).frames![0]!.name).toBe('已确认的分区名称');
+      if (action === '聚焦项目导航') await expect(navigation).toBeFocused();
+    } finally { release(); await page.unrouteAll({ behavior: 'wait' }); }
   });
-  try {
-    await page.getByRole('button', { name: '分区1', exact: true }).dblclick();
-    const name = page.getByRole('textbox', { name: '分区名称', exact: true }); await name.fill('已确认的分区名称'); await name.press('Enter');
-    await expect.poll(() => attempts.length).toBe(1); expect(attempts[0].status).toBe(200);
-    const pane = (await page.locator('.react-flow__pane').boundingBox())!;
-    await page.mouse.click(pane.x + pane.width - 30, pane.y + pane.height - 130);
-    await expect(page.locator('[data-frame-id="' + f.frame.id + '"]')).toHaveAttribute('data-selected', 'false');
-    release(); await expect(page.getByRole('status')).toHaveText('已保存到本机');
-    await expect(name).toHaveCount(0);
-    const trigger = page.getByRole('button', { name: '已确认的分区名称', exact: true });
-    await expect(trigger).toBeVisible(); await expect(trigger).not.toBeFocused();
-    await expect(page.locator('.react-flow__node.selected')).toHaveCount(0);
-    expect(attempts).toHaveLength(1); expect((await workspace.state()).frames![0]!.name).toBe('已确认的分区名称');
-  } finally { release(); await page.unrouteAll({ behavior: 'wait' }); }
-});
+}
 
 
 for (const mode of ['unknown-ack', 'confirmed-read-failure'] as const) {

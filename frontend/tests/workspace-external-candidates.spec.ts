@@ -5,7 +5,75 @@ import { StdioClientTransport } from '../../backend/node_modules/@modelcontextpr
 import { formatCanvasReference, parseCardReference } from '../../backend/src/mapping/card-reference';
 import { captureSpatial } from '../../backend/src/mapping/frame-spatial';
 import { createFrameCommand } from '../src/canvas-frame-commands';
-import { expect, test } from './writing-board-fixture';
+import { expect, place, test } from './writing-board-fixture';
+import { createTestProject } from './project-fixture';
+import { openExternalAccess, openRename, selectProject } from './topbar-fixture';
+
+test('同名项目切换后，授权选区、批准候选后的刷新和定位都跟随当前项目', async ({ page, workspace }) => {
+  await place(page, '甲项目的卡片');
+  const first = await workspace.state();
+  await createTestProject(page, '乙项目');
+  const rename = await openRename(page);
+  await rename.getByLabel('项目名称').fill(first.project.name);
+  await rename.getByRole('button', { name: '保存名称' }).click();
+  await expect(rename).toBeHidden();
+  const secondId = (await page.getByRole('tab', { selected: true }).getAttribute('data-project-id'))!;
+  expect(secondId).not.toBe(first.project.id);
+  await place(page, '乙项目的第一张卡', 180, 200);
+  await place(page, '乙项目的第二张卡', 590, 200);
+  await selectProject(page, first.project.id);
+  await page.getByRole('button', { name: '甲项目的卡片', exact: true }).click();
+  const dialog = await openExternalAccess(page);
+  await dialog.getByLabel('Agent 名称').fill('只在甲项目输入');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await selectProject(page, secondId);
+  await page.getByRole('button', { name: '乙项目的第二张卡', exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 720 });
+  await openExternalAccess(page);
+  await expect(dialog.getByLabel('Agent 名称')).toHaveValue('');
+  await dialog.getByLabel('Agent 名称').fill('乙项目候选');
+  await dialog.getByRole('button', { name: '生成待授权凭据' }).click();
+  const token = await dialog.getByLabel('待授权凭据').inputValue();
+  await dialog.getByRole('button', { name: '审阅授权' }).click();
+  await expect(dialog.getByRole('checkbox', { name: /甲项目的卡片/ })).toHaveCount(0);
+  await expect(dialog.getByRole('checkbox', { name: /乙项目的第一张卡/ })).not.toBeChecked();
+  await expect(dialog.getByRole('checkbox', { name: /乙项目的第二张卡/ })).toBeChecked();
+  await dialog.getByRole('checkbox', { name: /添加 AI 候选/ }).check();
+  await dialog.getByRole('button', { name: '批准授权' }).click();
+  await expect(dialog.getByRole('heading', { name: '乙项目候选 有效' })).toBeVisible();
+
+  const commandId = crypto.randomUUID();
+  const preview = await page.request.post(`${workspace.origin}/api/mapping/external-access/projects/${secondId}/candidate/preview`, {
+    headers: { Authorization: `Bearer ${token}`, Origin: workspace.origin },
+    data: { commandId, text: '乙项目的新候选', target: { x: 390, y: 450, frame: null }, sources: [] },
+  });
+  expect(preview.ok()).toBe(true);
+  await dialog.getByRole('button', { name: '刷新候选记录' }).click();
+  const operation = dialog.getByRole('article', { name: `AI 候选 ${commandId}` });
+  await operation.getByRole('button', { name: '选中这段内容' }).click();
+  // Hold periodic synchronization so only the approval callback can refresh the canvas.
+  const projectPath = `/api/mapping/projects/${secondId}`;
+  let resume!: () => void;
+  const held = new Promise<void>(resolve => { resume = resolve; });
+  await page.route(`**${projectPath}/changes?*`, async route => { await held; await route.continue(); });
+  try {
+    const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === projectPath + '/map', { timeout: 5000 });
+    await operation.getByRole('button', { name: '批准并添加到画布' }).click();
+    expect((await refreshed).ok()).toBe(true);
+    await operation.getByRole('button', { name: '定位候选卡' }).click();
+    await expect(dialog).toBeHidden();
+    const candidate = page.getByRole('article').filter({ hasText: '乙项目的新候选' });
+    await expect(candidate).toBeFocused();
+    await expect(candidate.getByRole('button', { name: '查看外部 AI 候选来源' })).toBeVisible();
+    await expect.poll(() => candidate.evaluate(card => {
+      const box = card.getBoundingClientRect();
+      return card.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    }), { timeout: 3000 }).toBe(true);
+    await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', secondId);
+  } finally { resume(); }
+  expect(await (await page.request.get(`${workspace.origin}/api/mapping/projects/${first.project.id}`)).json()).toEqual(first);
+});
 
 test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只建一卡一步', async ({ page, workspace }, testInfo) => {
   const backend = resolve('../backend');
@@ -17,13 +85,7 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
   const history = async () => (await page.request.get(`${workspace.origin}/api/mapping/projects/${projectId}/history`)).json();
   const dialog = page.getByRole('dialog', { name: '外部 Agent 授权' });
   const operations = dialog.getByRole('region', { name: '外部 AI 候选记录' });
-  const navigation = page.getByRole('button', { name: '项目导航', exact: true });
   const closeAccess = () => dialog.getByRole('button', { name: '关闭', exact: true }).click();
-  async function openAccess() {
-    if (await navigation.getAttribute('aria-expanded') !== 'true') await navigation.click();
-    await page.getByRole('button', { name: '外部 Agent 授权', exact: true }).click();
-    await expect(dialog).toBeVisible();
-  }
 
   const client = new Client({ name: 'workspace-stdio-candidates', version: '1.0.0' });
   let transport: StdioClientTransport | undefined, pid: number | null = null;
@@ -55,7 +117,7 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
       end: { kind: 'free', point: { x: 590, y: 145 } } });
     await page.reload();
     await expect(page.getByRole('button', { name: source.title, exact: true })).toBeVisible();
-    await openAccess();
+    await openExternalAccess(page);
     await dialog.getByLabel('Agent 名称').fill('候选提交验证');
     await dialog.getByRole('button', { name: '生成待授权凭据' }).click();
     const token = await dialog.getByLabel('待授权凭据').inputValue();
@@ -75,7 +137,7 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
       { action: 'candidate.add', requirement: 'per_operation', available: true },
     ]) } });
     await closeAccess();
-    if (await navigation.getAttribute('aria-expanded') === 'true') await navigation.click();
+    await page.keyboard.press('Escape');
 
     await page.getByRole('button', { name: outer.name, exact: true }).click();
     await page.getByRole('button', { name: '分享选区给外部 Agent', exact: true }).click();
@@ -101,7 +163,7 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
     const preview = await ok('forkwise_preview_candidate', input);
     const submission = { projectId, commandId: input.commandId, previewId: preview.previewId };
     const operation = operations.getByRole('article', { name: `AI 候选 ${input.commandId}`, exact: true });
-    await openAccess();
+    await openExternalAccess(page);
     await expect(operation.getByLabel('待添加段落')).toHaveJSProperty('textContent', paragraph);
     await expect(operation).toContainText(`目标位置（515, 320） · 分区 ${frame.name}`);
     await expect(operation).toContainText('外层分区');
@@ -208,7 +270,7 @@ test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只
     await expect(provenance.getByLabel('保存的正文版本')).toHaveText('可回查的已保存原文');
     await provenance.screenshot({ path: testInfo.outputPath('candidate-provenance.png') });
     await provenance.getByRole('button', { name: '关闭', exact: true }).click();
-    await openAccess();
+    await openExternalAccess(page);
     await dialog.getByRole('button', { name: '撤销授权', exact: true }).click();
     await expect(dialog.getByRole('heading', { name: '候选提交验证 已撤销' })).toBeVisible();
     expect(await call('forkwise_candidate_receipt', { projectId, commandId: input.commandId })).toMatchObject({ isError: true });

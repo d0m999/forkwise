@@ -207,6 +207,9 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
       await expect(projectMenu.getByRole('menuitem', { name: '重命名当前项目' })).toBeFocused();
       await page.keyboard.press('ArrowDown');
       await page.keyboard.press('ArrowDown');
+      await expect(projectMenu.getByRole('menuitem', { name: '公开查证记录' })).toBeFocused();
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
       await expect(exportAction).toBeFocused();
       await page.keyboard.press('Enter');
       await expect(exportMenu.getByRole('menuitem', { name: '下载可读摘要（Markdown）' })).toBeFocused();

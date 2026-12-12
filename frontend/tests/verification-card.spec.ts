@@ -2,6 +2,7 @@ import { createTestProject } from "./project-fixture";
 import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { expect, place, test } from './writing-board-fixture';
+import { openProjectMenu } from './topbar-fixture';
 import type { ProjectState } from '../src/api';
 import { readCanvasCopySample } from './clipboard-fixture';
 
@@ -104,12 +105,15 @@ test('从卡片公开查证，审阅并下载原文，明确添加后可撤销�
   const resultCard = page.getByRole('button', { name: 'SEC 披露 · Assets', exact: true });
   await expect(resultCard).toBeVisible();
   await expect(page.getByRole('button', { name: '模拟查证 · 下载夹具原文', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '项目导航' }).click();
-  await page.getByRole('button', { name: '公开查证记录', exact: true }).click();
+  const entry = (await openProjectMenu(page)).getByRole('menuitem', { name: '公开查证记录', exact: true });
+  await entry.click();
   const recorded = page.getByRole('dialog', { name: '公开查证记录', exact: true });
   await expect(recorded.getByRole('status')).toHaveText(/模拟查证.*已添加为新卡/);
   await expect(recorded.getByRole('option', { selected: true })).toHaveText(/模拟查证.*查证这个数字/);
   await recorded.getByRole('button', { name: '关闭 公开查证' }).click();
+  await expect(entry).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: '项目菜单', exact: true })).toBeFocused();
 
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await resultCard.click();
@@ -209,20 +213,25 @@ test('单一匹配可以审阅并安全退出，项目保留模拟查证记录',
   expect(await workspace.state()).toEqual(before);
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
   await expect(page.locator('.workspace')).toHaveAttribute('data-board-full', 'true');
-  await page.getByRole('button', { name: '项目导航' }).click();
-  await page.getByRole('button', { name: '公开查证记录', exact: true }).click();
+  const entry = (await openProjectMenu(page)).getByRole('menuitem', { name: '公开查证记录', exact: true });
+  await entry.click();
   const history = page.getByRole('dialog', { name: '公开查证记录', exact: true });
   await expect(history.getByRole('option', { selected: true })).toHaveText(/模拟查证.*供应链观察/);
   await history.getByRole('button', { name: '添加为新卡' }).click();
   await expect(history.getByRole('status')).toContainText('已添加为新卡');
   await history.getByRole('button', { name: '关闭 公开查证' }).click();
+  await expect(entry).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: '项目菜单', exact: true })).toBeFocused();
   await expect(page.getByRole('complementary', { name: '写字板' })).toHaveCount(0);
   const { cards, connectors } = await workspace.state();
   expect(cards[0]).toEqual(before.cards[0]);
   expect(connectors).toEqual(before.connectors);
   expect(cards[1]!.verificationOrigin).toMatchObject({ fixture: true });
   await expect(page.locator(`.react-flow__node[data-id="${cards[1]!.item.id}"]`)).toBeInViewport({ ratio: 1 });
-  await expect(page.getByRole('button', { name: '模拟查证 · 下载夹具原文' })).toBeVisible();
+  const download = page.getByRole('button', { name: '模拟查证 · 下载夹具原文' });
+  await expect(download).toBeVisible();
+  await download.click({ trial: true });
   await page.screenshot({ path: info.outputPath('verification-candidate-760.png') });
   console.log('issue63-verification', JSON.stringify({ fixture: 'verification-companyfacts.json',
     width: 760, height: 900, input: response.request().postDataJSON().verification, state: 'matched' }));
@@ -270,8 +279,7 @@ test.describe('查证重试的资料缺口', () => {
     await expect(dialog.getByText('模拟查证 可以审阅', { exact: true })).toBeVisible();
     await expect(dialog.getByText('找到符合已确认范围的披露')).toBeVisible();
     await dialog.getByRole('button', { name: '关闭 公开查证' }).click();
-    await page.getByRole('button', { name: '项目导航' }).click();
-    await page.getByRole('button', { name: '公开查证记录', exact: true }).click();
+    await (await openProjectMenu(page)).getByRole('menuitem', { name: '公开查证记录', exact: true }).click();
     const history = page.getByRole('dialog', { name: '公开查证记录', exact: true });
     await expect(history.getByText('找到符合已确认范围的披露')).toBeVisible();
     await expect(history.getByText(gap, { exact: true })).not.toBeVisible();

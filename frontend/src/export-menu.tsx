@@ -5,6 +5,7 @@ import { ImportPackage } from './import-package';
 import type { ProjectDirectoryValue } from './project-directory-control';
 
 type ExportKind = 'markdown' | 'image' | 'package';
+export type ExportStatus = { phase: 'pending' | 'done' | 'failed'; message: string };
 
 const mebibytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
 
@@ -50,16 +51,19 @@ const EXPORT_STEPS: Record<ExportKind, {
 };
 
 export function ProjectMenu({ project, disabled, exportDisabled, report, image, open, onOpenChange,
-  trigger, onRename, importDisabled, onImported, directory, directoryDisabled }: {
+  trigger, onRename, onRecords, externalAccess, editInProgress, importDisabled, onImported, directory, directoryDisabled }: {
   project: Project | undefined;
   disabled: boolean;
   exportDisabled: boolean;
-  report: (message: string, failed?: boolean) => void;
+  report: (status: ExportStatus) => void;
   image: () => Promise<Blob>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   trigger: RefObject<HTMLButtonElement | null>;
   onRename: () => void;
+  onRecords: (request: { projectId: string; verification?: true }) => void;
+  externalAccess: { disabled: boolean; open: (projectId: string) => void } | undefined;
+  editInProgress: boolean;
   importDisabled: boolean;
   onImported: (projectId: string, notice?: string) => Promise<void>;
   directory: ProjectDirectoryValue | undefined;
@@ -67,6 +71,7 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
 }) {
   const [view, setView] = useState<'main' | 'export'>('main');
   const [busy, setBusy] = useState<ExportKind | null>(null);
+  const exportGeneration = useRef(0);
   const root = useRef<HTMLDivElement>(null);
   const exportEntry = useRef<HTMLButtonElement>(null);
   const menuId = useId();
@@ -89,21 +94,29 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
   function closeAndFocus() {
     onOpenChange(false);
     setView('main');
-    trigger.current?.focus({ preventScroll: true });
+    if (!editInProgress || root.current?.contains(document.activeElement)) trigger.current?.focus({ preventScroll: true });
   }
 
   useLayoutEffect(() => {
-    if (open) focusItem(enabledItems()[0]);
+    // Inspecting the menu with the pointer must not end the edit that blocks authorization.
+    if (open && (!editInProgress || document.activeElement === trigger.current)) focusItem(enabledItems()[0]);
   }, [open]);
 
+  useLayoutEffect(() => {
+    if (!project) setView('main');
+    setBusy(null);
+    // 切走再返回同一项目时，先前的导出也不能接管当前菜单。
+    return () => { exportGeneration.current++; };
+  }, [project?.id]);
+
   useEffect(() => {
-    if (!open) { setView('main'); return; }
-    report('');
+    if (!open) setView('main');
   }, [open]);
 
   useEffect(() => {
     if (!open) return;
     const close = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest('dialog[open]')) return;
       if (!root.current?.contains(event.target as Node)) {
         onOpenChange(false);
         setView('main');
@@ -124,27 +137,32 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
       document.removeEventListener('pointerdown', close);
       window.removeEventListener('keydown', escape, true);
     };
-  }, [open, view]);
+  }, [open, view, editInProgress]);
 
   async function run(kind: ExportKind) {
     if (!project || exportDisabled || busy) return;
+    const generation = ++exportGeneration.current;
+    const current = () => generation === exportGeneration.current;
     const step = EXPORT_STEPS[kind];
     const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setBusy(kind);
-    report(step.busy);
+    report({ phase: 'pending', message: step.busy });
     try {
       const { blob, notice } = await step.load(project, image);
-      if (notice) report(notice);
+      if (!current()) return;
+      if (notice) report({ phase: 'done', message: notice });
       downloadBlob(blob, exportFilename(project.name, project.revision, step.extension));
-      if (!notice) report(step.done);
+      if (!notice) report({ phase: 'done', message: step.done });
     } catch (error) {
-      report(error instanceof Error ? error.message : step.failed, true);
+      if (current()) report({ phase: 'failed', message: error instanceof Error ? error.message : step.failed });
     } finally {
-      setBusy(null);
-      requestAnimationFrame(() => {
-        if ((document.activeElement === document.body || document.activeElement === document.documentElement) && returnFocus?.isConnected && returnFocus.offsetParent !== null)
-          returnFocus.focus({ preventScroll: true });
-      });
+      if (current()) {
+        setBusy(null);
+        requestAnimationFrame(() => {
+          if (current() && (document.activeElement === document.body || document.activeElement === document.documentElement) && returnFocus?.isConnected && returnFocus.offsetParent !== null)
+            returnFocus.focus({ preventScroll: true });
+        });
+      }
     }
   }
 
@@ -178,12 +196,13 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
     focusItem(items[next]);
   }}>
     <button ref={trigger} type="button" className="project-menu-trigger" aria-label="项目菜单" title="项目菜单" aria-haspopup="menu"
+      onMouseDown={event => { if (editInProgress) event.preventDefault(); }}
       aria-expanded={open} aria-controls={open ? menuId : undefined} onClick={() => onOpenChange(!open)}>
       <span>项目</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
     </button>
     <div id={menuId} className="project-menu-popover export-popover" hidden={!open}>
       <div role="menu" aria-label={view === 'export' ? '导出当前项目' : '项目菜单'} hidden={view !== 'main'}>
-        {project && <section className="project-menu-section" aria-label="当前项目">
+        {project && <section className="project-menu-section" data-project-action aria-label="当前项目">
           <h2>当前项目</h2>
           <p className="project-menu-project-name" title={project.name}>{project.name}</p>
           <button type="button" role="menuitem" tabIndex={-1} aria-label="重命名当前项目" aria-disabled={disabled || undefined} onClick={() => {
@@ -192,15 +211,28 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
             onRename();
           }}>重命名</button>
         </section>}
+        {project && <section className="project-menu-section" data-project-action aria-label="研究记录">
+          <h2>研究记录</h2>
+          <button type="button" role="menuitem" tabIndex={-1} disabled={disabled} aria-haspopup="dialog"
+            onClick={event => {
+              focusItem(event.currentTarget);
+              onRecords({ projectId: project.id });
+            }}>AI 整理记录</button>
+          <button type="button" role="menuitem" tabIndex={-1} disabled={disabled} aria-haspopup="dialog"
+            onClick={event => {
+              focusItem(event.currentTarget);
+              onRecords({ projectId: project.id, verification: true });
+            }}>公开查证记录</button>
+        </section>}
         <section className="project-menu-section" aria-label="数据">
           <h2>数据</h2>
           <ImportPackage disabled={importDisabled} onImported={onImported} menuItem returnFocus={trigger} onOpen={() => onOpenChange(false)} />
-          {project && <button ref={exportEntry} type="button" role="menuitem" tabIndex={-1} onClick={() => {
+          {project && <button ref={exportEntry} data-project-action type="button" role="menuitem" tabIndex={-1} onClick={() => {
             setView('export');
             requestAnimationFrame(() => focusItem(enabledItems()[0]));
           }}>导出…</button>}
         </section>
-        {project && directory && <section className="project-menu-section project-menu-directory" aria-label="工作目录">
+        {project && directory && <section className="project-menu-section project-menu-directory" data-project-action aria-label="工作目录">
           <h2>工作目录</h2>
           {directory.status?.binding?.path && <p className="project-directory-path" title={directory.status.binding.path}>{directory.status.binding.path}</p>}
           {directory.status?.state === 'missing' && <p className="project-directory-warning">找不到已绑定的工作目录，可重新选择文件夹。</p>}
@@ -213,8 +245,16 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
             {directory.choosing ? '正在选择…' : directoryLabel}
           </button>
         </section>}
+        {project && externalAccess && <section className="project-menu-section" data-project-action aria-label="外部访问">
+          <h2>外部访问</h2>
+          <button type="button" role="menuitem" tabIndex={-1} data-workspace-external-access aria-haspopup="dialog"
+            disabled={externalAccess.disabled} onClick={event => {
+              focusItem(event.currentTarget);
+              externalAccess.open(project.id);
+            }}>外部 Agent 授权</button>
+        </section>}
       </div>
-      <div role="menu" aria-label="导出当前项目" hidden={view !== 'export'}>
+      {project && <div role="menu" data-project-action aria-label="导出当前项目" hidden={view !== 'export'}>
         <section className="project-menu-section export-description" aria-label="导出说明">
           <h2>导出当前项目</h2>
           <p>只导出当前已保存状态；未保存草稿不包含在内。</p>
@@ -231,7 +271,7 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
           setView('main');
           requestAnimationFrame(() => focusItem(exportEntry.current ?? undefined));
         }}>返回项目菜单</button>
-      </div>
+      </div>}
     </div>
   </div>;
 }

@@ -27,6 +27,8 @@ test('原工作目录消失时仍可看原画布，取消重选保留绑定，�
   await expect(page.getByRole('button', { name: '搬走前的原卡', exact: true })).toBeVisible();
   const reselect = page.getByRole('menuitem', { name: '重新选择文件夹', exact: true });
   await page.keyboard.press('End');
+  await expect(page.getByRole('menuitem', { name: '外部 Agent 授权' })).toBeFocused();
+  await page.keyboard.press('ArrowUp');
   await expect(reselect).toBeFocused();
   const cancelled = page.waitForResponse('**/api/mapping/project-directory/choose');
   await page.keyboard.press('Enter');
@@ -36,6 +38,7 @@ test('原工作目录消失时仍可看原画布，取消重选保留绑定，�
   await page.keyboard.press('Home');
   await expect(page.getByRole('menuitem', { name: '重命名当前项目' })).toBeFocused();
   await page.keyboard.press('End');
+  await page.keyboard.press('ArrowUp');
   await expect(reselect).toBeFocused();
   choice = moved;
   await reselect.click();
@@ -54,6 +57,24 @@ test('原工作目录消失时仍可看原画布，取消重选保留绑定，�
   expect((await workspace.state()).cards.map(card => card.id)).toContain(originalCard.id);
   expect(readFileSync(join(moved, '合成标记'), 'utf8')).toBe('原目录的文件');
   expect(existsSync(join(replacement, '合成标记'))).toBe(false);
+});
+
+test('项目菜单 Shift+Tab 到工作目录缺失提示后真实撤权，焦点回到项目按钮', async ({ page, workspace }) => {
+  const project = (await workspace.state()).project;
+  const home = realpathSync(projectFixtureHome(workspace.directory));
+  renameSync(join(home, 'Documents', '见岔', project.name), join(home, '搬后的目录'));
+  await page.reload();
+  const issue = page.getByRole('button', { name: '工作目录缺失，重新选择文件夹', exact: true });
+  await expect(issue).toBeVisible();
+  const menu = await openProjectMenu(page);
+  await page.keyboard.press('Shift+Tab');
+  await expect(menu).toBeHidden();
+  await expect(issue).toBeFocused();
+  const refusal = page.waitForResponse(response => response.url().includes('/changes?') && response.status() === 401);
+  workspace.revoke();
+  expect(await (await refusal).json()).toMatchObject({ code: 'UNAUTHORIZED' });
+  await expect(issue).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '项目菜单', exact: true })).toBeFocused({ timeout: 2000 });
 });
 
 test('目录状态读取恢复后撤回旧的错误提示', async ({ page, workspace }) => {

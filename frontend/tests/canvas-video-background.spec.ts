@@ -72,7 +72,8 @@ test('Mac 切到独立临时应用时播放进度、解码画面和音轨继续�
   expect(await media.evaluate((el, first) => el === first, original)).toBe(true);
   await button(page, '关闭观看').press('Enter');
   await expect(button(page, '与画布并排')).toBeFocused();
-  await expect(page.locator('.canvas-video-viewer, iframe')).toHaveCount(0);
+  const selectionRenderer = '.workspace > iframe:only-of-type[src="/workspace/selection-export-renderer"][title="选区图像渲染"][aria-hidden="true"][tabindex="-1"]:not([srcdoc])';
+  await expect(page.locator(`iframe:not(${selectionRenderer}), video, .canvas-video-viewer`)).toHaveCount(0);
   await expect(body).toHaveText('保留这次观看');
   writeFileSync(info.outputPath('mac-background.json'), JSON.stringify({ paused, outside, closed: true, sameMedia: true, foreground: 'PlaybackFocus.app', pid, exited: true, absentChromeFlags: defaultBackgroundFlags, before, after }));
 });

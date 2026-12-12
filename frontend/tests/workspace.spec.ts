@@ -1,5 +1,5 @@
 import { createTestProject, projectFixtureHome, releaseProjectFixtureHome } from "./project-fixture";
-import { openRename } from './topbar-fixture';
+import { openRename, selectProject } from './topbar-fixture';
 import { expectTextValue, readTextValue, commandBodyText } from "./text-editor-assertions";
 import { observeBodyInput, bodyInputObservations } from "./body-input-fixture";
 import { test, expect, type Page } from "@playwright/test";
@@ -176,24 +176,39 @@ test("真实 React Flow 卡片经服务重启和新浏览器上下文保持项�
 test("项目创建失败保留当前项目，明确重试后只新增一次", async ({ page }) => {
   await openWorkspace(page);
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
-  const tabs = await page.getByRole("tab").count();
+  const projectIds = async () => {
+    const projects: { id: string }[] = await (
+      await page.request.get(origin + "/api/mapping/projects")
+    ).json();
+    return projects.map(project => project.id).sort();
+  };
+  const before = await projectIds();
+  const activeId = () => page.evaluate(() =>
+    document.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-project-id"),
+  );
+  const previous = await activeId();
+  let projectId!: string;
   await page.route(
     "**/api/mapping/execute",
-    (route) =>
-      route.fulfill({
+    (route) => {
+      projectId = route.request().postDataJSON().projectId;
+      return route.fulfill({
         status: 503,
         contentType: "application/json",
         body: JSON.stringify({ message: "测试服务暂时不可用" }),
-      }),
+      });
+    },
     { times: 1 },
   );
   await createTestProject(page);
   const dialog = page.getByRole("dialog", { name: "创建项目" });
   await expect(dialog.getByRole("alert")).toContainText("测试服务暂时不可用");
-  expect(await page.locator('[role="tab"]').count()).toBe(tabs);
+  expect(await activeId()).toBe(previous);
+  expect(await projectIds()).toEqual(before);
   await dialog.getByRole("button", { name: "取消" }).click();
   await page.getByRole("button", { name: "重试保存" }).click();
-  await expect(page.getByRole("tab")).toHaveCount(tabs + 1);
+  await expect(page.getByRole("tab", { selected: true })).toHaveAttribute("data-project-id", projectId);
+  expect(await projectIds()).toEqual([...before, projectId].sort());
   await page.getByRole("button", { name: "新建研究", exact: true }).click();
   await expect(dialog.getByRole("textbox", { name: "项目名称" })).toBeEditable();
   await expect(dialog.getByRole("button", { name: "创建", exact: true })).toBeEnabled();
@@ -285,6 +300,12 @@ async function newCard(page: Page, view: 'board' | 'split' = 'board', initialBod
   return projectId;
 }
 
+// 只发起切换，响应放行前还要继续编辑原项目。
+async function startProjectSwitch(page: Page, projectId: string) {
+  await page.getByRole("button", { name: "项目导航", exact: true }).click();
+  await page.locator(`.project-nav-list [data-project-id="${projectId}"]`).click();
+}
+
 test("切项目等待连续三批输入的最新确认，第二批 ACK 不能放行切换", async ({
   page,
 }) => {
@@ -310,10 +331,7 @@ test("切项目等待连续三批输入的最新确认，第二批 ACK 不能放
   });
   try {
     await page.getByLabel("卡片正文", { exact: true }).fill("A");
-    await page
-      .getByRole("tab")
-      .filter({ has: page.locator(`small:text-is("${target.slice(0, 6)}")`) })
-      .click();
+    await startProjectSwitch(page, target);
     await expect.poll(() => seen.has("A")).toBe(true);
     await page.getByLabel("卡片正文", { exact: true }).fill("AB");
     a.release();
@@ -413,10 +431,7 @@ test("等待目标项目读取时仍接收正文输入，完成保存后才交�
     },
   );
   try {
-    await page
-      .getByRole("tab")
-      .filter({ has: page.locator(`small:text-is("${target.slice(0, 6)}")`) })
-      .click();
+    await startProjectSwitch(page, target);
     await expect.poll(() => reading).toBe(true);
     await page.getByLabel("卡片正文", { exact: true }).fill("交接前的最后输入");
     loaded.release();
@@ -1097,6 +1112,7 @@ test("H4 创建与首次标题一次撤销，空卡和完整标题重做经服�
 }) => {
   await openWorkspace(page);
   await createTestProject(page);
+  const projectId = new URL(page.url()).searchParams.get("project")!;
   await expect(page.locator(".react-flow__node")).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "卡片", exact: true }),
@@ -1115,7 +1131,7 @@ test("H4 创建与首次标题一次撤销，空卡和完整标题重做经服�
   await stop();
   await start();
   await openWorkspace(page);
-  await page.getByRole("tab").last().click();
+  await selectProject(page, projectId);
   await page.getByRole("button", { name: "重做", exact: true }).click();
   await expect(page.locator(".react-flow__node")).toContainText("库存观察");
   await page.getByRole("button", { name: "库存观察", exact: true }).dblclick();
@@ -1252,10 +1268,7 @@ test("H4 跨卡撤销提示实际目标，保留当前正文面板及项目独�
   await historyCard(page, "独立项目卡");
   await page.getByRole("button", { name: "撤销", exact: true }).click();
   await expect(page.locator(".react-flow__node")).toHaveCount(0);
-  await page.locator(`[role=tab][data-project-id="${projectId}"]`).click();
-  await expect(
-    page.locator(`[role=tab][data-project-id="${projectId}"]`),
-  ).toHaveAttribute("aria-selected", "true");
+  await selectProject(page, projectId);
   expect(await historyState(page)).toEqual(originalHistory);
   await page.getByRole("button", { name: "重做", exact: true }).click();
   await expect(
@@ -2001,15 +2014,18 @@ for (const lostAck of [false, true]) {
       expect(draftB.editGroup).toBe(draftA.editGroup);
       expect(draftB.generation).toBeGreaterThan(draftA.generation);
       const box = (await page.locator(".thought-card").boundingBox())!;
-      await page.mouse.move(box.x + box.width - 15, box.y + 12);
-      await page.mouse.down();
-      await page.mouse.move(box.x + box.width - 95, box.y + 92, { steps: 12 });
-      const transform = await page
-        .locator(".react-flow__node")
-        .evaluate((n) => getComputedStyle(n).transform);
-      expect(transform).not.toBe(
-        `matrix(1, 0, 0, 1, ${before.item.pose.x}, ${before.item.pose.y})`,
+      const zoom = await page.locator(".react-flow__viewport").evaluate(
+        viewport => new DOMMatrix(getComputedStyle(viewport).transform).a,
       );
+      const start = { x: box.x + box.width - 15, y: box.y + 12 };
+      const delta = { x: -80, y: 80 };
+      const target = { x: before.item.pose.x + delta.x, y: before.item.pose.y + delta.y };
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(start.x + delta.x * zoom, start.y + delta.y * zoom, { steps: 12 });
+      // 最后一次指针移动的预览会在下一帧提交，确认到达终点后才放行 ACK。
+      const transform = `matrix(1, 0, 0, 1, ${target.x}, ${target.y})`;
+      await expect(page.locator(".react-flow__node")).toHaveCSS("transform", transform);
       if (!lostAck) {
         ack.release();
         await expect
@@ -2046,7 +2062,7 @@ for (const lostAck of [false, true]) {
       expect(saved.body.versionId).not.toBe(before.body.versionId);
       expect(saved.body.blocks).toEqual(savedA.body.blocks.map((block: any) => ({ ...block, text: "AB" })));
       expect(saved.body.blocks).toEqual(bodyWrites.at(-1)!.payload.blocks);
-      expect(saved.item.pose).not.toEqual({ ...before.item.pose, height: 160 });
+      expect(saved.item.pose).toEqual({ ...savedA.item.pose, ...target });
       await expect(page.locator(".react-flow__node")).toHaveCSS("transform", transform);
       await testInfo.attach("saved-body-before-pose-undo", {
         body: JSON.stringify({ saved, submitted, inputs, timeline: await historyState(page) }),

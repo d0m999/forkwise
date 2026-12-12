@@ -1,7 +1,7 @@
 import { createTestProject } from "./project-fixture";
 import { test, expect, place } from './writing-board-fixture';
 import { croppedCanvasImage } from './canvas-image-reading-fixture';
-import { openExportMenu, openImport, openProjectMenu, openRename } from './topbar-fixture';
+import { openExportMenu, openExternalAccess, openImport, openProjectMenu, openRename } from './topbar-fixture';
 
 test('从顶栏创建、改名和切换研究，项目导航和搜索跟随活动项目', async ({ page, workspace }) => {
   const selected = page.getByRole('tab', { selected: true });
@@ -48,7 +48,10 @@ test('从顶栏创建、改名和切换研究，项目导航和搜索跟随活�
   await expect(selected).toHaveAttribute('data-project-id', secondId);
   await expect(page.getByRole('main')).toHaveAccessibleName('消费需求研究画布');
   await expect(navigation.getByRole('button', { name: /消费需求研究/ })).toHaveAttribute('aria-current', 'true');
-  await expect(navigation.getByRole('button', { name: 'AI 整理记录', exact: true })).toBeInViewport();
+  await expect(navigation.getByText(/AI 整理记录|公开查证记录|外部 Agent 授权/)).toHaveCount(0);
+  const menu = await openProjectMenu(page);
+  await expect(menu.getByRole('menuitem', { name: 'AI 整理记录', exact: true })).toBeInViewport();
+  await page.keyboard.press('Escape');
   await expect(secondCard).toBeVisible();
   await expect(firstCard).toHaveCount(0);
 
@@ -59,6 +62,63 @@ test('从顶栏创建、改名和切换研究，项目导航和搜索跟随活�
   await toggle.click();
   await expect(navigation).toHaveCount(0);
 });
+
+for (const outcome of ['成功', '失败']) {
+  test(`切换期间打开原项目授权，切换${outcome}后菜单与记录跟随活动项目`, async ({ page, workspace }) => {
+    const target = (await workspace.state()).project;
+    await createTestProject(page, '正在授权的研究');
+    const activeTab = page.locator('.project-tabs [aria-selected="true"]');
+    const sourceId = (await activeTab.getAttribute('data-project-id'))!;
+    const previousUrl = page.url();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route(url => url.pathname === `/api/mapping/projects/${target.id}/map`, async route => {
+      await held;
+      if (outcome === '失败') await route.abort('failed');
+      else await route.continue();
+    }, { times: 1 });
+    const dialog = page.getByRole('dialog', { name: '外部 Agent 授权', exact: true });
+    const input = dialog.getByLabel('Agent 名称');
+    try {
+      await page.getByRole('tab', { name: target.name, exact: true }).click();
+      await expect(activeTab).toHaveAttribute('aria-disabled', 'true');
+      const menu = await openProjectMenu(page);
+      for (const name of ['AI 整理记录', '公开查证记录']) {
+        await expect(menu.getByRole('menuitem', { name })).toBeDisabled();
+      }
+      await openExternalAccess(page);
+      await expect(dialog).toContainText('当前项目 · 正在授权的研究');
+      await input.fill('保留到切换完成');
+    } finally { release(); }
+    const activeId = outcome === '成功' ? target.id : sourceId;
+    await expect(activeTab).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(activeTab).toHaveAttribute('data-project-id', activeId);
+    if (outcome === '失败') {
+      expect(page.url()).toBe(previousUrl);
+      await expect(input).toBeFocused();
+      await expect(input).toHaveValue('保留到切换完成');
+      await page.keyboard.press('Escape');
+    }
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole('menuitem', { name: '外部 Agent 授权' })).toBeFocused();
+    for (const name of ['AI 整理记录', '公开查证记录']) {
+      const entry = page.getByRole('menuitem', { name, exact: true });
+      const history = page.waitForResponse(response => response.url().endsWith(
+        `/projects/${activeId}/organize/tasks${name === '公开查证记录' ? '?kind=verification' : ''}`));
+      await entry.click();
+      expect((await history).ok()).toBe(true);
+      await page.keyboard.press('Escape');
+      await expect(entry).toBeFocused();
+    }
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: '项目菜单', exact: true })).toBeFocused();
+    if (outcome === '成功') {
+      await page.getByRole('tab', { name: '正在授权的研究' }).click();
+      await expect(activeTab).toHaveAttribute('data-project-id', sourceId);
+      await expect(dialog).toHaveCount(0);
+    }
+  });
+}
 
 test('760px 下长名称保持完整可访问文本，溢出页签和项目操作可达', async ({ page, workspace }) => {
   const longNames = Array.from({ length: 30 }, (_, index) =>
@@ -100,8 +160,9 @@ test('760px 下长名称保持完整可访问文本，溢出页签和项目操�
   await lastRow.focus();
   await expect(lastRow).toBeInViewport({ ratio: 1 });
   await expect(navigation.getByRole('button', { name: '固定', exact: true })).toBeInViewport({ ratio: 1 });
-  await expect(navigation.getByRole('button', { name: 'AI 整理记录', exact: true })).toBeInViewport({ ratio: 1 });
   await expect(lastRow).toHaveAttribute('aria-current', 'true');
+  const menu = await openProjectMenu(page);
+  await expect(menu.getByRole('menuitem', { name: 'AI 整理记录', exact: true })).toBeInViewport({ ratio: 1 });
 
   await openRename(page);
   const name = page.getByRole('textbox', { name: '项目名称', exact: true });
@@ -287,6 +348,41 @@ for (const focus of ['页签', '项目行', '其它仍存活的控件']) {
     await expect(tab).toHaveCount(0);
     await expect(row).toHaveCount(0);
     await expect(focus === '其它仍存活的控件' ? create : toggle).toBeFocused({ timeout: 2000 });
+  });
+}
+
+for (const focus of ['AI 整理记录', '公开查证记录', '外部 Agent 授权', '记录菜单项', '授权菜单项', '导出二级页', '导入项目包', '顶栏新建']) {
+  test(`项目菜单真实撤权后撤下项目专属入口并保留安全焦点 · ${focus}`, async ({ page, workspace }) => {
+    const menu = await openProjectMenu(page);
+    const trigger = page.getByRole('button', { name: '项目菜单', exact: true });
+    const create = page.getByRole('button', { name: '新建研究', exact: true });
+    const importItem = menu.getByRole('menuitem', { name: '导入项目包', exact: true });
+    if (focus === '导出二级页') {
+      const exports = await openExportMenu(page);
+      await expect(exports.getByRole('menuitem', { name: /下载可读摘要/ })).toBeFocused();
+    } else if (focus === '顶栏新建') {
+      await create.focus();
+      await expect(create).toBeFocused();
+    } else if (focus === '记录菜单项' || focus === '授权菜单项' || focus === '导入项目包') {
+      const name = focus === '记录菜单项' ? '公开查证记录' : focus === '授权菜单项' ? '外部 Agent 授权' : focus;
+      const entry = menu.getByRole('menuitem', { name });
+      await entry.focus();
+      await expect(entry).toBeFocused();
+    } else {
+      if (focus === '外部 Agent 授权') await openExternalAccess(page);
+      else await menu.getByRole('menuitem', { name: focus }).click();
+      await expect(page.getByRole('dialog', { name: focus }).getByRole('button', { name: /^关闭/ }).first()).toBeFocused();
+    }
+    const refusal = page.waitForResponse(response => response.url().includes('/changes?') && response.status() === 401);
+    workspace.revoke();
+    expect(await (await refusal).json()).toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(page.getByText(/授权已失效，请从本机启动入口重新打开/)).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('menu', { name: '导出当前项目' })).toBeHidden();
+    await expect(focus === '导入项目包' ? importItem : focus === '顶栏新建' ? create : trigger).toBeFocused({ timeout: 2000 });
+    if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click();
+    await expect(menu.getByRole('menuitem')).toHaveText(['导入项目包']);
+    await expect(menu.getByRole('heading')).toHaveText(['数据']);
   });
 }
 

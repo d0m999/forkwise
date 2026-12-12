@@ -1,7 +1,7 @@
 import { createTestProject } from "./project-fixture";
 import { expect, test, type Workspace } from './writing-board-fixture';
 import type { Page, Request } from '@playwright/test';
-import { openImport } from './topbar-fixture';
+import { openImport, openProjectMenu } from './topbar-fixture';
 
 test.use({ workspaceStartsEmpty: true });
 
@@ -28,6 +28,9 @@ test('空工作台隐藏项目作用域动作，项目菜单仍可到达隔离�
   await expect(page.getByRole('button', { name: '分享选区给外部 Agent', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '复制对象引用', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '打开卡片引用', exact: true })).toBeVisible();
+  const menu = await openProjectMenu(page);
+  await expect(menu.getByRole('heading')).toHaveText(['数据']);
+  await expect(menu.getByRole('menuitem')).toHaveText(['导入项目包']);
   const chooser = page.waitForEvent('filechooser');
   await openImport(page);
   expect((await chooser).isMultiple()).toBe(false);

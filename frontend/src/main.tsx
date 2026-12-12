@@ -14,7 +14,7 @@ import type { MiniPosition, VideoDisplay } from './canvas-video-player';
 import { AddVideoLink, CanvasVideoNode, useShortLinkRequests, useVideoMetadata, videoNodes } from "./canvas-video";
 import { useVideoResize, VIDEO_DEFAULT_SIZE } from "./video-resize";
 import { CanvasToolButton } from "./canvas-tool-button";
-import { ProjectMenu } from "./export-menu";
+import { ProjectMenu, type ExportStatus } from "./export-menu";
 import { importDialogOpen } from "./import-package";
 import { WorkspaceProjectDialog } from './workspace-project-dialog';
 import { WorkspaceGuide, type GuideAccessResult } from './workspace-guide';
@@ -527,6 +527,7 @@ function Workspace() {
   const guideDialog = useRef<HTMLDialogElement>(null);
   const backupDialog = useRef<HTMLDialogElement>(null);
   const externalAccessDialog = useRef<HTMLDialogElement>(null);
+  const [externalAccessProjectId, setExternalAccessProjectId] = useState<string>();
   const selectionShareDialog = useRef<HTMLDialogElement>(null);
   const workspaceModalOpen = () => backupDialog.current?.open || externalAccessDialog.current?.open || selectionShareDialog.current?.open;
   const navigation = useRef<HTMLButtonElement>(null);
@@ -627,7 +628,7 @@ function Workspace() {
     };
     const outside = (event: PointerEvent) => {
       const target = event.target as Element;
-      if (!attachmentPick.trigger.contains(target) && !target.closest(".react-flow__node-thought, .react-flow__node-canvasImage, [data-workspace-guide], [data-workspace-backup], [data-workspace-external-access]")) setAnnotationPick(null);
+      if (!attachmentPick.trigger.contains(target) && !target.closest(".react-flow__node-thought, .react-flow__node-canvasImage, [data-workspace-guide], [data-workspace-backup], .project-menu-trigger, [data-workspace-external-access]")) setAnnotationPick(null);
     };
     window.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", outside, true);
@@ -641,12 +642,14 @@ function Workspace() {
   const [layerHold, setLayerHold] = useState<{ projectId: string; generation: number } | null>(null);
   const layerHoldActive = !!state && layerHold?.projectId === state.project.id && layerHold.generation === canvasSelection.generation();
   const [syncNotice, setSyncNotice] = useState("");
-  const [exportStatus, setExportStatus] = useState({ message: "", failed: false });
-  const reportExport = (message: string, failed = false) => setExportStatus({ message, failed });
+  const [exportStatus, setExportStatus] = useState<ExportStatus | null>(null);
+  // 同一项目中，重开菜单和保存只清除已完成的提示，保留进度和失败原因。
+  const clearCompletedExport = () => setExportStatus(current => current?.phase === 'done' ? null : current);
   const [exportVisual, setExportVisual] = useState<CanvasExportVisual | null>(null);
   const [exportEndpoints, setExportEndpoints] = useState<{
     snapshot: string; resolve: ReturnType<typeof useConnectorTargets>['resolve'];
   } | null>(null);
+  const activePngExport = useRef<typeof exportEndpoints>(null);
   const frameDraft = useRef(false);
   const [frameDrafting, setFrameDrafting] = useState(false);
   const labelPositionPreview = useRef(new Set<string>());
@@ -1237,6 +1240,7 @@ function Workspace() {
         });
       }
     }
+    if (current?.project.id !== value.project.id) setExternalAccessProjectId(undefined);
     authority.current = value;
     setSelectedConnectors(previous => current?.project.id === value.project.id ? previous.filter(id => value.connectors?.some(line => line.id === id)) : []);
     const intent = pendingAction.current?.selectionIntent;
@@ -1413,14 +1417,25 @@ function Workspace() {
     const focused = document.activeElement;
     const rename = renameDialog.current;
     const guide = guideDialog.current;
+    const projectDialog = externalAccessDialog.current ?? selectionShareDialog.current ??
+      document.querySelector<HTMLDialogElement>('dialog.organize-dialog[open]');
+    // Project actions disappear and workspace controls become disabled on revocation.
+    const focusInRevokedAction = focused?.closest('[data-project-action], [data-workspace-required]') ||
+      (projectDialog?.open && (projectDialog.contains(focused) || focused === document.body));
     const focusInRename = rename?.open && (rename.contains(focused) || focused === document.body);
     const focusInGuide = guide?.open && (guide.contains(focused) || focused === document.body);
     rename?.close();
+    projectDialog?.close();
     hideGuide();
     setWorkspaceAccess('revoked');
+    setExternalAccessProjectId(undefined);
+    setOrganizing(null);
     setRenaming(null);
     setName('');
-    if (focusInRename || focusInGuide || projectTabs.current?.contains(focused) || projectNavList.current?.contains(focused) ||
+    if (focusInRevokedAction) {
+      setTopbarPopover(null);
+      renameTrigger.current?.focus({ preventScroll: true });
+    } else if (focusInRename || focusInGuide || projectTabs.current?.contains(focused) || projectNavList.current?.contains(focused) ||
       focused?.closest('.workspace-empty')) navigation.current?.focus({ preventScroll: true });
     setState(null);
     setProjects([]);
@@ -2623,9 +2638,16 @@ function Workspace() {
         ? "媒体保存失败 · 重试或移除"
         : "媒体处理中 · 尚未保存"
       : status);
+  useLayoutEffect(() => {
+    setExportStatus(null);
+    activePngExport.current = null;
+    setExportVisual(null);
+    setExportEndpoints(null);
+  }, [state?.project.id]);
   useEffect(() => {
-    setExportStatus({ message: '', failed: false });
-  }, [state?.project.id, state?.project.revision, saveStatus]);
+    if (topbarPopover === 'project') clearCompletedExport();
+  }, [topbarPopover]);
+  useEffect(clearCompletedExport, [state?.project.revision, saveStatus]);
   async function copyOriginalBody(cardId: string, before: Block[], after: Block[]) {
     const projectId=authority.current?.project.id;
     if (!projectId || !(await flush())) return;
@@ -4416,7 +4438,7 @@ function Workspace() {
       data-revision={state?.project.revision}
       onClickCapture={event => {
         const target = event.target as Element;
-        if (target.closest('[data-workspace-guide], [data-workspace-backup], [data-workspace-external-access], [data-chat-layout-control], .agent-chat')) return;
+        if (target.closest('[data-workspace-guide], [data-workspace-backup], .project-menu-trigger, [data-workspace-external-access], [data-chat-layout-control], .agent-chat')) return;
         if (connectorLabel.currentSession() && !connectorLabelHistoryBusy && !target.closest('.connector-label-session') &&
           (!target.closest('.connector-tools') || target.closest('.connector-label-position input')) &&
           (target.closest('.react-flow__controls') || !target.closest('.react-flow__node, .react-flow__pane, .canvas-connector, .connector-label'))) {
@@ -4435,6 +4457,15 @@ function Workspace() {
           {syncNotice}
         </div>
       )}
+      {workspaceAccess === 'ready' && state && externalAccessProjectId === state.project.id &&
+        <WorkspaceExternalAccess key={state.project.id} dialog={externalAccessDialog}
+          project={state.project} cards={state.cards} selection={selection} close={() => setExternalAccessProjectId(undefined)}
+          locate={async (reference, valid) => {
+            if (reference.startsWith('forkwise:card/')) await openCardReference(reference, valid, 'canvas');
+            else await openWorkspaceReference(reference, valid);
+            if (valid()) setTopbarPopover(null);
+          }}
+          committed={async () => { await refresh(state.project.id); }} />}
       {organizing && organizing.projectId === state?.project.id &&
         <OrganizeDialog projectId={organizing.projectId} {...(organizing.source ? { source: organizing.source } : {})}
           verification={!!organizing.verification}
@@ -4497,7 +4528,7 @@ function Workspace() {
             <CardReference onOpen={openWorkspaceReference} disabled={!layout.loaded || busy || historyBlocked} />
             {state && workspaceAccess === 'ready' && <WorkspaceSelectionShare key={state.project.id} project={state.project}
               targets={selectedReferences} disabled={busy || historyBlocked || !!attachmentPick || guideEditInProgress} dialog={selectionShareDialog} />}
-            {state && <button type="button" className="topbar-copy-reference" aria-label="复制对象引用" disabled={!!copyReferenceReason}
+            {state && <button type="button" className="topbar-copy-reference" data-project-action aria-label="复制对象引用" disabled={!!copyReferenceReason}
               title={copyReferenceReason ?? '复制对象引用'} onMouseDown={event => event.preventDefault()}
               onClick={() => {
                 if (copyReferenceReason) return;
@@ -4508,10 +4539,12 @@ function Workspace() {
               {directory => {
                 const issue = directoryIssue(directory);
                 return <>
-                  {state && issue && <button type="button" className="project-directory-chip" data-kind={issue.kind} aria-label={issue.label} title={issue.label}
+                  {state && issue && <button type="button" className="project-directory-chip" data-project-action data-kind={issue.kind} aria-label={issue.label} title={issue.label}
                     onClick={() => setTopbarPopover('project')}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 3.7 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0Z" /></svg><span>{issue.short}</span></button>}
-                  <ProjectMenu project={state?.project} disabled={busy || historyBlocked} exportDisabled={exportBlocked} report={reportExport}
+                  <ProjectMenu project={state?.project} disabled={busy || historyBlocked} exportDisabled={exportBlocked} report={setExportStatus}
                     open={topbarPopover === 'project'} onOpenChange={open => setTopbarPopover(open ? 'project' : null)}
+                    onRecords={setOrganizing} editInProgress={guideEditInProgress} externalAccess={workspaceAccess === 'ready'
+                      ? { disabled: !!attachmentPick || guideEditInProgress, open: setExternalAccessProjectId } : undefined}
                     trigger={renameTrigger} onRename={() => {
                       if (!state || busy || historyBlocked) return;
                       setRenaming(state.project.id);
@@ -4529,12 +4562,22 @@ function Workspace() {
                       const root = document.querySelector<HTMLElement>('.canvas .react-flow');
                       if (!root) throw new Error('画布尚未完成绘制，无法导出');
                       const endpoints = { snapshot: snapshot.snapshot, resolve: connectorTargets.measureForExport() };
+                      // 切回同一快照也属于另一次导出。普通编辑会取消下载，原任务仍须清理自己的视图。
+                      activePngExport.current = endpoints;
+                      const ownsCapture = () => activePngExport.current === endpoints;
                       // Include measured connector labels and free ends in the bounds,
                       // including when the writing board or chat covers the canvas.
                       flushSync(() => setExportEndpoints(endpoints));
                       try {
-                        return await renderCanvasPng(root, setExportVisual, () => exportCaptureIntact(snapshot.snapshot));
-                      } finally { setExportEndpoints(current => current === endpoints ? null : current); }
+                        return await renderCanvasPng(root, visual => {
+                          if (ownsCapture()) setExportVisual(visual);
+                        }, () => ownsCapture() && exportCaptureIntact(snapshot.snapshot));
+                      } finally {
+                        if (ownsCapture()) {
+                          activePngExport.current = null;
+                          setExportEndpoints(null);
+                        }
+                      }
                     }} />
                   {state && (directory.error || directory.readError) && <div className="project-directory-alert" role="alert">
                     {directory.error || directory.readError}
@@ -4543,7 +4586,7 @@ function Workspace() {
               }}
             </ProjectDirectoryControl>
           </div>
-          <div className="chat-layout-actions" data-chat-layout-control>
+          <div className="chat-layout-actions" data-chat-layout-control data-workspace-required>
             <TopbarContext actions={contextActions} open={topbarPopover === 'context'} onOpenChange={open => setTopbarPopover(open ? 'context' : null)} />
             <button ref={chatEntry} type="button" className="chat-entry" disabled={!layout.loaded} aria-label="Codex 对话"
               aria-expanded={layout.loaded && layout.value.visible} aria-controls="agent-chat"
@@ -4650,15 +4693,7 @@ function Workspace() {
           {canOpenGuide && <button type="button" aria-haspopup="dialog" data-workspace-guide aria-disabled={guideEditInProgress}
             title={guideEditInProgress ? '结束当前操作后可查看引导' : undefined}
             onMouseDown={event => event.preventDefault()} onClick={openGuide}>画布引导</button>}
-          {state && <button onClick={() => setOrganizing({ projectId: state.project.id })}
-            disabled={busy || historyBlocked} aria-haspopup="dialog">AI 整理记录</button>}
-          {state && <button onClick={() => setOrganizing({ projectId: state.project.id, verification: true })}
-            disabled={busy || historyBlocked} aria-haspopup="dialog">公开查证记录</button>}
           {workspaceAccess === 'ready' && <WorkspaceBackup dialog={backupDialog} disabled={!!attachmentPick || guideEditInProgress} />}
-          {workspaceAccess === 'ready' && state && <WorkspaceExternalAccess key={state.project.id}
-            dialog={externalAccessDialog} project={state.project} cards={state.cards} selection={selection} disabled={!!attachmentPick || guideEditInProgress}
-            locate={(reference, valid) => reference.startsWith('forkwise:card/') ? openCardReference(reference, valid, 'canvas') : openWorkspaceReference(reference, valid)}
-            committed={async () => { await refresh(state.project.id); }} />}
           <div className="project-nav-list" ref={projectNavList}>
             {navigationProjects.map((project) => (
               <button
@@ -5471,7 +5506,7 @@ function Workspace() {
                         ? "部分恢复记录未确认"
                         : saveStatus))}
         </span>
-        {exportStatus.message && <span className="export-operation-status" role={exportStatus.failed ? 'alert' : 'status'} aria-live={exportStatus.failed ? 'assertive' : 'polite'}>
+        {exportStatus && <span className="export-operation-status" role={exportStatus.phase === 'failed' ? 'alert' : 'status'} aria-live={exportStatus.phase === 'failed' ? 'assertive' : 'polite'}>
           {exportStatus.message}
         </span>}
         {(appearance.error || appearance.pending || cardLayout.error) && (

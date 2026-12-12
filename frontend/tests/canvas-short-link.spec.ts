@@ -43,7 +43,11 @@ test.describe('可控 B 站逐跳响应', () => {
     await page.mouse.move(x, y); await page.mouse.down();
     await page.mouse.move(x - 120, y - 62, { steps: 6 }); await page.mouse.up();
     await expect.poll(async () => (await workspace.state()).videos![0]!.item.pose.x).toBe(created.item.pose.x - 120);
-    const moved = (await workspace.state()).videos![0]!;
+    const movedState = await workspace.state();
+    const moved = movedState.videos![0]!;
+    // 后端已写入移动时，画布可能仍在等待读回，此时连线工具不会激活。
+    await expect(page.locator('.workspace')).toHaveAttribute('data-revision', String(movedState.project.revision));
+    await expect(page.locator('.save-state').getByRole('status').first()).toHaveText('已保存到本机');
     const vBox = await connectorSurfaceBox(page, moved.item.id, '.canvas-video-placeholder');
     const cBox = await connectorSurfaceBox(page, neighbor.item.id);
     const start = { x: vBox.x, y: vBox.y + vBox.height / 2 };
@@ -78,7 +82,8 @@ test.describe('可控 B 站逐跳响应', () => {
       expect(settled.versionId).not.toBe(moved.versionId);
     }
     expect(popups).toBe(0);
-    await expect(page.locator('iframe, video')).toHaveCount(0);
+    const selectionRenderer = '.workspace > iframe:only-of-type[src="/workspace/selection-export-renderer"][title="选区图像渲染"][aria-hidden="true"][tabindex="-1"]:not([srcdoc])';
+    await expect(page.locator(`iframe:not(${selectionRenderer}), video, .canvas-video-viewer`)).toHaveCount(0);
     expect(state.connectors).toEqual([line]);
     await workspace.restart();
     await workspace.open(page);

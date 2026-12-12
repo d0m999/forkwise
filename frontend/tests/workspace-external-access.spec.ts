@@ -11,6 +11,7 @@ import { Client } from '../../backend/node_modules/@modelcontextprotocol/sdk/dis
 import { StdioClientTransport } from '../../backend/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js';
 import { createTestProject, projectFixtureHome, releaseProjectFixtureHome } from './project-fixture';
 import { place } from './writing-board-fixture';
+import { openExternalAccess } from './topbar-fixture';
 
 test('正式工作台批准或取消 Agent 申请，stdio 可见范围随撤销并在重开后继续生效', async ({ page }, testInfo) => {
   const directory = mkdtempSync(join(tmpdir(), 'forkwise-external-browser-'));
@@ -66,12 +67,6 @@ test('正式工作台批准或取消 Agent 申请，stdio 可见范围随撤销�
     await page.goto(url);
     await expect(page).not.toHaveURL(/token=|workspaceApproval=/);
     await expect(page.getByRole('status')).toHaveText('已保存到本机');
-  }
-  async function openAccess(page: Page) {
-    const navigation = page.getByRole('button', { name: '项目导航', exact: true });
-    if (await navigation.getAttribute('aria-expanded') !== 'true') await navigation.click();
-    await page.getByRole('button', { name: '外部 Agent 授权', exact: true }).click();
-    return page.getByRole('dialog', { name: '外部 Agent 授权' });
   }
   let server: Awaited<ReturnType<typeof start>> | undefined;
   const client = new Client({ name: 'workspace-external-access-test', version: '1.0.0' });
@@ -146,17 +141,17 @@ test('正式工作台批准或取消 Agent 申请，stdio 可见范围随撤销�
       if (request.method() === 'POST' && request.url().endsWith('/api/mapping/execute'))
         workspaceWrites.push(request.postDataJSON());
     });
-    const modal = await openAccess(page);
+    const modal = await openExternalAccess(page);
     await expect(modal.getByRole('button', { name: '关闭', exact: true })).toBeFocused();
     await page.keyboard.press('Meta+z');
     await page.keyboard.press('Control+y');
     await page.keyboard.press('Escape');
     await expect(modal).not.toBeVisible();
-    await expect(page.getByRole('button', { name: '外部 Agent 授权', exact: true })).toBeFocused();
+    await expect(page.getByRole('menuitem', { name: '外部 Agent 授权', exact: true })).toBeFocused();
     await expect(selected).toContainText('保持画布选区');
     expect(workspaceWrites).toEqual([]);
     expect(await history()).toEqual(beforeHistory);
-    const dialog = await openAccess(page);
+    const dialog = await openExternalAccess(page);
     await dialog.getByLabel('Agent 名称').fill('外部工具 A');
     await dialog.getByRole('button', { name: '生成待授权凭据' }).click();
     const token = await dialog.getByLabel('待授权凭据').inputValue();
@@ -212,7 +207,7 @@ test('正式工作台批准或取消 Agent 申请，stdio 可见范围随撤销�
     await dialog.getByRole('button', { name: '关闭', exact: true }).click();
     await page.reload();
     await expect(page.getByRole('status')).toHaveText('已保存到本机');
-    await openAccess(page);
+    await openExternalAccess(page);
     await expect(dialog.getByRole('heading', { name: '外部工具 A 有效' })).toBeVisible();
     await expect(dialog.getByLabel('待授权凭据')).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath('external-access-approved.png') });
@@ -234,7 +229,7 @@ test('正式工作台批准或取消 Agent 申请，stdio 可见范围随撤销�
     server = undefined;
     server = await start();
     await openWorkspace(page);
-    const reopened = await openAccess(page);
+    const reopened = await openExternalAccess(page);
     await expect(reopened.getByRole('heading', { name: '外部工具 A 已撤销' })).toBeVisible();
     await expect(reopened.getByRole('heading', { name: '外部工具 B 已取消' })).toBeVisible();
     await expect(reopened.getByLabel('待授权凭据')).toHaveCount(0);

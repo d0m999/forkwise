@@ -4,6 +4,7 @@ import type { Locator } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import { maxHeaderSize } from 'node:http';
 import { expect, test } from './writing-board-fixture';
+import { openExternalAccess } from './topbar-fixture';
 
 const cases = [
   { name: '旧包中的长正文来源随候选保留，画布能重开并按需查看完整来源', sourceCount: 2, copies: 20,
@@ -70,10 +71,7 @@ for (const scenario of cases) test(scenario.name, async ({ page, workspace }, te
     }
   }
 
-  const nav = page.getByRole('button', { name: '项目导航', exact: true });
-  if (await nav.getAttribute('aria-expanded') !== 'true') await nav.click();
-  await page.getByRole('button', { name: '外部 Agent 授权', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '外部 Agent 授权' });
+  const dialog = await openExternalAccess(page);
   await dialog.getByLabel('Agent 名称').fill('旧正文复核');
   await dialog.getByRole('button', { name: '生成待授权凭据' }).click();
   const token = await dialog.getByLabel('待授权凭据').inputValue();

@@ -160,8 +160,16 @@ export function useNearbyCanvasControls(
     if (!surface || !bar || !canvas) return;
     const resize = new ResizeObserver(position);
     for (const element of [surface, bar, canvas, panel]) if (element) resize.observe(element);
-    const move = new MutationObserver(position);
+    // 布局回执可能在浮栏显示后才放开连线入口，不能等按钮获焦才避让。
+    const move = new MutationObserver(changes => {
+      const changed = changes.some(({ type, addedNodes, removedNodes }) =>
+        type === "attributes" || [...addedNodes, ...removedNodes].some(node =>
+          node instanceof Element && node.matches(".connector-entry, .connector-endpoint")));
+      if (changed) position();
+    });
     move.observe(surface.closest(".react-flow__node") ?? surface, { attributes: true, attributeFilter: ["style"] });
+    const portal = canvas.querySelector(".react-flow__viewport-portal");
+    if (portal) move.observe(portal, { childList: true });
     window.addEventListener("resize", position);
     window.addEventListener("scroll", position, true);
     return () => {

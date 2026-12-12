@@ -18,6 +18,14 @@ export async function openExportMenu(page: Page) {
   return exportMenu;
 }
 
+export async function openExternalAccess(page: Page) {
+  const menu = await openProjectMenu(page);
+  await menu.getByRole('menuitem', { name: '外部 Agent 授权', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '外部 Agent 授权', exact: true });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
 export async function openRename(page: Page) {
   const menu = await openProjectMenu(page);
   await menu.getByRole('menuitem', { name: '重命名当前项目', exact: true }).click();

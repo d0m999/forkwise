@@ -130,11 +130,16 @@ export function CanvasFrames({ state, preview, selectedId, selectedIds = [], cho
   }, [blocked, state.project.revision]);
   const membershipPreview = move.membershipPreview ?? (drawMemberIds.length ? { attach: drawMemberIds, release: [] } : null);
   const edited = state.frames?.find(frame => frame.id === editing?.id);
+  const restoreNameFocus = useRef<string | null>(null);
   useEffect(() => {
-    if (!focusId) return;
-    triggers.current[focusId]?.focus({ preventScroll: true });
-    onFocusRestored(focusId);
-  }, [focusId, onFocusRestored]);
+    if (blocked || editing) return;
+    const id = focusId ?? restoreNameFocus.current;
+    if (!id) return;
+    restoreNameFocus.current = null;
+    if (focusId || (selectedId === id && document.activeElement === document.body))
+      triggers.current[id]?.focus({ preventScroll: true });
+    if (focusId) onFocusRestored(focusId);
+  }, [blocked, editing, focusId, onFocusRestored, selectedId]);
   function begin(frame: CanvasFrame) {
     choose(frame.id);
     setEditing({ projectId: state.project.id, id: frame.id, versionId: frame.versionId }); setName(frame.name); setBackground(frame.background ?? '');
@@ -144,7 +149,7 @@ export function CanvasFrames({ state, preview, selectedId, selectedIds = [], cho
     if (!session || blocked || composing || !name.trim() || background && !/^#[0-9a-f]{6}$/i.test(background)) return;
     execute({ commandId: crypto.randomUUID(), projectId: session.projectId, type: 'frame.edit', expected: session.versionId,
       payload: { id: session.id, name, background: background || null } }, () => {
-        requestAnimationFrame(() => triggers.current[session.id]?.focus({ preventScroll: true }));
+        restoreNameFocus.current = session.id;
       }, () => setEditing(current => current === session ? null : current));
   }
   return <>

@@ -229,6 +229,9 @@ test('预览校验后导入隔离研究：取消无副作用、确认后逐项�
     await expect(third.dialog).toHaveCount(0);
     const menu = await openProjectMenu(page);
     await expect(menu.getByRole('menuitem', { name: '导入项目包', exact: true })).toBeDisabled();
+    await expect(menu.getByRole('menuitem', { name: 'AI 整理记录', exact: true })).toBeDisabled();
+    await expect(menu.getByRole('menuitem', { name: '公开查证记录', exact: true })).toBeDisabled();
+    await expect(menu.getByRole('menuitem', { name: '外部 Agent 授权', exact: true })).toBeEnabled();
     await page.keyboard.press('Escape');
   } finally {
     release();

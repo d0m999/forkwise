@@ -1,4 +1,5 @@
 import { expect, place, test } from './writing-board-fixture';
+import { openProjectMenu } from './topbar-fixture';
 import type { OrganizeTaskView } from '../../backend/src/mapping/organize-contracts';
 
 const standardDisclosure = {
@@ -69,8 +70,7 @@ test('AI 整理从卡片菜单选择范围，审阅后添加并在重开保留�
   expect(copy?.aiOrigin).toEqual({ mode: 'simulate' });
   workspace.removeCard(source.id);
   await expect(page.getByRole('button', { name: '供应链观察', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: '项目导航' }).click();
-  await page.getByRole('button', { name: 'AI 整理记录', exact: true }).click();
+  await (await openProjectMenu(page)).getByRole('menuitem', { name: 'AI 整理记录', exact: true }).click();
   const records = page.getByRole('dialog', { name: 'AI 整理记录' });
   await expect(records.getByText('原卡已删除，仍可查看旧结果。')).toBeVisible();
   await expect(records.getByRole('heading', { name: '模拟整理：供应链观察' })).toBeVisible();
@@ -138,8 +138,7 @@ test('真实整理和历史重试在发送前说明各自的文字范围与处�
   expect(requests).toMatchObject([{ mode: 'real', includeTitle: true, blockIds: [], disclosureId: standardDisclosure.id }]);
   await dialog.getByRole('button', { name: '关闭 AI 整理' }).click();
 
-  await page.getByRole('button', { name: '项目导航' }).click();
-  await page.getByRole('button', { name: 'AI 整理记录', exact: true }).click();
+  await (await openProjectMenu(page)).getByRole('menuitem', { name: 'AI 整理记录', exact: true }).click();
   const history = page.getByRole('dialog', { name: 'AI 整理记录' });
   const retry = history.getByRole('button', { name: '重试整理' });
   const retryTerms = /OpenAI API 的内容仅限此任务原先选定并保存的标题和正文文字，用于生成整理候选。.*滥用监测通常保留最多 30 天/;
@@ -520,8 +519,7 @@ for (const reopenFrom of ['卡片', '刷新后从卡片', '旧记录损坏后刷
     await dialog.getByRole('button', { name: '试用模拟整理' }).click();
     await expect(dialog.getByRole('heading', { name: '模拟整理：另一张卡' })).toBeVisible();
     await dialog.getByRole('button', { name: '关闭 AI 整理' }).click();
-    await page.getByRole('button', { name: '项目导航' }).click();
-    await page.getByRole('button', { name: 'AI 整理记录', exact: true }).press('Enter', { timeout: 5000 });
+    await (await openProjectMenu(page)).getByRole('menuitem', { name: 'AI 整理记录', exact: true }).press('Enter', { timeout: 5000 });
   } else {
     await page.getByRole('button', { name: 'AI', exact: true }).click();
   }
@@ -640,8 +638,7 @@ for (const reloadWithReadFailure of [false, true]) test(reloadWithReadFailure
       payload: { id: cardB.id },
     });
     await expect(page.getByRole('button', { name: titleB, exact: true })).toHaveCount(0);
-    await page.getByRole('button', { name: '项目导航' }).click();
-    await page.getByRole('button', { name: 'AI 整理记录', exact: true }).press('Enter', { timeout: 5000 });
+    await (await openProjectMenu(page)).getByRole('menuitem', { name: 'AI 整理记录', exact: true }).press('Enter', { timeout: 5000 });
     const records = page.getByRole('dialog', { name: 'AI 整理记录', exact: true });
     const history = records.getByRole('combobox', { name: '整理记录' });
     await expect(records.getByText(`原卡：${titleA}`)).toBeVisible();
