@@ -1516,7 +1516,7 @@ function Workspace() {
   const panelCard = currentBody ?? (deletedBody && deletedBody.projectId === state?.project.id && deletedBody.card.id === bodyCard
     ? deletedBody.card : undefined);
   const canvasVisible = layout.mainVisible && (!panelCard || visibleMainView === "canvas" || (visibleMainView === "split" && !narrowBoard));
-  const connectorTargets = useConnectorTargets(state, canvasVisible, client => flow.screenToFlowPosition(client, { snapToGrid: false }));
+  const connectorTargets = useConnectorTargets(state, canvasVisible && !exportVisual, client => flow.screenToFlowPosition(client, { snapToGrid: false }));
   const drawnEndpoint = exportEndpoints && exportEndpoints.snapshot === state?.snapshot ? exportEndpoints.resolve : connectorTargets.resolve;
   function connectorCreationBlocked() {
     return busy || historyBusy || !!historyCommand.current || composition.current || !!pendingAction.current || strokeDraw.hasPending() ||

@@ -1,7 +1,7 @@
 import { sidePoint } from '../../backend/src/mapping/container-endpoints';
 import { endpointKey } from '../../backend/src/mapping/connector-contracts';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useNodesInitialized, useStore } from '@xyflow/react';
+import { useNodesInitialized, useStore, type Node } from '@xyflow/react';
 import type { ConnectorEndpoint } from '../../backend/src/mapping/connector-contracts';
 import type { ProjectState } from './api';
 import type { ConnectorPoint } from './connector-geometry';
@@ -31,76 +31,178 @@ export function indexConnectorTargets(targets: readonly ConnectorTarget[]) {
 export const connectorControlsLayer = (nodes: { zIndex?: number | undefined }[]) =>
   nodes.reduce((layer, node) => Math.max(layer, (node.zIndex ?? 0) + 1), 5);
 
+type TargetSurface = Pick<ConnectorTarget, 'itemId' | 'targetKind' | 'label'> & { surface: HTMLElement };
+
+function sameNodeFrame(a: Node, b: Node) {
+  // The preview size can change before React Flow updates measured.
+  return a.id === b.id && a.type === b.type && a.hidden === b.hidden &&
+    a.measured?.width === b.measured?.width && a.measured?.height === b.measured?.height &&
+    a.width === b.width && a.height === b.height &&
+    a.initialWidth === b.initialWidth && a.initialHeight === b.initialHeight &&
+    a.style?.width === b.style?.width && a.style?.height === b.style?.height;
+}
+
+function sameNodeGeometry(previous: Node[], next: Node[]) {
+  return previous.length === next.length && next.every((node, index) => {
+    const saved = previous[index]!;
+    return saved === node || (sameNodeFrame(saved, node) &&
+      saved.position.x === node.position.x && saved.position.y === node.position.y);
+  });
+}
+
+function collectSurfaces(project: ProjectState | null) {
+  const allowed = new Map<string, { selector: string; label: string }>([
+    ...(project?.cards.map(card => [card.item.id, { selector: 'article.thought-card', label: '卡片 ' + card.title }] as const) ?? []),
+    ...(project?.shapes?.map(shape => [shape.item.id, { selector: 'div[role=img]', label: '形状 ' + shape.id }] as const) ?? []),
+    ...(project?.texts?.map(text => [text.item.id, { selector: 'article.canvas-text', label: '独立文字 ' + text.id }] as const) ?? []),
+    ...(project?.videos?.map(video => [video.item.id, { selector: '.canvas-video-placeholder', label: video.content.site + '视频' }] as const) ?? []),
+    ...(project?.images?.map(image => [image.item.id, { selector: '.canvas-image-object', label: '图片 ' + image.id }] as const) ?? []),
+  ]);
+  const surfaces: TargetSurface[] = [];
+  for (const node of document.querySelectorAll<HTMLElement>('.react-flow__node[data-id]')) {
+    const itemId = node.dataset.id;
+    if (!itemId) continue;
+    const target = allowed.get(itemId);
+    const surface = target && node.querySelector<HTMLElement>(target.selector);
+    if (target && surface) surfaces.push({ itemId, label: target.label, surface });
+  }
+  for (const container of [
+    ...(project?.groups?.map(group => ({ itemId: group.itemId, targetKind: 'group' as const, selector: `[data-group-id="${CSS.escape(group.id)}"]`, label: '组合' })) ?? []),
+    ...(project?.frames?.map(frame => ({ itemId: frame.id, targetKind: 'frame' as const, selector: `[data-frame-id="${CSS.escape(frame.id)}"]`, label: '分区 ' + frame.name })) ?? []),
+  ]) {
+    const surface = document.querySelector<HTMLElement>(container.selector);
+    if (surface) surfaces.push({ itemId: container.itemId, targetKind: container.targetKind, label: container.label, surface });
+  }
+  return { surfaces, itemCount: allowed.size };
+}
+
+function measureSurface({ surface, ...target }: TargetSurface, world: (client: ConnectorPoint) => ConnectorPoint) {
+  const box = surface.getBoundingClientRect();
+  if (!box.width || !box.height) return [];
+  return (['top', 'right', 'bottom', 'left'] as const).map(side => {
+    const client = sidePoint(box, side);
+    return { ...target, side, point: world(client), client, surface, box };
+  });
+}
+
+function drawingTarget({ itemId, targetKind, side, point, label }: ConnectorTarget): ConnectorTarget {
+  return { itemId, ...(targetKind ? { targetKind } : {}), side, point, label };
+}
+
 export function useConnectorTargets(state: ProjectState | null, visible: boolean, world: (client: ConnectorPoint) => ConnectorPoint) {
   const nodesInitialized = useNodesInitialized();
   // Object ranks and the temporary selected-card lift can exceed the default control layer.
   const controlsLayer = useStore(store => connectorControlsLayer(store.nodes));
-  const nodeGeometry = useStore(store => JSON.stringify(store.nodes.map(node => [
-    node.id, node.position.x, node.position.y, node.measured?.width, node.measured?.height, node.width, node.height, node.hidden,
-  ])));
-  const current = useRef({ state, world }); current.current = { state, world };
+  const nodes = useStore(store => store.nodes, sameNodeGeometry);
+  const current = useRef({ state, world });
+  useLayoutEffect(() => { current.current = { state, world }; });
   const [targets, setTargets] = useState<ConnectorTarget[]>([]);
   const { findBound, resolve } = useMemo(() => indexConnectorTargets(targets), [targets]);
+  const updateGeometry = useRef<((nodes: Node[]) => void) | null>(null);
+
   function read(forExport = false) {
-    const project = current.current.state;
-    const allowed = new Map<string, { selector: string; label: string }>([
-      ...(project?.cards.map(card => [card.item.id, { selector: 'article.thought-card', label: '卡片 ' + card.title }] as const) ?? []),
-      ...(project?.shapes?.map(shape => [shape.item.id, { selector: 'div[role=img]', label: '形状 ' + shape.id }] as const) ?? []),
-      ...(project?.texts?.map(text => [text.item.id, { selector: 'article.canvas-text', label: '独立文字 ' + text.id }] as const) ?? []),
-      ...(project?.videos?.map(video => [video.item.id, { selector: '.canvas-video-placeholder', label: video.content.site + '视频' }] as const) ?? []),
-      ...(project?.images?.map(image => [image.item.id, { selector: '.canvas-image-object', label: '图片 ' + image.id }] as const) ?? []),
-    ]);
-    const values: (ConnectorTarget & { client: ConnectorPoint; surface: HTMLElement; box: DOMRect })[] = [];
-    for (const node of document.querySelectorAll<HTMLElement>('.react-flow__node[data-id]')) {
-      const itemId = node.dataset.id;
-      if (!itemId || !allowed.has(itemId)) continue;
-      const target = allowed.get(itemId)!, surface = node.querySelector<HTMLElement>(target.selector);
-      if (!surface || (!forExport && surface.closest('[inert]'))) continue;
-      if (!surface.getClientRects().length || (!forExport && getComputedStyle(surface).visibility !== 'visible')) continue;
-      const box = surface.getBoundingClientRect();
-      if (!box.width || !box.height) continue;
-      const sides: [Side, ConnectorPoint][] = [
-        ['top', { x: box.left + box.width / 2, y: box.top }], ['right', { x: box.right, y: box.top + box.height / 2 }],
-        ['bottom', { x: box.left + box.width / 2, y: box.bottom }], ['left', { x: box.left, y: box.top + box.height / 2 }],
-      ];
-      for (const [side, client] of sides) values.push({ itemId, side, client, point: current.current.world(client), surface, box, label: target.label });
-    }
-    for (const container of [
-      ...(project?.groups?.map(group => ({ itemId: group.itemId, targetKind: 'group' as const, selector: `[data-group-id="${CSS.escape(group.id)}"]`, label: '组合' })) ?? []),
-      ...(project?.frames?.map(frame => ({ itemId: frame.id, targetKind: 'frame' as const, selector: `[data-frame-id="${CSS.escape(frame.id)}"]`, label: '分区 ' + frame.name })) ?? []),
-    ]) {
-      const surface = document.querySelector<HTMLElement>(container.selector);
-      if (!surface || !surface.getClientRects().length) continue;
-      const box = surface.getBoundingClientRect();
-      for (const side of ['top', 'right', 'bottom', 'left'] as const) {
-        const client = sidePoint({ x: box.x, y: box.y, width: box.width, height: box.height }, side);
-        values.push({ itemId: container.itemId, targetKind: container.targetKind, side, client, point: current.current.world(client), surface, box, label: container.label });
-      }
-    }
-    return values;
+    const { surfaces, itemCount } = collectSurfaces(current.current.state);
+    const values = surfaces.flatMap(target => {
+      const { surface } = target;
+      if (!surface.getClientRects().length || (!forExport &&
+          (surface.closest('[inert]') || getComputedStyle(surface).visibility !== 'visible'))) return [];
+      return measureSurface(target, current.current.world);
+    });
+    return { surfaces, itemCount, values };
   }
+
   useLayoutEffect(() => {
-    const measure = () => {
-      const next = read().map(({ itemId, targetKind, side, point, label }) => ({ itemId, ...(targetKind ? { targetKind } : {}), side, point, label }));
-      setTargets(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
+    if (!state || !visible) {
+      setTargets(previous => previous.length ? [] : previous);
+      return;
+    }
+    const resize = new ResizeObserver(measureAll);
+    const movement = new MutationObserver(records => {
+      // A portal can mount after the first scan, or remount the same frame id.
+      const changed = records.some(record => {
+        if (record.type === 'attributes') return true;
+        if (record.target instanceof Element && record.target.matches('.react-flow__nodes, .react-flow__node, [data-gif-scope]')) return true;
+        return [...record.addedNodes, ...record.removedNodes].some(node =>
+          node instanceof Element && node.matches('[data-frame-id], [data-group-id]'));
+      });
+      if (changed) measureAll();
+    });
+    let observed = new Set<HTMLElement>();
+    let previous = nodes;
+    let points: ConnectorTarget[] = [];
+    let movable: Map<string, { target: TargetSurface; offset: number }> | null = null;
+
+    function measureAll() {
+      const { surfaces, itemCount, values } = read();
+      const next = new Set(surfaces.map(target => target.surface));
+      for (const surface of observed) if (!next.has(surface)) resize.unobserve(surface);
+      movement.disconnect();
+      const viewport = document.querySelector('.react-flow__viewport');
+      if (viewport) movement.observe(viewport, { subtree: true, childList: true, attributes: true, attributeFilter: ['inert', 'hidden'] });
+      for (const surface of next) {
+        if (!observed.has(surface)) resize.observe(surface);
+        movement.observe(surface, { attributes: true, attributeFilter: ['style'] });
+      }
+      observed = next;
+      points = values.map(drawingTarget);
+      // React Flow can reset nodesInitialized for shapes and videos with only initial sizes.
+      // Re-scan on that transition, but rely on the actual surfaces and known node dimensions.
+      movable = !state?.groups?.length && !state?.frames?.length &&
+        surfaces.length === itemCount && points.length === itemCount * 4 &&
+        previous.every(node => node.type === 'canvasStroke' ||
+          ((node.measured?.width ?? node.width ?? node.initialWidth ?? 0) > 0 &&
+           (node.measured?.height ?? node.height ?? node.initialHeight ?? 0) > 0))
+        ? new Map(surfaces.map((target, index) => [target.itemId, { target, offset: index * 4 }]))
+        : null;
+      const measured = points;
+      setTargets(saved => JSON.stringify(saved) === JSON.stringify(measured) ? saved : measured);
+    }
+
+    measureAll();
+    updateGeometry.current = next => {
+      const last = previous;
+      previous = next;
+      if (last === next) return;
+      if (!movable || last.length !== next.length) return measureAll();
+      const moved = [];
+      for (const [index, node] of next.entries()) {
+        const saved = last[index]!;
+        if (!sameNodeFrame(saved, node)) return measureAll();
+        if (node.type === 'canvasStroke') continue;
+        const entry = movable.get(node.id);
+        const surface = entry?.target.surface;
+        if (!entry || !surface || !surface.isConnected || surface.closest('[inert]') ||
+            !surface.checkVisibility?.({ visibilityProperty: true })) return measureAll();
+        if (saved.position.x !== node.position.x || saved.position.y !== node.position.y) moved.push(entry);
+      }
+      if (!moved.length) return;
+      const updated = points.slice();
+      for (const { target, offset } of moved) {
+        const sides = measureSurface(target, current.current.world);
+        if (!sides.length) return measureAll();
+        updated.splice(offset, sides.length, ...sides.map(drawingTarget));
+      }
+      points = updated;
+      setTargets(updated);
     };
-    measure();
-    const observer = new ResizeObserver(measure);
-    for (const value of read()) observer.observe(value.surface);
-    const movement = new MutationObserver(measure);
-    for (const value of read().filter(value => value.targetKind)) movement.observe(value.surface, { attributes: true, attributeFilter: ['style'] });
-    return () => { observer.disconnect(); movement.disconnect(); };
-  }, [state, visible, nodesInitialized, nodeGeometry]);
+    return () => {
+      updateGeometry.current = null;
+      resize.disconnect();
+      movement.disconnect();
+    };
+  }, [state, visible, nodesInitialized]);
+  // Compare the complete batch after React Flow has committed all follower transforms.
+  useLayoutEffect(() => { updateGeometry.current?.(nodes); }, [nodes]);
   return {
     controlsLayer,
     values: targets,
     measureForExport() {
       // Measure before capture changes the viewport. Hidden workspace panes
       // retain their real layout boxes, even though they cannot accept hits.
-      return indexConnectorTargets(read(true)).resolve;
+      return indexConnectorTargets(read(true).values).resolve;
     },
     origin(client: ConnectorPoint, lookup?: 'card-edge') {
-      const candidates = read();
+      const candidates = read().values;
       let nearest = candidates.map(value => ({ ...value, distance: Math.hypot(value.client.x - client.x, value.client.y - client.y) }))
         .filter(value => value.distance <= SNAP_DISTANCE).sort((a, b) => a.distance - b.distance)[0];
       if (!nearest && lookup === 'card-edge') {
