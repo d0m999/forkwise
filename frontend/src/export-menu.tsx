@@ -70,6 +70,7 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
   directoryDisabled: boolean;
 }) {
   const [view, setView] = useState<'main' | 'export'>('main');
+  const previousView = useRef(view);
   const [busy, setBusy] = useState<ExportKind | null>(null);
   const exportGeneration = useRef(0);
   const root = useRef<HTMLDivElement>(null);
@@ -98,9 +99,14 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
   }
 
   useLayoutEffect(() => {
+    const returning = previousView.current === 'export' && view === 'main';
+    previousView.current = view;
+    if (!open) return;
+    // 切页与还焦在同一次提交中完成，避免下一帧覆盖用户已经移走的焦点。
+    if (returning) focusItem(exportEntry.current ?? undefined);
     // Inspecting the menu with the pointer must not end the edit that blocks authorization.
-    if (open && (!editInProgress || document.activeElement === trigger.current)) focusItem(enabledItems()[0]);
-  }, [open]);
+    else if (view === 'export' || !editInProgress || document.activeElement === trigger.current) focusItem(enabledItems()[0]);
+  }, [open, view]);
 
   useLayoutEffect(() => {
     if (!project) setView('main');
@@ -126,10 +132,8 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || document.querySelector('dialog[open]')) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (view === 'export') {
-        setView('main');
-        requestAnimationFrame(() => focusItem(exportEntry.current ?? undefined));
-      } else closeAndFocus();
+      if (view === 'export') setView('main');
+      else closeAndFocus();
     };
     document.addEventListener('pointerdown', close);
     window.addEventListener('keydown', escape, true);
@@ -227,10 +231,8 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
         <section className="project-menu-section" aria-label="数据">
           <h2>数据</h2>
           <ImportPackage disabled={importDisabled} onImported={onImported} menuItem returnFocus={trigger} onOpen={() => onOpenChange(false)} />
-          {project && <button ref={exportEntry} data-project-action type="button" role="menuitem" tabIndex={-1} onClick={() => {
-            setView('export');
-            requestAnimationFrame(() => focusItem(enabledItems()[0]));
-          }}>导出…</button>}
+          {project && <button ref={exportEntry} data-project-action type="button" role="menuitem" tabIndex={-1}
+            onClick={() => setView('export')}>导出…</button>}
         </section>
         {project && directory && <section className="project-menu-section project-menu-directory" data-project-action aria-label="工作目录">
           <h2>工作目录</h2>
@@ -267,10 +269,7 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
           disabled={exportDisabled || !!busy} onClick={() => void run(kind)}>
           {busy === kind ? EXPORT_STEPS[kind].busy : EXPORT_STEPS[kind].label}
         </button>)}
-        <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
-          setView('main');
-          requestAnimationFrame(() => focusItem(exportEntry.current ?? undefined));
-        }}>返回项目菜单</button>
+        <button type="button" role="menuitem" tabIndex={-1} onClick={() => setView('main')}>返回项目菜单</button>
       </div>}
     </div>
   </div>;

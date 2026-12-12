@@ -663,6 +663,25 @@ function Workspace() {
   }
   const [nav, setNav] = useState(false),
     [pinned, setPinned] = useState(false);
+  const [switchError, setSwitchError] = useState("");
+  const projectSelectionLock = useRef(false);
+  const [selectingProject, setSelectingProject] = useState(false);
+  const [completedNavigationRow, setCompletedNavigationRow] = useState<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    const row = completedNavigationRow;
+    if (!row) return;
+    setCompletedNavigationRow(null);
+    // 交接提交后，旧编辑器可能已卸载。尊重重新打开的导航和仍在使用的控件。
+    if (!row.isConnected) return;
+    if (pinned) {
+      if (document.activeElement === document.body) row.focus({ preventScroll: true });
+      return;
+    }
+    if (document.activeElement === document.body || row.closest('aside')?.contains(document.activeElement)) {
+      navigation.current?.focus({ preventScroll: true });
+    }
+    setNav(false);
+  }, [completedNavigationRow, pinned]);
   useEffect(() => {
     if (topbarPopover && !pinned) setNav(false);
   }, [topbarPopover, pinned]);
@@ -1228,7 +1247,10 @@ function Workspace() {
         });
       }
     }
-    if (current?.project.id !== value.project.id) setExternalAccessProjectId(undefined);
+    if (current?.project.id !== value.project.id) {
+      setExternalAccessProjectId(undefined);
+      setSwitchError("");
+    }
     authority.current = value;
     setSelectedConnectors(previous => current?.project.id === value.project.id ? previous.filter(id => value.connectors?.some(line => line.id === id)) : []);
     const intent = pendingAction.current?.selectionIntent;
@@ -1836,10 +1858,17 @@ function Workspace() {
       window.removeEventListener("keyup", keys);
     };
   });
-  const handoff = async (id: string, valid = () => true) => {
+  const handoff = async (id: string, valid = () => true, onReadError?: (error: unknown) => void) => {
     if (workspaceRevoked.current) return false;
-    const value = await api.project(id);
-    const all = await api.projects();
+    let value: ProjectState, all: Project[];
+    try {
+      value = await api.project(id);
+      all = await api.projects();
+    } catch (error) {
+      if (!onReadError) throw error;
+      onReadError(error);
+      return false;
+    }
     // Keep the old project's authority while the destination is loading: the
     // visible editors may still accept input during those requests.
     if (!valid() || !(await shapeMove.flush()) || !(await connectorLabel.finish()) || !(await shapeText.finish()) || !(await texts.finish()) ||
@@ -1860,9 +1889,12 @@ function Workspace() {
     if (!pending.attachmentReadFailed && !belongsToPreviousProject(pending.command)) fail(new Error("请先重试未完成的保存"));
     return true;
   }
-  const select = async (id: string, valid?: () => boolean, navigationRow?: HTMLButtonElement) => {
+  const select = async (id: string, valid?: () => boolean, source?: 'navigation') => {
     if (historyLock.current || historyCommand.current || strokeDraw.hasPending()) return;
-    if (blocksNewAction()) return;
+    if (blocksNewAction() || projectSelectionLock.current) return;
+    // 各入口在前置保存前就要互斥，选中当前项目也会等待保存。原编辑器仍能接收输入。
+    projectSelectionLock.current = true;
+    setSelectingProject(true);
     const switchingProjects = id !== authority.current?.project.id;
     if (switchingProjects) setAttachmentProjectSwitches(count => count + 1);
     try {
@@ -1881,7 +1913,8 @@ function Workspace() {
       if (id === authority.current?.project.id) return true;
       setBusy(true);
       try {
-        if (!(await handoff(id, stillSelecting))) return;
+        const onReadError = source === 'navigation' ? (error: unknown) => setSwitchError(failureMessage(error)) : undefined;
+        if (!(await handoff(id, stillSelecting, onReadError))) return;
         const pending = pendingAction.current;
         if (pending?.attachmentReadFailed && pending.command.projectId !== id) {
           pendingAction.current = null;
@@ -1894,10 +1927,7 @@ function Workspace() {
         setMainView("board");
         setPlacing(false);
         setShapePreset(null);
-        if (!pinned) {
-          if (navigationRow && document.activeElement === navigationRow) navigation.current?.focus();
-          setNav(false);
-        }
+        if (source !== 'navigation' && !pinned) setNav(false);
         history.replaceState(null, "", "?project=" + encodeURIComponent(id));
         setStatus("已保存到本机");
         setError("");
@@ -1908,6 +1938,8 @@ function Workspace() {
         setBusy(false);
       }
     } finally {
+      projectSelectionLock.current = false;
+      setSelectingProject(false);
       if (switchingProjects) setAttachmentProjectSwitches(count => count - 1);
     }
   };
@@ -4191,7 +4223,9 @@ function Workspace() {
   const visibleError = conflict && error ? error
     : retryingFailure ? "" : retryFailure?.message ?? (pendingBodyFailure ? "" : error);
   const projectCreationUnavailable = workspaceAccess === 'revoked' || guideAccess === 'denied';
-  const projectCreationBlocked = busy || historyBlocked || projectCreationUnavailable;
+  const projectChangeBlocked = busy || historyBlocked || selectingProject;
+  const projectCreationBlocked = projectChangeBlocked || projectCreationUnavailable;
+  const switchMessage = switchError && workspaceAccess !== 'revoked' ? `项目切换失败，请重新选择项目重试。${switchError}` : "";
   const retryingCreation = !historyCommand.current && !pose.error && pendingAction.current?.command.type === 'project.create';
   const saveFailure = (visibleError || pose.error) ? (
     <>
@@ -4511,7 +4545,7 @@ function Workspace() {
           >
             <img src={brandMark} width="32" height="32" alt="" />
           </button>
-          <ProjectTabs projects={navigationProjects} activeProjectId={activeProjectId} disabled={busy || historyBlocked}
+          <ProjectTabs projects={navigationProjects} activeProjectId={activeProjectId} disabled={projectChangeBlocked}
             compact={layout.viewport <= 850} containerRef={projectTabs}
             onSelect={id => { finishAnswerReturn(); void select(id); }}
             onMore={() => { setTopbarPopover(null); setNav(true); }} />
@@ -4525,7 +4559,7 @@ function Workspace() {
               (reachable ? source : navigation.current)?.focus({ preventScroll: true });
               setNewProjectSource(null);
             }}
-            disabled={busy || historyBlocked} unavailable={projectCreationUnavailable} create={createProject}
+            disabled={projectChangeBlocked} unavailable={projectCreationUnavailable} create={createProject}
             retry={pendingAction.current?.command.type === "project.create" ? pendingAction.current.command : undefined} />
         </div>
         <div className="workspace-search">
@@ -4538,7 +4572,7 @@ function Workspace() {
               !target.matches('button:focus-visible') || target.closest('dialog, [role="menu"], [role="alert"]')) return;
             target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
           }}>
-            <CardReference onOpen={openWorkspaceReference} disabled={!layout.loaded || busy || historyBlocked} />
+            <CardReference onOpen={openWorkspaceReference} disabled={!layout.loaded || projectChangeBlocked} />
             {state && workspaceAccess === 'ready' && <WorkspaceSelectionShare key={state.project.id} project={state.project}
               targets={selectedReferences} disabled={busy || historyBlocked || !!attachmentPick || guideEditInProgress} dialog={selectionShareDialog} />}
             {state && <button type="button" className="topbar-copy-reference" data-project-action aria-label="复制对象引用" disabled={!!copyReferenceReason}
@@ -4562,7 +4596,7 @@ function Workspace() {
                       if (!state || busy || historyBlocked) return;
                       setRenaming(state.project.id);
                       setName(state.project.name);
-                    }} importDisabled={busy || historyBlocked} onImported={async (id, notice) => {
+                    }} importDisabled={projectChangeBlocked} onImported={async (id, notice) => {
                       try {
                         if (await select(id) && notice) setStatus(notice);
                       } finally {
@@ -4693,16 +4727,21 @@ function Workspace() {
         <ExternalCandidateSourceDialog projectId={externalCandidateSource.projectId} cardId={externalCandidateSource.cardId} source={externalCandidateSource.origin}
           availableCardIds={new Set(state.cards.map(card => card.id))}
           close={() => setExternalCandidateSource(undefined)} locate={(reference, valid) => openCardReference(reference, valid, 'canvas')} />}
-      {nav && <ProjectNavigation projects={navigationProjects} activeProjectId={activeProjectId}
+      {nav && <ProjectNavigation projects={navigationProjects} activeProjectId={activeProjectId} switchMessage={switchMessage}
         pinned={pinned} onPin={() => setPinned(!pinned)}
         onClose={() => { setNav(false); navigation.current?.focus({ preventScroll: true }); }}
-        onSelect={(id, row) => { finishAnswerReturn(); void select(id, undefined, row); }}
-        disabled={busy || historyBlocked} creationUnavailable={projectCreationUnavailable}
+        onSelect={async (id, row) => {
+          finishAnswerReturn();
+          setSwitchError("");
+          if (await select(id, undefined, 'navigation')) setCompletedNavigationRow(row);
+        }}
+        disabled={projectChangeBlocked} creationUnavailable={projectCreationUnavailable}
         empty={showNoProjects} onCreate={setNewProjectSource}
         guide={canOpenGuide ? { disabled: guideEditInProgress, open: openGuide } : undefined}
         backup={workspaceAccess === 'ready'
           ? { dialog: backupDialog, disabled: !!attachmentPick || guideEditInProgress, onUnauthorized: revokeWorkspaceView }
           : undefined} />}
+      {!nav && switchMessage && <div className="project-switch-error" role="alert">{switchMessage}</div>}
       <div ref={setCanvasTools} data-workspace-tools="canvas" hidden={!canvasVisible} inert={!canvasVisible} />
       <div ref={setBoardTools} data-workspace-tools="board" hidden={!boardVisible} inert={!boardVisible} />
       <WorkspacePortal.Provider value={canvasTools}>

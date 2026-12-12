@@ -94,6 +94,28 @@ test('项目菜单 roving tabindex、导出两级 Escape 与 Tab 相邻焦点', 
   await expect(page.getByRole('button', { name: '打开卡片引用', exact: true })).toBeFocused();
 });
 
+test('760px 退出导出页后立即移焦 Logo，下一帧的 Enter 仍打开项目导航', async ({ page, workspace: _workspace }) => {
+  await page.setViewportSize({ width: 760, height: 900 });
+  const logo = page.getByRole('button', { name: '项目导航', exact: true });
+  const menu = await openProjectMenu(page);
+  const entry = menu.getByRole('menuitem', { name: '导出…', exact: true });
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 200);
+  try {
+    await entry.click();
+    await expect(page.getByRole('menu', { name: '导出当前项目' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(entry).toBeFocused();
+    await logo.focus();
+    await page.clock.runFor(16);
+    await expect(logo).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(logo).toHaveAttribute('aria-expanded', 'true');
+    await expect(menu).toBeHidden();
+  } finally { await page.clock.resume(); }
+});
+
 test('项目菜单的记录和授权对话框内点击、Esc 与关闭按钮逐层还焦', async ({ page, workspace }) => {
   const trigger = page.getByRole('button', { name: '项目菜单', exact: true });
   const before = await workspace.state();

@@ -38,6 +38,8 @@ test('从顶栏创建、改名和切换研究，项目导航和搜索跟随活�
   await toggle.click();
   await navigation.getByRole('button', { name: /芯片供给研究/ }).click();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toBeFocused();
+  await expect(page).toHaveURL(new RegExp(`project=${firstId}`));
   await expect(selected).toHaveAttribute('data-project-id', firstId);
   await expect(firstCard).toBeVisible();
   await expect(secondCard).toHaveCount(0);
@@ -66,6 +68,284 @@ test('从顶栏创建、改名和切换研究，项目导航和搜索跟随活�
   await toggle.click();
   await expect(navigation).toHaveCount(0);
 });
+
+test('Logo 选择当前研究等候标题保存，仅回读一次，干净时不加载项目', async ({ page, workspace }) => {
+  await place(page, '确认前', 500, 240);
+  await expect.poll(async () => (await workspace.state()).cards[0]?.item.heightPolicy?.necessaryHeight ?? 0).toBeGreaterThan(0);
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  const logo = page.getByRole('button', { name: '项目导航', exact: true });
+  const row = page.getByRole('group', { name: '项目列表' }).getByRole('button');
+  const url = page.url();
+  const release = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  page.on('request', request => {
+    const { pathname, searchParams } = new URL(request.url());
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) requests.push('页面加载');
+    if (pathname.endsWith('/map') && searchParams.get('view') === 'index') requests.push('地图');
+    if (pathname === '/api/mapping/projects') requests.push('列表');
+  });
+  await page.route('**/api/mapping/execute', async route => {
+    if (route.request().postDataJSON().type === 'thought.title') {
+      requests.push('保存标题');
+      await release.promise;
+    }
+    await route.continue();
+  });
+  try {
+    await page.getByRole('button', { name: '确认前', exact: true }).dblclick();
+    await page.getByLabel('卡片标题', { exact: true }).fill('确认后');
+    await logo.click();
+    await row.click();
+    await expect.poll(() => requests).toEqual(['保存标题']);
+    await expect(row).toBeFocused();
+    await expect(page.getByRole('button', { name: '打开卡片引用' })).toBeDisabled();
+  } finally { release.resolve(); }
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  await expect(logo).toHaveAttribute('aria-expanded', 'false');
+  await expect(logo).toBeFocused();
+  expect((await workspace.state()).cards[0]!.title).toBe('确认后');
+  expect(requests).toEqual(['保存标题', '地图', '列表']);
+  await logo.click();
+  await row.click();
+  await expect(logo).toHaveAttribute('aria-expanded', 'false');
+  await expect(logo).toBeFocused();
+  expect(requests).toEqual(['保存标题', '地图', '列表']);
+  expect(page.url()).toBe(url);
+});
+
+test('Logo 切换前真实标题保存冲突保留双方内容，不读取目标', async ({ page, workspace }) => {
+  await place(page, '同一版本', 540, 240);
+  const { project, cards: [card] } = await workspace.state();
+  const target = crypto.randomUUID();
+  await workspace.execute(page, {
+    commandId: crypto.randomUUID(), projectId: target, type: 'project.create', expected: null,
+    payload: { name: '等待切换', workspaceDirectory: { mode: 'default' } },
+  });
+  await workspace.execute(page, {
+    commandId: crypto.randomUUID(), projectId: crypto.randomUUID(), type: 'project.create', expected: null,
+    payload: { name: '另一个研究', workspaceDirectory: { mode: 'default' } },
+  });
+  await page.reload();
+  const logo = page.getByRole('button', { name: '项目导航', exact: true });
+  const list = page.getByRole('group', { name: '项目列表' });
+  const row = list.getByRole('button', { name: /等待切换/ });
+  const release = Promise.withResolvers<void>();
+  const url = page.url();
+  let reads = 0;
+  page.on('request', request => { if (new URL(request.url()).pathname === `/api/mapping/projects/${target}/map`) reads++; });
+  await page.route('**/api/mapping/execute', async route => {
+    if (route.request().postDataJSON().type === 'thought.title') await release.promise;
+    await route.continue();
+  });
+  const refused = page.waitForResponse(response => response.url().endsWith('/api/mapping/execute') &&
+    response.request().postDataJSON().type === 'thought.title');
+  try {
+    await page.getByRole('button', { name: '同一版本', exact: true }).dblclick();
+    await page.getByLabel('卡片标题', { exact: true }).fill('本地输入');
+    await logo.click();
+    await row.click();
+    await expect(list.getByRole('button', { name: /另一个研究/ })).toBeDisabled();
+    await expect(list.getByRole('button', { name: /未命名研究/ })).toBeDisabled();
+    await expect(page.getByRole('tab', { name: '另一个研究' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: '打开卡片引用' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: '保持展开' })).toBeEnabled();
+    await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: project.id,
+      type: 'thought.title', expected: card!.versionId, payload: { id: card!.id, title: '另一份标题' } });
+  } finally { release.resolve(); }
+  expect((await refused).status()).toBe(409);
+  const conflict = page.getByRole('region', { name: '保存冲突' });
+  await expect(conflict.getByLabel('我的标题')).toHaveValue('本地输入');
+  await expect(conflict.getByLabel('已保存的标题')).toHaveValue('另一份标题');
+  await expect(page.getByRole('status')).toHaveText('保存未完成');
+  await expect(page.getByText(/项目切换失败/)).toHaveCount(0);
+  await expect(row).toBeFocused();
+  await expect(row).toBeEnabled();
+  await expect(list.getByRole('button', { name: /未命名研究/ })).toHaveAttribute('aria-current', 'true');
+  expect(page.url()).toBe(url);
+  expect(reads).toBe(0);
+});
+
+test('页签切换等待标题保存时，Logo 不能选择当前或第三个项目，交接后入口恢复', async ({ page, workspace }) => {
+  await place(page, '原项目卡片', 540, 240);
+  for (const name of ['切换目标', '第三个项目']) {
+    await workspace.execute(page, {
+      commandId: crypto.randomUUID(), projectId: crypto.randomUUID(), type: 'project.create', expected: null,
+      payload: { name, workspaceDirectory: { mode: 'default' } },
+    });
+  }
+  await page.reload();
+  const logo = page.getByRole('button', { name: '项目导航', exact: true });
+  const list = page.getByRole('group', { name: '项目列表' });
+  const tab = page.getByRole('tab', { name: '切换目标' });
+  const reference = page.getByRole('button', { name: '打开卡片引用' });
+  const release = Promise.withResolvers<void>();
+  await page.route('**/api/mapping/execute', async route => {
+    if (route.request().postDataJSON().type === 'thought.title') await release.promise;
+    await route.continue();
+  });
+  try {
+    await page.getByRole('button', { name: '原项目卡片', exact: true }).dblclick();
+    await page.getByLabel('卡片标题', { exact: true }).fill('切换前保存');
+    await tab.click();
+    await logo.click();
+    await expect(list.getByRole('button', { name: /未命名研究/ })).toBeDisabled();
+    await expect(list.getByRole('button', { name: /第三个项目/ })).toBeDisabled();
+    await expect(reference).toBeDisabled();
+    await expect(page.getByRole('button', { name: '保持展开' })).toBeEnabled();
+  } finally { release.resolve(); }
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+  await expect(tab).toBeFocused();
+  await expect(reference).toBeEnabled();
+  await logo.click();
+  await expect(list.getByRole('button', { name: /第三个项目/ })).toBeEnabled();
+});
+
+for (const failure of ['目标项目', '项目列表']) {
+  test(`Logo 读取${failure}失败时保留原项目和目标焦点，原地重试切换`, async ({ page, workspace }) => {
+    const { project: target } = await workspace.state();
+    await place(page, '目标卡片', 500, 245);
+    await createTestProject(page, '现有研究');
+    await place(page, '原有卡片', 500, 245);
+    const selected = page.getByRole('tab', { selected: true });
+    const source = await selected.getAttribute('data-project-id');
+    const url = page.url();
+    const logo = page.getByRole('button', { name: '项目导航', exact: true });
+    const list = page.getByRole('group', { name: '项目列表' });
+    const row = list.getByRole('button', { name: /未命名研究/ });
+    const message = `${failure}暂时无法读取`;
+    const reads: string[] = [];
+    await logo.click();
+    await page.route(url => url.pathname === '/api/mapping/projects' ||
+      (url.pathname === `/api/mapping/projects/${target.id}/map` && url.searchParams.get('view') === 'index'), async route => {
+      const kind = route.request().url().includes('/map?') ? '目标项目' : '项目列表';
+      reads.push(kind);
+      if (kind === failure && reads.filter(entry => entry === kind).length === 1) {
+        await route.fulfill({ status: 503, json: { message } });
+      } else await route.continue();
+    });
+    await row.click();
+    const alert = page.getByRole('alert').filter({ hasText: message });
+    await expect(alert).toBeInViewport();
+    await expect(row).toBeFocused();
+    await expect(row).toBeEnabled();
+    await expect(list.getByRole('button', { name: /现有研究/ })).toHaveAttribute('aria-current', 'true');
+    await expect(row).toHaveAttribute('aria-current', 'false');
+    await expect(selected).toHaveAttribute('data-project-id', source);
+    await expect(page.getByRole('button', { name: '原有卡片', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '目标卡片', exact: true })).toHaveCount(0);
+    expect(page.url()).toBe(url);
+    await expect(alert).toContainText(/切换失败|未能切换/);
+    await expect(page.getByRole('status')).toHaveText('已保存到本机');
+    await expect(page.getByRole('button', { name: '重试保存' })).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await expect(logo).toBeFocused();
+    await expect(logo).toHaveAttribute('aria-expanded', 'false');
+    await expect(alert).toHaveCount(0);
+    await expect(selected).toHaveAttribute('data-project-id', target.id);
+    await expect(page).toHaveURL(new RegExp(`project=${target.id}`));
+    await expect(page.getByRole('button', { name: '目标卡片', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '原有卡片', exact: true })).toHaveCount(0);
+    expect(reads).toEqual(failure === '目标项目' ? ['目标项目', '目标项目', '项目列表'] : ['目标项目', '项目列表', '目标项目', '项目列表']);
+  });
+}
+
+for (const mode of ['首屏项目不可读', 'Codex 占满内容区', '矮窗口长名提示']) {
+  test(`Logo 切换错误在${mode}时可见，仍可原地重试`, async ({ page, workspace }) => {
+    const { project: target } = await workspace.state();
+    if (mode === '矮窗口长名提示') {
+      const rename = await openRename(page);
+      await rename.getByLabel('项目名称').fill('年报观点证据'.repeat(40));
+      await rename.getByRole('button', { name: '保存名称' }).click();
+      await expect(rename).toBeHidden();
+    }
+    await createTestProject(page, '原项目');
+    if (mode === '首屏项目不可读') {
+      const source = await page.getByRole('tab', { selected: true }).getAttribute('data-project-id');
+      await page.route(`**/projects/${source}/map?view=index*`, route =>
+        route.fulfill({ status: 503, json: { message: '原项目不可读' } }), { times: 1 });
+      await page.reload();
+      await expect(page.getByRole('alert')).toContainText('原项目不可读');
+    } else if (mode === 'Codex 占满内容区') {
+      await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+      await page.getByRole('button', { name: '占满内容区', exact: true }).click();
+      await expect(page.getByRole('main')).toHaveCount(0);
+      await page.setViewportSize({ width: 320, height: 220 });
+    } else await page.setViewportSize({ width: 320, height: 360 });
+    await page.route(`**/projects/${target.id}/map?view=index*`, route =>
+      route.fulfill({ status: 503, json: { message: '目标暂不可读' } }), { times: 1 });
+    const logo = page.getByRole('button', { name: '项目导航', exact: true });
+    await logo.click();
+    const row = page.getByRole('group', { name: '项目列表' }).getByRole('button', { name: /年报观点|未命名研究/ });
+    if (mode === '矮窗口长名提示') {
+      await row.hover();
+      await expect(page.getByRole('tooltip')).toBeInViewport({ ratio: 1 });
+    }
+    await row.click();
+    const alert = page.getByRole('alert').filter({ hasText: '目标暂不可读' });
+    await expect(alert).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('tooltip')).toBeHidden();
+    await expect(row).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(logo).toBeFocused();
+    await expect(page).toHaveURL(new RegExp(`project=${target.id}`));
+    await expect(alert).toHaveCount(0);
+  });
+}
+
+for (const change of ['开启保持展开', '关闭保持展开', '重开导航', '移焦页签', '继续输入正文', '保持展开并继续输入正文']) {
+  test(`Logo 切换在途时${change}，成功后沿用最新选择`, async ({ page, workspace }) => {
+    const { project: target } = await workspace.state();
+    await place(page, '切换后的卡片', 540, 240);
+    await createTestProject(page, '切换前的研究');
+    const source = await page.getByRole('tab', { selected: true }).getAttribute('data-project-id');
+    const editing = change.endsWith('继续输入正文');
+    if (editing) {
+      await place(page, '交接前的卡片', 540, 240);
+      await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+    }
+    const logo = page.getByRole('button', { name: '项目导航', exact: true });
+    const pin = page.getByRole('button', { name: '保持展开', exact: true });
+    const row = page.getByRole('group', { name: '项目列表' }).getByRole('button', { name: /未命名研究/ });
+    const targetTab = page.getByRole('tab', { name: target.name });
+    await logo.click();
+    if (change === '关闭保持展开' || change === '保持展开并继续输入正文') await pin.click();
+    const read = Promise.withResolvers<void>();
+    await page.route(`**/api/mapping/projects/${target.id}/map?view=index*`, async route => {
+      await read.promise;
+      await route.continue();
+    });
+    try {
+      await row.click();
+      await expect(row).toBeDisabled();
+      await expect(row).toBeFocused();
+      await expect(page.getByRole('tab', { selected: true })).toHaveAccessibleName('切换前的研究');
+      if (editing) await page.getByLabel('卡片正文', { exact: true }).fill('交接前的最后输入');
+      else if (change === '移焦页签') await targetTab.focus();
+      else if (change === '重开导航') {
+        await logo.click();
+        await logo.click();
+        await row.focus();
+      } else await pin.click();
+    } finally { read.resolve(); }
+    await expect(targetTab).toHaveAttribute('aria-selected', 'true');
+    await expect(targetTab).toBeEnabled();
+    await expect(page).toHaveURL(new RegExp(`project=${target.id}`));
+    await expect(page.getByRole('button', { name: '切换后的卡片', exact: true })).toBeVisible();
+    if (change === '重开导航' || change === '开启保持展开' || change === '保持展开并继续输入正文') {
+      await expect(logo).toHaveAttribute('aria-expanded', 'true');
+      await expect(pin).toHaveAttribute('aria-pressed', String(change !== '重开导航'));
+      await expect(row).toHaveAttribute('aria-current', 'true');
+      await expect(change === '开启保持展开' ? pin : row).toBeFocused();
+    } else {
+      await expect(logo).toHaveAttribute('aria-expanded', 'false');
+      await expect(change === '移焦页签' ? targetTab : logo).toBeFocused();
+    }
+    if (editing) {
+      const saved = await page.request.get(`${workspace.origin}/api/mapping/projects/${source}`);
+      expect((await saved.json()).cards[0].body.blocks[0].text).toBe('交接前的最后输入');
+    }
+  });
+}
 
 test('顶栏新建入口消失后还焦 Logo，窄屏导航新建与 Esc 逐层返回', async ({ page, workspace: _workspace }) => {
   const logo = page.getByRole('button', { name: '项目导航', exact: true });
@@ -256,6 +536,90 @@ for (const outcome of ['成功', '失败']) {
   });
 }
 
+test('Logo 的 8 个研究中同名和同前缀可辨认，鼠标和键盘可读完 240 字全名', async ({ page, workspace }, info) => {
+  const { project } = await workspace.state();
+  const prefix = '产业周期'.repeat(59) + '跟踪第';
+  const names = [prefix + '一', prefix + '二', prefix + '二'];
+  const ids = [project.id, 'a94b7c1-2025', 'a94b7c2-2025'];
+  for (let i = 1; i < 8; i++) {
+    await workspace.execute(page, {
+      commandId: crypto.randomUUID(), projectId: i === 1 ? ids[1] : i === 7 ? ids[2] : crypto.randomUUID(),
+      type: 'project.create', expected: null,
+      payload: { name: '研究目录 ' + i, workspaceDirectory: { mode: 'default' } },
+    });
+  }
+  // 分别建立工作目录后再改名，同名项目仍保留各自的身份。
+  const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json();
+  for (const [index, id] of ids.entries()) {
+    const saved = projects.find((item: { id: string }) => item.id === id);
+    await workspace.execute(page, {
+      commandId: crypto.randomUUID(), projectId: id, type: 'project.rename', expected: saved.versionId, payload: { name: names[index] },
+    });
+  }
+  await page.setViewportSize({ width: 320, height: 360 });
+  await page.reload();
+  const logo = page.getByRole('button', { name: '项目导航', exact: true });
+  const list = page.getByRole('group', { name: '项目列表' });
+  const rows = list.getByRole('button');
+  const current = rows.filter({ hasText: '当前' });
+  const tip = page.getByRole('complementary', { name: '项目导航' }).getByRole('tooltip');
+  await logo.click();
+  await expect(rows).toHaveCount(8);
+  await expect(current).toHaveCount(1);
+  await expect(current).toHaveAttribute('aria-current', 'true');
+  await expect(current).toHaveAccessibleName(new RegExp(names[0]!));
+  const longRows = list.getByRole('button', { name: new RegExp(prefix) });
+  await expect(longRows).toHaveCount(3);
+  const identifiers = longRows.getByText(/^[a-f0-9]{6,}$/);
+  const numbers = await identifiers.allTextContents();
+  expect(new Set(numbers).size).toBe(3);
+  const first = longRows.first();
+  const box = await first.boundingBox();
+  await page.screenshot({ path: info.outputPath('current-320x360.png') });
+  await first.hover();
+  await expect(tip).toHaveText(names[0]!);
+  await expect(tip).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: info.outputPath('hover-320x360.png') });
+  expect(await first.boundingBox()).toEqual(box);
+  expect(await first.getByText(names[0]!, { exact: true }).evaluate(name =>
+    name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === 'ellipsis' && getComputedStyle(name).whiteSpace === 'nowrap')).toBe(true);
+  await page.mouse.move(0, 0);
+  await first.focus();
+  await page.keyboard.press('Tab');
+  await expect(longRows.nth(1)).toBeFocused();
+  await expect(tip).toHaveText(names[1]!);
+  await expect(tip).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: info.outputPath('focus-320x360.png') });
+  const create = page.getByRole('complementary', { name: '项目导航' }).getByRole('button', { name: '新建研究' });
+  await create.hover();
+  await expect(tip).toBeHidden();
+  await expect(longRows.nth(1)).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  for (const [width, height] of [[320, 360], [320, 220], [1360, 900]] as const) {
+    await page.setViewportSize({ width, height });
+    await longRows.last().hover();
+    await expect(tip).toHaveText(names[2]!);
+    await expect(tip).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath(`last-${width}x${height}.png`) });
+    const row = (await longRows.last().boundingBox())!;
+    const hint = (await tip.boundingBox())!;
+    expect(hint.x >= row.x + row.width || hint.y >= row.y + row.height || hint.y + hint.height <= row.y).toBe(true);
+  }
+  await page.getByRole('button', { name: '保持展开', exact: true }).click();
+  await longRows.last().click();
+  await expect(longRows.last()).toHaveAttribute('aria-current', 'true');
+  await expect(current).toHaveCount(1);
+  await expect(current).toBeFocused();
+  await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', ids[2]!);
+  await expect(page).toHaveURL(new RegExp(`project=${ids[2]}`));
+  await expect(identifiers).toHaveText(numbers);
+  await page.reload();
+  await logo.click();
+  await expect(identifiers).toHaveText(numbers);
+  await expect(longRows.last()).toHaveAttribute('aria-current', 'true');
+  await expect(page.getByRole('button', { name: '保持展开', exact: true })).toHaveAttribute('aria-pressed', 'false');
+});
+
 test('30 个研究只滚动项目列表，桌面与矮窗固定头底可用且不改变画布', async ({ page, workspace }, info) => {
   for (let index = 1; index < 30; index++) {
     await workspace.execute(page, {
@@ -303,6 +667,8 @@ test('30 个研究只滚动项目列表，桌面与矮窗固定头底可用且�
     await page.mouse.wheel(0, 2000);
     await expect(rows.last()).toBeInViewport({ ratio: 1, timeout: 3000 });
     await expect(rows.first()).not.toBeInViewport();
+    const number = (await rows.last().getByText(/^[a-f0-9]{6,}$/).boundingBox())!;
+    expect(body.x + body.width - number.x - number.width).toBeGreaterThanOrEqual(10);
     expect(await heading.boundingBox()).toEqual(header);
     expect(await create.boundingBox()).toEqual(footer);
     for (const button of [pin, create, guide, backup, rows.last()]) {

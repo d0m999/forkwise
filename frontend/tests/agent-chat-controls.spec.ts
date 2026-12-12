@@ -1321,9 +1321,13 @@ for (const { width, height, mode, confirm, foreign, resize, unconfirmed } of [
     if (foreign === 'submitting-on-return') checkingTerminal = true;
     if (foreign === 'close') await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
     if (foreign === 'manual-project') {
-      await page.getByRole('tab', { name: project.name, exact: true }).click();
+      const more = page.getByRole('button', { name: '更多项目 1', exact: true });
+      const projects = page.getByRole('group', { name: '项目列表' });
+      await more.click();
+      await projects.locator(`button[data-project-id="${project.id}"]`).click();
       await expect(page.getByRole('tab', { name: project.name, selected: true })).toBeVisible();
-      await page.getByRole('tab', { name: sourceProject.name, exact: true }).click();
+      await more.click();
+      await projects.locator(`button[data-project-id="${sourceProject.id}"]`).click();
       await expect(page.getByRole('tab', { name: sourceProject.name, selected: true })).toBeVisible();
     }
     if (warningVariant || foreign === 'detail-retry' || foreign === 'scope-away') returnDetailReads = 0;

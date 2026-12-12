@@ -215,8 +215,9 @@ test('连续切小窗和全屏保留返回来源，工作台导航在小窗上�
   await menuOverMini(project);
   await page.screenshot({ path: info.outputPath('project-menu-over-mini.png') });
   await project.click();
-  await expect(project).toBeFocused();
-  await button(page, '项目导航').click();
+  await expect(navigation).toBeHidden();
+  await expect(button(page, '项目导航')).toBeFocused();
+  await expect(page.locator(viewer)).toHaveAttribute('data-mode', 'mini');
   await title.focus();
   for (let n = 0; n < 65; n++) await page.keyboard.press('ArrowRight');
   await openExportMenu(page);

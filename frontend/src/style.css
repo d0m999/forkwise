@@ -831,6 +831,7 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   color: #a52e39;
 }
 .project-nav {
+  --nav-width: 420px;
   --nav-heading-size: 15px;
   --nav-radius: 10px;
   --nav-shadow: 0 8px 30px #23314912;
@@ -843,7 +844,7 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   left: var(--workspace-gutter);
   top: calc(var(--workspace-topbar-height) + var(--search-space-sm));
   max-height: min(70dvh, calc(100% - var(--workspace-topbar-height) - 58px));
-  width: min(420px, calc(100% - var(--workspace-gutter) * 2));
+  width: min(var(--nav-width), calc(100% - var(--workspace-gutter) * 2));
   display: flex;
   flex-direction: column;
   background: var(--card-color-ffffff);
@@ -893,11 +894,55 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
 }
 .project-nav-list p { margin: 0; padding: var(--search-preview-inset) var(--search-space-sm); text-align: center; color: var(--workspace-muted); }
 .project-nav-list > button {
-  justify-content: space-between;
   width: 100%;
   min-height: 36px;
   padding: var(--search-control-gap) var(--search-space-sm);
   overflow: hidden;
+}
+.project-nav-list .project-name { flex: 1; }
+.project-nav-list > button[aria-current="true"] { background: var(--card-color-edf1fa); }
+.project-current {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nav-short-gap);
+  flex: none;
+  font-size: var(--search-font-12);
+}
+.project-nav-hint {
+  position: fixed;
+  left: var(--workspace-gutter);
+  pointer-events: none;
+  max-width: min(var(--nav-width), calc(100vw - var(--workspace-gutter) * 2));
+  overflow-wrap: anywhere;
+  background: var(--workspace-ink);
+  color: var(--card-color-ffffff);
+  padding: var(--search-space-xs) var(--search-space-sm);
+  border-radius: var(--search-radius-6);
+  font-size: var(--search-font-12);
+  line-height: 1.2;
+}
+.project-nav-hint[data-beside] {
+  left: calc(var(--nav-edge) + var(--search-space-xs));
+  max-width: min(var(--nav-width), calc(100vw - var(--nav-edge) - var(--search-space-sm)));
+}
+.project-switch-error {
+  position: absolute;
+  z-index: 10;
+  overflow-wrap: anywhere;
+  padding: var(--search-space-xs) var(--search-space-sm);
+  background: var(--search-warning);
+  color: var(--workspace-ink);
+  font-size: var(--search-font-13);
+  border-radius: var(--search-radius-6);
+}
+.project-nav > .project-switch-error {
+  top: calc(100% + var(--search-space-xs));
+  inset-inline: 0;
+}
+.workspace > .project-switch-error {
+  top: calc(var(--workspace-topbar-height) + var(--search-space-sm));
+  left: var(--workspace-gutter);
+  max-width: calc(100% - 2 * var(--workspace-gutter));
 }
 .project-nav-footer { flex: none; padding-top: var(--search-control-gap); }
 :is(.project-nav-footer, .project-nav-workspace) > button {
@@ -938,6 +983,13 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
     top: min(calc(var(--workspace-topbar-height) + var(--search-space-sm)), calc(100% - var(--nav-min-height) - var(--search-space-sm)));
     max-height: max(var(--nav-min-height), calc(100% - var(--workspace-topbar-height) - 58px));
   }
+  /* 无画布工具时浮层可能贴近底边，错误放到上方，左侧留出 Logo。 */
+  .workspace:is([data-chat-only], :not(:has(.canvas-history-tools))) > .project-nav > .project-switch-error {
+    top: auto;
+    bottom: calc(100% + var(--search-space-xs));
+    inset-inline-start: 44px;
+    line-height: var(--nav-compact-line);
+  }
   .nav-heading { padding: 0 0 var(--nav-short-gap) var(--nav-compact-inset); }
   .nav-heading button { gap: var(--search-space-xs); }
   .nav-heading h2, .nav-heading button, :is(.project-nav-footer, .project-nav-workspace) > button, .project-nav-list > button,
@@ -952,7 +1004,12 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
 @media (max-height: 360px) and (max-width: 424px) {
   .project-nav-workspace > h3 { width: 100%; }
   .project-nav-workspace { justify-content: space-between; }
+  .project-nav-list > button { gap: var(--nav-compact-inset); }
+  .project-current > span { position: absolute; clip-path: inset(50%); }
+  .project-nav-hint { padding-inline: var(--search-space-xs); }
 }
+/* 为 macOS 滚动时短暂覆盖内容的滚动条留出末位编号。 */
+.project-nav-list > button { padding-inline-end: var(--search-space-md); }
 .workspace-project-dialog {
   width: min(420px, 90vw);
   max-height: 88vh;

@@ -1,12 +1,13 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { Project } from './api';
 import { NewProjectIcon } from './new-project';
 import { WorkspaceBackup, type WorkspaceBackupProps } from './workspace-backup';
 
-export function ProjectNavigation({ projects, activeProjectId, pinned, onPin, onClose, onSelect,
+export function ProjectNavigation({ projects, activeProjectId, switchMessage, pinned, onPin, onClose, onSelect,
   disabled, creationUnavailable, empty, onCreate, guide, backup }: {
   projects: Project[];
   activeProjectId: string | undefined;
+  switchMessage: string;
   pinned: boolean;
   onPin: () => void;
   onClose: () => void;
@@ -20,6 +21,46 @@ export function ProjectNavigation({ projects, activeProjectId, pinned, onPin, on
 }) {
   const list = useRef<HTMLDivElement>(null);
   const active = projects.find(project => project.id === activeProjectId);
+  const [nameRow, setNameRow] = useState<HTMLButtonElement | null>(null);
+  const fullName = projects.find(project => project.id === nameRow?.dataset.projectId)?.name;
+  const tooltip = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (switchMessage) setNameRow(null);
+  }, [switchMessage]);
+  useLayoutEffect(() => {
+    const panel = list.current;
+    const tip = tooltip.current;
+    const label = nameRow?.querySelector<HTMLElement>('.project-name');
+    const nav = nameRow?.closest('aside');
+    if (!panel || !tip || !label || !nameRow || !nav) return;
+    // 浮层只滚动列表。全名提示独立定位，首尾行也不会被滚动区裁掉。
+    const position = () => {
+      const row = nameRow.getBoundingClientRect();
+      const bounds = panel.getBoundingClientRect();
+      tip.hidden = label.scrollWidth <= label.clientWidth || row.bottom <= bounds.top || row.top >= bounds.bottom;
+      if (tip.hidden) return;
+      const right = nav.getBoundingClientRect().right;
+      tip.style.setProperty('--nav-edge', `${right}px`);
+      tip.toggleAttribute('data-beside', innerWidth - right >= 160);
+      if (tip.offsetHeight > innerHeight) tip.removeAttribute('data-beside');
+      const height = tip.getBoundingClientRect().height;
+      const top = tip.hasAttribute('data-beside') ? Math.min(row.top, innerHeight - height)
+        : row.bottom + height <= innerHeight ? row.bottom : row.top - height;
+      tip.style.top = `${Math.max(0, top)}px`;
+    };
+    const dismiss = (event: PointerEvent) => {
+      if (!panel.contains(event.target as Node)) setNameRow(null);
+    };
+    position();
+    panel.addEventListener('scroll', position);
+    window.addEventListener('resize', position);
+    window.addEventListener('pointermove', dismiss);
+    return () => {
+      panel.removeEventListener('scroll', position);
+      window.removeEventListener('resize', position);
+      window.removeEventListener('pointermove', dismiss);
+    };
+  }, [nameRow, fullName, activeProjectId]);
   useLayoutEffect(() => {
     const panel = list.current;
     const current = panel?.querySelector('[aria-current="true"]');
@@ -47,15 +88,29 @@ export function ProjectNavigation({ projects, activeProjectId, pinned, onPin, on
     </div>
     <div className="project-nav-list" role="group" aria-label="项目列表" ref={list}>
       {empty && <p>还没有研究项目</p>}
-      {projects.map(project => (
-        <button type="button" key={project.id} data-project-id={project.id} aria-disabled={disabled || undefined}
-          aria-current={project.id === activeProjectId}
+      {projects.map(project => {
+        const current = project.id === activeProjectId;
+        let length = 6;
+        while (length < project.id.length && projects.some(other =>
+          other.id !== project.id && other.id.startsWith(project.id.slice(0, length)))) length++;
+        return <button type="button" key={project.id} data-project-id={project.id} aria-disabled={disabled || undefined}
+          aria-current={current}
+          onMouseEnter={event => setNameRow(event.currentTarget)} onMouseLeave={() => setNameRow(null)}
+          onFocus={event => setNameRow(event.currentTarget)} onBlur={() => setNameRow(null)}
           onClick={event => { if (!disabled) onSelect(project.id, event.currentTarget); }}>
-          <span className="project-name" title={project.name}>{project.name}</span>
-          <small>{project.id.slice(0, 6)}</small>
-        </button>
-      ))}
+          <span className="project-name">{project.name}</span>
+          {current && <span className="project-current">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m20 6-11 11-5-5" />
+            </svg>
+            <span>当前</span>
+          </span>}
+          <small>{project.id.slice(0, length)}</small>
+        </button>;
+      })}
     </div>
+    {fullName && <span role="tooltip" ref={tooltip} className="project-nav-hint">{fullName}</span>}
     <footer className="project-nav-footer">
       <button type="button" className="project-nav-create" aria-haspopup="dialog" disabled={disabled}
         aria-disabled={creationUnavailable || undefined} data-primary={empty || undefined}
@@ -71,5 +126,6 @@ export function ProjectNavigation({ projects, activeProjectId, pinned, onPin, on
         {backup && <WorkspaceBackup {...backup} />}
       </section>}
     </footer>
+    {switchMessage && <div className="project-switch-error" role="alert">{switchMessage}</div>}
   </aside>;
 }
