@@ -38,7 +38,7 @@ test('空工作台隐藏项目作用域动作，项目菜单仍可到达隔离�
 
 test('零项目导航提示空态，从底部创建成功后还焦 Logo', async ({ page, workspace }, info) => {
   const logo = page.getByRole('button', { name: '项目导航', exact: true });
-  const navigation = page.getByRole('complementary', { name: '项目导航' });
+  const navigation = page.locator('#project-navigation');
   const create = navigation.getByRole('button', { name: '新建研究', exact: true });
   const central = research(page).getByRole('button', { name: '创建研究' });
   await central.click();
@@ -47,11 +47,15 @@ test('零项目导航提示空态，从底部创建成功后还焦 Logo', async 
   await logo.click();
   await expect(navigation.getByText('还没有研究项目', { exact: true })).toBeInViewport({ ratio: 1 });
   await expect(navigation.getByRole('group', { name: '项目列表' }).getByRole('button')).toHaveCount(0);
+  await expect(create).toBeFocused();
   await expect(create).toBeInViewport({ ratio: 1 });
   await expect(navigation.getByRole('region', { name: '工作台' }).getByRole('button')).toHaveText(['画布引导', '备份与恢复']);
   await page.screenshot({ path: info.outputPath('empty-projects.png') });
   await page.setViewportSize({ width: 320, height: 220 });
-  await expect(page.getByRole('banner')).toHaveCSS('height', '104px');
+  await expect(page.getByRole('banner', { includeHidden: true })
+    .filter({ has: page.locator('[aria-controls="project-navigation"]') })).toHaveCSS('height', '104px');
+  await expect(navigation).toHaveAttribute('aria-modal', 'true');
+  await expect(create).toBeFocused();
   await page.screenshot({ path: info.outputPath('empty-projects-short.png') });
   await expect(navigation.getByText('还没有研究项目', { exact: true })).toBeInViewport({ ratio: 1 });
   for (const button of [create, navigation.getByRole('button', { name: '画布引导' }), navigation.getByRole('button', { name: '备份与恢复' })]) {
@@ -216,7 +220,7 @@ for (const [step, endpoint] of [
     await page.setViewportSize({ width: 480, height: 800 });
     await expect(page.getByRole('button', { name: '查看引导' })).toBeVisible();
     const logo = page.getByRole('button', { name: '项目导航', exact: true });
-    const navigation = page.getByRole('complementary', { name: '项目导航' });
+    const navigation = page.getByRole('dialog', { name: '项目导航' });
     const create = navigation.getByRole('button', { name: '新建研究' });
     const backup = navigation.getByRole('button', { name: '备份与恢复' });
     await logo.click();
@@ -260,7 +264,12 @@ for (const [step, endpoint] of [
     await expect(navigation.getByRole('button', { name: '画布引导' })).toHaveCount(0);
     await expect(research(page)).toHaveCount(0);
     await expect(page.getByRole('tab')).toHaveCount(0);
+    await logo.click();
     await expect(create).toBeDisabled();
+    await expect(navigation.getByRole('region', { name: '工作台' })).toHaveCount(0);
+    await expect(navigation.getByRole('button', { name: '关闭项目导航' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(logo).toBeFocused();
     await page.setViewportSize({ width: 1360, height: 900 });
     await expect(page.getByRole('banner').getByRole('button', { name: '新建研究' })).toBeDisabled();
     if (submits) await expect(page.getByRole('button', { name: '重试保存', exact: true })).toBeDisabled();
@@ -315,7 +324,7 @@ test('未携带启动凭证且无有效会话时，隐藏引导和新建研究�
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
   await expect(page.locator('.project-nav').getByRole('button', { name: '画布引导', exact: true })).toHaveCount(0);
   await expect(research(page)).toHaveCount(0);
-  await expect(page.getByRole('complementary', { name: '项目导航', exact: true })
+  await expect(page.getByRole('dialog', { name: '项目导航', exact: true })
     .getByRole('button', { name: '新建研究', exact: true })).toBeDisabled();
 });
 

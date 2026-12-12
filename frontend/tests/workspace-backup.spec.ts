@@ -156,6 +156,9 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     });
     await execute('backup-second-project', { type: 'project.create', payload: { workspaceDirectory: { mode: 'default' }, name: '另一个独立研究' } });
     await measured;
+    // 第二个研究由测试接口创建，重新读取列表后从项目导航发起切换。
+    await page.reload();
+    await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', projectId);
     await expect(page.getByRole('status')).toHaveText('已保存到本机');
     const recorded = await getProject();
     const recordedProjects = await (await request('projects')).json();
@@ -231,21 +234,51 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     await page.keyboard.press('Tab');
     await expect(download).toBeFocused();
 
-    let releaseDownload!: () => void;
-    const downloadGate = new Promise<void>(resolve => { releaseDownload = resolve; });
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+    const logo = page.getByRole('button', { name: '项目导航', exact: true });
+    const map = '**/api/mapping/projects/backup-second-project/map?view=index*';
+    const handoff = Promise.withResolvers<void>();
+    const started = page.waitForRequest(map);
+    await page.route(map, async route => { await handoff.promise; await route.continue(); });
+    const downloadGate = Promise.withResolvers<void>();
+    let requests = 0, downloads = 0;
+    page.on('download', () => downloads++);
     await page.route('**' + endpoint + '/download', async route => {
-      await downloadGate;
+      requests++;
+      await downloadGate.promise;
       await route.continue();
     });
-    const downloadEvent = page.waitForEvent('download', { timeout: 15000 });
+    let event;
     try {
+      await page.getByRole('group', { name: '项目列表' }).getByRole('button', { name: /另一个独立研究/ }).press('Enter');
+      await started;
+      await trigger.press('Enter');
+      await expect(close).toBeFocused();
+      await expect(download).toBeEnabled();
+      const original = await dialog.elementHandle();
+      await page.keyboard.press('Tab');
+      await expect(download).toBeFocused();
       await page.keyboard.press('Enter');
       await expect(status).toHaveText('正在制作加密备份…');
+      await expect.poll(() => requests).toBe(1);
+      handoff.resolve();
+      await expect(page).toHaveURL(/project=backup-second-project/);
+      await expect(logo).toHaveAttribute('aria-expanded', 'false');
+      expect(await original.evaluate(node => node.isConnected && node.matches(':modal'))).toBe(true);
+      await page.keyboard.press('Escape');
+      await expect(status).toHaveText('正在制作加密备份…');
+      await expect(close).toBeDisabled();
       await capture(page, 'download-progress');
+      const downloadEvent = page.waitForEvent('download', { timeout: 15000 });
+      downloadGate.resolve();
+      event = await downloadEvent;
+      await expect(status).toHaveText('加密备份已生成，下载已开始。');
+      expect(await original.evaluate(node => node.isConnected && node.matches(':modal'))).toBe(true);
     } finally {
-      releaseDownload();
+      handoff.resolve();
+      downloadGate.resolve();
     }
-    const event = await downloadEvent;
     expect(event.suggestedFilename()).toMatch(/\.tar\.age$/);
     const downloaded = join(root, 'valid.tar.age');
     await event.saveAs(downloaded);
@@ -253,6 +286,11 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     expect(encrypted.subarray(0, 21).toString()).toBe('age-encryption.org/v1');
     await expect(status).toHaveText('加密备份已生成，下载已开始。');
     await capture(page, 'download-complete');
+    expect([requests, downloads]).toEqual([1, 1]);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(logo).toBeFocused();
+    await openBackup(page);
     const tar = join(root, 'reference.tar');
     execFileSync(age, ['-d', '-i', identity, '-o', tar, downloaded], { env: {}, stdio: 'pipe' });
     expect(execFileSync('/usr/bin/tar', ['-tf', tar], { encoding: 'utf8' }).trim().split('\n')).toEqual(['manifest.json', 'workspace.sqlite']);
@@ -339,7 +377,6 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     await page.keyboard.press('Escape');
     await expect(trigger).toBeFocused();
     await page.keyboard.press('Escape');
-    const logo = page.getByRole('button', { name: '项目导航', exact: true });
     await expect(logo).toHaveAttribute('aria-expanded', 'false');
     await expect(logo).toBeFocused();
 

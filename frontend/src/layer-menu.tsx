@@ -91,8 +91,9 @@ export function LayerMenu({ availability, blocked, apply, placePopup, tabIndex }
     if (!point || focused.current) return;
     focused.current = true;
     const first = menu.current?.querySelector<HTMLButtonElement>("button:not(:disabled)");
-    (first ?? (placePopup ? menu.current : null))?.focus({ preventScroll: true });
-  }, [open, placePopup, point]);
+    // 即使所有层级都不可用，菜单也要接收焦点，移焦到其他界面时才能按已有规则收起。
+    (first ?? menu.current)?.focus({ preventScroll: true });
+  }, [open, point]);
   return (
     <>
       <button
@@ -104,7 +105,7 @@ export function LayerMenu({ availability, blocked, apply, placePopup, tabIndex }
         aria-controls={open ? menuId : undefined}
         aria-disabled={blocked}
         onBlur={event => {
-          if (tabIndex === -1 && open && !menu.current?.contains(event.relatedTarget)) close(false);
+          if (open && !menu.current?.contains(event.relatedTarget)) close(false);
         }}
         onPointerDown={event => event.stopPropagation()}
         onClick={event => {
@@ -120,7 +121,7 @@ export function LayerMenu({ availability, blocked, apply, placePopup, tabIndex }
             ref={menu}
             id={menuId}
             role="menu"
-            tabIndex={placePopup ? -1 : undefined}
+            tabIndex={-1}
             aria-label="层级操作"
             className="layer-menu-popup"
             style={{

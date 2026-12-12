@@ -36,6 +36,7 @@ export function WorkspaceGuide({ ready, showInvitation, editInProgress, open, di
   const [save, setSave] = useState<PreferenceSave | null>(null);
   const [index, setIndex] = useState(0);
   const review = useRef(0);
+  const composing = useRef(false);
   const invitation = useRef<HTMLElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const next = useRef<HTMLButtonElement>(null);
@@ -79,6 +80,8 @@ export function WorkspaceGuide({ ready, showInvitation, editInProgress, open, di
       // Canvas handlers also listen on window capture. Reserve keydown for the
       // dialog and let keyup reach the canvas to release held keys.
       event.stopImmediatePropagation();
+      if ((event.key === 'Enter' || event.key === 'Escape') && (composing.current || event.isComposing || event.keyCode === 229))
+        event.preventDefault();
       if (event.key !== 'Tab') return;
       if (event.shiftKey && event.target === close.current) {
         event.preventDefault();
@@ -140,10 +143,19 @@ export function WorkspaceGuide({ ready, showInvitation, editInProgress, open, di
       </div>}
       {skipFailed && <p className="workspace-guide-message" role="alert">暂时无法保存跳过偏好。</p>}
     </section>}
-    <dialog ref={dialog} className="workspace-guide-dialog" data-workspace-guide aria-labelledby="workspace-guide-title" onClose={() => {
-      review.current += 1;
-      setIndex(0);
-    }}>
+    <dialog ref={dialog} className="workspace-guide-dialog" data-workspace-guide aria-labelledby="workspace-guide-title"
+      onCompositionStart={() => { composing.current = true; }}
+      onCompositionEnd={() => { composing.current = false; }}
+      onClose={event => {
+        composing.current = false;
+        review.current += 1;
+        setIndex(0);
+        // 导航入口已卸载时，Chrome 可能在 close 之后才移除引导内的焦点。
+        const active = document.activeElement;
+        if (!event.currentTarget.open && (active === document.body || event.currentTarget.contains(active))) {
+          navigation.current?.focus({ preventScroll: true });
+        }
+      }}>
       <header>
         <h2 id="workspace-guide-title">画布引导</h2>
         <button ref={close} type="button" onClick={() => dialog.current?.close()}>关闭引导</button>

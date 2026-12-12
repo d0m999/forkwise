@@ -27,26 +27,11 @@ async function backupRequest(path: string, onUnauthorized: () => void, options?:
   return response;
 }
 
-type BackupAccess = { dialog: RefObject<HTMLDialogElement | null>; onUnauthorized: () => void };
-export type WorkspaceBackupProps = BackupAccess & { disabled: boolean };
-
-export function WorkspaceBackup({ dialog, disabled, onUnauthorized }: WorkspaceBackupProps) {
-  const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  return <>
-    <button ref={trigger} type="button" aria-haspopup="dialog" aria-disabled={disabled} data-workspace-backup
-      title={disabled ? '结束当前操作后可打开备份与恢复' : undefined}
-      onMouseDown={event => event.preventDefault()} onClick={() => { if (!disabled) setOpen(true); }}>
-      备份与恢复
-    </button>
-    {open && <BackupDialog dialog={dialog} onUnauthorized={onUnauthorized} close={() => {
-      setOpen(false);
-      trigger.current?.focus({ preventScroll: true });
-    }} />}
-  </>;
-}
-
-function BackupDialog({ dialog, close, onUnauthorized }: BackupAccess & { close: () => void }) {
+export function WorkspaceBackup({ dialog, close, onUnauthorized }: {
+  dialog: RefObject<HTMLDialogElement | null>;
+  close: () => void;
+  onUnauthorized: () => void;
+}) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const restoreButton = useRef<HTMLButtonElement>(null);
   const result = useRef<HTMLDivElement>(null);
@@ -120,7 +105,7 @@ function BackupDialog({ dialog, close, onUnauthorized }: BackupAccess & { close:
     }
   }
 
-  return <dialog ref={dialog} className="workspace-backup" aria-labelledby="workspace-backup-title"
+  return <dialog ref={dialog} className="workspace-backup" data-project-navigation aria-labelledby="workspace-backup-title"
     onCancel={event => {
       // The file chooser reports cancellation through the input.
       if (event.target !== event.currentTarget) return;

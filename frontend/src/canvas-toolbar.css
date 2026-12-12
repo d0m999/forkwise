@@ -47,7 +47,7 @@
 .workspace[data-chat-only] .canvas-history-tools { display: none; }
 
 /* Leave room below the navigation for the history controls and their hints. */
-.workspace:not([data-chat-only]):has(.canvas-history-tools) > .project-nav {
+.workspace:not([data-chat-only]):has(.canvas-history-tools) > .project-nav:not([aria-modal]) {
   max-height: min(70dvh, max(156px, calc(100% - var(--workspace-topbar-height) - var(--canvas-corner-bottom) - var(--canvas-tool-size) - 46px)));
 }
 .workspace:has(> .workspace-main > .recovery-panel) .canvas-history-tools {
@@ -83,7 +83,7 @@
     --canvas-nav-width: min(280px, calc((100% - var(--board-width, 0px) - var(--agent-chat-width, 0px)
       - 2 * var(--workspace-gutter) - var(--search-space-sm)) / 2));
   }
-  .workspace:not([data-chat-only]):has(.canvas-history-tools) > .project-nav {
+  .workspace:not([data-chat-only]):has(.canvas-history-tools) > .project-nav:not([aria-modal]) {
     /* Use the space above the creation tools, alongside the save status. */
     --nav-bottom: calc(var(--canvas-dock-bottom) + var(--canvas-dock-height, 0px) + var(--search-space-xs));
     top: clamp(52px, calc(100% - var(--nav-bottom) - var(--nav-min-height)), calc(var(--workspace-topbar-height) + var(--search-space-sm)));
@@ -91,7 +91,7 @@
     max-width: var(--canvas-nav-width);
   }
   @media (max-height: 284px) {
-    .workspace:not([data-chat-only]):has(.canvas-history-tools) > .project-nav {
+    .workspace:not([data-chat-only]):has(.canvas-history-tools) > .project-nav:not([aria-modal]) {
       top: var(--search-space-xs);
       left: calc(var(--workspace-gutter) + 44px);
       max-width: max(196px, calc(var(--canvas-nav-width) - 44px));
@@ -127,7 +127,8 @@
   .workspace:has(> .project-nav):has(.canvas-history-tools) .react-flow__attribution {
     left: calc(var(--workspace-gutter) + var(--canvas-history-clearance));
   }
-  .workspace:not([data-chat-only]):has(> .project-nav):has(.canvas-history-tools) {
+  /* 窄窗收起导航后也要给导出错误保留滚动区，避免遮住署名、历史和写字板出口。 */
+  .workspace:not([data-chat-only]):has(.canvas-history-tools):is(:has(> .project-nav), [data-compact-topbar]:has(.export-operation-status[role="alert"])) {
     .save-state {
       width: fit-content;
       margin-left: auto;

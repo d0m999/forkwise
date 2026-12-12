@@ -18,6 +18,7 @@ import { ProjectMenu, type ExportStatus } from "./export-menu";
 import { importDialogOpen } from "./import-package";
 import { WorkspaceProjectDialog } from './workspace-project-dialog';
 import { WorkspaceGuide, type GuideAccessResult } from './workspace-guide';
+import { WorkspaceBackup } from './workspace-backup';
 import { directoryIssue, ProjectDirectoryControl } from "./project-directory-control";
 import { ProjectTabs } from "./project-tabs";
 import { TopbarContext, type TopbarContextAction } from "./topbar-context";
@@ -527,11 +528,12 @@ function Workspace() {
   const [guideAccess, setGuideAccess] = useState<'pending' | 'allowed' | 'retry' | 'denied'>('pending');
   const guideDialog = useRef<HTMLDialogElement>(null);
   const backupDialog = useRef<HTMLDialogElement>(null);
+  const [backupSource, setBackupSource] = useState<HTMLButtonElement | null>(null);
   const newProjectDialog = useRef<HTMLDialogElement>(null);
   const externalAccessDialog = useRef<HTMLDialogElement>(null);
   const [externalAccessProjectId, setExternalAccessProjectId] = useState<string>();
   const selectionShareDialog = useRef<HTMLDialogElement>(null);
-  const workspaceModalOpen = () => newProjectDialog.current?.open || backupDialog.current?.open || externalAccessDialog.current?.open || selectionShareDialog.current?.open;
+  const workspaceModalOpen = () => mobileNavigation || newProjectDialog.current?.open || backupDialog.current?.open || externalAccessDialog.current?.open || selectionShareDialog.current?.open;
   const navigation = useRef<HTMLButtonElement>(null);
   type AnnotationPick = { projectId: string; itemId: string; trigger: HTMLButtonElement };
   const [annotationPick, setAnnotationPickView] = useState<AnnotationPick | null>(null);
@@ -628,7 +630,7 @@ function Workspace() {
     };
     const outside = (event: PointerEvent) => {
       const target = event.target as Element;
-      if (!attachmentPick.trigger.contains(target) && !target.closest(".react-flow__node-thought, .react-flow__node-canvasImage, [data-workspace-guide], [data-workspace-backup], .project-menu-trigger, [data-workspace-external-access]")) setAnnotationPick(null);
+      if (!attachmentPick.trigger.contains(target) && !target.closest(".react-flow__node-thought, .react-flow__node-canvasImage, [data-project-navigation], [data-workspace-guide], [data-workspace-backup], .project-menu-trigger, [data-workspace-external-access]")) setAnnotationPick(null);
     };
     window.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", outside, true);
@@ -666,22 +668,7 @@ function Workspace() {
   const [switchError, setSwitchError] = useState("");
   const projectSelectionLock = useRef(false);
   const [selectingProject, setSelectingProject] = useState(false);
-  const [completedNavigationRow, setCompletedNavigationRow] = useState<HTMLButtonElement | null>(null);
-  useLayoutEffect(() => {
-    const row = completedNavigationRow;
-    if (!row) return;
-    setCompletedNavigationRow(null);
-    // 交接提交后，旧编辑器可能已卸载。尊重重新打开的导航和仍在使用的控件。
-    if (!row.isConnected) return;
-    if (pinned) {
-      if (document.activeElement === document.body) row.focus({ preventScroll: true });
-      return;
-    }
-    if (document.activeElement === document.body || row.closest('aside')?.contains(document.activeElement)) {
-      navigation.current?.focus({ preventScroll: true });
-    }
-    setNav(false);
-  }, [completedNavigationRow, pinned]);
+  const [completedNavigationSource, setCompletedNavigationSource] = useState<HTMLButtonElement | 'tab' | null>(null);
   useEffect(() => {
     if (topbarPopover && !pinned) setNav(false);
   }, [topbarPopover, pinned]);
@@ -703,6 +690,56 @@ function Workspace() {
   const [mainView, setMainView] = useState<MainView>("board");
   const [chatCanvasInSplit, setChatCanvasInSplit] = useState(false);
   const layout = useChatLayout(localSessionReady && workspaceAccess !== "revoked", !!bodyCard && mainView === "split");
+  const mobileNavigation = nav && layout.viewport <= 520;
+  // 在菜单的 window 捕获监听和按钮/表单的默认动作前保护输入法选字。
+  useLayoutEffect(() => {
+    let composing: EventTarget | null = null;
+    const start = (event: CompositionEvent) => { composing = event.target; };
+    const end = () => { composing = null; };
+    const keydown = (event: KeyboardEvent) => {
+      if ((event.key !== 'Enter' && event.key !== 'Escape') || !(event.target instanceof Element) ||
+        (!event.isComposing && event.keyCode !== 229 && event.target !== composing) ||
+        !event.target.closest('[data-project-navigation], .project-menu, .organize-dialog, .workspace-external-access, .workspace-project-dialog')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    window.addEventListener('compositionstart', start, true);
+    window.addEventListener('compositionend', end, true);
+    window.addEventListener('keydown', keydown, true);
+    return () => {
+      window.removeEventListener('compositionstart', start, true);
+      window.removeEventListener('compositionend', end, true);
+      window.removeEventListener('keydown', keydown, true);
+    };
+  }, []);
+  const restoreNavigationFocus = useRef(false);
+  function closeNavigation(returnFocus: boolean) {
+    restoreNavigationFocus.current = returnFocus;
+    setNav(false);
+  }
+  useLayoutEffect(() => {
+    // 手机导航卸载并解除背景隔离后，Logo 才能接收焦点。
+    if (nav || !restoreNavigationFocus.current) return;
+    restoreNavigationFocus.current = false;
+    if (document.activeElement === document.body) navigation.current?.focus({ preventScroll: true });
+  }, [nav]);
+  useLayoutEffect(() => {
+    if (!completedNavigationSource) return;
+    setCompletedNavigationSource(null);
+    // 等待页签交接时仍可打开导航、切换保持展开或缩到手机，按提交后的状态收起。
+    if (completedNavigationSource === 'tab') {
+      if (nav && (!pinned || mobileNavigation)) closeNavigation(true);
+      return;
+    }
+    const row = completedNavigationSource;
+    // 交接提交后，旧编辑器可能已卸载。尊重重新打开的导航和仍在使用的控件。
+    if (!row.isConnected) return;
+    if (pinned && !mobileNavigation) {
+      if (document.activeElement === document.body) row.focus({ preventScroll: true });
+      return;
+    }
+    closeNavigation(document.activeElement === document.body || !!row.closest('#project-navigation')?.contains(document.activeElement));
+  }, [completedNavigationSource, nav, pinned, mobileNavigation]);
   const chatEntry = useRef<HTMLButtonElement>(null);
   const [chatEntryApproval, setChatEntryApproval] = useState<HTMLSpanElement | null>(null);
   const [chatOpened, setChatOpened] = useState(0);
@@ -1422,6 +1459,8 @@ function Workspace() {
   }
   function revokeWorkspaceView() {
     workspaceRevoked.current = true;
+    // 同步监听可能早于导航打开，撤权时以当前挂载的模态为准。
+    if (document.querySelector('#project-navigation[aria-modal="true"]')) closeNavigation(true);
     persistDrafts();
     authority.current = null;
     const focused = document.activeElement;
@@ -1439,6 +1478,7 @@ function Workspace() {
     rename?.close();
     projectDialog?.close();
     backup?.close();
+    setBackupSource(null);
     hideGuide();
     setWorkspaceAccess('revoked');
     setExternalAccessProjectId(undefined);
@@ -1889,7 +1929,7 @@ function Workspace() {
     if (!pending.attachmentReadFailed && !belongsToPreviousProject(pending.command)) fail(new Error("请先重试未完成的保存"));
     return true;
   }
-  const select = async (id: string, valid?: () => boolean, source?: 'navigation') => {
+  const select = async (id: string, valid?: () => boolean, source?: 'navigation' | 'tab') => {
     if (historyLock.current || historyCommand.current || strokeDraw.hasPending()) return;
     if (blocksNewAction() || projectSelectionLock.current) return;
     // 各入口在前置保存前就要互斥，选中当前项目也会等待保存。原编辑器仍能接收输入。
@@ -1927,7 +1967,7 @@ function Workspace() {
         setMainView("board");
         setPlacing(false);
         setShapePreset(null);
-        if (source !== 'navigation' && !pinned) setNav(false);
+        if (!source && !pinned) setNav(false);
         history.replaceState(null, "", "?project=" + encodeURIComponent(id));
         setStatus("已保存到本机");
         setError("");
@@ -2587,7 +2627,7 @@ function Workspace() {
       }
     } });
     // A retry keeps the original pending.onDone but uses this attempt's navigation preference.
-    if (result === true && !pinned) setNav(false);
+    if (result === true && (!pinned || window.matchMedia('(max-width: 520px)').matches)) setNav(false);
     return result === true ? true as const : retryMessage ?? "创建结果尚未确认，请重试同一次创建。";
   }
   const mediaQueue = useMediaQueue(state?.project.id, state?.cards ?? [], async (command) => {
@@ -4475,7 +4515,10 @@ function Workspace() {
       data-revision={state?.project.revision}
       onClickCapture={event => {
         const target = event.target as Element;
-        if (target.closest('[data-workspace-guide], [data-workspace-backup], .project-menu-trigger, [data-workspace-external-access], [data-chat-layout-control], .agent-chat')) return;
+        // 矮窗收起导航会挪动历史工具，等点击成立再收起，避免在按下与抬起之间移走目标。
+        if (nav && !pinned && !mobileNavigation && layout.viewport <= 850 &&
+          !target.closest('#project-navigation, [aria-controls="project-navigation"], dialog[open]')) setNav(false);
+        if (target.closest('[data-project-navigation], [data-workspace-guide], [data-workspace-backup], .project-menu-trigger, [data-workspace-external-access], [data-chat-layout-control], .agent-chat')) return;
         if (connectorLabel.currentSession() && !connectorLabelHistoryBusy && !target.closest('.connector-label-session') &&
           (!target.closest('.connector-tools') || target.closest('.connector-label-position input')) &&
           (target.closest('.react-flow__controls') || !target.closest('.react-flow__node, .react-flow__pane, .canvas-connector, .connector-label'))) {
@@ -4489,6 +4532,11 @@ function Workspace() {
       <WorkspaceGuide ready={workspaceAccess === 'ready'} showInvitation={layout.mainVisible && canOpenGuide && showNoProjects && !nav}
         editInProgress={guideEditInProgress} open={openGuide} dialog={guideDialog} navigation={navigation}
         onAccess={handleGuideAccess} />
+      {workspaceAccess === 'ready' && backupSource && <WorkspaceBackup dialog={backupDialog} onUnauthorized={revokeWorkspaceView}
+        close={() => {
+          setBackupSource(null);
+          (backupSource.isConnected ? backupSource : navigation.current)?.focus({ preventScroll: true });
+        }} />}
       {syncNotice && (
         <div className="recovery-error" aria-live="polite">
           {syncNotice}
@@ -4530,7 +4578,15 @@ function Workspace() {
       }} onKeyDownCapture={event => {
         if ((event.key === 'Enter' || event.key === ' ') && !(event.target as Element).closest('[data-popover-root]')) setTopbarPopover(null);
       }}>
-        <div className="workspace-projects">
+        {/* 顶栏入口、新建对话框和导航浮层共享编辑保护。确认创建或切换时再由 action / select 收尾。 */}
+        <div className="workspace-projects" data-project-navigation onKeyDown={event => {
+          // 非模态导航打开时，焦点可能仍在页签上。此次 Esc 只收起导航，不清画布选区。
+          if (!nav || mobileNavigation || event.key !== 'Escape' || event.defaultPrevented ||
+            event.nativeEvent.isComposing || event.keyCode === 229 || (event.target as Element).closest('dialog')) return;
+          event.preventDefault();
+          event.stopPropagation();
+          closeNavigation(true);
+        }}>
           <button
             ref={navigation}
             className="workspace-brand"
@@ -4547,7 +4603,10 @@ function Workspace() {
           </button>
           <ProjectTabs projects={navigationProjects} activeProjectId={activeProjectId} disabled={projectChangeBlocked}
             compact={layout.viewport <= 850} containerRef={projectTabs}
-            onSelect={id => { finishAnswerReturn(); void select(id); }}
+            onSelect={async id => {
+              finishAnswerReturn();
+              if (await select(id, undefined, 'tab')) setCompletedNavigationSource('tab');
+            }}
             onMore={() => { setTopbarPopover(null); setNav(true); }} />
           <NewProject dialog={newProjectDialog} source={newProjectSource} onOpen={setNewProjectSource} onUnauthorized={revokeWorkspaceView}
             onClose={() => {
@@ -4556,7 +4615,12 @@ function Workspace() {
               const rect = source?.getBoundingClientRect();
               const reachable = source && !projectCreationUnavailable && !source.disabled && rect?.width && rect.height &&
                 source.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
-              (reachable ? source : navigation.current)?.focus({ preventScroll: true });
+              const fallback = mobileNavigation ? document.querySelector<HTMLButtonElement>('#project-navigation .nav-heading button') : navigation.current;
+              // 浏览器先还焦，稍后才派发 close。用户可能已移到下一个可用控件。
+              const focused = document.activeElement;
+              if (!reachable || !focused || focused === document.body || focused.matches(':disabled, [aria-disabled="true"]')) {
+                (reachable ? source : fallback)?.focus({ preventScroll: true });
+              }
               setNewProjectSource(null);
             }}
             disabled={projectChangeBlocked} unavailable={projectCreationUnavailable} create={createProject}
@@ -4728,24 +4792,25 @@ function Workspace() {
           availableCardIds={new Set(state.cards.map(card => card.id))}
           close={() => setExternalCandidateSource(undefined)} locate={(reference, valid) => openCardReference(reference, valid, 'canvas')} />}
       {nav && <ProjectNavigation projects={navigationProjects} activeProjectId={activeProjectId} switchMessage={switchMessage}
-        pinned={pinned} onPin={() => setPinned(!pinned)}
-        onClose={() => { setNav(false); navigation.current?.focus({ preventScroll: true }); }}
+        mobile={mobileNavigation} pinned={pinned} onPin={() => setPinned(!pinned)}
+        onMobileActive={() => { setTopbarPopover(null); setChatCardMenu(undefined); }}
+        preserveFocus={guideEditInProgress || !!attachmentPick || !!document.activeElement?.closest('.paragraph-editor') ||
+          (selectingProject && !!projectTabs.current?.contains(document.activeElement))}
+        onClose={closeNavigation}
         onSelect={async (id, row) => {
           finishAnswerReturn();
           setSwitchError("");
-          if (await select(id, undefined, 'navigation')) setCompletedNavigationRow(row);
+          if (await select(id, undefined, 'navigation')) setCompletedNavigationSource(row);
         }}
         disabled={projectChangeBlocked} creationUnavailable={projectCreationUnavailable}
         empty={showNoProjects} onCreate={setNewProjectSource}
         guide={canOpenGuide ? { disabled: guideEditInProgress, open: openGuide } : undefined}
-        backup={workspaceAccess === 'ready'
-          ? { dialog: backupDialog, disabled: !!attachmentPick || guideEditInProgress, onUnauthorized: revokeWorkspaceView }
-          : undefined} />}
+        backup={workspaceAccess === 'ready' ? { disabled: !!attachmentPick || guideEditInProgress, open: setBackupSource } : undefined} />}
       {!nav && switchMessage && <div className="project-switch-error" role="alert">{switchMessage}</div>}
-      <div ref={setCanvasTools} data-workspace-tools="canvas" hidden={!canvasVisible} inert={!canvasVisible} />
-      <div ref={setBoardTools} data-workspace-tools="board" hidden={!boardVisible} inert={!boardVisible} />
+      <div ref={setCanvasTools} data-workspace-tools="canvas" hidden={!canvasVisible} inert={mobileNavigation || !canvasVisible} />
+      <div ref={setBoardTools} data-workspace-tools="board" hidden={!boardVisible} inert={mobileNavigation || !boardVisible} />
       <WorkspacePortal.Provider value={canvasTools}>
-      <div className="workspace-main" inert={!layout.mainVisible}>
+      <div className="workspace-main" inert={mobileNavigation || !layout.mainVisible}>
       {state && <div className="canvas-history-tools" role="group" aria-label="项目历史">
         <CanvasToolButton label="撤销"
           disabled={!layout.mainVisible || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}

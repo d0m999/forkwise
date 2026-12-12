@@ -871,7 +871,7 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   font-size: var(--search-font-13);
   padding: var(--search-control-gap) var(--search-space-sm);
 }
-.nav-heading button::before {
+.nav-heading button[aria-pressed]::before {
   --nav-switch-shift: calc(-1 * var(--search-space-sm));
   content: "";
   flex: none;
@@ -984,7 +984,7 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
     max-height: max(var(--nav-min-height), calc(100% - var(--workspace-topbar-height) - 58px));
   }
   /* 无画布工具时浮层可能贴近底边，错误放到上方，左侧留出 Logo。 */
-  .workspace:is([data-chat-only], :not(:has(.canvas-history-tools))) > .project-nav > .project-switch-error {
+  .workspace:is([data-chat-only], :not(:has(.canvas-history-tools))) > .project-nav:not([aria-modal]) > .project-switch-error {
     top: auto;
     bottom: calc(100% + var(--search-space-xs));
     inset-inline-start: 44px;
@@ -1010,6 +1010,54 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
 }
 /* 为 macOS 滚动时短暂覆盖内容的滚动条留出末位编号。 */
 .project-nav-list > button { padding-inline-end: var(--search-space-md); }
+.project-nav[aria-modal] {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  width: 100%;
+  height: 100dvh;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  padding: max(var(--search-space-sm), env(safe-area-inset-top)) max(var(--search-space-sm), env(safe-area-inset-right))
+    max(var(--search-space-sm), env(safe-area-inset-bottom)) max(var(--search-space-sm), env(safe-area-inset-left));
+}
+.project-nav[aria-modal] .project-nav-list { flex: 1; }
+.project-nav[aria-modal] .project-nav-workspace { flex-wrap: nowrap; }
+.project-nav[aria-modal] .project-nav-workspace > h3 { width: auto; }
+.project-nav[aria-modal] > .project-switch-error { position: static; flex: none; }
+@media (pointer: coarse), (max-width: 520px) {
+  .project-nav :is(.nav-heading, .project-nav-list, .project-nav-footer, .project-nav-workspace) > button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+@media (pointer: coarse) and (min-width: 521px) and (max-height: 480px) {
+  /* 矮触屏的头、项目行和单排底栏各需容纳一个完整触控目标。 */
+  .project-nav {
+    --nav-min-height: 160px;
+    min-height: var(--nav-min-height);
+    min-width: 320px;
+  }
+}
+@media (max-height: 270px) {
+  /* 横向用满矮屏，完整的 240 字提示仍能放在目标行下方。 */
+  .project-nav[aria-modal] .project-nav-hint {
+    --nav-compact-name-size: 11px;
+    left: 0;
+    max-width: 100vw;
+    padding-block: var(--search-border-width);
+    line-height: 1;
+    font-size: var(--nav-compact-name-size);
+  }
+}
+@media (pointer: coarse) and (min-width: 521px) and (max-height: 480px), (max-width: 520px) and (max-height: 270px) {
+  .project-nav:not([aria-modal]), .project-nav[aria-modal]:has(> .project-switch-error) {
+    .project-nav-footer { display: flex; justify-content: space-between; }
+    .project-nav-create { width: auto; }
+    .project-nav-workspace { margin: 0; padding: 0; border: 0; }
+  }
+}
 .workspace-project-dialog {
   width: min(420px, 90vw);
   max-height: 88vh;

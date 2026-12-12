@@ -1,5 +1,5 @@
 import { createTestProject } from "./project-fixture";
-import { expect, place, test } from './writing-board-fixture';
+import { expect, place, test, type Workspace } from './writing-board-fixture';
 import type { Page } from '@playwright/test';
 import { openMapping } from '../../backend/src/mapping/storage';
 
@@ -221,8 +221,8 @@ for (const height of [440, 360]) test(`320×${height} 可按引导经项目导�
   await page.keyboard.press('Escape');
   await expect(guide).toBeHidden();
   const toggle = page.getByRole('button', { name: '项目导航', exact: true });
-  const navigation = page.getByRole('complementary', { name: '项目导航', exact: true });
-  await toggle.click();
+  const navigation = page.getByRole('dialog', { name: '项目导航', exact: true });
+  await navigation.getByRole('button', { name: '关闭项目导航' }).click();
   await expect(navigation).toBeHidden();
   await toggle.click();
   const create = navigation.getByRole('button', { name: '新建研究', exact: true });
@@ -233,7 +233,7 @@ for (const height of [440, 360]) test(`320×${height} 可按引导经项目导�
   await expect(page.getByRole('dialog', { name: '创建项目', exact: true })).toBeVisible();
 });
 
-test('批注等待附着时 Esc 只关引导，回到画布后原 Escape 仍可用', async ({ page, workspace }) => {
+async function waitForAttachment(page: Page) {
   await place(page, '批注目标', 310, 200);
   await page.getByRole('button', { name: '文字', exact: true }).click();
   await page.locator('.react-flow__pane').click({ position: { x: 650, y: 220 } });
@@ -244,6 +244,11 @@ test('批注等待附着时 Esc 只关引导，回到画布后原 Escape 仍可�
   await attach.click();
   const targetPrompt = page.getByText('点击要附着的卡片', { exact: true });
   await expect(targetPrompt).toBeVisible();
+  return { attach, targetPrompt };
+}
+
+test('批注等待附着时 Esc 只关引导，回到画布后原 Escape 仍可用', async ({ page, workspace }) => {
+  const { attach, targetPrompt } = await waitForAttachment(page);
   const before = await workspace.state();
   const dialog = await openReplay(page);
   await page.keyboard.press('Escape');
@@ -259,6 +264,53 @@ test('批注等待附着时 Esc 只关引导，回到画布后原 Escape 仍可�
   await page.getByRole('button', { name: '解除附着', exact: true }).click();
   await expect.poll(async () => (await workspace.state()).attachments ?? []).toEqual([]);
 });
+
+async function leavePhoneNavigation(page: Page, action: string) {
+  await page.setViewportSize({ width: 390, height: 700 });
+  const logo = page.getByRole('button', { name: '项目导航', exact: true });
+  await logo.click();
+  const sheet = page.getByRole('dialog', { name: '项目导航' });
+  if (action === '取消新建') {
+    const create = sheet.getByRole('button', { name: '新建研究' });
+    await create.click();
+    await page.getByRole('dialog', { name: '创建项目' }).getByRole('button', { name: '取消' }).click();
+    await expect(create).toBeFocused();
+    await page.keyboard.press('Escape');
+  } else await sheet.getByRole('button', { name: '关闭项目导航' }).click();
+  await expect(logo).toBeFocused();
+  await page.setViewportSize({ width: 1360, height: 900 });
+}
+
+for (const action of ['关闭导航', '取消新建']) {
+  test(`手机${action}不取消批注等待附着，仍能选中原目标`, async ({ page, workspace }) => {
+    const { targetPrompt } = await waitForAttachment(page);
+    const before = await workspace.state();
+    await leavePhoneNavigation(page, action);
+    await expect(targetPrompt).toBeVisible({ timeout: 2000 });
+    expect(await workspace.state()).toEqual(before);
+    await page.getByRole('button', { name: '批注目标', exact: true }).click();
+    await expect.poll(async () => (await workspace.state()).attachments?.[0]?.target?.itemId).toBe(before.cards[0]!.item.id);
+  });
+
+  test(`手机${action}不结束连线文字编辑，仍能继续输入`, async ({ page, workspace }) => {
+    const projectId = (await workspace.state()).project.id;
+    await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'connector.create', expected: null,
+      payload: { id: 'nav-line', start: { kind: 'free', point: { x: 120, y: 220 } }, end: { kind: 'free', point: { x: 320, y: 220 } } } });
+    await page.reload();
+    await page.getByRole('button', { name: '普通连线', exact: true }).click();
+    await page.getByRole('button', { name: '添加文字', exact: true }).click();
+    const input = page.getByRole('textbox', { name: '连线文字', exact: true });
+    await input.fill('原连线文字');
+    await expect.poll(async () => (await workspace.state()).connectors![0]!.label?.text).toBe('原连线文字');
+    const before = await workspace.state();
+    await leavePhoneNavigation(page, action);
+    await expect(input).toHaveValue('原连线文字', { timeout: 2000 });
+    expect(await workspace.state()).toEqual(before);
+    await input.fill('继续输入');
+    await input.press('Escape');
+    await expect.poll(async () => (await workspace.state()).connectors![0]!.label?.text).toBe('继续输入');
+  });
+}
 
 test('查看引导不会结束正在输入的卡片标题', async ({ page, workspace }) => {
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
@@ -372,7 +424,7 @@ test('分区键盘伸缩预览期间暂缓打开引导，预览仍可明确保�
   await expect(open).toBeEnabled();
 });
 
-test('清空独立文字后查看引导，不提交删除或消耗研究撤销', async ({ page, workspace }) => {
+async function clearSavedText(page: Page, workspace: Workspace) {
   await page.getByRole('button', { name: '文字', exact: true }).click();
   await page.locator('.react-flow__pane').click({ position: { x: 640, y: 220 } });
   const editor = page.getByRole('textbox', { name: '独立文字', exact: true });
@@ -396,6 +448,11 @@ test('清空独立文字后查看引导，不提交删除或消耗研究撤销',
   });
   await page.locator('.canvas-text-content').dblclick();
   await editor.fill(' ');
+  return { editor, before, history, beforeHistory, writes };
+}
+
+test('清空独立文字后查看引导，不提交删除或消耗研究撤销', async ({ page, workspace }) => {
+  const { editor, before, history, beforeHistory, writes } = await clearSavedText(page, workspace);
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
   await expect(editor).toBeFocused();
   const replay = page.locator('.project-nav').getByRole('button', { name: '画布引导', exact: true });
@@ -409,6 +466,88 @@ test('清空独立文字后查看引导，不提交删除或消耗研究撤销',
   await editor.press('Escape');
   await expect.poll(async () => (await workspace.state()).texts).toEqual([]);
   await expect(replay).toBeEnabled();
+});
+
+test.describe('独立文字编辑中的手机导航', () => {
+  test.use({ hasTouch: true });
+  for (const source of ['手机导航', '桌面导航', '顶栏']) test(`${source}取消新建不删除草稿，确认创建只提交一次原项目删除`, async ({ page, workspace }) => {
+    const { editor, before, history, beforeHistory, writes } = await clearSavedText(page, workspace);
+    await page.route('**/api/mapping/project-directory/choose', route => route.fulfill({ json: { path: '/fixture/研究' } }));
+    await page.setViewportSize({ width: source === '手机导航' ? 390 : 760, height: 700 });
+    const logo = page.getByRole('button', { name: '项目导航', exact: true });
+    if (source !== '顶栏') await logo.tap();
+    const origin = source === '顶栏' ? page.getByRole('banner') : page.locator('#project-navigation');
+    const create = origin.getByRole('button', { name: '新建研究', exact: true });
+    await create.tap();
+    const dialog = page.getByRole('dialog', { name: '创建项目' });
+    const name = dialog.getByRole('textbox', { name: '项目名称' });
+    await expect(name).toBeFocused();
+    expect(writes).toEqual([]);
+    await name.tap();
+    await name.fill('暂不创建');
+    await dialog.getByRole('button', { name: '选择或新建文件夹' }).tap();
+    await dialog.getByRole('button', { name: '使用默认目录' }).tap();
+    await page.setViewportSize({ width: source === '手机导航' ? 760 : 390, height: 700 });
+    await dialog.getByRole('button', { name: '取消' }).tap();
+    await expect(dialog).toBeHidden();
+    if (source !== '顶栏') {
+      await expect(create).toBeFocused();
+      await page.keyboard.press('Escape');
+    }
+    await expect(logo).toBeFocused();
+    expect(writes).toEqual([]);
+    expect(await workspace.state()).toEqual(before);
+    expect(await history()).toEqual(beforeHistory);
+    expect(await editor.textContent()).toMatch(/^\s$/);
+    await page.setViewportSize({ width: 390, height: 700 });
+    await logo.tap();
+    await createTestProject(page, '确认创建', page.getByRole('dialog', { name: '项目导航' }).getByRole('button', { name: '新建研究' }));
+    await expect(page.getByRole('tab', { selected: true })).toHaveText('确认创建');
+    expect(writes).toEqual([expect.objectContaining({ type: 'text.delete', projectId: before.project.id }),
+      expect.objectContaining({ type: 'project.create' })]);
+    const original = await page.request.get(`${workspace.origin}/api/mapping/projects/${before.project.id}`);
+    expect((await original.json()).texts).toEqual([]);
+  });
+
+  for (const action of ['关闭', '触屏滚动', '从更多项目进入后关闭']) test(`${action}不提交删除，明确切换项目才结束编辑`, async ({ page, workspace }) => {
+    for (let i = 1; i <= 10; i++) {
+      await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: crypto.randomUUID(), type: 'project.create',
+        expected: null, payload: { name: '另一研究 ' + i, workspaceDirectory: { mode: 'default' } } });
+    }
+    await page.reload();
+    const { editor, before, history, beforeHistory, writes } = await clearSavedText(page, workspace);
+    await page.setViewportSize({ width: 390, height: 480 });
+    const logo = page.getByRole('button', { name: '项目导航', exact: true });
+    if (action === '从更多项目进入后关闭') await page.getByRole('button', { name: /^更多项目/ }).tap();
+    else await logo.tap();
+    const sheet = page.getByRole('dialog', { name: '项目导航' });
+    if (action === '触屏滚动') {
+      const list = sheet.getByRole('group', { name: '项目列表' });
+      const box = (await list.boundingBox())!;
+      const device = await page.context().newCDPSession(page);
+      try {
+        for (const offset of [0, 30, 75, 120]) {
+          await device.send('Input.dispatchTouchEvent', { type: offset ? 'touchMove' : 'touchStart',
+            touchPoints: [{ x: box.x + 50, y: box.y + box.height - 35 - offset }] });
+        }
+        await device.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await expect.poll(() => list.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+      } finally {
+        await device.detach();
+      }
+      await page.keyboard.press('Escape');
+    } else await sheet.getByRole('button', { name: '关闭项目导航' }).tap();
+    await expect(logo).toBeFocused();
+    expect(await workspace.state()).toEqual(before);
+    expect(await history()).toEqual(beforeHistory);
+    expect(writes).toEqual([]);
+    expect(await editor.textContent()).toMatch(/^\s$/);
+    await logo.tap();
+    await sheet.getByRole('button', { name: /^另一研究 1 / }).tap({ timeout: 3000 });
+    await expect(sheet).toBeHidden();
+    await expect(page.getByRole('tab', { selected: true })).toHaveText(/另一研究 1/);
+    expect(writes).toEqual([expect.objectContaining({ type: 'text.delete', projectId: before.project.id })]);
+  });
 });
 
 for (const preference of ['跳过引导', '完成引导']) {

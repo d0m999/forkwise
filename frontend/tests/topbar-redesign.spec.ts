@@ -348,7 +348,7 @@ test('其他项目溢出保持原顺序与手动激活，当前项目缩窄后�
     touchPoints: [{ x: touchOverflow!.x + touchOverflow!.width / 2, y: touchOverflow!.y + touchOverflow!.height / 2 }],
   });
   await device.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  await expect(page.getByRole('complementary', { name: '项目导航' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: '项目导航' })).toBeVisible();
   expect(selectedId).toBeTruthy();
 });
 
@@ -359,7 +359,7 @@ test('缩窄窗口时保留项目导航中的焦点，Enter 仍切换到原项�
   await page.setViewportSize({ width: 760, height: 800 });
   await page.reload();
   await page.getByRole('button', { name: '项目导航', exact: true }).press('Enter');
-  const row = page.getByRole('complementary', { name: '项目导航' }).getByRole('button', { name: /导航内聚焦的研究/ });
+  const row = page.getByRole('group', { name: '项目列表' }).getByRole('button', { name: /导航内聚焦的研究/ });
   await row.focus();
   await expect(page.getByRole('tab', { name: '导航内聚焦的研究' })).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 800 });
@@ -455,8 +455,9 @@ test('compact 两行最低可用，480px 新建移入项目导航且 body 不横
     if (width === 480) {
       await expect(create).toBeHidden();
       await page.getByRole('button', { name: '项目导航', exact: true }).click();
-      await expect(page.getByRole('complementary', { name: '项目导航' }).getByRole('button', { name: '新建研究' })).toBeVisible();
-      await page.getByRole('button', { name: '项目导航', exact: true }).click();
+      const sheet = page.getByRole('dialog', { name: '项目导航' });
+      await expect(sheet.getByRole('button', { name: '新建研究' })).toBeVisible();
+      await sheet.getByRole('button', { name: '关闭项目导航' }).click();
     } else await expect(create).toBeVisible();
   }
 });

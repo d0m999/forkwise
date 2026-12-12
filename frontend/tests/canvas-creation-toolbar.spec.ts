@@ -215,6 +215,14 @@ test('工具栏换行后，指针和键盘切换移动与选择可立即平移�
   }
 });
 
+async function closePhoneNavigation(page: Page) {
+  const sheet = page.getByRole('dialog', { name: '项目导航', exact: true });
+  await expect(sheet).toHaveAttribute('aria-modal', 'true');
+  await sheet.getByRole('button', { name: '关闭项目导航' }).click();
+  await expect(sheet).toBeHidden();
+  await expect(page.getByRole('button', { name: '项目导航', exact: true })).toBeFocused();
+}
+
 test('长项目导航或同步提示展开时，项目历史仍可点按和键盘操作', async ({ page, workspace }) => {
   await place(page, '历史操作目标');
   const project = (await workspace.state()).project;
@@ -229,6 +237,7 @@ test('长项目导航或同步提示展开时，项目历史仍可点按和键�
   const navigation = page.getByRole('complementary', { name: '项目导航' });
   await button('项目导航').click();
   await expect(navigation.getByRole('button', { name: /查看研究列表和历史操作/ })).toHaveCount(30);
+  await navigation.getByRole('button', { name: '保持展开' }).click();
   const undoTip = page.getByRole('tooltip', { name: '撤销', exact: true });
   await undo.hover();
   await expect(undoTip).toBeInViewport({ ratio: 1 });
@@ -239,16 +248,20 @@ test('长项目导航或同步提示展开时，项目历史仍可点按和键�
   await expect(undoTip).toBeInViewport({ ratio: 1 });
   for (const viewport of [{ width: 760, height: 900 }, { width: 900, height: 800 }, { width: 390, height: 500 }]) {
     await page.setViewportSize(viewport);
+    const mobile = viewport.width <= 520;
+    if (mobile) await closePhoneNavigation(page);
     await undo.hover({ timeout: 3000 });
     await expect(undoTip).toBeInViewport({ ratio: 1 });
-    const [tipBounds, navBounds] = await Promise.all([undoTip.boundingBox(), navigation.boundingBox()]);
-    expect(tipBounds!.y).toBeGreaterThanOrEqual(navBounds!.y + navBounds!.height);
+    if (!mobile) {
+      const [tipBounds, navBounds] = await Promise.all([undoTip.boundingBox(), navigation.boundingBox()]);
+      expect(tipBounds!.y).toBeGreaterThanOrEqual(navBounds!.y + navBounds!.height);
+    }
     const snap = button('对齐吸附');
     const wasEnabled = await snap.getAttribute('aria-pressed');
     await snap.click({ timeout: 3000 });
     await expect(snap).toHaveAttribute('aria-pressed', wasEnabled === 'true' ? 'false' : 'true');
     await expect.poll(async () => (await workspace.state()).cards.length).toBe(1);
-    await expect(navigation).toBeVisible();
+    await expect(navigation).toBeVisible({ visible: !mobile });
     await undo.click({ timeout: 3000 });
     await expect.poll(async () => (await workspace.state()).cards.length).toBe(0);
     await expect(redo).toBeEnabled();
@@ -256,9 +269,9 @@ test('长项目导航或同步提示展开时，项目历史仍可点按和键�
     await expect(redo).toBeFocused();
     await page.keyboard.press('Enter');
     await expect.poll(async () => (await workspace.state()).cards.length).toBe(1);
-    await expect(navigation).toBeVisible();
+    await expect(navigation).toBeVisible({ visible: !mobile });
   }
-  await button('项目导航').click();
+  await expect(button('项目导航')).toHaveAttribute('aria-expanded', 'false');
   await expect(navigation).toBeHidden();
   await page.setViewportSize({ width: 1360, height: 900 });
   const changes = '**/api/mapping/projects/' + project.id + '/changes?**';
@@ -276,7 +289,7 @@ for (const width of [480, 320]) test(`${width}×320 打开项目导航后，导�
   await place(page, '矮视口历史操作目标');
   await page.setViewportSize({ width, height: 320 });
   const button = (name: string) => page.getByRole('button', { name, exact: true });
-  const navigation = page.getByRole('complementary', { name: '项目导航' });
+  const navigation = page.getByRole('dialog', { name: '项目导航' });
   const create = navigation.getByRole('button', { name: '新建研究', exact: true });
   const guide = navigation.getByRole('button', { name: '画布引导', exact: true });
   const currentProject = navigation.getByRole('button').and(page.locator('[aria-current="true"]'));
@@ -286,6 +299,7 @@ for (const width of [480, 320]) test(`${width}×320 打开项目导航后，导�
     await entry.scrollIntoViewIfNeeded();
     await expect(entry).toBeInViewport({ ratio: 1, timeout: 3000 });
   }
+  await closePhoneNavigation(page);
   await button('撤销').click({ timeout: 3000 });
   await expect.poll(async () => (await workspace.state()).cards.length).toBe(0);
   await button('重做').click({ timeout: 3000 });
@@ -293,26 +307,28 @@ for (const width of [480, 320]) test(`${width}×320 打开项目导航后，导�
   await button('放大').click({ timeout: 3000 });
   await button('移动').click({ timeout: 3000 });
   await expect(button('移动')).toHaveAttribute('aria-pressed', 'true');
+  await button('项目导航').click();
   await expect(navigation).toBeVisible();
 
   await create.click({ timeout: 3000 });
   await expect(page.getByRole('dialog', { name: '创建项目', exact: true })).toBeVisible();
 });
 
-test('320×220 导航展开且创作工具换行时，仍可点按卡片工具', async ({ page, workspace: _workspace }) => {
+test('320×220 关闭导航后创作工具换行时，仍可点按卡片工具', async ({ page, workspace: _workspace }) => {
   await page.setViewportSize({ width: 320, height: 220 });
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await closePhoneNavigation(page);
   const card = page.getByRole('button', { name: '卡片', exact: true });
   await card.click({ timeout: 3000 });
   await expect(card).toHaveAttribute('aria-pressed', 'true');
 });
 
-for (const exit of ['返回画布', '关闭正文']) test(`320×320 项目导航展开时，写字板可通过「${exit}」退出`, async ({ page, workspace: _workspace }) => {
+for (const exit of ['返回画布', '关闭正文']) test(`320×320 关闭全屏项目导航后，写字板可通过「${exit}」退出`, async ({ page, workspace: _workspace }) => {
   await place(page, '窄窗写字板');
   await page.getByRole('button', { name: '写字板', exact: true }).click();
   await page.setViewportSize({ width: 320, height: 320 });
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
-  await expect(page.getByRole('complementary', { name: '项目导航' })).toBeVisible();
+  await closePhoneNavigation(page);
 
   const board = page.getByRole('complementary', { name: '写字板', exact: true });
   await board.getByRole('button', { name: exit, exact: true }).click({ timeout: 3000 });
@@ -324,27 +340,30 @@ for (const [size, tool, preset, hint] of [
   [320, '形状', '椭圆', '点击画布放置椭圆'],
   [320, '画笔', '普通笔', '拖动绘制普通笔迹'],
   [375, '形状', '圆角矩形', '点击画布放置圆角矩形'],
-] as const) test(`${size}×${size} 导航展开时，可点击${tool}预设「${preset}」`, async ({ page, workspace: _workspace }) => {
+] as const) test(`${size}×${size} 关闭全屏导航后，可点击${tool}预设「${preset}」`, async ({ page, workspace: _workspace }) => {
   await page.setViewportSize({ width: size, height: size });
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await closePhoneNavigation(page);
   await page.getByRole('button', { name: tool, exact: true }).click();
   await page.getByRole('menuitem', { name: preset, exact: true }).click({ timeout: 3000 });
   await expect(page.getByText(hint, { exact: true })).toBeVisible();
-  await expect(page.getByRole('complementary', { name: '项目导航' })).toBeVisible();
 });
 
-test('320×320 导航展开时，键盘聚焦缩放按钮仍显示名称', async ({ page, workspace: _workspace }) => {
+test('320×320 关闭全屏导航后，键盘聚焦缩放按钮仍显示名称', async ({ page, workspace: _workspace }) => {
   await page.setViewportSize({ width: 320, height: 320 });
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await closePhoneNavigation(page);
   await page.getByRole('button', { name: '缩小', exact: true }).focus();
   await page.keyboard.press('Shift+Tab');
   const hint = '.canvas-zoom-tools :focus-visible::after';
   for (const name of ['放大', '缩小', '适应画布']) {
     const button = page.getByRole('button', { name, exact: true });
     await expect(button).toBeFocused();
-    // Only the label changes color, so hidden text cannot pass on its background alone.
-    const lightText = await button.screenshot({ style: hint + ' { color: white !important; }' });
-    const darkText = await button.screenshot({ style: hint + ' { color: black !important; }' });
+    // 收起导航后名称浮在按钮上方，截取名称所在区域，只切换文字颜色。
+    const box = (await button.boundingBox())!;
+    const clip = { x: box.x + box.width - 72, y: box.y - 32, width: 72, height: 32 };
+    const lightText = await page.screenshot({ clip, style: hint + ' { color: white !important; }' });
+    const darkText = await page.screenshot({ clip, style: hint + ' { color: black !important; }' });
     expect(lightText.equals(darkText)).toBe(false);
     await page.keyboard.press('Tab');
   }
@@ -373,10 +392,11 @@ async function openNavigationAfterExportFailure(page: Page, message: string) {
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  if (page.viewportSize()!.width <= 520) await closePhoneNavigation(page);
   await expect(page.getByRole('alert')).toHaveText(message);
 }
 
-test('320×320 导航展开时，导出失败提示不会挡住项目历史', async ({ page, workspace }) => {
+test('320×320 关闭全屏导航后，导出失败提示不会挡住项目历史', async ({ page, workspace }) => {
   await place(page, '状态提示旁的历史操作目标');
   await page.setViewportSize({ width: 320, height: 320 });
   await openNavigationAfterExportFailure(page, '下载可读摘要失败，暂时无法读取项目数据，请稍后重试。');
@@ -385,7 +405,7 @@ test('320×320 导航展开时，导出失败提示不会挡住项目历史', as
   await expect.poll(async () => (await workspace.state()).cards.length).toBe(0);
 });
 
-test('320×320 空白项目导出失败后，导航展开时仍可使用卡片和分区', async ({ page, workspace: _workspace }) => {
+test('320×320 空白项目导出失败并关闭全屏导航后，仍可使用卡片和分区', async ({ page, workspace: _workspace }) => {
   await page.setViewportSize({ width: 320, height: 320 });
   await openNavigationAfterExportFailure(page, '下载可读摘要失败，无法读取当前项目的完整摘要，请确认项目数据可用后再重试。');
   const alert = page.getByRole('alert');
@@ -396,7 +416,7 @@ test('320×320 空白项目导出失败后，导航展开时仍可使用卡片�
     await tool.click({ timeout: 3000 });
     await expect(tool).toHaveAttribute('aria-pressed', 'true');
   }
-  await expect(page.getByRole('complementary', { name: '项目导航' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: '项目导航' })).toBeHidden();
 });
 
 for (const [width, height] of [[320, 320], [320, 360], [640, 240]]) test(`${width}×${height} 写字板中的长导出提示可滚动，撤销和退出仍可点按`, async ({ page, workspace }) => {
@@ -413,9 +433,11 @@ for (const [width, height] of [[320, 320], [320, 360], [640, 240]]) test(`${widt
   await expect(panel).toBeFocused({ timeout: 3000 });
   await page.keyboard.press('End');
   await expect.poll(() => panel.evaluate(node => node.scrollTop), { timeout: 3000 }).toBeGreaterThan(0);
-  const navigation = page.getByRole('complementary', { name: '项目导航' });
-  const [navBox, panelBox] = await Promise.all([navigation.boundingBox(), panel.boundingBox()]);
-  expect(panelBox!.x).toBeGreaterThanOrEqual(navBox!.x + navBox!.width);
+  if (width > 520) {
+    const navigation = page.getByRole('complementary', { name: '项目导航' });
+    const [navBox, panelBox] = await Promise.all([navigation.boundingBox(), panel.boundingBox()]);
+    expect(panelBox!.x).toBeGreaterThanOrEqual(navBox!.x + navBox!.width);
+  }
   const close = board.getByRole('button', { name: '关闭正文', exact: true });
   await expect(panel.getByRole('alert')).toBeVisible();
   await close.click({ trial: true, timeout: 3000 });
@@ -511,6 +533,7 @@ test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文�
     { width: 390, height: 500 }, { width: 320, height: 500 },
   ]) {
     await page.setViewportSize(viewport);
+    if (viewport.width <= 520) await closePhoneNavigation(page);
     await expect(button('切换到聊天')).toBeInViewport({ ratio: 1 });
     await expect(button('Codex 对话')).toBeInViewport({ ratio: 1 });
     await search.click({ timeout: 4000 });
@@ -572,7 +595,7 @@ test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文�
     const [tipBox, topbarBox] = await Promise.all([historyTip.boundingBox(), topbar.boundingBox()]);
     expect(tipBox!.y).toBeGreaterThanOrEqual(topbarBox!.y + topbarBox!.height - 1);
     await button('项目导航').click();
-    await expect(navigation).toBeVisible();
+    await expect(page.getByRole(viewport.width <= 520 ? 'dialog' : 'complementary', { name: '项目导航' })).toBeVisible();
   }
 });
 

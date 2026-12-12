@@ -246,6 +246,24 @@ for (const backward of [false, true]) {
   });
 }
 
+test('保持展开时缩到手机，收起画布上的卡片对话操作并保留导航焦点', async ({ page, workspace: _workspace }) => {
+  await place(page, '导航旁的卡片', 670, 270);
+  const logo = page.getByRole('button', { name: '项目导航', exact: true });
+  await logo.click();
+  await page.getByRole('button', { name: '保持展开' }).click();
+  await page.getByRole('button', { name: '导航旁的卡片', exact: true }).click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: '卡片对话操作' });
+  await expect(menu).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 700 });
+  const sheet = page.getByRole('dialog', { name: '项目导航' });
+  await expect(sheet).toBeVisible();
+  await expect(menu).toBeHidden({ timeout: 2000 });
+  await expect(sheet.getByRole('button', { name: /未命名研究/ })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(logo).toBeFocused();
+  await expect(menu).toBeHidden();
+});
+
 test('收起时从实体卡片右键加卡，旧菜单换项目时不能把同名卡串入', async ({ page, workspace }) => {
   await page.route(url => url.pathname === '/api/agent-chat/status', route =>
     route.fulfill({ json: { loggedIn: true, modelAvailable: true, availableModels: ['gpt-6-luna'] } }));

@@ -106,6 +106,58 @@ function itemIds(state: any, objectIds: string[]) {
   return objectIds.map(id => all.find(value => value.id === id)!.item.id);
 }
 
+for (const [kind, shiftBack, overlap] of [
+  ["text", false, false], ["image", false, false],
+  ["image", true, false], ["image", true, true],
+  ["shape", true, false], ["shape", true, true],
+] as const) test(shiftBack
+  ? `层级菜单 Shift+Tab 回到触发器后不会截走手机导航的 Esc · ${kind} · ${overlap ? "可操作" : "全禁用"}`
+  : `全禁用层级菜单不会截走手机导航的 Esc · ${kind}`, async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await seed(page, workspace, [
+    { kind, id: "target", x: 460, y: 245, width: 220, height: kind === "text" ? 54 : 140 },
+    ...(overlap ? [{ kind: "card" as const, id: "cover", x: 590, y: 267, width: 240, height: 120 }] : []),
+  ]);
+  const logo = page.getByRole("button", { name: "项目导航", exact: true });
+  await logo.click();
+  await page.getByRole("button", { name: "保持展开" }).click();
+  await clickObject(page, itemIds(await workspace.state(), ["target"])[0]);
+  const trigger = page.getByRole("button", { name: "层级", exact: true });
+  const menu = page.getByRole("menu", { name: "层级操作" });
+  const initialFocus = overlap ? menu.getByRole("menuitem", { disabled: false }).first() : menu;
+  await trigger.click();
+  if (!overlap) await expect(menu.getByRole("menuitem", { disabled: true })).toHaveCount(4);
+  await expect(initialFocus).toBeFocused();
+  if (shiftBack) {
+    await trigger.click();
+    await expect(menu).toBeHidden();
+    await trigger.click();
+    await expect(initialFocus).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await trigger.click();
+    await expect(initialFocus).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(trigger).toBeFocused();
+    await expect(menu).toBeVisible();
+    if (overlap) {
+      await page.keyboard.press("Tab");
+      await expect(initialFocus).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(trigger).toBeFocused();
+      await expect(menu).toBeVisible();
+    }
+  }
+  await page.setViewportSize({ width: 390, height: 740 });
+  const sheet = page.getByRole("dialog", { name: "项目导航" });
+  await expect(sheet.getByRole("button", { name: /未命名研究/ })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden({ timeout: 2000 });
+  await expect(logo).toBeFocused();
+  await expect(menu).toBeHidden();
+});
+
 test("四类对象共用层级：纯卡临时置前、非卡保持遮挡、置底立即显示且暂停本次置前", async ({ page, workspace }) => {
   await seed(page, workspace, [
     { kind: "card", id: "a", x: 100, y: 80, width: 280, height: 160 },
