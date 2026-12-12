@@ -36,6 +36,55 @@ test('空工作台隐藏项目作用域动作，项目菜单仍可到达隔离�
   expect((await chooser).isMultiple()).toBe(false);
 });
 
+test('零项目导航提示空态，从底部创建成功后还焦 Logo', async ({ page, workspace }, info) => {
+  const logo = page.getByRole('button', { name: '项目导航', exact: true });
+  const navigation = page.getByRole('complementary', { name: '项目导航' });
+  const create = navigation.getByRole('button', { name: '新建研究', exact: true });
+  const central = research(page).getByRole('button', { name: '创建研究' });
+  await central.click();
+  await page.getByRole('dialog', { name: '创建项目' }).getByRole('button', { name: '取消' }).click();
+  await expect(central).toBeFocused();
+  await logo.click();
+  await expect(navigation.getByText('还没有研究项目', { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(navigation.getByRole('group', { name: '项目列表' }).getByRole('button')).toHaveCount(0);
+  await expect(create).toBeInViewport({ ratio: 1 });
+  await expect(navigation.getByRole('region', { name: '工作台' }).getByRole('button')).toHaveText(['画布引导', '备份与恢复']);
+  await page.screenshot({ path: info.outputPath('empty-projects.png') });
+  await page.setViewportSize({ width: 320, height: 220 });
+  await expect(page.getByRole('banner')).toHaveCSS('height', '104px');
+  await page.screenshot({ path: info.outputPath('empty-projects-short.png') });
+  await expect(navigation.getByText('还没有研究项目', { exact: true })).toBeInViewport({ ratio: 1 });
+  for (const button of [create, navigation.getByRole('button', { name: '画布引导' }), navigation.getByRole('button', { name: '备份与恢复' })]) {
+    await expect(button).toBeInViewport({ ratio: 1, timeout: 3000 });
+    await button.click({ trial: true, timeout: 3000 });
+  }
+  await createTestProject(page, '从导航开始研究', create);
+  await expect(navigation).toBeHidden();
+  await expect(logo).toBeFocused();
+  await expect(emptyCanvas(page)).toBeVisible();
+  expect((await workspace.state()).project.name).toBe('从导航开始研究');
+});
+
+test('中央创建后用鼠标重看引导，Esc 逐层返回引导按钮和项目导航', async ({ page, workspace }) => {
+  await createResearch(page);
+  await expect(emptyCanvas(page).getByRole('button', { name: '新建卡片' })).toBeFocused();
+  const logo = page.getByRole('button', { name: '项目导航', exact: true });
+  const panel = page.getByRole('complementary', { name: '项目导航' });
+  const guide = panel.getByRole('button', { name: '画布引导' });
+  const dialog = page.getByRole('dialog', { name: '画布引导' });
+  await logo.click();
+  await guide.click();
+  await dialog.getByRole('button', { name: '下一步' }).click();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(guide).toBeFocused({ timeout: 3000 });
+  await expect(panel).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(panel).toBeHidden();
+  await expect(logo).toBeFocused();
+  expect((await workspace.state()).cards).toHaveLength(0);
+});
+
 test('新建空研究后可跳过引导，从中央入口落点建卡，保留选中及一次撤销', async ({ page, workspace }) => {
   await expect(research(page)).toBeVisible();
   await expect(emptyCanvas(page)).toHaveCount(0);
@@ -154,6 +203,68 @@ for (const object of ['空分区', '自由端连线']) {
     await expect(page.getByRole('status')).toHaveText('已保存到本机');
     expect((await workspace.state()).cards).toEqual([]);
     await expect(emptyCanvas(page)).toHaveCount(0);
+  });
+}
+
+for (const [step, endpoint] of [
+  ['选择工作目录', '/api/mapping/project-directory/choose'],
+  ['创建提交', '/api/mapping/execute'],
+  ['创建后读取画布', '/map'],
+  ['读取备份状态', '/api/workspace/backup'],
+] as const) {
+  test(`无项目时导航直接收到 401 · ${step}撤下入口并还焦 Logo`, async ({ page, workspace }) => {
+    await page.setViewportSize({ width: 480, height: 800 });
+    await expect(page.getByRole('button', { name: '查看引导' })).toBeVisible();
+    const logo = page.getByRole('button', { name: '项目导航', exact: true });
+    const navigation = page.getByRole('complementary', { name: '项目导航' });
+    const create = navigation.getByRole('button', { name: '新建研究' });
+    const backup = navigation.getByRole('button', { name: '备份与恢复' });
+    await logo.click();
+    await expect(backup).toBeVisible();
+    const creates: string[] = [];
+    page.on('request', request => {
+      if (request.url().endsWith('/api/mapping/execute')) creates.push(request.postDataJSON().type);
+    });
+    const submits = step === '创建提交' || step === '创建后读取画布';
+    const denial = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(endpoint) &&
+      response.status() === 401, { timeout: 5000 });
+    if (step === '读取备份状态') {
+      workspace.revoke();
+      await backup.click();
+    } else {
+      await create.click();
+      const dialog = page.getByRole('dialog', { name: '创建项目' });
+      await expect(dialog).toBeVisible();
+      if (step === '创建后读取画布') await page.route('**/api/mapping/execute', async route => {
+        const accepted = await route.fetch();
+        expect(accepted.ok()).toBe(true);
+        workspace.revoke();
+        await route.fulfill({ response: accepted });
+      }, { times: 1 });
+      else workspace.revoke();
+      if (step === '选择工作目录') {
+        // Verify the revoked session before issuing a request that could open a native picker.
+        const probe = await page.request.get(workspace.origin + '/api/mapping/projects');
+        expect(probe.status()).toBe(401);
+        expect(await probe.json()).toMatchObject({ code: 'UNAUTHORIZED' });
+        await dialog.getByRole('button', { name: '选择或新建文件夹' }).click();
+      } else await dialog.getByRole('button', { name: '创建', exact: true }).click();
+    }
+    const denied = await denial;
+    expect(denied.request().method()).toBe(step === '创建提交' || step === '选择工作目录' ? 'POST' : 'GET');
+    expect(await denied.json()).toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(page.getByText(/授权已失效，请从本机启动入口重新打开/)).toBeVisible({ timeout: 2500 });
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(logo).toBeFocused();
+    await expect(backup).toHaveCount(0);
+    await expect(navigation.getByRole('button', { name: '画布引导' })).toHaveCount(0);
+    await expect(research(page)).toHaveCount(0);
+    await expect(page.getByRole('tab')).toHaveCount(0);
+    await expect(create).toBeDisabled();
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await expect(page.getByRole('banner').getByRole('button', { name: '新建研究' })).toBeDisabled();
+    if (submits) await expect(page.getByRole('button', { name: '重试保存', exact: true })).toBeDisabled();
+    expect(creates).toEqual(submits ? ['project.create'] : []);
   });
 }
 

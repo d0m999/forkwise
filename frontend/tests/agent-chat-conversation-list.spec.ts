@@ -3,6 +3,40 @@ import type { ApprovalCard } from '../../backend/src/agent-chat/turn-controls';
 import { chooseConversation, conversationSwitcher, openConversationList } from './agent-chat-header-fixture';
 import { expect, place, test } from './writing-board-fixture';
 
+for (const source of ['查找对话', '外部筛选']) {
+  test(`从${source}用鼠标重看画布引导，Esc 逐层退出并保留对话列表`, async ({ page, workspace }) => {
+    const before = await workspace.state();
+    await page.route('**/api/agent-chat/**', route => route.fulfill({
+      json: new URL(route.request().url()).pathname.endsWith('/status')
+        ? { loggedIn: true, modelAvailable: true } : { workspaceDirectory: '/synthetic', conversations: [] },
+    }));
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const list = await openConversationList(page.getByRole('complementary', { name: 'Codex 对话' }));
+    const search = list.getByRole('searchbox', { name: '查找对话' });
+    const external = list.getByRole('checkbox', { name: '外部' });
+    await search.fill('保留查询');
+    if (source === '外部筛选') {
+      await list.getByRole('button', { name: '状态筛选' }).click();
+      await external.check();
+    }
+    await expect(source === '外部筛选' ? external : search).toBeFocused();
+    const logo = page.getByRole('button', { name: '项目导航', exact: true });
+    const guide = page.getByRole('button', { name: '画布引导', exact: true });
+    await logo.click();
+    await guide.click();
+    await page.getByRole('dialog', { name: '画布引导' }).getByRole('button', { name: '下一步' }).click();
+    await page.keyboard.press('Escape');
+    await expect(guide).toBeFocused({ timeout: 3000 });
+    await page.keyboard.press('Escape');
+    await expect(logo).toBeFocused();
+    await expect(logo).toHaveAttribute('aria-expanded', 'false');
+    await expect(search).toHaveValue('保留查询');
+    if (source === '外部筛选') await expect(external).toBeChecked();
+    expect(await workspace.state()).toEqual(before);
+  });
+}
+
 test('320px 矮窗从正式右栏查找对话，组合状态并区分列表反馈', async ({ page, workspace }) => {
   const project = (await workspace.state()).project;
   const first = { id: 'list-history-00000123', title: '供应链 Review', threadId: 'thread-first', projectId: project.id, model: 'gpt-6-luna' };

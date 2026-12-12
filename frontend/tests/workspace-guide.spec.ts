@@ -28,7 +28,9 @@ test('项目内引导只从导航打开，键盘跳过后可立即在画布创�
   await dialog.getByRole('button', { name: '跳过引导', exact: true }).press('Enter');
   await expect(dialog).toHaveCount(0);
   await expect(replay).toBeFocused();
-  await navigation.press('Enter');
+  await page.keyboard.press('Escape');
+  await expect(navigation).toHaveAttribute('aria-expanded', 'false');
+  await expect(navigation).toBeFocused();
   await page.setViewportSize({ width: 1360, height: 900 });
   expect((await workspace.state()).project.revision).toBe(revision);
   await place(page, '跳过后直接记录');
@@ -193,10 +195,29 @@ test('引导的真实步骤可只用键盘浏览，重看带回原项目、选�
   expect(await history()).toEqual(before);
 });
 
+test('从正文表格重看引导，Esc 回到原单元格继续输入', async ({ page, workspace }) => {
+  await place(page, '正文表格');
+  await page.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await page.getByRole('textbox', { name: '卡片正文' }).click();
+  await page.getByRole('button', { name: '插入块', exact: true }).click();
+  await page.getByRole('menuitem', { name: '简单表格', exact: true }).click();
+  const cell = page.getByRole('textbox', { name: '第 1 行第 2 列', exact: true });
+  await cell.click();
+  await expect(cell).toBeFocused();
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  const before = await workspace.state();
+  await openReplay(page);
+  await page.keyboard.press('Escape');
+  await expect(cell).toBeFocused();
+  expect(await workspace.state()).toEqual(before);
+  await page.keyboard.insertText('继续输入');
+  await expect(cell).toHaveText('继续输入');
+});
+
 for (const height of [440, 360]) test(`320×${height} 可按引导经项目导航新建研究`, async ({ page, workspace: _workspace }) => {
   await page.setViewportSize({ width: 320, height });
   const guide = await openReplay(page);
-  await expect(guide).toContainText(/项目导航.*向下滚动.*新建研究/, { timeout: 3000 });
+  await expect(guide).toContainText(/项目导航.*导航底部.*新建研究/, { timeout: 3000 });
   await page.keyboard.press('Escape');
   await expect(guide).toBeHidden();
   const toggle = page.getByRole('button', { name: '项目导航', exact: true });
@@ -205,14 +226,8 @@ for (const height of [440, 360]) test(`320×${height} 可按引导经项目导�
   await expect(navigation).toBeHidden();
   await toggle.click();
   const create = navigation.getByRole('button', { name: '新建研究', exact: true });
-  if (height === 360) {
-    await navigation.hover();
-    const distance = await create.evaluate(button => {
-      const panel = button.closest('aside')!;
-      return button.getBoundingClientRect().top - panel.getBoundingClientRect().top - panel.clientTop;
-    });
-    await page.mouse.wheel(0, Math.ceil(distance));
-  }
+  await expect(navigation.getByRole('region', { name: '工作台' }).getByRole('button', { name: '画布引导' }))
+    .toBeInViewport({ ratio: 1 });
   await expect(create).toBeInViewport({ ratio: 1, timeout: 3000 });
   await create.click();
   await expect(page.getByRole('dialog', { name: '创建项目', exact: true })).toBeVisible();
@@ -297,6 +312,39 @@ test('在引导里松开空格后，下一次空白拖拽不会继续平移画�
   expect(await transform()).toBe(panned);
   expect(await workspace.state()).toEqual(before);
 });
+
+for (const field of ['分区名称', '形状文字']) {
+  test(`退出引导和导航时不把 Esc 交给${field}，草稿仍可明确保存`, async ({ page, workspace }) => {
+    if (field === '分区名称') {
+      await page.getByRole('button', { name: '分区', exact: true }).click();
+      await page.mouse.move(580, 240);
+      await page.mouse.down();
+      await page.mouse.move(910, 520, { steps: 7 });
+      await page.mouse.up();
+      await page.getByRole('button', { name: '分区1', exact: true }).dblclick();
+    } else {
+      await page.getByRole('button', { name: '形状', exact: true }).click();
+      await page.getByRole('menuitem', { name: '矩形', exact: true }).click();
+      await page.locator('.react-flow__pane').click({ position: { x: 650, y: 220 } });
+      await page.getByRole('img', { name: '矩形', exact: true }).click();
+      await page.getByRole('button', { name: '编辑形状文字' }).click();
+    }
+    const editor = page.getByRole('textbox', { name: field, exact: true });
+    await editor.fill('保留草稿');
+    const before = await workspace.state();
+    const dialog = await openReplay(page);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: '项目导航', exact: true })).toBeFocused({ timeout: 3000 });
+    await expect(editor).toHaveValue('保留草稿');
+    expect(await workspace.state()).toEqual(before);
+    await page.getByRole('button', { name: field === '分区名称' ? '保存分区' : '保存形状文字' }).click();
+    await expect(editor).toBeHidden();
+    const saved = await workspace.state();
+    expect(field === '分区名称' ? saved.frames?.[0]?.name : saved.shapes?.[0]?.content.shortText).toBe('保留草稿');
+  });
+}
 
 test('分区键盘伸缩预览期间暂缓打开引导，预览仍可明确保存', async ({ page, workspace }) => {
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
@@ -455,7 +503,8 @@ test('项目范围的真实 403 撤下引导，允许原项目继续建卡', asy
 test('左上方对象工具与导航重叠时，真实指针仍可打开引导', async ({ page, workspace }) => {
   await page.getByRole('button', { name: '形状', exact: true }).click();
   await page.getByRole('menuitem', { name: '矩形', exact: true }).click();
-  await page.locator('.react-flow__pane').click({ position: { x: 40, y: 108 } });
+  // Place the shape so its floating toolbar is under the fixed workspace footer.
+  await page.locator('.react-flow__pane').click({ position: { x: 210, y: 203 } });
   await expect(page.getByRole('status')).toHaveText('已保存到本机');
   await page.getByRole('img', { name: '矩形', exact: true }).click();
   const tools = page.getByRole('toolbar', { name: '形状操作' });

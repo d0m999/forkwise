@@ -615,7 +615,7 @@ test('从宽窗并排缩到 900px 后项目入口可点，320px 可重做，返�
   await button('项目导航').click({ timeout: 4000 });
   const navigation = page.getByRole('complementary', { name: '项目导航', exact: true });
   await expect(navigation.getByRole('button', { name: /并排缩窄检查用长名称研究/ })).toHaveCount(30);
-  await button('新建研究').click({ timeout: 4000 });
+  await navigation.getByRole('button', { name: '新建研究', exact: true }).click({ timeout: 4000 });
   const create = page.getByRole('dialog', { name: '创建项目' });
   await expect(create).toBeVisible();
   await create.getByRole('button', { name: '取消', exact: true }).click();

@@ -429,11 +429,11 @@ test('compact 两行最低可用，480px 新建移入项目导航且 body 不横
     await expect(page.getByRole('button', { name: '项目菜单', exact: true })).toBeInViewport();
     await expect(page.getByRole('button', { name: 'Codex 对话', exact: true })).toBeInViewport();
     await expect(page.getByRole('button', { name: '打开卡片引用', exact: true })).toBeInViewport();
-    const create = page.getByRole('button', { name: '新建研究', exact: true }).first();
+    const create = page.getByRole('banner').getByRole('button', { name: '新建研究', exact: true });
     if (width === 480) {
       await expect(create).toBeHidden();
       await page.getByRole('button', { name: '项目导航', exact: true }).click();
-      await expect(page.locator('.project-nav-create')).toBeVisible();
+      await expect(page.getByRole('complementary', { name: '项目导航' }).getByRole('button', { name: '新建研究' })).toBeVisible();
       await page.getByRole('button', { name: '项目导航', exact: true }).click();
     } else await expect(create).toBeVisible();
   }

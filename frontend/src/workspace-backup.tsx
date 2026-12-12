@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { downloadBlob } from './download';
 import './workspace-backup.css';
 
@@ -17,18 +17,20 @@ const progress: Record<BackupAction, string> = {
   restore: '正在重新校验并建立隔离恢复副本…',
 };
 
-async function backupRequest(path: string, options?: RequestInit) {
+async function backupRequest(path: string, onUnauthorized: () => void, options?: RequestInit) {
   const response = await fetch(endpoint + path, { credentials: 'same-origin', ...options });
   if (!response.ok) {
+    if (response.status === 401) onUnauthorized();
     const failure = await response.json().catch(() => ({})) as { message?: string };
     throw new Error(failure.message ?? '本机备份服务暂时不可用，请重试。');
   }
   return response;
 }
 
-type BackupDialogRef = RefObject<HTMLDialogElement | null>;
+type BackupAccess = { dialog: RefObject<HTMLDialogElement | null>; onUnauthorized: () => void };
+export type WorkspaceBackupProps = BackupAccess & { disabled: boolean };
 
-export function WorkspaceBackup({ dialog, disabled }: { dialog: BackupDialogRef; disabled: boolean }) {
+export function WorkspaceBackup({ dialog, disabled, onUnauthorized }: WorkspaceBackupProps) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   return <>
@@ -37,14 +39,14 @@ export function WorkspaceBackup({ dialog, disabled }: { dialog: BackupDialogRef;
       onMouseDown={event => event.preventDefault()} onClick={() => { if (!disabled) setOpen(true); }}>
       备份与恢复
     </button>
-    {open && <BackupDialog dialog={dialog} close={() => {
+    {open && <BackupDialog dialog={dialog} onUnauthorized={onUnauthorized} close={() => {
       setOpen(false);
       trigger.current?.focus({ preventScroll: true });
     }} />}
   </>;
 }
 
-function BackupDialog({ dialog, close }: { dialog: BackupDialogRef; close: () => void }) {
+function BackupDialog({ dialog, close, onUnauthorized }: BackupAccess & { close: () => void }) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const restoreButton = useRef<HTMLButtonElement>(null);
   const result = useRef<HTMLDivElement>(null);
@@ -57,12 +59,13 @@ function BackupDialog({ dialog, close }: { dialog: BackupDialogRef; close: () =>
   const [validated, setValidated] = useState<BackupPreview>();
   const [restored, setRestored] = useState<RestoreResult>();
 
+  const revokeOnRead = useEffectEvent(onUnauthorized);
   useLayoutEffect(() => {
     const element = dialog.current;
     const request = new AbortController();
     element?.showModal();
     closeButton.current?.focus();
-    void backupRequest('', { signal: request.signal })
+    void backupRequest('', revokeOnRead, { signal: request.signal })
       .then(response => response.json() as Promise<BackupStatus>)
       .then(setStatus, failure => {
         if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : '无法读取备份设置。');
@@ -93,13 +96,13 @@ function BackupDialog({ dialog, close }: { dialog: BackupDialogRef; close: () =>
     }
     try {
       if (action === 'download') {
-        const response = await backupRequest('/download', { method: 'POST' });
+        const response = await backupRequest('/download', onUnauthorized, { method: 'POST' });
         const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]
           ?? 'forkwise-workspace.tar.age';
         downloadBlob(await response.blob(), filename);
         setMessage('加密备份已生成，下载已开始。');
       } else {
-        const response = await backupRequest('/' + action, {
+        const response = await backupRequest('/' + action, onUnauthorized, {
           method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file!,
         });
         if (action === 'validate') {

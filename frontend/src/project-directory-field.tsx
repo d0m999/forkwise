@@ -1,9 +1,10 @@
 import { useId } from "react";
-import { api } from "./api";
+import { api, isWorkspaceUnauthorized } from "./api";
 
-export function ProjectDirectoryField({ name, path, onPath, disabled, choosing, onChoosing, onError }: {
+export function ProjectDirectoryField({ name, path, onPath, disabled, choosing, onChoosing, onError, onUnauthorized }: {
   name: string; path: string | null; onPath: (value: string | null) => void;
   disabled: boolean; choosing: boolean; onChoosing: (value: boolean) => void; onError: (value: string) => void;
+  onUnauthorized?: () => void;
 }) {
   const id = useId();
   async function choose() {
@@ -12,7 +13,10 @@ export function ProjectDirectoryField({ name, path, onPath, disabled, choosing, 
     try {
       const picked = await api.chooseProjectDirectory();
       if (picked.path) onPath(picked.path);
-    } catch (failure) { onError((failure as Error).message); }
+    } catch (failure) {
+      if (isWorkspaceUnauthorized(failure)) onUnauthorized?.();
+      onError((failure as Error).message);
+    }
     finally { onChoosing(false); }
   }
 

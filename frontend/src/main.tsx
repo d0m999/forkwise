@@ -30,7 +30,7 @@ import { projectDisclosureMaterial } from '../../backend/src/agent-chat/disclosu
 import type { ContextTarget } from '../../backend/src/mapping/canvas-context';
 import type { OpenChatCard } from './chat-card-links';
 import { CardReference } from "./card-reference";
-import { WorkspaceBackup } from "./workspace-backup";
+import { ProjectNavigation } from "./project-navigation";
 import { WorkspaceExternalAccess } from "./workspace-external-access";
 import { ExternalCandidateSourceDialog } from './workspace-external-candidates';
 import type { ExternalCandidateOrigin } from '../../backend/src/mapping/external-candidate-contracts';
@@ -114,6 +114,7 @@ import {
   api,
   MappingError,
   authorizeLocalSession,
+  isWorkspaceUnauthorized,
   workspaceApprovalHeaders,
   type Card,
   type Command,
@@ -526,10 +527,11 @@ function Workspace() {
   const [guideAccess, setGuideAccess] = useState<'pending' | 'allowed' | 'retry' | 'denied'>('pending');
   const guideDialog = useRef<HTMLDialogElement>(null);
   const backupDialog = useRef<HTMLDialogElement>(null);
+  const newProjectDialog = useRef<HTMLDialogElement>(null);
   const externalAccessDialog = useRef<HTMLDialogElement>(null);
   const [externalAccessProjectId, setExternalAccessProjectId] = useState<string>();
   const selectionShareDialog = useRef<HTMLDialogElement>(null);
-  const workspaceModalOpen = () => backupDialog.current?.open || externalAccessDialog.current?.open || selectionShareDialog.current?.open;
+  const workspaceModalOpen = () => newProjectDialog.current?.open || backupDialog.current?.open || externalAccessDialog.current?.open || selectionShareDialog.current?.open;
   const navigation = useRef<HTMLButtonElement>(null);
   type AnnotationPick = { projectId: string; itemId: string; trigger: HTMLButtonElement };
   const [annotationPick, setAnnotationPickView] = useState<AnnotationPick | null>(null);
@@ -585,8 +587,6 @@ function Workspace() {
     if (!workspaceRevoked.current) setProjects(all);
   }
   const activeProjectId = state?.project.id;
-  const activeProjectName = state?.project.name;
-  const activeProjectListed = projects.some(project => project.id === activeProjectId);
   const navigationProjects = projects.map(project => project.id === state?.project.id ? state.project : project);
   const [topbarPopover, setTopbarPopover] = useState<'project' | 'context' | null>(null);
   const [addedCandidate, setAddedCandidate] = useState<{ projectId: string; itemId: string }>();
@@ -666,22 +666,10 @@ function Workspace() {
   useEffect(() => {
     if (topbarPopover && !pinned) setNav(false);
   }, [topbarPopover, pinned]);
-  const projectNavList = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const list = projectNavList.current;
-    const activeRow = list?.querySelector('[aria-current="true"]');
-    if (!nav || !list || !activeRow) return;
-    // Keep the navigation actions in place when its outer panel also scrolls.
-    const top = list.getBoundingClientRect().top + list.clientTop;
-    const bottom = top + list.clientHeight;
-    const row = activeRow.getBoundingClientRect();
-    if (row.top < top) list.scrollTop += row.top - top;
-    else if (row.bottom > bottom) list.scrollTop += row.bottom - bottom;
-  }, [nav, activeProjectId, activeProjectName, activeProjectListed]);
   const [renaming, setRenaming] = useState<string | null>(null),
     [name, setName] = useState("");
   const renameTrigger = useRef<HTMLButtonElement>(null);
-  const newProjectTrigger = useRef<HTMLButtonElement>(null);
+  const [newProjectSource, setNewProjectSource] = useState<HTMLButtonElement | null>(null);
   const renameDialog = useRef<HTMLDialogElement>(null);
   function closeRename() {
     if (renameDialog.current?.open) {
@@ -1417,6 +1405,7 @@ function Workspace() {
     const focused = document.activeElement;
     const rename = renameDialog.current;
     const guide = guideDialog.current;
+    const backup = backupDialog.current;
     const projectDialog = externalAccessDialog.current ?? selectionShareDialog.current ??
       document.querySelector<HTMLDialogElement>('dialog.organize-dialog[open]');
     // Project actions disappear and workspace controls become disabled on revocation.
@@ -1424,8 +1413,10 @@ function Workspace() {
       (projectDialog?.open && (projectDialog.contains(focused) || focused === document.body));
     const focusInRename = rename?.open && (rename.contains(focused) || focused === document.body);
     const focusInGuide = guide?.open && (guide.contains(focused) || focused === document.body);
+    const focusInBackup = backup?.open && (backup.contains(focused) || focused === document.body);
     rename?.close();
     projectDialog?.close();
+    backup?.close();
     hideGuide();
     setWorkspaceAccess('revoked');
     setExternalAccessProjectId(undefined);
@@ -1435,8 +1426,8 @@ function Workspace() {
     if (focusInRevokedAction) {
       setTopbarPopover(null);
       renameTrigger.current?.focus({ preventScroll: true });
-    } else if (focusInRename || focusInGuide || projectTabs.current?.contains(focused) || projectNavList.current?.contains(focused) ||
-      focused?.closest('.workspace-empty')) navigation.current?.focus({ preventScroll: true });
+    } else if (focusInRename || focusInGuide || focusInBackup || projectTabs.current?.contains(focused) ||
+      focused?.closest('.workspace-empty, .project-nav-list, [data-workspace-backup]')) navigation.current?.focus({ preventScroll: true });
     setState(null);
     setProjects([]);
     setSyncNotice("授权已失效，请从本机启动入口重新打开；未确认草稿已保留");
@@ -2444,6 +2435,10 @@ function Workspace() {
     } catch (e) {
       // 只有“还没拿到回执”的拒绝才是提交侧结果；之后的读取失败已经不代表没提交。
       if (!accepted) options?.onRejected?.(e, retrying ? 'replay' : 'first');
+      // The first project has no changefeed yet. The write or its handoff may report revocation first.
+      if (command.type === 'project.create' && isWorkspaceUnauthorized(e)) {
+        revokeWorkspaceView();
+      }
       const permissionDenied = e instanceof MappingError &&
         ["UNAUTHORIZED", "PROJECT_FORBIDDEN", "UNTRUSTED_PRINCIPAL"].includes(e.code);
       if (command.type === "card.attachment.add") {
@@ -2545,24 +2540,22 @@ function Workspace() {
   }
   async function createProject(command: CreateProject) {
     if (workspaceRevoked.current || projectCreationBlocked) return "当前无法创建研究。";
-    let rejection: Error | undefined;
     let retryMessage: string | undefined;
     const result = await action(command, () => {
       bodyBinding.current = null;
       setDeletedBody(null);
       setBodyCard(null); setMainView("board");
       setEditing(null);
-      if (!pinned) setNav(false);
       history.replaceState(null, "", "?project=" + command.projectId);
-    }, { onRejected: failure => {
+    }, { beforeSubmit: () => !workspaceRevoked.current, onRejected: failure => {
       if (failure instanceof Error) retryMessage = failure.message;
       if (failure instanceof MappingError && ["PROJECT_DIRECTORY_REQUIRED", "INVALID_PROJECT_DIRECTORY",
         "PROJECT_DIRECTORY_CONFLICT", "PROJECT_DIRECTORY_UNAVAILABLE", "ID_CONFLICT"].includes(failure.code)) {
         pendingAction.current = null;
-        rejection = failure;
       }
     } });
-    if (rejection) throw rejection;
+    // A retry keeps the original pending.onDone but uses this attempt's navigation preference.
+    if (result === true && !pinned) setNav(false);
     return result === true ? true as const : retryMessage ?? "创建结果尚未确认，请重试同一次创建。";
   }
   const mediaQueue = useMediaQueue(state?.project.id, state?.cards ?? [], async (command) => {
@@ -4197,6 +4190,9 @@ function Workspace() {
     (savingDraft?.commandId === retryOwner.commandId || savingBodyAction?.commandId === retryOwner.commandId);
   const visibleError = conflict && error ? error
     : retryingFailure ? "" : retryFailure?.message ?? (pendingBodyFailure ? "" : error);
+  const projectCreationUnavailable = workspaceAccess === 'revoked' || guideAccess === 'denied';
+  const projectCreationBlocked = busy || historyBlocked || projectCreationUnavailable;
+  const retryingCreation = !historyCommand.current && !pose.error && pendingAction.current?.command.type === 'project.create';
   const saveFailure = (visibleError || pose.error) ? (
     <>
       <span role="alert">
@@ -4204,7 +4200,7 @@ function Workspace() {
       </span>
       {blockingBodyDraft && <span>请先处理未完成的正文保存，再重试本次操作</span>}
       {(!previousProjectPending || historyCommand.current || pose.error || hasActiveCardDraft()) && <button
-        disabled={busy || !!pose.conflict || (!!conflict && !pose.error) || !!blockingBodyDraft}
+        disabled={busy || !!pose.conflict || (!!conflict && !pose.error) || !!blockingBodyDraft || (retryingCreation && projectCreationBlocked)}
         onClick={() => {
           if (historyCommand.current) {
             void travel("retry");
@@ -4215,7 +4211,8 @@ function Workspace() {
             return;
           }
           const pending = pendingAction.current;
-          if (pending && !pending.attachmentReadFailed && !belongsToPreviousProject(pending.command)) void action(pending.command, pending.onDone, pending.options);
+          if (pending?.command.type === 'project.create') void createProject(pending.command);
+          else if (pending && !pending.attachmentReadFailed && !belongsToPreviousProject(pending.command)) void action(pending.command, pending.onDone, pending.options);
           else if (hasActiveCardDraft() || !pending && Object.keys(drafts.current).length) void flush();
           else if (!pending) location.reload();
         }}
@@ -4277,8 +4274,6 @@ function Workspace() {
   const canOpenGuide = workspaceAccess === 'ready' && (guideAccess === 'allowed' || guideAccess === 'retry');
   const chatScope = attachmentProjectSwitches > 0 ? 'loading' : workspaceAccess === 'project-unavailable' ? 'unavailable'
     : workspaceAccess === 'ready' || workspaceAccess === 'project-list-unavailable' ? 'ready' : 'loading';
-  const projectCreationUnavailable = workspaceAccess === 'revoked' || guideAccess === 'denied';
-  const projectCreationBlocked = busy || historyBlocked || projectCreationUnavailable;
   const showNoProjects = workspaceAccess === 'ready' && !state && !projects.length && guideAccess !== 'denied';
   const viewingVideoId = videoViewing && state?.project.id === videoViewing.projectId ? videoViewing.id : undefined;
   const canvasVideos = videoNodes(state?.videos ?? [], {
@@ -4339,8 +4334,16 @@ function Workspace() {
     else if (result === 403) hideGuide();
     else setGuideAccess(current => current === 'denied' ? current : result);
   }
-  function openGuide() {
-    if (canOpenGuide && !guideEditInProgress && !composition.current) guideDialog.current?.showModal();
+  function openGuide(source?: HTMLButtonElement) {
+    if (!canOpenGuide || guideEditInProgress || composition.current) return;
+    // Only the editable card body (including table cells) and the attachment trigger
+    // keep focus. Other fields may consume the next Escape or even save a draft.
+    const active = document.activeElement;
+    const inBody = active instanceof HTMLElement && active.isContentEditable && !!active.closest('.paragraph-editor');
+    if (source && !inBody && active !== attachmentPick?.trigger) {
+      source.focus({ preventScroll: true });
+    }
+    guideDialog.current?.showModal();
   }
   const contextActions: TopbarContextAction[] = [
     ...(layout.loaded && layout.narrow && layout.value.visible && layout.chatVisible ? [{
@@ -4512,7 +4515,17 @@ function Workspace() {
             compact={layout.viewport <= 850} containerRef={projectTabs}
             onSelect={id => { finishAnswerReturn(); void select(id); }}
             onMore={() => { setTopbarPopover(null); setNav(true); }} />
-          <NewProject trigger={newProjectTrigger} disabled={busy || historyBlocked} unavailable={projectCreationUnavailable} create={createProject}
+          <NewProject dialog={newProjectDialog} source={newProjectSource} onOpen={setNewProjectSource} onUnauthorized={revokeWorkspaceView}
+            onClose={() => {
+              const source = newProjectSource;
+              // After a resize the open navigation may cover a still-rendered topbar button.
+              const rect = source?.getBoundingClientRect();
+              const reachable = source && !projectCreationUnavailable && !source.disabled && rect?.width && rect.height &&
+                source.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+              (reachable ? source : navigation.current)?.focus({ preventScroll: true });
+              setNewProjectSource(null);
+            }}
+            disabled={busy || historyBlocked} unavailable={projectCreationUnavailable} create={createProject}
             retry={pendingAction.current?.command.type === "project.create" ? pendingAction.current.command : undefined} />
         </div>
         <div className="workspace-search">
@@ -4680,40 +4693,16 @@ function Workspace() {
         <ExternalCandidateSourceDialog projectId={externalCandidateSource.projectId} cardId={externalCandidateSource.cardId} source={externalCandidateSource.origin}
           availableCardIds={new Set(state.cards.map(card => card.id))}
           close={() => setExternalCandidateSource(undefined)} locate={(reference, valid) => openCardReference(reference, valid, 'canvas')} />}
-      {nav && (
-        <aside className="project-nav" id="project-navigation" aria-label="项目导航">
-          <div className="nav-heading">
-            研究项目{" "}
-            <button aria-pressed={pinned} onClick={() => setPinned(!pinned)}>
-              {pinned ? "取消固定" : "固定"}
-            </button>
-          </div>
-          <button type="button" className="project-nav-create" aria-haspopup="dialog" disabled={busy || historyBlocked}
-            aria-disabled={projectCreationUnavailable || undefined} onClick={() => newProjectTrigger.current?.click()}>新建研究</button>
-          {canOpenGuide && <button type="button" aria-haspopup="dialog" data-workspace-guide aria-disabled={guideEditInProgress}
-            title={guideEditInProgress ? '结束当前操作后可查看引导' : undefined}
-            onMouseDown={event => event.preventDefault()} onClick={openGuide}>画布引导</button>}
-          {workspaceAccess === 'ready' && <WorkspaceBackup dialog={backupDialog} disabled={!!attachmentPick || guideEditInProgress} />}
-          <div className="project-nav-list" ref={projectNavList}>
-            {navigationProjects.map((project) => (
-              <button
-                key={project.id}
-                data-project-id={project.id}
-                aria-disabled={busy || historyBlocked || undefined}
-                aria-current={project.id === activeProjectId}
-                onClick={event => {
-                  if (busy || historyBlocked) return;
-                  finishAnswerReturn();
-                  void select(project.id, undefined, event.currentTarget);
-                }}
-              >
-                <span className="project-name" title={project.name}>{project.name}</span>
-                <small>{project.id.slice(0, 6)}</small>
-              </button>
-            ))}
-          </div>
-        </aside>
-      )}
+      {nav && <ProjectNavigation projects={navigationProjects} activeProjectId={activeProjectId}
+        pinned={pinned} onPin={() => setPinned(!pinned)}
+        onClose={() => { setNav(false); navigation.current?.focus({ preventScroll: true }); }}
+        onSelect={(id, row) => { finishAnswerReturn(); void select(id, undefined, row); }}
+        disabled={busy || historyBlocked} creationUnavailable={projectCreationUnavailable}
+        empty={showNoProjects} onCreate={setNewProjectSource}
+        guide={canOpenGuide ? { disabled: guideEditInProgress, open: openGuide } : undefined}
+        backup={workspaceAccess === 'ready'
+          ? { dialog: backupDialog, disabled: !!attachmentPick || guideEditInProgress, onUnauthorized: revokeWorkspaceView }
+          : undefined} />}
       <div ref={setCanvasTools} data-workspace-tools="canvas" hidden={!canvasVisible} inert={!canvasVisible} />
       <div ref={setBoardTools} data-workspace-tools="board" hidden={!boardVisible} inert={!boardVisible} />
       <WorkspacePortal.Provider value={canvasTools}>
@@ -5135,7 +5124,7 @@ function Workspace() {
             {(showNoProjects || !showingPlacement) && <button type="button" aria-disabled={showNoProjects ? projectCreationBlocked : busy || historyBlocked}
               onClick={event => {
                 if (showNoProjects ? projectCreationBlocked : busy || historyBlocked) return;
-                if (showNoProjects) newProjectTrigger.current?.click();
+                if (showNoProjects) setNewProjectSource(event.currentTarget);
                 else if (chooseCardPlacement()) event.currentTarget.closest('main')?.focus({ preventScroll: true });
               }}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">

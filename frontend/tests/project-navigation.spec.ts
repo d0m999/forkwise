@@ -43,7 +43,10 @@ test('从顶栏创建、改名和切换研究，项目导航和搜索跟随活�
   await expect(secondCard).toHaveCount(0);
 
   await toggle.click();
-  await navigation.getByRole('button', { name: '固定', exact: true }).click();
+  const pin = navigation.getByRole('button', { name: '保持展开', exact: true });
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
+  await pin.click();
+  await expect(pin).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('tab', { name: /消费需求研究/ }).click();
   await expect(selected).toHaveAttribute('data-project-id', secondId);
   await expect(page.getByRole('main')).toHaveAccessibleName('消费需求研究画布');
@@ -58,9 +61,142 @@ test('从顶栏创建、改名和切换研究，项目导航和搜索跟随活�
   await page.getByRole('button', { name: '搜索当前项目卡片', exact: true }).click();
   await expect(page.getByRole('dialog', { name: '搜索当前项目卡片' })).toBeVisible();
   await page.keyboard.press('Escape');
-  await navigation.getByRole('button', { name: '取消固定', exact: true }).click();
+  await pin.click();
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
   await toggle.click();
   await expect(navigation).toHaveCount(0);
+});
+
+test('顶栏新建入口消失后还焦 Logo，窄屏导航新建与 Esc 逐层返回', async ({ page, workspace: _workspace }) => {
+  const logo = page.getByRole('button', { name: '项目导航', exact: true });
+  const top = page.getByRole('banner').getByRole('button', { name: '新建研究', exact: true });
+  const navigation = page.getByRole('complementary', { name: '项目导航' });
+  const create = navigation.getByRole('button', { name: '新建研究', exact: true });
+  const dialog = page.getByRole('dialog', { name: '创建项目' });
+  await top.click();
+  await expect(dialog).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(top).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(logo).toBeFocused({ timeout: 3000 });
+  await logo.click();
+  await create.click();
+  await dialog.getByRole('textbox', { name: '项目名称' }).click();
+  await page.keyboard.press('Escape');
+  await expect(create).toBeFocused();
+  await expect(logo).toHaveAttribute('aria-expanded', 'true');
+  await page.keyboard.press('Escape');
+  await expect(navigation).toBeHidden();
+  await expect(logo).toBeFocused();
+});
+
+test('矮窗导航遮住顶栏新建时还焦 Logo，顶栏仍可点时还焦原入口', async ({ page, workspace: _workspace }) => {
+  const logo = page.getByRole('button', { name: '项目导航', exact: true });
+  const top = page.getByRole('banner').getByRole('button', { name: '新建研究', exact: true });
+  const dialog = page.getByRole('dialog', { name: '创建项目' });
+  await logo.click();
+  for (const width of [481, 521]) {
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await top.click();
+    await expect(dialog).toBeVisible();
+    await page.setViewportSize({ width, height: 240 });
+    await expect(page.getByRole('banner')).toHaveCSS('height', '104px');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(logo).toHaveAttribute('aria-expanded', 'true');
+    const target = width === 481 ? logo : top;
+    await expect(target).toBeFocused({ timeout: 3000 });
+    await target.click({ trial: true, timeout: 3000 });
+  }
+});
+
+for (const fromLogo of [false, true]) {
+  test(`双入口重试创建 · ${fromLogo ? '导航转顶栏' : '顶栏转导航'}沿用同一命令，按当前保持展开状态收尾`, async ({ page, workspace }) => {
+    const logo = page.getByRole('button', { name: '项目导航', exact: true });
+    const top = page.getByRole('banner').getByRole('button', { name: '新建研究', exact: true });
+    const navigation = page.getByRole('complementary', { name: '项目导航' });
+    const create = navigation.getByRole('button', { name: '新建研究', exact: true });
+    const pin = navigation.getByRole('button', { name: '保持展开', exact: true });
+    const dialog = page.getByRole('dialog', { name: '创建项目' });
+    const name = dialog.getByRole('textbox', { name: '项目名称' });
+    const first = fromLogo ? create : top;
+    const retry = fromLogo ? top : create;
+    const original = (await workspace.state()).project.id;
+    const attempts: { projectId: string; commandId: string }[] = [];
+    await page.route('**/api/mapping/execute', async route => {
+      const command = route.request().postDataJSON();
+      if (command.type !== 'project.create') return route.continue();
+      attempts.push(command);
+      if (attempts.length !== 1) return route.continue();
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.fulfill({ status: 503, json: { message: '创建回执未送达' } });
+    });
+    await logo.click();
+    await expect(create).toBeVisible({ timeout: 3000 });
+    if (fromLogo) await pin.click();
+    await first.click();
+    await name.fill('重试后仅一份');
+    const opened = await dialog.elementHandle();
+    await dialog.getByRole('button', { name: '创建', exact: true }).click();
+    await expect(dialog.getByRole('alert')).toHaveText('创建回执未送达');
+    await dialog.getByRole('button', { name: '取消' }).click();
+    await expect(first).toBeFocused();
+    await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', original);
+    await pin.click();
+    await expect(pin).toHaveAttribute('aria-pressed', String(!fromLogo));
+    await retry.click();
+    await expect(dialog).toHaveCount(1);
+    expect(await dialog.evaluate((current, previous) => current === previous, opened)).toBe(true);
+    await expect(name).toHaveValue('重试后仅一份');
+    await expect(name).not.toBeEditable();
+    await expect(dialog.getByRole('alert')).toHaveText('创建回执未送达');
+    await dialog.getByRole('button', { name: '重试创建' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(logo).toHaveAttribute('aria-expanded', String(!fromLogo));
+    await expect(retry).toBeFocused();
+    expect(attempts).toEqual([attempts[0], attempts[0]]);
+    await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', attempts[0]!.projectId);
+    const projects = await page.request.get(workspace.origin + '/api/mapping/projects');
+    expect((await projects.json()).map((project: { id: string }) => project.id).sort()).toEqual([original, attempts[0]!.projectId].sort());
+  });
+}
+
+test('导航创建遇到已绑定目录可改名，结果未知时用重试保存沿用原命令', async ({ page, workspace }) => {
+  const logo = page.getByRole('button', { name: '项目导航', exact: true });
+  const navigation = page.getByRole('complementary', { name: '项目导航' });
+  const create = navigation.getByRole('button', { name: '新建研究' });
+  const dialog = page.getByRole('dialog', { name: '创建项目' });
+  const name = dialog.getByRole('textbox', { name: '项目名称' });
+  const submit = dialog.getByRole('button', { name: '创建', exact: true });
+  const attempts: { commandId: string; projectId: string }[] = [];
+  await page.route('**/api/mapping/execute', async route => {
+    const command = route.request().postDataJSON();
+    if (command.type !== 'project.create') return route.continue();
+    attempts.push(command);
+    if (attempts.length === 2) return route.fulfill({ status: 503, json: { message: '暂时无法创建' } });
+    await route.continue();
+  });
+  await logo.click();
+  await create.click();
+  await name.fill((await workspace.state()).project.name);
+  await submit.click();
+  await expect(dialog.getByRole('alert')).toContainText('该工作目录已绑定其他项目');
+  await expect(name).toBeEditable();
+  await name.fill('可改用其他目录');
+  await submit.click();
+  await expect(dialog.getByRole('alert')).toHaveText('暂时无法创建');
+  await page.keyboard.press('Escape');
+  await expect(create).toBeFocused();
+  await navigation.getByRole('button', { name: '保持展开' }).click();
+  await page.getByRole('button', { name: '重试保存', exact: true }).click();
+  await expect(page.getByRole('tab', { selected: true })).toHaveText('可改用其他目录');
+  await expect(navigation).toBeVisible();
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  expect(attempts).toHaveLength(3);
+  expect(attempts[0]!.commandId).not.toBe(attempts[1]!.commandId);
+  expect(attempts[2]).toEqual(attempts[1]);
 });
 
 for (const outcome of ['成功', '失败']) {
@@ -120,6 +256,70 @@ for (const outcome of ['成功', '失败']) {
   });
 }
 
+test('30 个研究只滚动项目列表，桌面与矮窗固定头底可用且不改变画布', async ({ page, workspace }, info) => {
+  for (let index = 1; index < 30; index++) {
+    await workspace.execute(page, {
+      commandId: crypto.randomUUID(), projectId: crypto.randomUUID(), type: 'project.create', expected: null,
+      payload: { name: '长列表研究 ' + index, workspaceDirectory: { mode: 'default' } },
+    });
+  }
+  await page.reload();
+  const logo = page.getByRole('button', { name: '项目导航', exact: true });
+  const navigation = page.getByRole('complementary', { name: '项目导航' });
+  const list = navigation.getByRole('group', { name: '项目列表' });
+  const rows = list.getByRole('button');
+  const heading = navigation.getByRole('heading', { name: '研究项目' });
+  const pin = navigation.getByRole('button', { name: '保持展开' });
+  const create = navigation.getByRole('button', { name: '新建研究' });
+  const area = navigation.getByRole('region', { name: '工作台' });
+  const guide = area.getByRole('button', { name: '画布引导' });
+  const backup = area.getByRole('button', { name: '备份与恢复' });
+  const canvas = page.getByRole('main');
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  for (const [width, height] of [[1360, 900], [760, 600], [480, 320], [320, 360], [320, 220], [640, 240]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(logo).toBeVisible();
+    await expect(page.getByRole('banner')).toHaveCSS('height', width <= 850 ? '104px' : '64px');
+    const before = await canvas.boundingBox();
+    await logo.click();
+    await expect(rows).toHaveCount(30);
+    await expect(guide).toBeVisible();
+    await expect(area.getByRole('button')).toHaveText(['画布引导', '备份与恢复']);
+    expect(await canvas.boundingBox()).toEqual(before);
+    expect(await navigation.evaluate(panel => panel.matches(':modal') || panel.scrollHeight > panel.clientHeight)).toBe(false);
+    const box = (await navigation.boundingBox())!;
+    if (width === 1360) {
+      expect(box.width).toBeCloseTo(420, -1);
+      expect(box.height).toBeCloseTo(height * .7, -1);
+    }
+    const header = (await heading.boundingBox())!;
+    const footer = (await create.boundingBox())!;
+    const body = (await list.boundingBox())!;
+    expect(header.y + header.height).toBeLessThanOrEqual(body.y);
+    expect(body.y + body.height).toBeLessThanOrEqual(footer.y);
+    expect(footer.y + footer.height).toBeLessThanOrEqual((await area.boundingBox())!.y);
+    await expect(rows.first()).toBeInViewport({ ratio: 1, timeout: 3000 });
+    await list.hover();
+    await page.mouse.wheel(0, 2000);
+    await expect(rows.last()).toBeInViewport({ ratio: 1, timeout: 3000 });
+    await expect(rows.first()).not.toBeInViewport();
+    expect(await heading.boundingBox()).toEqual(header);
+    expect(await create.boundingBox()).toEqual(footer);
+    for (const button of [pin, create, guide, backup, rows.last()]) {
+      await expect(button).toBeInViewport({ ratio: 1 });
+      await button.click({ trial: true, timeout: 3000 });
+    }
+    await page.screenshot({ path: info.outputPath(`project-navigation-${width}x${height}.png`) });
+    await create.click();
+    const dialog = page.getByRole('dialog', { name: '创建项目' });
+    await dialog.getByRole('button', { name: '取消' }).click();
+    await expect(create).toBeFocused();
+    await expect(rows.last()).toBeInViewport({ ratio: 1 });
+    await logo.click();
+    await expect(navigation).toBeHidden();
+  }
+});
+
 test('760px 下长名称保持完整可访问文本，溢出页签和项目操作可达', async ({ page, workspace }) => {
   const longNames = Array.from({ length: 30 }, (_, index) =>
     '数据中心服务器投资周期与算力需求研究观察记录第' + String(index + 1).padStart(2, '0') + '期');
@@ -159,7 +359,7 @@ test('760px 下长名称保持完整可访问文本，溢出页签和项目操�
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
   await lastRow.focus();
   await expect(lastRow).toBeInViewport({ ratio: 1 });
-  await expect(navigation.getByRole('button', { name: '固定', exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(navigation.getByRole('button', { name: '保持展开', exact: true })).toBeInViewport({ ratio: 1 });
   await expect(lastRow).toHaveAttribute('aria-current', 'true');
   const menu = await openProjectMenu(page);
   await expect(menu.getByRole('menuitem', { name: 'AI 整理记录', exact: true })).toBeInViewport({ ratio: 1 });
@@ -182,7 +382,7 @@ test('760px 下长名称保持完整可访问文本，溢出页签和项目操�
   await expect(page.getByRole('dialog', { name: '搜索当前项目卡片' })).toBeVisible();
 });
 
-test('固定导航时导入遮罩覆盖背景项目行', async ({ page, workspace }) => {
+test('导航保持展开时导入遮罩覆盖背景项目行', async ({ page, workspace }) => {
   await place(page, '有悬浮工具条的单选卡片', 380, 300);
   const floating = page.locator('.card-floating.card-actions button').first();
   await expect(floating).toBeVisible();
@@ -190,7 +390,7 @@ test('固定导航时导入遮罩覆盖背景项目行', async ({ page, workspac
   const toggle = page.getByRole('button', { name: '项目导航', exact: true });
   await toggle.click();
   const navigation = page.getByRole('complementary', { name: '项目导航' });
-  await navigation.getByRole('button', { name: '固定', exact: true }).click();
+  await navigation.getByRole('button', { name: '保持展开', exact: true }).click();
   const row = navigation.getByRole('button', { name: /未命名研究/ });
   const bounds = (await row.boundingBox())!;
   await Promise.all([
@@ -335,7 +535,7 @@ test('1360px 和 760px 的撤销和重做提示均处于工作台顶栏下方', 
 for (const focus of ['页签', '项目行', '其它仍存活的控件']) {
   test(`真实撤权撤下项目；焦点原在${focus}`, async ({ page, workspace }) => {
     const toggle = page.getByRole('button', { name: '项目导航', exact: true });
-    const create = page.getByRole('button', { name: '新建研究', exact: true });
+    const create = page.getByRole('banner').getByRole('button', { name: '新建研究', exact: true });
     const tab = page.getByRole('tab', { selected: true });
     await toggle.click();
     const row = page.getByRole('complementary', { name: '项目导航' }).getByRole('button', { name: /未命名研究/ });
@@ -351,11 +551,52 @@ for (const focus of ['页签', '项目行', '其它仍存活的控件']) {
   });
 }
 
+for (const focus of ['新建研究', '备份与恢复', '备份入口']) {
+  test(`导航撤权时安全关闭并还焦 Logo · ${focus}`, async ({ page, workspace }) => {
+    const logo = page.getByRole('button', { name: '项目导航', exact: true });
+    const navigation = page.getByRole('complementary', { name: '项目导航' });
+    const create = navigation.getByRole('button', { name: '新建研究' });
+    const backup = navigation.getByRole('button', { name: '备份与恢复' });
+    await logo.click();
+    const writes: unknown[] = [];
+    if (focus === '备份入口') await backup.focus();
+    else if (focus === '备份与恢复') {
+      await backup.click();
+      await expect(page.getByRole('dialog', { name: '备份与恢复' }).getByRole('button', { name: '关闭' })).toBeFocused();
+    } else {
+      await page.route('**/api/mapping/execute', async route => {
+        writes.push(route.request().postDataJSON());
+        await route.fulfill({ status: 503, json: { message: '创建结果待确认' } });
+      });
+      await create.click();
+      const dialog = page.getByRole('dialog', { name: '创建项目' });
+      await dialog.getByRole('button', { name: '创建', exact: true }).click();
+      await expect(dialog.getByRole('alert')).toHaveText('创建结果待确认');
+      await dialog.getByRole('button', { name: '重试创建' }).focus();
+    }
+    const refusal = page.waitForResponse(response => response.url().includes('/changes?') && response.status() === 401);
+    workspace.revoke();
+    expect(await (await refusal).json()).toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(logo).toBeFocused();
+    await expect(backup).toHaveCount(0);
+    await expect(navigation.getByRole('region', { name: '工作台' })).toHaveCount(0);
+    await expect(navigation.getByText('还没有研究项目')).toHaveCount(0);
+    await expect(create).toBeDisabled();
+    if (focus === '新建研究') {
+      await expect(page.getByRole('button', { name: '重试保存', exact: true })).toBeDisabled();
+      await create.press('Enter');
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      expect(writes).toHaveLength(1);
+    }
+  });
+}
+
 for (const focus of ['AI 整理记录', '公开查证记录', '外部 Agent 授权', '记录菜单项', '授权菜单项', '导出二级页', '导入项目包', '顶栏新建']) {
   test(`项目菜单真实撤权后撤下项目专属入口并保留安全焦点 · ${focus}`, async ({ page, workspace }) => {
     const menu = await openProjectMenu(page);
     const trigger = page.getByRole('button', { name: '项目菜单', exact: true });
-    const create = page.getByRole('button', { name: '新建研究', exact: true });
+    const create = page.getByRole('banner').getByRole('button', { name: '新建研究', exact: true });
     const importItem = menu.getByRole('menuitem', { name: '导入项目包', exact: true });
     if (focus === '导出二级页') {
       const exports = await openExportMenu(page);

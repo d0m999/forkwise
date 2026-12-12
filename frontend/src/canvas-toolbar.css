@@ -48,11 +48,7 @@
 
 /* Leave room below the navigation for the history controls and their hints. */
 .workspace:not([data-chat-only]):has(.canvas-history-tools) > .project-nav {
-  max-height: calc(100% - var(--workspace-topbar-height) - var(--canvas-corner-bottom) - var(--canvas-tool-size) - 46px);
-  overflow-y: auto;
-}
-.workspace:not([data-chat-only]):has(.canvas-history-tools) .project-nav-list {
-  min-height: 44px;
+  max-height: min(70dvh, max(156px, calc(100% - var(--workspace-topbar-height) - var(--canvas-corner-bottom) - var(--canvas-tool-size) - 46px)));
 }
 .workspace:has(> .workspace-main > .recovery-panel) .canvas-history-tools {
   inset-inline-start: calc(24px + min(420px, calc(100vw - 48px)) + 8px);
@@ -75,6 +71,10 @@
 }
 
 @media (max-height: 360px) {
+  /* The navigation can overlap the second header row. Keep open popovers above it. */
+  .workspace:has(> .project-nav) > .topbar:not(:has(.project-menu-popover:not([hidden]), .topbar-context-menu:not([hidden]), .search-record-error)) {
+    z-index: 9;
+  }
   /* Show the active hint above the status panel without shrinking its scroll area. */
   .workspace:has(> .project-nav) .canvas-tool-dock:has(.canvas-tool-button:is(:hover, :focus-visible)) {
     z-index: 11;
@@ -84,9 +84,21 @@
       - 2 * var(--workspace-gutter) - var(--search-space-sm)) / 2));
   }
   .workspace:not([data-chat-only]):has(.canvas-history-tools) > .project-nav {
-    /* Keep a full navigation row scrollable alongside the status, above the dock. */
-    max-height: max(44px, calc(100% - var(--workspace-topbar-height) - max(var(--canvas-corner-bottom), var(--canvas-wrapped-dock-clearance)) - var(--search-space-sm)));
+    /* Use the space above the creation tools, alongside the save status. */
+    --nav-bottom: calc(var(--canvas-dock-bottom) + var(--canvas-dock-height, 0px) + var(--search-space-xs));
+    top: clamp(52px, calc(100% - var(--nav-bottom) - var(--nav-min-height)), calc(var(--workspace-topbar-height) + var(--search-space-sm)));
+    max-height: max(var(--nav-min-height), calc(100% - var(--workspace-topbar-height) - var(--search-space-sm) - var(--nav-bottom)));
     max-width: var(--canvas-nav-width);
+  }
+  @media (max-height: 284px) {
+    .workspace:not([data-chat-only]):has(.canvas-history-tools) > .project-nav {
+      top: var(--search-space-xs);
+      left: calc(var(--workspace-gutter) + 44px);
+      max-width: max(196px, calc(var(--canvas-nav-width) - 44px));
+      max-height: 114px;
+    }
+    .project-nav-workspace > h3 { width: auto; }
+    .project-nav-workspace { flex-wrap: nowrap; }
   }
   /* Share the bottom gutter between history, attribution and zoom. */
   .workspace:not([data-chat-only]):has(> .project-nav) :is(.canvas-history-tools, .react-flow__controls.canvas-zoom-tools) {

@@ -70,7 +70,8 @@ const fingerprint = (bytes: Buffer) => createHash('sha256').update(bytes).digest
 async function openBackup(page: Page) {
   const navigation = page.getByRole('button', { name: '项目导航', exact: true });
   if (await navigation.getAttribute('aria-expanded') !== 'true') await navigation.press('Enter');
-  const trigger = page.getByRole('button', { name: '备份与恢复', exact: true });
+  const area = page.getByRole('complementary', { name: '项目导航' }).getByRole('region', { name: '工作台' });
+  const trigger = area.getByRole('button', { name: '备份与恢复', exact: true });
   await trigger.press('Enter');
   const dialog = page.getByRole('dialog', { name: '备份与恢复', exact: true });
   await expect(dialog.getByRole('button', { name: '关闭', exact: true })).toBeFocused();
@@ -337,6 +338,10 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     expect(sourceFingerprints(sourceFiles)).toEqual(before);
     await page.keyboard.press('Escape');
     await expect(trigger).toBeFocused();
+    await page.keyboard.press('Escape');
+    const logo = page.getByRole('button', { name: '项目导航', exact: true });
+    await expect(logo).toHaveAttribute('aria-expanded', 'false');
+    await expect(logo).toBeFocused();
 
     const reopened = await start(restored, { PATH: root }, record);
     children.push(reopened);

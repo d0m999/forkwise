@@ -37,6 +37,9 @@ export class MappingError extends Error {
     super(message);
   }
 }
+export function isWorkspaceUnauthorized(error: unknown) {
+  return error instanceof MappingError && error.status === 401 && error.code === "UNAUTHORIZED";
+}
 async function request<T>(path: string, body?: unknown, keepalive = false, signal?: AbortSignal): Promise<T> {
   const response = await fetch("/api/mapping" + path, {
     credentials: "same-origin",

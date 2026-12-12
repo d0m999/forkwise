@@ -677,10 +677,23 @@ test("布局回读不替换正文草稿的起始版本，同正文冲突保留�
   await page
     .getByRole("button", { name: "移动卡片：方向键调整位置" })
     .press("ArrowRight");
-  await expect(page.locator(".react-flow__node")).toHaveCSS(
-    "transform",
-    `matrix(1, 0, 0, 1, ${before.cards[0].item.pose.x + 10}, ${before.cards[0].item.pose.y})`,
-  );
+  const { x, y } = before.cards[0].item.pose;
+  // 浏览器序列化 CSS 矩阵时会舍入平移量，落盘坐标仍精确比较。
+  await expect
+    .poll(() =>
+      page.locator(".react-flow__node").evaluate((node) => {
+        const { is2D, a, b, c, d, e, f } = new DOMMatrixReadOnly(
+          getComputedStyle(node).transform,
+        );
+        return { is2D, linear: [a, b, c, d], x: e, y: f };
+      }),
+    )
+    .toEqual({
+      is2D: true,
+      linear: [1, 0, 0, 1],
+      x: expect.closeTo(x + 10, 2),
+      y: expect.closeTo(y, 2),
+    });
   // Preserve #3: Pose is really persisted before the unfinished IME unit ends.
   await expect
     .poll(
@@ -690,9 +703,9 @@ test("布局回读不替换正文草稿的起始版本，同正文冲突保留�
             async (id) => (await fetch("/api/mapping/projects/" + id)).json(),
             projectId,
           )
-        ).cards[0].item.pose.x,
+        ).cards[0].item.pose,
     )
-    .toBe(before.cards[0].item.pose.x + 10);
+    .toMatchObject({ x: x + 10, y });
   await expectTextValue(body, "我的待保存正文");
   await body.dispatchEvent("compositionend");
   await expect(page.getByRole("alert")).toContainText("正文已更新");
@@ -718,7 +731,8 @@ for (const delayedPose of [false, true]) {
     page,
   }) => {
     await openWorkspace(page);
-    const projectId = await newCard(page, "split");
+    // 首次写入正文会派生布局版本，先写入初始正文，让外部编辑只造成正文冲突。
+    const projectId = await newCard(page, "split", "已有正文");
     const body = page.getByLabel("卡片正文", { exact: true });
     const read = () =>
       page.evaluate(
@@ -757,7 +771,8 @@ for (const delayedPose of [false, true]) {
       },
       { projectId, card: original },
     );
-    expect(external.changedIds).toContain(original.body.id);
+    expect(external.changedIds).toEqual([original.body.id]);
+    expect((await read()).cards[0].item.versionId).toBe(original.item.versionId);
     await body.dispatchEvent("compositionend");
     await expect(page.getByLabel("已保存的正文")).toHaveValue("对方已保存正文");
     const poseGate = gate();
@@ -807,7 +822,7 @@ for (const delayedPose of [false, true]) {
       expect((await read()).cards[0].body.blocks[0].text).toBe("我的冲突草稿");
       expect(
         (await historyState(page)).undo.map((a: { label: string }) => a.label),
-      ).toEqual(["thought.create", "body.edit", "pose.move", "body.edit"]);
+      ).toEqual(["thought.create", "body.edit", "body.edit", "pose.move", "body.edit"]);
     } finally {
       poseGate.release();
       await page.unrouteAll({ behavior: "wait" });
