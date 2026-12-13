@@ -1,7 +1,15 @@
+import type { Page } from '@playwright/test';
+import { writeFileSync } from 'node:fs';
 import { expect, place, test } from './writing-board-fixture';
 import { openExportMenu, openExternalAccess, openImport, openProjectMenu } from './topbar-fixture';
 
-async function geometry(page: import('@playwright/test').Page) {
+async function recordLayout(page: Page, name: string, data: object) {
+  const info = test.info();
+  writeFileSync(info.outputPath(name + '.json'), JSON.stringify(data));
+  await page.screenshot({ path: info.outputPath(name + '.png') });
+}
+
+async function geometry(page: Page) {
   return page.evaluate(() => {
     const box = (selector: string) => {
       const rect = document.querySelector(selector)!.getBoundingClientRect();
@@ -13,6 +21,7 @@ async function geometry(page: import('@playwright/test').Page) {
     const rightLeft = [...document.querySelectorAll('.workspace-controls button')]
       .filter(visible).reduce((left, element) => Math.min(left, element.getBoundingClientRect().left), window.innerWidth);
     return {
+      brand: box('.workspace-brand'), canvas: box('#project-canvas'), tabs: box('.project-tabs'),
       topbar: box('.topbar'), search: box('.project-search-trigger'), codex: box('.chat-entry'),
       body: [document.body.scrollWidth, document.body.clientWidth], viewport: innerWidth, leftRight, rightLeft,
     };
@@ -20,18 +29,29 @@ async function geometry(page: import('@playwright/test').Page) {
 }
 
 test('1280/1440/1920 顶栏单行、搜索居中，聊天开关不改变搜索与 Codex 坐标', async ({ page, workspace: _workspace }) => {
+  const brand = page.getByRole('button', { name: '项目导航', exact: true });
   await page.locator('.project-search-trigger').waitFor();
   await page.locator('.chat-entry').waitFor();
   for (const [width, searchWidth, gutter] of [[1280, 280, 16], [1440, 360, 24], [1920, 400, 32]] as const) {
     await page.setViewportSize({ width, height: 900 });
     const before = await geometry(page);
+    await recordLayout(page, `desktop-${width}`, before);
+    await expect(brand.getByText('见岔', { exact: true })).toBeVisible({ timeout: 3000 });
     expect(before.topbar.height).toBe(64);
+    expect(before.canvas.y).toBe(64);
+    expect(before.canvas.width).toBe(width);
     expect(before.search.width).toBe(searchWidth);
     expect(Math.abs(before.search.x + before.search.width / 2 - width / 2)).toBeLessThanOrEqual(1);
     expect(before.leftRight).toBeLessThanOrEqual(before.search.x + 1);
     expect(before.rightLeft).toBeGreaterThanOrEqual(before.search.x + before.search.width - 1);
     expect(before.body).toEqual([width, width]);
     expect(Math.abs(width - before.codex.right - gutter)).toBeLessThanOrEqual(1);
+    await page.locator('.project-search-trigger').click({ trial: true });
+    await brand.click();
+    await expect(page.locator('#project-navigation')).toBeVisible();
+    expect(await geometry(page)).toEqual(before);
+    await page.keyboard.press('Escape');
+    await expect(brand).toBeFocused();
     await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
     const opened = await geometry(page);
     expect(opened.search).toEqual(before.search);
@@ -314,7 +334,29 @@ test('其他项目溢出保持原顺序与手动激活，当前项目缩窄后�
   const tabs = page.getByRole('tablist', { name: '研究项目' });
   const selected = tabs.getByRole('tab', { selected: true });
   const selectedId = await selected.getAttribute('data-project-id');
-  await expect(page.getByRole('button', { name: /^更多项目 \d+$/ })).toBeVisible();
+  const overflow = page.getByRole('button', { name: /^更多项目 \d+$/ });
+  const brand = page.getByRole('button', { name: '项目导航', exact: true });
+  // 1120 和 1280 均为桌面布局，仅页签可用宽度变化，不能依赖 compact 切换触发重算。
+  await expect(overflow).toBeVisible();
+  await expect(tabs.getByRole('tab')).toHaveCount(2);
+  const cold = await geometry(page);
+  await recordLayout(page, 'tabs-cold', cold);
+  for (const [width, count] of [[1120, 1], [851, 1], [850, 1], [1280, 2]] as const) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(brand.getByText('见岔', { exact: true })).toBeVisible({ visible: width > 850, timeout: 3000 });
+    await expect(tabs.getByRole('tab')).toHaveCount(count, { timeout: 3000 });
+    await expect(overflow).toHaveAccessibleName(`更多项目 ${7 - count}`);
+    await expect(selected).toHaveAttribute('data-project-id', selectedId!);
+    const layout = await geometry(page);
+    expect(layout.body).toEqual([width, width]);
+    expect(layout.tabs.x).toBeGreaterThanOrEqual(layout.brand.right);
+    expect(layout.leftRight).toBeLessThanOrEqual(layout.search.x);
+    if (width === 850) expect(layout.brand.width).toBeLessThan(cold.brand.width);
+    if (width === 1280) expect(layout.tabs).toEqual(cold.tabs);
+    await selected.click({ trial: true });
+    await overflow.click({ trial: true });
+    await recordLayout(page, `tabs-${width}`, { layout, count });
+  }
   await selected.focus();
   await page.keyboard.press('ArrowRight');
   const focused = tabs.getByRole('tab').nth(1);
@@ -323,7 +365,6 @@ test('其他项目溢出保持原顺序与手动激活，当前项目缩窄后�
   const focusedId = await focused.getAttribute('data-project-id');
   await page.keyboard.press('Enter');
   await expect(tabs.locator(`[data-project-id="${focusedId}"]`)).toHaveAttribute('aria-selected', 'true');
-  const overflow = page.getByRole('button', { name: /^更多项目 \d+$/ });
   for (const width of [900, 850, 481, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(async () => {
@@ -339,10 +380,13 @@ test('其他项目溢出保持原顺序与手动激活，当前项目缩窄后�
   const device = await page.context().newCDPSession(page);
   await device.send('Emulation.setTouchEmulationEnabled', { enabled: true });
   expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
-  const [touchTab, touchOverflow] = await Promise.all([selected.boundingBox(), overflow.boundingBox()]);
-  expect(touchTab!.width).toBeGreaterThanOrEqual(44);
+  const [touchBrand, touchTab, touchOverflow] = await Promise.all([brand.boundingBox(), selected.boundingBox(), overflow.boundingBox()]);
+  for (const target of [touchBrand, touchTab, touchOverflow]) expect(Math.min(target!.width, target!.height)).toBeGreaterThanOrEqual(44);
+  expect(touchBrand!.x + touchBrand!.width).toBeLessThanOrEqual(touchTab!.x);
   expect(touchTab!.x + touchTab!.width).toBeLessThanOrEqual(touchOverflow!.x);
   expect(await selected.locator('.project-name').evaluate(name => name.getBoundingClientRect().width)).toBeGreaterThanOrEqual(42);
+  await recordLayout(page, 'tabs-touch-320', { touchBrand, touchTab, touchOverflow,
+    name: await selected.locator('.project-name').boundingBox() });
   await device.send('Input.dispatchTouchEvent', {
     type: 'touchStart',
     touchPoints: [{ x: touchOverflow!.x + touchOverflow!.width / 2, y: touchOverflow!.y + touchOverflow!.height / 2 }],
@@ -350,6 +394,59 @@ test('其他项目溢出保持原顺序与手动激活，当前项目缩窄后�
   await device.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await expect(page.getByRole('dialog', { name: '项目导航' })).toBeVisible();
   expect(selectedId).toBeTruthy();
+});
+
+test.describe('同名项目的触屏页签', () => {
+  test.use({ hasTouch: true });
+
+  test('窄窗同时显示当前名称和完整短编号，品牌、页签和更多均可点按', async ({ page, workspace }) => {
+    const id = '888888aa-4129-4d38-8000-123456781234';
+    const name = '新能源设备行业的长期需求';
+    // 先分别创建工作目录，再改成同名项目。
+    for (const [index, projectId] of [id, 'a7777777-4129-4d38-8000-123456781234'].entries()) {
+      await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'project.create', expected: null,
+        payload: { name: '研究目录 ' + index, workspaceDirectory: { mode: 'default' } } });
+      const { project } = await (await page.request.get(workspace.origin + '/api/mapping/projects/' + projectId)).json();
+      await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'project.rename',
+        expected: project.versionId, payload: { name } });
+    }
+    await page.reload();
+    const brand = page.getByRole('button', { name: '项目导航', exact: true });
+    await brand.tap();
+    await page.locator(`#project-navigation [data-project-id="${id}"]`).tap();
+    const tab = page.getByRole('tab', { selected: true });
+    const more = page.getByRole('button', { name: /^更多项目 / });
+    await expect(tab).toHaveAttribute('data-project-id', id);
+    await expect(tab).toHaveAttribute('title', name + ' · ' + id);
+    await expect(tab.locator('small')).toHaveText('888888');
+    expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+
+    for (const width of [851, 541, 540, 521, 520, 481, 390, 340, 320]) {
+      await page.setViewportSize({ width, height: 600 });
+      await expect(page.getByRole('banner')).toHaveCSS('height', width > 850 ? '64px' : '104px');
+      for (const control of [brand, tab, more]) await control.tap({ trial: true });
+      const layout = await geometry(page);
+      const active = (await tab.boundingBox())!;
+      const overflow = (await more.boundingBox())!;
+      const label = (await tab.locator('.project-name').boundingBox())!;
+      const number = (await tab.locator('small').boundingBox())!;
+      await recordLayout(page, `duplicate-${width}`, { layout, active, label, number, overflow });
+      expect(layout.body).toEqual([width, width]);
+      for (const target of [layout.brand, active, overflow]) expect(Math.min(target.width, target.height)).toBeGreaterThanOrEqual(44);
+      expect(layout.brand.right).toBeLessThanOrEqual(active.x);
+      expect(active.x + active.width).toBeLessThanOrEqual(overflow.x);
+      expect(layout.leftRight).toBeLessThanOrEqual(layout.search.x);
+      expect.soft(label.width, `${width}px 项目名称宽度`).toBeGreaterThanOrEqual(42);
+      for (const part of [label, number]) {
+        expect(part.x).toBeGreaterThanOrEqual(active.x);
+        expect(part.x + part.width).toBeLessThanOrEqual(active.x + active.width);
+        expect(part.y).toBeGreaterThanOrEqual(active.y);
+        expect(part.y + part.height).toBeLessThanOrEqual(active.y + active.height);
+      }
+      expect(label.x + label.width <= number.x || label.y + label.height <= number.y).toBe(true);
+      expect(await tab.locator('small').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    }
+  });
 });
 
 test('缩窄窗口时保留项目导航中的焦点，Enter 仍切换到原项目', async ({ page, workspace }) => {
@@ -446,6 +543,14 @@ test('compact 两行最低可用，480px 新建移入项目导航且 body 不横
     await page.setViewportSize({ width, height: 800 });
     await expect(page.locator('.workspace')).toHaveAttribute('data-compact-topbar', 'true');
     const current = await geometry(page);
+    await recordLayout(page, `compact-${width}`, current);
+    const brand = page.getByRole('button', { name: '项目导航', exact: true });
+    await expect(brand.getByText('见岔', { exact: true })).toBeHidden();
+    await expect(brand.locator('svg')).toBeVisible({ timeout: 3000 });
+    await brand.click({ trial: true });
+    await page.locator('.project-search-trigger').click({ trial: true });
+    await page.locator('.chat-entry').click({ trial: true });
+    expect(current.canvas.y).toBe(104);
     expect(current.topbar.height).toBe(104);
     expect(current.body).toEqual([width, width]);
     await expect(page.getByRole('button', { name: '项目菜单', exact: true })).toBeInViewport();

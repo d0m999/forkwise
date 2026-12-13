@@ -4600,6 +4600,11 @@ function Workspace() {
             onClick={() => { setTopbarPopover(null); setNav(!nav); }}
           >
             <img src={brandMark} width="32" height="32" alt="" />
+            <span className="workspace-wordmark">见岔</span>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
           </button>
           <ProjectTabs projects={navigationProjects} activeProjectId={activeProjectId} disabled={projectChangeBlocked}
             compact={layout.viewport <= 850} containerRef={projectTabs}

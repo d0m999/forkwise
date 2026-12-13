@@ -13,20 +13,70 @@ const approval = (row: ReturnType<typeof conversation>, id: string): PendingAppr
 });
 const message = (card: ApprovalCard) => ({ id: 'approval-' + card.id, role: 'approval', text: '', approval: card });
 
-test('顶栏以 32px 正式品牌标识打开原项目导航，窄窗保留语义', async ({ page, workspace }) => {
+test('顶栏以 32px 正式品牌标识打开原项目导航，窄窗保留语义', async ({ page, workspace: _workspace }, info) => {
   const brand = page.getByRole('button', { name: '项目导航', exact: true });
-  const label = brand.locator('strong');
+  const label = brand.getByText('见岔', { exact: true });
   const logo = brand.locator('img');
+  const chevron = brand.locator('svg');
+  const pointsUp = () => chevron.evaluate(svg => (svg as SVGSVGElement).getScreenCTM()!.d < 0);
+  const nav = page.locator('#project-navigation');
   await expect(brand).toHaveAccessibleDescription('见岔');
   await expect(page.locator('.topbar button').first()).toHaveAttribute('aria-label', '项目导航');
   await expect(logo).toHaveAttribute('src', /logo-mark|data:image\/svg\+xml/);
   await expect(logo).toHaveCSS('width', '32px');
   await expect(logo).toHaveCSS('height', '32px');
-  await expect(label).toHaveCount(0);
-  await expect(brand.getByText('见岔', { exact: true })).toHaveCount(0);
+  await expect(brand).toHaveAttribute('aria-expanded', 'false');
   await expect(brand.getByText('Forkwise', { exact: true })).toHaveCount(0);
-  await page.setViewportSize({ width: 320, height: 550 });
-  await expect(label).toHaveCount(0);
+  await expect(label).toBeVisible({ timeout: 3000 });
+  await expect(chevron).toBeVisible();
+  await expect(chevron).toHaveAttribute('aria-hidden', 'true');
+  expect(await chevron.boundingBox()).toMatchObject({ width: 20, height: 20 });
+  const closed = await brand.boundingBox();
+  const appearance = () => brand.evaluate(button => ({
+    hovered: button.matches(':hover'), background: getComputedStyle(button).backgroundColor,
+  }));
+  // 有窗口运行时，上一轮的指针可能已经停在品牌按钮上。
+  const moveOffBrand = () => page.mouse.move(750, 550);
+  await moveOffBrand();
+  await expect.poll(appearance).toMatchObject({ hovered: false });
+  const { background } = await appearance();
+  // 截图可能触发额外的 pointerout，先完整验证移入和移出。
+  await brand.hover();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect.poll(async () => {
+    const current = await appearance();
+    return current.hovered && current.background !== background;
+  }).toBe(true);
+  expect(await pointsUp()).toBe(false);
+  await moveOffBrand();
+  await expect.poll(appearance).toEqual({ hovered: false, background });
+  await page.screenshot({ path: info.outputPath('brand.png') });
+  await chevron.click();
+  await expect(brand).toHaveAttribute('aria-expanded', 'true');
+  await expect(brand).toHaveAttribute('aria-controls', 'project-navigation');
+  await expect(nav).toHaveRole('complementary');
+  expect(await pointsUp()).toBe(true);
+  expect(await brand.boundingBox()).toEqual(closed);
+  const current = nav.locator('[aria-current="true"]');
+  const pin = nav.getByRole('button', { name: '保持展开' });
+  await expect(current.getByText('当前', { exact: true })).toBeVisible();
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
+  await page.screenshot({ path: info.outputPath('brand-open.png') });
+  await pin.click();
+  await expect(pin).toHaveAttribute('aria-pressed', 'true');
+  await current.hover();
+  await expect(current.getByText('当前', { exact: true })).toBeVisible();
+  expect(await pointsUp()).toBe(true);
+  expect(await brand.boundingBox()).toEqual(closed);
+  await page.screenshot({ path: info.outputPath('brand-open-pinned.png') });
+  await pin.click();
+  await page.keyboard.press('Escape');
+  await expect(brand).toBeFocused();
+  expect(await pointsUp()).toBe(false);
+
+  await page.setViewportSize({ width: 320, height: 360 });
+  await expect(label).toBeHidden();
+  await expect(chevron).toBeVisible();
   await expect(logo).toHaveCSS('width', '32px');
   await expect(logo).toHaveCSS('height', '32px');
   const brandBounds = (await brand.boundingBox())!;
@@ -35,7 +85,12 @@ test('顶栏以 32px 正式品牌标识打开原项目导航，窄窗保留语�
   await expect(brand).toHaveAccessibleDescription('见岔');
   await brand.press('Enter');
   await expect(brand).toHaveAttribute('aria-expanded', 'true');
-  await expect(page.locator('#project-navigation')).toBeVisible();
+  await expect(nav).toHaveRole('dialog');
+  await expect(nav).toHaveAttribute('aria-modal', 'true');
+  await expect(nav).toBeVisible();
+  await nav.getByRole('button', { name: '关闭项目导航' }).click();
+  await expect(brand).toBeFocused();
+  await expect(brand).toHaveAttribute('aria-expanded', 'false');
 });
 
 test('关闭后同范围审批从无到已核验或未知，再重开原选区并主动直达', async ({ page, workspace }) => {

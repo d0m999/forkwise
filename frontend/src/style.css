@@ -269,8 +269,7 @@ button[aria-current="true"] {
 }
 .project-tabs > button[aria-selected="true"],
 .project-nav-list > button[aria-current="true"],
-.project-nav .nav-heading button[aria-pressed="true"],
-.workspace-brand[aria-expanded="true"] {
+.project-nav .nav-heading button[aria-pressed="true"] {
   background: var(--canvas-grid-surface);
   color: var(--workspace-ink);
   font-weight: 600;
@@ -2126,11 +2125,17 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   min-width: 40px;
   min-height: 40px;
   height: 40px;
-  padding: 4px 0;
-  gap: 8px;
+  padding: 0 calc(var(--search-space-xs) / 2);
+  gap: var(--search-space-xs);
+  font-weight: 600;
   border-radius: 8px;
 }
 .workspace-brand::after { display: none; }
+.workspace-brand[aria-expanded="true"] {
+  background: var(--canvas-grid-surface);
+  border-color: var(--workspace-line);
+}
+.workspace-brand[aria-expanded="true"] > svg { transform: rotate(180deg); }
 .project-tabs {
   display: flex;
   flex: 1 1 auto;
@@ -2446,8 +2451,17 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   width: 100%;
   padding-right: 220px;
 }
+.workspace[data-compact-topbar] .workspace-wordmark { display: none; }
 .workspace[data-compact-topbar] .project-tabs { max-width: none; }
 .workspace[data-compact-topbar] .project-tabs > button { max-width: 160px; }
+/* 同名页签至少给名称留出三个汉字，放不下时短编号换到按钮内第二行。 */
+.workspace[data-compact-topbar] .project-tabs > button:has(small) {
+  flex-wrap: wrap;
+  align-content: center;
+  row-gap: 0;
+  padding: 0 var(--search-space-xs);
+}
+.workspace[data-compact-topbar] .project-tabs > button:has(small) .project-name { flex: 1 1 3em; }
 .workspace[data-compact-topbar] .workspace-search {
   position: absolute;
   top: 8px;
