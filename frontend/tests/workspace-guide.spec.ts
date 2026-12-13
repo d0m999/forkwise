@@ -233,13 +233,25 @@ for (const height of [440, 360]) test(`320×${height} 可按引导经项目导�
   await expect(page.getByRole('dialog', { name: '创建项目', exact: true })).toBeVisible();
 });
 
-async function waitForAttachment(page: Page) {
+async function waitForAttachment(page: Page, workspace: Workspace) {
   await place(page, '批注目标', 310, 200);
   await page.getByRole('button', { name: '文字', exact: true }).click();
   await page.locator('.react-flow__pane').click({ position: { x: 650, y: 220 } });
   const text = page.getByRole('textbox', { name: '独立文字', exact: true });
   await text.pressSequentially('独立批注');
+  // 退出编辑后才会写入批注的实测尺寸，等布局保存完成再进入附着状态。
+  const { project, texts } = await workspace.state();
+  const textId = texts![0]!.id;
+  const layoutSaved = page.waitForResponse(response => {
+    const request = response.request();
+    if (request.method() !== 'POST' || !request.url().endsWith('/api/mapping/execute')) return false;
+    const command = request.postDataJSON();
+    return command.type === 'text.layout' && command.projectId === project.id && command.payload.id === textId;
+  });
   await text.press('Escape');
+  expect((await layoutSaved).status()).toBe(200);
+  await expect(page.locator('.canvas-text-content')).toHaveAttribute('aria-disabled', 'false');
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
   const attach = page.getByRole('button', { name: '附着到卡片', exact: true });
   await attach.click();
   const targetPrompt = page.getByText('点击要附着的卡片', { exact: true });
@@ -248,7 +260,7 @@ async function waitForAttachment(page: Page) {
 }
 
 test('批注等待附着时 Esc 只关引导，回到画布后原 Escape 仍可用', async ({ page, workspace }) => {
-  const { attach, targetPrompt } = await waitForAttachment(page);
+  const { attach, targetPrompt } = await waitForAttachment(page, workspace);
   const before = await workspace.state();
   const dialog = await openReplay(page);
   await page.keyboard.press('Escape');
@@ -283,7 +295,7 @@ async function leavePhoneNavigation(page: Page, action: string) {
 
 for (const action of ['关闭导航', '取消新建']) {
   test(`手机${action}不取消批注等待附着，仍能选中原目标`, async ({ page, workspace }) => {
-    const { targetPrompt } = await waitForAttachment(page);
+    const { targetPrompt } = await waitForAttachment(page, workspace);
     const before = await workspace.state();
     await leavePhoneNavigation(page, action);
     await expect(targetPrompt).toBeVisible({ timeout: 2000 });

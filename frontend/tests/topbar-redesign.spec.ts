@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import { expect, place, test } from './writing-board-fixture';
 import { openExportMenu, openExternalAccess, openImport, openProjectMenu } from './topbar-fixture';
@@ -112,6 +112,63 @@ test('项目菜单 roving tabindex、导出两级 Escape 与 Tab 相邻焦点', 
   await page.keyboard.press('Shift+Tab');
   await expect(menu).toBeHidden();
   await expect(page.getByRole('button', { name: '打开卡片引用', exact: true })).toBeFocused();
+});
+
+test.describe('项目菜单触控', () => {
+  test.use({ hasTouch: true });
+
+  for (const [width, height] of [[1360, 800], [320, 360]]) {
+    test(`${width}×${height} 主菜单和导出目标至少 44px，点按命令后逐层还焦`, async ({ page, workspace: _workspace }) => {
+      await page.setViewportSize({ width, height });
+      await expect(page.getByRole('banner')).toHaveCSS('height', width > 850 ? '64px' : '104px');
+      expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+      const trigger = page.getByRole('button', { name: '项目菜单', exact: true });
+      const menu = page.getByRole('menu', { name: '项目菜单', exact: true });
+      const checkTarget = async (target: Locator) => {
+        await target.scrollIntoViewIfNeeded();
+        await expect(target).toBeInViewport({ ratio: 1 });
+        const box = await target.evaluate(el => {
+          const rect = el.getBoundingClientRect();
+          const center = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          return { name: el.getAttribute('aria-label') || el.textContent, hit: el.contains(center),
+            size: Math.min(rect.width, rect.height), overflow: document.body.scrollWidth - innerWidth };
+        });
+        expect.soft(box.size, box.name ?? '').toBeGreaterThanOrEqual(44);
+        expect(box.hit).toBe(true);
+        expect(box.overflow).toBeLessThanOrEqual(0);
+      };
+
+      await checkTarget(trigger);
+      await trigger.tap();
+      const items = menu.getByRole('menuitem');
+      await expect(items).toHaveCount(7);
+      if (height === 360) await expect(items.last()).not.toBeInViewport();
+      for (const item of await items.all()) await checkTarget(item);
+      const exportItem = menu.getByRole('menuitem', { name: '导出…', exact: true });
+      await exportItem.tap();
+      const exports = page.getByRole('menu', { name: '导出当前项目' }).getByRole('menuitem');
+      await expect(exports).toHaveCount(4);
+      for (const item of await exports.all()) await checkTarget(item);
+      await page.keyboard.press('Escape');
+      await expect(exportItem).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(trigger).toBeFocused();
+
+      for (const name of ['AI 整理记录', '公开查证记录', '外部 Agent 授权']) {
+        await trigger.tap();
+        const entry = menu.getByRole('menuitem', { name, exact: true });
+        await entry.tap();
+        const dialog = page.getByRole('dialog', { name, exact: true });
+        await expect(dialog).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(dialog).toBeHidden();
+        await expect(entry).toBeFocused();
+        await page.keyboard.press('Escape');
+        await expect(menu).toBeHidden();
+        await expect(trigger).toBeFocused();
+      }
+    });
+  }
 });
 
 test('760px 退出导出页后立即移焦 Logo，下一帧的 Enter 仍打开项目导航', async ({ page, workspace: _workspace }) => {

@@ -2553,6 +2553,8 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 }
 @media (pointer: coarse) {
   .topbar button { min-width: 44px; min-height: 44px; }
+  .workspace-actions .project-menu > button,
+  .project-menu-popover [role="menuitem"] { min-height: 44px; }
   .workspace[data-compact-topbar] .workspace-search,
   .workspace[data-compact-topbar] .workspace-search .project-search-trigger { width: 44px; height: 44px; }
   .workspace[data-compact-topbar] .workspace-search { top: 4px; }

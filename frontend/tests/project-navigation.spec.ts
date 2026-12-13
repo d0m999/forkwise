@@ -1011,7 +1011,7 @@ for (const outcome of ['成功', '失败']) {
   });
 }
 
-test('Logo 的 8 个研究中同名和同前缀可辨认，鼠标和键盘可读完 240 字全名', async ({ page, workspace }, info) => {
+test('Logo 的 8 个研究中同名和同前缀可辨认，鼠标和键盘可读完 240 字全名', async ({ page, workspace, browserName }, info) => {
   const { project } = await workspace.state();
   const prefix = '产业周期'.repeat(59) + '跟踪第';
   const names = [prefix + '一', prefix + '二', prefix + '二'];
@@ -1038,6 +1038,37 @@ test('Logo 的 8 个研究中同名和同前缀可辨认，鼠标和键盘可读
   const rows = list.getByRole('button');
   const current = rows.filter({ hasText: '当前' });
   const tip = page.locator('#project-navigation').getByRole('tooltip');
+  const captureHover = async (target: Locator, id: string, file: string) => {
+    const checkHover = async () => {
+      expect(await target.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        const center = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return { id: el.getAttribute('data-project-id'), hover: el.matches(':hover'), hit: el.contains(center) };
+      })).toEqual({ id, hover: true, hit: true });
+    };
+    await checkHover();
+    const path = info.outputPath(file);
+    if (browserName === 'chromium') {
+      // 有窗口的 Chrome 在裁剪截图时会重置指针位置，直接读取当前视口以保留悬停提示。
+      const { writeFileSync, appendFileSync } = await import('node:fs');
+      const log = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
+      const sessionId = crypto.randomUUID();
+      const record = (event: string) => {
+        if (log) appendFileSync(log, JSON.stringify({ at: new Date().toISOString(), fixturePID: process.pid, event, sessionId }) + '\n');
+      };
+      const session = await page.context().newCDPSession(page);
+      try {
+        record('cdp-session-open');
+        const { data } = await session.send('Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false });
+        writeFileSync(path, Buffer.from(data, 'base64'));
+      } finally {
+        await session.detach();
+        record('cdp-session-detached');
+      }
+    } else await page.screenshot({ path });
+    await checkHover();
+    await expect(tip).toBeVisible();
+  };
   await logo.click();
   await expect(rows).toHaveCount(8);
   await expect(current).toHaveCount(1);
@@ -1054,8 +1085,8 @@ test('Logo 的 8 个研究中同名和同前缀可辨认，鼠标和键盘可读
   await first.hover();
   await expect(tip).toHaveText(names[0]!);
   await expect(tip).toBeInViewport({ ratio: 1 });
-  await page.screenshot({ path: info.outputPath('hover-320x360.png') });
   expect(await first.boundingBox()).toEqual(box);
+  await captureHover(first, ids[0]!, 'hover-320x360.png');
   expect(await first.getByText(names[0]!, { exact: true }).evaluate(name =>
     name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === 'ellipsis' && getComputedStyle(name).whiteSpace === 'nowrap')).toBe(true);
   await page.mouse.move(0, 0);
@@ -1072,13 +1103,14 @@ test('Logo 的 8 个研究中同名和同前缀可辨认，鼠标和键盘可读
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   for (const [width, height] of [[320, 360], [320, 220], [1360, 900]] as const) {
     await page.setViewportSize({ width, height });
+    await expect(page.locator('#project-navigation')).toHaveRole(width <= 520 ? 'dialog' : 'complementary');
     await longRows.last().hover();
     await expect(tip).toHaveText(names[2]!);
     await expect(tip).toBeInViewport({ ratio: 1 });
-    await page.screenshot({ path: info.outputPath(`last-${width}x${height}.png`) });
     const row = (await longRows.last().boundingBox())!;
     const hint = (await tip.boundingBox())!;
     expect(hint.x >= row.x + row.width || hint.y >= row.y + row.height || hint.y + hint.height <= row.y).toBe(true);
+    await captureHover(longRows.last(), ids[2]!, `last-${width}x${height}.png`);
   }
   await page.getByRole('button', { name: '保持展开', exact: true }).click();
   await longRows.last().click();
