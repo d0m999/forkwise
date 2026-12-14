@@ -324,7 +324,7 @@ for (const action of ['关闭导航', '取消新建']) {
   });
 }
 
-test('查看引导不会结束正在输入的卡片标题', async ({ page, workspace }) => {
+for (const action of ['画布引导', '设置']) test(`查看${action}不会结束正在输入的卡片标题`, async ({ page, workspace }) => {
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
   await page.getByRole('button', { name: '卡片', exact: true }).click();
   await page.locator('.react-flow__pane').click({ position: { x: 440, y: 180 } });
@@ -332,7 +332,7 @@ test('查看引导不会结束正在输入的卡片标题', async ({ page, works
   await expect(title).toBeFocused();
   const before = await workspace.state();
   await title.fill('稍后明确保存');
-  const open = page.locator('.project-nav').getByRole('button', { name: '画布引导', exact: true });
+  const open = page.locator('.project-nav').getByRole('button', { name: action, exact: true });
   await expect(open).toBeDisabled();
   await open.click({ force: true });
   await expect(page.getByRole('dialog')).toHaveCount(0);

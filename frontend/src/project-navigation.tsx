@@ -15,7 +15,7 @@ function revealRow(panel: HTMLDivElement, current: HTMLButtonElement) {
 }
 
 export function ProjectNavigation({ projects, activeProjectId, switchMessage, pinned, onPin, onClose, onSelect,
-  mobile, onMobileActive, disabled, creationUnavailable, preserveFocus, empty, onCreate, guide, backup }: {
+  mobile, onMobileActive, disabled, creationUnavailable, preserveFocus, empty, onCreate, settings, guide, backup }: {
   projects: Project[];
   activeProjectId: string | undefined;
   switchMessage: string;
@@ -30,6 +30,7 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
   preserveFocus: boolean;
   empty: boolean;
   onCreate: (source: HTMLButtonElement) => void;
+  settings: WorkspaceAction | undefined;
   guide: WorkspaceAction | undefined;
   backup: WorkspaceAction | undefined;
 }) {
@@ -200,8 +201,13 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
         <NewProjectIcon />
         新建研究
       </button>
-      {(guide || backup) && <section className="project-nav-workspace" aria-labelledby="project-nav-workspace">
+      {(settings || guide || backup) && <section className="project-nav-workspace" aria-labelledby="project-nav-workspace">
         <h3 id="project-nav-workspace">工作台</h3>
+        {settings && <button type="button" aria-haspopup="dialog" aria-disabled={settings.disabled} data-workspace-settings
+          title={settings.disabled ? '结束当前操作后可打开设置' : undefined}
+          onMouseDown={event => event.preventDefault()} onClick={event => { if (!settings.disabled) settings.open(event.currentTarget); }}>
+          设置
+        </button>}
         {guide && <button type="button" aria-haspopup="dialog" data-workspace-guide aria-disabled={guide.disabled}
           title={guide.disabled ? '结束当前操作后可查看引导' : undefined}
           onMouseDown={event => event.preventDefault()} onClick={event => guide.open(event.currentTarget)}>画布引导</button>}

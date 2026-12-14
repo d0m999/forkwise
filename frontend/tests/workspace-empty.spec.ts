@@ -49,7 +49,7 @@ test('零项目导航提示空态，从底部创建成功后还焦 Logo', async 
   await expect(navigation.getByRole('group', { name: '项目列表' }).getByRole('button')).toHaveCount(0);
   await expect(create).toBeFocused();
   await expect(create).toBeInViewport({ ratio: 1 });
-  await expect(navigation.getByRole('region', { name: '工作台' }).getByRole('button')).toHaveText(['画布引导', '备份与恢复']);
+  await expect(navigation.getByRole('region', { name: '工作台' }).getByRole('button')).toHaveText(['设置', '画布引导', '备份与恢复']);
   await page.screenshot({ path: info.outputPath('empty-projects.png') });
   await page.setViewportSize({ width: 320, height: 220 });
   await expect(page.getByRole('banner', { includeHidden: true })
@@ -58,10 +58,16 @@ test('零项目导航提示空态，从底部创建成功后还焦 Logo', async 
   await expect(create).toBeFocused();
   await page.screenshot({ path: info.outputPath('empty-projects-short.png') });
   await expect(navigation.getByText('还没有研究项目', { exact: true })).toBeInViewport({ ratio: 1 });
-  for (const button of [create, navigation.getByRole('button', { name: '画布引导' }), navigation.getByRole('button', { name: '备份与恢复' })]) {
+  const settings = navigation.getByRole('button', { name: '设置', exact: true });
+  for (const button of [create, settings, navigation.getByRole('button', { name: '画布引导' }), navigation.getByRole('button', { name: '备份与恢复' })]) {
     await expect(button).toBeInViewport({ ratio: 1, timeout: 3000 });
     await button.click({ trial: true, timeout: 3000 });
   }
+  await settings.click();
+  const dialog = page.getByRole('dialog', { name: '设置', exact: true });
+  await expect(dialog.getByRole('article')).toBeInViewport({ ratio: 1 });
+  await dialog.getByRole('button', { name: '关闭' }).click();
+  await expect(settings).toBeFocused();
   await createTestProject(page, '从导航开始研究', create);
   await expect(navigation).toBeHidden();
   await expect(logo).toBeFocused();
