@@ -96,7 +96,7 @@ test('项目导航键盘在项目间循环，Tab 离开尊重保持展开且不�
   await expect(pin).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(rows.first()).toBeFocused();
-  for (const item of [create, nav.getByRole('button', { name: '设置', exact: true }), nav.getByRole('button', { name: '偏好设置' }), nav.getByRole('button', { name: '语言' }), nav.getByRole('button', { name: '画布引导' }), backup]) {
+  for (const item of [create, nav.getByRole('button', { name: '设置', exact: true }), nav.getByRole('button', { name: '偏好设置' }), nav.getByRole('button', { name: '语言' }), nav.getByRole('button', { name: '专注模式' }), nav.getByRole('button', { name: '画布引导' }), backup]) {
     await page.keyboard.press('Tab');
     await expect(item).toBeFocused();
   }
@@ -294,7 +294,7 @@ test.describe('项目导航触屏', () => {
       await expect(nav.getByRole('button', { name: english ? 'Canvas guide' : '画布引导' })).toBeVisible();
       expect(await canvas.boundingBox()).toEqual(before);
       const controls = nav.getByRole('button');
-      await expect(controls).toHaveCount(8);
+      await expect(controls).toHaveCount(9);
       expect(await nav.evaluate(node => node.scrollHeight <= node.clientHeight)).toBe(true);
       for (const control of await controls.all()) {
         const box = (await control.boundingBox())!;
@@ -1163,7 +1163,7 @@ test('30 个研究只滚动项目列表，桌面与矮窗固定头底可用且�
     await logo.click();
     await expect(rows).toHaveCount(30);
     await expect(guide).toBeVisible();
-    await expect(area.getByRole('button')).toHaveText(['设置', '偏好设置', '语言', '画布引导', '备份与恢复']);
+    await expect(area.getByRole('button')).toHaveText(['设置', '偏好设置', '语言', '专注模式', '画布引导', '备份与恢复']);
     expect(await canvas.boundingBox()).toEqual(before);
     expect(await navigation.evaluate(panel => panel.matches(':modal') || panel.scrollHeight > panel.clientHeight)).toBe(false);
     const box = (await navigation.boundingBox())!;

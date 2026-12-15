@@ -18,8 +18,8 @@ export function ConnectorHandles({ value, resolve, blocked, start, activate }: {
   })}</>;
 }
 
-export function ConnectorPathControls({ value, blocked, choose, remove, move, appearance, reverse, editLabel, labelStyle }: {
-  value: CanvasConnector; blocked: boolean; choose: (path: CanvasConnector['path'], origin: HTMLButtonElement) => void; remove: () => void;
+export function ConnectorPathControls({ value, moveOnly, blocked, choose, remove, move, appearance, reverse, editLabel, labelStyle }: {
+  moveOnly: boolean; value: CanvasConnector; blocked: boolean; choose: (path: CanvasConnector['path'], origin: HTMLButtonElement) => void; remove: () => void;
   appearance: (patch: Partial<ConnectorStyle>) => void;
   reverse: () => void;
   editLabel: (origin: HTMLButtonElement) => void;
@@ -31,7 +31,11 @@ export function ConnectorPathControls({ value, blocked, choose, remove, move, ap
   const positionInstructions = useId(), positionInput = useRef<HTMLInputElement>(null);
   const [labelPosition, setLabelPosition] = useState(String((value.label?.position ?? 0.5) * 100));
   useEffect(() => { setLabelPosition(String((value.label?.position ?? 0.5) * 100)); }, [value.id, value.label?.position]);
-  return <div className="creation-tools connector-tools connector-style-panel" role="group" aria-label="连线路径">
+  const fixed = value.start.kind === 'bound' && value.end.kind === 'bound';
+  if (moveOnly && fixed) return null;
+  return <div className={moveOnly ? 'creation-tools connector-tools connector-move-only' : 'creation-tools connector-tools connector-style-panel'}
+    role="group" aria-label={moveOnly ? '键盘移动连线' : '连线路径'}>
+    {!moveOnly && <>
     <ConnectorAppearance value={value.style} blocked={blocked} change={appearance} full path={value.path} choose={choose} reverse={reverse} />
     <button type="button" disabled={blocked} onClick={event => editLabel(event.currentTarget)}>{value.label ? '编辑文字' : '添加文字'}</button>
     {value.label && <>
@@ -57,7 +61,8 @@ export function ConnectorPathControls({ value, blocked, choose, remove, move, ap
       </form>
     </>}
     <button type="button" disabled={blocked} onClick={remove}>删除连线</button>
-    <button type="button" disabled={move.blocked || (value.start.kind === 'bound' && value.end.kind === 'bound')} aria-describedby={move.active ? instructions : undefined}
+    </>}
+    <button type="button" disabled={move.blocked || fixed} aria-describedby={move.active ? instructions : undefined}
       onClick={event => { if (!move.active && !move.composing()) move.start(event.currentTarget); }}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || event.keyCode === 229 || move.composing()) { event.preventDefault(); event.stopPropagation(); return; }

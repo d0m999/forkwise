@@ -1099,7 +1099,7 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
     white-space: nowrap;
   }
 }
-.project-nav-workspace .nav-short { display: none; }
+.nav-heading .nav-short, .project-nav-workspace .nav-short { display: none; }
 .project-nav-workspace:lang(en) {
   justify-content: space-between;
   gap: 0;
@@ -2897,3 +2897,45 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   width: auto;
 }
 .workspace:not([data-compact-topbar]) .workspace-controls { justify-self: end; }
+
+.project-nav-workspace:has([data-enter-focus]) {
+  justify-content: space-between;
+  gap: 0;
+}
+.project-nav-workspace:has([data-enter-focus]) > button { padding-inline: var(--search-border-width); }
+.project-nav-workspace:has([data-enter-focus]):lang(en) > button:has(.nav-short) span:first-child { display: none; }
+.project-nav-workspace:has([data-enter-focus]):lang(en) .nav-short { display: inline; }
+@media (max-height: 360px), (max-width: 360px) {
+  .project-nav-workspace:has([data-enter-focus]) > button {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    justify-content: center;
+    text-align: center;
+  }
+}
+
+/* 极矮的桌面浮层要让出顶栏新建和至少一行研究，允许两行文字共用原有按钮高度。 */
+@media (max-height: 284px) and (pointer: fine) {
+  .project-nav:not([aria-modal]) .project-nav-workspace:has([data-enter-focus]) > button {
+    padding-block: 0;
+    border-block-width: 0;
+    line-height: 1;
+    min-width: var(--search-space-xl);
+  }
+  /* 英文六个词分两行，沿用新建入口的图标和完整的无障碍名称。 */
+  .project-nav:not([aria-modal]):lang(en):has([data-enter-focus]) {
+    .nav-heading h2 span:first-child, .project-nav-create span { display: none; }
+    .nav-heading .nav-short { display: inline; }
+    .project-nav-footer { display: flex; }
+    .project-nav-create { width: auto; }
+    .project-nav-workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: auto auto auto;
+      justify-content: stretch;
+      padding: 0;
+      border: 0;
+    }
+    .project-nav-workspace > button { white-space: nowrap; }
+  }
+}

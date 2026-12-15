@@ -687,6 +687,7 @@ function Workspace() {
     if (active) labelPositionPreview.current.add(id);
     else labelPositionPreview.current.delete(id);
   }
+  const [focusProject, setFocusProject] = useState<string>();
   const [nav, setNav] = useState(false),
     [pinned, setPinned] = useState(false);
   const [switchError, setSwitchError] = useState<Error | string>();
@@ -754,7 +755,7 @@ function Workspace() {
     if (nav || !restoreNavigationFocus.current) return;
     restoreNavigationFocus.current = false;
     if (document.activeElement === document.body) navigation.current?.focus({ preventScroll: true });
-  }, [nav]);
+  }, [nav, focusProject]);
   useLayoutEffect(() => {
     if (!completedNavigationSource) return;
     setCompletedNavigationSource(null);
@@ -1660,6 +1661,14 @@ function Workspace() {
   const panelCard = currentBody ?? (deletedBody && deletedBody.projectId === state?.project.id && deletedBody.card.id === bodyCard
     ? deletedBody.card : undefined);
   const canvasVisible = layout.mainVisible && (!panelCard || visibleMainView === "canvas" || (visibleMainView === "split" && !narrowBoard));
+  const focusExit = useRef<HTMLButtonElement>(null);
+  const focusAvailable = canvasVisible && workspaceAccess === 'ready' ? state?.project.id : undefined;
+  const focusMode = !!focusAvailable && focusProject === focusAvailable;
+  useLayoutEffect(() => {
+    if (!focusMode) setFocusProject(undefined);
+    // 导航卸载后再交接焦点。鼠标切换时保留画布上仍在输入的编辑器。
+    else if (document.activeElement === document.body || document.activeElement === navigation.current) focusExit.current?.focus({ preventScroll: true });
+  }, [focusMode]);
   const connectorTargets = useConnectorTargets(state, canvasVisible && !exportVisual, client => flow.screenToFlowPosition(client, { snapToGrid: false }));
   const drawnEndpoint = exportEndpoints && exportEndpoints.snapshot === state?.snapshot ? exportEndpoints.resolve : connectorTargets.resolve;
   function connectorCreationBlocked() {
@@ -4649,6 +4658,7 @@ function Workspace() {
     <div
       className="workspace"
       style={{ "--agent-chat-width": (layout.sidebar ? layout.width : 0) + "px" } as CSSProperties}
+      data-focus-mode={focusMode || undefined}
       data-agent-chat-open={layout.chatVisible || undefined}
       data-chat-only={!layout.mainVisible || undefined}
       data-narrow-layout={layout.narrow || undefined}
@@ -4729,6 +4739,13 @@ function Workspace() {
               setAddedCandidate({ projectId, itemId: candidate.item.id });
             }
           }} />}
+      {focusMode && <button type="button" className="canvas-focus-exit" data-project-navigation ref={focusExit}
+        onMouseDown={event => event.preventDefault()}
+        onClick={() => {
+          setFocusProject(undefined);
+          if (pinned && layout.viewport > 520) setNav(true);
+          else closeNavigation(true);
+        }}>{t.exitFocusMode}</button>}
       <header className="topbar" onPointerDownCapture={event => {
         if (!(event.target as Element).closest('[data-popover-root]')) setTopbarPopover(null);
       }} onKeyDownCapture={event => {
@@ -4969,6 +4986,11 @@ function Workspace() {
         onMobileActive={() => { setTopbarPopover(null); setChatCardMenu(undefined); }}
         preserveFocus={guideEditInProgress || !!attachmentPick || !!document.activeElement?.closest('.paragraph-editor') ||
           (selectingProject && !!projectTabs.current?.contains(document.activeElement))}
+        enterFocus={focusAvailable ? () => {
+          setTopbarPopover(null);
+          closeNavigation(false);
+          setFocusProject(focusAvailable);
+        } : undefined}
         onClose={closeNavigation}
         onSelect={async (id, row) => {
           finishAnswerReturn();
@@ -5382,7 +5404,7 @@ function Workspace() {
             </ViewportPortal>
           </ReactFlow>
         ) : null}
-        {state && <CanvasZoomTools />}
+        {state && !focusMode && <CanvasZoomTools />}
         {(showNoProjects || showEmptyCanvas) && (
           <section className="workspace-empty" aria-labelledby="workspace-empty-title">
             <img src={brandMark} width="55" height="55" alt="" />
@@ -5401,7 +5423,7 @@ function Workspace() {
             {!showNoProjects && <p>{t.paste}</p>}
           </section>
         )}
-        {state && canvasVisible && !exportVisual && (stylingNewObject ||
+        {state && canvasVisible && !focusMode && !exportVisual && (stylingNewObject ||
           (!showingPlacement && !selectedConnectors.length && !selectedFrameIds.length && !canvasSelection.value.targets.length)) &&
           <NewToolAppearance key={styleTool + layout.chatVisible} tool={styleTool} compact={layout.chatVisible} full={connectorCreate.mode}
             blocked={toolsBlocked || !!connectorDraft || !preferences || workspaceAppearance.issue === 'denied'}
@@ -5414,7 +5436,7 @@ function Workspace() {
           blocked={connectorEdit.keyboardBlocked()} composing={() => composition.current} preview={connectorEdit.previewFree}
           choose={connectorEdit.chooseFree} cancel={connectorEdit.cancel} />}
         {state && !stylingNewObject && (!connectorEdit.keyboardActive || connectorEdit.keyboardMoving) && (state.connectors ?? []).filter(value => value.id === exclusiveConnector).map(value =>
-          <ConnectorPathControls key={value.id} value={value} blocked={busy || historyBlocked || composition.current || !!pendingAction.current || connectorEdit.hasPending()}
+          <ConnectorPathControls key={value.id} moveOnly={focusMode} value={value} blocked={busy || historyBlocked || composition.current || !!pendingAction.current || connectorEdit.hasPending()}
             appearance={style => void afterConnectorLabel(value, prepared => { void action({ commandId: crypto.randomUUID(), projectId: state.project.id, type: 'connector.style', expected: prepared.versionId, payload: { id: prepared.id, style } }); })}
             reverse={reverseConnectors}
             editLabel={origin => void beginConnectorLabel(value.id, origin)}
@@ -5432,14 +5454,14 @@ function Workspace() {
         </div>}
         {state && (
           <div className="canvas-dock-stack">
-            {canvasVisible && <div className="canvas-quick-tools" data-project-action role="group" aria-label="快捷操作">
+            {canvasVisible && !focusMode && <div className="canvas-quick-tools" data-project-action role="group" aria-label="快捷操作">
               {historyTools}
               <span className="canvas-tool-divider" role="separator" aria-orientation="vertical" />
               <CanvasToolButton label="删除" disabled={toolsBlocked || !removeSelection} onClick={removeSelection} />
               <CanvasToolButton label="创建副本" disabled={toolsBlocked || !snapshotActions.canCopy} onClick={snapshotActions.duplicate} />
               <SnapshotMenu key={state.project.id} more {...snapshotActions} />
             </div>}
-          <div className="canvas-tool-dock" ref={observeCreationDockHeight} role="group" aria-label="创作工具">
+          {!focusMode && <div className="canvas-tool-dock" ref={observeCreationDockHeight} role="group" aria-label="创作工具">
             <SnapshotMenu key={state.project.id} {...snapshotActions} />
             <CanvasToolButton label="选择"
               aria-disabled={strokeDraw.hasPending() || connectorCreate.hasPending() || undefined}
@@ -5500,6 +5522,7 @@ function Workspace() {
               add={addVideo} viewingId={viewingVideoId} closeViewer={closeVideoViewer} />
             <input ref={imageFile} type="file" hidden accept="image/jpeg,image/png,image/webp,image/gif,image/svg+xml"
               onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void imageInput.begin(file); }} />
+          </div>}
             <div className="canvas-tool-feedback">
               {imageInput.error && <section aria-label="图片导入失败">
                 <p role="alert">{imageInput.error}</p>
@@ -5517,7 +5540,6 @@ function Workspace() {
               {texts.error && <span role="alert">{texts.error}</span>}
               {placing && <span>点击画布放置卡片</span>}
             </div>
-          </div>
           </div>
         )}
       </main>

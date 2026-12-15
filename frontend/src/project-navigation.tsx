@@ -17,7 +17,7 @@ function revealRow(panel: HTMLDivElement, current: HTMLButtonElement) {
 }
 
 export function ProjectNavigation({ projects, activeProjectId, switchMessage, pinned, onPin, onClose, onSelect,
-  mobile, onMobileActive, disabled, creationUnavailable, preserveFocus, empty, onCreate, settings, guide, backup, appearance, appearanceError }: AppearanceControlsProps & {
+  mobile, onMobileActive, disabled, creationUnavailable, preserveFocus, empty, onCreate, settings, guide, backup, enterFocus, appearance, appearanceError }: AppearanceControlsProps & {
   projects: Project[];
   activeProjectId: string | undefined;
   switchMessage: string;
@@ -33,6 +33,7 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
   empty: boolean;
   onCreate: (source: HTMLButtonElement) => void;
   appearanceError: ReactNode;
+  enterFocus: (() => void) | undefined;
   settings: WorkspaceAction | undefined;
   guide: WorkspaceAction | undefined;
   backup: WorkspaceAction | undefined;
@@ -177,7 +178,7 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
       }
     }}>
     <div className="nav-heading">
-      <h2>{t.projects}</h2>
+      <h2 aria-label={t.projects}><span>{t.projects}</span>{english && <span className="nav-short">Projects</span>}</h2>
       {mobile ? <button type="button" aria-label={t.closeNavigation} onClick={() => onClose(true)}>{t.close}</button>
         : <button type="button" aria-pressed={pinned} onClick={onPin}>{t.keepOpen}</button>}
     </div>
@@ -227,7 +228,7 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
         <NewProjectIcon />
         <span>{t.newProject}</span>
       </button>
-      {(settings || guide || backup) && <section className="project-nav-workspace" aria-labelledby="project-nav-workspace">
+      {(settings || guide || backup || enterFocus) && <section className="project-nav-workspace" aria-labelledby="project-nav-workspace">
         <h3 id="project-nav-workspace">{t.workspace}</h3>
         {settings && <button type="button" aria-haspopup="dialog" aria-disabled={settings.disabled} data-workspace-settings
           title={settings.disabled ? t.beforeSettings : undefined}
@@ -249,6 +250,10 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
           {t.language}
         </button>}
         {settings && languagesOpen && <LanguageOptions save={appearance.save} />}
+        {enterFocus && <button type="button" aria-label={t.focusMode} data-enter-focus
+          onMouseDown={event => event.preventDefault()} onClick={enterFocus}>
+          <span>{t.focusMode}</span>{english && <span className="nav-short">Focus</span>}
+        </button>}
         {guide && <button type="button" aria-haspopup="dialog" data-workspace-guide aria-label={t.guide} aria-disabled={guide.disabled}
           title={guide.disabled ? t.beforeGuide : undefined}
           onMouseDown={event => event.preventDefault()} onClick={event => guide.open(event.currentTarget)}><span>{t.guide}</span>{english && <span className="nav-short">Guide</span>}</button>}
