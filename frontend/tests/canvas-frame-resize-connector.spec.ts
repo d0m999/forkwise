@@ -16,10 +16,15 @@ for (const transformed of [false, true]) test(`左侧bound line重合时W中心�
   if (transformed) {
     await page.getByRole('button', { name: '放大', exact: true }).click();
     await expect.poll(() => page.locator('.react-flow__viewport').evaluate(el => new DOMMatrix(getComputedStyle(el).transform).a)).toBeGreaterThan(1);
-    const pane = (await page.locator('.react-flow__pane').boundingBox())!;
+    const blank = await page.locator('.react-flow__pane').evaluate(pane => {
+      const box = pane.getBoundingClientRect();
+      const x = box.left + 120, y = box.bottom - 180;
+      if (document.elementFromPoint(x, y) !== pane) throw new Error('平移起点必须命中空白画布');
+      return { x, y };
+    });
     const beforePan = await page.locator('.react-flow__viewport').evaluate(el => new DOMMatrix(getComputedStyle(el).transform).e);
-    await page.mouse.move(pane.x + 120, pane.y + pane.height - 60); await page.mouse.down({ button: 'middle' });
-    try { await page.mouse.move(pane.x + 180, pane.y + pane.height - 90, { steps: 5 }); } finally { await page.mouse.up({ button: 'middle' }); }
+    await page.mouse.move(blank.x, blank.y); await page.mouse.down({ button: 'middle' });
+    try { await page.mouse.move(blank.x + 60, blank.y - 30, { steps: 5 }); } finally { await page.mouse.up({ button: 'middle' }); }
     await expect.poll(() => page.locator('.react-flow__viewport').evaluate(el => new DOMMatrix(getComputedStyle(el).transform).e)).not.toBe(beforePan);
     await page.getByRole('button', { name: '分区1', exact: true }).click();
   }

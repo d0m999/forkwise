@@ -31,13 +31,9 @@ export function ConnectorPathControls({ value, blocked, choose, remove, move, ap
   const positionInstructions = useId(), positionInput = useRef<HTMLInputElement>(null);
   const [labelPosition, setLabelPosition] = useState(String((value.label?.position ?? 0.5) * 100));
   useEffect(() => { setLabelPosition(String((value.label?.position ?? 0.5) * 100)); }, [value.id, value.label?.position]);
-  return <div className="creation-tools connector-tools" role="group" aria-label="连线路径" style={{ whiteSpace: 'normal', flexWrap: 'wrap' }}>
-    <strong className="connector-tool-title">连线</strong>
-    {([['straight', '直线'], ['elbow', '折线'], ['curve', '曲线']] as const).map(([path, name]) =>
-      <button key={path} type="button" aria-pressed={value.path === path} disabled={blocked} onClick={event => choose(path, event.currentTarget)}>{name}</button>)}
+  return <div className="creation-tools connector-tools connector-style-panel" role="group" aria-label="连线路径">
+    <ConnectorAppearance value={value.style} blocked={blocked} change={appearance} full path={value.path} choose={choose} reverse={reverse} />
     <button type="button" disabled={blocked} onClick={event => editLabel(event.currentTarget)}>{value.label ? '编辑文字' : '添加文字'}</button>
-    <ConnectorAppearance value={value.style} blocked={blocked} change={appearance} />
-    <button type="button" disabled={blocked} onClick={reverse}>反转方向</button>
     {value.label && <>
       <label>标签字号<select disabled={blocked} value={value.label.fontSize} onChange={event => labelStyle({ fontSize: Number(event.target.value) })}>
         {[...new Set([12, 16, 24, 32, value.label.fontSize])].sort((a, b) => a - b).map(size => <option key={size} value={size}>{size} px</option>)}
@@ -83,7 +79,7 @@ export function ConnectorCreateControls({ active, allowBlank, focusFree, blocked
 }) {
   const free = useRef<HTMLButtonElement>(null), instructions = useId();
   useLayoutEffect(() => { if (active && focusFree) free.current?.focus(); }, [active, focusFree]);
-  return <div className="creation-tools connector-tools" role="group" aria-label="键盘创建连线" style={{ whiteSpace: 'normal', flexWrap: 'wrap' }}>
+  return <div className="creation-tools connector-tools connector-keyboard-create" role="group" aria-label="键盘创建连线" style={{ whiteSpace: 'normal', flexWrap: 'wrap' }}>
     {!active && <p className="connector-create-hint">从卡片边缘的圆点拖出连线，也可以从画布空白处拖动。</p>}
     {allowBlank && <button type="button" disabled={blocked} onClick={event => start(event.currentTarget)}
       onKeyDown={event => { if (event.nativeEvent.isComposing || event.keyCode === 229 || composing()) { event.preventDefault(); event.stopPropagation(); } }}>从画布中央起线</button>}

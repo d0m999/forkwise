@@ -613,8 +613,7 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
 }
 .canvas-connector { position: absolute; overflow: visible; pointer-events: none; color: var(--connector-ink); }
 .canvas-connector path { fill: none; stroke: currentColor; stroke-width: var(--connector-stroke); stroke-linecap: round; pointer-events: stroke; }
-.canvas-connector[data-connector-id] { color: var(--line-color); }
-.connector-preview { color: var(--canvas-selection-color); }
+.canvas-connector:is([data-connector-id], .connector-preview) { color: var(--line-color); }
 .canvas-connector[aria-pressed=true] path { filter: drop-shadow(0 0 2px var(--canvas-selection-color)); }
 .connector-label, .connector-label-input[readonly] { color: var(--label-color, inherit); }
 .connector-label { position: absolute; transform: translate(-50%, -50%); max-width: 280px; white-space: pre-wrap; overflow-wrap: anywhere; text-align: center; line-height: 1.4; z-index: var(--connector-controls-layer); background: #f6f7f9; border: 0; padding: 2px 4px; pointer-events: auto; }
@@ -625,8 +624,9 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
 .connector-label-position input { width: 6em; }
 .connector-label-position p { margin: 0; font-size: 12px; }
 .connector-label:not(.connector-label-session) { cursor: grab; touch-action: none; user-select: none; }
+.canvas-connector[aria-pressed=true]:has(path[opacity="0"]),
 .canvas-connector:focus-visible { outline: var(--connector-focus-width) solid var(--canvas-selection-color); outline-offset: var(--connector-focus-offset); }
-.connector-preview path { stroke-width: 3px; stroke-dasharray: 5 4; pointer-events: none; }
+.connector-preview path { pointer-events: none; }
 .connector-snap-target {
   position: absolute;
   z-index: calc(var(--connector-controls-layer) + 1);
@@ -2816,7 +2816,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 :root[data-color-scheme="dark"] :is(.connector-label, .connector-label-input[readonly]) {
   color: oklch(from var(--label-color, var(--workspace-ink)) max(l, 0.83) c h);
 }
-:root[data-color-scheme="dark"] .canvas-connector[data-connector-id] {
+:root[data-color-scheme="dark"] .canvas-connector:is([data-connector-id], .connector-preview) {
   color: oklch(from var(--line-color) max(l, 0.72) c h);
 }
 :root[data-color-scheme="dark"] :is(.card-color, .tag-swatches) {

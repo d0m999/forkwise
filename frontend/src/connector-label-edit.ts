@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ConnectorCreateCommand, ConnectorLabelCommand, ConnectorStyleCommand, DEFAULT_CONNECTOR_STYLE, type CanvasConnector, type ConnectorLabel } from '../../backend/src/mapping/connector-contracts';
+import { ConnectorCreateCommand, ConnectorLabelCommand, type CanvasConnector, type ConnectorLabel } from '../../backend/src/mapping/connector-contracts';
 import { api, MappingError, type Command, type ProjectState } from './api';
 
 export type ConnectorLabelSession = { projectId: string; value: CanvasConnector; label: ConnectorLabel; editGroup: string };
@@ -220,9 +220,7 @@ function validLine(value: CanvasConnector, projectId: string): boolean {
   if (!value || value.kind !== 'connector' || !ConnectorLabelCommand.shape.expected.safeParse(value.versionId).success || typeof value.path !== 'string') return false;
   const envelope = { commandId: 'validate-record', projectId };
   return ConnectorCreateCommand.safeParse({ ...envelope, type: 'connector.create', expected: null,
-    payload: { id: value.id, start: value.start, end: value.end, path: value.path } }).success &&
-    (value.style === undefined || !!value.style && Object.keys(DEFAULT_CONNECTOR_STYLE).every(key => key in value.style!) &&
-      ConnectorStyleCommand.safeParse({ ...envelope, type: 'connector.style', expected: value.versionId, payload: { id: value.id, style: value.style } }).success) &&
+    payload: { id: value.id, start: value.start, end: value.end, path: value.path, style: value.style } }).success &&
     (value.label === undefined || ConnectorLabelCommand.safeParse({ ...envelope, type: 'connector.label', expected: value.versionId, payload: { id: value.id, label: value.label } }).success);
 }
 function validRecord(input: unknown): input is LabelRecord {

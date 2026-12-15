@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { z } from 'zod';
-import { ConnectorPointImportCheck } from './connector-contracts.js';
+import { ConnectorPointImportCheck, ConnectorStyleSchema } from './connector-contracts.js';
 import { ImageContentImportCheck } from './image-contracts.js';
 import { OrganizeArchiveImportCheck } from './organize-archive.js';
 import { CardOrigin } from './organize-contracts.js';
@@ -48,6 +48,9 @@ export function hasVideoChangeEvidence(receipt: unknown) {
   return isRecord(receipt) && (Object.hasOwn(receipt, 'videoChange') || Object.hasOwn(receipt, 'videoChanges') || Object.hasOwn(receipt, 'videoVersions') ||
     (isRecord(receipt.historyTarget) && ['video.create', 'video.resize'].includes(String(receipt.historyTarget.label))));
 }
+
+// Validate known fields without dropping extensions from the original package.
+const connectorStyleImport = ConnectorStyleSchema.strip().optional();
 
 function deepEqual(left: unknown, right: unknown): boolean {
   if (left === right) return true;
@@ -303,6 +306,8 @@ export function verifyProjectRecords(mapping: Record<string, unknown>, failures:
     if (!isRecord(value)) return fail(failures, 'RECORD_FIELD', path, 'connector object', value);
     requireString(failures, `${path}.id`, value.id);
     requireString(failures, `${path}.versionId`, value.versionId);
+    if (!connectorStyleImport.safeParse(value.style).success)
+      fail(failures, 'RECORD_FIELD', `${path}.style`, 'valid connector style', value.style);
     if (!['straight', 'elbow', 'curve'].includes(value.path as string)) fail(failures, 'RECORD_FIELD', `${path}.path`, 'straight/elbow/curve', value.path);
     for (const end of ['start', 'end'] as const) {
       const endpoint = value[end];
@@ -609,6 +614,8 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
     const key = `${value.domain}\u0000${value.id}\u0000${value.versionId}`;
     if (versionValues.has(key)) fail(failures, 'DUPLICATE_ID', path, 'unique (domain,id,versionId)', key.replaceAll('\u0000', '/'));
     versionValues.set(key, value.value);
+    if (value.domain === 'connector' && !connectorStyleImport.safeParse(value.value.style).success)
+      fail(failures, 'VERSION_FIELD', `${path}.value.style`, 'valid connector style', value.value.style);
     if (value.domain === 'externalCandidateTitle') {
       const parsed = ExternalCandidateTitleVersion.safeParse(value.value);
       if (!parsed.success || parsed.data.versionId !== value.versionId)
@@ -666,7 +673,9 @@ function verifyManifest(manifest: Record<string, unknown>, files: Map<string, Bu
   for (const [name, domain] of [['connectors', 'connector'], ['frames', 'frame'], ['groups', 'group'], ['tags', 'tag']] as const) {
     list(map, name).forEach((value, index) => {
       if (!isRecord(value)) return;
-      requireVersion(domain, value.id, value.versionId, `mapping.${name}[${index}].versionId`);
+      const version = requireVersion(domain, value.id, value.versionId, `mapping.${name}[${index}].versionId`);
+      if (domain === 'connector' && version && !deepEqual(value.style, version.style))
+        fail(failures, 'VERSION_FIELD', `mapping.${name}[${index}].style`, version.style, value.style);
     });
   }
   list(map, 'containment').forEach((value, index) => {

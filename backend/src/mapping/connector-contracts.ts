@@ -5,7 +5,7 @@ export const ConnectorPathSchema = z.enum(['straight', 'elbow', 'curve']);
 const Marker = z.enum(['none', 'open-arrow', 'triangle', 'dot', 'diamond']);
 export const ConnectorStyleSchema = z.object({ startMarker: Marker, endMarker: Marker,
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/), width: z.number().finite().positive(),
-  dash: z.enum(['solid', 'dashed']),
+  dash: z.enum(['solid', 'dashed']), opacity: z.number().finite().min(0).max(1).optional(),
 }).strict();
 export type ConnectorStyle = z.infer<typeof ConnectorStyleSchema>;
 export const ConnectorLabelSchema = z.object({ text: z.string(), position: z.number().finite().min(0).max(1),
@@ -45,6 +45,7 @@ export const ConnectorCreateCommand = z.object({
     start: Endpoint,
     end: Endpoint,
     path: ConnectorPathSchema.default('straight'),
+    style: ConnectorStyleSchema.optional(),
   }).strict(),
 }).strict();
 export const ConnectorReconnectCommand = z.object({

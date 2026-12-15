@@ -66,6 +66,7 @@ test('完整投影拒绝同快照内连线外观和标签索引与详情不一�
     payload: { id: 'checked-line', label: { text: '完整😀标签', position: 0.3, fontSize: 16, color: '#252933', bold: false } } });
   const mutate: [string, (line: ConnectorIndex) => void][] = [
     ['起点标记', line => { line.style!.startMarker = 'dot'; }], ['终点标记', line => { line.style!.endMarker = 'diamond'; }],
+    ['不透明度', line => { line.style!.opacity = 0.5; }],
     ['线色', line => { line.style!.color = '#123456'; }], ['线宽', line => { line.style!.width = 8; }], ['线型', line => { line.style!.dash = 'dashed'; }],
     ['标签位置', line => { line.label!.position = 0.6; }], ['标签字号', line => { line.label!.fontSize = 24; }],
     ['标签颜色', line => { line.label!.color = '#123456'; }], ['标签加粗', line => { line.label!.bold = true; }],
@@ -146,13 +147,21 @@ test('选中操作栏分别设置五种端标和外观且撤销重开保留端�
   await page.reload(); await expect(page.getByRole('status')).toHaveText('已保存到本机');
   const original = (await workspace.state()).connectors![0]!;
   const line = page.getByRole('button', { name: '普通连线', exact: true }); await line.click();
-  await expect(page.getByRole('combobox', { name: '起点标记', exact: true }), '选中栏须公开独立起点标记入口').toBeVisible();
+  await expect(page.getByRole('button', { name: '起点标记', exact: true }), '选中栏须公开独立起点标记入口').toBeVisible();
   const shapes = { none: null, 'open-arrow': 'polyline', triangle: 'polygon', dot: 'circle', diamond: 'polygon' };
   for (const endpoint of ['start', 'end'] as const) {
-    const control = page.getByRole('combobox', { name: endpoint === 'start' ? '起点标记' : '终点标记', exact: true });
-    await expect(control.locator('option')).toHaveCount(5);
-    for (const marker of ['none', 'open-arrow', 'triangle', 'dot', 'diamond'] as const) {
-      await control.selectOption(marker);
+    const side = endpoint === 'start' ? '起点' : '终点';
+    const control = page.getByRole('button', { name: side + '标记', exact: true });
+    const options = page.getByRole('group', { name: side + '标记选项' });
+    for (const [marker, name] of [['none', '无标记'], ['open-arrow', '开放箭头'], ['triangle', '三角箭头'], ['dot', '圆点'], ['diamond', '菱形']] as const) {
+      await control.click();
+      await expect(options.getByRole('button')).toHaveCount(5);
+      await expect(options.getByRole('button', { pressed: true })).toHaveCount(1);
+      const choice = options.getByRole('button', { name: side + name });
+      await expect(choice.locator('svg')).toBeVisible();
+      await expect(choice).toHaveText('');
+      await choice.click();
+      await expect(options).toHaveCount(0);
       await expect.poll(async () => (await workspace.state()).connectors![0]!.style![endpoint === 'start' ? 'startMarker' : 'endMarker']).toBe(marker);
       await expect.poll(() => line.locator('path').evaluate((element, side) => {
         const style = getComputedStyle(element), reference = side === 'start' ? style.markerStart : style.markerEnd;
@@ -163,6 +172,8 @@ test('选中操作栏分别设置五种端标和外观且撤销重开保留端�
   }
   await page.getByLabel('线条颜色', { exact: true }).fill('#123456');
   await expect.poll(async () => (await workspace.state()).connectors![0]!.style!.color).toBe('#123456');
+  await page.getByRole('combobox', { name: '不透明度', exact: true }).selectOption('0.5');
+  await expect(line.locator('path')).toHaveCSS('opacity', '0.5');
   await page.getByRole('combobox', { name: '线宽', exact: true }).selectOption('8');
   await expect.poll(async () => (await workspace.state()).connectors![0]!.style!.width).toBe(8);
   await page.getByRole('combobox', { name: '线型', exact: true }).selectOption('dashed');
@@ -176,8 +187,101 @@ test('选中操作栏分别设置五种端标和外观且撤销重开保留端�
   await expect.poll(async () => (await workspace.state()).connectors![0]!.style!.dash).toBe('dashed');
   const saved = (await workspace.state()).connectors![0]!;
   expect(saved).toMatchObject({ start: original.start, end: original.end, path: original.path,
-    style: { startMarker: 'diamond', endMarker: 'diamond', color: '#123456', width: 8, dash: 'dashed' } });
+    style: { startMarker: 'diamond', endMarker: 'diamond', color: '#123456', width: 8, dash: 'dashed', opacity: 0.5 } });
   await workspace.restart(); await page.reload(); await expect(page.getByRole('status')).toHaveText('已保存到本机');
   expect((await workspace.state()).connectors).toEqual([saved]);
   await expect(line.locator('path')).toHaveCSS('stroke', 'rgb(18, 52, 86)');
+});
+
+test('新建样式连续画蓝线，Codex 并排修改旧线后继续画蓝线', async ({ page, workspace }) => {
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const color = page.getByLabel('线条颜色', { exact: true });
+  const blue = '#2455cc', red = '#dc2632';
+  const lines = button('普通连线');
+  await color.fill(blue);
+  await page.getByRole('combobox', { name: '不透明度', exact: true }).selectOption('0.5');
+  async function draw(index: number) {
+    await button('连线').click();
+    if (!index) await button('曲线').click();
+    await page.mouse.move(155, 180 + index * 110);
+    await page.mouse.down();
+    await page.mouse.move(595, 232 + index * 110, { steps: 5 });
+    const preview = page.getByRole('img', { name: '连线预览' }).locator('path');
+    await expect(preview).toHaveCSS('stroke', 'rgb(36, 85, 204)');
+    await expect(preview).toHaveCSS('opacity', '0.5');
+    await expect(preview).toHaveAttribute('d', /C/);
+    await page.mouse.up();
+    await expect(lines).toHaveCount(index + 1);
+    await expect(lines.nth(index).locator('path')).toHaveCSS('stroke', 'rgb(36, 85, 204)');
+  }
+  for (let i = 0; i < 3; i++) await draw(i);
+  await page.mouse.click(110, 475);
+  await button('Codex 对话').click();
+  await button('展开常用样式').click();
+  await expect(color).toHaveValue(blue);
+  await lines.nth(1).click();
+  await expect(button('终点标记')).toBeVisible();
+  await color.fill(red);
+  await expect(lines.nth(1).locator('path')).toHaveCSS('stroke', 'rgb(220, 38, 50)');
+  await page.mouse.click(110, 475);
+  await expect(button('展开常用样式')).toBeVisible();
+  await button('Codex 对话').click();
+  await expect(color).toHaveValue(blue);
+  await draw(3);
+  expect((await workspace.state()).connectors!.map(line => line.style!.color)).toEqual([blue, red, blue, blue]);
+  await button('撤销').click();
+  await expect(lines).toHaveCount(3);
+});
+
+test('极矮画布保留建卡、键盘起线与两端标记的真实点击位置', async ({ page, workspace: _workspace }) => {
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await page.setViewportSize({ width: 320, height: 220 });
+  await page.locator('.workspace-empty button').click({ trial: true });
+  await button('连线').click();
+  await button('展开常用样式').click();
+  for (const end of ['起点', '终点']) {
+    await button(end + '标记').click();
+    await button(end + '菱形').click();
+    await expect(button(end + '标记')).toHaveAttribute('aria-expanded', 'false');
+  }
+  await button('从画布中央起线').click();
+  await expect(button('连线自由终点')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await button('选择').click();
+  await page.locator('.workspace-empty button').click({ trial: true });
+});
+
+test('键盘选标记后焦点留在对应端，等待保存时主动移走焦点也能保留', async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'connector.create', expected: null,
+    payload: { id: 'focus-line', start: { kind: 'free', point: { x: 100, y: 190 } }, end: { kind: 'free', point: { x: 550, y: 300 } } } });
+  await page.reload();
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('普通连线').press('Enter');
+  const start = button('起点标记'), end = button('终点标记');
+  await start.press('Enter');
+  await button('起点菱形').press('Enter');
+  await expect(start).toHaveAttribute('aria-description', '菱形');
+  await expect(start).toBeEnabled();
+  await expect(start).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(end).toBeFocused();
+
+  let release = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/mapping/execute', async route => {
+    if (route.request().postDataJSON().type === 'connector.style') await gate;
+    await route.continue();
+  });
+  try {
+    await end.press('Enter');
+    await button('终点圆点').press('Enter');
+    await expect(end).toBeDisabled();
+    await expect(end).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(start).toBeFocused();
+  } finally { release(); }
+  await expect(end).toHaveAttribute('aria-description', '圆点');
+  await expect(end).toBeEnabled();
+  await expect(start).toBeFocused();
 });

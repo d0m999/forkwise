@@ -22,7 +22,7 @@ it('连线样式省略的字段不会清空默认值或制造历史', () => {
     const line = f.connector('line', f.free(20, 30), f.free(220, 130));
     const state = f.state(), history = f.history();
     const receipt = f.run({ type: 'connector.style', expected: line.versionId,
-      payload: { id: line.id, style: { startMarker: undefined, color: undefined, width: undefined } } });
+      payload: { id: line.id, style: { startMarker: undefined, color: undefined, width: undefined, opacity: 1 } } });
     expect(f.state()).toEqual(state);
     expect(f.history()).toEqual(history);
     expect(receipt).toMatchObject({ revision: state.project.revision, changedIds: [] });
@@ -35,7 +35,7 @@ it('多选普通连线逐条交换自己的端标并以一次撤销恢复', () =
     const a = f.connector('a', f.free(0, 0), f.free(100, 50));
     const b = f.connector('b', f.free(10, 80), f.free(80, 100));
     f.run({ type: 'connector.style', expected: b.versionId,
-      payload: { id: b.id, style: { startMarker: 'dot', endMarker: 'triangle', color: '#abcdef', width: 2, dash: 'dashed' } } });
+      payload: { id: b.id, style: { startMarker: 'dot', endMarker: 'triangle', color: '#abcdef', width: 2, dash: 'dashed', opacity: 0 } } });
     const originals = f.state().connectors!;
     const history = f.history();
     const command = { commandId: 'reverse-pair', type: 'connector.reverse',
@@ -44,7 +44,7 @@ it('多选普通连线逐条交换自己的端标并以一次撤销恢复', () =
     const changed = f.state().connectors!;
     expect(changed).toEqual([
       { ...originals[0], versionId: expect.any(String), style: { startMarker: 'open-arrow', endMarker: 'none', color: '#626e81', width: 4, dash: 'solid' } },
-      { ...originals[1], versionId: expect.any(String), style: { startMarker: 'triangle', endMarker: 'dot', color: '#abcdef', width: 2, dash: 'dashed' } },
+      { ...originals[1], versionId: expect.any(String), style: { startMarker: 'triangle', endMarker: 'dot', color: '#abcdef', width: 2, dash: 'dashed', opacity: 0 } },
     ]);
     expect(receipt.changedIds).toEqual(['a', 'b']);
     expect(f.history().undo).toHaveLength(history.undo.length + 1);
@@ -78,5 +78,29 @@ it('普通连线独立修改端标和外观只产生一个可撤销动作', () =
     expect(f.state().connectors).toEqual([{ ...original, versionId: expect.any(String) }]);
     f.run({ type: 'history.redo', expected: f.state().project.revision, payload: {} });
     expect(f.state().connectors).toEqual([{ ...changed, versionId: expect.any(String) }]);
+  } finally { f.close(); }
+});
+
+it('创建时一次保存路径与完整样式，透明度随撤销重做、局部编辑与重开保留', () => {
+  const f = lifecycleFixture();
+  try {
+    const style = { startMarker: 'triangle', endMarker: 'dot', color: '#123abc', width: 8, dash: 'dashed', opacity: 0.35 };
+    const payload = { id: 'styled', path: 'curve', start: f.free(0, 0), end: f.free(200, 120), style };
+    const before = f.history();
+    for (const invalid of [{ opacity: 0.5 }, { ...style, opacity: -0.1 }, { ...style, opacity: 1.1 }, { ...style, extra: 0 }]) {
+      expect(() => f.run({ type: 'connector.create', expected: null, payload: { ...payload, style: invalid } })).toThrow();
+      expect(f.history()).toEqual(before);
+    }
+    f.run({ type: 'connector.create', expected: null, payload });
+    expect(f.state().connectors![0]).toMatchObject(payload);
+    expect(f.history().undo).toHaveLength(before.undo.length + 1);
+    f.run({ type: 'history.undo', expected: f.state().project.revision, payload: {} });
+    expect(f.state().connectors).toEqual([]);
+    f.run({ type: 'history.redo', expected: f.state().project.revision, payload: {} });
+    const restored = f.state().connectors![0]!;
+    expect(restored).toMatchObject(payload);
+    f.run({ type: 'connector.style', expected: restored.versionId, payload: { id: restored.id, style: { color: '#000000' } } });
+    f.reopen();
+    expect(f.state().connectors![0]!.style).toEqual({ ...style, color: '#000000' });
   } finally { f.close(); }
 });

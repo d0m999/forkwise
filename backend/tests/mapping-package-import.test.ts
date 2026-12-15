@@ -95,7 +95,8 @@ function seedMixed(fixture: Fixture) {
   execute(frameCommand('inner', [created.shapes![0]!.item.id], { x: 220, y: 300, width: 240, height: 160 }, 'outer'));
   execute({ commandId: 'group', projectId: 'p', type: 'group.create', expected: { groups: { 'group-1': null }, containment: { [created.images![0]!.item.id]: null, [created.strokes![0]!.item.id]: null } }, payload: { id: 'group-1', itemIds: [created.images![0]!.item.id, created.strokes![0]!.item.id] } });
   execute({ commandId: 'attach', projectId: 'p', type: 'attachment.attach', expected: { attachment: null, target: { itemId: read().cards[0]!.item.id, versionId: read().cards[0]!.item.versionId }, containment: null }, payload: { itemId: read().texts![0]!.item.id, targetItemId: read().cards[0]!.item.id } });
-  execute({ commandId: 'connector', projectId: 'p', type: 'connector.create', expected: null, payload: { id: 'line-1', start: { kind: 'bound', itemId: read().cards[0]!.item.id, side: 'right' }, end: { kind: 'bound', itemId: read().shapes![0]!.item.id, side: 'left' }, path: 'straight' } });
+  execute({ commandId: 'connector', projectId: 'p', type: 'connector.create', expected: null, payload: { id: 'line-1', start: { kind: 'bound', itemId: read().cards[0]!.item.id, side: 'right' }, end: { kind: 'bound', itemId: read().shapes![0]!.item.id, side: 'left' },
+    path: 'straight', style: { startMarker: 'none', endMarker: 'triangle', color: '#234567', width: 2, dash: 'solid', opacity: 0.45 } } });
   execute({ commandId: 'tag', projectId: 'p', type: 'tag.create', expected: { cardTags: null }, payload: { id: 'tag-1', name: '风险', cardId: 'card-1' } });
   execute({ commandId: 'appearance', projectId: 'p', type: 'card.appearance', expected: read().cards[0]!.appearance?.versionId ?? null, payload: { id: 'card-1', titleColor: '#f3dfe5', showPreview: true } });
   return { svg, pdf, unknown };
@@ -280,6 +281,8 @@ describe('隔离导入完整项目包', () => {
       expect(outerParent!.parent).toEqual({ kind: 'frame', id: importedOuter.id });
       expect(imported.connectors![0]!.start).toEqual(manifest.mapping.connectors[0].start);
       expect(imported.connectors![0]!.end).toEqual(manifest.mapping.connectors[0].end);
+      expect(imported.connectors![0]!.style).toEqual(manifest.mapping.connectors[0].style);
+      expect(imported.connectors![0]!.style!.opacity).toBe(0.45);
       expect(imported.connectors![0]!.versionId).toBe(manifest.mapping.connectors[0].versionId);
 
       const history = mapping.read({ type: 'history', projectId: 'q' }, human);
@@ -564,6 +567,14 @@ describe('隔离导入完整项目包', () => {
         const mapping = manifest.mapping as Record<string, any>;
         mapping.stored[name] = (mapping[name] as unknown[]).map((value) => ({ json: JSON.stringify(value) }));
       };
+      for (const [opacity, code] of [[1.1, 'RECORD_FIELD'], [0, 'VERSION_FIELD']] as const) {
+        const bytes = rewriteManifest(good, manifest => {
+          const mapping = manifest.mapping as Record<string, any>;
+          mapping.connectors[0].style.opacity = opacity;
+          syncStored(manifest, 'connectors');
+        });
+        cases.push({ name: 'connector-opacity-' + opacity, bytes, code });
+      }
       const malformedCard = rewriteManifest(good, (manifest) => {
         const mapping = manifest.mapping as Record<string, any>;
         mapping.cards.push({ id: 'broken-card' });

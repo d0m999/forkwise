@@ -38,7 +38,11 @@ test('单卡取消和保存后仍可操作同一条旧静止线及其标签', as
   async function previewCardDrag() {
     await movingNode.locator('.title-button').click();
     await expect(toolbar).toBeVisible();
-    const toolbarTop = (await toolbar.boundingBox())!.y;
+    // 静止时为直拉入口留 20px，拖动时回到普通浮栏间距 12px。
+    await expect.poll(async () => {
+      const box = (await toolbar.boundingBox())!;
+      return startBox.y - box.y - box.height;
+    }).toBeCloseTo(20, 0);
     await page.keyboard.down('Alt');
     await page.mouse.move(startBox.x + 80, startBox.y + startBox.height - 12);
     await page.mouse.down();
@@ -46,7 +50,11 @@ test('单卡取消和保存后仍可操作同一条旧静止线及其标签', as
     await expect.poll(async () => (await connectorSurfaceBox(page, card.item.id)).x).toBeCloseTo(startBox.x + 100, 0);
     const moved = await connectorSurfaceBox(page, card.item.id);
     await expect.poll(async () => (await connectorSvgEnds(following)).start.x).toBeCloseTo(moved.x + moved.width, 0);
-    await expect.poll(async () => (await toolbar.boundingBox())!.y).toBeCloseTo(toolbarTop + 60, 0);
+    expect(moved.y).toBeCloseTo(startBox.y + 60, 0);
+    await expect.poll(async () => {
+      const box = (await toolbar.boundingBox())!;
+      return moved.y - box.y - box.height;
+    }).toBeCloseTo(12, 0);
     const preview = await connectorSvgEnds(following);
     expect(preview.start.y).toBeCloseTo(moved.y + moved.height / 2, 0);
     expect(preview.end).toEqual(originalFollow.end);

@@ -127,7 +127,7 @@ export function captureExportSelection(db: Database.Database, state: ProjectStat
       (endpoint.kind !== 'bound' || endpoint.target.kind !== 'group' || renderableGroups.has(spatialKey('group', endpoint.itemId))))) {
       const { style, label } = line;
       return [{ ...fields(line, 'id', 'kind', 'versionId', 'path'), start: lineEndpoint(line.start), end: lineEndpoint(line.end),
-        ...(style && { style: { ...fields(style, 'startMarker', 'endMarker', 'width', 'dash'),
+        ...(style && { style: { ...fields(style, 'startMarker', 'endMarker', 'width', 'dash', 'opacity'),
           color: canvasColor(style.color) ?? DEFAULT_CONNECTOR_STYLE.color } }),
         ...(label && { label: { ...fields(label, 'text', 'position', 'fontSize', 'bold'),
           color: canvasColor(label.color) ?? DEFAULT_CONNECTOR_STYLE.color } }) }];

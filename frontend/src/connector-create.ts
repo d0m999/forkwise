@@ -3,18 +3,20 @@ import { useRef, useState, type PointerEvent } from 'react';
 import type { Command, Receipt } from '../../backend/src/mapping/contracts';
 import { MappingError, type ProjectState } from './api';
 import type { ConnectorPoint } from './connector-geometry';
-import type { ConnectorEndpoint } from '../../backend/src/mapping/connector-contracts';
+import type { CanvasConnector, ConnectorEndpoint, ConnectorStyle } from '../../backend/src/mapping/connector-contracts';
 import { ConnectorCreateRecovery } from './connector-recovery';
 import type { ConnectorTarget } from './connector-targets';
 
 type Create = Extract<Command, { type: 'connector.create' }>;
-export type ConnectorDraft = { projectId: string; start: ConnectorPoint; end: ConnectorPoint; startEndpoint: ConnectorEndpoint; endEndpoint: ConnectorEndpoint };
+export type ConnectorDefaults = { path: CanvasConnector['path']; style: ConnectorStyle };
+export type ConnectorDraft = ConnectorDefaults & { projectId: string; start: ConnectorPoint; end: ConnectorPoint; startEndpoint: ConnectorEndpoint; endEndpoint: ConnectorEndpoint };
 function bindTarget(target: ConnectorTarget): Extract<ConnectorEndpoint, { kind: 'bound' }> {
   return { kind: 'bound', itemId: target.itemId, ...(target.targetKind ? { targetKind: target.targetKind } : {}), side: target.side };
 }
 const MIN_DRAG_PX = 4;
 const MIN_FREE_LENGTH = 1;
 type Adapters = {
+  defaults: ConnectorDefaults;
   current: () => ProjectState | null;
   blocked: () => boolean;
   prepare: (projectId: string) => Promise<boolean>;
@@ -119,7 +121,7 @@ export function useConnectorCreate(adapters: Adapters) {
   }
   function submit(value: ConnectorDraft, fromKeyboard = false) {
     const command: Create = { commandId: crypto.randomUUID(), projectId: value.projectId, type: 'connector.create', expected: null,
-      payload: { id: crypto.randomUUID(), path: 'straight', start: value.startEndpoint, end: value.endEndpoint } };
+      payload: { id: crypto.randomUUID(), path: value.path, style: value.style, start: value.startEndpoint, end: value.endEndpoint } };
     pending.current = command; confirmed.current = null;
     setFocusId(fromKeyboard ? command.payload.id : null); setDraft(value); setWorking(true); setError(''); void send(command);
   }
@@ -141,7 +143,7 @@ export function useConnectorCreate(adapters: Adapters) {
     const projectId = latest.current.current()?.project.id, point = latest.current.center();
     if (!mode || !projectId || !point || keyboardBlocked() || keyboard.current) return;
     const endpoint: ConnectorEndpoint = { kind: 'free', point };
-    const value = { projectId, start: point, end: point, startEndpoint: endpoint, endEndpoint: endpoint };
+    const value = { ...latest.current.defaults, projectId, start: point, end: point, startEndpoint: endpoint, endEndpoint: endpoint };
     keyboard.current = { value, origin }; setDraft(value); setError('');
   }
   function previewFree(dx = 0, dy = 0) {
@@ -170,7 +172,7 @@ export function useConnectorCreate(adapters: Adapters) {
     const endpoint = bindTarget(target);
     const captured = keyboard.current;
     if (!captured) {
-      const value: ConnectorDraft = { projectId, start: target.point, end: target.point, startEndpoint: endpoint,
+      const value: ConnectorDraft = { ...latest.current.defaults, projectId, start: target.point, end: target.point, startEndpoint: endpoint,
         endEndpoint: { kind: 'free', point: target.point } };
       keyboard.current = { value, origin }; setDraft(value); setError('');
       return;
@@ -193,7 +195,7 @@ export function useConnectorCreate(adapters: Adapters) {
       const client = { x: event.clientX, y: event.clientY };
       const bound = anchor ? { endpoint: bindTarget(anchor), point: anchor.point } : latest.current.origin(client);
       const start = bound?.point ?? latest.current.point(client);
-      const value = { projectId, start, end: start, startEndpoint: bound?.endpoint ?? { kind: 'free' as const, point: start }, endEndpoint: { kind: 'free' as const, point: start } };
+      const value = { ...latest.current.defaults, projectId, start, end: start, startEndpoint: bound?.endpoint ?? { kind: 'free' as const, point: start }, endEndpoint: { kind: 'free' as const, point: start } };
       active.current = { value, pointerId: event.pointerId, element: event.currentTarget, startClient: client };
       event.preventDefault(); event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId); setDraft(value);
       return true;

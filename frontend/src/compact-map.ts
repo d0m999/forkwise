@@ -204,7 +204,7 @@ export async function readCompactMap(
     if (value.id !== item.id || value.kind !== 'connector' || value.versionId !== item.versionId || value.path !== item.path ||
       JSON.stringify(value.start) !== JSON.stringify(item.start) || JSON.stringify(value.end) !== JSON.stringify(item.end))
       throw new Error('连线端点版本与地图快照不一致，请重新读取');
-    const styleFields = ['startMarker', 'endMarker', 'color', 'width', 'dash'] as const;
+    const styleFields = ['startMarker', 'endMarker', 'color', 'width', 'dash', 'opacity'] as const;
     if (value.style === undefined ? item.style !== undefined : !item.style || styleFields.some(field => value.style![field] !== item.style![field]))
       throw new Error('连线外观与地图快照不一致，请重新读取');
     if (value.label == null) {

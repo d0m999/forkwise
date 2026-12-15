@@ -25,7 +25,7 @@ export function planConnectorCreation(db: Database.Database, command: Extract<Co
   requireDistinctFreeEndpoints(payload.start, payload.end);
   requireConnectorEndpoint(db, projectId, payload.start);
   requireConnectorEndpoint(db, projectId, payload.end);
-  return { ...payload, kind: 'connector', versionId: randomUUID(), style: { ...DEFAULT_CONNECTOR_STYLE } };
+  return { ...payload, kind: 'connector', versionId: randomUUID(), style: { ...(payload.style ?? DEFAULT_CONNECTOR_STYLE) } };
 }
 
 export function createConnector(db: Database.Database, command: Extract<ConnectorCommand, { type: 'connector.create' }>): CanvasConnector {
@@ -78,9 +78,10 @@ export function moveConnector(db: Database.Database, command: Extract<ConnectorC
 export function styleConnector(db: Database.Database, command: Extract<ConnectorCommand, { type: 'connector.style' }>): ConnectorChange | null {
   const before = requireConnector(db, command);
   const current = before.style ?? DEFAULT_CONNECTOR_STYLE, patch = command.payload.style;
-  const style = { startMarker: patch.startMarker ?? current.startMarker, endMarker: patch.endMarker ?? current.endMarker,
-    color: patch.color ?? current.color, width: patch.width ?? current.width, dash: patch.dash ?? current.dash };
-  if (JSON.stringify(style) === JSON.stringify(current)) return null;
+  const changes = Object.entries(patch).filter(([key, value]) =>
+    value !== undefined && value !== (key === 'opacity' ? current.opacity ?? 1 : current[key as keyof typeof current]));
+  if (!changes.length) return null;
+  const style = { ...current, ...Object.fromEntries(changes) };
   const after = { ...before, style, versionId: randomUUID() };
   saveConnector(db, command.projectId, after);
   return { before, after };

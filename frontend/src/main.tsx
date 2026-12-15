@@ -77,7 +77,8 @@ import { CanvasStrokeNode, strokeNodes } from './canvas-stroke';
 import { StrokeTools, type PenKind } from './stroke-tools';
 import { StrokePreview, useStrokeDraw } from './stroke-draw';
 import { StrokeCreateRecovery } from './stroke-create-recovery';
-import { useConnectorCreate } from './connector-create';
+import { NewConnectorAppearance } from './connector-appearance';
+import { useConnectorCreate, type ConnectorDefaults } from './connector-create';
 import { useConnectorEdit } from './connector-edit';
 import { captureCardDeletion } from './connector-deletion';
 import { ConnectorCreateControls, ConnectorEndpointControls, ConnectorHandles, ConnectorPathControls } from './connector-controls';
@@ -85,7 +86,7 @@ import { useConnectorTargets } from './connector-targets';
 import { CanvasConnector, ConnectorPreview, ConnectorEntries } from './canvas-connector';
 import { useConnectorLabelEdit } from './connector-label-edit';
 import { DetachedConnectorLabelEditor } from './connector-label';
-import { endpointKey, type CanvasConnector as Connector } from '../../backend/src/mapping/connector-contracts';
+import { DEFAULT_CONNECTOR_STYLE, endpointKey, type CanvasConnector as Connector } from '../../backend/src/mapping/connector-contracts';
 import { ShapeTools, type ShapeType } from './shape-tools';
 import { useCanvasTexts } from './text-session';
 import { ProjectSearch } from './project-search';
@@ -1659,7 +1660,9 @@ function Workspace() {
     return busy || historyBusy || !!historyCommand.current || composition.current || !!pendingAction.current || strokeDraw.hasPending() ||
       shapeMove.hasPending() || !!shapeText.session || texts.hasPending() || appearance.hasPending() || cardLayout.hasPending() || pose.hasPending();
   }
+  const [connectorDefaults, setConnectorDefaults] = useState<ConnectorDefaults>({ path: 'straight', style: DEFAULT_CONNECTOR_STYLE });
   const connectorCreate = useConnectorCreate({
+    defaults: connectorDefaults,
     current: () => authority.current,
     blocked: () => connectorCreationBlocked() || connectorEdit.hasPending(),
     prepare: async projectId => {
@@ -5387,6 +5390,13 @@ function Workspace() {
             {!showNoProjects && <p>{t.paste}</p>}
           </section>
         )}
+        {state && canvasVisible && !exportVisual && !selectedConnectors.length && !selectedFrameIds.length && !canvasSelection.value.targets.length &&
+          (!showingPlacement || connectorCreate.mode) &&
+          <NewConnectorAppearance key={String(layout.chatVisible)} compact={layout.chatVisible} full={connectorCreate.mode}
+            blocked={toolsBlocked || !!connectorDraft} value={connectorDefaults.style} path={connectorDefaults.path}
+            change={patch => setConnectorDefaults(current => ({ ...current, style: { ...current.style, ...patch } }))}
+            choose={path => setConnectorDefaults(current => ({ ...current, path }))}
+            reverse={() => setConnectorDefaults(({ path, style }) => ({ path, style: { ...style, startMarker: style.endMarker, endMarker: style.startMarker } }))} />}
         {state && (connectorCreate.mode || connectorCreate.keyboardActive) && <ConnectorCreateControls active={connectorCreate.keyboardActive}
           allowBlank={connectorCreate.mode} focusFree={connectorCreate.draft?.startEndpoint.kind === 'free'}
           blocked={connectorCreate.keyboardBlocked()} composing={() => composition.current} start={connectorCreate.startBlank}

@@ -390,9 +390,81 @@
   margin: 0;
 }
 
-.canvas:has(.canvas-tool-dock) > .connector-tools {
+.canvas:has(.canvas-tool-dock) > .connector-tools:where(:not(.connector-style-panel)) {
   bottom: calc(var(--quick-bottom) + var(--quick-height) + 8px);
 }
+
+.canvas > .connector-style-panel {
+  inset: var(--search-input-inset) var(--search-input-inset) auto auto;
+  transform: none;
+  box-sizing: border-box;
+  width: 208px;
+  max-width: calc(100% - 20px);
+  max-height: calc(100% - var(--quick-bottom) - var(--quick-height) - 22px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: var(--search-space-sm);
+  gap: var(--search-control-gap);
+  white-space: normal;
+  font-size: var(--search-font-13);
+  box-shadow: var(--canvas-tool-shadow);
+}
+.canvas:has(> .connector-keyboard-create) > .connector-style-panel {
+  max-height: calc(100% - var(--quick-bottom) - var(--quick-height) - 112px);
+}
+/* 激活连线后给右上方的连接点留出空间，收起时仍在右上角。 */
+@media (min-width: 541px) and (min-height: 441px) {
+  .canvas:has(> .connector-keyboard-create) > .connector-style-panel:not(:has(.connector-style-summary[aria-expanded=false])) {
+    top: auto;
+    bottom: calc(var(--quick-bottom) + var(--quick-height) + 96px);
+  }
+}
+/* 选区对话操作位于右上角；极矮窗口已将它移至快捷栏右侧。 */
+@media (min-height: 401px) {
+  .canvas:has(> .chat-context-tools:not(:empty)) > .connector-style-panel {
+    top: 72px;
+    max-height: calc(100% - var(--quick-bottom) - var(--quick-height) - 80px);
+  }
+}
+.connector-style-panel :is(label, .connector-markers, .connector-style-row, .connector-label-position, .connector-style-summary, p) {
+  grid-column: 1 / -1;
+}
+.connector-style-panel label, .connector-style-row, .connector-style-panel button {
+  display: flex;
+  align-items: center;
+  gap: var(--text-tool-inset);
+}
+.connector-style-panel label {
+  justify-content: space-between;
+  padding-left: var(--search-space-xs);
+}
+.connector-style-panel :is(input, select) {
+  width: 48%;
+  min-width: 0;
+  height: 28px;
+  background: var(--workspace-paper);
+  border: var(--search-border-width) solid var(--workspace-line);
+  border-radius: var(--search-radius-6);
+  color: inherit;
+  font: inherit;
+}
+.connector-style-panel button {
+  justify-content: center;
+  padding: var(--search-space-xs) var(--search-border-width);
+  min-height: 30px;
+  min-width: 0;
+  flex: 1;
+}
+.connector-style-panel button[aria-disabled=true] { cursor: wait; opacity: 0.5; }
+.connector-style-panel button[aria-pressed=true] { border-color: var(--workspace-focus); }
+.connector-markers { display: grid; gap: var(--search-space-xs); }
+.connector-markers svg { max-width: 100%; }
+.connector-style-panel .connector-label-position label { width: 100%; }
+.canvas > .connector-style-panel:has(.connector-style-summary[aria-expanded=false]) { width: max-content; padding: var(--text-tool-inset); }
+.connector-style-panel .connector-style-summary { gap: var(--search-space-sm); padding-inline: var(--search-input-inset); }
+.connector-style-summary i { width: var(--search-space-lg); height: var(--search-space-lg); border: var(--search-border-width) solid var(--workspace-line); border-radius: 50%; }
 
 /* Leave room for the creation dock to wrap to two rows beside the board. */
 .workspace:has(.canvas.with-editor) {
@@ -846,4 +918,83 @@
     height: var(--quick-height);
   }
   .chat-context-tools button { height: var(--canvas-tool-size); line-height: 1; padding-block: 0; }
+}
+
+/* 宽矮窗口也将连线选区操作放在快捷栏右侧，面板上方无需再预留一行。 */
+@media (min-width: 851px) and (max-height: 400px) {
+  .canvas:has(> .connector-style-panel) > .chat-context-tools {
+    top: auto;
+    bottom: var(--quick-bottom);
+    max-width: calc(100% - var(--canvas-quick-right, 210px) - var(--search-space-lg));
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: var(--search-border-width);
+  }
+  .canvas:has(> .connector-style-panel) > .chat-context-tools button {
+    flex: none;
+    width: 40px;
+    height: var(--canvas-tool-size);
+    padding: var(--search-border-width);
+    font-size: var(--search-font-12);
+    line-height: 1.2;
+  }
+}
+
+/* 窄窗把连线工具收在快捷栏旁，留出空白拖线与空画布建卡的位置。 */
+@media (max-width: 540px), (max-height: 440px) {
+  .canvas > .connector-style-panel {
+    top: var(--text-tool-inset);
+    right: var(--search-space-xs);
+    gap: var(--text-tool-inset);
+    padding: var(--text-tool-inset);
+  }
+  .canvas > .connector-style-panel, .canvas:has(> .connector-keyboard-create) > .connector-style-panel {
+    max-height: calc(100% - var(--quick-bottom) - var(--quick-height) - var(--search-space-sm));
+  }
+  .canvas:has(.canvas-tool-dock) > .connector-keyboard-create {
+    left: auto;
+    right: var(--search-space-xs);
+    bottom: var(--quick-bottom);
+    max-width: calc(100% - var(--canvas-quick-right, 210px) - 8px);
+    max-height: var(--quick-height);
+    padding: var(--search-border-width);
+    overflow: auto;
+    transform: none;
+    font-size: var(--search-font-12);
+  }
+  .connector-keyboard-create > button { padding: 2px; min-height: 24px; }
+  .connector-keyboard-create p { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@media (max-width: 540px) and (max-height: 520px) {
+  .canvas:has(.connector-style-panel) > .workspace-empty { right: 45%; }
+  .canvas:has(.connector-style-panel) > .workspace-empty :is(img, h2, p) { position: absolute; clip-path: inset(50%); }
+  .canvas > .connector-style-panel { width: 54%; }
+  .connector-style-panel .connector-style-summary { gap: var(--search-space-xs); padding: var(--search-border-width) var(--search-space-xs); min-height: 24px; }
+}
+@media (max-width: 500px) and (max-height: 310px) {
+  .canvas:has(.connector-style-panel) > .workspace-empty { right: var(--search-space-xs); }
+}
+@media (max-height: 310px), (min-width: 501px) and (max-height: 340px) {
+  .canvas:has(.connector-style-panel) .canvas-tool-dock {
+    --canvas-tool-size: 24px;
+    gap: 0;
+    padding: 0;
+  }
+  .canvas:has(.connector-style-panel) .canvas-tool-button:has(.canvas-tool-label) { padding: 0; }
+  .canvas:has(.connector-style-panel) .canvas-tool-label { display: none; }
+  .canvas > .connector-style-panel, .canvas:has(> .connector-keyboard-create) > .connector-style-panel {
+    top: 0;
+    max-height: max(26px, calc(100% - var(--quick-bottom) - var(--quick-height)));
+    padding-block: 0;
+  }
+  .canvas > .connector-style-panel:has(.connector-style-summary[aria-expanded=false]) { padding-block: 0; }
+  .connector-style-panel button { min-height: 24px; padding-block: var(--search-border-width); }
+  .connector-style-panel :is(input, select) { height: 24px; }
+  .canvas:has(.canvas-tool-dock) > .connector-keyboard-create { bottom: calc(var(--quick-bottom) + 1px); }
+}
+@media (max-width: 540px) and (min-height: 521px) {
+  .canvas > .connector-tools.connector-style-panel:not(:has(.connector-style-summary)) {
+    top: auto;
+    bottom: calc(var(--quick-bottom) + var(--quick-height) + 8px);
+  }
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import type { Command } from '../../backend/src/mapping/contracts';
-import type { CanvasConnector, ConnectorEndpoint } from '../../backend/src/mapping/connector-contracts';
+import { DEFAULT_CONNECTOR_STYLE, type CanvasConnector, type ConnectorEndpoint } from '../../backend/src/mapping/connector-contracts';
 import type { ProjectState } from './api';
 import type { ConnectorDraft } from './connector-create';
 import type { ConnectorPoint } from './connector-geometry';
@@ -83,7 +83,7 @@ export function useConnectorEdit(adapters: Adapters) {
     if (!projectId || !a || !b || event.button !== 0 || latest.current.blocked() || active.current || keyboard.current || saving.current) return;
     if (endpoint === 'line' && line.start.kind === 'bound' && line.end.kind === 'bound') return;
     clearPathFocus();
-    const value = { projectId, start: a, end: b, startEndpoint: line.start, endEndpoint: line.end };
+    const value = { projectId, path: line.path, style: line.style ?? DEFAULT_CONNECTOR_STYLE, start: a, end: b, startEndpoint: line.start, endEndpoint: line.end };
     active.current = { line, endpoint, draft: value, initial: value, origin: latest.current.point({ x: event.clientX, y: event.clientY }), pointerId: event.pointerId, element: event.currentTarget };
     event.preventDefault(); event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId); setDraft(value);
   }
@@ -92,7 +92,7 @@ export function useConnectorEdit(adapters: Adapters) {
     if (!projectId || !a || !b || latest.current.blocked() || active.current || keyboard.current || saving.current) return;
     if (endpoint === 'line' && line.start.kind === 'bound' && line.end.kind === 'bound') return;
     clearPathFocus();
-    const value = { projectId, start: a, end: b, startEndpoint: line.start, endEndpoint: line.end };
+    const value = { projectId, path: line.path, style: line.style ?? DEFAULT_CONNECTOR_STYLE, start: a, end: b, startEndpoint: line.start, endEndpoint: line.end };
     keyboard.current = { line: structuredClone(line), endpoint, value, initial: value, dx: 0, dy: 0, origin }; setDraft(value);
   }
   function keyboardBlocked() {

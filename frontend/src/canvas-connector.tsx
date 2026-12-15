@@ -1,3 +1,4 @@
+import { MarkerShape } from './connector-appearance';
 import { useTooltips } from './workspace-appearance';
 import { memo, useId, useLayoutEffect, useMemo, useRef, type CSSProperties, type PointerEvent, type RefObject } from 'react';
 import { DEFAULT_CONNECTOR_STYLE, type CanvasConnector as Connector, type ConnectorEndpoint, type ConnectorStyle } from '../../backend/src/mapping/connector-contracts';
@@ -74,21 +75,12 @@ const ConnectorDrawing = memo(function ConnectorDrawing({
   value, selected, element, actions, startX, startY, endX, endY, ...editorState
 }: DrawingProps) {
   const path = useRef<SVGPathElement>(null);
-  const markerId = useId();
   if (startX === undefined || startY === undefined || endX === undefined || endY === undefined) return null;
   const start = { x: startX, y: startY }, end = { x: endX, y: endY };
   const { choose, drag, onPositionPreview } = actions;
   const labelEditor = { ...actions.editor, ...editorState };
   const line = freeLineGeometry(start, end, value.path);
   const style = value.style ?? DEFAULT_CONNECTOR_STYLE;
-  function marker(side: 'start' | 'end', kind: ConnectorStyle['startMarker']) {
-    if (kind === 'none') return null;
-    return <marker id={`${markerId}-${side}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
-      {kind === 'open-arrow' ? <polyline points="1,1 9,5 1,9" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        : kind === 'dot' ? <circle cx="5" cy="5" r="4" fill="currentColor" />
-        : <polygon points={kind === 'triangle' ? '1,1 9,5 1,9' : '1,5 5,1 9,5 5,9'} fill="currentColor" />}
-    </marker>;
-  }
   return <><svg ref={element} role="button" aria-label="普通连线" aria-pressed={selected} tabIndex={0} data-connector-id={value.id}
     className="canvas-connector nodrag nopan" width={line.width} height={line.height} style={{ left: line.x, top: line.y, '--line-color': style.color } as CSSProperties}
     onPointerDown={drag} onClick={event => { event.stopPropagation(); choose(event.shiftKey); }}
@@ -97,20 +89,35 @@ const ConnectorDrawing = memo(function ConnectorDrawing({
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); choose(event.shiftKey); }
     }}>
-    <defs>{marker('start', style.startMarker)}{marker('end', style.endMarker)}</defs>
-    <path ref={path} d={line.path} fill="none" stroke="currentColor" style={{ strokeWidth: style.width, strokeDasharray: style.dash === 'dashed' ? `${style.width * 2} ${style.width * 2}` : undefined }}
-      markerStart={style.startMarker === 'none' ? undefined : `url(#${markerId}-start)`}
-      markerEnd={style.endMarker === 'none' ? undefined : `url(#${markerId}-end)`} />
+    <ConnectorStroke path={path} geometry={line.path} style={style} />
   </svg><ConnectorLabel value={value} path={path} origin={line} geometry={line.path} editor={labelEditor} choose={choose} onPositionPreview={onPositionPreview} /></>;
 });
 
+function ConnectorStroke({ path, geometry, style }: {
+  path?: RefObject<SVGPathElement | null>; geometry: string; style: ConnectorStyle;
+}) {
+  const markerId = useId();
+  function marker(side: 'start' | 'end', kind: ConnectorStyle['startMarker']) {
+    if (kind === 'none') return null;
+    return <marker id={`${markerId}-${side}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+      <MarkerShape kind={kind} />
+    </marker>;
+  }
+  return <>
+    <defs>{marker('start', style.startMarker)}{marker('end', style.endMarker)}</defs>
+    <path ref={path} d={geometry} opacity={style.opacity} fill="none" stroke="currentColor" style={{ strokeWidth: style.width, strokeDasharray: style.dash === 'dashed' ? `${style.width * 2} ${style.width * 2}` : 'none' }}
+      markerStart={style.startMarker === 'none' ? undefined : `url(#${markerId}-start)`}
+      markerEnd={style.endMarker === 'none' ? undefined : `url(#${markerId}-end)`} />
+  </>;
+}
+
 export function ConnectorPreview({ draft, snap }: { draft: ConnectorDraft | null; snap?: ConnectorTarget | undefined }) {
   if (!draft) return null;
-  const line = freeLineGeometry(draft.start, draft.end);
+  const line = freeLineGeometry(draft.start, draft.end, draft.path);
   return <>
     <svg role="img" aria-label="连线预览" className="canvas-connector connector-preview"
-      width={line.width} height={line.height} style={{ left: line.x, top: line.y }}>
-      <path d={line.path} />
+      width={line.width} height={line.height} style={{ left: line.x, top: line.y, '--line-color': draft.style.color } as CSSProperties}>
+      <ConnectorStroke geometry={line.path} style={draft.style} />
     </svg>
     {snap && <span className="connector-snap-target" aria-hidden="true" data-connector-kind={snap.targetKind ?? 'item'}
       data-connector-item={snap.itemId} data-connector-side={snap.side} style={{ left: draft.end.x, top: draft.end.y }}>
