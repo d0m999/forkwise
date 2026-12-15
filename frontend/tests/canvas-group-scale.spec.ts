@@ -154,14 +154,14 @@ test('两Card共同可行缩放下界来自目标宽度真实标题标签，保�
     expect(card.item.heightPolicy!.necessaryHeight).toBe(necessary); expect(card.item.pose.height).toBeGreaterThanOrEqual(necessary);
   }
   const samples = await page.evaluate(() => (window as typeof window & { groupMeasures: { width: number; height: number; targetWidth: number }[] }).groupMeasures);
-  expect(samples[0]!.width).toBe(560); expect(samples[2]!.width).toBe(280);
-  expect(samples.length / 2).toBeLessThanOrEqual(24);
-  expect(samples.slice(0, -2)).toContainEqual(samples.at(-1)!);
+  expect(samples.slice(0, 3).map(sample => sample.width)).toEqual([560, 280, 560]);
+  expect(samples.length).toBeLessThanOrEqual(24);
+  expect(samples.slice(0, -1)).toContainEqual(samples.at(-1)!);
   expect(samples.at(-1)!.width).toBeCloseTo(after.cards[0]!.item.pose.width, 1);
   const long = before.cards.find(v => v.id === 'long')!, short = before.cards.find(v => v.id === 'short')!;
   const overhead = command.payload.measurements.cards[long.item.id]!.necessaryHeight - samples.at(-1)!.height;
   let lower = 0.5, upper = 1;
-  for (const sample of samples.filter((_, index) => index % 2 === 0).slice(3, -1)) {
+  for (const sample of samples.slice(3, -1)) {
     const scale = (lower + upper) / 2;
     const canonicalWidth = await page.evaluate(width => {
       const probe = document.createElement('div'); probe.style.width = `${width}px`;
@@ -194,11 +194,11 @@ for (const mode of ['cancel', 'noop', 'nonpositive', 'budget', 'initial-budget',
         const height = original.get!.call(this) as number;
         if (!this.matches('.title-button') || !this.closest('[data-group-measurement]')) return height;
         samples++;
-        if (mode === 'budget' && samples === 3 || mode === 'initial-budget' && samples === 1) {
+        if (mode === 'budget' && samples === 2 || mode === 'initial-budget' && samples === 1) {
           const started = performance.now(); while (performance.now() - started < 510) { /* real measurement delay */ }
           (window as typeof window & { groupDelayedSample: number }).groupDelayedSample = performance.now() - started;
         }
-        return height + (mode === 'unstable' && samples >= 5 ? 1 : 0);
+        return height + (mode === 'unstable' && samples >= 3 ? 1 : 0);
       } });
     }, mode);
     const handle = page.getByRole('button', { name: '调整组合尺寸：右下', exact: true }), box = (await handle.boundingBox())!;

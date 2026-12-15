@@ -235,6 +235,35 @@ test('单一匹配可以审阅并安全退出，项目保留模拟查证记录',
   await page.screenshot({ path: info.outputPath('verification-candidate-760.png') });
   console.log('issue63-verification', JSON.stringify({ fixture: 'verification-companyfacts.json',
     width: 760, height: 900, input: response.request().postDataJSON().verification, state: 'matched' }));
+
+  const candidate = cards[1]!;
+  await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: before.project.id,
+    type: 'pose.batch', expected: { [candidate.id]: candidate.item.versionId },
+    payload: { poses: [{ ...candidate.item.pose, id: candidate.id, width: 120, height: candidate.item.heightPolicy!.necessaryHeight }] } });
+  await page.reload();
+  const article = page.locator('.thought-card').filter({ has: download });
+  await article.locator('.title-button').click();
+  await page.setViewportSize({ width: 1360, height: 900 });
+  const north = article.getByRole('button', { name: '调整卡片尺寸：上', exact: true });
+  await expect(north).toBeVisible();
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  const compact = (await workspace.state()).cards[1]!.item.pose;
+  const popupPromise = page.waitForEvent('popup');
+  const file = popupPromise.then(popup => popup.waitForEvent('download', { timeout: 8000 }));
+  await download.click();
+  const popup = await popupPromise;
+  const path = await (await file).path();
+  expect(await readFile(path!)).toEqual(
+    await readFile(new URL('../../backend/tests/fixtures/verification-companyfacts.json', import.meta.url)));
+  if (!popup.isClosed()) await popup.close();
+  const handle = (await north.boundingBox())!;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2 - 20);
+  await page.mouse.up();
+  await expect.poll(async () => (await workspace.state()).cards[1]!.item.pose).toEqual({
+    ...compact, y: compact.y - 20, height: compact.height + 20,
+  });
 });
 
 test('普通卡的更多菜单仅在单选时提供公开查证', async ({ page, workspace }) => {

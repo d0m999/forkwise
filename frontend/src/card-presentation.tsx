@@ -17,10 +17,16 @@ export function measureCardPresentation(element: HTMLElement) {
   const attachmentHeight = element.querySelector<HTMLElement>('.card-attachments')?.offsetHeight ?? 0;
   const style = getComputedStyle(element);
   const borders = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+  const required = title.offsetHeight + tagHeight + attachmentHeight;
+  const necessaryHeight = Math.ceil(required + borders);
   const preview = element.querySelector<HTMLElement>('.preview');
+
+  // 来源标记只占用预览空间，不能让浏览旧卡产生新的布局版本。
+  const origin = element.querySelector<HTMLElement>('.card-ai-origin');
+  const originHeight = origin ? origin.offsetHeight + parseFloat(getComputedStyle(origin).marginTop) : 0;
+  const available = element.clientHeight - required - originHeight - 2 * parseFloat(style.getPropertyValue('--preview-inset'));
   const lineHeight = preview ? parseFloat(getComputedStyle(preview).lineHeight) : 22;
-  return { necessaryHeight: Math.ceil(title.offsetHeight + tagHeight + attachmentHeight + borders),
-    lines: Math.max(0, Math.floor((element.clientHeight - title.offsetHeight - tagHeight - attachmentHeight - 24) / lineHeight)) };
+  return { necessaryHeight, lines: Math.max(0, Math.floor(available / lineHeight)) };
 }
 
 export async function measureCardTitleChange(card: Card, title: string) {

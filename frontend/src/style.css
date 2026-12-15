@@ -57,14 +57,25 @@
 .card-ai-origin {
   display: block;
   align-self: flex-start;
-  margin: 3px 10px 0;
-  padding: 1px 5px;
+  margin: 2px 10px 0;
+  width: fit-content;
+  max-width: calc(100% - 20px);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  padding: 0 5px;
   border-radius: 4px;
   background: #edf0f7;
   color: #374b73;
   font-size: 11px;
-  line-height: 16px;
+  line-height: 14px;
   white-space: nowrap;
+}
+/* 无整行预览空间时，来源标记借用标题顶部留白，保留末行标签。 */
+.thought-card[data-compact-origin] .card-ai-origin {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: min(140px, calc(100% - 36px));
 }
 .organize-dialog {
   width: min(42rem, calc(100% - 24px));
@@ -454,6 +465,7 @@ button[aria-current="true"] {
 body:has(.workspace[data-board-full="true"]) .card-floating,
 body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
 .thought-card {
+  --preview-inset: 5px;
   position: relative;
   width: 100%;
   height: 100%;
@@ -483,6 +495,10 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   left: calc(50% - 5px);
   top: 0;
   cursor: ns-resize;
+}
+/* 紧凑来源占用上沿左侧，北手柄在来源与右上角之间，宽卡仍居中。 */
+.thought-card[data-compact-origin] .card-ai-origin ~ .card-resize.n {
+  left: min(calc(100% - 24px), max(152px, 50% - 5px));
 }
 .card-resize.ne {
   right: 0;
@@ -521,7 +537,8 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   background: #edf1fa;
   border: 0;
   border-radius: 0;
-  padding: 16px;
+  /* 与标签左对齐，保留既有标题换行宽度和底部快捷操作空间。 */
+  padding: 16px 22px 16px 10px;
   text-align: left;
   font-size: 17px;
   line-height: 1.45;
@@ -1559,7 +1576,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   opacity: 1;
 }
 .preview-region {
-  padding: 12px 16px;
+  padding: var(--preview-inset) 10px;
   background: var(--card-color-ffffff);
 }
 .preview {

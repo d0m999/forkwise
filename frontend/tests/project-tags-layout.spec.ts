@@ -37,11 +37,68 @@ test('卡面真实单行和长名省略，+N打开本卡完整标签，指针拖
   await expect(board.locator('.board-tags .project-tag')).toHaveText(names);
   await board.getByRole('button', { name: '管理标签', exact: true }).click();
   const inputs = board.locator('.tag-option input:not([type=checkbox])');
-  const expectedNames = [...names].sort((a, b) => a.localeCompare(b));
+  const expectedNames = [...names].sort((a, b) => a.localeCompare(b, 'zh-CN'));
   expect(await inputs.evaluateAll(els => els.map(e => (e as HTMLInputElement).value))).toEqual(expectedNames);
   await board.getByLabel('查找项目标签', { exact: true }).fill('Beta'); await expect(inputs).toHaveCount(1);
   await board.getByLabel('重命名 Beta', { exact: true }).fill('Alpha'); await board.getByLabel('重命名 Beta', { exact: true }).press('Enter');
   await expect.poll(async () => (await workspace.state()).tags!.find(t => t.id === 'tag-1')!.name).toBe('Alpha');
   await board.getByLabel('查找项目标签', { exact: true }).fill('');
-  expect(await inputs.first().inputValue()).toBe('Alpha');
+  const renamed = names.map(name => name === 'Beta' ? 'Alpha' : name).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  await expect.poll(() => inputs.evaluateAll(els => els.map(e => (e as HTMLInputElement).value))).toEqual(renamed);
+});
+
+test('点阵覆盖工作区，短文和长文的标签都紧随整行预览，重开浏览不回写', async ({ page, workspace }) => {
+  const { project } = await workspace.state();
+  const run = (type: string, payload: object) => workspace.execute(page, {
+    commandId: crypto.randomUUID(), projectId: project.id, type, payload, expected: null,
+  });
+  await run('tag.create', { id: 'watch', name: '观察' });
+  for (const [id, title, text, x] of [
+    ['brief', '库存', '逐季走低', 60],
+    ['long', '订单', '跟踪新订单的交付周期。'.repeat(100), 420],
+  ] as const) {
+    await run('thought.create', { id, title, text, x, y: 120 });
+    await run('card.tags', { id, tagIds: ['watch'] });
+  }
+  await page.reload();
+  await expect(page.locator('.card-visible-tags .project-tag')).toHaveCount(2);
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  const saved = await workspace.state();
+  await page.goto('about:blank');
+  await workspace.restart();
+  await workspace.open(page);
+  const canvas = page.locator('#project-canvas');
+  const dots = canvas.locator('.react-flow__background');
+  await expect(dots.locator('pattern circle')).toHaveCount(1);
+  expect(await dots.boundingBox()).toEqual(await canvas.boundingBox());
+  for (const title of ['库存', '订单']) {
+    const card = canvas.locator('.thought-card').filter({ has: page.getByRole('button', { name: title, exact: true }) });
+    await card.hover();
+    const layout = await card.evaluate(el => {
+      const heading = el.querySelector('.title-button')!;
+      const header = heading.getBoundingClientRect();
+      const preview = el.querySelector('.preview')!;
+      const text = preview.getBoundingClientRect();
+      const tag = el.querySelector('.project-tag')!.getBoundingClientRect();
+      return {
+        left: [header.left + parseFloat(getComputedStyle(heading).paddingLeft), text.left, tag.left],
+        before: text.top - header.bottom, after: tag.top - text.bottom,
+        bottom: el.getBoundingClientRect().bottom - tag.bottom,
+        lines: preview.clientHeight / parseFloat(getComputedStyle(preview).lineHeight),
+        clipped: preview.scrollHeight > preview.clientHeight,
+      };
+    });
+    expect(new Set(layout.left).size).toBe(1);
+    expect(layout.before).toBeGreaterThanOrEqual(0);
+    expect(layout.before).toBeLessThan(12);
+    expect(layout.after).toBeGreaterThanOrEqual(0);
+    expect(layout.after).toBeLessThan(16);
+    expect(layout.bottom).toBeGreaterThanOrEqual(0);
+    expect(layout.lines).toBe(title === '库存' ? 1 : 2);
+    expect(layout.clipped).toBe(title === '订单');
+  }
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  const reopened = await workspace.state();
+  expect(reopened.project.revision).toBe(saved.project.revision);
+  expect(reopened.cards).toEqual(saved.cards);
 });

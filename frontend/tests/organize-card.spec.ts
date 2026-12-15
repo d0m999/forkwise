@@ -22,6 +22,31 @@ test('边缘卡片新增的整理候选完整出现在视口内', async ({ page,
   expect(cards[0]!.item.pose).toEqual(source.item.pose);
   await expect(page.locator('article').filter({ has: page.getByRole('button', { name: '模拟整理：右侧观察', exact: true }) }))
     .toBeInViewport({ ratio: 1, timeout: 1500 });
+
+  const candidate = cards[1]!;
+  const { project } = await workspace.state();
+  const run = (type: string, payload: object, expected: unknown = null) => workspace.execute(page, {
+    commandId: crypto.randomUUID(), projectId: project.id, type, payload, expected,
+  });
+  await run('tag.create', { id: 'source', name: '待复核' });
+  await run('card.tags', { id: candidate.id, tagIds: ['source'] });
+  await page.reload();
+  const article = page.locator('.thought-card').filter({ has: page.locator('.card-ai-origin') });
+  const tag = article.locator('.project-tag');
+  await expect(tag).toHaveText('待复核');
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  const item = (await workspace.state()).cards.find(card => card.id === candidate.id)!.item;
+  await run('pose.batch', { poses: [{ ...item.pose, id: candidate.id, height: item.heightPolicy!.necessaryHeight }] },
+    { [candidate.id]: item.versionId });
+  await page.reload();
+  await expect(article.locator('.preview')).not.toBeVisible();
+  await expect(tag).toBeVisible();
+  const box = (await article.boundingBox())!;
+  const chip = (await tag.boundingBox())!;
+  const origin = (await article.locator('.card-ai-origin').boundingBox())!;
+  expect(origin.y).toBeGreaterThanOrEqual(box.y);
+  expect(origin.y + origin.height).toBeLessThanOrEqual(chip.y);
+  expect(chip.y + chip.height).toBeLessThanOrEqual(box.y + box.height);
 });
 
 test('AI 整理从卡片菜单选择范围，审阅后添加并在重开保留归属', async ({ page, workspace }, info) => {

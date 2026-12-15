@@ -1,7 +1,7 @@
 import { createTestProject, projectFixtureHome, releaseProjectFixtureHome } from "./project-fixture";
 import { test as base, expect, type Page } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createServer } from "node:net";
@@ -19,6 +19,17 @@ type Workspace = {
 export const test = base.extend<{ workspace: Workspace }>({
   workspace: async ({ page }, use) => {
     const directory = mkdtempSync(join(tmpdir(), "forkwise-issue9-"));
+    let evidence = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
+    const record = (event: Record<string, unknown>) => {
+      if (!evidence) return;
+      try {
+        appendFileSync(evidence, JSON.stringify({ at: new Date().toISOString(), fixturePID: process.pid, fixturePPID: process.ppid, directory, ...event }) + "\n");
+      } catch (error) {
+        // 清理时不再向失败的日志写入，保留首次异常。
+        evidence = undefined;
+        throw error;
+      }
+    };
     let server: ChildProcess | undefined;
     const socket = createServer();
     let origin = "";
@@ -27,6 +38,7 @@ export const test = base.extend<{ workspace: Workspace }>({
         const ended = new Promise((resolve) => server!.once("exit", resolve));
         server.kill("SIGTERM");
         await ended;
+        record({ event: "server-closed", pid: server.pid, port: new URL(origin).port, exit: server.exitCode, signal: server.signalCode });
       }
     }
     async function start() {
@@ -40,6 +52,7 @@ export const test = base.extend<{ workspace: Workspace }>({
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
+      record({ event: "server-spawn", pid: server.pid, executable: process.execPath, port: new URL(origin).port });
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(
           () => reject(new Error("服务启动超时")),
@@ -99,6 +112,7 @@ export const test = base.extend<{ workspace: Workspace }>({
       }
     }
     try {
+      record({ event: "allocate-directory", method: "mkdtemp-direct" });
       const port = await new Promise<number>((resolve) =>
         socket.listen(0, "127.0.0.1", () => {
           const port = (socket.address() as { port: number }).port;
@@ -147,11 +161,15 @@ export const test = base.extend<{ workspace: Workspace }>({
       try {
         await page.context().close();
       } finally {
-        await stop();
-        if (socket.listening)
-          await new Promise<void>((resolve) => socket.close(() => resolve()));
-        releaseProjectFixtureHome(directory);
-        rmSync(directory, { recursive: true, force: true });
+        try {
+          await stop();
+        } finally {
+          if (socket.listening)
+            await new Promise<void>((resolve) => socket.close(() => resolve()));
+          releaseProjectFixtureHome(directory);
+          rmSync(directory, { recursive: true, force: true });
+          record({ event: "directory-reclaimed", method: "own-direct-allocation-finally" });
+        }
       }
     }
   },

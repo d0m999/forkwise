@@ -287,6 +287,7 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
       ref={anchor}
       tabIndex={-1}
       className="thought-card"
+      data-compact-origin={lines === 0 || undefined}
       onClickCapture={data.onCanvasChoice}
       onMouseDownCapture={event => {
         if (!data.editing && event.button === 2 && event.currentTarget.contains(event.target as Element)) event.preventDefault();
@@ -435,7 +436,6 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
       </button>}
       <CardAttachmentList card={data.card} projectCards={data.attachmentTargets} blocked={data.historyBlocked}
         writeBlocked={data.attachmentWriteBlocked} onOpen={data.onOpenAttachment} onRemove={data.onRemoveAttachment} onAdd={data.onAddAttachment} onCopy={data.onCopyAttachment} />
-      <CardTagSummary card={data.card} tags={data.tags} onOpen={data.onBody} />
       {text && data.appearanceValue.showPreview && (
         <div
           className="preview-region"
@@ -444,13 +444,14 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
           <p
             className="preview"
             data-preview-lines={lines}
-            style={{ height: `${lines * 22}px`, WebkitLineClamp: lines }}
+            style={{ maxHeight: `${lines * 22}px`, WebkitLineClamp: lines }}
             onDoubleClick={data.onBody}
           >
             {text}
           </p>
         </div>
       )}
+      <CardTagSummary card={data.card} tags={data.tags} onOpen={data.onBody} />
       {data.resizable &&
         Object.entries({
           nw: "左上",
