@@ -17,6 +17,7 @@ const MIN_DRAG_PX = 4;
 const MIN_FREE_LENGTH = 1;
 type Adapters = {
   defaults: ConnectorDefaults;
+  toolLock: boolean;
   current: () => ProjectState | null;
   blocked: () => boolean;
   prepare: (projectId: string) => Promise<boolean>;
@@ -84,7 +85,8 @@ export function useConnectorCreate(adapters: Adapters) {
         throw new Error('连线所属项目已变化，原请求仍保留');
       const key = recovery.confirm(command); latest.current.publish(state, command.payload.id);
       setRestored(value => ({ ...value, records: value.records.filter(record => record.key !== key) }));
-      pending.current = null; confirmed.current = null; setDraft(null); setMode(false); setError('');
+      pending.current = null; confirmed.current = null; setDraft(null); setError('');
+      if (!latest.current.toolLock) setMode(false);
     } catch (failure) {
       setRejected(executing && !confirmed.current && failure instanceof MappingError && failure.code === 'INVALID_ENDPOINT');
       const message = failure instanceof Error ? failure.message : '连线保存尚未确认，原请求仍保留';

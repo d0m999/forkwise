@@ -416,6 +416,11 @@
 }
 /* 激活连线后给右上方的连接点留出空间，收起时仍在右上角。 */
 @media (min-width: 541px) and (min-height: 441px) {
+  /* 未选择对象时，常驻新建样式面板上方留出一行独立文字的点击区域。 */
+  .canvas:not([data-drawing-tool], :has(> .connector-keyboard-create)) > .connector-style-panel:has(> .creation-style-header):not(:has(.connector-style-summary)) {
+    top: calc(var(--search-action-clearance) - var(--search-space-sm));
+    max-height: calc(100% - var(--quick-bottom) - var(--quick-height) - var(--search-action-clearance));
+  }
   .canvas:has(> .connector-keyboard-create) > .connector-style-panel:not(:has(.connector-style-summary[aria-expanded=false])) {
     top: auto;
     bottom: calc(var(--quick-bottom) + var(--quick-height) + 96px);

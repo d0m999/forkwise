@@ -8,7 +8,9 @@ const connectorStyle = z.object({ path: ConnectorPathSchema, style: ConnectorSty
 const shapeStyle = ShapeContentSchema.omit({ shapeType: true, shortText: true })
   .required({ stroke: true, strokeWidth: true, opacity: true });
 
-export const recentStyles = z.object({
+// 兼容旧版 recent_styles，只保存主动设置过的工具偏好。
+export const toolPreferences = z.object({
+  toolLock: z.boolean(),
   defaultConnector: connectorStyle,
   defaultShape: shapeStyle,
   defaultPen: penStyle,
@@ -19,7 +21,7 @@ export const recentStyles = z.object({
   recentHighlighter: penStyle,
 }).strict().partial();
 
-const appearance = recentStyles.extend({
+const appearance = toolPreferences.extend({
   theme: z.enum(['apricot', 'mist', 'pine']),
   mode: z.enum(['light', 'dark', 'system']),
   tooltips: z.boolean(),

@@ -7,6 +7,7 @@ export type TextOperationTarget = {
   id: string;
   discard?: () => void;
   moveIntent?: CanvasMoveIntent;
+  canQueueUndo?: true;
 };
 type Operation = {
   sequence: number;
@@ -173,6 +174,7 @@ export function useTextOperations(
     pending,
     error,
     hasPending: () => !!queue.current.length,
+    blocksUndo: () => !!error || queue.current.some(op => op.rejection || !op.target?.canQueueUndo),
     checkpoint: () => sequence.current,
     confirmedContent,
     confirmedText: (projectId: string, origin: CanvasText): CanvasText => {

@@ -1,6 +1,6 @@
 import type { ChatCandidateOrigin } from './chat-candidate.js';
 import { centerMotion } from './image-placement.js';
-import { initialAppearance, recentStyles, type AppearancePatch, type WorkspaceAppearance } from './workspace-appearance.js';
+import { initialAppearance, toolPreferences, type AppearancePatch, type WorkspaceAppearance } from './workspace-appearance.js';
 import { initialChatLayout, type ChatLayout, type ChatLayoutPatch } from './chat-layout.js';
 import { bindProjectDirectory, inspectProjectDirectory, setProjectDirectory, type ProjectDirectory } from './project-directory.js';
 import { resizeFrame } from './frame-resize.js';
@@ -228,16 +228,16 @@ export class Mapping {
       { theme: WorkspaceAppearance['theme']; mode: WorkspaceAppearance['mode']; tooltips: number; language: WorkspaceAppearance['language'] | null; recent_styles: string | null } | undefined;
     return row ? { theme: row.theme, mode: row.mode, tooltips: Boolean(row.tooltips),
       ...(row.language && { language: row.language }),
-      ...(row.recent_styles !== null && recentStyles.parse(JSON.parse(row.recent_styles))) } : initialAppearance;
+      ...(row.recent_styles !== null && toolPreferences.parse(JSON.parse(row.recent_styles))) } : initialAppearance;
   }
 
   saveAppearance(actor: Principal, patch: AppearancePatch) {
     this.db.transaction(() => {
-      const { theme, mode, tooltips, language, ...styles } = { ...this.readAppearance(actor), ...patch };
+      const { theme, mode, tooltips, language, ...tools } = { ...this.readAppearance(actor), ...patch };
       this.db.prepare(`INSERT INTO workspace_appearance(slot,theme,mode,tooltips,language,recent_styles) VALUES(1,?,?,?,?,?)
         ON CONFLICT(slot) DO UPDATE SET theme=excluded.theme, mode=excluded.mode, tooltips=excluded.tooltips,
           language=excluded.language, recent_styles=excluded.recent_styles`)
-        .run(theme, mode, Number(tooltips), language ?? null, Object.keys(styles).length ? JSON.stringify(styles) : null);
+        .run(theme, mode, Number(tooltips), language ?? null, Object.keys(tools).length ? JSON.stringify(tools) : null);
     }).immediate();
   }
 

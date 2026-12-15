@@ -237,7 +237,7 @@ it('工作台外观只允许本人调整，按字段保存且不占研究历史'
       expect((await request(token)).status).toBe(403);
       expect((await request(token, { theme: 'pine' })).status).toBe(403);
     }
-    for (const patch of [{}, { language: null }, { language: 'fr' }, { mode: 'automatic' }, { theme: 'unknown' }, { tooltips: 1 }, { theme: 'mist', projectId }])
+    for (const patch of [{}, { language: null }, { language: 'fr' }, { mode: 'automatic' }, { theme: 'unknown' }, { tooltips: 1 }, { toolLock: 'false' }, { theme: 'mist', projectId }])
       expect((await request(owner, patch)).status).toBe(400);
     expect((await request(owner, { language: 'en' })).status).toBe(204);
     expect((await request(owner, { mode: 'system' })).status).toBe(204);
@@ -261,14 +261,17 @@ it('工作台外观只允许本人调整，按字段保存且不占研究历史'
     expect(await (await request(owner)).json()).toEqual({ ...preferences, recentShape, recentPen, recentHighlighter, recentConnector });
     const defaults = { defaultShape: recentShape, defaultConnector: recentConnector, defaultPen: recentPen, defaultHighlighter: recentHighlighter };
     expect((await request(owner, defaults)).status).toBe(204);
+    expect((await request(owner, { toolLock: true })).status).toBe(204);
     const greenPen = { ...recentPen, color: '#00aa33' };
     for (const invalid of [{ defaultPen: { ...recentPen, path: [] } }, { defaultShape: { ...recentShape, shapeType: 'rect' } },
       { defaultHighlighter: { ...recentHighlighter, opacity: 2 } }, { defaultConnector: { ...recentConnector, path: 'invalid' } }])
       expect((await request(owner, { ...invalid, recentPen: greenPen })).status).toBe(400);
-    expect(await (await request(owner)).json()).toEqual({ ...preferences, ...defaults, recentShape, recentPen, recentHighlighter, recentConnector });
+    expect(await (await request(owner)).json()).toEqual({ ...preferences, ...defaults, toolLock: true, recentShape, recentPen, recentHighlighter, recentConnector });
     expect((await request(owner, { defaultPen: greenPen, recentPen: { ...greenPen, width: 8 } })).status).toBe(204);
-    expect(await (await request(owner)).json()).toEqual({ ...preferences, ...defaults, defaultPen: greenPen,
+    expect(await (await request(owner)).json()).toEqual({ ...preferences, ...defaults, toolLock: true, defaultPen: greenPen,
       recentShape, recentPen: { ...greenPen, width: 8 }, recentHighlighter, recentConnector });
+    expect((await request(owner, { toolLock: false })).status).toBe(204);
+    expect(await (await request(owner)).json()).toMatchObject({ toolLock: false, recentConnector, defaultPen: greenPen });
     expect(mapping.read({ type: 'history', projectId }, actor)).toEqual(history);
   } finally {
     mapping.close();

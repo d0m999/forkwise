@@ -863,3 +863,111 @@ test('760px 重新打开有真实未确认草稿的研究，项目历史和草�
     await page.unrouteAll({ behavior: 'wait' });
   }
 });
+
+test('Q 锁定后标题首击空白只结束编辑，Enter 后可直接放置，点别卡仍可选中', async ({ page, workspace }) => {
+  const card = page.getByRole('button', { name: '卡片', exact: true });
+  const title = page.getByLabel('卡片标题', { exact: true });
+  const pane = page.locator('.react-flow__pane');
+  const selected = page.locator('.react-flow__node.selected');
+  await expect(page.getByRole('button', { name: '形状', exact: true })).toBeEnabled();
+  await card.press('q');
+  await card.click();
+  await pane.click({ position: { x: 120, y: 170 } });
+  await title.press('q');
+  await expect(title).toHaveValue('q');
+  await pane.click({ position: { x: 480, y: 180 } });
+  await expect(title).toHaveCount(0);
+  await expect(selected).toHaveCount(0);
+  await expect(card).toHaveAttribute('aria-pressed', 'true');
+  await pane.click({ position: { x: 480, y: 180 } });
+  await title.press('Enter');
+  await pane.click({ position: { x: 480, y: 390 } });
+  await expect(title).toBeFocused();
+  await page.getByRole('button', { name: 'q', exact: true }).click();
+  await expect(title).toHaveCount(0);
+  await expect(selected.locator('.title-button')).toHaveText('q');
+  expect((await workspace.state()).cards).toHaveLength(3);
+});
+
+test('工具锁定时，空文字结束后移除，再点空白才新建，Esc 后可连续输入', async ({ page, workspace }) => {
+  const text = page.getByRole('button', { name: '文字', exact: true });
+  const editor = page.getByRole('textbox', { name: '独立文字' });
+  const pane = page.locator('.react-flow__pane');
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await page.getByRole('button', { name: '偏好设置' }).click();
+  const toggle = page.getByRole('switch', { name: '工具锁定' });
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await text.click();
+  await pane.click({ position: { x: 180, y: 170 } });
+  await expect(editor).toBeFocused();
+  await pane.click({ position: { x: 490, y: 320 } });
+  await expect(page.locator('.react-flow__node-canvasText')).toHaveCount(0);
+  await expect(text).toHaveAttribute('aria-pressed', 'true');
+  await pane.click({ position: { x: 490, y: 320 } });
+  await editor.press('q');
+  await editor.press('Enter');
+  await expect(editor).toBeFocused();
+  await editor.press('Escape');
+  await expect(editor).toHaveCount(0);
+  await pane.click({ position: { x: 180, y: 170 } });
+  await expect(editor).toBeFocused();
+  expect((await workspace.state()).texts).toHaveLength(2);
+});
+
+for (const [tool, command, retry] of [
+  ['卡片', 'thought.create', '重试保存'],
+  ['连线', 'connector.create', '重试保存连线'],
+] as const) {
+  test(`锁定${tool}提交后切移动，丢回执重试仍只保留一个工具`, async ({ page, workspace }) => {
+    const move = page.getByRole('button', { name: '移动', exact: true });
+    const create = page.getByRole('button', { name: tool, exact: true });
+    await expect(page.getByRole('button', { name: '形状', exact: true })).toBeEnabled();
+    await create.press('q');
+    await create.click();
+    await expect(create).toHaveAttribute('aria-pressed', 'true');
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const attempts: unknown[] = [];
+    let committed = false;
+    await page.route('**/api/mapping/execute', async route => {
+      const body = route.request().postDataJSON();
+      if (body.type !== command) return route.continue();
+      attempts.push(body);
+      const response = await route.fetch();
+      if (attempts.length > 1) return route.fulfill({ response });
+      committed = response.ok();
+      await gate;
+      return route.fulfill({ status: 503, json: { code: 'UNAVAILABLE', message: '未收到回执' } });
+    });
+    try {
+      if (tool === '卡片') await page.locator('.react-flow__pane').click({ position: { x: 170, y: 170 } });
+      else {
+        await page.mouse.move(220, 180);
+        await page.mouse.down();
+        await page.mouse.move(625, 260, { steps: 9 });
+        await page.mouse.up();
+      }
+      await expect.poll(() => committed).toBe(true);
+      if (tool === '卡片') await move.click();
+      else await expect(move).toBeDisabled();
+    } finally { release(); }
+    await page.getByRole('button', { name: retry, exact: true }).click();
+    await expect.poll(() => attempts.length).toBe(2);
+    expect(attempts[1]).toEqual(attempts[0]);
+    if (tool === '卡片') {
+      await expect(page.locator('.thought-card')).toHaveCount(1);
+      await expect(page.getByLabel('卡片标题', { exact: true })).toHaveCount(0);
+      expect((await workspace.state()).cards).toHaveLength(1);
+    } else {
+      await expect(move).toBeEnabled();
+      await expect(create).toHaveAttribute('aria-pressed', 'true');
+      expect((await workspace.state()).connectors).toHaveLength(1);
+      await move.click();
+    }
+    await expect(move).toHaveAttribute('aria-pressed', 'true');
+    await expect(create).toHaveAttribute('aria-pressed', 'false');
+  });
+}

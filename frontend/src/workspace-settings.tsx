@@ -36,6 +36,17 @@ function PrivacyNotice() {
   </>;
 }
 
+function CanvasControls({ appearance: { value, issue, retry, save } }: AppearanceControlsProps) {
+  const t = useMessages();
+  if (issue === 'denied') return <p>{t.denied}</p>;
+  if (issue === 'read') return <p role="alert">{t.readFailed} <button type="button" onClick={retry}>{t.retry}</button></p>;
+  if (!value) return <p>{t.loading}</p>;
+  return <button className="settings-tooltips" type="button" role="switch" aria-label={t.toolLock}
+    aria-checked={value.toolLock ?? false} onClick={() => save({ toolLock: !value.toolLock })}>
+    {t.toolLock} <kbd>Q</kbd><span>{value.toolLock ? t.on : t.off}{value.toolLock && <CheckIcon />}</span>
+  </button>;
+}
+
 function CreationStyleSettings({ appearance: { value, issue, retry, save } }: AppearanceControlsProps) {
   const t = useMessages();
   const [tool, setTool] = useState<StyleTool>('connector');
@@ -64,7 +75,10 @@ const groups = [
     { id: 'privacy', Content: PrivacyNotice },
     { id: 'appearance', Content: AppearanceControls },
   ] },
-  { id: 'editor', pages: [{ id: 'creationStyles', Content: CreationStyleSettings }] },
+  { id: 'editor', pages: [
+    { id: 'canvasControls', Content: CanvasControls },
+    { id: 'creationStyles', Content: CreationStyleSettings },
+  ] },
 ] as const;
 type SettingsPage = typeof groups[number]['pages'][number];
 const pages = groups.flatMap<SettingsPage>(group => group.pages);
@@ -113,7 +127,10 @@ export function WorkspaceSettings({ dialog, narrow, close, quick, appearance }: 
       <button type="button" onClick={requestClose}>{t.close}</button>
       <AppearanceSaveError appearance={appearance} />
     </header>
-    {quick ? <div className="quick-appearance"><AppearanceControls appearance={appearance} /></div> : <>
+    {quick ? <div className="quick-appearance">
+      <AppearanceControls appearance={appearance} />
+      {appearance.value && appearance.issue !== 'denied' && <CanvasControls appearance={appearance} />}
+    </div> : <>
       {!narrow ? <nav aria-label={t.categories}>
         {groups.map(group => <section key={group.id}>
           <h3>{t[group.id]}</h3>

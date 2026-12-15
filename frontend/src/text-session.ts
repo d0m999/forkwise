@@ -16,6 +16,7 @@ import { TextPrepareConflict, useTextOperations } from "./text-operations";
 import type { DerivedPoseAcknowledgements } from './derived-pose-acknowledgements';
 export function useCanvasTexts(
   state: ProjectState | null,
+  toolLock: { readonly current: boolean },
   selection: string[],
   select: (ids: string[]) => void,
   publish: (value: ProjectState) => void,
@@ -113,7 +114,7 @@ export function useCanvasTexts(
       content: value.content,
       group: command.editGroup!,
     });
-    setPlacing(false);
+    if (!toolLock.current) setPlacing(false);
   }, latest => {
     if (stateRef.current?.project.id === latest.project.id) publish(latest);
   });
@@ -162,7 +163,7 @@ export function useCanvasTexts(
         };
       },
       undefined,
-      { projectId, id: value.id },
+      { projectId, id: value.id, canQueueUndo: true },
     );
   }
   function startMove(id: string) {
@@ -241,7 +242,7 @@ export function useCanvasTexts(
         return command;
       },
       clear,
-      { projectId, id: value.id, discard: clear },
+      { projectId, id: value.id, discard: clear, canQueueUndo: true },
     );
     return true;
   }
@@ -255,7 +256,7 @@ export function useCanvasTexts(
     )
       return false;
     const result = await save.flush(true);
-    if (result) setPlacing(false);
+    if (result && !toolLock.current) setPlacing(false);
     return result && (await operations.flush());
   }
   function copy(value: CanvasText) {
@@ -332,6 +333,7 @@ export function useCanvasTexts(
       content: confirmed.content,
       group: crypto.randomUUID(),
     };
+    setPlacing(false);
     save.begin(next);
   }
   useEffect(() => {
@@ -436,8 +438,9 @@ export function useCanvasTexts(
       },
     };
   });
+  const hasPendingEdit = () => mixedConflict.hasPending() || conflicts.hasPending() || creation.hasPending() || save.hasPending();
   return {
-    placing,
+    placing: placing && !session && !creation.hasPending(),
     setPlacing,
     create,
     finish,
@@ -459,12 +462,9 @@ export function useCanvasTexts(
           ? `${operations.scope}操作等待保存…`
           : save.status),
     operationScope: operations.pending || operations.error ? operations.scope : mixedConflict.hasPending() || mixedConflict.error ? '画布' : '文字',
-    hasPending: () =>
-      mixedConflict.hasPending() ||
-      conflicts.hasPending() ||
-      creation.hasPending() ||
-      operations.hasPending() ||
-      save.hasPending(),
+    hasPending: () => hasPendingEdit() || operations.hasPending(),
+    // 移动、缩放已结束时可先点撤销，travel 会等待 finish 确认整条队列。
+    blocksUndo: () => hasPendingEdit() || operations.blocksUndo(),
     recoveries: save.recoveries.filter(
       (record) => record.value.session.projectId === state?.project.id,
     ),

@@ -709,9 +709,14 @@ function Workspace() {
     }
     setRenaming(null);
   }
-  const [placing, setPlacing] = useState(false),
+  const [placing, setPlacingView] = useState(false),
     [editing, setEditing] = useState<string | null>(null),
     [bodyCard, setBodyCard] = useState<string | null>(null);
+  const cardPlacement = useRef(0);
+  function setPlacing(active: boolean) {
+    cardPlacement.current++;
+    setPlacingView(active);
+  }
   const [mainView, setMainView] = useState<MainView>("board");
   const [chatCanvasInSplit, setChatCanvasInSplit] = useState(false);
   const workspaceAppearance = useAppearance(localSessionReady && workspaceAccess !== 'revoked', revokeWorkspaceView);
@@ -1070,8 +1075,10 @@ function Workspace() {
     setAddedCandidate(undefined);
   }, [addedCandidate, state, dimensions, canvasStore, flow]);
   const marqueeSelection = useCanvasMarquee(canvasStore, state, canvasSelection);
-  const titleGroup = useRef<{ cardId: string; id: string } | null>(null);
+  const titleGroup = useRef<{ cardId: string; id: string; created?: boolean } | null>(null);
   const historyLock = useRef(false);
+  // 非空文字几何变更和撤销记录同事务提交。在同版本历史读回前，回执只证明可以撤销。
+  const [textUndo, setTextUndo] = useState<{ projectId: string; revision: number }>();
   const [historyStack, setHistoryStack] = useState<{ projectId: string; revision: number; undo: boolean; redo: boolean }>();
   function publishHistory(projectId: string, timeline: Awaited<ReturnType<typeof api.history>>) {
     setHistoryStack({ projectId, revision: timeline.revision, undo: !!timeline.undo.length, redo: !!timeline.redo.length });
@@ -1345,6 +1352,7 @@ function Workspace() {
       }
     }
     if (current?.project.id !== value.project.id) {
+      setTextUndo(undefined);
       setExternalAccessProjectId(undefined);
       setSwitchError(undefined);
     }
@@ -1529,6 +1537,7 @@ function Workspace() {
     if (document.querySelector('#project-navigation[aria-modal="true"]')) closeNavigation(true);
     persistDrafts();
     authority.current = null;
+    setTextUndo(undefined);
     const focused = document.activeElement;
     const rename = renameDialog.current;
     const guide = guideDialog.current;
@@ -1647,6 +1656,9 @@ function Workspace() {
     (command, receipt) => selectionDeletion.current?.acknowledge(command, receipt), previewPoseAcks);
   const [styleTool, setStyleTool] = useState<StyleTool>('connector');
   const preferences = workspaceAppearance.value;
+  const toolLock = preferences?.toolLock ?? false;
+  const lockAtCompletion = useRef(toolLock);
+  lockAtCompletion.current = toolLock;
   const stylesUnavailable = !preferences && workspaceAppearance.issue !== 'denied';
   const recentStyles = creationStyles(preferences ?? {}, false);
   const strokeDraw = useStrokeDraw({
@@ -1677,6 +1689,7 @@ function Workspace() {
   }
   const connectorCreate = useConnectorCreate({
     defaults: recentStyles.connector,
+    toolLock,
     current: () => authority.current,
     blocked: () => stylesUnavailable || connectorCreationBlocked() || connectorEdit.hasPending(),
     prepare: async projectId => {
@@ -2060,6 +2073,7 @@ function Workspace() {
         setBodyCard(null);
         setMainView("board");
         setPlacing(false);
+        texts.setPlacing(false);
         setShapePreset(null);
         if (!source && !pinned) setNav(false);
         history.replaceState(null, "", "?project=" + encodeURIComponent(id));
@@ -3064,7 +3078,7 @@ function Workspace() {
       }, () => {
         const current = authority.current;
         if (workspaceRevoked.current || current?.project.id !== projectId || shapePlacement.current !== placement) return;
-        setShapePreset(null);
+        if (!lockAtCompletion.current) setShapePreset(null);
         const shape = current.shapes?.find(value => value.id === id);
         if (!shape || editorEpoch.current !== epoch || canvasSelection.generation() !== selectionGeneration) return;
         awaitBodySelection.current = false;
@@ -3086,6 +3100,7 @@ function Workspace() {
   }
   async function createCard(x: number, y: number) {
     if (!state) return;
+    const placement = cardPlacement.current;
     const id = crypto.randomUUID();
     const editGroup = crypto.randomUUID();
     await action(
@@ -3098,10 +3113,12 @@ function Workspace() {
         payload: { id, title: "", text: "", x, y },
       },
       () => {
+        // 旧请求照常确认或重试，只有原放置仍有效时才接管选区与标题编辑。
+        if (placement !== cardPlacement.current) return;
         setPlacing(false);
         const card = authority.current?.cards.find((c) => c.id === id);
         if (card) { awaitBodySelection.current = false; setSelection([card.item.id]); }
-        titleGroup.current = { cardId: id, id: editGroup };
+        titleGroup.current = { cardId: id, id: editGroup, created: true };
         setEditing(id);
       },
     );
@@ -3442,8 +3459,12 @@ function Workspace() {
       window.removeEventListener("beforeunload", beforeUnload);
     };
   }, []);
-  const texts = useCanvasTexts(state, selection, ids => { void shapeMove.flush().then(ok => ok && connectorLabel.finish()).then(ok => ok && shapeText.finish()).then(ok => { if (ok) { clearConnectorSelection(); setSelection(ids); } }); }, updateState, async () => await connectorLabel.finish() && await shapeText.finish() && await flush(),
+  const texts = useCanvasTexts(state, lockAtCompletion, selection, ids => { void shapeMove.flush().then(ok => ok && connectorLabel.finish()).then(ok => ok && shapeText.finish()).then(ok => { if (ok) { clearConnectorSelection(); setSelection(ids); } }); }, updateState, async () => await connectorLabel.finish() && await shapeText.finish() && await flush(),
     (command, receipt) => {
+      if ((command.type === "text.transform" || command.type === "text.move") &&
+        receipt.changedIds.length && receipt.projectId === authority.current?.project.id) {
+        setTextUndo({ projectId: receipt.projectId, revision: receipt.revision });
+      }
       cardDeletion.current?.acknowledge(command, receipt);
       selectionDeletion.current?.acknowledge(command, receipt);
     }, previewPoseAcks);
@@ -4091,6 +4112,7 @@ function Workspace() {
         if (!composition.current) {
           editorEpoch.current++;
           setEditing(null);
+          if (titleGroup.current?.created && titleGroup.current.cardId === card.id && toolLock) setPlacing(true);
           titleGroup.current = null;
           void flush();
         }
@@ -4528,9 +4550,34 @@ function Workspace() {
     ? connectorTargets.findBound(draftEnd)
     : undefined;
   // Opening a modal shifts focus, which would end these editing rounds.
-  const guideEditInProgress = !!editing || !!connectorLabel.session || frameMove.hasKeyboardResize() ||
-    texts.nodes.some(node => node.data.editing) ||
+  const editingOnCanvas = !!editing || texts.nodes.some(node => node.data.editing);
+  const guideEditInProgress = editingOnCanvas || !!connectorLabel.session || frameMove.hasKeyboardResize() ||
     !!(state && currentBody && draftView[draftKey(state.project.id, currentBody.id, 'body')]);
+  // 标题 blur 和独立文字的 document pointerdown 都可能在 click 前结束编辑。
+  // 本次点击仍交给原有选择逻辑，下一次按下才允许在空白或已有对象上放置。
+  const editingAtPress = useRef(false);
+  useEffect(() => {
+    const press = () => { editingAtPress.current = editingOnCanvas; };
+    const toggleLock = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== 'q' || event.repeat || event.defaultPrevented || event.isComposing ||
+        event.keyCode === 229 || composition.current || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
+        !canvasVisible || !state || !preferences || workspaceAppearance.issue === 'denied' || workspaceModalOpen() || topbarPopover ||
+        editingOnCanvas || shapeText.session || connectorLabel.session || videoViewing?.display.full ||
+        !(event.target instanceof Element) || !canvasPasteAllowed(event) ||
+        (event.target !== document.body && event.target !== focusExit.current &&
+          !event.target.closest('.canvas, [data-workspace-tools="canvas"]')) ||
+        event.target.closest('select, [aria-expanded=true], .card-actions') ||
+        document.querySelector('dialog[open], .canvas-preset-menu:not([inert]), .card-popup')) return;
+      event.preventDefault();
+      workspaceAppearance.save({ toolLock: !toolLock });
+    };
+    window.addEventListener('pointerdown', press, true);
+    window.addEventListener('keydown', toggleLock);
+    return () => {
+      window.removeEventListener('pointerdown', press, true);
+      window.removeEventListener('keydown', toggleLock);
+    };
+  });
   function handleGuideAccess(result: GuideAccessResult) {
     if (workspaceRevoked.current) return;
     if (result === 401) revokeWorkspaceView();
@@ -4627,7 +4674,7 @@ function Workspace() {
   const toolsBlocked = !state || !layout.mainVisible || workspaceAccess !== 'ready' || projectChangeBlocked ||
     !!pendingAction.current || composition.current || strokeDraw.hasPending() || connectorCreate.hasPending() || connectorEdit.hasPending() ||
     imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id) || imageGeometry.cropping?.projectId === state.project.id;
-  const historyUnavailable = toolsBlocked || hasActiveCardDraft() || shapeText.hasPending() || texts.hasPending() ||
+  const historyUnavailable = toolsBlocked || hasActiveCardDraft() || shapeText.hasPending() ||
     connectorLabel.hasPending() || pose.pending || shapeMove.pending || cardLayout.pending || appearance.pending;
   const appearanceError = !settingsSource && workspaceAccess === 'ready' && (workspaceAppearance.issue === 'read'
     ? <div className="appearance-save-error" role="alert" data-project-navigation>
@@ -4636,7 +4683,9 @@ function Workspace() {
     : <AppearanceSaveError appearance={workspaceAppearance} />);
   const historyTools = <div className="canvas-history-tools" data-project-action role="group" aria-label="项目历史">
     {(['undo', 'redo'] as const).map(direction => {
-      const disabled = historyUnavailable || !currentStack?.[direction];
+      const available = currentStack?.[direction] ?? (direction === 'undo' && textUndo &&
+        textUndo.projectId === state?.project.id && textUndo.revision === state.project.revision);
+      const disabled = historyUnavailable || !available || (direction === 'undo' ? texts.blocksUndo() : texts.hasPending());
       return <CanvasToolButton key={direction} label={direction === 'undo' ? '撤销' : '重做'}
         aria-disabled={disabled} onMouseDown={event => event.preventDefault()}
         onClick={() => { if (!disabled) void travel(direction); }} />;
@@ -5126,13 +5175,12 @@ function Workspace() {
             const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
             void createShape(point.x, point.y); return;
           }
-          if (texts.placing && !busy && !historyBlocked && (event.target as Element).closest('.react-flow__node, .react-flow__pane') && !(event.target as Element).closest('.text-actions, .react-flow__controls')) {
+          const canPlace = !editingAtPress.current && !editingOnCanvas && !busy && !historyBlocked;
+          if (texts.placing && canPlace && (event.target as Element).closest('.react-flow__node, .react-flow__pane') && !(event.target as Element).closest('.text-actions, .react-flow__controls')) {
             event.preventDefault(); event.stopPropagation(); const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); void texts.create(point.x, point.y); return;
           }
           if (
-            placing &&
-            !busy &&
-            !historyBlocked &&
+            placing && canPlace &&
             (event.target as Element).closest(
               ".react-flow__node, .react-flow__pane",
             ) &&
@@ -5318,7 +5366,7 @@ function Workspace() {
             onPaneClick={(event) => {
               setFrameSelection(null);
               if (!event.shiftKey) setSelectedConnector(null);
-              if (placing && !busy && !historyBlocked) {
+              if (placing && !editingAtPress.current && !editingOnCanvas && !busy && !historyBlocked) {
                 const point = flow.screenToFlowPosition({
                   x: event.clientX,
                   y: event.clientY,
@@ -5469,21 +5517,9 @@ function Workspace() {
               onClick={chooseSelectionTool}
             />
             <CanvasToolButton label="移动"
-              aria-disabled={strokeDraw.hasPending() || undefined}
+              aria-disabled={strokeDraw.hasPending() || connectorCreate.hasPending() || undefined}
               aria-pressed={panTool}
-              onClick={() => {
-                if (strokeDraw.hasPending()) return;
-                setAnnotationPick(null);
-                editorEpoch.current++;
-                connectorEdit.cancel();
-                connectorCreate.deactivate();
-                strokeDraw.setMode(null);
-                setPlacing(false);
-                setShapePreset(null);
-                texts.setPlacing(false);
-                setFrameTool(false);
-                setPanTool(true);
-              }}
+              onClick={() => { if (chooseSelectionTool()) setPanTool(true); }}
             />
             <CanvasToolButton label="对齐吸附" aria-pressed={snap}
               hint={snap ? "对齐吸附：开（拖动时按 Alt 临时关闭）" : "对齐吸附：关"}
