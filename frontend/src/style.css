@@ -2864,3 +2864,38 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 :root[data-color-scheme="dark"] .agent-chat-plan-switch[aria-checked="true"] .agent-chat-plan-track {
   background: var(--workspace-focus);
 }
+
+/* 顶栏复用当前视口的点阵，保持画布坐标原点和搜索定位不变。 */
+.topbar:has(.topbar-grid) {
+  border-bottom: 0;
+  background: var(--canvas-grid-surface);
+}
+.topbar-grid {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+}
+.topbar-grid .react-flow__background {
+  overflow: visible;
+  transform: translateY(100%);
+}
+.topbar-grid rect { y: -100%; }
+.workspace:not([data-compact-topbar]) .topbar:has(.topbar-grid) :is(.workspace-projects, .workspace-controls),
+.workspace[data-compact-topbar] .topbar:has(.topbar-grid) :is(.workspace-brand, .project-tabs, .project-create, .project-overflow, .workspace-search, .project-menu, .workspace-actions, .topbar-context),
+.topbar:has(.topbar-grid) .workspace-search .project-search-trigger {
+  background: var(--canvas-tool-surface);
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--workspace-line), var(--canvas-tool-shadow);
+}
+.workspace:not([data-compact-topbar]) .topbar:has(.topbar-grid) :is(.workspace-projects, .workspace-controls) {
+  width: fit-content;
+  max-width: 100%;
+  padding-block: 3px;
+}
+/* 页签溢出时用整列的宽度重算可见数量，不能按已收起后的内容宽度测量。 */
+.workspace:not([data-compact-topbar]) .topbar:has(.topbar-grid) .workspace-projects:has(.project-overflow) {
+  width: auto;
+}
+.workspace:not([data-compact-topbar]) .workspace-controls { justify-self: end; }

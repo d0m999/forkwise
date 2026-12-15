@@ -118,6 +118,11 @@ export function CardMenu({
         role="toolbar"
         aria-label="卡片操作"
         style={{ ...positions?.toolbar, visibility: positions ? undefined : "hidden" }}
+        onFocus={({ currentTarget, target }) => {
+          if (currentTarget.scrollWidth > currentTarget.clientWidth && currentTarget.contains(target) &&
+            target.matches("button:focus-visible"))
+            target.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }}
         onBlur={onBlur}
         onKeyDown={onKeyDown}
         onClick={event => event.stopPropagation()}

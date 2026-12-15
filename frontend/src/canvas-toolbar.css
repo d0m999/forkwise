@@ -4,12 +4,15 @@
   --canvas-tool-size: 38px;
   --canvas-tool-gap: 3px;
   --canvas-history-clearance: 96px;
-  --canvas-wrapped-dock-clearance: calc(var(--canvas-dock-bottom) + 2 * var(--canvas-tool-size) + var(--canvas-tool-gap) + 20px);
+  --quick-gap: 6px;
+  --quick-height: calc(var(--canvas-tool-size) + 6px);
+  --quick-bottom: calc(var(--canvas-dock-bottom) + var(--canvas-dock-height, 52px) + var(--quick-gap));
   --canvas-tool-shadow: 0 8px 30px #292b290a, 0 2px 6px #292b2905;
 }
 
 .canvas-tool-dock,
-.canvas-history-tools,
+.canvas-quick-tools,
+.workspace-main > .canvas-history-tools,
 .react-flow__controls.canvas-zoom-tools {
   display: flex;
   align-items: center;
@@ -22,20 +25,31 @@
   box-shadow: var(--canvas-tool-shadow);
 }
 
-.canvas-tool-dock {
+.canvas-dock-stack {
   position: absolute;
   z-index: 5;
   inset-inline-start: 50%;
   bottom: var(--canvas-dock-bottom);
   transform: translateX(-50%);
-  padding: 6px;
   width: max-content;
   max-width: calc(100% - 2 * var(--workspace-gutter));
+}
+
+.canvas-tool-dock {
+  position: relative;
+  padding: 6px;
   justify-content: center;
   flex-wrap: wrap;
 }
 
-.canvas-history-tools {
+.canvas-quick-tools {
+  position: absolute;
+  bottom: calc(100% + var(--quick-gap));
+  left: 0;
+  padding: 2px;
+}
+.canvas-quick-tools .canvas-history-tools { display: flex; gap: var(--canvas-tool-gap); }
+.workspace-main > .canvas-history-tools {
   position: fixed;
   z-index: 8;
   bottom: var(--canvas-corner-bottom);
@@ -44,18 +58,21 @@
 }
 .workspace[data-chat-only] .canvas-history-tools { display: none; }
 
-/* Leave room below the navigation for the history controls and their hints. */
+/* 为快捷栏及其提示留出空间，纯写字板保持独立历史入口。 */
+.workspace:has(.canvas-quick-tools) {
+  --canvas-corner-bottom: var(--quick-bottom);
+}
 .workspace:not([data-chat-only]):has(.canvas-history-tools) > .project-nav:not([aria-modal]) {
   max-height: min(70dvh, max(156px, calc(100% - var(--workspace-topbar-height) - var(--canvas-corner-bottom) - var(--canvas-tool-size) - 46px)));
 }
-.workspace:has(> .workspace-main > .recovery-panel) .canvas-history-tools {
+.workspace:has(> .workspace-main > .recovery-panel) .workspace-main > .canvas-history-tools {
   inset-inline-start: calc(24px + min(420px, calc(100vw - 48px)) + 8px);
 }
 .workspace:has(.canvas-history-tools) > .recovery-error {
   left: calc(var(--workspace-gutter) + var(--canvas-history-clearance));
 }
 @media (max-width: 540px) {
-  .workspace:has(> .workspace-main > .recovery-panel) .canvas-history-tools {
+  .workspace:has(> .workspace-main > .recovery-panel) .workspace-main > .canvas-history-tools {
     inset-inline-start: var(--workspace-gutter);
   }
   .workspace-main > .recovery-panel {
@@ -64,7 +81,7 @@
   }
 }
 
-.canvas-tool-dock:has(.canvas-tool-presets > [aria-expanded="true"]) {
+.canvas-dock-stack:has(.canvas-tool-presets > [aria-expanded="true"]) {
   z-index: 11;
 }
 
@@ -74,7 +91,7 @@
     z-index: 9;
   }
   /* Show the active hint above the status panel without shrinking its scroll area. */
-  .workspace:has(> .project-nav) .canvas-tool-dock:has(.canvas-tool-button:is(:hover, :focus-visible)) {
+  .workspace:has(> .project-nav) .canvas-dock-stack:has(.canvas-tool-button:is(:hover, :focus-visible)) {
     z-index: 11;
   }
   .workspace {
@@ -96,16 +113,16 @@
       max-height: 114px;
     }
   }
-  /* Share the bottom gutter between history, attribution and zoom. */
-  .workspace:not([data-chat-only]):has(> .project-nav) :is(.canvas-history-tools, .react-flow__controls.canvas-zoom-tools) {
+  /* 矮窗将缩放和署名放在底部，纯写字板沿用历史按钮。 */
+  .workspace:not([data-chat-only]):has(> .project-nav) :is(.workspace-main > .canvas-history-tools, .react-flow__controls.canvas-zoom-tools) {
     bottom: 0;
     height: var(--canvas-dock-bottom);
     padding-block: 0;
   }
-  .workspace:not([data-chat-only]):has(> .project-nav) .canvas-history-tools {
+  .workspace:not([data-chat-only]):has(> .project-nav) .workspace-main > .canvas-history-tools {
     inset-inline-start: var(--workspace-gutter);
   }
-  .workspace:not([data-chat-only]):has(> .project-nav) :is(.canvas-history-tools, .canvas-zoom-tools) > button {
+  .workspace:not([data-chat-only]):has(> .project-nav) :is(.workspace-main > .canvas-history-tools, .canvas-zoom-tools) > button {
     max-height: 100%;
   }
   /* Use the focused button's own space for its name in the shared bottom row. */
@@ -121,7 +138,8 @@
     white-space: normal;
   }
   .workspace:has(> .project-nav):has(.canvas-history-tools) .react-flow__attribution {
-    left: calc(var(--workspace-gutter) + var(--canvas-history-clearance));
+    left: auto;
+    right: var(--workspace-gutter) !important;
   }
   /* 窄窗收起导航后也要给导出错误保留滚动区，避免遮住署名、历史和写字板出口。 */
   .workspace:not([data-chat-only]):has(.canvas-history-tools):is(:has(> .project-nav), [data-compact-topbar]:has(.export-operation-status[role="alert"])) {
@@ -142,13 +160,21 @@
       max-width: 600px;
       max-height: calc(100% - var(--workspace-topbar-height) - 2 * var(--search-space-sm)
         - var(--canvas-dock-bottom) - var(--canvas-dock-height, 0px));
+      /* 手机关闭全屏导航后，导出错误可独占快捷栏上方的整行。 */
+      @media (max-width: 520px) and (min-height: 320px) {
+        top: var(--workspace-topbar-height);
+        left: var(--search-space-sm);
+        max-height: calc(100% - var(--workspace-topbar-height) - var(--quick-bottom) - var(--quick-height));
+        padding: 2px var(--search-space-xs);
+        line-height: 1.25;
+      }
     }
   }
 }
 
 .react-flow__controls.canvas-zoom-tools {
-  bottom: var(--canvas-corner-bottom);
-  inset-inline-end: var(--workspace-gutter);
+  bottom: var(--canvas-dock-bottom);
+  inset-inline-start: var(--workspace-gutter);
   margin: 0;
   padding: 2px;
 }
@@ -330,7 +356,7 @@
 
 .canvas-zoom-tools .react-flow__controls-button:focus-visible::after {
   content: attr(aria-label);
-  inset-inline: auto 0;
+  inset-inline: 0 auto;
   transform: none;
 }
 
@@ -340,7 +366,7 @@
 
 .canvas-tool-feedback:not(:empty) {
   position: absolute;
-  bottom: calc(100% + 32px);
+  bottom: calc(100% + var(--quick-height) + 16px);
   inset-inline-start: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -365,37 +391,53 @@
 }
 
 .canvas:has(.canvas-tool-dock) > .connector-tools {
-  bottom: calc(var(--canvas-corner-bottom) + 54px);
+  bottom: calc(var(--quick-bottom) + var(--quick-height) + 8px);
 }
 
 /* Leave room for the creation dock to wrap to two rows beside the board. */
 .workspace:has(.canvas.with-editor) {
-  --canvas-corner-bottom: var(--canvas-wrapped-dock-clearance);
+
   --canvas-tool-size: 34px;
   --canvas-tool-gap: 2px;
 }
 
+.canvas.with-editor .canvas-dock-stack { max-width: calc(100% - 16px); }
 .canvas.with-editor .canvas-tool-dock {
-  max-width: calc(100% - 16px);
   padding: 5px;
 }
 
 @media (max-width: 850px) {
   .workspace {
-    --canvas-corner-bottom: calc(var(--canvas-dock-bottom) + var(--canvas-dock-height, 50px) + 10px);
+
     --canvas-tool-size: 36px;
   }
 }
 
 @media (max-width: 500px) {
   .workspace {
-    --canvas-corner-bottom: 130px;
+
     --canvas-tool-size: 34px;
   }
 
-  .canvas-tool-divider {
+  .canvas-tool-dock .canvas-tool-divider {
     display: none;
   }
+}
+
+/* 画布收窄后让创作栏上移，缩放仍在左下角。 */
+.workspace[data-zoom-row] {
+  --canvas-dock-bottom: calc(var(--quick-height) + 10px);
+}
+.workspace[data-zoom-row] .canvas-zoom-tools { bottom: 4px; }
+.workspace[data-zoom-row] .react-flow__attribution { left: calc(var(--workspace-gutter) + 132px); }
+.workspace[data-zoom-row] .canvas-zoom-tools:focus-within { z-index: 7; }
+.workspace[data-zoom-row]:not([data-board-full="true"]) .save-state {
+  max-width: calc(100% - var(--board-width, 0px) - var(--agent-chat-width, 0px) - 164px);
+}
+@media (max-height: 260px) {
+  .workspace[data-zoom-row] { --canvas-dock-bottom: 34px; }
+  .workspace[data-zoom-row] .canvas-zoom-tools { bottom: 0; height: 34px; padding-block: 0; }
+  .workspace[data-zoom-row] .canvas-zoom-tools > button { max-height: 100%; }
 }
 
 .canvas-video-placeholder {
@@ -665,4 +707,143 @@
 }
 :root[data-theme="pine"] .canvas-tool-button[aria-pressed="true"]:focus-visible {
   outline-color: var(--canvas-tool-active-ink);
+}
+
+/* 矮窗将卡旁操作分两行放在卡片侧面，给标题和上下连线入口让位。 */
+@media (max-height: 400px) and (max-width: 850px) {
+  .card-actions.card-floating {
+    display: grid;
+    grid-template-columns: repeat(3, 34px);
+    padding: 1px;
+  }
+  .card-actions.card-floating button {
+    padding: 1px;
+    height: 34px;
+    font-size: 12px;
+    line-height: 1.2;
+  }
+  .chat-context-tools {
+    top: auto;
+    bottom: var(--quick-bottom);
+    width: max-content;
+    max-width: calc(100% - var(--canvas-quick-right, 210px) - 16px);
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 1px;
+    scrollbar-width: thin;
+  }
+  .chat-context-tools > * { flex: none; }
+  .chat-context-tools > span { display: flex; white-space: nowrap; }
+  .chat-context-tools button { height: 34px; padding: 1px; font-size: 12px; line-height: 1.2; }
+  .chat-context-tools > button { width: 40px; }
+  .workspace[data-zoom-row] .canvas-tool-dock { padding-block: 1px; }
+}
+
+@media (min-height: 261px) and (max-height: 400px) and (max-width: 500px) {
+  .workspace[data-zoom-row] {
+    --quick-gap: 3px;
+    --canvas-dock-bottom: calc(var(--quick-height) + 4px);
+  }
+  .workspace[data-zoom-row] .canvas-zoom-tools { bottom: 2px; }
+  .workspace[data-zoom-row] .canvas-tool-dock { padding-block: 0; }
+}
+
+/* 320×320 的标题与快捷栏之间只有 56px，卡旁操作保持两行，完整露出图标。 */
+@media (max-height: 340px) and (max-width: 500px) {
+  .card-actions.card-floating { grid-template-columns: 54px 34px 34px; }
+  .card-actions.card-floating button {
+    min-height: 24px;
+    height: 24px;
+    padding: 0;
+  }
+}
+
+/* 只有已有研究的空画布才有底栏。按剩余空间收起装饰和说明，保留建卡入口。 */
+.canvas:has(.canvas-quick-tools) > .workspace-empty {
+  bottom: calc(var(--quick-bottom) + var(--quick-height));
+  container: empty-canvas / size;
+}
+@container empty-canvas (height < 250px) {
+  .workspace-empty img { display: none; }
+  .workspace-empty h2 { font-size: 18px; }
+}
+@container empty-canvas (height < 160px) {
+  .workspace-empty p { position: absolute; clip-path: inset(50%); }
+}
+@container empty-canvas (height < 88px) {
+  .workspace-empty h2 { position: absolute; clip-path: inset(50%); }
+}
+
+/* 极矮空画布将建卡入口放在快捷栏右侧。两排创作工具和缩放共用同一尺寸，
+   在 220px 高度仍保留至少 24px 的按钮，预设菜单和提示可正常向上展开。 */
+@media (max-height: 310px) and (max-width: 500px) {
+  .workspace:has(.card-title:focus) :is(.canvas-dock-stack, .canvas-zoom-tools, .card-actions.card-floating, .chat-context-tools) {
+    visibility: hidden;
+  }
+  .canvas .card-title:focus { overflow-y: auto; padding-block: 4px; }
+  .workspace:has(.card-title:focus) .save-state {
+    bottom: 0;
+    padding-block: 2px;
+    max-height: 24px;
+    overflow: auto;
+  }
+  .workspace:has(.card-title:focus) .react-flow__attribution { left: 8px; }
+  /* 旧卡可能只有一行高，编辑框可越过卡底，卡内按钮暂时让出输入区域。 */
+  .canvas .thought-card:has(.card-title:focus) { overflow: visible; }
+  .canvas .thought-card:has(.card-title:focus) > :not(.card-heading),
+  .canvas .card-heading:has(.card-title:focus) > button { visibility: hidden; }
+  .workspace[data-zoom-row]:has(.canvas-quick-tools) {
+    --canvas-tool-size: clamp(24px, calc((100dvh - 124px) / 4), 34px);
+    --canvas-tool-gap: 2px;
+    --quick-gap: 3px;
+    --canvas-dock-bottom: calc(var(--canvas-tool-size) + 6px);
+  }
+  .canvas:has(.canvas-quick-tools) .canvas-tool-dock { padding-block: 0; }
+  .workspace[data-zoom-row] .canvas:has(.canvas-quick-tools) .canvas-zoom-tools {
+    bottom: 0;
+    height: calc(var(--canvas-tool-size) + 2px);
+    padding-block: 0;
+  }
+  .canvas-tool-feedback:has(> span:only-child:not([role="alert"])) {
+    bottom: calc(100% + var(--quick-gap));
+    height: var(--quick-height);
+    inset-inline: auto 0;
+    max-width: calc(100% - var(--canvas-quick-right, 210px) + var(--workspace-gutter) - 5px);
+    padding: 0 4px;
+    line-height: 1.15;
+    transform: none;
+    pointer-events: none;
+  }
+  .canvas:has(.canvas-quick-tools) > .workspace-empty {
+    top: auto;
+    left: calc(var(--canvas-quick-right, 210px) + 4px);
+    bottom: var(--quick-bottom);
+    height: var(--quick-height);
+  }
+  .canvas:has(.canvas-quick-tools) > .workspace-empty button { height: var(--canvas-tool-size); padding: 0 4px; gap: 3px; }
+}
+
+/* 画布净高连一张卡都放不下时，卡旁操作与选区对话各使用快捷栏右侧的一半，
+   保留横向滚动和键盘访问，不覆盖撤销、创作和缩放。 */
+@media (max-height: 310px) and (max-width: 500px) {
+  .workspace:has(.canvas-quick-tools):has(.card-actions.card-floating) {
+    --compact-selection-width: calc((100% - var(--canvas-quick-right, 210px) - 22px) / 2);
+  }
+  .workspace:has(.canvas-quick-tools) .card-actions.card-floating {
+    display: flex;
+    left: calc(var(--canvas-quick-right, 210px) + 5px) !important;
+    top: auto !important;
+    bottom: var(--quick-bottom);
+    max-width: var(--compact-selection-width);
+    height: var(--quick-height);
+    align-items: center;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .card-actions.card-floating > * { flex: none; min-width: 34px; }
+  .workspace:has(.card-actions.card-floating) .chat-context-tools {
+    max-width: var(--compact-selection-width);
+    height: var(--quick-height);
+  }
+  .chat-context-tools button { height: var(--canvas-tool-size); line-height: 1; padding-block: 0; }
 }

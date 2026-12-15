@@ -91,13 +91,14 @@ test('横竖小窗按画幅避开工具，拖动和键盘位置在重开后重�
   const shell = page.locator(viewer);
   const pane = await box(page.locator('.react-flow'));
   const toolbar = await box(page.locator('.canvas-tool-dock'));
+  const quick = await box(page.locator('.canvas-quick-tools'));
   const zoom = await box(page.locator('.canvas-zoom-tools'));
   const initial = await box(shell);
   const landscape = await box(shell.locator('iframe'));
   expect(landscape.width).toBeCloseTo(356, 0);
   expect(landscape.height).toBeCloseTo(200, 0);
   expect(initial.x + initial.width).toBeCloseTo(pane.x + pane.width - 18, 0);
-  expect(initial.y + initial.height).toBeCloseTo(Math.min(toolbar.y, zoom.y) - 18, 0);
+  expect(initial.y + initial.height).toBeCloseTo(Math.min(quick.y, toolbar.y, zoom.y) - 18, 0);
   const title = button(page, miniTitle);
   const grip = await box(title);
   await page.mouse.move(grip.x + 40, grip.y + 10);
@@ -146,7 +147,7 @@ test('横竖小窗按画幅避开工具，拖动和键盘位置在重开后重�
   await watch(page, 'YouTube');
   await button(page, '小窗观看').click();
   expect(await box(shell)).toEqual(initial);
-  writeFileSync(info.outputPath('mini-layout.json'), JSON.stringify({ initial, toolbar, zoom, landscape, dragged, adjusted, portraitBox, smallWindow }));
+  writeFileSync(info.outputPath('mini-layout.json'), JSON.stringify({ initial, quick, toolbar, zoom, landscape, dragged, adjusted, portraitBox, smallWindow }));
 });
 
 test('原地画面缩过小仍保留媒体，重叠时画面和外侧出口可命中', async ({ page, workspace }, info) => {

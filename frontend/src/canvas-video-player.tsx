@@ -80,7 +80,7 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
   const mode = display.full ? 'full' : display.base;
   useLayoutEffect(() => {
     if (!pane || mode !== 'mini') return;
-    const tools = boardCoversCanvas ? [] : [...pane.closest('.canvas')!.querySelectorAll<HTMLElement>('.canvas-tool-dock, .canvas-zoom-tools')];
+    const tools = boardCoversCanvas ? [] : [...pane.closest('.canvas')!.querySelectorAll<HTMLElement>('.canvas-tool-dock, .canvas-quick-tools, .canvas-zoom-tools')];
     const measure = () => {
       const top = pane.getBoundingClientRect().top;
       setToolTop(Math.min(pane.clientHeight, ...tools.filter(el => el.offsetWidth).map(el => el.getBoundingClientRect().top - top)));

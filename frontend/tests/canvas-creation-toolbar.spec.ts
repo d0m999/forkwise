@@ -361,7 +361,9 @@ test('320×320 关闭全屏导航后，键盘聚焦缩放按钮仍显示名称',
     await expect(button).toBeFocused();
     // 收起导航后名称浮在按钮上方，截取名称所在区域，只切换文字颜色。
     const box = (await button.boundingBox())!;
-    const clip = { x: box.x + box.width - 72, y: box.y - 32, width: 72, height: 32 };
+    const clip = { x: box.x, y: box.y - 32, width: 72, height: 32 };
+    expect(clip.x).toBeGreaterThanOrEqual(0);
+    expect(clip.x + clip.width).toBeLessThanOrEqual(page.viewportSize()!.width);
     const lightText = await page.screenshot({ clip, style: hint + ' { color: white !important; }' });
     const darkText = await page.screenshot({ clip, style: hint + ' { color: black !important; }' });
     expect(lightText.equals(darkText)).toBe(false);

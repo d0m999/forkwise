@@ -154,12 +154,21 @@ const brandMark = new URL('../../assets/brand/forkwise-basic-kit/01-logos/logo-m
 function observeCreationDockHeight(dock: HTMLDivElement | null) {
   if (!dock) return;
   const workspace = dock.closest<HTMLElement>('.workspace')!;
+  const canvas = dock.closest<HTMLElement>('.canvas')!;
   const observer = new ResizeObserver(() => {
+    // 两侧各留出缩放控件及外边距。写字板或 Codex 开合时按实际画布宽度换行。
+    const zoom = canvas.querySelector('.canvas-zoom-tools');
+    workspace.toggleAttribute('data-zoom-row', canvas.clientWidth < dock.offsetWidth + 2 * ((zoom?.clientWidth ?? 128) + 40));
+    const quick = canvas.querySelector('.canvas-quick-tools');
+    if (quick) workspace.style.setProperty('--canvas-quick-right', `${quick.getBoundingClientRect().right - canvas.getBoundingClientRect().left}px`);
     workspace.style.setProperty('--canvas-dock-height', `${dock.offsetHeight}px`);
   });
+  observer.observe(canvas);
   observer.observe(dock, { box: 'border-box' });
   return () => {
     observer.disconnect();
+    workspace.removeAttribute('data-zoom-row');
+    workspace.style.removeProperty('--canvas-quick-right');
     workspace.style.removeProperty('--canvas-dock-height');
   };
 }
@@ -275,11 +284,13 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
       titleButton.current?.focus({ preventScroll: true });
     }
   }, [data.editing]);
+  const compactTitle = data.editing && matchMedia("(max-height: 310px) and (max-width: 500px)").matches;
   const lines = useCardPresentation(
     anchor,
     data.card,
     data.onMeasure,
-    data.measurable && data.title === data.card.title,
+    // 极矮窗编辑框的临时换行和滚动高度不能写回卡片布局。
+    data.measurable && !compactTitle && data.title === data.card.title,
   );
   const text = bodyPreviewText(data.previewBody);
   return (
@@ -366,6 +377,7 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
       <header className="card-heading" data-title-color={data.appearanceValue.titleColor}>
         {data.editing ? (
           <InlineTitle
+            compact={compactTitle}
             blocked={data.historyBlocked}
             value={data.title}
             onChange={data.onTitle}
@@ -1057,6 +1069,33 @@ function Workspace() {
   const marqueeSelection = useCanvasMarquee(canvasStore, state, canvasSelection);
   const titleGroup = useRef<{ cardId: string; id: string } | null>(null);
   const historyLock = useRef(false);
+  const [historyStack, setHistoryStack] = useState<{ projectId: string; revision: number; undo: boolean; redo: boolean }>();
+  function publishHistory(projectId: string, timeline: Awaited<ReturnType<typeof api.history>>) {
+    setHistoryStack({ projectId, revision: timeline.revision, undo: !!timeline.undo.length, redo: !!timeline.redo.length });
+  }
+  const currentStack = historyStack?.projectId === state?.project.id && historyStack?.revision === state?.project.revision
+    ? historyStack : undefined;
+  // 刷新与增量同步已带回历史。首次进入、切换项目和只回读投影的写入另取同版本栈。
+  useEffect(() => {
+    const project = state?.project;
+    if (!project || currentStack) return;
+    let active = true;
+    let retry: ReturnType<typeof setTimeout>;
+    async function readStack(id: string, revision: number) {
+      try {
+        const timeline = await api.history(id);
+        if (!active || workspaceRevoked.current) return;
+        if (timeline.revision === revision) publishHistory(id, timeline);
+      } catch (error) {
+        if (!active) return;
+        if (error instanceof MappingError && ["UNAUTHORIZED", "PROJECT_FORBIDDEN", "UNTRUSTED_PRINCIPAL"].includes(error.code)) {
+          revokeWorkspaceView();
+        } else retry = setTimeout(() => void readStack(id, revision), 1000);
+      }
+    }
+    void readStack(project.id, project.revision);
+    return () => { active = false; clearTimeout(retry); };
+  }, [state?.project.id, state?.project.revision, currentStack]);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historyNotice, setHistoryNotice] = useState("");
   const historyCommand = useRef<Extract<
@@ -1307,11 +1346,17 @@ function Workspace() {
       setSwitchError(undefined);
     }
     authority.current = value;
+    if (current && current.project.id !== value.project.id) {
+      // 只清除旧项目还没提交的连线手势，保留已发送的命令和新项目焦点。
+      if (connectorEdit.hasGesture()) connectorEdit.cancel({ restoreFocus: false });
+      if (connectorCreate.hasGesture()) connectorCreate.deactivate();
+    }
     setSelectedConnectors(previous => current?.project.id === value.project.id ? previous.filter(id => value.connectors?.some(line => line.id === id)) : []);
     const intent = pendingAction.current?.selectionIntent;
     const ownsSelection = intent?.projectId === value.project.id && intent.generation === canvasSelection.generation();
     canvasSelection.reconcile(value, current?.project.id === value.project.id);
     if (ownsSelection) intent.generation = canvasSelection.generation();
+    if (timeline) publishHistory(value.project.id, timeline);
     setState(value);
   };
   const [strokeJournal] = useState(() => new StrokeCreateRecovery());
@@ -2961,7 +3006,7 @@ function Workspace() {
     if (!current || !canvas || workspaceRevoked.current) return false;
     const projectId = current.project.id;
     const box = canvas.getBoundingClientRect();
-    const dock = canvas.closest(".canvas")?.querySelector(".canvas-tool-dock")?.getBoundingClientRect();
+    const dock = canvas.closest(".canvas")?.querySelector(".canvas-dock-stack")?.getBoundingClientRect();
     const bottom = dock && dock.top > box.top + 16 ? Math.min(box.bottom, dock.top - 8) : box.bottom;
     const center = flow.screenToFlowPosition({ x: box.left + box.width / 2, y: (box.top + bottom) / 2 }, { snapToGrid: false });
     const edge = flow.screenToFlowPosition({ x: box.right - 8, y: bottom }, { snapToGrid: false });
@@ -3383,6 +3428,36 @@ function Workspace() {
       cardDeletion.current?.acknowledge(command, receipt);
       selectionDeletion.current?.acknowledge(command, receipt);
     }, previewPoseAcks);
+  function selectionRemoval(fromToolbar: boolean) {
+    const snapshot = authority.current;
+    if (!snapshot) return;
+    const frame = snapshot.frames?.find(value => value.id === selectedFrameId);
+    if (frame) return () => void action(deleteFrameCommand(snapshot, frame), () => setFrameSelection(null));
+    if (selectedConnectors.length) {
+      const line = snapshot.connectors?.find(value => value.id === selectedConnector);
+      return line ? () => void afterConnectorLabel(line, connectorEdit.remove) : undefined;
+    }
+    const { targets } = canvasSelection.current();
+    const target = targets[0];
+    if (!target) return;
+    if (targets.length === 1 && target.kind === 'item') {
+      const card = snapshot.cards.find(value => value.item.id === target.itemId);
+      if (card) return () => void removeCard(card.id);
+      const text = snapshot.texts?.find(value => value.item.id === target.itemId);
+      if (text) return () => void removeText(text.id);
+      // 这三种对象的键盘事件仍由各自节点处理。
+      if (fromToolbar) {
+        const image = snapshot.images?.find(value => value.item.id === target.itemId);
+        if (image) return imageGeometry.hasPending() ? undefined : () => imageGeometry.operate(image, 'delete');
+        const shape = snapshot.shapes?.find(value => value.item.id === target.itemId);
+        if (shape) return () => void removeShape(shape);
+        const stroke = snapshot.strokes?.find(value => value.item.id === target.itemId);
+        if (stroke) return () => void removeStroke(stroke);
+      }
+      if (!snapshot.videos?.some(value => value.item.id === target.itemId)) return;
+    }
+    return () => void deleteSelectedCanvas();
+  }
   useEffect(() => {
     const remove = (event: KeyboardEvent) => {
       if (videoViewing?.display.full || event.key !== 'Delete' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || composition.current ||
@@ -3390,37 +3465,11 @@ function Workspace() {
         texts.nodes.some(node => node.data.editing) || imageGeometry.cropping ||
         !(event.target instanceof Element) || !canvasVisible || !event.target.closest('.canvas, .canvas-video-layer') ||
         event.target.closest('input, textarea, [contenteditable=true], dialog, [role=dialog], [role=menu]')) return;
-      // A frame owns Delete only as the sole selection. Several frames have no batch
-      // owner, so a selected line or canvas object still receives the key.
-      const snapshot = authority.current, frame = snapshot?.frames?.find(value => value.id === selectedFrameId);
-      if (snapshot && frame) {
-        event.preventDefault(); event.stopPropagation();
-        void action(deleteFrameCommand(snapshot, frame), () => setFrameSelection(null));
-        return;
-      }
-      // Explicit line selection owns Delete even while an old member retains focus.
-      // Multiple lines have no batch-delete owner; do not fall back to canvas items.
-      if (selectedConnectors.length) {
-        event.preventDefault(); event.stopPropagation();
-        const value = selectedConnectors.length === 1 ? authority.current?.connectors?.find(line => line.id === selectedConnectors[0]) : undefined;
-        if (value) void afterConnectorLabel(value, connectorEdit.remove);
-        return;
-      }
-      const selected = canvasSelection.current();
-      if (!selected.targets.length) return;
-      const target = selected.targets[0];
-      if (selected.targets.length === 1 && target?.kind === 'item') {
-        const card = authority.current?.cards.find(value => value.item.id === target.itemId);
-        const text = authority.current?.texts?.find(value => value.item.id === target.itemId);
-        const video = authority.current?.videos?.some(value => value.item.id === target.itemId);
-        if (!card && !text && !video) return;
-        event.preventDefault(); event.stopPropagation();
-        if (card) void removeCard(card.id);
-        else if (text) void removeText(text.id);
-        else void deleteSelectedCanvas();
-        return;
-      }
-      event.preventDefault(); event.stopPropagation(); void deleteSelectedCanvas();
+      // 多线没有批量删除入口，仍须拦住旧焦点上的 Delete。
+      const run = selectionRemoval(false);
+      if (!run && !selectedConnectors.length) return;
+      event.preventDefault(); event.stopPropagation();
+      run?.();
     };
     window.addEventListener('keydown', remove, true);
     return () => window.removeEventListener('keydown', remove, true);
@@ -4254,7 +4303,24 @@ function Workspace() {
       }
       const zoom = flow.getZoom();
       if (!pose) return;
-      void flow.setViewport(centeredViewport(view, pose, zoom), {
+      const viewport = centeredViewport(view, pose, zoom);
+      if (target.kind === 'card') {
+        const pane = view.getBoundingClientRect();
+        const left = pane.left + (pane.width - pose.width * zoom) / 2;
+        const right = left + pose.width * zoom;
+        let bottom = pane.bottom;
+        for (const tool of view.closest('.canvas')!.querySelectorAll('.canvas-quick-tools, .canvas-tool-dock, .canvas-zoom-tools')) {
+          const box = tool.getBoundingClientRect();
+          if (box.left < right && box.right > left) bottom = Math.min(bottom, box.top);
+        }
+        // 仅当按原视口居中会被底栏挡住时，在剩余可见高度内居中。
+        if (pane.top + (pane.height + pose.height * zoom) / 2 > bottom) {
+          const available = bottom - pane.top;
+          // 放不下整卡时保留标题上沿，仍可自行平移查看正文。
+          viewport.y = Math.max(0, (available - pose.height * zoom) / 2) - pose.y * zoom;
+        }
+      }
+      void flow.setViewport(viewport, {
         duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180,
         interpolate: "linear",
       });
@@ -4538,6 +4604,28 @@ function Workspace() {
     return next;
   }, [dragBase, dragPose, projectFlowNode]);
 
+  const toolsBlocked = !state || !layout.mainVisible || workspaceAccess !== 'ready' || projectChangeBlocked ||
+    !!pendingAction.current || composition.current || strokeDraw.hasPending() || connectorCreate.hasPending() || connectorEdit.hasPending() ||
+    imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id) || imageGeometry.cropping?.projectId === state.project.id;
+  const historyUnavailable = toolsBlocked || hasActiveCardDraft() || shapeText.hasPending() || texts.hasPending() ||
+    connectorLabel.hasPending() || pose.pending || shapeMove.pending || cardLayout.pending || appearance.pending;
+  const historyTools = <div className="canvas-history-tools" data-project-action role="group" aria-label="项目历史">
+    {(['undo', 'redo'] as const).map(direction => {
+      const disabled = historyUnavailable || !currentStack?.[direction];
+      return <CanvasToolButton key={direction} label={direction === 'undo' ? '撤销' : '重做'}
+        aria-disabled={disabled} onMouseDown={event => event.preventDefault()}
+        onClick={() => { if (!disabled) void travel(direction); }} />;
+    })}
+  </div>;
+  const removeSelection = !editing && !shapeText.session && !connectorLabel.session && !texts.nodes.some(node => node.data.editing)
+    ? selectionRemoval(true) : undefined;
+  const snapshotActions = {
+    canCopy: !!state && canCopySelection(state, canvasSelection.value, selectedConnectors, selectedFrameIds),
+    canCut: !!state && canCutSelection(state, canvasSelection.value, selectedConnectors, selectedFrameIds),
+    blocked: toolsBlocked,
+    cut: () => void cutSelection(), copy: () => void copySelection(), paste: () => void pasteSelection(), duplicate: () => void duplicateSelection(),
+  };
+
   return (
     <WorkspaceLanguage value={language}>
     <DialogAppearance value={workspaceAppearance}>
@@ -4630,6 +4718,9 @@ function Workspace() {
       }} onKeyDownCapture={event => {
         if ((event.key === 'Enter' || event.key === ' ') && !(event.target as Element).closest('[data-popover-root]')) setTopbarPopover(null);
       }}>
+        {canvasVisible && <div className="topbar-grid" aria-hidden="true">
+          <Background id="topbar" gap={24} size={1.5} color="var(--canvas-grid-color)" />
+        </div>}
         {/* 顶栏入口、新建对话框和导航浮层共享编辑保护。确认创建或切换时再由 action / select 收尾。 */}
         <div className="workspace-projects" data-project-navigation onKeyDown={event => {
           // 非模态导航打开时，焦点可能仍在页签上。此次 Esc 只收起导航，不清画布选区。
@@ -4881,14 +4972,7 @@ function Workspace() {
       <div ref={setBoardTools} data-workspace-tools="board" hidden={!boardVisible} inert={mobileNavigation || !boardVisible} />
       <WorkspacePortal.Provider value={canvasTools}>
       <div className="workspace-main" inert={mobileNavigation || !layout.mainVisible}>
-      {state && <div className="canvas-history-tools" role="group" aria-label="项目历史">
-        <CanvasToolButton label="撤销"
-          disabled={!layout.mainVisible || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
-          onMouseDown={event => event.preventDefault()} onClick={() => void travel('undo')} />
-        <CanvasToolButton label="重做"
-          disabled={!layout.mainVisible || busy || historyBlocked || imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id)}
-          onMouseDown={event => event.preventDefault()} onClick={() => void travel('redo')} />
-      </div>}
+      {state && !canvasVisible && historyTools}
       <main
         id="project-canvas"
         aria-label={language === 'en' ? (state ? `${state.project.name} canvas` : 'Canvas') : state ? `${state.project.name}画布` : '画布'}
@@ -5209,7 +5293,6 @@ function Workspace() {
             }}
           >
             <Background gap={24} size={1.5} color="var(--canvas-grid-color)" bgColor="var(--canvas-grid-surface)" />
-            <CanvasZoomTools />
             <ViewportPortal>
               {!exportVisual && highlightedReference && referenceHighlight && <div key={referenceHighlight.key} aria-hidden="true"
                 className="image-reference-highlight"
@@ -5285,6 +5368,7 @@ function Workspace() {
             </ViewportPortal>
           </ReactFlow>
         ) : null}
+        {state && <CanvasZoomTools />}
         {(showNoProjects || showEmptyCanvas) && (
           <section className="workspace-empty" aria-labelledby="workspace-empty-title">
             <img src={brandMark} width="55" height="55" alt="" />
@@ -5328,11 +5412,16 @@ function Workspace() {
           <span>已选 {selectedConnectors.length} 条连线</span><button type="button" disabled={busy || historyBlocked || composition.current || !!pendingAction.current || connectorEdit.hasPending()} onClick={reverseConnectors}>反转方向</button>
         </div>}
         {state && (
+          <div className="canvas-dock-stack">
+            {canvasVisible && <div className="canvas-quick-tools" data-project-action role="group" aria-label="快捷操作">
+              {historyTools}
+              <span className="canvas-tool-divider" role="separator" aria-orientation="vertical" />
+              <CanvasToolButton label="删除" disabled={toolsBlocked || !removeSelection} onClick={removeSelection} />
+              <CanvasToolButton label="创建副本" disabled={toolsBlocked || !snapshotActions.canCopy} onClick={snapshotActions.duplicate} />
+              <SnapshotMenu key={state.project.id} more {...snapshotActions} />
+            </div>}
           <div className="canvas-tool-dock" ref={observeCreationDockHeight} role="group" aria-label="创作工具">
-            <SnapshotMenu canCopy={canCopySelection(state, canvasSelection.value, selectedConnectors, selectedFrameIds)}
-              canCut={canCutSelection(state, canvasSelection.value, selectedConnectors, selectedFrameIds)}
-              blocked={busy || historyBlocked || composition.current || !!pendingAction.current}
-              cut={() => void cutSelection()} copy={() => void copySelection()} paste={() => void pasteSelection()} duplicate={() => void duplicateSelection()} />
+            <SnapshotMenu key={state.project.id} {...snapshotActions} />
             <CanvasToolButton label="选择"
               aria-disabled={strokeDraw.hasPending() || connectorCreate.hasPending() || undefined}
               aria-pressed={!placing && !shapePreset && !strokeDraw.mode && !connectorCreate.mode && !panTool && !texts.placing && !frameTool && !attachmentPick}
@@ -5408,6 +5497,7 @@ function Workspace() {
               {texts.error && <span role="alert">{texts.error}</span>}
               {placing && <span>点击画布放置卡片</span>}
             </div>
+          </div>
           </div>
         )}
       </main>

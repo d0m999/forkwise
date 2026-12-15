@@ -17,6 +17,9 @@ const icons = {
   对齐吸附: <><path d="M6 3v18m12-18v18M1 8h3m-3 8h3m16-8h3m-3 8h3" /><rect x="9" y="8" width="6" height="8" rx="1" /></>,
   撤销: <path d="M3 7h11a7 7 0 0 1 0 14M3 7l6-6M3 7l6 6" />,
   重做: <path d="M21 7H10a7 7 0 0 0 0 14M21 7l-6-6M21 7l-6 6" />,
+  删除: <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />,
+  创建副本: <><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1M12 15.5h7m-3.5-3.5v7" /></>,
+  更多操作: <>{[5, 12, 19].map(x => <circle key={x} cx={x} cy="12" r="1.25" fill="currentColor" />)}</>,
   复制: <><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></>,
 };
 
@@ -51,7 +54,7 @@ export function CanvasZoomTools() {
     { key: 'zoomout', name: '缩小', path: 'M5 12h14', run: zoomOut, disabled: atMin },
     { key: 'fitview', name: '适应画布', path: 'M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3', run: fitView, disabled: false },
   ];
-  return <Controls className="canvas-zoom-tools" position="bottom-right" orientation="horizontal" aria-label="画布视图"
+  return <Controls className="canvas-zoom-tools" position="bottom-left" orientation="horizontal" aria-label="画布视图"
     showInteractive={false} showZoom={false} showFitView={false}>
     {controls.map(({ key, name, path, run, disabled }) => <ControlButton key={key}
       className={'react-flow__controls-' + key} aria-label={name} title={tooltips ? name : undefined}
