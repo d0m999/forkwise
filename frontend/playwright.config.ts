@@ -12,6 +12,7 @@ export default defineConfig({
   expect: { timeout: 20000 },
   use: {
     headless: true,
+    locale: "zh-CN",
     launchOptions: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
       ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
       : {},

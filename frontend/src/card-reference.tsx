@@ -1,3 +1,4 @@
+import { useMessages } from './workspace-language';
 import { useRef, useState, type FormEvent } from "react";
 import { parsePdfSegmentReference } from "../../backend/src/mapping/card-reference";
 import type { PdfSegmentResult } from "../../backend/src/mapping/pdf-segment-contracts";
@@ -12,6 +13,7 @@ export function CardReference({
   disabled: boolean;
   onOpen: (reference: string, valid: () => boolean) => Promise<void>;
 }) {
+  const t = useMessages();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const request = useRef<AbortController | null>(null);
@@ -68,15 +70,15 @@ export function CardReference({
 
   return (
     <>
-      <button type="button" className="topbar-reference" data-workspace-required aria-label="打开卡片引用" disabled={disabled} aria-haspopup="dialog" onClick={() => {
+      <button type="button" className="topbar-reference" data-workspace-required aria-label={t.openReference} disabled={disabled} aria-haspopup="dialog" onClick={() => {
         dialog.current?.showModal();
         input.current?.focus();
-      }}><span className="topbar-full-label">打开卡片引用</span><span className="topbar-short-label">引用</span></button>
+      }}><span className="topbar-full-label">{t.openReference}</span><span className="topbar-short-label">{t.reference}</span></button>
       <dialog ref={dialog} className="card-reference-dialog" aria-labelledby="card-reference-title"
         onCancel={event => { event.preventDefault(); close(); }}
         onKeyDown={event => event.stopPropagation()}>
         <form onSubmit={event => void submit(event)}>
-          <h2 id="card-reference-title">打开卡片引用</h2>
+          <h2 id="card-reference-title">{t.openReference}</h2>
           <p id="card-reference-hint">可粘贴卡片、PDF 或其他画布对象的引用。</p>
           <label htmlFor="card-reference-input">卡片引用</label>
           <input id="card-reference-input" ref={input} value={reference}

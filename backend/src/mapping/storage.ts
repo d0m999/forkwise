@@ -165,6 +165,8 @@ export function openMapping(directory: string, options: CommitOptions = {}): Map
     // 新库与旧库采用相同建表顺序，备份恢复严格比对 sqlite_schema.sql。
     if (!db.prepare("SELECT 1 FROM pragma_table_info('workspace_appearance') WHERE name='mode'").get())
       db.exec("ALTER TABLE workspace_appearance ADD COLUMN mode TEXT NOT NULL DEFAULT 'light' CHECK(mode IN ('light','dark','system'))");
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('workspace_appearance') WHERE name='language'").get())
+      db.exec("ALTER TABLE workspace_appearance ADD COLUMN language TEXT CHECK(language IN ('zh-CN','en'))");
     initializeMedia(db);
     initializeMediaTasks(db);
     initializeVersions(db);

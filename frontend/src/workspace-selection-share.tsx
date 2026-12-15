@@ -1,3 +1,4 @@
+import { useMessages } from './workspace-language';
 import { useTooltips } from './workspace-appearance';
 import { useLayoutEffect, useState, type RefObject } from 'react';
 import type { CanvasObjectRef } from '../../backend/src/mapping/card-reference';
@@ -20,6 +21,7 @@ const labels: Record<CanvasObjectRef['kind'], string> = {
 };
 
 export function WorkspaceSelectionShare({ project, targets, disabled, dialog }: Props) {
+  const t = useMessages();
   const tooltips = useTooltips();
   const [selection, setSelection] = useState<CanvasObjectRef[]>();
   const journalKey = 'forkwise.pendingShare:' + project.id;
@@ -35,9 +37,9 @@ export function WorkspaceSelectionShare({ project, targets, disabled, dialog }: 
     } catch { /* The live dialog still retains the fixed confirmation. */ }
   }
   return <>
-    <button type="button" className="topbar-share" data-project-action aria-label="分享选区给外部 Agent" aria-haspopup="dialog" disabled={disabled || !targets.length && !pending}
-      title={disabled ? '完成当前操作后可分享选区' : !targets.length && !pending ? '选择卡片或画布对象后可分享' : tooltips ? '分享选区给外部 Agent' : undefined}
-      onMouseDown={event => event.preventDefault()} onClick={() => setSelection(pending?.input.targets ?? targets)}><span className="topbar-full-label">分享选区给外部 Agent</span><span className="topbar-short-label">分享</span></button>
+    <button type="button" className="topbar-share" data-project-action aria-label={t.share} aria-haspopup="dialog" disabled={disabled || !targets.length && !pending}
+      title={disabled ? t.beforeShare : !targets.length && !pending ? t.selectToShare : tooltips ? t.share : undefined}
+      onMouseDown={event => event.preventDefault()} onClick={() => setSelection(pending?.input.targets ?? targets)}><span className="topbar-full-label">{t.share}</span><span className="topbar-short-label">{t.shareShort}</span></button>
     {selection && <SelectionDialog project={project} targets={selection} dialog={dialog} close={() => setSelection(undefined)}
       pending={pending} retainPending={retainPending} />}
   </>;

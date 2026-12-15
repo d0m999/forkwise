@@ -1,3 +1,4 @@
+import { useMessages } from './workspace-language';
 import { useTooltips } from './workspace-appearance';
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { Project } from './api';
@@ -11,6 +12,7 @@ export function ProjectTabs({ projects, activeProjectId, disabled, compact, cont
   onSelect: (projectId: string) => void;
   onMore: () => void;
 }) {
+  const t = useMessages();
   const tooltips = useTooltips();
   const measure = useRef<HTMLDivElement>(null);
   const overflow = useRef<HTMLButtonElement>(null);
@@ -71,7 +73,7 @@ export function ProjectTabs({ projects, activeProjectId, disabled, compact, cont
   }, [projectSignature, activeProjectId, compact, containerRef]);
 
   return <>
-    <div className="project-tabs" ref={containerRef} role="tablist" aria-label="研究项目" onBlur={event => {
+    <div className="project-tabs" ref={containerRef} role="tablist" aria-label={t.projects} onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) setFocusedTabId(undefined);
     }} onKeyDown={event => {
       const key = event.key;
@@ -105,7 +107,7 @@ export function ProjectTabs({ projects, activeProjectId, disabled, compact, cont
         </button>;
       })}
     </div>
-    {overflowCount > 0 && <button ref={overflow} type="button" className="project-overflow" aria-label={`更多项目 ${overflowCount}`} title={tooltips ? `更多项目 ${overflowCount}` : undefined}
-      onClick={onMore}><span className="topbar-full-label">更多项目 {overflowCount}</span><span className="topbar-short-label">更多</span></button>}
+    {overflowCount > 0 && <button ref={overflow} type="button" className="project-overflow" aria-label={`${t.moreProjects} ${overflowCount}`} title={tooltips ? `${t.moreProjects} ${overflowCount}` : undefined}
+      onClick={onMore}><span className="topbar-full-label">{t.moreProjects} {overflowCount}</span><span className="topbar-short-label">{t.more}</span></button>}
   </>;
 }

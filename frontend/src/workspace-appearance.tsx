@@ -1,17 +1,10 @@
 import { createContext, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
+import { useMessages, WorkspaceLanguage } from './workspace-language';
 import type { WorkspaceAppearance } from '../../backend/src/mapping/workspace-appearance';
 
 const endpoint = '/api/workspace/appearance';
-const themes = [
-  { id: 'apricot', name: '杏橙暖白' },
-  { id: 'mist', name: '雾蓝灰' },
-  { id: 'pine', name: '松绿深墨' },
-] as const;
-const modes = [
-  { id: 'system', name: '跟随系统' },
-  { id: 'light', name: '浅色' },
-  { id: 'dark', name: '深色' },
-] as const;
+const themes = ['apricot', 'mist', 'pine'] as const;
+const modes = ['system', 'light', 'dark'] as const;
 export const Tooltips = createContext(true);
 export function useTooltips() {
   return useContext(Tooltips);
@@ -19,6 +12,7 @@ export function useTooltips() {
 
 export function useAppearance(ready: boolean, onUnauthorized: () => void) {
   const [value, setValue] = useState<WorkspaceAppearance>();
+  const confirmed = useRef<WorkspaceAppearance | undefined>(undefined);
   const [issue, setIssue] = useState<'read' | 'write' | 'denied'>();
   const [attempt, setAttempt] = useState(0);
   const pending = useRef<Partial<WorkspaceAppearance>>({});
@@ -36,7 +30,10 @@ export function useAppearance(ready: boolean, onUnauthorized: () => void) {
         if (response.status === 403) return setIssue('denied');
         if (!response.ok) throw new Error();
         const saved: WorkspaceAppearance = await response.json();
-        if (!controller.signal.aborted) setValue(saved);
+        if (!controller.signal.aborted) {
+          confirmed.current = saved;
+          setValue(saved);
+        }
       } catch {
         if (!controller.signal.aborted) setIssue('read');
       }
@@ -71,16 +68,24 @@ export function useAppearance(ready: boolean, onUnauthorized: () => void) {
       const response = await fetch(endpoint, { method: 'PUT', keepalive: true,
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(next) });
       if (response.status === 401) return onUnauthorized();
-      if (response.status === 403) return setIssue('denied');
-      if (!response.ok) throw new Error();
-      // 只在重试按钮仍有焦点时还焦，等待响应期间用户可能已经转到其他控件。
+      const denied = response.status === 403;
+      if (!response.ok && !denied) throw new Error();
+      // 只在即将移除的按钮仍有焦点时还焦，等待响应期间用户可能已经转到其他控件。
       const active = document.activeElement;
-      if (active?.matches('.appearance-save-error button')) {
+      if (active && (active.matches('.appearance-save-error button') ||
+          (denied && active.matches('.workspace-settings :is(.language-options button, .theme-options button, .settings-tooltips)')))) {
         const target = active.closest('.workspace-settings')?.querySelector<HTMLButtonElement>('header > button')
           ?? active.closest('.project-nav')?.querySelector<HTMLButtonElement>('[data-quick-preferences]')
           ?? document.querySelector<HTMLButtonElement>('.workspace-brand');
         target?.focus({ preventScroll: true });
       }
+      if (denied) {
+        pending.current = {};
+        setValue(confirmed.current);
+        return setIssue('denied');
+      }
+      // 保存期间可能又有新选择，只确认本次实际发送的字段。
+      confirmed.current = { ...confirmed.current!, ...next };
       setIssue(undefined);
     } catch {
       pending.current = { ...next, ...pending.current };
@@ -118,41 +123,61 @@ export function CheckIcon() {
 }
 
 export function AppearanceSaveError({ appearance }: AppearanceControlsProps) {
+  const t = useMessages();
+  if (appearance.issue === 'denied' && appearance.value) {
+    return <div className="appearance-save-error" role="alert" data-project-navigation>{t.saveDenied}</div>;
+  }
   if (appearance.issue !== 'write') return null;
   return <div className="appearance-save-error" role="alert" data-project-navigation>
-    外观更改尚未保存
-    <button type="button" onClick={appearance.retry}>重试保存外观</button>
+    {t.unsaved}
+    <button type="button" onClick={appearance.retry}>{t.retryAppearance}</button>
+  </div>;
+}
+
+export function LanguageOptions({ save }: Pick<AppearanceControlsProps['appearance'], 'save'>) {
+  const active = useContext(WorkspaceLanguage);
+  const t = useMessages();
+  return <div className="language-options" role="group" aria-label={t.interfaceLanguage}>
+    {(['zh-CN', 'en'] as const).map(language => <button key={language} type="button" lang={language}
+      aria-pressed={active === language} onMouseDown={event => event.preventDefault()} onClick={() => save({ language })}>
+      {active === language && <CheckIcon />}{language === 'en' ? 'English' : '简体中文'}
+    </button>)}
   </div>;
 }
 
 export function AppearanceControls({ appearance: { value, issue, save, retry } }: AppearanceControlsProps) {
-  if (issue === 'denied') return <p>仅工作台所有者可以调整外观。</p>;
+  const t = useMessages();
+  if (issue === 'denied') return <p>{t.denied}</p>;
   return <>
     {value && <>
       <section>
-        <h4>主题皮肤</h4>
-        <div className="theme-options" role="group" aria-label="主题皮肤">
-          {themes.map(({ id, name }) => <button key={id} type="button" data-skin={id} aria-pressed={value.theme === id}
+        <h4>{t.theme}</h4>
+        <div className="theme-options" role="group" aria-label={t.theme}>
+          {themes.map(id => <button key={id} type="button" data-skin={id} aria-pressed={value.theme === id}
             onClick={() => { if (value.theme !== id) save({ theme: id }); }}>
-            <span aria-hidden="true" />{name}{value.theme === id && <CheckIcon />}
+            <span aria-hidden="true" />{t[id]}{value.theme === id && <CheckIcon />}
           </button>)}
         </div>
       </section>
       <section>
-        <h4>明暗模式</h4>
-        <div className="theme-options" role="group" aria-label="明暗模式">
-          {modes.map(({ id, name }) => <button key={id} type="button" data-mode={id} aria-pressed={value.mode === id}
+        <h4>{t.mode}</h4>
+        <div className="theme-options" role="group" aria-label={t.mode}>
+          {modes.map(id => <button key={id} type="button" data-mode={id} aria-pressed={value.mode === id}
             onClick={() => { if (value.mode !== id) save({ mode: id }); }}>
-            {name}{value.mode === id && <CheckIcon />}
+            {t[id]}{value.mode === id && <CheckIcon />}
           </button>)}
         </div>
       </section>
-      <button className="settings-tooltips" type="button" role="switch" aria-label="工具提示" aria-checked={value.tooltips}
+      <section>
+        <h4>{t.interfaceLanguage}</h4>
+        <LanguageOptions save={save} />
+      </section>
+      <button className="settings-tooltips" type="button" role="switch" aria-label={t.tooltips} aria-checked={value.tooltips}
         onClick={() => save({ tooltips: !value.tooltips })}>
-        工具提示<span>{value.tooltips ? '开启' : '关闭'}{value.tooltips && <CheckIcon />}</span>
+        {t.tooltips}<span>{value.tooltips ? t.on : t.off}{value.tooltips && <CheckIcon />}</span>
       </button>
     </>}
-    {issue === 'read' ? <p role="alert">读取外观设置失败 <button type="button" onClick={retry}>重试</button></p>
-      : !value && <p>正在读取外观设置…</p>}
+    {issue === 'read' ? <p role="alert">{t.readFailed} <button type="button" onClick={retry}>{t.retry}</button></p>
+      : !value && <p>{t.loading}</p>}
   </>;
 }

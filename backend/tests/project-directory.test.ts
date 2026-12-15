@@ -102,6 +102,8 @@ it('旧工作台备份缺少目录表时可恢复，其他结构差异仍拒绝'
     old.exec("CREATE TABLE workspace_appearance(slot INTEGER PRIMARY KEY CHECK(slot=1), theme TEXT NOT NULL CHECK(theme IN ('apricot','mist','pine')), tooltips INTEGER NOT NULL CHECK(tooltips IN (0,1)))");
     old.exec("INSERT INTO workspace_appearance VALUES(1,'pine',0)");
     expect(() => checkWorkspaceRestore(source, oldPath)).not.toThrow();
+    old.exec("ALTER TABLE workspace_appearance ADD COLUMN mode TEXT NOT NULL DEFAULT 'light' CHECK(mode IN ('light','dark','system'))");
+    expect(() => checkWorkspaceRestore(source, oldPath)).not.toThrow();
     old.exec('DROP TABLE workspace_appearance');
     old.exec('CREATE TABLE workspace_appearance (value TEXT)');
     expect(() => checkWorkspaceRestore(source, oldPath)).toThrow(expect.objectContaining({ code: 'BACKUP_DATABASE_FORMAT' }));

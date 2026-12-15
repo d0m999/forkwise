@@ -224,17 +224,19 @@ export class Mapping {
     this.access.validate(actor);
     this.access.human(actor);
     this.access.project(actor, '*');
-    const row = this.db.prepare('SELECT theme, mode, tooltips FROM workspace_appearance WHERE slot=1').get() as
-      { theme: WorkspaceAppearance['theme']; mode: WorkspaceAppearance['mode']; tooltips: number } | undefined;
-    return row ? { theme: row.theme, mode: row.mode, tooltips: Boolean(row.tooltips) } : initialAppearance;
+    const row = this.db.prepare('SELECT theme, mode, tooltips, language FROM workspace_appearance WHERE slot=1').get() as
+      { theme: WorkspaceAppearance['theme']; mode: WorkspaceAppearance['mode']; tooltips: number; language: WorkspaceAppearance['language'] | null } | undefined;
+    return row ? { theme: row.theme, mode: row.mode, tooltips: Boolean(row.tooltips),
+      ...(row.language && { language: row.language }) } : initialAppearance;
   }
 
   saveAppearance(actor: Principal, patch: AppearancePatch) {
     this.db.transaction(() => {
       const previous = this.readAppearance(actor);
-      this.db.prepare(`INSERT INTO workspace_appearance(slot,theme,mode,tooltips) VALUES(1,?,?,?)
-        ON CONFLICT(slot) DO UPDATE SET theme=excluded.theme, mode=excluded.mode, tooltips=excluded.tooltips`)
-        .run(patch.theme ?? previous.theme, patch.mode ?? previous.mode, Number(patch.tooltips ?? previous.tooltips));
+      this.db.prepare(`INSERT INTO workspace_appearance(slot,theme,mode,tooltips,language) VALUES(1,?,?,?,?)
+        ON CONFLICT(slot) DO UPDATE SET theme=excluded.theme, mode=excluded.mode, tooltips=excluded.tooltips, language=excluded.language`)
+        .run(patch.theme ?? previous.theme, patch.mode ?? previous.mode, Number(patch.tooltips ?? previous.tooltips),
+          patch.language ?? previous.language ?? null);
     }).immediate();
   }
 

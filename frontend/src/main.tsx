@@ -18,6 +18,7 @@ import { ProjectMenu, type ExportStatus } from "./export-menu";
 import { importDialogOpen } from "./import-package";
 import { WorkspaceProjectDialog } from './workspace-project-dialog';
 import { WorkspaceGuide, type GuideAccessResult } from './workspace-guide';
+import { browserLanguage, messages, WorkspaceLanguage } from './workspace-language';
 import { AppearanceSaveError, Tooltips, useAppearance } from './workspace-appearance';
 import { WorkspaceSettings } from './workspace-settings';
 import { WorkspaceBackup } from './workspace-backup';
@@ -504,6 +505,10 @@ function isShapePlacementOrAttachment(command: Command) {
 function draftKey(projectId: string, cardId: string, field: Draft["field"]) {
   return JSON.stringify([projectId, cardId, field]);
 }
+// 状态在切换语言时保持同一身份，用户和其他模块提供的文本不参与字典查找。
+const savedLocally = { key: 'saved' } as const;
+type WorkspaceStatus = string | { key: 'saved' | 'opening' | 'pending' | 'saving' | 'failed' | 'recovery' | 'objectCopied' | 'copyFailed' };
+
 function Workspace() {
   const [state, setState] = useState<ProjectState | null>(null);
   const [videoViewing, setVideoViewing] = useState<{ projectId: string; id: string; trigger: HTMLButtonElement; display: VideoDisplay } | null>(null);
@@ -646,7 +651,7 @@ function Workspace() {
   const strokeSelected = selection.some(id => state?.strokes?.some(stroke => stroke.item.id === id));
   const [layerHold, setLayerHold] = useState<{ projectId: string; generation: number } | null>(null);
   const layerHoldActive = !!state && layerHold?.projectId === state.project.id && layerHold.generation === canvasSelection.generation();
-  const [syncNotice, setSyncNotice] = useState("");
+  const [syncNotice, setSyncNotice] = useState<'' | 'revoked' | 'syncLost'>('');
   const [exportStatus, setExportStatus] = useState<ExportStatus | null>(null);
   // 同一项目中，重开菜单和保存只清除已完成的提示，保留进度和失败原因。
   const clearCompletedExport = () => setExportStatus(current => current?.phase === 'done' ? null : current);
@@ -668,7 +673,7 @@ function Workspace() {
   }
   const [nav, setNav] = useState(false),
     [pinned, setPinned] = useState(false);
-  const [switchError, setSwitchError] = useState("");
+  const [switchError, setSwitchError] = useState<{ detail: string; code?: string }>();
   const projectSelectionLock = useRef(false);
   const [selectingProject, setSelectingProject] = useState(false);
   const [completedNavigationSource, setCompletedNavigationSource] = useState<HTMLButtonElement | 'tab' | null>(null);
@@ -693,6 +698,12 @@ function Workspace() {
   const [mainView, setMainView] = useState<MainView>("board");
   const [chatCanvasInSplit, setChatCanvasInSplit] = useState(false);
   const workspaceAppearance = useAppearance(localSessionReady && workspaceAccess !== 'revoked', revokeWorkspaceView);
+  const language = workspaceAppearance.value?.language ?? browserLanguage();
+  const t = messages[language];
+  useLayoutEffect(() => {
+    document.documentElement.lang = language;
+    document.title = t.title;
+  }, [language, t]);
   const tooltips = workspaceAppearance.value?.tooltips ?? true;
   const layout = useChatLayout(localSessionReady && workspaceAccess !== "revoked", !!bodyCard && mainView === "split");
   const mobileNavigation = nav && layout.viewport <= 520;
@@ -974,7 +985,7 @@ function Workspace() {
     draft: Draft;
     remote: Card;
   } | null>(null);
-  const [status, setStatus] = useState("正在打开本机资料…"),
+  const [status, setStatus] = useState<WorkspaceStatus>({ key: 'opening' }),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(true);
   const [draftFailure, setDraftFailure] = useState<DraftSaveFailure | null>(null);
@@ -1146,7 +1157,7 @@ function Workspace() {
         `${command.type === "history.undo" ? "已撤销" : "已重做"}：${receipt.historyTarget?.title || "未命名卡片"}`,
       );
       const retained = !!unconfirmed.current || closedDrafts.current.length > 0 || Object.keys(drafts.current).length > 0;
-      setStatus(retained ? "保存未完成" : "已保存到本机");
+      setStatus(retained ? { key: 'failed' } : savedLocally);
       setError(retained ? "原卡草稿仍未确认，请重试原请求或明确处理版本冲突" : "");
     } catch (e) {
       if (
@@ -1291,7 +1302,7 @@ function Workspace() {
     }
     if (current?.project.id !== value.project.id) {
       setExternalAccessProjectId(undefined);
-      setSwitchError("");
+      setSwitchError(undefined);
     }
     authority.current = value;
     setSelectedConnectors(previous => current?.project.id === value.project.id ? previous.filter(id => value.connectors?.some(line => line.id === id)) : []);
@@ -1498,10 +1509,10 @@ function Workspace() {
       setTopbarPopover(null);
       renameTrigger.current?.focus({ preventScroll: true });
     } else if (focusInRename || focusInGuide || focusInSettings || focusInBackup || projectTabs.current?.contains(focused) ||
-      focused?.closest('.workspace-empty, .project-nav-list, [data-workspace-settings], [data-workspace-backup]')) navigation.current?.focus({ preventScroll: true });
+      focused?.closest('.workspace-empty, .project-nav-list, [data-language], .language-options, [data-workspace-settings], [data-workspace-backup]')) navigation.current?.focus({ preventScroll: true });
     setState(null);
     setProjects([]);
-    setSyncNotice("授权已失效，请从本机启动入口重新打开；未确认草稿已保留");
+    setSyncNotice('revoked');
   }
   useEffect(() => {
     const id = state?.project.id;
@@ -1543,7 +1554,7 @@ function Workspace() {
           )
         ) {
           revokeWorkspaceView();
-        } else setSyncNotice("地图同步暂时中断，正在重试；未确认草稿已保留");
+        } else setSyncNotice('syncLost');
       } finally {
         running = false;
         if (active) timer = setTimeout(() => void synchronize(), 1000);
@@ -1622,7 +1633,7 @@ function Workspace() {
     publish: (value, id) => {
       if (authority.current?.project.id !== value.project.id) return;
       updateState(value); setSelection([]); setSelectedConnector(value.connectors?.some(line => line.id === id) ? id : null);
-      setStatus('已保存到本机'); setError('');
+      setStatus(savedLocally); setError('');
     },
   });
   connectorPending.current = connectorCreate.hasPending;
@@ -1962,7 +1973,9 @@ function Workspace() {
       if (id === authority.current?.project.id) return true;
       setBusy(true);
       try {
-        const onReadError = source === 'navigation' ? (error: unknown) => setSwitchError(failureMessage(error)) : undefined;
+        const onReadError = source ? (error: unknown) => setSwitchError({
+          detail: failureMessage(error), ...(error instanceof MappingError && { code: error.code }),
+        }) : undefined;
         if (!(await handoff(id, stillSelecting, onReadError))) return;
         const pending = pendingAction.current;
         if (pending?.attachmentReadFailed && pending.command.projectId !== id) {
@@ -1978,7 +1991,7 @@ function Workspace() {
         setShapePreset(null);
         if (!source && !pinned) setNav(false);
         history.replaceState(null, "", "?project=" + encodeURIComponent(id));
-        setStatus("已保存到本机");
+        setStatus(savedLocally);
         setError("");
         return true;
       } catch (e) {
@@ -1994,7 +2007,7 @@ function Workspace() {
   };
   function fail(e: unknown) {
     setError(failureMessage(e));
-    setStatus("保存未完成");
+    setStatus({ key: 'failed' });
   }
   async function drainCompletedPrefix(
     cutoff: number,
@@ -2078,7 +2091,7 @@ function Workspace() {
       projectId: submitted.projectId, cardId: submitted.cardId, field: submitted.field, commandId: command.commandId,
     };
     setSavingDraft(savingOwner);
-    setStatus("正在保存…");
+    setStatus({ key: 'saving' });
     saving.current = (async () => {
       try {
         const receipt = await api.execute(command);
@@ -2128,7 +2141,7 @@ function Workspace() {
           previous.owner.cardId === submitted.cardId && previous.owner.field === submitted.field &&
           previous.generation <= submitted.generation ? null : previous);
         setStatus(
-          Object.keys(drafts.current).length ? "等待保存…" : "已保存到本机",
+          Object.keys(drafts.current).length ? { key: 'pending' } : savedLocally,
         );
         setError("");
         return true;
@@ -2175,7 +2188,7 @@ function Workspace() {
             next.cardId === submitted.cardId && next.field === submitted.field
             ? next.generation : submitted.generation;
           setDraftFailure({ message: failureMessage(e), owner: savingOwner, generation: retryGeneration, commandRejected });
-          setStatus("保存未完成");
+          setStatus({ key: 'failed' });
         } else fail(e);
         return false;
       }
@@ -2279,7 +2292,7 @@ function Workspace() {
     drafts.current[draftKey(next.projectId, card.id, field)] = next;
     persistDrafts();
     setDraftView({ ...drafts.current });
-    setStatus("等待保存…");
+    setStatus({ key: 'pending' });
     scheduleSave();
   }
   const resolving = useRef(false);
@@ -2456,7 +2469,7 @@ function Workspace() {
       : null;
     if (savingOwner) setSavingBodyAction(savingOwner);
     setBusy(true);
-    if (!previousProject() && !rereadingAttachment) setStatus("正在保存…");
+    if (!previousProject() && !rereadingAttachment) setStatus({ key: 'saving' });
     let accepted = pending.receipt;
     const settlePreviousSave = () => {
       pendingAction.current = null;
@@ -2464,7 +2477,7 @@ function Workspace() {
       if (command.type === "card.attachment.add") {
         recordAttachmentResult(command.projectId, "saved");
         if (!previousProject()) {
-          setStatus("已保存到本机");
+          setStatus(savedLocally);
           setError("");
         }
       }
@@ -2494,9 +2507,9 @@ function Workspace() {
       }
       if (command.type === "stroke.create") { strokeJournal.confirm(command); scanStrokeRecoveries(); }
       if (rereadingAttachment) {
-        setStatus(current => current === ATTACHMENT_READ_FAILED ? "已保存到本机" : current);
+        setStatus(current => current === ATTACHMENT_READ_FAILED ? savedLocally : current);
       } else {
-        setStatus("已保存到本机");
+        setStatus(savedLocally);
         setError("");
       }
       pendingAction.current = null;
@@ -2574,7 +2587,7 @@ function Workspace() {
       }
       if (savingOwner) {
         pending.bodyFailure = { message: failureMessage(e), owner: savingOwner };
-        setStatus("保存未完成");
+        setStatus({ key: 'failed' });
       } else if (previousProject()) {
         setPreviousProjectFeedback(current => pendingAction.current === pending
           ? { commandId: command.commandId, message: failureMessage(e) }
@@ -2669,7 +2682,7 @@ function Workspace() {
         !!unconfirmed.current ||
         closedDrafts.current.length > 0 ||
         Object.keys(drafts.current).length > 0;
-      setStatus(retained ? "等待保存…" : "已保存到本机");
+      setStatus(retained ? { key: 'pending' } : savedLocally);
       setError("");
       return "done";
     } catch (error) {
@@ -2707,7 +2720,7 @@ function Workspace() {
     : connectorLabel.recoveries.some(record => record.value.session.projectId === state?.project.id && record.value.purpose !== 'preserved-remote') ? '连线文字草稿待处理'
     : imageGeometry.rejected ? '图片调整未保存' : imageGeometry.pending ? '图片布局尚未确认' : imageInput.pending ? (imageInput.error ? '图片保存失败 · 原输入保留' : '图片处理中 · 尚未保存') : imageInput.recoveryError ? '部分图片恢复记录未确认' : mediaQueue.hasUnconfirmed
     ? "媒体结果尚未确认 · 重试确认"
-    : status === "已保存到本机" && mediaTasks.length
+    : status === savedLocally && mediaTasks.length
       ? mediaTasks.some((task) => task.status === "failed")
         ? "媒体保存失败 · 重试或移除"
         : "媒体处理中 · 尚未保存"
@@ -3324,7 +3337,7 @@ function Workspace() {
         }
         if (active && !workspaceRevoked.current) {
           setWorkspaceAccess('ready');
-          setStatus(scanRecovery() ? "有待恢复的未确认草稿" : "已保存到本机");
+          setStatus(scanRecovery() ? { key: 'recovery' } : savedLocally);
         }
       })
       .catch((e) => {
@@ -3674,7 +3687,7 @@ function Workspace() {
         await api.execute(pending.command);
         // 已确认提交：先清记录；后面只是重新读取画面。
         pasteJournal.clear(id, pending.command.commandId);
-        try { await refresh(id); setStatus("已保存到本机"); setError(""); }
+        try { await refresh(id); setStatus(savedLocally); setError(""); }
         catch (error) { fail(error); }
       } catch (error) {
         if (pasteNotCommitted(error, 'replay')) {
@@ -4274,12 +4287,16 @@ function Workspace() {
   const projectCreationUnavailable = workspaceAccess === 'revoked' || guideAccess === 'denied';
   const projectChangeBlocked = busy || historyBlocked || selectingProject;
   const projectCreationBlocked = projectChangeBlocked || projectCreationUnavailable;
-  const switchMessage = switchError && workspaceAccess !== 'revoked' ? `项目切换失败，请重新选择项目重试。${switchError}` : "";
+  const switchMessage = switchError && workspaceAccess !== 'revoked'
+    ? t.switchFailed + (language === 'zh-CN' ? switchError.detail : switchError.code ? ' (' + switchError.code + ')' : '') : '';
+  const startupMessage = workspaceAccess === 'project-list-unavailable' ? t.listFailed
+    : workspaceAccess === 'project-unavailable' ? t.projectFailed
+    : workspaceAccess === 'loading' || workspaceAccess === 'revoked' ? t.startupFailed : undefined;
   const retryingCreation = !historyCommand.current && !pose.error && pendingAction.current?.command.type === 'project.create';
   const saveFailure = (visibleError || pose.error) ? (
     <>
       <span role="alert">
-        {[visibleError, pose.error].filter(Boolean).join("；")}
+        {[language === 'en' && visibleError && startupMessage || visibleError, pose.error].filter(Boolean).join(language === 'en' ? '. ' : '；')}
       </span>
       {blockingBodyDraft && <span>请先处理未完成的正文保存，再重试本次操作</span>}
       {(!previousProjectPending || historyCommand.current || pose.error || hasActiveCardDraft()) && <button
@@ -4304,7 +4321,7 @@ function Workspace() {
           ? historyCommand.current.type === "history.undo"
             ? "重试撤销"
             : "重试重做"
-          : "重试保存"}
+          : startupMessage && language === 'en' ? t.retry : t.retrySave}
       </button>}
     </>
   ) : null;
@@ -4331,7 +4348,7 @@ function Workspace() {
     if (strokeDraw.hasPending() || connectorCreate.hasPending() || connectorEdit.hasPending() || connectorLabel.hasPending() || !!connectorLabel.currentSession() || frameDraft.current || labelPositionPreview.current.size > 0) return false;
     return !imageGeometry.hasPending(current.project.id) && !imageInput.hasPending(current.project.id) && imageGeometry.cropping?.projectId !== current.project.id;
   }
-  const exportBlocked = !state || busy || historyBlocked || saveStatus !== '已保存到本机' || !!pendingAction.current ||
+  const exportBlocked = !state || busy || historyBlocked || saveStatus !== savedLocally || !!pendingAction.current ||
     shapeMove.pending || shapeMove.dragging || !!shapeText.session || texts.hasPending() || pose.pending || pose.dragging ||
     appearance.pending || cardLayout.pending || canvasMove.dragging || !!videoResize.preview || frameMove.hasGesture() || frameDrafting || strokeDraw.hasPending() ||
     connectorCreate.hasPending() || connectorEdit.hasPending() || imageGeometry.hasPending(state.project.id) ||
@@ -4430,20 +4447,20 @@ function Workspace() {
   }
   const contextActions: TopbarContextAction[] = [
     ...(layout.loaded && layout.narrow && layout.value.visible && layout.chatVisible ? [{
-      id: 'main', label: '切换到主工作区', shortLabel: '主工作区', run: () => { finishAnswerReturn(); layout.switchPane(); },
+      id: 'main', label: t.switchMain, shortLabel: t.main, run: () => { finishAnswerReturn(); layout.switchPane(); },
     }] : []),
     ...(answerVisit && state?.project.id === answerVisit.projectId && layout.mainVisible ? [{
-      id: 'answer', label: '返回回答', run: () => returnToChatAnswer(answerVisit.origin),
+      id: 'answer', label: t.answer, run: () => returnToChatAnswer(answerVisit.origin),
     }] : []),
     ...(panelCard && visibleMainView === 'canvas' && layout.mainVisible ? [{
-      id: 'board', label: '返回写字板', shortLabel: '写字板', run: () => changeMainView(mainView === 'split' ? 'split' : 'board'),
+      id: 'board', label: t.board, shortLabel: t.boardShort, run: () => changeMainView(mainView === 'split' ? 'split' : 'board'),
     }] : []),
     ...(layout.loaded && layout.narrow && layout.value.visible && !layout.chatVisible ? [{
-      id: 'chat', label: '切换到聊天', shortLabel: '聊天', run: () => { finishAnswerReturn(); layout.switchPane(); },
+      id: 'chat', label: t.switchChat, shortLabel: t.chatShort, run: () => { finishAnswerReturn(); layout.switchPane(); },
     }] : []),
   ];
-  const copyReferenceReason = selectedReferences.length !== 1 ? '复制对象引用仅用于单个非卡片对象' :
-    selectedReferences[0]!.kind === 'card' ? '卡片引用请从卡片菜单复制' : busy || historyBlocked ? '完成当前保存后可复制对象引用' : undefined;
+  const copyReferenceReason = selectedReferences.length !== 1 ? t.oneObject :
+    selectedReferences[0]!.kind === 'card' ? t.useCardMenu : busy || historyBlocked ? t.afterSave : undefined;
   const nodeDragEnabled = !groupGeometry.active && !strokeDraw.mode && !busy && !historyBlocked &&
     !panTool && !placing && !shapePreset && !texts.placing && !texts.geometryBlocked &&
     !shapeText.session && !connectorLabel.session && !shapeMove.pending;
@@ -4505,6 +4522,7 @@ function Workspace() {
   }, [dragBase, dragPose, projectFlowNode]);
 
   return (
+    <WorkspaceLanguage value={language}>
     <Tooltips value={tooltips}>
     <div
       className="workspace"
@@ -4555,7 +4573,7 @@ function Workspace() {
         }} />}
       {syncNotice && (
         <div className="recovery-error" aria-live="polite">
-          {syncNotice}
+          {t[syncNotice]}
         </div>
       )}
       {workspaceAccess === 'ready' && state && externalAccessProjectId === state.project.id &&
@@ -4606,17 +4624,17 @@ function Workspace() {
           <button
             ref={navigation}
             className="workspace-brand"
-            aria-label="项目导航"
-            aria-description="见岔"
+            aria-label={t.navigation}
+            aria-description={t.brand}
             aria-expanded={nav}
             aria-controls={nav ? 'project-navigation' : undefined}
-            title={tooltips ? '项目导航' : undefined}
+            title={tooltips ? t.navigation : undefined}
             data-workspace-guide
             onMouseDown={event => event.preventDefault()}
             onClick={() => { setTopbarPopover(null); setNav(!nav); }}
           >
             <img src={brandMark} width="32" height="32" alt="" />
-            <span className="workspace-wordmark">见岔</span>
+            <span className="workspace-wordmark">{t.brand}</span>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
               strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="m6 9 6 6 6-6" />
@@ -4626,6 +4644,7 @@ function Workspace() {
             compact={layout.viewport <= 850} containerRef={projectTabs}
             onSelect={async id => {
               finishAnswerReturn();
+              setSwitchError(undefined);
               if (await select(id, undefined, 'tab')) setCompletedNavigationSource('tab');
             }}
             onMore={() => { setTopbarPopover(null); setNav(true); }} />
@@ -4660,13 +4679,13 @@ function Workspace() {
             <CardReference onOpen={openWorkspaceReference} disabled={!layout.loaded || projectChangeBlocked} />
             {state && workspaceAccess === 'ready' && <WorkspaceSelectionShare key={state.project.id} project={state.project}
               targets={selectedReferences} disabled={busy || historyBlocked || !!attachmentPick || guideEditInProgress} dialog={selectionShareDialog} />}
-            {state && <button type="button" className="topbar-copy-reference" data-project-action aria-label="复制对象引用" disabled={!!copyReferenceReason}
-              title={copyReferenceReason ?? (tooltips ? '复制对象引用' : undefined)} onMouseDown={event => event.preventDefault()}
+            {state && <button type="button" className="topbar-copy-reference" data-project-action aria-label={t.copyObject} disabled={!!copyReferenceReason}
+              title={copyReferenceReason ?? (tooltips ? t.copyObject : undefined)} onMouseDown={event => event.preventDefault()}
               onClick={() => {
                 if (copyReferenceReason) return;
                 void navigator.clipboard.writeText(formatCanvasReference(state.project.id, selectedReferences[0]!))
-                  .then(() => setStatus('已复制画布对象引用'), () => setStatus('复制画布对象引用失败，请重试'));
-              }}><span className="topbar-full-label">复制对象引用</span><span className="topbar-short-label">复制</span><svg className="topbar-copy-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg></button>}
+                  .then(() => setStatus({ key: 'objectCopied' }), () => setStatus({ key: 'copyFailed' }));
+              }}><span className="topbar-full-label">{t.copyObject}</span><span className="topbar-short-label">{t.copy}</span><svg className="topbar-copy-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg></button>}
             <ProjectDirectoryControl projectId={state?.project.id} disabled={busy || historyBlocked}>
               {directory => {
                 const issue = directoryIssue(directory);
@@ -4720,7 +4739,7 @@ function Workspace() {
           </div>
           <div className="chat-layout-actions" data-chat-layout-control data-workspace-required>
             <TopbarContext actions={contextActions} open={topbarPopover === 'context'} onOpenChange={open => setTopbarPopover(open ? 'context' : null)} />
-            <button ref={chatEntry} type="button" className="chat-entry" disabled={!layout.loaded} aria-label="Codex 对话"
+            <button ref={chatEntry} type="button" className="chat-entry" disabled={!layout.loaded} aria-label={t.chat}
               aria-expanded={layout.loaded && layout.value.visible} aria-controls="agent-chat"
               aria-describedby={!layout.value.visible ? 'chat-entry-approval-description' : undefined} onClick={() => {
               if (layout.value.visible) closeChat();
@@ -4738,8 +4757,8 @@ function Workspace() {
       {!settingsSource && !nav && workspaceAccess === 'ready' &&
         <AppearanceSaveError appearance={workspaceAppearance} />}
       {layout.issue && <div className="chat-layout-error" role="alert">
-        {layout.issue === "read" ? "无法读取聊天布局偏好。" : "聊天布局偏好尚未保存。"}
-        <button type="button" onClick={layout.retry}>重试</button>
+        {layout.issue === "read" ? t.chatRead : t.chatWrite}
+        <button type="button" onClick={layout.retry}>{t.retry}</button>
       </div>}
       {layout.loaded && <AgentChat open={layout.chatVisible} enabled={layout.value.visible} project={state?.project} entryApproval={chatEntryApproval}
         layoutControl={{ full: layout.full, toggleFull: layout.toggleMode, close: closeChat, opened: chatOpened,
@@ -4814,7 +4833,7 @@ function Workspace() {
         <ExternalCandidateSourceDialog projectId={externalCandidateSource.projectId} cardId={externalCandidateSource.cardId} source={externalCandidateSource.origin}
           availableCardIds={new Set(state.cards.map(card => card.id))}
           close={() => setExternalCandidateSource(undefined)} locate={(reference, valid) => openCardReference(reference, valid, 'canvas')} />}
-      {nav && <ProjectNavigation projects={navigationProjects} activeProjectId={activeProjectId} switchMessage={switchMessage}
+      {nav && <ProjectNavigation appearance={workspaceAppearance} projects={navigationProjects} activeProjectId={activeProjectId} switchMessage={switchMessage}
         appearanceError={!settingsSource && workspaceAccess === 'ready' &&
           <AppearanceSaveError appearance={workspaceAppearance} />}
         mobile={mobileNavigation} pinned={pinned} onPin={() => setPinned(!pinned)}
@@ -4824,7 +4843,7 @@ function Workspace() {
         onClose={closeNavigation}
         onSelect={async (id, row) => {
           finishAnswerReturn();
-          setSwitchError("");
+          setSwitchError(undefined);
           if (await select(id, undefined, 'navigation')) setCompletedNavigationSource(row);
         }}
         disabled={projectChangeBlocked} creationUnavailable={projectCreationUnavailable}
@@ -4890,7 +4909,7 @@ function Workspace() {
             } finally {
               setBusy(false);
             }
-            setStatus(failures.length ? failures.join('；') : '已保存到本机');
+            setStatus(failures.length ? failures.join('；') : savedLocally);
             setError('');
           })();
         }}
@@ -5245,7 +5264,7 @@ function Workspace() {
         {(showNoProjects || showEmptyCanvas) && (
           <section className="workspace-empty" aria-labelledby="workspace-empty-title">
             <img src={brandMark} width="55" height="55" alt="" />
-            <h2 id="workspace-empty-title">{showNoProjects ? '尚无研究' : '从一个想法开始'}</h2>
+            <h2 id="workspace-empty-title">{showNoProjects ? t.noProjects : t.start}</h2>
             {(showNoProjects || !showingPlacement) && <button type="button" aria-disabled={showNoProjects ? projectCreationBlocked : busy || historyBlocked}
               onClick={event => {
                 if (showNoProjects ? projectCreationBlocked : busy || historyBlocked) return;
@@ -5255,9 +5274,9 @@ function Workspace() {
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                 <path d="M12 5v14M5 12h14" />
               </svg>
-              {showNoProjects ? '创建研究' : '新建卡片'}
+              {showNoProjects ? t.create : t.newCard}
             </button>}
-            {!showNoProjects && <p>粘贴纯文字可新建带正文的卡片，粘贴单张图片可添加独立图片</p>}
+            {!showNoProjects && <p>{t.paste}</p>}
           </section>
         )}
         {state && (connectorCreate.mode || connectorCreate.keyboardActive) && <ConnectorCreateControls active={connectorCreate.keyboardActive}
@@ -5604,7 +5623,7 @@ function Workspace() {
         {texts.createRejected && <button onClick={texts.abandonCreate}>放弃本次文字创建</button>}
         {mediaQueue.hasUnconfirmed && <button onClick={mediaQueue.retryUnconfirmed} disabled={historyBlocked}>重试媒体保存确认</button>}
         <span role="status" aria-live="polite">
-          {(connectorCreate.working ? '正在保存…' : shapeMove.status || shapeText.status || texts.status || (appearance.error
+          {(connectorCreate.working ? t.saving : shapeMove.status || shapeText.status || texts.status || (appearance.error
             ? "外观保存未完成"
             : appearance.pending
               ? "外观等待保存…"
@@ -5616,9 +5635,9 @@ function Workspace() {
                     ? "布局保存未完成"
                     : pose.pending || pose.dragging
                       ? "布局等待保存…"
-                      : recovery.current?.damaged && status === "已保存到本机"
+                      : recovery.current?.damaged && status === savedLocally
                         ? "部分恢复记录未确认"
-                        : saveStatus))}
+                        : typeof saveStatus === 'string' ? saveStatus : t[saveStatus.key]))}
         </span>
         {exportStatus && <span className="export-operation-status" role={exportStatus.phase === 'failed' ? 'alert' : 'status'} aria-live={exportStatus.phase === 'failed' ? 'assertive' : 'polite'}>
           {exportStatus.message}
@@ -5716,6 +5735,7 @@ function Workspace() {
       )}
     </div>
     </Tooltips>
+    </WorkspaceLanguage>
   );
 }
 createRoot(document.getElementById("root")!).render(

@@ -96,7 +96,7 @@ test('项目导航键盘在项目间循环，Tab 离开尊重保持展开且不�
   await expect(pin).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(rows.first()).toBeFocused();
-  for (const item of [create, nav.getByRole('button', { name: '设置', exact: true }), nav.getByRole('button', { name: '偏好设置' }), nav.getByRole('button', { name: '画布引导' }), backup]) {
+  for (const item of [create, nav.getByRole('button', { name: '设置', exact: true }), nav.getByRole('button', { name: '偏好设置' }), nav.getByRole('button', { name: '语言' }), nav.getByRole('button', { name: '画布引导' }), backup]) {
     await page.keyboard.press('Tab');
     await expect(item).toBeFocused();
   }
@@ -268,15 +268,22 @@ test('手机导航隔离画布外的删除笔迹工具，关闭后恢复原选�
 
 test.describe('项目导航触屏', () => {
   test.use({ hasTouch: true });
-  test('各断点按钮至少 44px，覆盖浮层点背景关闭，手机全屏有明确出口', async ({ page, workspace: _workspace }, info) => {
-    const logo = page.getByRole('button', { name: '项目导航', exact: true });
-    const topCreate = page.getByRole('banner').getByRole('button', { name: '新建研究' });
+  for (const english of [false, true]) test('各断点按钮至少 44px，覆盖浮层点背景关闭，手机全屏有明确出口' + (english ? ' · English' : ''), async ({ page, workspace: _workspace }, info) => {
+    if (english) {
+      await page.getByRole('button', { name: '项目导航', exact: true }).tap();
+      await page.getByRole('button', { name: '语言', exact: true }).tap();
+      await page.getByRole('button', { name: 'English', exact: true }).tap();
+      await page.getByRole('button', { name: 'Project navigation', exact: true }).tap();
+    }
+    const navigation = english ? 'Project navigation' : '项目导航';
+    const logo = page.getByRole('button', { name: navigation, exact: true });
+    const topCreate = page.getByRole('banner').getByRole('button', { name: english ? 'New project' : '新建研究' });
     const canvas = page.locator('#project-canvas');
     expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
     for (const [width, height] of [[851, 700], [850, 700], [521, 700], [520, 700], [481, 700], [480, 700],
       [320, 360], [850, 320], [521, 240]]) {
       await page.setViewportSize({ width, height });
-      const nav = page.getByRole(width > 520 ? 'complementary' : 'dialog', { name: '项目导航' });
+      const nav = page.getByRole(width > 520 ? 'complementary' : 'dialog', { name: navigation });
       await expect(page.getByRole('banner')).toHaveCSS('height', width > 850 ? '64px' : '104px');
       await expect(topCreate).toBeVisible({ visible: width > 480 });
       const before = await canvas.boundingBox();
@@ -284,10 +291,10 @@ test.describe('项目导航触屏', () => {
       expect(Math.min(button.height, button.width)).toBeGreaterThanOrEqual(44);
       await logo.tap();
       await expect(nav).toBeVisible({ timeout: 3000 });
-      await expect(nav.getByRole('button', { name: '画布引导' })).toBeVisible();
+      await expect(nav.getByRole('button', { name: english ? 'Canvas guide' : '画布引导' })).toBeVisible();
       expect(await canvas.boundingBox()).toEqual(before);
       const controls = nav.getByRole('button');
-      await expect(controls).toHaveCount(7);
+      await expect(controls).toHaveCount(8);
       expect(await nav.evaluate(node => node.scrollHeight <= node.clientHeight)).toBe(true);
       for (const control of await controls.all()) {
         const box = (await control.boundingBox())!;
@@ -298,7 +305,7 @@ test.describe('项目导航触屏', () => {
       await page.screenshot({ path: info.outputPath(`touch-${width}x${height}.png`) });
       if (width <= 520) {
         expect(await nav.boundingBox()).toEqual({ x: 0, y: 0, width, height });
-        await nav.getByRole('button', { name: '关闭项目导航' }).tap();
+        await nav.getByRole('button', { name: english ? 'Close project navigation' : '关闭项目导航' }).tap();
       } else if (width <= 850) {
         await page.touchscreen.tap(width - 10, Math.min(320, height / 2));
       } else await logo.tap();
@@ -1156,7 +1163,7 @@ test('30 个研究只滚动项目列表，桌面与矮窗固定头底可用且�
     await logo.click();
     await expect(rows).toHaveCount(30);
     await expect(guide).toBeVisible();
-    await expect(area.getByRole('button')).toHaveText(['设置', '偏好设置', '画布引导', '备份与恢复']);
+    await expect(area.getByRole('button')).toHaveText(['设置', '偏好设置', '语言', '画布引导', '备份与恢复']);
     expect(await canvas.boundingBox()).toEqual(before);
     expect(await navigation.evaluate(panel => panel.matches(':modal') || panel.scrollHeight > panel.clientHeight)).toBe(false);
     const box = (await navigation.boundingBox())!;

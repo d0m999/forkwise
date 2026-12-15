@@ -1,3 +1,4 @@
+import { useMessages } from './workspace-language';
 import { useTooltips } from './workspace-appearance';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, type Card } from "./api";
@@ -125,6 +126,7 @@ export function ProjectSearch({
   onOpen: (reading: SearchReading, valid: () => boolean) => Promise<boolean>;
   onLaunch?: () => void;
 }) {
+  const t = useMessages();
   const tooltips = useTooltips();
   const [open, setOpen] = useState(false),
     [text, setText] = useState("");
@@ -409,16 +411,16 @@ export function ProjectSearch({
       <button
         ref={trigger}
         className="project-search-trigger"
-        aria-label="搜索当前项目卡片"
+        aria-label={t.search}
         aria-keyshortcuts="Control+K Meta+K"
-        title={tooltips ? '搜索当前项目卡片' : undefined}
+        title={tooltips ? t.search : undefined}
         disabled={disabled}
         onClick={() => { launch.current?.(); setOpen(true); }}
       >
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
           <circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" />
         </svg>
-        <span className="project-search-full-label">搜索当前项目卡片</span><span className="project-search-short-label">搜索卡片</span>
+        <span className="project-search-full-label">{t.search}</span><span className="project-search-short-label">{t.searchCards}</span>
         <kbd aria-hidden="true">{navigator.userAgent.includes('Mac') ? '⌘ K' : 'Ctrl K'}</kbd>
       </button>
       {!open && records.error && (
@@ -430,7 +432,7 @@ export function ProjectSearch({
       <dialog
         ref={dialog}
         className="project-search"
-        aria-label="搜索当前项目卡片"
+        aria-label={t.search}
         onCancel={(event) => {
           event.preventDefault();
           dismiss();
@@ -480,7 +482,7 @@ export function ProjectSearch({
         }}
       >
         <header>
-          <h2>搜索当前项目卡片</h2>
+          <h2>{t.search}</h2>
           <button aria-label="关闭搜索" onClick={() => close()}>
             关闭
           </button>

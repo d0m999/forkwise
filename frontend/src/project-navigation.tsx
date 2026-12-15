@@ -1,5 +1,7 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useMessages, WorkspaceLanguage } from './workspace-language';
+import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Project } from './api';
+import { LanguageOptions, type AppearanceControlsProps } from './workspace-appearance';
 import { NewProjectIcon } from './new-project';
 
 type WorkspaceAction = { disabled: boolean; open: (source: HTMLButtonElement) => void };
@@ -15,7 +17,7 @@ function revealRow(panel: HTMLDivElement, current: HTMLButtonElement) {
 }
 
 export function ProjectNavigation({ projects, activeProjectId, switchMessage, pinned, onPin, onClose, onSelect,
-  mobile, onMobileActive, disabled, creationUnavailable, preserveFocus, empty, onCreate, settings, guide, backup, appearanceError }: {
+  mobile, onMobileActive, disabled, creationUnavailable, preserveFocus, empty, onCreate, settings, guide, backup, appearance, appearanceError }: AppearanceControlsProps & {
   projects: Project[];
   activeProjectId: string | undefined;
   switchMessage: string;
@@ -35,7 +37,20 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
   guide: WorkspaceAction | undefined;
   backup: WorkspaceAction | undefined;
 }) {
+  const t = useMessages();
+  const english = useContext(WorkspaceLanguage) === 'en';
   const navigation = useRef<HTMLDivElement>(null);
+  const [languagesOpen, setLanguagesOpen] = useState(false);
+  const languageButton = useRef<HTMLButtonElement>(null);
+  function closeLanguages() {
+    if (document.activeElement?.closest('.project-nav .language-options')) {
+      languageButton.current?.focus({ preventScroll: true });
+    }
+    setLanguagesOpen(false);
+  }
+  useLayoutEffect(() => {
+    if (languagesOpen && appearance.issue === 'denied') closeLanguages();
+  }, [languagesOpen, appearance.issue]);
   const create = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const active = projects.find(project => project.id === activeProjectId);
@@ -127,15 +142,24 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
     return () => observer.disconnect();
   }, [tabStop?.id, tabStop?.name, mobile, switchMessage]);
 
-  return <div ref={navigation} className="project-nav" id="project-navigation" data-project-navigation aria-label="项目导航"
+  return <div ref={navigation} className="project-nav" id="project-navigation" data-project-navigation aria-label={t.navigation}
     role={mobile ? 'dialog' : 'complementary'} aria-modal={mobile || undefined} tabIndex={mobile ? -1 : undefined}
+    onFocus={event => {
+      if (!event.target.closest('[data-language], .language-options')) setLanguagesOpen(false);
+    }}
+    onPointerDown={event => {
+      if (languagesOpen && !(event.target as Element).closest('[data-language], .language-options')) closeLanguages();
+    }}
     onKeyDown={event => {
       if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
         (event.target as Element).closest('dialog')) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        onClose(true);
+        if (languagesOpen) {
+          setLanguagesOpen(false);
+          languageButton.current?.focus({ preventScroll: true });
+        } else onClose(true);
       } else if (event.key === 'Tab' && mobile) {
         const stops = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
           .filter(button => button.tabIndex >= 0 && !button.closest('dialog'));
@@ -153,12 +177,12 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
       }
     }}>
     <div className="nav-heading">
-      <h2>研究项目</h2>
-      {mobile ? <button type="button" aria-label="关闭项目导航" onClick={() => onClose(true)}>关闭</button>
-        : <button type="button" aria-pressed={pinned} onClick={onPin}>保持展开</button>}
+      <h2>{t.projects}</h2>
+      {mobile ? <button type="button" aria-label={t.closeNavigation} onClick={() => onClose(true)}>{t.close}</button>
+        : <button type="button" aria-pressed={pinned} onClick={onPin}>{t.keepOpen}</button>}
     </div>
     {appearanceError}
-    <div className="project-nav-list" role="group" aria-label="项目列表" ref={list} onKeyDown={event => {
+    <div className="project-nav-list" role="group" aria-label={t.list} ref={list} onKeyDown={event => {
       const key = event.key;
       if (key !== 'ArrowUp' && key !== 'ArrowDown' && key !== 'Home' && key !== 'End') return;
       if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
@@ -172,7 +196,7 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
       if (next === index) revealRow(event.currentTarget, rows[index]!);
       else rows[next]?.focus();
     }}>
-      {empty && <p>还没有研究项目</p>}
+      {empty && <p>{t.empty}</p>}
       {projects.map(project => {
         const current = project.id === activeProjectId;
         let length = 6;
@@ -189,7 +213,7 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
               strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="m20 6-11 11-5-5" />
             </svg>
-            <span>当前</span>
+            <span>{t.current}</span>
           </span>}
           <small>{project.id.slice(0, length)}</small>
         </button>;
@@ -197,31 +221,41 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
     </div>
     {fullName && <span role="tooltip" ref={tooltip} className="project-nav-hint">{fullName}</span>}
     <footer className="project-nav-footer">
-      <button ref={create} type="button" className="project-nav-create" aria-haspopup="dialog" disabled={disabled}
+      <button ref={create} type="button" className="project-nav-create" aria-label={t.newProject} aria-haspopup="dialog" disabled={disabled}
         aria-disabled={creationUnavailable || undefined} data-primary={empty || undefined}
         onClick={event => { if (!creationUnavailable) onCreate(event.currentTarget); }}>
         <NewProjectIcon />
-        新建研究
+        <span>{t.newProject}</span>
       </button>
       {(settings || guide || backup) && <section className="project-nav-workspace" aria-labelledby="project-nav-workspace">
-        <h3 id="project-nav-workspace">工作台</h3>
+        <h3 id="project-nav-workspace">{t.workspace}</h3>
         {settings && <button type="button" aria-haspopup="dialog" aria-disabled={settings.disabled} data-workspace-settings
-          title={settings.disabled ? '结束当前操作后可打开设置' : undefined}
+          title={settings.disabled ? t.beforeSettings : undefined}
           onMouseDown={event => event.preventDefault()} onClick={event => { if (!settings.disabled) settings.open(event.currentTarget); }}>
-          设置
+          {t.settings}
         </button>}
-        {settings && <button type="button" aria-haspopup="dialog" aria-disabled={settings.disabled} data-workspace-settings data-quick-preferences
-          title={settings.disabled ? '结束当前操作后可打开偏好设置' : undefined}
+        {settings && <button type="button" aria-haspopup="dialog" aria-disabled={settings.disabled} data-workspace-settings data-quick-preferences aria-label={t.preferences}
+          title={settings.disabled ? t.beforePreferences : undefined}
           onMouseDown={event => event.preventDefault()} onClick={event => { if (!settings.disabled) settings.open(event.currentTarget); }}>
-          偏好设置
+          <span>{t.preferences}</span>{english && <span className="nav-short">Prefs</span>}
         </button>}
-        {guide && <button type="button" aria-haspopup="dialog" data-workspace-guide aria-disabled={guide.disabled}
-          title={guide.disabled ? '结束当前操作后可查看引导' : undefined}
-          onMouseDown={event => event.preventDefault()} onClick={event => guide.open(event.currentTarget)}>画布引导</button>}
-        {backup && <button type="button" aria-haspopup="dialog" aria-disabled={backup.disabled} data-workspace-backup
-          title={backup.disabled ? '结束当前操作后可打开备份与恢复' : undefined}
+        {settings && <button type="button" ref={languageButton} data-language aria-expanded={languagesOpen}
+          aria-disabled={!appearance.value || appearance.issue === 'denied'}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            if (languagesOpen) closeLanguages();
+            else if (appearance.value && appearance.issue !== 'denied') setLanguagesOpen(true);
+          }}>
+          {t.language}
+        </button>}
+        {settings && languagesOpen && <LanguageOptions save={appearance.save} />}
+        {guide && <button type="button" aria-haspopup="dialog" data-workspace-guide aria-label={t.guide} aria-disabled={guide.disabled}
+          title={guide.disabled ? t.beforeGuide : undefined}
+          onMouseDown={event => event.preventDefault()} onClick={event => guide.open(event.currentTarget)}><span>{t.guide}</span>{english && <span className="nav-short">Guide</span>}</button>}
+        {backup && <button type="button" aria-haspopup="dialog" aria-disabled={backup.disabled} data-workspace-backup aria-label={t.backup}
+          title={backup.disabled ? t.beforeBackup : undefined}
           onMouseDown={event => event.preventDefault()} onClick={event => { if (!backup.disabled) backup.open(event.currentTarget); }}>
-          备份与恢复
+          <span>{t.backup}</span>{english && <span className="nav-short">Backup</span>}
         </button>}
       </section>}
     </footer>

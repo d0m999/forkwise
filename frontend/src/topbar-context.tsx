@@ -1,3 +1,4 @@
+import { useMessages } from './workspace-language';
 import { useTooltips } from './workspace-appearance';
 import { useEffect, useId, useRef } from 'react';
 
@@ -8,6 +9,7 @@ export function TopbarContext({ actions, open, onOpenChange }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const t = useMessages();
   const tooltips = useTooltips();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -85,11 +87,11 @@ export function TopbarContext({ actions, open, onOpenChange }: {
       {primary.shortLabel ? <><span className="topbar-full-label">{primary.label}</span><span className="topbar-short-label">{primary.shortLabel}</span></> : primary.label}
     </button>
     {!!rest.length && <>
-      <button ref={trigger} type="button" className="topbar-context-more" aria-label="更多情境操作" aria-haspopup="menu"
+      <button ref={trigger} type="button" className="topbar-context-more" aria-label={t.context} aria-haspopup="menu"
         aria-expanded={open} aria-controls={open ? menuId : undefined} onClick={() => onOpenChange(!open)}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" /></svg>
       </button>
-      <div id={menuId} className="topbar-context-menu" role="menu" aria-label="更多情境操作" hidden={!open}>
+      <div id={menuId} className="topbar-context-menu" role="menu" aria-label={t.context} hidden={!open}>
         {rest.map((action, index) => <button key={action.id} type="button" role="menuitem" tabIndex={index ? -1 : 0} onClick={() => { void activate(action); }}>{action.label}</button>)}
       </div>
     </>}
