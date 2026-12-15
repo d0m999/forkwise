@@ -11,6 +11,9 @@ const shapeStyle = ShapeContentSchema.omit({ shapeType: true, shortText: true })
 // 兼容旧版 recent_styles，只保存主动设置过的工具偏好。
 export const toolPreferences = z.object({
   toolLock: z.boolean(),
+  edgeAutoScroll: z.boolean(),
+  canvasDots: z.boolean(),
+  alignmentSnap: z.boolean(),
   defaultConnector: connectorStyle,
   defaultShape: shapeStyle,
   defaultPen: penStyle,

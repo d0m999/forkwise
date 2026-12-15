@@ -41,10 +41,13 @@ function CanvasControls({ appearance: { value, issue, retry, save } }: Appearanc
   if (issue === 'denied') return <p>{t.denied}</p>;
   if (issue === 'read') return <p role="alert">{t.readFailed} <button type="button" onClick={retry}>{t.retry}</button></p>;
   if (!value) return <p>{t.loading}</p>;
-  return <button className="settings-tooltips" type="button" role="switch" aria-label={t.toolLock}
-    aria-checked={value.toolLock ?? false} onClick={() => save({ toolLock: !value.toolLock })}>
-    {t.toolLock} <kbd>Q</kbd><span>{value.toolLock ? t.on : t.off}{value.toolLock && <CheckIcon />}</span>
-  </button>;
+  return <>{(['toolLock', 'edgeAutoScroll', 'canvasDots', 'alignmentSnap'] as const).map(key => {
+    const enabled = value[key] ?? (key !== 'toolLock');
+    return <button key={key} className="settings-tooltips" type="button" role="switch" aria-label={t[key]}
+      aria-checked={enabled} onClick={() => save({ [key]: !enabled })}>
+      {t[key]} {key === 'toolLock' && <kbd>Q</kbd>}<span>{enabled ? t.on : t.off}{enabled && <CheckIcon />}</span>
+    </button>;
+  })}</>;
 }
 
 function CreationStyleSettings({ appearance: { value, issue, retry, save } }: AppearanceControlsProps) {

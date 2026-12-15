@@ -1,3 +1,4 @@
+import type { TrackEdge } from './canvas-edge-scroll';
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import type { Command } from '../../backend/src/mapping/contracts';
 import { DEFAULT_CONNECTOR_STYLE, type CanvasConnector, type ConnectorEndpoint } from '../../backend/src/mapping/connector-contracts';
@@ -9,6 +10,7 @@ import type { ConnectorTarget } from './connector-targets';
 type Endpoint = 'start' | 'end';
 type EditCommand = Extract<Command, { type: 'connector.reconnect' | 'connector.path' | 'connector.move' | 'connector.delete' }>;
 type Adapters = {
+  trackEdge: TrackEdge;
   current: () => ProjectState | null; blocked: () => boolean;
   point: (client: ConnectorPoint) => ConnectorPoint;
   origin: (client: ConnectorPoint) => { endpoint: ConnectorEndpoint; point: ConnectorPoint } | null;
@@ -160,22 +162,32 @@ export function useConnectorEdit(adapters: Adapters) {
     if (!captured || captured.pointerId !== event.pointerId) return false;
     if (latest.current.current()?.project.id !== captured.draft.projectId) { cancel(); return false; }
     event.preventDefault(); event.stopPropagation();
-    const client = { x: event.clientX, y: event.clientY }, world = latest.current.point(client);
-    const dx = world.x - captured.origin.x, dy = world.y - captured.origin.y;
-    let value: ConnectorDraft;
-    if (captured.endpoint === 'line') {
-      if (event.type === 'pointerup' && dx === 0 && dy === 0) { cancel(); return true; }
-      const start = captured.line.start.kind === 'free' ? { x: captured.initial.start.x + dx, y: captured.initial.start.y + dy } : captured.initial.start;
-      const end = captured.line.end.kind === 'free' ? { x: captured.initial.end.x + dx, y: captured.initial.end.y + dy } : captured.initial.end;
-      value = { ...captured.initial, start, end,
-        startEndpoint: captured.line.start.kind === 'free' ? { kind: 'free', point: start } : captured.line.start,
-        endEndpoint: captured.line.end.kind === 'free' ? { kind: 'free', point: end } : captured.line.end };
-    } else {
-      const bound = latest.current.origin(client), point = bound?.point ?? world, endpoint = bound?.endpoint ?? { kind: 'free' as const, point };
-      value = { ...captured.draft, [captured.endpoint]: point, [captured.endpoint + 'Endpoint']: endpoint };
+    const client = { x: event.clientX, y: event.clientY };
+    const project = () => {
+      const world = latest.current.point(client);
+      const dx = world.x - captured.origin.x, dy = world.y - captured.origin.y;
+      let value: ConnectorDraft;
+      if (captured.endpoint === 'line') {
+        const start = captured.line.start.kind === 'free' ? { x: captured.initial.start.x + dx, y: captured.initial.start.y + dy } : captured.initial.start;
+        const end = captured.line.end.kind === 'free' ? { x: captured.initial.end.x + dx, y: captured.initial.end.y + dy } : captured.initial.end;
+        value = { ...captured.initial, start, end,
+          startEndpoint: captured.line.start.kind === 'free' ? { kind: 'free', point: start } : captured.line.start,
+          endEndpoint: captured.line.end.kind === 'free' ? { kind: 'free', point: end } : captured.line.end };
+      } else {
+        const bound = latest.current.origin(client), point = bound?.point ?? world, endpoint = bound?.endpoint ?? { kind: 'free' as const, point };
+        value = { ...captured.draft, [captured.endpoint]: point, [captured.endpoint + 'Endpoint']: endpoint };
+      }
+      return { value, dx, dy };
+    };
+    if (event.type === 'pointermove') {
+      const preview = () => { captured.draft = project().value; setDraft(captured.draft); };
+      preview();
+      latest.current.trackEdge(client, () => active.current === captured, preview);
+      return true;
     }
-    if (event.type === 'pointermove') { captured.draft = value; setDraft(value); return true; }
     if (event.type !== 'pointerup') return false;
+    const { value, dx, dy } = project();
+    if (captured.endpoint === 'line' && dx === 0 && dy === 0) { cancel(); return true; }
     const common = { commandId: crypto.randomUUID(), projectId: value.projectId, expected: captured.line.versionId };
     const command: EditCommand = captured.endpoint === 'line'
       ? { ...common, type: 'connector.move', payload: { id: captured.line.id, dx, dy } }

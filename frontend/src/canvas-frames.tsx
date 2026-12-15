@@ -1,3 +1,4 @@
+import type { TrackEdge } from './canvas-edge-scroll';
 import { useTooltips } from './workspace-appearance';
 import { captureSpatial, frameCandidate, frameDescendants, frameResizePlan } from '../../backend/src/mapping/frame-spatial';
 import { Fragment, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
@@ -9,12 +10,12 @@ type Point = { x: number; y: number };
 type FrameCommand = Extract<Command, { type: 'frame.edit' | 'frame.move' | 'frame.delete' | 'frame.resize' }>;
 type Execute = (command: FrameCommand, onDone: () => void, endEditing?: () => void) => void;
 
-export function useFrameMove({ state, blocked, point, execute }: {
-  state: ProjectState | null; blocked: boolean; point: (client: Point) => Point;
+export function useFrameMove({ state, blocked, point, execute, trackEdge }: {
+  trackEdge: TrackEdge; state: ProjectState | null; blocked: boolean; point: (client: Point) => Point;
   execute: (command: FrameCommand, done: () => void, snapshot: ProjectState) => void;
 }) {
-  const latest = useRef({ state, blocked, point, execute });
-  latest.current = { state, blocked, point, execute };
+  const latest = useRef({ state, blocked, point, execute, trackEdge });
+  latest.current = { state, blocked, point, execute, trackEdge };
   const [positions, setPositions] = useState<Record<string, Point & { width?: number; height?: number }>>({});
   const session = useRef<{ state: ProjectState; frame: CanvasFrame; start: Point; dx: number; dy: number; mode: 'move' | 'resize'; corner?: string; rect?: FrameRect } | null>(null);
   const moved = useRef(new Set<string>());
@@ -22,10 +23,10 @@ export function useFrameMove({ state, blocked, point, execute }: {
   const [candidateId, setCandidateId] = useState<string | null>(null);
   const [membershipPreview, setMembershipPreview] = useState<{ attach: string[]; release: string[] } | null>(null);
   useEffect(() => {
-    function project(event: PointerEvent) {
+    function project(client: Point) {
       const current = session.current;
       if (!current) return null;
-      const next = latest.current.point({ x: event.clientX, y: event.clientY });
+      const next = latest.current.point(client);
       current.dx = next.x - current.start.x; current.dy = next.y - current.start.y;
       if (current.dx || current.dy) moved.current.add(current.frame.id);
       if (current.mode === 'resize') {
@@ -45,9 +46,13 @@ export function useFrameMove({ state, blocked, point, execute }: {
       setPositions(Object.fromEntries([[current.frame.id, { x: current.frame.pose.x + current.dx, y: current.frame.pose.y + current.dy }], ...children, ...members]));
       return current;
     }
-    const move = (event: PointerEvent) => { project(event); };
+    const move = (event: PointerEvent) => {
+      const client = { x: event.clientX, y: event.clientY };
+      const current = project(client);
+      if (current?.mode === 'move') latest.current.trackEdge(client, () => session.current === current, () => project(client));
+    };
     const up = (event: PointerEvent) => {
-      const current = project(event);
+      const current = project({ x: event.clientX, y: event.clientY });
       session.current = null;
       setCandidateId(null); setMembershipPreview(null);
       if (!current) return;

@@ -45,6 +45,8 @@ async function unchanged(page: Page, workspace: Workspace, f: Awaited<ReturnType
 
 for (const mode of ['Group', 'member', 'entered', 'bodyboard'] as const) {
   test(`idle Esc一次清${mode}选择和entered，下一成员click回wholeGroup`, async ({ page, workspace }) => {
+    // 并排时给写字板和常驻样式面板留出宽度，保持椭圆中心可直接点击。
+    if (mode === 'bodyboard') await page.setViewportSize({ width: 1680, height: 900 });
     const f = await seed(page, workspace); await f.visuals.shape.click();
     if (mode === 'member') await f.visuals.shape.click();
     if (mode === 'entered') await page.getByRole('button', { name: '进入组合', exact: true }).click();

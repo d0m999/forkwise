@@ -971,3 +971,42 @@ for (const [tool, command, retry] of [
     await expect(create).toHaveAttribute('aria-pressed', 'false');
   });
 }
+
+test('边缘自动滚动在框选中持续平移，取消及关闭偏好后停止', async ({ page, workspace: _workspace }) => {
+  const viewport = page.locator('.react-flow__viewport');
+  const x = () => viewport.evaluate(node => new DOMMatrix(getComputedStyle(node).transform).e);
+  const begin = async () => {
+    const pane = (await page.locator('.react-flow__pane').boundingBox())!;
+    await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height / 3);
+    await page.mouse.down();
+    await page.mouse.move(pane.x + pane.width - 2, pane.y + pane.height / 2);
+    await expect(page.locator('.react-flow__selection')).toBeVisible();
+  };
+  const expectStopped = async () => {
+    const before = await x();
+    await page.evaluate(async () => {
+      for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+    });
+    expect(await x()).toBe(before);
+  };
+  const initial = await x();
+  await begin();
+  await expect.poll(x).toBeLessThan(initial - 50);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.react-flow__selection')).toBeHidden();
+  await expectStopped();
+  await page.mouse.up();
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await page.getByRole('button', { name: '偏好设置' }).click();
+  const toggle = page.getByRole('switch', { name: '边缘自动滚动' });
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  const before = await x();
+  await begin();
+  await expectStopped();
+  await page.mouse.up();
+  expect(await x()).toBe(before);
+});

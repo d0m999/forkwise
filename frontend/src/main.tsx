@@ -64,6 +64,7 @@ import { selectedItemIds, useCanvasSelection } from './canvas-selection';
 import { layerAvailability, layerItemIds, layerItems, type LayerOperation } from './layer-order';
 import type { LayerMenuProps } from './layer-menu';
 import { captureSelectionDeletion } from './canvas-selection-delete';
+import { useCanvasEdgeScroll } from './canvas-edge-scroll';
 import { useCanvasMarquee } from './canvas-selection-boundary';
 import { captureMemberDeletion, ungroupSelectionCommand, createGroupCommand, groupMemberAddition, removeMemberCommand, ungroupCommand } from './canvas-group-commands';
 import { CanvasGroups } from './canvas-groups';
@@ -589,7 +590,6 @@ function Workspace() {
     setShapePresetView(preset);
   }
   const shapeCreating = useRef(false);
-  const [snap, setSnap] = useState(true);
   const [guides, setGuides] = useState<Guide[]>([]);
   const moving = useRef<{
     projectId: string;
@@ -1656,6 +1656,8 @@ function Workspace() {
     (command, receipt) => selectionDeletion.current?.acknowledge(command, receipt), previewPoseAcks);
   const [styleTool, setStyleTool] = useState<StyleTool>('connector');
   const preferences = workspaceAppearance.value;
+  const snap = preferences?.alignmentSnap ?? true;
+  const canvasDots = preferences?.canvasDots ?? true;
   const toolLock = preferences?.toolLock ?? false;
   const lockAtCompletion = useRef(toolLock);
   lockAtCompletion.current = toolLock;
@@ -1675,6 +1677,7 @@ function Workspace() {
   const canvasVisible = layout.mainVisible && (!panelCard || visibleMainView === "canvas" || (visibleMainView === "split" && !narrowBoard));
   const focusExit = useRef<HTMLButtonElement>(null);
   const focusAvailable = canvasVisible && workspaceAccess === 'ready' ? state?.project.id : undefined;
+  const edgeScroll = useCanvasEdgeScroll(canvasStore, preferences?.edgeAutoScroll === false || mobileNavigation ? undefined : focusAvailable);
   const focusMode = !!focusAvailable && focusProject === focusAvailable;
   useLayoutEffect(() => {
     if (!focusMode) setFocusProject(undefined);
@@ -1688,6 +1691,7 @@ function Workspace() {
       shapeMove.hasPending() || !!shapeText.session || texts.hasPending() || appearance.hasPending() || cardLayout.hasPending() || pose.hasPending();
   }
   const connectorCreate = useConnectorCreate({
+    trackEdge: edgeScroll.track,
     defaults: recentStyles.connector,
     toolLock,
     current: () => authority.current,
@@ -1718,6 +1722,7 @@ function Workspace() {
   });
   connectorPending.current = connectorCreate.hasPending;
   const connectorEdit = useConnectorEdit({
+    trackEdge: edgeScroll.track,
     current: () => authority.current,
     blocked: () => busy || historyBlocked || composition.current || !!pendingAction.current || connectorCreate.hasPending() || strokeDraw.hasPending(),
     point: client => flow.screenToFlowPosition(client, { snapToGrid: false }), origin: connectorTargets.origin,
@@ -1851,6 +1856,7 @@ function Workspace() {
     zoom: () => flow.getZoom(),
   });
   function cancelGesture() {
+    edgeScroll.stop();
     cancelMoveFrame();
     groupGeometry.cancel();
     connectorEdit.cancel();
@@ -1859,6 +1865,7 @@ function Workspace() {
     pose.cancel();
     texts.cancelMove();
     canvasMove.cancel();
+    frameDropSnapshot.current = null;
     frameMove.cancel();
     canvasSelection.cancelDrag();
     shapeMove.cancel();
@@ -1903,7 +1910,7 @@ function Workspace() {
   });
   useEffect(() => {
     const cancel = () => cancelGesture();
-    const released = () => canvasMove.endArmedPointer();
+    const released = () => { edgeScroll.stop(); canvasMove.endArmedPointer(); };
     const lostCapture = (event: PointerEvent) => {
       if (event.target instanceof Element && event.target.closest('.image-crop, .video-resize')) return;
       cancel();
@@ -1972,19 +1979,20 @@ function Workspace() {
       ? alignMove(current.cards, current.anchor, position, authority.current?.cards ?? [], flow.getZoom())
       : { position, guides: [] };
   }
-  function previewMove(position: Position, temporaryBypass = bypass.current) {
+  function previewMove(position: Position, temporaryBypass = bypass.current, afterPan = false) {
     const current = moving.current;
     if (!current) return;
     current.raw = position;
     current.bypass = temporaryBypass;
-    if (moveFrame.current !== null) return;
-    moveFrame.current = requestAnimationFrame(() => {
+    const draw = () => {
       moveFrame.current = null;
       if (moving.current !== current || !current.raw) return;
       const result = alignedMove(current.raw, !!current.bypass);
       setGuides(previous => previous.length || result.guides.length ? result.guides : previous);
       pose.previewTranslation(result.position);
-    });
+    };
+    if (afterPan) { cancelMoveFrame(); draw(); }
+    else moveFrame.current ??= requestAnimationFrame(draw);
   }
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
@@ -3813,7 +3821,7 @@ function Workspace() {
         pose: video.item.pose, x: resized.x, y: resized.y,
       }] }, settle);
     }));
-  const frameMove = useFrameMove({ state, blocked: busy || historyBlocked || composition.current || !!pendingAction.current,
+  const frameMove = useFrameMove({ state, trackEdge: edgeScroll.track, blocked: busy || historyBlocked || composition.current || !!pendingAction.current,
     point: client => flow.screenToFlowPosition(client, { snapToGrid: false }),
     execute: async (command, done, snapshot) => {
       const confirmed = await action(command, undefined, { onSettled: done, ...(command.type === 'frame.resize' ? {
@@ -4801,7 +4809,7 @@ function Workspace() {
         if ((event.key === 'Enter' || event.key === ' ') && !(event.target as Element).closest('[data-popover-root]')) setTopbarPopover(null);
       }}>
         {canvasVisible && <div className="topbar-grid" aria-hidden="true">
-          <Background id="topbar" gap={24} size={1.5} color="var(--canvas-grid-color)" />
+          {canvasDots && <Background id="topbar" gap={24} size={1.5} color="var(--canvas-grid-color)" />}
         </div>}
         {/* 顶栏入口、新建对话框和导航浮层共享编辑保护。确认创建或切换时再由 action / select 收尾。 */}
         <div className="workspace-projects" data-project-navigation onKeyDown={event => {
@@ -5065,6 +5073,7 @@ function Workspace() {
         inert={!canvasVisible}
         data-exporting={exportVisual ? 'true' : undefined}
         data-no-projects={showNoProjects || undefined}
+        data-hide-dots={!canvasDots || undefined}
         data-attachment-pick={attachmentPick ? true : undefined}
         data-drawing-tool={texts.placing ? "text" : shapePreset ? "shape" : strokeDraw.mode || undefined}
         tabIndex={videoViewing?.display.full ? -1 : 0}
@@ -5203,7 +5212,14 @@ function Workspace() {
             else { awaitBodySelection.current = false; clearConnectorSelection(true); canvasSelection.choose(id, extend); }
           })) { event.preventDefault(); event.stopPropagation(); }
         }}
-        onPointerMoveCapture={event => { if (!connectorEdit.input(event) && !connectorCreate.input(event)) strokeDraw.move(event); }}
+        onPointerMoveCapture={event => {
+          if (connectorEdit.input(event) || connectorCreate.input(event)) return;
+          if (marqueeSelection.hasGesture()) {
+            const { clientX, clientY } = event;
+            edgeScroll.track({ x: clientX, y: clientY }, marqueeSelection.active, () => marqueeSelection.refresh({ clientX, clientY }));
+          }
+          strokeDraw.move(event);
+        }}
         onPointerUpCapture={event => { if (!connectorEdit.input(event) && !connectorCreate.input(event)) strokeDraw.finish(event); }}
         onPointerCancelCapture={event => {
           if (disabledMovePointer.current?.pointerId === event.pointerId) disabledMovePointer.current = null;
@@ -5288,6 +5304,9 @@ function Workspace() {
               clearConnectorSelection(event.shiftKey);
               canvasSelection.choose(node.id, event.shiftKey);
             }}
+            autoPanOnNodeDrag={false}
+            autoPanOnSelection={false}
+            autoPanOnConnect={false}
             nodeDragThreshold={0}
             nodeClickDistance={3}
             selectionOnDrag={!placing && !shapePreset && !strokeDraw.mode && !connectorCreate.mode && !panTool && !texts.placing && !shapeText.session && !connectorLabel.session}
@@ -5303,18 +5322,28 @@ function Workspace() {
               beginCanvasNodeDrag(event, node);
             }}
             onNodeDrag={(event, node) => {
-              const dropPoint = canvasDragPoint(event);
-              if (frameDropSnapshot.current && dropPoint) setFrameDropCandidate(frameCandidate(frameDropSnapshot.current, dropPoint)?.id ?? null);
               if (canvasMove.pointerEnded(node.id)) return;
               const gate = canvasMove.pointerGate(node.id, event);
               if (gate === 'armed') return;
-              if (gate === 'activate') { beginCanvasNodeDrag(event, node); return; }
-              const point = canvasMove.point(node.id, node.position, canvasDragPoint(event), 'touches' in event);
-              if (canvasMove.drag(point)) return;
-              if (node.type === "canvasShape") { shapeMove.preview(node.id, point); return; }
-              if (!texts.previewMove(node.id, point)) previewMove(point, "altKey" in event && event.altKey);
+              const touch = 'touches' in event;
+              const pointer = touch ? event.touches[0] ?? event.changedTouches[0] : event;
+              if (!pointer) return;
+              const client = { x: pointer.clientX, y: pointer.clientY };
+              const preview = (afterPan: boolean) => {
+                const world = flow.screenToFlowPosition(client, { snapToGrid: false });
+                if (frameDropSnapshot.current) setFrameDropCandidate(frameCandidate(frameDropSnapshot.current, world)?.id ?? null);
+                const point = canvasMove.point(node.id, node.position, world, touch);
+                if (canvasMove.drag(point)) return;
+                if (node.type === "canvasShape") { shapeMove.preview(node.id, point); return; }
+                if (!texts.previewMove(node.id, point)) previewMove(point, bypass.current, afterPan);
+              };
+              bypass.current = event.altKey;
+              if (gate === 'activate') beginCanvasNodeDrag(event, node);
+              else preview(false);
+              edgeScroll.track(client, () => canvasMove.hasMove() || !!moving.current || shapeMove.hasMove() || texts.hasMove(), () => preview(true));
             }}
             onNodeDragStop={(event, node) => {
+              edgeScroll.stop();
               frameDropSnapshot.current = null; setFrameDropCandidate(null);
               if (canvasMove.pointerEnded(node.id)) return;
               if (canvasMove.pointerArmed(node.id)) { canvasMove.endPointer(); return; }
@@ -5337,7 +5366,7 @@ function Workspace() {
                   if (state.shapes?.some(shape => shape.item.id === change.id)) {
                     shapeMove.preview(change.id, change.position); continue;
                   }
-                  // XYDrag also delivers these raw positions to onNodeDrag, including auto-pan.
+                  // XYDrag also delivers these raw positions to onNodeDrag.
                   if (!texts.previewMove(change.id, change.position) && !moving.current) pose.preview(change.id, change.position);
                 }
               const measured = changes.filter(
@@ -5376,7 +5405,7 @@ function Workspace() {
               marqueeSelection.retire();
             }}
           >
-            <Background gap={24} size={1.5} color="var(--canvas-grid-color)" bgColor="var(--canvas-grid-surface)" />
+            {canvasDots && <Background gap={24} size={1.5} color="var(--canvas-grid-color)" bgColor="var(--canvas-grid-surface)" />}
             <ViewportPortal>
               {!exportVisual && highlightedReference && referenceHighlight && <div key={referenceHighlight.key} aria-hidden="true"
                 className="image-reference-highlight"
@@ -5411,8 +5440,13 @@ function Workspace() {
                 focused={() => { if (connectorCreate.focusId === value.id) connectorCreate.focused(); if (connectorEdit.focusId === value.id) connectorEdit.focused(); }}
                 onPositionPreview={noteLabelPositionPreview}
                 drag={event => { if (!connectorLabel.session) connectorEdit.move(value, event); }}
-                choose={extend => { if (!connectorCreate.hasPending() && !connectorEdit.hasPending()) { editorEpoch.current++; setFrameSelection(null); if (!extend) setSelection([]);
-                  setSelectedConnectors(previous => extend ? previous.includes(value.id) ? previous.filter(id => id !== value.id) : [...previous, value.id] : [value.id]); } }} />)}
+                choose={extend => {
+                  if (connectorCreate.hasPending() || connectorEdit.hasPending()) return;
+                  if (connectorCreate.mode) connectorCreate.deactivate();
+                  editorEpoch.current++; setFrameSelection(null);
+                  if (!extend) setSelection([]);
+                  setSelectedConnectors(previous => extend ? previous.includes(value.id) ? previous.filter(id => id !== value.id) : [...previous, value.id] : [value.id]);
+                }} />)}
               {!connectorLabel.session && (state.connectors ?? []).filter(value => value.id === exclusiveConnector).map(value => <ConnectorHandles key={value.id} value={value}
                 resolve={connectorTargets.resolve} blocked={busy || historyBlocked || composition.current || !!pendingAction.current}
                 start={(endpoint, event) => connectorEdit.start(value, endpoint, event)} activate={(endpoint, origin) => connectorEdit.startKeyboard(value, endpoint, origin)} />)}
@@ -5523,7 +5557,8 @@ function Workspace() {
             />
             <CanvasToolButton label="对齐吸附" aria-pressed={snap}
               hint={snap ? "对齐吸附：开（拖动时按 Alt 临时关闭）" : "对齐吸附：关"}
-              onClick={() => setSnap(value => !value)}
+              disabled={!preferences || workspaceAppearance.issue === 'denied'}
+              onClick={() => workspaceAppearance.save({ alignmentSnap: !snap })}
             />
             <CanvasToolButton label="分区" aria-pressed={frameTool} disabled={busy || historyBlocked || strokeDraw.drawing}
               onClick={() => {

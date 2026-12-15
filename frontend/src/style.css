@@ -422,7 +422,7 @@ button[aria-current="true"] {
   inset: var(--workspace-topbar-height) var(--agent-chat-width, 0px) 0 0;
   background: var(--canvas-grid-surface);
 }
-.canvas[data-no-projects="true"] {
+.canvas[data-no-projects="true"]:not([data-hide-dots]) {
   background-image: radial-gradient(circle, var(--canvas-grid-color) 0.75px, transparent 1px);
   background-size: 24px 24px;
 }

@@ -233,7 +233,7 @@ export function useShapeMove(
   }
   const transforming = !!keyCount || gesture.current?.transform || pending.current?.command.type === "shape.transform";
   const label = transforming ? "形状尺寸" : "形状位置";
-  return { start, preview, finish, startTransform: (id: string) => start(id, true), previewTransform, finishTransform, enqueueTransform,
+  return { start, preview, finish, hasMove: () => gesture.current?.transform === false, startTransform: (id: string) => start(id, true), previewTransform, finishTransform, enqueueTransform,
     confirmed: () => lastAck.current?.target ?? null,
     cancel, flush, retry, resolveConflict, conflict, deleted, discardDeleted, positions, dragging, transforming, working: waiting, pending: waiting || !!keyCount || !!pending.current,
     hasPending: () => !!gesture.current || !!pending.current || !!running.current || !!keyQueue.current.length,

@@ -1,3 +1,4 @@
+import type { TrackEdge } from './canvas-edge-scroll';
 import { endpointKey } from '../../backend/src/mapping/connector-contracts';
 import { useRef, useState, type PointerEvent } from 'react';
 import type { Command, Receipt } from '../../backend/src/mapping/contracts';
@@ -16,6 +17,7 @@ function bindTarget(target: ConnectorTarget): Extract<ConnectorEndpoint, { kind:
 const MIN_DRAG_PX = 4;
 const MIN_FREE_LENGTH = 1;
 type Adapters = {
+  trackEdge: TrackEdge;
   defaults: ConnectorDefaults;
   toolLock: boolean;
   current: () => ProjectState | null;
@@ -41,7 +43,7 @@ export function useConnectorCreate(adapters: Adapters) {
   const [rejected, setRejected] = useState(false);
   const [focusId, setFocusId] = useState<string | null>(null);
   const keyboard = useRef<{ value: ConnectorDraft; origin: HTMLElement } | null>(null);
-  const active = useRef<{ value: ConnectorDraft; pointerId: number; element: HTMLElement; startClient: ConnectorPoint } | null>(null);
+  const active = useRef<{ value: ConnectorDraft; pointerId: number; element: HTMLElement; startClient: ConnectorPoint; panned: boolean } | null>(null);
   const pending = useRef<Create | null>(null), activation = useRef(0), click = useRef<ConnectorPoint | null>(null);
   const preparingDirect = useRef(false);
   const confirmed = useRef<Receipt | null>(null);
@@ -198,7 +200,7 @@ export function useConnectorCreate(adapters: Adapters) {
       const bound = anchor ? { endpoint: bindTarget(anchor), point: anchor.point } : latest.current.origin(client);
       const start = bound?.point ?? latest.current.point(client);
       const value = { ...latest.current.defaults, projectId, start, end: start, startEndpoint: bound?.endpoint ?? { kind: 'free' as const, point: start }, endEndpoint: { kind: 'free' as const, point: start } };
-      active.current = { value, pointerId: event.pointerId, element: event.currentTarget, startClient: client };
+      active.current = { value, pointerId: event.pointerId, element: event.currentTarget, startClient: client, panned: false };
       event.preventDefault(); event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId); setDraft(value);
       return true;
     }
@@ -206,14 +208,27 @@ export function useConnectorCreate(adapters: Adapters) {
     if (!captured || captured.pointerId !== event.pointerId) return false;
     if (captured.value.projectId !== latest.current.current()?.project.id) { cancelDraft(); return false; }
     event.preventDefault(); event.stopPropagation();
-    const client = { x: event.clientX, y: event.clientY }, bound = latest.current.origin(client, 'card-edge');
-    const end = bound?.point ?? latest.current.point(client);
-    const value = { ...captured.value, end, endEndpoint: bound?.endpoint ?? { kind: 'free' as const, point: end } };
-    if (event.type === 'pointermove') { captured.value = value; setDraft(value); return true; }
+    const client = { x: event.clientX, y: event.clientY };
+    const project = () => {
+      const bound = latest.current.origin(client, 'card-edge');
+      const end = bound?.point ?? latest.current.point(client);
+      return { ...captured.value, end, endEndpoint: bound?.endpoint ?? { kind: 'free' as const, point: end } };
+    };
+    const dragged = captured.panned || Math.hypot(client.x - captured.startClient.x, client.y - captured.startClient.y) >= MIN_DRAG_PX;
+    if (event.type === 'pointermove') {
+      const preview = () => { captured.value = project(); setDraft(captured.value); };
+      preview();
+      latest.current.trackEdge(client, () => dragged && active.current === captured, () => {
+        captured.panned = true;
+        preview();
+      });
+      return true;
+    }
     if (event.type !== 'pointerup') return false;
-    if (Math.hypot(client.x - captured.startClient.x, client.y - captured.startClient.y) < MIN_DRAG_PX) {
+    if (!dragged) {
       click.current = client; cancelDraft(); return true;
     }
+    const value = project();
     if (value.startEndpoint.kind === 'bound' && value.endEndpoint.kind === 'bound' && endpointKey(value.startEndpoint) === endpointKey(value.endEndpoint)) {
       click.current = client; cancelDraft(); setError('普通连线不能连接同一个对象'); return true;
     }

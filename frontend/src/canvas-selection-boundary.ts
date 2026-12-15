@@ -27,6 +27,15 @@ export function useCanvasMarquee(store: Store, state: ProjectState | null, selec
     }).map(value => value.item.id);
     latest.current.selection.marquee(ids, current.before, current.shift);
   }
+  function rectangle(start: NonNullable<Session['start']>, event: { clientX: number; clientY: number }, snapshot: ReturnType<Store['getState']>) {
+    const bounds = snapshot.domNode?.getBoundingClientRect();
+    if (!bounds) return;
+    const [x, y, zoom] = snapshot.transform;
+    const startX = start.x * zoom + x, startY = start.y * zoom + y;
+    const endX = event.clientX - bounds.left, endY = event.clientY - bounds.top;
+    return { startX: start.x, startY: start.y, x: Math.min(startX, endX), y: Math.min(startY, endY),
+      width: Math.abs(endX - startX), height: Math.abs(endY - startY) };
+  }
   useEffect(() => {
     const unsubscribe = store.subscribe((next, previous) => {
       const current = session.current, rect = next.userSelectionRect;
@@ -50,18 +59,19 @@ export function useCanvasMarquee(store: Store, state: ProjectState | null, selec
       session.current = { before: structuredClone(latest.current.selection.current()), shift, start: null, active: false };
     },
     hasGesture: () => !!session.current,
+    active: () => !!session.current?.active,
+    refresh(event: { clientX: number; clientY: number }) {
+      const start = session.current?.start;
+      const rect = start && rectangle(start, event, store.getState());
+      if (rect) store.setState({ userSelectionRect: rect });
+    },
     retire() { session.current = null; },
     finish(event: { clientX: number; clientY: number }) {
       const current = session.current;
       session.current = null;
       if (!current?.active || !current.start) return;
-      const snapshot = store.getState(), bounds = snapshot.domNode?.getBoundingClientRect();
-      if (!bounds) return;
-      const [x, y, zoom] = snapshot.transform;
-      const startX = current.start.x * zoom + x, startY = current.start.y * zoom + y;
-      const endX = event.clientX - bounds.left, endY = event.clientY - bounds.top;
-      publish(current, { x: Math.min(startX, endX), y: Math.min(startY, endY),
-        width: Math.abs(endX - startX), height: Math.abs(endY - startY) }, snapshot);
+      const snapshot = store.getState(), rect = rectangle(current.start, event, snapshot);
+      if (rect) publish(current, rect, snapshot);
     },
     cancel() {
       const current = session.current;

@@ -149,7 +149,7 @@ export function useCanvasMove(
     setDragging(false);
     setPositions({});
   }
-  return { start, preview, drag, finish, cancel, positions, dragging,
+  return { start, preview, drag, finish, cancel, positions, dragging, hasMove: () => !!gesture.current,
     arm(id: string, source: ProjectState, roots: CanvasSelection, pointerWorld: Point, clientOrigin: Point) {
       const snapshot = structuredClone(source), anchor = canvasItems(snapshot).find(value => value.item.id === id);
       const ids = selectedItemIds(snapshot, roots);
