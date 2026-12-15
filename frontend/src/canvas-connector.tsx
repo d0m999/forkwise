@@ -1,5 +1,5 @@
 import { useTooltips } from './workspace-appearance';
-import { memo, useId, useLayoutEffect, useMemo, useRef, type PointerEvent, type RefObject } from 'react';
+import { memo, useId, useLayoutEffect, useMemo, useRef, type CSSProperties, type PointerEvent, type RefObject } from 'react';
 import { DEFAULT_CONNECTOR_STYLE, type CanvasConnector as Connector, type ConnectorEndpoint, type ConnectorStyle } from '../../backend/src/mapping/connector-contracts';
 import type { ConnectorDraft } from './connector-create';
 import { freeLineGeometry, type ConnectorPoint } from './connector-geometry';
@@ -84,13 +84,13 @@ const ConnectorDrawing = memo(function ConnectorDrawing({
   function marker(side: 'start' | 'end', kind: ConnectorStyle['startMarker']) {
     if (kind === 'none') return null;
     return <marker id={`${markerId}-${side}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
-      {kind === 'open-arrow' ? <polyline points="1,1 9,5 1,9" fill="none" stroke={style.color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-        : kind === 'dot' ? <circle cx="5" cy="5" r="4" fill={style.color} />
-        : <polygon points={kind === 'triangle' ? '1,1 9,5 1,9' : '1,5 5,1 9,5 5,9'} fill={style.color} />}
+      {kind === 'open-arrow' ? <polyline points="1,1 9,5 1,9" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        : kind === 'dot' ? <circle cx="5" cy="5" r="4" fill="currentColor" />
+        : <polygon points={kind === 'triangle' ? '1,1 9,5 1,9' : '1,5 5,1 9,5 5,9'} fill="currentColor" />}
     </marker>;
   }
   return <><svg ref={element} role="button" aria-label="普通连线" aria-pressed={selected} tabIndex={0} data-connector-id={value.id}
-    className="canvas-connector nodrag nopan" width={line.width} height={line.height} style={{ left: line.x, top: line.y }}
+    className="canvas-connector nodrag nopan" width={line.width} height={line.height} style={{ left: line.x, top: line.y, '--line-color': style.color } as CSSProperties}
     onPointerDown={drag} onClick={event => { event.stopPropagation(); choose(event.shiftKey); }}
     onDoubleClick={event => { event.stopPropagation(); if (!value.label) labelEditor.begin(event.currentTarget); }}
     onKeyDown={event => {
@@ -98,7 +98,7 @@ const ConnectorDrawing = memo(function ConnectorDrawing({
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); choose(event.shiftKey); }
     }}>
     <defs>{marker('start', style.startMarker)}{marker('end', style.endMarker)}</defs>
-    <path ref={path} d={line.path} style={{ stroke: style.color, strokeWidth: style.width, strokeDasharray: style.dash === 'dashed' ? `${style.width * 2} ${style.width * 2}` : undefined }}
+    <path ref={path} d={line.path} fill="none" stroke="currentColor" style={{ strokeWidth: style.width, strokeDasharray: style.dash === 'dashed' ? `${style.width * 2} ${style.width * 2}` : undefined }}
       markerStart={style.startMarker === 'none' ? undefined : `url(#${markerId}-start)`}
       markerEnd={style.endMarker === 'none' ? undefined : `url(#${markerId}-end)`} />
   </svg><ConnectorLabel value={value} path={path} origin={line} geometry={line.path} editor={labelEditor} choose={choose} onPositionPreview={onPositionPreview} /></>;

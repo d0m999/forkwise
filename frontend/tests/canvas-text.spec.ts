@@ -1146,3 +1146,29 @@ test("底边文字在编辑与对象状态的色板均翻到可见区域，底�
   await expect.poll(async () => (await workspace.state()).texts?.[0]?.content.runs[0]?.color)
     .not.toBe(original);
 });
+
+test("深色下只编辑后一段，前一段的自定色不能被当成默认色合并", async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  const first = { text: "A", color: "#252933" };
+  await workspace.execute(page, {
+    commandId: crypto.randomUUID(), projectId, type: "text.create", expected: null,
+    payload: {
+      id: "colored-text",
+      content: { runs: [first, { text: "B" }], fontSize: 18, lineHeight: 1.5, align: "left", widthMode: "fixed", width: 190 },
+      pose: { x: 250, y: 220, width: 190, height: 27 },
+    },
+  });
+  const response = await page.request.put(workspace.origin + "/api/workspace/appearance", {
+    headers: { Origin: workspace.origin }, data: { mode: "dark" },
+  });
+  expect(response.ok()).toBe(true);
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-color-scheme", "dark");
+  await page.locator(".canvas-text-content").dblclick();
+  const editor = page.getByRole("textbox", { name: "独立文字" });
+  await editor.press("End");
+  await editor.pressSequentially("!");
+  await editor.press("Escape");
+  await expect(editor).toHaveCount(0);
+  expect((await workspace.state()).texts?.[0]?.content.runs).toEqual([first, { text: "B!" }]);
+});

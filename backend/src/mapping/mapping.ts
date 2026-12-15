@@ -224,17 +224,17 @@ export class Mapping {
     this.access.validate(actor);
     this.access.human(actor);
     this.access.project(actor, '*');
-    const row = this.db.prepare('SELECT theme, tooltips FROM workspace_appearance WHERE slot=1').get() as
-      { theme: WorkspaceAppearance['theme']; tooltips: number } | undefined;
-    return row ? { theme: row.theme, tooltips: Boolean(row.tooltips) } : initialAppearance;
+    const row = this.db.prepare('SELECT theme, mode, tooltips FROM workspace_appearance WHERE slot=1').get() as
+      { theme: WorkspaceAppearance['theme']; mode: WorkspaceAppearance['mode']; tooltips: number } | undefined;
+    return row ? { theme: row.theme, mode: row.mode, tooltips: Boolean(row.tooltips) } : initialAppearance;
   }
 
   saveAppearance(actor: Principal, patch: AppearancePatch) {
     this.db.transaction(() => {
       const previous = this.readAppearance(actor);
-      this.db.prepare(`INSERT INTO workspace_appearance(slot,theme,tooltips) VALUES(1,?,?)
-        ON CONFLICT(slot) DO UPDATE SET theme=excluded.theme, tooltips=excluded.tooltips`)
-        .run(patch.theme ?? previous.theme, Number(patch.tooltips ?? previous.tooltips));
+      this.db.prepare(`INSERT INTO workspace_appearance(slot,theme,mode,tooltips) VALUES(1,?,?,?)
+        ON CONFLICT(slot) DO UPDATE SET theme=excluded.theme, mode=excluded.mode, tooltips=excluded.tooltips`)
+        .run(patch.theme ?? previous.theme, patch.mode ?? previous.mode, Number(patch.tooltips ?? previous.tooltips));
     }).immediate();
   }
 

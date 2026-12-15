@@ -162,6 +162,9 @@ export function openMapping(directory: string, options: CommitOptions = {}): Map
       CREATE TABLE IF NOT EXISTS mapping_import_archive(project_id TEXT PRIMARY KEY REFERENCES mapping_projects(id), research TEXT, history TEXT, changes TEXT, extensions TEXT);
       CREATE TABLE IF NOT EXISTS mapping_import_edit_times(project_id TEXT NOT NULL REFERENCES mapping_projects(id), card_id TEXT NOT NULL, edited_at TEXT NOT NULL, PRIMARY KEY(project_id, card_id));
     `);
+    // 新库与旧库采用相同建表顺序，备份恢复严格比对 sqlite_schema.sql。
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('workspace_appearance') WHERE name='mode'").get())
+      db.exec("ALTER TABLE workspace_appearance ADD COLUMN mode TEXT NOT NULL DEFAULT 'light' CHECK(mode IN ('light','dark','system'))");
     initializeMedia(db);
     initializeMediaTasks(db);
     initializeVersions(db);

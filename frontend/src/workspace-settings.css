@@ -83,7 +83,7 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   width: min(24rem, calc(100% - var(--search-compact-gutter)));
-  height: auto;
+  height: fit-content;
   max-height: calc(100dvh - var(--search-compact-gutter));
 }
 .quick-appearance { overflow: auto; padding: var(--search-space-lg); }

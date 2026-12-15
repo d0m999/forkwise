@@ -10,6 +10,16 @@ type ShapeData = { value: CanvasShape; blocked: boolean; choose: (extend: boolea
   appearance: (trigger: HTMLButtonElement) => void; editable: boolean; resizable: boolean; resizeBlocked: boolean; geometry: ShapeResizeAPI;
   annotation?: ReactNode; removeFromGroup?: (() => void) | undefined; layer?: LayerMenuProps | undefined };
 
+// 按 WCAG 相对亮度选黑白字中对比度更高的一种。无填充时沿用画布文字色。
+function shapeTextInk(fill: string) {
+  const linear = (start: number) => {
+    const channel = parseInt(fill.slice(start, start + 2), 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5);
+  return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) ? "black" : "white";
+}
+
 export function CanvasShapeNode({ data, selected }: NodeProps<Node<ShapeData>>) {
   const anchor = useRef<HTMLDivElement>(null);
   const resize = useShapeResize(data.value, anchor, data.geometry, data.resizeBlocked);
@@ -57,7 +67,7 @@ export function CanvasShapeNode({ data, selected }: NodeProps<Node<ShapeData>>) 
         <polygon points={polygon} fill={content.fill ?? "transparent"} stroke={content.stroke ?? "#cbd5e1"}
           strokeWidth={content.strokeWidth ?? 1} vectorEffect="non-scaling-stroke" />
       </svg>}
-      <span style={{ position: "relative" }}>{content.shortText}</span>
+      <span data-shape-ink={content.fill && shapeTextInk(content.fill)} style={{ position: "relative" }}>{content.shortText}</span>
     </div>
     {selected && data.resizable && Object.entries(shapeHandles).map(([handle, label]) => <button key={handle}
       className="shape-resize nodrag nopan" aria-label={"调整形状尺寸：" + label} aria-disabled={data.resizeBlocked}

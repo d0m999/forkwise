@@ -1842,6 +1842,39 @@ test('两处外观即时同步，工具提示关闭后保留名称与焦点，�
   await expect(tips).toBeChecked();
 });
 
+test('明暗跟随系统只影响显示，固定模式与主题独立记忆', async ({ page, workspace }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const root = page.locator('html');
+  const panel = page.locator('.workspace-settings');
+  const logo = page.getByRole('button', { name: '项目导航', exact: true });
+  await logo.click();
+  await page.getByRole('button', { name: '偏好设置', exact: true }).click();
+  await expect(panel.getByRole('button', { name: '浅色', pressed: true })).toBeVisible();
+  await panel.getByRole('button', { name: '跟随系统' }).click();
+  await expect(root).toHaveAttribute('data-color-scheme', 'dark');
+  await panel.getByRole('button', { name: '雾蓝灰' }).click();
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(root).toHaveAttribute('data-color-scheme', 'light');
+  await expect(root).toHaveAttribute('data-theme', 'mist');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await panel.getByRole('button', { name: '外观' }).click();
+  await expect(panel.getByRole('button', { name: '跟随系统', pressed: true })).toBeVisible();
+  const saved = page.waitForResponse(response => response.url().endsWith('/workspace/appearance')
+    && response.request().postDataJSON()?.mode === 'dark');
+  await panel.getByRole('button', { name: '深色' }).click();
+  expect((await saved).ok()).toBe(true);
+  await page.reload();
+  await expect(root).toHaveAttribute('data-color-scheme', 'dark');
+  await expect(root).toHaveAttribute('data-theme', 'mist');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await logo.click();
+  await page.getByRole('button', { name: '偏好设置', exact: true }).click();
+  await expect(panel.getByRole('button', { name: '深色', pressed: true })).toBeVisible();
+  await expect(root).toHaveAttribute('data-color-scheme', 'dark');
+});
+
 test('先恢复关闭工具提示的偏好再加载项目，缩放按钮只保留辅助名称', async ({ page, workspace }) => {
   const response = await page.request.put(workspace.origin + '/api/workspace/appearance', {
     headers: { Origin: workspace.origin }, data: { tooltips: false },
@@ -1899,5 +1932,5 @@ for (const [width, exit] of [[760, '关闭偏好设置'], [390, '关闭偏好设
     await page.keyboard.press('Escape');
     await expect(logo).toBeFocused();
     const saved = await page.request.get(workspace.origin + '/api/workspace/appearance');
-    expect(await saved.json()).toEqual({ theme: 'mist', tooltips: true });
+    expect(await saved.json()).toEqual({ theme: 'mist', mode: 'light', tooltips: true });
   });

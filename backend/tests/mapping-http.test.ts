@@ -232,16 +232,17 @@ it('工作台外观只允许本人调整，按字段保存且不占研究历史'
       headers: { Authorization: 'Bearer ' + token, Origin: origin, 'Content-Type': 'application/json' },
       ...(patch && { method: 'PUT', body: JSON.stringify(patch) }),
     });
-    expect(await (await request(owner)).json()).toEqual({ theme: 'apricot', tooltips: true });
+    expect(await (await request(owner)).json()).toEqual({ theme: 'apricot', mode: 'light', tooltips: true });
     for (const token of [mapping.access.issue('human', [projectId]), mapping.access.issue('agent', [projectId])]) {
       expect((await request(token)).status).toBe(403);
       expect((await request(token, { theme: 'pine' })).status).toBe(403);
     }
-    for (const patch of [{}, { theme: 'unknown' }, { tooltips: 1 }, { theme: 'mist', projectId }])
+    for (const patch of [{}, { mode: 'automatic' }, { theme: 'unknown' }, { tooltips: 1 }, { theme: 'mist', projectId }])
       expect((await request(owner, patch)).status).toBe(400);
+    expect((await request(owner, { mode: 'system' })).status).toBe(204);
     expect((await request(owner, { theme: 'pine' })).status).toBe(204);
     expect((await request(owner, { tooltips: false })).status).toBe(204);
-    expect(await (await request(owner)).json()).toEqual({ theme: 'pine', tooltips: false });
+    expect(await (await request(owner)).json()).toEqual({ theme: 'pine', mode: 'system', tooltips: false });
     expect(mapping.read({ type: 'history', projectId }, actor)).toEqual(history);
   } finally {
     mapping.close();

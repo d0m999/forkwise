@@ -7,6 +7,11 @@ const themes = [
   { id: 'mist', name: '雾蓝灰' },
   { id: 'pine', name: '松绿深墨' },
 ] as const;
+const modes = [
+  { id: 'system', name: '跟随系统' },
+  { id: 'light', name: '浅色' },
+  { id: 'dark', name: '深色' },
+] as const;
 export const Tooltips = createContext(true);
 export function useTooltips() {
   return useContext(Tooltips);
@@ -44,6 +49,19 @@ export function useAppearance(ready: boolean, onUnauthorized: () => void) {
     document.documentElement.dataset.theme = value?.theme ?? 'apricot';
     document.documentElement.toggleAttribute('data-hide-tooltips', value?.tooltips === false);
   }, [value]);
+
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    if (value?.mode !== 'system') {
+      root.dataset.colorScheme = value?.mode ?? 'light';
+      return;
+    }
+    const system = window.matchMedia('(prefers-color-scheme: dark)');
+    const update = () => { root.dataset.colorScheme = system.matches ? 'dark' : 'light'; };
+    update();
+    system.addEventListener('change', update);
+    return () => system.removeEventListener('change', update);
+  }, [value?.mode]);
 
   async function flush() {
     const next = pending.current;
@@ -117,6 +135,15 @@ export function AppearanceControls({ appearance: { value, issue, save, retry } }
           {themes.map(({ id, name }) => <button key={id} type="button" data-skin={id} aria-pressed={value.theme === id}
             onClick={() => { if (value.theme !== id) save({ theme: id }); }}>
             <span aria-hidden="true" />{name}{value.theme === id && <CheckIcon />}
+          </button>)}
+        </div>
+      </section>
+      <section>
+        <h4>明暗模式</h4>
+        <div className="theme-options" role="group" aria-label="明暗模式">
+          {modes.map(({ id, name }) => <button key={id} type="button" data-mode={id} aria-pressed={value.mode === id}
+            onClick={() => { if (value.mode !== id) save({ mode: id }); }}>
+            {name}{value.mode === id && <CheckIcon />}
           </button>)}
         </div>
       </section>

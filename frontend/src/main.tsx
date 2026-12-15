@@ -360,7 +360,7 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
           layer={data.layer}
         />
       )}
-      <header className="card-heading">
+      <header className="card-heading" data-title-color={data.appearanceValue.titleColor}>
         {data.editing ? (
           <InlineTitle
             blocked={data.historyBlocked}

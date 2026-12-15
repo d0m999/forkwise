@@ -1,4 +1,6 @@
+import type { Request } from '@playwright/test';
 import { formatCardReference } from '../../backend/src/mapping/card-reference';
+import { EXPORT_CLAIM_PATH, EXPORT_RENDERER_PATH } from '../../backend/src/mapping/external-export-contracts';
 import { chatMenuAction, chooseConversation, chooseConversationScope, openConversationList } from './agent-chat-header-fixture';
 import { expect, test } from './writing-board-fixture';
 
@@ -119,11 +121,15 @@ test('只查找当前已显示的正文、引用标题与工具摘要，原件�
 
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
   const requests: string[] = [];
+  const exportPolls: Request[] = [];
   page.on('request', request => {
     const target = new URL(request.url()).pathname;
     // The workspace also syncs its own canvas when Chrome restores window focus.
-    if (request.method() !== 'GET' || target !== `/api/mapping/projects/${project.id}/changes`)
-      requests.push(request.method() + ' ' + target);
+    if (request.method() === 'GET' && target === `/api/mapping/projects/${project.id}/changes`) return;
+    if (request.method() === 'POST' && request.url() === workspace.origin + EXPORT_CLAIM_PATH &&
+      request.frame().url() === workspace.origin + EXPORT_RENDERER_PATH && !request.postData()) {
+      exportPolls.push(request);
+    } else requests.push(request.method() + ' ' + target);
   });
   await (await chatMenuAction(chat, '搜索本对话')).click();
   const search = chat.getByRole('search', { name: '搜索本对话' });
@@ -161,6 +167,12 @@ test('只查找当前已显示的正文、引用标题与工具摘要，原件�
   await expect(log.getByRole('article', { name: 'AI 回答' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(search).toHaveCount(0);
+  // 搜索期间，选区渲染器可能轮询任务。只允许它收到空结果。
+  for (const poll of exportPolls) {
+    const response = await poll.response();
+    expect(response?.status()).toBe(200);
+    expect(await response?.json()).toBeNull();
+  }
   expect(requests).toEqual([]);
   await expect(draft).toHaveText('仅未发送草稿的词');
 });

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import type { CanvasConnector } from '../../backend/src/mapping/connector-contracts';
 import type { ConnectorLabelSession, LabelConflict } from './connector-label-edit';
 import { connectorPathPosition } from './connector-geometry';
@@ -44,7 +44,7 @@ export function ConnectorLabel({ value, path, origin, geometry, editor, choose, 
     if (element) setPoint(element.getPointAtLength(element.getTotalLength() * (preview ?? label?.position ?? 0.5)));
   }, [geometry, label?.position, preview, path]);
   if (!label) return null;
-  const style = { left: origin.x + point.x, top: origin.y + point.y, fontSize: label.fontSize, color: label.color, fontWeight: label.bold ? 700 : 400 };
+  const style = { left: origin.x + point.x, top: origin.y + point.y, fontSize: label.fontSize, '--label-color': label.color, fontWeight: label.bold ? 700 : 400 } as CSSProperties;
   if (session) return <div className="connector-label connector-label-session nodrag nopan nowheel" style={style}
     onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
     <LabelContents session={session} editor={editor} />
@@ -97,7 +97,7 @@ function LabelContents({ session, editor }: { session: ConnectorLabelSession; ed
     {editor.error && <p role="alert">{editor.error}；完整输入仍保留</p>}
     {editor.conflict ? <section aria-label="连线文字保存冲突">
       <label>已保存的连线文字<textarea className="connector-label-input" aria-label="已保存的连线文字" readOnly
-        style={remote ? { fontSize: remote.fontSize, color: remote.color, fontWeight: remote.bold ? 700 : 400 } : undefined}
+        style={remote ? { fontSize: remote.fontSize, '--label-color': remote.color, fontWeight: remote.bold ? 700 : 400 } as CSSProperties : undefined}
         value={remote?.text ?? (editor.conflict.remote ? '无标签' : '连线已删除')} /></label>
       {differences.length > 0 && <section className="connector-label-differences" aria-label="标签样式差异">
         {differences.map(([name, mine, saved]) => <p key={name}>{name}：我的文字 {mine}；已保存 {saved}</p>)}

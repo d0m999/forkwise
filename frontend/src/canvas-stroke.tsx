@@ -32,7 +32,7 @@ export function CanvasStrokeNode({ data, selected }: NodeProps<Node<StrokeData>>
     }}
     style={{ width: "100%", height: "100%", position: "relative", pointerEvents: "none",
       outline: selected ? "2px solid var(--drawing-selection-color)" : undefined, outlineOffset: 3 }}>
-    <svg role="img" aria-label={label} width="100%" height="100%" viewBox={`0 0 ${item.pose.width} ${item.pose.height}`}
+    <svg className="canvas-stroke" color={content.color} role="img" aria-label={label} width="100%" height="100%" viewBox={`0 0 ${item.pose.width} ${item.pose.height}`}
       style={{ display: "block", overflow: "visible", pointerEvents: "none" }}>
       {content.path.length === 1
         ? <circle cx={first.x} cy={first.y} r={content.width / 2} fill={content.color} opacity={content.opacity} />

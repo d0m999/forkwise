@@ -28,7 +28,8 @@
   --connector-tools-bottom: 82px;
   --connector-tools-compact-bottom: 160px;
   --connector-toolbar-gutter: 16px;
-  --tag-ink: #403b36;
+  --text-default-ink: #403b36;
+  --tag-ink: var(--text-default-ink);
   --tag-border: #dedbd6;
   --tag-surface: #faf9f7;
   font-family:
@@ -595,8 +596,10 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
 }
 .canvas-connector { position: absolute; overflow: visible; pointer-events: none; color: var(--connector-ink); }
 .canvas-connector path { fill: none; stroke: currentColor; stroke-width: var(--connector-stroke); stroke-linecap: round; pointer-events: stroke; }
-.canvas-connector[aria-pressed=true], .connector-preview { color: var(--canvas-selection-color); }
+.canvas-connector[data-connector-id] { color: var(--line-color); }
+.connector-preview { color: var(--canvas-selection-color); }
 .canvas-connector[aria-pressed=true] path { filter: drop-shadow(0 0 2px var(--canvas-selection-color)); }
+.connector-label, .connector-label-input[readonly] { color: var(--label-color, inherit); }
 .connector-label { position: absolute; transform: translate(-50%, -50%); max-width: 280px; white-space: pre-wrap; overflow-wrap: anywhere; text-align: center; line-height: 1.4; z-index: var(--connector-controls-layer); background: #f6f7f9; border: 0; padding: 2px 4px; pointer-events: auto; }
 .connector-label-input { display: block; width: 280px; max-width: 100%; min-height: 28px; resize: none; overflow: hidden; box-sizing: border-box; font: inherit; color: inherit; text-align: center; background: white; border: 1px solid var(--canvas-selection-color); }
 .connector-label-differences { color: #252933; font: 400 12px/1.4 system-ui; text-align: left; }
@@ -691,7 +694,7 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
 .inline-toolbar button { padding: 6px 8px; font-size: 13px; }
 .format-panel { flex-basis: 100%; min-width: 0; display: flex; flex-wrap: wrap; max-width: 320px; padding: 8px; gap: 4px; }
 .format-panel label, .format-panel input { width: 100%; }
-:root { --inline-gray: #697386; --inline-red: #ad343e; --inline-orange: #9c4f16; --inline-green: #26734d; --inline-blue: #2457ad; --inline-purple: #6e409a; --inline-highlight-yellow: #fff0b5; --inline-highlight-green: #dceee2; --inline-highlight-blue: #deebff; --inline-highlight-pink: #f8dde8; }
+:root, .text-color-panel { --inline-gray: #697386; --inline-red: #ad343e; --inline-orange: #9c4f16; --inline-green: #26734d; --inline-blue: #2457ad; --inline-purple: #6e409a; --inline-highlight-yellow: #fff0b5; --inline-highlight-green: #dceee2; --inline-highlight-blue: #deebff; --inline-highlight-pink: #f8dde8; }
 .textColor-default { color: inherit; }
 .textColor-gray { color: var(--inline-gray); }
 .textColor-red { color: var(--inline-red); }
@@ -1196,7 +1199,9 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   gap: 8px;
   margin-top: 20px;
 }
+.react-flow__attribution a { color: var(--workspace-muted); }
 .react-flow__attribution {
+  --xy-attribution-background-color: var(--workspace-paper);
   bottom: 8px !important;
   right: auto !important;
   left: 70px;
@@ -1916,7 +1921,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 .search-document [data-fold-for] svg { width: var(--search-preview-inset); height: var(--search-preview-inset); }
 .search-document [data-fold-for][aria-expanded=true] svg { transform: rotate(90deg); }
 :root { --text-tool-anchor-gap: 8px; --text-tool-stroke: 1px; --text-tool-radius: 6px; --text-tool-font-size: 14px; --text-tool-line-height: 20px; --text-tool-gap: 4px; --text-tool-inset: 3px; --text-tool-input-width: 56px; --text-tool-handle-size: 8px; --text-tool-handle-radius: 2px; --text-tool-palette-width: 320px; --text-tool-input-height: 108px; }
-.canvas-text { position: relative; color: var(--tag-ink); min-height: 1.5em; }
+.canvas-text { position: relative; color: var(--text-default-ink); min-height: 1.5em; }
 .canvas-text[data-selected] { outline: 1px solid var(--drawing-selection-color); outline-offset: 3px; }
 .canvas-text-content, .canvas-text-input { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: inherit; text-align: inherit; min-height: 1.5em; width: 100%; margin: 0; padding: 0; border: 0; background: transparent; }
 .canvas-text-input { display: block; resize: none; outline: var(--text-tool-stroke) solid var(--tag-border); height: var(--text-tool-input-height); }
@@ -2346,7 +2351,8 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 .topbar-context-menu [role="menuitem"]:hover { background: var(--workspace-hover); }
 .project-menu-popover .import-package { display: block; }
 .project-menu-popover .import-package > button { width: 100%; }
-.project-directory-warning { color: #855714 !important; }
+.new-project-dialog [role="alert"] { color: var(--chat-danger); }
+.project-directory-warning { color: var(--chat-warning) !important; }
 .project-directory-chip {
   display: inline-flex;
   align-items: center;
@@ -2357,8 +2363,8 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   border-radius: 6px !important;
   font-size: 12px !important;
 }
-.project-directory-chip[data-kind="warning"] { background: #fbf3e5; color: #855714 !important; }
-.project-directory-chip[data-kind="danger"] { background: #fbefee; color: #9e322f !important; }
+.project-directory-chip[data-kind="warning"] { background: var(--chat-warning-bg); color: var(--chat-warning) !important; }
+.project-directory-chip[data-kind="danger"] { background: var(--chat-danger-bg); color: var(--chat-danger) !important; }
 .project-directory-chip span { overflow: hidden; text-overflow: ellipsis; }
 .project-directory-alert {
   position: absolute;
@@ -2370,8 +2376,8 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   padding: 10px 12px;
   border: 1px solid #e5b4b1;
   border-radius: 8px;
-  background: #fbefee;
-  color: #9e322f;
+  background: var(--chat-danger-bg);
+  color: var(--chat-danger);
   font-size: 13px;
   line-height: 20px;
   overflow-wrap: anywhere;
@@ -2629,7 +2635,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   --chat-border-strong: #8db8a2;
   --chat-border-subtle: #d1e5da;
 }
-:root:is([data-theme="pine"], [data-theme="mist"]) {
+:root:is([data-theme="pine"], [data-theme="mist"], [data-color-scheme="dark"]) {
   --search-surface: var(--workspace-surface);
   --chat-surface: var(--workspace-surface);
   --editor-focus: var(--workspace-focus);
@@ -2650,3 +2656,156 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 }
 :root[data-theme="mist"] .canvas-tool-button[aria-pressed="true"] { border-color: var(--workspace-focus); }
 :root[data-hide-tooltips] .agent-chat-context::after { content: none; }
+
+/* 深色外观只转换显示色。主题的画布、面板和选中色各自独立。 */
+:root[data-color-scheme="dark"] {
+  color-scheme: dark;
+  --canvas-grid-surface: #1d1b19;
+  --canvas-grid-color: #46413b;
+  --workspace-surface: #312e29;
+  --workspace-paper: #292724;
+  --workspace-hover: #433e36;
+  --workspace-line: #565149;
+  --workspace-card-line: #756a5e;
+  --workspace-focus: #ffbc76;
+  --canvas-tool-active: #604129;
+  --canvas-tool-active-ink: #ffdab0;
+  --canvas-tool-surface: var(--workspace-surface);
+  --canvas-tool-ink: var(--workspace-ink);
+  --workspace-ink: #f2f1ed;
+  --workspace-muted: #c2c4c7;
+  color: var(--workspace-ink);
+  background: var(--canvas-grid-surface);
+  --canvas-selection-color: #85bcff;
+  --drawing-selection-color: var(--workspace-focus);
+  --canvas-chrome-ink: var(--workspace-ink);
+  --canvas-chrome-muted: var(--workspace-muted);
+  --connector-endpoint-surface: var(--canvas-grid-surface);
+  --tag-ink: var(--workspace-ink);
+  --tag-border: var(--workspace-line);
+  --tag-surface: var(--workspace-surface);
+  --card-color-ffffff: var(--workspace-paper);
+  --card-color-edf1fa: #354360;
+  --body-media-background: var(--canvas-grid-surface);
+  --inline-gray: var(--workspace-muted);
+  --inline-red: #ffabb3;
+  --inline-orange: #ffc48e;
+  --inline-green: #94e3af;
+  --inline-blue: #9acbff;
+  --inline-purple: #d4afff;
+  --inline-highlight-yellow: #514320;
+  --inline-highlight-green: #234735;
+  --inline-highlight-blue: #283e5a;
+  --inline-highlight-pink: #533246;
+  --search-match: var(--inline-highlight-yellow);
+  --search-input-border: #90979f;
+  --search-snippet-ink: var(--workspace-muted);
+  --search-selected: var(--canvas-tool-active);
+  --search-selected-edge: var(--workspace-focus);
+  --search-primary: var(--workspace-focus);
+  --search-primary-hover: var(--canvas-tool-active-ink);
+  --search-popover-border: var(--workspace-line);
+  --search-find-border: var(--workspace-line);
+  --search-warning: #4d391e;
+  --chat-bg: var(--workspace-paper);
+  --chat-text: var(--workspace-ink);
+  --chat-accent: var(--workspace-focus);
+  --chat-primary: var(--canvas-tool-active);
+  --chat-cream: var(--workspace-surface);
+  --chat-user-bg: var(--workspace-hover);
+  --chat-border-strong: var(--workspace-card-line);
+  --chat-border-subtle: var(--workspace-line);
+  --chat-approval-bg: var(--workspace-paper);
+  --chat-approval-border: var(--workspace-line);
+  --chat-warning: #ffd39b;
+  --chat-warning-bg: var(--search-warning);
+  --chat-danger: #ffb3af;
+  --chat-danger-bg: #4b2928;
+  --chat-success: var(--inline-green);
+  --chat-success-bg: var(--inline-highlight-green);
+  --chat-shadow: rgb(0 0 0 / 30%);
+}
+:root[data-color-scheme="dark"][data-theme="mist"] {
+  --canvas-grid-surface: #131c27;
+  --canvas-grid-color: #35475b;
+  --workspace-surface: #263648;
+  --workspace-paper: #202c3b;
+  --workspace-hover: #34485f;
+  --workspace-line: #4f6379;
+  --workspace-card-line: #6384a5;
+  --workspace-focus: #91caff;
+  --canvas-tool-active: #2b4c70;
+  --canvas-tool-active-ink: #c5e4ff;
+}
+:root[data-color-scheme="dark"][data-theme="pine"] {
+  --canvas-grid-surface: #121f1b;
+  --canvas-grid-color: #354c43;
+  --workspace-surface: #253b33;
+  --workspace-paper: #1e302a;
+  --workspace-hover: #354d42;
+  --workspace-line: #49675a;
+  --workspace-card-line: #638774;
+  --canvas-tool-surface: #123b31;
+}
+
+/* 固定明度，沿用原色相。淡色稍加饱和，默认和灰色标签保持中性。 */
+:root[data-color-scheme="dark"] .card-heading { --pigment: var(--card-title-color); }
+:root[data-color-scheme="dark"] .card-heading[data-title-color="#edf1fa" i] { --pigment: #92baff; }
+:root[data-color-scheme="dark"] .card-heading[data-title-color="#f7e9bd" i] { --pigment: var(--apricot-sample); }
+:root[data-color-scheme="dark"] .project-tag { --pigment: var(--tag-color); }
+:root[data-color-scheme="dark"] :is(.title-button, .card-title, .project-tag) {
+  --chroma: clamp(0, (c - 0.008) * 5, 0.11);
+  background: oklch(from var(--pigment) 33% calc(var(--chroma) * 0.55) h);
+  color: oklch(from var(--pigment) 87% var(--chroma) h);
+}
+:root[data-color-scheme="dark"] :is(.connector-label, .connector-label-input[readonly]) {
+  color: oklch(from var(--label-color, var(--workspace-ink)) max(l, 0.83) c h);
+}
+:root[data-color-scheme="dark"] .canvas-connector[data-connector-id] {
+  color: oklch(from var(--line-color) max(l, 0.72) c h);
+}
+:root[data-color-scheme="dark"] :is(.card-color, .tag-swatches) {
+  --card-color-edf1fa: #edf1fa;
+  --card-color-ffffff: white;
+  --tag-ink: var(--canvas-grid-surface);
+}
+:root[data-color-scheme="dark"] :is(.export-popover, .workspace-project-dialog, .conflict-panel,
+  .history-notice, .recovery-panel, .project-search-trigger kbd, .connector-label, .connector-label-input) {
+  background: var(--workspace-paper);
+  border-color: var(--workspace-card-line);
+}
+:root[data-color-scheme="dark"] :is(.organize-status, .organize-result, .card-attachments button, .card-ai-origin,
+  .paragraph-editor [data-block-selected="true"]) {
+  color: var(--workspace-ink);
+  background: var(--workspace-hover);
+}
+:root[data-color-scheme="dark"] :is(.export-popover p, .body-editor label, .creation-tools span, .move-handle,
+  .body-button, .connector-label-differences, .import-note, .import-hint, .import-block ul, .import-scope dt) {
+  color: var(--workspace-muted);
+}
+:root[data-color-scheme="dark"] :is(.organize-error, .board-status[data-failed=true], .board-save-failure [role="alert"],
+  .save-state [role="alert"], .import-failed h3, .export-operation-status[role="alert"]) { color: var(--chat-danger); }
+:root[data-color-scheme="dark"] .board-status[data-saved=true] { color: var(--chat-success); }
+:root[data-color-scheme="dark"] .recovery-error { background: var(--search-warning); }
+:root[data-color-scheme="dark"] .organize-status strong { color: var(--workspace-focus); }
+:root[data-color-scheme="dark"] :is(button, input, textarea, .react-flow__node):focus-visible,
+:root[data-color-scheme="dark"] .card-color[aria-pressed="true"] { outline-color: var(--workspace-focus); }
+
+/* 独立文字的编辑器和色板会读取 color 写回原色，只改变绘制时的字色。 */
+:root[data-color-scheme="dark"] :is(.canvas-text-content, .canvas-text-input) { caret-color: var(--workspace-ink); }
+:root[data-color-scheme="dark"] :is(.canvas-text-content, .canvas-text-input, .canvas-text-content *,
+  .canvas-text-input *, .text-color-panel button, .text-actions button[aria-expanded]) {
+  -webkit-text-fill-color: oklch(from currentColor max(l, 0.83) c h);
+}
+
+:root[data-color-scheme="dark"] [data-shape-ink="black"] { color: black; }
+:root[data-color-scheme="dark"] [data-shape-ink="white"] { color: white; }
+:root[data-color-scheme="dark"] .canvas-stroke > path:not([aria-hidden]) {
+  stroke: oklch(from currentColor max(l, 0.75) c h);
+}
+:root[data-color-scheme="dark"] .canvas-stroke > circle:not([aria-hidden]) {
+  fill: oklch(from currentColor max(l, 0.75) c h);
+}
+:root[data-color-scheme="dark"] .agent-chat-plan-switch[aria-checked="true"] .agent-chat-plan-track {
+  background: var(--workspace-focus);
+}
