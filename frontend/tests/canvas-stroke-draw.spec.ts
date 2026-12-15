@@ -142,3 +142,69 @@ test("画笔子菜单以普通笔和荧光笔采点预览，抬起各提交一�
   };
   await page.reload(); await checkSaved(); await workspace.restart(); await workspace.open(page); await checkSaved();
 });
+
+test("画笔与荧光笔分别记住主动选择，重开后预览、首写和笔迹边界一致", async ({ page, workspace }) => {
+  const choose = async (label: string) => {
+    await page.getByRole("button", { name: "画笔", exact: true }).click();
+    await page.getByRole("menuitem", { name: label, exact: true }).click();
+    return page.getByRole("group", { name: "新建" + label + "样式" });
+  };
+  const pens = [
+    { label: "普通笔", penKind: "pen", color: "#2255dd", width: 8, opacity: 0.5 },
+    { label: "荧光笔", penKind: "highlighter", color: "#dd4422", width: 4, opacity: 0.25 },
+  ];
+  const before = await workspace.state();
+  for (const pen of pens) {
+    const panel = await choose(pen.label);
+    await panel.getByLabel("线条颜色").fill(pen.color);
+    await panel.getByLabel("线宽").selectOption(String(pen.width));
+    const saved = page.waitForResponse(response => response.url().endsWith("/api/workspace/appearance") &&
+      response.request().method() === "PUT" && Object.values(response.request().postDataJSON()).some(
+        value => (value as { opacity?: number }).opacity === pen.opacity));
+    await panel.getByLabel("不透明度").selectOption(String(pen.opacity));
+    expect((await saved).status()).toBe(204);
+  }
+  expect(await workspace.state()).toEqual(before);
+  await workspace.restart();
+  await page.reload();
+  await expect(page.getByRole("status")).toHaveText("已保存到本机");
+  for (const [index, { label, ...style }] of pens.entries()) {
+    const panel = await choose(label);
+    await expect(panel.getByLabel("线条颜色")).toHaveValue(style.color);
+    await expect(panel.getByLabel("线宽")).toHaveValue(String(style.width));
+    await expect(panel.getByLabel("不透明度")).toHaveValue(String(style.opacity));
+    const y = 180 + 100 * index;
+    await page.mouse.move(175, y);
+    await page.mouse.down();
+    await page.mouse.move(275, y);
+    const preview = page.getByRole("img", { name: "笔迹预览" }).locator("path");
+    await expect(preview).toHaveAttribute("stroke", style.color);
+    await expect(preview).toHaveAttribute("stroke-width", String(style.width));
+    await expect(preview).toHaveAttribute("opacity", String(style.opacity));
+    await page.mouse.up();
+    await expect(preview).toHaveCount(0);
+    const stroke = (await workspace.state()).strokes!.find(row => row.content.penKind === style.penKind)!;
+    expect(stroke.content).toMatchObject(style);
+    expect(stroke.item.pose.height).toBeCloseTo(style.width);
+  }
+});
+
+test("读取外观失败先暂停样式工具，画布重试恢复原新建样式", async ({ page, workspace }) => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const color = page.getByLabel("线条颜色", { exact: true });
+  const saved = page.waitForResponse(response => response.url().endsWith("/api/workspace/appearance") &&
+    response.request().method() === "PUT");
+  await color.fill("#2455cc");
+  expect((await saved).status()).toBe(204);
+  await page.route("**/api/workspace/appearance", route => route.fulfill({ status: 503 }), { times: 1 });
+  await page.reload();
+  const alert = page.getByRole("alert").filter({ hasText: "读取外观设置失败" });
+  await expect(alert).toBeVisible();
+  for (const name of ["连线", "形状", "画笔"]) await expect(button(name)).toBeDisabled();
+  await expect(button("卡片")).toBeEnabled();
+  await alert.getByRole("button", { name: "重试" }).click();
+  await expect(color).toHaveValue("#2455cc");
+  await expect(alert).toHaveCount(0);
+  for (const name of ["连线", "形状", "画笔"]) await expect(button(name)).toBeEnabled();
+  expect((await workspace.state()).connectors ?? []).toEqual([]);
+});

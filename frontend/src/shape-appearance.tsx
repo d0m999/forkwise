@@ -20,7 +20,7 @@ export function ShapeAppearance({ binding, publish, close }: {
   const dialog = useRef<HTMLDialogElement>(null), value = useRef(restored?.value ?? binding.value);
   const original = useRef(restored?.original ?? binding.value);
   const initial = restored?.fields ?? { fill: binding.value.content.fill ?? "", stroke: binding.value.content.stroke ?? "",
-    strokeWidth: binding.value.content.strokeWidth?.toString() ?? "" };
+    strokeWidth: binding.value.content.strokeWidth?.toString() ?? "", opacity: binding.value.content.opacity?.toString() ?? "" };
   const [fields, setFields] = useState<Fields>(initial), draft = useRef(initial);
   const [error, setError] = useState(restored ? "较新输入已恢复，原请求仍待确认" : ""), [working, setWorking] = useState(false);
   const pending = useRef<Edit | null>(restored?.pending ?? null), running = useRef(false), needsRead = useRef(restored?.needsRead ?? false);
@@ -34,11 +34,13 @@ export function ShapeAppearance({ binding, publish, close }: {
     if (input.fill) result.fill = input.fill; else delete result.fill;
     if (input.stroke) result.stroke = input.stroke; else delete result.stroke;
     if (input.strokeWidth) result.strokeWidth = Number(input.strokeWidth); else delete result.strokeWidth;
+    if (input.opacity) result.opacity = Number(input.opacity); else delete result.opacity;
     return result;
   }
   function valid(input: Fields) {
     return (!input.fill || /^#[0-9a-fA-F]{6}$/.test(input.fill)) &&
       (!input.stroke || /^#[0-9a-fA-F]{6}$/.test(input.stroke)) &&
+      (!input.opacity || Number(input.opacity) >= 0 && Number(input.opacity) <= 1) &&
       (input.strokeWidth ? Number.isFinite(Number(input.strokeWidth)) && Number(input.strokeWidth) > 0
         : original.current.content.strokeWidth === undefined);
   }
@@ -232,7 +234,9 @@ export function ShapeAppearance({ binding, publish, close }: {
         onChange={event => change("stroke", event.target.value)} /></label>
       <label>轮廓粗细<input aria-label="轮廓粗细" type="number" step="any" placeholder="未设置"
         value={fields.strokeWidth} readOnly={working} onChange={event => change("strokeWidth", event.target.value)} /></label>
-      <p className="shape-appearance-hint">颜色使用 #RRGGBB；粗细须大于 0。未设置的字段保持省略。</p>
+      <label>不透明度<input aria-label="不透明度" type="number" step="any" min="0" max="1" placeholder="1"
+        value={fields.opacity ?? ""} readOnly={working} onChange={event => change("opacity", event.target.value)} /></label>
+      <p className="shape-appearance-hint">颜色使用 #RRGGBB，粗细须大于 0，不透明度为 0 到 1。未设置的字段保持省略。</p>
       {conflict && <section aria-label="形状外观保存冲突" className="shape-appearance-conflict">
         <p>原形状已由其他调用者更新。保留对方原件，将我的完整内容和世界位置恢复为独立形状。</p>
         <label>已保存的形状内容<textarea aria-label="已保存的形状内容" readOnly rows={6}

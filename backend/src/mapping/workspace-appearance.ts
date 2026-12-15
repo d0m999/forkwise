@@ -1,6 +1,18 @@
 import { z } from 'zod';
+import { ConnectorPathSchema, ConnectorStyleSchema } from './connector-contracts.js';
+import { ShapeContentSchema } from './shape-contracts.js';
+import { StrokeContentSchema } from './stroke-contracts.js';
 
-const appearance = z.object({
+const penStyle = StrokeContentSchema.pick({ color: true, width: true, opacity: true });
+export const recentStyles = z.object({
+  recentConnector: z.object({ path: ConnectorPathSchema, style: ConnectorStyleSchema }).strict(),
+  recentShape: ShapeContentSchema.omit({ shapeType: true, shortText: true })
+    .required({ stroke: true, strokeWidth: true, opacity: true }),
+  recentPen: penStyle,
+  recentHighlighter: penStyle,
+}).strict().partial();
+
+const appearance = recentStyles.extend({
   theme: z.enum(['apricot', 'mist', 'pine']),
   mode: z.enum(['light', 'dark', 'system']),
   tooltips: z.boolean(),

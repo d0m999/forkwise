@@ -104,6 +104,8 @@ it('旧工作台备份缺少目录表时可恢复，其他结构差异仍拒绝'
     expect(() => checkWorkspaceRestore(source, oldPath)).not.toThrow();
     old.exec("ALTER TABLE workspace_appearance ADD COLUMN mode TEXT NOT NULL DEFAULT 'light' CHECK(mode IN ('light','dark','system'))");
     expect(() => checkWorkspaceRestore(source, oldPath)).not.toThrow();
+    old.exec("ALTER TABLE workspace_appearance ADD COLUMN language TEXT CHECK(language IN ('zh-CN','en'))");
+    expect(() => checkWorkspaceRestore(source, oldPath)).not.toThrow();
     old.exec('DROP TABLE workspace_appearance');
     old.exec('CREATE TABLE workspace_appearance (value TEXT)');
     expect(() => checkWorkspaceRestore(source, oldPath)).toThrow(expect.objectContaining({ code: 'BACKUP_DATABASE_FORMAT' }));

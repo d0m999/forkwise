@@ -4,15 +4,16 @@ import type { CanvasStroke } from "../../backend/src/mapping/stroke-contracts";
 import type { PenKind } from "./stroke-tools";
 
 type Point = { x: number; y: number };
-type Draft = { projectId: string; penKind: PenKind; points: Point[] };
+type PenStyle = Pick<CanvasStroke["content"], "color" | "width" | "opacity">;
+type Draft = { projectId: string; penKind: PenKind; style: PenStyle; points: Point[] };
 // Engineering initial styles. D405 does not prescribe these numeric defaults.
-const styles = {
+export const initialPenStyles = {
   pen: { color: "#403b36", width: 2, opacity: 1 },
   highlighter: { color: "#f4e9b9", width: 10, opacity: 0.4 },
 };
 
 function projection(draft: Draft): Pick<CanvasStroke, "content"> & { pose: CanvasStroke["item"]["pose"] } {
-  const style = styles[draft.penKind];
+  const { style } = draft;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const point of draft.points) {
     minX = Math.min(minX, point.x); minY = Math.min(minY, point.y);
@@ -25,7 +26,8 @@ function projection(draft: Draft): Pick<CanvasStroke, "content"> & { pose: Canva
   };
 }
 
-export function useStrokeDraw({ projectId, blocked, point, commit }: {
+export function useStrokeDraw({ projectId, blocked, styles, point, commit }: {
+  styles: Record<PenKind, PenStyle>;
   projectId: () => string | undefined; blocked: () => boolean;
   point: (client: Point) => Point; commit: (command: Command, done: () => void) => Promise<unknown>;
 }) {
@@ -45,7 +47,7 @@ export function useStrokeDraw({ projectId, blocked, point, commit }: {
     if (!target.closest('.react-flow__node, .react-flow__pane') || target.closest('button, input, textarea, [contenteditable=true], .react-flow__controls')) return false;
     const id = projectId(); if (!id) return false;
     event.preventDefault(); event.stopPropagation();
-    const value = { projectId: id, penKind: mode, points: [point({ x: event.clientX, y: event.clientY })] };
+    const value = { projectId: id, penKind: mode, style: styles[mode], points: [point({ x: event.clientX, y: event.clientY })] };
     active.current = { value, pointerId: event.pointerId, element: event.currentTarget };
     event.currentTarget.setPointerCapture(event.pointerId); setDraft(value); return true;
   }

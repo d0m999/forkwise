@@ -75,9 +75,9 @@ import { CanvasTextNode } from './canvas-text';
 import { CanvasShapeNode, shapeNodes } from './canvas-shape';
 import { CanvasStrokeNode, strokeNodes } from './canvas-stroke';
 import { StrokeTools, type PenKind } from './stroke-tools';
-import { StrokePreview, useStrokeDraw } from './stroke-draw';
+import { initialPenStyles, StrokePreview, useStrokeDraw } from './stroke-draw';
 import { StrokeCreateRecovery } from './stroke-create-recovery';
-import { NewConnectorAppearance } from './connector-appearance';
+import { NewToolAppearance, type StyleTool } from './connector-appearance';
 import { useConnectorCreate, type ConnectorDefaults } from './connector-create';
 import { useConnectorEdit } from './connector-edit';
 import { captureCardDeletion } from './connector-deletion';
@@ -1643,9 +1643,14 @@ function Workspace() {
   }, async () => await connectorLabel.finish() && await shapeText.finish() && await texts.finish() && await appearance.flush() &&
     await cardLayout.flush() && await pose.flush() && await flush(),
     (command, receipt) => selectionDeletion.current?.acknowledge(command, receipt), previewPoseAcks);
+  const [styleTool, setStyleTool] = useState<StyleTool>('connector');
+  const preferences = workspaceAppearance.value;
+  const stylesUnavailable = !preferences && workspaceAppearance.issue !== 'denied';
+  const pens = { pen: preferences?.recentPen ?? initialPenStyles.pen, highlighter: preferences?.recentHighlighter ?? initialPenStyles.highlighter };
   const strokeDraw = useStrokeDraw({
+    styles: pens,
     projectId: () => authority.current?.project.id,
-    blocked: () => busy || historyBlocked || composition.current || !!pendingAction.current ||
+    blocked: () => stylesUnavailable || busy || historyBlocked || composition.current || !!pendingAction.current ||
       shapeMove.hasPending() || !!shapeText.session || texts.hasPending() || appearance.hasPending() ||
       cardLayout.hasPending() || pose.hasPending(),
     point: client => flow.screenToFlowPosition(client), commit: action,
@@ -1660,16 +1665,17 @@ function Workspace() {
     return busy || historyBusy || !!historyCommand.current || composition.current || !!pendingAction.current || strokeDraw.hasPending() ||
       shapeMove.hasPending() || !!shapeText.session || texts.hasPending() || appearance.hasPending() || cardLayout.hasPending() || pose.hasPending();
   }
-  const [connectorDefaults, setConnectorDefaults] = useState<ConnectorDefaults>({ path: 'straight', style: DEFAULT_CONNECTOR_STYLE });
+  const connectorDefaults: ConnectorDefaults = preferences?.recentConnector ?? { path: 'straight', style: DEFAULT_CONNECTOR_STYLE };
   const connectorCreate = useConnectorCreate({
     defaults: connectorDefaults,
     current: () => authority.current,
-    blocked: () => connectorCreationBlocked() || connectorEdit.hasPending(),
+    blocked: () => stylesUnavailable || connectorCreationBlocked() || connectorEdit.hasPending(),
     prepare: async projectId => {
       const epoch = ++editorEpoch.current;
       if (!(await shapeMove.flush()) || !(await connectorLabel.finish()) || !(await shapeText.finish()) || !(await texts.finish()) || !(await appearance.flush()) ||
         !(await cardLayout.flush()) || !(await pose.flush()) || !(await flush())) return false;
       if (authority.current?.project.id !== projectId || editorEpoch.current !== epoch) return false;
+      setStyleTool('connector');
       strokeDraw.setMode(null); setSelection([]); setSelectedConnector(null); setPlacing(false); setShapePreset(null); texts.setPlacing(false); setPanTool(false); setFrameTool(false);
       return true;
     },
@@ -1770,6 +1776,7 @@ function Workspace() {
     if (authority.current?.project.id !== projectId || editorEpoch.current !== epoch || historyLock.current || historyCommand.current ||
       composition.current || pendingAction.current) return;
     setSelection([]); setPlacing(false); setShapePreset(null); texts.setPlacing(false); setPanTool(false); setFrameTool(false);
+    setStyleTool(kind);
     strokeDraw.setMode(kind);
   }
   function startMove(projectId: string, card: Card, resizing = false) {
@@ -3035,7 +3042,7 @@ function Workspace() {
   }
   async function createShape(x: number, y: number) {
     const placement = shapePlacement.current;
-    if (!state || !placement || shapeCreating.current) return;
+    if (!state || !placement || stylesUnavailable || shapeCreating.current) return;
     shapeCreating.current = true;
     const projectId = state.project.id, id = crypto.randomUUID();
     const selectionGeneration = canvasSelection.generation();
@@ -3043,7 +3050,7 @@ function Workspace() {
     try {
       await action({
         commandId: crypto.randomUUID(), projectId, type: "shape.create", expected: null,
-        payload: { id, content: { shapeType: placement.preset, shortText: "" },
+        payload: { id, content: { shapeType: placement.preset, shortText: "", ...preferences?.recentShape },
           pose: { x, y, width: 180, height: 120 } },
       }, () => {
         const current = authority.current;
@@ -4498,7 +4505,8 @@ function Workspace() {
   const showEmptyCanvas = state && !spatialItems(state).length && !state.videos?.length && !state.frames?.length &&
     !state.groups?.length && !state.connectors?.length && !textNodes.length;
   const showingPlacement = placing || texts.placing || frameTool || shapePreset || strokeDraw.mode || connectorCreate.mode;
-  const selectedItemCanConnect = !showingPlacement && !panTool && !editing && !attachmentPick && !connectorLabel.session &&
+  const stylingNewObject = !!shapePreset || !!strokeDraw.mode || connectorCreate.mode;
+  const selectedItemCanConnect = !stylesUnavailable && !showingPlacement && !panTool && !editing && !attachmentPick && !connectorLabel.session &&
     !imageGeometry.cropping && !connectorCreationBlocked() && !historyBlocked &&
     (state?.cards.some(card => card.item.id === exclusiveItemId) || state?.videos?.some(video => video.item.id === exclusiveItemId && video.id !== viewingVideoId));
   const connectorEntries = exportVisual || connectorEdit.keyboardMoving ? [] :
@@ -4612,6 +4620,11 @@ function Workspace() {
     imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id) || imageGeometry.cropping?.projectId === state.project.id;
   const historyUnavailable = toolsBlocked || hasActiveCardDraft() || shapeText.hasPending() || texts.hasPending() ||
     connectorLabel.hasPending() || pose.pending || shapeMove.pending || cardLayout.pending || appearance.pending;
+  const appearanceError = !settingsSource && workspaceAccess === 'ready' && (workspaceAppearance.issue === 'read'
+    ? <div className="appearance-save-error" role="alert" data-project-navigation>
+        {t.readFailed} <button type="button" onClick={workspaceAppearance.retry}>{t.retry}</button>
+      </div>
+    : <AppearanceSaveError appearance={workspaceAppearance} />);
   const historyTools = <div className="canvas-history-tools" data-project-action role="group" aria-label="项目历史">
     {(['undo', 'redo'] as const).map(direction => {
       const disabled = historyUnavailable || !currentStack?.[direction];
@@ -4872,8 +4885,7 @@ function Workspace() {
           </div>
         </div>
       </header>
-      {!settingsSource && !nav && workspaceAccess === 'ready' &&
-        <AppearanceSaveError appearance={workspaceAppearance} />}
+      {!nav && appearanceError}
       {layout.issue && <div className="chat-layout-error" role="alert">
         {layout.issue === "read" ? t.chatRead : t.chatWrite}
         <button type="button" onClick={layout.retry}>{t.retry}</button>
@@ -4952,8 +4964,7 @@ function Workspace() {
           availableCardIds={new Set(state.cards.map(card => card.id))}
           close={() => setExternalCandidateSource(undefined)} locate={(reference, valid) => openCardReference(reference, valid, 'canvas')} />}
       {nav && <ProjectNavigation appearance={workspaceAppearance} projects={navigationProjects} activeProjectId={activeProjectId} switchMessage={switchMessage}
-        appearanceError={!settingsSource && workspaceAccess === 'ready' &&
-          <AppearanceSaveError appearance={workspaceAppearance} />}
+        appearanceError={appearanceError}
         mobile={mobileNavigation} pinned={pinned} onPin={() => setPinned(!pinned)}
         onMobileActive={() => { setTopbarPopover(null); setChatCardMenu(undefined); }}
         preserveFocus={guideEditInProgress || !!attachmentPick || !!document.activeElement?.closest('.paragraph-editor') ||
@@ -5390,13 +5401,11 @@ function Workspace() {
             {!showNoProjects && <p>{t.paste}</p>}
           </section>
         )}
-        {state && canvasVisible && !exportVisual && !selectedConnectors.length && !selectedFrameIds.length && !canvasSelection.value.targets.length &&
-          (!showingPlacement || connectorCreate.mode) &&
-          <NewConnectorAppearance key={String(layout.chatVisible)} compact={layout.chatVisible} full={connectorCreate.mode}
-            blocked={toolsBlocked || !!connectorDraft} value={connectorDefaults.style} path={connectorDefaults.path}
-            change={patch => setConnectorDefaults(current => ({ ...current, style: { ...current.style, ...patch } }))}
-            choose={path => setConnectorDefaults(current => ({ ...current, path }))}
-            reverse={() => setConnectorDefaults(({ path, style }) => ({ path, style: { ...style, startMarker: style.endMarker, endMarker: style.startMarker } }))} />}
+        {state && canvasVisible && !exportVisual && (stylingNewObject ||
+          (!showingPlacement && !selectedConnectors.length && !selectedFrameIds.length && !canvasSelection.value.targets.length)) &&
+          <NewToolAppearance key={styleTool + layout.chatVisible} tool={styleTool} compact={layout.chatVisible} full={connectorCreate.mode}
+            blocked={toolsBlocked || !!connectorDraft || !preferences || workspaceAppearance.issue === 'denied'}
+            connector={connectorDefaults} pens={pens} shape={preferences?.recentShape} save={workspaceAppearance.save} />}
         {state && (connectorCreate.mode || connectorCreate.keyboardActive) && <ConnectorCreateControls active={connectorCreate.keyboardActive}
           allowBlank={connectorCreate.mode} focusFree={connectorCreate.draft?.startEndpoint.kind === 'free'}
           blocked={connectorCreate.keyboardBlocked()} composing={() => composition.current} start={connectorCreate.startBlank}
@@ -5404,7 +5413,7 @@ function Workspace() {
         {state && connectorEdit.keyboardEndpoint && <ConnectorEndpointControls endpoint={connectorEdit.keyboardEndpoint}
           blocked={connectorEdit.keyboardBlocked()} composing={() => composition.current} preview={connectorEdit.previewFree}
           choose={connectorEdit.chooseFree} cancel={connectorEdit.cancel} />}
-        {state && (!connectorEdit.keyboardActive || connectorEdit.keyboardMoving) && (state.connectors ?? []).filter(value => value.id === exclusiveConnector).map(value =>
+        {state && !stylingNewObject && (!connectorEdit.keyboardActive || connectorEdit.keyboardMoving) && (state.connectors ?? []).filter(value => value.id === exclusiveConnector).map(value =>
           <ConnectorPathControls key={value.id} value={value} blocked={busy || historyBlocked || composition.current || !!pendingAction.current || connectorEdit.hasPending()}
             appearance={style => void afterConnectorLabel(value, prepared => { void action({ commandId: crypto.randomUUID(), projectId: state.project.id, type: 'connector.style', expected: prepared.versionId, payload: { id: prepared.id, style } }); })}
             reverse={reverseConnectors}
@@ -5418,7 +5427,7 @@ function Workspace() {
               start: origin => void afterConnectorLabel(value, prepared => connectorEdit.startKeyboard(prepared, 'line', origin)), preview: connectorEdit.previewMove, finish: connectorEdit.chooseMove, cancel: connectorEdit.cancel }} />)}
         {state && (selectedChatCards.length > 0 || selectedChatImages.length > 0 || selectedChatObject) &&
           <div className="chat-context-tools" role="toolbar" aria-label="选区对话操作" ref={setCardContextToolbar} />}
-        {state && selectedConnectors.length > 1 && <div className="creation-tools connector-tools" role="toolbar" aria-label="连线多选">
+        {state && !stylingNewObject && selectedConnectors.length > 1 && <div className="creation-tools connector-tools" role="toolbar" aria-label="连线多选">
           <span>已选 {selectedConnectors.length} 条连线</span><button type="button" disabled={busy || historyBlocked || composition.current || !!pendingAction.current || connectorEdit.hasPending()} onClick={reverseConnectors}>反转方向</button>
         </div>}
         {state && (
@@ -5472,7 +5481,7 @@ function Workspace() {
             >
               <span className="canvas-tool-label">卡片</span>
             </CanvasToolButton>
-            <CanvasToolButton label="连线" aria-pressed={connectorCreate.mode} disabled={busy || historyBlocked || connectorCreate.hasPending() || strokeDraw.hasPending()}
+            <CanvasToolButton label="连线" aria-pressed={connectorCreate.mode} disabled={stylesUnavailable || busy || historyBlocked || connectorCreate.hasPending() || strokeDraw.hasPending()}
               onClick={() => {
                 if (!authority.current?.project.id || connectorCreationBlocked() || connectorCreate.hasPending()) return;
                 setAnnotationPick(null);
@@ -5480,11 +5489,12 @@ function Workspace() {
                 void connectorCreate.activate();
               }} />
             <CanvasToolButton label="文字" aria-pressed={texts.placing} disabled={busy || historyBlocked || strokeDraw.drawing} onClick={() => { beginCreationToolChoice(); strokeDraw.setMode(null); setPlacing(false); setShapePreset(null); setPanTool(false); setFrameTool(false); texts.setPlacing(true); }} />
-            <ShapeTools placing={shapePreset} disabled={busy || historyBlocked || strokeDraw.drawing} choose={type => {
+            <ShapeTools placing={shapePreset} disabled={stylesUnavailable || busy || historyBlocked || strokeDraw.drawing} choose={type => {
               beginCreationToolChoice();
+              setStyleTool('shape');
               strokeDraw.setMode(null); setPlacing(false); texts.setPlacing(false); setPanTool(false); setFrameTool(false); setShapePreset(type);
             }} />
-            <StrokeTools active={strokeDraw.mode} disabled={busy || historyBlocked || strokeDraw.drawing} choose={chooseStroke} />
+            <StrokeTools active={strokeDraw.mode} disabled={stylesUnavailable || busy || historyBlocked || strokeDraw.drawing} choose={chooseStroke} />
             <CanvasToolButton label="图片" disabled={busy || historyBlocked || imageInput.pending || strokeDraw.drawing} onClick={() => imageFile.current?.click()} />
             <AddVideoLink key={state.project.id} disabled={busy || historyBlocked || !!pendingAction.current || strokeDraw.hasPending() || connectorCreate.hasPending()}
               add={addVideo} viewingId={viewingVideoId} closeViewer={closeVideoViewer} />

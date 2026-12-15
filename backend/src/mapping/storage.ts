@@ -167,6 +167,8 @@ export function openMapping(directory: string, options: CommitOptions = {}): Map
       db.exec("ALTER TABLE workspace_appearance ADD COLUMN mode TEXT NOT NULL DEFAULT 'light' CHECK(mode IN ('light','dark','system'))");
     if (!db.prepare("SELECT 1 FROM pragma_table_info('workspace_appearance') WHERE name='language'").get())
       db.exec("ALTER TABLE workspace_appearance ADD COLUMN language TEXT CHECK(language IN ('zh-CN','en'))");
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('workspace_appearance') WHERE name='recent_styles'").get())
+      db.exec("ALTER TABLE workspace_appearance ADD COLUMN recent_styles TEXT");
     initializeMedia(db);
     initializeMediaTasks(db);
     initializeVersions(db);

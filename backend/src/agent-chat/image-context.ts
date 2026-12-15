@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { createCanvas, loadImage, Path2D } from '@napi-rs/canvas';
 import { z } from 'zod';
 import { gifFrameCount } from '../workers/raster-integrity.mjs';
 import { endpointBounds, sidePoint } from '../mapping/container-endpoints.js';
@@ -354,37 +354,50 @@ export async function renderImageContext(
         else ctx.fillRect(rect.x - x, rect.y - y, rect.width, rect.height);
       }
     } else {
-      ctx.beginPath();
+      const path = new Path2D();
       const shape = row.kind === 'card' ? 'card' : row.content.shapeType;
-      if (shape === 'ellipse') ctx.ellipse(w / 2, h / 2, w / 2, h / 2, 0, 0, 2 * Math.PI);
+      if (shape === 'ellipse') path.ellipse(w / 2, h / 2, w / 2, h / 2, 0, 0, 2 * Math.PI);
       else if (shape === 'diamond' || shape === 'triangle') {
-        ctx.moveTo(w / 2, 0);
+        path.moveTo(w / 2, 0);
         if (shape === 'diamond') {
-          ctx.lineTo(w, h / 2);
-          ctx.lineTo(w / 2, h);
-          ctx.lineTo(0, h / 2);
+          path.lineTo(w, h / 2);
+          path.lineTo(w / 2, h);
+          path.lineTo(0, h / 2);
         } else {
-          ctx.lineTo(w, h);
-          ctx.lineTo(0, h);
+          path.lineTo(w, h);
+          path.lineTo(0, h);
         }
-        ctx.closePath();
+        path.closePath();
       } else
-        ctx.roundRect(0, 0, w, h, shape === 'card' ? 9 : shape === 'roundedRectangle' ? 12 : 0);
-      if (row.kind === 'card') ctx.fill();
+        path.roundRect(0, 0, w, h, shape === 'card' ? 9 : shape === 'roundedRectangle' ? 12 : 0);
+      if (row.kind === 'card') ctx.fill(path);
       else {
         const polygon = shape === 'diamond' || shape === 'triangle';
-        if (marked) {
-          ctx.strokeStyle = row.content.stroke ?? '#cbd5e1';
-          if (row.content.fill) ctx.fillStyle = row.content.fill;
+        const opacity = row.content.opacity ?? 1;
+        // 填充与描边重合处只应用一次不透明度。文字和遮挡区域单独绘制。
+        const layer = row.content.fill && opacity > 0 && opacity < 1 ? createCanvas(width, height) : null;
+        const paint = layer?.getContext('2d') ?? ctx;
+        paint.save();
+        if (layer) paint.setTransform(ctx.getTransform());
+        else paint.globalAlpha = opacity;
+        paint.strokeStyle = marked ? row.content.stroke ?? '#cbd5e1' : '#a3a3a3';
+        if (row.content.fill) {
+          paint.fillStyle = marked ? row.content.fill : '#a3a3a3';
+          paint.fill(path);
         }
-        if (row.content.fill) ctx.fill();
         // CSS borders sit inside the box. The polygon SVG is clipped to its container.
-        ctx.save();
-        if (!polygon) ctx.clip();
-        ctx.lineWidth = (row.content.strokeWidth ?? 1) * (polygon ? 1 : 2);
-        ctx.stroke();
-        ctx.restore();
-        if (row.content.shortText.trim() && (marked || !row.content.fill || polygon || shape === 'ellipse')) {
+        if (!polygon) paint.clip(path);
+        paint.lineWidth = (row.content.strokeWidth ?? 1) * (polygon ? 1 : 2);
+        paint.stroke(path);
+        paint.restore();
+        if (layer) {
+          ctx.save();
+          ctx.resetTransform();
+          ctx.globalAlpha = opacity;
+          ctx.drawImage(layer, 0, 0);
+          ctx.restore();
+        }
+        if (row.content.shortText.trim() && (marked || !row.content.fill || opacity < 1 || polygon || shape === 'ellipse')) {
           const rect = bounds.get('item:' + row.item.id);
           requireThat(
             rect,
@@ -397,8 +410,8 @@ export async function renderImageContext(
           if (polygon) {
             ctx.beginPath();
             ctx.rect(0, 0, w, h);
-          }
-          ctx.clip();
+            ctx.clip();
+          } else ctx.clip(path);
           if (marked) drawText([{text:row.content.shortText}]);
           else ctx.fillRect(rect.x - x, rect.y - y, rect.width, rect.height);
         }

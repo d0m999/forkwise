@@ -110,3 +110,24 @@ test("形状外观面板不写默认值，先确认原短文再保存基础外�
     await expect(page.getByRole("complementary", { name: "写字板", exact: true })).toHaveCount(0);
   } finally { release(); await page.unrouteAll({ behavior: "wait" }); }
 });
+
+test("浅色和深色画布按形状实际填充选择可读字色，透明时沿用画布字色", async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  for (const [index, opacity] of [1, 0.5, 0].entries()) {
+    await workspace.execute(page, { type: "shape.create", commandId: crypto.randomUUID(), projectId, expected: null,
+      payload: { id: "ink-" + index, content: { shapeType: "rectangle", shortText: "字色" + index, fill: "#252933", opacity },
+        pose: { x: 150, y: 110 + index * 140, width: 180, height: 100 } } });
+  }
+  for (const mode of ["light", "dark"]) {
+    const saved = await page.request.put(workspace.origin + "/api/workspace/appearance", {
+      headers: { Origin: workspace.origin }, data: { mode },
+    });
+    expect(saved.ok()).toBe(true);
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-color-scheme", mode);
+    const shape = (index: number) => page.getByRole("img", { name: "字色" + index });
+    await expect(shape(0).locator("span")).toHaveCSS("color", "rgb(255, 255, 255)");
+    await expect(shape(1).locator("span")).toHaveCSS("color", mode === "dark" ? "rgb(255, 255, 255)" : "rgb(0, 0, 0)");
+    await expect(shape(2).locator("span")).toHaveCSS("color", await shape(2).evaluate(node => getComputedStyle(node).color));
+  }
+});

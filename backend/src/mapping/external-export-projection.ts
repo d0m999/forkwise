@@ -71,7 +71,7 @@ export function captureExportSelection(db: Database.Database, state: ProjectStat
     },
   }));
   const shapes = (state.shapes ?? []).filter(row => includes('shape', row.id)).map(({ id, kind, versionId, item, content }) => ({
-    id, kind, versionId, item: nodeItem(item), content: { ...fields(content, 'shapeType', 'shortText', 'strokeWidth'),
+    id, kind, versionId, item: nodeItem(item), content: { ...fields(content, 'shapeType', 'shortText', 'strokeWidth', 'opacity'),
       fill: canvasColor(content.fill), stroke: canvasColor(content.stroke) },
   }));
   const images = (state.images ?? []).filter(row => includes('image', row.id)).map(({ id, kind, versionId, item, content }) => ({

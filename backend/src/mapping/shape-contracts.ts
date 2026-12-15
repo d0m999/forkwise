@@ -9,6 +9,7 @@ const shapeContentFields = {
   fill: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   stroke: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   strokeWidth: z.number().finite().positive().optional(),
+  opacity: z.number().finite().min(0).max(1).optional(),
 };
 export const ShapeContentSchema = z.object(shapeContentFields).strict();
 // 导入边界只要求已知字段合形；未知键随原文保留，由 package-verify 使用。

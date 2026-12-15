@@ -11,9 +11,9 @@ type ShapeData = { value: CanvasShape; blocked: boolean; choose: (extend: boolea
   annotation?: ReactNode; removeFromGroup?: (() => void) | undefined; layer?: LayerMenuProps | undefined };
 
 // 按 WCAG 相对亮度选黑白字中对比度更高的一种。无填充时沿用画布文字色。
-function shapeTextInk(fill: string) {
+function shapeTextInk(fill: string, opacity: number, surface: number) {
   const linear = (start: number) => {
-    const channel = parseInt(fill.slice(start, start + 2), 16) / 255;
+    const channel = (parseInt(fill.slice(start, start + 2), 16) * opacity + surface * (1 - opacity)) / 255;
     return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
   };
   const luminance = 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5);
@@ -24,6 +24,14 @@ export function CanvasShapeNode({ data, selected }: NodeProps<Node<ShapeData>>) 
   const anchor = useRef<HTMLDivElement>(null);
   const resize = useShapeResize(data.value, anchor, data.geometry, data.resizeBlocked);
   const content = data.value.content;
+  const opacity = content.opacity ?? 1;
+  const paint = (color: string) => opacity === 1 ? color : `color-mix(in srgb, ${color} ${opacity * 100}%, transparent)`;
+  const fill = opacity > 0 ? content.fill : undefined;
+  // 浅色 PNG 在独立文档重算画布底色，半透明填充的字色应随之重算。
+  const ink = !fill ? undefined : opacity === 1 ? shapeTextInk(fill, 1, 0)
+    : CSS.supports("color", "contrast-color(white)")
+      ? `contrast-color(color-mix(in srgb, ${fill} ${opacity * 100}%, var(--canvas-grid-surface)))`
+      : `light-dark(${shapeTextInk(fill, opacity, 245)}, ${shapeTextInk(fill, opacity, 27)})`;
   const polygon = content.shapeType === "diamond" ? "50,0 100,50 50,100 0,50"
     : content.shapeType === "triangle" ? "50,0 100,100 0,100" : null;
   return (
@@ -53,8 +61,9 @@ export function CanvasShapeNode({ data, selected }: NodeProps<Node<ShapeData>>) 
       aria-label={content.shortText || shapeLabels[content.shapeType]}
       style={{
         width: "100%", height: "100%", boxSizing: "border-box",
-        backgroundColor: polygon ? "transparent" : content.fill ?? "transparent",
-        border: polygon ? undefined : `${content.strokeWidth ?? 1}px solid ${content.stroke ?? "#cbd5e1"}`,
+        backgroundColor: polygon || !content.fill ? "transparent" : paint(content.fill),
+        backgroundClip: opacity < 1 ? "padding-box" : undefined,
+        border: polygon ? undefined : `${content.strokeWidth ?? 1}px solid ${paint(content.stroke ?? "#cbd5e1")}`,
         borderRadius: content.shapeType === "ellipse" ? "50%" : content.shapeType === "roundedRectangle" ? 12 : 0,
         position: "relative",
         outline: selected ? "2px solid var(--drawing-selection-color)" : undefined, outlineOffset: 3,
@@ -64,10 +73,10 @@ export function CanvasShapeNode({ data, selected }: NodeProps<Node<ShapeData>>) 
     >
       {polygon && <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none"
         style={{ position: "absolute", inset: 0, width: "100%", height: "100%", overflow: "visible" }}>
-        <polygon points={polygon} fill={content.fill ?? "transparent"} stroke={content.stroke ?? "#cbd5e1"}
+        <polygon points={polygon} opacity={opacity} fill={content.fill ?? "transparent"} stroke={content.stroke ?? "#cbd5e1"}
           strokeWidth={content.strokeWidth ?? 1} vectorEffect="non-scaling-stroke" />
       </svg>}
-      <span data-shape-ink={content.fill && shapeTextInk(content.fill)} style={{ position: "relative" }}>{content.shortText}</span>
+      <span style={{ position: "relative", color: ink }}>{content.shortText}</span>
     </div>
     {selected && data.resizable && Object.entries(shapeHandles).map(([handle, label]) => <button key={handle}
       className="shape-resize nodrag nopan" aria-label={"调整形状尺寸：" + label} aria-disabled={data.resizeBlocked}

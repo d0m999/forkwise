@@ -2853,8 +2853,6 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   -webkit-text-fill-color: oklch(from currentColor max(l, 0.83) c h);
 }
 
-:root[data-color-scheme="dark"] [data-shape-ink="black"] { color: black; }
-:root[data-color-scheme="dark"] [data-shape-ink="white"] { color: white; }
 :root[data-color-scheme="dark"] .canvas-stroke > path:not([aria-hidden]) {
   stroke: oklch(from currentColor max(l, 0.75) c h);
 }

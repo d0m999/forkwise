@@ -346,8 +346,10 @@ export function checkWorkspaceRestore(source: Database.Database, path: string) {
     const appearance = db.prepare("SELECT type,sql FROM sqlite_schema WHERE name='workspace_appearance'").get() as
       { type: string; sql: string } | undefined;
     const originalAppearance = "CREATE TABLE workspace_appearance(slot INTEGER PRIMARY KEY CHECK(slot=1), theme TEXT NOT NULL CHECK(theme IN ('apricot','mist','pine')), tooltips INTEGER NOT NULL CHECK(tooltips IN (0,1))";
-    const beforeLanguage = appearance?.type === 'table' && (appearance.sql === originalAppearance + ')' ||
-      appearance.sql === originalAppearance + ", mode TEXT NOT NULL DEFAULT 'light' CHECK(mode IN ('light','dark','system')))");
+    const withMode = originalAppearance + ", mode TEXT NOT NULL DEFAULT 'light' CHECK(mode IN ('light','dark','system'))";
+    const beforeRecentStyles = appearance?.type === 'table' && (appearance.sql === originalAppearance + ')' ||
+      appearance.sql === withMode + ')' ||
+      appearance.sql === withMode + ", language TEXT CHECK(language IN ('zh-CN','en')))");
     const beforeBindings = !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='mapping_project_directories'").get();
     const beforeChatLayout = !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='workspace_chat_layout'").get();
     const beforeVideos = !db.prepare("SELECT 1 FROM sqlite_schema WHERE name IN ('mapping_videos', 'mapping_video_ids')").get();
@@ -356,8 +358,8 @@ export function checkWorkspaceRestore(source: Database.Database, path: string) {
     const beforeExternalOperations = !db.prepare("SELECT 1 FROM sqlite_schema WHERE tbl_name='workspace_external_operations'").get();
     requireThat((!beforeBindings || beforeChatLayout) &&
       (!beforeShares || beforeShareRequests) &&
-      workspaceSchema(db, beforeLanguage) ===
-        workspaceSchema(source, !appearance || beforeLanguage, beforeBindings, beforeChatLayout, beforeVideos, beforeShares, beforeShareRequests, beforeExternalOperations),
+      workspaceSchema(db, beforeRecentStyles) ===
+        workspaceSchema(source, !appearance || beforeRecentStyles, beforeBindings, beforeChatLayout, beforeVideos, beforeShares, beforeShareRequests, beforeExternalOperations),
       'BACKUP_DATABASE_FORMAT', '备份数据库结构与当前版本不兼容');
     if (beforeVideos) {
       requireThat(!db.prepare("SELECT 1 FROM mapping_versions WHERE domain='video' LIMIT 1").get(),

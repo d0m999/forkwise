@@ -1,6 +1,10 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_CONNECTOR_STYLE, type CanvasConnector, type ConnectorStyle } from '../../backend/src/mapping/connector-contracts';
 import { useTooltips } from './workspace-appearance';
+import type { WorkspaceAppearance } from '../../backend/src/mapping/workspace-appearance';
+import type { ConnectorDefaults } from './connector-create';
+import { initialPenStyles } from './stroke-draw';
+import type { PenKind } from './stroke-tools';
 
 type Marker = ConnectorStyle['startMarker'];
 const markers = [['none', '无标记'], ['open-arrow', '开放箭头'], ['triangle', '三角箭头'], ['dot', '圆点'], ['diamond', '菱形']] as const;
@@ -22,6 +26,24 @@ function MarkerIcon({ kind, start }: { kind: Marker; start: boolean }) {
   </svg>;
 }
 
+type CommonStyle = Pick<ConnectorStyle, 'color' | 'width' | 'opacity'>;
+type PenStyle = NonNullable<WorkspaceAppearance['recentPen']>;
+function StyleControls({ value, blocked, change, colorLabel = '线条颜色', initialWidth = 2, initialOpacity = 1 }: {
+  value: CommonStyle; blocked: boolean; change: (patch: Partial<PenStyle>) => void; colorLabel?: string; initialWidth?: number; initialOpacity?: number;
+}) {
+  const opacity = value.opacity ?? 1;
+  return <>
+    <label>{colorLabel}<input type="color" disabled={blocked} value={value.color} onChange={event => change({ color: event.target.value })} /></label>
+    <label>不透明度<select disabled={blocked} value={opacity} onChange={event => change({ opacity: Number(event.target.value) })}>
+      {[...new Set([0, 0.25, 0.5, 0.75, 1, initialOpacity, opacity])].sort((a, b) => a - b).map(amount =>
+        <option key={amount} value={amount}>{Number((amount * 100).toFixed(2))}%</option>)}
+    </select></label>
+    <label>线宽<select disabled={blocked} value={value.width} onChange={event => change({ width: Number(event.target.value) })}>
+      {[...new Set([initialWidth, 2, 4, 8, value.width])].sort((a, b) => a - b).map(width => <option key={width} value={width}>{width} px</option>)}
+    </select></label>
+  </>;
+}
+
 type AppearanceProps = {
   value: ConnectorStyle | undefined; blocked: boolean; change: (patch: Partial<ConnectorStyle>) => void;
   path: CanvasConnector['path']; choose: (path: CanvasConnector['path'], origin: HTMLButtonElement) => void;
@@ -34,16 +56,8 @@ export function ConnectorAppearance({ value = DEFAULT_CONNECTOR_STYLE, blocked, 
   const options = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => { if (open) options.current?.scrollIntoView({ block: 'nearest' }); }, [open]);
   const tooltips = useTooltips();
-  const opacity = value.opacity ?? 1;
   return <>
-    <label>线条颜色<input type="color" disabled={blocked} value={value.color} onChange={event => change({ color: event.target.value })} /></label>
-    <label>不透明度<select disabled={blocked} value={opacity} onChange={event => change({ opacity: Number(event.target.value) })}>
-      {[...new Set([0, 0.25, 0.5, 0.75, 1, opacity])].sort((a, b) => a - b).map(amount =>
-        <option key={amount} value={amount}>{Number((amount * 100).toFixed(2))}%</option>)}
-    </select></label>
-    <label>线宽<select disabled={blocked} value={value.width} onChange={event => change({ width: Number(event.target.value) })}>
-      {[...new Set([2, 4, 8, value.width])].sort((a, b) => a - b).map(width => <option key={width} value={width}>{width} px</option>)}
-    </select></label>
+    <StyleControls value={value} blocked={blocked} change={change} />
     {full && <>
       <label>线型<select disabled={blocked} value={value.dash} onChange={event => change({ dash: event.target.value as ConnectorStyle['dash'] })}>
         <option value="solid">实线</option><option value="dashed">虚线</option>
@@ -83,7 +97,9 @@ export function ConnectorAppearance({ value = DEFAULT_CONNECTOR_STYLE, blocked, 
   </>;
 }
 
-export function NewConnectorAppearance({ compact, ...props }: AppearanceProps & { compact: boolean; full: boolean }) {
+function CreationAppearance({ compact, label, style, children }: {
+  compact: boolean; label: string; style: CommonStyle; children: ReactNode;
+}) {
   const [expanded, setExpanded] = useState(false);
   const [narrow, setNarrow] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
@@ -93,12 +109,47 @@ export function NewConnectorAppearance({ compact, ...props }: AppearanceProps & 
     observer.observe(canvas);
     return () => observer.disconnect();
   }, []);
-  const style = props.value ?? DEFAULT_CONNECTOR_STYLE;
-  return <div ref={panel} className="creation-tools connector-tools connector-style-panel" role="group" aria-label="新建连线样式">
+  return <div ref={panel} className="creation-tools connector-tools connector-style-panel" role="group" aria-label={label}>
     {(compact || narrow) && <button type="button" className="connector-style-summary" aria-expanded={expanded} aria-label={expanded ? '收起常用样式' : '展开常用样式'}
       onClick={() => setExpanded(!expanded)}>
       <i style={{ background: style.color }} />{Number(((style.opacity ?? 1) * 100).toFixed(2))}% · {style.width} px
     </button>}
-    {(!(compact || narrow) || expanded) && <ConnectorAppearance {...props} />}
+    {(!(compact || narrow) || expanded) && children}
   </div>;
+}
+
+export type StyleTool = 'connector' | 'shape' | PenKind;
+
+export function NewToolAppearance({ tool, compact, blocked, full, connector, pens, shape, save }: {
+  tool: StyleTool; compact: boolean; blocked: boolean; full: boolean; connector: ConnectorDefaults;
+  pens: Record<PenKind, PenStyle>; shape: WorkspaceAppearance['recentShape'];
+  save: (patch: Partial<WorkspaceAppearance>) => void;
+}) {
+  if (tool === 'connector') {
+    const { path, style } = connector;
+    return <CreationAppearance compact={compact} label="新建连线样式" style={style}>
+      <ConnectorAppearance value={style} path={path} blocked={blocked} full={full}
+        change={patch => save({ recentConnector: { path, style: { ...style, ...patch } } })}
+        choose={next => save({ recentConnector: { path: next, style } })}
+        reverse={() => save({ recentConnector: { path, style: { ...style, startMarker: style.endMarker, endMarker: style.startMarker } } })} />
+    </CreationAppearance>;
+  }
+  if (tool === 'shape') {
+    const value = shape ?? { stroke: '#cbd5e1', strokeWidth: 1, opacity: 1 };
+    const style = { color: value.stroke, width: value.strokeWidth, opacity: value.opacity };
+    return <CreationAppearance compact={compact} label="新建形状样式" style={style}>
+      <label>填充颜色<input type="color" disabled={blocked} value={value.fill ?? '#ffffff'}
+        onChange={event => save({ recentShape: { ...value, fill: event.target.value } })} /></label>
+      <button type="button" disabled={blocked} aria-pressed={!value.fill}
+        onClick={() => save({ recentShape: { ...value, fill: value.fill ? undefined : '#ffffff' } })}>无填充</button>
+      <StyleControls value={style} blocked={blocked} colorLabel="轮廓颜色" initialWidth={1}
+        change={({ color = style.color, width = style.width, opacity = style.opacity }) =>
+          save({ recentShape: { ...value, stroke: color, strokeWidth: width, opacity } })} />
+    </CreationAppearance>;
+  }
+  const style = pens[tool];
+  return <CreationAppearance compact={compact} label={tool === 'pen' ? '新建普通笔样式' : '新建荧光笔样式'} style={style}>
+    <StyleControls value={style} blocked={blocked} initialWidth={initialPenStyles[tool].width} initialOpacity={initialPenStyles[tool].opacity}
+      change={patch => save(tool === 'pen' ? { recentPen: { ...style, ...patch } } : { recentHighlighter: { ...style, ...patch } })} />
+  </CreationAppearance>;
 }

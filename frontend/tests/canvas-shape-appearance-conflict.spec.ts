@@ -50,7 +50,7 @@ test("形状外观真实冲突保留对方原件，完整草稿以新身份恢�
     await expect(dialog.getByRole("alert")).toBeVisible();
     expect(await workspace.state()).toEqual(peer); expect(await history()).toEqual(peerHistory);
     const recover = dialog.getByRole("button", { name: "保留对方并恢复我的形状", exact: true });
-    expect(await recover.count(), "真实409后须可明确保留原件并恢复完整草稿").toBe(1);
+    await expect(recover, "真实409后须可明确保留原件并恢复完整草稿").toHaveCount(1);
     await expect(dialog.getByRole("textbox", { name: "已保存的形状内容", exact: true })).toHaveValue(JSON.stringify(peerContent, null, 2));
     await expect(dialog.getByRole("textbox", { name: "我的形状内容", exact: true })).toHaveValue(JSON.stringify(mine, null, 2));
     expect(JSON.parse(await dialog.getByRole("textbox", { name: "我的形状位置", exact: true }).inputValue())).toEqual(shape.item.pose);

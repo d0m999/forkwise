@@ -1,6 +1,6 @@
 import type { ChatCandidateOrigin } from './chat-candidate.js';
 import { centerMotion } from './image-placement.js';
-import { initialAppearance, type AppearancePatch, type WorkspaceAppearance } from './workspace-appearance.js';
+import { initialAppearance, recentStyles, type AppearancePatch, type WorkspaceAppearance } from './workspace-appearance.js';
 import { initialChatLayout, type ChatLayout, type ChatLayoutPatch } from './chat-layout.js';
 import { bindProjectDirectory, inspectProjectDirectory, setProjectDirectory, type ProjectDirectory } from './project-directory.js';
 import { resizeFrame } from './frame-resize.js';
@@ -224,19 +224,20 @@ export class Mapping {
     this.access.validate(actor);
     this.access.human(actor);
     this.access.project(actor, '*');
-    const row = this.db.prepare('SELECT theme, mode, tooltips, language FROM workspace_appearance WHERE slot=1').get() as
-      { theme: WorkspaceAppearance['theme']; mode: WorkspaceAppearance['mode']; tooltips: number; language: WorkspaceAppearance['language'] | null } | undefined;
+    const row = this.db.prepare('SELECT theme, mode, tooltips, language, recent_styles FROM workspace_appearance WHERE slot=1').get() as
+      { theme: WorkspaceAppearance['theme']; mode: WorkspaceAppearance['mode']; tooltips: number; language: WorkspaceAppearance['language'] | null; recent_styles: string | null } | undefined;
     return row ? { theme: row.theme, mode: row.mode, tooltips: Boolean(row.tooltips),
-      ...(row.language && { language: row.language }) } : initialAppearance;
+      ...(row.language && { language: row.language }),
+      ...(row.recent_styles !== null && recentStyles.parse(JSON.parse(row.recent_styles))) } : initialAppearance;
   }
 
   saveAppearance(actor: Principal, patch: AppearancePatch) {
     this.db.transaction(() => {
-      const previous = this.readAppearance(actor);
-      this.db.prepare(`INSERT INTO workspace_appearance(slot,theme,mode,tooltips,language) VALUES(1,?,?,?,?)
-        ON CONFLICT(slot) DO UPDATE SET theme=excluded.theme, mode=excluded.mode, tooltips=excluded.tooltips, language=excluded.language`)
-        .run(patch.theme ?? previous.theme, patch.mode ?? previous.mode, Number(patch.tooltips ?? previous.tooltips),
-          patch.language ?? previous.language ?? null);
+      const { theme, mode, tooltips, language, ...styles } = { ...this.readAppearance(actor), ...patch };
+      this.db.prepare(`INSERT INTO workspace_appearance(slot,theme,mode,tooltips,language,recent_styles) VALUES(1,?,?,?,?,?)
+        ON CONFLICT(slot) DO UPDATE SET theme=excluded.theme, mode=excluded.mode, tooltips=excluded.tooltips,
+          language=excluded.language, recent_styles=excluded.recent_styles`)
+        .run(theme, mode, Number(tooltips), language ?? null, Object.keys(styles).length ? JSON.stringify(styles) : null);
     }).immediate();
   }
 

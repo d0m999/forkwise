@@ -109,9 +109,12 @@ it('矩形的明确填充、轮廓和粗细经公开读取与 SQLite 重开原�
     const token = mapping.access.issue('human', ['*']);
     let human = mapping.access.authenticate(token);
     mapping.execute({ commandId: randomUUID(), projectId: 'p', type: 'project.create', expected: null, payload: { name: '形状外观' } }, human);
-    const content = { shapeType: 'rectangle', shortText: '重点观察\n下一次披露', fill: '#f4e9b9', stroke: '#403b36', strokeWidth: 2 };
+    const content = { shapeType: 'rectangle', shortText: '重点观察\n下一次披露', fill: '#f4e9b9', stroke: '#403b36', strokeWidth: 2, opacity: 0.25 };
     const pose = { x: 75, y: -35, width: 210, height: 120 };
-    mapping.execute({ commandId: randomUUID(), projectId: 'p', type: 'shape.create', expected: null, payload: { id: 'styled-rectangle', content, pose } }, human);
+    const create = (style: object) => mapping.execute({ commandId: randomUUID(), projectId: 'p', type: 'shape.create',
+      expected: null, payload: { id: 'styled-rectangle', content: style, pose } }, human);
+    for (const opacity of [-0.01, 1.01, '0.5', null, NaN, Infinity]) expect(() => create({ ...content, opacity })).toThrow();
+    create(content);
     type State = { cards: unknown[]; shapes: { id: string; kind: string; content: typeof content; item: { id: string; pose: typeof pose } }[] };
     const before = mapping.read({ type: 'project', projectId: 'p' }, human) as unknown as State;
     expect(before.cards).toEqual([]);
@@ -142,7 +145,7 @@ it('形状内容编辑与撤销重做只推进内容版本，完整 item 和原�
     execute({ type: 'thought.create', expected: null, payload: { id: 'protected-card', title: '保留原卡', text: '不随形状编辑改变', x: 700, y: 500 } });
     const protectedCards = mapping.read({ type: 'project', projectId: 'p' }, human).cards;
     const originalContent = { shapeType: 'rectangle', shortText: '原观察', fill: '#f4e9b9', stroke: '#403b36', strokeWidth: 2 };
-    const changedContent = { shapeType: 'rectangle', shortText: '修改后的观察\n继续验证', fill: '#dce8dd', stroke: '#ad343e', strokeWidth: 3 };
+    const changedContent = { shapeType: 'rectangle', shortText: '修改后的观察\n继续验证', fill: '#dce8dd', stroke: '#ad343e', strokeWidth: 3, opacity: 0 };
     execute({ type: 'shape.create', expected: null, payload: { id: 'edited-rectangle', content: originalContent, pose: { x: -200, y: 300, width: 210, height: 120 } } });
     const state = () => mapping.read({ type: 'project', projectId: 'p' }, human);
     const created = state().shapes![0]!;

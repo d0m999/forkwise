@@ -245,7 +245,20 @@ it('工作台外观只允许本人调整，按字段保存且不占研究历史'
     expect((await request(owner, { tooltips: false })).status).toBe(204);
     expect(await (await request(owner)).json()).toEqual({ theme: 'pine', mode: 'system', tooltips: false, language: 'en' });
     expect((await request(owner, { language: 'zh-CN' })).status).toBe(204);
-    expect(await (await request(owner)).json()).toEqual({ theme: 'pine', mode: 'system', tooltips: false, language: 'zh-CN' });
+    const preferences = { theme: 'pine', mode: 'system', tooltips: false, language: 'zh-CN' };
+    expect(await (await request(owner)).json()).toEqual(preferences);
+    const recentPen = { color: '#aa0033', width: 2, opacity: 0 };
+    const recentHighlighter = { color: '#ccddff', width: 10, opacity: 0.4 };
+    const recentShape = { stroke: '#334455', strokeWidth: 4, opacity: 0.5 };
+    const recentConnector = { path: 'curve', style: { ...recentPen, dash: 'solid', startMarker: 'none', endMarker: 'dot' } };
+    for (const patch of [{ recentPen: { width: 2 } }, { recentPen: { ...recentPen, path: [] } },
+      { recentShape: { ...recentShape, opacity: 2 } }, { recentHighlighter: { ...recentHighlighter, width: 0 } },
+      { recentConnector: { ...recentConnector, path: 'invalid' } }])
+      expect((await request(owner, patch)).status).toBe(400);
+    expect((await request(owner, { recentPen, recentShape: { ...recentShape, fill: '#abcdef' } })).status).toBe(204);
+    expect((await request(owner, { recentHighlighter, recentConnector })).status).toBe(204);
+    expect((await request(owner, { recentShape })).status).toBe(204);
+    expect(await (await request(owner)).json()).toEqual({ ...preferences, recentShape, recentPen, recentHighlighter, recentConnector });
     expect(mapping.read({ type: 'history', projectId }, actor)).toEqual(history);
   } finally {
     mapping.close();

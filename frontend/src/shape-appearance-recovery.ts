@@ -1,6 +1,6 @@
 import { ShapeCreateCommand, ShapeEditCommand, type CanvasShape } from "../../backend/src/mapping/shape-contracts";
 import type { Command } from "./api";
-export type ShapeAppearanceFields = { fill: string; stroke: string; strokeWidth: string };
+export type ShapeAppearanceFields = { fill: string; stroke: string; strokeWidth: string; opacity?: string };
 export type ShapeAppearanceConflict = { local: CanvasShape; remote: CanvasShape | null };
 export type ShapeAppearanceCopy = Pick<CanvasShape, "versionId" | "content">;
 export type ShapeAppearanceRecord = {
@@ -22,6 +22,7 @@ function valid(value: ShapeAppearanceRecord): boolean {
     !shape(value.original, value.projectId) || !shape(value.value, value.projectId) ||
     value.original.id !== value.value.id || value.original.item.id !== value.value.item.id ||
     !value.fields || ![value.fields.fill, value.fields.stroke, value.fields.strokeWidth].every(field => typeof field === "string") ||
+    (value.fields.opacity !== undefined && typeof value.fields.opacity !== "string") ||
     typeof value.needsRead !== "boolean") return false;
   if (value.pending !== null && (!ShapeEditCommand.safeParse(value.pending).success ||
     value.pending.projectId !== value.projectId || value.pending.payload.id !== value.value.id ||

@@ -353,7 +353,8 @@ it('整图带三个直接批注，单圈恢复兄弟处的底图，回答仅定�
   const [left,right]=f.state().images!;
   const marks: NonNullable<ReturnType<typeof f.state>['shapes']> = [];
   for(const [id,x,color] of [['circle',1,'#ff0000'],['green',21,'#00ff00'],['blue',41,'#0000ff']] as const){
-    f.execute({type:'shape.create',expected:null,payload:{id,content:{shapeType:id==='circle'?'ellipse':'rectangle',stroke:color,strokeWidth:3,shortText:''},
+    f.execute({type:'shape.create',expected:null,payload:{id,content:{shapeType:id==='circle'?'ellipse':'rectangle',stroke:color,strokeWidth:3,shortText:'',
+      ...(id==='green' && {fill:'#ff0000',opacity:0.5})},
       pose:{x,y:2,width:16,height:16}}});
     const mark=f.state().shapes!.find(row=>row.id===id)!;
     f.execute({type:'attachment.attach',expected:{attachment:null,containment:null,target:{itemId:left!.item.id,versionId:left!.item.versionId}},payload:{itemId:mark.item.id,targetItemId:left!.item.id}});
@@ -363,10 +364,13 @@ it('整图带三个直接批注，单圈恢复兄弟处的底图，回答仅定�
   const sample=async(result:typeof all)=>{
     const ctx=createCanvas(result.grant.width,result.grant.height).getContext('2d');
     ctx.drawImage(await loadImage(Buffer.from(result.url.split(',')[1]!,'base64')),0,0);
-    return [9,29,49].map(x=>Array.from(ctx.getImageData(x,3,1,1).data));
+    return ([[9,3],[29,3],[49,3],[29,10]] as const).map(([x,y])=>Array.from(ctx.getImageData(x,y,1,1).data));
   };
-  expect(await sample(all)).toEqual([[255,0,0,255],[0,255,0,255],[0,0,255,255]]);
-  expect(await sample(single)).toEqual([[255,0,0,255],[255,255,255,255],[255,255,255,255]]);
+  const pixels = await sample(all);
+  const half = pixels[1]![0]!;
+  expect(Math.abs(half - 127.5)).toBeLessThan(2);
+  expect(pixels).toEqual([[255,0,0,255],[half,255,half,255],[0,0,255,255],[255,half,half,255]]);
+  expect(await sample(single)).toEqual([[255,0,0,255],[255,255,255,255],[255,255,255,255],[255,255,255,255]]);
   expect(single.grant.images.map(i=>i.itemId)).toEqual([left!.item.id]);
   expect(single.grant.annotations).toEqual([{itemId:marks[0]!.item.id,targetItemId:left!.item.id,version:marks[0]!.versionId,poseVersion:marks[0]!.item.versionId,
     attachmentVersion:f.state().attachments!.find(row=>row.id===marks[0]!.item.id)!.versionId}]);
