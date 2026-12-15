@@ -4,7 +4,7 @@
   padding: 0;
   border: var(--search-border-width) solid var(--workspace-line);
   border-radius: var(--search-radius-12);
-  background: var(--card-color-ffffff);
+  background: var(--workspace-paper);
   color: var(--workspace-ink);
   box-shadow: var(--body-overlay-shadow);
   font-size: var(--search-font-14);
@@ -38,7 +38,9 @@
   margin: 0 var(--search-space-md) var(--search-space-sm);
 }
 .workspace-settings nav button {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   width: 100%;
   text-align: left;
   padding: var(--search-space-sm) var(--search-space-md);
@@ -74,4 +76,96 @@
     background: inherit;
   }
   .workspace-settings article { padding: var(--search-space-lg); }
+}
+
+.workspace-settings nav, .workspace-settings header { background: var(--workspace-surface); }
+.workspace-settings[data-quick] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  width: min(24rem, calc(100% - var(--search-compact-gutter)));
+  height: auto;
+  max-height: calc(100dvh - var(--search-compact-gutter));
+}
+.quick-appearance { overflow: auto; padding: var(--search-space-lg); }
+.theme-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: var(--search-space-sm);
+  margin-top: var(--search-space-md);
+}
+.theme-options button, .settings-tooltips, .settings-tooltips span {
+  display: flex;
+  align-items: center;
+  gap: var(--search-space-sm);
+}
+.theme-options button, .settings-tooltips {
+  padding: var(--search-space-md);
+  border-color: var(--workspace-line);
+  text-align: start;
+}
+.theme-options button span {
+  flex: none;
+  width: var(--search-space-lg);
+  height: var(--search-space-lg);
+  border-radius: var(--search-radius-6);
+  background: var(--apricot-sample);
+}
+.theme-options [data-skin="mist"] span { background: var(--mist-sample); }
+.theme-options [data-skin="pine"] span { background: var(--pine-sample); }
+.theme-options svg { margin-left: auto; flex: none; }
+.workspace-settings button:hover { background: var(--workspace-hover); }
+.theme-options button[aria-pressed="true"] {
+  border-color: var(--workspace-focus);
+  background: var(--canvas-tool-active);
+  color: var(--canvas-tool-active-ink);
+  font-weight: 600;
+}
+.settings-tooltips {
+  margin-top: var(--search-space-xl);
+  width: 100%;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.settings-tooltips span {
+  border-radius: var(--search-radius-12);
+  padding: 0 var(--search-space-sm);
+  font-size: var(--search-font-13);
+  background: var(--workspace-hover);
+}
+.settings-tooltips[aria-checked="true"] span { background: var(--workspace-ink); color: var(--workspace-paper); }
+
+.workspace-settings header { flex-wrap: wrap; }
+.appearance-save-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--search-space-xs);
+  background: var(--search-warning);
+  color: var(--workspace-ink);
+  padding: var(--search-space-xs) var(--search-space-sm);
+  border-radius: var(--search-radius-6);
+  font-size: var(--search-font-13);
+}
+.appearance-save-error button { padding: var(--search-space-xs); text-decoration: underline; }
+.workspace-settings .appearance-save-error { flex-basis: 100%; }
+.project-nav > .appearance-save-error { flex: none; }
+@media (max-height: 480px) {
+  /* 矮窗仍留出一整行项目，提示使用非模态导航旁边的空间。 */
+  .project-nav:not([aria-modal]) > .appearance-save-error {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: calc(100% + var(--search-space-xs));
+    width: max-content;
+    max-width: calc(100vw - 100% - 2 * var(--workspace-gutter) - var(--search-space-xs));
+  }
+}
+.workspace > .appearance-save-error {
+  position: absolute;
+  z-index: 12;
+  inset-block-start: calc(var(--workspace-topbar-height) + var(--search-space-sm));
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - var(--search-space-xl));
 }

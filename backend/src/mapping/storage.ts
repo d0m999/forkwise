@@ -140,6 +140,7 @@ export function openMapping(directory: string, options: CommitOptions = {}): Map
     db.exec(`
       CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, actor_id TEXT NOT NULL, type TEXT NOT NULL, projects TEXT NOT NULL, expires_at TEXT NOT NULL, capabilities TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_chat_layout(slot INTEGER PRIMARY KEY CHECK(slot=1), visible INTEGER NOT NULL CHECK(visible IN (0,1)), mode TEXT NOT NULL CHECK(mode IN ('sidebar','full')), width INTEGER NOT NULL CHECK(width BETWEEN 280 AND 720));
+      CREATE TABLE IF NOT EXISTS workspace_appearance(slot INTEGER PRIMARY KEY CHECK(slot=1), theme TEXT NOT NULL CHECK(theme IN ('apricot','mist','pine')), tooltips INTEGER NOT NULL CHECK(tooltips IN (0,1)));
       CREATE TABLE IF NOT EXISTS workspace_guide(slot INTEGER PRIMARY KEY CHECK(slot = 1), preference TEXT NOT NULL CHECK(preference IN ('skipped', 'completed')));
       CREATE TABLE IF NOT EXISTS mapping_projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, version_id TEXT NOT NULL, revision INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS workspace_external_shares(id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES mapping_projects(id),

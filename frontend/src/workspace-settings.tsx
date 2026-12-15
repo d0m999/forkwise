@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState, type RefObject } from 'react';
+import { AppearanceControls, AppearanceSaveError, CheckIcon, type AppearanceControlsProps } from './workspace-appearance';
 import './workspace-settings.css';
 
 function PrivacyNotice() {
@@ -33,11 +34,15 @@ function PrivacyNotice() {
 
 // 只登记已接通的页面。每组直接列出页面，宽窄布局共用同一份分类和选中项。
 const groups = [
-  { label: '工作台', pages: [{ id: 'privacy', label: 'AI 与隐私说明', Content: PrivacyNotice }] },
+  { label: '工作台', pages: [
+    { id: 'privacy', label: 'AI 与隐私说明', Content: PrivacyNotice },
+    { id: 'appearance', label: '外观', Content: AppearanceControls },
+  ] },
 ];
 const pages = groups.flatMap(group => group.pages);
 
-export function WorkspaceSettings({ dialog, narrow, close }: {
+export function WorkspaceSettings({ dialog, narrow, close, quick, appearance }: AppearanceControlsProps & {
+  quick: boolean;
   narrow: boolean;
   dialog: RefObject<HTMLDialogElement | null>;
   close: () => void;
@@ -62,7 +67,7 @@ export function WorkspaceSettings({ dialog, narrow, close }: {
     close();
   }
 
-  return <dialog ref={dialog} className="workspace-settings" data-project-navigation aria-labelledby="settings-title"
+  return <dialog ref={dialog} className="workspace-settings" data-quick={quick || undefined} data-project-navigation aria-labelledby="settings-title"
     onCancel={event => { event.preventDefault(); requestClose(); }}
     onKeyDown={event => {
       if (event.key !== 'Tab') return;
@@ -75,24 +80,27 @@ export function WorkspaceSettings({ dialog, narrow, close }: {
       }
     }}>
     <header>
-      <h2 id="settings-title">设置</h2>
+      <h2 id="settings-title">{quick ? '偏好设置' : '设置'}</h2>
       <button type="button" onClick={requestClose}>关闭</button>
+      <AppearanceSaveError appearance={appearance} />
     </header>
-    {!narrow ? <nav aria-label="设置分类">
-      {groups.map(group => <section key={group.label}>
-        <h3>{group.label}</h3>
-        {group.pages.map(page => <button key={page.id} type="button" aria-current={page === current ? 'page' : undefined}
-          onClick={() => setCurrent(page)}>{page.label}</button>)}
-      </section>)}
-    </nav> : <select aria-label="设置分类" value={current.id}
-      onChange={event => setCurrent(pages.find(page => page.id === event.target.value)!)}>
-      {groups.map(group => <optgroup key={group.label} label={group.label}>
-        {group.pages.map(page => <option key={page.id} value={page.id}>{page.label}</option>)}
-      </optgroup>)}
-    </select>}
-    <article key={current.id} tabIndex={0} aria-labelledby="settings-page">
-      <h3 id="settings-page">{current.label}</h3>
-      <current.Content />
-    </article>
+    {quick ? <div className="quick-appearance"><AppearanceControls appearance={appearance} /></div> : <>
+      {!narrow ? <nav aria-label="设置分类">
+        {groups.map(group => <section key={group.label}>
+          <h3>{group.label}</h3>
+          {group.pages.map(page => <button key={page.id} type="button" aria-current={page === current ? 'page' : undefined}
+            onClick={() => setCurrent(page)}>{page.label}{page === current && <CheckIcon />}</button>)}
+        </section>)}
+      </nav> : <select aria-label="设置分类" value={current.id}
+        onChange={event => setCurrent(pages.find(page => page.id === event.target.value)!)}>
+        {groups.map(group => <optgroup key={group.label} label={group.label}>
+          {group.pages.map(page => <option key={page.id} value={page.id}>{page.label}</option>)}
+        </optgroup>)}
+      </select>}
+      <article key={current.id} tabIndex={0} aria-labelledby="settings-page">
+        <h3 id="settings-page">{current.label}</h3>
+        <current.Content appearance={appearance} />
+      </article>
+    </>}
   </dialog>;
 }

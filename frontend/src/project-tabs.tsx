@@ -1,3 +1,4 @@
+import { useTooltips } from './workspace-appearance';
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { Project } from './api';
 
@@ -10,6 +11,7 @@ export function ProjectTabs({ projects, activeProjectId, disabled, compact, cont
   onSelect: (projectId: string) => void;
   onMore: () => void;
 }) {
+  const tooltips = useTooltips();
   const measure = useRef<HTMLDivElement>(null);
   const overflow = useRef<HTMLButtonElement>(null);
   const projectSignature = projects.map(project => `${project.id}\n${project.name}`).join('\0');
@@ -103,7 +105,7 @@ export function ProjectTabs({ projects, activeProjectId, disabled, compact, cont
         </button>;
       })}
     </div>
-    {overflowCount > 0 && <button ref={overflow} type="button" className="project-overflow" aria-label={`更多项目 ${overflowCount}`} title={`更多项目 ${overflowCount}`}
+    {overflowCount > 0 && <button ref={overflow} type="button" className="project-overflow" aria-label={`更多项目 ${overflowCount}`} title={tooltips ? `更多项目 ${overflowCount}` : undefined}
       onClick={onMore}><span className="topbar-full-label">更多项目 {overflowCount}</span><span className="topbar-short-label">更多</span></button>}
   </>;
 }

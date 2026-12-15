@@ -13,11 +13,12 @@ import { SnapshotMenu } from "./snapshot-menu";
 import type { MiniPosition, VideoDisplay } from './canvas-video-player';
 import { AddVideoLink, CanvasVideoNode, useShortLinkRequests, useVideoMetadata, videoNodes } from "./canvas-video";
 import { useVideoResize, VIDEO_DEFAULT_SIZE } from "./video-resize";
-import { CanvasToolButton } from "./canvas-tool-button";
+import { CanvasToolButton, CanvasZoomTools } from "./canvas-tool-button";
 import { ProjectMenu, type ExportStatus } from "./export-menu";
 import { importDialogOpen } from "./import-package";
 import { WorkspaceProjectDialog } from './workspace-project-dialog';
 import { WorkspaceGuide, type GuideAccessResult } from './workspace-guide';
+import { AppearanceSaveError, Tooltips, useAppearance } from './workspace-appearance';
 import { WorkspaceSettings } from './workspace-settings';
 import { WorkspaceBackup } from './workspace-backup';
 import { directoryIssue, ProjectDirectoryControl } from "./project-directory-control";
@@ -101,7 +102,6 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import {
   Background,
-  Controls,
   ReactFlow,
   ReactFlowProvider,
   SelectionMode,
@@ -692,6 +692,8 @@ function Workspace() {
     [bodyCard, setBodyCard] = useState<string | null>(null);
   const [mainView, setMainView] = useState<MainView>("board");
   const [chatCanvasInSplit, setChatCanvasInSplit] = useState(false);
+  const workspaceAppearance = useAppearance(localSessionReady && workspaceAccess !== 'revoked', revokeWorkspaceView);
+  const tooltips = workspaceAppearance.value?.tooltips ?? true;
   const layout = useChatLayout(localSessionReady && workspaceAccess !== "revoked", !!bodyCard && mainView === "split");
   const mobileNavigation = nav && layout.viewport <= 520;
   // 在菜单的 window 捕获监听和按钮/表单的默认动作前保护输入法选字。
@@ -3928,7 +3930,7 @@ function Workspace() {
     if (row?.target) {
       const target = [...state.cards, ...(state.images ?? [])].find(value => value.item.id === row.target?.itemId);
       if (!target) return;
-      return <button disabled={blocked} title={`附着到：${"title" in target ? target.title || "未命名卡片" : "图片"}`} onClick={() => {
+      return <button disabled={blocked} title={tooltips ? `附着到：${"title" in target ? target.title || "未命名卡片" : "图片"}` : undefined} onClick={() => {
         void action({ commandId: crypto.randomUUID(), projectId: state.project.id, type: "attachment.detach",
           expected: { attachment: row.versionId, target: { itemId: target.item.id, versionId: target.item.versionId } },
           payload: { itemId } });
@@ -4503,6 +4505,7 @@ function Workspace() {
   }, [dragBase, dragPose, projectFlowNode]);
 
   return (
+    <Tooltips value={tooltips}>
     <div
       className="workspace"
       style={{ "--agent-chat-width": (layout.sidebar ? layout.width : 0) + "px" } as CSSProperties}
@@ -4539,7 +4542,8 @@ function Workspace() {
       <WorkspaceGuide ready={workspaceAccess === 'ready'} showInvitation={layout.mainVisible && canOpenGuide && showNoProjects && !nav}
         editInProgress={guideEditInProgress} open={openGuide} dialog={guideDialog} navigation={navigation}
         onAccess={handleGuideAccess} />
-      {workspaceAccess === 'ready' && settingsSource && <WorkspaceSettings dialog={settingsDialog} narrow={layout.viewport <= 700}
+      {workspaceAccess === 'ready' && settingsSource && <WorkspaceSettings dialog={settingsDialog}
+        quick={settingsSource.hasAttribute('data-quick-preferences')} appearance={workspaceAppearance} narrow={layout.viewport <= 700}
         close={() => {
           setSettingsSource(null);
           (settingsSource.isConnected ? settingsSource : navigation.current)?.focus({ preventScroll: true });
@@ -4606,7 +4610,7 @@ function Workspace() {
             aria-description="见岔"
             aria-expanded={nav}
             aria-controls={nav ? 'project-navigation' : undefined}
-            title="项目导航"
+            title={tooltips ? '项目导航' : undefined}
             data-workspace-guide
             onMouseDown={event => event.preventDefault()}
             onClick={() => { setTopbarPopover(null); setNav(!nav); }}
@@ -4657,7 +4661,7 @@ function Workspace() {
             {state && workspaceAccess === 'ready' && <WorkspaceSelectionShare key={state.project.id} project={state.project}
               targets={selectedReferences} disabled={busy || historyBlocked || !!attachmentPick || guideEditInProgress} dialog={selectionShareDialog} />}
             {state && <button type="button" className="topbar-copy-reference" data-project-action aria-label="复制对象引用" disabled={!!copyReferenceReason}
-              title={copyReferenceReason ?? '复制对象引用'} onMouseDown={event => event.preventDefault()}
+              title={copyReferenceReason ?? (tooltips ? '复制对象引用' : undefined)} onMouseDown={event => event.preventDefault()}
               onClick={() => {
                 if (copyReferenceReason) return;
                 void navigator.clipboard.writeText(formatCanvasReference(state.project.id, selectedReferences[0]!))
@@ -4731,6 +4735,8 @@ function Workspace() {
           </div>
         </div>
       </header>
+      {!settingsSource && !nav && workspaceAccess === 'ready' &&
+        <AppearanceSaveError appearance={workspaceAppearance} />}
       {layout.issue && <div className="chat-layout-error" role="alert">
         {layout.issue === "read" ? "无法读取聊天布局偏好。" : "聊天布局偏好尚未保存。"}
         <button type="button" onClick={layout.retry}>重试</button>
@@ -4809,6 +4815,8 @@ function Workspace() {
           availableCardIds={new Set(state.cards.map(card => card.id))}
           close={() => setExternalCandidateSource(undefined)} locate={(reference, valid) => openCardReference(reference, valid, 'canvas')} />}
       {nav && <ProjectNavigation projects={navigationProjects} activeProjectId={activeProjectId} switchMessage={switchMessage}
+        appearanceError={!settingsSource && workspaceAccess === 'ready' &&
+          <AppearanceSaveError appearance={workspaceAppearance} />}
         mobile={mobileNavigation} pinned={pinned} onPin={() => setPinned(!pinned)}
         onMobileActive={() => { setTopbarPopover(null); setChatCardMenu(undefined); }}
         preserveFocus={guideEditInProgress || !!attachmentPick || !!document.activeElement?.closest('.paragraph-editor') ||
@@ -5063,12 +5071,6 @@ function Workspace() {
         {state ? (
           <ReactFlow
             style={{ '--connector-controls-layer': connectorTargets.controlsLayer, '--export-viewport-transform': exportVisual?.transform } as CSSProperties}
-            ariaLabelConfig={{
-              "controls.ariaLabel": "画布视图",
-              "controls.zoomIn.ariaLabel": "放大",
-              "controls.zoomOut.ariaLabel": "缩小",
-              "controls.fitView.ariaLabel": "适应画布",
-            }}
             nodes={singleCardDragNodes ?? [...nodes, ...textNodes, ...canvasVideos, ...canvasImages, ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, annotationAction, layerProps), ...canvasStrokes].map(projectCanvasNode)}
             onNodeClick={(event, node) => {
               awaitBodySelection.current = false;
@@ -5164,7 +5166,7 @@ function Workspace() {
             }}
           >
             <Background gap={24} size={1.5} color="var(--canvas-grid-color)" bgColor="var(--canvas-grid-surface)" />
-            <Controls className="canvas-zoom-tools" position="bottom-right" orientation="horizontal" showInteractive={false} />
+            <CanvasZoomTools />
             <ViewportPortal>
               {!exportVisual && highlightedReference && referenceHighlight && <div key={referenceHighlight.key} aria-hidden="true"
                 className="image-reference-highlight"
@@ -5713,6 +5715,7 @@ function Workspace() {
         </WorkspaceProjectDialog>
       )}
     </div>
+    </Tooltips>
   );
 }
 createRoot(document.getElementById("root")!).render(

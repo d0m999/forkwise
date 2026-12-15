@@ -1,3 +1,4 @@
+import { useTooltips } from './workspace-appearance';
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useReactFlow } from "@xyflow/react";
 import { TextObjectTools } from "./text-object-tools";
@@ -30,6 +31,7 @@ export type TextData = {
   focus: () => void;
 };
 export function CanvasTextNode({ data, selected }: NodeProps<Node<TextData>>) {
+  const tooltips = useTooltips();
   const element = useRef<HTMLElement>(null),
     layout = useRef<HTMLDivElement>(null),
     flow = useReactFlow();
@@ -131,7 +133,7 @@ export function CanvasTextNode({ data, selected }: NodeProps<Node<TextData>>) {
             key={handle}
             className={`text-resize text-resize-${handle} nodrag nopan`}
             aria-label={`调整文字尺寸：${label}`}
-            title="方向键调整，Shift 加快"
+            title={tooltips ? '方向键调整，Shift 加快' : undefined}
             onKeyDown={(event) =>
               geometry.key(event, handle as keyof typeof textHandles)
             }

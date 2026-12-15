@@ -1,3 +1,4 @@
+import { useTooltips } from './workspace-appearance';
 import { useEffect, useId, useRef } from 'react';
 
 export type TopbarContextAction = { id: string; label: string; shortLabel?: string; run: () => void | Promise<void> };
@@ -7,6 +8,7 @@ export function TopbarContext({ actions, open, onOpenChange }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const tooltips = useTooltips();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const primaryButton = useRef<HTMLButtonElement>(null);
@@ -79,7 +81,7 @@ export function TopbarContext({ actions, open, onOpenChange }: {
     items[next]?.focus({ preventScroll: true });
   }}>
     <button ref={primaryButton} type="button" className="topbar-context-primary" aria-label={primary.label}
-      title={primary.label} onClick={() => { onOpenChange(false); void primary.run(); }}>
+      title={tooltips ? primary.label : undefined} onClick={() => { onOpenChange(false); void primary.run(); }}>
       {primary.shortLabel ? <><span className="topbar-full-label">{primary.label}</span><span className="topbar-short-label">{primary.shortLabel}</span></> : primary.label}
     </button>
     {!!rest.length && <>

@@ -1,3 +1,4 @@
+import { useTooltips } from './workspace-appearance';
 import { captureSpatial, frameCandidate, frameDescendants, frameResizePlan } from '../../backend/src/mapping/frame-spatial';
 import { Fragment, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { Command, ProjectState } from './api';
@@ -105,6 +106,7 @@ export function CanvasFrames({ state, preview, selectedId, selectedIds = [], cho
   move: ReturnType<typeof useFrameMove>; focusId: string | null; onFocusRestored: (id: string) => void;
   onDraft: (dirty: boolean) => void;
 }) {
+  const tooltips = useTooltips();
   const [editing, setEditing] = useState<{ projectId: string; id: string; versionId: string } | null>(null);
   const [name, setName] = useState('');
   const [background, setBackground] = useState('');
@@ -169,7 +171,7 @@ export function CanvasFrames({ state, preview, selectedId, selectedIds = [], cho
             }} />
           <input aria-label="分区背景" type="text" placeholder="透明" value={background} readOnly={blocked}
             onChange={event => { const next = event.target.value; setBackground(next); notifyDraft(name, next); }} onKeyDown={event => event.stopPropagation()} />
-          <button type="button" disabled={blocked} title="仅移除外框，保留内容"
+          <button type="button" disabled={blocked} title={tooltips ? '仅移除外框，保留内容' : undefined}
             onClick={() => {
               const session = editing;
               execute(deleteFrameCommand(state, frame), () => choose(null),
@@ -184,7 +186,7 @@ export function CanvasFrames({ state, preview, selectedId, selectedIds = [], cho
             onDoubleClick={() => begin(frame)}>{frame.name}</button>
           {selectedId === frame.id && <div className="canvas-frame-actions nodrag nopan" role="toolbar" aria-label="分区操作">
             <button type="button" disabled={blocked} onClick={() => begin(frame)}>重命名分区</button>
-            <button type="button" disabled={blocked} title="仅移除外框，保留内容"
+            <button type="button" disabled={blocked} title={tooltips ? '仅移除外框，保留内容' : undefined}
               onClick={() => execute(deleteFrameCommand(state, frame), () => choose(null))}>删除分区</button>
           </div>}
         </div>}
@@ -193,7 +195,7 @@ export function CanvasFrames({ state, preview, selectedId, selectedIds = [], cho
         width: move.positions[frame.id]?.width ?? frame.pose.width, height: move.positions[frame.id]?.height ?? frame.pose.height }}>
         {(['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const).map(corner =>
           <button key={corner} ref={element => { handles.current[`${frame.id}:${corner}`] = element; }} type="button" className="frame-resize-handle nodrag nopan" data-corner={corner}
-            aria-label={`调整分区范围：${frameHandleNames[corner]}`} title="方向键调整，Enter 保存，Esc 取消" disabled={blocked}
+            aria-label={`调整分区范围：${frameHandleNames[corner]}`} title={tooltips ? '方向键调整，Enter 保存，Esc 取消' : undefined} disabled={blocked}
             onPointerDown={event => move.startResize(event, frame, corner)}
             onBlur={() => { if (move.hasKeyboardResize()) move.cancel(); }}
             onKeyDown={event => {

@@ -1,3 +1,4 @@
+import { useTooltips } from './workspace-appearance';
 import { memo, useId, useLayoutEffect, useMemo, useRef, type PointerEvent, type RefObject } from 'react';
 import { DEFAULT_CONNECTOR_STYLE, type CanvasConnector as Connector, type ConnectorEndpoint, type ConnectorStyle } from '../../backend/src/mapping/connector-contracts';
 import type { ConnectorDraft } from './connector-create';
@@ -7,10 +8,11 @@ import { ConnectorLabel, type LabelEditor } from './connector-label';
 
 export function ConnectorEntries({ values, direct, choose, preview }: { values: ConnectorTarget[]; direct: boolean;
   choose: (value: ConnectorTarget, element: HTMLElement) => void; preview: (value: ConnectorTarget) => void }) {
+  const tooltips = useTooltips();
   const names = { top: '上', right: '右', bottom: '下', left: '左' };
   return <>{values.map(value => <button key={JSON.stringify([value.targetKind ?? 'item', value.itemId, value.side])} type="button"
     className="connector-entry nodrag nopan" aria-label={value.label + ' 连线起点：' + names[value.side]}
-    title="从这里拖动连线"
+    title={tooltips ? '从这里拖动连线' : undefined}
     data-direct-entry={direct || undefined}
     data-connector-kind={value.targetKind ?? 'item'} data-connector-item={value.itemId} data-connector-side={value.side}
     onFocus={() => preview(value)} onClick={event => { if (event.detail === 0) choose(value, event.currentTarget); }}

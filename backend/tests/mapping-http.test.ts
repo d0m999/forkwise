@@ -216,3 +216,35 @@ it('HTTP 可信项目编辑委托与 UI 共用 execute；请求自报 human、�
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+it('工作台外观只允许本人调整，按字段保存且不占研究历史', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'forkwise-appearance-'));
+  const mapping = openMapping(directory);
+  const origin = 'http://127.0.0.1:8790';
+  const app = createWorkspaceApp(mapping, origin, () => new Response(''));
+  try {
+    const owner = mapping.access.issue('human', ['*']);
+    const actor = mapping.access.authenticate(owner);
+    const projectId = 'appearance-project';
+    mapping.execute({ type: 'project.create', projectId, commandId: 'create', expected: null, payload: { name: '研究' } }, actor);
+    const history = mapping.read({ type: 'history', projectId }, actor);
+    const request = (token: string, patch?: object) => app.request(origin + '/api/workspace/appearance', {
+      headers: { Authorization: 'Bearer ' + token, Origin: origin, 'Content-Type': 'application/json' },
+      ...(patch && { method: 'PUT', body: JSON.stringify(patch) }),
+    });
+    expect(await (await request(owner)).json()).toEqual({ theme: 'apricot', tooltips: true });
+    for (const token of [mapping.access.issue('human', [projectId]), mapping.access.issue('agent', [projectId])]) {
+      expect((await request(token)).status).toBe(403);
+      expect((await request(token, { theme: 'pine' })).status).toBe(403);
+    }
+    for (const patch of [{}, { theme: 'unknown' }, { tooltips: 1 }, { theme: 'mist', projectId }])
+      expect((await request(owner, patch)).status).toBe(400);
+    expect((await request(owner, { theme: 'pine' })).status).toBe(204);
+    expect((await request(owner, { tooltips: false })).status).toBe(204);
+    expect(await (await request(owner)).json()).toEqual({ theme: 'pine', tooltips: false });
+    expect(mapping.read({ type: 'history', projectId }, actor)).toEqual(history);
+  } finally {
+    mapping.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

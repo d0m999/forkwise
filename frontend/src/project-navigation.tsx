@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Project } from './api';
 import { NewProjectIcon } from './new-project';
 
@@ -15,7 +15,7 @@ function revealRow(panel: HTMLDivElement, current: HTMLButtonElement) {
 }
 
 export function ProjectNavigation({ projects, activeProjectId, switchMessage, pinned, onPin, onClose, onSelect,
-  mobile, onMobileActive, disabled, creationUnavailable, preserveFocus, empty, onCreate, settings, guide, backup }: {
+  mobile, onMobileActive, disabled, creationUnavailable, preserveFocus, empty, onCreate, settings, guide, backup, appearanceError }: {
   projects: Project[];
   activeProjectId: string | undefined;
   switchMessage: string;
@@ -30,6 +30,7 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
   preserveFocus: boolean;
   empty: boolean;
   onCreate: (source: HTMLButtonElement) => void;
+  appearanceError: ReactNode;
   settings: WorkspaceAction | undefined;
   guide: WorkspaceAction | undefined;
   backup: WorkspaceAction | undefined;
@@ -156,6 +157,7 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
       {mobile ? <button type="button" aria-label="关闭项目导航" onClick={() => onClose(true)}>关闭</button>
         : <button type="button" aria-pressed={pinned} onClick={onPin}>保持展开</button>}
     </div>
+    {appearanceError}
     <div className="project-nav-list" role="group" aria-label="项目列表" ref={list} onKeyDown={event => {
       const key = event.key;
       if (key !== 'ArrowUp' && key !== 'ArrowDown' && key !== 'Home' && key !== 'End') return;
@@ -207,6 +209,11 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
           title={settings.disabled ? '结束当前操作后可打开设置' : undefined}
           onMouseDown={event => event.preventDefault()} onClick={event => { if (!settings.disabled) settings.open(event.currentTarget); }}>
           设置
+        </button>}
+        {settings && <button type="button" aria-haspopup="dialog" aria-disabled={settings.disabled} data-workspace-settings data-quick-preferences
+          title={settings.disabled ? '结束当前操作后可打开偏好设置' : undefined}
+          onMouseDown={event => event.preventDefault()} onClick={event => { if (!settings.disabled) settings.open(event.currentTarget); }}>
+          偏好设置
         </button>}
         {guide && <button type="button" aria-haspopup="dialog" data-workspace-guide aria-disabled={guide.disabled}
           title={guide.disabled ? '结束当前操作后可查看引导' : undefined}

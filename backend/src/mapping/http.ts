@@ -5,6 +5,7 @@ import { imageLayout as imageLayoutSchema } from '../agent-chat/image-context.js
 import { parseCanvasReference, parseCardReference } from './card-reference.js';
 import { CardReader, changeContext, hashText, questionParts } from '../agent-chat/card-context.js';
 import { confirmedMaterials } from '../agent-chat/disclosure.js';
+import { appearancePatch } from './workspace-appearance.js';
 import { chatLayoutPatch } from './chat-layout.js';
 import { chooseProjectDirectory } from './project-directory.js';
 import { Hono, type MiddlewareHandler } from 'hono';
@@ -273,6 +274,12 @@ export function createWorkspaceApp(
   app.put('/api/workspace/chat-layout', async c => {
     const value = chatLayoutPatch.parse(await c.req.json());
     mapping.saveChatLayout(c.get('principal'), value);
+    return c.body(null, 204);
+  });
+  app.get('/api/workspace/appearance', c => c.json(mapping.readAppearance(c.get('principal'))));
+  app.put('/api/workspace/appearance', async c => {
+    const patch = appearancePatch.parse(await c.req.json());
+    mapping.saveAppearance(c.get('principal'), patch);
     return c.body(null, 204);
   });
   app.get('/api/workspace/guide', (c) =>

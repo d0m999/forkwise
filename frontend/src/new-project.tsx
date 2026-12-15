@@ -1,3 +1,4 @@
+import { useTooltips } from './workspace-appearance';
 import { ProjectDirectoryField } from "./project-directory-field";
 import { useEffectEvent, useLayoutEffect, useState, type FormEvent, type RefObject } from "react";
 import { type Command } from "./api";
@@ -23,6 +24,7 @@ export function NewProject({ disabled, create, retry, dialog, source, onOpen, on
   unavailable: boolean;
   create: (command: CreateProject) => Promise<true | string>;
 }) {
+  const tooltips = useTooltips();
   const [name, setName] = useState("未命名研究");
   const [path, setPath] = useState<string | null>(null);
   const [submission, setSubmission] = useState<"idle" | "waiting" | "created">("idle");
@@ -71,7 +73,7 @@ export function NewProject({ disabled, create, retry, dialog, source, onOpen, on
   }
 
   return <>
-    <button type="button" className="project-create" aria-label="新建研究" title="新建研究" aria-haspopup="dialog"
+    <button type="button" className="project-create" aria-label="新建研究" title={tooltips ? '新建研究' : undefined} aria-haspopup="dialog"
       aria-disabled={unavailable || undefined} disabled={disabled}
       onClick={event => { if (!unavailable) onOpen(event.currentTarget); }}>
       <NewProjectIcon />

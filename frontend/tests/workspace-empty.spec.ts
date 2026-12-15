@@ -49,7 +49,7 @@ test('零项目导航提示空态，从底部创建成功后还焦 Logo', async 
   await expect(navigation.getByRole('group', { name: '项目列表' }).getByRole('button')).toHaveCount(0);
   await expect(create).toBeFocused();
   await expect(create).toBeInViewport({ ratio: 1 });
-  await expect(navigation.getByRole('region', { name: '工作台' }).getByRole('button')).toHaveText(['设置', '画布引导', '备份与恢复']);
+  await expect(navigation.getByRole('region', { name: '工作台' }).getByRole('button')).toHaveText(['设置', '偏好设置', '画布引导', '备份与恢复']);
   await page.screenshot({ path: info.outputPath('empty-projects.png') });
   await page.setViewportSize({ width: 320, height: 220 });
   await expect(page.getByRole('banner', { includeHidden: true })

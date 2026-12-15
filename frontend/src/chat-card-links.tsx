@@ -1,3 +1,4 @@
+import { useTooltips } from './workspace-appearance';
 import { parseCardReference } from '../../backend/src/mapping/card-reference';
 import type { CanvasChip, CanvasTarget } from "../../backend/src/mapping/canvas-context";
 import type { PdfSource } from "../../backend/src/agent-chat/pdf-context";
@@ -26,6 +27,7 @@ export function ChatQuestion({ parts, onOpen, navigate }: { parts: RecordedQuest
 
 export function ChatCardLinks({ conversationId, imageSources, onImage, attached, sources, pdfSources, attachedObjects, selectionSources, projectId, onOpen, navigate, restoreExpanded }: { conversationId:string; imageSources:ImageSource[] | undefined; onImage(source:ImageSource, stillCurrent:()=>boolean):Promise<void | false>; attachedObjects:CanvasChip[] | undefined; selectionSources:(CanvasTarget & {version:string})[] | undefined; pdfSources: PdfSource[] | undefined; projectId:string | undefined; attached?: CardChip[]; sources?: CardSource[]; onOpen: OpenChatCard;
   navigate:NavigateChatSource; restoreExpanded:boolean }) {
+  const tooltips = useTooltips();
   const [expanded, setExpanded] = useState(false);
   const [error, setError] = useState("");
   const [foreignBody,setForeignBody] = useState<{title:string;text:string}>();
@@ -96,7 +98,7 @@ export function ChatCardLinks({ conversationId, imageSources, onImage, attached,
       const source = sources?.find(item => item.reference === row.reference);
       const bodyAction = 'body:' + row.reference, canvasAction = 'canvas:' + row.reference;
       return <div key={row.reference}>
-        <button type="button" data-source-action={bodyAction} data-chat-search-part title="打开正文" onClick={() => void open(row.reference, "body", bodyAction)}>{row.title || "未命名卡片"}</button>
+        <button type="button" data-source-action={bodyAction} data-chat-search-part title={tooltips ? '打开正文' : undefined} onClick={() => void open(row.reference, "body", bodyAction)}>{row.title || "未命名卡片"}</button>
         <button type="button" data-source-action={canvasAction} aria-label={`定位${row.title || "未命名卡片"}`} onClick={() => void open(row.reference, "canvas", canvasAction)}>定位</button>
         {source && <small>{(source.versions ?? [source]).map(item => (item.part === "title" ? "标题版本 " : "正文版本 ") + item.version).join(" · ")}</small>}
         {source?.blockId && source.start !== undefined && <small>段落 {source.blockId} · 字符 {source.start + 1}–{source.end}</small>}

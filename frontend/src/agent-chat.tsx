@@ -1,3 +1,4 @@
+import { useTooltips } from './workspace-appearance';
 import { formatPdfReference, parseCardReference } from '../../backend/src/mapping/card-reference';
 import { HandoffPicker, ReceivedHandoff, type HandoffView } from './chat-handoff';
 import { DiagnosticDisclosure, DiagnosticField, DiagnosticValue } from './agent-chat-diagnostics';
@@ -573,6 +574,7 @@ function ChatModelPicker({ model, nativeModels, qualified, disabled, blockedByTu
   model: string; nativeModels: readonly string[]; qualified: boolean; disabled: boolean;
   blockedByTurn: boolean; onChange: (model: string) => void;
 }) {
+  const tooltips = useTooltips();
   const [open, setOpen] = useState(false);
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -587,7 +589,7 @@ function ChatModelPicker({ model, nativeModels, qualified, disabled, blockedByTu
     <button ref={trigger} type="button" className="agent-chat-model-trigger" aria-label="本轮模型"
       aria-describedby={id + '-value'} aria-haspopup="menu" aria-expanded={open && !disabled}
       aria-controls={open && !disabled ? id : undefined} disabled={disabled}
-      title={blockedByTurn ? '本轮结束后可切换' : '本轮模型'} onClick={() => setOpen(value => !value)}
+      title={blockedByTurn ? '本轮结束后可切换' : tooltips ? '本轮模型' : undefined} onClick={() => setOpen(value => !value)}
       onKeyDown={event => {
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
         event.preventDefault();
@@ -1118,6 +1120,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   deferSend(key: string): void;
   updateSend(key: string, previous: ComposerSend | undefined, next: ComposerSend | undefined, error?: ComposerSendRecovery): boolean;
 }) {
+  const tooltips = useTooltips();
   const [directory, setDirectory] = useState<{path:string | null | undefined; signature:string | undefined}>();
   const workspaceDirectory = directory?.path;
   const [chatStatus, setChatStatus] = useState<ChatStatus>();
@@ -3171,7 +3174,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
   const interruptButton = stopAvailable && <button key="stop" type="button" ref={stopControl}
     className="agent-chat-compose-action agent-chat-compose-stop" disabled={pending || stopping || !current?.activeTurnId}
     data-chat-primary={composerKey}
-    aria-label={stopping ? '正在中断…' : '中断本轮'} title={stopping ? '正在中断…' : '中断本轮'}
+    aria-label={stopping ? '正在中断…' : '中断本轮'} title={!tooltips ? undefined : stopping ? '正在中断…' : '中断本轮'}
     onClick={() => void interruptTurn()}><ChatMessageIcon name="stop" size={20} /></button>;
 
   const openPin = (visit:()=>Promise<unknown>) => {
@@ -3230,7 +3233,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
                 : <path d="m12 2 10 10-10 10L2 12Z" />}
             </svg>
             {deleted ? <span className="agent-chat-fixed-name" title={title}>{title} · 已删除</span> :
-              <button type="button" className="agent-chat-fixed-name" title={`${openLabel} · ${title}`} onClick={open}>{title}</button>}
+              <button type="button" className="agent-chat-fixed-name" title={tooltips ? `${openLabel} · ${title}` : title} onClick={open}>{title}</button>}
             <button type="button" className="agent-chat-fixed-remove" disabled={!pinsWritable} aria-label={`取消固定${title}`}
               onClick={event => {
                 if (!pinScope || !pinsWritable) return;
@@ -3615,7 +3618,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
                 (sendConstraint && !externalCard && !offer) || refusedExternal || (plan && planHintFor === current.id)) &&
               <div className="agent-chat-compose-status">
                 {approvalWaiting && !!current.receivedCharacters && <p>已收到 {current.receivedCharacters} 个字符</p>}
-                {previewModel && <p title="本轮实际模型">{modelLabels[previewModel] ?? previewModel}</p>}
+                {previewModel && <p title={tooltips ? '本轮实际模型' : undefined}>{modelLabels[previewModel] ?? previewModel}</p>}
                 {sendConstraint && !externalCard && !offer && <p id="agent-chat-send-constraint">{sendConstraint}</p>}
                 {materialSummary && <p>{materialSummary}</p>}
                 {refusedExternal && <p role="status">已拒绝外传，本次未发送。</p>}
@@ -3707,7 +3710,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
               </>}
               action={<div className="agent-chat-compose-action-slot" data-chat-primary={composerKey}>
                 {interruptButton || <button key={sendCoolingDown ? 'send-cooldown' : 'send'}
-                  type="submit" className="agent-chat-compose-action agent-chat-primary" aria-label="发送" title="发送" disabled={!canSend}
+                  type="submit" className="agent-chat-compose-action agent-chat-primary" aria-label="发送" title={tooltips ? '发送' : undefined} disabled={!canSend}
                   aria-describedby={sendConstraint && !externalCard && !offer ? 'agent-chat-send-constraint' : undefined}><ChatMessageIcon name="send" size={20} /></button>}
               </div>}
               metadata={<ChatMetaBar state={runState} receivedCharacters={current.receivedCharacters}

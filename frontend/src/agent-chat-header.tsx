@@ -1,3 +1,4 @@
+import { useTooltips } from './workspace-appearance';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { CardIcon } from './card-icons';
 
@@ -38,6 +39,7 @@ export function ChatHeader({ open, title, project, selectedId, listOpen, listId,
   diagnostics: { scope: string; render: (visible: boolean) => ReactNode } | undefined;
   conversationTrigger: RefObject<HTMLButtonElement | null>; moreTrigger: RefObject<HTMLButtonElement | null>;
 }) {
+  const tooltips = useTooltips();
   const [popup, setPopup] = useState<Popup>();
   const [compact, setCompact] = useState(false);
   const header = useRef<HTMLElement>(null);
@@ -136,7 +138,7 @@ export function ChatHeader({ open, title, project, selectedId, listOpen, listId,
     }}>
     <h2 id="agent-chat-title" className="agent-chat-live-status">Codex 对话</h2>
     <button type="button" className="agent-chat-switcher" aria-label="对话列表" aria-describedby={hasApproval ? `${detailsId} ${approvalStatusId}` : detailsId}
-      aria-expanded={listOpen} aria-controls={listOpen ? listId : undefined} title={listOpen ? '返回对话' : '对话列表'}
+      aria-expanded={listOpen} aria-controls={listOpen ? listId : undefined} title={!tooltips ? undefined : listOpen ? '返回对话' : '对话列表'}
       data-conversation-id={selectedId} ref={conversationTrigger}
       disabled={!scopeReady && !listOpen}
       onClick={() => { dismiss(); toggleList(); }}>
@@ -149,19 +151,19 @@ export function ChatHeader({ open, title, project, selectedId, listOpen, listId,
       {!listOpen && <HeaderIcon name="down" />}
     </button>
     <div className="agent-chat-header-actions">
-      <button type="button" aria-label="新建对话" title="新建对话" disabled={createDisabled} onClick={() => { dismiss(); create(); }}>
+      <button type="button" aria-label="新建对话" title={tooltips ? '新建对话' : undefined} disabled={createDisabled} onClick={() => { dismiss(); create(); }}>
         <HeaderIcon name="new" />
       </button>
-      <button type="button" aria-label="更多对话操作" title="更多对话操作" ref={moreTrigger}
+      <button type="button" aria-label="更多对话操作" title={tooltips ? '更多对话操作' : undefined} ref={moreTrigger}
         aria-haspopup={showingDiagnostics ? 'dialog' : 'menu'} aria-expanded={popup === 'more' || showingDiagnostics}
         aria-controls={showingDiagnostics ? diagnosticsId : popup === 'more' ? menuId : undefined}
         onClick={() => {
           if (popup === 'more' || showingDiagnostics) dismiss(true);
           else setPopup('more');
         }}><CardIcon name="更多" /></button>
-      {!compact && <button type="button" data-chat-layout-control ref={fullButton} aria-label={fullLabel} title={fullLabel}
+      {!compact && <button type="button" data-chat-layout-control ref={fullButton} aria-label={fullLabel} title={tooltips ? fullLabel : undefined}
         aria-pressed={full} onClick={toggleFull}><HeaderIcon name={full ? 'restore' : 'expand'} /></button>}
-      <button type="button" data-chat-layout-control data-chat-close aria-label="关闭对话面板" title="关闭对话面板"
+      <button type="button" data-chat-layout-control data-chat-close aria-label="关闭对话面板" title={tooltips ? '关闭对话面板' : undefined}
         onClick={close}><CardIcon name="关闭" /></button>
     </div>
     {popup === 'more' && <div id={menuId} className="agent-chat-header-popover agent-chat-more-menu" role="menu"

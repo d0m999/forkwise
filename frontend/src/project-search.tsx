@@ -1,3 +1,4 @@
+import { useTooltips } from './workspace-appearance';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, type Card } from "./api";
 import { retainSearchHit, type SearchReading } from "./search-reading";
@@ -124,6 +125,7 @@ export function ProjectSearch({
   onOpen: (reading: SearchReading, valid: () => boolean) => Promise<boolean>;
   onLaunch?: () => void;
 }) {
+  const tooltips = useTooltips();
   const [open, setOpen] = useState(false),
     [text, setText] = useState("");
   const [composing, setComposing] = useState(false),
@@ -409,7 +411,7 @@ export function ProjectSearch({
         className="project-search-trigger"
         aria-label="搜索当前项目卡片"
         aria-keyshortcuts="Control+K Meta+K"
-        title="搜索当前项目卡片"
+        title={tooltips ? '搜索当前项目卡片' : undefined}
         disabled={disabled}
         onClick={() => { launch.current?.(); setOpen(true); }}
       >

@@ -1,3 +1,4 @@
+import { useTooltips } from './workspace-appearance';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import type { CardChip } from "../../backend/src/agent-chat/card-context";
 import type { OpenChatCard } from "./chat-card-links";
@@ -229,6 +230,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
   action: ReactNode;
   metadata: ReactNode;
 }) {
+  const tooltips = useTooltips();
   const composer = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const rendered = useRef<DraftPart[] | undefined>(undefined);
@@ -545,7 +547,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
     }} />
     <div className="agent-chat-compose-toolbar">
       {settings}
-      {mentionSource && <button type="button" ref={trigger} className="agent-chat-mention-trigger" aria-label="引用画布卡片" title="引用画布卡片"
+      {mentionSource && <button type="button" ref={trigger} className="agent-chat-mention-trigger" aria-label="引用画布卡片" title={tooltips ? '引用画布卡片' : undefined}
       aria-haspopup="listbox" aria-expanded={!!activeMention} aria-controls={activeMention ? listId : undefined}
       disabled={readOnly} onMouseDown={event => event.preventDefault()} onClick={() => {
         if (composing.current) return;

@@ -1,5 +1,6 @@
 import type { ChatCandidateOrigin } from './chat-candidate.js';
 import { centerMotion } from './image-placement.js';
+import { initialAppearance, type AppearancePatch, type WorkspaceAppearance } from './workspace-appearance.js';
 import { initialChatLayout, type ChatLayout, type ChatLayoutPatch } from './chat-layout.js';
 import { bindProjectDirectory, inspectProjectDirectory, setProjectDirectory, type ProjectDirectory } from './project-directory.js';
 import { resizeFrame } from './frame-resize.js';
@@ -216,6 +217,24 @@ export class Mapping {
       this.db.prepare(`INSERT INTO workspace_chat_layout VALUES(1,?,?,?)
         ON CONFLICT(slot) DO UPDATE SET visible=excluded.visible, mode=excluded.mode, width=excluded.width`)
         .run(Number(patch.visible ?? previous.visible), patch.mode ?? previous.mode, patch.width ?? previous.width);
+    }).immediate();
+  }
+
+  readAppearance(actor: Principal): WorkspaceAppearance {
+    this.access.validate(actor);
+    this.access.human(actor);
+    this.access.project(actor, '*');
+    const row = this.db.prepare('SELECT theme, tooltips FROM workspace_appearance WHERE slot=1').get() as
+      { theme: WorkspaceAppearance['theme']; tooltips: number } | undefined;
+    return row ? { theme: row.theme, tooltips: Boolean(row.tooltips) } : initialAppearance;
+  }
+
+  saveAppearance(actor: Principal, patch: AppearancePatch) {
+    this.db.transaction(() => {
+      const previous = this.readAppearance(actor);
+      this.db.prepare(`INSERT INTO workspace_appearance(slot,theme,tooltips) VALUES(1,?,?)
+        ON CONFLICT(slot) DO UPDATE SET theme=excluded.theme, tooltips=excluded.tooltips`)
+        .run(patch.theme ?? previous.theme, Number(patch.tooltips ?? previous.tooltips));
     }).immediate();
   }
 

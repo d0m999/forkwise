@@ -1,3 +1,4 @@
+import { useTooltips } from './workspace-appearance';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Block } from '../../backend/src/mapping/contracts';
@@ -135,6 +136,7 @@ export function ParagraphEditor({
   onHistory: (direction: 'undo' | 'redo') => Promise<void>;
   onOriginalCopy: (before: Block[], after: Block[]) => void;
 }) {
+  const tooltips = useTooltips();
   const element = useRef<HTMLDivElement>(null),
     wrapper = useRef<HTMLDivElement>(null);
   const composing = useRef(false),
@@ -1783,7 +1785,7 @@ export function ParagraphEditor({
                 className="block-handle"
                 data-block-selector
                 aria-label={`选择块：${control.name}`}
-                title="选择内容块；Shift 连续选择；拖动调整顺序"
+                title={tooltips ? '选择内容块；Shift 连续选择；拖动调整顺序' : undefined}
                 onFocus={() => activateBlock(control.id)}
                 onMouseDown={(event) => event.preventDefault()}
                 onPointerDown={(event) => drag.begin(event, control.id)}

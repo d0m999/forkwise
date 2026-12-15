@@ -1,3 +1,5 @@
+import { ControlButton, Controls, useReactFlow, useStore } from '@xyflow/react';
+import { useTooltips } from './workspace-appearance';
 import { useLayoutEffect, useRef, useState, type ComponentPropsWithRef } from 'react';
 
 // Outlines from the R2 prototype. See its vendor/LICENSE-lucide.txt.
@@ -24,6 +26,7 @@ type ToolButtonProps = ComponentPropsWithRef<'button'> & {
 };
 
 export function CanvasToolButton({ label, hint = label, children, ...props }: ToolButtonProps) {
+  const tooltips = useTooltips();
   return (
     <button type="button" className="canvas-tool-button" aria-label={label}
       data-mode-tool={label === '选择' || label === '移动' || undefined} {...props}>
@@ -32,9 +35,31 @@ export function CanvasToolButton({ label, hint = label, children, ...props }: To
         {icons[label]}
       </svg>
       {children}
-      <span role="tooltip" className="canvas-tool-hint">{hint}</span>
+      {tooltips && <span role="tooltip" className="canvas-tool-hint">{hint}</span>}
     </button>
   );
+}
+
+// React Flow 的默认按钮共用 title 和 aria-label。用同一套视口操作独立控制提示。
+export function CanvasZoomTools() {
+  const tooltips = useTooltips();
+  const { zoomIn, zoomOut, fitView } = useReactFlow();
+  const atMax = useStore(state => state.transform[2] >= state.maxZoom);
+  const atMin = useStore(state => state.transform[2] <= state.minZoom);
+  const controls = [
+    { key: 'zoomin', name: '放大', path: 'M5 12h14M12 5v14', run: zoomIn, disabled: atMax },
+    { key: 'zoomout', name: '缩小', path: 'M5 12h14', run: zoomOut, disabled: atMin },
+    { key: 'fitview', name: '适应画布', path: 'M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3', run: fitView, disabled: false },
+  ];
+  return <Controls className="canvas-zoom-tools" position="bottom-right" orientation="horizontal" aria-label="画布视图"
+    showInteractive={false} showZoom={false} showFitView={false}>
+    {controls.map(({ key, name, path, run, disabled }) => <ControlButton key={key}
+      className={'react-flow__controls-' + key} aria-label={name} title={tooltips ? name : undefined}
+      disabled={disabled} onClick={() => { void run(); }}>
+      <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"
+        strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path fill="none" d={path} /></svg>
+    </ControlButton>)}
+  </Controls>;
 }
 
 export function CanvasPresetTool<T extends string>({ label, menuLabel, options, active, disabled, choose }: {

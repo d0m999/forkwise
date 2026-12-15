@@ -5,8 +5,6 @@
   --canvas-tool-gap: 3px;
   --canvas-history-clearance: 96px;
   --canvas-wrapped-dock-clearance: calc(var(--canvas-dock-bottom) + 2 * var(--canvas-tool-size) + var(--canvas-tool-gap) + 20px);
-  --canvas-tool-active: #fff0de;
-  --canvas-tool-active-ink: #623c2a;
   --canvas-tool-shadow: 0 8px 30px #292b290a, 0 2px 6px #292b2905;
 }
 
@@ -17,8 +15,8 @@
   align-items: center;
   gap: var(--canvas-tool-gap);
   box-sizing: border-box;
-  background: var(--card-color-ffffff);
-  color: var(--workspace-ink);
+  background: var(--canvas-tool-surface);
+  color: var(--canvas-tool-ink);
   border: 1px solid var(--workspace-line);
   border-radius: 10px;
   box-shadow: var(--canvas-tool-shadow);
@@ -97,8 +95,6 @@
       max-width: max(196px, calc(var(--canvas-nav-width) - 44px));
       max-height: 114px;
     }
-    .project-nav-workspace > h3 { width: auto; }
-    .project-nav-workspace { flex-wrap: nowrap; }
   }
   /* Share the bottom gutter between history, attribution and zoom. */
   .workspace:not([data-chat-only]):has(> .project-nav) :is(.canvas-history-tools, .react-flow__controls.canvas-zoom-tools) {
@@ -113,7 +109,7 @@
     max-height: 100%;
   }
   /* Use the focused button's own space for its name in the shared bottom row. */
-  .workspace:has(> .project-nav) .canvas-zoom-tools > button:focus-visible svg {
+  :root:not([data-hide-tooltips]) .workspace:has(> .project-nav) .canvas-zoom-tools > button:focus-visible svg {
     display: none;
   }
   .workspace:has(> .project-nav) .canvas-zoom-tools > button:focus-visible::after {
@@ -178,8 +174,8 @@
 }
 
 .canvas-zoom-tools .react-flow__controls-button svg {
-  max-width: 15px;
-  max-height: 15px;
+  max-width: var(--search-space-lg);
+  max-height: var(--search-space-lg);
 }
 
 .canvas-tool-button:has(.canvas-tool-label) {
@@ -260,7 +256,7 @@
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: var(--card-color-ffffff);
+  background: var(--workspace-surface);
   border: var(--text-tool-stroke) solid var(--card-menu-border);
   border-radius: var(--body-panel-radius);
   box-shadow: 0 5px 18px var(--card-menu-shadow);
@@ -338,6 +334,8 @@
   transform: none;
 }
 
+:root[data-hide-tooltips] .canvas-zoom-tools .react-flow__controls-button:focus-visible::after { content: none; }
+
 .canvas-tool-feedback:empty { display: none; }
 
 .canvas-tool-feedback:not(:empty) {
@@ -354,7 +352,7 @@
   width: max-content;
   max-width: 100%;
   padding: 4px 8px;
-  background: var(--card-color-ffffff);
+  background: var(--workspace-surface);
   border: 1px solid var(--workspace-line);
   border-radius: 6px;
   box-shadow: var(--canvas-tool-shadow);
@@ -437,7 +435,7 @@
   padding: var(--search-space-xs);
   border-radius: var(--search-radius-6);
   box-shadow: var(--search-popover-shadow);
-  background: var(--card-color-ffffff);
+  background: var(--workspace-surface);
   pointer-events: auto;
   white-space: nowrap;
 }
@@ -452,7 +450,7 @@
   grid-template-columns: minmax(0, 1fr);
   container-type: inline-size;
   color: var(--workspace-ink);
-  background: var(--card-color-ffffff);
+  background: var(--workspace-surface);
   box-shadow: 0 0 0 1px var(--workspace-line);
   pointer-events: auto;
 }
@@ -658,4 +656,13 @@
   left: 50%;
   transform: translateX(-50%);
   color: var(--workspace-ink);
+}
+
+.canvas-preset-items { color: var(--workspace-ink); }
+:root[data-theme="pine"] .canvas-tool-button:not([aria-pressed="true"]):focus-visible,
+:root[data-theme="pine"] .canvas-zoom-tools .react-flow__controls-button:focus-visible {
+  outline-color: currentColor;
+}
+:root[data-theme="pine"] .canvas-tool-button[aria-pressed="true"]:focus-visible {
+  outline-color: var(--canvas-tool-active-ink);
 }

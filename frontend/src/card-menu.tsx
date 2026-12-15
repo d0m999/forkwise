@@ -1,3 +1,4 @@
+import { useTooltips } from './workspace-appearance';
 import { useWorkspacePortal } from "./workspace-portal";
 import {
   useEffect,
@@ -58,6 +59,7 @@ export function CardMenu({
   onAppearance: (value: Appearance) => void;
   layer?: LayerMenuProps | undefined;
 }) {
+  const tooltips = useTooltips();
   const portal = useWorkspacePortal();
   const [open, setOpen] = useState<"外观" | "更多" | null>(null);
   const [hint, setHint] = useState<string | null>(null);
@@ -137,7 +139,7 @@ export function CardMenu({
               aria-controls={open === name ? popupId : undefined}
               aria-pressed={name === "写字板" || name === "AI" ? undefined : open === name}
               aria-describedby={
-                hint === name ? `hint-${card.id}-${name}` : undefined
+                tooltips && hint === name ? `hint-${card.id}-${name}` : undefined
               }
               disabled={blocked && name !== "外观"}
               onMouseEnter={() => setHint(name)}
@@ -161,7 +163,7 @@ export function CardMenu({
             >
               <CardIcon name={name} />
             </button>
-            {hint === name && (
+            {tooltips && hint === name && (
               <span
                 id={`hint-${card.id}-${name}`}
                 role="tooltip"
