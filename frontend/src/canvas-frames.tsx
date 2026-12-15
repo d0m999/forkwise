@@ -165,7 +165,7 @@ export function CanvasFrames({ state, preview, selectedId, selectedIds = [], cho
       return <Fragment key={frame.id}><div role="group" aria-label={`分区：${frame.name}`}
         className="canvas-frame" data-frame-id={frame.id} data-drop-candidate={(move.candidateId ?? dropCandidateId) === frame.id} data-selected={selectedIds.includes(frame.id) || selectedId === frame.id} style={{ left: position.x, top: position.y,
           width: move.positions[frame.id]?.width ?? frame.pose.width, height: move.positions[frame.id]?.height ?? frame.pose.height, background: frame.background ?? 'transparent' }}>
-        {edited?.id === frame.id ? <form className="canvas-frame-editor nodrag nopan" onSubmit={event => { event.preventDefault(); save(); }}>
+        {edited?.id === frame.id ? <form className="canvas-frame-editor nodrag nopan nowheel" onSubmit={event => { event.preventDefault(); save(); }}>
           <textarea aria-label="分区名称" rows={1} maxLength={240} autoFocus value={name} readOnly={blocked}
             onChange={event => { const next = event.target.value; setName(next); notifyDraft(next, background); }}
             onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}

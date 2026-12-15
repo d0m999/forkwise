@@ -238,7 +238,7 @@ it('工作台外观只允许本人调整，按字段保存且不占研究历史'
       expect((await request(token, { theme: 'pine' })).status).toBe(403);
     }
     for (const patch of [{}, { language: null }, { language: 'fr' }, { mode: 'automatic' }, { theme: 'unknown' }, { tooltips: 1 }, { toolLock: 'false' },
-      { edgeAutoScroll: 'false' }, { fullCardSelection: 'false' }, { pasteAtCursor: 'false' }, { canvasDots: 0 }, { alignmentSnap: null }, { theme: 'mist', projectId }])
+      { edgeAutoScroll: 'false' }, { fullCardSelection: 'false' }, { pasteAtCursor: 'false' }, { inputDevice: 'touch' }, { canvasDots: 0 }, { alignmentSnap: null }, { theme: 'mist', projectId }])
       expect((await request(owner, patch)).status).toBe(400);
     expect((await request(owner, { language: 'en' })).status).toBe(204);
     expect((await request(owner, { mode: 'system' })).status).toBe(204);
@@ -275,6 +275,10 @@ it('工作台外观只允许本人调整，按字段保存且不占研究历史'
     expect((await request(owner, controls)).status).toBe(204);
     expect((await request(owner, { toolLock: false })).status).toBe(204);
     expect(await (await request(owner)).json()).toMatchObject({ ...controls, toolLock: false, recentConnector, defaultPen: greenPen });
+    for (const inputDevice of ['mouse', 'trackpad', 'auto']) {
+      expect((await request(owner, { inputDevice })).status).toBe(204);
+      expect(await (await request(owner)).json()).toMatchObject({ ...controls, inputDevice, recentConnector, defaultPen: greenPen });
+    }
     expect(mapping.read({ type: 'history', projectId }, actor)).toEqual(history);
   } finally {
     mapping.close();

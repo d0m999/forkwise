@@ -14,6 +14,7 @@ export const toolPreferences = z.object({
   edgeAutoScroll: z.boolean(),
   fullCardSelection: z.boolean(),
   pasteAtCursor: z.boolean(),
+  inputDevice: z.enum(['auto', 'mouse', 'trackpad']),
   canvasDots: z.boolean(),
   alignmentSnap: z.boolean(),
   defaultConnector: connectorStyle,

@@ -52,7 +52,7 @@
   overflow-wrap: anywhere;
   padding: var(--search-space-xl) calc(2 * var(--search-space-lg));
 }
-.workspace-settings section + section, .workspace-settings article section { margin-top: var(--search-space-xl); }
+.workspace-settings section + section, .quick-appearance .settings-tooltips + section, .workspace-settings article section { margin-top: var(--search-space-xl); }
 .workspace-settings article p { margin-top: var(--search-space-sm); }
 .workspace-settings .settings-policies { display: flex; flex-wrap: wrap; gap: var(--search-space-xs) var(--search-space-lg); }
 .workspace-settings a { color: inherit; text-underline-offset: .2em; }

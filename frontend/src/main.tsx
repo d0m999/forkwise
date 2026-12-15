@@ -64,6 +64,7 @@ import { selectedItemIds, useCanvasSelection } from './canvas-selection';
 import { layerAvailability, layerItemIds, layerItems, type LayerOperation } from './layer-order';
 import type { LayerMenuProps } from './layer-menu';
 import { captureSelectionDeletion } from './canvas-selection-delete';
+import { useCanvasWheel } from './canvas-wheel';
 import { useCanvasEdgeScroll } from './canvas-edge-scroll';
 import { useCanvasMarquee } from './canvas-selection-boundary';
 import { captureMemberDeletion, ungroupSelectionCommand, createGroupCommand, groupMemberAddition, removeMemberCommand, ungroupCommand } from './canvas-group-commands';
@@ -1676,6 +1677,7 @@ function Workspace() {
   const canvasVisible = layout.mainVisible && (!panelCard || visibleMainView === "canvas" || (visibleMainView === "split" && !narrowBoard));
   const focusExit = useRef<HTMLButtonElement>(null);
   const focusAvailable = canvasVisible && workspaceAccess === 'ready' ? state?.project.id : undefined;
+  const canvasWheel = useCanvasWheel(canvasStore, preferences?.inputDevice);
   const edgeScroll = useCanvasEdgeScroll(canvasStore, preferences?.edgeAutoScroll === false || mobileNavigation ? undefined : focusAvailable);
   const focusMode = !!focusAvailable && focusProject === focusAvailable;
   useLayoutEffect(() => {
@@ -5327,6 +5329,7 @@ function Workspace() {
       >
         {state ? (
           <ReactFlow
+            ref={canvasWheel}
             style={{ '--connector-controls-layer': connectorTargets.controlsLayer, '--export-viewport-transform': exportVisual?.transform } as CSSProperties}
             nodes={singleCardDragNodes ?? [...nodes, ...textNodes, ...canvasVideos, ...canvasImages, ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, annotationAction, layerProps), ...canvasStrokes].map(projectCanvasNode)}
             onNodeClick={(event, node) => {
