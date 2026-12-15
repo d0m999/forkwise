@@ -9,7 +9,7 @@ import { captureCutCommand } from "../../backend/src/mapping/cut-command";
 import { cutJournal } from "./cut-recovery";
 import { pasteJournal, pasteNotCommitted, type PasteAttempt } from "./paste-recovery";
 import type { CopyRef } from "./canvas-snapshot";
-import { nextPaste, pasteTranslation, type PasteSequence } from "./canvas-snapshot-geometry";
+import { nextPaste, pasteClientPoint, pasteTranslation, type PasteSequence } from "./canvas-snapshot-geometry";
 import { SnapshotMenu } from "./snapshot-menu";
 import type { MiniPosition, VideoDisplay } from './canvas-video-player';
 import { AddVideoLink, CanvasVideoNode, useShortLinkRequests, useVideoMetadata, videoNodes } from "./canvas-video";
@@ -3530,19 +3530,31 @@ function Workspace() {
     window.addEventListener('keydown', remove, true);
     return () => window.removeEventListener('keydown', remove, true);
   });
-  const pastePointer = useRef<{ inside: boolean; world: { x: number; y: number } }>({ inside: false, world: { x: 0, y: 0 } });
+  const pastePointer = useRef<{ x: number; y: number } | null>(null);
   const pasteSequence = useRef<PasteSequence | null>(null);
+  const pasteViewEpoch = useRef(0);
   useEffect(() => {
     const move = (event: PointerEvent) => {
-      const canvas = document.querySelector(".canvas .react-flow");
-      if (!(canvas instanceof HTMLElement)) return;
-      const box = canvas.getBoundingClientRect();
-      const inside = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
-      pastePointer.current = { inside, world: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) };
+      pastePointer.current = { x: event.clientX, y: event.clientY };
     };
-    window.addEventListener("pointermove", move);
-    return () => window.removeEventListener("pointermove", move);
-  }, [flow]);
+    const leave = () => { pastePointer.current = null; };
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerdown", move, true);
+    document.addEventListener("pointerleave", leave);
+    window.addEventListener("blur", leave);
+    return () => {
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerdown", move, true);
+      document.removeEventListener("pointerleave", leave);
+      window.removeEventListener("blur", leave);
+    };
+  }, []);
+  useEffect(() => canvasStore.subscribe((next, previous) => {
+    if (next.transform.some((value, index) => value !== previous.transform[index])) {
+      pasteViewEpoch.current++;
+      pasteSequence.current = null;
+    }
+  }), [canvasStore]);
   async function prepareSnapshot() {
     return await shapeMove.flush() && await connectorLabel.finish() && await shapeText.finish() && await texts.finish() &&
       await appearance.flush() && await cardLayout.flush() && await pose.flush() && await flush();
@@ -3572,10 +3584,7 @@ function Workspace() {
       return;
     }
     try {
-      await navigator.clipboard.write([new ClipboardItem({
-        "text/plain": new Blob([captured.text], { type: "text/plain" }),
-        [CANVAS_CLIPBOARD_TYPE]: new Blob([JSON.stringify(document)], { type: CANVAS_CLIPBOARD_TYPE }),
-      })]);
+      await writeCanvasClipboard(captured.text, { ...document, sourceProjectId: current.project.id });
     } catch {
       fail(new Error("无法写入剪贴板，原对象未改变"));
     }
@@ -3628,7 +3637,7 @@ function Workspace() {
     if (!stillPending()) {
       // 明确拒绝：原件未动，剪贴板退回普通副本，避免下次粘贴读到不存在的剪切记录。
       cutJournal.clear();
-      try { await writeCanvasClipboard(captured.text, document); } catch { /* 原剪贴板保留，粘贴时会明确拒绝 */ }
+      try { await writeCanvasClipboard(captured.text, { ...document, sourceProjectId: current.project.id }); } catch { /* 原剪贴板保留，粘贴时会明确拒绝 */ }
     }
   }
   async function duplicateSelection() {
@@ -3639,17 +3648,17 @@ function Workspace() {
     if (!plan) return;
     await action(plan.command, () => selectCopies(current.project.id, plan.objectCopyIds, plan.connectorCopyIds));
   }
-  function pasteDrop() {
-    const canvas = document.querySelector(".canvas .react-flow");
-    const box = canvas instanceof HTMLElement ? canvas.getBoundingClientRect() : null;
+  function pasteDrop(atCursor: boolean) {
+    const box = canvasStore.getState().domNode?.getBoundingClientRect();
+    if (!box?.width || !box.height) return null;
+    // 侧栏、平移与缩放都可能在指针静止时改变指针对应的画布位置。
+    const client = pasteClientPoint(box, atCursor ? pastePointer.current : null);
+    const drop = flow.screenToFlowPosition(client, { snapToGrid: false });
     const viewport = flow.getViewport();
-    const drop = pastePointer.current.inside || !box
-      ? pastePointer.current.world
-      : flow.screenToFlowPosition({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
-    return { drop, dropKey: pastePointer.current.inside ? `${drop.x}:${drop.y}` : "outside", viewportKey: `${viewport.x}:${viewport.y}:${viewport.zoom}` };
+    return { drop, dropKey: `${drop.x}:${drop.y}`, viewportKey: `${viewport.x}:${viewport.y}:${viewport.zoom}:${box.x}:${box.y}:${box.width}:${box.height}` };
   }
-  async function pasteSnapshot(raw: string, projectId = authority.current?.project.id) {
-    if (!(await prepareSnapshot())) return;
+  async function pasteSnapshot(raw: string, projectId: string) {
+    if (authority.current?.project.id !== projectId || !(await prepareSnapshot())) return;
     const current = authority.current;
     if (!current || current.project.id !== projectId) return;
     let document: ReturnType<typeof parseClipboard>;
@@ -3663,15 +3672,23 @@ function Workspace() {
       fail(new Error("上一次跨项目粘贴尚未确认，请刷新页面确认后再粘贴"));
       return;
     }
-    const target = pasteDrop();
-    const step = nextPaste(pasteSequence.current, { clipboard: raw, drop: target.dropKey, viewport: target.viewportKey });
-    pasteSequence.current = step.sequence;
-    const translation = pasteTranslation(clipboardCenter(document), target.drop, step.index);
+    const sameProject = (cut?.sourceProjectId ?? document.sourceProjectId) === current.project.id;
+    const target = pasteDrop(!sameProject || preferences?.pasteAtCursor !== false);
+    if (!target) return;
+    const step = nextPaste(pasteSequence.current, { projectId: current.project.id, clipboard: raw, drop: target.dropKey, viewport: target.viewportKey });
+    const viewEpoch = pasteViewEpoch.current;
+    const pasted = (objects: CopyRef[], connectors: string[]) => {
+      // 粘贴回执抵达前可能已平移或缩放，即使视图又回到原处也要重新起算。
+      if (pasteViewEpoch.current === viewEpoch) pasteSequence.current = step.sequence;
+      selectCopies(current.project.id, objects, connectors);
+    };
     if (cut && cut.sourceProjectId === current.project.id) {
       // 同项目按 D466 读取本项目的剪切资格；仍可首次搬动时恢复原对象身份与有效外线。
+      const stillCurrent = () => authority.current?.project.id === projectId && !projectSelectionLock.current && !workspaceRevoked.current;
       let view: { state: string; revision: number };
       try { view = await api.cutState(current.project.id, cut.cutId); }
       catch (error) {
+        if (!stillCurrent()) return;
         fail(error instanceof MappingError && error.code === 'CUT_NOT_FOUND'
           ? new Error("剪切记录已不可用，未粘贴任何内容")
           : error instanceof MappingError && ['PROJECT_FORBIDDEN', 'UNAUTHORIZED', 'UNTRUSTED_PRINCIPAL'].includes(error.code)
@@ -3679,18 +3696,21 @@ function Workspace() {
             : error instanceof Error ? error : new Error("无法确认剪切资格"));
         return;
       }
+      if (!stillCurrent()) return;
       if (view.state === 'eligible') {
+        const translation = pasteTranslation(clipboardCenter(document, 'move'), target.drop, step.index);
         const command = { commandId: crypto.randomUUID(), projectId: current.project.id, type: "canvas.paste-cut",
           expected: { cut: cut.cutId, cutRevision: view.revision },
           payload: { cutId: cut.cutId, translation } } as Command;
-        await action(command, () => selectCopies(current.project.id, restoredCopyRefs(document), []));
+        await action(command, () => pasted(restoredCopyRefs(document), []));
         return;
       }
     }
     // 异项目粘贴只读冻结快照，不查询源项目状态：AC1／AC3 要求目标动作与源项目各自独立。
     // 源记录缺失或无权访问都不阻止目标写入；权限由目标项目的 execute 承担。
+    const translation = pasteTranslation(clipboardCenter(document, sameProject ? 'copy' : 'legacy'), target.drop, step.index);
     const plan = pastePlan(current.project.id, document, translation);
-    await action(plan.command, () => selectCopies(current.project.id, plan.objectCopyIds, plan.connectorCopyIds),
+    await action(plan.command, () => pasted(plan.objectCopyIds, plan.connectorCopyIds),
       crossProjectCut ? {
         persist: (value: Command) => pasteJournal.write(current.project.id, value),
         onCommitted: () => pasteJournal.clear(current.project.id, plan.command.commandId),
@@ -3714,11 +3734,13 @@ function Workspace() {
       payload: { id: crypto.randomUUID(), title: "", text, x: point.x - 140, y: point.y - 80 } });
   }
   async function pasteSelection() {
+    const projectId = authority.current?.project.id;
+    if (!projectId) return;
     try {
       const items = await navigator.clipboard.read();
       const item = items.find(value => value.types.includes(CANVAS_CLIPBOARD_TYPE));
       if (!item) { fail(new Error("剪贴板里没有画布副本")); return; }
-      await pasteSnapshot(await (await item.getType(CANVAS_CLIPBOARD_TYPE)).text());
+      await pasteSnapshot(await (await item.getType(CANVAS_CLIPBOARD_TYPE)).text(), projectId);
     } catch (error) {
       fail(error instanceof Error ? error : new Error("无法读取这份画布剪贴板，原内容未改变"));
     }
@@ -3747,7 +3769,7 @@ function Workspace() {
       if (!projectId) return;
       const data = event.clipboardData;
       const raw = data?.getData(CANVAS_CLIPBOARD_TYPE);
-      if (raw) { event.preventDefault(); event.stopPropagation(); void pasteSnapshot(raw); return; }
+      if (raw) { event.preventDefault(); event.stopPropagation(); void pasteSnapshot(raw, projectId); return; }
       if (!data || data.files.length || data.types.includes("text/html")) return;
       const text = data.getData("text/plain");
       if (!text) return;

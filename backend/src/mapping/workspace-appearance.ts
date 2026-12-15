@@ -13,6 +13,7 @@ export const toolPreferences = z.object({
   toolLock: z.boolean(),
   edgeAutoScroll: z.boolean(),
   fullCardSelection: z.boolean(),
+  pasteAtCursor: z.boolean(),
   canvasDots: z.boolean(),
   alignmentSnap: z.boolean(),
   defaultConnector: connectorStyle,

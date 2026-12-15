@@ -25,7 +25,7 @@ export function expectedContainerClipboard(state: ProjectState, roots: string[],
   ];
   return { kind: 'forkwise-canvas-snapshot', version: 2, roots,
     containment: state.containment!.flatMap(edge => edge.parent && inside.has(edge.id) && inside.has(edge.parent.id) ? [{ itemId: edge.id, parentItemId: edge.parent.id }] : []),
-    objects, connectors: [] };
+    objects, connectors: [], sourceProjectId: state.project.id };
 }
 
 function writeNativeExpected(path: string, projectId: string, raw: string, text: string, url: string) {
@@ -258,7 +258,8 @@ export async function withNativeCanvasClipboard<T>(page: Page, origin: string, r
       // The first UUID requested by this scoped action is the cut ID. All
       // other UUIDs still come from Chrome, and the API checks this same ID.
       const cutId = kind === 'cut' ? crypto.randomUUID() : null;
-      const documents = cutId ? [{ ...document, cut: { cutId, sourceProjectId: projectId } }, document] : [document];
+      const copy = { ...document, sourceProjectId: projectId };
+      const documents = cutId ? [{ ...document, cut: { cutId, sourceProjectId: projectId } }, copy] : [copy];
       const expected = documents.map(value => {
         const raw = JSON.stringify(value), index = nextFile++;
         const file = join(directory, 'expected-' + index + '.json');

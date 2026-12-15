@@ -151,9 +151,10 @@ export function parseClipboard(raw: string): CanvasClipboardDocument {
   try { return CanvasClipboardSchema.parse(JSON.parse(raw)); }
   catch { throw new Error("无法读取这份画布剪贴板，原内容未改变"); }
 }
-export function clipboardCenter(document: CanvasClipboardDocument) {
+export function clipboardCenter(document: CanvasClipboardDocument, mode: 'move' | 'copy' | 'legacy') {
   const points = document.connectors.flatMap(line => [line.start, line.end].flatMap(end => end.kind === 'free' ? [end.point] : []));
-  return boundsCenter(document.objects.map(v => v.pose), document.objects.length ? [] : points);
+  // 首次搬动按原样恢复连线，固定的自由端不参与居中。后续同项目副本计入自由端，跨项目及旧快照沿用原落点。
+  return boundsCenter(document.objects.map(v => v.pose), mode === 'copy' || !document.objects.length ? points : []);
 }
 export function pastePlan(projectId: string, document: CanvasClipboardDocument, translation: Point): Plan {
   const copyIds = new Map(document.objects.map(v => [v.itemId, crypto.randomUUID()]));

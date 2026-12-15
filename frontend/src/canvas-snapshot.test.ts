@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { ProjectState } from './api';
-import { clipboardLibrary, parseClipboard, pastePlan, restoredCopyRefs } from './canvas-snapshot';
+import { clipboardCenter, clipboardLibrary, parseClipboard, pastePlan, restoredCopyRefs } from './canvas-snapshot';
 
 const pose = { x: 10, y: 20, width: 280, height: 160 };
 const imagePose = { x: 320, y: 20, width: 60, height: 40, rotation: 0 as const };
@@ -98,4 +98,22 @@ it('嵌套分区的剪切快照只为根生成恢复选择', () => {
     connectors: [],
   }));
   expect(restoredCopyRefs(document)).toEqual([{ kind: 'frame', copyId: 'frame-1' }]);
+});
+
+it('同项目剪切首次搬动只计移动对象，副本中心包括单端线的自由端，来源只用于定位，不写入目标粘贴命令', () => {
+  const snapshot = {
+    kind: 'forkwise-canvas-snapshot', version: 1, sourceProjectId: 'p',
+    objects: [{ kind: 'card', sourceId: 'card-1', itemId: 'item-1', stack: 1, title: '卡',
+      blocks: [{ id: 'w', type: 'text', text: '内容' }], tagIds: null, appearance: null, pose }],
+    connectors: [{ path: 'straight', start: { kind: 'bound', itemId: 'item-1', side: 'right' },
+      end: { kind: 'free', point: { x: 490, y: 220 } } }],
+  };
+  const document = parseClipboard(JSON.stringify(snapshot));
+  expect(document.sourceProjectId).toBe('p');
+  expect(clipboardCenter(document, 'move')).toEqual({ x: 150, y: 100 });
+  expect(clipboardCenter(document, 'copy')).toEqual({ x: 250, y: 120 });
+  expect(clipboardCenter(document, 'legacy')).toEqual({ x: 150, y: 100 });
+  const { command } = pastePlan('q', document, { x: 0, y: 0 });
+  expect(command.payload).not.toHaveProperty('sourceProjectId');
+  expect(() => parseClipboard(JSON.stringify({ ...snapshot, sourceProjectId: 1 }))).toThrow();
 });

@@ -176,10 +176,12 @@ const FrozenEnd = z.discriminatedUnion('kind', [
   PasteEnd.options[0],
   PasteEnd.options[1].omit({ copyId: true }).extend({ itemId: Id }),
 ]);
-// 剪切信封随剪贴板一起走：cutId 指向源项目持久记录，sourceProjectId 用于拒绝跨项目剪切。
+// 剪切信封随剪贴板一起走，只有回到源项目才读取 cutId 对应的剪切资格。
 const CutEnvelope = z.object({ cutId: Id, sourceProjectId: Id }).strict();
 export const CanvasClipboardSchema = z.object({
   kind: z.literal('forkwise-canvas-snapshot'), version: z.union([z.literal(1), z.literal(2)]),
+  // 普通复制仅用来源区分粘贴落点。旧快照无此字段，剪切以 cut 中的来源为准。
+  sourceProjectId: Id.optional(),
   cut: CutEnvelope.optional(),
   roots: z.array(Id).max(200).optional(),
   containment: z.array(z.object({ itemId: Id, parentItemId: Id }).strict()).max(200).optional(),

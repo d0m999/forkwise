@@ -41,7 +41,7 @@ function CanvasControls({ appearance: { value, issue, retry, save } }: Appearanc
   if (issue === 'denied') return <p>{t.denied}</p>;
   if (issue === 'read') return <p role="alert">{t.readFailed} <button type="button" onClick={retry}>{t.retry}</button></p>;
   if (!value) return <p>{t.loading}</p>;
-  return <>{(['toolLock', 'edgeAutoScroll', 'fullCardSelection', 'canvasDots', 'alignmentSnap'] as const).map(key => {
+  return <>{(['toolLock', 'edgeAutoScroll', 'fullCardSelection', 'pasteAtCursor', 'canvasDots', 'alignmentSnap'] as const).map(key => {
     const enabled = value[key] ?? (key !== 'toolLock');
     return <button key={key} className="settings-tooltips" type="button" role="switch" aria-label={t[key]}
       aria-checked={enabled} onClick={() => save({ [key]: !enabled })}>
