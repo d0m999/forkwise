@@ -12,6 +12,7 @@ const shapeStyle = ShapeContentSchema.omit({ shapeType: true, shortText: true })
 export const toolPreferences = z.object({
   toolLock: z.boolean(),
   edgeAutoScroll: z.boolean(),
+  fullCardSelection: z.boolean(),
   canvasDots: z.boolean(),
   alignmentSnap: z.boolean(),
   defaultConnector: connectorStyle,

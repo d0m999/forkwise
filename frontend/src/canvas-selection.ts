@@ -13,7 +13,7 @@ export function selectedItemIds(state: ProjectState, selection: CanvasSelection)
   return [...new Set(selection.targets.flatMap(target => target.kind === 'item' ? [target.itemId]
     : state.groups?.find(group => group.id === target.id)?.memberItemIds ?? []))];
 }
-function normalize(state: ProjectState, value: CanvasSelection): CanvasSelection {
+export function normalize(state: ProjectState, value: CanvasSelection): CanvasSelection {
   const groups = new Set(value.targets.filter(t => t.kind === 'group').map(t => t.id));
   const covered = new Set(state.groups?.filter(g => groups.has(g.id)).flatMap(g => g.memberItemIds));
   const live = new Set(canvasItems(state).map(v => v.item.id)), seen = new Set<string>();

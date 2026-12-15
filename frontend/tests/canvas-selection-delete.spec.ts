@@ -144,6 +144,8 @@ for (const kind of ['shape', 'image'] as const) {
 
 for (const peerMembershipChange of [false, true]) {
   test(`整组Delete等待自身正文ACK只推进原Card域，同行归属变化=${peerMembershipChange}不重授权结构`, async ({ page, workspace }) => {
+    // 写字板并排时留足画布宽度，避免「新建连线样式」遮住组内椭圆的点击位置。
+    await page.setViewportSize({ width: 1680, height: 900 });
     const f = await fiveMembers(page, workspace), projectId = f.before.project.id;
     await page.getByRole('button', { name: '编辑正文', exact: true }).click();
     await page.getByRole('button', { name: '与画布并排', exact: true }).click();

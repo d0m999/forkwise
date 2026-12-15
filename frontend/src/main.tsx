@@ -1074,7 +1074,6 @@ function Workspace() {
     if (next.x !== viewport.x || next.y !== viewport.y || next.zoom !== viewport.zoom) void flow.setViewport(next);
     setAddedCandidate(undefined);
   }, [addedCandidate, state, dimensions, canvasStore, flow]);
-  const marqueeSelection = useCanvasMarquee(canvasStore, state, canvasSelection);
   const titleGroup = useRef<{ cardId: string; id: string; created?: boolean } | null>(null);
   const historyLock = useRef(false);
   // 非空文字几何变更和撤销记录同事务提交。在同版本历史读回前，回执只证明可以撤销。
@@ -1685,6 +1684,15 @@ function Workspace() {
     else if (document.activeElement === document.body || document.activeElement === navigation.current) focusExit.current?.focus({ preventScroll: true });
   }, [focusMode]);
   const connectorTargets = useConnectorTargets(state, canvasVisible && !exportVisual, client => flow.screenToFlowPosition(client, { snapToGrid: false }));
+  const marqueeSelection = useCanvasMarquee(canvasStore, state, canvasSelection, {
+    targets: connectorTargets.values, fullCardSelection: preferences?.fullCardSelection ?? true,
+    connectors: selectedConnectors, frames: selectedFrameIds,
+    apply(connectors, frames) {
+      setSelectedConnectors(connectors);
+      setFrameSelection(state && frames.length
+        ? { projectId: state.project.id, ids: frames, generation: canvasSelection.generation() } : null);
+    },
+  });
   const drawnEndpoint = exportEndpoints && exportEndpoints.snapshot === state?.snapshot ? exportEndpoints.resolve : connectorTargets.resolve;
   function connectorCreationBlocked() {
     return busy || historyBusy || !!historyCommand.current || composition.current || !!pendingAction.current || strokeDraw.hasPending() ||

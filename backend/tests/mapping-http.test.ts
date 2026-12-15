@@ -238,7 +238,7 @@ it('工作台外观只允许本人调整，按字段保存且不占研究历史'
       expect((await request(token, { theme: 'pine' })).status).toBe(403);
     }
     for (const patch of [{}, { language: null }, { language: 'fr' }, { mode: 'automatic' }, { theme: 'unknown' }, { tooltips: 1 }, { toolLock: 'false' },
-      { edgeAutoScroll: 'false' }, { canvasDots: 0 }, { alignmentSnap: null }, { theme: 'mist', projectId }])
+      { edgeAutoScroll: 'false' }, { fullCardSelection: 'false' }, { canvasDots: 0 }, { alignmentSnap: null }, { theme: 'mist', projectId }])
       expect((await request(owner, patch)).status).toBe(400);
     expect((await request(owner, { language: 'en' })).status).toBe(204);
     expect((await request(owner, { mode: 'system' })).status).toBe(204);
@@ -271,7 +271,7 @@ it('工作台外观只允许本人调整，按字段保存且不占研究历史'
     expect((await request(owner, { defaultPen: greenPen, recentPen: { ...greenPen, width: 8 } })).status).toBe(204);
     expect(await (await request(owner)).json()).toEqual({ ...preferences, ...defaults, toolLock: true, defaultPen: greenPen,
       recentShape, recentPen: { ...greenPen, width: 8 }, recentHighlighter, recentConnector });
-    const controls = { edgeAutoScroll: false, canvasDots: false, alignmentSnap: false };
+    const controls = { edgeAutoScroll: false, fullCardSelection: false, canvasDots: false, alignmentSnap: false };
     expect((await request(owner, controls)).status).toBe(204);
     expect((await request(owner, { toolLock: false })).status).toBe(204);
     expect(await (await request(owner)).json()).toMatchObject({ ...controls, toolLock: false, recentConnector, defaultPen: greenPen });

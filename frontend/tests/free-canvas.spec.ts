@@ -731,3 +731,63 @@ test("F8-15 尺寸手柄可键盘调整，无效方向不产生历史", async ({
   expect(await state(page)).toEqual(saved);
   expect(await timeline(page)).toEqual(history);
 });
+
+test("完整框选只改变卡片命中，两处设置同步且刷新后保留", async ({ page }) => {
+  await place(page, "甲", 100, 140);
+  await place(page, "乙", 500, 250);
+  const select = () => marquee(page, { x: 75, y: 110 }, { x: 520, y: 270 });
+  const cards = page.locator(".react-flow__node.selected");
+  await select();
+  await expect(cards).toHaveCount(1);
+  await expect(cards.locator(".title-button")).toHaveText("甲");
+
+  const navigation = page.getByRole("button", { name: "项目导航", exact: true });
+  const toggle = page.getByRole("switch", { name: "完整框选" });
+  await navigation.click();
+  await page.getByRole("button", { name: "偏好设置" }).click();
+  await expect(toggle).toBeChecked();
+  const saved = page.waitForResponse(response => response.url().endsWith("/api/workspace/appearance") &&
+    response.request().method() === "PUT");
+  await toggle.click();
+  expect((await saved).ok()).toBe(true);
+  await page.reload();
+  await expect(page.getByRole("status")).toHaveText("已保存到本机");
+  await navigation.click();
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: "画布与操作", exact: true }).click();
+  await expect(toggle).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await select();
+  await expect(cards).toHaveCount(2);
+  await marquee(page, { x: 75, y: 110 }, { x: 100, y: 160 });
+  await expect(cards).toHaveCount(0);
+});
+
+test("特制 SVG 路径按真实曲线与折线范围框选，控制点不算路径", async ({ page }) => {
+  await page.getByRole("button", { name: "连线", exact: true }).click();
+  await marquee(page, { x: 240, y: 220 }, { x: 540, y: 220 });
+  const line = page.getByRole("button", { name: "普通连线", exact: true });
+  await expect(line).toBeVisible();
+  await marquee(page, { x: 300, y: 170 }, { x: 440, y: 270 });
+  await expect(line).toHaveAttribute("aria-pressed", "false");
+  const enclose = (shift = false) => marquee(page, { x: 210, y: 160 }, { x: 580, y: 280 }, shift);
+  await enclose();
+  await expect(line).toHaveAttribute("aria-pressed", "true");
+  await enclose(true);
+  await expect(line).toHaveAttribute("aria-pressed", "true");
+  await marquee(page, { x: 100, y: 335 }, { x: 200, y: 410 }, true);
+  await expect(line).toHaveAttribute("aria-pressed", "true");
+
+  // Built-in routing stays between the endpoints. Exercise excursions in the same
+  // rendered path without changing the saved connector or the production router.
+  for (const [d, selected] of [
+    ["M8 8 V120 H308 V8", "false"],
+    ["M8 8 C108 128 208 128 308 8", "false"],
+    ["M8 8 C108 80 208 80 308 8", "true"],
+  ] as const) {
+    await line.locator(":scope > path").evaluate((path, geometry) => path.setAttribute("d", geometry), d);
+    await enclose();
+    await expect(line).toHaveAttribute("aria-pressed", selected);
+  }
+});

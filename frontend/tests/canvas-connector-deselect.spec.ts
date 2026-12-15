@@ -127,3 +127,53 @@ test('搜索定位卡片取消连线键盘草稿且不提交连线变化', async
     expect(after.connectors).toEqual(before.connectors); expect(after.cards).toEqual(before.cards);
   } finally { page.off('request', record); }
 });
+
+for (const scenario of ['撤销移动', '撤销绑定形状移动', '撤销创建后松手', '撤销创建后取消']) {
+  test(`框选中${scenario}不保留框外或已移除的连线`, async ({ page, workspace }) => {
+    const projectId = (await workspace.state()).project.id, id = 'marquee-history';
+    const bound = scenario === '撤销绑定形状移动', moved = bound || scenario === '撤销移动';
+    if (bound) {
+      await workspace.execute(page, { projectId, commandId: crypto.randomUUID(), type: 'shape.create', expected: null,
+        payload: { id: 'shape', content: { shapeType: 'rectangle', shortText: '成本' }, pose: { x: 720, y: 250, width: 130, height: 60 } } });
+      const shape = (await workspace.state()).shapes![0]!;
+      await workspace.execute(page, { projectId, commandId: crypto.randomUUID(), type: 'connector.create', expected: null,
+        payload: { id, start: { kind: 'bound', itemId: shape.item.id, side: 'left' }, end: { kind: 'free', point: { x: 400, y: 280 } } } });
+      await workspace.execute(page, { projectId, commandId: crypto.randomUUID(), type: 'shape.move',
+        expected: shape.item.versionId, payload: { id: shape.id, x: 220, y: 250 } });
+    } else {
+      await workspace.execute(page, { projectId, commandId: crypto.randomUUID(), type: 'connector.create', expected: null,
+        payload: { id, start: { kind: 'free', point: { x: 720, y: 280 } }, end: { kind: 'free', point: { x: 900, y: 280 } } } });
+      if (moved) await workspace.execute(page, { projectId, commandId: crypto.randomUUID(), type: 'connector.move',
+        expected: (await workspace.state()).connectors![0]!.versionId, payload: { id, dx: -500, dy: 0 } });
+    }
+    await page.reload();
+    const line = page.getByRole('button', { name: '普通连线', exact: true });
+    await expect(line).toBeVisible();
+    if (!moved) await line.click();
+    await page.locator('#project-canvas').focus();
+    const pane = (await page.locator('.react-flow__pane').boundingBox())!;
+    if (!moved) await page.keyboard.down('Shift');
+    await page.mouse.move(pane.x + 155, pane.y + 180);
+    await page.mouse.down();
+    await page.mouse.move(pane.x + 550, pane.y + 440, { steps: 8 });
+    if (!moved) await page.keyboard.up('Shift');
+    await expect(line).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Meta+z');
+    await expect(page.locator('.history-notice')).toContainText('已撤销');
+    if (moved) {
+      await expect(line).toHaveAttribute('aria-pressed', 'false');
+      await page.mouse.up();
+      await expect(line).toHaveAttribute('aria-pressed', 'false');
+      await page.keyboard.press('Delete');
+      await expect(page.getByRole('status')).toHaveText('已保存到本机');
+      expect((await workspace.state()).connectors).toHaveLength(1);
+    } else {
+      await expect(line).toHaveCount(0);
+      if (scenario === '撤销创建后取消') await page.keyboard.press('Escape');
+      await page.mouse.up();
+      await page.keyboard.press('Meta+Shift+z');
+      await expect(page.locator('.history-notice')).toContainText('已重做');
+      await expect(line).toHaveAttribute('aria-pressed', 'false');
+    }
+  });
+}
