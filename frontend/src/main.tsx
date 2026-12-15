@@ -1,3 +1,4 @@
+import { workspaceError } from './workspace-error';
 import { canvasObjectRows, formatCanvasReference, formatCardReference, objectForCanvasItem, parseCardReference, parsePdfReference, type CanvasObjectRef } from '../../backend/src/mapping/card-reference';
 import { chatImageLayout } from './chat-image-layout';
 import { captureSpatial, frameCandidate, frameCreationParent, spatialItems } from '../../backend/src/mapping/frame-spatial';
@@ -15,11 +16,11 @@ import { AddVideoLink, CanvasVideoNode, useShortLinkRequests, useVideoMetadata, 
 import { useVideoResize, VIDEO_DEFAULT_SIZE } from "./video-resize";
 import { CanvasToolButton, CanvasZoomTools } from "./canvas-tool-button";
 import { ProjectMenu, type ExportStatus } from "./export-menu";
-import { importDialogOpen } from "./import-package";
+import { importDialogOpen, type ImportNotice } from "./import-package";
 import { WorkspaceProjectDialog } from './workspace-project-dialog';
 import { WorkspaceGuide, type GuideAccessResult } from './workspace-guide';
 import { browserLanguage, messages, WorkspaceLanguage } from './workspace-language';
-import { AppearanceSaveError, Tooltips, useAppearance } from './workspace-appearance';
+import { AppearanceSaveError, DialogAppearance, DialogLanguage, Tooltips, useAppearance } from './workspace-appearance';
 import { WorkspaceSettings } from './workspace-settings';
 import { WorkspaceBackup } from './workspace-backup';
 import { directoryIssue, ProjectDirectoryControl } from "./project-directory-control";
@@ -507,7 +508,7 @@ function draftKey(projectId: string, cardId: string, field: Draft["field"]) {
 }
 // 状态在切换语言时保持同一身份，用户和其他模块提供的文本不参与字典查找。
 const savedLocally = { key: 'saved' } as const;
-type WorkspaceStatus = string | { key: 'saved' | 'opening' | 'pending' | 'saving' | 'failed' | 'recovery' | 'objectCopied' | 'copyFailed' };
+type WorkspaceStatus = string | { imported: ImportNotice } | { key: 'saved' | 'opening' | 'pending' | 'saving' | 'failed' | 'recovery' | 'objectCopied' | 'copyFailed' };
 
 function Workspace() {
   const [state, setState] = useState<ProjectState | null>(null);
@@ -673,7 +674,7 @@ function Workspace() {
   }
   const [nav, setNav] = useState(false),
     [pinned, setPinned] = useState(false);
-  const [switchError, setSwitchError] = useState<{ detail: string; code?: string }>();
+  const [switchError, setSwitchError] = useState<Error | string>();
   const projectSelectionLock = useRef(false);
   const [selectingProject, setSelectingProject] = useState(false);
   const [completedNavigationSource, setCompletedNavigationSource] = useState<HTMLButtonElement | 'tab' | null>(null);
@@ -986,7 +987,7 @@ function Workspace() {
     remote: Card;
   } | null>(null);
   const [status, setStatus] = useState<WorkspaceStatus>({ key: 'opening' }),
-    [error, setError] = useState(""),
+    [error, setError] = useState<string | Error>(""),
     [busy, setBusy] = useState(true);
   const [draftFailure, setDraftFailure] = useState<DraftSaveFailure | null>(null);
   const [savingDraft, setSavingDraft] = useState<CardSaveOwner | null>(null);
@@ -1488,6 +1489,8 @@ function Workspace() {
       document.querySelector<HTMLDialogElement>('dialog.organize-dialog[open]');
     // Project actions disappear and workspace controls become disabled on revocation.
     const focusInRevokedAction = focused?.closest('[data-project-action], [data-workspace-required]') ||
+      // 下载按钮在请求期间禁用，浏览器可能已把焦点退回 body。
+      (focused === document.body && document.querySelector('.export-popover:not([hidden]) [data-project-action][aria-busy="true"]:not([hidden])')) ||
       (projectDialog?.open && (projectDialog.contains(focused) || focused === document.body));
     const focusInRename = rename?.open && (rename.contains(focused) || focused === document.body);
     const focusInGuide = guide?.open && (guide.contains(focused) || focused === document.body);
@@ -1946,7 +1949,7 @@ function Workspace() {
   function blocksNewAction(commandId?: string) {
     const pending = pendingAction.current;
     if (!pending || pending.command.commandId === commandId) return false;
-    if (!pending.attachmentReadFailed && !belongsToPreviousProject(pending.command)) fail(new Error("请先重试未完成的保存"));
+    if (!pending.attachmentReadFailed && !belongsToPreviousProject(pending.command)) fail(new Error("请先重试未完成的保存"), true);
     return true;
   }
   const select = async (id: string, valid?: () => boolean, source?: 'navigation' | 'tab') => {
@@ -1973,9 +1976,13 @@ function Workspace() {
       if (id === authority.current?.project.id) return true;
       setBusy(true);
       try {
-        const onReadError = source ? (error: unknown) => setSwitchError({
-          detail: failureMessage(error), ...(error instanceof MappingError && { code: error.code }),
-        }) : undefined;
+        const origin = authority.current?.project.id;
+        const onReadError = (error: unknown) => {
+          if (workspaceRevoked.current || origin !== authority.current?.project.id || (stillSelecting && !stillSelecting())) return;
+          if (isWorkspaceUnauthorized(error)) return revokeWorkspaceView();
+          if (source) setSwitchError(error instanceof Error ? error : failureMessage(error));
+          else fail(error, true);
+        };
         if (!(await handoff(id, stillSelecting, onReadError))) return;
         const pending = pendingAction.current;
         if (pending?.attachmentReadFailed && pending.command.projectId !== id) {
@@ -1995,7 +2002,7 @@ function Workspace() {
         setError("");
         return true;
       } catch (e) {
-        fail(e);
+        fail(e, true);
       } finally {
         setBusy(false);
       }
@@ -2005,8 +2012,8 @@ function Workspace() {
       if (switchingProjects) setAttachmentProjectSwitches(count => count - 1);
     }
   };
-  function fail(e: unknown) {
-    setError(failureMessage(e));
+  function fail(e: unknown, projectOperation = false) {
+    setError(projectOperation && e instanceof Error ? e : failureMessage(e));
     setStatus({ key: 'failed' });
   }
   async function drainCompletedPrefix(
@@ -2529,8 +2536,9 @@ function Workspace() {
     } catch (e) {
       // 只有“还没拿到回执”的拒绝才是提交侧结果；之后的读取失败已经不代表没提交。
       if (!accepted) options?.onRejected?.(e, retrying ? 'replay' : 'first');
-      // The first project has no changefeed yet. The write or its handoff may report revocation first.
-      if (command.type === 'project.create' && isWorkspaceUnauthorized(e)) {
+      // 项目写入或随后的读回都可能最先收到工作台授权失效。
+      if ((command.type === 'project.create' || (command.type === 'project.rename' && command.projectId === authority.current?.project.id)) &&
+        isWorkspaceUnauthorized(e)) {
         revokeWorkspaceView();
       }
       const permissionDenied = e instanceof MappingError &&
@@ -2592,7 +2600,7 @@ function Workspace() {
         setPreviousProjectFeedback(current => pendingAction.current === pending
           ? { commandId: command.commandId, message: failureMessage(e) }
           : current?.commandId === command.commandId ? null : current);
-      } else fail(e);
+      } else fail(e, command.type === 'project.create' || command.type === 'project.rename');
       return false;
     } finally {
       if (savingOwner) setSavingBodyAction(null);
@@ -2634,7 +2642,7 @@ function Workspace() {
   }
   async function createProject(command: CreateProject) {
     if (workspaceRevoked.current || projectCreationBlocked) return "当前无法创建研究。";
-    let retryMessage: string | undefined;
+    let retryMessage: Error | undefined;
     const result = await action(command, () => {
       bodyBinding.current = null;
       setDeletedBody(null);
@@ -2642,7 +2650,7 @@ function Workspace() {
       setEditing(null);
       history.replaceState(null, "", "?project=" + command.projectId);
     }, { beforeSubmit: () => !workspaceRevoked.current, onRejected: failure => {
-      if (failure instanceof Error) retryMessage = failure.message;
+      if (failure instanceof Error) retryMessage = failure;
       if (failure instanceof MappingError && ["PROJECT_DIRECTORY_REQUIRED", "INVALID_PROJECT_DIRECTORY",
         "PROJECT_DIRECTORY_CONFLICT", "PROJECT_DIRECTORY_UNAVAILABLE", "ID_CONFLICT"].includes(failure.code)) {
         pendingAction.current = null;
@@ -3343,7 +3351,7 @@ function Workspace() {
       .catch((e) => {
         if (!active) return;
         if (e instanceof MappingError && (e.status === 401 || e.status === 403)) revokeWorkspaceView();
-        fail(e);
+        fail(e, true);
       })
       .finally(() => {
         if (active) setBusy(false);
@@ -4201,8 +4209,14 @@ function Workspace() {
     (id, extend) => void currentMedia.current.chooseCanvasItem(id, extend), imageBlocked, imageControls, (value, dx, dy) => {
       const move = currentMedia.current.canvasMove;
       if (move.start(value.item.id)) move.finish({ x: value.item.pose.x + dx, y: value.item.pose.y + dy });
-    }, singleItemId, () => undefined, () => undefined, layerProps, exportingImages).map(node => ({ ...node, zIndex: ranks.get(node.id) ?? 0 })) : [],
-    [state, selection, imageBlocked, imageControls, singleItemId, layerProps, exportingImages, ranks]);
+    }, singleItemId, () => undefined, () => undefined, layerProps, exportingImages).map(node => ({
+      ...node, zIndex: ranks.get(node.id) ?? 0,
+      data: exportingImages && exportEndpoints ? { ...node.data, onExportUnauthorized: () => {
+        if (activePngExport.current === exportEndpoints && authority.current?.project.id === state.project.id &&
+          exportCaptureIntact(exportEndpoints.snapshot)) revokeWorkspaceView();
+      } } : node.data,
+    })) : [],
+    [state, selection, imageBlocked, imageControls, singleItemId, layerProps, exportingImages, exportEndpoints, ranks]);
   const canvasStrokes = useMemo(() => state ? strokeNodes(state.strokes ?? [], selection,
     (id, extend) => void currentMedia.current.chooseStrokeItem(id, extend), value => void currentMedia.current.removeStroke(value),
     strokeBlocked, singleItemId, () => undefined, () => undefined,
@@ -4282,25 +4296,27 @@ function Workspace() {
   const retryOwner = retryFailure?.owner;
   const retryingFailure = retryOwner &&
     (savingDraft?.commandId === retryOwner.commandId || savingBodyAction?.commandId === retryOwner.commandId);
-  const visibleError = conflict && error ? error
-    : retryingFailure ? "" : retryFailure?.message ?? (pendingBodyFailure ? "" : error);
+  const displayedError = error instanceof Error ? workspaceError(error, language) : error;
+  const visibleError = conflict && displayedError ? displayedError
+    : retryingFailure ? "" : retryFailure?.message ?? (pendingBodyFailure ? "" : displayedError);
   const projectCreationUnavailable = workspaceAccess === 'revoked' || guideAccess === 'denied';
   const projectChangeBlocked = busy || historyBlocked || selectingProject;
   const projectCreationBlocked = projectChangeBlocked || projectCreationUnavailable;
   const switchMessage = switchError && workspaceAccess !== 'revoked'
-    ? t.switchFailed + (language === 'zh-CN' ? switchError.detail : switchError.code ? ' (' + switchError.code + ')' : '') : '';
+    ? t.switchFailed + (language === 'en' ? ' ' : '') + workspaceError(switchError, language) : '';
   const startupMessage = workspaceAccess === 'project-list-unavailable' ? t.listFailed
     : workspaceAccess === 'project-unavailable' ? t.projectFailed
     : workspaceAccess === 'loading' || workspaceAccess === 'revoked' ? t.startupFailed : undefined;
   const retryingCreation = !historyCommand.current && !pose.error && pendingAction.current?.command.type === 'project.create';
+  const renameRevoked = workspaceAccess === 'revoked' && pendingAction.current?.command.type === 'project.rename';
   const saveFailure = (visibleError || pose.error) ? (
     <>
       <span role="alert">
-        {[language === 'en' && visibleError && startupMessage || visibleError, pose.error].filter(Boolean).join(language === 'en' ? '. ' : '；')}
+        {[language === 'en' && visibleError && startupMessage ? startupMessage + ' ' + visibleError : visibleError, pose.error].filter(Boolean).join(language === 'en' ? '. ' : '；')}
       </span>
       {blockingBodyDraft && <span>请先处理未完成的正文保存，再重试本次操作</span>}
       {(!previousProjectPending || historyCommand.current || pose.error || hasActiveCardDraft()) && <button
-        disabled={busy || !!pose.conflict || (!!conflict && !pose.error) || !!blockingBodyDraft || (retryingCreation && projectCreationBlocked)}
+        disabled={busy || renameRevoked || !!pose.conflict || (!!conflict && !pose.error) || !!blockingBodyDraft || (retryingCreation && projectCreationBlocked)}
         onClick={() => {
           if (historyCommand.current) {
             void travel("retry");
@@ -4523,6 +4539,7 @@ function Workspace() {
 
   return (
     <WorkspaceLanguage value={language}>
+    <DialogAppearance value={workspaceAppearance}>
     <Tooltips value={tooltips}>
     <div
       className="workspace"
@@ -4686,11 +4703,11 @@ function Workspace() {
                 void navigator.clipboard.writeText(formatCanvasReference(state.project.id, selectedReferences[0]!))
                   .then(() => setStatus({ key: 'objectCopied' }), () => setStatus({ key: 'copyFailed' }));
               }}><span className="topbar-full-label">{t.copyObject}</span><span className="topbar-short-label">{t.copy}</span><svg className="topbar-copy-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg></button>}
-            <ProjectDirectoryControl projectId={state?.project.id} disabled={busy || historyBlocked}>
+            <ProjectDirectoryControl projectId={state?.project.id} disabled={busy || historyBlocked} onUnauthorized={revokeWorkspaceView}>
               {directory => {
-                const issue = directoryIssue(directory);
+                const issue = directoryIssue(directory, language === 'en');
                 return <>
-                  {state && issue && <button type="button" className="project-directory-chip" data-project-action data-kind={issue.kind} aria-label={issue.label} title={issue.label}
+                  {state && issue && <button type="button" className="project-directory-chip" data-project-action data-kind={issue.kind} aria-label={issue.label} title={tooltips ? issue.label : undefined}
                     onClick={() => setTopbarPopover('project')}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 3.7 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0Z" /></svg><span>{issue.short}</span></button>}
                   <ProjectMenu project={state?.project} disabled={busy || historyBlocked} exportDisabled={exportBlocked} report={setExportStatus}
                     open={topbarPopover === 'project'} onOpenChange={open => setTopbarPopover(open ? 'project' : null)}
@@ -4700,11 +4717,17 @@ function Workspace() {
                       if (!state || busy || historyBlocked) return;
                       setRenaming(state.project.id);
                       setName(state.project.name);
-                    }} importDisabled={projectChangeBlocked} onImported={async (id, notice) => {
+                    }} importDisabled={projectChangeBlocked} revoked={workspaceAccess === 'revoked'}
+                    onUnauthorized={revokeWorkspaceView} onImported={async (id, notice) => {
                       try {
-                        if (await select(id) && notice) setStatus(notice);
+                        if (await select(id) && notice) setStatus({ imported: notice });
                       } finally {
-                        if (!workspaceRevoked.current) void api.projects().then(publishProjects).catch(() => { /* 保留当前可见项目 */ });
+                        const captured = authority.current;
+                        if (!workspaceRevoked.current) void api.projects().then(all => {
+                          if (authority.current === captured) publishProjects(all);
+                        }).catch(error => {
+                          if (!workspaceRevoked.current && authority.current === captured && isWorkspaceUnauthorized(error)) revokeWorkspaceView();
+                        });
                       }
                     }} directory={state ? directory : undefined} directoryDisabled={busy || historyBlocked}
                     image={async light => {
@@ -4867,7 +4890,7 @@ function Workspace() {
       </div>}
       <main
         id="project-canvas"
-        aria-label={state ? `${state.project.name}画布` : '画布'}
+        aria-label={language === 'en' ? (state ? `${state.project.name} canvas` : 'Canvas') : state ? `${state.project.name}画布` : '画布'}
         className={panelCard && visibleMainView !== "canvas" ? "canvas with-editor" : "canvas"}
         inert={!canvasVisible}
         data-exporting={exportVisual ? 'true' : undefined}
@@ -5637,10 +5660,14 @@ function Workspace() {
                       ? "布局等待保存…"
                       : recovery.current?.damaged && status === savedLocally
                         ? "部分恢复记录未确认"
-                        : typeof saveStatus === 'string' ? saveStatus : t[saveStatus.key]))}
+                        : typeof saveStatus === 'string' ? saveStatus
+                        : 'imported' in saveStatus ? workspaceAccess === 'revoked' ? null : language === 'en'
+                          ? `Previous import completed. Working directory for “${saveStatus.imported.name}”: ${saveStatus.imported.workspaceDirectory ?? 'not linked'}.`
+                          : `前一次导入已生效。项目「${saveStatus.imported.name}」的工作目录：${saveStatus.imported.workspaceDirectory ?? '尚未绑定'}。`
+                        : t[saveStatus.key]))}
         </span>
         {exportStatus && <span className="export-operation-status" role={exportStatus.phase === 'failed' ? 'alert' : 'status'} aria-live={exportStatus.phase === 'failed' ? 'assertive' : 'polite'}>
-          {exportStatus.message}
+          {exportStatus.message[language]}
         </span>}
         {(appearance.error || appearance.pending || cardLayout.error) && (
           <>
@@ -5671,7 +5698,7 @@ function Workspace() {
             )}
           </>
         )}
-        {!!visibleError && retryFailure === pendingBodyFailure && error && error !== visibleError && <span role="alert">{error}</span>}
+        {!!visibleError && retryFailure === pendingBodyFailure && displayedError && displayedError !== visibleError && <span role="alert">{displayedError}</span>}
         {!boardDraftFailure && draftSaveFailure}
         {saveFailure && !boardSaveFailure && saveFailure}
         {saveFailure && currentProjectPending?.rejected && <button disabled={busy} onClick={() => void abandonStructure(currentProjectPending)}>
@@ -5681,7 +5708,7 @@ function Workspace() {
       </div>
       </WorkspacePortal.Provider>
       {renaming && (
-        <WorkspaceProjectDialog dialog={renameDialog} label="重命名项目" dismiss={() => { if (!busy) closeRename(); }}>
+        <WorkspaceProjectDialog dialog={renameDialog} label={t.renameProject} dismiss={() => { if (!busy) closeRename(); }}>
           <form
             onKeyDown={event => {
               if (event.nativeEvent.isComposing) {
@@ -5711,8 +5738,8 @@ function Workspace() {
                 );
             }}
           >
-            <h2>重命名项目</h2>
-            <label htmlFor="project-name">项目名称</label>
+            <h2>{t.renameProject}</h2>
+            <label htmlFor="project-name">{t.projectName}</label>
             <input
               id="project-name"
               maxLength={240}
@@ -5721,20 +5748,24 @@ function Workspace() {
             />
             <div>
               <button type="button" aria-disabled={busy || undefined} onClick={() => { if (!busy) closeRename(); }}>
-                取消
+                {t.cancel}
               </button>
               <button
                 type="submit"
                 aria-disabled={busy || historyBlocked || !name.trim() || undefined}
               >
-                保存名称
+                {t.saveName}
               </button>
             </div>
+            {error instanceof Error && pendingAction.current?.command.type === 'project.rename' &&
+              <p role="alert">{displayedError}</p>}
+            <DialogLanguage />
           </form>
         </WorkspaceProjectDialog>
       )}
     </div>
     </Tooltips>
+    </DialogAppearance>
     </WorkspaceLanguage>
   );
 }

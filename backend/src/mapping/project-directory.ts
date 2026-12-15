@@ -57,7 +57,7 @@ export function setProjectDirectory(db: Database.Database, projectId: string, pa
     .run(projectId, actual.path, actual.identity);
 }
 
-export async function chooseProjectDirectory(signal?: AbortSignal): Promise<string | null> {
+export async function chooseProjectDirectory(signal?: AbortSignal, language?: 'zh-CN' | 'en'): Promise<string | null> {
   requireThat(process.platform === 'darwin', 'DIRECTORY_PICKER_UNAVAILABLE', '请选择 Mac 正式工作台打开本机文件夹选择器。', 503);
   // JSON encodes newlines in legal macOS paths. No request data enters the script.
   const script = `ObjC.import('AppKit')
@@ -69,7 +69,7 @@ export async function chooseProjectDirectory(signal?: AbortSignal): Promise<stri
     panel.canChooseFiles = false;
     panel.canCreateDirectories = true;
     panel.allowsMultipleSelection = false;
-    panel.prompt = '选用文件夹';
+    panel.prompt = '${language === 'en' ? 'Choose folder' : '选用文件夹'}';
     JSON.stringify(panel.runModal === $.NSModalResponseOK ? ObjC.unwrap(panel.URL.path) : null)`;
   try {
     const { stdout } = await promisify(execFile)('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], { signal });

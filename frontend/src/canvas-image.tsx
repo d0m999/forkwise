@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Node, NodeProps } from '@xyflow/react';
 import type { CanvasImage } from '../../backend/src/mapping/image-contracts';
-import { api, MappingError, missingImageSizeMessage } from './api';
+import { api, isWorkspaceUnauthorized, MappingError, missingImageSizeMessage } from './api';
 import { imageHandles, useImageResize } from './image-resize';
 import type { ImageGeometry } from './image-geometry';
 import { ImageSurface } from './image-surface';
@@ -13,7 +13,7 @@ import { GifToggle } from './gif-toggle';
 import type { LayerMenuProps } from './layer-menu';
 
 export type ImageNodeGeometry = Pick<ImageGeometry, "poses" | "cropping" | "pending" | "start" | "finish" | "preview" | "adjust" | "operate" | "beginCrop" | "finishCrop" | "cancel">;
-type ImageData = { value: CanvasImage; exporting: boolean; projectId: string; choose: (extend: boolean) => void; move: (dx: number, dy: number) => void; blocked: boolean; resizable: boolean; geometry: ImageNodeGeometry;
+type ImageData = { onExportUnauthorized?: () => void; value: CanvasImage; exporting: boolean; projectId: string; choose: (extend: boolean) => void; move: (dx: number, dy: number) => void; blocked: boolean; resizable: boolean; geometry: ImageNodeGeometry;
   annotation?: ReactNode; removeFromGroup?: (() => void) | undefined; layer?: LayerMenuProps | undefined };
 export function CanvasImageNode(props: NodeProps<Node<ImageData>>) {
   return <CanvasImageContent key={JSON.stringify([props.data.projectId, props.data.value.content.assetId])} {...props} />;
@@ -59,6 +59,7 @@ function CanvasImageContent({ data, selected }: NodeProps<Node<ImageData>>) {
       if (!request.signal.aborted) { setAsset(asset); setAssetError(null); }
     }).catch((error: unknown) => {
       if (request.signal.aborted) return;
+      if (isWorkspaceUnauthorized(error)) data.onExportUnauthorized?.();
       setAsset(null);
       setAssetError(error instanceof MappingError && error.code === 'MEDIA_NOT_PERSISTED'
         ? '图片原件缺失'
@@ -89,7 +90,8 @@ function CanvasImageContent({ data, selected }: NodeProps<Node<ImageData>>) {
     }}
     style={{ width: '100%', height: '100%', outline: selected ? 'var(--body-focus-outline-width) solid var(--canvas-selection-color)' : undefined, outlineOffset: 'var(--image-selection-offset)' }}>
     {asset && <ImageSurface key={contentAttempt} requestAttempt={contentAttempt} onError={() => setContentFailed(true)} projectId={data.projectId} value={data.value} width={data.value.item.pose.width} height={data.value.item.pose.height}
-      animation={asset.mime === 'image/gif' ? { naturalWidth: asset.width, naturalHeight: asset.height, preferences: playbackPreferences, key: data.value.id, inactive: !!viewer || !!cropping } : undefined} />}
+      animation={asset.mime === 'image/gif' ? { naturalWidth: asset.width, naturalHeight: asset.height, preferences: playbackPreferences, key: data.value.id,
+        onExportUnauthorized: data.onExportUnauthorized, inactive: !!viewer || !!cropping } : undefined} />}
   </div>{(assetError || contentFailed) && <p role="alert">{assetError ?? '图片原件加载失败'}</p>}{asset?.mime === 'image/gif' && <GifToggle className="canvas-gif-control nodrag nopan" />}</div>
   {selected && data.resizable && !cropping && Object.entries(imageHandles).map(([handle, label]) => <button key={handle}
     className="image-resize nodrag nopan" aria-label={'调整图片尺寸：' + label} aria-disabled={data.blocked || data.geometry.pending}

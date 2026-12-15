@@ -1,6 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { WorkspaceLanguage } from './workspace-language';
+import { workspaceError } from './workspace-error';
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ProjectDirectoryStatus } from "../../backend/src/mapping/contracts";
-import { api } from "./api";
+import { api, isWorkspaceUnauthorized } from "./api";
 
 export type ProjectDirectoryValue = {
   status: ProjectDirectoryStatus | undefined;
@@ -11,14 +13,16 @@ export type ProjectDirectoryValue = {
   choose: () => Promise<void>;
 };
 
-export function ProjectDirectoryControl({ projectId, disabled, children }: {
+export function ProjectDirectoryControl({ projectId, disabled, onUnauthorized, children }: {
   projectId: string | undefined;
   disabled: boolean;
+  onUnauthorized: () => void;
   children: (directory: ProjectDirectoryValue) => ReactNode;
 }) {
+  const language = useContext(WorkspaceLanguage);
   const [status, setStatus] = useState<ProjectDirectoryStatus>();
-  const [readError, setReadError] = useState("");
-  const [error, setError] = useState("");
+  const [readError, setReadError] = useState<Error | "">("");
+  const [error, setError] = useState<Error | "">("");
   const [choosing, setChoosing] = useState(false);
   const mounted = useRef(false);
   const readId = useRef(0);
@@ -42,8 +46,9 @@ export function ProjectDirectoryControl({ projectId, disabled, children }: {
       }
     } catch (failure) {
       if (isOwner() && id === readId.current) {
+        if (isWorkspaceUnauthorized(failure)) return onUnauthorized();
         setStatus(undefined);
-        setReadError((failure as Error).message);
+        setReadError(failure as Error);
       }
     }
   }
@@ -75,29 +80,29 @@ export function ProjectDirectoryControl({ projectId, disabled, children }: {
     setChoosing(true);
     setError("");
     try {
-      const { path } = await api.chooseProjectDirectory(owner.projectId);
+      const { path } = await api.chooseProjectDirectory(language, owner.projectId);
       if (!isOwner()) return;
       if (path) {
         await api.execute({ projectId: owner.projectId, commandId: crypto.randomUUID(), type: "project.directory.bind",
           expected: status.binding, payload: { path } });
       }
     } catch (failure) {
-      if (isOwner()) setError((failure as Error).message);
-    } finally {
-      if (isOwner()) {
-        await refresh();
-        if (isOwner()) setChoosing(false);
-      }
+      if (!isOwner()) return;
+      if (isWorkspaceUnauthorized(failure)) return onUnauthorized();
+      setError(failure as Error);
     }
+    await refresh();
+    if (isOwner()) setChoosing(false);
   }
 
-  return <>{children({ status, readError, error, choosing, refresh, choose })}</>;
+  return <>{children({ status, readError: readError && workspaceError(readError, language),
+    error: error && workspaceError(error, language), choosing, refresh, choose })}</>;
 }
 
-export function directoryIssue(directory: ProjectDirectoryValue) {
-  if (directory.error) return { label: "工作目录操作失败，查看详情", short: "目录操作失败", kind: "danger" as const };
-  if (directory.readError) return { label: "工作目录状态读取失败，查看详情", short: "目录读取失败", kind: "danger" as const };
-  if (directory.status?.state === "missing") return { label: "工作目录缺失，重新选择文件夹", short: "目录缺失", kind: "warning" as const };
-  if (directory.status?.state === "unbound") return { label: "尚未绑定工作目录，选择工作文件夹", short: "未绑定目录", kind: "warning" as const };
+export function directoryIssue(directory: ProjectDirectoryValue, en: boolean) {
+  if (directory.error) return { label: en ? "Working directory update failed. View details" : "工作目录操作失败，查看详情", short: en ? "Folder error" : "目录操作失败", kind: "danger" as const };
+  if (directory.readError) return { label: en ? "Can’t read the working directory. View details" : "工作目录状态读取失败，查看详情", short: en ? "Read failed" : "目录读取失败", kind: "danger" as const };
+  if (directory.status?.state === "missing") return { label: en ? "Working directory missing. Choose another folder" : "工作目录缺失，重新选择文件夹", short: en ? "Missing folder" : "目录缺失", kind: "warning" as const };
+  if (directory.status?.state === "unbound") return { label: en ? "No working directory linked. Choose a folder" : "尚未绑定工作目录，选择工作文件夹", short: en ? "No folder" : "未绑定目录", kind: "warning" as const };
   return undefined;
 }

@@ -417,6 +417,22 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
       await expect(wrongAlert).toBeInViewport();
       await expect(wrongBackup.dialog.getByRole('button', { name: '建立隔离恢复副本', exact: true })).toBeDisabled();
       await capture(copy, 'wrong-key');
+      // 在独立的错钥工作台改偏好，源库的字节核验保持不变。
+      const requests: string[] = [];
+      copy.on('request', request => {
+        if (request.url().includes(endpoint)) requests.push(request.url());
+      });
+      await wrongBackup.dialog.getByRole('button', { name: 'English' }).click();
+      const english = copy.getByRole('dialog', { name: 'Backup and restore' });
+      await expect(english.getByRole('alert')).toContainText('private key doesn’t match');
+      await expect(english.getByRole('alert')).toContainText('BACKUP_WRONG_KEY');
+      await expect(english.getByRole('alert')).toBeFocused();
+      await expect(english.getByRole('button', { name: 'Create isolated copy' })).toBeDisabled();
+      expect(await english.getByLabel('Encrypted backup file').evaluate(input => (input as HTMLInputElement).files?.[0]?.name)).toBe('valid.tar.age');
+      await capture(copy, 'wrong-key-english');
+      await english.getByRole('button', { name: '简体中文' }).press('Space');
+      await expect(wrongAlert).toHaveText('所配置的 age 私钥与此备份不匹配。');
+      expect(requests).toEqual([]);
       await wrongBackup.dialog.getByRole('button', { name: '关闭', exact: true }).press('Enter');
       await expect(wrongBackup.trigger).toBeFocused();
     } finally {

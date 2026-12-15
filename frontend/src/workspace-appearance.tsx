@@ -10,6 +10,12 @@ export function useTooltips() {
   return useContext(Tooltips);
 }
 
+function focusDialogControl(active: Element) {
+  active.closest('dialog')?.querySelector<HTMLElement>(
+    'input:not(:disabled), button:not(:disabled):not(.dialog-language button)',
+  )?.focus({ preventScroll: true });
+}
+
 export function useAppearance(ready: boolean, onUnauthorized: () => void) {
   const [value, setValue] = useState<WorkspaceAppearance>();
   const confirmed = useRef<WorkspaceAppearance | undefined>(undefined);
@@ -72,7 +78,10 @@ export function useAppearance(ready: boolean, onUnauthorized: () => void) {
       if (!response.ok && !denied) throw new Error();
       // 只在即将移除的按钮仍有焦点时还焦，等待响应期间用户可能已经转到其他控件。
       const active = document.activeElement;
-      if (active && (active.matches('.appearance-save-error button') ||
+      if (active?.closest('.dialog-language') && (active.matches('.appearance-save-error button') ||
+          (denied && active.matches('.language-options button')))) {
+        focusDialogControl(active);
+      } else if (active && (active.matches('.appearance-save-error button') ||
           (denied && active.matches('.workspace-settings :is(.language-options button, .theme-options button, .settings-tooltips)')))) {
         const target = active.closest('.workspace-settings')?.querySelector<HTMLButtonElement>('header > button')
           ?? active.closest('.project-nav')?.querySelector<HTMLButtonElement>('[data-quick-preferences]')
@@ -110,7 +119,12 @@ export function useAppearance(ready: boolean, onUnauthorized: () => void) {
 
   return { value, save, issue, retry() {
     if (issue === 'write') writes.current = writes.current.then(flush);
-    else { setIssue(undefined); setAttempt(previous => previous + 1); }
+    else {
+      const active = document.activeElement;
+      if (active?.matches('.dialog-language button')) focusDialogControl(active);
+      setIssue(undefined);
+      setAttempt(previous => previous + 1);
+    }
   } };
 }
 
@@ -143,6 +157,21 @@ export function LanguageOptions({ save }: Pick<AppearanceControlsProps['appearan
       {active === language && <CheckIcon />}{language === 'en' ? 'English' : '简体中文'}
     </button>)}
   </div>;
+}
+
+// showModal 会让外面的语言菜单失效，弹窗与导航共用保存队列和失败重试。
+export const DialogAppearance = createContext<AppearanceControlsProps['appearance'] | null>(null);
+
+export function DialogLanguage() {
+  const appearance = useContext(DialogAppearance);
+  const t = useMessages();
+  if (!appearance) return null;
+  return <section className="dialog-language" data-project-navigation>
+    {appearance.issue === 'read' ? <p role="alert">{t.readFailed} <button type="button" onClick={appearance.retry}>{t.retry}</button></p>
+      : appearance.issue === 'denied' && !appearance.value ? <p>{t.denied}</p>
+      : appearance.value && appearance.issue !== 'denied' && <LanguageOptions save={appearance.save} />}
+    <AppearanceSaveError appearance={appearance} />
+  </section>;
 }
 
 export function AppearanceControls({ appearance: { value, issue, save, retry } }: AppearanceControlsProps) {

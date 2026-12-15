@@ -1,7 +1,7 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
 import type { CanvasImage } from '../../backend/src/mapping/image-contracts';
 import { animateBodyImage } from './animated-body-image';
-type Animation = { naturalWidth: number; naturalHeight: number; preferences: Map<string, boolean>; key: string; inactive?: boolean };
+type Animation = { naturalWidth: number; naturalHeight: number; preferences: Map<string, boolean>; key: string; inactive?: boolean; onExportUnauthorized?: (() => void) | undefined };
 export function ImageSurface({ projectId, source, value, width, height, style, onError, animation, requestAttempt = 0 }: {
   value: CanvasImage; width: number; height: number; style?: CSSProperties; onError?: () => void;
   animation?: Animation | undefined;
@@ -14,7 +14,9 @@ export function ImageSurface({ projectId, source, value, width, height, style, o
   const canvas = useRef<HTMLCanvasElement>(null), controller = useRef<ReturnType<typeof animateBodyImage> | null>(null);
   useEffect(() => {
     if (!canvas.current || !animation) return;
-    const current = animateBodyImage(canvas.current, animation.preferences, animation.key); controller.current = current;
+    // 回调只属于发起原件读取的那次导出。进入或退出导出都不重装正在播放的动图。
+    const current = animateBodyImage(canvas.current, animation.preferences, animation.key, animation.onExportUnauthorized);
+    controller.current = current;
     return () => { current.close(); if (controller.current === current) controller.current = null; };
   }, [url, animation?.key, animation?.preferences]);
   useEffect(() => { controller.current?.refresh(); }, [animation?.inactive]);

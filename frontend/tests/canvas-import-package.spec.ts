@@ -348,6 +348,13 @@ test('预览校验后导入隔离研究：取消无副作用、确认后逐项�
     await expect(error.getByText('RESOURCE_HASH', { exact: false })).toBeVisible();
     await expect(error.getByText('RESOURCE_MISSING', { exact: false })).toBeVisible();
     await expect(error).toBeFocused();
+    await broken.dialog.getByRole('button', { name: 'English' }).click();
+    const invalid = page.getByRole('dialog', { name: 'Import project package' });
+    await expect(invalid.getByRole('alert')).toContainText('Missing package resource. RESOURCE_MISSING ' + brokenManifest.resources[1].path);
+    await expect(invalid.getByRole('alert')).toContainText('Resource hash mismatch. RESOURCE_HASH');
+    await expect(invalid.getByRole('button', { name: 'Import as new project' })).toBeDisabled();
+    await invalid.getByRole('button', { name: '简体中文' }).click();
+    await expect(error).toBeFocused();
     await expect(broken.dialog.getByRole('button', { name: '导入为新研究', exact: true })).toBeDisabled();
     await broken.dialog.getByRole('button', { name: '取消', exact: true }).click();
     expect((await projectsOf(page, workspace.origin)).length).toBe(tabsBefore + 1);
@@ -496,6 +503,10 @@ test('响应丢失后刷新并改名重试时 ID_CONFLICT 直接打开已导入�
   expect(attempts[1]!.projectId).toBe(attempts[0]!.projectId);
   expect(attempts[1]!.commandId).not.toBe(attempts[0]!.commandId);
   await page.unroute('**/api/mapping/execute');
+  workspace.revoke();
+  await expect(page.getByText(/授权已失效，请从本机启动入口重新打开/)).toBeVisible();
+  await expect(page.getByText(/前一次导入已生效/)).toHaveCount(0);
+  await expect(page.getByText(actual, { exact: false })).toHaveCount(0);
 });
 
 test('导入结果未知或重试无权限时保留请求，确定性拒绝后再次导入使用新编号', async ({ page, workspace }) => {
@@ -524,7 +535,15 @@ test('导入结果未知或重试无权限时保留请求，确定性拒绝后�
   const submit = reopened.dialog.getByRole('button', { name: '导入为新研究', exact: true });
   await submit.click();
   await expect(reopened.dialog.getByRole('alert')).toContainText('当前无权读取回执');
-  await submit.click();
+  await reopened.dialog.getByRole('button', { name: 'English' }).press('Enter');
+  const english = page.getByRole('dialog', { name: 'Import project package' });
+  await expect(english.getByRole('alert')).toContainText('FORBIDDEN');
+  await expect(english.getByRole('alert')).toContainText('Retrying reuses its ID');
+  await expect(english.getByRole('textbox')).toHaveValue('服务拒绝后重新导入');
+  expect(attempts).toHaveLength(2);
+  await english.getByRole('button', { name: 'Import as new project' }).press('Enter');
+  await expect(english.getByRole('alert')).toContainText('INVALID_PACKAGE');
+  await english.getByRole('button', { name: '简体中文' }).press('Enter');
   await expect(reopened.dialog.getByRole('alert')).toContainText('完整项目包校验未通过');
   await submit.click();
   await expect(page.getByRole('tab', { selected: true })).toContainText('服务拒绝后重新导入');
@@ -720,4 +739,127 @@ test('撤权后忽略导入完成后的旧项目列表，项目页签保持撤�
   await expect(page.getByRole('tab')).toHaveCount(0);
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
   await expect(page.locator('.project-nav-list button')).toHaveCount(0);
+});
+
+test('工作台操作双语：真实 ZIP 预览保留文件、目录、长名称和焦点，仅明确提交才导入', async ({ page, workspace }) => {
+  const source = (await workspace.state()).project;
+  const path = await exportPackage(page);
+  const { dialog } = await openPackage(page, path);
+  const folder = await selectSeparateDirectory(page, dialog, workspace.directory);
+  await page.setViewportSize({ width: 360, height: 610 });
+  const name = '研究与材料 Original Project '.repeat(7).trim();
+  await dialog.getByRole('textbox').fill(name);
+  const requests: string[] = [];
+  let downloads = 0;
+  page.on('download', () => downloads++);
+  page.on('request', request => {
+    const pathname = new URL(request.url()).pathname;
+    if (request.method() === 'POST' && pathname !== '/api/workspace/external-exports/claim') requests.push(pathname);
+  });
+  await dialog.getByRole('button', { name: 'English' }).click();
+  const english = page.getByRole('dialog', { name: 'Import project package' });
+  await expect(english.getByLabel('New project name')).toBeFocused();
+  await expect(english.getByLabel('New project name')).toHaveValue(name);
+  await expect(english.locator('output')).toHaveText(folder);
+  await expect(english).toContainText(path.split('/').at(-1)!);
+  await expect(english).toContainText('No legacy research archive');
+  await expect(english).toContainText('Import cannot be undone');
+  expect(await english.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  expect(requests).toEqual([]);
+  expect(downloads).toBe(0);
+  expect((await projectsOf(page, workspace.origin)).map(item => item.id)).toEqual([source.id]);
+  await english.getByRole('button', { name: 'Import as new project' }).press('Enter');
+  await expect(english).toHaveCount(0);
+  await expect(page.getByRole('tab', { selected: true })).toContainText(name);
+  expect(requests.filter(path => path.endsWith('/execute'))).toHaveLength(1);
+  expect(await projectsOf(page, workspace.origin)).toHaveLength(2);
+});
+
+for (const entry of ['语言保存', '目录选择', '导入重试']) {
+  test(`工作台操作双语：导入预览中${entry}失效，撤下弹窗且保留未确认请求`, async ({ page, workspace }) => {
+    const before = await workspace.state();
+    const path = await exportPackage(page);
+    const { dialog } = await openPackage(page, path);
+    await dialog.getByLabel('新研究名称').fill('未确认导入 Pending');
+    const endpoint = workspace.origin + '/api/mapping/execute';
+    const requests: string[] = [];
+    await page.route(endpoint, route => {
+      requests.push(route.request().postDataJSON().commandId);
+      if (requests.length === 1) return route.abort();
+      return route.fulfill({ status: 401, json: { code: 'UNAUTHORIZED', message: '本机会话无效或已过期' } });
+    });
+    const submit = dialog.getByRole('button', { name: '导入为新研究' });
+    await submit.click();
+    await expect(dialog.getByRole('alert')).toContainText('响应未收到');
+    const retries = () => page.evaluate(() => Object.entries(sessionStorage).filter(([key]) => key.startsWith('forkwise:import-attempt:v1:')));
+    const pending = await retries();
+    expect(pending).toHaveLength(1);
+    if (entry === '导入重试') await submit.press('Enter');
+    else {
+      const language = entry === '语言保存';
+      await page.route(language ? '**/api/workspace/appearance' : '**/api/mapping/project-directory/choose', route =>
+        route.fulfill({ status: 401, json: { code: 'UNAUTHORIZED', message: '本机会话无效或已过期' } }));
+      await dialog.getByRole('button', { name: language ? 'English' : '选择或新建文件夹' }).press('Enter');
+    }
+    await expect(page.locator('.import-dialog')).toHaveCount(0);
+    await expect(page.getByText(/授权已失效|Access expired/)).toBeVisible();
+    const trigger = page.getByRole('button', { name: /^(项目菜单|Project menu)$/ });
+    await expect(trigger).toBeFocused();
+    await trigger.press('Enter');
+    const item = page.getByRole('menuitem', { name: /^(导入项目包|Import project package)$/ });
+    await expect(item).toBeDisabled();
+    await item.press('Enter');
+    await expect(page.locator('.import-dialog')).toHaveCount(0);
+    expect(await retries()).toEqual(pending);
+    expect(requests).toHaveLength(entry === '导入重试' ? 2 : 1);
+    expect(new Set(requests).size).toBe(1);
+    expect(await workspace.state()).toEqual(before);
+  });
+}
+
+test('工作台操作双语：导入校验翻译五类来源要求，保留文件名、路径和实际值', async ({ page, workspace }) => {
+  await place(page, 'Note · 原文', 200, 200);
+  await expect.poll(async () => (await workspace.state()).cards[0]?.item.heightPolicy?.necessaryHeight ?? 0).toBeGreaterThan(0);
+  const files = readZip(readFileSync(await exportPackage(page)));
+  const manifest = JSON.parse(files.get('forkwise-project.json')!.toString('utf8'));
+  const card = manifest.mapping.cards[0];
+  card.verificationOrigin = {};
+  card.aiOrigin = { external: {
+    agent: { type: 'agent', id: 'fixture', label: '测试' }, commandId: 'fixture', displayVersion: crypto.randomUUID(),
+    selectionId: crypto.randomUUID(), approvedBy: 'owner', gaps: [],
+    sources: [{ kind: 'card', reference: `forkwise:card/${manifest.projectId}/${card.id}`, part: 'title', titlePreview: '原文', version: 'missing' }],
+  } };
+  for (const domain of ['externalCandidateTitle', 'verificationOrigin']) {
+    manifest.mapping.versions.push({ domain, id: card.id, versionId: 'invalid', value: { id: card.id } });
+  }
+  files.set('forkwise-project.json', Buffer.from(JSON.stringify(manifest)));
+  const chooser = page.waitForEvent('filechooser');
+  await openImport(page);
+  await (await chooser).setFiles({ name: '独立 SEC 原文来源.zip', mimeType: 'application/zip',
+    buffer: writeZip([...files].map(([name, data]) => ({ name, data }))) });
+  const dialog = page.locator('dialog[open]:has(.import-dialog)');
+  const alert = dialog.getByRole('alert');
+  await expect(alert).toContainText('独立 SEC 原文来源');
+  await dialog.getByRole('button', { name: 'English' }).press('Space');
+  await expect(alert).toContainText('独立 SEC 原文来源.zip');
+  await expect(alert).toContainText('RECORD_FIELD mapping.cards[0].verificationOrigin expected=independent SEC source text actual=invalid');
+  await expect(alert).toContainText('expected=frozen external suggestion title source actual=invalid');
+  await expect(alert).toContainText('expected=frozen verification card source actual=invalid');
+  await expect(alert).toContainText('expected=pinned source version matching its ID actual=missing or invalid');
+  await expect(alert).toContainText('expected=frozen version matching the verification source actual=missing or invalid');
+});
+
+test('工作台操作双语：导入已完成，随后刷新列表首先报告 401 时撤下新项目', async ({ page, workspace }) => {
+  await place(page, '导入前原卡', 380, 200);
+  const { dialog } = await openPackage(page, await exportPackage(page));
+  await dialog.getByLabel('新研究名称').fill('已导入的副本');
+  let lists = 0;
+  await page.route(workspace.origin + '/api/mapping/projects', route => ++lists === 2
+    ? route.fulfill({ status: 401, json: { code: 'UNAUTHORIZED', message: '授权失效' } })
+    : route.continue());
+  await dialog.getByRole('button', { name: '导入为新研究', exact: true }).click();
+  await expect(page.getByText(/授权已失效，请从本机启动入口重新打开/)).toBeVisible();
+  await expect(page.getByRole('tab')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '导入前原卡', exact: true })).toHaveCount(0);
+  expect(lists).toBe(2);
 });

@@ -100,6 +100,10 @@ test('偏好晚到时不渲染会消失的跳过按钮，引导打开时失焦�
   expect(await (await read).json()).toEqual({ preference: 'completed' });
   await openReplay(page);
   await expect(dialog.getByRole('button', { name: '跳过引导' })).toHaveCount(0);
+  for (const name of ['简体中文', 'English']) {
+    await page.keyboard.press('Tab');
+    await expect(dialog.getByRole('button', { name, exact: true })).toBeFocused();
+  }
   await page.keyboard.press('Tab');
   await expect(dialog.getByRole('button', { name: '下一步' })).toBeFocused();
   const writes: unknown[] = [];
@@ -155,6 +159,10 @@ test('引导的真实步骤可只用键盘浏览，重看带回原项目、选�
   await expect(next).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(close).toBeFocused();
+  for (const name of ['简体中文', 'English']) {
+    await page.keyboard.press('Tab');
+    await expect(dialog.getByRole('button', { name, exact: true })).toBeFocused();
+  }
   await page.keyboard.press('Tab');
   await expect(dialog.getByRole('button', { name: '跳过引导', exact: true })).toBeFocused();
   await page.keyboard.press('Tab');

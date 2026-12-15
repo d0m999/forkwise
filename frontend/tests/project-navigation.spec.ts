@@ -1580,8 +1580,16 @@ test('改名对话框的 Tab 与 Shift+Tab 留在对话框，Esc 和保存恢复
   await page.keyboard.press('Enter');
   await page.getByRole('menuitem', { name: '重命名当前项目', exact: true }).press('Enter');
   await expect(name).toBeFocused();
+  for (const language of ['English', '简体中文']) {
+    await page.keyboard.press('Shift+Tab');
+    await expect(dialog.getByRole('button', { name: language })).toBeFocused();
+  }
   await page.keyboard.press('Shift+Tab');
   await expect(save).toBeFocused({ timeout: 2000 });
+  for (const language of ['简体中文', 'English']) {
+    await page.keyboard.press('Tab');
+    await expect(dialog.getByRole('button', { name: language })).toBeFocused();
+  }
   await page.keyboard.press('Tab');
   await expect(name).toBeFocused();
   await page.keyboard.press('Tab');
@@ -1941,3 +1949,46 @@ for (const [width, exit] of [[760, '关闭偏好设置'], [390, '关闭偏好设
     const saved = await page.request.get(workspace.origin + '/api/workspace/appearance');
     expect(await saved.json()).toEqual({ theme: 'mist', mode: 'light', tooltips: true });
   });
+
+for (const stage of ['提交', '读回']) {
+  test(`工作台操作双语：改名${stage}首先报告 401，关闭对话框且禁止重发命令`, async ({ page, workspace }) => {
+    const id = (await workspace.state()).project.id;
+    const dialog = await openRename(page);
+    await dialog.getByRole('textbox').fill('授权到期前的改名');
+    await dialog.getByRole('button', { name: 'English' }).click();
+    const denied = { status: 401, json: { code: 'UNAUTHORIZED', message: '授权失效' } };
+    let writes = 0;
+    await page.route('**/api/mapping/execute', route => {
+      expect(route.request().postDataJSON().type).toBe('project.rename');
+      writes++;
+      return stage === '提交' ? route.fulfill(denied) : route.continue();
+    });
+    if (stage === '读回') await page.route('**/api/mapping/projects/' + id + '/map**', route => route.fulfill(denied));
+    await page.getByRole('button', { name: 'Save name' }).click();
+    await expect(page.getByText(/Access expired. Reopen the workspace from the local launch link/)).toBeVisible();
+    await expect(page.locator('dialog.workspace-project-dialog')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Project navigation', exact: true })).toBeFocused();
+    await expect(page.getByRole('tab')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeDisabled();
+    expect(writes).toBe(1);
+  });
+}
+
+for (const stage of ['目标画布', '项目列表']) {
+  test(`工作台操作双语：切换时项目 403 保留当前项目，${stage}首先报告 401 才撤下`, async ({ page, workspace }) => {
+    const id = (await workspace.state()).project.id;
+    await createTestProject(page, '切换前的项目');
+    const target = page.locator(`.project-tabs [data-project-id="${id}"]`);
+    const map = '**/api/mapping/projects/' + id + '/map**';
+    await page.route(map, route => route.fulfill({ status: 403, json: { code: 'PROJECT_FORBIDDEN', message: '没有此项目的访问授权' } }), { times: 1 });
+    await target.click();
+    await expect(page.getByText(/项目切换失败，请重新选择项目重试/)).toBeVisible();
+    await expect(page.getByRole('tab', { selected: true })).toContainText('切换前的项目');
+    await page.route(stage === '目标画布' ? map : '**/api/mapping/projects', route =>
+      route.fulfill({ status: 401, json: { code: 'UNAUTHORIZED', message: '授权失效' } }));
+    await target.click();
+    await expect(page.getByText(/授权已失效，请从本机启动入口重新打开/)).toBeVisible();
+    await expect(page.getByRole('tab')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '项目导航', exact: true })).toBeFocused();
+  });
+}

@@ -17,6 +17,7 @@ export function animateBodyImage(
   canvas: HTMLCanvasElement,
   preferences: Map<string, boolean>,
   preferenceKey?: string,
+  onExportUnauthorized?: () => void,
 ) {
   const scope = canvas.closest("[data-gif-scope]");
   const viewerFeedback = scope?.querySelector("[data-image-viewer-gif-feedback]");
@@ -165,6 +166,11 @@ export function animateBodyImage(
         signal: abort.signal,
       });
       if (!response.ok) {
+        if (onExportUnauthorized && response.status === 401) {
+          const error = await response.json().catch(() => null);
+          if (disposed || version !== loadVersion || abort.signal.aborted) return;
+          if (error?.code === 'UNAUTHORIZED') onExportUnauthorized();
+        }
         if (!disposed && version === loadVersion) fail(imageOriginalError(response.status));
         return;
       }

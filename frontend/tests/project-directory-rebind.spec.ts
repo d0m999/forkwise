@@ -166,3 +166,58 @@ for (const pendingPhase of ['目录选择', '目录绑定'] as const) {
     expect(reads.filter(id => id === projectA)).toHaveLength(readsAAtSwitch);
   });
 }
+
+test('工作台操作双语：切换不打开目录选择器，英文新建与改绑请求分别保留作用域', async ({ page, workspace }) => {
+  const { project } = await workspace.state();
+  const requests: unknown[] = [];
+  await page.route('**/api/mapping/project-directory/choose', route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({ json: { path: null } });
+  });
+  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  const dialog = page.locator('.new-project-dialog');
+  await dialog.getByRole('button', { name: 'English' }).press('Enter');
+  const pick = dialog.getByRole('button', { name: 'Choose or create a folder' });
+  await expect(pick).toBeEnabled();
+  expect(requests).toEqual([]);
+  await pick.click();
+  await expect(pick).toBeEnabled();
+  expect(requests).toEqual([{ language: 'en' }]);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Project menu' }).click();
+  const change = page.getByRole('menuitem', { name: 'Change working folder' });
+  await change.click();
+  await expect(change).toBeEnabled();
+  expect(requests).toEqual([{ language: 'en' }, { language: 'en', projectId: project.id }]);
+  await expect(page.locator('.project-directory-path')).toContainText(project.name);
+  expect((await workspace.state()).project).toEqual(project);
+});
+
+for (const stage of ['读取', '选择', '改绑']) {
+  test(`工作台操作双语：目录${stage}首先报告 401 时撤下项目，不继续改绑或刷新`, async ({ page, workspace }) => {
+    const id = (await workspace.state()).project.id;
+    const menu = await openProjectMenu(page);
+    const choose = menu.getByRole('menuitem', { name: '更换工作文件夹' });
+    await expect(choose).toBeVisible();
+    const denied = { status: 401, json: { code: 'UNAUTHORIZED', message: '授权失效' } };
+    const requests: string[] = [];
+    await page.route('**/api/mapping/projects/' + id + '/directory', route => {
+      requests.push('读取');
+      return route.fulfill(denied);
+    });
+    await page.route('**/api/mapping/project-directory/choose', route => {
+      requests.push('选择');
+      return route.fulfill(stage === '选择' ? denied : { json: { path: workspace.directory } });
+    });
+    await page.route('**/api/mapping/execute', route => {
+      requests.push(route.request().postDataJSON().type);
+      return route.fulfill(denied);
+    });
+    if (stage === '读取') await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    else await choose.click();
+    await expect(page.getByText(/授权已失效，请从本机启动入口重新打开/)).toBeVisible();
+    await expect(page.getByRole('tab')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '项目菜单', exact: true })).toBeFocused();
+    expect(requests).toEqual(stage === '改绑' ? ['选择', 'project.directory.bind'] : [stage]);
+  });
+}

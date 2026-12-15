@@ -1,7 +1,8 @@
-import { useMessages } from './workspace-language';
-import { useTooltips } from './workspace-appearance';
+import { workspaceError } from './workspace-error';
+import { WorkspaceLanguage, useMessages } from './workspace-language';
+import { DialogLanguage, useTooltips } from './workspace-appearance';
 import { ProjectDirectoryField } from "./project-directory-field";
-import { useEffectEvent, useLayoutEffect, useState, type FormEvent, type RefObject } from "react";
+import { useContext, useEffectEvent, useLayoutEffect, useState, type FormEvent, type RefObject } from "react";
 import { type Command } from "./api";
 
 export type CreateProject = Extract<Command, { type: "project.create" }>;
@@ -23,20 +24,21 @@ export function NewProject({ disabled, create, retry, dialog, source, onOpen, on
   onUnauthorized: () => void;
   disabled: boolean;
   unavailable: boolean;
-  create: (command: CreateProject) => Promise<true | string>;
+  create: (command: CreateProject) => Promise<true | string | Error>;
 }) {
   const t = useMessages();
+  const language = useContext(WorkspaceLanguage);
   const tooltips = useTooltips();
-  const [name, setName] = useState("未命名研究");
+  const [name, setName] = useState(t.untitled);
   const [path, setPath] = useState<string | null>(null);
   const [submission, setSubmission] = useState<"idle" | "waiting" | "created">("idle");
   const waiting = submission !== "idle";
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | Error>("");
   const [choosing, setChoosing] = useState(false);
   const effectiveName = name.trim();
   // Read the pending command on open. Clearing it after a successful retry must not reopen the dialog.
   const open = useEffectEvent(() => {
-    setName(retry?.payload.name ?? "未命名研究");
+    setName(retry?.payload.name ?? t.untitled);
     setPath(retry?.payload.workspaceDirectory?.mode === "existing" ? retry.payload.workspaceDirectory.path : null);
     if (!retry) setError("");
     dialog.current?.showModal();
@@ -69,7 +71,7 @@ export function NewProject({ disabled, create, retry, dialog, source, onOpen, on
       }
       setError(result);
     } catch (failure) {
-      setError((failure as Error).message);
+      setError(failure as Error);
     }
     setSubmission("idle");
   }
@@ -83,17 +85,18 @@ export function NewProject({ disabled, create, retry, dialog, source, onOpen, on
     <dialog className="card-reference-dialog new-project-dialog" ref={dialog} aria-labelledby="new-project-title" onClose={onClose}
       onCancel={event => { if (waiting || choosing) event.preventDefault(); }} onKeyDown={event => event.stopPropagation()}>
       <form onSubmit={event => void submit(event)}>
-        <h2 id="new-project-title">创建项目</h2>
-        <label htmlFor="new-project-name">项目名称</label>
+        <h2 id="new-project-title">{t.createTitle}</h2>
+        <label htmlFor="new-project-name">{t.projectName}</label>
         <input id="new-project-name" autoFocus required maxLength={240} value={name} readOnly={waiting || !!retry}
           onChange={event => setName(event.target.value)} />
         <ProjectDirectoryField name={effectiveName} path={path} onPath={setPath}
           disabled={waiting || !!retry} choosing={choosing} onChoosing={setChoosing} onError={setError} onUnauthorized={onUnauthorized} />
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert">{workspaceError(error, language)}</p>}
         <footer>
-          <button type="button" disabled={waiting || choosing} onClick={() => dialog.current?.close()}>取消</button>
-          <button type="submit" disabled={disabled || unavailable || waiting || choosing || !effectiveName}>{retry ? "重试创建" : "创建"}</button>
+          <button type="button" disabled={waiting || choosing} onClick={() => dialog.current?.close()}>{t.cancel}</button>
+          <button type="submit" disabled={disabled || unavailable || waiting || choosing || !effectiveName}>{retry ? t.retryCreate : t.createButton}</button>
         </footer>
+        <DialogLanguage />
       </form>
     </dialog>
   </>;

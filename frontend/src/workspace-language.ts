@@ -19,6 +19,18 @@ export function useMessages() {
 }
 
 const chinese = {
+  cancel: '取消',
+  renameProject: '重命名项目',
+  saveName: '保存名称',
+  projectName: '项目名称',
+  createTitle: '创建项目',
+  createButton: '创建',
+  retryCreate: '重试创建',
+  untitled: '未命名研究',
+  directory: '工作目录',
+  chooseDirectory: '选择或新建文件夹',
+  defaultDirectory: '使用默认目录',
+  importPackage: '导入项目包',
   switchMain: '切换到主工作区',
   main: '主工作区',
   answer: '返回回答',
@@ -130,6 +142,18 @@ const chinese = {
 export const messages: Record<Language, typeof chinese> = {
   'zh-CN': chinese,
   en: {
+    cancel: 'Cancel',
+    renameProject: 'Rename project',
+    saveName: 'Save name',
+    projectName: 'Project name',
+    createTitle: 'Create project',
+    createButton: 'Create',
+    retryCreate: 'Retry creation',
+    untitled: 'Untitled project',
+    directory: 'Working directory',
+    chooseDirectory: 'Choose or create a folder',
+    defaultDirectory: 'Use default folder',
+    importPackage: 'Import project package',
     switchMain: 'Switch to workspace',
     main: 'Workspace',
     answer: 'Back to answer',

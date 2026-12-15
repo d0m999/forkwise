@@ -144,6 +144,9 @@ it('目录换绑按项目和本人授权，重放旧回执保留最新绑定和�
       expect((await request(status, unauthorized)).status).toBe(403);
       expect((await request('project-directory/choose', unauthorized, { projectId })).status).toBe(403);
     }
+    for (const body of [{ projectId, language: 'fr' }, { projectId, language: 'en', prompt: 'unexpected' }]) {
+      expect((await request('project-directory/choose', token, body)).status).toBe(400);
+    }
     const pathA = join(root, 'A'), pathB = join(root, 'B'), pathC = join(root, 'C');
     for (const path of [pathA, pathB, pathC]) mkdirSync(path);
     mapping.execute({ projectId: 'other', commandId: 'other', type: 'project.create', expected: null,

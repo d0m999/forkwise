@@ -116,3 +116,221 @@ for (const retry of [false, true]) {
     expect(await (await page.request.get(endpoint)).json()).toMatchObject({ language: 'en' });
   });
 }
+
+test.describe('工作台操作双语', () => {
+  test.use({ hasTouch: true });
+
+  test('窄窗新建与改名保留输入、同名项目按目录区分，切换不重复操作', async ({ page, workspace }) => {
+    const original = (await workspace.state()).project;
+    const writes: string[] = [];
+    let downloads = 0;
+    page.on('download', () => downloads++);
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      // 外部导出渲染器会独立轮询待办，即使本次没有任何导出。
+      if (request.method() !== 'GET' && path !== '/api/workspace/appearance' && path !== '/api/workspace/external-exports/claim')
+        writes.push(request.postDataJSON()?.type ?? request.url());
+    });
+    await page.setViewportSize({ width: 360, height: 610 });
+    await page.getByRole('button', { name: '项目导航', exact: true }).tap();
+    await page.locator('#project-navigation').getByRole('button', { name: '新建研究' }).tap();
+    const dialog = page.locator('dialog.new-project-dialog[open]');
+    const draft = 'Long project name 研究 '.repeat(8).trim();
+    const input = dialog.getByRole('textbox');
+    await input.fill(draft);
+    await dialog.getByRole('button', { name: 'English' }).tap();
+    await expect(dialog).toHaveAccessibleName('Create project');
+    await expect(input).toHaveValue(draft);
+    await expect(dialog.locator('output')).toHaveText('~/Documents/见岔/' + draft);
+    expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await dialog.getByRole('button', { name: 'Cancel' }).tap();
+    expect(writes).toEqual([]);
+    const logo = page.getByRole('button', { name: 'Project navigation', exact: true });
+    const nav = page.locator('#project-navigation');
+    if (!await nav.isVisible()) await logo.tap();
+    await nav.getByRole('button', { name: 'New project' }).tap();
+    await input.fill(original.name);
+    await dialog.getByRole('button', { name: 'Create', exact: true }).tap();
+    await expect(dialog.getByRole('alert')).toContainText('PROJECT_DIRECTORY_CONFLICT');
+    await dialog.getByRole('button', { name: '简体中文' }).press('Space');
+    await expect(dialog.getByRole('alert')).toContainText('已绑定其他项目');
+    await expect(input).toHaveValue(original.name);
+    expect(writes).toEqual(['project.create']);
+    await input.fill('另一个文件夹 Another');
+    await dialog.getByRole('button', { name: '创建', exact: true }).tap();
+    await expect(dialog).toHaveCount(0);
+    const selected = page.getByRole('tab', { selected: true });
+    await expect(selected).toContainText('另一个文件夹 Another');
+    const secondId = await selected.getAttribute('data-project-id');
+    await page.getByRole('button', { name: '项目菜单', exact: true }).tap();
+    await page.getByRole('menuitem', { name: '重命名当前项目' }).tap();
+    const rename = page.locator('dialog.workspace-project-dialog[open]');
+    await rename.getByRole('textbox').fill(original.name);
+    await rename.getByRole('button', { name: 'English' }).click();
+    await expect(rename.getByRole('textbox')).toBeFocused();
+    await expect(rename.getByRole('textbox')).toHaveValue(original.name);
+    expect(writes).toEqual(['project.create', 'project.create']);
+    await rename.getByRole('button', { name: 'Save name' }).press('Enter');
+    await expect(rename).toHaveCount(0);
+    await logo.tap();
+    const rows = nav.locator('.project-nav-list > button');
+    await expect(rows.locator('.project-name')).toHaveText([original.name, original.name]);
+    await expect(nav.locator('[aria-current="true"]')).toHaveAttribute('data-project-id', secondId!);
+    await nav.getByRole('button', { name: 'Language', exact: true }).tap();
+    await nav.getByRole('button', { name: '简体中文' }).tap();
+    await expect(nav.locator('[aria-current="true"]')).toHaveAttribute('data-project-id', secondId!);
+    await nav.locator(`[data-project-id="${original.id}"]`).tap();
+    await expect(selected).toHaveAttribute('data-project-id', original.id);
+    expect(writes).toEqual(['project.create', 'project.create', 'project.rename']);
+    expect(downloads).toBe(0);
+  });
+});
+
+test('工作台操作双语：引导步骤、语言保存重试和表单拒绝不触发提交', async ({ page, workspace }) => {
+  const before = await workspace.state();
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  const nav = page.locator('#project-navigation');
+  await nav.getByRole('button', { name: '画布引导' }).click();
+  const guide = page.locator('.workspace-guide-dialog');
+  await guide.getByRole('button', { name: '下一步' }).click();
+  const requests: string[] = [];
+  page.on('request', request => {
+    if (request.url().endsWith('/guide') || request.url().endsWith('/execute')) requests.push(request.url());
+  });
+  const endpoint = workspace.origin + '/api/workspace/appearance';
+  await page.route(endpoint, route => route.fulfill({ status: 503 }), { times: 1 });
+  await guide.getByRole('button', { name: 'English' }).press('Space');
+  await expect(guide).toContainText('Step 2 of 3');
+  await expect(guide.getByRole('heading', { name: 'Organize content with frames' })).toBeVisible();
+  await guide.getByRole('button', { name: 'Retry saving appearance' }).press('Enter');
+  await expect(guide.getByRole('alert')).toHaveCount(0);
+  await expect(guide.getByRole('button', { name: 'Close guide' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  if (await nav.isVisible()) await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'New project', exact: true }).click();
+  const dialog = page.locator('.new-project-dialog');
+  await dialog.getByRole('textbox').fill('未提交 Name');
+  await page.route(endpoint, route => route.fulfill({ status: 403 }), { times: 1 });
+  await dialog.getByRole('button', { name: '简体中文' }).press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText('weren’t saved');
+  await expect(dialog.getByRole('textbox')).toBeFocused();
+  await expect(dialog.getByRole('textbox')).toHaveValue('未提交 Name');
+  expect(requests).toEqual([]);
+  expect(await workspace.state()).toEqual(before);
+});
+
+test('工作台操作双语：备份空间不足、资料原件缺失、校验与恢复只由明确操作触发', async ({ page, workspace }) => {
+  const endpoint = workspace.origin + '/api/workspace/backup';
+  const requests: string[] = [];
+  let downloads = 0;
+  page.on('download', () => downloads++);
+  await page.route(endpoint + '**', route => {
+    const suffix = route.request().url().slice(endpoint.length);
+    requests.push(suffix);
+    if (!suffix) return route.fulfill({ json: { version: '1.0', backupBlockedReason: null, restoreBlockedReason: null } });
+    if (suffix === '/download') return route.fulfill({ status: 503,
+      json: { code: 'BACKUP_SNAPSHOT', message: '无法生成工作台快照，请检查数据库和可用磁盘空间。' } });
+    if (suffix === '/validate' && requests.length === 3) return route.fulfill({ status: 400,
+      json: { code: 'BACKUP_ASSET_MISSING', message: '备份数据库缺少当前内容引用的原件' } });
+    return route.fulfill({ json: { sourceVersion: '1.0', directory: '/tmp/原件 Copy' } });
+  });
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await page.getByRole('button', { name: '备份与恢复' }).click();
+  const dialog = page.locator('.workspace-backup');
+  await page.setViewportSize({ width: 360, height: 580 });
+  await dialog.getByRole('button', { name: '下载加密备份' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('磁盘空间');
+  await dialog.getByRole('button', { name: 'English' }).press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText(/disk space.*BACKUP_SNAPSHOT/);
+  await expect(dialog).toContainText('all projects, original files and saved history');
+  const filename = '我的原件 Original.tar.age';
+  await dialog.getByLabel('Encrypted backup file').setInputFiles({ name: filename, mimeType: 'application/octet-stream', buffer: Buffer.from('fixture') });
+  await dialog.getByRole('button', { name: 'Verify backup' }).click();
+  await expect(dialog.getByRole('alert')).toContainText(/original file.*BACKUP_ASSET_MISSING/);
+  await expect(dialog.getByRole('button', { name: 'Create isolated copy' })).toBeDisabled();
+  await dialog.getByRole('button', { name: '简体中文' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('缺少当前内容引用的原件');
+  await dialog.getByRole('button', { name: '校验备份' }).click();
+  await expect(dialog.getByRole('button', { name: '建立隔离恢复副本' })).toBeFocused();
+  await dialog.getByRole('button', { name: 'English' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Backup verified');
+  expect(await dialog.getByLabel('Encrypted backup file').evaluate(input => (input as HTMLInputElement).files?.[0]?.name)).toBe(filename);
+  expect(requests).toEqual(['', '/download', '/validate', '/validate']);
+  await dialog.getByRole('button', { name: 'Create isolated copy' }).press('Enter');
+  const command = dialog.locator('code').filter({ hasText: 'start:workspace' });
+  await expect(command).toHaveText("FORKWISE_DATA_DIR='/tmp/原件 Copy' FORKWISE_PORT=8791 npm run start:workspace");
+  await dialog.getByRole('button', { name: '简体中文' }).click();
+  await expect(command).toHaveText("FORKWISE_DATA_DIR='/tmp/原件 Copy' FORKWISE_PORT=8791 npm run start:workspace");
+  expect(requests).toEqual(['', '/download', '/validate', '/validate', '/restore']);
+  expect(downloads).toBe(0);
+});
+
+test('工作台操作双语：真实授权失效后保留英文恢复提示', async ({ page, workspace }) => {
+  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  const dialog = page.locator('.new-project-dialog');
+  const saved = page.waitForResponse(response => response.url().endsWith('/api/workspace/appearance') && response.status() === 204);
+  await dialog.getByRole('button', { name: 'English' }).press('Space');
+  await saved;
+  workspace.revoke();
+  await expect(page.getByText(/Access expired. Reopen the workspace from the local launch link/)).toBeVisible();
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByRole('button', { name: 'New project', exact: true })).toBeDisabled();
+});
+
+test('工作台操作双语：同码备份错误区分视频封面、数据库记录、查证原文并保留未知诊断', async ({ page, workspace }) => {
+  const endpoint = workspace.origin + '/api/workspace/backup';
+  const errors = [
+    ['BACKUP_ASSET_MISSING', '视频封面须引用本项目图片', 'Video covers must reference images in this project.'],
+    ['BACKUP_DATABASE_INTEGRITY', '备份数据库含不可读取的项目记录（mapping.cards[0].title）。', 'Unreadable project record at mapping.cards[0].title'],
+    ['BACKUP_VERIFICATION_EVIDENCE', '查证原文缺失或 SHA-256 与回执不一致', 'SHA-256 does not match the receipt'],
+    ['BACKUP_DATABASE_INTEGRITY', '诊断 X-123 /tmp/材料原件', '诊断 X-123 /tmp/材料原件'],
+  ];
+  await page.route(endpoint, route => route.fulfill({ json: { version: '1.0', backupBlockedReason: null, restoreBlockedReason: null } }));
+  let count = 0;
+  await page.route(endpoint + '/validate', route => {
+    const [code, message] = errors[count++]!;
+    return route.fulfill({ status: 400, json: { code, message } });
+  });
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await page.getByRole('button', { name: '备份与恢复' }).click();
+  const dialog = page.locator('.workspace-backup');
+  await dialog.getByLabel('加密备份文件').setInputFiles({ name: '测试.tar.age', mimeType: 'application/octet-stream', buffer: Buffer.from('fixture') });
+  for (const [code, message, english] of errors) {
+    await dialog.getByRole('button', { name: '校验备份' }).click();
+    await expect(dialog.getByRole('alert')).toHaveText(message!);
+    await dialog.getByRole('button', { name: 'English' }).click();
+    await expect(dialog.getByRole('alert')).toContainText(english!);
+    await expect(dialog.getByRole('alert')).toContainText(code!);
+    await dialog.getByRole('button', { name: '简体中文' }).click();
+  }
+  expect(count).toBe(errors.length);
+});
+
+test('工作台操作双语：新建弹窗重试读取偏好时还焦，迟到的结果不抢回焦点', async ({ page, workspace }) => {
+  let release!: () => void;
+  const response = new Promise<void>(resolve => { release = resolve; });
+  let reads = 0;
+  await page.route('**/api/workspace/appearance', async route => {
+    if (++reads === 1) return route.fulfill({ status: 503 });
+    await response;
+    return route.continue();
+  });
+  const before = await workspace.state();
+  await page.reload();
+  await page.getByRole('button', { name: '新建研究', exact: true }).click();
+  const dialog = page.locator('dialog.new-project-dialog[open]');
+  const input = dialog.getByRole('textbox');
+  const cancel = dialog.getByRole('button', { name: '取消' });
+  try {
+    await input.fill('未提交草稿 Draft');
+    await dialog.getByRole('button', { name: '重试', exact: true }).press('Enter');
+    await expect(input).toBeFocused();
+    await cancel.focus();
+  } finally {
+    release();
+  }
+  await expect(dialog.getByRole('button', { name: 'English' })).toBeVisible();
+  await expect(cancel).toBeFocused();
+  await expect(input).toHaveValue('未提交草稿 Draft');
+  expect(await workspace.state()).toEqual(before);
+});

@@ -285,7 +285,7 @@ test('项目包导出遇到真实版本冲突，同项目同步和重开菜单�
 });
 
 for (const [change, expectedStatus] of [
-  ['切换项目', 409], ['切换再返回', 409], ['撤权', 409], ['切换项目', 200], ['撤权', 200],
+  ['切换再返回', 401], ['切换项目', 409], ['切换再返回', 409], ['撤权', 409], ['切换项目', 200], ['撤权', 200],
 ] as const) {
   test(`${change}后迟到的项目包 ${expectedStatus} 回执不触发旧下载或干扰当前导出与焦点`, async ({ page, workspace }) => {
     const projectId = (await workspace.state()).project.id;
@@ -301,6 +301,11 @@ for (const [change, expectedStatus] of [
     let release!: () => void, status: number | undefined;
     const gate = new Promise<void>(resolve => { release = resolve; });
     await page.route(endpoint, async route => {
+      if (expectedStatus === 401) {
+        status = 401;
+        await gate;
+        return route.fulfill({ status, json: { code: 'UNAUTHORIZED', message: '授权失效' } });
+      }
       if (expectedStatus === 409) await changeTitle();
       const response = await route.fetch();
       status = response.status();
@@ -342,5 +347,50 @@ for (const [change, expectedStatus] of [
       release();
       await page.unrouteAll({ behavior: 'wait' });
     }
+  });
+}
+
+test('工作台操作双语：下载 ZIP 超过导入上限时保留大小、原名且只下载一次', async ({ page, workspace }) => {
+  const original = (await workspace.state()).project;
+  let exports = 0;
+  let downloads = 0;
+  page.on('download', () => downloads++);
+  await page.route('**/export.package?*', async route => {
+    exports++;
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), 'x-forkwise-package-restorable': 'no', 'x-forkwise-package-limit': '1' } });
+  });
+  const download = page.waitForEvent('download');
+  await openExportMenu(page);
+  await page.getByRole('menuitem', { name: '下载完整项目包（ZIP）' }).click();
+  expect((await download).suggestedFilename()).toBe(`${original.name}-r${original.revision}.zip`);
+  const feedback = page.locator('.export-operation-status');
+  await expect(feedback).toContainText('不能在这里导入恢复');
+  const sizes = (await feedback.innerText()).match(/[\d.]+ MiB/g);
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  const nav = page.locator('#project-navigation');
+  await nav.getByRole('button', { name: '语言' }).click();
+  await nav.getByRole('button', { name: 'English' }).click();
+  await expect(feedback).toContainText('cannot import it here');
+  expect((await feedback.innerText()).match(/[\d.]+ MiB/g)).toEqual(sizes);
+  expect([exports, downloads]).toEqual([1, 1]);
+  expect((await workspace.state()).project).toEqual(original);
+});
+
+for (const [format, label] of [['md', '下载可读摘要（Markdown）'], ['package', '下载完整项目包（ZIP）']] as const) {
+  test(`工作台操作双语：${label}首先报告 401 时撤下项目且不下载`, async ({ page, workspace }) => {
+    const id = (await workspace.state()).project.id;
+    const downloads: string[] = [];
+    page.on('download', download => downloads.push(download.suggestedFilename()));
+    await page.route(`**/api/mapping/projects/${id}/export.${format}**`, route =>
+      route.fulfill({ status: 401, json: { code: 'UNAUTHORIZED', message: '授权失效' } }));
+    const menu = await openExportMenu(page);
+    await menu.getByRole('menuitem', { name: label }).press('Enter');
+    await expect(page.getByText(/授权已失效，请从本机启动入口重新打开/)).toBeVisible();
+    await expect(page.getByRole('tab')).toHaveCount(0);
+    const trigger = page.getByRole('button', { name: '项目菜单', exact: true });
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(downloads).toEqual([]);
   });
 }

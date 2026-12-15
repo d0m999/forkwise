@@ -1,3 +1,4 @@
+import type { Language } from './workspace-language';
 import type { SearchQuery, SearchResult, SearchStateView } from '../../backend/src/mapping/search-contracts';
 import type { MediaAsset, ImageAsset } from '../../backend/src/mapping/media';
 import type { CutStateView } from '../../backend/src/mapping/cut-contracts';
@@ -83,7 +84,8 @@ export const api = {
     `/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(cardId)}/pdfs`),
   readPdfSegment: (projectId: string, input: PdfSegmentRequest, signal?: AbortSignal) => request<PdfSegmentResult>(
     `/external-access/projects/${encodeURIComponent(projectId)}/pdf-segment`, input, false, signal),
-  chooseProjectDirectory: (projectId?: string) => request<{ path: string | null }>("/project-directory/choose", { projectId }),
+  chooseProjectDirectory: (language: Language, projectId?: string) =>
+    request<{ path: string | null }>("/project-directory/choose", { projectId, ...(language === 'en' && { language }) }),
   projectDirectory: (projectId: string) => request<ProjectDirectoryStatus>(`/projects/${encodeURIComponent(projectId)}/directory`),
   organizeStatus: (projectId: string, verification = false) => request<OrganizeStatus>(`${organizePath(projectId)}/status${verification ? '?kind=verification' : ''}`),
   organizeList: (projectId: string, cardId?: string, verification = false) => request<OrganizeSummary[]>((cardId

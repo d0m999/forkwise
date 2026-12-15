@@ -80,9 +80,9 @@ test('深色画布单次下载浅色版保留屏外 GIF 首帧', async ({ page, 
   await checkPixels(await pending, true);
 });
 
-for (const failure of ['元数据503', '静图损坏', '动图503'] as const) {
+for (const failure of ['元数据503', '静图损坏', '动图503', '动图401未返回授权失效码'] as const) {
   test(`屏外图片${failure} 时不下载，恢复后从同一菜单重试得到完整 PNG`, async ({ page, workspace }) => {
-    const gif = failure === '动图503';
+    const gif = failure.startsWith('动图');
     if (gif) await page.emulateMedia({ reducedMotion: 'reduce' });
     await seed(page, workspace, gif);
     let failing = true, requests = 0;
@@ -91,6 +91,7 @@ for (const failure of ['元数据503', '静图损坏', '动图503'] as const) {
       requests++;
       if (!failing) return route.continue();
       if (failure === '静图损坏') return route.fulfill({ contentType: 'image/png', body: 'broken image' });
+      if (failure === '动图401未返回授权失效码') return route.fulfill({ status: 401, json: { message: '无法读取原件' } });
       await route.fulfill({ status: 503, contentType: 'application/json', body: '{"code":"TEMPORARILY_UNAVAILABLE","message":"图片暂不可用"}' });
     });
     await page.reload();
@@ -193,3 +194,21 @@ test('屏外图片获得焦点时立即读取，保留原视口并可打开大�
   await node.dispatchEvent('dblclick');
   await expect(page.getByRole('dialog', { name: '图片大图' })).toBeVisible();
 });
+
+for (const stage of ['原件元数据', 'GIF 原件']) {
+  test(`工作台操作双语：PNG 导出时屏外${stage}首先报告 401，撤下项目且不下载`, async ({ page, workspace }) => {
+    const gif = stage === 'GIF 原件';
+    await seed(page, workspace, gif);
+    await page.reload();
+    const menu = await openExportMenu(page);
+    await page.route('**/assets/' + assetId + (gif ? '/content*' : ''), route =>
+      route.fulfill({ status: 401, json: { code: 'UNAUTHORIZED', message: '授权失效' } }));
+    const downloads: Download[] = [];
+    page.on('download', download => downloads.push(download));
+    await menu.getByRole('menuitem', { name: exportName }).click();
+    await expect(page.getByText(/授权已失效，请从本机启动入口重新打开/)).toBeVisible();
+    await expect(page.getByRole('tab')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '项目菜单', exact: true })).toBeFocused();
+    expect(downloads).toHaveLength(0);
+  });
+}
