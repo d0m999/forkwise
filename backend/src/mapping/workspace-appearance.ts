@@ -4,10 +4,17 @@ import { ShapeContentSchema } from './shape-contracts.js';
 import { StrokeContentSchema } from './stroke-contracts.js';
 
 const penStyle = StrokeContentSchema.pick({ color: true, width: true, opacity: true });
+const connectorStyle = z.object({ path: ConnectorPathSchema, style: ConnectorStyleSchema }).strict();
+const shapeStyle = ShapeContentSchema.omit({ shapeType: true, shortText: true })
+  .required({ stroke: true, strokeWidth: true, opacity: true });
+
 export const recentStyles = z.object({
-  recentConnector: z.object({ path: ConnectorPathSchema, style: ConnectorStyleSchema }).strict(),
-  recentShape: ShapeContentSchema.omit({ shapeType: true, shortText: true })
-    .required({ stroke: true, strokeWidth: true, opacity: true }),
+  defaultConnector: connectorStyle,
+  defaultShape: shapeStyle,
+  defaultPen: penStyle,
+  defaultHighlighter: penStyle,
+  recentConnector: connectorStyle,
+  recentShape: shapeStyle,
   recentPen: penStyle,
   recentHighlighter: penStyle,
 }).strict().partial();

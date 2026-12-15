@@ -82,7 +82,7 @@ export function useAppearance(ready: boolean, onUnauthorized: () => void) {
           (denied && active.matches('.language-options button')))) {
         focusDialogControl(active);
       } else if (active && (active.matches('.appearance-save-error button') ||
-          (denied && active.matches('.workspace-settings :is(.language-options button, .theme-options button, .settings-tooltips)')))) {
+          (denied && active.matches('.workspace-settings :is(.language-options button, .theme-options button, .settings-tooltips, .creation-style-settings *)')))) {
         const target = active.closest('.workspace-settings')?.querySelector<HTMLButtonElement>('header > button')
           ?? active.closest('.project-nav')?.querySelector<HTMLButtonElement>('[data-quick-preferences]')
           ?? document.querySelector<HTMLButtonElement>('.workspace-brand');

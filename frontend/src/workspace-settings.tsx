@@ -1,6 +1,8 @@
 import { useMessages } from './workspace-language';
 import { useLayoutEffect, useState, type RefObject } from 'react';
 import { AppearanceControls, AppearanceSaveError, CheckIcon, type AppearanceControlsProps } from './workspace-appearance';
+import { ToolControls } from './connector-appearance';
+import { changeDefaults, creationStyles, restoreStyle, type StyleTool } from './creation-styles';
 import './workspace-settings.css';
 
 function PrivacyNotice() {
@@ -34,14 +36,38 @@ function PrivacyNotice() {
   </>;
 }
 
+function CreationStyleSettings({ appearance: { value, issue, retry, save } }: AppearanceControlsProps) {
+  const t = useMessages();
+  const [tool, setTool] = useState<StyleTool>('connector');
+  if (issue === 'denied') return <p>{t.denied}</p>;
+  if (issue === 'read') return <p role="alert">{t.readFailed} <button type="button" onClick={retry}>{t.retry}</button></p>;
+  if (!value) return <p>{t.loading}</p>;
+  return <div className="creation-style-settings">
+    <p>{t.styleHelp}</p>
+    <div className="theme-options" role="group" aria-label={t.creationStyles}>
+      {(['connector', 'shape', 'pen', 'highlighter'] as const).map(id =>
+        <button key={id} type="button" aria-pressed={tool === id} onClick={() => setTool(id)}>
+          {t.tools[id]}{tool === id && <CheckIcon />}
+        </button>)}
+    </div>
+    <div className="connector-style-panel">
+      <ToolControls tool={tool} full blocked={false} styles={creationStyles(value, true)}
+        save={patch => save(changeDefaults(value, patch))} />
+    </div>
+    <button type="button" onClick={() => save(restoreStyle(value, tool))}>{t.restoreStyle}</button>
+  </div>;
+}
+
 // 只登记已接通的页面。每组直接列出页面，宽窄布局共用同一份分类和选中项。
 const groups = [
   { id: 'workspace', pages: [
     { id: 'privacy', Content: PrivacyNotice },
     { id: 'appearance', Content: AppearanceControls },
   ] },
+  { id: 'editor', pages: [{ id: 'creationStyles', Content: CreationStyleSettings }] },
 ] as const;
-const pages = groups.flatMap(group => group.pages);
+type SettingsPage = typeof groups[number]['pages'][number];
+const pages = groups.flatMap<SettingsPage>(group => group.pages);
 
 export function WorkspaceSettings({ dialog, narrow, close, quick, appearance }: AppearanceControlsProps & {
   quick: boolean;
@@ -74,7 +100,7 @@ export function WorkspaceSettings({ dialog, narrow, close, quick, appearance }: 
     onCancel={event => { event.preventDefault(); requestClose(); }}
     onKeyDown={event => {
       if (event.key !== 'Tab') return;
-      const stops = [...event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, select:enabled, a[href], [tabindex="0"]')]
+      const stops = [...event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, select:enabled, input:enabled, a[href], [tabindex="0"]')]
         .filter(node => node.getClientRects().length);
       const first = stops[0], last = stops.at(-1);
       if (event.target === (event.shiftKey ? first : last)) {

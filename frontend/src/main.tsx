@@ -75,10 +75,11 @@ import { CanvasTextNode } from './canvas-text';
 import { CanvasShapeNode, shapeNodes } from './canvas-shape';
 import { CanvasStrokeNode, strokeNodes } from './canvas-stroke';
 import { StrokeTools, type PenKind } from './stroke-tools';
-import { initialPenStyles, StrokePreview, useStrokeDraw } from './stroke-draw';
+import { StrokePreview, useStrokeDraw } from './stroke-draw';
 import { StrokeCreateRecovery } from './stroke-create-recovery';
-import { NewToolAppearance, type StyleTool } from './connector-appearance';
-import { useConnectorCreate, type ConnectorDefaults } from './connector-create';
+import { NewToolAppearance } from './connector-appearance';
+import { creationStyles, type StyleTool } from './creation-styles';
+import { useConnectorCreate } from './connector-create';
 import { useConnectorEdit } from './connector-edit';
 import { captureCardDeletion } from './connector-deletion';
 import { ConnectorCreateControls, ConnectorEndpointControls, ConnectorHandles, ConnectorPathControls } from './connector-controls';
@@ -86,7 +87,7 @@ import { useConnectorTargets } from './connector-targets';
 import { CanvasConnector, ConnectorPreview, ConnectorEntries } from './canvas-connector';
 import { useConnectorLabelEdit } from './connector-label-edit';
 import { DetachedConnectorLabelEditor } from './connector-label';
-import { DEFAULT_CONNECTOR_STYLE, endpointKey, type CanvasConnector as Connector } from '../../backend/src/mapping/connector-contracts';
+import { endpointKey, type CanvasConnector as Connector } from '../../backend/src/mapping/connector-contracts';
 import { ShapeTools, type ShapeType } from './shape-tools';
 import { useCanvasTexts } from './text-session';
 import { ProjectSearch } from './project-search';
@@ -1646,9 +1647,9 @@ function Workspace() {
   const [styleTool, setStyleTool] = useState<StyleTool>('connector');
   const preferences = workspaceAppearance.value;
   const stylesUnavailable = !preferences && workspaceAppearance.issue !== 'denied';
-  const pens = { pen: preferences?.recentPen ?? initialPenStyles.pen, highlighter: preferences?.recentHighlighter ?? initialPenStyles.highlighter };
+  const recentStyles = creationStyles(preferences ?? {}, false);
   const strokeDraw = useStrokeDraw({
-    styles: pens,
+    styles: recentStyles,
     projectId: () => authority.current?.project.id,
     blocked: () => stylesUnavailable || busy || historyBlocked || composition.current || !!pendingAction.current ||
       shapeMove.hasPending() || !!shapeText.session || texts.hasPending() || appearance.hasPending() ||
@@ -1665,9 +1666,8 @@ function Workspace() {
     return busy || historyBusy || !!historyCommand.current || composition.current || !!pendingAction.current || strokeDraw.hasPending() ||
       shapeMove.hasPending() || !!shapeText.session || texts.hasPending() || appearance.hasPending() || cardLayout.hasPending() || pose.hasPending();
   }
-  const connectorDefaults: ConnectorDefaults = preferences?.recentConnector ?? { path: 'straight', style: DEFAULT_CONNECTOR_STYLE };
   const connectorCreate = useConnectorCreate({
-    defaults: connectorDefaults,
+    defaults: recentStyles.connector,
     current: () => authority.current,
     blocked: () => stylesUnavailable || connectorCreationBlocked() || connectorEdit.hasPending(),
     prepare: async projectId => {
@@ -5405,7 +5405,7 @@ function Workspace() {
           (!showingPlacement && !selectedConnectors.length && !selectedFrameIds.length && !canvasSelection.value.targets.length)) &&
           <NewToolAppearance key={styleTool + layout.chatVisible} tool={styleTool} compact={layout.chatVisible} full={connectorCreate.mode}
             blocked={toolsBlocked || !!connectorDraft || !preferences || workspaceAppearance.issue === 'denied'}
-            connector={connectorDefaults} pens={pens} shape={preferences?.recentShape} save={workspaceAppearance.save} />}
+            styles={recentStyles} appearance={workspaceAppearance} />}
         {state && (connectorCreate.mode || connectorCreate.keyboardActive) && <ConnectorCreateControls active={connectorCreate.keyboardActive}
           allowBlank={connectorCreate.mode} focusFree={connectorCreate.draft?.startEndpoint.kind === 'free'}
           blocked={connectorCreate.keyboardBlocked()} composing={() => composition.current} start={connectorCreate.startBlank}

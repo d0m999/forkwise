@@ -463,7 +463,21 @@
 .connector-markers svg { max-width: 100%; }
 .connector-style-panel .connector-label-position label { width: 100%; }
 .canvas > .connector-style-panel:has(.connector-style-summary[aria-expanded=false]) { width: max-content; padding: var(--text-tool-inset); }
-.connector-style-panel .connector-style-summary { gap: var(--search-space-sm); padding-inline: var(--search-input-inset); }
+.creation-style-header {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--search-space-xs);
+  white-space: nowrap;
+}
+.creation-style-header button:last-child { flex: 0 0 30px; }
+.connector-style-panel .connector-style-summary { gap: var(--search-space-sm); padding-inline: var(--search-space-xs); }
+.canvas > .connector-style-panel:has(.connector-style-summary[aria-expanded=true]) small { display: none; }
+@media (max-width: 540px) {
+  .creation-style-header { font-size: var(--search-font-12); }
+  .creation-style-header button:last-child { flex-basis: 24px; }
+}
 .connector-style-summary i { width: var(--search-space-lg); height: var(--search-space-lg); border: var(--search-border-width) solid var(--workspace-line); border-radius: 50%; }
 
 /* Leave room for the creation dock to wrap to two rows beside the board. */

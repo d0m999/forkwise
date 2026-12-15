@@ -259,6 +259,16 @@ it('工作台外观只允许本人调整，按字段保存且不占研究历史'
     expect((await request(owner, { recentHighlighter, recentConnector })).status).toBe(204);
     expect((await request(owner, { recentShape })).status).toBe(204);
     expect(await (await request(owner)).json()).toEqual({ ...preferences, recentShape, recentPen, recentHighlighter, recentConnector });
+    const defaults = { defaultShape: recentShape, defaultConnector: recentConnector, defaultPen: recentPen, defaultHighlighter: recentHighlighter };
+    expect((await request(owner, defaults)).status).toBe(204);
+    const greenPen = { ...recentPen, color: '#00aa33' };
+    for (const invalid of [{ defaultPen: { ...recentPen, path: [] } }, { defaultShape: { ...recentShape, shapeType: 'rect' } },
+      { defaultHighlighter: { ...recentHighlighter, opacity: 2 } }, { defaultConnector: { ...recentConnector, path: 'invalid' } }])
+      expect((await request(owner, { ...invalid, recentPen: greenPen })).status).toBe(400);
+    expect(await (await request(owner)).json()).toEqual({ ...preferences, ...defaults, recentShape, recentPen, recentHighlighter, recentConnector });
+    expect((await request(owner, { defaultPen: greenPen, recentPen: { ...greenPen, width: 8 } })).status).toBe(204);
+    expect(await (await request(owner)).json()).toEqual({ ...preferences, ...defaults, defaultPen: greenPen,
+      recentShape, recentPen: { ...greenPen, width: 8 }, recentHighlighter, recentConnector });
     expect(mapping.read({ type: 'history', projectId }, actor)).toEqual(history);
   } finally {
     mapping.close();

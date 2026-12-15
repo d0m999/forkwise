@@ -65,7 +65,7 @@
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto minmax(0, 1fr);
   }
-  .workspace-settings select {
+  .workspace-settings > select {
     display: block;
     margin: var(--search-space-sm) var(--search-space-lg) 0;
     padding: var(--search-space-sm);
@@ -209,3 +209,15 @@
   box-shadow: var(--nav-shadow);
   z-index: 1;
 }
+
+.creation-style-settings .theme-options {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+}
+.creation-style-settings .connector-style-panel {
+  display: grid;
+  gap: var(--search-space-sm);
+  margin-block: var(--search-space-lg);
+  max-width: 23rem;
+}
+.creation-style-settings .connector-style-panel button { padding-inline: var(--search-space-sm); }
+.creation-style-settings .connector-style-panel [aria-pressed=true] { background: var(--search-selected); }
