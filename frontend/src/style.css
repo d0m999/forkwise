@@ -2347,6 +2347,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   font-size: 13px;
   line-height: 20px;
 }
+:root:not([data-color-scheme="dark"]) .project-menu-popover .export-light-image { display: none; }
 .project-menu-popover [role="menuitem"]:hover,
 .topbar-context-menu [role="menuitem"]:hover { background: var(--workspace-hover); }
 .project-menu-popover .import-package { display: block; }

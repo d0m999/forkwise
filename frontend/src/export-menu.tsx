@@ -6,6 +6,7 @@ import { ImportPackage } from './import-package';
 import type { ProjectDirectoryValue } from './project-directory-control';
 
 type ExportKind = 'markdown' | 'image' | 'package';
+type ExportAction = ExportKind | 'lightImage';
 export type ExportStatus = { phase: 'pending' | 'done' | 'failed'; message: string };
 
 const mebibytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
@@ -57,7 +58,7 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
   disabled: boolean;
   exportDisabled: boolean;
   report: (status: ExportStatus) => void;
-  image: () => Promise<Blob>;
+  image: (light: boolean) => Promise<Blob>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   trigger: RefObject<HTMLButtonElement | null>;
@@ -73,10 +74,11 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
   const tooltips = useTooltips();
   const [view, setView] = useState<'main' | 'export'>('main');
   const previousView = useRef(view);
-  const [busy, setBusy] = useState<ExportKind | null>(null);
+  const [busy, setBusy] = useState<ExportAction | null>(null);
   const exportGeneration = useRef(0);
   const root = useRef<HTMLDivElement>(null);
   const exportEntry = useRef<HTMLButtonElement>(null);
+  const defaultImage = useRef<HTMLButtonElement>(null);
   const menuId = useId();
 
   function enabledItems() {
@@ -145,16 +147,17 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
     };
   }, [open, view, editInProgress]);
 
-  async function run(kind: ExportKind) {
+  async function run(kind: ExportAction) {
     if (!project || exportDisabled || busy) return;
     const generation = ++exportGeneration.current;
     const current = () => generation === exportGeneration.current;
-    const step = EXPORT_STEPS[kind];
-    const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const step = EXPORT_STEPS[kind === 'lightImage' ? 'image' : kind];
+    const returnFocus = kind === 'lightImage' ? defaultImage.current
+      : document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
     setBusy(kind);
     report({ phase: 'pending', message: step.busy });
     try {
-      const { blob, notice } = await step.load(project, image);
+      const { blob, notice } = await step.load(project, () => image(kind === 'lightImage'));
       if (!current()) return;
       if (notice) report({ phase: 'done', message: notice });
       downloadBlob(blob, exportFilename(project.name, project.revision, step.extension));
@@ -166,7 +169,7 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
         setBusy(null);
         requestAnimationFrame(() => {
           if (current() && (document.activeElement === document.body || document.activeElement === document.documentElement) && returnFocus?.isConnected && returnFocus.offsetParent !== null)
-            returnFocus.focus({ preventScroll: true });
+            focusItem(returnFocus);
         });
       }
     }
@@ -266,10 +269,17 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
           <p>完整项目包包含已保存的数据和资源文件，可离开本机读取；它不是加密备份，导入时会新建一份独立研究。</p>
           {exportDisabled && <p role="note">当前有未保存内容，请先完成保存；导出只读取已保存状态。</p>}
         </section>
-        {(['markdown', 'image', 'package'] as ExportKind[]).map(kind => <button
+        {(['markdown', 'image', 'lightImage', 'package'] as ExportAction[]).map(kind => <button
+          ref={kind === 'image' ? defaultImage : undefined}
+          className={kind === 'lightImage' ? 'export-light-image' : undefined}
+          onBlur={event => {
+            if (kind === 'lightImage' && document.documentElement.dataset.colorScheme === 'light' && defaultImage.current?.offsetParent)
+              focusItem(defaultImage.current);
+          }}
           key={kind} type="button" role="menuitem" tabIndex={-1}
           disabled={exportDisabled || !!busy} onClick={() => void run(kind)}>
-          {busy === kind ? EXPORT_STEPS[kind].busy : EXPORT_STEPS[kind].label}
+          {kind === 'lightImage' ? (busy === kind ? EXPORT_STEPS.image.busy : '仅本次下载浅色版（PNG）')
+            : busy === kind ? EXPORT_STEPS[kind].busy : EXPORT_STEPS[kind].label}
         </button>)}
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => setView('main')}>返回项目菜单</button>
       </div>}

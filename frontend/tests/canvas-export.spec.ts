@@ -429,6 +429,86 @@ test('画布被遮住且缩放时，整图 PNG 保留固定锚点、线条和标
   expect(await workspace.state()).toEqual(saved);
 });
 
+test('跟随系统时 PNG 保留画布配色，单次浅色与同一皮肤浅色输出一致', async ({ page, workspace }) => {
+  const saved = await page.request.put(workspace.origin + '/api/workspace/appearance', {
+    headers: { Origin: workspace.origin }, data: { theme: 'mist', mode: 'system' },
+  });
+  expect(saved.ok()).toBe(true);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const card = await seedConnectorCard(page, workspace);
+  const { project } = await workspace.state();
+  const execute = (type: string, payload: unknown, expected: unknown = null) =>
+    workspace.execute(page, { commandId: crypto.randomUUID(), projectId: project.id, type, payload, expected });
+  await execute('card.appearance', { id: card.id, titleColor: '#f3dfe5', showPreview: true }, card.appearance?.versionId ?? null);
+  await execute('tag.create', { id: 'png-tag', name: '核心观察', cardId: card.id }, { cardTags: null });
+  await execute('connector.create', { id: 'png-line', path: 'straight',
+    start: { kind: 'free', point: { x: 180, y: 100 } }, end: { kind: 'free', point: { x: 500, y: 100 } } });
+  await execute('stroke.create', { id: 'png-stroke', content: { penKind: 'pen', path: [{ x: 3, y: 3 }, { x: 123, y: 3 }],
+    color: '#123456', width: 6, opacity: 1 }, pose: { x: 180, y: 130, width: 126, height: 6 } });
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'dark');
+  await expect(page.locator('.canvas .project-tag').first()).toBeVisible();
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  const state = await workspace.state();
+  const menu = await openExportMenu(page);
+  const normal = menu.getByRole('menuitem', { name: '下载画布图像（PNG）' });
+  const light = menu.getByRole('menuitem', { name: '仅本次下载浅色版（PNG）' });
+  async function download(action: typeof normal) {
+    const pending = page.waitForEvent('download');
+    await action.click();
+    return decodedPng((await (await pending).path())!);
+  }
+  await holdCanvasExport(page);
+  const darkDownload = download(normal);
+  await expect(page.locator('.canvas')).toHaveAttribute('data-exporting', 'true');
+  const samples = await page.locator('.canvas .react-flow').evaluate(root => {
+    const origin = root.getBoundingClientRect();
+    return ['.title-button', '.project-tag', '.canvas-connector > path', '.canvas-stroke > path'].map(selector => {
+      const node = root.querySelector(selector)!;
+      const box = node.getBoundingClientRect();
+      const style = getComputedStyle(node);
+      const ctx = document.createElement('canvas').getContext('2d')!;
+      ctx.fillStyle = node instanceof SVGElement ? style.stroke : style.backgroundColor;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return { selector, x: box.left - origin.left + (node instanceof SVGElement ? box.width / 2 : 5),
+        y: box.top - origin.top + box.height / 2, color: { r, g, b } };
+    });
+  });
+  await releaseCanvasExport(page);
+  const dark = await darkDownload;
+  const once = await download(light);
+  expect(rgbAt(dark, 4, 4)).toEqual({ r: 19, g: 28, b: 39 });
+  expect(rgbAt(once, 4, 4)).toEqual({ r: 233, g: 241, b: 249 });
+  for (const { selector, x, y, color } of samples) {
+    expect(rgbAt(dark, x, y), selector).toEqual(color);
+    expect(rgbAt(once, x, y), selector).not.toEqual(color);
+  }
+  await expect(normal).toBeFocused();
+  expect((await download(normal)).data.equals(dark.data)).toBe(true);
+  await page.evaluate(() => {
+    const original = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function () {
+      HTMLCanvasElement.prototype.toBlob = original;
+      throw new Error('单次浅色受控失败');
+    };
+  });
+  await light.click();
+  await expect(page.locator('.export-operation-status')).toHaveText(/单次浅色受控失败/);
+  await expect(normal).toBeFocused();
+  const retry = page.waitForEvent('download');
+  await page.keyboard.press('Enter');
+  expect((await decodedPng((await (await retry).path())!)).data.equals(dark.data)).toBe(true);
+  await expect(normal).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(light).toBeFocused();
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(light).toBeHidden();
+  await expect(normal).toBeFocused();
+  expect((await download(normal)).data.equals(once.data)).toBe(true);
+  expect(await workspace.state()).toEqual(state);
+});
+
 test('画布光栅化失败不显示成功，同一已保存状态可重试下载', async ({ page, workspace }) => {
   const sample = await seedCanvasExportSample(page, workspace);
   const revision = sample.state.project.revision;

@@ -4688,7 +4688,7 @@ function Workspace() {
                         if (!workspaceRevoked.current) void api.projects().then(publishProjects).catch(() => { /* 保留当前可见项目 */ });
                       }
                     }} directory={state ? directory : undefined} directoryDisabled={busy || historyBlocked}
-                    image={async () => {
+                    image={async light => {
                       if (!state) throw new Error('当前没有可导出的项目');
                       const snapshot = state;
                       const root = document.querySelector<HTMLElement>('.canvas .react-flow');
@@ -4703,7 +4703,7 @@ function Workspace() {
                       try {
                         return await renderCanvasPng(root, visual => {
                           if (ownsCapture()) setExportVisual(visual);
-                        }, () => ownsCapture() && exportCaptureIntact(snapshot.snapshot));
+                        }, () => ownsCapture() && exportCaptureIntact(snapshot.snapshot), { light });
                       } finally {
                         if (ownsCapture()) {
                           activePngExport.current = null;

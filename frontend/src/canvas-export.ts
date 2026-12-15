@@ -77,16 +77,59 @@ function contentBounds(root: HTMLElement): Rect {
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
+// 皮肤与深色样式都限定在 :root。用独立文档重算已就绪画布的样式，避免切换工作台。
+async function projectCanvasPng(root: HTMLElement, theme: string, scheme: string, options: Parameters<typeof toBlob>[1]) {
+  const frame = document.createElement('iframe');
+  frame.inert = true;
+  frame.style.cssText = `position:fixed;left:-100vw;top:0;width:100vw;height:100vh;border:0;opacity:0;pointer-events:none`;
+  document.body.append(frame);
+  try {
+    const target = frame.contentDocument!;
+    target.documentElement.lang = document.documentElement.lang;
+    target.documentElement.dataset.theme = theme;
+    target.documentElement.dataset.colorScheme = scheme;
+    const styles = target.createElement('style');
+    styles.textContent = [...document.styleSheets].filter(sheet => !sheet.disabled)
+      .flatMap(sheet => [...sheet.cssRules].map(rule => rule.cssText)).join('\n');
+    target.head.append(styles);
+    const canvas = target.createElement('main');
+    canvas.className = 'canvas';
+    canvas.dataset.exporting = 'true';
+    // 副本没有 .workspace 提供定位变量。按源视口排版连线标签，整图尺寸仍由内容边界决定。
+    const { width, height } = root.getBoundingClientRect();
+    canvas.style.cssText = `inset:0;width:${width}px;height:${height}px`;
+    const copy = root.cloneNode(true) as HTMLElement;
+    // cloneNode 不复制画布像素，动图的首帧已经在原画布解码完成。
+    const originals = root.querySelectorAll('canvas');
+    copy.querySelectorAll('canvas').forEach((node, index) => {
+      node.getContext('2d')!.drawImage(originals[index]!, 0, 0);
+    });
+    canvas.append(copy);
+    target.body.append(canvas);
+    // html-to-image 整块克隆 SVG，不会逐个读取其子节点的计算样式。
+    for (const node of copy.querySelectorAll<SVGElement>('.canvas-stroke > :not([aria-hidden]), .react-flow__background-pattern, .canvas-connector > path')) {
+      const paint = getComputedStyle(node);
+      node.style.fill = paint.fill;
+      node.style.stroke = paint.stroke;
+      node.style.strokeLinecap = paint.strokeLinecap;
+    }
+    return await toBlob(copy, { ...options, backgroundColor: getComputedStyle(canvas).backgroundColor });
+  } finally {
+    frame.remove();
+  }
+}
+
 export async function renderCanvasPng(
   root: HTMLElement,
   setExportViewport: (visual: CanvasExportVisual | null) => void,
   isCurrent: () => boolean,
-  options?: { limits: { dimension: number; pixels: number }; embeddedMediaOnly: boolean },
+  options: { light: boolean } | { limits: { dimension: number; pixels: number }; embeddedMediaOnly: true },
 ): Promise<Blob> {
   const bounds = contentBounds(root);
   const width = Math.max(1, Math.ceil(bounds.width + EXPORT_PADDING * 2));
   const height = Math.max(1, Math.ceil(bounds.height + EXPORT_PADDING * 2));
-  const limits = options?.limits;
+  const limits = 'limits' in options ? options.limits : undefined;
+  const { theme = 'apricot', colorScheme = 'light' } = document.documentElement.dataset;
   if (limits && (width > limits.dimension || height > limits.dimension || width * height > limits.pixels))
     throw new CanvasExportSizeError('画布图像超过允许尺寸');
   setExportViewport({
@@ -98,7 +141,7 @@ export async function renderCanvasPng(
     await waitForCapture(root);
     await waitForCanvasImages(root, isCurrent);
     if (!isCurrent()) throw new Error('导出时出现尚未保存的编辑或已保存状态已变化，已取消下载；请重新导出，项目未修改');
-    const blob = await toBlob(root, {
+    const capture: NonNullable<Parameters<typeof toBlob>[1]> = {
       width,
       height,
       style: { width: `${width}px`, height: `${height}px` },
@@ -106,9 +149,12 @@ export async function renderCanvasPng(
       pixelRatio: 1,
       skipFonts: true,
       includeQueryParams: true,
-      fetchRequestInit: { credentials: options?.embeddedMediaOnly ? 'omit' : 'same-origin' },
-      filter: node => !(node instanceof Element) || !node.closest(EXPORT_IGNORE_SELECTOR),
-    });
+      fetchRequestInit: { credentials: 'embeddedMediaOnly' in options ? 'omit' : 'same-origin' },
+      filter: node => node.nodeType !== Node.ELEMENT_NODE || !node.closest(EXPORT_IGNORE_SELECTOR),
+    };
+    const blob = 'light' in options
+      ? await projectCanvasPng(root, theme, options.light ? 'light' : colorScheme, capture)
+      : await toBlob(root, capture);
     if (!isCurrent()) throw new Error('导出时出现尚未保存的编辑或已保存状态已变化，已取消下载；请重新导出，项目未修改');
     if (!blob || blob.size < 8 || blob.type !== 'image/png') throw new Error('画布图像生成失败：浏览器未返回 PNG；请重试，项目未修改');
     return blob;

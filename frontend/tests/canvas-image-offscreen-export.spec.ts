@@ -66,6 +66,20 @@ test('屏外图片首屏只保留摆放，直接导出等原件就绪后在 PNG 
   }
 });
 
+test('深色画布单次下载浅色版保留屏外 GIF 首帧', async ({ page, workspace }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await seed(page, workspace, true);
+  const response = await page.request.put(workspace.origin + '/api/workspace/appearance', {
+    headers: { Origin: workspace.origin }, data: { mode: 'dark' },
+  });
+  expect(response.ok()).toBe(true);
+  await page.reload();
+  await openExportMenu(page);
+  const pending = page.waitForEvent('download');
+  await page.getByRole('menuitem', { name: '仅本次下载浅色版（PNG）' }).click();
+  await checkPixels(await pending, true);
+});
+
 for (const failure of ['元数据503', '静图损坏', '动图503'] as const) {
   test(`屏外图片${failure} 时不下载，恢复后从同一菜单重试得到完整 PNG`, async ({ page, workspace }) => {
     const gif = failure === '动图503';
