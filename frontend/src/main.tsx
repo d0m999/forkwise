@@ -5741,7 +5741,9 @@ function Workspace() {
           status={boardStatus}
           identifyCard={!!currentBody && (singleItemId !== currentBody.item.id || selectedConnectors.length > 0 || selectedFrameIds.length > 0)}
           saveFailure={boardFailure}
-          navigation={<BoardNavigation cards={state!.cards} connectors={state!.connectors ?? []} current={panelCard.id} visible={boardVisible}
+          navigation={<BoardNavigation projectId={state!.project.id} revoke={() => {
+            if (authority.current?.project.id === state!.project.id) revokeWorkspaceView();
+          }} cards={state!.cards} connectors={state!.connectors ?? []} current={panelCard.id} visible={boardVisible}
             floating={mainWidth < 720 || visibleMainView === 'split'} navigate={navigateBoard} />}
           onClose={closeWritingBoard}
         >

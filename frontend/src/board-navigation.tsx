@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState } from 'react';
 import { WorkspaceLanguage, useMessages } from './workspace-language';
 import { useTooltips } from './workspace-appearance';
 import { DEFAULT_CONNECTOR_STYLE, endpointKind, type CanvasConnector } from '../../backend/src/mapping/connector-contracts';
+import { useBoardOrder } from './board-order';
 import type { Card } from './api';
 
 function neighbors(origin: Card | undefined, connectors: CanvasConnector[], byItem: Map<string, Card>) {
@@ -21,7 +22,9 @@ function neighbors(origin: Card | undefined, connectors: CanvasConnector[], byIt
   return result;
 }
 
-export function BoardNavigation({ cards, connectors, current, floating, visible, navigate }: {
+export function BoardNavigation({ projectId, revoke, cards, connectors, current, floating, visible, navigate }: {
+  projectId: string;
+  revoke: () => void;
   cards: Card[];
   connectors: CanvasConnector[];
   current: string;
@@ -56,12 +59,15 @@ export function BoardNavigation({ cards, connectors, current, floating, visible,
     const name = row.title || unnamed;
     return repeated.has(name) ? name + ' · ' + row.id.slice(-8) : name;
   };
+  const order = useBoardOrder(projectId, cards, open && visible && !origin, revoke);
+  const drag = useRef<string | null>(null);
+  const draggable = !origin && order.manual;
   const query = filter.trim().toLowerCase();
   const rows = origin ? cards.filter(row => {
     const lines = links.get(row.id);
     return lines && (display(row).toLowerCase().includes(query) ||
       lines.some(line => line.label?.text.toLowerCase().includes(query)));
-  }) : cards;
+  }) : order.rows;
   useEffect(() => {
     if (!visible) setOpen(false);
     if (!open || !floating) return;
@@ -105,14 +111,47 @@ export function BoardNavigation({ cards, connectors, current, floating, visible,
         <input type="search" aria-label={english ? 'Filter by title or line text' : '查找标题或连线文字'}
           placeholder={english ? 'Title or line text' : '标题或连线文字'} value={filter} onChange={e => setFilter(e.target.value)} />
         {!rows.length && <span>{english ? 'No matches' : '未找到卡片'}</span>}
-      </> : <strong>{all}</strong>}
-      {rows.map(row => {
+      </> : <>
+        <strong>{all}</strong>
+        <select aria-label={english ? 'Sort by' : '排序方式'} value={order.manual ? 'manual' : 'recent'}
+          onChange={event => order.change(event.target.value === 'manual')}>
+          <option value="recent">{english ? 'Recently edited' : '最近编辑'}</option>
+          <option value="manual">{english ? 'Manual order' : '手动排序'}</option>
+        </select>
+        {order.manual && <small>{english ? 'Drag or press Alt + ↑ / ↓' : '拖动或按 Alt + ↑ / ↓ 调整顺序'}</small>}
+        {order.loading && <span>{english ? 'Sorting…' : '正在排序…'}</span>}
+        {order.failed && <button type="button" onClick={order.retry}>{english ? 'Order unavailable · Retry' : '暂时无法排序，重试'}</button>}
+        {order.unsaved && <span role="status">{english ? 'Order not saved' : '未能记住排序'}</span>}
+      </>}
+      {rows.map((row, index) => {
         const lines = origin && links.get(row.id);
         return <div key={row.id}>
-          <button type="button" aria-current={row.id === current} onClick={async () => {
-            if (!(await navigate(row, false))) return;
-            if (floating) { setOpen(false); trigger.current?.focus({ preventScroll: true }); }
-          }}>{display(row)}</button>
+          <button type="button" aria-current={row.id === current} draggable={draggable}
+            aria-keyshortcuts={draggable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+            onKeyDown={event => {
+              if (!draggable || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+              event.preventDefault();
+              event.stopPropagation();
+              const target = rows[index + (event.key === 'ArrowUp' ? -1 : 1)];
+              if (target) order.move(row.id, target.id);
+            }}
+            onDragStart={event => {
+              drag.current = row.id;
+              event.dataTransfer.effectAllowed = 'move';
+            }}
+            onDragOver={event => { if (draggable && drag.current) event.preventDefault(); }}
+            onDrop={event => {
+              if (!draggable || !drag.current) return;
+              event.preventDefault();
+              event.stopPropagation();
+              order.move(drag.current, row.id);
+              drag.current = null;
+            }}
+            onDragEnd={() => { drag.current = null; }}
+            onClick={async () => {
+              if (!(await navigate(row, false))) return;
+              if (floating) { setOpen(false); trigger.current?.focus({ preventScroll: true }); }
+            }}>{display(row)}</button>
           {origin && lines && <details key={origin.id}>
             <summary>{english ? lines.length + (lines.length === 1 ? ' line' : ' lines') : lines.length + ' 条线'}</summary>
             <ul>{lines.map(line => {
