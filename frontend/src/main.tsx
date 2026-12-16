@@ -99,6 +99,7 @@ import { useMediaQueue } from './media-queue';
 import { imageTask } from '../../backend/src/mapping/media-blocks';
 import { DEFAULT_APPEARANCE } from "../../backend/src/mapping/presentation-values";
 import { bodyText } from "../../backend/src/mapping/body-text";
+import { BoardEntry } from './board-entry';
 import { WritingBoard } from "./writing-board";
 import { ParagraphEditor, type TextCursor } from "./paragraph-editor";
 import type { Block, HistoryAction } from "../../backend/src/mapping/contracts";
@@ -559,7 +560,8 @@ function Workspace() {
   const externalAccessDialog = useRef<HTMLDialogElement>(null);
   const [externalAccessProjectId, setExternalAccessProjectId] = useState<string>();
   const selectionShareDialog = useRef<HTMLDialogElement>(null);
-  const workspaceModalOpen = () => mobileNavigation || newProjectDialog.current?.open || settingsDialog.current?.open || backupDialog.current?.open || externalAccessDialog.current?.open || selectionShareDialog.current?.open;
+  const [pickerProject, setPickerProject] = useState<string>();
+  const workspaceModalOpen = () => !!pickerProject || mobileNavigation || newProjectDialog.current?.open || settingsDialog.current?.open || backupDialog.current?.open || externalAccessDialog.current?.open || selectionShareDialog.current?.open;
   const navigation = useRef<HTMLButtonElement>(null);
   type AnnotationPick = { projectId: string; itemId: string; trigger: HTMLButtonElement };
   const [annotationPick, setAnnotationPickView] = useState<AnnotationPick | null>(null);
@@ -4355,6 +4357,15 @@ function Workspace() {
     [state, selection, strokeBlocked, singleItemId, flowSelection, ranks]);
   const currentBodyData = nodes.find(node => node.data.card.id === bodyCard)?.data;
   const boardVisible = layout.mainVisible && !!panelCard && visibleMainView !== "canvas";
+  const recentBoards = useRef(new Map<string, string[]>());
+  const readingId = boardVisible ? currentBody?.id : undefined;
+  const readingProject = state?.project.id;
+  useEffect(() => {
+    if (!readingId || !readingProject) return;
+    const recent = recentBoards.current.get(readingProject) ?? [];
+    recentBoards.current.set(readingProject, [readingId, ...recent.filter(id => id !== readingId)]);
+  }, [readingId, readingProject]);
+  useEffect(() => { setPickerProject(undefined); }, [readingProject]);
   // A reference can open a document while the canvas is hidden. Center once
   // its real viewport is visible, provided the user still has that selection.
   useEffect(() => {
@@ -4871,6 +4882,21 @@ function Workspace() {
               <path d="m6 9 6 6 6-6" />
             </svg>
           </button>
+          {state && layout.mainVisible && <div className="main-views" role="group" aria-label={language === 'en' ? 'Main view' : '主视图'}>
+            <button type="button" aria-label={language === 'en' ? 'Switch to canvas' : '切换到画布'}
+              aria-pressed={canvasVisible} onClick={() => changeMainView('canvas')}>{language === 'en' ? 'Canvas' : '画布'}</button>
+            <button type="button" aria-label={language === 'en' ? 'Switch to board' : '切换到写字板'}
+              aria-pressed={boardVisible} onClick={() => {
+                if (panelCard) return changeMainView('board');
+                const selected = state.cards.find(card => card.item.id === exclusiveItemId);
+                if (selected) void editCard(selected.id, 'body');
+                else setPickerProject(state.project.id);
+              }}>{t.boardShort}</button>
+          </div>}
+          {state && pickerProject === state.project.id && <BoardEntry key={pickerProject}
+            projectId={pickerProject} cards={state.cards} english={language === 'en'}
+            recent={recentBoards.current.get(pickerProject) ?? []} close={() => setPickerProject(undefined)}
+            choose={id => { setPickerProject(undefined); void editCard(id, 'body'); }} />}
           <ProjectTabs projects={navigationProjects} activeProjectId={activeProjectId} disabled={projectChangeBlocked}
             compact={layout.viewport <= 850} containerRef={projectTabs}
             onSelect={async id => {

@@ -1,0 +1,122 @@
+import { createTestProject } from './project-fixture';
+import { expect, place, test } from './writing-board-fixture';
+
+test.use({ codexStreamingFixture: true });
+test('左上切换主视图，单选直达正文，保留画布与对话草稿', async ({ page, workspace }) => {
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const canvas = button('切换到画布'), board = button('切换到写字板');
+  await place(page, '观察窗口');
+  await button('Codex 对话').click();
+  await button('新建对话').click();
+  const draft = page.getByRole('textbox', { name: '消息', exact: true });
+  await draft.fill('暂不发送');
+  await expect(canvas).toHaveAttribute('aria-pressed', 'true', { timeout: 3000 });
+  const positions = async () => Promise.all([canvas.boundingBox(), board.boundingBox()]);
+  const start = await positions();
+  expect(start[0]!.x).toBeLessThan(start[1]!.x);
+  const viewport = page.locator('.react-flow__viewport');
+  const transform = await viewport.evaluate(el => getComputedStyle(el).transform);
+  await board.click();
+  await expect(page.getByRole('heading', { name: '观察窗口' })).toBeVisible();
+  await expect(board).toHaveAttribute('aria-pressed', 'true');
+  for (const [index, rect] of (await positions()).entries()) {
+    expect(rect!.x).toBe(start[index]!.x);
+    expect(Math.abs(rect!.y - start[index]!.y)).toBeLessThanOrEqual(0.5);
+  }
+  await expect(draft).toHaveText('暂不发送');
+  await canvas.click();
+  await expect(viewport).toHaveCSS('transform', transform);
+  await page.locator('.react-flow__pane').click({ position: { x: 550, y: 440 } });
+  await board.click();
+  await expect(page.getByRole('heading', { name: '观察窗口' })).toBeVisible();
+  await expect(draft).toHaveText('暂不发送');
+});
+
+test('无阅读对象时按当前研究查找，取消不记为阅读，最近使用可直接重开', async ({ page, workspace }) => {
+  const entry = page.getByRole('button', { name: '切换到写字板' });
+  const picker = page.getByRole('dialog', { name: '选择卡片' });
+  const search = picker.getByRole('searchbox');
+  await entry.click();
+  await expect(picker).toContainText('当前研究暂无卡片', { timeout: 3000 });
+  await search.press('Escape');
+  await expect(entry).toBeFocused();
+  await place(page, '原料成本');
+  await place(page, '设备折旧', 500, 130);
+  const clear = () => page.locator('.react-flow__pane').click({ position: { x: 440, y: 460 } });
+  await clear();
+  await entry.click();
+  await search.fill('折旧');
+  await expect(picker.getByRole('button', { name: /设备折旧/ })).toBeVisible();
+  await search.press('Escape');
+  await entry.click();
+  await expect(picker).toContainText('暂无最近使用');
+  await search.fill('原料');
+  await expect(picker.getByRole('button', { name: /原料成本/ })).toBeVisible();
+  await search.press('Enter');
+  await expect(page.locator('.board-title')).toHaveText('原料成本');
+  await page.getByRole('button', { name: '关闭正文' }).click();
+  await page.setViewportSize({ width: 375, height: 620 });
+  await entry.click();
+  await expect(picker).toContainText('最近使用');
+  await expect(picker).not.toContainText('设备折旧');
+  await picker.getByRole('button', { name: /原料成本/ }).click();
+  await expect(page.locator('.board-title')).toHaveText('原料成本');
+  await expect(page.getByRole('complementary', { name: 'Codex 对话' })).toBeHidden();
+  expect((await workspace.state()).cards).toHaveLength(2);
+});
+
+test('同名卡按身份打开，键盘选卡与关闭不泄漏到另一研究', async ({ page, workspace }) => {
+  await place(page, '同名');
+  const first = (await workspace.state()).cards[0]!;
+  await place(page, '同名', 500, 120);
+  await page.locator('.react-flow__pane').click({ position: { x: 440, y: 460 } });
+  const entry = page.getByRole('button', { name: '切换到写字板' });
+  const picker = page.getByRole('dialog', { name: '选择卡片' });
+  const search = picker.getByRole('searchbox');
+  await entry.press('Enter');
+  await search.fill('同名');
+  const rows = picker.getByRole('button', { name: /同名/ });
+  await expect(rows).toHaveCount(2);
+  await search.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  await search.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
+  await expect(picker).toBeVisible();
+  await search.press('ArrowDown');
+  if (!(await rows.first().innerText()).includes(first.id.slice(-8))) await page.keyboard.press('ArrowDown');
+  await expect(rows.filter({ hasText: first.id.slice(-8) })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.locator('.board-details summary').click();
+  await expect(page.locator('.board-card-id')).toContainText(first.id);
+  await createTestProject(page, '第二研究');
+  await entry.click();
+  await expect(picker).toContainText('当前研究暂无卡片');
+  await search.fill('同名');
+  await expect(picker).not.toContainText(first.id.slice(-8));
+  await picker.getByRole('button', { name: '取消' }).click();
+  await expect(entry).toBeFocused();
+  const activeId = await page.getByRole('tab', { selected: true }).getAttribute('data-project-id');
+  const current = await page.request.get(workspace.origin + '/api/mapping/projects/' + activeId);
+  expect((await current.json()).cards).toHaveLength(0);
+});
+
+test('选卡结果与取消按钮上的撤销重做不触发研究历史', async ({ page, workspace }) => {
+  await place(page, '保留此卡');
+  await page.locator('.react-flow__pane').click({ position: { x: 440, y: 460 } });
+  const before = await workspace.state();
+  await page.getByRole('button', { name: '切换到写字板' }).click();
+  const picker = page.getByRole('dialog', { name: '选择卡片' });
+  const search = picker.getByRole('searchbox');
+  await search.fill('保留');
+  const result = picker.getByRole('button', { name: /保留此卡/ });
+  await expect(result).toBeVisible();
+  const history: string[] = [];
+  page.on('request', request => {
+    if (request.postData()?.includes('history.')) history.push(request.postData()!);
+  });
+  await result.press('ControlOrMeta+z');
+  const cancel = picker.getByRole('button', { name: '取消' });
+  await cancel.press('ControlOrMeta+Shift+z');
+  await cancel.click();
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  expect((await workspace.state()).project.revision).toBe(before.project.revision);
+  expect(history).toEqual([]);
+});
