@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { captureReadingAnchor, restoreReadingAnchor, type ReadingAnchor } from "./reading-anchor";
 
 const DEFAULT_WIDTH = 440;
@@ -6,13 +6,15 @@ const MIN_WIDTH = 360;
 const MAX_WIDTH = 800;
 
 export type MainView = "canvas" | "board" | "split";
-export function WritingBoard({ editTitle, titleEditor, navigation, projectId, cardId, opened, title, status, identifyCard, saveFailure, onClose, children, view, changeView, workspaceWidth, narrow, canvasMinimum, mainVisible }: {
+export function WritingBoard({ reading, editTitle, titleEditor, navigation, projectId, cardId, opened, title, status, identifyCard, saveFailure, onClose, children, view, changeView, workspaceWidth, narrow, canvasMinimum, mainVisible }: {
+  reading: { position: { current: (() => ReadingAnchor | null) | null }; restore: { id: string; anchor: ReadingAnchor | null } | undefined; interrupt: () => void };
   editTitle?: (() => void) | undefined; titleEditor?: ReactNode; navigation: ReactNode; projectId: string; cardId: string; opened: number; title: string; status: string;
   identifyCard: boolean; saveFailure?: ReactNode; onClose: () => void; children: ReactNode; view: MainView; changeView: (view: MainView) => void; workspaceWidth: number; narrow: boolean; canvasMinimum: number; mainVisible: boolean;
 }) {
   const board = useRef<HTMLElement>(null), scroll = useRef<HTMLDivElement>(null);
+  const { restore } = reading;
   const anchor = useRef<ReadingAnchor | null>(null);
-  const restoring = useRef(false);
+  const restoredTop = useRef(0);
   const identity = useRef("");
   const key = "forkwise:writing-board-width:" + projectId;
   const [preferred, setPreferred] = useState(() => {
@@ -34,6 +36,10 @@ export function WritingBoard({ editTitle, titleEditor, navigation, projectId, ca
     const scroller = scroll.current!;
     return scroller.scrollTop > 0 ? captureReadingAnchor(scroller) : null;
   }
+  // A floating list covers the caret hit-test point. Use the last unobstructed reading there.
+  useImperativeHandle(reading.position, () => () =>
+    !visible || board.current?.querySelector('.board-list[data-floating="true"]')
+      ? anchor.current : readingPosition());
   function remember(value: number | null) {
     setPreferred(value);
     try {
@@ -52,13 +58,11 @@ export function WritingBoard({ editTitle, titleEditor, navigation, projectId, ca
     if (identity.current !== next) {
       identity.current = next;
       scroll.current!.scrollTop = 0;
-      anchor.current = null;
-    } else {
-      restoring.current = true;
-      restoreReadingAnchor(scroll.current!, anchor.current);
+      anchor.current = restore?.id === cardId ? restore.anchor : null;
+      if (restore?.id === cardId) scroll.current!.focus({ preventScroll: true });
     }
-    const frame = requestAnimationFrame(() => { restoring.current = false; });
-    return () => cancelAnimationFrame(frame);
+    restoreReadingAnchor(scroll.current!, anchor.current);
+    restoredTop.current = scroll.current!.scrollTop;
   }, [width, full, view, visible, projectId, cardId, opened]);
   useEffect(() => {
     const workspace = board.current!.closest<HTMLElement>(".workspace")!;
@@ -147,8 +151,11 @@ export function WritingBoard({ editTitle, titleEditor, navigation, projectId, ca
     </header>
     {saveFailure && <div className="board-save-failure">{saveFailure}</div>}
     {notice && <p className="board-notice" aria-live="polite">{notice}</p>}
-    <div className="board-scroll" ref={scroll} onScroll={() => {
-      if (!restoring.current) anchor.current = readingPosition();
+    <div className="board-scroll" ref={scroll} tabIndex={-1} onScroll={() => {
+      if (!visible || scroll.current!.scrollTop === restoredTop.current) return;
+      restoredTop.current = scroll.current!.scrollTop;
+      anchor.current = readingPosition();
+      reading.interrupt();
     }}>
       <div className="board-document">
         {titleEditor ?? <h2 className="board-title" title={documentTitle}>

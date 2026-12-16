@@ -1,3 +1,4 @@
+import { useBoardHistory, type ReadingDirection } from './board-history';
 import { boardCardPosition } from './board-placement';
 import { workspaceError } from './workspace-error';
 import { canvasObjectRows, formatCanvasReference, formatCardReference, objectForCanvasItem, parseCardReference, parsePdfReference, type CanvasObjectRef } from '../../backend/src/mapping/card-reference';
@@ -824,6 +825,7 @@ function Workspace() {
   }
   const [canvasTools, setCanvasTools] = useState<HTMLDivElement | null>(null);
   const [boardTools, setBoardTools] = useState<HTMLDivElement | null>(null);
+  const readingTrail = useBoardHistory(state?.cards ?? [], bodyCard);
   const [bodyOpened, setBodyOpened] = useState(0);
   const [searchSeed, setSearchSeed] = useState<SearchReading | null>(null), [bodySearchReading, setBodySearchReading] = useState<SearchReading | null>(null);
   const bodyBinding = useRef<{
@@ -970,6 +972,8 @@ function Workspace() {
       recovery.current!.remove(entry.key);
       scanRecovery();
       setDraftView({ ...drafts.current });
+      readingTrail.open(boundCardId, card.id, false);
+      awaitBodySelection.current = true;
       bodyBinding.current = { projectId: saved.projectId, card };
       setRecentMain("board");
       setMainView(view => view === "split" ? "split" : "board");
@@ -2359,6 +2363,7 @@ function Workspace() {
   ) {
     if (!state || historyLock.current || historyCommand.current) return;
     if (field === "body") {
+      readingTrail.interrupt();
       const type = composition.current
         ? "composition"
         : input?.inputType || "insertText";
@@ -3210,8 +3215,9 @@ function Workspace() {
     valid = () => true,
     followingSelection = false,
     boardNavigation = false,
+    readingDirection,
     origin,
-  }: { valid?: () => boolean; followingSelection?: boolean; boardNavigation?: boolean; origin?: HTMLButtonElement | undefined } = {}) {
+  }: { valid?: () => boolean; followingSelection?: boolean; boardNavigation?: boolean; readingDirection?: ReadingDirection | undefined; origin?: HTMLButtonElement | undefined } = {}) {
     if (historyLock.current || historyCommand.current) return;
     if (composition.current) return;
     const epoch = followingSelection ? editorEpoch.current : ++editorEpoch.current;
@@ -3237,6 +3243,8 @@ function Workspace() {
     if (field === "body") {
       const card = authority.current?.cards.find((c) => c.id === id);
       if (!card || !authority.current) return;
+      const previous = bodyBinding.current;
+      readingTrail.open(previous?.projectId === projectId ? previous?.card.id : undefined, id, followingSelection, readingDirection);
       bodyBinding.current = { projectId: authority.current.project.id, card };
       // Explicit navigation owns the panel until the next canvas selection.
       awaitBodySelection.current = !followingSelection;
@@ -3266,10 +3274,10 @@ function Workspace() {
     setPlacing(false); setPanTool(false); setFrameTool(false);
     setCanvasLocation({ projectId, target:{kind:'card',itemId:card.item.id,highlight}, epoch: editorEpoch.current, generation: canvasSelection.generation() });
   }
-  async function navigateBoard(card: Card, locate: boolean) {
+  async function navigateBoard(card: Card, locate: boolean, readingDirection?: ReadingDirection): Promise<boolean> {
     const projectId = state!.project.id;
     const epoch = ++editorEpoch.current;
-    if (!locate && card.id === bodyCard) return true;
+    if (!locate && !readingDirection && card.id === bodyCard) return true;
     const generation = canvasSelection.generation();
     const valid = () => canvasSelection.generation() === generation && authority.current?.project.id === projectId &&
       authority.current.cards.some(row => row.id === card.id) && !workspaceRevoked.current;
@@ -3277,6 +3285,15 @@ function Workspace() {
       const identity = await api.cardIdentity(projectId, card.id);
       if (editorEpoch.current !== epoch || !valid()) return false;
       if (identity.availability !== 'available') {
+        if (readingDirection) {
+          const intent = { projectId, generation };
+          await refresh(projectId, intent);
+          if (editorEpoch.current !== epoch || canvasSelection.generation() !== intent.generation ||
+            authority.current?.project.id !== projectId || workspaceRevoked.current) return false;
+          const next = readingTrail.target(readingDirection, authority.current.cards);
+          if (!next || next.id === card.id) return false;
+          return navigateBoard(next, false, readingDirection);
+        }
         setError(identity.availability === 'deleted' ? '这张卡片已删除' : '找不到卡片');
         return false;
       }
@@ -3286,7 +3303,7 @@ function Workspace() {
         await refresh(projectId);
         if (editorEpoch.current !== epoch || !valid()) return false;
       }
-      if (!locate) return !!(await editCard(card.id, 'body', { valid, boardNavigation: true }));
+      if (!locate) return !!(await editCard(card.id, 'body', { valid, boardNavigation: true, readingDirection }));
       requireSavedFrameDraft();
       if (composition.current || historyLock.current || historyCommand.current) return false;
       revealCanvas();
@@ -5777,6 +5794,7 @@ function Workspace() {
         <WritingBoard
           key={state!.project.id}
           projectId={state!.project.id} cardId={panelCard.id} opened={bodyOpened}
+          reading={readingTrail}
           view={visibleMainView} changeView={changeMainView} mainVisible={layout.mainVisible}
           workspaceWidth={mainWidth} narrow={narrowBoard} canvasMinimum={layout.sidebar ? 280 : 480}
           title={draftView[draftKey(state!.project.id, panelCard.id, "title")]?.value ?? panelCard.title}
@@ -5798,7 +5816,7 @@ function Workspace() {
                 void flush();
               }} />
           ) : undefined}
-          navigation={<BoardNavigation create={currentBody && !busy && !historyBlocked && !pendingAction.current ? createBoardCard : undefined}
+          navigation={<BoardNavigation back={readingTrail.back} forward={readingTrail.forward} create={currentBody && !busy && !historyBlocked && !pendingAction.current ? createBoardCard : undefined}
             projectId={state!.project.id} revoke={() => {
             if (authority.current?.project.id === state!.project.id) revokeWorkspaceView();
           }} cards={state!.cards} connectors={state!.connectors ?? []} current={panelCard.id} visible={boardVisible}

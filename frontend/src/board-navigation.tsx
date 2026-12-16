@@ -1,3 +1,4 @@
+import type { ReadingDirection } from './board-history';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { WorkspaceLanguage, useMessages } from './workspace-language';
 import { useTooltips } from './workspace-appearance';
@@ -22,7 +23,9 @@ function neighbors(origin: Card | undefined, connectors: CanvasConnector[], byIt
   return result;
 }
 
-export function BoardNavigation({ projectId, revoke, create, cards, connectors, current, floating, visible, navigate }: {
+export function BoardNavigation({ back, forward, projectId, revoke, create, cards, connectors, current, floating, visible, navigate }: {
+  back: Card | undefined;
+  forward: Card | undefined;
   projectId: string;
   revoke: () => void;
   create: (() => void) | undefined;
@@ -31,7 +34,7 @@ export function BoardNavigation({ projectId, revoke, create, cards, connectors, 
   current: string;
   floating: boolean;
   visible: boolean;
-  navigate: (card: Card, locate: boolean) => Promise<boolean>;
+  navigate: (card: Card, locate: boolean, direction?: ReadingDirection) => Promise<boolean>;
 }) {
   const english = useContext(WorkspaceLanguage) === 'en';
   const tips = useTooltips();
@@ -86,6 +89,17 @@ export function BoardNavigation({ projectId, revoke, create, cards, connectors, 
           <rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14M4 7h2m-2 3h2"/>
         </svg>
       </button>
+      {(['back', 'forward'] as const).map(direction => {
+        const previous = direction === 'back';
+        const target = previous ? back : forward;
+        const name = previous ? (english ? 'Back' : '后退') : (english ? 'Forward' : '前进');
+        return <button key={direction} type="button" disabled={!target} aria-label={name}
+          title={tips ? name : undefined} onClick={() => { if (target) void navigate(target, false, direction); }}>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <path d={previous ? 'M10 3 5 8l5 5' : 'm6 3 5 5-5 5'}/>
+          </svg>
+        </button>;
+      })}
       <button type="button" aria-label={locate} title={tips ? locate : undefined} disabled={!card}
         onClick={() => { if (card) void navigate(card, true); }}>
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
