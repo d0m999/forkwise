@@ -1019,7 +1019,7 @@ for (const { width, height, split, reason } of [
     await page.setViewportSize({ width, height });
     await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
     const chat = page.getByRole('complementary', { name: 'Codex 对话' });
-    if (width < (split ? 960 : 800)) {
+    if (width < 800) {
       await expect(chat).toHaveCSS('width', `${width}px`);
       await expect(page.getByRole('button', { name: '切换到主工作区', exact: true })).toBeVisible();
     } else {

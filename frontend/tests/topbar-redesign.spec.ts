@@ -694,7 +694,7 @@ test('900px 分屏保持单行，目录异常与情境操作可读且保留全�
   await page.setViewportSize({ width: 900, height: 800 });
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
   const shell = page.locator('.workspace');
-  await expect(shell).toHaveAttribute('data-narrow-layout', 'true');
+  await expect(shell).not.toHaveAttribute('data-narrow-layout', 'true');
   await expect(shell).not.toHaveAttribute('data-compact-topbar', 'true');
   const measured = await page.evaluate(() => {
     const visible = (element: Element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden';
@@ -715,14 +715,18 @@ test('900px 分屏保持单行，目录异常与情境操作可读且保留全�
   const directory = page.getByRole('button', { name: '工作目录状态读取失败，查看详情', exact: true });
   const switchPane = page.getByRole('button', { name: '切换到主工作区', exact: true });
   await expect(directory).toHaveAttribute('title', '工作目录状态读取失败，查看详情');
-  await expect(switchPane).toHaveAttribute('title', '切换到主工作区');
+  await expect(page.getByRole('complementary', { name: '写字板' })).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Codex 对话' })).toBeVisible();
   await expect(directory).toHaveText('目录读取失败');
-  await expect(switchPane.locator('span:visible')).toHaveText('主工作区');
+
   expect(await directory.locator('span:visible').evaluate(element => element.scrollWidth)).toBeLessThanOrEqual(
     await directory.locator('span:visible').evaluate(element => element.clientWidth));
   await directory.click();
   await expect(page.getByRole('menu', { name: '项目菜单', exact: true })).toContainText('无法读取测试项目的工作目录');
   await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 799, height: 800 });
+  await page.getByRole('button', { name: '切换到聊天', exact: true }).click();
+  await expect(switchPane).toHaveAttribute('title', '切换到主工作区');
   await switchPane.click();
   await expect(page.getByRole('button', { name: '切换到聊天', exact: true })).toBeVisible();
   await page.setViewportSize({ width: 850, height: 800 });
@@ -783,7 +787,7 @@ test('情境槽位按优先级显示，更多菜单动作不把焦点留在隐�
   await page.locator('.react-flow__node.selected').getByRole('button', { name: '编辑正文', exact: true }).click();
   const board = page.getByRole('complementary', { name: '写字板', exact: true });
   await board.getByRole('button', { name: '与画布并排', exact: true }).click();
-  await page.setViewportSize({ width: 900, height: 800 });
+  await page.setViewportSize({ width: 799, height: 800 });
   const chat = page.getByRole('complementary', { name: 'Codex 对话', exact: true });
   await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
   const locate = chat.getByRole('button', { name: '定位情境来源', exact: true });

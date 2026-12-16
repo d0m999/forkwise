@@ -630,6 +630,9 @@ test('从宽窗并排缩到 900px 后项目入口可点，320px 可重做，返�
   const savedPreference = await chatPreference();
 
   await page.setViewportSize({ width: 900, height: 500 });
+  await expect(chat).toBeVisible();
+  await expect(board).toBeVisible();
+  await page.setViewportSize({ width: 799, height: 500 });
   const showMain = button('切换到主工作区');
   const showChat = button('切换到聊天');
   await expect(showMain.or(showChat)).toBeVisible();

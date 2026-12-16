@@ -24,7 +24,9 @@ export function useChatLayout(ready: boolean, split: boolean) {
   const [previewWidth, setPreviewWidth] = useState<number | null>(null);
   const [recent, setRecent] = useState<Pane>("main");
   const [temporary, setTemporary] = useState<Pane>();
-  const narrow = viewport < (split ? 960 : 800);
+  // 三栏放不下时，主区先退回单视图，聊天仍保留侧栏。
+  const narrow = viewport < 800;
+  const canSplit = viewport >= 960;
   const [revealingMain, setRevealingMain] = useState(false);
   const full = value.mode === "full" && !revealingMain;
   const visible = ready && value.visible;
@@ -32,7 +34,7 @@ export function useChatLayout(ready: boolean, split: boolean) {
   const activePane = temporary ?? (full ? "chat" : recent);
   const chatVisible = visible && (!narrow || activePane === "chat");
   const mainVisible = !visible || (narrow ? !chatVisible : sidebar);
-  const maximum = Math.max(minimumWidth, Math.min(520, viewport - (split ? 640 : 400)));
+  const maximum = Math.max(minimumWidth, Math.min(520, viewport - (split && canSplit ? 640 : 400)));
   const width = clampWidth(previewWidth ?? value.width, maximum);
 
   useEffect(() => {
@@ -113,17 +115,20 @@ export function useChatLayout(ready: boolean, split: boolean) {
     if (persistence.current === "shared") flush();
   }
 
+  function notePane(pane: Pane) {
+    setRecent(pane);
+    if (sidebar) setTemporary(undefined);
+  }
+
   function interact(target: EventTarget) {
-    if (!sidebar || !(target instanceof Element) || target.closest("[data-chat-layout-control]")) return;
-    const pane = target.closest(".agent-chat") ? "chat" : target.closest(".workspace-main, [data-workspace-tools]") ? "main" : undefined;
-    if (pane) {
-      setRecent(pane);
-      setTemporary(undefined);
-    }
+    if (!visible || !(target instanceof Element) || target.closest("[data-chat-layout-control]")) return;
+    const pane = target.closest(".agent-chat") ? "chat" : target.closest(".workspace-main, [data-workspace-tools], .main-views") ? "main" : undefined;
+    if (pane) notePane(pane);
   }
 
   return { value, loaded: ready, visibilityKnown, full, viewport, narrow, sidebar, chatVisible, mainVisible, width, maximum, issue,
-    interact, setPreviewWidth,
+    interact, setPreviewWidth, canSplit,
+    noteMain: () => notePane("main"),
     retry: () => { if (issue === "read") setReadAttempt(n => n + 1); else flush(); },
     revealMain: () => {
       setRecent("main");

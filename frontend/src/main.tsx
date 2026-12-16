@@ -721,7 +721,7 @@ function Workspace() {
     setPlacingView(active);
   }
   const [mainView, setMainView] = useState<MainView>("board");
-  const [chatCanvasInSplit, setChatCanvasInSplit] = useState(false);
+  const [recentMain, setRecentMain] = useState<'canvas' | 'board'>('board');
   const workspaceAppearance = useAppearance(localSessionReady && workspaceAccess !== 'revoked', revokeWorkspaceView);
   const language = workspaceAppearance.value?.language ?? browserLanguage();
   const t = messages[language];
@@ -790,15 +790,26 @@ function Workspace() {
     chatEntry.current?.focus({ preventScroll: true });
   }
   const mainWidth = layout.viewport - (layout.sidebar ? layout.width : 0);
-  const narrowBoard = mainWidth < (layout.sidebar ? 640 : 960);
-  const visibleMainView = mainView === 'split' && chatCanvasInSplit && narrowBoard ? 'canvas' : mainView;
-  function revealChatCanvas() {
-    setChatCanvasInSplit(true);
+  const narrowBoard = !layout.canSplit;
+  const visibleMainView = mainView === 'split' && narrowBoard ? recentMain : mainView;
+  function revealCanvas() {
+    setRecentMain('canvas');
     setMainView(view => view === 'split' ? view : 'canvas');
   }
   function changeMainView(view: MainView) {
-    setChatCanvasInSplit(false);
+    setRecentMain(view === 'canvas' ? 'canvas' : 'board');
     setMainView(view);
+  }
+  function switchPrimary(view: 'board' | 'canvas') {
+    layout.noteMain();
+    if (mainView === 'split' && narrowBoard) setRecentMain(view);
+    else changeMainView(view);
+  }
+  function interact(target: EventTarget) {
+    layout.interact(target);
+    if (mainView !== 'split' || !(target instanceof Element)) return;
+    if (target.closest('.body-editor, [data-workspace-tools="board"]')) setRecentMain('board');
+    else if (target.closest('.canvas, [data-workspace-tools="canvas"]')) setRecentMain('canvas');
   }
   const [canvasTools, setCanvasTools] = useState<HTMLDivElement | null>(null);
   const [boardTools, setBoardTools] = useState<HTMLDivElement | null>(null);
@@ -949,6 +960,7 @@ function Workspace() {
       scanRecovery();
       setDraftView({ ...drafts.current });
       bodyBinding.current = { projectId: saved.projectId, card };
+      setRecentMain("board");
       setMainView(view => view === "split" ? "split" : "board");
       setBodyCard(card.id);
       setDeletedBody(null);
@@ -3178,7 +3190,7 @@ function Workspace() {
       setDeletedBody(null);
       setSearchSeed(null); setBodySearchReading(null);
       if (!followingSelection) {
-        setChatCanvasInSplit(false);
+        setRecentMain('board');
         setMainView(view => view === "split" ? "split" : "board");
       }
       setBodyCard(id);
@@ -3236,7 +3248,6 @@ function Workspace() {
     }
     if (!stillReturning()) return;
     setAnswerVisit(undefined);
-    setChatCanvasInSplit(false);
     layout.revealChat();
   }
   const [cardContextToolbar, setCardContextToolbar] = useState<HTMLDivElement | null>(null);
@@ -3295,7 +3306,7 @@ function Workspace() {
     const card = currentTarget();
     if (!card) throw new Error(interrupted);
     if (mode === "body") { layout.revealMain(); return; }
-    if (mode === "canvas") revealChatCanvas();
+    if (mode === "canvas") revealCanvas();
     locateCardOnCanvas(target.projectId, card,mode === 'canvas');
   }
   function requireSavedFrameDraft() {
@@ -3326,7 +3337,7 @@ function Workspace() {
         epoch: editorEpoch.current, generation: canvasSelection.generation() });
     }
     layout.revealMain();
-    revealChatCanvas();
+    revealCanvas();
   }
   async function openChatObject(target: ContextTarget) {
     requireSavedFrameDraft();
@@ -3389,7 +3400,7 @@ function Workspace() {
     const card = identity.card;
     if (bodyCard) { if (!(await editCard(card.id, 'body', { valid }))) return false; setSearchSeed(reading); setBodySearchReading(reading); }
     if (!valid() || authority.current?.project.id !== projectId) return false;
-    setMainView(view => view === "split" && !narrowBoard ? view : "canvas");
+    revealCanvas();
     locateCardOnCanvas(projectId, card);
     return true;
   }
@@ -4562,7 +4573,7 @@ function Workspace() {
     miniPosition,
     boardCoversCanvas: boardVisible && !canvasVisible,
     locateVideo: anchor => {
-      if (boardVisible && !canvasVisible) flushSync(() => setMainView(narrowBoard ? "canvas" : "split"));
+      if (boardVisible && !canvasVisible) flushSync(() => narrowBoard ? revealCanvas() : setMainView("split"));
       const pane = canvasStore.getState().domNode;
       if (!pane) return;
       void flow.setViewport(centeredViewport(pane, anchor, flow.getZoom()));
@@ -4654,7 +4665,7 @@ function Workspace() {
       id: 'answer', label: t.answer, run: () => returnToChatAnswer(answerVisit.origin),
     }] : []),
     ...(panelCard && visibleMainView === 'canvas' && layout.mainVisible ? [{
-      id: 'board', label: t.board, shortLabel: t.boardShort, run: () => changeMainView(mainView === 'split' ? 'split' : 'board'),
+      id: 'board', label: t.board, shortLabel: t.boardShort, run: () => switchPrimary('board'),
     }] : []),
     ...(layout.loaded && layout.narrow && layout.value.visible && !layout.chatVisible ? [{
       id: 'chat', label: t.switchChat, shortLabel: t.chatShort, run: () => { finishAnswerReturn(); layout.switchPane(); },
@@ -4763,14 +4774,14 @@ function Workspace() {
       data-chat-only={!layout.mainVisible || undefined}
       data-narrow-layout={layout.narrow || undefined}
       data-compact-topbar={layout.viewport <= 850 || undefined}
-      onPointerDownCapture={event => layout.interact(event.target)}
-      onKeyDownCapture={event => layout.interact(event.target)}
+      onPointerDownCapture={event => interact(event.target)}
+      onKeyDownCapture={event => interact(event.target)}
       onInput={event => {
         const target = event.target;
         // Let the controlled editor accept its first input before changing the recent pane.
-        queueMicrotask(() => layout.interact(target));
+        queueMicrotask(() => interact(target));
       }}
-      onWheelCapture={event => layout.interact(event.target)}
+      onWheelCapture={event => interact(event.target)}
       data-snapshot={state?.snapshot}
       data-revision={state?.project.revision}
       onClickCapture={event => {
@@ -4884,10 +4895,10 @@ function Workspace() {
           </button>
           {state && layout.mainVisible && <div className="main-views" role="group" aria-label={language === 'en' ? 'Main view' : '主视图'}>
             <button type="button" aria-label={language === 'en' ? 'Switch to canvas' : '切换到画布'}
-              aria-pressed={canvasVisible} onClick={() => changeMainView('canvas')}>{language === 'en' ? 'Canvas' : '画布'}</button>
+              aria-pressed={canvasVisible} onClick={() => switchPrimary('canvas')}>{language === 'en' ? 'Canvas' : '画布'}</button>
             <button type="button" aria-label={language === 'en' ? 'Switch to board' : '切换到写字板'}
               aria-pressed={boardVisible} onClick={() => {
-                if (panelCard) return changeMainView('board');
+                if (panelCard) return switchPrimary('board');
                 const selected = state.cards.find(card => card.item.id === exclusiveItemId);
                 if (selected) void editCard(selected.id, 'body');
                 else setPickerProject(state.project.id);
@@ -5078,7 +5089,7 @@ function Workspace() {
           if (authority.current?.project.id !== source.projectId || editorEpoch.current !== epoch ||
             !authority.current.images?.some(row=>row.item.id === source.itemId)) throw new Error('这张图片已删除或不在当前项目');
           layout.revealMain();
-          revealChatCanvas();
+          revealCanvas();
           setCanvasLocation({projectId:source.projectId,target:{kind:'image',itemId:source.itemId},epoch,generation:canvasSelection.generation()});
         },
         openCard: (reference, mode, inline, stillCurrent) => {

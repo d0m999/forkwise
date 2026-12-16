@@ -164,10 +164,10 @@ test('800/960 双断点保留主工作区，覆盖态从 760px 收缩到 320px �
   await expect(main).toBeVisible();
   await expect(board).toBeVisible();
   await page.setViewportSize({ width: 959, height: 700 });
-  await expect(separator).toHaveCount(0);
-  await expect(panel).toBeHidden();
+  await expect(separator).toBeVisible();
+  await expect(panel).toBeVisible();
   await expect(board).toBeVisible();
-  await page.setViewportSize({ width: 900, height: 700 });
+  await page.setViewportSize({ width: 799, height: 700 });
   await button('切换到聊天').click();
   const locate = reply.getByRole('button', { name: '定位并排场景来源', exact: true });
   await locate.click();
@@ -182,7 +182,7 @@ test('800/960 双断点保留主工作区，覆盖态从 760px 收缩到 320px �
 
   await page.setViewportSize({ width: 900, height: 700 });
   await locate.click();
-  await expect(panel).toBeHidden();
+  await expect(panel).toBeVisible();
   await main.locator('.react-flow__node.selected').getByRole('button', { name: '编辑正文', exact: true }).click();
   await expect(board.getByRole('heading', { name: '并排场景来源', exact: true })).toBeVisible();
   await expect(main).toBeHidden();
