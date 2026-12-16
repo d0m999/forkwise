@@ -6,8 +6,8 @@ const MIN_WIDTH = 360;
 const MAX_WIDTH = 800;
 
 export type MainView = "canvas" | "board" | "split";
-export function WritingBoard({ navigation, projectId, cardId, opened, title, status, identifyCard, saveFailure, onClose, children, view, changeView, workspaceWidth, narrow, canvasMinimum, mainVisible }: {
-  navigation: ReactNode; projectId: string; cardId: string; opened: number; title: string; status: string;
+export function WritingBoard({ editTitle, titleEditor, navigation, projectId, cardId, opened, title, status, identifyCard, saveFailure, onClose, children, view, changeView, workspaceWidth, narrow, canvasMinimum, mainVisible }: {
+  editTitle?: (() => void) | undefined; titleEditor?: ReactNode; navigation: ReactNode; projectId: string; cardId: string; opened: number; title: string; status: string;
   identifyCard: boolean; saveFailure?: ReactNode; onClose: () => void; children: ReactNode; view: MainView; changeView: (view: MainView) => void; workspaceWidth: number; narrow: boolean; canvasMinimum: number; mainVisible: boolean;
 }) {
   const board = useRef<HTMLElement>(null), scroll = useRef<HTMLDivElement>(null);
@@ -151,7 +151,9 @@ export function WritingBoard({ navigation, projectId, cardId, opened, title, sta
       if (!restoring.current) anchor.current = readingPosition();
     }}>
       <div className="board-document">
-        <h2 className="board-title" title={documentTitle}>{documentTitle}</h2>
+        {titleEditor ?? <h2 className="board-title" title={documentTitle}>
+          {editTitle ? <button type="button" aria-label="编辑卡片标题" onClick={editTitle}>{documentTitle}</button> : documentTitle}
+        </h2>}
         {children}
       </div>
     </div>

@@ -22,9 +22,10 @@ function neighbors(origin: Card | undefined, connectors: CanvasConnector[], byIt
   return result;
 }
 
-export function BoardNavigation({ projectId, revoke, cards, connectors, current, floating, visible, navigate }: {
+export function BoardNavigation({ projectId, revoke, create, cards, connectors, current, floating, visible, navigate }: {
   projectId: string;
   revoke: () => void;
+  create: (() => void) | undefined;
   cards: Card[];
   connectors: CanvasConnector[];
   current: string;
@@ -105,6 +106,10 @@ export function BoardNavigation({ projectId, revoke, cards, connectors, current,
           trigger.current?.focus();
         }
       }}>
+      <button type="button" disabled={!create} onClick={() => {
+        if (floating) setOpen(false);
+        create?.();
+      }}>{english ? '＋ New card' : '＋ 新建卡片'}</button>
       {origin ? <>
         <button type="button" onClick={() => { setOriginId(undefined); setFilter(''); }}>{all}</button>
         <strong>{display(origin)}</strong>

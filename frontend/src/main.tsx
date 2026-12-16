@@ -1,3 +1,4 @@
+import { boardCardPosition } from './board-placement';
 import { workspaceError } from './workspace-error';
 import { canvasObjectRows, formatCanvasReference, formatCardReference, objectForCanvasItem, parseCardReference, parsePdfReference, type CanvasObjectRef } from '../../backend/src/mapping/card-reference';
 import { chatImageLayout } from './chat-image-layout';
@@ -1052,6 +1053,7 @@ function Workspace() {
     selectionIntent?: SelectionIntent;
     receipt?: Awaited<ReturnType<typeof api.execute>>;
     attachmentReadFailed?: true;
+    cardCreationFailure?: string;
     rejected?: string;
     bodyFailure?: { message: string; owner: CardSaveOwner };
     options?: ActionOptions;
@@ -2691,10 +2693,11 @@ function Workspace() {
         if (!previousAttachmentAdd()) fail(e);
         return false;
       }
-      // 视频命令重放先经过权限检查，拒绝不代表首次写入失败。
-      const videoReplayDenied = command.type === "video.create" && retrying && permissionDenied;
+      // 权限检查先于幂等回执读取，重放被拒绝不代表首次创建未写入。
+      const creationReplayDenied = (command.type === "video.create" || command.type === "thought.create") && retrying && permissionDenied;
+      if (command.type === 'thought.create') pending.cardCreationFailure = failureMessage(e);
       if ((structural || CREATORS_WITH_PENDING_ACTION.has(command.type)) && !accepted && !pending.rejected &&
-        !videoReplayDenied && e instanceof MappingError &&
+        !creationReplayDenied && e instanceof MappingError &&
         (permissionDenied || ['VERSION_CONFLICT', 'NOT_FOUND'].includes(e.code))) {
         pending.rejected = e.message;
         try { await refresh(command.projectId); } catch { /* Comparison retries retain the definite rejection and original request. */ }
@@ -3139,6 +3142,44 @@ function Workspace() {
         return true;
       } });
     } finally { shapeCreating.current = false; }
+  }
+  const [boardTitle, setBoardTitle] = useState<{ projectId: string; id: string; editing: boolean }>();
+  const newBoardCard = boardTitle && boardTitle.projectId === state?.project.id && boardTitle.id === currentBody?.id
+    ? boardTitle : undefined;
+  const creatingBoardCard = useRef(false);
+  async function createBoardCard() {
+    if (!state || !currentBody || creatingBoardCard.current || composition.current) return;
+    const projectId = state.project.id, sourceId = currentBody.id;
+    const id = crypto.randomUUID(), editGroup = crypto.randomUUID();
+    const command: Extract<Command, { type: 'thought.create' }> = {
+      type: 'thought.create', projectId, commandId: crypto.randomUUID(), editGroup, expected: null,
+      payload: { id, title: '', text: '', x: 0, y: 0 },
+    };
+    const readingSource = () => authority.current?.project.id === projectId &&
+      bodyBinding.current?.card.id === sourceId && !workspaceRevoked.current;
+    let epoch: number | undefined;
+    creatingBoardCard.current = true;
+    try {
+      await action(command, async () => {
+        if (!readingSource() || editorEpoch.current !== epoch) return;
+        if (await editCard(id, 'body', { boardNavigation: true, valid: readingSource })) {
+          titleGroup.current = { cardId: id, id: editGroup };
+          setBoardTitle({ projectId, id, editing: true });
+        }
+      }, { beforeSubmit: (start, next) => {
+        if (epoch !== undefined) {
+          if (epoch === start) epoch = next;
+          return true;
+        }
+        const latest = authority.current;
+        const source = latest?.cards.find(card => card.id === sourceId);
+        if (!latest || !source || !readingSource() || editorEpoch.current !== next) return false;
+        Object.assign(command.payload, boardCardPosition(latest, source.item.pose));
+        command.placement = { expected: captureSpatial(latest) };
+        epoch = next;
+        return true;
+      } });
+    } finally { creatingBoardCard.current = false; }
   }
   async function createCard(x: number, y: number) {
     if (!state) return;
@@ -4512,7 +4553,8 @@ function Workspace() {
   const retryOwner = retryFailure?.owner;
   const retryingFailure = retryOwner &&
     (savingDraft?.commandId === retryOwner.commandId || savingBodyAction?.commandId === retryOwner.commandId);
-  const displayedError = error instanceof Error ? workspaceError(error, language) : error;
+  const displayedError = (error instanceof Error ? workspaceError(error, language) : error) ||
+    (!busy && currentProjectPending?.cardCreationFailure) || '';
   const visibleError = conflict && displayedError ? displayedError
     : retryingFailure ? "" : retryFailure?.message ?? (pendingBodyFailure ? "" : displayedError);
   const projectCreationUnavailable = workspaceAccess === 'revoked' || guideAccess === 'denied';
@@ -5741,7 +5783,23 @@ function Workspace() {
           status={boardStatus}
           identifyCard={!!currentBody && (singleItemId !== currentBody.item.id || selectedConnectors.length > 0 || selectedFrameIds.length > 0)}
           saveFailure={boardFailure}
-          navigation={<BoardNavigation projectId={state!.project.id} revoke={() => {
+          editTitle={newBoardCard && !historyBlocked ? () => {
+            breakBodyGroup();
+            titleGroup.current = { cardId: newBoardCard.id, id: crypto.randomUUID() };
+            setBoardTitle({ ...newBoardCard, editing: true });
+          } : undefined}
+          titleEditor={currentBody && newBoardCard?.editing && boardVisible ? (
+            <InlineTitle key={currentBody.id} compact={false} blocked={historyBlocked}
+              value={draftView[draftKey(state!.project.id, currentBody.id, 'title')]?.value ?? currentBody.title}
+              onChange={value => change('title', currentBody, value)} onComposition={compose}
+              onFinish={() => {
+                setBoardTitle({ ...newBoardCard, editing: false });
+                titleGroup.current = null;
+                void flush();
+              }} />
+          ) : undefined}
+          navigation={<BoardNavigation create={currentBody && !busy && !historyBlocked && !pendingAction.current ? createBoardCard : undefined}
+            projectId={state!.project.id} revoke={() => {
             if (authority.current?.project.id === state!.project.id) revokeWorkspaceView();
           }} cards={state!.cards} connectors={state!.connectors ?? []} current={panelCard.id} visible={boardVisible}
             floating={mainWidth < 720 || visibleMainView === 'split'} navigate={navigateBoard} />}
