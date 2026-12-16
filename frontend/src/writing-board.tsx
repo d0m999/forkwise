@@ -6,8 +6,8 @@ const MIN_WIDTH = 360;
 const MAX_WIDTH = 800;
 
 export type MainView = "canvas" | "board" | "split";
-export function WritingBoard({ projectId, cardId, opened, title, status, identifyCard, saveFailure, onClose, children, view, changeView, workspaceWidth, narrow, canvasMinimum, mainVisible }: {
-  projectId: string; cardId: string; opened: number; title: string; status: string;
+export function WritingBoard({ navigation, projectId, cardId, opened, title, status, identifyCard, saveFailure, onClose, children, view, changeView, workspaceWidth, narrow, canvasMinimum, mainVisible }: {
+  navigation: ReactNode; projectId: string; cardId: string; opened: number; title: string; status: string;
   identifyCard: boolean; saveFailure?: ReactNode; onClose: () => void; children: ReactNode; view: MainView; changeView: (view: MainView) => void; workspaceWidth: number; narrow: boolean; canvasMinimum: number; mainVisible: boolean;
 }) {
   const board = useRef<HTMLElement>(null), scroll = useRef<HTMLDivElement>(null);
@@ -110,6 +110,7 @@ export function WritingBoard({ projectId, cardId, opened, title, status, identif
       }}
     />}
     <header className="board-toolbar">
+      {navigation}
       <p className="board-status" aria-live="polite"
         data-saved={status === "已保存到本机" || status === "正文已保存"}
         data-failed={status === "保存未完成"}>{status}</p>

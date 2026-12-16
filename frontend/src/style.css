@@ -2995,3 +2995,31 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   .workspace-projects:has(.main-views) .project-overflow .topbar-short-label { display: inline; }
   .project-tabs > button:has(small) { flex-wrap: wrap; align-content: center; row-gap: 0; }
 }
+
+.board-navigation { display: flex; align-items: center; }
+.board-toolbar .board-navigation button { display: grid; place-items: center; padding: 5px; border-radius: 6px; }
+.board-navigation button[aria-expanded="true"] { background: var(--workspace-hover); }
+.board-list {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  width: min(260px, 92%);
+  max-height: calc(100dvh - var(--workspace-topbar-height) - 120px);
+  overflow: auto;
+  background: var(--workspace-surface);
+  border: 1px solid var(--search-divider);
+  border-radius: 0 0 12px 0;
+  box-shadow: 0 8px 24px #0002;
+}
+.board-list strong { padding: 6px 8px; font-size: 13px; }
+.board-toolbar .board-list button { flex: none; text-align: left; white-space: normal; overflow-wrap: anywhere; font-size: 14px; border-radius: 7px; }
+.board-toolbar .board-list button[aria-current="true"] {
+  background: var(--canvas-tool-active);
+  color: var(--canvas-tool-active-ink);
+  font-weight: 600;
+}
+.body-editor:has(.board-list[data-floating="false"]) .board-scroll { margin-left: 260px; }

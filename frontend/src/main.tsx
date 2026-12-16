@@ -99,6 +99,7 @@ import { useMediaQueue } from './media-queue';
 import { imageTask } from '../../backend/src/mapping/media-blocks';
 import { DEFAULT_APPEARANCE } from "../../backend/src/mapping/presentation-values";
 import { bodyText } from "../../backend/src/mapping/body-text";
+import { BoardNavigation } from './board-navigation';
 import { BoardEntry } from './board-entry';
 import { WritingBoard } from "./writing-board";
 import { ParagraphEditor, type TextCursor } from "./paragraph-editor";
@@ -721,7 +722,7 @@ function Workspace() {
     setPlacingView(active);
   }
   const [mainView, setMainView] = useState<MainView>("board");
-  const [recentMain, setRecentMain] = useState<'canvas' | 'board'>('board');
+  const [recentMain, setRecentMain] = useState<'canvas' | 'board' | 'canvas-interaction'>('board');
   const workspaceAppearance = useAppearance(localSessionReady && workspaceAccess !== 'revoked', revokeWorkspaceView);
   const language = workspaceAppearance.value?.language ?? browserLanguage();
   const t = messages[language];
@@ -791,25 +792,34 @@ function Workspace() {
   }
   const mainWidth = layout.viewport - (layout.sidebar ? layout.width : 0);
   const narrowBoard = !layout.canSplit;
-  const visibleMainView = mainView === 'split' && narrowBoard ? recentMain : mainView;
+  // 无对话时，普通画布操作不覆盖收窄后阅读正文的默认行为。主动定位仍显示画布。
+  const narrowView = recentMain === 'canvas-interaction' ? (layout.value.visible ? 'canvas' : 'board') : recentMain;
+  // 只在退让时确定主视图，随后单独收放聊天不再改变它。
+  useLayoutEffect(() => {
+    if (narrowBoard && recentMain === 'canvas-interaction') setRecentMain(narrowView);
+  }, [narrowBoard, recentMain, narrowView]);
+  const visibleMainView = mainView === 'split' && narrowBoard ? narrowView : mainView;
   function revealCanvas() {
     setRecentMain('canvas');
     setMainView(view => view === 'split' ? view : 'canvas');
   }
   function changeMainView(view: MainView) {
+    editorEpoch.current++;
     setRecentMain(view === 'canvas' ? 'canvas' : 'board');
     setMainView(view);
   }
   function switchPrimary(view: 'board' | 'canvas') {
     layout.noteMain();
-    if (mainView === 'split' && narrowBoard) setRecentMain(view);
-    else changeMainView(view);
+    if (mainView === 'split' && narrowBoard) {
+      editorEpoch.current++;
+      setRecentMain(view);
+    } else changeMainView(view);
   }
   function interact(target: EventTarget) {
     layout.interact(target);
     if (mainView !== 'split' || !(target instanceof Element)) return;
     if (target.closest('.body-editor, [data-workspace-tools="board"]')) setRecentMain('board');
-    else if (target.closest('.canvas, [data-workspace-tools="canvas"]')) setRecentMain('canvas');
+    else if (!narrowBoard && target.closest('.canvas, [data-workspace-tools="canvas"]')) setRecentMain('canvas-interaction');
   }
   const [canvasTools, setCanvasTools] = useState<HTMLDivElement | null>(null);
   const [boardTools, setBoardTools] = useState<HTMLDivElement | null>(null);
@@ -3158,14 +3168,16 @@ function Workspace() {
   async function editCard(id: string, field: "title" | "body", {
     valid = () => true,
     followingSelection = false,
+    boardNavigation = false,
     origin,
-  }: { valid?: () => boolean; followingSelection?: boolean; origin?: HTMLButtonElement | undefined } = {}) {
+  }: { valid?: () => boolean; followingSelection?: boolean; boardNavigation?: boolean; origin?: HTMLButtonElement | undefined } = {}) {
     if (historyLock.current || historyCommand.current) return;
     if (composition.current) return;
     const epoch = followingSelection ? editorEpoch.current : ++editorEpoch.current;
     const projectId = authority.current?.project.id;
     breakBodyGroup();
-    await flush();
+    if (boardNavigation) void flush();
+    else await flush();
     if (!(await shapeMove.flush()) || !(await connectorLabel.finish()) || !(await shapeText.finish())) return;
     if (authority.current?.project.id !== projectId || epoch !== editorEpoch.current || !valid()) return;
     if (field === "title") {
@@ -3212,6 +3224,40 @@ function Workspace() {
     setSelection([card.item.id]);
     setPlacing(false); setPanTool(false); setFrameTool(false);
     setCanvasLocation({ projectId, target:{kind:'card',itemId:card.item.id,highlight}, epoch: editorEpoch.current, generation: canvasSelection.generation() });
+  }
+  async function navigateBoard(card: Card, locate: boolean) {
+    const projectId = state!.project.id;
+    const epoch = ++editorEpoch.current;
+    if (!locate && card.id === bodyCard) return true;
+    const generation = canvasSelection.generation();
+    const valid = () => canvasSelection.generation() === generation && authority.current?.project.id === projectId &&
+      authority.current.cards.some(row => row.id === card.id) && !workspaceRevoked.current;
+    try {
+      const identity = await api.cardIdentity(projectId, card.id);
+      if (editorEpoch.current !== epoch || !valid()) return false;
+      if (identity.availability !== 'available') {
+        setError(identity.availability === 'deleted' ? '这张卡片已删除' : '找不到卡片');
+        return false;
+      }
+      const local = authority.current!.cards.find(row => row.id === card.id)!;
+      if (identity.card.versionId !== local.versionId || identity.card.body.versionId !== local.body.versionId ||
+        identity.card.item.versionId !== local.item.versionId) {
+        await refresh(projectId);
+        if (editorEpoch.current !== epoch || !valid()) return false;
+      }
+      if (!locate) return !!(await editCard(card.id, 'body', { valid, boardNavigation: true }));
+      requireSavedFrameDraft();
+      if (composition.current || historyLock.current || historyCommand.current) return false;
+      revealCanvas();
+      locateCardOnCanvas(projectId, card, true);
+      return true;
+    } catch (error) {
+      if (authority.current?.project.id === projectId && error instanceof MappingError &&
+        ['UNAUTHORIZED', 'PROJECT_FORBIDDEN', 'UNTRUSTED_PRINCIPAL'].includes(error.code)) {
+        revokeWorkspaceView();
+      } else if (editorEpoch.current === epoch && valid()) fail(error);
+      return false;
+    }
   }
   const [chatSource,setChatSource] = useState<{origin:ChatOrigin;key:string}>();
   const [externalCandidateSource, setExternalCandidateSource] = useState<{ projectId: string; cardId: string; origin: ExternalCandidateOrigin }>();
@@ -3408,7 +3454,7 @@ function Workspace() {
   const keepBoard = useRef<number | null>(null);
   useEffect(() => {
     const selected = canvasSelection.current(), target = selected.targets[0], projectId = authority.current?.project.id;
-    if (keepBoard.current === canvasSelection.generation()) return;
+    if (keepBoard.current === canvasSelection.generation() || !exclusiveItemId) return;
     if (!bodyCard || awaitBodySelection.current || canvasSelection.changeSource() === 'projection' ||
       selected.targets.length !== 1 || target?.kind !== 'item' || !projectId || composition.current || historyBlocked) return;
     const card = authority.current?.cards.find((c) => c.item.id === target.itemId);
@@ -5695,6 +5741,8 @@ function Workspace() {
           status={boardStatus}
           identifyCard={!!currentBody && (singleItemId !== currentBody.item.id || selectedConnectors.length > 0 || selectedFrameIds.length > 0)}
           saveFailure={boardFailure}
+          navigation={<BoardNavigation cards={state!.cards} current={panelCard.id} visible={boardVisible}
+            floating={mainWidth < 720 || visibleMainView === 'split'} navigate={navigateBoard} />}
           onClose={closeWritingBoard}
         >
           {currentBody && <ProjectTags key={state!.project.id + ':' + currentBody.id} state={state!} card={currentBody} blocked={busy || historyBlocked} execute={action} refresh={refresh} undo={id => void travel('undo', id)} />}
