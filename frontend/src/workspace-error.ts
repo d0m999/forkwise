@@ -4,6 +4,18 @@ import type { Language } from './workspace-language';
 // 部分服务错误共用一个 code，备份配置甚至只返回原因。按原文区分这些情况，
 // 未知诊断保留在本地化操作提示之后，不尝试替换用户提供的名称或路径。
 const reasons: Record<string, string> = {
+  '无法读取本机备份记录，请检查目录权限和记录文件。': 'Cannot read local backup records. Check permissions and the catalog file.',
+  '请安装 age 和 age-keygen 后重开工作台。': 'Install age and age-keygen, then reopen the workspace.',
+  '无法生成恢复密钥，请检查 age-keygen 版本并重试。': 'Cannot generate a recovery key. Check your age-keygen version and retry.',
+  '启动公钥无效或与本机备份配置不一致，请检查原配置。': 'The startup public key is invalid or conflicts with the local backup key. Check your original settings.',
+  '加密配置已变更，请重新打开备份页。': 'Encryption settings changed. Reopen the backup page.',
+  '密钥不匹配或配置已变更，请重新打开备份页。': 'The key does not match or settings changed. Reopen the backup page.',
+  '未生成加密文件，请重试。': 'No encrypted file was created. Retry.',
+  '磁盘空间不足，请释放空间后重试。已有备份不会自动删除。': 'Insufficient disk space. Free space and retry. Existing backups will be kept.',
+  '无法写入本机备份，请检查目录权限和磁盘空间后重试。': 'Cannot save the local backup. Check permissions and disk space, then retry.',
+  '找不到完整的本机备份文件。': 'The local backup file is missing or incomplete.',
+  '文件不匹配，请重新选择刚保存的恢复密钥。': 'File does not match. Select the recovery key you just saved.',
+  '无法读取密钥文件，请重新选择。': 'Cannot read the key file. Select it again.',
   '所需媒体尚未持久保存，请完成或移除媒体后重试': 'Required media have not been saved. Finish saving or remove the media and retry.',
   '命令编号已用于不同请求': 'This command ID was used for a different request.',
   '完整项目包校验未通过': 'Package validation failed. Check the ZIP file.',

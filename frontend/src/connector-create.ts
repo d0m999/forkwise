@@ -243,6 +243,7 @@ export function useConnectorCreate(adapters: Adapters) {
   }
   return { mode, draft, working, error: error || restored.error, retryable: !!pending.current, retry, rejected, abandon,
     pointerActive: !!active.current,
+    hasWorkspaceRecovery: restored.records.length > 0,
     recoveries: pending.current ? [] : restored.records.filter(record => record.command.projectId === latest.current.current()?.project.id), recover,
     activate, deactivate, input, cancelDraft, consumeClick, chooseAnchor, previewAnchor, focusId, focused: () => setFocusId(null),
     keyboardActive: !!keyboard.current, keyboardBlocked, startBlank, previewFree, chooseFree,

@@ -512,8 +512,15 @@ export function createWorkspaceApp(
   const backup = mapping.backup;
   if (backup) {
     app.get('/api/workspace/backup', (c) => c.json(backup.status(c.get('principal'))));
-    app.post('/api/workspace/backup/download', async (c) => {
-      const { body, filename, size } = await backup.create(c.get('principal'));
+    app.post('/api/workspace/backup/key', (c) => c.body(backup.generateKey(c.get('principal')), 200, {
+      'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store',
+      'Content-Disposition': 'attachment; filename="forkwise-recovery.txt"',
+    }));
+    app.post('/api/workspace/backup/create', async (c) =>
+      c.json(await backup.save(c.get('principal'), c.req.header('X-Recovery-Digest')), 201));
+    app.on('POST', ['/api/workspace/backup/download', '/api/workspace/backup/records/:id'], async (c) => {
+      const id = c.req.param('id');
+      const { body, filename, size } = id ? await backup.download(c.get('principal'), id) : await backup.create(c.get('principal'));
       return c.body(body, 200, {
         'Content-Type': 'application/octet-stream',
         'Content-Length': String(size),

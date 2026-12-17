@@ -31,6 +31,7 @@ import { initializeSearchState } from './search-state.js';
 import { initializeCuts } from './cut.js';
 import { initializeOrganize } from './organize-store.js';
 import { WORKSPACE_APPLICATION_ID, WORKSPACE_DATABASE_FILENAME, WORKSPACE_DATABASE_VERSION } from './workspace-storage-contract.js';
+import { backupDirectoryName } from './workspace-backup-records.js';
 const workspaceWalFilename = `${WORKSPACE_DATABASE_FILENAME}-wal`;
 const workspaceShmFilename = `${WORKSPACE_DATABASE_FILENAME}-shm`;
 const workspaceAccessFilename = 'local-access.json';
@@ -61,6 +62,7 @@ function inspectWorkspaceDirectory(directory: string) {
   let sidecar = false;
   let accessFile = false;
   let agentChat = false;
+  let backups = false;
   try {
     const directoryInfo = lstatSync(directory);
     if (!directoryInfo.isDirectory()) throw new Error('请使用独立的真实数据目录');
@@ -71,6 +73,10 @@ function inspectWorkspaceDirectory(directory: string) {
       if (entry === WORKSPACE_DATABASE_FILENAME) existing = true;
       if (entry === workspaceAccessFilename) accessFile = true;
       if (entry === workspaceWalFilename || entry === workspaceShmFilename) sidecar = true;
+      if (entry === backupDirectoryName && info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o077) === 0) {
+        backups = true;
+        continue;
+      }
       if (entry === 'agent-chat' && info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o077) === 0) {
         agentChat = true;
         continue;
@@ -84,6 +90,7 @@ function inspectWorkspaceDirectory(directory: string) {
   }
   if (!existing && sidecar) throw new Error('缺失主库，残留 WAL/SHM 已保留；请先恢复完整副本');
   if (!existing && accessFile) throw new Error('缺失主库，启动凭证原件已保留');
+  if (!existing && backups) throw new Error('缺失主库，本机备份已保留');
   if (!existing && agentChat) throw new Error('缺失主库，本机对话原件已保留');
   return { existing, accessFile };
 }

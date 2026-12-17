@@ -228,7 +228,7 @@ test('工作台操作双语：备份空间不足、资料原件缺失、校验�
     const suffix = route.request().url().slice(endpoint.length);
     requests.push(suffix);
     if (!suffix) return route.fulfill({ json: { version: '1.0', backupBlockedReason: null, restoreBlockedReason: null } });
-    if (suffix === '/download') return route.fulfill({ status: 503,
+    if (suffix === '/create') return route.fulfill({ status: 503,
       json: { code: 'BACKUP_SNAPSHOT', message: '无法生成工作台快照，请检查数据库和可用磁盘空间。' } });
     if (suffix === '/validate' && requests.length === 3) return route.fulfill({ status: 400,
       json: { code: 'BACKUP_ASSET_MISSING', message: '备份数据库缺少当前内容引用的原件' } });
@@ -258,13 +258,13 @@ test('工作台操作双语：备份空间不足、资料原件缺失、校验�
   await dialog.getByRole('button', { name: 'English' }).click();
   await expect(dialog.getByRole('status')).toContainText('Backup verified');
   expect(await dialog.getByLabel('Encrypted backup file').evaluate(input => (input as HTMLInputElement).files?.[0]?.name)).toBe(filename);
-  expect(requests).toEqual(['', '/download', '/validate', '/validate']);
+  expect(requests).toEqual(['', '/create', '/validate', '/validate']);
   await dialog.getByRole('button', { name: 'Create isolated copy' }).press('Enter');
   const command = dialog.locator('code').filter({ hasText: 'start:workspace' });
   await expect(command).toHaveText("FORKWISE_DATA_DIR='/tmp/原件 Copy' FORKWISE_PORT=8791 npm run start:workspace");
   await dialog.getByRole('button', { name: '简体中文' }).click();
   await expect(command).toHaveText("FORKWISE_DATA_DIR='/tmp/原件 Copy' FORKWISE_PORT=8791 npm run start:workspace");
-  expect(requests).toEqual(['', '/download', '/validate', '/validate', '/restore']);
+  expect(requests).toEqual(['', '/create', '/validate', '/validate', '/restore']);
   expect(downloads).toBe(0);
 });
 

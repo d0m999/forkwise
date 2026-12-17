@@ -1,3 +1,4 @@
+import { createTestProject } from './project-fixture';
 import { test, expect, place } from './writing-board-fixture';
 
 test('搜索设置从隐私说明定位外观，保留原值', async ({ page, workspace }) => {
@@ -100,7 +101,7 @@ test('工作台备份分类和搜索只定位同一页，范围说明可查，�
   await page.route(endpoint, route => {
     if (++reads === 1) return route.fulfill({ status: 503, json: { message: '无法读取备份设置。' } });
     return route.fulfill({ json: {
-      version: 'test', backupBlockedReason: '找不到 age。', restoreBlockedReason: '找不到 age。',
+      version: 'test', records: [], backupBlockedReason: '找不到 age。', restoreBlockedReason: '找不到 age。',
     } });
   });
   const writes: string[] = [];
@@ -114,6 +115,7 @@ test('工作台备份分类和搜索只定位同一页，范围说明可查，�
   await category.click({ timeout: 3000 });
   const backup = dialog.getByRole('article', { name: '备份与恢复' });
   await expect(backup.getByRole('alert')).toContainText('无法读取备份设置。');
+  await expect(backup).not.toContainText('暂无成功备份记录', { timeout: 1000 });
   await backup.getByRole('button', { name: '重试' }).click();
   await expect(backup).toContainText('1 项研究');
   await expect(backup).toContainText('暂无成功备份记录');
@@ -174,4 +176,40 @@ test.describe('备份页面返回研究', () => {
     expect(await workspace.state()).toEqual(before);
     expect(requests).toEqual(['GET /api/workspace/backup']);
   });
+});
+
+test('工作台备份在另一研究重开时仍提示独立文字草稿', async ({ page, workspace }) => {
+  const destination = page.url();
+  await createTestProject(page, '草稿所在研究');
+  await page.getByRole('button', { name: '文字', exact: true }).click();
+  await page.locator('.react-flow__pane').click({ position: { x: 300, y: 300 } });
+  const editor = page.getByRole('textbox', { name: '独立文字' });
+  await editor.fill('原文字');
+  await editor.press('Escape');
+  await expect(editor).toHaveCount(0);
+  await page.route('**/api/mapping/execute', route =>
+    route.request().postDataJSON().type === 'text.edit' ? route.abort() : route.continue());
+  await page.locator('.canvas-text-content').dblclick();
+  await editor.fill('断网后的文字');
+  await editor.press('Escape');
+  await expect(page.getByRole('status')).toHaveText('文字保存未完成');
+  await page.reload();
+  const recover = page.getByRole('button', { name: '恢复独立文字草稿', exact: true });
+  await expect(recover).toBeVisible();
+  await page.goto(destination);
+  await page.reload();
+  await expect(page.getByRole('tab', { selected: true })).not.toContainText('草稿所在研究');
+  await expect(recover).toHaveCount(0);
+  const endpoint = workspace.origin + '/api/workspace/backup';
+  await page.route(endpoint, route => route.fulfill({ json: {
+    version: 'test', needsKey: false, records: [], backupBlockedReason: null, restoreBlockedReason: null,
+  } }));
+  let creates = 0;
+  await page.route(endpoint + '/create', route => { creates++; return route.abort(); });
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await page.getByRole('button', { name: '备份与恢复', exact: true }).click();
+  const backup = page.locator('.workspace-backup');
+  await backup.getByRole('button', { name: '立即备份' }).click();
+  await expect(backup).toContainText('画布编辑或尚未确认的操作', { timeout: 3000 });
+  expect(creates).toBe(0);
 });

@@ -8,15 +8,20 @@ import './workspace-backup.css';
 
 type BackupStatus = {
   version: string;
+  needsKey: boolean;
+  records: { id: string; createdAt: string; expiresAt: string; size: number; kind: 'manual'; verified: boolean }[] | null;
   backupBlockedReason: string | null;
   restoreBlockedReason: string | null;
 };
 type BackupPreview = { sourceVersion: string };
 type RestoreResult = BackupPreview & { directory: string };
-type BackupAction = 'download' | 'validate' | 'restore';
+type BackupAction = 'create' | 'key' | 'check' | 'download' | 'validate' | 'restore';
 const endpoint = '/api/workspace/backup';
 const progress = {
-  download: '正在制作加密备份…',
+  create: '正在制作加密备份…',
+  key: '正在生成恢复密钥…',
+  check: '正在核对密钥…',
+  download: '正在读取加密文件…',
   validate: '正在解密和校验备份…',
   restore: '正在重新校验并建立隔离恢复副本…',
 };
@@ -31,12 +36,11 @@ async function backupRequest(path: string, options?: RequestInit) {
 }
 
 export type BackupProps = {
-  lastBackup: Date | undefined;
-  onCreated: (time: Date) => void;
+  prepareBackup: () => Promise<string[]>;
   onUnauthorized: () => void;
 };
 
-export function WorkspaceBackup({ lastBackup, onCreated, onUnauthorized, onBusy }: BackupProps & {
+export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: BackupProps & {
   onBusy: (busy: boolean) => void;
 }) {
   const language = useContext(WorkspaceLanguage);
@@ -55,6 +59,31 @@ export function WorkspaceBackup({ lastBackup, onCreated, onUnauthorized, onBusy 
   const [error, setError] = useState<Error | string>('');
   const [validated, setValidated] = useState<BackupPreview>();
   const [restored, setRestored] = useState<RestoreResult>();
+
+  const [cleanupPending, setCleanupPending] = useState(false);
+  const [setup, setSetup] = useState(false);
+  const [expected, setExpected] = useState<string>();
+  const [matched, setMatched] = useState(false);
+  const [issues, setIssues] = useState<string[]>([]);
+  const records = status?.records ?? [];
+  const lastBackup = records[0] && new Date(records[0].createdAt);
+  const issueLabels: Record<string, string> = en
+    ? { cards: 'Card drafts or conflicts', media: 'Images or attachments', canvas: 'Canvas edits or unconfirmed operations' }
+    : { cards: '卡片草稿或冲突', media: '图片或附件', canvas: '画布编辑或尚未确认的操作' };
+
+  function cancel() {
+    setSetup(false);
+    setExpected(undefined);
+    setMatched(false);
+    setError('');
+    setIssues([]);
+    setCompleted(undefined);
+  }
+
+  async function digest(file: Blob) {
+    const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+    return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+  }
 
   const revokeOnRead = useEffectEvent(onUnauthorized);
   useLayoutEffect(() => {
@@ -78,8 +107,8 @@ export function WorkspaceBackup({ lastBackup, onCreated, onUnauthorized, onBusy 
     else if (validated) restoreButton.current?.focus();
   }, [error, restored, validated, language]);
 
-  async function run(action: BackupAction) {
-    if (busy || (action !== 'download' && !file) || (action === 'restore' && !validated)) return;
+  async function run(action: BackupAction, input?: File | string) {
+    if (busy || !status || (action === 'validate' && !file) || (action === 'restore' && !validated)) return;
     onBusy(true);
     setBusy(action);
     setError('');
@@ -89,12 +118,45 @@ export function WorkspaceBackup({ lastBackup, onCreated, onUnauthorized, onBusy 
       setRestored(undefined);
     }
     try {
-      if (action === 'download') {
-        const response = await backupRequest('/download', { method: 'POST' });
+      if (action === 'key') {
+        setMatched(false);
+        setExpected(undefined);
+        const key = await (await backupRequest('/key', { method: 'POST' })).blob();
+        const expectedDigest = await digest(key);
+        downloadBlob(key, 'forkwise-recovery.txt');
+        setExpected(expectedDigest);
+        setCompleted(action);
+      } else if (action === 'check') {
+        setMatched(false);
+        if (!(input instanceof File) || input.size > 16384 || await digest(input) !== expected) {
+          setError('文件不匹配，请重新选择刚保存的恢复密钥。');
+          return;
+        }
+        setMatched(true);
+        setCompleted(action);
+      } else if (action === 'create') {
+        if (status.needsKey && !matched) {
+          setSetup(true);
+          return;
+        }
+        if (input !== 'saved') {
+          const remaining = await prepareBackup();
+          setIssues(remaining);
+          if (remaining.length) return;
+        }
+        const response = await backupRequest('/create', {
+          method: 'POST', headers: expected ? { 'X-Recovery-Digest': expected } : {},
+        });
+        const result = await response.json() as Pick<BackupStatus, 'records'> & { cleanupPending?: boolean };
+        setCleanupPending(!!result.cleanupPending);
+        setStatus({ ...status, records: result.records, needsKey: false });
+        cancel();
+        setCompleted(action);
+      } else if (action === 'download') {
+        const response = await backupRequest('/records/' + input, { method: 'POST' });
         const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]
           ?? 'forkwise-workspace.tar.age';
         downloadBlob(await response.blob(), filename);
-        onCreated(new Date());
         setCompleted(action);
       } else {
         const response = await backupRequest('/' + action, {
@@ -110,6 +172,7 @@ export function WorkspaceBackup({ lastBackup, onCreated, onUnauthorized, onBusy 
       }
     } catch (failure) {
       if (failure instanceof MappingError && failure.status === 401) onUnauthorized();
+      else if (action === 'check') setError('无法读取密钥文件，请重新选择。');
       else setError(failure instanceof Error ? failure : '本机备份服务暂时不可用，请重试。');
     } finally {
       setBusy(undefined);
@@ -118,16 +181,25 @@ export function WorkspaceBackup({ lastBackup, onCreated, onUnauthorized, onBusy 
   }
 
   const pending = en ? {
-    download: 'Creating encrypted backup…',
+    create: 'Creating encrypted backup…',
+    key: 'Generating recovery key…',
+    check: 'Checking recovery key…',
+    download: 'Reading encrypted file…',
     validate: 'Decrypting and checking backup…',
     restore: 'Checking again and creating an isolated copy…',
   } : progress;
   const done = en ? {
-    download: 'Encrypted backup created. Download started.',
+    create: 'Encrypted backup saved locally.',
+    key: 'Key download requested. Check your browser downloads.',
+    check: 'Key matches. Confirm to create the backup.',
+    download: 'Download requested. Check your browser downloads.',
     validate: 'Backup verified. You can now create an isolated copy.',
     restore: 'Isolated copy created. Open it separately to check it.',
   } : {
-    download: '加密备份已生成，下载已开始。',
+    create: '加密备份已写入本机。',
+    key: '恢复密钥已发起下载，请检查浏览器下载记录。',
+    check: '密钥匹配，请确认创建备份。',
+    download: '已发起下载，请在浏览器下载记录中确认是否保存。',
     validate: '校验通过。可以建立隔离恢复副本。',
     restore: '已建立隔离恢复副本，可单独打开核对。',
   };
@@ -137,13 +209,14 @@ export function WorkspaceBackup({ lastBackup, onCreated, onUnauthorized, onBusy 
       <strong>{en ? `${status.count} project${status.count === 1 ? '' : 's'}` : `${status.count} 项研究`}</strong>
       {' · '}{en ? 'Current version' : '当前版本'} {status.version}
     </p>}
-    <p>{lastBackup
-      ? <>{en ? 'Last encrypted backup generated in this tab' : '本次打开工作台后最近生成加密备份的时间'} <time dateTime={lastBackup.toISOString()}>{lastBackup.toLocaleString(en ? 'en' : 'zh-CN')}</time></>
-      : en ? 'No successful backup recorded in this tab.' : '本次打开工作台后暂无成功备份记录。'}</p>
-    <p>{en ? 'Check your browser downloads to confirm the file was saved.' : '请在浏览器下载记录中确认文件是否已保存。'}</p>
+    {status?.records && <p>{lastBackup
+      ? <>{en ? 'Last successful backup' : '最近成功备份'} <time dateTime={lastBackup.toISOString()}>{lastBackup.toLocaleString(en ? 'en' : 'zh-CN')}</time></>
+      : en ? 'No successful local backup recorded.' : '暂无成功备份记录。'}</p>}
+    {cleanupPending && <p>{en ? 'Backup saved. The empty temporary folder could not be removed. Check folder permissions.'
+      : '备份已保存，空临时目录未能清理，请检查目录权限。'}</p>}
     <div className="workspace-backup-actions">
-      <button className="backup-now" type="button" disabled={!status || !!status.backupBlockedReason}
-        aria-disabled={!!busy || undefined} onClick={() => void run('download')}>{en ? 'Back up now' : '立即备份'}</button>
+      <button className="backup-now" type="button" disabled={!status || !!status.backupBlockedReason || setup || !!issues.length}
+        aria-disabled={!!busy || undefined} onClick={() => void run('create')}>{en ? 'Back up now' : '立即备份'}</button>
       <button type="button" aria-expanded={scopeOpen} onClick={() => setScopeOpen(!scopeOpen)}>{en ? 'Backup scope' : '备份范围'}</button>
       <button type="button" aria-expanded={restoreOpen} disabled={!!busy} onClick={() => setRestoreOpen(!restoreOpen)}>{en ? 'Restore from file' : '从文件恢复'}</button>
     </div>
@@ -152,6 +225,34 @@ export function WorkspaceBackup({ lastBackup, onCreated, onUnauthorized, onBusy 
     {error && <p role="alert" ref={alert} tabIndex={-1}>{workspaceError(error, language)}
       {!status && <button type="button" onClick={() => { setError(''); setAttempt(attempt + 1); }}>{t.retry}</button>}
     </p>}
+    {setup && <section>
+      <h4>{en ? 'Save your recovery key' : '首次备份需保存恢复密钥'}</h4>
+      <p>{en ? 'Keep the key separate from backups in a secure location. If all copies of this key are lost, these backups cannot be decrypted.'
+        : '请将恢复密钥与备份分开保管，放在自己掌控的安全位置。丢失所有对应密钥后，见岔将无法解密这些备份。'}</p>
+      {!expected ? <button type="button" disabled={!!busy} onClick={() => void run('key')}>{en ? 'Save recovery key' : '保存恢复密钥'}</button>
+        : <label>{en ? 'Select the recovery key you just saved' : '选择刚保存的恢复密钥'}
+          <input type="file" disabled={!!busy} onChange={event => {
+            const selected = event.target.files?.[0];
+            event.target.value = '';
+            setIssues([]);
+            void run('check', selected);
+          }} />
+        </label>}
+      <div className="workspace-backup-actions">
+        <button type="button" disabled={!!busy || !matched || !!issues.length} onClick={() => void run('create')}>{en ? 'Create encrypted backup' : '创建加密备份'}</button>
+        <button type="button" disabled={!!busy} onClick={cancel}>{en ? 'Cancel' : '取消'}</button>
+      </div>
+    </section>}
+    {!!issues.length && <section>
+      <h4>{en ? 'Unsaved changes' : '仍有未保存内容'}</h4>
+      <p>{en ? 'Only saved versions will be backed up. Pending changes may be omitted.' : '备份只包含已保存版本，以下内容可能缺失本次修改。'}</p>
+      <ul>{issues.map(issue => <li key={issue}>{issueLabels[issue]}</li>)}</ul>
+      <div className="workspace-backup-actions">
+        <button type="button" disabled={!!busy} onClick={() => void run('create')}>{en ? 'Retry saving' : '重试保存'}</button>
+        <button type="button" disabled={!!busy} onClick={() => void run('create', 'saved')}>{en ? 'Back up saved content only' : '仅备份已保存内容'}</button>
+        {!setup && <button type="button" disabled={!!busy} onClick={cancel}>{en ? 'Cancel' : '取消'}</button>}
+      </div>
+    </section>}
     {scopeOpen && <section>
       <h4>{en ? 'Backup scope' : '备份范围'}</h4>
       <p>{en ? 'Includes all saved projects, versions, history and eligible original files. Export just the current project from its project menu.' : '包含所有已保存的研究、版本、操作历史和可备份原件。单项目导出位于项目菜单，只包含当前研究。'}</p>
@@ -193,7 +294,13 @@ export function WorkspaceBackup({ lastBackup, onCreated, onUnauthorized, onBusy 
     </section>
     <section>
       <h4>{en ? 'Local backups' : '本机备份'}</h4>
-      <p>{en ? 'This version does not keep local backup records. Manage downloaded files yourself.' : '当前版本不保留本机备份记录，请自行保管下载的加密文件。'}</p>
+      <p>{en ? 'New backups expire after 30 days. Manage any downloaded copies yourself.' : '新备份默认 30 天到期。另存的文件由你自行管理。'}</p>
+      {records.map(record => <div className="workspace-backup-result" key={record.id}>
+        <strong>{en ? 'Manual backup' : '手动备份'}</strong> · {new Date(record.createdAt).toLocaleString(en ? 'en' : 'zh-CN')}
+        <p>{record.size.toLocaleString()} {en ? 'bytes' : '字节'} · {en ? 'Expires' : '到期'} {new Date(record.expiresAt).toLocaleString(en ? 'en' : 'zh-CN')} · {record.verified
+          ? en ? 'Verified' : '已校验' : en ? 'Not verified' : '未校验'}</p>
+        <button type="button" disabled={!!busy} onClick={() => void run('download', record.id)}>{en ? 'Save encrypted copy' : '另存加密文件'}</button>
+      </div>)}
     </section>
     <DialogLanguage />
   </div>;

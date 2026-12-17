@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
-import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { execFile, execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   accessSync, constants, closeSync, createWriteStream, fstatSync, linkSync, mkdirSync,
   openSync, readFileSync, realpathSync, rmdirSync, statSync, unlinkSync,
@@ -17,7 +17,7 @@ import { checkWorkspaceRestore, workspaceFileDigest, writeWorkspaceSnapshot } fr
 import { BACKUP_MANIFEST, unpackWorkspaceBackup } from './workspace-backup-tar.js';
 import { WORKSPACE_DATABASE_FILENAME, WORKSPACE_DATABASE_VERSION } from './workspace-storage-contract.js';
 
-const recipientPattern = /^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$/;
+import { BackupRecords, backupDirectoryName, recipientPattern } from './workspace-backup-records.js';
 const identityPattern = /^AGE-SECRET-KEY-1[023456789ACDEFGHJKLMNPQRSTUVWXYZ]{58}$/;
 const manifestSchema = z.object({
   format: z.literal('forkwise-workspace-backup'),
@@ -37,10 +37,10 @@ export interface WorkspaceBackupSettings {
   identityFile: string | undefined;
 }
 
-function findAge() {
+function findAge(name = 'age') {
   for (const directory of (process.env.PATH ?? '').split(delimiter)) {
     if (!isAbsolute(directory)) continue;
-    const executable = join(directory, 'age');
+    const executable = join(directory, name);
     try {
       accessSync(executable, constants.X_OK);
       if (statSync(executable).isFile()) return executable;
@@ -115,29 +115,120 @@ export class WorkspaceBackup {
     this.access.project(actor, '*');
   }
 
+  private pending?: { recipient: string; digest: string };
+
+  private get catalog() {
+    return new BackupRecords(join(dirname(realpathSync(this.db.name)), backupDirectoryName), this.settings.recipient);
+  }
+
+  generateKey(actor: Principal) {
+    this.authorize(actor);
+    const { recipient, conflict } = this.catalog.read();
+    requireThat(!recipient && !conflict, 'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
+    const keygen = findAge('age-keygen');
+    requireThat(keygen && findAge(), 'BACKUP_CONFIG', '请安装 age 和 age-keygen 后重开工作台。', 503);
+    try {
+      const options = { env: {}, stdio: 'pipe' as const };
+      const key = execFileSync(keygen, ['-pq=false'], options);
+      const publicKey = execFileSync(keygen, ['-y'], { ...options, input: key, encoding: 'utf8' }).trim();
+      if (!recipientPattern.test(publicKey)) throw new Error();
+      this.pending = { recipient: publicKey, digest: createHash('sha256').update(key).digest('hex') };
+      return key;
+    } catch {
+      throw new DomainError('BACKUP_KEYGEN', '无法生成恢复密钥，请检查 age-keygen 版本并重试。', 503);
+    }
+  }
+
   status(actor: Principal) {
     this.authorize(actor);
     const version = this.settings.version;
-    const age = findAge();
-    if (!age) {
-      const message = '找不到 age。安装后请通过 PATH 提供 age，再重开工作台。';
-      return { version, backupBlockedReason: message, restoreBlockedReason: message };
+    const missingAge = findAge() ? null : '找不到 age。安装后请通过 PATH 提供 age，再重开工作台。';
+    let restoreBlockedReason = missingAge;
+    if (!missingAge) {
+      try {
+        readIdentity(this.settings.identityFile);
+      } catch (error) {
+        if (!(error instanceof DomainError)) throw error;
+        restoreBlockedReason = error.message;
+      }
     }
-    let restoreBlockedReason: string | null = null;
     try {
-      readIdentity(this.settings.identityFile);
+      const { recipient, records, conflict } = this.catalog.read();
+      const backupBlockedReason = missingAge ?? (conflict ? '启动公钥无效或与本机备份配置不一致，请检查原配置。'
+        : !recipient && !findAge('age-keygen') ? '请安装 age 和 age-keygen 后重开工作台。' : null);
+      return { version, records, needsKey: recipient === undefined, backupBlockedReason, restoreBlockedReason };
     } catch (error) {
-      if (!(error instanceof DomainError)) throw error;
-      restoreBlockedReason = error.message;
+      if (!(error instanceof DomainError) || error.code !== 'BACKUP_CATALOG') throw error;
+      return { version, records: null, needsKey: false, backupBlockedReason: error.message, restoreBlockedReason };
     }
-    const backupBlockedReason = this.settings.recipient && recipientPattern.test(this.settings.recipient)
-      ? null : '请在本机启动时设置 FORKWISE_BACKUP_RECIPIENT 为有效的 age 公钥（age1…）。';
-    return { version, backupBlockedReason, restoreBlockedReason };
+  }
+
+  async save(actor: Principal, digest: string | undefined) {
+    this.authorize(actor);
+    const catalog = this.catalog;
+    const current = catalog.read();
+    const first = current.recipient === undefined;
+    requireThat(!current.conflict && (first ? this.pending && this.pending.digest === digest : digest === undefined),
+      'BACKUP_CHANGED', '密钥不匹配或配置已变更，请重新打开备份页。', 409);
+    const recipient = current.recipient ?? this.pending!.recipient;
+    let committed: ReturnType<BackupRecords['publish']> | undefined;
+    try {
+      return await this.encrypt(recipient, async (path, stage, id, createdAt) => {
+        const file = await open(path, 'r');
+        let size: number;
+        try {
+          await file.chmod(0o600);
+          await file.sync();
+          size = (await file.stat()).size;
+          requireThat(size > 0, 'BACKUP_ENCRYPT', '未生成加密文件，请重试。', 503);
+        } finally {
+          await file.close();
+        }
+        this.authorize(actor);
+        committed = catalog.publish(path, stage, recipient, first, id, createdAt, size);
+        delete this.pending;
+        return committed;
+      });
+    } catch (error) {
+      // Once published, only the empty staging directory remains to be removed.
+      if (committed) return { ...committed, cleanupPending: true };
+      if (error instanceof DomainError) throw error;
+      if ((error as NodeJS.ErrnoException).code === 'ENOSPC')
+        throw new DomainError('BACKUP_SPACE', '磁盘空间不足，请释放空间后重试。已有备份不会自动删除。', 503);
+      throw new DomainError('BACKUP_WRITE', '无法写入本机备份，请检查目录权限和磁盘空间后重试。', 503);
+    }
+  }
+
+  async download(actor: Principal, id: string) {
+    this.authorize(actor);
+    const catalog = this.catalog;
+    const record = catalog.read().records.find(item => item.id === id);
+    requireThat(record, 'BACKUP_MISSING', '找不到完整的本机备份文件。', 404);
+    return this.stream(catalog.file(id), id, record.createdAt);
   }
 
   async create(actor: Principal) {
-    const { backupBlockedReason, version } = this.status(actor);
-    requireThat(!backupBlockedReason, 'BACKUP_CONFIG', backupBlockedReason ?? '', 503);
+    this.authorize(actor);
+    const { recipient, conflict } = this.catalog.read();
+    requireThat(recipient && !conflict, 'BACKUP_CONFIG', '请先核对恢复密钥。', 503);
+    return this.encrypt(recipient, (path, _stage, id, createdAt) => this.stream(path, id, createdAt));
+  }
+
+  private async stream(path: string, id: string, createdAt: string) {
+    const encrypted = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const { size } = await encrypted.stat();
+      const filename = `forkwise-workspace-${createdAt.slice(0, 10)}-${id}.tar.age`;
+      const body = Readable.toWeb(encrypted.createReadStream()) as unknown as ReadableStream<Uint8Array>;
+      return { body, size, filename };
+    } catch (error) {
+      await encrypted.close();
+      throw error;
+    }
+  }
+
+  private async encrypt<T>(recipient: string, complete: (path: string, stage: string, id: string, createdAt: string) => Promise<T>) {
+    const version = this.settings.version;
     const age = findAge();
     requireThat(age, 'BACKUP_CONFIG', '找不到 age，请安装并重开工作台。', 503);
     const parent = dirname(dirname(realpathSync(this.db.name)));
@@ -160,17 +251,11 @@ export class WorkspaceBackup {
       const archive = join(stage, 'workspace.tar');
       const ciphertext = join(stage, 'workspace.tar.age');
       await runTool('/usr/bin/tar', ['--format', 'ustar', '-cf', archive, '-C', stage, BACKUP_MANIFEST, WORKSPACE_DATABASE_FILENAME], 'pack');
-      await runTool(age, ['-r', this.settings.recipient!, '-o', ciphertext, archive], 'encrypt');
-      const encrypted = await open(ciphertext, 'r');
-      try {
-        const { size } = await encrypted.stat();
-        const filename = `forkwise-workspace-${createdAt.slice(0, 10)}-${backupId}.tar.age`;
-        const body = Readable.toWeb(encrypted.createReadStream()) as unknown as ReadableStream<Uint8Array>;
-        return { body, size, filename };
-      } catch (error) {
-        await encrypted.close();
-        throw error;
-      }
+      await runTool(age, ['-r', recipient, '-o', ciphertext, archive], 'encrypt');
+      await rm(archive);
+      await rm(database);
+      await rm(join(stage, BACKUP_MANIFEST));
+      return await complete(ciphertext, stage, backupId, createdAt);
     } finally {
       // An open descriptor can serve the ciphertext after unlink on macOS.
       await rm(stage, { recursive: true, force: true });

@@ -465,6 +465,8 @@ export function useCanvasTexts(
     hasPending: () => hasPendingEdit() || operations.hasPending(),
     // 移动、缩放已结束时可先点撤销，travel 会等待 finish 确认整条队列。
     blocksUndo: () => hasPendingEdit() || operations.blocksUndo(),
+    hasWorkspaceRecovery: !!(save.recoveries.length || mixedConflict.recoveries.length ||
+      conflicts.recoveries.length || creation.recoveries.length || formats.recoveries.length),
     recoveries: save.recoveries.filter(
       (record) => record.value.session.projectId === state?.project.id,
     ),

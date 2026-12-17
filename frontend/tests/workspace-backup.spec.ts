@@ -250,7 +250,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     const downloadGate = Promise.withResolvers<void>();
     let requests = 0, downloads = 0;
     page.on('download', () => downloads++);
-    await page.route('**' + endpoint + '/download', async route => {
+    await page.route('**' + endpoint + '/create', async route => {
       requests++;
       await downloadGate.promise;
       await route.continue();
@@ -275,10 +275,13 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
       await expect(status).toHaveText('正在制作加密备份…');
       await expect(close).toBeDisabled();
       await capture(page, 'download-progress');
-      const downloadEvent = page.waitForEvent('download', { timeout: 15000 });
       downloadGate.resolve();
+      await expect(status).toHaveText('加密备份已写入本机。');
+      expect(downloads).toBe(0);
+      const downloadEvent = page.waitForEvent('download', { timeout: 15000 });
+      await dialog.getByRole('button', { name: '另存加密文件' }).press('Enter');
       event = await downloadEvent;
-      await expect(status).toHaveText('加密备份已生成，下载已开始。');
+      await expect(status).toHaveText('已发起下载，请在浏览器下载记录中确认是否保存。');
       expect(await original.evaluate(node => node.isConnected && node.matches(':modal'))).toBe(true);
     } finally {
       handoff.resolve();
@@ -289,14 +292,20 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     await event.saveAs(downloaded);
     const encrypted = readFileSync(downloaded);
     expect(encrypted.subarray(0, 21).toString()).toBe('age-encryption.org/v1');
-    await expect(status).toHaveText('加密备份已生成，下载已开始。');
+    await expect(status).toHaveText('已发起下载，请在浏览器下载记录中确认是否保存。');
     await capture(page, 'download-complete');
     expect([requests, downloads]).toEqual([1, 1]);
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await expect(logo).toBeFocused();
+    // A broken local catalog must not disable recovery from the separate file.
+    if (width === 760) writeFileSync(join(directory, 'workspace-backups', 'catalog.json'), '{');
     await openBackup(page);
-    await expect(dialog.locator('time')).toBeVisible();
+    if (width === 760) {
+      await expect(dialog).toContainText('无法读取本机备份记录', { timeout: 3000 });
+      await expect(download).toBeDisabled();
+      await expect(dialog).not.toContainText('暂无成功备份记录');
+    } else await expect(dialog.locator('time')).toBeVisible();
     await fromFile.click();
     const tar = join(root, 'reference.tar');
     execFileSync(age, ['-d', '-i', identity, '-o', tar, downloaded], { env: {}, stdio: 'pipe' });
@@ -379,7 +388,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     expect((await response).status()).toBe(201);
     expect(dataDirectories()).toEqual(['forkwise-restored-' + manifest.backupId]);
     const restored = join(root, 'forkwise-restored-' + manifest.backupId);
-    const result = dialog.locator('.workspace-backup-result');
+    const result = dialog.locator('section[aria-labelledby="workspace-backup-restore"] .workspace-backup-result');
     await expect(result).toBeFocused();
     await expect(result).toBeInViewport();
     await expect(status).toHaveText('已建立隔离恢复副本，可单独打开核对。');
@@ -478,5 +487,101 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
       expect(existsSync(root)).toBe(false);
       record({ event: 'directory-reclaimed', method: 'own-direct-allocation-finally' });
     }
+  }
+});
+
+test('首次受管备份核对、重试保存、重开免密并解密三份真实备份', async ({ page }, testInfo) => {
+  test.skip(!ageDirectory, '需要隔离的 age 和 age-keygen');
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'forkwise-managed-browser-')));
+  const evidence = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
+  const record: RecordResource = event => {
+    if (evidence) appendFileSync(evidence, JSON.stringify({ at: new Date().toISOString(), fixturePID: process.pid, fixturePPID: process.ppid, directory: root, ...event }) + '\n');
+  };
+  record({ event: 'allocate-directory' });
+  const directory = join(root, 'source');
+  let server: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    server = await start(directory, { PATH: ageDirectory }, record);
+    await page.goto(server.url);
+    await createTestProject(page);
+    await place(page, '首份合成研究', 350, 250);
+    const { dialog } = await openBackup(page);
+    const now = dialog.getByRole('button', { name: '立即备份' });
+    await now.click();
+    await expect(dialog).toContainText('分开保管', { timeout: 3000 });
+    await expect(dialog).toContainText('无法解密');
+    await dialog.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(dialog).toContainText('暂无成功备份记录');
+    await now.click();
+    const download = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: '保存恢复密钥' }).click();
+    const key = join(root, 'temporary-key.txt');
+    await (await download).saveAs(key);
+    const choose = dialog.getByLabel('选择刚保存的恢复密钥');
+    await choose.setInputFiles({ name: 'wrong.txt', mimeType: 'text/plain', buffer: Buffer.from('wrong') });
+    await expect(dialog.getByRole('alert')).toContainText('不匹配');
+    const confirm = dialog.getByRole('button', { name: '创建加密备份' });
+    await expect(confirm).toBeDisabled();
+    await choose.setInputFiles(key);
+    await expect(confirm).toBeEnabled();
+    await expect(dialog).toContainText('暂无成功备份记录');
+    await confirm.click();
+    const copies = dialog.getByRole('button', { name: '另存加密文件' });
+    await expect(copies).toHaveCount(1);
+    await expect(dialog).toContainText('未校验');
+    await page.keyboard.press('Escape');
+    await stop(server, record);
+    server = undefined;
+    server = await start(directory, { PATH: ageDirectory }, record);
+    await page.goto(server.url);
+    await expect(page.getByRole('tab', { selected: true })).toBeVisible();
+    let reject = true, saves = 0;
+    await page.route('**/api/mapping/execute', route => {
+      if (route.request().postDataJSON().type !== 'thought.title') return route.continue();
+      saves++;
+      return reject ? route.abort() : route.continue();
+    });
+    await page.locator('.thought-card .title-button').dblclick();
+    const title = page.getByLabel('卡片标题', { exact: true });
+    await title.fill('第二份合成研究');
+    await openBackup(page);
+    await now.click();
+    await expect(dialog).toContainText('卡片');
+    await expect(dialog.getByRole('button', { name: '仅备份已保存内容' })).toBeVisible();
+    await expect(copies).toHaveCount(1);
+    expect(saves).toBeGreaterThan(0);
+    await dialog.getByRole('button', { name: '仅备份已保存内容' }).click();
+    await expect(copies).toHaveCount(2);
+    await now.click();
+    await expect(dialog.getByRole('button', { name: '重试保存' })).toBeVisible();
+    reject = false;
+    await dialog.getByRole('button', { name: '重试保存' }).click();
+    await expect(copies).toHaveCount(3);
+    if (process.env.FORKWISE_BACKUP_CAPTURE === '1') await page.screenshot({ path: testInfo.outputPath('managed.png') });
+    const catalog = join(directory, 'workspace-backups', 'catalog.json');
+    const records = JSON.parse(readFileSync(catalog, 'utf8')).records;
+    for (const index of [0, 1, 2]) {
+      const event = page.waitForEvent('download');
+      await copies.nth(index).click();
+      const exported = await event;
+      expect(exported.suggestedFilename()).toMatch(/\.tar\.age$/);
+      const path = join(root, 'copy-' + index);
+      await exported.saveAs(path);
+      const original = join(directory, 'workspace-backups', records[index].id + '.tar.age');
+      expect(fingerprint(readFileSync(path))).toEqual(fingerprint(readFileSync(original)));
+      const tar = execFileSync(join(ageDirectory!, 'age'), ['-d', '-i', key, path], { env: {}, maxBuffer: 16000000 });
+      const database = execFileSync('/usr/bin/tar', ['-xOf', '-', 'workspace.sqlite'], { input: tar, maxBuffer: 16000000 });
+      expect(database.includes(Buffer.from(index ? '首份合成研究' : '第二份合成研究'))).toBe(true);
+      if (index) expect(database.includes(Buffer.from('第二份合成研究'))).toBe(false);
+      expect(tar.includes(Buffer.from('AGE-SECRET-KEY-'))).toBe(false);
+      await expect(dialog.getByRole('status')).toContainText('已发起下载');
+    }
+    expect(readFileSync(catalog).includes(Buffer.from('AGE-SECRET-KEY-'))).toBe(false);
+    expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]).includes('AGE-SECRET-KEY-'))).toBe(false);
+  } finally {
+    if (server) await stop(server, record);
+    rmSync(root, { recursive: true });
+    expect(existsSync(root)).toBe(false);
+    record({ event: 'directory-reclaimed' });
   }
 });

@@ -558,7 +558,6 @@ function Workspace() {
   const guideDialog = useRef<HTMLDialogElement>(null);
   const settingsDialog = useRef<HTMLDialogElement>(null);
   const [settingsSource, setSettingsSource] = useState<HTMLButtonElement | null>(null);
-  const [lastBackup, setLastBackup] = useState<Date>();
   const newProjectDialog = useRef<HTMLDialogElement>(null);
   const externalAccessDialog = useRef<HTMLDialogElement>(null);
   const [externalAccessProjectId, setExternalAccessProjectId] = useState<string>();
@@ -3682,6 +3681,36 @@ function Workspace() {
     return await shapeMove.flush() && await connectorLabel.finish() && await shapeText.finish() && await texts.finish() &&
       await appearance.flush() && await cardLayout.flush() && await pose.flush() && await flush();
   }
+  // Re-read after flushing. A layout barrier can leave later drafts queued even
+  // when flush() completed the requested prefix successfully.
+  const backupIssues = useRef(() => [] as string[]);
+  useLayoutEffect(() => {
+    backupIssues.current = () => {
+      const issues = [];
+      const id = authority.current?.project.id;
+      if (saving.current || unconfirmed.current || conflictRef.current || composition.current ||
+        closedDrafts.current.length || Object.keys(drafts.current).length || recoveries.length || recoveryError)
+        issues.push('cards');
+      if (mediaTasks.length || mediaQueue.hasUnconfirmed || imageInput.recoveries.length || imageInput.recoveryError ||
+        pendingAction.current?.attachmentReadFailed || (id && (imageGeometry.hasPending(id) || imageInput.hasPending(id) ||
+          imageGeometry.cropping?.projectId === id))) issues.push('media');
+      if (pendingAction.current || preparingActions.current || historyCommand.current || historyLock.current ||
+        pose.hasPending() || shapeMove.hasPending() || texts.hasPending() || texts.hasMove() || shapeText.hasPending() ||
+        appearance.hasPending() || cardLayout.hasPending() || frameDrag.current || frameDraft.current ||
+        canvasMove.hasPointerGesture() || videoResize.hasGesture() || frameMove.hasGesture() || groupGeometry.hasGesture() ||
+        strokeDraw.hasPending() || connectorCreate.hasPending() || connectorEdit.hasPending() || connectorLabel.hasPending() ||
+        labelPositionPreview.current.size || connectorCreate.hasWorkspaceRecovery || strokeRecoveries.length ||
+        connectorLabel.recoveries.some(record => record.value.purpose !== 'preserved-remote') ||
+        strokeRecoveryError || shapeRecoveryError || shapeTextRecoveryError || connectorLabel.recoveryError ||
+        shapeRecoveries.length || shapeTextRecoveries.length || texts.hasWorkspaceRecovery) issues.push('canvas');
+      return issues;
+    };
+  });
+  async function prepareBackup() {
+    const finished = await prepareSnapshot();
+    const issues = backupIssues.current();
+    return !finished && !issues.length ? ['canvas'] : issues;
+  }
   function selectCopies(projectId: string, objectCopyIds: CopyRef[], connectorCopyIds: string[]) {
     const latest = authority.current;
     if (!latest || latest.project.id !== projectId) return;
@@ -4921,7 +4950,7 @@ function Workspace() {
       {workspaceAccess === 'ready' && settingsSource && <WorkspaceSettings dialog={settingsDialog}
         initialPage={settingsSource.hasAttribute('data-board-settings') ? 'writingBoard'
           : settingsSource.hasAttribute('data-workspace-backup') ? 'backup' : 'privacy'}
-        backup={{ lastBackup, onCreated: setLastBackup, onUnauthorized: revokeWorkspaceView }}
+        backup={{ prepareBackup, onUnauthorized: revokeWorkspaceView }}
         quick={settingsSource.hasAttribute('data-quick-preferences')} appearance={workspaceAppearance} narrow={layout.viewport <= 700}
         close={() => {
           setSettingsSource(null);
