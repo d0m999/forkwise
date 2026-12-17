@@ -91,10 +91,53 @@ function CreationStyleSettings({ appearance: { value, issue, retry, save }, tool
   </div>;
 }
 
+function shortcutRows(t: ReturnType<typeof useMessages>, term: string) {
+  const mod = navigator.userAgent.includes('Mac') ? '⌘' : 'Ctrl';
+  const names = t.shortcutNames;
+  const rows = [
+    { key: 'lock', name: t.toolLock, keys: 'Q', context: t.canvasIdle },
+    { key: 'pan', name: names.pan, keys: t.spaceKey, context: t.dragCanvas },
+    { key: 'group', name: names.group, keys: mod + ' + G', context: t.multiSelection },
+    { key: 'ungroup', name: names.ungroup, keys: mod + ' + Shift + G', context: t.selectedGroup },
+    { key: 'find', name: names.find, keys: mod + ' + F', context: t.boardFocus },
+    { key: 'search', name: t.search, keys: mod + ' + K', context: t.outsideInput },
+    { key: 'undo', name: names.undo, keys: mod + ' + Z', context: t.canvasIdle },
+    { key: 'redo', name: names.redo, keys: mod + ' + Shift + Z', context: t.canvasIdle },
+    { key: 'copy', name: t.copy, keys: mod + ' + C', context: t.selectedObjects },
+    { key: 'cut', name: names.cut, keys: mod + ' + X', context: t.selectedObjects },
+    { key: 'duplicate', name: names.duplicate, keys: mod + ' + D', context: t.selectedObjects },
+    { key: 'bold', name: names.bold, keys: mod + ' + B', context: t.boardText },
+    { key: 'italic', name: names.italic, keys: mod + ' + I', context: t.boardText },
+    { key: 'underline', name: names.underline, keys: mod + ' + U', context: t.boardText },
+    { key: 'link', name: names.link, keys: mod + ' + K', context: t.boardText },
+  ];
+  const normalize = (keys: string) => keys.toLowerCase().replace(/[+\s]/g, '')
+    .replace(/command|cmd|control|ctrl|meta|⌘/g, '⌘').replace('⇧', 'shift').replace('空格', 'space');
+  const key = normalize(term);
+  return rows.filter(row => row.name.toLowerCase().includes(term) ||
+    (key && normalize(row.keys).includes(key)));
+}
+
+function Shortcuts({ filter, setFilter }: { filter: string; setFilter: (value: string) => void }) {
+  const t = useMessages();
+  const rows = shortcutRows(t, filter.trim().toLowerCase());
+  return <>
+    <input type="search" placeholder={t.searchShortcuts} aria-label={t.searchShortcuts}
+      value={filter} onChange={event => setFilter(event.target.value)} />
+    {!rows.length ? <p role="status">{t.noShortcuts}</p> :
+      <table className="settings-shortcuts" aria-label={t.shortcuts}>
+        <tbody>{rows.map(row => <tr key={row.key} data-setting={row.key} tabIndex={-1}>
+          <th scope="row">{row.name}</th><td><kbd>{row.keys}</kbd></td><td>{row.context}</td>
+        </tr>)}</tbody>
+      </table>}
+  </>;
+}
+
 // 只登记已接通的页面。每组直接列出页面，宽窄布局共用同一份分类和选中项。
 const groups = [
   { id: 'workspace', pages: [
     { id: 'privacy', Content: PrivacyNotice, items: ['processing', 'consent', 'retention', 'records'] },
+    { id: 'shortcuts' },
     { id: 'appearance', Content: AppearanceControls, items: ['theme', 'mode', 'interfaceLanguage', 'tooltips'] },
   ] },
   { id: 'editor', pages: [
@@ -109,10 +152,17 @@ type SettingResult = { page: SettingsPage; key: string; name: string; path: stri
 
 function searchSettings(t: ReturnType<typeof useMessages>, term: string, available: boolean) {
   const results: SettingResult[] = [];
+  const shortcuts: SettingResult[] = [];
   if (!term) return results;
   for (const group of groups) for (const page of group.pages) {
-    if (!available && page.id !== 'privacy') continue;
     const path = t[group.id] + ' › ' + t[page.id];
+    if (page.id === 'shortcuts') {
+      for (const row of shortcutRows(t, path.toLowerCase().includes(term) ? '' : term)) {
+        shortcuts.push({ page, key: row.key, name: row.name + ' · ' + row.keys, path });
+      }
+      continue;
+    }
+    if (!available && page.id !== 'privacy') continue;
     if (page.id !== 'creationStyles') {
       for (const key of page.items) results.push({ page, key, name: t[key], path });
       continue;
@@ -127,7 +177,10 @@ function searchSettings(t: ReturnType<typeof useMessages>, term: string, availab
       }
     }
   }
-  return results.filter(item => (item.name + ' ' + item.path).toLowerCase().includes(term));
+  const settings = results.filter(item => (item.name + ' ' + item.path).toLowerCase().includes(term));
+  // 同名时保留原设置项的回车定位，按键查找优先于名称中的局部匹配。
+  return [...settings.filter(item => item.name.toLowerCase() === term), ...shortcuts,
+    ...settings.filter(item => item.name.toLowerCase() !== term)];
 }
 
 export function WorkspaceSettings({ dialog, narrow, close, quick, appearance }: AppearanceControlsProps & {
@@ -138,6 +191,7 @@ export function WorkspaceSettings({ dialog, narrow, close, quick, appearance }: 
 }) {
   const t = useMessages();
   const [current, setCurrent] = useState(pages[0]!);
+  const [filter, setFilter] = useState('');
   const [query, setQuery] = useState('');
   const [target, setTarget] = useState('');
   const [tool, setTool] = useState<StyleTool>('connector');
@@ -147,6 +201,7 @@ export function WorkspaceSettings({ dialog, narrow, close, quick, appearance }: 
 
   function navigate(page: SettingsPage, result?: SettingResult) {
     if (page !== current || result?.tool) setTool(result?.tool ?? 'connector');
+    if (page !== current || result) setFilter('');
     setCurrent(page);
     setQuery('');
     setTarget(result?.key ?? '');
@@ -242,7 +297,9 @@ export function WorkspaceSettings({ dialog, narrow, close, quick, appearance }: 
       </nav>
       <article key={current.id} tabIndex={0} aria-labelledby="settings-page">
         <h3 id="settings-page">{t[current.id]}</h3>
-        <current.Content appearance={appearance} tool={tool} setTool={id => { setTarget(''); setTool(id); }} />
+        {current.id === 'shortcuts'
+          ? <Shortcuts filter={filter} setFilter={value => { setTarget(''); setFilter(value); }} />
+          : <current.Content appearance={appearance} tool={tool} setTool={id => { setTarget(''); setTool(id); }} />}
       </article>
     </>}
   </dialog>;
