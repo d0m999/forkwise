@@ -809,17 +809,18 @@ function Workspace() {
     setRecentMain('canvas');
     setMainView(view => view === 'split' ? view : 'canvas');
   }
-  function changeMainView(view: MainView) {
-    editorEpoch.current++;
+  function changeMainView(view: MainView, keepSplit = false) {
+    const epoch = ++editorEpoch.current;
+    // 从写字板返回时，沿用刚打开的卡片引用。其他编辑或新选区仍会取消旧定位。
+    if (!canvasVisible && view !== 'board' && canvasLocation?.target.kind === 'card' && canvasLocation.epoch === epoch - 1) {
+      setCanvasLocation({ ...canvasLocation, epoch });
+    }
     setRecentMain(view === 'canvas' ? 'canvas' : 'board');
-    setMainView(view);
+    if (!keepSplit) setMainView(view);
   }
   function switchPrimary(view: 'board' | 'canvas') {
     layout.noteMain();
-    if (mainView === 'split' && narrowBoard) {
-      editorEpoch.current++;
-      setRecentMain(view);
-    } else changeMainView(view);
+    changeMainView(view, mainView === 'split' && narrowBoard);
   }
   function interact(target: EventTarget) {
     layout.interact(target);
