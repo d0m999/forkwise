@@ -542,7 +542,7 @@ function Workspace() {
     const canvas = trigger?.closest<HTMLElement>('.canvas');
     const sourceVisible = trigger && canvas && videoIntersectsPane(trigger.getBoundingClientRect(), canvas.getBoundingClientRect());
     flushSync(() => setVideoViewing(null));
-    if (trigger?.closest('[inert]')) document.querySelector<HTMLButtonElement>('.body-editor:not([inert]) .board-actions > button')?.focus({ preventScroll: true });
+    if (trigger?.closest('[inert]')) document.querySelector<HTMLButtonElement>('.body-editor:not([inert]) [data-board-return]')?.focus({ preventScroll: true });
     else (trigger?.disabled || !sourceVisible ? canvas : trigger)?.focus({ preventScroll: true });
   }
   useEffect(() => {
@@ -5737,7 +5737,7 @@ function Workspace() {
               <SnapshotMenu key={state.project.id} more {...snapshotActions} />
             </div>}
           {!focusMode && <div className="canvas-tool-dock" ref={observeCreationDockHeight} role="group" aria-label={ui("创作工具")}>
-            <SnapshotMenu key={state.project.id} {...snapshotActions} />
+            <SnapshotMenu key={`snapshot:${state.project.id}`} {...snapshotActions} />
             <CanvasToolButton label="选择"
               aria-disabled={strokeDraw.hasPending() || connectorCreate.hasPending() || undefined}
               aria-pressed={!placing && !shapePreset && !strokeDraw.mode && !connectorCreate.mode && !panTool && !texts.placing && !frameTool && !attachmentPick}

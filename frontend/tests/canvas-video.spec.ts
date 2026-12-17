@@ -24,7 +24,7 @@ test.describe('逐项补齐', () => {
     const node = page.locator('.react-flow__node-canvasVideo');
     await expect(node.locator('.canvas-video-title')).toContainText('竖屏分 P');
     await node.locator('.canvas-video-title').click();
-    await button(page, '重试封面').click();
+    await button(page, '重试 封面').click();
     await expect(node.getByRole('img', { name: '竖屏分 P的封面' })).toBeVisible();
     const { project } = await workspace.state();
     const archive = await page.request.get(workspace.origin + '/api/mapping/projects/' + project.id + '/export.package');
@@ -134,7 +134,7 @@ test.describe('逐项补齐', () => {
     await expect.poll(async () => (await read()).item.pose.x).toBe(first.item.pose.x + 60);
     const moved = await read();
     await title.click();
-    await button(page, '重试比例').click();
+    await button(page, '重试 比例').click();
     await expect.poll(async () => (await read()).content.aspect).toEqual({ width: 360, height: 640 });
     expect((await read()).item).toEqual(moved.item);
   });
@@ -157,7 +157,7 @@ test.describe('逐项补齐', () => {
     expect(await read()).toEqual(unavailable);
     expect(readFileSync(countPath, 'utf8')).toBe('1');
     await page.locator('.canvas-video-title').click();
-    await button(page, '重试标题').click();
+    await button(page, '重试 标题').click();
     await expect.poll(async () => (await read()).content.title).toBe('竖屏分 P');
     expect(readFileSync(countPath, 'utf8')).toBe('2');
   });
@@ -220,7 +220,7 @@ test.describe('逐项补齐', () => {
       expect(copy.item.pose).toMatchObject({ width: 300, height: 210, ...videoPoseExtension });
       // Copies overlap by design. Select each via its own title's visible edge.
       await node(copy.item.id).click({ position: { x: 4, y: 5 } });
-      await button(page, '重试比例').click();
+      await button(page, '重试 比例').click();
       await expect.poll(async () => (await read()).find(v => v.id === copy.id)?.content.aspect).toEqual({ width: 360, height: 640 });
       expect((await read()).find(v => v.id === copy.id)?.item).toEqual(copy.item);
     }
@@ -252,7 +252,7 @@ test.describe('逐项补齐', () => {
     }
     expect(await pinkPixels()).toBe(0);
     await node.locator('.canvas-video-title').click();
-    await button(page, '重试封面').click();
+    await button(page, '重试 封面').click();
     await expect(node.getByRole('img', { name: '竖屏分 P的封面' })).toBeVisible();
     await expect.poll(() => node.locator('img').evaluate(img => (img as HTMLImageElement).naturalWidth)).toBe(32);
     const pink = await pinkPixels();
@@ -859,6 +859,7 @@ test('合法项目包的扩展跨视频剪贴板和缩放，并可正常组合�
   await expect(page.getByRole('toolbar', { name: '组合操作', exact: true })).toBeVisible();
   await expect(button(page, '组合所选对象')).toHaveCount(0);
   await expect(button(page, '创建分区')).toHaveCount(0);
+  await expect(button(page, '复制')).toHaveCount(1);
   await menu('复制到剪贴板');
   await expect.poll(() => readCanvasClipboard(page)).toMatchObject({ objects: expect.arrayContaining([
     expect.objectContaining({ kind: 'video', itemId: video.item.id, pose: video.item.pose }),

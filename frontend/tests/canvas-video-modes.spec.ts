@@ -23,7 +23,15 @@ test('播放和暂停在原地、小窗、全屏之间连续，编辑与菜单�
   await button(page, '全屏观看').press('Enter');
   const full = page.getByRole('dialog', { name: '全屏观看 YouTube' });
   await expect(full).toBeVisible();
-  expect(await box(full)).toEqual({ x: 0, y: 0, ...page.viewportSize()! });
+  const viewport = page.viewportSize()!;
+  expect(await box(full)).toEqual({ x: 0, y: 0, ...viewport });
+  for (const width of [319, 320]) {
+    await page.setViewportSize({ ...viewport, width });
+    const header = full.locator('header');
+    await expect(header).toHaveCSS('flex-direction', width < 320 ? 'column' : 'row');
+    expect((await box(header)).height).toBe(width < 320 ? 62 : 34);
+  }
+  await page.setViewportSize(viewport);
   const media = frame('YouTube').locator('video');
   const handle = await media.elementHandle();
   await expect.poll(async () => (await mediaState(page)).t).toBe(1);
@@ -35,6 +43,12 @@ test('播放和暂停在原地、小窗、全屏之间连续，编辑与菜单�
   const samples = [await mediaState(page)];
   for (const name of ['小窗观看', '全屏观看', '返回小窗', '回到画布', '全屏观看', '返回画布']) {
     await button(page, name).press('Enter');
+    if (name === '返回小窗' || name === '返回画布') {
+      const screen = await box(page.locator(viewer + ' .canvas-video-screen'));
+      expect(screen.width).toBeGreaterThanOrEqual(200);
+      expect(screen.height).toBeGreaterThanOrEqual(200);
+      expect(await box(page.locator(viewer + ' iframe'))).toEqual(screen);
+    }
     const next = await mediaState(page);
     const before = samples.at(-1)!;
     expect(next).toMatchObject({ paused: false, ended: false });
@@ -84,7 +98,7 @@ test('横竖小窗按画幅避开工具，拖动和键盘位置在重开后重�
   await expect(portraitCover).toContainText('竖屏分 P');
   expect((await workspace.state()).videos?.[1]?.content.aspect).toEqual({ width: 360, height: 640 });
   await portraitCover.locator('.canvas-video-title').click();
-  await button(page, '重试封面').click();
+  await button(page, '重试 封面').click();
   await expect(portraitCover.locator('img')).toBeVisible();
   await watch(page, 'YouTube');
   await button(page, '小窗观看').click();
@@ -200,8 +214,8 @@ for (const site of ['YouTube', '哔哩哔哩']) test(site + '中断重试留在�
   if (site === 'YouTube') await clickSampleButton(external, '临时失败');
   else await button(page, '播放遇到问题？').click();
   const status = page.locator('.canvas-video-recovery');
-  await expect(status).toContainText(site === 'YouTube' ? '中断位置' : '分享起点 2 秒');
-  const seconds = Number((await status.innerText()).match(/(\d+) 秒/)![1]);
+  await expect(status).toContainText(site === 'YouTube' ? '中断位置' : '分享起点2秒');
+  const seconds = Number((await status.innerText()).match(/(\d+)秒/)![1]);
   await button(page, '重试播放').press('Enter');
   await expect(page.locator(viewer)).toHaveAttribute('data-mode', mode);
   await expect.poll(async () => (await mediaState(page)).t).toBe(seconds);

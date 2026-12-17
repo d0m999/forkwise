@@ -581,7 +581,6 @@
   display: grid;
   grid-template-rows: 34px minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
-  container-type: inline-size;
   color: var(--workspace-ink);
   background: var(--workspace-surface);
   box-shadow: 0 0 0 1px var(--workspace-line);
@@ -634,10 +633,9 @@
   line-height: 1.4;
 }
 
-@container (max-width: 319.99px) {
-  .canvas-video-viewer header { flex-direction: column; align-items: stretch; justify-content: space-around; }
-  .canvas-video-viewer header > div { justify-content: flex-end; }
-}
+/* 复用播放器算出的双行布局。Chromium 退出全屏弹层时，尺寸查询容器会让跨域播放器失去布局。 */
+.canvas-video-viewer header[data-compact] { flex-direction: column; align-items: stretch; justify-content: space-around; }
+.canvas-video-viewer header[data-compact] > div { justify-content: flex-end; }
 
 .canvas-video-screen {
   display: grid;

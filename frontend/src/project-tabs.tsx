@@ -35,8 +35,10 @@ export function ProjectTabs({ projects, activeProjectId, disabled, compact, cont
       const overflowWidth = overflow.current ? overflow.current.getBoundingClientRect().width +
         (parseFloat(getComputedStyle(tabs.parentElement!).columnGap) || 0) : 0;
       const allTabsWidth = [...widths.values()].reduce((total, width) => total + width, 0) + gap * Math.max(0, projects.length - 1);
-      const fullWidth = tabs.clientWidth + overflowWidth;
-      const available = allTabsWidth <= fullWidth ? fullWidth : tabs.clientWidth;
+      // 页签和间距可能合计为小数。clientWidth 取整后会反复增删溢出按钮。
+      const tabWidth = tabs.getBoundingClientRect().width;
+      const fullWidth = tabWidth + overflowWidth;
+      const available = allTabsWidth <= fullWidth ? fullWidth : tabWidth;
       const active = projects.find(project => project.id === activeProjectId);
       const ids: string[] = [];
       let used = 0;

@@ -164,11 +164,11 @@ export function WritingBoard({ appearance, openSettings, reading, editTitle, tit
             }}>{ui("恢复默认宽度")}</button>
           </div>
         </details>
-        {!narrow && <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => {
+        {!narrow && <button type="button" data-board-return onMouseDown={event => event.preventDefault()} onClick={() => {
           anchor.current ??= readingPosition();
           changeView(view === "split" ? "board" : "split");
         }}>{view === "split" ? ui("仅显示写字板") : ui("与画布并排")}</button>}
-        <button type="button" onClick={() => changeView("canvas")}>{ui("返回画布")}</button>
+        <button type="button" data-board-return onClick={() => changeView("canvas")}>{ui("返回画布")}</button>
         <button aria-label={ui("关闭正文")} onClick={onClose}>{ui("关闭")}</button>
       </div>
       {identifyCard && <p className="board-current-card" title={documentTitle}>{ui("正在编辑：")}{documentTitle}</p>}

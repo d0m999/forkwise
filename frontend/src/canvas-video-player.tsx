@@ -202,7 +202,7 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
     style={{ ...(display.full ? {} : { left, top, width, height }), gridTemplateRows: header + 'px minmax(0, 1fr)' + (mode === 'mini' ? ' ' + VIDEO_TITLE_HEIGHT + 'px' : '') }}>
     {display.full && <span className="canvas-video-focus-guard" tabIndex={0} aria-hidden="true"
       onFocus={() => (retry.current ?? closeButton.current)?.focus({ preventScroll: true })} />}
-    <header>
+    <header data-compact={header > VIDEO_TITLE_HEIGHT || undefined}>
       <div>
         {!display.full && <button type="button" ref={miniButton} aria-label={mode === 'mini' ? ui("回到画布") : ui("小窗观看")}
           onClick={() => mode === 'mini' ? returnToVideo() : changeDisplay('mini')}>{mode === 'mini' ? ui("回到画布") : ui("小窗")}</button>}
@@ -216,7 +216,7 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
       </div>
     </header>
     <div className="canvas-video-screen">
-      {started && !problem && <iframe ref={player} title={ui(site) + ui("视频播放器")} src={address.href} referrerPolicy="strict-origin"
+      {started && !problem && <iframe ref={player} title={ui(site) + ' ' + ui("视频播放器")} src={address.href} referrerPolicy="strict-origin"
         inert={small} tabIndex={small ? -1 : undefined} style={small ? { visibility: 'hidden' } : undefined}
         sandbox="allow-scripts allow-same-origin allow-presentation" allow="encrypted-media" />}
       {problem ? <div className="canvas-video-recovery">

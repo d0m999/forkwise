@@ -93,13 +93,13 @@ test('临时失败按观测位置重试，禁嵌和无事件播放器提供键�
   await expect.poll(async () => (await mediaState(page)).t).toBeGreaterThan(2.5);
   await clickSampleButton(frame('YouTube'), '临时失败');
   const panel = page.locator('.canvas-video-recovery');
-  await expect(panel).toContainText(/中断位置 [2-9] 秒继续/);
-  const seconds = Number((await panel.innerText()).match(/中断位置 (\d+)/)![1]);
+  await expect(panel).toContainText(/中断位置[2-9]秒继续/);
+  const seconds = Number((await panel.innerText()).match(/中断位置(\d+)/)![1]);
   await expect(button(page, '重试播放')).toBeFocused();
   await page.keyboard.press('Enter');
   await expect.poll(async () => (await mediaState(page)).t).toBe(seconds);
   await clickSampleButton(frame('YouTube'), '缓冲后失败');
-  await expect(panel).toContainText('中断位置 ' + seconds + ' 秒继续');
+  await expect(panel).toContainText('中断位置' + seconds + '秒继续');
   await button(page, '重试播放').press('Enter');
   await expect.poll(async () => (await mediaState(page)).t).toBe(seconds);
   await clickSampleButton(frame('YouTube'), '禁止嵌入');
@@ -115,7 +115,7 @@ test('临时失败按观测位置重试，禁嵌和无事件播放器提供键�
   await clickSampleButton(frame('哔哩哔哩'), '播放样本');
   await expect.poll(async () => (await mediaState(page)).t).toBeGreaterThan(8.5);
   await button(page, '播放遇到问题？').press('Enter');
-  await expect(panel).toContainText('重试将从分享起点 8 秒开始');
+  await expect(panel).toContainText('重试将从分享起点8秒开始');
   await page.keyboard.press('Enter');
   await expect.poll(async () => (await mediaState(page)).t).toBe(8);
   await button(page, '播放遇到问题？').press('Enter');
@@ -169,7 +169,7 @@ test('播放中删除、撤销、切项目和重启，封面与连线恢复后�
   const cover = button(page, '哔哩哔哩视频链接');
   await expect(cover).toContainText('竖屏分 P');
   await cover.locator('.canvas-video-title').click();
-  await button(page, '重试封面').click();
+  await button(page, '重试 封面').click();
   await expect(cover.locator('img')).toBeVisible();
   const state = await workspace.state(), video = state.videos![0]!;
   await workspace.execute(page, { type: 'connector.create', projectId: state.project.id, commandId: crypto.randomUUID(), expected: null,
@@ -221,7 +221,7 @@ test('首次缓冲暂报零时从分享起点重试，播过后明确回零则�
   const external = frame('YouTube');
   await clickSampleButton(external, '缓冲后失败');
   const panel = page.locator('.canvas-video-recovery');
-  await expect(panel).toContainText('重试将从分享起点 1 秒开始');
+  await expect(panel).toContainText('重试将从分享起点1秒开始');
   await button(page, '重试播放').press('Enter');
   await expect.poll(async () => (await mediaState(page)).t).toBe(1);
   await external.getByRole('button', { name: '播放样本' }).press('Enter');
@@ -230,7 +230,7 @@ test('首次缓冲暂报零时从分享起点重试，播过后明确回零则�
   await clickSampleButton(external, '暂停在开头');
   await expect.poll(async () => (await mediaState(page)).t).toBe(0);
   await clickSampleButton(external, '临时失败');
-  await expect(panel).toContainText('中断位置 0 秒继续');
+  await expect(panel).toContainText('中断位置0秒继续');
   expect((await workspace.state()).videos).toHaveLength(1);
 });
 
