@@ -1,3 +1,4 @@
+import { SettingsReset } from './settings-reset';
 import { BoardSettings } from './board-typography';
 import { useMessages } from './workspace-language';
 import { useLayoutEffect, useState, type RefObject } from 'react';
@@ -305,6 +306,8 @@ export function WorkspaceSettings({ dialog, narrow, close, quick, fromBoard, app
         {current.id === 'shortcuts'
           ? <Shortcuts filter={filter} setFilter={value => { setTarget(''); setFilter(value); }} />
           : <current.Content appearance={appearance} tool={tool} setTool={id => { setTarget(''); setTool(id); }} />}
+        {available && current.id !== 'privacy' && current.id !== 'shortcuts' &&
+          <SettingsReset page={current.id} appearance={appearance} />}
       </article>
     </>}
   </dialog>;

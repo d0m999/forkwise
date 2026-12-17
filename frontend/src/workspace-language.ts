@@ -20,6 +20,8 @@ export function useMessages() {
 
 const chinese = {
   cancel: '取消',
+  resetPage: '恢复本页默认值', confirmReset: '确认恢复', currentValue: '当前值', initialValue: '默认值',
+  browserDefault: '跟随浏览器', pathStyle: '连线路径', affectedTools: '受影响的工具',
   renameProject: '重命名项目',
   saveName: '保存名称',
   projectName: '项目名称',
@@ -170,6 +172,8 @@ export const messages: Record<Language, typeof chinese> = {
   'zh-CN': chinese,
   en: {
     cancel: 'Cancel',
+    resetPage: 'Reset page to defaults', confirmReset: 'Confirm reset', currentValue: 'Current', initialValue: 'Default',
+    browserDefault: 'Follow browser', pathStyle: 'Connector path', affectedTools: 'Affected tools',
     renameProject: 'Rename project',
     saveName: 'Save name',
     projectName: 'Project name',

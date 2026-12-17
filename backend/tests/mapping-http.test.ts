@@ -245,6 +245,8 @@ it('工作台外观只允许本人调整，按字段保存且不占研究历史'
     expect((await request(owner, { theme: 'pine' })).status).toBe(204);
     expect((await request(owner, { tooltips: false })).status).toBe(204);
     expect(await (await request(owner)).json()).toEqual({ theme: 'pine', mode: 'system', tooltips: false, language: 'en' });
+    expect((await request(owner, { language: 'browser' })).status).toBe(204);
+    expect(await (await request(owner)).json()).toEqual({ theme: 'pine', mode: 'system', tooltips: false });
     expect((await request(owner, { language: 'zh-CN' })).status).toBe(204);
     const preferences = { theme: 'pine', mode: 'system', tooltips: false, language: 'zh-CN' };
     expect(await (await request(owner)).json()).toEqual(preferences);

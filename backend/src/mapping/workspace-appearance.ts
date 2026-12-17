@@ -41,6 +41,9 @@ const appearance = toolPreferences.extend({
   language: z.enum(['zh-CN', 'en']).optional(),
 }).strict();
 export type WorkspaceAppearance = z.infer<typeof appearance>;
-export const appearancePatch = appearance.partial().refine(value => Object.keys(value).length > 0);
+export const appearancePatch = appearance.partial().extend({
+  // PUT 的 browser 指令清除手动选择。GET 仍省略未指定的语言。
+  language: z.union([appearance.shape.language, z.literal('browser').transform(() => undefined)]),
+}).refine(value => Object.keys(value).length > 0);
 export type AppearancePatch = z.infer<typeof appearancePatch>;
 export const initialAppearance: WorkspaceAppearance = { theme: 'apricot', mode: 'light', tooltips: true };
