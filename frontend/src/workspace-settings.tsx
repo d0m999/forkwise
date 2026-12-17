@@ -1,3 +1,4 @@
+import { WorkspaceBackup, type BackupProps } from './workspace-backup';
 import { SettingsReset } from './settings-reset';
 import { BoardSettings } from './board-typography';
 import { useMessages } from './workspace-language';
@@ -141,6 +142,7 @@ const groups = [
   { id: 'workspace', pages: [
     { id: 'privacy', Content: PrivacyNotice, items: ['processing', 'consent', 'retention', 'records'] },
     { id: 'shortcuts' },
+    { id: 'backup', items: ['backup'] },
     { id: 'appearance', Content: AppearanceControls, items: ['theme', 'mode', 'interfaceLanguage', 'tooltips', 'reduceMotion'] },
   ] },
   { id: 'editor', pages: [
@@ -166,7 +168,7 @@ function searchSettings(t: ReturnType<typeof useMessages>, term: string, availab
       }
       continue;
     }
-    if (!available && page.id !== 'privacy') continue;
+    if (!available && page.id !== 'privacy' && page.id !== 'backup') continue;
     if (page.id !== 'creationStyles') {
       for (const key of page.items) results.push({ page, key, name: t[key],
         path: page.id === 'writingBoard' ? path + ' › ' + (codeItems.some(item => item === key) ? t.codeBlocks : t.reading) : path });
@@ -188,15 +190,17 @@ function searchSettings(t: ReturnType<typeof useMessages>, term: string, availab
     ...settings.filter(item => item.name.toLowerCase() !== term)];
 }
 
-export function WorkspaceSettings({ dialog, narrow, close, quick, fromBoard, appearance }: AppearanceControlsProps & {
+export function WorkspaceSettings({ dialog, narrow, close, quick, initialPage, backup, appearance }: AppearanceControlsProps & {
   quick: boolean;
-  fromBoard: boolean;
+  initialPage: 'privacy' | 'writingBoard' | 'backup';
+  backup: BackupProps;
   narrow: boolean;
   dialog: RefObject<HTMLDialogElement | null>;
   close: () => void;
 }) {
   const t = useMessages();
-  const [current, setCurrent] = useState<SettingsPage>(() => fromBoard ? pages.find(page => page.id === 'writingBoard')! : pages[0]!);
+  const [current, setCurrent] = useState<SettingsPage>(() => pages.find(page => page.id === initialPage)!);
+  const [backupBusy, setBackupBusy] = useState(false);
   const [filter, setFilter] = useState('');
   const [query, setQuery] = useState('');
   const [target, setTarget] = useState('');
@@ -238,16 +242,21 @@ export function WorkspaceSettings({ dialog, narrow, close, quick, fromBoard, app
   }, [dialog, narrow]);
 
   function requestClose() {
+    if (backupBusy) return;
     dialog.current?.close();
     close();
   }
 
   return <dialog ref={dialog} className="workspace-settings" data-quick={quick || undefined} data-project-navigation aria-labelledby="settings-title"
-    onCancel={event => { event.preventDefault(); requestClose(); }}
+    onCancel={event => {
+      if (event.target !== event.currentTarget) return;
+      event.preventDefault();
+      requestClose();
+    }}
     onKeyDown={event => {
       if (event.nativeEvent.isComposing || event.keyCode === 229 || event.key !== 'Tab') return;
       const stops = [...event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, select:enabled, input:enabled, a[href], [tabindex="0"]')]
-        .filter(node => node.getClientRects().length);
+        .filter(node => node.getClientRects().length && !node.closest('[inert]'));
       const first = stops[0], last = stops.at(-1);
       if (event.target === (event.shiftKey ? first : last)) {
         event.preventDefault();
@@ -256,14 +265,14 @@ export function WorkspaceSettings({ dialog, narrow, close, quick, fromBoard, app
     }}>
     <header>
       <h2 id="settings-title">{quick ? t.preferences : t.settings}</h2>
-      <button type="button" onClick={requestClose}>{t.close}</button>
-      <AppearanceSaveError appearance={appearance} />
+      <button type="button" aria-disabled={backupBusy || undefined} onClick={requestClose}>{t.close}</button>
+      {current.id !== 'backup' && <AppearanceSaveError appearance={appearance} />}
     </header>
     {quick ? <div className="quick-appearance">
       <AppearanceControls appearance={appearance} />
       {appearance.value && appearance.issue !== 'denied' && <CanvasControls appearance={appearance} />}
     </div> : <>
-      <nav aria-label={t.categories} onKeyDown={event => {
+      <nav inert={backupBusy} aria-label={t.categories} onKeyDown={event => {
         if (!term || event.nativeEvent.isComposing || event.keyCode === 229) return;
         const input = event.currentTarget.querySelector('input')!;
         if (event.key === 'Escape') {
@@ -302,11 +311,13 @@ export function WorkspaceSettings({ dialog, narrow, close, quick, fromBoard, app
         </select>}
       </nav>
       <article key={current.id} tabIndex={0} aria-labelledby="settings-page">
-        <h3 id="settings-page">{t[current.id]}</h3>
+        <h3 id="settings-page" data-setting={current.id === 'backup' ? 'backup' : undefined}
+          tabIndex={current.id === 'backup' ? -1 : undefined}>{t[current.id]}</h3>
         {current.id === 'shortcuts'
           ? <Shortcuts filter={filter} setFilter={value => { setTarget(''); setFilter(value); }} />
+          : current.id === 'backup' ? <WorkspaceBackup {...backup} onBusy={setBackupBusy} />
           : <current.Content appearance={appearance} tool={tool} setTool={id => { setTarget(''); setTool(id); }} />}
-        {available && current.id !== 'privacy' && current.id !== 'shortcuts' &&
+        {available && current.id !== 'privacy' && current.id !== 'shortcuts' && current.id !== 'backup' &&
           <SettingsReset page={current.id} appearance={appearance} />}
       </article>
     </>}

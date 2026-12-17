@@ -198,7 +198,7 @@ async function project(workspace: Workspace) {
 function makeKey(root: string, name: string) {
   const ageKeygen = join(ageDirectory!, 'age-keygen');
   const identity = join(root, name);
-  execFileSync(ageKeygen, ['-o', identity], { env: {}, stdio: 'pipe' });
+  execFileSync(ageKeygen, ['-pq=false', '-o', identity], { env: {}, stdio: 'pipe' });
   const recipient = execFileSync(ageKeygen, ['-y', identity], { env: {}, encoding: 'utf8' }).trim();
   return { PATH: ageDirectory, FORKWISE_BACKUP_RECIPIENT: recipient, FORKWISE_BACKUP_IDENTITY: identity };
 }

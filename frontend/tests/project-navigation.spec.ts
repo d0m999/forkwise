@@ -348,7 +348,7 @@ test('项目导航与子对话框在中文组词和 229 期间不误切换、提
   expect(page.url()).toBe(url);
   await page.setViewportSize({ width: 390, height: 700 });
   const sheet = page.getByRole('dialog', { name: '项目导航', exact: true });
-  for (const [action, name] of [['新建研究', '创建项目'], ['设置', '设置'], ['偏好设置', '偏好设置'], ['画布引导', '画布引导'], ['备份与恢复', '备份与恢复']] as const) {
+  for (const [action, name] of [['新建研究', '创建项目'], ['设置', '设置'], ['偏好设置', '偏好设置'], ['画布引导', '画布引导'], ['备份与恢复', '设置']] as const) {
     const trigger = sheet.getByRole('button', { name: action, exact: true });
     await trigger.press('Enter');
     const dialog = page.getByRole('dialog', { name, exact: true });
@@ -387,7 +387,7 @@ for (const [width, action] of [[390, '画布引导'], [760, '备份与恢复']] 
     await pending.evaluate(({ closed }) => closed);
     await expect(next).toBeFocused({ timeout: 2000 });
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('dialog', { name: action, exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: action === '备份与恢复' ? '设置' : action, exact: true })).toBeVisible();
     await expect(dialog).toBeHidden();
     await page.keyboard.press('Escape');
     await expect(next).toBeFocused();
@@ -774,7 +774,7 @@ for (const name of ['备份与恢复', '画布引导']) for (const action of ['�
     const pin = nav.getByRole('button', { name: '保持展开' });
     const tab = page.getByRole('tab', { name: target.name });
     const trigger = nav.getByRole('button', { name, exact: true });
-    const dialog = page.getByRole('dialog', { name, exact: true });
+    const dialog = page.getByRole('dialog', { name: name === '备份与恢复' ? '设置' : name, exact: true });
     const close = dialog.getByRole('button', { name: /^关闭/ });
     const read = Promise.withResolvers<void>();
     const map = `**/api/mapping/projects/${target.id}/map?view=index*`;
@@ -1488,7 +1488,7 @@ for (const focus of ['新建研究', '设置', '备份与恢复', '备份入口'
     if (focus === '备份入口') await backup.focus();
     else if (focus === '备份与恢复' || focus === '设置') {
       await navigation.getByRole('button', { name: focus, exact: true }).click();
-      await expect(page.getByRole('dialog', { name: focus, exact: true }).getByRole('button', { name: '关闭', exact: true })).toBeFocused();
+      await expect(page.getByRole('dialog', { name: '设置', exact: true }).getByRole('button', { name: '关闭', exact: true })).toBeFocused();
     } else {
       await page.route('**/api/mapping/execute', async route => {
         writes.push(route.request().postDataJSON());

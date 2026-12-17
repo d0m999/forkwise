@@ -25,7 +25,6 @@ import { WorkspaceGuide, type GuideAccessResult } from './workspace-guide';
 import { browserLanguage, messages, WorkspaceLanguage } from './workspace-language';
 import { AppearanceSaveError, DialogAppearance, DialogLanguage, Tooltips, useAppearance } from './workspace-appearance';
 import { WorkspaceSettings } from './workspace-settings';
-import { WorkspaceBackup } from './workspace-backup';
 import { directoryIssue, ProjectDirectoryControl } from "./project-directory-control";
 import { ProjectTabs } from "./project-tabs";
 import { TopbarContext, type TopbarContextAction } from "./topbar-context";
@@ -559,14 +558,13 @@ function Workspace() {
   const guideDialog = useRef<HTMLDialogElement>(null);
   const settingsDialog = useRef<HTMLDialogElement>(null);
   const [settingsSource, setSettingsSource] = useState<HTMLButtonElement | null>(null);
-  const backupDialog = useRef<HTMLDialogElement>(null);
-  const [backupSource, setBackupSource] = useState<HTMLButtonElement | null>(null);
+  const [lastBackup, setLastBackup] = useState<Date>();
   const newProjectDialog = useRef<HTMLDialogElement>(null);
   const externalAccessDialog = useRef<HTMLDialogElement>(null);
   const [externalAccessProjectId, setExternalAccessProjectId] = useState<string>();
   const selectionShareDialog = useRef<HTMLDialogElement>(null);
   const [pickerProject, setPickerProject] = useState<string>();
-  const workspaceModalOpen = () => !!pickerProject || mobileNavigation || newProjectDialog.current?.open || settingsDialog.current?.open || backupDialog.current?.open || externalAccessDialog.current?.open || selectionShareDialog.current?.open;
+  const workspaceModalOpen = () => !!pickerProject || mobileNavigation || newProjectDialog.current?.open || settingsDialog.current?.open || externalAccessDialog.current?.open || selectionShareDialog.current?.open;
   const navigation = useRef<HTMLButtonElement>(null);
   type AnnotationPick = { projectId: string; itemId: string; trigger: HTMLButtonElement };
   const [annotationPick, setAnnotationPickView] = useState<AnnotationPick | null>(null);
@@ -1575,7 +1573,6 @@ function Workspace() {
     const rename = renameDialog.current;
     const guide = guideDialog.current;
     const settings = settingsDialog.current;
-    const backup = backupDialog.current;
     const projectDialog = externalAccessDialog.current ?? selectionShareDialog.current ??
       document.querySelector<HTMLDialogElement>('dialog.organize-dialog[open]');
     // Project actions disappear and workspace controls become disabled on revocation.
@@ -1586,13 +1583,10 @@ function Workspace() {
     const focusInRename = rename?.open && (rename.contains(focused) || focused === document.body);
     const focusInGuide = guide?.open && (guide.contains(focused) || focused === document.body);
     const focusInSettings = settings?.open && (settings.contains(focused) || focused === document.body);
-    const focusInBackup = backup?.open && (backup.contains(focused) || focused === document.body);
     rename?.close();
     projectDialog?.close();
     settings?.close();
     setSettingsSource(null);
-    backup?.close();
-    setBackupSource(null);
     hideGuide();
     setWorkspaceAccess('revoked');
     setExternalAccessProjectId(undefined);
@@ -1602,7 +1596,7 @@ function Workspace() {
     if (focusInRevokedAction) {
       setTopbarPopover(null);
       renameTrigger.current?.focus({ preventScroll: true });
-    } else if (focusInRename || focusInGuide || focusInSettings || focusInBackup || projectTabs.current?.contains(focused) ||
+    } else if (focusInRename || focusInGuide || focusInSettings || projectTabs.current?.contains(focused) ||
       focused?.closest('.workspace-empty, .project-nav-list, [data-language], .language-options, [data-workspace-settings], [data-workspace-backup]')) navigation.current?.focus({ preventScroll: true });
     setState(null);
     setProjects([]);
@@ -4925,7 +4919,9 @@ function Workspace() {
         editInProgress={guideEditInProgress} open={openGuide} dialog={guideDialog} navigation={navigation}
         onAccess={handleGuideAccess} />
       {workspaceAccess === 'ready' && settingsSource && <WorkspaceSettings dialog={settingsDialog}
-        fromBoard={settingsSource.hasAttribute('data-board-settings')}
+        initialPage={settingsSource.hasAttribute('data-board-settings') ? 'writingBoard'
+          : settingsSource.hasAttribute('data-workspace-backup') ? 'backup' : 'privacy'}
+        backup={{ lastBackup, onCreated: setLastBackup, onUnauthorized: revokeWorkspaceView }}
         quick={settingsSource.hasAttribute('data-quick-preferences')} appearance={workspaceAppearance} narrow={layout.viewport <= 700}
         close={() => {
           setSettingsSource(null);
@@ -4933,11 +4929,6 @@ function Workspace() {
             ? settingsSource.closest('.body-editor')?.querySelector<HTMLElement>('.board-scroll')
             : settingsSource.isConnected ? settingsSource : null;
           (focus ?? navigation.current)?.focus({ preventScroll: true });
-        }} />}
-      {workspaceAccess === 'ready' && backupSource && <WorkspaceBackup dialog={backupDialog} onUnauthorized={revokeWorkspaceView}
-        close={() => {
-          setBackupSource(null);
-          (backupSource.isConnected ? backupSource : navigation.current)?.focus({ preventScroll: true });
         }} />}
       {syncNotice && (
         <div className="recovery-error" aria-live="polite">
@@ -5256,7 +5247,7 @@ function Workspace() {
         settings={workspaceAccess === 'ready' ? { disabled: !!attachmentPick || guideEditInProgress,
           open: source => { if (!composition.current) setSettingsSource(source); } } : undefined}
         guide={canOpenGuide ? { disabled: guideEditInProgress, open: openGuide } : undefined}
-        backup={workspaceAccess === 'ready' ? { disabled: !!attachmentPick || guideEditInProgress, open: setBackupSource } : undefined} />}
+        backup={workspaceAccess === 'ready' ? { disabled: !!attachmentPick || guideEditInProgress, open: source => { if (!composition.current) setSettingsSource(source); } } : undefined} />}
       {!nav && switchMessage && <div className="project-switch-error" role="alert">{switchMessage}</div>}
       <div ref={setCanvasTools} data-workspace-tools="canvas" hidden={!canvasVisible} inert={mobileNavigation || !canvasVisible} />
       <div ref={setBoardTools} data-workspace-tools="board" hidden={!boardVisible} inert={mobileNavigation || !boardVisible} />

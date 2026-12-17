@@ -238,11 +238,14 @@ test('工作台操作双语：备份空间不足、资料原件缺失、校验�
   await page.getByRole('button', { name: '备份与恢复' }).click();
   const dialog = page.locator('.workspace-backup');
   await page.setViewportSize({ width: 360, height: 580 });
-  await dialog.getByRole('button', { name: '下载加密备份' }).click();
+  await dialog.getByRole('button', { name: '立即备份' }).click();
   await expect(dialog.getByRole('alert')).toContainText('磁盘空间');
   await dialog.getByRole('button', { name: 'English' }).press('Enter');
   await expect(dialog.getByRole('alert')).toContainText(/disk space.*BACKUP_SNAPSHOT/);
-  await expect(dialog).toContainText('all projects, original files and saved history');
+  await dialog.getByRole('button', { name: 'Backup scope' }).click();
+  await expect(dialog).toContainText('all saved projects, versions, history and eligible original files');
+  await dialog.getByRole('button', { name: 'Restore from file' }).click();
+  expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   const filename = '我的原件 Original.tar.age';
   await dialog.getByLabel('Encrypted backup file').setInputFiles({ name: filename, mimeType: 'application/octet-stream', buffer: Buffer.from('fixture') });
   await dialog.getByRole('button', { name: 'Verify backup' }).click();
@@ -294,6 +297,7 @@ test('工作台操作双语：同码备份错误区分视频封面、数据库�
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
   await page.getByRole('button', { name: '备份与恢复' }).click();
   const dialog = page.locator('.workspace-backup');
+  await dialog.getByRole('button', { name: '从文件恢复' }).click();
   await dialog.getByLabel('加密备份文件').setInputFiles({ name: '测试.tar.age', mimeType: 'application/octet-stream', buffer: Buffer.from('fixture') });
   for (const [code, message, english] of errors) {
     await dialog.getByRole('button', { name: '校验备份' }).click();

@@ -1,8 +1,8 @@
 import { WorkspaceLanguage, useMessages } from './workspace-language';
 import { DialogLanguage } from './workspace-appearance';
-import { MappingError } from './api';
+import { api, MappingError } from './api';
 import { workspaceError } from './workspace-error';
-import { useContext, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useContext, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { downloadBlob } from './download';
 import './workspace-backup.css';
 
@@ -21,29 +21,34 @@ const progress = {
   restore: '正在重新校验并建立隔离恢复副本…',
 };
 
-async function backupRequest(path: string, onUnauthorized: () => void, options?: RequestInit) {
+async function backupRequest(path: string, options?: RequestInit) {
   const response = await fetch(endpoint + path, { credentials: 'same-origin', ...options });
   if (!response.ok) {
-    if (response.status === 401) onUnauthorized();
     const failure = await response.json().catch(() => ({})) as { message?: string; code?: string };
     throw new MappingError(failure.code ?? 'HTTP_' + response.status, failure.message ?? '本机备份服务暂时不可用，请重试。', undefined, response.status);
   }
   return response;
 }
 
-export function WorkspaceBackup({ dialog, close, onUnauthorized }: {
-  dialog: RefObject<HTMLDialogElement | null>;
-  close: () => void;
+export type BackupProps = {
+  lastBackup: Date | undefined;
+  onCreated: (time: Date) => void;
   onUnauthorized: () => void;
+};
+
+export function WorkspaceBackup({ lastBackup, onCreated, onUnauthorized, onBusy }: BackupProps & {
+  onBusy: (busy: boolean) => void;
 }) {
   const language = useContext(WorkspaceLanguage);
   const en = language === 'en';
   const t = useMessages();
-  const closeButton = useRef<HTMLButtonElement>(null);
+  const [scopeOpen, setScopeOpen] = useState(false);
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const restoreButton = useRef<HTMLButtonElement>(null);
   const result = useRef<HTMLDivElement>(null);
   const alert = useRef<HTMLParagraphElement>(null);
-  const [status, setStatus] = useState<BackupStatus>();
+  const [status, setStatus] = useState<BackupStatus & { count: number }>();
   const [file, setFile] = useState<File>();
   const [busy, setBusy] = useState<BackupAction>();
   const [completed, setCompleted] = useState<BackupAction>();
@@ -53,32 +58,29 @@ export function WorkspaceBackup({ dialog, close, onUnauthorized }: {
 
   const revokeOnRead = useEffectEvent(onUnauthorized);
   useLayoutEffect(() => {
-    const element = dialog.current;
     const request = new AbortController();
-    element?.showModal();
-    closeButton.current?.focus();
-    void backupRequest('', revokeOnRead, { signal: request.signal })
-      .then(response => response.json() as Promise<BackupStatus>)
-      .then(setStatus, failure => {
-        if (!request.signal.aborted) setError(failure instanceof Error ? failure : '无法读取备份设置。');
-      });
-    return () => { request.abort(); element?.close(); };
-  }, [dialog]);
+    void Promise.all([
+      backupRequest('', { signal: request.signal }).then(response => response.json() as Promise<BackupStatus>),
+      api.projects(),
+    ]).then(([settings, projects]) => {
+      if (!request.signal.aborted) setStatus({ ...settings, count: projects.length });
+    }, failure => {
+      if (request.signal.aborted) return;
+      if (failure instanceof MappingError && failure.status === 401) revokeOnRead();
+      else setError(failure instanceof Error ? failure : '无法读取备份设置。');
+    });
+    return () => request.abort();
+  }, [attempt]);
 
   useLayoutEffect(() => {
     if (error) alert.current?.focus();
     else if (restored) result.current?.focus();
     else if (validated) restoreButton.current?.focus();
-  }, [error, restored, validated]);
-
-  function requestClose() {
-    if (busy) return;
-    dialog.current?.close();
-    close();
-  }
+  }, [error, restored, validated, language]);
 
   async function run(action: BackupAction) {
     if (busy || (action !== 'download' && !file) || (action === 'restore' && !validated)) return;
+    onBusy(true);
     setBusy(action);
     setError('');
     setCompleted(undefined);
@@ -88,13 +90,14 @@ export function WorkspaceBackup({ dialog, close, onUnauthorized }: {
     }
     try {
       if (action === 'download') {
-        const response = await backupRequest('/download', onUnauthorized, { method: 'POST' });
+        const response = await backupRequest('/download', { method: 'POST' });
         const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]
           ?? 'forkwise-workspace.tar.age';
         downloadBlob(await response.blob(), filename);
+        onCreated(new Date());
         setCompleted(action);
       } else {
-        const response = await backupRequest('/' + action, onUnauthorized, {
+        const response = await backupRequest('/' + action, {
           method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file!,
         });
         if (action === 'validate') {
@@ -106,9 +109,11 @@ export function WorkspaceBackup({ dialog, close, onUnauthorized }: {
         }
       }
     } catch (failure) {
-      setError(failure instanceof Error ? failure : '本机备份服务暂时不可用，请重试。');
+      if (failure instanceof MappingError && failure.status === 401) onUnauthorized();
+      else setError(failure instanceof Error ? failure : '本机备份服务暂时不可用，请重试。');
     } finally {
       setBusy(undefined);
+      onBusy(false);
     }
   }
 
@@ -127,29 +132,34 @@ export function WorkspaceBackup({ dialog, close, onUnauthorized }: {
     restore: '已建立隔离恢复副本，可单独打开核对。',
   };
 
-  return <dialog ref={dialog} className="workspace-backup" data-project-navigation aria-labelledby="workspace-backup-title"
-    onCancel={event => {
-      // The file chooser reports cancellation through the input.
-      if (event.target !== event.currentTarget) return;
-      event.preventDefault();
-      requestClose();
-    }}>
-    <header>
-      <h2 id="workspace-backup-title">{t.backup}</h2>
-      <button ref={closeButton} type="button" aria-disabled={!!busy || undefined} onClick={requestClose}>{t.close}</button>
-    </header>
-    {status && <p className="workspace-backup-version">{en ? 'Current version' : '当前版本'} {status.version}</p>}
+  return <div className="workspace-backup">
+    {status && <p className="workspace-backup-version">
+      <strong>{en ? `${status.count} project${status.count === 1 ? '' : 's'}` : `${status.count} 项研究`}</strong>
+      {' · '}{en ? 'Current version' : '当前版本'} {status.version}
+    </p>}
+    <p>{lastBackup
+      ? <>{en ? 'Last encrypted backup generated in this tab' : '本次打开工作台后最近生成加密备份的时间'} <time dateTime={lastBackup.toISOString()}>{lastBackup.toLocaleString(en ? 'en' : 'zh-CN')}</time></>
+      : en ? 'No successful backup recorded in this tab.' : '本次打开工作台后暂无成功备份记录。'}</p>
+    <p>{en ? 'Check your browser downloads to confirm the file was saved.' : '请在浏览器下载记录中确认文件是否已保存。'}</p>
+    <div className="workspace-backup-actions">
+      <button className="backup-now" type="button" disabled={!status || !!status.backupBlockedReason}
+        aria-disabled={!!busy || undefined} onClick={() => void run('download')}>{en ? 'Back up now' : '立即备份'}</button>
+      <button type="button" aria-expanded={scopeOpen} onClick={() => setScopeOpen(!scopeOpen)}>{en ? 'Backup scope' : '备份范围'}</button>
+      <button type="button" aria-expanded={restoreOpen} disabled={!!busy} onClick={() => setRestoreOpen(!restoreOpen)}>{en ? 'Restore from file' : '从文件恢复'}</button>
+    </div>
+    {status?.backupBlockedReason && <p>{workspaceError(status.backupBlockedReason, language)}</p>}
     <div role="status">{busy ? pending[busy] : completed && done[completed]}</div>
-    {error && <p role="alert" ref={alert} tabIndex={-1}>{workspaceError(error, language)}</p>}
-    <section aria-labelledby="workspace-backup-download">
-      <h3 id="workspace-backup-download">{en ? 'Back up workspace' : '备份工作台'}</h3>
-      <p>{en ? 'Encrypted backups include all projects, original files and saved history. Export from the project menu at the top to save only the current project.' : '加密备份包含所有研究项目、原件和已保存的操作历史。单项目导出位于项目顶部，只包含当前研究。'}</p>
-      {status?.backupBlockedReason && <p>{workspaceError(status.backupBlockedReason, language)}</p>}
-      <button type="button" disabled={!status || !!status.backupBlockedReason}
-        aria-disabled={!!busy || undefined} onClick={() => void run('download')}>{en ? 'Download encrypted backup' : '下载加密备份'}</button>
-    </section>
-    <section aria-labelledby="workspace-backup-restore">
-      <h3 id="workspace-backup-restore">{en ? 'Verify and restore separately' : '校验与隔离恢复'}</h3>
+    {error && <p role="alert" ref={alert} tabIndex={-1}>{workspaceError(error, language)}
+      {!status && <button type="button" onClick={() => { setError(''); setAttempt(attempt + 1); }}>{t.retry}</button>}
+    </p>}
+    {scopeOpen && <section>
+      <h4>{en ? 'Backup scope' : '备份范围'}</h4>
+      <p>{en ? 'Includes all saved projects, versions, history and eligible original files. Export just the current project from its project menu.' : '包含所有已保存的研究、版本、操作历史和可备份原件。单项目导出位于项目菜单，只包含当前研究。'}</p>
+      <p>{en ? 'Gaps: restricted materials retain only an index and omission notes. Missing required originals block backup or verification.' : '资料缺口：受限材料只保留索引和省略说明。缺少必要原件时，备份或校验会停止。'}</p>
+      <p>{en ? 'Excludes the separate research.sqlite database, external working directories and conversations, unsaved drafts, access and task credentials, and recovery keys.' : '不包含独立旧库 research.sqlite、外部工作目录、外部对话、未保存草稿、访问凭据、任务凭据和恢复密钥。'}</p>
+    </section>}
+    <section hidden={!restoreOpen} aria-labelledby="workspace-backup-restore">
+      <h4 id="workspace-backup-restore">{en ? 'Verify and restore separately' : '校验与隔离恢复'}</h4>
       <p>{en ? 'Choose and verify a file before creating an isolated copy next to the current data folder. The original workspace stays unchanged.' : '先选文件并校验，再决定是否在当前数据目录旁建立新的恢复副本。原工作台的数据保持原样。'}</p>
       {status?.restoreBlockedReason && <p>{workspaceError(status.restoreBlockedReason, language)}</p>}
       <label>{en ? 'Encrypted backup file' : '加密备份文件'}
@@ -177,6 +187,14 @@ export function WorkspaceBackup({ dialog, close, onUnauthorized }: {
           : <>打开新目录下 <code>local-access.json</code> 里的网址，核对项目和原件。</>}</p>
       </div>}
     </section>
+    <section>
+      <h4>{en ? 'Automatic backup' : '自动备份'}</h4>
+      <p>{en ? 'Unavailable in this version. Back up manually.' : '当前版本暂不支持自动备份，请手动备份。'}</p>
+    </section>
+    <section>
+      <h4>{en ? 'Local backups' : '本机备份'}</h4>
+      <p>{en ? 'This version does not keep local backup records. Manage downloaded files yourself.' : '当前版本不保留本机备份记录，请自行保管下载的加密文件。'}</p>
+    </section>
     <DialogLanguage />
-  </dialog>;
+  </div>;
 }

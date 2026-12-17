@@ -1,4 +1,4 @@
-import { test, expect } from './writing-board-fixture';
+import { test, expect, place } from './writing-board-fixture';
 
 test('搜索设置从隐私说明定位外观，保留原值', async ({ page, workspace }) => {
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
@@ -42,7 +42,7 @@ test('同名设置按工具区分，窄窗键盘定位不改样式或研究搜�
   await expect(opacity).toBeFocused();
   await expect(opacity).toBeInViewport({ ratio: 1 });
   await opacity.click({ trial: true });
-  for (const term of ['费用概览', '备份', project!]) {
+  for (const term of ['费用概览', project!]) {
     await search.fill(term);
     await expect(dialog.getByRole('status')).toHaveText('没有匹配的设置');
   }
@@ -92,4 +92,86 @@ test('窄窗英文长名称可读，重复查找可重新定位，拒绝访问�
   await expect(dialog.getByRole('status')).toHaveText('没有匹配的设置');
   await dialog.getByRole('searchbox').fill('单次任务记录');
   await expect(dialog.getByRole('button', { name: /单次任务记录.*隐私/ })).toBeVisible();
+});
+
+test('工作台备份分类和搜索只定位同一页，范围说明可查，缺少依赖时不能创建或恢复', async ({ page, workspace }) => {
+  const endpoint = workspace.origin + '/api/workspace/backup';
+  let reads = 0;
+  await page.route(endpoint, route => {
+    if (++reads === 1) return route.fulfill({ status: 503, json: { message: '无法读取备份设置。' } });
+    return route.fulfill({ json: {
+      version: 'test', backupBlockedReason: '找不到 age。', restoreBlockedReason: '找不到 age。',
+    } });
+  });
+  const writes: string[] = [];
+  page.on('request', request => {
+    if (request.url().includes('/api/workspace/backup') && request.method() !== 'GET') writes.push(request.url());
+  });
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '设置', exact: true });
+  const category = dialog.getByRole('button', { name: '备份与恢复', exact: true });
+  await category.click({ timeout: 3000 });
+  const backup = dialog.getByRole('article', { name: '备份与恢复' });
+  await expect(backup.getByRole('alert')).toContainText('无法读取备份设置。');
+  await backup.getByRole('button', { name: '重试' }).click();
+  await expect(backup).toContainText('1 项研究');
+  await expect(backup).toContainText('暂无成功备份记录');
+  await expect(backup).toContainText('找不到 age');
+  await expect(backup.getByRole('button', { name: '立即备份' })).toBeDisabled();
+  await backup.getByRole('button', { name: '备份范围' }).click();
+  for (const text of ['所有已保存的研究', '版本', '历史', '可备份原件', '受限材料', '索引', '缺口',
+    'research.sqlite', '外部工作目录', '外部对话', '未保存草稿', '访问凭据', '任务凭据', '恢复密钥',
+    '自动备份', '本机备份']) await expect(backup).toContainText(text);
+  await backup.getByRole('button', { name: '从文件恢复' }).click();
+  await expect(backup.getByLabel('加密备份文件')).toBeDisabled();
+  for (const term of ['备份', '恢复']) {
+    await dialog.getByRole('button', { name: '外观', exact: true }).click();
+    await dialog.getByRole('searchbox').fill(term);
+    await dialog.getByRole('button', { name: /备份与恢复.*工作台/ }).click();
+    await expect(category).toHaveAttribute('aria-current', 'page');
+    await expect(backup.locator('.setting-match')).toBeFocused();
+    await expect(page.locator('dialog[open]')).toHaveCount(1);
+  }
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  expect(writes).toEqual([]);
+});
+
+test.describe('备份页面返回研究', () => {
+  test.use({ codexStreamingFixture: true });
+
+  test('Logo 直达备份页并关闭后保留研究、视口、缩放和对话草稿', async ({ page, workspace }) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await place(page, '原研究', 400, 240);
+    await button('Codex 对话').click();
+    await button('新建对话').click();
+    const draft = page.getByRole('textbox', { name: '消息' });
+    await draft.fill('尚未发送的草稿');
+    const viewport = page.locator('.react-flow__viewport');
+    await button('放大').click();
+    await expect.poll(() => viewport.evaluate(node => new DOMMatrix(getComputedStyle(node).transform).a)).toBeGreaterThan(1);
+    const transform = await viewport.evaluate(node => getComputedStyle(node).transform);
+    const before = await workspace.state();
+    const url = page.url();
+    const requests: string[] = [];
+    await page.route(workspace.origin + '/api/workspace/backup**', route => {
+      requests.push(route.request().method() + ' ' + new URL(route.request().url()).pathname);
+      return route.fulfill({ json: { version: 'test', backupBlockedReason: null, restoreBlockedReason: null } });
+    });
+    await button('项目导航').click();
+    const trigger = page.locator('#project-navigation').getByRole('button', { name: '备份与恢复' });
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: '设置', exact: true });
+    await expect(dialog.getByRole('article', { name: '备份与恢复' })).toContainText('1 项研究');
+    await expect(dialog.getByRole('button', { name: '立即备份' })).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(draft).toHaveText('尚未发送的草稿');
+    expect(page.url()).toBe(url);
+    expect(await viewport.evaluate(node => getComputedStyle(node).transform)).toBe(transform);
+    expect(await workspace.state()).toEqual(before);
+    expect(requests).toEqual(['GET /api/workspace/backup']);
+  });
 });

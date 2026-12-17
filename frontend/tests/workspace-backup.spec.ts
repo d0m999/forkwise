@@ -73,7 +73,9 @@ async function openBackup(page: Page) {
   const area = page.getByRole('complementary', { name: '项目导航' }).getByRole('region', { name: '工作台' });
   const trigger = area.getByRole('button', { name: '备份与恢复', exact: true });
   await trigger.press('Enter');
-  const dialog = page.getByRole('dialog', { name: '备份与恢复', exact: true });
+  const dialog = page.getByRole('dialog', { name: '设置', exact: true });
+  await expect(page.locator('dialog[open]')).toHaveCount(1);
+  await expect(dialog.getByRole('button', { name: '备份与恢复' })).toHaveAttribute('aria-current', 'page');
   await expect(dialog.getByRole('button', { name: '关闭', exact: true })).toBeFocused();
   return { dialog, trigger };
 }
@@ -98,7 +100,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     const age = join(ageDirectory!, 'age');
     const identity = join(root, 'synthetic-age-key');
     const wrongIdentity = join(root, 'other-synthetic-age-key');
-    for (const path of [identity, wrongIdentity]) execFileSync(keygen, ['-o', path], { env: {}, stdio: 'pipe' });
+    for (const path of [identity, wrongIdentity]) execFileSync(keygen, ['-pq=false', '-o', path], { env: {}, stdio: 'pipe' });
     const recipient = execFileSync(keygen, ['-y', identity], { env: {}, encoding: 'utf8' }).trim();
     const settings = { PATH: ageDirectory, FORKWISE_BACKUP_RECIPIENT: recipient, FORKWISE_BACKUP_IDENTITY: identity };
     const directory = join(root, 'source');
@@ -181,9 +183,13 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     await page.keyboard.press('Escape');
     await expect(exportAction).toBeFocused();
     const { dialog, trigger } = await openBackup(page);
-    await expect(dialog).toContainText('单项目导出位于项目顶部，只包含当前研究。');
+    await expect(dialog).toContainText('2 项研究');
+    await dialog.getByRole('button', { name: '备份范围' }).click();
+    await expect(dialog).toContainText('单项目导出位于项目菜单，只包含当前研究。');
+    const fromFile = dialog.getByRole('button', { name: '从文件恢复' });
+    await fromFile.click();
     const close = dialog.getByRole('button', { name: '关闭', exact: true });
-    const download = dialog.getByRole('button', { name: '下载加密备份' });
+    const download = dialog.getByRole('button', { name: '立即备份' });
     const chooser = dialog.getByLabel('加密备份文件');
     const validate = dialog.getByRole('button', { name: '校验备份', exact: true });
     const restore = dialog.getByRole('button', { name: '建立隔离恢复副本', exact: true });
@@ -191,21 +197,22 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     await expect(download).toBeEnabled();
     await expect(restore).toBeDisabled();
     await expect(dialog.getByText(/当前版本 \d+\.\d+\.\d+ \([a-f0-9]{12}\)/)).toBeVisible();
+    await close.focus();
     await close.evaluate(button => (button as HTMLButtonElement).blur());
     expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
     await page.keyboard.press('Control+z');
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await expect(trigger).toBeFocused();
+    const tabTo = async (control: Locator, key: 'Tab' | 'Shift+Tab') => {
+      for (let index = 0; index < 30; index++) {
+        if (await control.evaluate(button => button === document.activeElement)) break;
+        await page.keyboard.press(key);
+      }
+      await expect(control).toBeFocused();
+    };
     if (width === 760) {
       const navigation = page.getByRole('button', { name: '项目导航', exact: true });
-      const tabTo = async (control: Locator, key: 'Tab' | 'Shift+Tab') => {
-        for (let index = 0; index < 30; index++) {
-          if (await control.evaluate(button => button === document.activeElement)) break;
-          await page.keyboard.press(key);
-        }
-        await expect(control).toBeFocused();
-      };
       await tabTo(projectMenuTrigger, 'Shift+Tab');
       await page.keyboard.press('Enter');
       await expect(projectMenu.getByRole('menuitem', { name: '重命名当前项目' })).toBeFocused();
@@ -231,8 +238,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
       await trigger.press('Enter');
     }
     await expect(download).toBeEnabled();
-    await page.keyboard.press('Tab');
-    await expect(download).toBeFocused();
+    await tabTo(download, 'Tab');
 
     await page.keyboard.press('Escape');
     await expect(trigger).toBeFocused();
@@ -257,8 +263,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
       await expect(close).toBeFocused();
       await expect(download).toBeEnabled();
       const original = await dialog.elementHandle();
-      await page.keyboard.press('Tab');
-      await expect(download).toBeFocused();
+      await tabTo(download, 'Tab');
       await page.keyboard.press('Enter');
       await expect(status).toHaveText('正在制作加密备份…');
       await expect.poll(() => requests).toBe(1);
@@ -291,6 +296,8 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     await expect(dialog).toHaveCount(0);
     await expect(logo).toBeFocused();
     await openBackup(page);
+    await expect(dialog.locator('time')).toBeVisible();
+    await fromFile.click();
     const tar = join(root, 'reference.tar');
     execFileSync(age, ['-d', '-i', identity, '-o', tar, downloaded], { env: {}, stdio: 'pipe' });
     expect(execFileSync('/usr/bin/tar', ['-tf', tar], { encoding: 'utf8' }).trim().split('\n')).toEqual(['manifest.json', 'workspace.sqlite']);
@@ -328,6 +335,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     await expect(trigger).toBeFocused();
     await expect(exportMenu).toBeHidden();
     await trigger.press('Enter');
+    await fromFile.click();
     await expect(chooser).toBeEnabled();
 
     await choose(downloaded);
@@ -336,6 +344,12 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     await expect(restore).toBeFocused();
     expect(dataDirectories()).toEqual([]);
     await capture(page, 'validate-only');
+    await fromFile.click();
+    await expect(chooser).toBeHidden();
+    await fromFile.click();
+    await expect(chooser).toBeVisible();
+    expect(await chooser.evaluate(input => (input as HTMLInputElement).files?.[0]?.name)).toBe('valid.tar.age');
+    await expect(restore).toBeEnabled();
 
     // Chromium reports an unchanged selection through the file input's own
     // bubbling cancel event. Reserve the macOS sheet dismissal for native QA.
@@ -400,6 +414,14 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
       try { expect(restoredDb.pragma('integrity_check', { simple: true })).toBe('ok'); }
       finally { restoredDb.close(); }
       await capture(copy, 'isolated-open');
+      const unavailable = await openBackup(copy);
+      await expect(unavailable.dialog).toContainText('找不到 age');
+      await expect(unavailable.dialog.getByRole('button', { name: '立即备份' })).toBeDisabled();
+      await unavailable.dialog.getByRole('button', { name: '从文件恢复' }).click();
+      await expect(unavailable.dialog.getByLabel('加密备份文件')).toBeDisabled();
+      await capture(copy, 'missing-age');
+      await copy.keyboard.press('Escape');
+      await copy.keyboard.press('Escape');
       await place(copy, '只写入隔离副本', 270, 400);
       expect((await getProject(copy)).cards.map((item: { title: string }) => item.title)).toContain('只写入隔离副本');
       expect(await getProject()).toEqual(recorded);
@@ -407,6 +429,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
 
       await copy.goto(wrong.url);
       const wrongBackup = await openBackup(copy);
+      await wrongBackup.dialog.getByRole('button', { name: '从文件恢复' }).click();
       const wrongChooser = wrongBackup.dialog.getByLabel('加密备份文件');
       await expect(wrongChooser).toBeEnabled();
       await wrongChooser.setInputFiles(downloaded);
@@ -423,7 +446,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
         if (request.url().includes(endpoint)) requests.push(request.url());
       });
       await wrongBackup.dialog.getByRole('button', { name: 'English' }).click();
-      const english = copy.getByRole('dialog', { name: 'Backup and restore' });
+      const english = copy.getByRole('article', { name: 'Backup and restore' });
       await expect(english.getByRole('alert')).toContainText('private key doesn’t match');
       await expect(english.getByRole('alert')).toContainText('BACKUP_WRONG_KEY');
       await expect(english.getByRole('alert')).toBeFocused();
@@ -440,7 +463,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     }
     expect(dataDirectories()).toEqual(['forkwise-restored-' + manifest.backupId]);
     if (process.env.FORKWISE_BACKUP_CAPTURE === '1') writeFileSync(testInfo.outputPath('verified.json'), JSON.stringify({
-      width, height: 900, age: '1.3.2', tarEntries: ['manifest.json', 'workspace.sqlite'],
+      width, height: 900, age: execFileSync(age, ['--version'], { env: {}, encoding: 'utf8' }).trim(), tarEntries: ['manifest.json', 'workspace.sqlite'],
       ciphertext: { sha256: fingerprint(encrypted), bytes: encrypted.length },
       manifest, resources: assets.map(({ mime, bytes }) => ({ mime, sha256: fingerprint(bytes), bytes: bytes.length })),
       sourceDB: { before, after: sourceFingerprints(sourceFiles) }, restoredProjects: recordedProjects.length,
