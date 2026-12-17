@@ -115,16 +115,34 @@ export class WorkspaceBackup {
     this.access.project(actor, '*');
   }
 
-  private pending?: { recipient: string; digest: string };
+  private pending?: { previous: string | undefined; recipient: string; digest: string };
 
   private get catalog() {
     return new BackupRecords(join(dirname(realpathSync(this.db.name)), backupDirectoryName), this.settings.recipient);
   }
 
-  generateKey(actor: Principal) {
+  checkKey(actor: Principal, input: string) {
     this.authorize(actor);
     const { recipient, conflict } = this.catalog.read();
-    requireThat(!recipient && !conflict, 'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
+    requireThat(recipient && !conflict, 'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
+    const keygen = findAge('age-keygen');
+    requireThat(keygen, 'BACKUP_CONFIG', '请安装 age 和 age-keygen 后重开工作台。', 503);
+    const keys = input.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+    if (Buffer.byteLength(input) <= 16_384 && keys.length && keys.every(key => identityPattern.test(key))) {
+      try {
+        const output = execFileSync(keygen, ['-y'], {
+          input: keys.join('\n') + '\n', env: {}, encoding: 'utf8', stdio: 'pipe',
+        });
+        if (output.trim().split(/\r?\n/).includes(recipient)) return { matches: true };
+      } catch { /* Never expose keygen diagnostics or the private input. */ }
+    }
+    throw new DomainError('BACKUP_KEY_MISMATCH', '密钥与当前工作台不匹配，请重新选择。', 409);
+  }
+
+  generateKey(actor: Principal, replace: boolean) {
+    this.authorize(actor);
+    const { recipient, conflict } = this.catalog.read();
+    requireThat(!!recipient === replace && !conflict, 'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
     const keygen = findAge('age-keygen');
     requireThat(keygen && findAge(), 'BACKUP_CONFIG', '请安装 age 和 age-keygen 后重开工作台。', 503);
     try {
@@ -132,7 +150,7 @@ export class WorkspaceBackup {
       const key = execFileSync(keygen, ['-pq=false'], options);
       const publicKey = execFileSync(keygen, ['-y'], { ...options, input: key, encoding: 'utf8' }).trim();
       if (!recipientPattern.test(publicKey)) throw new Error();
-      this.pending = { recipient: publicKey, digest: createHash('sha256').update(key).digest('hex') };
+      this.pending = { previous: recipient, recipient: publicKey, digest: createHash('sha256').update(key).digest('hex') };
       return key;
     } catch {
       throw new DomainError('BACKUP_KEYGEN', '无法生成恢复密钥，请检查 age-keygen 版本并重试。', 503);
@@ -163,14 +181,16 @@ export class WorkspaceBackup {
     }
   }
 
-  async save(actor: Principal, digest: string | undefined) {
+  async save(actor: Principal, digest: string | undefined, replace: boolean, signal: AbortSignal) {
     this.authorize(actor);
     const catalog = this.catalog;
     const current = catalog.read();
-    const first = current.recipient === undefined;
-    requireThat(!current.conflict && (first ? this.pending && this.pending.digest === digest : digest === undefined),
-      'BACKUP_CHANGED', '密钥不匹配或配置已变更，请重新打开备份页。', 409);
-    const recipient = current.recipient ?? this.pending!.recipient;
+    const pending = this.pending;
+    const change = !current.recipient || replace;
+    requireThat(!current.conflict && (!replace || current.recipient) && (change
+      ? pending && pending.previous === current.recipient && pending.digest === digest
+      : digest === undefined), 'BACKUP_CHANGED', '密钥不匹配或配置已变更，请重新打开备份页。', 409);
+    const recipient = change ? pending!.recipient : current.recipient!;
     let committed: ReturnType<BackupRecords['publish']> | undefined;
     try {
       return await this.encrypt(recipient, async (path, stage, id, createdAt) => {
@@ -185,8 +205,9 @@ export class WorkspaceBackup {
           await file.close();
         }
         this.authorize(actor);
-        committed = catalog.publish(path, stage, recipient, first, id, createdAt, size);
-        delete this.pending;
+        requireThat(!replace || !signal.aborted, 'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
+        committed = catalog.publish(path, stage, recipient, current.recipient, id, createdAt, size);
+        if (change && this.pending === pending) delete this.pending;
         return committed;
       });
     } catch (error) {

@@ -15,6 +15,8 @@ const reasons: Record<string, string> = {
   '无法写入本机备份，请检查目录权限和磁盘空间后重试。': 'Cannot save the local backup. Check permissions and disk space, then retry.',
   '找不到完整的本机备份文件。': 'The local backup file is missing or incomplete.',
   '文件不匹配，请重新选择刚保存的恢复密钥。': 'File does not match. Select the recovery key you just saved.',
+  '密钥与当前工作台不匹配，请重新选择。': 'Key does not match the current workspace. Choose another file.',
+  '换钥结果未确认。请保留新旧两份密钥，重新打开备份页核对当前密钥和本机记录。': 'Key change unconfirmed. Keep both keys. Reopen the backup page to check the current key and local backups.',
   '无法读取密钥文件，请重新选择。': 'Cannot read the key file. Select it again.',
   '所需媒体尚未持久保存，请完成或移除媒体后重试': 'Required media have not been saved. Finish saving or remove the media and retry.',
   '命令编号已用于不同请求': 'This command ID was used for a different request.',

@@ -15,12 +15,13 @@ type BackupStatus = {
 };
 type BackupPreview = { sourceVersion: string };
 type RestoreResult = BackupPreview & { directory: string };
-type BackupAction = 'create' | 'key' | 'check' | 'download' | 'validate' | 'restore';
+type BackupAction = 'create' | 'key' | 'check' | 'current' | 'download' | 'validate' | 'restore';
 const endpoint = '/api/workspace/backup';
 const progress = {
   create: '正在制作加密备份…',
   key: '正在生成恢复密钥…',
   check: '正在核对密钥…',
+  current: '正在核对当前恢复密钥…',
   download: '正在读取加密文件…',
   validate: '正在解密和校验备份…',
   restore: '正在重新校验并建立隔离恢复副本…',
@@ -55,13 +56,14 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
   const [status, setStatus] = useState<BackupStatus & { count: number }>();
   const [file, setFile] = useState<File>();
   const [busy, setBusy] = useState<BackupAction>();
-  const [completed, setCompleted] = useState<BackupAction>();
+  const [completed, setCompleted] = useState<BackupAction | 'replaced'>();
   const [error, setError] = useState<Error | string>('');
   const [validated, setValidated] = useState<BackupPreview>();
   const [restored, setRestored] = useState<RestoreResult>();
 
   const [cleanupPending, setCleanupPending] = useState(false);
-  const [setup, setSetup] = useState(false);
+  const [setup, setSetup] = useState<'first' | 'manage' | 'replace'>();
+  const replacing = setup === 'replace';
   const [expected, setExpected] = useState<string>();
   const [matched, setMatched] = useState(false);
   const [issues, setIssues] = useState<string[]>([]);
@@ -72,7 +74,7 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     : { cards: '卡片草稿或冲突', media: '图片或附件', canvas: '画布编辑或尚未确认的操作' };
 
   function cancel() {
-    setSetup(false);
+    setSetup(undefined);
     setExpected(undefined);
     setMatched(false);
     setError('');
@@ -117,14 +119,22 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
       setValidated(undefined);
       setRestored(undefined);
     }
+    let replacementSent = false;
     try {
       if (action === 'key') {
         setMatched(false);
         setExpected(undefined);
-        const key = await (await backupRequest('/key', { method: 'POST' })).blob();
+        const key = await (await backupRequest(replacing ? '/key/replace' : '/key', { method: 'POST' })).blob();
         const expectedDigest = await digest(key);
-        downloadBlob(key, 'forkwise-recovery.txt');
+        downloadBlob(key, replacing ? 'forkwise-recovery-' + crypto.randomUUID() + '.txt' : 'forkwise-recovery.txt');
         setExpected(expectedDigest);
+        setCompleted(action);
+      } else if (action === 'current') {
+        if (!(input instanceof File) || input.size > 16384) {
+          setError('无法读取密钥文件，请重新选择。');
+          return;
+        }
+        await backupRequest('/key/check', { method: 'POST', body: input });
         setCompleted(action);
       } else if (action === 'check') {
         setMatched(false);
@@ -136,7 +146,7 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
         setCompleted(action);
       } else if (action === 'create') {
         if (status.needsKey && !matched) {
-          setSetup(true);
+          setSetup('first');
           return;
         }
         if (input !== 'saved') {
@@ -144,14 +154,16 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
           setIssues(remaining);
           if (remaining.length) return;
         }
-        const response = await backupRequest('/create', {
+        replacementSent = replacing;
+        const response = await backupRequest(replacing ? '/create/replace' : '/create', {
           method: 'POST', headers: expected ? { 'X-Recovery-Digest': expected } : {},
         });
         const result = await response.json() as Pick<BackupStatus, 'records'> & { cleanupPending?: boolean };
+        if (replacing && (!Array.isArray(result?.records) || !result.records.length)) throw new Error();
         setCleanupPending(!!result.cleanupPending);
         setStatus({ ...status, records: result.records, needsKey: false });
         cancel();
-        setCompleted(action);
+        setCompleted(replacing ? 'replaced' : action);
       } else if (action === 'download') {
         const response = await backupRequest('/records/' + input, { method: 'POST' });
         const filename = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1]
@@ -172,7 +184,10 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
       }
     } catch (failure) {
       if (failure instanceof MappingError && failure.status === 401) onUnauthorized();
-      else if (action === 'check') setError('无法读取密钥文件，请重新选择。');
+      else if (replacementSent && (!(failure instanceof MappingError) || failure.code.startsWith('HTTP_'))) {
+        cancel();
+        setError('换钥结果未确认。请保留新旧两份密钥，重新打开备份页核对当前密钥和本机记录。');
+      } else if (action === 'check') setError('无法读取密钥文件，请重新选择。');
       else setError(failure instanceof Error ? failure : '本机备份服务暂时不可用，请重试。');
     } finally {
       setBusy(undefined);
@@ -184,11 +199,14 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     create: 'Creating encrypted backup…',
     key: 'Generating recovery key…',
     check: 'Checking recovery key…',
+    current: 'Checking current recovery key…',
     download: 'Reading encrypted file…',
     validate: 'Decrypting and checking backup…',
     restore: 'Checking again and creating an isolated copy…',
   } : progress;
   const done = en ? {
+    current: 'Key matches the current workspace. No copy was created.',
+    replaced: 'Encrypted backup saved locally. Future backups will use the new key.',
     create: 'Encrypted backup saved locally.',
     key: 'Key download requested. Check your browser downloads.',
     check: 'Key matches. Confirm to create the backup.',
@@ -196,6 +214,8 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     validate: 'Backup verified. You can now create an isolated copy.',
     restore: 'Isolated copy created. Open it separately to check it.',
   } : {
+    current: '密钥与当前工作台匹配，未创建副本。',
+    replaced: '加密备份已写入本机，后续备份已更换为新密钥。',
     create: '加密备份已写入本机。',
     key: '恢复密钥已发起下载，请检查浏览器下载记录。',
     check: '密钥匹配，请确认创建备份。',
@@ -215,21 +235,48 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     {cleanupPending && <p>{en ? 'Backup saved. The empty temporary folder could not be removed. Check folder permissions.'
       : '备份已保存，空临时目录未能清理，请检查目录权限。'}</p>}
     <div className="workspace-backup-actions">
-      <button className="backup-now" type="button" disabled={!status || !!status.backupBlockedReason || setup || !!issues.length}
+      <button className="backup-now" type="button" disabled={!status || !!status.backupBlockedReason || !!setup || !!issues.length}
         aria-disabled={!!busy || undefined} onClick={() => void run('create')}>{en ? 'Back up now' : '立即备份'}</button>
       <button type="button" aria-expanded={scopeOpen} onClick={() => setScopeOpen(!scopeOpen)}>{en ? 'Backup scope' : '备份范围'}</button>
       <button type="button" aria-expanded={restoreOpen} disabled={!!busy} onClick={() => setRestoreOpen(!restoreOpen)}>{en ? 'Restore from file' : '从文件恢复'}</button>
+      {status && !status.needsKey && !status.backupBlockedReason && !setup &&
+        <button type="button" disabled={!!busy || !!issues.length} onClick={() => {
+          cancel();
+          setSetup('manage');
+        }}>{en ? 'Manage recovery key' : '管理恢复密钥'}</button>}
     </div>
     {status?.backupBlockedReason && <p>{workspaceError(status.backupBlockedReason, language)}</p>}
     <div role="status">{busy ? pending[busy] : completed && done[completed]}</div>
     {error && <p role="alert" ref={alert} tabIndex={-1}>{workspaceError(error, language)}
       {!status && <button type="button" onClick={() => { setError(''); setAttempt(attempt + 1); }}>{t.retry}</button>}
     </p>}
-    {setup && <section>
-      <h4>{en ? 'Save your recovery key' : '首次备份需保存恢复密钥'}</h4>
+    {(setup === 'manage' || replacing) && <section>
+      <h4>{en ? 'Manage recovery key' : '管理恢复密钥'}</h4>
+      <p>{en ? 'Old backups still require their original keys. If all copies of a key are lost, those backups cannot be decrypted. You can still set a new key for this workspace.'
+        : '旧备份仍需原密钥。丢失所有对应密钥后，旧备份将无法解密。你仍可为当前工作台重新设置密钥。'}</p>
+      {setup === 'manage' && <>
+        <label>{en ? 'Check current recovery key' : '核对当前恢复密钥'}
+          <input type="file" disabled={!!busy} onChange={event => {
+            const selected = event.target.files?.[0];
+            event.target.value = '';
+            if (selected) void run('current', selected);
+          }} />
+        </label>
+        <div className="workspace-backup-actions">
+          <button type="button" disabled={!!busy} onClick={() => {
+            cancel();
+            setSetup('replace');
+          }}>{en ? 'Replace recovery key' : '更换恢复密钥'}</button>
+          <button type="button" disabled={!!busy} onClick={cancel}>{en ? 'Cancel' : '取消'}</button>
+        </div>
+      </>}
+    </section>}
+    {(setup === 'first' || replacing) && <section>
+      <h4>{replacing ? en ? 'Only a successful new backup changes the key' : '新备份写入成功后才会更换密钥'
+        : en ? 'Save your recovery key' : '首次备份需保存恢复密钥'}</h4>
       <p>{en ? 'Keep the key separate from backups in a secure location. If all copies of this key are lost, these backups cannot be decrypted.'
         : '请将恢复密钥与备份分开保管，放在自己掌控的安全位置。丢失所有对应密钥后，见岔将无法解密这些备份。'}</p>
-      {!expected ? <button type="button" disabled={!!busy} onClick={() => void run('key')}>{en ? 'Save recovery key' : '保存恢复密钥'}</button>
+      {!expected ? <button type="button" disabled={!!busy} onClick={() => void run('key')}>{replacing ? en ? 'Save new recovery key' : '保存新恢复密钥' : en ? 'Save recovery key' : '保存恢复密钥'}</button>
         : <label>{en ? 'Select the recovery key you just saved' : '选择刚保存的恢复密钥'}
           <input type="file" disabled={!!busy} onChange={event => {
             const selected = event.target.files?.[0];
@@ -239,7 +286,7 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
           }} />
         </label>}
       <div className="workspace-backup-actions">
-        <button type="button" disabled={!!busy || !matched || !!issues.length} onClick={() => void run('create')}>{en ? 'Create encrypted backup' : '创建加密备份'}</button>
+        <button type="button" disabled={!!busy || !matched || !!issues.length} onClick={() => void run('create')}>{replacing ? en ? 'Create encrypted backup and replace key' : '创建加密备份并更换密钥' : en ? 'Create encrypted backup' : '创建加密备份'}</button>
         <button type="button" disabled={!!busy} onClick={cancel}>{en ? 'Cancel' : '取消'}</button>
       </div>
     </section>}

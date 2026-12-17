@@ -585,3 +585,123 @@ test('首次受管备份核对、重试保存、重开免密并解密三份真�
     record({ event: 'directory-reclaimed' });
   }
 });
+
+test('管理恢复密钥先核对与取消，丢失旧钥也能更换，重开验证新旧备份', async ({ page }, testInfo) => {
+  test.skip(!ageDirectory, '需要隔离的 age 和 age-keygen');
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'forkwise-key-browser-')));
+  const evidence = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
+  const record: RecordResource = event => {
+    if (evidence) appendFileSync(evidence, JSON.stringify({ at: new Date().toISOString(), fixturePID: process.pid, fixturePPID: process.ppid, directory: root, ...event }) + '\n');
+  };
+  record({ event: 'allocate-directory' });
+  const directory = join(root, 'source');
+  let server: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const original = join(root, 'original.txt');
+    const replacement = join(root, 'replacement.txt');
+    const keygen = join(ageDirectory!, 'age-keygen');
+    execFileSync(keygen, ['-pq=false', '-o', original], { env: {}, stdio: 'pipe' });
+    const recipient = execFileSync(keygen, ['-y', original], { env: {}, encoding: 'utf8' }).trim();
+    const settings = { PATH: ageDirectory, FORKWISE_BACKUP_RECIPIENT: recipient };
+    server = await start(directory, settings, record);
+    await page.goto(server.url);
+    await createTestProject(page);
+    const { dialog } = await openBackup(page);
+    const click = (name: string) => dialog.getByRole('button', { name, exact: true }).click();
+    const copies = dialog.getByRole('button', { name: '另存加密文件' });
+    await click('立即备份');
+    await expect(copies).toHaveCount(1);
+    const folder = join(directory, 'workspace-backups');
+    const catalog = join(folder, 'catalog.json');
+    const before = readFileSync(catalog, 'utf8');
+    const entries = readdirSync(root);
+    await expect(dialog.getByRole('button', { name: '管理恢复密钥' })).toBeVisible({ timeout: 3000 });
+    await click('管理恢复密钥');
+    await expect(dialog).toContainText('旧备份仍需原密钥');
+    await expect(dialog).toContainText('无法解密');
+    const check = dialog.getByLabel('核对当前恢复密钥');
+    await check.setInputFiles(original);
+    await expect(dialog.getByRole('status')).toContainText('与当前工作台匹配');
+    await check.setInputFiles({ name: 'wrong.txt', mimeType: 'text/plain', buffer: Buffer.from('wrong') });
+    await expect(dialog.getByRole('alert')).toContainText('不匹配');
+    await click('取消');
+    const choose = dialog.getByLabel('选择刚保存的恢复密钥');
+    for (const cancel of [true, false]) {
+      await click('管理恢复密钥');
+      await click('更换恢复密钥');
+      const download = page.waitForEvent('download');
+      await click('保存新恢复密钥');
+      await (await download).saveAs(replacement);
+      await choose.setInputFiles(original);
+      await expect(dialog.getByRole('alert')).toContainText('不匹配');
+      const confirm = dialog.getByRole('button', { name: '创建加密备份并更换密钥' });
+      await expect(confirm).toBeDisabled();
+      await choose.setInputFiles(replacement);
+      await expect(confirm).toBeEnabled();
+      expect(readFileSync(catalog, 'utf8')).toBe(before);
+      expect(readdirSync(root).sort()).toEqual([...entries, 'replacement.txt'].sort());
+      if (cancel) await click('取消');
+      else await confirm.click();
+    }
+    await expect(copies).toHaveCount(2);
+    await expect(dialog.getByRole('status')).toContainText('已更换');
+    if (process.env.FORKWISE_BACKUP_CAPTURE === '1') await page.screenshot({ path: testInfo.outputPath('changed.png') });
+    await page.keyboard.press('Escape');
+    await stop(server, record);
+    server = undefined;
+    server = await start(directory, settings, record);
+    await page.goto(server.url);
+    await openBackup(page);
+    await click('立即备份');
+    await expect(copies).toHaveCount(3);
+    await click('管理恢复密钥');
+    await check.setInputFiles(original);
+    await expect(dialog.getByRole('alert')).toContainText('不匹配');
+    await check.setInputFiles(replacement);
+    await expect(dialog.getByRole('status')).toContainText('与当前工作台匹配');
+    const { records } = JSON.parse(readFileSync(catalog, 'utf8'));
+    for (const [index, item] of records.entries()) {
+      const decrypt = (identity: string) => execFileSync(join(ageDirectory!, 'age'),
+        ['-d', '-i', identity, join(folder, item.id + '.tar.age')], { env: {}, stdio: 'pipe', maxBuffer: 16000000 });
+      expect(decrypt(index === 2 ? original : replacement).includes(Buffer.from('AGE-SECRET-KEY-'))).toBe(false);
+      expect(() => decrypt(index === 2 ? replacement : original)).toThrow(/no identity matched/);
+    }
+    expect(readFileSync(catalog).includes(Buffer.from('AGE-SECRET-KEY-'))).toBe(false);
+    expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]).includes('AGE-SECRET-KEY-'))).toBe(false);
+
+    await click('更换恢复密钥');
+    const download = page.waitForEvent('download');
+    await click('保存新恢复密钥');
+    const last = join(root, 'no-receipt.txt');
+    await (await download).saveAs(last);
+    await choose.setInputFiles(last);
+    const publish = server.origin + endpoint + '/create/replace';
+    await page.route(publish, route => route.fulfill({ status: 503,
+      json: { code: 'BACKUP_SPACE', message: '磁盘空间不足，请释放空间后重试。已有备份不会自动删除。' },
+    }), { times: 1 });
+    await click('创建加密备份并更换密钥');
+    await expect(dialog.getByRole('alert')).toContainText('磁盘空间不足');
+    await page.route(publish, async route => {
+      const committed = await route.fetch();
+      expect(committed.status()).toBe(201);
+      await route.abort();
+    }, { times: 1 });
+    await click('创建加密备份并更换密钥');
+    const alert = page.locator('.workspace-backup [role="alert"]');
+    await expect(alert).toContainText('请保留新旧两份密钥', { timeout: 3000 });
+    await click('English');
+    await expect(alert).toContainText('Keep both keys');
+    await page.locator('.workspace-backup').getByRole('button', { name: '简体中文' }).click();
+    await page.keyboard.press('Escape');
+    await openBackup(page);
+    await expect(copies).toHaveCount(4);
+    await click('管理恢复密钥');
+    await check.setInputFiles(last);
+    await expect(dialog.getByRole('status')).toContainText('与当前工作台匹配');
+  } finally {
+    if (server) await stop(server, record);
+    rmSync(root, { recursive: true });
+    expect(existsSync(root)).toBe(false);
+    record({ event: 'directory-reclaimed' });
+  }
+});

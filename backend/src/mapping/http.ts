@@ -512,12 +512,18 @@ export function createWorkspaceApp(
   const backup = mapping.backup;
   if (backup) {
     app.get('/api/workspace/backup', (c) => c.json(backup.status(c.get('principal'))));
-    app.post('/api/workspace/backup/key', (c) => c.body(backup.generateKey(c.get('principal')), 200, {
-      'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store',
-      'Content-Disposition': 'attachment; filename="forkwise-recovery.txt"',
-    }));
-    app.post('/api/workspace/backup/create', async (c) =>
-      c.json(await backup.save(c.get('principal'), c.req.header('X-Recovery-Digest')), 201));
+    app.post('/api/workspace/backup/key/check', async (c) =>
+      c.json(backup.checkKey(c.get('principal'), await c.req.text())));
+    app.on('POST', ['/api/workspace/backup/key', '/api/workspace/backup/key/replace'], (c) =>
+      c.body(backup.generateKey(c.get('principal'), c.req.path.endsWith('/replace')), 200, {
+        'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store',
+        'Content-Disposition': 'attachment; filename="forkwise-recovery.txt"',
+      }));
+    app.on('POST', ['/api/workspace/backup/create', '/api/workspace/backup/create/replace'], async (c) => {
+      const signal = shutdown ? AbortSignal.any([shutdown, c.req.raw.signal]) : c.req.raw.signal;
+      return c.json(await backup.save(c.get('principal'), c.req.header('X-Recovery-Digest'),
+        c.req.path.endsWith('/replace'), signal), 201);
+    });
     app.on('POST', ['/api/workspace/backup/download', '/api/workspace/backup/records/:id'], async (c) => {
       const id = c.req.param('id');
       const { body, filename, size } = id ? await backup.download(c.get('principal'), id) : await backup.create(c.get('principal'));

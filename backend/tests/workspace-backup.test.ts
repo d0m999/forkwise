@@ -453,7 +453,7 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
       [{ Origin: 'http://127.0.0.1:1029' }, 403],
       [{ 'Sec-Fetch-Site': 'cross-site' }, 403],
     ] as const) {
-      for (const path of ['/download', '/create', '/key', '/records/unknown'])
+      for (const path of ['/download', '/create', '/key', '/key/check', '/key/replace', '/create/replace', '/records/unknown'])
         expect((await source.request(backupEndpoint + path, { method: 'POST', headers })).status).toBe(status);
       expect((await source.request(backupEndpoint + '/restore', { method: 'POST', headers: { ...headers, 'Content-Type': 'application/octet-stream' }, body: 'blocked' })).status).toBe(status);
     }
@@ -833,4 +833,166 @@ it.skipIf(!ageDirectory)('发布后临时目录清理失败仍返回首条成功
       expect(readdirSync(join(root, stages[0]!))).toEqual([]);
     } finally { await stop(source.child); }
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+it.skipIf(!ageDirectory)('管理恢复密钥只读核对，换钥写满和重开回滚，成功后兼容原启动公钥并拒绝陌生配置', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-key-change-'));
+  const directory = join(root, 'source');
+  const children: ChildProcess[] = [];
+  try {
+    const original = makeKey(root, 'original');
+    const other = makeKey(root, 'different');
+    const settings = { PATH: ageDirectory, FORKWISE_BACKUP_RECIPIENT: original.FORKWISE_BACKUP_RECIPIENT };
+    let w = await launch(directory, settings, `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const rename = fs.renameSync;
+      let attempt = 0;
+      fs.renameSync = (from, to) => {
+        if (to.endsWith('/catalog.json') && ++attempt === 2)
+          throw Object.assign(new Error('fixture'), {code:'ENOSPC'});
+        return rename(from, to);
+      };
+      syncBuiltinESMExports();
+    `);
+    children.push(w.child);
+    const post = (action: string, digest?: string) => w.request(backupEndpoint + action, {
+      method: 'POST', headers: digest ? { 'X-Recovery-Digest': digest } : {},
+    });
+    const check = (path: string) => w.request(backupEndpoint + '/key/check', { method: 'POST', body: readFileSync(path) });
+    const catalog = join(directory, 'workspace-backups', 'catalog.json');
+    expect((await post('/create')).status).toBe(201);
+    const before = readFileSync(catalog, 'utf8');
+    expect((await check(original.FORKWISE_BACKUP_IDENTITY)).status).toBe(200);
+    expect((await check(other.FORKWISE_BACKUP_IDENTITY)).status).toBe(409);
+    const pending = await post('/key/replace');
+    expect(pending.headers.get('cache-control')).toContain('no-store');
+    const digest = sha(Buffer.from(await pending.arrayBuffer()));
+    expect((await post('/create/replace')).status).toBe(409);
+    expect((await post('/create/replace', sha('wrong'))).status).toBe(409);
+    expect((await post('/create', digest)).status).toBe(409);
+    expect(await json(await post('/create/replace', digest), 503)).toMatchObject({ code: 'BACKUP_SPACE' });
+    expect(readFileSync(catalog, 'utf8')).toBe(before);
+    expect(readdirSync(join(directory, 'workspace-backups'))).toHaveLength(2);
+    await stop(w.child);
+    w = await launch(directory, settings);
+    children.push(w.child);
+    expect((await post('/create/replace', digest)).status).toBe(409);
+    expect((await check(original.FORKWISE_BACKUP_IDENTITY)).status).toBe(200);
+    const key = Buffer.from(await (await post('/key/replace')).arrayBuffer());
+    expect((await post('/create/replace', sha(key))).status).toBe(201);
+    expect((await post('/create/replace', sha(key))).status).toBe(409);
+    await stop(w.child);
+    w = await launch(directory, settings);
+    children.push(w.child);
+    expect((await check(original.FORKWISE_BACKUP_IDENTITY)).status).toBe(409);
+    expect((await post('/create')).status).toBe(201);
+    expect((await (await w.request(backupEndpoint)).json()).records).toHaveLength(3);
+    await stop(w.child);
+    w = await launch(directory, other);
+    children.push(w.child);
+    expect((await post('/key/replace')).status).toBe(409);
+    expect((await post('/create')).status).toBe(409);
+  } finally {
+    for (const child of children.reverse()) await stop(child);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(!ageDirectory).each(['提交前', '提交后'])('只有启动公钥时直接换钥，发布密文后%s中断重开使用对应公钥', async phase => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-change-interrupted-'));
+  const directory = join(root, 'source');
+  const children: ChildProcess[] = [];
+  try {
+    const original = makeKey(root, 'original');
+    const settings = { PATH: ageDirectory, FORKWISE_BACKUP_RECIPIENT: original.FORKWISE_BACKUP_RECIPIENT };
+    const w = await launch(directory, settings, `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        if (to.endsWith('/catalog.json') && JSON.parse(fs.readFileSync(from, 'utf8')).records.length) {
+          if (${phase === '提交后'}) rename(from, to);
+          process.exit(0);
+        }
+        return rename(from, to);
+      };
+      syncBuiltinESMExports();
+    `);
+    children.push(w.child);
+    const key = await w.request(backupEndpoint + '/key/replace', { method: 'POST' });
+    expect(key.status).toBe(200);
+    const next = Buffer.from(await key.arrayBuffer());
+    const replacement = join(root, 'replacement');
+    writeFileSync(replacement, next, { mode: 0o600 });
+    const exited = once(w.child, 'exit');
+    await expect(w.request(backupEndpoint + '/create/replace', {
+      method: 'POST', headers: { 'X-Recovery-Digest': sha(next) },
+    })).rejects.toThrow();
+    await exited;
+    const folder = join(directory, 'workspace-backups');
+    expect(readdirSync(folder).filter(name => name.endsWith('.tar.age'))).toHaveLength(1);
+    const reopened = await launch(directory, settings);
+    children.push(reopened.child);
+    const status = await (await reopened.request(backupEndpoint)).json();
+    expect(status.backupBlockedReason).toBeNull();
+    expect(status.records).toHaveLength(phase === '提交前' ? 0 : 1);
+    const saved = await reopened.request(backupEndpoint + '/create', { method: 'POST' });
+    expect(saved.status).toBe(201);
+    const { records: [record] } = await saved.json();
+    const identity = phase === '提交前' ? original.FORKWISE_BACKUP_IDENTITY : replacement;
+    const tar = execFileSync(join(ageDirectory!, 'age'), ['-d', '-i', identity, join(folder, record.id + '.tar.age')], { env: {}, stdio: 'pipe', maxBuffer: 16000000 });
+    expect(tar.includes(Buffer.from('workspace.sqlite'))).toBe(true);
+  } finally {
+    for (const child of children.reverse()) await stop(child);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(!ageDirectory)('确认换钥后请求在密文发布前断开，保留原公钥和记录', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-change-aborted-'));
+  const directory = join(root, 'source');
+  const original = makeKey(root, 'original');
+  let workspace: Workspace | undefined;
+  try {
+    workspace = await launch(directory, { PATH: ageDirectory, FORKWISE_BACKUP_RECIPIENT: original.FORKWISE_BACKUP_RECIPIENT }, `
+      import fs from 'node:fs/promises';
+      import { Server } from 'node:http';
+      import { syncBuiltinESMExports } from 'node:module';
+      const open = fs.open;
+      const emit = Server.prototype.emit;
+      let closed;
+      Server.prototype.emit = function(event, ...args) {
+        if (event === 'request' && args[0].url.endsWith('/create/replace')) {
+          closed = new Promise(resolve => args[1].once('close', resolve));
+        }
+        return emit.call(this, event, ...args);
+      };
+      fs.open = async (file, ...args) => {
+        if (closed && file.endsWith('/workspace.tar.age')) {
+          process.stdout.write('ready');
+          await closed;
+        }
+        return open(file, ...args);
+      };
+      syncBuiltinESMExports();
+    `);
+    expect((await workspace.request(backupEndpoint + '/create', { method: 'POST' })).status).toBe(201);
+    const catalog = join(directory, 'workspace-backups', 'catalog.json');
+    const before = readFileSync(catalog, 'utf8');
+    const key = await workspace.request(backupEndpoint + '/key/replace', { method: 'POST' });
+    const controller = new AbortController();
+    const ready = once(workspace.child.stdout!, 'data');
+    const pending = workspace.request(backupEndpoint + '/create/replace', {
+      method: 'POST', headers: { 'X-Recovery-Digest': sha(Buffer.from(await key.arrayBuffer())) }, signal: controller.signal,
+    });
+    expect(String((await ready)[0])).toContain('ready');
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await expect.poll(() => readdirSync(root).filter(name => name.startsWith('.forkwise-backup-'))).toEqual([]);
+    expect(readFileSync(catalog, 'utf8')).toBe(before);
+  } finally {
+    if (workspace) await stop(workspace.child);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
