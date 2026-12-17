@@ -4853,8 +4853,8 @@ function Workspace() {
   const toolsBlocked = !state || !layout.mainVisible || workspaceAccess !== 'ready' || projectChangeBlocked ||
     !!pendingAction.current || composition.current || strokeDraw.hasPending() || connectorCreate.hasPending() || connectorEdit.hasPending() ||
     imageGeometry.hasPending(state.project.id) || imageInput.hasPending(state.project.id) || imageGeometry.cropping?.projectId === state.project.id;
-  const historyUnavailable = toolsBlocked || hasActiveCardDraft() || shapeText.hasPending() ||
-    connectorLabel.hasPending() || pose.pending || shapeMove.pending || cardLayout.pending || appearance.pending;
+  const historyUnavailable = toolsBlocked || !!conflict || !!failedDraft || !!pose.error || !!pose.conflict ||
+    shapeText.hasPending() || connectorLabel.hasPending() || shapeMove.pending || cardLayout.pending || appearance.pending;
   const appearanceError = !settingsSource && workspaceAccess === 'ready' && (workspaceAppearance.issue === 'read'
     ? <div className="appearance-save-error" role="alert" data-project-navigation>
         {t.readFailed} <button type="button" onClick={workspaceAppearance.retry}>{t.retry}</button>
@@ -4864,7 +4864,10 @@ function Workspace() {
     {(['undo', 'redo'] as const).map(direction => {
       const available = currentStack?.[direction] ?? (direction === 'undo' && textUndo &&
         textUndo.projectId === state?.project.id && textUndo.revision === state.project.revision);
-      const disabled = historyUnavailable || !available || (direction === 'undo' ? texts.blocksUndo() : texts.hasPending());
+      // 撤销可等普通正文或移动回执，travel 会在读历史前排空保存。重做仍须先确认当前编辑。
+      const waitForSave = direction === 'redo' || savingDraft?.field !== 'body' || savingDraft.projectId !== state?.project.id;
+      const disabled = historyUnavailable || !available || (hasActiveCardDraft() && waitForSave) ||
+        (direction === 'undo' ? texts.blocksUndo() : texts.hasPending() || pose.pending);
       return <CanvasToolButton key={direction} label={direction === 'undo' ? "撤销" : "重做"}
         aria-disabled={disabled} onMouseDown={event => event.preventDefault()}
         onClick={() => { if (!disabled) void travel(direction); }} />;
