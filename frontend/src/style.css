@@ -1376,12 +1376,13 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
     display: none;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  * {
-    scroll-behavior: auto !important;
-    transition: none !important;
-    animation: none !important;
-  }
+:root[data-reduced-motion],
+:root[data-reduced-motion] *,
+:root[data-reduced-motion] *::before,
+:root[data-reduced-motion] *::after {
+  scroll-behavior: auto !important;
+  transition: none !important;
+  animation: none !important;
 }
 
 .move-handle {
@@ -2020,7 +2021,6 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 @starting-style { .project-search[open] { opacity: 0; } }
 .project-search .search-preview > h2 { max-height: 30%; overflow: auto; flex: none; }
 @media (max-height: 599px) { .search-content { flex: 1 0 var(--search-short-content-height); } }
-@media (prefers-reduced-motion: reduce) { .project-search { transition: none; } }
 
 .search-document { padding-left: var(--search-space-xl); }
 .search-document [data-fold-for] { position: absolute; left: var(--search-fold-offset); top: 0; width: var(--search-space-xl); height: var(--search-space-xl); padding: var(--search-outline-width); border: 0; background: transparent; }

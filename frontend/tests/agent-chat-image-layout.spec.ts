@@ -457,5 +457,10 @@ test('定位完全被同源大图遮住的图片，在最上层短暂显示目�
   const ctx=createCanvas(1,1).getContext('2d');ctx.drawImage(await loadImage(pixel),0,0);
   expect(Array.from(ctx.getImageData(0,0,1,1).data)).toEqual([255,176,0,255]);
   await expect(highlight).toHaveCount(0);
+  await page.getByRole('button',{name:'定位图片 A',exact:true}).click();
+  await expect(highlight).toBeVisible();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(highlight).toHaveCSS('animation-name', 'none');
+  await expect(highlight).toHaveCount(0, { timeout: 3000 });
   expect((await workspace.state()).images!.map(row=>row.item)).toEqual(images.map(row=>row.item));
 });

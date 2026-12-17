@@ -40,6 +40,7 @@ export function SettingsReset({ page, appearance: { value, save } }: AppearanceC
       patch.language = undefined;
     }
     setting('tooltips', t.tooltips, initialAppearance.tooltips, toggle);
+    setting('reduceMotion', t.reduceMotion, 'system', mode => t[mode]);
   } else if (page === 'canvasControls') {
     setting('toolLock', t.toolLock, false, toggle);
     for (const key of ['edgeAutoScroll', 'fullCardSelection', 'pasteAtCursor', 'canvasDots', 'alignmentSnap'] as const)

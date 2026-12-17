@@ -283,10 +283,16 @@ test("40/60只读全文首命中导航，切卡不动地图，窄窗列表与预
   await expect(dialog.locator(".search-results")).not.toBeVisible();
 });
 
-for (const mode of ["普通画布", "写字板并排", "减少动态效果", "中键接管", "形状引用"]) {
+for (const mode of ["普通画布", "写字板并排", "减少动态效果", "始终减少", "中键接管", "形状引用"]) {
   test(`远距离定位全程保持缩放：${mode}`, async ({ page, workspace, browser }, info) => {
-    const reduced = mode === "减少动态效果", shape = mode === "形状引用";
-    await page.emulateMedia({ reducedMotion: reduced ? "reduce" : "no-preference" });
+    const reduced = mode === "减少动态效果" || mode === "始终减少", shape = mode === "形状引用";
+    await page.emulateMedia({ reducedMotion: mode === "减少动态效果" ? "reduce" : "no-preference" });
+    if (mode === "始终减少") {
+      await page.getByRole("button", { name: "项目导航", exact: true }).click();
+      await page.getByRole("button", { name: "偏好设置", exact: true }).click();
+      await page.getByRole("combobox", { name: "减少动态效果" }).selectOption("always", { timeout: 3000 });
+      await page.keyboard.press("Escape");
+    }
     const projectId = (await workspace.state()).project.id;
     const far = { x: 2400, y: 1350 };
     if (shape) {

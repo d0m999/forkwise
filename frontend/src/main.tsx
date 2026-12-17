@@ -3262,6 +3262,13 @@ function Workspace() {
     return true;
   }
   const [referenceHighlight,setReferenceHighlight] = useState<{projectId:string;itemId:string;kind:'card'|'image';key:string} | null>(null);
+  // 减少动态时没有 animationend，定位提示仍需按时消失。
+  useEffect(() => {
+    if (!referenceHighlight) return;
+    const timer = setTimeout(() => setReferenceHighlight(current =>
+      current?.key === referenceHighlight.key ? null : current), 1400);
+    return () => clearTimeout(timer);
+  }, [referenceHighlight]);
   const highlightedReference = state?.project.id === referenceHighlight?.projectId && referenceHighlight
     ? (referenceHighlight.kind === 'image' ? state?.images : state?.cards)?.find(row=>row.item.id === referenceHighlight.itemId) : undefined;
   const [canvasLocation, setCanvasLocation] = useState<{
@@ -4530,7 +4537,7 @@ function Workspace() {
         }
       }
       void flow.setViewport(viewport, {
-        duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180,
+        duration: document.documentElement.hasAttribute("data-reduced-motion") ? 0 : 180,
         interpolate: "linear",
       });
       element?.focus({preventScroll:true});
@@ -5598,7 +5605,6 @@ function Workspace() {
                 className="image-reference-highlight"
                 data-image-item={referenceHighlight.kind === 'image' ? referenceHighlight.itemId : undefined}
                 data-card-item={referenceHighlight.kind === 'card' ? referenceHighlight.itemId : undefined}
-                onAnimationEnd={()=>setReferenceHighlight(current=>current?.key === referenceHighlight.key ? null : current)}
                 style={{left:highlightedReference.item.pose.x,top:highlightedReference.item.pose.y,
                   width:highlightedReference.item.pose.width,height:highlightedReference.item.pose.height}} />}
               <CanvasFrames drawMemberIds={frameDrawMemberIds} dropCandidateId={frameDropCandidate} key={`${state.project.id}:${frameEditorEpoch}`} state={state} preview={framePreview} selectedId={exportVisual ? null : selectedFrameId} selectedIds={exportVisual ? [] : selectedFrameIds} choose={chooseFrame}

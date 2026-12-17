@@ -141,7 +141,7 @@ const groups = [
   { id: 'workspace', pages: [
     { id: 'privacy', Content: PrivacyNotice, items: ['processing', 'consent', 'retention', 'records'] },
     { id: 'shortcuts' },
-    { id: 'appearance', Content: AppearanceControls, items: ['theme', 'mode', 'interfaceLanguage', 'tooltips'] },
+    { id: 'appearance', Content: AppearanceControls, items: ['theme', 'mode', 'interfaceLanguage', 'tooltips', 'reduceMotion'] },
   ] },
   { id: 'editor', pages: [
     { id: 'writingBoard', Content: BoardSettings, items: ['bodyFont', 'bodySize', 'bodyLineHeight', 'boardWidth', ...codeItems] },

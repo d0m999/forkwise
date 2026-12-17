@@ -66,6 +66,18 @@ export function useAppearance(ready: boolean, onUnauthorized: () => void) {
     return () => system.removeEventListener('change', update);
   }, [value?.mode]);
 
+  // 读回偏好前不启动过渡或动图，以免先播放再暂停。
+  const reduceMotion = value?.reduceMotion === 'always' || (!value && !issue);
+  useLayoutEffect(() => {
+    const system = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const update = () => {
+      document.documentElement.toggleAttribute('data-reduced-motion', reduceMotion || system.matches);
+    };
+    update();
+    system.addEventListener('change', update);
+    return () => system.removeEventListener('change', update);
+  }, [reduceMotion]);
+
   async function flush() {
     const next = pending.current;
     if (!Object.keys(next).length) return;
@@ -212,6 +224,18 @@ export function AppearanceControls({ appearance: { value, issue, save, retry } }
         onClick={() => save({ tooltips: !value.tooltips })}>
         {t.tooltips}<span>{value.tooltips ? t.on : t.off}{value.tooltips && <CheckIcon />}</span>
       </button>
+      <section data-setting="reduceMotion">
+        <h4>{t.accessibility}</h4>
+        <div className="reading-controls">
+          <label>{t.reduceMotion}
+            <select value={value.reduceMotion ?? 'system'}
+              onChange={event => save({ reduceMotion: event.target.value as WorkspaceAppearance['reduceMotion'] })}>
+              <option value="system">{t.system}</option>
+              <option value="always">{t.always}</option>
+            </select>
+          </label>
+        </div>
+      </section>
     </>}
     {issue === 'read' ? <p role="alert">{t.readFailed} <button type="button" onClick={retry}>{t.retry}</button></p>
       : !value && <p>{t.loading}</p>}

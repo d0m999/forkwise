@@ -29,7 +29,7 @@ export function animateBodyImage(
     preferenceKey ??
     canvas.closest<HTMLElement>("[data-block-id]")?.dataset.blockId ??
     canvas.dataset.gifUrl!;
-  const motion = matchMedia("(prefers-reduced-motion: reduce)");
+  const wantsPlayback = () => preferences.get(key) ?? !document.documentElement.hasAttribute('data-reduced-motion');
   let abort = new AbortController();
   let loadVersion = 0,
     failed = false;
@@ -56,7 +56,7 @@ export function animateBodyImage(
   canvas.style.visibility = "hidden";
   function update() {
     if (failed || !ready) return;
-    const requested = preferences.get(key) ?? !motion.matches;
+    const requested = wantsPlayback();
     const nextPlaying =
       requested &&
       visible &&
@@ -128,11 +128,12 @@ export function animateBodyImage(
       void load();
       return;
     }
-    preferences.set(key, !(preferences.get(key) ?? !motion.matches));
+    preferences.set(key, !wantsPlayback());
     update();
   };
   button.addEventListener("click", toggle);
-  motion.addEventListener("change", update);
+  const motion = new MutationObserver(update);
+  motion.observe(document.documentElement, { attributeFilter: ['data-reduced-motion'] });
   document.addEventListener("visibilitychange", update);
   const observer = new IntersectionObserver(
     (entries) => {
@@ -235,7 +236,7 @@ export function animateBodyImage(
       abort.abort();
       observer.disconnect();
       button.removeEventListener("click", toggle);
-      motion.removeEventListener("change", update);
+      motion.disconnect();
       document.removeEventListener("visibilitychange", update);
       decoder?.close();
       failure?.remove();
