@@ -17,7 +17,8 @@ import { checkWorkspaceRestore, workspaceFileDigest, writeWorkspaceSnapshot } fr
 import { BACKUP_MANIFEST, unpackWorkspaceBackup } from './workspace-backup-tar.js';
 import { WORKSPACE_DATABASE_FILENAME, WORKSPACE_DATABASE_VERSION } from './workspace-storage-contract.js';
 
-import { BackupRecords, backupDirectoryName, recipientPattern } from './workspace-backup-records.js';
+import { requireAllowed, type ProjectPurge, type Members } from './workspace-backup-retention.js';
+import { display, BackupRecords, backupDirectoryName, recipientPattern } from './workspace-backup-records.js';
 const identityPattern = /^AGE-SECRET-KEY-1[023456789ACDEFGHJKLMNPQRSTUVWXYZ]{58}$/;
 const manifestSchema = z.object({
   format: z.literal('forkwise-workspace-backup'),
@@ -107,7 +108,54 @@ export class WorkspaceBackup {
     private readonly db: Database.Database,
     private readonly access: AccessService,
     private readonly settings: WorkspaceBackupSettings,
-  ) {}
+  ) {
+    const expire = () => {
+      try {
+        this.catalog.retention.copies(true);
+      } catch {
+        // The next tick retries the independent copy ledger.
+      }
+      try {
+        this.catalog.expire();
+      } catch {
+        // An unreadable catalog is reported by status and retried on the next tick.
+      }
+    };
+    expire();
+    this.timer = setInterval(expire, 60_000).unref();
+  }
+
+  private readonly timer: NodeJS.Timeout;
+
+  close() {
+    clearInterval(this.timer);
+  }
+
+  // Internal project lifecycle input only. Never infer deletion from absence or a UI action.
+  scheduleProjectPurge(event: ProjectPurge) {
+    const catalog = this.catalog;
+    catalog.retention.schedule(event);
+    catalog.retention.copies(true);
+    catalog.expire();
+  }
+
+  retryCopies(actor: Principal) {
+    this.authorize(actor);
+    this.catalog.retention.copies(true);
+    return this.status(actor);
+  }
+
+  remove(actor: Principal, id: string, confirm: string) {
+    this.authorize(actor);
+    this.catalog.remove(id, confirm);
+    return this.status(actor);
+  }
+
+  setRetention(actor: Principal, days: 7 | 14 | 30) {
+    this.authorize(actor);
+    this.catalog.setRetention(days);
+    return this.status(actor);
+  }
 
   private authorize(actor: Principal) {
     this.access.validate(actor);
@@ -123,7 +171,7 @@ export class WorkspaceBackup {
 
   checkKey(actor: Principal, input: string) {
     this.authorize(actor);
-    const { recipient, conflict } = this.catalog.read();
+    const { recipient, conflict } = this.catalog.read(false);
     requireThat(recipient && !conflict, 'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
     const keygen = findAge('age-keygen');
     requireThat(keygen, 'BACKUP_CONFIG', '请安装 age 和 age-keygen 后重开工作台。', 503);
@@ -141,7 +189,7 @@ export class WorkspaceBackup {
 
   generateKey(actor: Principal, replace: boolean) {
     this.authorize(actor);
-    const { recipient, conflict } = this.catalog.read();
+    const { recipient, conflict } = this.catalog.read(false);
     requireThat(!!recipient === replace && !conflict, 'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
     const keygen = findAge('age-keygen');
     requireThat(keygen && findAge(), 'BACKUP_CONFIG', '请安装 age 和 age-keygen 后重开工作台。', 503);
@@ -171,10 +219,14 @@ export class WorkspaceBackup {
       }
     }
     try {
-      const { recipient, records, conflict } = this.catalog.read();
+      const { recipient, records, conflict, data, unknown } = this.catalog.read();
       const backupBlockedReason = missingAge ?? (conflict ? '启动公钥无效或与本机备份配置不一致，请检查原配置。'
         : !recipient && !findAge('age-keygen') ? '请安装 age 和 age-keygen 后重开工作台。' : null);
-      return { version, records, needsKey: recipient === undefined, backupBlockedReason, restoreBlockedReason };
+      const available = new Set(records.map(record => record.id));
+      const unavailable = data.records.filter(record => !available.has(record.id))
+        .map(record => ({ ...display(record), verified: false, unknownOrigin: unknown.has(record.id) }));
+      return { version, records, unavailable, ...this.catalog.retention.copies(false),
+        retentionDays: data.retentionDays, needsKey: recipient === undefined, backupBlockedReason, restoreBlockedReason };
     } catch (error) {
       if (!(error instanceof DomainError) || error.code !== 'BACKUP_CATALOG') throw error;
       return { version, records: null, needsKey: false, backupBlockedReason: error.message, restoreBlockedReason };
@@ -184,7 +236,7 @@ export class WorkspaceBackup {
   async save(actor: Principal, digest: string | undefined, replace: boolean, signal: AbortSignal) {
     this.authorize(actor);
     const catalog = this.catalog;
-    const current = catalog.read();
+    const current = catalog.read(false);
     const pending = this.pending;
     const change = !current.recipient || replace;
     requireThat(!current.conflict && (!replace || current.recipient) && (change
@@ -193,7 +245,7 @@ export class WorkspaceBackup {
     const recipient = change ? pending!.recipient : current.recipient!;
     let committed: ReturnType<BackupRecords['publish']> | undefined;
     try {
-      return await this.encrypt(recipient, async (path, stage, id, createdAt) => {
+      return await this.encrypt(recipient, async (path, stage, id, createdAt, members) => {
         const file = await open(path, 'r');
         let size: number;
         try {
@@ -204,9 +256,10 @@ export class WorkspaceBackup {
         } finally {
           await file.close();
         }
+        const { sha256 } = await workspaceFileDigest(path);
         this.authorize(actor);
         requireThat(!replace || !signal.aborted, 'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
-        committed = catalog.publish(path, stage, recipient, current.recipient, id, createdAt, size);
+        committed = catalog.publish(path, stage, recipient, current.recipient, id, createdAt, size, sha256, members);
         if (change && this.pending === pending) delete this.pending;
         return committed;
       });
@@ -230,7 +283,7 @@ export class WorkspaceBackup {
 
   async create(actor: Principal) {
     this.authorize(actor);
-    const { recipient, conflict } = this.catalog.read();
+    const { recipient, conflict } = this.catalog.read(false);
     requireThat(recipient && !conflict, 'BACKUP_CONFIG', '请先核对恢复密钥。', 503);
     return this.encrypt(recipient, (path, _stage, id, createdAt) => this.stream(path, id, createdAt));
   }
@@ -248,7 +301,7 @@ export class WorkspaceBackup {
     }
   }
 
-  private async encrypt<T>(recipient: string, complete: (path: string, stage: string, id: string, createdAt: string) => Promise<T>) {
+  private async encrypt<T>(recipient: string, complete: (path: string, stage: string, id: string, createdAt: string, members: Members) => Promise<T>) {
     const version = this.settings.version;
     const age = findAge();
     requireThat(age, 'BACKUP_CONFIG', '找不到 age，请安装并重开工作台。', 503);
@@ -256,8 +309,9 @@ export class WorkspaceBackup {
     const stage = await makeStage(parent, 'backup');
     try {
       const database = join(stage, WORKSPACE_DATABASE_FILENAME);
+      let members;
       try {
-        await writeWorkspaceSnapshot(this.db, database);
+        members = await writeWorkspaceSnapshot(this.db, database);
       } catch (error) {
         if (error instanceof DomainError) throw error;
         throw new DomainError('BACKUP_SNAPSHOT', '无法生成工作台快照，请检查数据库和可用磁盘空间。', 503);
@@ -276,7 +330,8 @@ export class WorkspaceBackup {
       await rm(archive);
       await rm(database);
       await rm(join(stage, BACKUP_MANIFEST));
-      return await complete(ciphertext, stage, backupId, createdAt);
+      requireAllowed(members, this.catalog.retention.read().deadlines);
+      return await complete(ciphertext, stage, backupId, createdAt, members);
     } finally {
       // An open descriptor can serve the ciphertext after unlink on macOS.
       await rm(stage, { recursive: true, force: true });
@@ -288,7 +343,7 @@ export class WorkspaceBackup {
   }
 
   restore(actor: Principal, input: ReadableStream<Uint8Array> | null) {
-    return this.withValidatedSnapshot(actor, input, (manifest, database, parent) => {
+    return this.withValidatedSnapshot(actor, input, (manifest, database, parent, members) => {
       const directory = join(parent, `forkwise-restored-${manifest.backupId}`);
       try {
         mkdirSync(directory, { mode: 0o700 });
@@ -298,9 +353,11 @@ export class WorkspaceBackup {
         throw new DomainError('BACKUP_TARGET', '无法在工作台旁创建恢复目录，请检查目录权限和可用空间。', 503);
       }
       try {
+        this.catalog.retention.register(manifest.backupId, directory, database, manifest.database.sha256, members);
         linkSync(database, join(directory, WORKSPACE_DATABASE_FILENAME));
-      } catch {
+      } catch (error) {
         rmdirSync(directory);
+        if (error instanceof DomainError) throw error;
         throw new DomainError('BACKUP_TARGET', '无法交付已校验的数据库，请检查目录权限和可用空间。', 503);
       }
       unlinkSync(database);
@@ -311,7 +368,7 @@ export class WorkspaceBackup {
   private async withValidatedSnapshot<Result>(
     actor: Principal,
     input: ReadableStream<Uint8Array> | null,
-    read: (manifest: BackupManifest, database: string, parent: string) => Result,
+    read: (manifest: BackupManifest, database: string, parent: string, members: Members) => Result,
   ) {
     this.authorize(actor);
     const age = findAge();
@@ -352,13 +409,21 @@ export class WorkspaceBackup {
         actual.bytes === manifest.database.bytes && actual.sha256 === manifest.database.sha256,
         'BACKUP_HASH', '数据库字节数或 SHA-256 与备份清单不符。',
       );
+      let members;
       try {
-        checkWorkspaceRestore(this.db, database);
+        members = checkWorkspaceRestore(this.db, database);
       } catch (error) {
         if (error instanceof DomainError) throw error;
         throw new DomainError('BACKUP_DATABASE_INTEGRITY', '无法读取或校验备份数据库。');
       }
-      return read(manifest, database, parent);
+      try {
+        this.catalog.verified(manifest.backupId, (await workspaceFileDigest(ciphertext)).sha256);
+      } catch (error) {
+        // An unreadable local index must not block an independently verified upload.
+        if (!(error instanceof DomainError)) throw error;
+      }
+      requireAllowed(members, this.catalog.retention.read().deadlines);
+      return read(manifest, database, parent, members);
     } finally {
       await rm(stage, { recursive: true, force: true });
     }

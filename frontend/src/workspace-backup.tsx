@@ -6,18 +6,36 @@ import { useContext, useEffectEvent, useLayoutEffect, useRef, useState } from 'r
 import { downloadBlob } from './download';
 import './workspace-backup.css';
 
+type BackupEntry = {
+  id: string;
+  createdAt: string;
+  expiresAt: string;
+  size: number;
+  kind: 'manual' | 'automatic' | 'pre-switch';
+  verified: boolean;
+  confirm: string | null;
+  unknownOrigin?: boolean;
+};
+
 type BackupStatus = {
   version: string;
   needsKey: boolean;
-  records: { id: string; createdAt: string; expiresAt: string; size: number; kind: 'manual'; verified: boolean }[] | null;
+  records: BackupEntry[] | null;
+  retentionDays: number;
+  unavailable: BackupEntry[];
+  pendingCopies: string[];
+  unknownCopies: string[];
   backupBlockedReason: string | null;
   restoreBlockedReason: string | null;
 };
 type BackupPreview = { sourceVersion: string };
 type RestoreResult = BackupPreview & { directory: string };
-type BackupAction = 'create' | 'key' | 'check' | 'current' | 'download' | 'validate' | 'restore';
+type BackupAction = 'copies' | 'retention' | 'remove' | 'create' | 'key' | 'check' | 'current' | 'download' | 'validate' | 'restore';
 const endpoint = '/api/workspace/backup';
 const progress = {
+  copies: '正在核对并清理到期副本…',
+  retention: '正在保存保留期…',
+  remove: '正在清理备份…',
   create: '正在制作加密备份…',
   key: '正在生成恢复密钥…',
   check: '正在核对密钥…',
@@ -67,7 +85,30 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
   const [expected, setExpected] = useState<string>();
   const [matched, setMatched] = useState(false);
   const [issues, setIssues] = useState<string[]>([]);
-  const records = status?.records ?? [];
+  const [manage, setManage] = useState(false);
+  const [removal, setRemoval] = useState<BackupEntry>();
+  const [retryRemoval, setRetryRemoval] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  const readRequest = useRef<AbortController | null>(null);
+  const tick = useEffectEvent(() => {
+    const time = Date.now();
+    setNow(time);
+    if (!busy && (status?.unknownCopies?.length || status?.pendingCopies?.length || status?.records?.some(entry => Date.parse(entry.expiresAt) <= time) ||
+        status?.unavailable?.some(entry => entry.confirm && Date.parse(entry.expiresAt) <= time))) {
+      setAttempt(value => value + 1);
+    }
+  });
+  useLayoutEffect(() => {
+    const timer = setInterval(tick, 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  const records = (status?.records ?? []).filter(entry => Date.parse(entry.expiresAt) > now);
+  const unavailable = [...status?.unavailable ?? [], ...(status?.records ?? []).filter(entry => Date.parse(entry.expiresAt) <= now)];
+  const kinds = en ? { manual: 'Manual backup', automatic: 'Automatic backup', 'pre-switch': 'Pre-switch backup' }
+    : { manual: '手动备份', automatic: '自动备份', 'pre-switch': '切换前备份' };
+  const formatTime = (date: string) => new Date(date).toLocaleString(en ? 'en' : 'zh-CN');
+  const day = 86_400_000;
+  const daysLeft = removal && Math.max(0, Math.ceil((Date.parse(removal.expiresAt) - now) / day));
   const lastBackup = records[0] && new Date(records[0].createdAt);
   const issueLabels: Record<string, string> = en
     ? { cards: 'Card drafts or conflicts', media: 'Images or attachments', canvas: 'Canvas edits or unconfirmed operations' }
@@ -90,11 +131,15 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
   const revokeOnRead = useEffectEvent(onUnauthorized);
   useLayoutEffect(() => {
     const request = new AbortController();
+    readRequest.current = request;
     void Promise.all([
       backupRequest('', { signal: request.signal }).then(response => response.json() as Promise<BackupStatus>),
       api.projects(),
     ]).then(([settings, projects]) => {
-      if (!request.signal.aborted) setStatus({ ...settings, count: projects.length });
+      if (request.signal.aborted) return;
+      setStatus({ ...settings, count: projects.length });
+      setRemoval(previous => [...settings.records ?? [], ...settings.unavailable ?? []]
+        .find(entry => previous && !entry.unknownOrigin && entry.id === previous.id && entry.confirm === previous.confirm));
     }, failure => {
       if (request.signal.aborted) return;
       if (failure instanceof MappingError && failure.status === 401) revokeOnRead();
@@ -111,6 +156,7 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
 
   async function run(action: BackupAction, input?: File | string) {
     if (busy || !status || (action === 'validate' && !file) || (action === 'restore' && !validated)) return;
+    readRequest.current?.abort();
     onBusy(true);
     setBusy(action);
     setError('');
@@ -121,7 +167,20 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     }
     let replacementSent = false;
     try {
-      if (action === 'key') {
+      if (action === 'copies') {
+        const response = await backupRequest('/retry-copies', { method: 'POST' });
+        setStatus({ ...status, ...await response.json() });
+        setCompleted(action);
+      } else if (action === 'retention' || action === 'remove') {
+        const path = action === 'remove' ? '/records/' + removal!.id + '/remove' : '/retention';
+        const response = await backupRequest(path, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(action === 'remove' ? { confirm: removal!.confirm } : { days: Number(input) }),
+        });
+        setStatus({ ...status, ...await response.json() });
+        setRemoval(undefined);
+        setCompleted(action);
+      } else if (action === 'key') {
         setMatched(false);
         setExpected(undefined);
         const key = await (await backupRequest(replacing ? '/key/replace' : '/key', { method: 'POST' })).blob();
@@ -176,6 +235,7 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
         });
         if (action === 'validate') {
           setValidated(await response.json() as BackupPreview);
+          if (records.length) setAttempt(value => value + 1);
           setCompleted(action);
         } else {
           setRestored(await response.json() as RestoreResult);
@@ -183,6 +243,10 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
         }
       }
     } catch (failure) {
+      if (action === 'remove') {
+        setRetryRemoval(true);
+        setAttempt(value => value + 1);
+      }
       if (failure instanceof MappingError && failure.status === 401) onUnauthorized();
       else if (replacementSent && (!(failure instanceof MappingError) || failure.code.startsWith('HTTP_'))) {
         cancel();
@@ -196,6 +260,9 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
   }
 
   const pending = en ? {
+    copies: 'Checking and removing expired copies…',
+    retention: 'Saving retention period…',
+    remove: 'Removing backup…',
     create: 'Creating encrypted backup…',
     key: 'Generating recovery key…',
     check: 'Checking recovery key…',
@@ -205,6 +272,9 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     restore: 'Checking again and creating an isolated copy…',
   } : progress;
   const done = en ? {
+    copies: 'Finished checking expired copies.',
+    retention: 'Retention period saved.',
+    remove: 'Local backup removed.',
     current: 'Key matches the current workspace. No copy was created.',
     replaced: 'Encrypted backup saved locally. Future backups will use the new key.',
     create: 'Encrypted backup saved locally.',
@@ -214,6 +284,9 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     validate: 'Backup verified. You can now create an isolated copy.',
     restore: 'Isolated copy created. Open it separately to check it.',
   } : {
+    copies: '已重新检查到期副本。',
+    retention: '已保存新备份保留期。',
+    remove: '已清理本机备份。',
     current: '密钥与当前工作台匹配，未创建副本。',
     replaced: '加密备份已写入本机，后续备份已更换为新密钥。',
     create: '加密备份已写入本机。',
@@ -341,13 +414,70 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     </section>
     <section>
       <h4>{en ? 'Local backups' : '本机备份'}</h4>
-      <p>{en ? 'New backups expire after 30 days. Manage any downloaded copies yourself.' : '新备份默认 30 天到期。另存的文件由你自行管理。'}</p>
-      {records.map(record => <div className="workspace-backup-result" key={record.id}>
-        <strong>{en ? 'Manual backup' : '手动备份'}</strong> · {new Date(record.createdAt).toLocaleString(en ? 'en' : 'zh-CN')}
-        <p>{record.size.toLocaleString()} {en ? 'bytes' : '字节'} · {en ? 'Expires' : '到期'} {new Date(record.expiresAt).toLocaleString(en ? 'en' : 'zh-CN')} · {record.verified
-          ? en ? 'Verified' : '已校验' : en ? 'Not verified' : '未校验'}</p>
-        <button type="button" disabled={!!busy} onClick={() => void run('download', record.id)}>{en ? 'Save encrypted copy' : '另存加密文件'}</button>
-      </div>)}
+      <p>{en ? 'Downloaded copies are yours to manage. Forkwise never tracks or deletes them. Local copies cannot protect against device failure. Store your backup and recovery key separately.'
+        : '另存件由你自行管理，见岔不跟踪或删除。本机副本无法防止整机损坏，请分开保管加密备份和恢复密钥。'}</p>
+      <p>{en ? 'Project deletion deadlines apply separately. Each affected encrypted backup or managed restore copy expires in full, including other projects inside.'
+        : '研究删除期限单独生效。到期时会清理含该研究的整份受管备份和受管恢复副本，包括其中的其他研究。'}</p>
+      {!!status?.unknownCopies?.length && <div className="workspace-backup-result">
+        <p>{en ? 'A project deadline passed. The origin of these older projects is unknown, so the copies have been retained.'
+          : '研究清理期限已到。旧研究来源无法核实，以下副本已保留。'}</p>
+        {status.unknownCopies.map(path => <p key={path}><code>{path}</code></p>)}
+      </div>}
+      {!!status?.pendingCopies?.length && <div className="workspace-backup-result">
+        <p>{en ? 'Some expired copies could not be removed. Check open files, permissions and extra contents.'
+          : '部分到期副本未能清理，请检查占用、权限和额外文件。'}</p>
+        {status.pendingCopies.map(path => <p key={path}><code>{path}</code></p>)}
+        <button type="button" disabled={!!busy} onClick={() => void run('copies')}>
+          {en ? 'Retry expired copy cleanup' : '重试清理到期副本'}
+        </button>
+      </div>}
+      {status?.records && <>
+        <p>{en ? 'Changes affect future backups only. Existing expiry dates stay the same.'
+          : '调整只影响以后创建的备份，已有记录的到期日不变。'}</p>
+        <label>{en ? 'Keep new backups for' : '新备份保留期'}
+          <select disabled={!!busy || !!removal} value={status.retentionDays}
+            onChange={event => void run('retention', event.target.value)}>
+            {[7, 14, 30].map(days => <option key={days} value={days}>{days} {en ? 'days' : '天'}</option>)}
+          </select>
+        </label>
+        <button type="button" disabled={!!busy} aria-expanded={manage} onClick={() => {
+          setManage(!manage);
+          setRemoval(undefined);
+        }}>{en ? 'Manage storage' : '管理空间'}</button>
+        {!records.length && <p>{en ? 'No local backup available.' : '暂无可用的本机备份。'}</p>}
+      </>}
+      {records.length === 1 && Date.parse(records[0]!.expiresAt) - now <= day && <p>
+        {en ? 'The last backup expires within 24 hours. Save a copy first.' : '最后一份本机备份将在 24 小时内到期，请先另存。'}
+      </p>}
+      {[...records, ...unavailable].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).map(record => {
+        const available = records.includes(record);
+        return <div className="workspace-backup-result" key={record.id}>
+          <strong>{kinds[record.kind]}</strong> · {formatTime(record.createdAt)}
+          <p>{record.size.toLocaleString()} {en ? 'bytes' : '字节'} · {en ? 'Expires' : '到期'} {formatTime(record.expiresAt)} · {available && record.verified
+            ? en ? 'Verified' : '已校验' : en ? 'Not verified' : '未校验'}</p>
+          {record.unknownOrigin && <p>{en ? 'The older project origin cannot be verified. Automatic cleanup and saving a copy are disabled.'
+            : '旧研究来源无法核实，未自动清理，已停止另存。'}</p>}
+          {!record.unknownOrigin && !record.confirm && <p>{en ? 'Legacy identity unknown. No automatic removal. Unidentified backups cannot be saved after a project purge is due.' : '旧记录缺少文件身份，无法自动清理。研究清理到期后无法核实内容的旧包停止另存。'}</p>}
+          {!available && !record.unknownOrigin && !!record.confirm && <p>{en ? 'Expired or file unavailable. Check the file and retry cleanup.' : '已到期或文件不可用，请检查文件并重试清理。'}</p>}
+          <div className="workspace-backup-actions">
+            {available && <button type="button" disabled={!!busy} onClick={() => void run('download', record.id)}>{en ? 'Save encrypted copy' : '另存加密文件'}</button>}
+            {(manage || !available) && !record.unknownOrigin && record.confirm && !removal && <button type="button" disabled={!!busy}
+              onClick={() => { setNow(Date.now()); setRemoval(record); setRetryRemoval(false); }}>
+              {available ? en ? 'Delete early' : '提前删除' : en ? 'Retry cleanup' : '重试清理'}
+            </button>}
+          </div>
+          {removal?.id === record.id && <div role="group" aria-label={en ? 'Confirm cleanup' : '确认清理'}>
+            <p>{kinds[record.kind]} · {formatTime(record.createdAt)} · <code>{record.id}.tar.age</code></p>
+            <p>{record.size.toLocaleString()} {en ? 'bytes' : '字节'} · {en ? `${daysLeft} days left. Removal is immediate and irreversible.` : `剩余 ${daysLeft} 天。确认后立即清理，删除后无法恢复。`}</p>
+            <div className="workspace-backup-actions">
+              <button type="button" disabled={!!busy} onClick={() => setRemoval(undefined)}>{en ? 'Cancel cleanup' : '取消清理'}</button>
+              <button type="button" disabled={!!busy} onClick={() => void run('remove')}>
+                {retryRemoval ? en ? 'Retry cleanup' : '重试清理' : en ? 'Confirm deletion' : '确认删除'}
+              </button>
+            </div>
+          </div>}
+        </div>;
+      })}
     </section>
     <DialogLanguage />
   </div>;

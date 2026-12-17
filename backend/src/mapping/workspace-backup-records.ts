@@ -1,29 +1,70 @@
+import { createHash } from 'node:crypto';
 import { linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  BackupRetention, deadline, hashFile, identity, requireAllowed, retentionFile, snapshotMembers, unknownOriginDue, writeIndex,
+} from './workspace-backup-retention.js';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { DomainError, requireThat } from '../domain/errors.js';
 
 export const backupDirectoryName = 'workspace-backups';
 export const recipientPattern = /^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$/;
+export const retentionDays = z.literal([7, 14, 30]);
+
 const catalogSchema = z.object({
-  recipient: z.string().regex(recipientPattern),
+  recipient: z.string().regex(recipientPattern).nullable(),
+  retentionDays: retentionDays.default(30),
   replacedStartup: z.string().regex(recipientPattern).optional(),
   records: z.array(z.object({
     id: z.uuid(), createdAt: z.iso.datetime(), expiresAt: z.iso.datetime(),
-    size: z.int().positive(), kind: z.literal('manual'), verified: z.literal(false),
+    size: z.int().positive(), kind: z.enum(['manual', 'automatic', 'pre-switch']), verified: z.boolean(),
+    members: snapshotMembers.optional(),
+    stamp: z.string().optional(),
+    removing: z.boolean().optional(), identity: z.string().optional(), sha256: z.hash('sha256').optional(),
   })),
 });
 type Catalog = z.infer<typeof catalogSchema>;
+type Entry = Catalog['records'][number];
+
+function stamp(path: string) {
+  const { ctimeNs, mtimeNs } = lstatSync(path, { bigint: true });
+  return [identity(path), ctimeNs, mtimeNs].join('/');
+}
+
+export function display({ id, createdAt, expiresAt, size, kind, verified, sha256, identity }: Entry, only = false) {
+  const lastExpiring = only && Date.parse(expiresAt) - Date.now() <= 86_400_000;
+  const confirm = identity && sha256 ? createHash('sha256').update(JSON.stringify(
+    [id, createdAt, expiresAt, kind, size, identity, sha256, lastExpiring])).digest('hex') : null;
+  return { id, createdAt, expiresAt, size, kind, confirm, verified: verified && !!sha256 };
+}
 
 export class BackupRecords {
-  constructor(private readonly directory: string, private readonly configured: string | undefined) {}
+  readonly retention: BackupRetention;
+
+  constructor(private readonly directory: string, private readonly configured: string | undefined) {
+    this.retention = new BackupRetention(directory);
+  }
 
   file(id: string) {
     return join(this.directory, id + '.tar.age');
   }
 
-  read() {
+  private matches(record: Entry, full = false) {
+    const path = this.file(record.id);
+    try {
+      const info = lstatSync(path);
+      return info.isFile() && info.nlink === 1 && info.uid === process.getuid?.() && !(info.mode & 0o077) &&
+        info.size === record.size && (!record.identity || record.identity === identity(path)) &&
+        (!record.sha256 || (!full && record.stamp === stamp(path)) || hashFile(path) === record.sha256);
+    } catch {
+      return false;
+    }
+  }
+
+  read(list = true) {
+    const { deadlines } = this.retention.read();
     let catalog: Catalog | undefined;
+    const unknown = new Set<string>();
     let records: Catalog['records'];
     try {
       const directory = lstatSync(this.directory, { throwIfNoEntry: false });
@@ -34,15 +75,23 @@ export class BackupRecords {
         if (info) {
           if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || (info.mode & 0o077)) throw new Error();
           catalog = catalogSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
-        } else if (readdirSync(this.directory).length) {
+        } else if (readdirSync(this.directory).some(name => name !== retentionFile)) {
           // A lost catalog must not silently reset a workspace's encryption key.
           throw new Error();
         }
       }
-      records = (catalog?.records ?? []).filter(record => {
-        const info = lstatSync(this.file(record.id), { throwIfNoEntry: false });
-        return info?.isFile() && info.nlink === 1 && info.uid === process.getuid?.() && !(info.mode & 0o077) && info.size === record.size;
-      });
+      const all = catalog?.records ?? [];
+      if (new Set(all.map(r => r.id)).size !== all.length) throw new Error();
+      const purgeDue = deadlines.some(item => Date.parse(item.purgeAfter) <= Date.now());
+      for (const entry of all) {
+        const due = deadline(entry.members ?? [], deadlines);
+        if (due < Date.parse(entry.expiresAt)) entry.expiresAt = new Date(due).toISOString();
+        if (purgeDue && (!entry.members || (!entry.removing && Date.parse(entry.expiresAt) > Date.now() &&
+            unknownOriginDue(entry.members, deadlines)))) unknown.add(entry.id);
+      }
+      records = list ? all.filter(r => !r.removing && Date.parse(r.expiresAt) > Date.now() &&
+        !unknown.has(r.id) && this.matches(r))
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)) : [];
     } catch {
       throw new DomainError('BACKUP_CATALOG', '无法读取本机备份记录，请检查目录权限和记录文件。', 503);
     }
@@ -50,29 +99,92 @@ export class BackupRecords {
     const replacedStartup = catalog?.replacedStartup;
     const conflict = this.configured !== undefined && (!recipientPattern.test(this.configured) ||
       (this.configured !== recipient && this.configured !== replacedStartup));
-    return { recipient, records, conflict, replacedStartup, hasCatalog: !!catalog, all: catalog?.records ?? [] };
+    return { recipient, unknown, visible: records, records: records.map(record => display(record, records.length === 1)), conflict, replacedStartup, hasRecipient: !!catalog?.recipient,
+      data: catalog ?? { recipient: this.configured ?? null, retentionDays: 30 as const, records: [] as Entry[] },
+      all: catalog?.records ?? [] };
+  }
+
+  setRetention(days: z.infer<typeof retentionDays>) {
+    const { data, conflict } = this.read(false);
+    requireThat(!conflict, 'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
+    writeIndex(this.directory, 'catalog.json', { ...data, retentionDays: days });
+  }
+
+  verified(id: string, digest: string) {
+    const { data } = this.read(false);
+    const entry = data.records.find(r => r.id === id);
+    if (entry && !entry.verified && (!entry.sha256 || entry.sha256 === digest) &&
+        this.matches(entry) && hashFile(this.file(id)) === digest) {
+      // A matching upload proves integrity, never ownership of a legacy file.
+      entry.sha256 = digest;
+      entry.stamp = stamp(this.file(id));
+      entry.verified = true;
+      writeIndex(this.directory, 'catalog.json', data);
+    }
+  }
+
+  private clear(entry: Entry) {
+    try {
+      const path = this.file(entry.id);
+      if (!lstatSync(path, { throwIfNoEntry: false })) return !!entry.removing;
+      if (!entry.identity || !entry.sha256 || !this.matches(entry, true)) return false;
+      unlinkSync(path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  remove(id: string, confirm: string) {
+    const { data, records, unknown } = this.read();
+    const entry = data.records.find(r => r.id === id);
+    const message = '本机备份清理失败，请检查文件身份和目录权限后重试。';
+    const current = records.find(record => record.id === id);
+    requireThat(!unknown.has(id) && (!current || current.confirm === confirm),
+      'BACKUP_CHANGED', '本机备份或剩余份数已变更，请重新核对后确认。', 409);
+    requireThat(entry && (current || (display(entry).confirm === confirm && (entry.removing || this.matches(entry)))),
+      'BACKUP_CLEANUP', message, 409);
+    // Persist intent before unlink so an interrupted catalog update can be retried.
+    if (!entry.removing) {
+      entry.removing = true;
+      writeIndex(this.directory, 'catalog.json', data);
+    }
+    requireThat(this.clear(entry), 'BACKUP_CLEANUP', message, 503);
+    writeIndex(this.directory, 'catalog.json', { ...data, records: data.records.filter(r => r !== entry) });
+  }
+
+  expire() {
+    const { data } = this.read(false);
+    const due = data.records.filter(r => Date.parse(r.expiresAt) <= Date.now() && r.identity);
+    if (!due.length) return;
+    if (due.some(entry => !entry.removing)) {
+      for (const entry of due) entry.removing = true;
+      writeIndex(this.directory, 'catalog.json', data);
+    }
+    const removed = new Set(due.filter(entry => this.clear(entry)));
+    if (removed.size) writeIndex(this.directory, 'catalog.json', { ...data, records: data.records.filter(entry => !removed.has(entry)) });
   }
 
   // Keep the final read and publication synchronous within the workspace writer.
-  publish(ciphertext: string, stage: string, recipient: string, previous: string | undefined, id: string, createdAt: string, size: number) {
+  publish(ciphertext: string, stage: string, recipient: string, previous: string | undefined, id: string, createdAt: string, size: number, sha256: string, members: NonNullable<Entry['members']>) {
     const current = this.read();
     requireThat(!current.conflict && current.recipient === previous,
       'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
+    const { deadlines } = this.retention.read();
+    requireAllowed(members, deadlines);
     const record: Catalog['records'][number] = {
-      id, createdAt, size, kind: 'manual', verified: false,
-      expiresAt: new Date(Date.parse(createdAt) + 30 * 86400000).toISOString(),
+      id, createdAt, size, members, kind: 'manual', verified: false, identity: identity(ciphertext), sha256,
+      expiresAt: new Date(Math.min(deadline(members, deadlines), Date.parse(createdAt) + current.data.retentionDays * 86400000)).toISOString(),
     };
-    const latestFirst = (a: typeof record, b: typeof record) => b.createdAt.localeCompare(a.createdAt);
+    const latestFirst = (a: { createdAt: string }, b: { createdAt: string }) => b.createdAt.localeCompare(a.createdAt);
     const next = join(stage, 'catalog.json');
     // Only an explicitly superseded startup value may coexist with the new recipient.
     const replacedStartup = this.configured && this.configured !== recipient ? this.configured : current.replacedStartup;
-    writeFileSync(next, JSON.stringify({ recipient, replacedStartup, records: [record, ...current.all].sort(latestFirst) }),
-      { mode: 0o600, flag: 'wx', flush: true });
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-    if (previous && previous !== recipient && !current.hasCatalog) {
+    if (previous && previous !== recipient && !current.hasRecipient) {
       // A crash after linking the ciphertext must leave a readable startup key.
       const initial = join(stage, 'previous.json');
-      writeFileSync(initial, JSON.stringify({ recipient: previous, records: [] }),
+      writeFileSync(initial, JSON.stringify({ ...current.data, recipient: previous }),
         { mode: 0o600, flag: 'wx', flush: true });
       renameSync(initial, join(this.directory, 'catalog.json'));
     }
@@ -80,12 +192,16 @@ export class BackupRecords {
     linkSync(ciphertext, destination);
     try {
       unlinkSync(ciphertext);
+      record.stamp = stamp(destination);
+      writeFileSync(next, JSON.stringify({ ...current.data, recipient, replacedStartup, records: [record, ...current.all].sort(latestFirst) }),
+        { mode: 0o600, flag: 'wx', flush: true });
       // The recipient and its record become visible in the same rename.
       renameSync(next, join(this.directory, 'catalog.json'));
     } catch (error) {
       unlinkSync(destination);
       throw error;
     }
-    return { records: [record, ...current.records].sort(latestFirst) };
+    const visible = [record, ...current.visible].sort(latestFirst);
+    return { records: visible.map(entry => display(entry, visible.length === 1)) };
   }
 }

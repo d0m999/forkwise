@@ -1,3 +1,4 @@
+import { retentionDays } from './workspace-backup-records.js';
 import { serveYouTubePlayer, youtubePlayerOrigin, youtubePlayerPath } from './video-player-origin.js';
 import { handoffRequest, handoffAccess } from '../agent-chat/handoff.js';
 import { candidateParagraph, candidateRequest } from './chat-candidate.js';
@@ -512,6 +513,15 @@ export function createWorkspaceApp(
   const backup = mapping.backup;
   if (backup) {
     app.get('/api/workspace/backup', (c) => c.json(backup.status(c.get('principal'))));
+    app.post('/api/workspace/backup/retry-copies', (c) => c.json(backup.retryCopies(c.get('principal'))));
+    app.post('/api/workspace/backup/records/:id/remove', async (c) => {
+      const { confirm } = z.strictObject({ confirm: z.hash('sha256') }).parse(await c.req.json());
+      return c.json(backup.remove(c.get('principal'), c.req.param('id'), confirm));
+    });
+    app.post('/api/workspace/backup/retention', async (c) => {
+      const { days } = z.strictObject({ days: retentionDays }).parse(await c.req.json());
+      return c.json(backup.setRetention(c.get('principal'), days));
+    });
     app.post('/api/workspace/backup/key/check', async (c) =>
       c.json(backup.checkKey(c.get('principal'), await c.req.text())));
     app.on('POST', ['/api/workspace/backup/key', '/api/workspace/backup/key/replace'], (c) =>

@@ -705,3 +705,166 @@ test('管理恢复密钥先核对与取消，丢失旧钥也能更换，重开�
     record({ event: 'directory-reclaimed' });
   }
 });
+
+test('本机保留期与清理确认，取消、失败和重试保护另存件', async ({ page }, testInfo) => {
+  test.skip(!ageDirectory, '需要隔离的 age 和 age-keygen');
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'forkwise-key-browser-')));
+  const evidence = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
+  const record: RecordResource = event => {
+    if (evidence) appendFileSync(evidence, JSON.stringify({ at: new Date().toISOString(), fixturePID: process.pid, fixturePPID: process.ppid, directory: root, ...event }) + '\n');
+  };
+  record({ event: 'allocate-directory' });
+  const directory = join(root, 'source');
+  let server: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const original = join(root, 'original.txt');
+    const keygen = join(ageDirectory!, 'age-keygen');
+    execFileSync(keygen, ['-pq=false', '-o', original], { env: {}, stdio: 'pipe' });
+    const recipient = execFileSync(keygen, ['-y', original], { env: {}, encoding: 'utf8' }).trim();
+    const preload = `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const rename = fs.renameSync;
+      let fail = true;
+      fs.renameSync = (from, to) => {
+        if (fail && to.endsWith('/catalog.json') && !JSON.parse(fs.readFileSync(from, 'utf8')).records.length &&
+            fs.existsSync(to) && JSON.parse(fs.readFileSync(to, 'utf8')).records.some(entry => entry.removing)) {
+          fail = false;
+          throw Object.assign(new Error(), { code: 'ENOSPC' });
+        }
+        return rename(from, to);
+      };
+      syncBuiltinESMExports();
+    `;
+    const settings = { PATH: ageDirectory, FORKWISE_BACKUP_RECIPIENT: recipient, FORKWISE_BACKUP_IDENTITY: original,
+      NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(preload) };
+    server = await start(directory, settings, record);
+    await page.goto(server.url);
+    await createTestProject(page);
+    const { dialog } = await openBackup(page);
+    const click = (name: string) => dialog.getByRole('button', { name, exact: true }).click();
+    const copies = dialog.getByRole('button', { name: '另存加密文件' });
+    const days = dialog.getByLabel('新备份保留期');
+    await expect(days).toHaveValue('30', { timeout: 3000 });
+    await expect(dialog).toContainText('只影响以后创建');
+    await days.selectOption('7');
+    await expect(days).toHaveValue('7');
+    await click('立即备份');
+    await expect(copies).toHaveCount(1);
+    const folder = join(directory, 'workspace-backups');
+    const [entry] = JSON.parse(readFileSync(join(folder, 'catalog.json'), 'utf8')).records;
+    expect(Date.parse(entry.expiresAt) - Date.parse(entry.createdAt)).toBe(7 * 86400000);
+    const path = join(folder, entry.id + '.tar.age');
+    const copy = join(root, 'copy.tar.age');
+    const download = page.waitForEvent('download');
+    await copies.click();
+    await (await download).saveAs(copy);
+    const digest = fingerprint(readFileSync(copy));
+    await click('从文件恢复');
+    await dialog.getByLabel('加密备份文件').setInputFiles(copy);
+    await click('校验备份');
+    await expect(dialog.locator('.workspace-backup-result').filter({ hasText: '手动备份' })).toContainText('已校验');
+    await click('建立隔离恢复副本');
+    const restored = join(root, 'forkwise-restored-' + entry.id);
+    await expect(dialog).toContainText(restored);
+    const extra = join(restored, 'extra.txt');
+    writeFileSync(extra, 'preserve');
+    await click('管理空间');
+    await click('提前删除');
+    const preview = dialog.getByRole('group', { name: '确认清理' });
+    await expect(preview).toContainText(entry.id);
+    await expect(preview).toContainText(entry.size.toLocaleString());
+    await expect(preview).toContainText('剩余 7 天');
+    await expect(preview).toContainText('确认后立即清理');
+    await expect(preview).toContainText('无法恢复');
+    await click('取消清理');
+    expect(fingerprint(readFileSync(path))).toBe(digest);
+    await click('提前删除');
+    await page.route('**/backup/records/*/remove', route => route.fulfill({
+      status: 503, json: { code: 'BACKUP_CLEANUP', message: '本机备份清理失败，请检查文件身份和目录权限后重试。' },
+    }), { times: 1 });
+    await click('确认删除');
+    await expect(dialog.getByRole('alert')).toContainText('清理失败');
+    expect(fingerprint(readFileSync(path))).toBe(digest);
+    await click('重试清理');
+    await expect(dialog.getByRole('alert')).toContainText('无法写入本机备份');
+    await expect(copies).toHaveCount(0, { timeout: 3000 });
+    await expect(dialog.locator('.workspace-backup-result').filter({ hasText: '手动备份' })).not.toContainText('已校验');
+    await click('重试清理');
+    await expect(dialog.getByRole('status')).toContainText('已清理本机备份');
+    expect(existsSync(path)).toBe(false);
+    expect(fingerprint(readFileSync(copy))).toBe(digest);
+    await click('立即备份');
+    await expect(copies).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    const catalogPath = join(folder, 'catalog.json');
+    const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
+    catalog.records[0].expiresAt = new Date(Date.now() + 50_000).toISOString();
+    writeFileSync(catalogPath, JSON.stringify(catalog));
+    await page.clock.install();
+    await openBackup(page);
+    await expect(dialog).toContainText('最后一份本机备份将在 24 小时内到期，请先另存');
+    await click('立即备份');
+    await expect(copies).toHaveCount(2);
+    await click('管理空间');
+    await dialog.getByRole('button', { name: '提前删除' }).last().click();
+    await expect(dialog).not.toContainText('最后一份本机备份将在');
+    const other = await page.context().newPage();
+    try {
+      await other.goto(server.url);
+      const { dialog: second } = await openBackup(other);
+      await second.getByRole('button', { name: '管理空间' }).click();
+      await second.getByRole('button', { name: '提前删除' }).first().click();
+      await second.getByRole('button', { name: '确认删除' }).click();
+      await expect(second.getByRole('button', { name: '另存加密文件' })).toHaveCount(1);
+    } finally { await other.close(); }
+    await click('确认删除');
+    await expect(dialog).toContainText('最后一份本机备份将在 24 小时内到期，请先另存', { timeout: 3000 });
+    await expect(copies).toHaveCount(1);
+    // A second request completes the confirmed cleanup while this page stays open.
+    const response = await page.request.post(server.origin + endpoint + '/records/' + catalog.records[0].id + '/remove', {
+      headers: { Origin: server.origin }, data: { confirm: (await (await page.request.get(server.origin + endpoint)).json()).records[0].confirm },
+    });
+    expect(response.ok()).toBe(true);
+    await page.clock.fastForward(61_000);
+    await expect(copies).toHaveCount(0);
+    await expect(dialog).not.toContainText('重试清理');
+    await stop(server, record);
+    server = undefined;
+    execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import { openMapping } from './dist/src/mapping/storage.js';
+      const mapping = openMapping(process.env.FORKWISE_DATA_DIR, { workspaceBackup: { version: '0.1.0 (123456789abc)' } });
+      try {
+        mapping.backup.scheduleProjectPurge({ ...JSON.parse(process.env.MEMBER), purgeAfter: new Date().toISOString() });
+      } finally { mapping.close(); }
+    `], { cwd: resolve('../backend'), env: { HOME: join(root, 'home'), FORKWISE_DATA_DIR: directory, MEMBER: JSON.stringify(entry.members[0]) } });
+    server = await start(directory, settings, record);
+    await page.goto(server.url);
+    await openBackup(page);
+    const retryCopies = dialog.getByRole('button', { name: '重试清理到期副本' });
+    await expect(retryCopies).toBeVisible({ timeout: 3000 });
+    await expect(dialog).toContainText(restored);
+    expect(readFileSync(extra, 'utf8')).toBe('preserve');
+    rmSync(extra);
+    await retryCopies.click();
+    await expect(retryCopies).toHaveCount(0);
+    expect(existsSync(restored)).toBe(false);
+    expect(fingerprint(readFileSync(copy))).toBe(digest);
+    await page.keyboard.press('Escape');
+    await page.route('**/api/workspace/backup', async route => {
+      const response = await route.fetch();
+      const status = await response.json();
+      await route.fulfill({ response, json: { ...status, unknownCopies: [restored],
+        unavailable: [{ ...entry, unknownOrigin: true, confirm: 'unavailable' }] } });
+    }, { times: 1 });
+    await openBackup(page);
+    await expect(dialog).toContainText('旧研究来源无法核实', { timeout: 3000 });
+    await expect(dialog.getByRole('button', { name: /重试清理/ })).toHaveCount(0);
+
+  } finally {
+    if (server) await stop(server, record);
+    rmSync(root, { recursive: true });
+    expect(existsSync(root)).toBe(false);
+    record({ event: 'directory-reclaimed' });
+  }
+});

@@ -41,3 +41,12 @@
   outline: var(--body-focus-outline-width) solid var(--editor-focus);
   outline-offset: var(--body-focus-outline-offset);
 }
+.workspace-backup select {
+  justify-self: start;
+  font: inherit;
+  color: inherit;
+  background: var(--workspace-paper);
+  padding: var(--search-space-xs) var(--search-space-md);
+  border: var(--search-border-width) solid var(--workspace-line);
+  border-radius: var(--search-radius-6);
+}

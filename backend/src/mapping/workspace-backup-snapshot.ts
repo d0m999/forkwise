@@ -19,6 +19,7 @@ import { isVideoCoverAsset, VideoCreateHistoryImportCheck, type CanvasVideo } fr
 import { videoHistoryFailure } from './video-history-verify.js';
 import { externalCandidateSourceProblem, matchesVerificationBinding, verificationBindingVersion } from './versions.js';
 import { readProjectState } from './project-state.js';
+import { snapshotMembers } from './workspace-backup-retention.js';
 import { WORKSPACE_APPLICATION_ID, WORKSPACE_DATABASE_VERSION } from './workspace-storage-contract.js';
 
 type HistoryAction = {
@@ -299,6 +300,22 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
   }
 }
 
+function members(db: Database.Database) {
+  // The first change belongs to this snapshot. A later rename changes the
+  // current version, and another workspace may reuse the same project ID.
+  const result = snapshotMembers.safeParse(db.prepare(`
+    SELECT p.id, c.revision IS NULL AND NOT EXISTS (
+      SELECT 1 FROM mapping_receipts known WHERE known.project_id = p.id
+        AND json_extract(known.request, '$.type') IN ('project.create', 'project.import')
+    ) AS legacy, CASE WHEN json_extract(r.request, '$.type') IN ('project.create', 'project.import')
+      AND json_extract(c.receipt, '$.after.id') = p.id THEN json_extract(c.receipt, '$.after.versionId') END AS origin
+    FROM mapping_projects p LEFT JOIN mapping_changes c ON c.project_id = p.id AND c.revision = 1
+    LEFT JOIN mapping_receipts r ON r.project_id = p.id AND r.command_id = json_extract(c.receipt, '$.commandId')
+  `).all());
+  requireThat(result.success, 'BACKUP_DATABASE_INTEGRITY', '无法读取或校验备份数据库。');
+  return result.data;
+}
+
 export async function writeWorkspaceSnapshot(source: Database.Database, destination: string) {
   await source.backup(destination);
   await chmod(destination, 0o600);
@@ -332,6 +349,7 @@ export async function writeWorkspaceSnapshot(source: Database.Database, destinat
     })();
     db.exec('VACUUM');
     checkSnapshot(db);
+    return members(db);
   } finally {
     db.close();
   }
@@ -371,6 +389,7 @@ export function checkWorkspaceRestore(source: Database.Database, path: string) {
       }
     }
     checkSnapshot(db, beforeVideos);
+    return members(db);
   } finally {
     db.close();
   }

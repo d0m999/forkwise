@@ -1,7 +1,7 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, linkSync, openSync, renameSync, symlinkSync, unlinkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -570,6 +570,9 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
     const { item, ...withoutItem } = stateBefore.cards[0]!;
     const { versionId: _poseVersion, ...withoutPoseVersion } = item;
     const projectionChanges = [
+      "DELETE FROM mapping_changes WHERE project_id='p' AND revision=1",
+      "UPDATE mapping_changes SET receipt=json_remove(receipt,'$.after.versionId') WHERE project_id='p' AND revision=1",
+      "UPDATE mapping_changes SET receipt=json_set(receipt,'$.after.versionId',123) WHERE project_id='p' AND revision=1",
       ...[withoutItem, { ...withoutItem, item: null },
         { ...withoutItem, item: { ...item, pose: { ...item.pose, width: 0 } } },
         { ...withoutItem, item: withoutPoseVersion },
@@ -993,6 +996,365 @@ it.skipIf(!ageDirectory)('确认换钥后请求在密文发布前断开，保留
     expect(readFileSync(catalog, 'utf8')).toBe(before);
   } finally {
     if (workspace) await stop(workspace.child);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(!ageDirectory)('保留期只改新记录，运行中到期和重开清理均不影响另存件', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-retention-'));
+  const directory = join(root, 'source');
+  const clock = join(root, 'clock');
+  const settings = makeKey(root, 'local.identity');
+  const preload = `
+    import fs from 'node:fs';
+    const now = Date.now;
+    Date.now = () => fs.existsSync(${JSON.stringify(clock)}) ? Number(fs.readFileSync(${JSON.stringify(clock)})) : now();
+    const interval = global.setInterval;
+    global.setInterval = (fn, ms, ...args) => interval(fn, ms === 60000 ? 50 : ms, ...args);
+  `;
+  let w = await launch(directory, settings, preload);
+  try {
+    const post = (action: string, body?: object) => w.request(backupEndpoint + action, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const status = async () => (await w.request(backupEndpoint)).json();
+    expect((await status()).retentionDays).toBe(30);
+    const { records: [first] } = await (await post('/create')).json();
+    expect((await post('/retention', { days: 8 })).ok).toBe(false);
+    await json(await post('/retention', { days: 7 }));
+    const { records: [second, old] } = await (await post('/create')).json();
+    expect(old).toEqual(first);
+    expect(Date.parse(second.expiresAt) - Date.parse(second.createdAt)).toBe(7 * 86400000);
+    const copy = Buffer.from(await (await post('/records/' + second.id)).arrayBuffer());
+    const saved = join(root, 'saved.tar.age');
+    writeFileSync(saved, copy);
+    await json(await uploadBackup(w, 'validate', copy));
+    expect((await status()).records.map((r: { verified: boolean }) => r.verified)).toEqual([true, false]);
+    await json(await post('/retention', { days: 14 }));
+    const folder = join(directory, 'workspace-backups');
+    writeFileSync(clock, String(Date.parse(second.expiresAt)));
+    await expect.poll(() => readdirSync(folder)).not.toContain(second.id + '.tar.age');
+    rmSync(clock); // Restore the original session clock after the expiry tick.
+    expect((await post('/records/' + second.id)).status).toBe(404);
+    expect((await status()).records).toEqual([first]);
+    await stop(w.child);
+    writeFileSync(clock, String(Date.parse(first.expiresAt)));
+    w = await launch(directory, settings, preload);
+    expect(readdirSync(folder)).toEqual(['catalog.json']);
+    expect(await status()).toMatchObject({ records: [], retentionDays: 14 });
+    expect(sha(readFileSync(saved))).toBe(sha(copy));
+  } finally {
+    await stop(w.child);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(!ageDirectory)('确认清理时重新比对文件身份，拒绝同尺寸替换件，失败可重试', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-cleanup-'));
+  const directory = join(root, 'source');
+  const w = await launch(directory, makeKey(root, 'local.identity'));
+  try {
+    const { records: [entry] } = await (await w.request(backupEndpoint + '/create', { method: 'POST' })).json();
+    const path = join(directory, 'workspace-backups', entry.id + '.tar.age');
+    const remove = () => w.request(backupEndpoint + '/records/' + entry.id + '/remove', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: entry.confirm }),
+    });
+    const original = readFileSync(path);
+    const replacement = Buffer.alloc(original.length, 65);
+    writeFileSync(path, replacement);
+    expect((await remove()).status).toBe(409);
+    expect(sha(readFileSync(path))).toBe(sha(replacement));
+    expect(await json(await w.request(backupEndpoint))).toMatchObject({ records: [], unavailable: [{ id: entry.id }] });
+    writeFileSync(path, original);
+    const saved = join(root, 'saved.age');
+    renameSync(path, saved);
+    symlinkSync(saved, path);
+    expect((await remove()).status).toBe(409);
+    unlinkSync(path);
+    linkSync(saved, path);
+    expect((await remove()).status).toBe(409);
+    unlinkSync(path);
+    writeFileSync(path, original, { mode: 0o600 });
+    expect((await remove()).status).toBe(409);
+    expect(sha(readFileSync(saved))).toBe(sha(original));
+    renameSync(saved, path);
+    await json(await remove());
+    expect(readdirSync(join(directory, 'workspace-backups'))).toEqual(['catalog.json']);
+  } finally {
+    await stop(w.child);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(!ageDirectory)('本机记录倒序且按快照里的研究创建身份区分改名和同号研究', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-membership-'));
+  const settings = makeKey(root, 'local.identity');
+  try {
+    const origins: string[] = [];
+    for (const name of ['source', 'other']) {
+      const directory = join(root, name);
+      const w = await launch(directory, settings);
+      try {
+        await execute(w, { type: 'project.create', commandId: 'start', payload: { name, workspaceDirectory: { mode: 'default' } } });
+        const { versionId } = (await project(w)).project;
+        origins.push(versionId);
+        const create = () => w.request(backupEndpoint + '/create', { method: 'POST' });
+        await json(await create(), 201);
+        await execute(w, { type: 'project.rename', commandId: 'rename', expected: versionId, payload: { name: '新名称' } });
+        await json(await create(), 201);
+        await json(await create(), 201);
+        const path = join(directory, 'workspace-backups', 'catalog.json');
+        const catalog = JSON.parse(readFileSync(path, 'utf8'));
+        for (const record of catalog.records) expect(record.members).toEqual([{ id: 'p', origin: versionId }]);
+        catalog.records.reverse();
+        catalog.records[0].kind = 'automatic';
+        catalog.records[2].kind = 'pre-switch';
+        writeFileSync(path, JSON.stringify(catalog));
+        const status = await (await w.request(backupEndpoint)).json();
+        expect(status.records.map((r: { kind: string }) => r.kind)).toEqual(['pre-switch', 'manual', 'automatic']);
+      } finally {
+        await stop(w.child);
+      }
+    }
+    expect(origins[1]).not.toBe(origins[0]);
+    const other = openMapping(join(root, 'other'), { workspaceBackup: {
+      version: '0.1.0 (123456789abc)', recipient: settings.FORKWISE_BACKUP_RECIPIENT, identityFile: settings.FORKWISE_BACKUP_IDENTITY,
+    } });
+    try {
+      other.backup!.scheduleProjectPurge({ id: 'p', origin: origins[0]!, purgeAfter: new Date().toISOString() });
+      const owner = other.access.authenticate(other.access.issue('human', ['*']));
+      expect(other.backup!.status(owner).records).toHaveLength(3);
+    } finally { other.close(); }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(!ageDirectory)('清理已移除密文却写回失败，重开保留待清理状态，可确认重试', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-retry-'));
+  const directory = join(root, 'source');
+  const settings = makeKey(root, 'local.identity');
+  let w = await launch(directory, settings, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (to.endsWith('/catalog.json') && !JSON.parse(fs.readFileSync(from, 'utf8')).records.length)
+        throw Object.assign(new Error(), { code: 'ENOSPC' });
+      return rename(from, to);
+    };
+    syncBuiltinESMExports();
+  `);
+  try {
+    const { records: [entry] } = await (await w.request(backupEndpoint + '/create', { method: 'POST' })).json();
+    const remove = () => w.request(backupEndpoint + '/records/' + entry.id + '/remove', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: entry.confirm }),
+    });
+    expect((await remove()).status).toBe(503);
+    await stop(w.child);
+    w = await launch(directory, settings);
+    expect(await json(await w.request(backupEndpoint))).toMatchObject({ records: [], unavailable: [{ id: entry.id }] });
+    expect(await json(await remove())).toMatchObject({ records: [], unavailable: [] });
+    expect(readdirSync(join(directory, 'workspace-backups'))).toEqual(['catalog.json']);
+  } finally {
+    await stop(w.child);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(!ageDirectory).each(['运行中', '重开'])('研究删除期限在%s清理整份密文与受管恢复副本，保护独立副本及另存文件', async phase => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-purge-'));
+  const directory = join(root, 'source');
+  const settings = makeKey(root, 'local.identity');
+  const clock = join(root, 'clock');
+  const preload = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const rmdir = fs.rmdirSync;
+    fs.rmdirSync = (path, ...args) => {
+      if (path.includes('forkwise-restored-') && fs.existsSync(${JSON.stringify(join(root, 'busy'))}))
+        throw Object.assign(new Error(), { code: 'EBUSY' });
+      return rmdir(path, ...args);
+    };
+    syncBuiltinESMExports();
+    const now = Date.now;
+    Date.now = () => fs.existsSync(${JSON.stringify(clock)}) ? Number(fs.readFileSync(${JSON.stringify(clock)})) : now();
+    const interval = global.setInterval;
+    global.setInterval = (fn, ms, ...args) => interval(fn, ms === 60000 ? 100 : ms, ...args);
+  `;
+  let w = await launch(directory, settings);
+  try {
+    const create = async () => (await (await w.request(backupEndpoint + '/create', { method: 'POST' })).json()).records[0];
+    const folder = join(directory, 'workspace-backups');
+    await execute(w, { type: 'project.create', projectId: 'keep', commandId: 'k', payload: { name: '保留', workspaceDirectory: { mode: 'default' } } });
+    const keep = await create();
+    const legacy = await create();
+    const catalogPath = join(folder, 'catalog.json');
+    const before = JSON.parse(readFileSync(catalogPath, 'utf8'));
+    const historical = before.records[0];
+    delete historical.members;
+    delete historical.identity;
+    delete historical.sha256;
+    writeFileSync(catalogPath, JSON.stringify(before));
+    await execute(w, { type: 'project.create', commandId: 'p', payload: { name: '同名', workspaceDirectory: { mode: 'default' } } });
+    const origin = (await project(w)).project.versionId;
+    const restored: string[] = [];
+    const files: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const record = await create();
+      const path = join(folder, record.id + '.tar.age');
+      files.push(path);
+      const bytes = readFileSync(path);
+      writeFileSync(join(root, 'saved.age'), bytes);
+      const copy = await json<{ directory: string }>(await uploadBackup(w, 'restore', bytes), 201);
+      restored.push(copy.directory);
+    }
+    const independent = await launch(restored[1]!, { PATH: root });
+    await stop(independent.child);
+    const extra = join(restored[2]!, 'unmanaged.txt');
+    writeFileSync(extra, 'untouched');
+    mkdirSync(join(restored[2]!, 'agent-chat'), { mode: 0o700 });
+    writeFileSync(join(restored[2]!, 'local-access.json'), '{}', { mode: 0o600 });
+    const old = join(root, 'forkwise-restored-00000000-0000-4000-8000-000000000000');
+    mkdirSync(old);
+    writeFileSync(join(old, 'workspace.sqlite'), 'legacy');
+    await stop(w.child);
+    const mapping = openMapping(directory, { workspaceBackup: {
+      version: '0.1.0 (123456789abc)', recipient: settings.FORKWISE_BACKUP_RECIPIENT, identityFile: settings.FORKWISE_BACKUP_IDENTITY,
+    } });
+    const due = Date.now() + 60_000;
+    try {
+      mapping.backup!.scheduleProjectPurge({ id: 'p', origin, purgeAfter: new Date(due).toISOString() });
+      mapping.backup!.scheduleProjectPurge({ id: 'p', origin, purgeAfter: new Date(due + 86400000).toISOString() });
+      const owner = mapping.access.authenticate(mapping.access.issue('human', ['*']));
+      mapping.backup!.setRetention(owner, 30);
+      expect(mapping.backup!.status(owner).records).toHaveLength(5);
+    } finally { mapping.close(); }
+    writeFileSync(join(root, 'busy'), '');
+    if (phase === '重开') writeFileSync(clock, String(due));
+    w = await launch(directory, settings, preload);
+    if (phase === '运行中') writeFileSync(clock, String(due));
+    await expect.poll(() => files.some(file => existsSync(file)), { timeout: 5000 }).toBe(false);
+    await expect.poll(() => readdirSync(restored[0]!)).toEqual([]);
+    unlinkSync(join(root, 'busy'));
+    await w.request(backupEndpoint + '/retry-copies', { method: 'POST' });
+    expect(existsSync(restored[0]!)).toBe(false);
+    expect(existsSync(join(restored[1]!, 'workspace.sqlite'))).toBe(true);
+    expect(readFileSync(extra, 'utf8')).toBe('untouched');
+    expect(readFileSync(join(old, 'workspace.sqlite'), 'utf8')).toBe('legacy');
+    const status = await (await w.request(backupEndpoint)).json();
+    expect(status.records).toEqual([keep]);
+    expect(existsSync(join(folder, legacy.id + '.tar.age'))).toBe(true);
+    expect((await w.request(backupEndpoint + '/records/' + legacy.id, { method: 'POST' })).status).toBe(404);
+    expect(status.pendingCopies).toEqual([restored[2]]);
+    const busy = openSync(join(restored[2]!, 'workspace.sqlite'), 'r');
+    const retry = async () => (await w.request(backupEndpoint + '/retry-copies', { method: 'POST' })).json();
+    try {
+      unlinkSync(extra);
+      rmdirSync(join(restored[2]!, 'agent-chat'));
+      unlinkSync(join(restored[2]!, 'local-access.json'));
+      expect((await retry()).pendingCopies).toEqual([restored[2]]);
+      expect(existsSync(restored[2]!)).toBe(true);
+    } finally { closeSync(busy); }
+    expect((await retry()).pendingCopies).toEqual([]);
+    expect(existsSync(restored[2]!)).toBe(false);
+    expect((await w.request(backupEndpoint + '/create', { method: 'POST' })).status).toBe(409);
+    expect((await uploadBackup(w, 'restore', readFileSync(join(root, 'saved.age')))).status).toBe(409);
+    expect((await project(w)).project.versionId).toBe(origin);
+  } finally {
+    await stop(w.child);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it.skipIf(!ageDirectory)('旧密文完整核验后标记已校验但无删除权，重开不重复读取未变密文', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-legacy-verify-'));
+  const directory = join(root, 'source');
+  const folder = join(directory, 'workspace-backups');
+  const settings = makeKey(root, 'local.identity');
+  let w = await launch(directory, settings);
+  try {
+    const create = () => w.request(backupEndpoint + '/create', { method: 'POST' });
+    const { records: [first] } = await (await create()).json();
+    const file = join(folder, first.id + '.tar.age');
+    const catalogPath = join(folder, 'catalog.json');
+    const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
+    const { id, size, kind, createdAt, expiresAt, verified } = catalog.records[0];
+    catalog.records = [{ id, size, kind, createdAt, expiresAt, verified }];
+    writeFileSync(catalogPath, JSON.stringify(catalog));
+    await json(await uploadBackup(w, 'validate', readFileSync(file)));
+    expect(await json(await w.request(backupEndpoint))).toMatchObject({ records: [{ id, verified: true, confirm: null }] });
+    await json(await create(), 201);
+    await stop(w.child);
+    w = await launch(directory, settings, `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const open = fs.openSync;
+      fs.openSync = (path, ...args) => {
+        if (String(path).endsWith('.tar.age')) throw new Error('unexpected synchronous ciphertext read');
+        return open(path, ...args);
+      };
+      syncBuiltinESMExports();
+    `);
+    const status = async () => (await w.request(backupEndpoint)).json();
+    expect((await status()).records).toHaveLength(2);
+    expect((await (await create()).json()).records).toHaveLength(3);
+    writeFileSync(file, Buffer.alloc(size, 65));
+    expect((await status()).records.some((entry: { id: string }) => entry.id === id)).toBe(false);
+  } finally {
+    await stop(w.child);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(!ageDirectory)('无创建记录的旧研究升级后仍可备份，删除期限不能把未知来源当成同号来源', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-legacy-origin-'));
+  const directory = join(root, 'workspace');
+  const settings = makeKey(root, 'local.identity');
+  openMapping(directory).close();
+  const db = new Database(join(directory, 'workspace.sqlite'));
+  try {
+    db.prepare('INSERT INTO mapping_projects VALUES(?,?,?,1)').run('p', '旧研究', 'old-version');
+  } finally { db.close(); }
+  let w = await launch(directory, settings);
+  try {
+    await execute(w, { type: 'project.rename', expected: 'old-version', commandId: 'rename', payload: { name: '改名后的旧研究' } });
+    const create = () => w.request(backupEndpoint + '/create', { method: 'POST' });
+    const { records: [entry] } = await json<{ records: [{ id: string }] }>(await create(), 201);
+    const file = join(directory, 'workspace-backups', entry.id + '.tar.age');
+    const copy = await json<{ directory: string }>(await uploadBackup(w, 'restore', readFileSync(file)), 201);
+    const another = async () => {
+      const { records: [next] } = await json<{ records: [{ id: string }] }>(await create(), 201);
+      const bytes = readFileSync(join(directory, 'workspace-backups', next.id + '.tar.age'));
+      return json<{ directory: string }>(await uploadBackup(w, 'restore', bytes), 201);
+    };
+    const independent = await another();
+    const opened = await launch(independent.directory, { PATH: root });
+    await stop(opened.child);
+    const gone = await another();
+    renameSync(gone.directory, join(root, 'moved'));
+    await stop(w.child);
+    const mapping = openMapping(directory, { workspaceBackup: {
+      version: '0.1.0 (123456789abc)', recipient: settings.FORKWISE_BACKUP_RECIPIENT, identityFile: settings.FORKWISE_BACKUP_IDENTITY,
+    } });
+    try {
+      mapping.backup!.scheduleProjectPurge({ id: 'p', origin: crypto.randomUUID(), purgeAfter: new Date().toISOString() });
+    } finally { mapping.close(); }
+    w = await launch(directory, settings);
+    const status = await (await w.request(backupEndpoint)).json();
+    expect(status.pendingCopies).toEqual([]);
+    expect(status.unknownCopies).toEqual([copy.directory]);
+    expect(status.unavailable).toHaveLength(3);
+    expect(status.unavailable.every((record: { unknownOrigin: boolean }) => record.unknownOrigin)).toBe(true);
+    expect(existsSync(join(independent.directory, 'workspace.sqlite'))).toBe(true);
+    expect(existsSync(join(root, 'moved', 'workspace.sqlite'))).toBe(true);
+    expect(existsSync(file)).toBe(true);
+    expect(existsSync(join(copy.directory, 'workspace.sqlite'))).toBe(true);
+    expect((await w.request(backupEndpoint + '/records/' + entry.id, { method: 'POST' })).status).toBe(404);
+    expect((await create()).status).toBe(409);
+    expect((await uploadBackup(w, 'restore', readFileSync(file))).status).toBe(409);
+  } finally {
+    await stop(w.child);
     rmSync(root, { recursive: true, force: true });
   }
 });
