@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useLayoutEffect, useRef, useState, type PointerEvent, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useStore, useViewport } from '@xyflow/react';
@@ -8,9 +9,10 @@ import { inlineVideoLayout, miniVideoLayout, videoIntersectsPane, videoToolbarHe
 export function OriginalPageAction({ url, closeViewer, className, buttonRef }: {
   url: string; closeViewer: (() => void) | undefined; className?: string; buttonRef?: Ref<HTMLButtonElement>;
 }) {
+  const ui = useResearchText();
   const [popupBlocked, setPopupBlocked] = useState(false);
   if (!closeViewer) return <a href={url} className={className} target="_blank" rel="noopener noreferrer"
-    onClick={event => event.stopPropagation()}>打开原页</a>;
+    onClick={event => event.stopPropagation()}>{ui("打开原页")}</a>;
 
   return <><button type="button" ref={buttonRef} className={className} title={url} onClick={event => {
     event.stopPropagation();
@@ -25,7 +27,7 @@ export function OriginalPageAction({ url, closeViewer, className, buttonRef }: {
     destination.click();
     setPopupBlocked(false);
     closeViewer();
-  }}>打开原页</button>{popupBlocked && <small role="status">请允许打开新标签页后重试。</small>}</>;
+  }}>{ui("打开原页")}</button>{popupBlocked && <small role="status">{ui("请允许打开新标签页后重试。")}</small>}</>;
 }
 
 export type VideoDisplay = { base: 'inline' | 'mini'; full: boolean };
@@ -37,6 +39,7 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
   boardCoversCanvas: boolean; locate: (anchor: CanvasAnchor) => void;
   display: VideoDisplay; changeDisplay: (action: VideoModeAction) => void; miniPosition: RefObject<MiniPosition | null>; close: () => void;
 }) {
+  const ui = useResearchText();
   const [problem, setProblem] = useState<'restricted' | 'unavailable' | 'interrupted' | null>(null);
   const lastPosition = useRef<number | null>(null);
   const [resumeAt, setResumeAt] = useState<number | null>(null);
@@ -182,58 +185,58 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
   const name = mode === 'mini' ? '小窗观看' : mode === 'full' ? '全屏观看' : '原地观看';
   const back = display.base === 'mini' ? '返回小窗' : '返回画布';
   return createPortal(<div className="canvas-video-layer" onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-    {docked && <nav className="canvas-video-dock" aria-label="视野外视频控制">
+    {docked && <nav className="canvas-video-dock" aria-label={ui("视野外视频控制")}>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
         <rect x="3" y="5" width="18" height="14" rx="3" /><path d="m10 9 5 3-5 3Z" />
       </svg>
-      <span>{boardCoversCanvas ? '视频在画布中' : '视频在视野外'}</span>
-      <button type="button" ref={locateButton} onClick={returnToVideo}>定位视频</button>
-      <button type="button" aria-label="小窗观看" onClick={() => changeDisplay('mini')}>小窗</button>
-      <button type="button" aria-label="关闭观看" onClick={close}>关闭</button>
+      <span>{boardCoversCanvas ? ui("视频在画布中") : ui("视频在视野外")}</span>
+      <button type="button" ref={locateButton} onClick={returnToVideo}>{ui("定位视频")}</button>
+      <button type="button" aria-label={ui("小窗观看")} onClick={() => changeDisplay('mini')}>{ui("小窗")}</button>
+      <button type="button" aria-label={ui("关闭观看")} onClick={close}>{ui("关闭")}</button>
     </nav>}
     <section ref={shell} inert={docked} data-offscreen={docked || undefined} className="canvas-video-viewer nodrag nopan nowheel" data-mode={mode} data-dragging={!!drag || undefined}
     onBlurCapture={event => {
       if (docked && !event.relatedTarget) locateButton.current?.focus({ preventScroll: true });
     }}
-    role={display.full ? 'dialog' : 'region'} tabIndex={display.full ? -1 : undefined} aria-modal={display.full || undefined} aria-label={name + ' ' + site}
+    role={display.full ? 'dialog' : 'region'} tabIndex={display.full ? -1 : undefined} aria-modal={display.full || undefined} aria-label={ui(name) + ' ' + ui(site)}
     style={{ ...(display.full ? {} : { left, top, width, height }), gridTemplateRows: header + 'px minmax(0, 1fr)' + (mode === 'mini' ? ' ' + VIDEO_TITLE_HEIGHT + 'px' : '') }}>
     {display.full && <span className="canvas-video-focus-guard" tabIndex={0} aria-hidden="true"
       onFocus={() => (retry.current ?? closeButton.current)?.focus({ preventScroll: true })} />}
     <header>
       <div>
-        {!display.full && <button type="button" ref={miniButton} aria-label={mode === 'mini' ? '回到画布' : '小窗观看'}
-          onClick={() => mode === 'mini' ? returnToVideo() : changeDisplay('mini')}>{mode === 'mini' ? '回到画布' : '小窗'}</button>}
-        <button type="button" ref={fullButton} aria-label={display.full ? back : '全屏观看'}
-          onClick={() => changeDisplay(display.full ? 'exit-full' : 'full')}>{display.full ? back : '全屏'}</button>
+        {!display.full && <button type="button" ref={miniButton} aria-label={mode === 'mini' ? ui("回到画布") : ui("小窗观看")}
+          onClick={() => mode === 'mini' ? returnToVideo() : changeDisplay('mini')}>{mode === 'mini' ? ui("回到画布") : ui("小窗")}</button>}
+        <button type="button" ref={fullButton} aria-label={display.full ? ui(back) : ui("全屏观看")}
+          onClick={() => changeDisplay(display.full ? 'exit-full' : 'full')}>{display.full ? ui(back) : ui("全屏")}</button>
       </div>
       <div>
-        {!small && !problem && <button type="button" onClick={() => setProblem('interrupted')}>播放遇到问题？</button>}
+        {!small && !problem && <button type="button" onClick={() => setProblem('interrupted')}>{ui("播放遇到问题？")}</button>}
         <OriginalPageAction url={originalUrl} closeViewer={close} buttonRef={original} />
-        <button type="button" ref={closeButton} aria-label="关闭观看" onClick={close}>关闭</button>
+        <button type="button" ref={closeButton} aria-label={ui("关闭观看")} onClick={close}>{ui("关闭")}</button>
       </div>
     </header>
     <div className="canvas-video-screen">
-      {started && !problem && <iframe ref={player} title={site + ' 视频播放器'} src={address.href} referrerPolicy="strict-origin"
+      {started && !problem && <iframe ref={player} title={ui(site) + ui("视频播放器")} src={address.href} referrerPolicy="strict-origin"
         inert={small} tabIndex={small ? -1 : undefined} style={small ? { visibility: 'hidden' } : undefined}
         sandbox="allow-scripts allow-same-origin allow-presentation" allow="encrypted-media" />}
       {problem ? <div className="canvas-video-recovery">
         {problem !== 'interrupted' ? <p role="status">{problem === 'unavailable'
-          ? 'YouTube 提示此视频不可用，可打开原页查看详情。'
-          : '站点禁止在工作台嵌入此视频，请打开原页观看。'}</p> : <>
-          <p role="status">播放遇到问题。{lastPosition.current !== null ? '重试将从最近确认的中断位置 ' + lastPosition.current + ' 秒继续。'
-            : shareStart > 0 ? '重试将从分享起点 ' + shareStart + ' 秒开始。' : '重试将从开头开始。'}</p>
+          ? ui("YouTube 提示此视频不可用，可打开原页查看详情。")
+          : ui("站点禁止在工作台嵌入此视频，请打开原页观看。")}</p> : <>
+          <p role="status">{ui("播放遇到问题。")}{lastPosition.current !== null ? ui("重试将从最近确认的中断位置") + lastPosition.current + ui("秒继续。")
+            : shareStart > 0 ? ui("重试将从分享起点") + shareStart + ui("秒开始。") : ui("重试将从开头开始。")}</p>
           <button type="button" ref={retry} onClick={() => {
             setResumeAt(lastPosition.current);
             setProblem(null);
             closeButton.current?.focus({ preventScroll: true });
-          }}>重试播放</button>
+          }}>{ui("重试播放")}</button>
         </>}
       </div> : small && <div className="canvas-video-enlarge">
-        <span>{display.full ? '请放宽窗口后观看' : '放大视频，或全屏观看'}</span>
-        {mode === 'inline' && inline.canEnlarge && <button type="button" ref={enlargeButton} onClick={() => setEnlargedAt(viewport.zoom)}>放大观看</button>}
+        <span>{display.full ? ui("请放宽窗口后观看") : ui("放大视频，或全屏观看")}</span>
+        {mode === 'inline' && inline.canEnlarge && <button type="button" ref={enlargeButton} onClick={() => setEnlargedAt(viewport.zoom)}>{ui("放大观看")}</button>}
       </div>}
     </div>
-    {mode === 'mini' && <button type="button" className="canvas-video-mini-title" aria-label="小窗标题，拖动或使用方向键移动"
+    {mode === 'mini' && <button type="button" className="canvas-video-mini-title" aria-label={ui("小窗标题，拖动或使用方向键移动")}
       onPointerDown={event => {
         if (event.button !== 0) return;
         event.stopPropagation();
@@ -248,7 +251,7 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
         if (!move) return;
         event.preventDefault(); event.stopPropagation();
         setPosition({ x: left + move[0], y: top + move[1] });
-      }}>{site} · {title}</button>}
+      }}>{ui(site)} · {title}</button>}
     {display.full && <span className="canvas-video-focus-guard" tabIndex={0} aria-hidden="true"
       onFocus={() => fullButton.current?.focus({ preventScroll: true })} />}
   </section></div>, host);

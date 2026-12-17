@@ -1,3 +1,4 @@
+import { researchText } from './research-language';
 import { imageOriginalError } from './image-original-status';
 
 type Frame = CanvasImageSource & { duration: number | null; close(): void };
@@ -41,9 +42,13 @@ export function animateBodyImage(
     index = 0,
     ready = false;
   let playing = false;
+  let ui = researchText('zh-CN');
+  let currentLabel = '', failureText = '';
   function label(state: 'play' | 'pause' | 'loading' | 'retry' | 'still', text: string) {
     // Shared React controls keep their Lucide children; legacy body controls
     // remain plain text. Both paths retain the same playback policy.
+    currentLabel = text;
+    text = ui(text);
     (button.querySelector('[data-gif-label]') ?? button).textContent = text;
     button.dataset.gifState = state;
     button.setAttribute('aria-label', text);
@@ -112,7 +117,8 @@ export function animateBodyImage(
       failure = document.createElement("span");
       if (!viewerFeedback) failure.className = "image-load-error";
       failure.setAttribute("role", "alert");
-      failure.textContent = message;
+      failureText = message;
+      failure.textContent = ui(message);
       (viewerFeedback ?? canvas.parentElement)!.append(failure);
     }
   }
@@ -155,7 +161,7 @@ export function animateBodyImage(
     failure?.remove();
     failure = undefined;
     if (viewerFeedback && document.activeElement === button) {
-      scope?.querySelector<HTMLButtonElement>('[aria-label="关闭大图"]')?.focus({ preventScroll: true });
+      scope?.querySelector<HTMLButtonElement>('[data-close-viewer]')?.focus({ preventScroll: true });
     }
     button.disabled = true;
     label('loading', '正在加载动图');
@@ -212,7 +218,15 @@ export function animateBodyImage(
   }
   void load();
   return {
-    refresh: update,
+    refresh(next = ui) {
+      if (ui !== next) {
+        ui = next;
+        (button.querySelector('[data-gif-label]') ?? button).textContent = ui(currentLabel);
+        button.setAttribute('aria-label', ui(currentLabel));
+        if (failure) failure.textContent = ui(failureText);
+      }
+      update();
+    },
     close: () => {
       disposed = true;
       loadVersion++;

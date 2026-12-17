@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import {
   useEffect,
   useLayoutEffect,
@@ -32,6 +33,7 @@ export function SearchHistory({
   onToggle: () => void;
   onRestore: (query: SearchConditions) => void;
 }) {
+  const ui = useResearchText();
   const [notice, setNotice] = useState<{ id: string; label: string } | null>(
     null,
   );
@@ -128,34 +130,34 @@ export function SearchHistory({
     <div className="search-history">
       <button
         ref={trigger}
-        aria-label="搜索历史"
+        aria-label={ui("搜索历史")}
         aria-expanded={open}
         onClick={onToggle}
       >
-        历史
+        {ui("历史")}
       </button>
       {open && (
         <section
           ref={list}
-          aria-label="最近搜索历史"
+          aria-label={ui("最近搜索历史")}
           className="search-history-list"
         >
           <div className="search-history-heading">
-            <strong>最近搜索</strong>
+            <strong>{ui("最近搜索")}</strong>
             <button
               disabled={!records.state?.history.length}
               onClick={() => remove()}
             >
-              清空全部历史
+              {ui("清空全部历史")}
             </button>
           </div>
-          {!records.state?.history.length && <p>还没有搜索历史</p>}
+          {!records.state?.history.length && <p>{ui("还没有搜索历史")}</p>}
           {records.state?.history.map((entry) => {
             const label = [
               entry.query.text,
               ...entry.query.tagIds.map((id) => {
                 const tag = tags.find((tag) => tag.id === id);
-                return `${tag?.name ?? id}${tag?.deleted ? "（已删除）" : ""}`;
+                return `${tag?.name ?? id}${tag?.deleted ? ui("（已删除）") : ""}`;
               }),
             ]
               .filter(Boolean)
@@ -163,17 +165,17 @@ export function SearchHistory({
             return (
               <div key={entry.id} className="search-history-entry">
                 <button
-                  aria-label={`恢复搜索 ${label}`}
+                  aria-label={ui('恢复搜索 {0}', label)}
                   onClick={() => onRestore(entry.query)}
                 >
-                  <span>{entry.query.text || "仅标签查询"}</span>
+                  <span>{entry.query.text || ui("仅标签查询")}</span>
                   <span className="search-history-tags">
                     {entry.query.tagIds.map((id) => {
                       const tag = tags.find((tag) => tag.id === id);
                       return tag && !tag.deleted ? (
                         <TagChip key={id} tag={tag} />
                       ) : (
-                        <span key={id}>{tag?.name ?? id}（已删除）</span>
+                        <span key={id}>{tag?.name ?? id}{ui("（已删除）")}</span>
                       );
                     })}
                   </span>
@@ -182,15 +184,15 @@ export function SearchHistory({
                   </time>
                 </button>
                 <button
-                  aria-label={`删除历史 ${label}`}
+                  aria-label={ui('删除历史 {0}', label)}
                   onClick={() => remove(entry)}
                 >
-                  删除
+                  {ui("删除")}
                 </button>
               </div>
             );
           })}
-          <button onClick={onToggle}>完成历史选择</button>
+          <button onClick={onToggle}>{ui("完成历史选择")}</button>
         </section>
       )}
       {notice && (
@@ -206,9 +208,9 @@ export function SearchHistory({
               setFocused(false);
           }}
         >
-          <span>{notice.label}</span>
+          <span>{ui(notice.label)}</span>
           <button
-            aria-label="撤销历史清理"
+            aria-label={ui("撤销历史清理")}
             onClick={() => {
               records.write({
                 type: "search.restore",
@@ -217,7 +219,7 @@ export function SearchHistory({
               setNotice(null);
             }}
           >
-            撤销
+            {ui("撤销")}
           </button>
         </div>
       )}

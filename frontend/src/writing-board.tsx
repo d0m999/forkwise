@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { DismissReadingLayout, readingStyle, TypographyControls } from './board-typography';
 import type { AppearanceControlsProps } from './workspace-appearance';
 import { useMessages } from './workspace-language';
@@ -15,6 +16,7 @@ export function WritingBoard({ appearance, openSettings, reading, editTitle, tit
   editTitle?: (() => void) | undefined; titleEditor?: ReactNode; navigation: ReactNode; projectId: string; cardId: string; opened: number; title: string; status: string;
   identifyCard: boolean; saveFailure?: ReactNode; onClose: () => void; children: ReactNode; view: MainView; changeView: (view: MainView) => void; workspaceWidth: number; narrow: boolean; canvasMinimum: number; mainVisible: boolean;
 }) {
+  const ui = useResearchText();
   const board = useRef<HTMLElement>(null), scroll = useRef<HTMLDivElement>(null);
   const { restore } = reading;
   const t = useMessages();
@@ -43,7 +45,7 @@ export function WritingBoard({ appearance, openSettings, reading, editTitle, tit
   const max = Math.min(MAX_WIDTH, workspaceWidth - canvasMinimum);
   const clamp = (value: number) => Math.min(max, Math.max(MIN_WIDTH, value));
   const width = full ? workspaceWidth : clamp(dragWidth ?? preferred ?? DEFAULT_WIDTH);
-  const documentTitle = title || "未命名卡片";
+  const documentTitle = title || ui("未命名卡片");
   const dragging = useRef<{ pointer: number; x: number; width: number; workspaceWidth: number } | null>(null);
   function readingPosition() {
     const scroller = scroll.current!;
@@ -91,7 +93,7 @@ export function WritingBoard({ appearance, openSettings, reading, editTitle, tit
     window.addEventListener("blur", stop);
     return () => window.removeEventListener("blur", stop);
   }, []);
-  return <aside hidden={view === "canvas"} inert={!visible} ref={board} className={`body-editor${full ? " board-full" : ""}${narrow ? " board-narrow" : ""}`} style={{ width }} aria-label="写字板" onKeyDown={e => {
+  return <aside hidden={view === "canvas"} inert={!visible} ref={board} className={`body-editor${full ? " board-full" : ""}${narrow ? " board-narrow" : ""}`} style={{ width }} aria-label={ui("写字板")} onKeyDown={e => {
     e.stopPropagation();
     if (showLayout && e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing && e.keyCode !== 229) {
       e.preventDefault();
@@ -100,7 +102,7 @@ export function WritingBoard({ appearance, openSettings, reading, editTitle, tit
     }
   }} onPointerDown={e => e.stopPropagation()}>
     {!full && <div
-      className="board-resizer" role="separator" aria-label="调整写字板宽度" aria-orientation="vertical"
+      className="board-resizer" role="separator" aria-label={ui("调整写字板宽度")} aria-orientation="vertical"
       aria-valuemin={MIN_WIDTH} aria-valuemax={max} aria-valuenow={Math.round(width)} tabIndex={0}
       onPointerDown={e => {
         if (e.button !== 0) return;
@@ -137,7 +139,7 @@ export function WritingBoard({ appearance, openSettings, reading, editTitle, tit
       {navigation}
       <p className="board-status" aria-live="polite"
         data-saved={status === "已保存到本机" || status === "正文已保存"}
-        data-failed={status === "保存未完成"}>{status}</p>
+        data-failed={status === "保存未完成"}>{ui(status)}</p>
       <div className="board-actions">
         <button type="button" ref={aa} data-board-settings aria-expanded={showLayout} aria-description={t.reading}
           disabled={!canAdjust} onClick={() => setExpanded(!expanded)}>Aa</button>
@@ -149,27 +151,27 @@ export function WritingBoard({ appearance, openSettings, reading, editTitle, tit
             e.currentTarget.open = false;
             e.currentTarget.querySelector("summary")!.focus();
           }}>
-          <summary>详情</summary>
+          <summary>{ui("详情")}</summary>
           <div className="board-details-content">
-            <p className="board-card-id">卡片 ID：{cardId}</p>
-            <p className="media-limits">图片格式为 JPEG、PNG、WebP、GIF 和静态 SVG。每次添加合计最多 512 KiB，单张图片最多 4000 万像素。GIF 的所有帧累计也最多 4000 万像素。SVG 仅支持安全静态子集，拒绝脚本、外联和动效。</p>
+            <p className="board-card-id">{ui("卡片 ID：")}{cardId}</p>
+            <p className="media-limits">{ui("图片格式为 JPEG、PNG、WebP、GIF 和静态 SVG。每次添加合计最多 512 KiB，单张图片最多 4000 万像素。GIF 的所有帧累计也最多 4000 万像素。SVG 仅支持安全静态子集，拒绝脚本、外联和动效。")}</p>
             <button type="button" onClick={e => {
               anchor.current ??= readingPosition();
               remember(null);
               const details = e.currentTarget.closest("details")!;
               details.open = false;
               details.querySelector("summary")!.focus();
-            }}>恢复默认宽度</button>
+            }}>{ui("恢复默认宽度")}</button>
           </div>
         </details>
         {!narrow && <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => {
           anchor.current ??= readingPosition();
           changeView(view === "split" ? "board" : "split");
-        }}>{view === "split" ? "仅显示写字板" : "与画布并排"}</button>}
-        <button type="button" onClick={() => changeView("canvas")}>返回画布</button>
-        <button aria-label="关闭正文" onClick={onClose}>关闭</button>
+        }}>{view === "split" ? ui("仅显示写字板") : ui("与画布并排")}</button>}
+        <button type="button" onClick={() => changeView("canvas")}>{ui("返回画布")}</button>
+        <button aria-label={ui("关闭正文")} onClick={onClose}>{ui("关闭")}</button>
       </div>
-      {identifyCard && <p className="board-current-card" title={documentTitle}>正在编辑：{documentTitle}</p>}
+      {identifyCard && <p className="board-current-card" title={documentTitle}>{ui("正在编辑：")}{documentTitle}</p>}
     </header>
     {showLayout && <section className="board-reading" aria-label={t.reading}>
       <TypographyControls appearance={appearance} />
@@ -179,7 +181,7 @@ export function WritingBoard({ appearance, openSettings, reading, editTitle, tit
       }}>{t.boardSettings}</button>
     </section>}
     {saveFailure && <div className="board-save-failure">{saveFailure}</div>}
-    {notice && <p className="board-notice" aria-live="polite">{notice}</p>}
+    {notice && <p className="board-notice" aria-live="polite">{ui(notice)}</p>}
     <div className="board-scroll" ref={scroll} onPointerDownCapture={() => window.clearTimeout(pendingClose.current)} onClick={event => {
       if (!showLayout) return;
       window.clearTimeout(pendingClose.current);
@@ -195,7 +197,7 @@ export function WritingBoard({ appearance, openSettings, reading, editTitle, tit
     }}>
       <div className="board-document" style={readingStyle(appearance.value)} data-width={full ? boardWidth : undefined}>
         {titleEditor ?? <h2 className="board-title" title={documentTitle}>
-          {editTitle ? <button type="button" aria-label="编辑卡片标题" onClick={editTitle}>{documentTitle}</button> : documentTitle}
+          {editTitle ? <button type="button" aria-label={ui("编辑卡片标题")} onClick={editTitle}>{documentTitle}</button> : documentTitle}
         </h2>}
         <DismissReadingLayout value={showLayout ? () => setExpanded(false) : null}>
           {children}

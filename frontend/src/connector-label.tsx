@@ -1,3 +1,4 @@
+import { useResearchError, useResearchText } from './research-language';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import type { CanvasConnector } from '../../backend/src/mapping/connector-contracts';
 import type { ConnectorLabelSession, LabelConflict } from './connector-label-edit';
@@ -13,6 +14,7 @@ export function ConnectorLabel({ value, path, origin, geometry, editor, choose, 
   value: CanvasConnector; path: RefObject<SVGPathElement | null>; origin: { x: number; y: number }; geometry: string; editor: LabelEditor; choose: (extend: boolean) => void;
   onPositionPreview?: ((id: string, active: boolean) => void) | undefined;
 }) {
+  const ui = useResearchText();
   const [point, setPoint] = useState({ x: 0, y: 0 });
   const [preview, setPreview] = useState<number | null>(null);
   const previewNotify = useRef(onPositionPreview);
@@ -49,7 +51,7 @@ export function ConnectorLabel({ value, path, origin, geometry, editor, choose, 
     onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
     <LabelContents session={session} editor={editor} />
   </div>;
-  return <button type="button" className="connector-label nodrag nopan" data-connector-id={value.id} style={style} aria-label="连线文字"
+  return <button type="button" className="connector-label nodrag nopan" data-connector-id={value.id} style={style} aria-label={ui("连线文字")}
     onPointerDown={event => {
       event.stopPropagation();
       if (event.button !== 0 || editor.blocked || !value.label) return;
@@ -80,12 +82,15 @@ export function ConnectorLabel({ value, path, origin, geometry, editor, choose, 
     onDoubleClick={event => { event.stopPropagation(); editor.begin(event.currentTarget); }}>{label.text}</button>;
 }
 export function DetachedConnectorLabelEditor({ editor }: { editor: TextEditor }) {
+  const ui = useResearchText();
   if (!editor.session) return null;
-  return <section className="recovery-panel connector-label-session" aria-label="已移除连线的文字">
-    <p>连线已移除，未确认的文字仍保留。</p><LabelContents session={editor.session} editor={editor} />
+  return <section className="recovery-panel connector-label-session" aria-label={ui("已移除连线的文字")}>
+    <p>{ui("连线已移除，未确认的文字仍保留。")}</p><LabelContents session={editor.session} editor={editor} />
   </section>;
 }
 function LabelContents({ session, editor }: { session: ConnectorLabelSession; editor: TextEditor }) {
+  const feedback = useResearchError();
+  const ui = useResearchText();
   const remote = editor.conflict?.remote?.label;
   const differences = remote ? ([
     ['字号', `${session.label.fontSize} px`, `${remote.fontSize} px`],
@@ -94,21 +99,22 @@ function LabelContents({ session, editor }: { session: ConnectorLabelSession; ed
     ['路径位置', `${session.label.position * 100}%`, `${remote.position * 100}%`],
   ] as const).filter(([, mine, saved]) => mine !== saved) : [];
   return <><LabelInput value={session.label.text} editor={editor} />
-    {editor.error && <p role="alert">{editor.error}；完整输入仍保留</p>}
-    {editor.conflict ? <section aria-label="连线文字保存冲突">
-      <label>已保存的连线文字<textarea className="connector-label-input" aria-label="已保存的连线文字" readOnly
+    {editor.error && <p role="alert">{feedback(editor.error)}{ui("；完整输入仍保留")}</p>}
+    {editor.conflict ? <section aria-label={ui("连线文字保存冲突")}>
+      <label>{ui("已保存的连线文字")}<textarea className="connector-label-input" aria-label={ui("已保存的连线文字")} readOnly
         style={remote ? { fontSize: remote.fontSize, '--label-color': remote.color, fontWeight: remote.bold ? 700 : 400 } as CSSProperties : undefined}
-        value={remote?.text ?? (editor.conflict.remote ? '无标签' : '连线已删除')} /></label>
-      {differences.length > 0 && <section className="connector-label-differences" aria-label="标签样式差异">
-        {differences.map(([name, mine, saved]) => <p key={name}>{name}：我的文字 {mine}；已保存 {saved}</p>)}
+        value={remote?.text ?? (editor.conflict.remote ? ui("无标签") : ui("连线已删除"))} /></label>
+      {differences.length > 0 && <section className="connector-label-differences" aria-label={ui("标签样式差异")}>
+        {differences.map(([name, mine, saved]) => <p key={name}>{ui(name)}{ui("：我的文字")} {ui(mine)}{ui("；已保存")} {ui(saved)}</p>)}
       </section>}
-      <button type="button" disabled={editor.working || editor.locked || !editor.conflict.remote} onClick={() => void editor.resolve('mine')}>确认保留我的文字</button>
-      <button type="button" disabled={editor.working || editor.locked} onClick={() => void editor.resolve('remote')}>确认保留已保存的文字</button>
-      <button type="button" disabled={editor.working || editor.locked} onClick={() => editor.stash()}>保留草稿并结束</button>
-    </section> : <button type="button" disabled={editor.working || editor.locked} onClick={editor.finish}>{editor.error ? '重试保存文字' : '保存文字'}</button>}
+      <button type="button" disabled={editor.working || editor.locked || !editor.conflict.remote} onClick={() => void editor.resolve('mine')}>{ui("确认保留我的文字")}</button>
+      <button type="button" disabled={editor.working || editor.locked} onClick={() => void editor.resolve('remote')}>{ui("确认保留已保存的文字")}</button>
+      <button type="button" disabled={editor.working || editor.locked} onClick={() => editor.stash()}>{ui("保留草稿并结束")}</button>
+    </section> : <button type="button" disabled={editor.working || editor.locked} onClick={editor.finish}>{editor.error ? ui("重试保存文字") : ui("保存文字")}</button>}
   </>;
 }
 function LabelInput({ value, editor }: { value: string; editor: TextEditor }) {
+  const ui = useResearchText();
   const input = useRef<HTMLTextAreaElement>(null), composing = useRef(false);
   const inputType = useRef<string | null>(null);
   const selection = useRef<{ start: number; end: number } | null>(null);
@@ -124,7 +130,7 @@ function LabelInput({ value, editor }: { value: string; editor: TextEditor }) {
   useLayoutEffect(() => { input.current?.focus(); }, []);
   useLayoutEffect(() => { if (input.current) { input.current.style.height = 'auto'; input.current.style.height = input.current.scrollHeight + 'px'; } }, [value]);
   useLayoutEffect(() => { if (!editor.locked) restoreHistorySelection(); }, [editor.locked, value]);
-  return <textarea ref={input} aria-label="连线文字" className="connector-label-input nodrag nopan nowheel" value={value} readOnly={editor.locked || editor.working && !!editor.conflict}
+  return <textarea ref={input} aria-label={ui("连线文字")} className="connector-label-input nodrag nopan nowheel" value={value} readOnly={editor.locked || editor.working && !!editor.conflict}
     onChange={event => {
       const nextType = (event.nativeEvent as InputEvent).inputType || 'insertText';
       if (!composing.current) {

@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useRef, useState, type PointerEvent } from "react";
 import type { Command } from "../../backend/src/mapping/contracts";
 import type { CanvasStroke } from "../../backend/src/mapping/stroke-contracts";
@@ -76,9 +77,10 @@ export function useStrokeDraw({ projectId, blocked, styles, point, commit }: {
 }
 
 export function StrokePreview({ draft }: { draft: Draft | null }) {
+  const ui = useResearchText();
   if (!draft) return null;
   const { content, pose } = projection(draft), first = content.path[0]!;
-  return <svg className="canvas-stroke" color={content.color} role="img" aria-label="笔迹预览" width={pose.width} height={pose.height}
+  return <svg className="canvas-stroke" color={content.color} role="img" aria-label={ui("笔迹预览")} width={pose.width} height={pose.height}
     style={{ position: "absolute", left: 0, top: 0, transform: `translate(${pose.x}px, ${pose.y}px)`, overflow: "visible", pointerEvents: "none" }}>
     {content.path.length === 1
       ? <circle cx={first.x} cy={first.y} r={content.width / 2} fill={content.color} opacity={content.opacity} />

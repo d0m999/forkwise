@@ -1,8 +1,9 @@
+import { useResearchText } from './research-language';
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Card } from "./api";
 import { unsupportedBlockIds } from "../../backend/src/mapping/general-blocks";
 import { BodyReadingState, foldEnd } from "./body-reading-state";
-import { applyListLayout, renderBlock } from "./general-block-dom";
+import { applyListLayout, renderBlock, updateBlockLabels } from "./general-block-dom";
 import { animateBodyImage } from "./animated-body-image";
 import {
   captureReadingAnchor,
@@ -25,16 +26,17 @@ export function HitNavigation({
   hit: number;
   onHit: (hit: number) => void;
 }) {
+  const ui = useResearchText();
   return count > 0 ? (
-    <div className="search-navigation" aria-label="正文命中导航">
+    <div className="search-navigation" aria-label={ui("正文命中导航")}>
       <span aria-live="polite">
         {hit + 1} / {count}
       </span>
       <button disabled={hit <= 0} onClick={() => onHit(hit - 1)}>
-        上一处
+        {ui("上一处")}
       </button>
       <button disabled={hit >= count - 1} onClick={() => onHit(hit + 1)}>
-        下一处
+        {ui("下一处")}
       </button>
     </div>
   ) : null;
@@ -52,6 +54,8 @@ export function SearchDocument({
   hit: number;
   visible: boolean;
 }) {
+  const ui = useResearchText();
+  const animations = useRef<ReturnType<typeof animateBodyImage>[]>([]);
   const root = useRef<HTMLDivElement>(null),
     scroll = useRef<HTMLDivElement>(null);
   const anchor = useRef<ReadingAnchor | null>(null);
@@ -77,8 +81,8 @@ export function SearchDocument({
         if (unknown.has(block.id)) {
           node = document.createElement("pre");
           node.dataset.blockId = block.id;
-          node.textContent = `只读原件：${JSON.stringify(block, null, 2)}`;
-        } else node = renderBlock(block, projectId);
+          node.textContent = ui('只读原件：{0}', JSON.stringify(block, null, 2));
+        } else node = renderBlock(block, projectId, ui);
         for (const editable of node.querySelectorAll<HTMLElement>(
           "[contenteditable]",
         )) {
@@ -136,12 +140,15 @@ export function SearchDocument({
         "canvas[data-gif-url]",
       ),
     ].map((canvas) => animateBodyImage(canvas, new Map()));
+    animations.current = gifs;
     if (visible) restoreReadingAnchor(scroll.current!, anchor.current);
     return () => {
       for (const gif of gifs) gif.close();
     };
   }, [card.body.versionId, projectId]);
   useLayoutEffect(() => {
+    updateBlockLabels(root.current!, ui);
+    for (const gif of animations.current) gif.refresh(ui);
     const hidden = reading.hidden(card.body.blocks);
     for (const node of root.current!.querySelectorAll<HTMLElement>(
       "[data-block-id]",
@@ -156,14 +163,14 @@ export function SearchDocument({
       button.hidden = hidden.has(block.id);
       button.setAttribute(
         "aria-label",
-        `${reading.collapsed(block.id) ? "展开" : "收起"}：${block.text || "空条目"}`,
+        `${reading.collapsed(block.id) ? ui("展开") : ui("收起")}：${block.text || ui("空条目")}`,
       );
       button.setAttribute(
         "aria-expanded",
         String(!reading.collapsed(block.id)),
       );
     }
-  }, [foldRevision, card.body.versionId, result, hit]);
+  }, [foldRevision, card.body.versionId, result, hit, ui]);
   useLayoutEffect(
     () => highlightSearch(root.current!, result, hit, "preview"),
     [result, hit, card.body.versionId],
@@ -186,12 +193,12 @@ export function SearchDocument({
   }, [visible]);
   return (
     <>
-      {notice && <p role="alert">{notice}</p>}
+      {notice && <p role="alert">{ui(notice)}</p>}
       <div
         className="search-preview-scroll"
         ref={scroll}
         tabIndex={0}
-        aria-label="只读正文滚动区域"
+        aria-label={ui("只读正文滚动区域")}
         onScroll={() => {
           if (visible) anchor.current = captureReadingAnchor(scroll.current!);
         }}

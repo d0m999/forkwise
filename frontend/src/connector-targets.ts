@@ -50,13 +50,13 @@ function sameNodeGeometry(previous: Node[], next: Node[]) {
   });
 }
 
-function collectSurfaces(project: ProjectState | null) {
+function collectSurfaces(project: ProjectState | null, ui: (label: string, ...args: string[]) => string) {
   const allowed = new Map<string, { selector: string; label: string }>([
-    ...(project?.cards.map(card => [card.item.id, { selector: 'article.thought-card', label: '卡片 ' + card.title }] as const) ?? []),
-    ...(project?.shapes?.map(shape => [shape.item.id, { selector: 'div[role=img]', label: '形状 ' + shape.id }] as const) ?? []),
-    ...(project?.texts?.map(text => [text.item.id, { selector: 'article.canvas-text', label: '独立文字 ' + text.id }] as const) ?? []),
-    ...(project?.videos?.map(video => [video.item.id, { selector: '.canvas-video-placeholder', label: video.content.site + '视频' }] as const) ?? []),
-    ...(project?.images?.map(image => [image.item.id, { selector: '.canvas-image-object', label: '图片 ' + image.id }] as const) ?? []),
+    ...(project?.cards.map(card => [card.item.id, { selector: 'article.thought-card', label: ui('卡片') + ' ' + card.title }] as const) ?? []),
+    ...(project?.shapes?.map(shape => [shape.item.id, { selector: 'div[role=img]', label: ui('形状') + ' ' + shape.id }] as const) ?? []),
+    ...(project?.texts?.map(text => [text.item.id, { selector: 'article.canvas-text', label: ui('独立文字') + ' ' + text.id }] as const) ?? []),
+    ...(project?.videos?.map(video => [video.item.id, { selector: '.canvas-video-placeholder', label: ui('{0}视频', video.content.site) }] as const) ?? []),
+    ...(project?.images?.map(image => [image.item.id, { selector: '.canvas-image-object', label: ui('图片') + ' ' + image.id }] as const) ?? []),
   ]);
   const surfaces: TargetSurface[] = [];
   for (const node of document.querySelectorAll<HTMLElement>('.react-flow__node[data-id]')) {
@@ -67,8 +67,8 @@ function collectSurfaces(project: ProjectState | null) {
     if (target && surface) surfaces.push({ itemId, label: target.label, surface });
   }
   for (const container of [
-    ...(project?.groups?.map(group => ({ itemId: group.itemId, targetKind: 'group' as const, selector: `[data-group-id="${CSS.escape(group.id)}"]`, label: '组合' })) ?? []),
-    ...(project?.frames?.map(frame => ({ itemId: frame.id, targetKind: 'frame' as const, selector: `[data-frame-id="${CSS.escape(frame.id)}"]`, label: '分区 ' + frame.name })) ?? []),
+    ...(project?.groups?.map(group => ({ itemId: group.itemId, targetKind: 'group' as const, selector: `[data-group-id="${CSS.escape(group.id)}"]`, label: ui('组合') })) ?? []),
+    ...(project?.frames?.map(frame => ({ itemId: frame.id, targetKind: 'frame' as const, selector: `[data-frame-id="${CSS.escape(frame.id)}"]`, label: ui('分区') + ' ' + frame.name })) ?? []),
   ]) {
     const surface = document.querySelector<HTMLElement>(container.selector);
     if (surface) surfaces.push({ itemId: container.itemId, targetKind: container.targetKind, label: container.label, surface });
@@ -89,7 +89,7 @@ function drawingTarget({ itemId, targetKind, side, point, label }: ConnectorTarg
   return { itemId, ...(targetKind ? { targetKind } : {}), side, point, label };
 }
 
-export function useConnectorTargets(state: ProjectState | null, visible: boolean, world: (client: ConnectorPoint) => ConnectorPoint) {
+export function useConnectorTargets(state: ProjectState | null, visible: boolean, world: (client: ConnectorPoint) => ConnectorPoint, ui: (label: string, ...args: string[]) => string) {
   const nodesInitialized = useNodesInitialized();
   // Object ranks and the temporary selected-card lift can exceed the default control layer.
   const controlsLayer = useStore(store => connectorControlsLayer(store.nodes));
@@ -101,7 +101,7 @@ export function useConnectorTargets(state: ProjectState | null, visible: boolean
   const updateGeometry = useRef<((nodes: Node[]) => void) | null>(null);
 
   function read(forExport = false) {
-    const { surfaces, itemCount } = collectSurfaces(current.current.state);
+    const { surfaces, itemCount } = collectSurfaces(current.current.state, ui);
     const values = surfaces.flatMap(target => {
       const { surface } = target;
       if (!surface.getClientRects().length || (!forExport &&
@@ -190,7 +190,7 @@ export function useConnectorTargets(state: ProjectState | null, visible: boolean
       resize.disconnect();
       movement.disconnect();
     };
-  }, [state, visible, nodesInitialized]);
+  }, [state, visible, nodesInitialized, ui]);
   // Compare the complete batch after React Flow has committed all follower transforms.
   useLayoutEffect(() => { updateGeometry.current?.(nodes); }, [nodes]);
   return {

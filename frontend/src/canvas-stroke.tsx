@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useMemo, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNearbyCanvasControls } from "./nearby-canvas-controls";
@@ -7,15 +8,16 @@ import type { CanvasStroke } from "../../backend/src/mapping/stroke-contracts";
 type StrokeData = { value: CanvasStroke; blocked: boolean; single: boolean; choose: (extend: boolean) => void; remove: () => void; annotation?: ReactNode; removeFromGroup?: (() => void) | undefined };
 
 export function CanvasStrokeNode({ data, selected }: NodeProps<Node<StrokeData>>) {
+  const ui = useResearchText();
   const { content, item } = data.value, zoom = useStore(state => state.transform[2]);
   const anchor = useRef<HTMLDivElement>(null), toolbar = useRef<HTMLDivElement>(null);
   const showToolbar = selected && data.single && !data.blocked;
   const { positions } = useNearbyCanvasControls(anchor, toolbar, undefined, showToolbar);
-  const first = content.path[0]!, label = content.penKind === "highlighter" ? "荧光笔笔迹" : "普通笔笔迹";
+  const first = content.path[0]!, label = ui(content.penKind === "highlighter" ? "荧光笔笔迹" : "普通笔笔迹");
   const path = useMemo(() => content.path.map((point, index) => `${index ? "L" : "M"}${point.x} ${point.y}`).join(" "), [content.path]);
   // Keep a six-CSS-pixel hit radius around thin paths at every canvas zoom.
   const hitWidth = Math.max(content.width, 12 / zoom);
-  return <><div ref={anchor} role="button" aria-label={"选择" + label} aria-pressed={!!selected} aria-disabled={data.blocked}
+  return <><div ref={anchor} role="button" aria-label={ui("选择{0}", label)} aria-pressed={!!selected} aria-disabled={data.blocked}
     className="nopan" tabIndex={data.blocked ? -1 : 0}
     onClick={event => {
       event.stopPropagation();
@@ -46,13 +48,13 @@ export function CanvasStrokeNode({ data, selected }: NodeProps<Node<StrokeData>>
     </svg>
   </div>
   {showToolbar && createPortal(
-    <div ref={toolbar} role="toolbar" aria-label="笔迹操作" className="shape-text-actions shape-text-actions--floating nodrag nopan"
+    <div ref={toolbar} role="toolbar" aria-label={ui("笔迹操作")} className="shape-text-actions shape-text-actions--floating nodrag nopan"
       onClick={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}
       onKeyDown={event => event.stopPropagation()}
       style={{ ...positions?.toolbar, maxWidth: positions?.maxWidth, visibility: positions ? undefined : "hidden" }}>
       {data.annotation}
-      <button onClick={data.remove}>删除笔迹</button>
-      {data.removeFromGroup && <button onClick={data.removeFromGroup}>移出组合</button>}
+      <button onClick={data.remove}>{ui("删除笔迹")}</button>
+      {data.removeFromGroup && <button onClick={data.removeFromGroup}>{ui("移出组合")}</button>}
     </div>, document.body)}
   </>;
 

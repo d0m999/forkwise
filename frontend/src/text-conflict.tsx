@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useRef, useState } from "react";
 import { api, MappingError, type ProjectState, type Command } from "./api";
 import { incidentConnectorVersions } from "./connector-deletion";
@@ -318,21 +319,22 @@ export function TextConflictPanel({
   value: Conflict;
   resolve: (choice: "mine" | "remote") => Promise<void>;
 }) {
+  const ui = useResearchText();
   return (
-    <section className="conflict-panel" aria-label="独立文字保存冲突">
-      <h2>独立文字已由其他调用者更新</h2>
+    <section className="conflict-panel" aria-label={ui("独立文字保存冲突")}>
+      <h2>{ui("独立文字已由其他调用者更新")}</h2>
       {value.placementLabel && <p>{value.placementLabel}</p>}
       <p>
-        比较两份文字。确认选择前，先将另一份完整内容和样式保存为独立恢复副本。
+        {ui("比较两份文字。确认选择前，先将另一份完整内容和样式保存为独立恢复副本。")}
       </p>
       <label>
-        已保存的独立文字
+        {ui("已保存的独立文字")}
         <textarea
-          aria-label="已保存的独立文字"
+          aria-label={ui("已保存的独立文字")}
           readOnly
           value={
             value.remote?.content.runs.map((r) => r.text).join("") ??
-            "原文字已删除"
+            ui("原文字已删除")
           }
         />
       </label>
@@ -343,23 +345,23 @@ export function TextConflictPanel({
         />
       )}
       <label>
-        我的独立文字
+        {ui("我的独立文字")}
         <textarea
-          aria-label="我的独立文字"
+          aria-label={ui("我的独立文字")}
           readOnly
           value={value.local.content.runs.map((r) => r.text).join("")}
         />
       </label>
       <TextConflictPreview value={value.local} label="我的独立文字预览" />
       {value.followup && <>
-        <p>本次副本保留点击时的快照；后续原文字样式另存为第二个独立恢复副本。</p>
+        <p>{ui("本次副本保留点击时的快照；后续原文字样式另存为第二个独立恢复副本。")}</p>
         <TextConflictPreview value={{ ...value.local, content: value.followup }} label="后续原文字样式预览" />
       </>}
       {value.remote && value.rejected.type !== "text.copy" && (
-        <button onClick={() => void resolve("mine")}>确认保留我的文字</button>
+        <button onClick={() => void resolve("mine")}>{ui("确认保留我的文字")}</button>
       )}
       <button onClick={() => void resolve("remote")}>
-        {value.followup ? "恢复副本快照与后续样式" : value.remote ? "确认保留已保存的文字" : "将我的文字恢复为副本"}
+        {value.followup ? ui("恢复副本快照与后续样式") : value.remote ? ui("确认保留已保存的文字") : ui("将我的文字恢复为副本")}
       </button>
     </section>
   );
@@ -372,15 +374,16 @@ function TextConflictPreview({
   value: CanvasText;
   label: string;
 }) {
+  const ui = useResearchText();
   return (
     <>
       <p>
-        字号 {value.content.fontSize}；
-        {value.content.widthMode === "auto" ? "自动宽" : "固定宽"}{" "}
-        {value.content.width}；位置 {value.item.pose.x}, {value.item.pose.y}
+        {ui("字号")} {value.content.fontSize}；
+        {value.content.widthMode === "auto" ? ui("自动宽") : ui("固定宽")}{" "}
+        {value.content.width}{ui("；位置")} {value.item.pose.x}, {value.item.pose.y}
       </p>
       <div
-        aria-label={label}
+        aria-label={ui(label)}
         style={{
           fontSize: value.content.fontSize,
           lineHeight: value.content.lineHeight,

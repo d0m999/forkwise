@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useEffect, useState } from 'react';
 import {
   HIGHLIGHTS,
@@ -21,6 +22,7 @@ export function InlineToolbar({
   linkInitially?: boolean;
   onLink?: () => void;
 }) {
+  const ui = useResearchText();
   const [panel, setPanel] = useState<'more' | 'color' | 'link' | null>(
     linkInitially ? 'link' : null,
   );
@@ -48,7 +50,7 @@ export function InlineToolbar({
     <div
       className="inline-toolbar"
       role="toolbar"
-      aria-label="文字格式"
+      aria-label={ui("文字格式")}
       style={{ left, top, maxWidth: `calc(100vw - ${left}px - 8px)` }}
       onMouseDown={(e) => {
         if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
@@ -64,38 +66,38 @@ export function InlineToolbar({
       }}
     >
       <button type="button" onClick={() => apply('bold')}>
-        加粗
+        {ui("加粗")}
       </button>
       <button type="button" onClick={() => apply('italic')}>
-        斜体
+        {ui("斜体")}
       </button>
       <button type="button" onClick={() => (onLink ? onLink() : setPanel('link'))}>
-        链接
+        {ui("链接")}
       </button>
       <button
         type="button"
-        aria-label="文字颜色"
+        aria-label={ui("文字颜色")}
         onClick={() => setPanel(panel === 'color' ? null : 'color')}
       >
-        颜色
+        {ui("颜色")}
       </button>
       <button
         type="button"
-        aria-label="格式更多"
+        aria-label={ui("格式更多")}
         onClick={() => setPanel(panel === 'more' ? null : 'more')}
       >
-        更多
+        {ui("更多")}
       </button>
       {panel === 'more' && (
         <div className="format-panel">
           <button type="button" onClick={() => apply('underline')}>
-            下划线
+            {ui("下划线")}
           </button>
           <button type="button" onClick={() => apply('strikethrough')}>
-            删除线
+            {ui("删除线")}
           </button>
           <button type="button" onClick={() => apply('code')}>
-            行内代码
+            {ui("行内代码")}
           </button>
           {HIGHLIGHTS.map((color) => (
             <button
@@ -104,7 +106,7 @@ export function InlineToolbar({
               className={`highlight-${color}`}
               onClick={() => apply('highlight', color)}
             >
-              {names[color]}高亮
+              {ui(names[color]!)}{ui("高亮")}
             </button>
           ))}
         </div>
@@ -118,7 +120,7 @@ export function InlineToolbar({
               className={`textColor-${color}`}
               onClick={() => apply('textColor', color)}
             >
-              {names[color]}文字
+              {ui(names[color]!)}{ui("文字")}
             </button>
           ))}
         </div>
@@ -136,15 +138,15 @@ export function InlineToolbar({
           }}
         >
           <label>
-            链接地址
+            {ui("链接地址")}
             <input
               autoFocus
-              aria-label="链接地址"
+              aria-label={ui("链接地址")}
               value={url}
               onChange={(e) => setUrl(e.target.value)}
             />
           </label>
-          <button type="submit">应用链接</button>
+          <button type="submit">{ui("应用链接")}</button>
           <button
             type="button"
             onClick={() => {
@@ -152,9 +154,9 @@ export function InlineToolbar({
               onCancel();
             }}
           >
-            取消链接
+            {ui("取消链接")}
           </button>
-          {error && <p role="alert">{error}</p>}
+          {error && <p role="alert">{ui(error)}</p>}
         </form>
       )}
     </div>

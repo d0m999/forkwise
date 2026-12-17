@@ -1,3 +1,4 @@
+import { useResearchError, useResearchText } from './research-language';
 import { useWorkspacePortal } from "./workspace-portal";
 import { useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
@@ -14,6 +15,8 @@ type Fields = ShapeAppearanceFields;
 export function ShapeAppearance({ binding, publish, close }: {
   binding: ShapeAppearanceBinding; publish: (state: ProjectState) => void; close: () => void;
 }) {
+  const feedback = useResearchError();
+  const ui = useResearchText();
   const portal = useWorkspacePortal();
   const restored = binding.record;
   const [journal] = useState(() => binding.journal ?? new ShapeAppearanceRecovery());
@@ -215,7 +218,7 @@ export function ShapeAppearance({ binding, publish, close }: {
     finally { running.current = false; setWorking(false); }
   }
   const preview = conflict && valid(fields) ? content(fields) : conflict?.local.content;
-  return createPortal(<dialog ref={dialog} aria-label="形状外观" className="shape-appearance-dialog"
+  return createPortal(<dialog ref={dialog} aria-label={ui("形状外观")} className="shape-appearance-dialog"
     onCancel={event => { event.preventDefault(); if (!composing.current) dismiss(); }}
     onKeyDown={event => event.stopPropagation()}
     onPointerDown={event => { backdropStarted.current = event.button === 0 && onBackdrop(event); }}
@@ -227,34 +230,34 @@ export function ShapeAppearance({ binding, publish, close }: {
     }}
     onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}>
     <form className="shape-appearance-form" onSubmit={event => { event.preventDefault(); void save(); }}>
-      <h2 className="shape-appearance-heading">形状外观</h2>
-      <label>填充颜色<input aria-label="填充颜色" placeholder="未设置" value={fields.fill} readOnly={working}
+      <h2 className="shape-appearance-heading">{ui("形状外观")}</h2>
+      <label>{ui("填充颜色")}<input aria-label={ui("填充颜色")} placeholder={ui("未设置")} value={fields.fill} readOnly={working}
         onChange={event => change("fill", event.target.value)} /></label>
-      <label>轮廓颜色<input aria-label="轮廓颜色" placeholder="未设置" value={fields.stroke} readOnly={working}
+      <label>{ui("轮廓颜色")}<input aria-label={ui("轮廓颜色")} placeholder={ui("未设置")} value={fields.stroke} readOnly={working}
         onChange={event => change("stroke", event.target.value)} /></label>
-      <label>轮廓粗细<input aria-label="轮廓粗细" type="number" step="any" placeholder="未设置"
+      <label>{ui("轮廓粗细")}<input aria-label={ui("轮廓粗细")} type="number" step="any" placeholder={ui("未设置")}
         value={fields.strokeWidth} readOnly={working} onChange={event => change("strokeWidth", event.target.value)} /></label>
-      <label>不透明度<input aria-label="不透明度" type="number" step="any" min="0" max="1" placeholder="1"
+      <label>{ui("不透明度")}<input aria-label={ui("不透明度")} type="number" step="any" min="0" max="1" placeholder="1"
         value={fields.opacity ?? ""} readOnly={working} onChange={event => change("opacity", event.target.value)} /></label>
-      <p className="shape-appearance-hint">颜色使用 #RRGGBB，粗细须大于 0，不透明度为 0 到 1。未设置的字段保持省略。</p>
-      {conflict && <section aria-label="形状外观保存冲突" className="shape-appearance-conflict">
-        <p>原形状已由其他调用者更新。保留对方原件，将我的完整内容和世界位置恢复为独立形状。</p>
-        <label>已保存的形状内容<textarea aria-label="已保存的形状内容" readOnly rows={6}
-          value={conflict.remote ? JSON.stringify(conflict.remote.content, null, 2) : "原形状已删除"} /></label>
-        {conflict.remote && <label>已保存的形状位置<textarea aria-label="已保存的形状位置" readOnly rows={4}
+      <p className="shape-appearance-hint">{ui("颜色使用 #RRGGBB，粗细须大于 0，不透明度为 0 到 1。未设置的字段保持省略。")}</p>
+      {conflict && <section aria-label={ui("形状外观保存冲突")} className="shape-appearance-conflict">
+        <p>{ui("原形状已由其他调用者更新。保留对方原件，将我的完整内容和世界位置恢复为独立形状。")}</p>
+        <label>{ui("已保存的形状内容")}<textarea aria-label={ui("已保存的形状内容")} readOnly rows={6}
+          value={conflict.remote ? JSON.stringify(conflict.remote.content, null, 2) : ui("原形状已删除")} /></label>
+        {conflict.remote && <label>{ui("已保存的形状位置")}<textarea aria-label={ui("已保存的形状位置")} readOnly rows={4}
           value={JSON.stringify(conflict.remote.item.pose, null, 2)} /></label>}
-        <label>我的形状内容<textarea aria-label="我的形状内容" readOnly rows={6}
+        <label>{ui("我的形状内容")}<textarea aria-label={ui("我的形状内容")} readOnly rows={6}
           value={JSON.stringify(preview, null, 2)} /></label>
-        <label>我的形状位置<textarea aria-label="我的形状位置" readOnly rows={4}
+        <label>{ui("我的形状位置")}<textarea aria-label={ui("我的形状位置")} readOnly rows={4}
           value={JSON.stringify(conflict.local.item.pose, null, 2)} /></label>
         <button type="button" disabled={working || !valid(fields) && !recovery.current} onClick={() => void recover()}>
-          {recovery.current ? "重试恢复我的形状" : "保留对方并恢复我的形状"}
+          {recovery.current ? ui("重试恢复我的形状") : ui("保留对方并恢复我的形状")}
         </button>
       </section>}
-      {error && <p role="alert">{error}；输入仍绑定原形状</p>}
+      {error && <p role="alert">{feedback(error)}{ui("；输入仍绑定原形状")}</p>}
       <div className="shape-appearance-actions">
-        <button type="button" onClick={dismiss} disabled={working || !!pending.current || needsRead.current || !!conflict || unconfirmedAfterSave()}>关闭形状外观</button>
-        {!conflict && <button type="submit" disabled={working || !valid(fields) && !pending.current && !needsRead.current}>{error ? "重试保存形状外观" : "保存形状外观"}</button>}
+        <button type="button" onClick={dismiss} disabled={working || !!pending.current || needsRead.current || !!conflict || unconfirmedAfterSave()}>{ui("关闭形状外观")}</button>
+        {!conflict && <button type="submit" disabled={working || !valid(fields) && !pending.current && !needsRead.current}>{error ? ui("重试保存形状外观") : ui("保存形状外观")}</button>}
       </div>
     </form>
   </dialog>, portal);

@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useLayoutEffect, useRef } from "react";
 import { useReactFlow } from "@xyflow/react";
 
@@ -21,6 +22,7 @@ export function InlineTitle({
   onFinish,
   onComposition,
 }: InlineTitleInterface) {
+  const ui = useResearchText();
   const element = useRef<HTMLTextAreaElement>(null);
   const initial = useRef(value);
   const flow = useReactFlow();
@@ -57,7 +59,7 @@ export function InlineTitle({
     <textarea
       ref={element}
       className="card-title nodrag nowheel"
-      aria-label="卡片标题"
+      aria-label={ui("卡片标题")}
       rows={1}
       autoFocus
       readOnly={blocked}

@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useEffect, useRef, type CSSProperties } from 'react';
 import type { CanvasImage } from '../../backend/src/mapping/image-contracts';
 import { animateBodyImage } from './animated-body-image';
@@ -6,6 +7,7 @@ export function ImageSurface({ projectId, source, value, width, height, style, o
   value: CanvasImage; width: number; height: number; style?: CSSProperties; onError?: () => void;
   animation?: Animation | undefined;
 } & ({ projectId: string; source?: never; requestAttempt?: number } | { projectId?: never; source: string; requestAttempt?: never })) {
+  const ui = useResearchText();
   const quarter = value.item.pose.rotation, odd = quarter === 90 || quarter === 270;
   const w = odd ? height : width, h = odd ? width : height, crop = value.content.crop;
   const url = source ?? `/api/mapping/projects/${encodeURIComponent(projectId!)}` +
@@ -19,7 +21,7 @@ export function ImageSurface({ projectId, source, value, width, height, style, o
     controller.current = current;
     return () => { current.close(); if (controller.current === current) controller.current = null; };
   }, [url, animation?.key, animation?.preferences]);
-  useEffect(() => { controller.current?.refresh(); }, [animation?.inactive]);
+  useEffect(() => { controller.current?.refresh(ui); }, [animation?.inactive, ui, url, animation?.key, animation?.preferences]);
   const mediaStyle: CSSProperties = { display: 'block', position: 'absolute', maxWidth: 'none', maxHeight: 'none',
     width: w / crop.width, height: h / crop.height, left: -crop.x * w / crop.width, top: -crop.y * h / crop.height };
   return <div className="canvas-image-surface" style={{ position: 'relative', width, height, overflow: 'hidden', flex: 'none', ...style }}>

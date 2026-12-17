@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import type { TrackEdge } from './canvas-edge-scroll';
 import { useTooltips } from './workspace-appearance';
 import { captureSpatial, frameCandidate, frameDescendants, frameResizePlan } from '../../backend/src/mapping/frame-spatial';
@@ -111,6 +112,7 @@ export function CanvasFrames({ state, preview, selectedId, selectedIds = [], cho
   move: ReturnType<typeof useFrameMove>; focusId: string | null; onFocusRestored: (id: string) => void;
   onDraft: (dirty: boolean) => void;
 }) {
+  const ui = useResearchText();
   const tooltips = useTooltips();
   const [editing, setEditing] = useState<{ projectId: string; id: string; versionId: string } | null>(null);
   const [name, setName] = useState('');
@@ -162,11 +164,11 @@ export function CanvasFrames({ state, preview, selectedId, selectedIds = [], cho
   return <>
     {(state.frames ?? []).map(frame => {
       const position = move.positions[frame.id] ?? frame.pose;
-      return <Fragment key={frame.id}><div role="group" aria-label={`分区：${frame.name}`}
+      return <Fragment key={frame.id}><div role="group" aria-label={ui('分区：{0}', frame.name)}
         className="canvas-frame" data-frame-id={frame.id} data-drop-candidate={(move.candidateId ?? dropCandidateId) === frame.id} data-selected={selectedIds.includes(frame.id) || selectedId === frame.id} style={{ left: position.x, top: position.y,
           width: move.positions[frame.id]?.width ?? frame.pose.width, height: move.positions[frame.id]?.height ?? frame.pose.height, background: frame.background ?? 'transparent' }}>
         {edited?.id === frame.id ? <form className="canvas-frame-editor nodrag nopan nowheel" onSubmit={event => { event.preventDefault(); save(); }}>
-          <textarea aria-label="分区名称" rows={1} maxLength={240} autoFocus value={name} readOnly={blocked}
+          <textarea aria-label={ui("分区名称")} rows={1} maxLength={240} autoFocus value={name} readOnly={blocked}
             onChange={event => { const next = event.target.value; setName(next); notifyDraft(next, background); }}
             onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
             onKeyDown={event => {
@@ -174,25 +176,25 @@ export function CanvasFrames({ state, preview, selectedId, selectedIds = [], cho
               if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === 'Enter' && !event.shiftKey || event.key === 'Escape') { event.preventDefault(); save(); }
             }} />
-          <input aria-label="分区背景" type="text" placeholder="透明" value={background} readOnly={blocked}
+          <input aria-label={ui("分区背景")} type="text" placeholder={ui("透明")} value={background} readOnly={blocked}
             onChange={event => { const next = event.target.value; setBackground(next); notifyDraft(name, next); }} onKeyDown={event => event.stopPropagation()} />
-          <button type="button" disabled={blocked} title={tooltips ? '仅移除外框，保留内容' : undefined}
+          <button type="button" disabled={blocked} title={tooltips ? ui("仅移除外框，保留内容") : undefined}
             onClick={() => {
               const session = editing;
               execute(deleteFrameCommand(state, frame), () => choose(null),
                 () => setEditing(current => current === session ? null : current));
-            }}>删除分区</button>
-          <button type="submit" disabled={blocked || !name.trim() || !!background && !/^#[0-9a-f]{6}$/i.test(background)}>保存分区</button>
+            }}>{ui("删除分区")}</button>
+          <button type="submit" disabled={blocked || !name.trim() || !!background && !/^#[0-9a-f]{6}$/i.test(background)}>{ui("保存分区")}</button>
         </form> : <div className="canvas-frame-header">
           <button ref={element => { triggers.current[frame.id] = element; }} type="button"
             className="canvas-frame-name nodrag nopan" aria-pressed={selectedIds.includes(frame.id) || selectedId === frame.id} disabled={blocked}
             onPointerDown={event => { choose(frame.id, event.shiftKey); move.start(event, frame); }}
             onClick={event => { if (!move.consumeClick(frame.id)) { choose(frame.id, event.shiftKey); event.currentTarget.focus({ preventScroll: true }); } }}
             onDoubleClick={() => begin(frame)}>{frame.name}</button>
-          {selectedId === frame.id && <div className="canvas-frame-actions nodrag nopan" role="toolbar" aria-label="分区操作">
-            <button type="button" disabled={blocked} onClick={() => begin(frame)}>重命名分区</button>
-            <button type="button" disabled={blocked} title={tooltips ? '仅移除外框，保留内容' : undefined}
-              onClick={() => execute(deleteFrameCommand(state, frame), () => choose(null))}>删除分区</button>
+          {selectedId === frame.id && <div className="canvas-frame-actions nodrag nopan" role="toolbar" aria-label={ui("分区操作")}>
+            <button type="button" disabled={blocked} onClick={() => begin(frame)}>{ui("重命名分区")}</button>
+            <button type="button" disabled={blocked} title={tooltips ? ui("仅移除外框，保留内容") : undefined}
+              onClick={() => execute(deleteFrameCommand(state, frame), () => choose(null))}>{ui("删除分区")}</button>
           </div>}
         </div>}
       </div>
@@ -200,7 +202,7 @@ export function CanvasFrames({ state, preview, selectedId, selectedIds = [], cho
         width: move.positions[frame.id]?.width ?? frame.pose.width, height: move.positions[frame.id]?.height ?? frame.pose.height }}>
         {(['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const).map(corner =>
           <button key={corner} ref={element => { handles.current[`${frame.id}:${corner}`] = element; }} type="button" className="frame-resize-handle nodrag nopan" data-corner={corner}
-            aria-label={`调整分区范围：${frameHandleNames[corner]}`} title={tooltips ? '方向键调整，Enter 保存，Esc 取消' : undefined} disabled={blocked}
+            aria-label={ui('调整分区范围：{0}', ui(frameHandleNames[corner]))} title={tooltips ? ui("方向键调整，Enter 保存，Esc 取消") : undefined} disabled={blocked}
             onPointerDown={event => move.startResize(event, frame, corner)}
             onBlur={() => { if (move.hasKeyboardResize()) move.cancel(); }}
             onKeyDown={event => {

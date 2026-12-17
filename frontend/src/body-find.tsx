@@ -1,3 +1,4 @@
+import { useResearchError, useResearchText } from './research-language';
 import { useEffect, useRef, useState } from "react";
 import { api, type Card } from "./api";
 import { HitNavigation } from "./search-preview";
@@ -16,6 +17,8 @@ export function BodyFind({
   updating: boolean;
   onReading: (reading: SearchReading | null) => void;
 }) {
+  const feedback = useResearchError();
+  const ui = useResearchText();
   const [open, setOpen] = useState(!!seed),
     [text, setText] = useState(seed?.text ?? "");
   const [reading, setReading] = useState<SearchReading | null>(seed);
@@ -137,7 +140,7 @@ export function BodyFind({
   return (
     <section
       className="body-find"
-      aria-label="当前正文查找"
+      aria-label={ui("当前正文查找")}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (
@@ -152,7 +155,7 @@ export function BodyFind({
       }}
     >
       <label>
-        查找当前正文
+        {ui("查找当前正文")}
         <input
           ref={input}
           type="search"
@@ -174,12 +177,12 @@ export function BodyFind({
         />
       </label>
       {pending || updating ? (
-        <span aria-live="polite">正在查找…</span>
+        <span aria-live="polite">{ui("正在查找…")}</span>
       ) : error ? (
         <p role="alert">
-          {error}{" "}
+          {feedback(error)}{" "}
           <button onClick={() => setAttempt((value) => value + 1)}>
-            重试查找
+            {ui("重试查找")}
           </button>
         </p>
       ) : reading?.result.bodyHits.length ? (
@@ -189,10 +192,10 @@ export function BodyFind({
           onHit={(hit) => show({ ...reading, hit, preserveViewport: false })}
         />
       ) : (
-        <span>{text ? "正文没有匹配" : "输入关键词查找正文"}</span>
+        <span>{text ? ui("正文没有匹配") : ui("输入关键词查找正文")}</span>
       )}
-      <button aria-label="结束正文查找" onClick={close}>
-        关闭查找
+      <button aria-label={ui("结束正文查找")} onClick={close}>
+        {ui("关闭查找")}
       </button>
     </section>
   );

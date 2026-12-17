@@ -14,7 +14,7 @@ export function useCanvasImageInput(context: () => ImagePlacement | null, commit
   }
   const [initial] = useState(() => { try { return readRecoveries(); } catch { return { records: [], error: '图片恢复区无法读取，原记录仍保留' }; } });
   const [recoveries, setRecoveries] = useState(initial.records), [recoveryError, setRecoveryError] = useState(initial.error);
-  const [pending, setPending] = useState(false), [error, setError] = useState('');
+  const [pending, setPending] = useState(false), [error, setError] = useState<string | { name: string; reason: string }>('');
   const [cancellable, setCancellable] = useState(true);
   const rejected = useRef(false);
   function scan() {
@@ -47,7 +47,7 @@ export function useCanvasImageInput(context: () => ImagePlacement | null, commit
       journal.confirm(current); task.current = null; setPending(false); scan();
     } catch (e) { if (task.current === current) {
       if (current.image && e instanceof MappingError && e.code === 'VERSION_CONFLICT') { rejected.current = true; setCancellable(true); }
-      setError(current.name + '：' + (e instanceof Error ? e.message : '图片保存失败'));
+      setError({ name: current.name, reason: e instanceof Error ? e.message : '图片保存失败' });
     } }
     finally { running.current = false; if (!task.current) setPending(false); }
   }

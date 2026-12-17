@@ -1,3 +1,4 @@
+import { researchError, researchText, useResearchText } from './research-language';
 import { useBoardHistory, type ReadingDirection } from './board-history';
 import { boardCardPosition } from './board-placement';
 import { workspaceError } from './workspace-error';
@@ -46,7 +47,7 @@ import { renderCanvasPng, type CanvasExportVisual } from "./canvas-export";
 import { EXPORT_RENDERER_PATH } from "../../backend/src/mapping/external-export-contracts";
 import { SelectionExportRenderer } from "./external-export-renderer";
 import { useCanvasImageInput } from "./canvas-image-input";
-import { droppedFilePlan, fileAssetPayload, runDroppedFiles } from "./canvas-drop";
+import { droppedFilePlan, fileAssetPayload, runDroppedFiles, type DropFailure } from "./canvas-drop";
 import { openCardAttachment } from "./card-attachments";
 import { CardAttachmentList } from "./card-attachment-list";
 import { ImageWriteRejected, useImageGeometry } from "./image-geometry";
@@ -278,6 +279,7 @@ function bindCardActions(card: Card, current: React.RefObject<CardActionBinding>
   };
 }
 function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
+  const ui = useResearchText();
   const anchor = useRef<HTMLElement>(null);
   const titleButton = useRef<HTMLButtonElement>(null);
   const moveButton = useRef<HTMLButtonElement>(null);
@@ -398,20 +400,20 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
         ) : (
           <button
             ref={titleButton}
-            className="title-button"
+            className="title-button" data-untitled={ui("未命名卡片")}
             disabled={data.historyBlocked}
             onClick={event => {
               if (event.detail === 0 && !event.shiftKey) data.onEdit(event.currentTarget);
             }}
             onDoubleClick={event => data.onEdit(document.activeElement === event.currentTarget ? event.currentTarget : undefined)}
           >
-            {data.title || "未命名卡片"}
+            {data.title || ui("未命名卡片")}
           </button>
         )}
         <button
           ref={moveButton}
           className="move-handle nodrag"
-          aria-label="移动卡片：方向键调整位置"
+          aria-label={ui("移动卡片：方向键调整位置")}
           disabled={data.strokeSelected}
           aria-disabled={data.movingDisabled}
           onKeyDown={(event) => {
@@ -428,7 +430,7 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
             }
           }}
         >
-          移动
+          {ui("移动")}
         </button>
         <button
           ref={bodyButton}
@@ -436,23 +438,23 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
           disabled={data.historyBlocked}
           onClick={data.onBody}
         >
-          编辑正文
+          {ui("编辑正文")}
         </button>
       </header>
       {data.card.aiOrigin && 'chat' in data.card.aiOrigin ? <button className="card-ai-origin nodrag nopan"
-        aria-label={`查看 AI 候选的来源回答，第 ${data.card.aiOrigin.chat.paragraph} 段`}
+        aria-label={ui('查看 AI 候选的来源回答，第 {0} 段', data.card.aiOrigin.chat.paragraph)}
         onClick={event=>{event.stopPropagation();if (data.card.aiOrigin && 'chat' in data.card.aiOrigin) data.onChatSource(data.card.aiOrigin.chat);}}>
-        AI 候选</button> : data.externalCandidate ? <button type="button" className="card-ai-origin nodrag nopan"
-        aria-label="查看外部 AI 候选来源" aria-haspopup="dialog"
+        {ui("AI 候选")}</button> : data.externalCandidate ? <button type="button" className="card-ai-origin nodrag nopan"
+        aria-label={ui("查看外部 AI 候选来源")} aria-haspopup="dialog"
         onClick={event => {
           event.stopPropagation();
           data.onExternalCandidateSource();
-        }}>外部 AI 候选</button> : data.card.aiOrigin && <span className="card-ai-origin">
-        {data.card.aiOrigin.mode === 'simulate' ? '模拟整理' : 'AI 候选'}
+        }}>{ui("外部 AI 候选")}</button> : data.card.aiOrigin && <span className="card-ai-origin">
+        {data.card.aiOrigin.mode === 'simulate' ? ui("模拟整理") : ui("AI 候选")}
       </span>}
       {data.card.verificationOrigin && <button type="button" className="card-ai-origin nodrag nopan"
         onClick={event => { event.stopPropagation(); data.onOpenAttachment(data.card.verificationOrigin!.assetId); }}>
-        {data.card.verificationOrigin.fixture ? '模拟查证 · 下载夹具原文' : '下载查证原文'}
+        {data.card.verificationOrigin.fixture ? ui("模拟查证 · 下载夹具原文") : ui("下载查证原文")}
       </button>}
       <CardAttachmentList card={data.card} projectCards={data.attachmentTargets} blocked={data.historyBlocked}
         writeBlocked={data.attachmentWriteBlocked} onOpen={data.onOpenAttachment} onRemove={data.onRemoveAttachment} onAdd={data.onAddAttachment} onCopy={data.onCopyAttachment} />
@@ -486,7 +488,7 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
           <button
             key={direction}
             className={`card-resize ${direction} nodrag nopan`}
-            aria-label={`调整卡片尺寸：${label}`}
+            aria-label={ui('调整卡片尺寸：{0}', ui(label))}
             disabled={data.movingDisabled}
             onPointerDown={(event) => data.onResize(event, direction)}
             onKeyDown={(event) => data.onResizeKey(event, direction)}
@@ -529,7 +531,7 @@ function draftKey(projectId: string, cardId: string, field: Draft["field"]) {
 }
 // 状态在切换语言时保持同一身份，用户和其他模块提供的文本不参与字典查找。
 const savedLocally = { key: 'saved' } as const;
-type WorkspaceStatus = string | { imported: ImportNotice } | { key: 'saved' | 'opening' | 'pending' | 'saving' | 'failed' | 'recovery' | 'objectCopied' | 'copyFailed' };
+type WorkspaceStatus = string | { drop: DropFailure[] } | { imported: ImportNotice } | { key: 'saved' | 'opening' | 'pending' | 'saving' | 'failed' | 'recovery' | 'objectCopied' | 'copyFailed' };
 
 function Workspace() {
   const [state, setState] = useState<ProjectState | null>(null);
@@ -728,6 +730,8 @@ function Workspace() {
   const workspaceAppearance = useAppearance(localSessionReady && workspaceAccess !== 'revoked', revokeWorkspaceView);
   const language = workspaceAppearance.value?.language ?? browserLanguage();
   const t = messages[language];
+  const ui = researchText(language);
+  const feedback = (detail: string) => researchError(detail, language);
   useLayoutEffect(() => {
     document.documentElement.lang = language;
     document.title = t.title;
@@ -1137,7 +1141,7 @@ function Workspace() {
     return () => { active = false; clearTimeout(retry); };
   }, [state?.project.id, state?.project.revision, currentStack]);
   const [historyBusy, setHistoryBusy] = useState(false);
-  const [historyNotice, setHistoryNotice] = useState("");
+  const [historyNotice, setHistoryNotice] = useState<{ action: 'history.undo' | 'history.redo'; title: string } | 'unavailable'>();
   const historyCommand = useRef<Extract<
     Command,
     { type: "history.undo" | "history.redo" }
@@ -1201,7 +1205,7 @@ function Workspace() {
           setDeletedBody((previous) =>
             previous ? { ...previous, canRestore: false } : previous,
           );
-          setHistoryNotice("这次删除的恢复已不可用");
+          setHistoryNotice('unavailable');
           return;
         }
         historyActionId.current = target?.id ?? null;
@@ -1234,9 +1238,7 @@ function Workspace() {
       }
       historyCommand.current = null;
       historyActionId.current = null;
-      setHistoryNotice(
-        `${command.type === "history.undo" ? "已撤销" : "已重做"}：${receipt.historyTarget?.title || "未命名卡片"}`,
-      );
+      setHistoryNotice({ action: command.type, title: receipt.historyTarget?.title ?? '' });
       const retained = !!unconfirmed.current || closedDrafts.current.length > 0 || Object.keys(drafts.current).length > 0;
       setStatus(retained ? { key: 'failed' } : savedLocally);
       setError(retained ? "原卡草稿仍未确认，请重试原请求或明确处理版本冲突" : "");
@@ -1715,7 +1717,7 @@ function Workspace() {
     // 导航卸载后再交接焦点。鼠标切换时保留画布上仍在输入的编辑器。
     else if (document.activeElement === document.body || document.activeElement === navigation.current) focusExit.current?.focus({ preventScroll: true });
   }, [focusMode]);
-  const connectorTargets = useConnectorTargets(state, canvasVisible && !exportVisual, client => flow.screenToFlowPosition(client, { snapToGrid: false }));
+  const connectorTargets = useConnectorTargets(state, canvasVisible && !exportVisual, client => flow.screenToFlowPosition(client, { snapToGrid: false }), ui);
   const marqueeSelection = useCanvasMarquee(canvasStore, state, canvasSelection, {
     targets: connectorTargets.values, fullCardSelection: preferences?.fullCardSelection ?? true,
     connectors: selectedConnectors, frames: selectedFrameIds,
@@ -4198,11 +4200,11 @@ function Workspace() {
     if (row?.target) {
       const target = [...state.cards, ...(state.images ?? [])].find(value => value.item.id === row.target?.itemId);
       if (!target) return;
-      return <button disabled={blocked} title={tooltips ? `附着到：${"title" in target ? target.title || "未命名卡片" : "图片"}` : undefined} onClick={() => {
+      return <button disabled={blocked} title={tooltips ? ui('附着到：{0}', "title" in target ? target.title || ui("未命名卡片") : ui("图片")) : undefined} onClick={() => {
         void action({ commandId: crypto.randomUUID(), projectId: state.project.id, type: "attachment.detach",
           expected: { attachment: row.versionId, target: { itemId: target.item.id, versionId: target.item.versionId } },
           payload: { itemId } });
-      }}>解除附着</button>;
+      }}>{ui("解除附着")}</button>;
     }
     return <button disabled={blocked} aria-pressed={attachmentPick?.itemId === itemId} onClick={event => {
       if (attachmentPick) { setAnnotationPick(null); return; }
@@ -4213,7 +4215,7 @@ function Workspace() {
       if (!chooseSelectionTool()) return;
       setError("");
       setAnnotationPick({ projectId: state.project.id, itemId, trigger: event.currentTarget });
-    }}>{state.images?.some(image => image.item.id !== itemId) ? "附着到卡片或图片" : "附着到卡片"}</button>;
+    }}>{state.images?.some(image => image.item.id !== itemId) ? ui("附着到卡片或图片") : ui("附着到卡片")}</button>;
   }
   const attachmentPreview = state ? attachmentPreviewPositions(state, { pose: pose.positions, canvas: canvasMove.positions, frame: frameMove.positions, geometry: {...imageGeometry.poses,...groupGeometry.poses} }) : {};
   const textNodes = texts.nodes.map((node) => ({
@@ -4584,12 +4586,15 @@ function Workspace() {
     : workspaceAccess === 'loading' || workspaceAccess === 'revoked' ? t.startupFailed : undefined;
   const retryingCreation = !historyCommand.current && !pose.error && pendingAction.current?.command.type === 'project.create';
   const renameRevoked = workspaceAccess === 'revoked' && pendingAction.current?.command.type === 'project.rename';
+  const visibleMessage = visibleError === displayedError && error instanceof Error
+    ? visibleError : feedback(visibleError);
   const saveFailure = (visibleError || pose.error) ? (
     <>
       <span role="alert">
-        {[language === 'en' && visibleError && startupMessage ? startupMessage + ' ' + visibleError : visibleError, pose.error].filter(Boolean).join(language === 'en' ? '. ' : '；')}
+        {[language === 'en' && visibleMessage && startupMessage ? startupMessage + ' ' + visibleMessage : visibleMessage,
+          pose.error && feedback(pose.error)].filter(Boolean).join(language === 'en' ? '. ' : '；')}
       </span>
-      {blockingBodyDraft && <span>请先处理未完成的正文保存，再重试本次操作</span>}
+      {blockingBodyDraft && <span>{ui("请先处理未完成的正文保存，再重试本次操作")}</span>}
       {(!previousProjectPending || historyCommand.current || pose.error || hasActiveCardDraft()) && <button
         disabled={busy || renameRevoked || !!pose.conflict || (!!conflict && !pose.error) || !!blockingBodyDraft || (retryingCreation && projectCreationBlocked)}
         onClick={() => {
@@ -4610,19 +4615,19 @@ function Workspace() {
       >
         {historyCommand.current
           ? historyCommand.current.type === "history.undo"
-            ? "重试撤销"
-            : "重试重做"
+            ? ui("重试撤销")
+            : ui("重试重做")
           : startupMessage && language === 'en' ? t.retry : t.retrySave}
       </button>}
     </>
   ) : null;
   const draftSaveFailure = blockingBodyDraft ? (
     <>
-      <span role="alert">{blockingBodyDraft.message}</span>
+      <span role="alert">{feedback(blockingBodyDraft.message)}</span>
       <button disabled={busy || historyBlocked || !!pose.conflict || !!savingDraft}
         onClick={() => {
           if (!saving.current && !historyLock.current && matchesFailedDraft(nextSaveDraft(), blockingBodyDraft)) void flush();
-        }}>重试正文保存</button>
+        }}>{ui("重试正文保存")}</button>
     </>
   ) : null;
   const boardFailure = boardDraftFailure ? draftSaveFailure : boardSaveFailure ? saveFailure : undefined;
@@ -4653,8 +4658,8 @@ function Workspace() {
       role="alert"
       style={hasRecovery ? { position: "static" } : undefined}
     >
-      {recoveryNotice && <p style={{ margin: 0 }}>{recoveryNotice}</p>}
-      {recoveryError && <p style={{ margin: 0 }}>{recoveryError}</p>}
+      {recoveryNotice && <p style={{ margin: 0 }}>{ui(recoveryNotice)}</p>}
+      {recoveryError && <p style={{ margin: 0 }}>{feedback(recoveryError)}</p>}
     </div>
   );
   const pendingOrganizeCancellations = organizing
@@ -4848,12 +4853,12 @@ function Workspace() {
         {t.readFailed} <button type="button" onClick={workspaceAppearance.retry}>{t.retry}</button>
       </div>
     : <AppearanceSaveError appearance={workspaceAppearance} />);
-  const historyTools = <div className="canvas-history-tools" data-project-action role="group" aria-label="项目历史">
+  const historyTools = <div className="canvas-history-tools" data-project-action role="group" aria-label={ui("项目历史")}>
     {(['undo', 'redo'] as const).map(direction => {
       const available = currentStack?.[direction] ?? (direction === 'undo' && textUndo &&
         textUndo.projectId === state?.project.id && textUndo.revision === state.project.revision);
       const disabled = historyUnavailable || !available || (direction === 'undo' ? texts.blocksUndo() : texts.hasPending());
-      return <CanvasToolButton key={direction} label={direction === 'undo' ? '撤销' : '重做'}
+      return <CanvasToolButton key={direction} label={direction === 'undo' ? "撤销" : "重做"}
         aria-disabled={disabled} onMouseDown={event => event.preventDefault()}
         onClick={() => { if (!disabled) void travel(direction); }} />;
     })}
@@ -5268,7 +5273,7 @@ function Workspace() {
           const plan = droppedFilePlan(files, point);
           const projectId = state.project.id;
           void (async () => {
-            let failures: string[] = [];
+            let failures: DropFailure[] = [];
             setBusy(true);
             try {
               failures = await runDroppedFiles(plan, {
@@ -5285,11 +5290,11 @@ function Workspace() {
                 },
                 importImage: async (file) => { await imageInput.begin(file); },
               });
-              try { await refresh(projectId); } catch (error) { failures.push(error instanceof Error ? error.message : '拖入后未能重新读取'); }
+              try { await refresh(projectId); } catch (error) { failures.push({ reason: error instanceof Error ? error.message : '拖入后未能重新读取' }); }
             } finally {
               setBusy(false);
             }
-            setStatus(failures.length ? failures.join('；') : savedLocally);
+            setStatus(failures.length ? { drop: failures } : savedLocally);
             setError('');
           })();
         }}
@@ -5709,20 +5714,20 @@ function Workspace() {
             move={{ active: connectorEdit.keyboardMoving, blocked: connectorEdit.keyboardBlocked(), composing: () => composition.current,
               start: origin => void afterConnectorLabel(value, prepared => connectorEdit.startKeyboard(prepared, 'line', origin)), preview: connectorEdit.previewMove, finish: connectorEdit.chooseMove, cancel: connectorEdit.cancel }} />)}
         {state && (selectedChatCards.length > 0 || selectedChatImages.length > 0 || selectedChatObject) &&
-          <div className="chat-context-tools" role="toolbar" aria-label="选区对话操作" ref={setCardContextToolbar} />}
-        {state && !stylingNewObject && selectedConnectors.length > 1 && <div className="creation-tools connector-tools" role="toolbar" aria-label="连线多选">
-          <span>已选 {selectedConnectors.length} 条连线</span><button type="button" disabled={busy || historyBlocked || composition.current || !!pendingAction.current || connectorEdit.hasPending()} onClick={reverseConnectors}>反转方向</button>
+          <div className="chat-context-tools" role="toolbar" aria-label={ui("选区对话操作")} ref={setCardContextToolbar} />}
+        {state && !stylingNewObject && selectedConnectors.length > 1 && <div className="creation-tools connector-tools" role="toolbar" aria-label={ui("连线多选")}>
+          <span>{ui("已选")} {selectedConnectors.length} {ui("条连线")}</span><button type="button" disabled={busy || historyBlocked || composition.current || !!pendingAction.current || connectorEdit.hasPending()} onClick={reverseConnectors}>{ui("反转方向")}</button>
         </div>}
         {state && (
           <div className="canvas-dock-stack">
-            {canvasVisible && !focusMode && <div className="canvas-quick-tools" data-project-action role="group" aria-label="快捷操作">
+            {canvasVisible && !focusMode && <div className="canvas-quick-tools" data-project-action role="group" aria-label={ui("快捷操作")}>
               {historyTools}
               <span className="canvas-tool-divider" role="separator" aria-orientation="vertical" />
               <CanvasToolButton label="删除" disabled={toolsBlocked || !removeSelection} onClick={removeSelection} />
               <CanvasToolButton label="创建副本" disabled={toolsBlocked || !snapshotActions.canCopy} onClick={snapshotActions.duplicate} />
               <SnapshotMenu key={state.project.id} more {...snapshotActions} />
             </div>}
-          {!focusMode && <div className="canvas-tool-dock" ref={observeCreationDockHeight} role="group" aria-label="创作工具">
+          {!focusMode && <div className="canvas-tool-dock" ref={observeCreationDockHeight} role="group" aria-label={ui("创作工具")}>
             <SnapshotMenu key={state.project.id} {...snapshotActions} />
             <CanvasToolButton label="选择"
               aria-disabled={strokeDraw.hasPending() || connectorCreate.hasPending() || undefined}
@@ -5735,7 +5740,7 @@ function Workspace() {
               onClick={() => { if (chooseSelectionTool()) setPanTool(true); }}
             />
             <CanvasToolButton label="对齐吸附" aria-pressed={snap}
-              hint={snap ? "对齐吸附：开（拖动时按 Alt 临时关闭）" : "对齐吸附：关"}
+              hint={snap ? ui("对齐吸附：开（拖动时按 Alt 临时关闭）") : ui("对齐吸附：关")}
               disabled={!preferences || workspaceAppearance.issue === 'denied'}
               onClick={() => workspaceAppearance.save({ alignmentSnap: !snap })}
             />
@@ -5751,7 +5756,7 @@ function Workspace() {
               disabled={busy || historyBlocked}
               onClick={chooseCardPlacement}
             >
-              <span className="canvas-tool-label">卡片</span>
+              <span className="canvas-tool-label">{ui("卡片")}</span>
             </CanvasToolButton>
             <CanvasToolButton label="连线" aria-pressed={connectorCreate.mode} disabled={stylesUnavailable || busy || historyBlocked || connectorCreate.hasPending() || strokeDraw.hasPending()}
               onClick={() => {
@@ -5774,21 +5779,22 @@ function Workspace() {
               onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void imageInput.begin(file); }} />
           </div>}
             <div className="canvas-tool-feedback">
-              {imageInput.error && <section aria-label="图片导入失败">
-                <p role="alert">{imageInput.error}</p>
-                <button onClick={() => void imageInput.retry()}>重试图片保存</button>
+              {imageInput.error && <section aria-label={ui("图片导入失败")}>
+                <p role="alert">{typeof imageInput.error === 'string' ? feedback(imageInput.error)
+                  : ui('{0}：{1}', imageInput.error.name, feedback(imageInput.error.reason))}</p>
+                <button onClick={() => void imageInput.retry()}>{ui("重试图片保存")}</button>
               </section>}
-              {imageInput.active && <button disabled={!imageInput.cancellable} onClick={imageInput.cancel}>取消图片导入</button>}
-              {imageInput.recoveryError && <p role="alert">{imageInput.recoveryError}</p>}
+              {imageInput.active && <button disabled={!imageInput.cancellable} onClick={imageInput.cancel}>{ui("取消图片导入")}</button>}
+              {imageInput.recoveryError && <p role="alert">{feedback(imageInput.recoveryError)}</p>}
               {imageInput.recoveries.filter(record => record.input.placement.projectId === state.project.id).map(record =>
-                <button key={record.key} disabled={busy || historyBlocked} onClick={() => void imageInput.recover(record.key)}>恢复未确认图片</button>)}
-              {shapePreset && <span>点击画布放置{shapePreset === "roundedRectangle" ? "圆角矩形" : shapePreset === "rectangle" ? "矩形" : shapePreset === "ellipse" ? "椭圆" : shapePreset === "diamond" ? "菱形" : "三角形"}</span>}
-              {texts.placing && <span>点击画布开始输入</span>}
-              {strokeDraw.mode && <span>{strokeDraw.mode === "pen" ? "拖动绘制普通笔迹" : "拖动绘制荧光笔迹"}</span>}
-              {frameTool && <span>拖动画出分区</span>}
-              {attachmentPick && <span aria-live="polite">{state.images?.some(image => image.item.id !== attachmentPick.itemId) ? "点击要附着的卡片或图片" : "点击要附着的卡片"}</span>}
-              {texts.error && <span role="alert">{texts.error}</span>}
-              {placing && <span>点击画布放置卡片</span>}
+                <button key={record.key} disabled={busy || historyBlocked} onClick={() => void imageInput.recover(record.key)}>{ui("恢复未确认图片")}</button>)}
+              {shapePreset && <span>{ui("点击画布放置")}{shapePreset === "roundedRectangle" ? ui("圆角矩形") : shapePreset === "rectangle" ? ui("矩形") : shapePreset === "ellipse" ? ui("椭圆") : shapePreset === "diamond" ? ui("菱形") : ui("三角形")}</span>}
+              {texts.placing && <span>{ui("点击画布开始输入")}</span>}
+              {strokeDraw.mode && <span>{strokeDraw.mode === "pen" ? ui("拖动绘制普通笔迹") : ui("拖动绘制荧光笔迹")}</span>}
+              {frameTool && <span>{ui("拖动画出分区")}</span>}
+              {attachmentPick && <span aria-live="polite">{state.images?.some(image => image.item.id !== attachmentPick.itemId) ? ui("点击要附着的卡片或图片") : ui("点击要附着的卡片")}</span>}
+              {texts.error && <span role="alert">{feedback(texts.error)}</span>}
+              {placing && <span>{ui("点击画布放置卡片")}</span>}
             </div>
           </div>
         )}
@@ -5837,8 +5843,8 @@ function Workspace() {
             onAdd={currentBodyData.onAddAttachment} onCopy={currentBodyData.onCopyAttachment} showAddWhenEmpty />}
           {currentBody && <BodyFind key={state!.project.id + ":" + currentBody.id + ":" + bodyOpened} projectId={state!.project.id} card={currentBody} updating={!!draftView[draftKey(state!.project.id, currentBody.id, "body")]} seed={searchSeed?.result.cardId === currentBody.id ? searchSeed : null} onReading={setBodySearchReading} />}
           {!currentBody ? (
-            <section className="deleted-body" aria-label="已删除卡片">
-              <p>这张卡片已删除</p>
+            <section className="deleted-body" aria-label={ui("已删除卡片")}>
+              <p>{ui("这张卡片已删除")}</p>
               <button
                 disabled={historyBlocked || !deletedBody?.canRestore}
                 onClick={() => {
@@ -5846,9 +5852,9 @@ function Workspace() {
                   if (actionId) void travel(deletedBody!.direction, actionId);
                 }}
               >
-                撤销删除
+                {ui("撤销删除")}
               </button>
-              {!deletedBody?.canRestore && <p>这次删除的恢复已不可用</p>}
+              {!deletedBody?.canRestore && <p>{ui("这次删除的恢复已不可用")}</p>}
             </section>
           ) : null}
           <ParagraphEditor
@@ -5877,48 +5883,48 @@ function Workspace() {
         </WorkspacePortal.Provider>
       )}
       {pose.conflict && !conflict && (
-        <section className="conflict-panel" aria-label="布局冲突">
-          <h2>布局已由其他调用者更新</h2>
+        <section className="conflict-panel" aria-label={ui("布局冲突")}>
+          <h2>{ui("布局已由其他调用者更新")}</h2>
           <p>
-            已保存位置：{pose.conflict.pose.x}, {pose.conflict.pose.y}
+            {ui("已保存位置：")}{pose.conflict.pose.x}, {pose.conflict.pose.y}
           </p>
           {pose.conflict.placements.map(value => <p key={value.id}>{value.label}</p>)}
-          <p>画布保留你本次移动的位置，确认后保存；对方版本保留在历史中。</p>
-          <button onClick={pose.resolveConflict}>确认保留本次位置</button>
+          <p>{ui("画布保留你本次移动的位置，确认后保存；对方版本保留在历史中。")}</p>
+          <button onClick={pose.resolveConflict}>{ui("确认保留本次位置")}</button>
         </section>
       )}
-      {shapeMove.conflict && <section className="conflict-panel" aria-label={shapeMove.conflict.type === "shape.transform" ? "形状尺寸保存冲突" : "形状位置保存冲突"}>
-        <h2>形状布局已由其他调用者更新</h2>
-        <p>本次位置：{shapeMove.conflict.local.x}, {shapeMove.conflict.local.y}</p>
-        <p>已保存位置：{shapeMove.conflict.remote.item.pose.x}, {shapeMove.conflict.remote.item.pose.y}</p>
-        {shapeMove.conflict.parentName && <p>本次位置的分区：{shapeMove.conflict.parentName}</p>}
+      {shapeMove.conflict && <section className="conflict-panel" aria-label={shapeMove.conflict.type === "shape.transform" ? ui("形状尺寸保存冲突") : ui("形状位置保存冲突")}>
+        <h2>{ui("形状布局已由其他调用者更新")}</h2>
+        <p>{ui("本次位置：")}{shapeMove.conflict.local.x}, {shapeMove.conflict.local.y}</p>
+        <p>{ui("已保存位置：")}{shapeMove.conflict.remote.item.pose.x}, {shapeMove.conflict.remote.item.pose.y}</p>
+        {shapeMove.conflict.parentName && <p>{ui("本次位置的分区：")}{shapeMove.conflict.parentName}</p>}
         {shapeMove.conflict.type === "shape.transform" ? <>
-          <p>本次尺寸：{shapeMove.conflict.local.width}, {shapeMove.conflict.local.height}</p>
-          <p>已保存尺寸：{shapeMove.conflict.remote.item.pose.width}, {shapeMove.conflict.remote.item.pose.height}</p>
-          <p>确认后保存本次位置和尺寸，保留当前内容；对方布局仍可从历史回查。</p>
-        </> : <p>确认后只保存本次位置，保留当前内容和尺寸；对方位置仍可从历史回查。</p>}
-        <button disabled={shapeMove.working} onClick={shapeMove.resolveConflict}>{shapeMove.conflict.type === "shape.transform" ? "确认保留本次尺寸" : "确认保留本次位置"}</button>
+          <p>{ui("本次尺寸：")}{shapeMove.conflict.local.width}, {shapeMove.conflict.local.height}</p>
+          <p>{ui("已保存尺寸：")}{shapeMove.conflict.remote.item.pose.width}, {shapeMove.conflict.remote.item.pose.height}</p>
+          <p>{ui("确认后保存本次位置和尺寸，保留当前内容；对方布局仍可从历史回查。")}</p>
+        </> : <p>{ui("确认后只保存本次位置，保留当前内容和尺寸；对方位置仍可从历史回查。")}</p>}
+        <button disabled={shapeMove.working} onClick={shapeMove.resolveConflict}>{shapeMove.conflict.type === "shape.transform" ? ui("确认保留本次尺寸") : ui("确认保留本次位置")}</button>
       </section>}
-      {shapeMove.deleted && <section className="conflict-panel" aria-label="形状调整目标已删除">
-        <h2>形状调整目标已删除</h2>
-        <p>“{shapeMove.deleted.value.content.shortText || "形状"}”已删除。取消只放弃本次未完成的调整，不恢复形状；已确认的操作仍保留在历史中。</p>
-        <button disabled={shapeMove.working} onClick={() => void shapeMove.discardDeleted()}>取消本次调整</button>
+      {shapeMove.deleted && <section className="conflict-panel" aria-label={ui("形状调整目标已删除")}>
+        <h2>{ui("形状调整目标已删除")}</h2>
+        <p>“{shapeMove.deleted.value.content.shortText || ui("形状")}{ui("”已删除。取消只放弃本次未完成的调整，不恢复形状；已确认的操作仍保留在历史中。")}</p>
+        <button disabled={shapeMove.working} onClick={() => void shapeMove.discardDeleted()}>{ui("取消本次调整")}</button>
       </section>}
       {shapeAppearance && <ShapeAppearance binding={shapeAppearance} close={closeShapeAppearance}
         publish={value => { if (authority.current?.project.id === value.project.id) updateState(value); }} />}
       {texts.conflict && <TextConflictPanel value={texts.conflict} resolve={texts.resolveConflict} />}
       {texts.mixedConflict && <CanvasMoveConflictPanel value={texts.mixedConflict} abandon={texts.abandonMixedMove} />}
       {conflict && (
-        <section className="conflict-panel" aria-label="保存冲突">
+        <section className="conflict-panel" aria-label={ui("保存冲突")}>
           <h2>
-            {conflict.draft.field === "body" ? "正文" : "标题"}
-            已由其他调用者更新
+            {conflict.draft.field === "body" ? ui("正文") : ui("标题")}
+            {ui("已由其他调用者更新")}
           </h2>
           <p>
-            比较两份内容并明确选择。选择生效前，会先将另一份保存为可恢复副本。
+            {ui("比较两份内容并明确选择。选择生效前，会先将另一份保存为可恢复副本。")}
           </p>
           <label>
-            已保存的{conflict.draft.field === "body" ? "正文" : "标题"}
+            {ui("已保存的")}{conflict.draft.field === "body" ? ui("正文") : ui("标题")}
             <textarea
               readOnly
               value={
@@ -5929,7 +5935,7 @@ function Workspace() {
             />
           </label>
           <label>
-            我的{conflict.draft.field === "body" ? "正文" : "标题"}
+            {ui("我的")}{conflict.draft.field === "body" ? ui("正文") : ui("标题")}
             <textarea
               readOnly
               value={
@@ -5944,25 +5950,25 @@ function Workspace() {
             />
           </label>
           <button onClick={() => void resolveConflict("mine")}>
-            确认保留我的{conflict.draft.field === "body" ? "正文" : "标题"}
+            {ui("确认保留我的")}{conflict.draft.field === "body" ? ui("正文") : ui("标题")}
           </button>
           <button onClick={() => void resolveConflict("remote")}>
-            确认保留已保存的{conflict.draft.field === "body" ? "正文" : "标题"}
+            {ui("确认保留已保存的")}{conflict.draft.field === "body" ? ui("正文") : ui("标题")}
           </button>
         </section>
       )}
       {connectorLabel.session?.projectId === state?.project.id && !state?.connectors?.some(line => line.id === connectorLabel.session?.value.id) &&
         <DetachedConnectorLabelEditor editor={{ ...connectorLabel, finish: () => void finishConnectorLabel(), history: travelConnectorLabel, locked: connectorLabelHistoryBusy }} />}
       {(connectorLabel.recoveryError || connectorLabel.recoveries.some(record => record.value.session.projectId === state?.project.id)) &&
-        <section className="recovery-panel" aria-label="连线文字恢复">
-          {connectorLabel.recoveryError && <p role="alert">{connectorLabel.recoveryError}</p>}
+        <section className="recovery-panel" aria-label={ui("连线文字恢复")}>
+          {connectorLabel.recoveryError && <p role="alert">{feedback(connectorLabel.recoveryError)}</p>}
           {connectorLabel.recoveries.filter(record => record.value.session.projectId === state?.project.id).map(record =>
             <button key={record.key} disabled={busy || historyBlocked || !!connectorLabel.session}
-              onClick={() => void recoverConnectorLabel(record.key, record.value.session.value.id)}>{record.value.purpose === 'preserved-remote' ? '查看已保存文字副本' : '恢复连线文字'}</button>)}
+              onClick={() => void recoverConnectorLabel(record.key, record.value.session.value.id)}>{record.value.purpose === 'preserved-remote' ? ui("查看已保存文字副本") : ui("恢复连线文字")}</button>)}
         </section>}
       {hasRecovery && (
-        <section className="recovery-panel" aria-label="草稿恢复">
-          <h2>可恢复草稿</h2>
+        <section className="recovery-panel" aria-label={ui("草稿恢复")}>
+          <h2>{ui("可恢复草稿")}</h2>
           {recoveryAlert}
           {recoveries
             .filter((r) => r.value.projectId === state?.project.id)
@@ -5970,11 +5976,11 @@ function Workspace() {
               <article key={entry.key}>
                 <p>
                   {state?.cards.find((c) => c.id === entry.value.cardId)
-                    ?.title || "原卡片"}
+                    ?.title || ui("原卡片")}
                 </p>
                 <pre>{entry.value.drafts.map((d) => d.value).join("\n")}</pre>
                 <button disabled={historyBlocked} onClick={() => void restoreDraft(entry)}>
-                  恢复草稿
+                  {ui("恢复草稿")}
                 </button>
               </article>
             ))}
@@ -5983,9 +5989,9 @@ function Workspace() {
       {state && deletedRecovery &&
         deletedRecovery.projectId === state.project.id &&
         !state?.cards.some((c) => c.id === deletedRecovery?.cardId) && (
-          <aside className="body-editor" aria-label="已删除卡片">
-            <h2>这张卡片已删除</h2>
-            <p>原草稿仍保留在恢复区。</p>
+          <aside className="body-editor" aria-label={ui("已删除卡片")}>
+            <h2>{ui("这张卡片已删除")}</h2>
+            <p>{ui("原草稿仍保留在恢复区。")}</p>
             <button
               disabled={historyBlocked || !deletedRecovery?.actionId}
               onClick={() => {
@@ -5993,82 +5999,85 @@ function Workspace() {
                   void travel(deletedRecovery.direction ?? "redo", deletedRecovery.actionId);
               }}
             >
-              撤销删除
+              {ui("撤销删除")}
             </button>
-            {!deletedRecovery?.actionId && <p>这次删除的恢复已不可用</p>}
-            <button onClick={() => setDeletedRecovery(null)}>关闭</button>
+            {!deletedRecovery?.actionId && <p>{ui("这次删除的恢复已不可用")}</p>}
+            <button onClick={() => setDeletedRecovery(null)}>{ui("关闭")}</button>
           </aside>
         )}
       {!hasRecovery && recoveryAlert}
       {historyNotice && (
         <div className="history-notice" aria-live="polite">
-          {historyNotice}
+          {historyNotice === 'unavailable' ? ui('这次删除的恢复已不可用')
+            : ui(historyNotice.action === 'history.undo' ? '已撤销：{0}' : '已重做：{0}', historyNotice.title || ui('未命名卡片'))}
         </div>
       )}
       <div className="save-state">
         {attachmentReadPending && <>
-          {saveStatus !== ATTACHMENT_READ_FAILED && <span role="alert">{ATTACHMENT_READ_FAILED}</span>}
+          {saveStatus !== ATTACHMENT_READ_FAILED && <span role="alert">{ui(ATTACHMENT_READ_FAILED)}</span>}
           <button type="button" disabled={busy || historyBlocked}
             onClick={() => void action(attachmentReadPending.command, attachmentReadPending.onDone, attachmentReadPending.options)}>
-            重新读取附件
+            {ui("重新读取附件")}
           </button>
         </>}
         {state && attachmentResult && attachmentResult.projectId !== state.project.id && <>
           <span role={attachmentResult.outcome === "rejected" ? "alert" : undefined} aria-live="polite">
-            {attachmentResult.outcome === "saved" ? "上一项目附件已保存" : `上一项目附件未添加 · ${attachmentResult.message}`}
+            {attachmentResult.outcome === "saved" ? ui("上一项目附件已保存") : ui('上一项目附件未添加 · {0}', feedback(attachmentResult.message))}
           </span>
-          <button onClick={() => setAttachmentResult(null)}>关闭附件提示</button>
+          <button onClick={() => setAttachmentResult(null)}>{ui("关闭附件提示")}</button>
         </>}
         {previousProjectSave && previousProjectFeedback && <>
-          <span role="alert">{previousProjectFeedback.message}</span>
+          <span role="alert">{feedback(previousProjectFeedback.message)}</span>
           <span data-previous-project-save-controls onMouseDown={event => event.preventDefault()}>
             <button disabled={busy || historyBlocked || previousProjectSave.rejected !== undefined}
-              onClick={() => void action(previousProjectSave.command, previousProjectSave.onDone, previousProjectSave.options)}>重试上一项目保存</button>
-            {previousProjectSave.rejected && <button disabled={busy} onClick={() => void abandonStructure(previousProjectSave)}>放弃本次创建</button>}
+              onClick={() => void action(previousProjectSave.command, previousProjectSave.onDone, previousProjectSave.options)}>{ui("重试上一项目保存")}</button>
+            {previousProjectSave.rejected && <button disabled={busy} onClick={() => void abandonStructure(previousProjectSave)}>{ui("放弃本次创建")}</button>}
           </span>
         </>}
-        {connectorCreate.error && <><span role="alert">{connectorCreate.error}</span>
-          {connectorCreate.retryable && <button disabled={connectorCreate.working} onClick={() => void connectorCreate.retry()}>重试保存连线</button>}
-          {connectorCreate.rejected && <button disabled={connectorCreate.working} onClick={() => void connectorCreate.abandon()}>放弃本次连线</button>}</>}
+        {connectorCreate.error && <><span role="alert">{feedback(connectorCreate.error)}</span>
+          {connectorCreate.retryable && <button disabled={connectorCreate.working} onClick={() => void connectorCreate.retry()}>{ui("重试保存连线")}</button>}
+          {connectorCreate.rejected && <button disabled={connectorCreate.working} onClick={() => void connectorCreate.abandon()}>{ui("放弃本次连线")}</button>}</>}
         {connectorCreate.recoveries.map(record => <button key={record.key} disabled={connectorCreate.working}
-          onClick={() => void connectorCreate.recover(record.key)}>恢复未确认连线</button>)}
-        {imageGeometry.error && <><span role="alert">{imageGeometry.error}</span>{imageGeometry.rejected
-          ? <button onClick={() => void imageGeometry.abandon()}>放弃本次图片调整，保留已保存状态</button>
-          : <button onClick={() => void imageGeometry.retry()}>重试图片调整</button>}</>}
+          onClick={() => void connectorCreate.recover(record.key)}>{ui("恢复未确认连线")}</button>)}
+        {imageGeometry.error && <><span role="alert">{feedback(imageGeometry.error)}</span>{imageGeometry.rejected
+          ? <button onClick={() => void imageGeometry.abandon()}>{ui("放弃本次图片调整，保留已保存状态")}</button>
+          : <button onClick={() => void imageGeometry.retry()}>{ui("重试图片调整")}</button>}</>}
         {!pendingAction.current && strokeRecoveries.filter(record => record.command.projectId === state?.project.id).map(record =>
-          <button key={record.key} disabled={busy || historyBlocked} onClick={() => void recoverStrokeCreate(record.key)}>恢复未确认笔迹</button>)}
-        {state && strokeRecoveryError && <span role="alert">{strokeRecoveryError}</span>}
+          <button key={record.key} disabled={busy || historyBlocked} onClick={() => void recoverStrokeCreate(record.key)}>{ui("恢复未确认笔迹")}</button>)}
+        {state && strokeRecoveryError && <span role="alert">{feedback(strokeRecoveryError)}</span>}
         {!shapeAppearance && shapeRecoveries.filter(record => record.value.projectId === state?.project.id).map(record =>
-          <button key={record.key} onClick={() => void recoverShapeAppearance(record.key)}>恢复形状外观草稿</button>)}
-        {state && shapeRecoveryError && <span role="alert">{shapeRecoveryError}</span>}
+          <button key={record.key} onClick={() => void recoverShapeAppearance(record.key)}>{ui("恢复形状外观草稿")}</button>)}
+        {state && shapeRecoveryError && <span role="alert">{feedback(shapeRecoveryError)}</span>}
         {!shapeAppearance && !shapeText.session && shapeTextRecoveries.filter(record => record.value.session.projectId === state?.project.id).map(record =>
-          <button key={record.key} onClick={() => void recoverShapeText(record.key)}>恢复形状文字草稿</button>)}
-        {state && shapeTextRecoveryError && <span role="alert">{shapeTextRecoveryError}</span>}
-        {shapeMove.error && <><span role="alert">{shapeMove.error}</span><button disabled={shapeMove.working || !!shapeMove.conflict} onClick={() => void shapeMove.retry()}>{shapeMove.transforming ? "重试保存形状尺寸" : "重试保存形状位置"}</button></>}
-        {texts.mixedRecoveries.map(record => <button key={record.key} onClick={() => texts.recoverMixedMove(record.key)}>{record.value.command.type === 'video.resize' ? '恢复视频缩放' : '恢复混合移动草稿'}</button>)}
-        {texts.conflictRecoveries.map(record => <button key={record.key} onClick={() => void recoverCanvasText(record.key, 'conflict')}>恢复独立文字草稿</button>)}
-        {texts.createRecoveries.map(record => <button key={record.key} onClick={() => void recoverCanvasText(record.key, 'create')}>恢复独立文字草稿</button>)}
-        {texts.formatRecoveries.map(record => <button key={record.key} onClick={() => void recoverCanvasText(record.key, 'format')}>恢复独立文字草稿</button>)}
-        {texts.recoveries.map(record => <button key={record.key} onClick={() => void recoverCanvasText(record.key, 'draft')}>恢复独立文字草稿</button>)}
-        {texts.error && <><span role="alert">{texts.error}</span><button onClick={() => void texts.retry()}>重试{texts.operationScope}保存</button></>}
-        {texts.createRejected && <button onClick={texts.abandonCreate}>放弃本次文字创建</button>}
-        {mediaQueue.hasUnconfirmed && <button onClick={mediaQueue.retryUnconfirmed} disabled={historyBlocked}>重试媒体保存确认</button>}
+          <button key={record.key} onClick={() => void recoverShapeText(record.key)}>{ui("恢复形状文字草稿")}</button>)}
+        {state && shapeTextRecoveryError && <span role="alert">{feedback(shapeTextRecoveryError)}</span>}
+        {shapeMove.error && <><span role="alert">{feedback(shapeMove.error)}</span><button disabled={shapeMove.working || !!shapeMove.conflict} onClick={() => void shapeMove.retry()}>{shapeMove.transforming ? ui("重试保存形状尺寸") : ui("重试保存形状位置")}</button></>}
+        {texts.mixedRecoveries.map(record => <button key={record.key} onClick={() => texts.recoverMixedMove(record.key)}>{record.value.command.type === 'video.resize' ? ui("恢复视频缩放") : ui("恢复混合移动草稿")}</button>)}
+        {texts.conflictRecoveries.map(record => <button key={record.key} onClick={() => void recoverCanvasText(record.key, 'conflict')}>{ui("恢复独立文字草稿")}</button>)}
+        {texts.createRecoveries.map(record => <button key={record.key} onClick={() => void recoverCanvasText(record.key, 'create')}>{ui("恢复独立文字草稿")}</button>)}
+        {texts.formatRecoveries.map(record => <button key={record.key} onClick={() => void recoverCanvasText(record.key, 'format')}>{ui("恢复独立文字草稿")}</button>)}
+        {texts.recoveries.map(record => <button key={record.key} onClick={() => void recoverCanvasText(record.key, 'draft')}>{ui("恢复独立文字草稿")}</button>)}
+        {texts.error && <><span role="alert">{feedback(texts.error)}</span><button onClick={() => void texts.retry()}>{ui("重试{0}保存", ui(texts.operationScope))}</button></>}
+        {texts.createRejected && <button onClick={texts.abandonCreate}>{ui("放弃本次文字创建")}</button>}
+        {mediaQueue.hasUnconfirmed && <button onClick={mediaQueue.retryUnconfirmed} disabled={historyBlocked}>{ui("重试媒体保存确认")}</button>}
         <span role="status" aria-live="polite">
-          {(connectorCreate.working ? t.saving : shapeMove.status || shapeText.status || texts.status || (appearance.error
-            ? "外观保存未完成"
+          {(connectorCreate.working ? t.saving : ui(shapeMove.status || shapeText.status || texts.status || '') || (appearance.error
+            ? ui("外观保存未完成")
             : appearance.pending
-              ? "外观等待保存…"
+              ? ui("外观等待保存…")
               : cardLayout.error
-                ? "卡面布局保存未完成"
+                ? ui("卡面布局保存未完成")
                 : cardLayout.pending
-                  ? "卡面布局等待保存…"
+                  ? ui("卡面布局等待保存…")
                   : pose.error
-                    ? "布局保存未完成"
+                    ? ui("布局保存未完成")
                     : pose.pending || pose.dragging
-                      ? "布局等待保存…"
+                      ? ui("布局等待保存…")
                       : recovery.current?.damaged && status === savedLocally
-                        ? "部分恢复记录未确认"
-                        : typeof saveStatus === 'string' ? saveStatus
+                        ? ui("部分恢复记录未确认")
+                        : typeof saveStatus === 'string' ? ui(saveStatus)
+                        : 'drop' in saveStatus ? saveStatus.drop.map(({ name, reason }) =>
+                          name ? ui('{0}：{1}', name, feedback(reason)) : feedback(reason)).join(language === 'en' ? ' · ' : '；')
                         : 'imported' in saveStatus ? workspaceAccess === 'revoked' ? null : language === 'en'
                           ? `Previous import completed. Working directory for “${saveStatus.imported.name}”: ${saveStatus.imported.workspaceDirectory ?? 'not linked'}.`
                           : `前一次导入已生效。项目「${saveStatus.imported.name}」的工作目录：${saveStatus.imported.workspaceDirectory ?? '尚未绑定'}。`
@@ -6082,8 +6091,8 @@ function Workspace() {
             {(appearance.error || cardLayout.error) && (
               <span role="alert">
                 {[appearance.error, cardLayout.error]
-                  .filter(Boolean)
-                  .join("；")}
+                  .filter(Boolean).map(detail => feedback(detail!))
+                  .join(language === 'en' ? ' · ' : "；")}
               </span>
             )}
             {appearance.pending && (
@@ -6091,17 +6100,17 @@ function Workspace() {
                 onClick={() => void appearance.flush()}
                 disabled={!!appearance.conflict}
               >
-                重试外观保存
+                {ui("重试外观保存")}
               </button>
             )}
             {appearance.conflict && (
               <button onClick={() => void appearance.reapply()}>
-                确认保留我的外观
+                {ui("确认保留我的外观")}
               </button>
             )}
             {cardLayout.error && (
               <button onClick={() => void cardLayout.flush()}>
-                重试卡面布局
+                {ui("重试卡面布局")}
               </button>
             )}
           </>
@@ -6110,7 +6119,7 @@ function Workspace() {
         {!boardDraftFailure && draftSaveFailure}
         {saveFailure && !boardSaveFailure && saveFailure}
         {saveFailure && currentProjectPending?.rejected && <button disabled={busy} onClick={() => void abandonStructure(currentProjectPending)}>
-          {CREATORS_WITH_PENDING_ACTION.has(currentProjectPending.command.type) ? '放弃本次创建' : currentProjectPending.command.type === 'text.delete' ? '放弃本次删除' : currentProjectPending.command.type.startsWith('frame.') ? '放弃本次分区操作' : '放弃本次组合操作'}
+          {CREATORS_WITH_PENDING_ACTION.has(currentProjectPending.command.type) ? ui("放弃本次创建") : currentProjectPending.command.type === 'text.delete' ? ui("放弃本次删除") : currentProjectPending.command.type.startsWith('frame.') ? ui("放弃本次分区操作") : ui("放弃本次组合操作")}
         </button>}
       </div>
       </div>

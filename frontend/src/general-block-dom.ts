@@ -3,6 +3,15 @@ import type { InlineMark, TableCell } from '../../backend/src/mapping/general-bl
 import { listDepth, previousListSibling } from '../../backend/src/mapping/list-structure';
 import { readImageOriginalError } from './image-original-status';
 
+import { researchText } from './research-language';
+
+type Labels = ReturnType<typeof researchText>;
+// 只刷新由渲染器生成的控件，不重建可编辑正文或覆盖用户输入。
+const blockLabels = new WeakMap<Element, (ui: Labels) => void>();
+export function updateBlockLabels(root: HTMLElement, ui: Labels) {
+  for (const node of root.children) blockLabels.get(node)?.(ui);
+}
+
 const retainedBlocks = new WeakMap<HTMLElement, Block>();
 const tableCellOrigins = new WeakMap<HTMLElement, { value: TableCell; rendered: Block }>();
 
@@ -33,7 +42,7 @@ export function blockText(element: HTMLElement): string {
   const value = nodeText(element);
   return element.lastChild?.nodeName === 'BR' ? value.slice(0, -1) : value;
 }
-export function renderBlock(block: Block, projectId?: string): HTMLElement {
+export function renderBlock(block: Block, projectId?: string, ui = researchText('zh-CN')): HTMLElement {
   const tag =
     block.type === 'table'
       ? 'div'
@@ -52,6 +61,7 @@ export function renderBlock(block: Block, projectId?: string): HTMLElement {
   p.dataset.kind = block.type;
   if (block.type==='image'||block.type==='imageTask') {
     p.contentEditable='false';p.className='body-image';p.tabIndex=0;
+    let updateFailure: (() => void) | undefined;
     if(block.type==='image') {
       const image=document.createElement('img');const url=`/api/mapping/projects/${encodeURIComponent(projectId??'')}/assets/${encodeURIComponent(String(block.assetId))}/content`;
       if(block.mime!=='image/gif')image.src=url;
@@ -63,13 +73,20 @@ export function renderBlock(block: Block, projectId?: string): HTMLElement {
         image.onerror=()=>{
           if(failure)return;
           failure=document.createElement('span');failure.className='image-load-error';failure.setAttribute('role','alert');
-          const message=document.createElement('span');message.textContent='图片加载失败，原正文仍保留';
-          void readImageOriginalError(url).then(text => { if (text) message.textContent = text; });
-          const retry=document.createElement('button');retry.type='button';retry.textContent='重新加载图片';
+          const message = document.createElement('span');
+          const retry = document.createElement('button');
+          retry.type = 'button';
+          let reason = '图片加载失败，原正文仍保留';
+          updateFailure = () => {
+            message.textContent = ui(reason);
+            retry.textContent = ui('重新加载图片');
+          };
+          updateFailure();
+          void readImageOriginalError(url).then(text => { if (text) { reason = text; message.textContent = ui(reason); } });
           retry.onclick=e=>{e.stopPropagation();image.removeAttribute('src');image.src=url;};
           failure.append(message,retry);p.append(failure);
         };
-        image.onload=()=>{failure?.remove();failure=undefined;};
+        image.onload=()=>{failure?.remove();failure=undefined;updateFailure=undefined;};
       }
       if(block.mime==='image/gif'){
         const canvas=document.createElement('canvas');canvas.width=Number(block.naturalWidth);canvas.height=Number(block.naturalHeight);canvas.style.cssText=image.style.cssText;canvas.dataset.gifUrl=url;canvas.setAttribute('role','img');canvas.setAttribute('aria-label',image.alt);
@@ -80,11 +97,22 @@ export function renderBlock(block: Block, projectId?: string): HTMLElement {
       if(block.caption){const caption=document.createElement('span');caption.className='image-caption';caption.textContent=String(block.caption);p.append(caption);}
     }
     const task=block.type==='imageTask'?block:block.request as Block|undefined;
+    let updateTask: (() => void) | undefined;
+    blockLabels.set(p, next => { ui = next; updateFailure?.(); updateTask?.(); });
     if(task){
       const placeholder=document.createElement('span');placeholder.className='image-progress';placeholder.style.width=`${Number(task.width)}px`;placeholder.style.maxWidth='100%';placeholder.style.minHeight='80px';placeholder.style.aspectRatio=`${Number(task.width)} / ${Number(task.height)}`;
-      placeholder.setAttribute('role','group');placeholder.setAttribute('aria-live','polite');placeholder.setAttribute('aria-label',`图片任务：${task.name}`);
-      const label=document.createElement('span');label.textContent=`${task.name} — ${task.status==='failed'?task.reason:'正在处理，尚未保存'}（预留 ${task.width} × ${task.height}）`;placeholder.append(label);
-      if(task.status==='queued'){const progress=document.createElement('progress');progress.setAttribute('aria-label','图片保存进度');placeholder.append(progress);}
+      placeholder.setAttribute('role','group');placeholder.setAttribute('aria-live','polite');
+      const label = document.createElement('span');
+      placeholder.append(label);
+      const progress = task.status === 'queued' ? document.createElement('progress') : null;
+      updateTask = () => {
+        placeholder.setAttribute('aria-label', ui('图片任务：{0}', String(task.name)));
+        label.textContent = task.name + ' — ' + ui(task.status === 'failed' ? String(task.reason) : '正在处理，尚未保存')
+          + ui('（预留 {0} × {1}）', Number(task.width), Number(task.height));
+        progress?.setAttribute('aria-label', ui('图片保存进度'));
+      };
+      updateTask();
+      if (progress) placeholder.append(progress);
       p.append(placeholder);
     }
     retainedBlocks.set(p,structuredClone(block));return p;
@@ -92,14 +120,23 @@ export function renderBlock(block: Block, projectId?: string): HTMLElement {
   if (block.type === 'pendingImage') {
     p.contentEditable = 'false';
     p.className = 'pending-image';
-    p.textContent = `${block.name} — 图片显示尚未支持，原始字节保留在正文中`;
+    const describe = (text: Labels) => { p.textContent = block.name + ' — ' + text('图片显示尚未支持，原始字节保留在正文中'); };
+    blockLabels.set(p, describe);
+    describe(ui);
     retainedBlocks.set(p, structuredClone(block));
     return p;
   }
   if (block.type === 'table') {
     p.contentEditable = 'false';
     p.className = 'imported-table';
-    p.setAttribute('aria-label', '简单表格');
+    const describe = (text: Labels) => {
+      p.setAttribute('aria-label', text('简单表格'));
+      for (const cell of p.querySelectorAll<HTMLElement>('[data-cell]')) {
+        const [row, column] = cell.dataset.cell!.split(',');
+        cell.setAttribute('aria-label', text('第 {0} 行第 {1} 列', Number(row) + 1, Number(column) + 1));
+      }
+    };
+    blockLabels.set(p, describe);
     if (block.columnWidths) p.dataset.columnWidths = JSON.stringify(block.columnWidths);
     const table = document.createElement('table'),
       body = document.createElement('tbody');
@@ -117,7 +154,6 @@ export function renderBlock(block: Block, projectId?: string): HTMLElement {
         content.dataset.cell = `${index},${column}`;
         content.contentEditable = 'true';
         content.setAttribute('role', 'textbox');
-        content.setAttribute('aria-label', `第 ${index + 1} 行第 ${column + 1} 列`);
         content.setAttribute('aria-multiline', 'true');
         const width = (block.columnWidths as number[] | undefined)?.[column] ?? 160;
         td.style.width = `${width}px`;
@@ -129,6 +165,7 @@ export function renderBlock(block: Block, projectId?: string): HTMLElement {
     });
     table.append(body);
     p.append(table);
+    describe(ui);
     return p;
   }
   if (block.type === 'code') {

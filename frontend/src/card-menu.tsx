@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useTooltips } from './workspace-appearance';
 import { useWorkspacePortal } from "./workspace-portal";
 import {
@@ -59,6 +60,7 @@ export function CardMenu({
   onAppearance: (value: Appearance) => void;
   layer?: LayerMenuProps | undefined;
 }) {
+  const ui = useResearchText();
   const tooltips = useTooltips();
   const portal = useWorkspacePortal();
   const [open, setOpen] = useState<"外观" | "更多" | null>(null);
@@ -116,7 +118,7 @@ export function CardMenu({
         ref={toolbar}
         className="card-actions card-floating nodrag nopan"
         role="toolbar"
-        aria-label="卡片操作"
+        aria-label={ui("卡片操作")}
         style={{ ...positions?.toolbar, visibility: positions ? undefined : "hidden" }}
         onFocus={({ currentTarget, target }) => {
           if (currentTarget.scrollWidth > currentTarget.clientWidth && currentTarget.contains(target) &&
@@ -131,14 +133,14 @@ export function CardMenu({
           close(false);
           if (!event.shiftKey) onEdit(document.activeElement === event.currentTarget ? event.currentTarget : undefined);
         }}>
-          编辑标题
+          {ui("编辑标题")}
         </button>
         {layer && <LayerMenu {...layer} placePopup={placePopup} tabIndex={tabIndex} />}
         {(["写字板", "外观", "AI", "更多"] as const).map((name) => (
           <span className="card-icon-wrap" key={name}>
             <button
               tabIndex={tabIndex}
-              aria-label={name}
+              aria-label={ui(name)}
               aria-haspopup={name === "AI" ? "dialog" : undefined}
               aria-expanded={name === "写字板" || name === "AI" ? undefined : open === name}
               aria-controls={open === name ? popupId : undefined}
@@ -174,7 +176,7 @@ export function CardMenu({
                 role="tooltip"
                 className="card-tooltip"
               >
-                {name}
+                {ui(name)}
               </span>
             )}
           </span>
@@ -186,7 +188,7 @@ export function CardMenu({
           id={popupId}
           className="card-popup card-floating nodrag nopan"
           role="dialog"
-          aria-label={open === "外观" ? "卡片外观" : open}
+          aria-label={open === "外观" ? ui("卡片外观") : ui(open)}
           style={{ ...positions?.popup, maxWidth: positions?.maxWidth, maxHeight: positions?.maxHeight,
             visibility: popupVisible ? undefined : "hidden" }}
           onBlur={onBlur}
@@ -194,20 +196,20 @@ export function CardMenu({
           onClick={event => event.stopPropagation()}
         >
           <div className="card-popup-heading">
-            <strong>{open === "外观" ? "卡片外观" : open}</strong>
-            <button aria-label="关闭卡片菜单" onClick={() => close()}>
+            <strong>{open === "外观" ? ui("卡片外观") : ui(open)}</strong>
+            <button aria-label={ui("关闭卡片菜单")} onClick={() => close()}>
               <CardIcon name="关闭" />
             </button>
           </div>
           {open === "外观" ? (
             <>
               <fieldset>
-                <legend>标题颜色</legend>
+                <legend>{ui("标题颜色")}</legend>
                 <div className="card-color-grid">
                   {cardColors.map(([label, color]) => (
                     <button
                       key={color}
-                      aria-label={label}
+                      aria-label={ui(label)}
                       aria-pressed={value.titleColor === color}
                       className={`card-color card-color-${color.slice(1)}`}
                       aria-disabled={blocked}
@@ -230,7 +232,7 @@ export function CardMenu({
                       onAppearance({ ...value, showPreview: e.target.checked });
                   }}
                 />
-                显示正文预览
+                {ui("显示正文预览")}
               </label>
             </>
           ) : (
@@ -243,7 +245,7 @@ export function CardMenu({
                   onEdit(origin);
                 }}
               >
-                编辑标题
+                {ui("编辑标题")}
               </button>
               <button
                 disabled={blocked}
@@ -252,22 +254,22 @@ export function CardMenu({
                   onBody();
                 }}
               >
-                打开写字板
+                {ui("打开写字板")}
               </button>
               {onVerification && (
                 <button type="button" disabled={blocked} aria-haspopup="dialog" onClick={() => {
                   close();
                   onVerification();
                 }}>
-                  公开查证
+                  {ui("公开查证")}
                 </button>
               )}
               <button onClick={() => { close(); onCopyReference(); }}>
-                复制卡片引用
+                {ui("复制卡片引用")}
               </button>
               <AddAttachmentButton blocked={attachmentWriteBlocked} onAdd={file => { close(); onAddAttachment(file); }} />
-              <button disabled={blocked} onClick={() => { close(false); onDelete(); }}>删除卡片</button>
-              {onRemoveFromGroup && <button disabled={blocked} onClick={event => { event.stopPropagation(); close(false); onRemoveFromGroup(); }}>移出组合</button>}
+              <button disabled={blocked} onClick={() => { close(false); onDelete(); }}>{ui("删除卡片")}</button>
+              {onRemoveFromGroup && <button disabled={blocked} onClick={event => { event.stopPropagation(); close(false); onRemoveFromGroup(); }}>{ui("移出组合")}</button>}
             </>
           )}
         </div>

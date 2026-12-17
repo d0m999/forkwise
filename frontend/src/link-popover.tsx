@@ -1,3 +1,4 @@
+import { useResearchError, useResearchText } from './research-language';
 import { useState } from 'react';
 import { safeLink } from '../../backend/src/mapping/general-blocks';
 
@@ -22,6 +23,8 @@ export function LinkPopover({
   onRemove: () => void;
   onCancel: () => void;
 }) {
+  const feedback = useResearchError();
+  const ui = useResearchText();
   const [editing, setEditing] = useState(!preview),
     [address, setAddress] = useState(url),
     [label, setLabel] = useState(text),
@@ -30,7 +33,7 @@ export function LinkPopover({
     <div
       className="link-popover"
       role="dialog"
-      aria-label={editing ? '编辑链接' : '链接预览'}
+      aria-label={editing ? ui("编辑链接") : ui("链接预览")}
       style={{ left, top }}
       onMouseDown={(e) => {
         if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
@@ -55,45 +58,45 @@ export function LinkPopover({
           }}
         >
           <label>
-            链接地址
+            {ui("链接地址")}
             <input
               autoFocus
-              aria-label="链接地址"
+              aria-label={ui("链接地址")}
               value={address}
               onChange={(e) => setAddress(e.target.value)}
             />
           </label>
           <label>
-            显示文字
+            {ui("显示文字")}
             <input
-              aria-label="显示文字"
+              aria-label={ui("显示文字")}
               value={label}
-              placeholder={address || '默认使用地址'}
+              placeholder={address || ui("默认使用地址")}
               onChange={(e) => setLabel(e.target.value)}
             />
           </label>
-          <button type="submit">应用链接</button>
+          <button type="submit">{ui("应用链接")}</button>
           <button type="button" onClick={onCancel}>
-            取消链接
+            {ui("取消链接")}
           </button>
-          {error && <p role="alert">{error}</p>}
+          {error && <p role="alert">{feedback(error)}</p>}
         </form>
       ) : (
         <>
           <p>{url}</p>
           <a href={url} target="_blank" rel="noopener noreferrer">
-            打开链接
+            {ui("打开链接")}
           </a>
           <button type="button" disabled={readOnly} onClick={() => setEditing(true)}>
-            编辑链接
+            {ui("编辑链接")}
           </button>
           <button type="button" disabled={readOnly} onClick={onRemove}>
-            移除链接
+            {ui("移除链接")}
           </button>
           <button type="button" onClick={onCancel}>
-            关闭链接预览
+            {ui("关闭链接预览")}
           </button>
-          {readOnly && <p>此内容中的链接暂时只读</p>}
+          {readOnly && <p>{ui("此内容中的链接暂时只读")}</p>}
         </>
       )}
     </div>

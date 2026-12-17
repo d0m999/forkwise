@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useWorkspacePortal } from "./workspace-portal";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -19,6 +20,7 @@ const operations: [LayerOperation, string][] = [
 ];
 
 export function LayerMenu({ availability, blocked, apply, placePopup, tabIndex }: LayerMenuProps & { tabIndex?: number | undefined }) {
+  const ui = useResearchText();
   const portal = useWorkspacePortal();
   const [open, setOpen] = useState(false);
   const menuId = useId();
@@ -113,7 +115,7 @@ export function LayerMenu({ availability, blocked, apply, placePopup, tabIndex }
           if (!blocked) setOpen(value => !value);
         }}
       >
-        层级
+        {ui("层级")}
       </button>
       {open &&
         createPortal(
@@ -122,7 +124,7 @@ export function LayerMenu({ availability, blocked, apply, placePopup, tabIndex }
             id={menuId}
             role="menu"
             tabIndex={-1}
-            aria-label="层级操作"
+            aria-label={ui("层级操作")}
             className="layer-menu-popup"
             style={{
               position: "fixed",
@@ -161,7 +163,7 @@ export function LayerMenu({ availability, blocked, apply, placePopup, tabIndex }
                   close(true);
                 }}
               >
-                {label}
+                {ui(label)}
               </button>
             ))}
           </div>,

@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useRef, useState } from "react";
 import { api, type Command, type ProjectState } from "./api";
 import { MappingCommand } from "../../backend/src/mapping/contracts";
@@ -119,24 +120,25 @@ export function useCanvasMoveConflict(publish: (state: ProjectState) => void) {
         : recoveries.length ? "有待恢复的混合移动草稿" : "" };
 }
 export function CanvasMoveConflictPanel({ value, abandon }: { value: Conflict; abandon: () => Promise<void> }) {
+  const ui = useResearchText();
   const resize = value.command.type === 'video.resize' ? value.command : null;
   const label = resize ? '位置和尺寸' : '位置';
   const show = (pose: Point & Partial<Size>) => `${pose.x}, ${pose.y}${resize ? ` · ${pose.width} × ${pose.height}` : ''}`;
   const kinds = { card: '卡片', shape: '形状', image: '图片', stroke: '笔迹', text: '文字', video: '视频' };
-  return <section className="conflict-panel" aria-label={resize ? '视频缩放保存冲突' : '混合移动保存冲突'}>
-    <h2>{resize ? '视频缩放未保存' : '混合移动未保存'}</h2>
-    <p>{resize ? '可查看本次缩放和已保存的布局。'
-      : '全部成员均未按本次意图移动。对比整组位置后，可明确放弃本次移动，保留当前已保存位置。'}</p>
-    <table><thead><tr><th>对象</th><th>原{label}</th><th>{resize ? '本次位置和尺寸' : '本次移动位置'}</th><th>已保存{label}</th></tr></thead>
+  return <section className="conflict-panel" aria-label={resize ? ui("视频缩放保存冲突") : ui("混合移动保存冲突")}>
+    <h2>{resize ? ui("视频缩放未保存") : ui("混合移动未保存")}</h2>
+    <p>{resize ? ui("可查看本次缩放和已保存的布局。")
+      : ui("全部成员均未按本次意图移动。对比整组位置后，可明确放弃本次移动，保留当前已保存位置。")}</p>
+    <table><thead><tr><th>{ui("对象")}</th><th>{ui("原")}{ui(label)}</th><th>{resize ? ui("本次位置和尺寸") : ui("本次移动位置")}</th><th>{ui("已保存")}{ui(label)}</th></tr></thead>
       <tbody>{value.targets.map((target, index) => {
         const saved = value.saved[index]?.position;
         return <tr key={target.itemId}>
-          <td>{kinds[target.kind]} {index + 1}</td>
-          <td>{target.pose ? show(target.pose) : '原位置未记录'}</td>
+          <td>{ui(kinds[target.kind])} {index + 1}</td>
+          <td>{target.pose ? show(target.pose) : ui("原位置未记录")}</td>
           <td>{show(resize?.payload.pose ?? target)}</td>
-          <td>{saved === undefined ? '尚未读取' : saved === null ? '对象已删除' : show(saved)}</td>
+          <td>{saved === undefined ? ui("尚未读取") : saved === null ? ui("对象已删除") : show(saved)}</td>
         </tr>;
       })}</tbody></table>
-    <button onClick={() => void abandon()}>{resize ? '放弃本次视频缩放，保留已保存布局' : '放弃本次混合移动，保留已保存位置'}</button>
+    <button onClick={() => void abandon()}>{resize ? ui("放弃本次视频缩放，保留已保存布局") : ui("放弃本次混合移动，保留已保存位置")}</button>
   </section>;
 }

@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useWorkspacePortal } from "./workspace-portal";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -17,6 +18,7 @@ export function ImageViewerFrame({ label, width, height, resetKey, toolbar, load
   loadFailure?: { message: string; retry: () => void } | undefined;
   children: (style: CSSProperties) => ReactNode; onClose: () => void;
 }) {
+  const ui = useResearchText();
   const portal = useWorkspacePortal();
   const dialog = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -35,7 +37,7 @@ export function ImageViewerFrame({ label, width, height, resetKey, toolbar, load
   function zoom(factor: number) {
     setView(v => ({ ...v, fit: false, scale: Math.max(0.01, Math.min(16, v.scale * factor)) }));
   }
-  return createPortal(<div ref={dialog} className="body-image-viewer" data-gif-scope="" role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}
+  return createPortal(<div ref={dialog} className="body-image-viewer" data-gif-scope="" role="dialog" aria-modal="true" aria-label={ui(label)} tabIndex={-1}
     onKeyDown={event => {
       event.stopPropagation();
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -49,21 +51,21 @@ export function ImageViewerFrame({ label, width, height, resetKey, toolbar, load
       }
     }} onPointerDown={event => event.stopPropagation()}>
     <div className="body-image-viewer-toolbar">
-      <button onClick={fit}>适应窗口</button>
+      <button onClick={fit}>{ui("适应窗口")}</button>
       <button onClick={() => { pan.current = null; setView({ scale: 1, x: 0, y: 0, fit: false }); }}>100%</button>
-      <button aria-label="缩小图片" onClick={() => zoom(0.8)}>−</button>
-      <output aria-label="图片缩放比例">{Math.round(view.scale * 100)}%</output>
-      <button aria-label="放大图片" onClick={() => zoom(1.25)}>＋</button>
+      <button aria-label={ui("缩小图片")} onClick={() => zoom(0.8)}>−</button>
+      <output aria-label={ui("图片缩放比例")}>{Math.round(view.scale * 100)}%</output>
+      <button aria-label={ui("放大图片")} onClick={() => zoom(1.25)}>＋</button>
       {toolbar}
       <div className="body-image-viewer-feedback" data-image-viewer-gif-feedback="" />
       {loadFailure && <div className="body-image-viewer-feedback">
-        <span role="alert">{loadFailure.message}</span>
+        <span role="alert">{ui(loadFailure.message)}</span>
         <button type="button" onClick={event => {
           if (document.activeElement === event.currentTarget) closeButton.current!.focus();
           loadFailure.retry();
-        }}>重新加载图片</button>
+        }}>{ui("重新加载图片")}</button>
       </div>}
-      <button ref={closeButton} aria-label="关闭大图" onClick={onClose}>关闭</button>
+      <button ref={closeButton} data-close-viewer aria-label={ui("关闭大图")} onClick={onClose}>{ui("关闭")}</button>
     </div>
     <div ref={stage} className="body-image-stage" onWheel={event => { event.preventDefault(); event.stopPropagation(); zoom(event.deltaY < 0 ? 1.1 : 1 / 1.1); }}
       onPointerDown={event => {

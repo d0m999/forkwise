@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useRef, type ReactNode } from "react";
 import { ShapeTextAction } from "./shape-text-editor";
 import type { Node, NodeProps } from "@xyflow/react";
@@ -21,6 +22,7 @@ function shapeTextInk(fill: string, opacity: number, surface: number) {
 }
 
 export function CanvasShapeNode({ data, selected }: NodeProps<Node<ShapeData>>) {
+  const ui = useResearchText();
   const anchor = useRef<HTMLDivElement>(null);
   const resize = useShapeResize(data.value, anchor, data.geometry, data.resizeBlocked);
   const content = data.value.content;
@@ -58,7 +60,7 @@ export function CanvasShapeNode({ data, selected }: NodeProps<Node<ShapeData>>) 
           event.preventDefault(); event.stopPropagation(); data.remove();
         }
       }}
-      aria-label={content.shortText || shapeLabels[content.shapeType]}
+      aria-label={content.shortText || ui(shapeLabels[content.shapeType])}
       style={{
         width: "100%", height: "100%", boxSizing: "border-box",
         backgroundColor: polygon || !content.fill ? "transparent" : paint(content.fill),
@@ -79,7 +81,7 @@ export function CanvasShapeNode({ data, selected }: NodeProps<Node<ShapeData>>) 
       <span style={{ position: "relative", color: ink }}>{content.shortText}</span>
     </div>
     {selected && data.resizable && Object.entries(shapeHandles).map(([handle, label]) => <button key={handle}
-      className="shape-resize nodrag nopan" aria-label={"调整形状尺寸：" + label} aria-disabled={data.resizeBlocked}
+      className="shape-resize nodrag nopan" aria-label={ui("调整形状尺寸：") + ui(label)} aria-disabled={data.resizeBlocked}
       onPointerDown={event => resize.begin(event, handle as keyof typeof shapeHandles)}
       onKeyDown={event => resize.key(event, handle as keyof typeof shapeHandles)}
       onMouseDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}

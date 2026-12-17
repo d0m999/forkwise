@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import type { Block } from '../../backend/src/mapping/contracts';
 
 export function CodeTools({
@@ -11,6 +12,7 @@ export function CodeTools({
   onParagraph: () => void;
   onCopy: () => void;
 }) {
+  const ui = useResearchText();
   const languages = [
     '',
     'javascript',
@@ -30,19 +32,19 @@ export function CodeTools({
     <div
       className="code-tools"
       role="group"
-      aria-label="代码操作"
+      aria-label={ui("代码操作")}
       onKeyDown={(event) => event.stopPropagation()}
     >
       <label>
-        语言{' '}
+        {ui("语言")}{' '}
         <select
-          aria-label="代码语言"
+          aria-label={ui("代码语言")}
           value={language}
           onChange={(event) => onChange({ ...code, language: event.target.value })}
         >
           {languages.map((value) => (
             <option key={value} value={value}>
-              {value || '纯文本'}
+              {value || ui("纯文本")}
             </option>
           ))}
         </select>
@@ -52,15 +54,15 @@ export function CodeTools({
         aria-pressed={!!code.wrap}
         onClick={() => onChange({ ...code, wrap: !code.wrap })}
       >
-        自动换行
+        {ui("自动换行")}
       </button>
       <button type="button" onClick={onCopy}>
-        复制代码
+        {ui("复制代码")}
       </button>
       <button type="button" onClick={onParagraph}>
-        在代码下方插入段落
+        {ui("在代码下方插入段落")}
       </button>
-      <span>Tab 缩进 · Esc 退出输入 · ⌘/Ctrl+Enter 下方段落</span>
+      <span>{ui("Tab 缩进 · Esc 退出输入 · ⌘/Ctrl+Enter 下方段落")}</span>
     </div>
   );
 }

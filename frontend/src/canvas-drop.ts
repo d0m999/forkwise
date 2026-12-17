@@ -37,6 +37,8 @@ export async function fileAssetPayload(file: File) {
   return { name, mime: (file.type || 'application/octet-stream').toLowerCase(), base64: bytesToBase64(bytes) };
 }
 
+export type DropFailure = { name?: string; reason: string };
+
 export type DropHost = {
   claimDraft: () => Promise<boolean>;
   saveFile: (file: File) => Promise<{ assetId: string; name: string }>;
@@ -45,9 +47,9 @@ export type DropHost = {
 };
 
 // 每个文件是独立动作：单个失败不拦其余文件，已成功的不回滚。卡片和附件由同一次写入完成。
-export async function runDroppedFiles(plan: { images: File[]; documents: DroppedDocument[] }, host: DropHost): Promise<string[]> {
-  const failures: string[] = [];
-  if (!(await host.claimDraft())) return ['草稿未保存，拖入已取消'];
+export async function runDroppedFiles(plan: { images: File[]; documents: DroppedDocument[] }, host: DropHost): Promise<DropFailure[]> {
+  const failures: DropFailure[] = [];
+  if (!(await host.claimDraft())) return [{ reason: '草稿未保存，拖入已取消' }];
   const reason = (error: unknown) => (error instanceof Error ? error.message : '未能保存');
   for (const item of plan.documents) {
     const label = item.file.name || '未命名文件';
@@ -55,14 +57,15 @@ export async function runDroppedFiles(plan: { images: File[]; documents: Dropped
       const saved = await host.saveFile(item.file);
       await host.createCard({ title: item.title, x: item.x, y: item.y, assetId: saved.assetId, name: saved.name });
     } catch (error) {
-      failures.push(`${label}：${reason(error)}`);
+      const detail = reason(error);
+      failures.push({ name: label, reason: detail === label + '：文件为空' ? '文件为空' : detail });
     }
   }
   for (const file of plan.images) {
     try {
       await host.importImage(file);
     } catch (error) {
-      failures.push(`${file.name || '图片'}：${reason(error)}`);
+      failures.push({ name: file.name || '图片', reason: reason(error) });
     }
   }
   return failures;

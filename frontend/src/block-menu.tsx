@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import type { Block } from '../../backend/src/mapping/contracts';
 import { useLayoutEffect, useRef } from 'react';
 
@@ -74,6 +75,7 @@ export function BlockMenu({
   explanation?: string | undefined;
   children?: React.ReactNode;
 }) {
+  const ui = useResearchText();
   const menu = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     menu.current?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' });
@@ -84,15 +86,15 @@ export function BlockMenu({
       id="block-options"
       className="block-menu"
       role="menu"
-      aria-label={convert ? '转换块类型' : '插入块类型'}
+      aria-label={convert ? ui("转换块类型") : ui("插入块类型")}
       style={{ left, top }}
       onKeyDown={onKeyDown}
     >
       {!slash && (
         <input
           autoFocus
-          aria-label="筛选块类型"
-          placeholder="筛选块类型"
+          aria-label={ui("筛选块类型")}
+          placeholder={ui("筛选块类型")}
           aria-controls="block-options"
           aria-activedescendant={options[selected] ? `block-option-${selected}` : undefined}
           value={query}
@@ -102,8 +104,8 @@ export function BlockMenu({
       {explanation && <p>{explanation}</p>}
       {children}
       {[...new Set(options.map((o) => o.group))].map((group) => (
-        <div className="block-option-group" role="group" aria-label={group} key={group}>
-          <span>{group}</span>
+        <div className="block-option-group" role="group" aria-label={ui(group)} key={group}>
+          <span>{ui(group)}</span>
           {options.map(
             (item, i) =>
               item.group === group && (
@@ -118,14 +120,14 @@ export function BlockMenu({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => onChoose(i)}
                 >
-                  {convert ? '转为' : ''}
-                  {item.name}
+                  {convert ? ui("转为") : ''}
+                  {ui(item.name)}
                 </button>
               ),
           )}
         </div>
       ))}
-      {!options.length && <p>没有匹配的类型</p>}
+      {!options.length && <p>{ui("没有匹配的类型")}</p>}
     </div>
   );
 }

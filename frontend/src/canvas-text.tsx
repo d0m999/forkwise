@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useTooltips } from './workspace-appearance';
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useReactFlow } from "@xyflow/react";
@@ -31,6 +32,7 @@ export type TextData = {
   focus: () => void;
 };
 export function CanvasTextNode({ data, selected }: NodeProps<Node<TextData>>) {
+  const ui = useResearchText();
   const tooltips = useTooltips();
   const element = useRef<HTMLElement>(null),
     layout = useRef<HTMLDivElement>(null),
@@ -132,8 +134,8 @@ export function CanvasTextNode({ data, selected }: NodeProps<Node<TextData>>) {
           <button
             key={handle}
             className={`text-resize text-resize-${handle} nodrag nopan`}
-            aria-label={`调整文字尺寸：${label}`}
-            title={tooltips ? '方向键调整，Shift 加快' : undefined}
+            aria-label={ui('调整文字尺寸：{0}', ui(label))}
+            title={tooltips ? ui("方向键调整，Shift 加快") : undefined}
             onKeyDown={(event) =>
               geometry.key(event, handle as keyof typeof textHandles)
             }
@@ -166,7 +168,7 @@ export function CanvasTextNode({ data, selected }: NodeProps<Node<TextData>>) {
         <div
           className="canvas-text-content"
           role="group"
-          aria-label="独立文字：方向键调整位置，Enter编辑"
+          aria-label={ui("独立文字：方向键调整位置，Enter编辑")}
           aria-disabled={data.moveDisabled}
           tabIndex={0}
           onDoubleClick={data.edit}

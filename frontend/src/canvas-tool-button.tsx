@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { ControlButton, Controls, useReactFlow, useStore } from '@xyflow/react';
 import { useTooltips } from './workspace-appearance';
 import { useLayoutEffect, useRef, useState, type ComponentPropsWithRef } from 'react';
@@ -29,22 +30,24 @@ type ToolButtonProps = ComponentPropsWithRef<'button'> & {
 };
 
 export function CanvasToolButton({ label, hint = label, children, ...props }: ToolButtonProps) {
+  const ui = useResearchText();
   const tooltips = useTooltips();
   return (
-    <button type="button" className="canvas-tool-button" aria-label={label}
+    <button type="button" className="canvas-tool-button" aria-label={ui(label)}
       data-mode-tool={label === '选择' || label === '移动' || undefined} {...props}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
         strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         {icons[label]}
       </svg>
       {children}
-      {tooltips && <span role="tooltip" className="canvas-tool-hint">{hint}</span>}
+      {tooltips && <span role="tooltip" className="canvas-tool-hint">{ui(hint)}</span>}
     </button>
   );
 }
 
 // React Flow 的默认按钮共用 title 和 aria-label。用同一套视口操作独立控制提示。
 export function CanvasZoomTools() {
+  const ui = useResearchText();
   const tooltips = useTooltips();
   const { zoomIn, zoomOut, fitView } = useReactFlow();
   const atMax = useStore(state => state.transform[2] >= state.maxZoom);
@@ -54,10 +57,10 @@ export function CanvasZoomTools() {
     { key: 'zoomout', name: '缩小', path: 'M5 12h14', run: zoomOut, disabled: atMin },
     { key: 'fitview', name: '适应画布', path: 'M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3', run: fitView, disabled: false },
   ];
-  return <Controls className="canvas-zoom-tools" position="bottom-left" orientation="horizontal" aria-label="画布视图"
+  return <Controls className="canvas-zoom-tools" position="bottom-left" orientation="horizontal" aria-label={ui("画布视图")}
     showInteractive={false} showZoom={false} showFitView={false}>
     {controls.map(({ key, name, path, run, disabled }) => <ControlButton key={key}
-      className={'react-flow__controls-' + key} aria-label={name} title={tooltips ? name : undefined}
+      className={'react-flow__controls-' + key} aria-label={ui(name)} title={tooltips ? ui(name) : undefined}
       disabled={disabled} onClick={() => { void run(); }}>
       <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"
         strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path fill="none" d={path} /></svg>
@@ -73,6 +76,7 @@ export function CanvasPresetTool<T extends string>({ label, menuLabel, options, 
   disabled: boolean;
   choose: (value: T) => void;
 }) {
+  const ui = useResearchText();
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -112,11 +116,11 @@ export function CanvasPresetTool<T extends string>({ label, menuLabel, options, 
     }}>
     <CanvasToolButton label={label} ref={trigger} disabled={disabled} aria-haspopup="menu" aria-expanded={open}
       aria-pressed={active} onClick={() => setOpen(value => !value)} />
-    <div role="menu" aria-label={menuLabel} className="canvas-preset-menu" inert={!open} aria-hidden={!open}>
+    <div role="menu" aria-label={ui(menuLabel)} className="canvas-preset-menu" inert={!open} aria-hidden={!open}>
       <div className="canvas-preset-items">
         {(Object.entries(options) as [T, string][]).map(([value, name]) =>
           <button type="button" key={value} role="menuitem" disabled={disabled}
-            onClick={() => { closeAndFocus(); choose(value); }}><span>{name}</span></button>)}
+            onClick={() => { closeAndFocus(); choose(value); }}><span>{ui(name)}</span></button>)}
       </div>
     </div>
   </div>;

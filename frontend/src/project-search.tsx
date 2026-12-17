@@ -1,3 +1,4 @@
+import { useResearchError, useResearchText } from './research-language';
 import { useMessages } from './workspace-language';
 import { useTooltips } from './workspace-appearance';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -80,6 +81,7 @@ function SearchThumbnail({
   projectId: string;
   image: Card["body"]["blocks"][number];
 }) {
+  const ui = useResearchText();
   const [failed, setFailed] = useState(false),
     [attempt, setAttempt] = useState(0);
   return (
@@ -88,20 +90,20 @@ function SearchThumbnail({
         key={attempt}
         className="search-thumbnail"
         src={`/api/mapping/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(String(image.assetId))}/content`}
-        alt={String(image.alt || image.name || "正文图片")}
+        alt={String(image.alt || image.name || ui("正文图片"))}
         onError={() => setFailed(true)}
         onLoad={() => setFailed(false)}
       />
       {failed && (
         <span role="alert">
-          <span>缩略图加载失败</span>
+          <span>{ui("缩略图加载失败")}</span>
           <button
             onClick={(event) => {
               event.stopPropagation();
               setAttempt((value) => value + 1);
             }}
           >
-            重新加载缩略图
+            {ui("重新加载缩略图")}
           </button>
         </span>
       )}
@@ -126,6 +128,8 @@ export function ProjectSearch({
   onOpen: (reading: SearchReading, valid: () => boolean) => Promise<boolean>;
   onLaunch?: () => void;
 }) {
+  const feedback = useResearchError();
+  const ui = useResearchText();
   const t = useMessages();
   const tooltips = useTooltips();
   const [open, setOpen] = useState(false),
@@ -425,8 +429,8 @@ export function ProjectSearch({
       </button>
       {!open && records.error && (
         <span role="alert" className="search-record-error">
-          <span>{records.error}</span>
-          <button onClick={records.retry}>重试保存搜索记录</button>
+          <span>{feedback(records.error)}</span>
+          <button onClick={records.retry}>{ui("重试保存搜索记录")}</button>
         </span>
       )}
       <dialog
@@ -483,25 +487,25 @@ export function ProjectSearch({
       >
         <header>
           <h2>{t.search}</h2>
-          <button aria-label="关闭搜索" onClick={() => close()}>
-            关闭
+          <button aria-label={ui("关闭搜索")} onClick={() => close()}>
+            {ui("关闭")}
           </button>
         </header>
         {open && records.error && (
           <div role="alert" className="search-record-error">
-            <span>{records.error}</span>
-            <button onClick={records.retry}>重试保存搜索记录</button>
+            <span>{feedback(records.error)}</span>
+            <button onClick={records.retry}>{ui("重试保存搜索记录")}</button>
           </div>
         )}
         <label className="search-input">
-          关键词
+          {ui("关键词")}
           <input
             ref={input}
             type="search"
             value={text}
             disabled={!records.state}
             maxLength={10000}
-            placeholder="搜索标题和完整正文"
+            placeholder={ui("搜索标题和完整正文")}
             onChange={(event) => {
               invalidate();
               setText(event.target.value);
@@ -551,10 +555,10 @@ export function ProjectSearch({
           />
         </label>
         <div className="search-tags">
-          <span>满足全部标签</span>
+          <span>{ui("满足全部标签")}</span>
           <button
             ref={tagTrigger}
-            aria-label="筛选标签"
+            aria-label={ui("筛选标签")}
             aria-expanded={picker}
             onClick={() => {
               setHistoryOpen(false);
@@ -562,14 +566,14 @@ export function ProjectSearch({
               setPicker(!picker);
             }}
           >
-            筛选标签
+            {ui("筛选标签")}
           </button>
           {tagIds.map((id) => {
             const tag = tags.find((t) => t.id === id);
             return (
               <button
                 key={id}
-                aria-label={`移除筛选标签 ${tag?.name ?? id}`}
+                aria-label={ui('移除筛选标签 {0}', tag?.name ?? id)}
                 onClick={() => {
                   invalidate();
                   delay.current = 0;
@@ -579,7 +583,7 @@ export function ProjectSearch({
                 {tag && !tag.deleted ? (
                   <TagChip tag={tag} />
                 ) : (
-                  `${tag?.name ?? id}（已删除）`
+                  `${tag?.name ?? id}${ui("（已删除）")}`
                 )}{" "}
                 ×
               </button>
@@ -593,7 +597,7 @@ export function ProjectSearch({
                 setTagIds([]);
               }}
             >
-              清除标签
+              {ui("清除标签")}
             </button>
           )}
           <SearchHistory
@@ -618,9 +622,9 @@ export function ProjectSearch({
             }}
           />
           {picker && (
-            <section className="search-tag-picker" aria-label="标签筛选">
+            <section className="search-tag-picker" aria-label={ui("标签筛选")}>
               <label>
-                查找已有标签
+                {ui("查找已有标签")}
                 <input
                   autoFocus
                   type="search"
@@ -657,26 +661,26 @@ export function ProjectSearch({
                 (t) =>
                   !t.deleted &&
                   t.name.toLowerCase().includes(tagQuery.toLowerCase()),
-              ) && <p>没有匹配的标签</p>}
+              ) && <p>{ui("没有匹配的标签")}</p>}
               <button
-                aria-label="完成标签筛选"
+                aria-label={ui("完成标签筛选")}
                 onClick={() => {
                   setPicker(false);
                   tagTrigger.current?.focus();
                 }}
               >
-                完成
+                {ui("完成")}
               </button>
             </section>
           )}
         </div>
         <div className="search-summary" aria-live="polite">
           {pending || composing ? (
-            <span>正在搜索…</span>
+            <span>{ui("正在搜索…")}</span>
           ) : result &&
             result.state !== "failed" &&
             result.state !== "invalid_tags" ? (
-            <span>{result.results.length} 张卡片</span>
+            <span>{result.results.length === 1 ? ui("1 张卡片") : <>{result.results.length} {ui("张卡片")}</>}</span>
           ) : null}
           {text && (
             <button
@@ -685,7 +689,7 @@ export function ProjectSearch({
                 setText("");
               }}
             >
-              清除关键词
+              {ui("清除关键词")}
             </button>
           )}
           {!pending && result?.query.units.length ? (
@@ -698,27 +702,27 @@ export function ProjectSearch({
                 setExplain(!explain);
               }}
             >
-              匹配说明
+              {ui("匹配说明")}
             </button>
           ) : null}
           {explain && !pending && !!result?.query.units.length && (
             <div className="search-explanation">
-              <span>同时包含：</span>
+              <span>{ui("同时包含：")}</span>
               {result.query.units.map((unit, index) => (
                 <span key={index}>
                   {unit.text}
-                  {unit.phrase ? "（连续文字）" : ""}
+                  {unit.phrase ? ui("（连续文字）") : ""}
                 </span>
               ))}
-              <p>不区分英文大小写和简繁体</p>
+              <p>{ui("不区分英文大小写和简繁体")}</p>
             </div>
           )}
         </div>
-        {result?.query.unclosedQuote && <p>可补全右引号</p>}
+        {result?.query.unclosedQuote && <p>{ui("可补全右引号")}</p>}
         {(error || result?.state === "failed") && (
           <div className="search-failure" role="alert">
-            <p>{error || result?.message}</p>
-            <button onClick={repeat}>重试搜索</button>
+            <p>{feedback(error || result?.message || '')}</p>
+            <button onClick={repeat}>{ui("重试搜索")}</button>
             {result?.capabilities.normalization === "ready" &&
               result.capabilities.segmentation === "failed" && (
                 <button
@@ -730,19 +734,19 @@ export function ProjectSearch({
                     setLiteral(true);
                   }}
                 >
-                  暂按完整片段搜索
+                  {ui("暂按完整片段搜索")}
                 </button>
               )}
           </div>
         )}
         {result?.state === "degraded" && (
           <p className="search-limited">
-            {result.message} <button onClick={repeat}>重试完整搜索</button>
+            {feedback(result.message ?? '')} <button onClick={repeat}>{ui("重试完整搜索")}</button>
           </p>
         )}
         {!pending && result?.state === "invalid_tags" && (
           <div role="alert">
-            <p>标签条件已失效，请移除或恢复对应标签后重试。</p>
+            <p>{ui("标签条件已失效，请移除或恢复对应标签后重试。")}</p>
             <button
               onClick={() => {
                 invalidate();
@@ -752,7 +756,7 @@ export function ProjectSearch({
                 );
               }}
             >
-              移除失效标签
+              {ui("移除失效标签")}
             </button>
           </div>
         )}
@@ -762,8 +766,8 @@ export function ProjectSearch({
           !result.results.length && (
             <p className="search-empty">
               {result.query.units.length || tagIds.length
-                ? "没有符合全部条件的卡片"
-                : "当前项目还没有卡片"}
+                ? ui("没有符合全部条件的卡片")
+                : ui("当前项目还没有卡片")}
             </p>
           )}
         <div
@@ -773,7 +777,7 @@ export function ProjectSearch({
           <ul
             className="search-results"
             role="listbox"
-            aria-label="搜索结果"
+            aria-label={ui("搜索结果")}
             aria-busy={pending}
             onKeyDown={(event) => {
               if (
@@ -807,7 +811,7 @@ export function ProjectSearch({
               >
                 <h3>
                   <Highlight
-                    text={card.title || "未命名卡片"}
+                    text={card.title || ui("未命名卡片")}
                     ranges={card.titleHits}
                   />
                 </h3>
@@ -832,7 +836,7 @@ export function ProjectSearch({
                           image={images[0]!}
                         />
                         {!card.segments.some((s) => s.text) && (
-                          <span>{images.length} 张图片</span>
+                          <span>{images.length === 1 ? ui("1 张图片") : <>{images.length} {ui("张图片")}</>}</span>
                         )}
                       </>
                     ) : null;
@@ -845,7 +849,7 @@ export function ProjectSearch({
                   const values = source ? cardTags(source, tags) : [];
                   return (
                     !!values.length && (
-                      <div className="search-result-tags" aria-label="卡片标签">
+                      <div className="search-result-tags" aria-label={ui("卡片标签")}>
                         {values.map((tag) => (
                           <TagChip key={tag.id} tag={tag} />
                         ))}
@@ -861,20 +865,20 @@ export function ProjectSearch({
               className="search-show-preview"
               onClick={() => setPreviewPage(true)}
             >
-              查看预览
+              {ui("查看预览")}
             </button>
           )}
-          <section className="search-preview" aria-label="卡片只读预览">
+          <section className="search-preview" aria-label={ui("卡片只读预览")}>
             {narrow && (
               <button onClick={() => setPreviewPage(false)}>
-                返回结果列表
+                {ui("返回结果列表")}
               </button>
             )}
             {current ? (
               <>
                 <h2>
                   <Highlight
-                    text={current.title || "未命名卡片"}
+                    text={current.title || ui("未命名卡片")}
                     ranges={current.titleHits}
                   />
                 </h2>
@@ -897,16 +901,16 @@ export function ProjectSearch({
                 )}
                 {!document && (
                   <p role="alert">
-                    正文版本正在更新。<button onClick={repeat}>重试预览</button>
+                    {ui("正文版本正在更新。")}<button onClick={repeat}>{ui("重试预览")}</button>
                   </p>
                 )}
               </>
             ) : (
-              <p>选择一张卡片预览</p>
+              <p>{ui("选择一张卡片预览")}</p>
             )}
             <footer>
               <button disabled={!canOpen} onClick={() => void openCurrent()}>
-                在画布中打开
+                {ui("在画布中打开")}
               </button>
             </footer>
           </section>

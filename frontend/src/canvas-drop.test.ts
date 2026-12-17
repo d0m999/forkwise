@@ -40,7 +40,7 @@ function host(overrides: Partial<DropHost> = {}) {
 it('草稿没能保存时整批拖入取消，不建卡也不导入图片', async () => {
   const { calls, host: deps } = host({ claimDraft: async () => { calls.push('claimDraft'); return false; } });
   const failures = await runDroppedFiles(droppedFilePlan([file('甲.pdf', 'application/pdf'), file('图.png', 'image/png')], { x: 0, y: 0 }), deps);
-  expect(failures).toEqual(['草稿未保存，拖入已取消']);
+  expect(failures).toEqual([{ reason: '草稿未保存，拖入已取消' }]);
   expect(calls).toEqual(['claimDraft']);
 });
 
@@ -56,7 +56,7 @@ it('单个文件建卡失败不留下后续步骤，其余文件和图片照常�
     file('乙.pdf', 'application/pdf'),
     file('图.png', 'image/png'),
   ], { x: 0, y: 0 }), deps);
-  expect(failures).toEqual(['甲.pdf：附件失败']);
+  expect(failures).toEqual([{ name: '甲.pdf', reason: '附件失败' }]);
   expect(calls).toEqual([
     'claimDraft',
     'save:甲.pdf', 'card:甲:asset:甲.pdf:甲.pdf',
@@ -73,6 +73,6 @@ it('图片导入失败单独记录，不影响已建好的卡片', async () => {
     },
   });
   const failures = await runDroppedFiles(droppedFilePlan([file('甲.pdf', 'application/pdf'), file('图.png', 'image/png')], { x: 0, y: 0 }), deps);
-  expect(failures).toEqual(['图.png：图片读取失败']);
+  expect(failures).toEqual([{ name: '图.png', reason: '图片读取失败' }]);
   expect(calls).toEqual(['claimDraft', 'save:甲.pdf', 'card:甲:asset:甲.pdf:甲.pdf', 'image:图.png']);
 });

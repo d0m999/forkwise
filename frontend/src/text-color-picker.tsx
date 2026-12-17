@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { textColors } from "./text-options";
 import { hexColor } from "./text-runs";
@@ -9,6 +10,7 @@ export function TextColorPicker({ open, setOpen, color, apply, restoreFocus }: {
   apply: (color: string | undefined) => void;
   restoreFocus?: () => void;
 }) {
+  const ui = useResearchText();
   const root = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
 
@@ -39,17 +41,17 @@ export function TextColorPicker({ open, setOpen, color, apply, restoreFocus }: {
       event.stopPropagation();
       close();
     }}>
-      <button ref={trigger} aria-label="文字颜色" aria-expanded={open} style={{ color }}
+      <button ref={trigger} aria-label={ui("文字颜色")} aria-expanded={open} style={{ color }}
         onClick={() => { if (open) close(); else setOpen(true); }}>
-        颜色
+        {ui("颜色")}
       </button>
-      {open && <div ref={panel} className="text-color-panel" role="group" aria-label="文字颜色选项">
+      {open && <div ref={panel} className="text-color-panel" role="group" aria-label={ui("文字颜色选项")}>
         {textColors.map(({ key, label }) => (
           <button key={key} className={`textColor-${key}`} onClick={event => {
             apply(key === "default" ? undefined : hexColor(getComputedStyle(event.currentTarget).color));
             close(false);
           }}>
-            {label}文字
+            {ui(label)}{ui("文字")}
           </button>
         ))}
       </div>}

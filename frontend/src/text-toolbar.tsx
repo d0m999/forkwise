@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useWorkspacePortal } from "./workspace-portal";
 import {
   useLayoutEffect,
@@ -22,6 +23,7 @@ export function TextToolbar({
   children: ReactNode;
   preserveSelection?: boolean;
 }) {
+  const ui = useResearchText();
   const portal = useWorkspacePortal();
   const element = useRef<HTMLDivElement>(null),
     viewport = useViewport();
@@ -79,7 +81,7 @@ export function TextToolbar({
       ref={element}
       className="text-actions nodrag nopan nowheel"
       role="toolbar"
-      aria-label="独立文字样式"
+      aria-label={ui("独立文字样式")}
       data-popup-side={position.above ? "top" : "bottom"}
       style={{
         left: position.left,

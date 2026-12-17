@@ -1,3 +1,4 @@
+import { useResearchError, useResearchText } from './research-language';
 import { useMessages } from './workspace-language';
 import { useRef, useState, type FormEvent } from "react";
 import { parsePdfSegmentReference } from "../../backend/src/mapping/card-reference";
@@ -13,6 +14,8 @@ export function CardReference({
   disabled: boolean;
   onOpen: (reference: string, valid: () => boolean) => Promise<void>;
 }) {
+  const feedback = useResearchError();
+  const ui = useResearchText();
   const t = useMessages();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -79,22 +82,22 @@ export function CardReference({
         onKeyDown={event => event.stopPropagation()}>
         <form onSubmit={event => void submit(event)}>
           <h2 id="card-reference-title">{t.openReference}</h2>
-          <p id="card-reference-hint">可粘贴卡片、PDF 或其他画布对象的引用。</p>
-          <label htmlFor="card-reference-input">卡片引用</label>
+          <p id="card-reference-hint">{ui("可粘贴卡片、PDF 或其他画布对象的引用。")}</p>
+          <label htmlFor="card-reference-input">{ui("卡片引用")}</label>
           <input id="card-reference-input" ref={input} value={reference}
             autoComplete="off" spellCheck={false} readOnly={pending} aria-describedby="card-reference-hint"
             onChange={event => { setReference(event.target.value); setError(""); setPdf(undefined); }} />
-          {pdf && <section aria-label="PDF 页段核对">
-            <p>{pdf.result.name} · 第 {pdf.result.page} 页 · UTF-16 [{pdf.result.range.start}, {pdf.result.range.end})</p>
-            <p>原件版本 {pdf.result.version}</p>
+          {pdf && <section aria-label={ui("PDF 页段核对")}>
+            <p>{pdf.result.name} {ui("· 第")} {pdf.result.page} {ui("页 · UTF-16 [")}{pdf.result.range.start}, {pdf.result.range.end})</p>
+            <p>{ui("原件版本")} {pdf.result.version}</p>
             <blockquote className="card-reference-excerpt">{pdf.result.text}</blockquote>
-            <button type="button" onClick={() => void openPdfPage()}>在浏览器打开原件第 {pdf.result.page} 页</button>
+            <button type="button" onClick={() => void openPdfPage()}>{ui("在浏览器打开原件第")} {pdf.result.page} {ui("页")}</button>
           </section>}
-          {error && <p role="alert">{error}</p>}
+          {error && <p role="alert">{feedback(error)}</p>}
           <footer>
-            <button type="button" onClick={close}>取消</button>
+            <button type="button" onClick={close}>{ui("取消")}</button>
             <button type="submit" disabled={disabled || pending || !reference.trim()}>
-              {pending ? "正在打开…" : "打开"}
+              {pending ? ui("正在打开…") : ui("打开")}
             </button>
           </footer>
         </form>

@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useWorkspacePortal } from "./workspace-portal";
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
@@ -8,6 +9,7 @@ export function ImageActions({ anchor, pose, blocked, rotate, remove, view, crop
   anchor: RefObject<HTMLElement | null>; pose: ImagePose; blocked: boolean; rotate: (direction: 'left' | 'right') => void; remove: () => void; view: () => void; crop: () => void; restore?: (() => void) | undefined;
   annotation?: ReactNode; removeFromGroup?: (() => void) | undefined; layer?: LayerMenuProps | undefined;
 }) {
+  const ui = useResearchText();
   const portal = useWorkspacePortal();
   const toolbar = useRef<HTMLDivElement>(null), viewport = useViewport();
   const [point, setPoint] = useState({ left: 0, top: 0 });
@@ -25,15 +27,15 @@ export function ImageActions({ anchor, pose, blocked, rotate, remove, view, crop
     window.addEventListener('resize', measure); window.addEventListener('scroll', measure, true);
     return () => { observer.disconnect(); window.removeEventListener('resize', measure); window.removeEventListener('scroll', measure, true); };
   }, [viewport.x, viewport.y, viewport.zoom, pose.x, pose.y, pose.width, pose.height]);
-  return createPortal(<div ref={toolbar} className="shape-text-actions shape-text-actions--floating" role="toolbar" aria-label="图片操作" style={point}>
-    <button disabled={blocked} onClick={view}>查看大图</button>
-    <button disabled={blocked} onClick={crop}>裁剪</button>
-    {restore && <button disabled={blocked} onClick={restore}>恢复完整图片</button>}
-    <button disabled={blocked} onClick={() => rotate('left')}>向左旋转90°</button>
-    <button disabled={blocked} onClick={() => rotate('right')}>向右旋转90°</button>
-    <button disabled={blocked} onClick={remove}>删除图片</button>
+  return createPortal(<div ref={toolbar} className="shape-text-actions shape-text-actions--floating" role="toolbar" aria-label={ui("图片操作")} style={point}>
+    <button disabled={blocked} onClick={view}>{ui("查看大图")}</button>
+    <button disabled={blocked} onClick={crop}>{ui("裁剪")}</button>
+    {restore && <button disabled={blocked} onClick={restore}>{ui("恢复完整图片")}</button>}
+    <button disabled={blocked} onClick={() => rotate('left')}>{ui("向左旋转90°")}</button>
+    <button disabled={blocked} onClick={() => rotate('right')}>{ui("向右旋转90°")}</button>
+    <button disabled={blocked} onClick={remove}>{ui("删除图片")}</button>
     {annotation}
     {layer && <LayerMenu {...layer} />}
-    {removeFromGroup && <button disabled={blocked} onClick={event => { event.stopPropagation(); removeFromGroup(); }}>移出组合</button>}
+    {removeFromGroup && <button disabled={blocked} onClick={event => { event.stopPropagation(); removeFromGroup(); }}>{ui("移出组合")}</button>}
   </div>, portal);
 }

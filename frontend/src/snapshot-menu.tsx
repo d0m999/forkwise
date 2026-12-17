@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { CanvasToolButton } from "./canvas-tool-button";
 import { useWorkspacePortal } from "./workspace-portal";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -14,6 +15,7 @@ export function SnapshotMenu({ more = false, canCopy, canCut, blocked, cut, copy
   paste: () => void;
   duplicate: () => void;
 }) {
+  const ui = useResearchText();
   const portal = useWorkspacePortal();
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null), focused = useRef(false);
@@ -63,13 +65,13 @@ export function SnapshotMenu({ more = false, canCopy, canCut, blocked, cut, copy
     menu.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
   }, [open, point]);
   return <>
-    <CanvasToolButton data-project-action label={more ? "更多操作" : "复制"} hint={more ? "更多" : "复制"} ref={trigger} aria-haspopup="menu" aria-expanded={open} aria-disabled={blocked}
+    <CanvasToolButton data-project-action label={more ? "更多操作" : "复制"} hint={more ? ui("更多") : ui("复制")} ref={trigger} aria-haspopup="menu" aria-expanded={open} aria-disabled={blocked}
       onBlur={event => {
         if (!menu.current?.contains(event.relatedTarget)) close(false);
       }}
       onPointerDown={event => event.stopPropagation()}
       onClick={event => { event.stopPropagation(); if (!blocked) setOpen(value => !value); }} />
-    {open && createPortal(<div ref={menu} data-project-action role="menu" aria-label="复制操作" className="layer-menu-popup"
+    {open && createPortal(<div ref={menu} data-project-action role="menu" aria-label={ui("复制操作")} className="layer-menu-popup"
       style={{ position: "fixed", left: point?.left ?? 0, top: point?.top ?? 0, visibility: point ? "visible" : "hidden" }}
       onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}
       onBlur={event => {
@@ -88,7 +90,7 @@ export function SnapshotMenu({ more = false, canCopy, canCut, blocked, cut, copy
           buttons[event.key === "Home" ? 0 : buttons.length - 1]?.focus();
         }
       }}>
-      {items.map(([label, run]) => <button key={label} type="button" role="menuitem" disabled={blocked} onClick={() => { run(); close(true); }}>{label}</button>)}
+      {items.map(([label, run]) => <button key={label} type="button" role="menuitem" disabled={blocked} onClick={() => { run(); close(true); }}>{ui(label)}</button>)}
     </div>, portal)}
   </>;
 }

@@ -33,7 +33,7 @@ export async function measureCardTitleChange(card: Card, title: string) {
   await document.fonts.ready;
   const source = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(card.item.id)}"] .thought-card`);
   const button = source?.querySelector<HTMLButtonElement>('.title-button');
-  if (!source || !button || button.textContent !== (card.title || '未命名卡片') ||
+  if (!source || !button || button.textContent !== (card.title || button.dataset.untitled) ||
       Math.abs(source.offsetWidth - card.item.pose.width) > 1)
     throw new Error('请先结束目标卡片的编辑，等画布同步后再核对卡面。');
   const before = measureCardPresentation(source).necessaryHeight;
@@ -42,7 +42,7 @@ export async function measureCardTitleChange(card: Card, title: string) {
   copy.style.position = 'absolute';
   copy.style.inset = '0';
   copy.style.visibility = 'hidden';
-  copy.querySelector<HTMLButtonElement>('.title-button')!.textContent = title || '未命名卡片';
+  copy.querySelector<HTMLButtonElement>('.title-button')!.textContent = title || button.dataset.untitled!;
   source.after(copy);
   try {
     return { width: card.item.pose.width, poseVersion: card.item.versionId,

@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { MarkerShape } from './connector-appearance';
 import { useTooltips } from './workspace-appearance';
 import { memo, useId, useLayoutEffect, useMemo, useRef, type CSSProperties, type PointerEvent, type RefObject } from 'react';
@@ -9,11 +10,12 @@ import { ConnectorLabel, type LabelEditor } from './connector-label';
 
 export function ConnectorEntries({ values, direct, choose, preview }: { values: ConnectorTarget[]; direct: boolean;
   choose: (value: ConnectorTarget, element: HTMLElement) => void; preview: (value: ConnectorTarget) => void }) {
+  const ui = useResearchText();
   const tooltips = useTooltips();
   const names = { top: '上', right: '右', bottom: '下', left: '左' };
   return <>{values.map(value => <button key={JSON.stringify([value.targetKind ?? 'item', value.itemId, value.side])} type="button"
-    className="connector-entry nodrag nopan" aria-label={value.label + ' 连线起点：' + names[value.side]}
-    title={tooltips ? '从这里拖动连线' : undefined}
+    className="connector-entry nodrag nopan" aria-label={ui('{0}连线起点：{1}', value.label, ui(names[value.side]))}
+    title={tooltips ? ui("从这里拖动连线") : undefined}
     data-direct-entry={direct || undefined}
     data-connector-kind={value.targetKind ?? 'item'} data-connector-item={value.itemId} data-connector-side={value.side}
     onFocus={() => preview(value)} onClick={event => { if (event.detail === 0) choose(value, event.currentTarget); }}
@@ -81,7 +83,8 @@ const ConnectorDrawing = memo(function ConnectorDrawing({
   const labelEditor = { ...actions.editor, ...editorState };
   const line = freeLineGeometry(start, end, value.path);
   const style = value.style ?? DEFAULT_CONNECTOR_STYLE;
-  return <><svg ref={element} role="button" aria-label="普通连线" aria-pressed={selected} tabIndex={0} data-connector-id={value.id}
+  const ui = useResearchText();
+  return <><svg ref={element} role="button" aria-label={ui("普通连线")} aria-pressed={selected} tabIndex={0} data-connector-id={value.id}
     className="canvas-connector nodrag nopan" width={line.width} height={line.height} style={{ left: line.x, top: line.y, '--line-color': style.color } as CSSProperties}
     onPointerDown={drag} onClick={event => { event.stopPropagation(); choose(event.shiftKey); }}
     onDoubleClick={event => { event.stopPropagation(); if (!value.label) labelEditor.begin(event.currentTarget); }}
@@ -112,10 +115,11 @@ function ConnectorStroke({ path, geometry, style }: {
 }
 
 export function ConnectorPreview({ draft, snap }: { draft: ConnectorDraft | null; snap?: ConnectorTarget | undefined }) {
+  const ui = useResearchText();
   if (!draft) return null;
   const line = freeLineGeometry(draft.start, draft.end, draft.path);
   return <>
-    <svg role="img" aria-label="连线预览" className="canvas-connector connector-preview"
+    <svg role="img" aria-label={ui("连线预览")} className="canvas-connector connector-preview"
       width={line.width} height={line.height} style={{ left: line.x, top: line.y, '--line-color': draft.style.color } as CSSProperties}>
       <ConnectorStroke geometry={line.path} style={draft.style} />
     </svg>

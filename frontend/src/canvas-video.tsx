@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { type Node, type NodeProps } from '@xyflow/react';
@@ -17,6 +18,7 @@ const unsupportedLink = '请粘贴 YouTube 或哔哩哔哩的视频直链、B �
 export function AddVideoLink({ add, disabled, viewingId, closeViewer }: {
   add: (share: VideoShare) => Promise<boolean>; disabled: boolean; viewingId: string | undefined; closeViewer: () => void;
 }) {
+  const ui = useResearchText();
   const dialog = useRef<HTMLDialogElement>(null);
   const [input, setInput] = useState('');
   const [error, setError] = useState('');
@@ -52,14 +54,14 @@ export function AddVideoLink({ add, disabled, viewingId, closeViewer }: {
       onCancel={event => { if (waiting) event.preventDefault(); }}
       onKeyDown={event => event.stopPropagation()}>
       <form onSubmit={event => void submit(event)}>
-        <h2 id="add-video-title">添加视频链接</h2>
-        <label htmlFor="canvas-video-url">视频链接</label>
+        <h2 id="add-video-title">{ui("添加视频链接")}</h2>
+        <label htmlFor="canvas-video-url">{ui("视频链接")}</label>
         <textarea id="canvas-video-url" autoFocus required rows={2} readOnly={waiting} value={input}
           onChange={event => { setInput(event.target.value); setError(''); }} />
-        {error && <p role="alert">{originalPage ? <>请在哔哩哔哩原页观看。 <OriginalPageAction key={viewingId} url={originalPage} closeViewer={viewingId ? closeViewer : undefined} /></> : error}</p>}
+        {error && <p role="alert">{originalPage ? <>{ui("请在哔哩哔哩原页观看。")} <OriginalPageAction key={viewingId} url={originalPage} closeViewer={viewingId ? closeViewer : undefined} /></> : ui(error)}</p>}
         <footer>
-          <button type="button" disabled={waiting} onClick={() => dialog.current?.close()}>取消</button>
-          <button type="submit" disabled={waiting || disabled || !input.trim()}>添加</button>
+          <button type="button" disabled={waiting} onClick={() => dialog.current?.close()}>{ui("取消")}</button>
+          <button type="submit" disabled={waiting || disabled || !input.trim()}>{ui("添加")}</button>
         </footer>
       </form>
     </dialog>
@@ -170,6 +172,7 @@ type VideoNodeActions = {
 type VideoData = VideoNodeActions & { value: CanvasVideo };
 
 export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbsoluteY, width, height }: NodeProps<Node<VideoData>>) {
+  const ui = useResearchText();
   const { originalUrl, site, shortLink } = data.value.content;
   const { coverAssetId, aspect, contentId } = data.value.content;
   const src = videoEmbedUrl(data.value.content);
@@ -187,7 +190,7 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
   const requestStatus = data.requestStatus(data.value);
   const fallback = shortLink?.state === 'original-page' ? shortLink : null;
   const [explained, setExplained] = useState(false);
-  const label = site + '视频链接';
+  const label = ui('{0}视频链接', ui(site));
   const anchor = useRef<HTMLButtonElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
   const showTools = !watching && selected && data.singleItemId === data.value.item.id;
@@ -203,7 +206,7 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
   }
   return <>
     <button ref={anchor} type="button" className="canvas-video-placeholder nopan" aria-pressed={selected}
-      aria-label={label} aria-description={src ? '双击封面或标题，或按 Enter 原地观看' : undefined}
+      aria-label={label} aria-description={src ? ui("双击封面或标题，或按 Enter 原地观看") : undefined}
       disabled={data.blocked} tabIndex={watching && !mini ? -1 : undefined}
       onKeyDown={event => {
         if (src && event.key === 'Enter' && !event.nativeEvent.isComposing) {
@@ -231,20 +234,20 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
             strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4" />
             <rect width="10" height="7" x="12" y="13" rx="2" />
-          </svg>小窗观看中
+          </svg>{ui("小窗观看中")}
         </span>}
         {showPicture ? <>
-          <img className="canvas-video-cover" src={picture} alt={title ? title + '的封面' : '视频封面'}
-            onError={() => setBroken(picture)} title={stored ? '已保存封面' : '仅本次预览，离线和导出使用占位'} />
-          {shortLink?.state === 'confirmed' && !data.exporting && <small className="canvas-video-watch-hint">已确认视频，双击打开观看</small>}
+          <img className="canvas-video-cover" src={picture} alt={title ? title + ui("的封面") : ui("视频封面")}
+            onError={() => setBroken(picture)} title={stored ? ui("已保存封面") : ui("仅本次预览，离线和导出使用占位")} />
+          {shortLink?.state === 'confirmed' && !data.exporting && <small className="canvas-video-watch-hint">{ui("已确认视频，双击打开观看")}</small>}
         </> : <>
           <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
             <rect x="3" y="5" width="18" height="14" rx="3" />
             <path d="m10 9 5 3-5 3Z" />
           </svg>
-          <small aria-live="polite">{data.exporting ? '暂无已保存封面' : shortLink?.state === 'pending' ? (requestStatus === 'failed' ? '识别未完成，请重新识别'
-            : requestStatus !== 'running' ? '待识别链接，可手动识别' : explained ? '正在识别链接，确认后请再次双击观看' : '正在识别链接')
-            : originalPage ? `请在${originalPage}原页观看` : fallback ? reasonText[fallback.reason] : shortLink?.state === 'confirmed' ? '已确认视频，双击打开观看' : title ? '暂无已保存封面' : '标题和封面暂未获取'}</small>
+          <small aria-live="polite">{data.exporting ? ui("暂无已保存封面") : shortLink?.state === 'pending' ? (requestStatus === 'failed' ? ui("识别未完成，请重新识别")
+            : requestStatus !== 'running' ? ui("待识别链接，可手动识别") : explained ? ui("正在识别链接，确认后请再次双击观看") : ui("正在识别链接"))
+            : originalPage ? ui('请在{0}原页观看', ui(originalPage)) : fallback ? ui(reasonText[fallback.reason]) : shortLink?.state === 'confirmed' ? ui("已确认视频，双击打开观看") : title ? ui("暂无已保存封面") : ui("标题和封面暂未获取")}</small>
         </>}
       </span>
     </button>
@@ -258,22 +261,22 @@ export function CanvasVideoNode({ data, selected, positionAbsoluteX, positionAbs
       url={originalUrl} closeViewer={data.viewingId ? data.closeViewer : undefined} />}
     {showTools && Object.entries(videoCorners).map(([corner, cornerLabel]) =>
       <button type="button" key={corner} className="video-resize image-resize nodrag nopan"
-        aria-label={'调整视频尺寸：' + cornerLabel} aria-disabled={data.blocked}
+        aria-label={ui("调整视频尺寸：") + ui(cornerLabel)} aria-disabled={data.blocked}
         onPointerDown={event => { if (!data.blocked) data.resize.start(event, data.value, corner as keyof typeof videoCorners); }}
         onPointerMove={data.resize.move} onPointerUp={data.resize.finish} onLostPointerCapture={data.resize.cancel}
         onClick={event => event.stopPropagation()}
         style={{ left: corner.endsWith('w') ? 0 : '100%', top: corner.startsWith('n') ? 0 : '100%',
           cursor: corner === 'nw' || corner === 'se' ? 'nwse-resize' : 'nesw-resize' }} />)}
-    {showTools && portal && createPortal(<div ref={toolbar} role="toolbar" aria-label="视频操作"
+    {showTools && portal && createPortal(<div ref={toolbar} role="toolbar" aria-label={ui("视频操作")}
       className="canvas-group-tools card-floating nodrag nopan"
       style={{ ...positions?.toolbar, maxWidth: positions?.maxWidth, visibility: positions ? undefined : 'hidden' }}
       onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
-      <button type="button" disabled={data.blocked} onClick={() => data.remove(data.value.item.id)}>删除视频</button>
+      <button type="button" disabled={data.blocked} onClick={() => data.remove(data.value.item.id)}>{ui("删除视频")}</button>
       {shortLink && shortLink.state !== 'confirmed' && <button type="button" disabled={data.blocked}
-        onClick={() => data.retry(data.value)}>重新识别</button>}
+        onClick={() => data.retry(data.value)}>{ui("重新识别")}</button>}
       {supported && ([['title', '标题', title], ['cover', '封面', coverAssetId], ['aspect', '比例', aspect]] as const).map(([field, label, value]) =>
         !value && (field !== 'aspect' || site !== 'YouTube') && <button key={field} type="button" disabled={data.blocked} aria-busy={read?.pending}
-          onClick={() => data.metadata.start(data.projectId, data.value, field)}>重试{label}</button>)}
+          onClick={() => data.metadata.start(data.projectId, data.value, field)}>{ui("重试")} {ui(label)}</button>)}
       {data.layer && <LayerMenu {...data.layer} placePopup={placePopup} />}
     </div>, portal)}
   </>;

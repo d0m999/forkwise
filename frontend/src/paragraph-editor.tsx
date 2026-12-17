@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import type { WorkspaceAppearance } from '../../backend/src/mapping/workspace-appearance';
 import { DismissReadingLayout } from './board-typography';
 import { useTooltips } from './workspace-appearance';
@@ -45,7 +46,7 @@ import {
   applyListLayout,
   nodeText,
   readBlock,
-  renderBlock,
+  renderBlock, updateBlockLabels,
   restoreSelection,
   sameBlock,
   selectionPoints,
@@ -140,6 +141,7 @@ export function ParagraphEditor({
   onHistory: (direction: 'undo' | 'redo') => Promise<void>;
   onOriginalCopy: (before: Block[], after: Block[]) => void;
 }) {
+  const ui = useResearchText();
   const tooltips = useTooltips();
   const { codeSize = 14, codeNumbers = false, codeTab = 2 } = codePreferences ?? {};
   const [lineNumbers, setLineNumbers] = useState<{ line: number; top: number }[]>([]);
@@ -173,7 +175,9 @@ export function ParagraphEditor({
   }, []);
   const [activeId, setActiveId] = useState(''),
     [menu, setMenu] = useState<Menu | null>(null);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<string | { row: number; column: number }>('');
+  const noticeText = typeof notice === 'string' ? ui(notice)
+    : ui('原单元格已不在表格中，已定位到第 {0} 行第 {1} 列', notice.row, notice.column);
   const gifs = useRef(new Map<HTMLCanvasElement, ReturnType<typeof animateBodyImage>>());
   const gifPreferences = useRef(new Map<string, boolean>());
   const [viewer, setViewer] = useState<{ block: Block; anchor: ReadingAnchor | null } | null>(null);
@@ -203,15 +207,20 @@ export function ParagraphEditor({
   useLayoutEffect(() => {
     const actions = imageActions.current;
     const panel = element.current?.closest<HTMLElement>('.body-editor');
-    const status = panel?.parentElement?.querySelector<HTMLElement>('.save-state');
-    if (!actions || !panel || !status) return;
+    if (!actions || !panel?.parentElement) return;
+    const bars = panel.parentElement.querySelectorAll('.save-state, :scope > .canvas-history-tools');
     const measure = () => {
-      const panelBox = panel.getBoundingClientRect(), statusBox = status.getBoundingClientRect();
-      const overlaps = statusBox.left < panelBox.right && statusBox.right > panelBox.left;
-      actions.style.setProperty('--body-save-state-clearance', `${overlaps ? Math.max(0, panelBox.bottom - statusBox.top) : 0}px`);
+      const panelBox = panel.getBoundingClientRect();
+      let clearance = 0;
+      for (const bar of bars) {
+        const box = bar.getBoundingClientRect();
+        if (box.width && box.height && box.left < panelBox.right && box.right > panelBox.left)
+          clearance = Math.max(clearance, panelBox.bottom - box.top);
+      }
+      actions.style.setProperty('--body-save-state-clearance', `${clearance}px`);
     };
     const observer = new ResizeObserver(measure);
-    observer.observe(status);
+    bars.forEach(bar => observer.observe(bar));
     observer.observe(panel);
     measure();
     return () => observer.disconnect();
@@ -318,7 +327,7 @@ export function ParagraphEditor({
     const editor = element.current!;
     editor.replaceChildren(
       ...next.map((block) => {
-        const p = renderBlock(block, projectId);
+        const p = renderBlock(block, projectId, ui);
         nativeIds.current.set(p, {
           id: block.id,
           inlineId: p.dataset.inlineId!,
@@ -365,11 +374,14 @@ export function ParagraphEditor({
     setImageTarget(previous => previous?.id === next?.id && previous?.node === next?.node ? previous : next);
   });
   useLayoutEffect(() => {
+    if (element.current) updateBlockLabels(element.current, ui);
+  }, [ui]);
+  useLayoutEffect(() => {
     for (const [canvas, controller] of gifs.current) if (!element.current?.contains(canvas)) { controller.close(); gifs.current.delete(canvas); }
     for (const canvas of element.current?.querySelectorAll<HTMLCanvasElement>('canvas[data-gif-url]') ?? []) {
       if (!gifs.current.has(canvas)) gifs.current.set(canvas, animateBodyImage(canvas, gifPreferences.current));
     }
-    for (const controller of gifs.current.values()) controller.refresh();
+    for (const controller of gifs.current.values()) controller.refresh(ui);
   });
   useEffect(() => () => { for (const controller of gifs.current.values()) controller.close(); gifs.current.clear(); }, []);
   useLayoutEffect(() => {
@@ -437,7 +449,7 @@ export function ParagraphEditor({
             ? [
                 {
                   id: block.id,
-                  name: block.text || '空条目',
+                  name: block.text || ui('空条目'),
                   top: node.getBoundingClientRect().top - top,
                   collapsed: reading.current.collapsed(block.id),
                 },
@@ -450,7 +462,7 @@ export function ParagraphEditor({
     const observer = new ResizeObserver(measure);
     observer.observe(editor);
     return () => observer.disconnect();
-  }, [blocks, supported, readingRevision, codeNumbers, codeSize]);
+  }, [blocks, supported, readingRevision, codeNumbers, codeSize, ui]);
   const keepSearchReading = '.body-find, [data-workspace-guide]';
   const wasSearching = useRef(false), deferredSearchCursor = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -572,7 +584,7 @@ export function ParagraphEditor({
     restoreSelection(editor, { blockId: table.id, cell: first.dataset.cell, offset: 0 });
     selected();
     const [row, column] = first.dataset.cell.split(',').map(Number);
-    setNotice(`原单元格已不在表格中，已定位到第 ${row! + 1} 行第 ${column! + 1} 列`);
+    setNotice({ row: row! + 1, column: column! + 1 });
   }, [blocks, readOnly, supported, activeId, activeCell]);
   useEffect(() => {
     if (!menu) return;
@@ -582,7 +594,7 @@ export function ParagraphEditor({
         e.target instanceof Node &&
         !(e.target instanceof Element && e.target.closest('[data-block-selector]')) &&
         !wrapper.current?.querySelector('.block-menu')?.contains(e.target) &&
-        !(e.target instanceof Element && e.target.closest('[aria-label="块原件操作"]'))
+        !(e.target instanceof Element && e.target.closest('[data-original-menu]'))
       )
         setMenu(null);
     };
@@ -1135,7 +1147,7 @@ export function ParagraphEditor({
   const options = BLOCK_OPTIONS.filter(
     (o) =>
       (menu?.mode !== 'convert' || !['divider', 'table'].includes(o.shape.type!)) &&
-      o.name.includes(menu?.query ?? ''),
+      ui(o.name).toLowerCase().includes((menu?.query ?? '').toLowerCase()),
   ).map((option) => ({
     ...option,
     disabled:
@@ -1485,8 +1497,8 @@ export function ParagraphEditor({
     menu?.hiddenIds?.filter((id) => menu.scope?.some((block) => block.id === id)).length ?? 0;
   if (!supported)
     return (
-      <section className="original-body" aria-label="只读正文原件">
-        <p>此正文包含尚不支持的内容，原件只读保留。</p>
+      <section className="original-body" aria-label={ui("只读正文原件")}>
+        <p>{ui("此正文包含尚不支持的内容，原件只读保留。")}</p>
         {blocks.map((block, index) => (
           <section
             key={block.id}
@@ -1497,16 +1509,16 @@ export function ParagraphEditor({
               <button
                 type="button"
                 data-block-selector
-                aria-label={`选择块：${block.text || block.type}`}
+                aria-label={ui('选择块：{0}', block.text || block.type)}
                 onClick={(event) => openMenu('convert', block.id, event)}
               >
-                选择块
+                {ui("选择块")}
               </button>
             )}
             {foldEnd(blocks, index) > index + 1 && (
               <button
                 type="button"
-                aria-label={`${reading.current.collapsed(block.id) ? '展开' : '收起'}：${block.text || '空条目'}`}
+                aria-label={`${reading.current.collapsed(block.id) ? ui("展开") : ui("收起")}：${block.text || ui("空条目")}`}
                 aria-expanded={!reading.current.collapsed(block.id)}
                 onClick={() => {
                   try {
@@ -1520,27 +1532,27 @@ export function ParagraphEditor({
                 {reading.current.collapsed(block.id) ? '▸' : '▾'}
               </button>
             )}
-            <h3>原件：{block.type}</h3>
+            <h3>{ui("原件：")}{block.type}</h3>
             <pre>{plainParagraph(block) ? block.text : JSON.stringify(block, null, 2)}</pre>
           </section>
         ))}
         {menu?.scope && !readOnly && (
-          <div role="menu" aria-label="块原件操作">
-            <p>已选择 {menu.scope.length} 个块</p>
-            {!!selectedHiddenCount && <p>包含 {selectedHiddenCount} 个隐藏块，已临时展开</p>}
-            <p>未知内容只读保留，副本保留原始格式与资源引用。</p>
+          <div role="menu" data-original-menu aria-label={ui("块原件操作")}>
+            <p>{ui("已选择")} {menu.scope.length} {ui("个块")}</p>
+            {!!selectedHiddenCount && <p>{ui("包含")} {selectedHiddenCount} {ui("个隐藏块，已临时展开")}</p>}
+            <p>{ui("未知内容只读保留，副本保留原始格式与资源引用。")}</p>
             <button role="menuitem" onClick={() => void copy(false)}>
-              复制所选块
+              {ui("复制所选块")}
             </button>
             <button role="menuitem" onClick={() => organize('duplicate')}>
-              创建副本
+              {ui("创建副本")}
             </button>
             <button role="menuitem" onClick={() => setMenu(null)}>
-              取消
+              {ui("取消")}
             </button>
           </div>
         )}
-        {notice && <p role="alert">{notice}</p>}
+        {notice && <p role="alert">{noticeText}</p>}
       </section>
     );
   const active = blocks.find((b) => b.id === activeId);
@@ -1561,7 +1573,7 @@ export function ParagraphEditor({
         ref={fileInput}
         type="file"
         hidden
-        aria-label="选择正文图片文件"
+        aria-label={ui("选择正文图片文件")}
         accept="image/jpeg,image/png,image/webp,image/gif,image/svg+xml"
         multiple
         onChange={(event) => {
@@ -1573,8 +1585,8 @@ export function ParagraphEditor({
         }}
       />
       {active && imageNode && ['image', 'imageTask', 'pendingImage'].includes(active.type) && !readOnly && createPortal(
-        <div ref={imageActions} className="body-image-actions" role="group" aria-label="正文图片操作">
-          {active.type === 'image' && <button onClick={() => openImage(active)}>查看大图</button>}
+        <div ref={imageActions} className="body-image-actions" role="group" aria-label={ui("正文图片操作")}>
+          {active.type === 'image' && <button onClick={() => openImage(active)}>{ui("查看大图")}</button>}
           {active.type === 'image' && imageTarget?.id === active.id && imageTarget.node.isConnected && <BodyImageTools key={active.id} block={active} node={imageTarget.node} onComposition={value => { composing.current = value; onComposition(value); }} onChange={next => {
             const current = read(), index = current.findIndex(b => b.id === active.id);
             if (index < 0 || !sameBlock(current[index]!, active)) { setNotice('原图片已变化，请重新选择'); return; }
@@ -1603,11 +1615,11 @@ export function ParagraphEditor({
                 )
               }
             >
-              替换正文图片
+              {ui("替换正文图片")}
             </button>
           )}
           {imageTask(active)?.status === 'failed' && (
-            <button onClick={() => onMediaRetry(active)}>重试图片</button>
+            <button onClick={() => onMediaRetry(active)}>{ui("重试图片")}</button>
           )}
           {active.type === 'pendingImage' && (
             <button
@@ -1616,7 +1628,7 @@ export function ParagraphEditor({
                 apply(next, { blockId: active.id, offset: 0 }, 'insertImage');
               }}
             >
-              处理保留的图片字节
+              {ui("处理保留的图片字节")}
             </button>
           )}
           <button
@@ -1635,7 +1647,7 @@ export function ParagraphEditor({
               apply(next, { blockId: next[0]!.id, offset: 0 }, 'deleteImage');
             }}
           >
-            {imageTask(active) ? '取消图片任务' : '删除正文图片'}
+            {imageTask(active) ? ui("取消图片任务") : ui("删除正文图片")}
           </button>
         </div>, element.current!.closest('.body-editor')!,
       )}
@@ -1659,18 +1671,18 @@ export function ParagraphEditor({
           explanation={
             menu.signature.type === 'listItem'
               ? menu.signature.parentId
-                ? '先减少缩进到顶层'
+                ? ui("先减少缩进到顶层")
                 : listEnd(
                       blocks,
                       blocks.findIndex((b) => b.id === menu.id),
                     ) >
                     blocks.findIndex((b) => b.id === menu.id) + 1
-                  ? '子列表将保留在下方'
+                  ? ui("子列表将保留在下方")
                   : undefined
               : menu.signature.type === 'code'
-                ? '转为段落保留全部字符与换行'
+                ? ui("转为段落保留全部字符与换行")
                 : menu.mode === 'convert' && editableTextBlock(menu.signature)
-                  ? '转为代码去除行内样式，保留文字与换行'
+                  ? ui("转为代码去除行内样式，保留文字与换行")
                   : undefined
           }
           options={options}
@@ -1687,32 +1699,32 @@ export function ParagraphEditor({
           {menu.scope && (
             <div
               role="group"
-              aria-label="整理块"
+              aria-label={ui("整理块")}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') event.stopPropagation();
               }}
             >
-              <p>已选择 {menu.scope.length} 个块</p>
+              <p>{ui("已选择")} {menu.scope.length} {ui("个块")}</p>
               <button role="menuitem" onClick={() => void explicitPaste(true)}>
-                粘贴为 Markdown
+                {ui("粘贴为 Markdown")}
               </button>
               <button role="menuitem" onClick={() => void explicitPaste(false)}>
-                粘贴为纯文本
+                {ui("粘贴为纯文本")}
               </button>
-              {!!selectedHiddenCount && <p>包含 {selectedHiddenCount} 个隐藏块，已临时展开</p>}
+              {!!selectedHiddenCount && <p>{ui("包含")} {selectedHiddenCount} {ui("个隐藏块，已临时展开")}</p>}
               {menu.signature.type === 'heading' && (
                 <button role="menuitem" onClick={selectSection}>
-                  选择本节
+                  {ui("选择本节")}
                 </button>
               )}
               <button role="menuitem" onClick={() => organize('duplicate')}>
-                创建副本
+                {ui("创建副本")}
               </button>
               <button role="menuitem" onClick={() => void copy(false)}>
-                复制所选块
+                {ui("复制所选块")}
               </button>
               <button role="menuitem" onClick={() => void copy(true)}>
-                剪切所选块
+                {ui("剪切所选块")}
               </button>
               <button
                 role="menuitem"
@@ -1725,7 +1737,7 @@ export function ParagraphEditor({
                   ) === blocks
                 }
               >
-                上移
+                {ui("上移")}
               </button>
               <button
                 role="menuitem"
@@ -1738,7 +1750,7 @@ export function ParagraphEditor({
                   ) === blocks
                 }
               >
-                下移
+                {ui("下移")}
               </button>
               {menu.signature.type === 'listItem' && (
                 <>
@@ -1753,7 +1765,7 @@ export function ParagraphEditor({
                       ) === blocks
                     }
                   >
-                    增加缩进
+                    {ui("增加缩进")}
                   </button>
                   <button
                     role="menuitem"
@@ -1766,24 +1778,24 @@ export function ParagraphEditor({
                       ) === blocks
                     }
                   >
-                    减少缩进
+                    {ui("减少缩进")}
                   </button>
                 </>
               )}
               <button role="menuitem" onClick={() => organize('delete')}>
                 {menu.section
-                  ? `删除所选 ${menu.scope.length} 个块`
+                  ? ui('删除所选 {0} 个块', menu.scope.length)
                   : menu.signature.type === 'heading'
-                    ? '仅删除标题（保留正文）'
+                    ? ui("仅删除标题（保留正文）")
                     : menu.signature.type === 'listItem' && menu.scope.length > 1
-                      ? `删除此项及 ${menu.scope.length - 1} 个子项`
-                      : '删除此块'}
+                      ? ui('删除此项及 {0} 个子项', menu.scope.length - 1)
+                      : ui("删除此块")}
               </button>
             </div>
           )}
         </BlockMenu>
       )}
-      {notice && <p role="alert">{notice}</p>}
+      {notice && <p role="alert">{noticeText}</p>}
       {!readOnly && active?.type === 'table' && (
         <TableTools
           table={active}
@@ -1817,8 +1829,8 @@ export function ParagraphEditor({
                 type="button"
                 className="block-handle"
                 data-block-selector
-                aria-label={`选择块：${control.name}`}
-                title={tooltips ? '选择内容块；Shift 连续选择；拖动调整顺序' : undefined}
+                aria-label={ui('选择块：{0}', control.name)}
+                title={tooltips ? ui("选择内容块；Shift 连续选择；拖动调整顺序") : undefined}
                 onFocus={() => activateBlock(control.id)}
                 onMouseDown={(event) => event.preventDefault()}
                 onPointerDown={(event) => drag.begin(event, control.id)}
@@ -1864,7 +1876,7 @@ export function ParagraphEditor({
                 >
                   <button
                     type="button"
-                    aria-label="插入块"
+                    aria-label={ui("插入块")}
                     onClick={(event) => openMenu('insert', control.id, event)}
                   >
                     ＋
@@ -1872,7 +1884,7 @@ export function ParagraphEditor({
                   {active && (editableTextBlock(active) || active.type === 'code') && (
                     <button
                       type="button"
-                      aria-label="块菜单"
+                      aria-label={ui("块菜单")}
                       onClick={(event) => openMenu('convert', control.id, event)}
                     >
                       <CardIcon name="更多" />
@@ -1881,7 +1893,7 @@ export function ParagraphEditor({
                   {active?.listType === 'todo' && (
                     <button
                       type="button"
-                      aria-label={active.checked ? '标为未完成' : '标为完成'}
+                      aria-label={active.checked ? ui("标为未完成") : ui("标为完成")}
                       onClick={() => {
                         const next = read();
                         apply(
@@ -1891,7 +1903,7 @@ export function ParagraphEditor({
                         );
                       }}
                     >
-                      {active.checked ? '已完成' : '未完成'}
+                      {active.checked ? ui("已完成") : ui("未完成")}
                     </button>
                   )}
                 </div>
@@ -1903,7 +1915,7 @@ export function ParagraphEditor({
       {drag.preview?.drop && (
         <div
           className="block-drop-line"
-          aria-label="块落点"
+          aria-label={ui("块落点")}
           role="status"
           style={{
             top: drag.preview.drop.top,
@@ -1921,7 +1933,7 @@ export function ParagraphEditor({
             type="button"
             className="fold-toggle"
             style={{ top: control.top }}
-            aria-label={`${control.collapsed ? '展开' : '收起'}：${control.name}`}
+            aria-label={`${control.collapsed ? ui("展开") : ui("收起")}：${control.name}`}
             aria-expanded={!control.collapsed}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => toggleFold(control.id)}
@@ -1936,7 +1948,7 @@ export function ParagraphEditor({
       </div>}
       {blocks.length === 1 && blocks[0]!.type === 'text' && !blocks[0]!.text && (
         <span className="body-placeholder" aria-hidden="true">
-          输入文字，或用 / 插入
+          {ui("输入文字，或用 / 插入")}
         </span>
       )}
       <div
@@ -1945,8 +1957,8 @@ export function ParagraphEditor({
         spellCheck={false}
         ref={element}
         role="textbox"
-        aria-label="卡片正文"
-        aria-placeholder="输入文字，或用 / 插入"
+        aria-label={ui("卡片正文")}
+        aria-placeholder={ui("输入文字，或用 / 插入")}
         aria-multiline="true"
         aria-readonly={readOnly}
         contentEditable={!readOnly}

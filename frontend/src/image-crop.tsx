@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import type { CanvasImage } from '../../backend/src/mapping/image-contracts';
 import { ImageSurface } from './image-surface';
@@ -18,6 +19,7 @@ function oriented(crop: Crop, rotation: number): Crop {
 export function ImageCrop({ projectId, value, asset, playbackPreferences, blocked, complete, cancel }: {
   projectId: string; value: CanvasImage; asset: ImageAsset; playbackPreferences: Map<string, boolean>; blocked: boolean; complete: (crop: Crop) => void; cancel: () => void;
 }) {
+  const ui = useResearchText();
   const pose = value.item.pose, visible = oriented(value.content.crop, pose.rotation);
   const width = pose.width / visible.width, height = pose.height / visible.height;
   const [frame, setFrame] = useState<Frame>(() => ({ x: visible.x * width, y: visible.y * height, width: pose.width, height: pose.height }));
@@ -104,7 +106,7 @@ export function ImageCrop({ projectId, value, asset, playbackPreferences, blocke
   }
   const full = { ...value, content: { ...value.content, crop: { x: 0, y: 0, width: 1, height: 1 } } };
   const frameStyle = { left: frame.x, top: frame.y, width: frame.width, height: frame.height };
-  return <div ref={root} data-gif-scope="" className="image-crop nodrag nopan" role="region" aria-label="图片裁剪" tabIndex={-1}
+  return <div ref={root} data-gif-scope="" className="image-crop nodrag nopan" role="region" aria-label={ui("图片裁剪")} tabIndex={-1}
     style={{ left: -visible.x * width, top: -visible.y * height, width, height }}
     onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}
     onKeyDown={event => {
@@ -113,21 +115,21 @@ export function ImageCrop({ projectId, value, asset, playbackPreferences, blocke
       if (event.key === 'Enter' && !(event.target as Element).closest('.image-crop-actions button')) { event.preventDefault(); finish(); }
       if (event.key === 'Escape') { event.preventDefault(); cancel(); }
     }}>
-    <div className="image-crop-source" role="img" aria-label="裁剪原图">
+    <div className="image-crop-source" role="img" aria-label={ui("裁剪原图")}>
       <ImageSurface projectId={projectId} value={full} width={width} height={height}
         animation={asset.mime === 'image/gif' ? { naturalWidth: asset.width, naturalHeight: asset.height, preferences: playbackPreferences, key: value.id } : undefined} />
       <div className="image-crop-mask" style={frameStyle} />
     </div>
-    <div ref={frameElement} className="image-crop-frame" role="group" aria-label="裁剪范围" style={frameStyle}
+    <div ref={frameElement} className="image-crop-frame" role="group" aria-label={ui("裁剪范围")} style={frameStyle}
       onPointerDown={event => begin(event, 'move')} onPointerMove={move} onPointerUp={end}
       onPointerCancel={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}>
-      {Object.entries(imageHandles).map(([handle, label]) => <button key={handle} className="image-crop-handle" aria-label={'调整裁剪范围：' + label} disabled={blocked}
+      {Object.entries(imageHandles).map(([handle, label]) => <button key={handle} className="image-crop-handle" aria-label={ui("调整裁剪范围：") + ui(label)} disabled={blocked}
         onPointerDown={event => begin(event, handle as Handle)} onPointerMove={move} onPointerUp={end}
         onPointerCancel={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }} onKeyDown={event => key(event, handle as Handle)}
         style={{ left: handle.includes('w') ? 0 : handle.includes('e') ? '100%' : '50%', top: handle.includes('n') ? 0 : handle.includes('s') ? '100%' : '50%' }} />)}
     </div>
-    <div ref={toolbar} className="image-crop-actions shape-text-actions shape-text-actions--floating" role="toolbar" aria-label="裁剪操作" style={tools}>
-      <button disabled={blocked} onClick={finish}>完成</button><button disabled={blocked} onClick={cancel}>取消</button>
+    <div ref={toolbar} className="image-crop-actions shape-text-actions shape-text-actions--floating" role="toolbar" aria-label={ui("裁剪操作")} style={tools}>
+      <button disabled={blocked} onClick={finish}>{ui("完成")}</button><button disabled={blocked} onClick={cancel}>{ui("取消")}</button>
       {asset.mime === 'image/gif' && <GifToggle />}
     </div>
   </div>;

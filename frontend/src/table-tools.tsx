@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import type { Block } from '../../backend/src/mapping/contracts';
 import type { TableCell } from '../../backend/src/mapping/general-blocks';
 
@@ -12,19 +13,20 @@ export function TableTools({
   onChange: (table: Block, cell: string) => void;
   onParagraph: () => void;
 }) {
+  const ui = useResearchText();
   const rows = table.rows as TableCell[][];
   const [row = 0, column = 0] = cell.split(',').map(Number);
   return (
     <div
       className="table-tools"
       role="group"
-      aria-label="表格操作"
+      aria-label={ui("表格操作")}
       onMouseDown={(e) => {
         if (e.target instanceof HTMLButtonElement) e.preventDefault();
       }}
     >
       <span>
-        {rows.length} 行 × {rows[0]!.length} 列 · 第 {row + 1} 行第 {column + 1} 列
+        {rows.length} {ui("行 ×")} {rows[0]!.length} {ui("列 · 第")} {row + 1} {ui("行第")} {column + 1} {ui("列")}
       </span>
       <button
         type="button"
@@ -38,7 +40,7 @@ export function TableTools({
           onChange({ ...table, rows: next }, `${row + 1},${column}`);
         }}
       >
-        在下方增加行
+        {ui("在下方增加行")}
       </button>
       <button
         type="button"
@@ -61,7 +63,7 @@ export function TableTools({
           );
         }}
       >
-        在右侧增加列
+        {ui("在右侧增加列")}
       </button>
       <button
         type="button"
@@ -73,7 +75,7 @@ export function TableTools({
           )
         }
       >
-        删除第 {row + 1} 行（{rows[0]!.length} 个单元格）
+        {ui("删除第")} {row + 1} {ui("行（")}{rows[0]!.length} {ui("个单元格）")}
       </button>
       <button
         type="button"
@@ -93,14 +95,14 @@ export function TableTools({
           )
         }
       >
-        删除第 {column + 1} 列（{rows.length} 个单元格）
+        {ui("删除第")} {column + 1} {ui("列（")}{rows.length} {ui("个单元格）")}
       </button>
       <button
         type="button"
         aria-pressed={!!table.header}
         onClick={() => onChange({ ...table, header: !table.header }, cell)}
       >
-        首行表头
+        {ui("首行表头")}
       </button>
       <form
         key={`${column}:${JSON.stringify(table.columnWidths)}`}
@@ -116,9 +118,9 @@ export function TableTools({
         }}
       >
         <label>
-          第 {column + 1} 列宽度{' '}
+          {ui("第")} {column + 1} {ui("列宽度")}{' '}
           <input
-            aria-label={`第 ${column + 1} 列宽度`}
+            aria-label={ui('第 {0} 列宽度', column + 1)}
             name="width"
             type="number"
             min="48"
@@ -127,10 +129,10 @@ export function TableTools({
             defaultValue={(table.columnWidths as number[] | undefined)?.[column] ?? 160}
           />
         </label>
-        <button type="submit">应用列宽</button>
+        <button type="submit">{ui("应用列宽")}</button>
       </form>
       <button type="button" onClick={onParagraph}>
-        在表格下方插入段落
+        {ui("在表格下方插入段落")}
       </button>
     </div>
   );

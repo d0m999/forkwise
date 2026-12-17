@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { textAlignments } from "./text-options";
 import { useState, type ReactNode, type RefObject } from "react";
 import { TextToolbar } from "./text-toolbar";
@@ -25,18 +26,19 @@ export function TextObjectTools({
   annotation?: ReactNode;
   layer?: LayerMenuProps | undefined;
 }) {
+  const ui = useResearchText();
   const [colors, setColors] = useState(false);
   const bold = content.runs.filter((run) => run.text).every((run) => run.bold);
   return (
     <TextToolbar anchor={anchor}>
-      <button onClick={edit}>编辑文字</button>
-      <button onClick={copy}>生成文字副本</button>
+      <button onClick={edit}>{ui("编辑文字")}</button>
+      <button onClick={copy}>{ui("生成文字副本")}</button>
       {annotation}
       {layer && <LayerMenu {...layer} />}
-      {remove && <button onClick={event => { event.stopPropagation(); remove(); }}>删除文字</button>}
-      {removeFromGroup && <button onClick={event => { event.stopPropagation(); removeFromGroup(); }}>移出组合</button>}
+      {remove && <button onClick={event => { event.stopPropagation(); remove(); }}>{ui("删除文字")}</button>}
+      {removeFromGroup && <button onClick={event => { event.stopPropagation(); removeFromGroup(); }}>{ui("移出组合")}</button>}
       <button
-        aria-label="加粗文字"
+        aria-label={ui("加粗文字")}
         aria-pressed={bold}
         onClick={() =>
           format({
@@ -60,10 +62,10 @@ export function TextObjectTools({
         }),
       })} />
       <label>
-        字号
+        {ui("字号")}
         <input
           type="number"
-          aria-label="文字字号"
+          aria-label={ui("文字字号")}
           min="1"
           value={content.fontSize}
           onChange={(event) => {
@@ -75,11 +77,11 @@ export function TextObjectTools({
       {textAlignments.map(({ value: align, label, aria }) => (
         <button
           key={align}
-          aria-label={`文字${aria}`}
+          aria-label={ui(`文字${aria}`)}
           aria-pressed={content.align === align}
           onClick={() => format({ align })}
         >
-          {label}
+          {ui(label)}
         </button>
       ))}
     </TextToolbar>

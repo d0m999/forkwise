@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Node, NodeProps } from '@xyflow/react';
 import type { CanvasImage } from '../../backend/src/mapping/image-contracts';
@@ -19,6 +20,7 @@ export function CanvasImageNode(props: NodeProps<Node<ImageData>>) {
   return <CanvasImageContent key={JSON.stringify([props.data.projectId, props.data.value.content.assetId])} {...props} />;
 }
 function CanvasImageContent({ data, selected }: NodeProps<Node<ImageData>>) {
+  const ui = useResearchText();
   const anchor = useRef<HTMLDivElement>(null);
   const resize = useImageResize(data.value, anchor, data.geometry, data.blocked || data.geometry.pending);
   const [requested, setRequested] = useState(false);
@@ -77,7 +79,7 @@ function CanvasImageContent({ data, selected }: NodeProps<Node<ImageData>>) {
   }, [cropping]);
   function view() { if (!data.blocked && !data.geometry.pending && asset) setViewer(structuredClone(data.value)); }
   return <><div data-gif-scope="" inert={viewer || cropping ? true : undefined} style={{ position: 'relative', width: '100%', height: '100%', visibility: cropping ? 'hidden' : undefined }}>
-  <div ref={anchor} data-canvas-image={assetError || contentFailed ? "error" : !asset ? "pending" : asset.mime === "image/gif" ? "gif" : "image"} role="img" aria-label={asset?.name ?? '独立图片'} aria-disabled={data.blocked || data.geometry.pending} className="canvas-image-object nopan" tabIndex={data.blocked ? -1 : 0}
+  <div ref={anchor} data-canvas-image={assetError || contentFailed ? "error" : !asset ? "pending" : asset.mime === "image/gif" ? "gif" : "image"} role="img" aria-label={asset?.name ?? ui("独立图片")} aria-disabled={data.blocked || data.geometry.pending} className="canvas-image-object nopan" tabIndex={data.blocked ? -1 : 0}
     onFocus={() => setRequested(true)}
     onClick={event => { event.stopPropagation(); if (!data.blocked) { event.currentTarget.focus({ preventScroll: true }); data.choose(event.shiftKey); } }}
     onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); view(); }}
@@ -92,9 +94,9 @@ function CanvasImageContent({ data, selected }: NodeProps<Node<ImageData>>) {
     {asset && <ImageSurface key={contentAttempt} requestAttempt={contentAttempt} onError={() => setContentFailed(true)} projectId={data.projectId} value={data.value} width={data.value.item.pose.width} height={data.value.item.pose.height}
       animation={asset.mime === 'image/gif' ? { naturalWidth: asset.width, naturalHeight: asset.height, preferences: playbackPreferences, key: data.value.id,
         onExportUnauthorized: data.onExportUnauthorized, inactive: !!viewer || !!cropping } : undefined} />}
-  </div>{(assetError || contentFailed) && <p role="alert">{assetError ?? '图片原件加载失败'}</p>}{asset?.mime === 'image/gif' && <GifToggle className="canvas-gif-control nodrag nopan" />}</div>
+  </div>{(assetError || contentFailed) && <p role="alert">{ui(assetError ?? "图片原件加载失败")}</p>}{asset?.mime === 'image/gif' && <GifToggle className="canvas-gif-control nodrag nopan" />}</div>
   {selected && data.resizable && !cropping && Object.entries(imageHandles).map(([handle, label]) => <button key={handle}
-    className="image-resize nodrag nopan" aria-label={'调整图片尺寸：' + label} aria-disabled={data.blocked || data.geometry.pending}
+    className="image-resize nodrag nopan" aria-label={ui("调整图片尺寸：") + ui(label)} aria-disabled={data.blocked || data.geometry.pending}
     onPointerDown={event => resize.begin(event, handle as keyof typeof imageHandles)} onKeyDown={event => resize.key(event, handle as keyof typeof imageHandles)}
     onMouseDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}
     style={{ position: 'absolute', left: handle.includes('w') ? 0 : handle.includes('e') ? '100%' : '50%', top: handle.includes('n') ? 0 : handle.includes('s') ? '100%' : '50%',

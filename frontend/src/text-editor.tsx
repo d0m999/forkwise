@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { TextColorPicker } from "./text-color-picker";
 import { textAlignments } from "./text-options";
 import { TextToolbar } from "./text-toolbar";
@@ -22,6 +23,7 @@ export function TextEditor({
   finish: () => void;
   compose: (active: boolean, content?: TextContent) => void;
 }) {
+  const ui = useResearchText();
   const editor = useRef<HTMLDivElement>(null),
     range = useRef<Range | null>(null);
   const [bold, setBold] = useState(false), [colors, setColors] = useState(false);
@@ -123,7 +125,7 @@ export function TextEditor({
     <>
       <TextToolbar anchor={editor} preserveSelection>
         <button
-          aria-label="加粗文字"
+          aria-label={ui("加粗文字")}
           aria-pressed={bold}
           onClick={() => format("bold")}
         >
@@ -132,10 +134,10 @@ export function TextEditor({
         <TextColorPicker open={colors} setOpen={setColors} color={color} restoreFocus={restore}
           apply={value => format("foreColor", value ?? hexColor(getComputedStyle(editor.current!).color))} />
         <label>
-          字号
+          {ui("字号")}
           <input
             type="number"
-            aria-label="文字字号"
+            aria-label={ui("文字字号")}
             value={content.fontSize}
             min="1"
             onChange={(event) => {
@@ -153,11 +155,11 @@ export function TextEditor({
         {textAlignments.map(({ value: align, label, aria }) => (
           <button
             key={align}
-            aria-label={`文字${aria}`}
+            aria-label={ui(`文字${aria}`)}
             aria-pressed={content.align === align}
             onClick={() => change({ ...latest.current, align })}
           >
-            {label}
+            {ui(label)}
           </button>
         ))}
       </TextToolbar>
@@ -166,7 +168,7 @@ export function TextEditor({
         contentEditable
         suppressContentEditableWarning
         role="textbox"
-        aria-label="独立文字"
+        aria-label={ui("独立文字")}
         aria-multiline="true"
         className="canvas-text-input nodrag nopan nowheel"
         onCompositionStart={() => {

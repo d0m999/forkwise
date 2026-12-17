@@ -1,3 +1,4 @@
+import { useResearchText } from './research-language';
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Block } from "../../backend/src/mapping/contracts";
@@ -13,6 +14,7 @@ export function BodyImageTools({
   onChange: (next: Block) => void;
   onComposition: (value: boolean) => void;
 }) {
+  const ui = useResearchText();
   const image = node.querySelector<HTMLImageElement | HTMLCanvasElement>(
     "canvas, img",
   )!;
@@ -78,13 +80,13 @@ export function BodyImageTools({
           })
         }
       >
-        编辑图片说明
+        {ui("编辑图片说明")}
       </button>
       {details && (
         <div
           className="body-image-details"
           role="group"
-          aria-label="图片说明"
+          aria-label={ui("图片说明")}
           onCompositionStart={() => {
             composing.current = true;
             onComposition(true);
@@ -109,9 +111,9 @@ export function BodyImageTools({
           }}
         >
           <label>
-            图注
+            {ui("图注")}
             <textarea
-              aria-label="图注"
+              aria-label={ui("图注")}
               value={details.caption}
               onChange={(e) =>
                 setDetails({ ...details, caption: e.target.value })
@@ -119,9 +121,9 @@ export function BodyImageTools({
             />
           </label>
           <label>
-            替代文字
+            {ui("替代文字")}
             <input
-              aria-label="替代文字"
+              aria-label={ui("替代文字")}
               value={details.alt}
               onChange={(e) => setDetails({ ...details, alt: e.target.value })}
             />
@@ -139,7 +141,7 @@ export function BodyImageTools({
               setDetails(null);
             }}
           >
-            保存图片说明
+            {ui("保存图片说明")}
           </button>
           <button
             type="button"
@@ -150,7 +152,7 @@ export function BodyImageTools({
               }
             }}
           >
-            取消图片说明
+            {ui("取消图片说明")}
           </button>
         </div>
       )}
@@ -162,14 +164,14 @@ export function BodyImageTools({
           onChange(automatic);
         }}
       >
-        自动适应
+        {ui("自动适应")}
       </button>
       {createPortal(
         <div
           ref={grip}
           className="body-image-grip"
           role="slider"
-          aria-label="调整正文图片宽度"
+          aria-label={ui("调整正文图片宽度")}
           aria-valuemin={1}
           aria-valuemax={40000000}
           aria-valuenow={Math.round(Number(block.width ?? width))}
