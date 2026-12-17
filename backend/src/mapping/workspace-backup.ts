@@ -13,7 +13,7 @@ import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { z } from 'zod';
 import { DomainError, requireThat } from '../domain/errors.js';
 import type { AccessService, Principal } from '../services/access.js';
-import { checkWorkspaceRestore, savedFingerprint, workspaceFileDigest, writeWorkspaceSnapshot } from './workspace-backup-snapshot.js';
+import { checkWorkspaceRestore, compareProjects, savedFingerprint, workspaceFileDigest, writeWorkspaceSnapshot } from './workspace-backup-snapshot.js';
 import { BACKUP_MANIFEST, unpackWorkspaceBackup } from './workspace-backup-tar.js';
 import { WORKSPACE_DATABASE_FILENAME, WORKSPACE_DATABASE_VERSION } from './workspace-storage-contract.js';
 
@@ -50,6 +50,51 @@ function findAge(name = 'age') {
   }
 }
 
+type Upload = { selected: boolean; signal: AbortSignal; preview?: boolean };
+
+function nativeKeys(input: string) {
+  const keys = input.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  return keys.length && keys.every(key => identityPattern.test(key)) ? keys.join('\n') + '\n' : undefined;
+}
+
+// Keyed uploads carry a two-byte big-endian length, the native identity file,
+// then the ciphertext. Only ciphertext may reach the staging writer.
+async function receiveBackup(input: ReadableStream<Uint8Array>, path: string, { selected, signal }: Upload) {
+  const source = Readable.fromWeb(input as unknown as NodeReadableStream<Uint8Array>);
+  let identity: string | undefined;
+  async function* ciphertext(chunks: AsyncIterable<Buffer>) {
+    const prefix = Buffer.alloc(2 + 16_384);
+    let offset = 0;
+    let end = 2;
+    const message = '请选择不超过 16 KiB 的 X25519 恢复密钥文件。';
+    for await (const chunk of chunks) {
+      let start = 0;
+      while (selected && !identity && start < chunk.length) {
+        const size = chunk.copy(prefix, offset, start, start + end - offset);
+        start += size;
+        offset += size;
+        if (offset !== end) continue;
+        if (end === 2) {
+          end += prefix.readUInt16BE();
+          requireThat(end > 2 && end <= prefix.length, 'BACKUP_KEY_FILE', message, 400);
+        } else {
+          identity = nativeKeys(prefix.toString('utf8', 2, end));
+          requireThat(identity, 'BACKUP_KEY_FILE', message, 400);
+        }
+      }
+      if (start < chunk.length) yield chunk.subarray(start);
+    }
+    requireThat(!selected || identity, 'BACKUP_KEY_FILE', message, 400);
+  }
+  try {
+    await pipeline(source, ciphertext, createWriteStream(path, { flags: 'wx', mode: 0o600 }), { signal });
+    return identity;
+  } catch (error) {
+    if (error instanceof DomainError) throw error;
+    throw new DomainError('BACKUP_UPLOAD', '备份文件未传输完成，请检查磁盘空间后重试。');
+  }
+}
+
 function readIdentity(path: string | undefined) {
   requireThat(path && isAbsolute(path), 'BACKUP_CONFIG', '请在本机启动时设置 FORKWISE_BACKUP_IDENTITY 为 age 私钥文件的绝对路径。', 503);
   try {
@@ -58,12 +103,9 @@ function readIdentity(path: string | undefined) {
       const info = fstatSync(fd);
       if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0 ||
           info.size === 0 || info.size > 16_384) throw new Error('invalid identity file');
-      const identity = readFileSync(fd, 'utf8');
-      const keys = identity.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
-      requireThat(keys.length && keys.every(key => identityPattern.test(key)),
-        'BACKUP_CONFIG', '请使用 age-keygen 生成的本机 X25519 私钥。', 503);
-      // Only the validated native keys reach age, through stdin, never argv.
-      return keys.join('\n') + '\n';
+      const identity = nativeKeys(readFileSync(fd, 'utf8'));
+      requireThat(identity, 'BACKUP_CONFIG', '请使用 age-keygen 生成的本机 X25519 私钥。', 503);
+      return identity;
     } finally {
       closeSync(fd);
     }
@@ -78,18 +120,24 @@ function runTool(
   args: string[],
   step: 'pack' | 'encrypt' | 'decrypt',
   identity?: string,
+  upload?: Upload,
 ) {
   return new Promise<void>((resolve, reject) => {
     const child = execFile(executable, args, { env: {}, encoding: 'utf8' }, (error, _stdout, stderr) => {
+      upload?.signal.removeEventListener('abort', stop);
       if (!error) return resolve();
       if (step === 'pack') return reject(new DomainError('BACKUP_TAR', '无法创建 tar 归档，请检查可用磁盘空间。', 503));
       if (step === 'encrypt') return reject(new DomainError('BACKUP_ENCRYPT', 'age 无法加密，请检查备份公钥和可用磁盘空间。', 503));
       if (stderr.includes('no identity matched'))
-        return reject(new DomainError('BACKUP_WRONG_KEY', '所配置的 age 私钥与此备份不匹配。'));
+        return reject(new DomainError('BACKUP_WRONG_KEY', upload?.selected
+          ? '恢复密钥与此备份不匹配，请重新选择对应的密钥文件。' : '所配置的 age 私钥与此备份不匹配。'));
       if (/truncat|unexpected EOF|failed to decrypt|authentication failed|parsing .*(header|stanza)/i.test(stderr))
         return reject(new DomainError('BACKUP_CIPHERTEXT', '备份密文不完整或损坏。'));
       reject(new DomainError('BACKUP_DECRYPT', 'age 无法解密此备份，请检查文件格式、私钥和可用磁盘空间。'));
     });
+    // Wait for the close callback even after cancellation so cleanup never races age.
+    const stop = () => { child.kill(); };
+    upload?.signal.addEventListener('abort', stop, { once: true });
     child.stdin?.on('error', () => { /* Command failure is reported above. */ });
     child.stdin?.end(identity);
   });
@@ -245,11 +293,11 @@ export class WorkspaceBackup {
     requireThat(recipient && !conflict, 'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
     const keygen = findAge('age-keygen');
     requireThat(keygen, 'BACKUP_CONFIG', '请安装 age 和 age-keygen 后重开工作台。', 503);
-    const keys = input.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
-    if (Buffer.byteLength(input) <= 16_384 && keys.length && keys.every(key => identityPattern.test(key))) {
+    const identity = Buffer.byteLength(input) <= 16_384 && nativeKeys(input);
+    if (identity) {
       try {
         const output = execFileSync(keygen, ['-y'], {
-          input: keys.join('\n') + '\n', env: {}, encoding: 'utf8', stdio: 'pipe',
+          input: identity, env: {}, encoding: 'utf8', stdio: 'pipe',
         });
         if (output.trim().split(/\r?\n/).includes(recipient)) return { matches: true };
       } catch { /* Never expose keygen diagnostics or the private input. */ }
@@ -300,10 +348,10 @@ export class WorkspaceBackup {
         automatic: data.automatic, canEnable: !!data.lastSuccess,
         automaticError: data.automatic && this.failure && this.failure.baseline === data.lastSuccess?.at ? this.failure.message : null,
         backupDirectory: join(dirname(realpathSync(this.db.name)), backupDirectoryName),
-        retentionDays: data.retentionDays, needsKey: recipient === undefined, backupBlockedReason, restoreBlockedReason };
+        retentionDays: data.retentionDays, needsKey: recipient === undefined, backupBlockedReason, restoreBlockedReason, selectedKeyBlockedReason: missingAge };
     } catch (error) {
       if (!(error instanceof DomainError) || error.code !== 'BACKUP_CATALOG') throw error;
-      return { version, records: null, needsKey: false, backupBlockedReason: error.message, restoreBlockedReason };
+      return { version, records: null, needsKey: false, backupBlockedReason: error.message, restoreBlockedReason, selectedKeyBlockedReason: missingAge };
     }
   }
 
@@ -390,7 +438,10 @@ export class WorkspaceBackup {
 
   private async encrypt<T>(recipient: string, complete: EncryptedResult<T>) {
     requireThat(!this.closed, 'BACKUP_CHANGED', '工作台正在关闭。', 409);
-    const operation = this.writeEncrypted(recipient, complete);
+    return this.track(this.writeEncrypted(recipient, complete));
+  }
+
+  private async track<T>(operation: Promise<T>) {
     this.active.add(operation);
     try {
       return await operation;
@@ -437,12 +488,13 @@ export class WorkspaceBackup {
     }
   }
 
-  validate(actor: Principal, input: ReadableStream<Uint8Array> | null) {
-    return this.withValidatedSnapshot(actor, input, ({ sourceVersion }) => ({ sourceVersion }));
+  validate(actor: Principal, input: ReadableStream<Uint8Array> | null, upload: Upload) {
+    return this.track(this.withValidatedSnapshot(actor, input, upload, ({ sourceVersion, createdAt }, _db, _parent, backup) =>
+      upload.preview ? { sourceVersion, createdAt, ...compareProjects(this.db, backup) } : { sourceVersion }));
   }
 
-  restore(actor: Principal, input: ReadableStream<Uint8Array> | null) {
-    return this.withValidatedSnapshot(actor, input, (manifest, database, parent, members) => {
+  restore(actor: Principal, input: ReadableStream<Uint8Array> | null, upload: Upload) {
+    return this.track(this.withValidatedSnapshot(actor, input, upload, (manifest, database, parent, { members }) => {
       const directory = join(parent, `forkwise-restored-${manifest.backupId}`);
       try {
         mkdirSync(directory, { mode: 0o700 });
@@ -461,18 +513,20 @@ export class WorkspaceBackup {
       }
       unlinkSync(database);
       return { directory, sourceVersion: manifest.sourceVersion };
-    });
+    }));
   }
 
   private async withValidatedSnapshot<Result>(
     actor: Principal,
     input: ReadableStream<Uint8Array> | null,
-    read: (manifest: BackupManifest, database: string, parent: string, members: Members) => Result,
+    upload: Upload,
+    read: (manifest: BackupManifest, database: string, parent: string, backup: ReturnType<typeof checkWorkspaceRestore>) => Result,
   ) {
     this.authorize(actor);
     const age = findAge();
     requireThat(age, 'BACKUP_CONFIG', '找不到 age，请安装并重开工作台。', 503);
-    const identity = readIdentity(this.settings.identityFile);
+    const configured = upload.selected ? undefined : readIdentity(this.settings.identityFile);
+    upload.signal.throwIfAborted();
     requireThat(input, 'BACKUP_FILE_REQUIRED', '请先选择一个已加密的工作台备份。', 400);
     const dataDirectory = dirname(realpathSync(this.db.name));
     const parent = dirname(dataDirectory);
@@ -480,19 +534,14 @@ export class WorkspaceBackup {
     try {
       const ciphertext = join(stage, 'workspace.tar.age');
       const archive = join(stage, 'workspace.tar');
-      try {
-        await pipeline(
-          Readable.fromWeb(input as unknown as NodeReadableStream<Uint8Array>),
-          createWriteStream(ciphertext, { flags: 'wx', mode: 0o600 }),
-        );
-      } catch {
-        throw new DomainError('BACKUP_UPLOAD', '备份文件未传输完成，请检查磁盘空间后重试。');
-      }
-      await runTool(age, ['-d', '-i', '-', '-o', archive, ciphertext], 'decrypt', identity);
+      const selected = await receiveBackup(input, ciphertext, upload);
+      upload.signal.throwIfAborted();
+      await runTool(age, ['-d', '-i', '-', '-o', archive, ciphertext], 'decrypt', selected ?? configured, upload);
+      upload.signal.throwIfAborted();
       const database = join(stage, WORKSPACE_DATABASE_FILENAME);
       let json: string;
       try {
-        json = await unpackWorkspaceBackup(archive, database);
+        json = await unpackWorkspaceBackup(archive, database, upload.signal);
       } catch (error) {
         if (error instanceof DomainError) throw error;
         throw new DomainError('BACKUP_RESTORE_STAGING', '无法在私有临时目录写入恢复数据库，请检查磁盘空间和目录权限。', 503);
@@ -503,27 +552,34 @@ export class WorkspaceBackup {
       } catch {
         throw new DomainError('BACKUP_MANIFEST', '备份清单格式无效，或版本不受此工作台支持。');
       }
-      const actual = await workspaceFileDigest(database);
+      const actual = await workspaceFileDigest(database, upload.signal);
       requireThat(
         actual.bytes === manifest.database.bytes && actual.sha256 === manifest.database.sha256,
         'BACKUP_HASH', '数据库字节数或 SHA-256 与备份清单不符。',
       );
-      let members;
+      upload.signal.throwIfAborted();
+      let backup;
       try {
-        members = checkWorkspaceRestore(this.db, database);
+        backup = checkWorkspaceRestore(this.db, database);
       } catch (error) {
         if (error instanceof DomainError) throw error;
         throw new DomainError('BACKUP_DATABASE_INTEGRITY', '无法读取或校验备份数据库。');
       }
-      try {
-        const digest = await workspaceFileDigest(ciphertext);
-        this.updateCatalog(catalog => catalog.verified(manifest.backupId, digest.sha256));
-      } catch (error) {
-        // An unreadable local index must not block an independently verified upload.
-        if (!(error instanceof DomainError)) throw error;
-      }
-      requireAllowed(members, this.catalog.retention.read().deadlines);
-      return read(manifest, database, parent, members);
+      const digest = await workspaceFileDigest(ciphertext, upload.signal);
+      return this.updateCatalog(catalog => {
+        upload.signal.throwIfAborted();
+        requireThat(!this.closed, 'BACKUP_CHANGED', '工作台正在关闭。', 409);
+        this.authorize(actor);
+        requireAllowed(backup.members, catalog.retention.read().deadlines);
+        const result = read(manifest, database, parent, backup);
+        try {
+          catalog.verified(manifest.backupId, digest.sha256);
+        } catch (error) {
+          // A broken local index must not block an independently verified file.
+          if (!(error instanceof DomainError)) throw error;
+        }
+        return result;
+      });
     } finally {
       await rm(stage, { recursive: true, force: true });
     }

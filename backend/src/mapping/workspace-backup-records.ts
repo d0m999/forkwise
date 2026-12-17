@@ -125,10 +125,10 @@ export class BackupRecords {
   }
 
   verified(id: string, digest: string) {
-    const { data } = this.read(false);
+    const { data, unknown } = this.read(false);
     const entry = data.records.find(r => r.id === id);
-    if (entry && !entry.verified && (!entry.sha256 || entry.sha256 === digest) &&
-        this.matches(entry) && hashFile(this.file(id)) === digest) {
+    if (entry && !entry.removing && !unknown.has(id) && !entry.verified && (!entry.sha256 || entry.sha256 === digest) &&
+        this.matches(entry) && hashFile(this.file(id)) === digest && Date.parse(entry.expiresAt) > Date.now()) {
       // A matching upload proves integrity, never ownership of a legacy file.
       entry.sha256 = digest;
       entry.stamp = stamp(this.file(id));

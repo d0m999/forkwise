@@ -54,7 +54,10 @@ function records(values: unknown) {
   return Array.isArray(values) ? values.filter(isRecord) : [];
 }
 
-function checkArchivedResearch(archive: Record<string, unknown>) {
+type Gap = { kind: 'file' | 'material'; id: string | null; name: string | null; reason: string | null; restricted: boolean };
+type Inventory = { originals: number; historyOnly: number; archived: number; gaps: Gap[] };
+
+function checkArchivedResearch(archive: Record<string, unknown>, inventory: Inventory) {
   requireThat(!records(archive.tasks).some(task => task.runToken != null),
     'BACKUP_SESSIONS', '备份中的旧研究归档含任务运行凭据');
   const objects = records(archive.objects);
@@ -90,6 +93,12 @@ function checkArchivedResearch(archive: Record<string, unknown>) {
     }
   }
 
+  for (const material of records(archive.materials)) {
+    if (typeof material.text === 'string' && !material.omission) continue;
+    const id = typeof material.id === 'string' ? material.id : null;
+    inventory.gaps.push({ kind: 'material', id, name: null, restricted: id !== null && unavailable.has(id),
+      reason: typeof material.omission === 'string' ? material.omission : null });
+  }
   const restrictedHashes = new Set<string>();
   for (const file of records(archive.files)) {
     const restrictedFile = typeof file.sourceId === 'string' && restricted.has(file.sourceId);
@@ -100,7 +109,12 @@ function checkArchivedResearch(archive: Record<string, unknown>) {
       const bytes = Buffer.from(base64, 'base64');
       requireThat(typeof file.hash !== 'string' || assetHash(bytes) === file.hash,
         'ASSET_CORRUPT', '旧研究归档的原件字节损坏');
-    } else requireThat(typeof file.omission === 'string' && file.omission, 'BACKUP_ASSET_MISSING', '旧研究归档缺失原件及省略说明');
+      inventory.archived++;
+    } else {
+      requireThat(typeof file.omission === 'string' && file.omission, 'BACKUP_ASSET_MISSING', '旧研究归档缺失原件及省略说明');
+      inventory.gaps.push({ kind: 'file', id: typeof file.id === 'string' ? file.id : null,
+        name: typeof file.name === 'string' ? file.name : null, reason: file.omission, restricted: restrictedFile });
+    }
   }
   if (!restrictedHashes.size) return;
   const layouts = [isRecord(archive.layout) ? archive.layout.data : undefined];
@@ -163,7 +177,11 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
   }
   const readVersion = db.prepare('SELECT value FROM mapping_versions WHERE project_id=? AND domain=? AND id=? AND version_id=?');
   const projects = db.prepare('SELECT id,name,version_id AS versionId,revision FROM mapping_projects').iterate() as Iterable<Project>;
+  const inventories = new Map<string, Inventory>();
+  const count = db.prepare('SELECT COUNT(*) FROM mapping_assets WHERE project_id=?').pluck();
   for (const project of projects) {
+    const inventory: Inventory = { originals: count.get(project.id) as number, historyOnly: 0, archived: 0, gaps: [] };
+    inventories.set(project.id, inventory);
     const versionForProject = (domain: string, id: string, versionId: string) => {
       const row = readVersion.get(project.id, domain, id, versionId) as { value: string } | undefined;
       return row && JSON.parse(row.value) as unknown;
@@ -197,6 +215,7 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
     if (history) {
       const stack = JSON.parse(history.value) as History;
       const redoAssets = new Map(stack.redo.flatMap(action => (action.assetChanges ?? []).map(pair => [pair.after.id, pair.after] as const)));
+      const historyOnly = new Set<string>();
       for (const direction of ['undo', 'redo'] as const) {
         for (const [index, action] of stack[direction].entries()) {
           requireThat(action.session === '', 'BACKUP_SESSIONS', '备份历史含会话身份记录');
@@ -218,7 +237,10 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
             }
           }
           if (action.label !== 'video.create' && !Object.hasOwn(action, 'videoChange')) {
-            for (const change of action.assetChanges ?? []) verifyAssetBytes(change.after);
+            for (const { after } of action.assetChanges ?? []) {
+              verifyAssetBytes(after);
+              if (!hasAsset.get(project.id, after.id)) historyOnly.add(after.id);
+            }
             continue;
           }
           const parsed = VideoCreateHistoryImportCheck.safeParse(action);
@@ -235,6 +257,7 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
             'BACKUP_DATABASE_INTEGRITY', '备份的可执行视频历史与视频创建动作的身份不一致');
         }
       }
+      inventory.historyOnly = historyOnly.size;
     }
     const verification: VerificationReference[] = [];
     const bindings = new Map<string, VerificationBinding>();
@@ -281,7 +304,7 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
       .get(project.id) as { research: string; extensions: string } | undefined;
     if (archived) {
       const research: unknown = JSON.parse(archived.research);
-      if (isRecord(research)) checkArchivedResearch(research);
+      if (isRecord(research)) checkArchivedResearch(research, inventory);
       const extensions: unknown = JSON.parse(archived.extensions);
       verifyVideoPlacementArchive(isRecord(extensions) ? extensions.forkwiseVideoPlacement : undefined, videoReferences, failures);
       requireThat(failures.length === 0, 'BACKUP_DATABASE_INTEGRITY', '备份中的视频摆放依据与布局版本不一致');
@@ -298,6 +321,7 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
       return { kind: asset.kind, mime: asset.mime, hash: asset.hash, raw: () => Buffer.from(asset.base64, 'base64').toString('utf8') };
     })) requireThat(false, 'BACKUP_VERIFICATION_EVIDENCE', reason);
   }
+  return inventories;
 }
 
 function members(db: Database.Database) {
@@ -372,6 +396,24 @@ export async function writeWorkspaceSnapshot(source: Database.Database, destinat
   }
 }
 
+function projectIdentities(db: Database.Database, identities = members(db)) {
+  const names = new Map((db.prepare('SELECT id,name FROM mapping_projects').all() as { id: string; name: string }[])
+    .map(project => [project.id, project.name]));
+  return identities.map(({ id, origin }) => ({ id, origin, name: names.get(id)! }));
+}
+
+export function compareProjects(source: Database.Database, backup: ReturnType<typeof checkWorkspaceRestore>) {
+  const current = new Map(projectIdentities(source).map(project => [project.id, project]));
+  const projects = backup.projects.map(project => {
+    const match = current.get(project.id);
+    const relation = !match ? 'backup-only' : !match.origin || !project.origin ? 'unknown'
+      : match.origin === project.origin ? 'same' : 'different';
+    if (relation === 'same' || relation === 'unknown') current.delete(project.id);
+    return { ...project, relation, currentName: match?.name, currentOrigin: match?.origin };
+  });
+  return { projects, currentOnly: [...current.values()] };
+}
+
 export function checkWorkspaceRestore(source: Database.Database, path: string) {
   const db = new Database(path, { readonly: true, fileMustExist: true });
   try {
@@ -405,15 +447,17 @@ export function checkWorkspaceRestore(source: Database.Database, path: string) {
             'BACKUP_DATABASE_INTEGRITY', '备份数据库含视频回执但缺少视频记录表');
       }
     }
-    checkSnapshot(db, beforeVideos);
-    return members(db);
+    const inventories = checkSnapshot(db, beforeVideos);
+    const identities = members(db);
+    const projects = projectIdentities(db, identities).map(project => ({ ...project, ...inventories.get(project.id)! }));
+    return { members: identities, projects };
   } finally {
     db.close();
   }
 }
 
-export async function workspaceFileDigest(path: string) {
+export async function workspaceFileDigest(path: string, signal?: AbortSignal) {
   const sha = createHash('sha256');
-  for await (const bytes of createReadStream(path)) sha.update(bytes);
+  for await (const bytes of createReadStream(path, signal ? { signal } : {})) sha.update(bytes);
   return { bytes: (await stat(path)).size, sha256: sha.digest('hex') };
 }

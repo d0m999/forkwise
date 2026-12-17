@@ -550,10 +550,16 @@ export function createWorkspaceApp(
       });
     });
     app.on('POST', ['/api/workspace/backup/validate', '/api/workspace/backup/restore'], async (c) => {
-      requireThat(c.req.header('content-type') === 'application/octet-stream', 'BACKUP_FILE_REQUIRED', '请选择一个已加密的工作台备份文件。', 400);
+      const selected = c.req.header('content-type') === 'application/vnd.forkwise.keyed-backup';
+      requireThat(selected || c.req.header('content-type') === 'application/octet-stream', 'BACKUP_FILE_REQUIRED', '请选择一个已加密的工作台备份文件。', 400);
       const actor = c.get('principal');
-      if (c.req.path.endsWith('/validate')) return c.json(await backup.validate(actor, c.req.raw.body));
-      return c.json(await backup.restore(actor, c.req.raw.body), 201);
+      const signal = shutdown ? AbortSignal.any([shutdown, c.req.raw.signal]) : c.req.raw.signal;
+      const response = c.req.path.endsWith('/validate')
+        ? c.json(await backup.validate(actor, c.req.raw.body, { selected, signal,
+          preview: selected || c.req.header('accept') === 'application/vnd.forkwise.backup-preview+json' }))
+        : c.json(await backup.restore(actor, c.req.raw.body, { selected, signal }), 201);
+      response.headers.set('Cache-Control', 'no-store');
+      return response;
     });
   }
   app.on('GET', ['/api/mapping/projects', externalProjectsPath], c => {

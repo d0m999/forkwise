@@ -9,7 +9,7 @@ const block = 512;
 
 // Accept only the two regular files written by our ustar producer. The
 // archive never supplies a destination path or any filesystem metadata.
-export async function unpackWorkspaceBackup(archive: string, database: string) {
+export async function unpackWorkspaceBackup(archive: string, database: string, signal: AbortSignal) {
   const file = await open(archive, 'r');
   try {
     const { size } = await file.stat();
@@ -63,6 +63,7 @@ export async function unpackWorkspaceBackup(archive: string, database: string) {
     await pipeline(
       createReadStream(archive, { start: sqlite.start, end: sqlite.start + sqlite.bytes - 1 }),
       createWriteStream(database, { flags: 'wx', mode: 0o600 }),
+      { signal },
     );
     return json;
   } finally {

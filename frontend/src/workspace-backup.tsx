@@ -32,9 +32,24 @@ type BackupStatus = {
   unknownCopies: string[];
   backupBlockedReason: string | null;
   restoreBlockedReason: string | null;
+  selectedKeyBlockedReason?: string | null;
 };
-type BackupPreview = { sourceVersion: string };
-type RestoreResult = BackupPreview & { directory: string };
+type ProjectIdentity = { id: string; name: string; origin: string | null };
+type BackupPreview = {
+  sourceVersion: string;
+  createdAt: string;
+  projects: (ProjectIdentity & {
+    relation: 'same' | 'different' | 'unknown' | 'backup-only';
+    currentName?: string;
+    currentOrigin?: string | null;
+    originals: number;
+    historyOnly: number;
+    archived: number;
+    gaps: { kind: 'file' | 'material'; id: string | null; name: string | null; reason: string | null; restricted: boolean }[];
+  })[];
+  currentOnly: ProjectIdentity[];
+};
+type RestoreResult = { directory: string; sourceVersion: string };
 type BackupAction = 'automatic' | 'retryAutomatic' | 'copies' | 'retention' | 'remove' | 'create' | 'key' | 'check' | 'current' | 'download' | 'validate' | 'restore';
 const endpoint = '/api/workspace/backup';
 const progress = {
@@ -80,6 +95,15 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
   const alert = useRef<HTMLParagraphElement>(null);
   const [status, setStatus] = useState<BackupStatus & { count: number }>();
   const [file, setFile] = useState<File>();
+  const [key, setKey] = useState<File>();
+  const [needsSelection, setNeedsSelection] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const keyInput = useRef<HTMLInputElement>(null);
+  const validation = useRef<AbortController | null>(null);
+  const zip = file?.name.toLowerCase().endsWith('.zip') || file?.type === 'application/zip';
+  const blocked = status?.selectedKeyBlockedReason === undefined
+    ? status?.restoreBlockedReason : status.selectedKeyBlockedReason;
+  const needsKey = needsSelection || !!status?.restoreBlockedReason;
   const [busy, setBusy] = useState<BackupAction>();
   const [completed, setCompleted] = useState<BackupAction | 'replaced'>();
   const [error, setError] = useState<Error | string>('');
@@ -130,6 +154,25 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     setCompleted(undefined);
   }
 
+  function clearPreview() {
+    setValidated(undefined);
+    setRestored(undefined);
+    setCompleted(undefined);
+    setError('');
+  }
+
+  function selectBackup(next?: File) {
+    validation.current?.abort();
+    clearPreview();
+    setFile(next);
+    setKey(undefined);
+    setNeedsSelection(false);
+    if (keyInput.current) keyInput.current.value = '';
+    if (!next && fileInput.current) fileInput.current.value = '';
+  }
+
+  useLayoutEffect(() => () => validation.current?.abort(), []);
+
   async function digest(file: Blob) {
     const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
     return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -158,7 +201,10 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
   useLayoutEffect(() => {
     if (error) alert.current?.focus();
     else if (restored) result.current?.focus();
-    else if (validated) restoreButton.current?.focus();
+    else if (validated) {
+      restoreButton.current?.focus();
+      restoreButton.current?.scrollIntoView({ block: 'start' });
+    }
   }, [error, restored, validated, language]);
 
   async function run(action: BackupAction, input?: File | string) {
@@ -169,8 +215,8 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     setError('');
     setCompleted(undefined);
     if (action === 'validate') {
-      setValidated(undefined);
-      setRestored(undefined);
+      clearPreview();
+      validation.current = new AbortController();
     }
     let replacementSent = false;
     try {
@@ -247,11 +293,22 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
         downloadBlob(await response.blob(), filename);
         setCompleted(action);
       } else {
-        const response = await backupRequest('/' + action, {
-          method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file!,
-        });
+        const signal = validation.current?.signal ?? null;
+        const headers = new Headers({ 'Content-Type': 'application/octet-stream' });
+        if (action === 'validate') headers.set('Accept', 'application/vnd.forkwise.backup-preview+json');
+        let body: Blob = file!;
+        if (key) {
+          if (!key.size || key.size > 16_384) throw new MappingError('BACKUP_KEY_FILE', '请选择不超过 16 KiB 的 X25519 恢复密钥文件。');
+          const length = new DataView(new ArrayBuffer(2));
+          length.setUint16(0, key.size);
+          body = new Blob([length, key, file!]);
+          headers.set('Content-Type', 'application/vnd.forkwise.keyed-backup');
+        }
+        const response = await backupRequest('/' + action, { method: 'POST', headers, body, signal });
         if (action === 'validate') {
-          setValidated(await response.json() as BackupPreview);
+          const preview = await response.json() as BackupPreview;
+          if (signal?.aborted) return;
+          setValidated(preview);
           if (records.length) setAttempt(value => value + 1);
           setCompleted(action);
         } else {
@@ -260,6 +317,15 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
         }
       }
     } catch (failure) {
+      if (validation.current?.signal.aborted) return;
+      if (action === 'validate' || action === 'restore') {
+        clearPreview();
+        if (key) {
+          setKey(undefined);
+          setNeedsSelection(true);
+          if (keyInput.current) keyInput.current.value = '';
+        }
+      }
       if (action === 'remove') {
         setRetryRemoval(true);
         setAttempt(value => value + 1);
@@ -271,6 +337,7 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
       } else if (action === 'check') setError('无法读取密钥文件，请重新选择。');
       else setError(failure instanceof Error ? failure : '本机备份服务暂时不可用，请重试。');
     } finally {
+      validation.current = null;
       setBusy(undefined);
       onBusy(false);
     }
@@ -405,24 +472,57 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     <section hidden={!restoreOpen} aria-labelledby="workspace-backup-restore">
       <h4 id="workspace-backup-restore">{en ? 'Verify and restore separately' : '校验与隔离恢复'}</h4>
       <p>{en ? 'Choose and verify a file before creating an isolated copy next to the current data folder. The original workspace stays unchanged.' : '先选文件并校验，再决定是否在当前数据目录旁建立新的恢复副本。原工作台的数据保持原样。'}</p>
-      {status?.restoreBlockedReason && <p>{workspaceError(status.restoreBlockedReason, language)}</p>}
+      {blocked && <p>{workspaceError(blocked, language)}</p>}
       <label>{en ? 'Encrypted backup file' : '加密备份文件'}
-        <input type="file" accept=".age" disabled={!status || !!status.restoreBlockedReason || !!busy}
-          onChange={event => {
-            setFile(event.target.files?.[0]);
-            setValidated(undefined);
-            setRestored(undefined);
-            setCompleted(undefined);
-            setError('');
-          }} />
+        <input ref={fileInput} type="file" accept=".age,.zip" disabled={!status || !!blocked || !!busy}
+          onChange={event => selectBackup(event.target.files?.[0])} />
       </label>
+      {zip ? <p>{en ? 'For a single-project ZIP, use Project menu → Import project package.'
+        : '单项目 ZIP 请前往项目菜单 → 导入项目包。'}</p> : <>
+        <label>{en ? 'Recovery key file for this backup' : '本次恢复密钥文件'}
+          <input ref={keyInput} type="file" disabled={!file || !!busy || !!blocked}
+            onChange={event => {
+              clearPreview();
+              setKey(event.target.files?.[0]);
+              setNeedsSelection(true);
+            }} />
+        </label>
+        <p>{!needsKey && !key
+          ? en ? 'Uses the startup key unless you select a different file.' : '未选文件时使用启动时配置的密钥。'
+          : en ? 'Choose the original key for this backup. This does not change encryption settings.' : '请选择制作这份备份时对应的密钥，不会更改当前加密设置。'}</p>
+      </>}
       <div className="workspace-backup-actions">
-        <button type="button" disabled={!status || !!status.restoreBlockedReason || !file}
+        <button type="button" disabled={!status || !!blocked || !file || zip || (needsKey && !key)}
           aria-disabled={!!busy || undefined} onClick={() => void run('validate')}>{en ? 'Verify backup' : '校验备份'}</button>
         <button ref={restoreButton} type="button" disabled={!validated || !!restored}
           aria-disabled={!!busy || undefined} onClick={() => void run('restore')}>{en ? 'Create isolated copy' : '建立隔离恢复副本'}</button>
+        {file && <button type="button" disabled={!!busy && busy !== 'validate'} onClick={() => {
+          selectBackup();
+          fileInput.current?.focus();
+        }}>{validated ? en ? 'Finish verification' : '结束校验' : en ? 'Cancel verification' : '取消校验'}</button>}
       </div>
-      {validated && <p>{en ? 'Backup source version' : '备份来源版本'} {validated.sourceVersion}</p>}
+      {validated && <div className="workspace-backup-preview">
+        <p>{en ? 'Backup source version' : '备份来源版本'} {validated.sourceVersion}</p>
+        {validated.createdAt && <p>{en ? 'Backup time' : '备份时间'} <time dateTime={validated.createdAt}>{formatTime(validated.createdAt)}</time></p>}
+        {validated.projects && <>
+          <h5>{en ? 'Saved projects, versions and history' : '已保存的研究、版本与历史'} · {validated.projects.length}</h5>
+          {validated.projects.map(project => <div key={project.id}>
+            <strong>{project.name}</strong> · {project.id} · {project.origin ?? (en ? 'Unknown origin' : '来源未知')}
+            <p>{(en ? { same: 'Same project', different: 'Same ID, different origin', unknown: 'Same ID, identity uncertain', 'backup-only': 'Only in backup' }
+              : { same: '同一研究', different: '同号不同来源', unknown: '同号，无法确定是否同一研究', 'backup-only': '仅备份中有' })[project.relation]}
+              {project.currentName && <> · {en ? 'Current' : '当前'} {project.currentName} · {project.currentOrigin ?? (en ? 'Unknown origin' : '来源未知')}</>}</p>
+            <p>{en ? 'Current originals' : '当前原件'} {project.originals} · {en ? 'History only' : '仅历史保留'} {project.historyOnly} · {en ? 'Archived originals' : '旧归档原件'} {project.archived}</p>
+            {project.gaps.map((gap, index) => <p key={index}>
+              {gap.restricted ? en ? 'Restricted index' : '受限索引' : en ? 'Missing' : '缺口'} · {gap.kind === 'file' ? en ? 'File' : '文件' : en ? 'Source text' : '材料原文'}
+              {' '}{gap.name} {gap.id} · {gap.reason || (en ? 'No reason recorded' : '未记录原因')}
+            </p>)}
+          </div>)}
+          <h5>{en ? 'Only in the current workspace' : '当前工作台独有'} · {validated.currentOnly.length}</h5>
+          {validated.currentOnly.map(project => <p key={project.id}>{project.name} · {project.id} · {project.origin ?? (en ? 'Unknown origin' : '来源未知')}</p>)}
+          <p>{en ? 'Excludes the separate research.sqlite database, linked folders, external chats, unsaved drafts, credentials and recovery keys.'
+            : '不包含独立旧库 research.sqlite、绑定的工作文件夹、外部对话、未保存草稿、登录及任务凭据和恢复密钥。'}</p>
+        </>}
+      </div>}
       {restored && <div ref={result} className="workspace-backup-result" tabIndex={-1}>
         <p>{en ? <>Run this command in <code>backend</code> to open the copy separately. If port 8791 is busy, use an available port.</>
           : <>在 <code>backend</code> 目录运行下面的命令可单独打开副本。若 8791 已被占用，请改用空闲端口。</>}</p>

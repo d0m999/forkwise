@@ -511,6 +511,15 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
     }
 
     expect(await json(await uploadBackup(source, 'validate', encrypted))).toEqual({ sourceVersion: ready.version });
+    expect(await json(await source.request(backupEndpoint + '/validate',
+      selectedBackup(readFileSync(settings.FORKWISE_BACKUP_IDENTITY), encrypted)))).toMatchObject({
+      createdAt: manifest.createdAt, sourceVersion: ready.version, currentOnly: [],
+      projects: expect.arrayContaining([expect.objectContaining({ id: 'past-media', historyOnly: 1 }),
+        expect.objectContaining({ id: 'old', archived: 1, gaps: [
+        { id: 'text-restricted', name: null, kind: 'material', restricted: true, reason: '来源权利限制，仅导出索引' },
+        { id: 'restricted-file', name: '受限文件.txt', kind: 'file', restricted: true, reason: '来源权利限制，仅导出索引' },
+      ] })]),
+    });
     expect(readdirSync(root).filter(name => name.startsWith('forkwise-restored-') || name.startsWith('.forkwise-'))).toEqual([]);
     expect(Object.fromEntries(Object.keys(filesBefore).map(path => [path, [statSync(path).mode, sha(readFileSync(path))]]))).toEqual(filesBefore);
     for (const action of ['validate', 'restore'] as const) {
@@ -544,6 +553,12 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
       execFileSync('/usr/bin/tar', ['--format', 'ustar', '-cf', path, '-C', sandbox, ...entries]);
       return execFileSync(age, ['-r', settings.FORKWISE_BACKUP_RECIPIENT, path], { env: {} });
     };
+    const selected = (bytes: Buffer) => source.request(backupEndpoint + '/validate',
+      selectedBackup(readFileSync(settings.FORKWISE_BACKUP_IDENTITY), bytes));
+    const manifestPath = join(sandbox, 'manifest.json');
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, version: 999 }));
+    expect(await json(await selected(forge('manifest.json', 'workspace.sqlite')), 422)).toMatchObject({ code: 'BACKUP_MANIFEST' });
+    writeFileSync(manifestPath, JSON.stringify(manifest));
     writeFileSync(join(sandbox, 'unexpected.txt'), 'extra tar entry');
     expect(await json(await uploadBackup(source, 'restore', forge('manifest.json', 'workspace.sqlite', 'unexpected.txt')), 422))
       .toMatchObject({ code: 'BACKUP_TAR' });
@@ -566,6 +581,10 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
       }));
       return forge('manifest.json', 'workspace.sqlite');
     }
+    expect(await json(await selected(forgeDatabase('DROP TABLE workspace_chat_layout')))).toMatchObject({
+      sourceVersion: ready.version, currentOnly: [],
+    });
+    expect(await json(await selected(forgeDatabase('PRAGMA user_version=999')), 422)).toMatchObject({ code: 'BACKUP_DATABASE_FORMAT' });
     // Edit the parsed card outside SQLite JSON1 so the unchanged deep opaque block stays intact.
     const { item, ...withoutItem } = stateBefore.cards[0]!;
     const { versionId: _poseVersion, ...withoutPoseVersion } = item;
@@ -665,6 +684,10 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
       syncBuiltinESMExports();
     `);
     children.push(diskFull.child);
+    expect(await json(await diskFull.request(backupEndpoint + '/validate',
+      selectedBackup(readFileSync(settings.FORKWISE_BACKUP_IDENTITY), encrypted)), 503)).toMatchObject({
+      code: 'BACKUP_RESTORE_STAGING', message: expect.stringContaining('磁盘空间'),
+    });
     expect(await json(await uploadBackup(diskFull, 'restore', encrypted), 503)).toMatchObject({
       code: 'BACKUP_RESTORE_STAGING', message: expect.stringContaining('磁盘空间'),
     });
@@ -1322,6 +1345,10 @@ it.skipIf(!ageDirectory)('无创建记录的旧研究升级后仍可备份，删
     const create = () => w.request(backupEndpoint + '/create', { method: 'POST' });
     const { records: [entry] } = await json<{ records: [{ id: string }] }>(await create(), 201);
     const file = join(directory, 'workspace-backups', entry.id + '.tar.age');
+    expect(await json(await w.request(backupEndpoint + '/validate',
+      selectedBackup(readFileSync(settings.FORKWISE_BACKUP_IDENTITY), readFileSync(file))))).toMatchObject({
+      projects: [{ id: 'p', origin: null, relation: 'unknown' }], currentOnly: [],
+    });
     const copy = await json<{ directory: string }>(await uploadBackup(w, 'restore', readFileSync(file)), 201);
     const another = async () => {
       const { records: [next] } = await json<{ records: [{ id: string }] }>(await create(), 201);
@@ -1584,3 +1611,198 @@ it.skipIf(!ageDirectory).each(['延迟发布', '写入失败'])('同目录两个
     rmSync(root, { recursive: true, force: true });
   }
 }, 15000);
+
+function selectedBackup(key: Buffer, encrypted: Buffer): RequestInit {
+  const prefix = Buffer.alloc(2);
+  prefix.writeUInt16BE(key.length);
+  return { method: 'POST', headers: { 'Content-Type': 'application/vnd.forkwise.keyed-backup' },
+    body: new Uint8Array(Buffer.concat([prefix, key, encrypted])) };
+}
+
+it.skipIf(!ageDirectory)('外部密文在新装校验，选错不回退，按来源区分改名和同名研究', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-keyed-'));
+  const children: ChildProcess[] = [];
+  try {
+    const settings = makeKey(root, 'original');
+    const source = await launch(join(root, 'source'), settings);
+    children.push(source.child);
+    const key = readFileSync(settings.FORKWISE_BACKUP_IDENTITY);
+    const wrong = readFileSync(makeKey(root, 'other').FORKWISE_BACKUP_IDENTITY);
+    const create = (workspace: Workspace, projectId: string) => execute(workspace, { type: 'project.create',
+      projectId, commandId: projectId, payload: { name: projectId === 'another' ? '另一个' : '同名', workspaceDirectory: { mode: 'default' } } });
+    await create(source, 'p');
+    const encrypted = Buffer.from(await (await source.request(backupEndpoint + '/download', { method: 'POST' })).arrayBuffer());
+    const fresh = await launch(join(root, 'fresh'), { PATH: ageDirectory });
+    children.push(fresh.child);
+    const validate = (w: Workspace, k = key, bytes = encrypted) => w.request(backupEndpoint + '/validate', selectedBackup(k, bytes));
+    const fingerprint = (w: Workspace) => ['workspace.sqlite', 'workspace.sqlite-wal', 'local-access.json']
+      .map(name => sha(readFileSync(join(w.directory, name))));
+    const before = fingerprint(fresh);
+    expect(await json(await validate(fresh))).toMatchObject({
+      createdAt: expect.any(String), sourceVersion: expect.any(String),
+      projects: [{ id: 'p', name: '同名', relation: 'backup-only', originals: 0, historyOnly: 0 }], currentOnly: [],
+    });
+    expect(existsSync(join(fresh.directory, 'workspace-backups', 'catalog.json'))).toBe(false);
+    for (const invalid of [Buffer.alloc(0), Buffer.alloc(16_385), Buffer.from('AGE-PLUGIN-TEST-1')]) {
+      const response = await validate(fresh, invalid);
+      expect(response.status).toBe(400);
+      expect(await response.text()).not.toContain('AGE-PLUGIN');
+    }
+    expect((await validate(fresh, key, encrypted.subarray(0, -50))).ok).toBe(false);
+    expect(fingerprint(fresh)).toEqual(before);
+    expect(await (await validate(source, wrong)).json()).toMatchObject({ code: 'BACKUP_WRONG_KEY' });
+    await execute(source, { type: 'project.rename', commandId: 'rename', expected: (await project(source)).project.versionId,
+      payload: { name: '改名' } });
+    expect(await json(await validate(source))).toMatchObject({ projects: [{ relation: 'same', currentName: '改名' }], currentOnly: [] });
+    await create(fresh, 'p');
+    await create(fresh, 'another');
+    const another = await json<ProjectState>(await fresh.request('/mapping/projects/another'));
+    await execute(fresh, { projectId: 'another', type: 'project.rename', commandId: 'rename',
+      expected: another.project.versionId, payload: { name: '同名' } });
+    const compared = await json<{ currentOnly: { id: string }[] }>(await validate(fresh));
+    expect(compared).toMatchObject({ projects: [{ relation: 'different' }] });
+    expect(compared.currentOnly.map(p => p.id).sort()).toEqual(['another', 'p']);
+    expect(readdirSync(root).filter(name => name.includes('restore'))).toEqual([]);
+    const restore = (bytes: Buffer) => fresh.request(backupEndpoint + '/restore', selectedBackup(key, bytes));
+    expect(await json(await restore(encrypted.subarray(0, -25)), 422)).toMatchObject({ code: 'BACKUP_CIPHERTEXT' });
+    expect(readdirSync(root).filter(name => name.includes('restore'))).toEqual([]);
+    const copy = await json<{ directory: string }>(await restore(encrypted), 201);
+    expect(readdirSync(copy.directory)).toEqual(['workspace.sqlite']);
+  } finally {
+    for (const child of children.reverse()) await stop(child);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(!ageDirectory)('外部校验中取消、撤权或停服均释放 age 且不把受管文件标成已校验', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-check-cancel-'));
+  const directory = join(root, 'source');
+  const folder = join(directory, 'workspace-backups');
+  const settings = makeKey(root, 'identity');
+  const key = readFileSync(settings.FORKWISE_BACKUP_IDENTITY);
+  const ready = join(root, 'age.pid');
+  const release = join(root, 'release');
+  // Defer the real child's stdin so a complete HTTP upload is still decrypting.
+  const preload = `
+    import fs from 'node:fs';
+    import cp from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const exec = cp.execFile;
+    cp.execFile = (file, args, ...rest) => {
+      const child = exec(file, args, ...rest);
+      if (args[0] === '-d') {
+        const end = child.stdin.end.bind(child.stdin);
+        child.stdin.end = data => {
+          fs.writeFileSync(${JSON.stringify(ready)}, String(child.pid));
+          const poll = setInterval(() => {
+            if (fs.existsSync(${JSON.stringify(release)})) {
+              clearInterval(poll);
+              end(data);
+            }
+          }, 10);
+          child.on('exit', () => clearInterval(poll));
+        };
+      }
+      return child;
+    };
+    syncBuiltinESMExports();
+  `;
+  let w = await launch(directory, settings, preload);
+  try {
+    const result = await json<{ records: [{ id: string }] }>(await w.request(backupEndpoint + '/create', { method: 'POST' }), 201);
+    const encrypted = readFileSync(join(folder, result.records[0].id + '.tar.age'));
+    const catalog = join(folder, 'catalog.json');
+    const baseline = sha(readFileSync(catalog));
+    for (const action of ['cancel', 'revoke', 'shutdown']) {
+      if (action === 'shutdown') w = await launch(directory, settings, preload);
+      const current = () => ['workspace.sqlite', 'workspace.sqlite-wal', 'local-access.json']
+        .map(name => sha(readFileSync(join(directory, name))));
+      const before = current();
+      const controller = new AbortController();
+      const pending = w.request(backupEndpoint + '/validate', {
+        ...selectedBackup(key, encrypted), signal: controller.signal,
+      }).catch(() => null);
+      await expect.poll(() => existsSync(ready)).toBe(true);
+      const pid = Number(readFileSync(ready, 'utf8'));
+      const args = execFileSync('/bin/ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
+      expect(args.includes('AGE-SECRET-KEY')).toBe(false);
+      expect(args.includes('-d -i -')).toBe(true);
+      const stage = readdirSync(root).find(file => file.startsWith('.forkwise-restore-'))!;
+      expect(sha(readFileSync(join(root, stage, 'workspace.tar.age')))).toBe(sha(encrypted));
+      if (action === 'revoke') {
+        const mapping = openMapping(directory);
+        try { mapping.access.revoke(sha(w.token)); } finally { mapping.close(); }
+        writeFileSync(release, '');
+        expect((await pending)?.status).toBe(401);
+        await stop(w.child);
+        unlinkSync(release);
+      } else {
+        if (action === 'shutdown') await stop(w.child);
+        else controller.abort();
+        expect(await pending).toBeNull();
+      }
+      await expect.poll(() => existsSync(join(root, stage))).toBe(false);
+      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+      expect(sha(readFileSync(catalog))).toBe(baseline);
+      if (action === 'cancel') expect(current()).toEqual(before);
+      unlinkSync(ready);
+    }
+  } finally {
+    writeFileSync(release, '');
+    await stop(w.child);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 20000);
+
+it.skipIf(!ageDirectory)('分段上传跨块长度、密钥与密文，上传中断只清理本次暂存', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-partial-upload-'));
+  const settings = makeKey(root, 'identity');
+  const w = await launch(join(root, 'source'), settings);
+  try {
+    const { records: [record] } = await json<{ records: [{ id: string }] }>(
+      await w.request(backupEndpoint + '/create', { method: 'POST' }), 201);
+    const directory = join(w.directory, 'workspace-backups');
+    const encrypted = readFileSync(join(directory, record.id + '.tar.age'));
+    const key = readFileSync(settings.FORKWISE_BACKUP_IDENTITY);
+    const prefix = Buffer.alloc(2);
+    prefix.writeUInt16BE(key.length);
+    const fingerprint = () => ['workspace.sqlite', 'workspace.sqlite-wal', 'local-access.json', 'workspace-backups/catalog.json']
+      .map(path => sha(readFileSync(join(w.directory, path))));
+    const before = fingerprint();
+    const stage = () => readdirSync(root).find(file => file.startsWith('.forkwise-restore-'));
+    for (const cancel of [true, false]) {
+      const request = httpRequest(w.origin + '/api' + backupEndpoint + '/validate', {
+        method: 'POST', agent: false, headers: { Origin: w.origin, Authorization: 'Bearer ' + w.token,
+          'Content-Type': 'application/vnd.forkwise.keyed-backup', 'Transfer-Encoding': 'chunked' },
+      });
+      const response = once(request, 'response').catch(() => []);
+      try {
+        request.write(prefix.subarray(0, 1));
+        await expect.poll(stage).toBeDefined();
+        const staged = join(root, stage()!, 'workspace.tar.age');
+        request.write(Buffer.concat([prefix.subarray(1), key.subarray(0, -20)]));
+        request.write(Buffer.concat([key.subarray(-20), encrypted.subarray(0, 128)]));
+        await expect.poll(() => existsSync(staged) && statSync(staged).size).toBe(128);
+        expect(sha(readFileSync(staged))).toBe(sha(encrypted.subarray(0, 128)));
+        if (cancel) {
+          request.destroy();
+          await expect.poll(stage).toBeUndefined();
+          expect(fingerprint()).toEqual(before);
+        } else {
+          request.end(encrypted.subarray(128));
+          const [reply] = await response;
+          expect(reply?.statusCode).toBe(200);
+          reply.resume();
+          await once(reply, 'end');
+          expect(stage()).toBeUndefined();
+          expect(JSON.parse(readFileSync(join(directory, 'catalog.json'), 'utf8')).records[0].verified).toBe(true);
+        }
+      } finally {
+        request.destroy();
+      }
+    }
+  } finally {
+    await stop(w.child);
+    rmSync(root, { recursive: true, force: true });
+  }
+});

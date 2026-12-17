@@ -31,6 +31,8 @@ const reasons: Record<string, string> = {
   '完整项目包校验未通过': 'Package validation failed. Check the ZIP file.',
   '当前无权读取回执': 'You don’t have permission to read the receipt.',
   '暂时不可用': 'Service temporarily unavailable. Try again.',
+  '请选择不超过 16 KiB 的 X25519 恢复密钥文件。': 'Choose an X25519 recovery key file up to 16 KiB.',
+  '恢复密钥与此备份不匹配，请重新选择对应的密钥文件。': 'Wrong recovery key. Select the original key for this backup.',
   '所配置的 age 私钥与此备份不匹配。': 'The configured age private key doesn’t match this backup. Use the matching key or choose another file.',
   '备份密文不完整或损坏。': 'The encrypted backup is incomplete or damaged. Choose another file.',
   '无法生成工作台快照，请检查数据库和可用磁盘空间。': 'Can’t create a workspace snapshot. Check the database and available disk space.',
