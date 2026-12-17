@@ -1,3 +1,6 @@
+import { DismissReadingLayout, readingStyle, TypographyControls } from './board-typography';
+import type { AppearanceControlsProps } from './workspace-appearance';
+import { useMessages } from './workspace-language';
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { captureReadingAnchor, restoreReadingAnchor, type ReadingAnchor } from "./reading-anchor";
 
@@ -6,13 +9,21 @@ const MIN_WIDTH = 360;
 const MAX_WIDTH = 800;
 
 export type MainView = "canvas" | "board" | "split";
-export function WritingBoard({ reading, editTitle, titleEditor, navigation, projectId, cardId, opened, title, status, identifyCard, saveFailure, onClose, children, view, changeView, workspaceWidth, narrow, canvasMinimum, mainVisible }: {
+export function WritingBoard({ appearance, openSettings, reading, editTitle, titleEditor, navigation, projectId, cardId, opened, title, status, identifyCard, saveFailure, onClose, children, view, changeView, workspaceWidth, narrow, canvasMinimum, mainVisible }: AppearanceControlsProps & {
+  openSettings: ((source: HTMLButtonElement) => void) | undefined;
   reading: { position: { current: (() => ReadingAnchor | null) | null }; restore: { id: string; anchor: ReadingAnchor | null } | undefined; interrupt: () => void };
   editTitle?: (() => void) | undefined; titleEditor?: ReactNode; navigation: ReactNode; projectId: string; cardId: string; opened: number; title: string; status: string;
   identifyCard: boolean; saveFailure?: ReactNode; onClose: () => void; children: ReactNode; view: MainView; changeView: (view: MainView) => void; workspaceWidth: number; narrow: boolean; canvasMinimum: number; mainVisible: boolean;
 }) {
   const board = useRef<HTMLElement>(null), scroll = useRef<HTMLDivElement>(null);
   const { restore } = reading;
+  const t = useMessages();
+  const aa = useRef<HTMLButtonElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const pendingClose = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => () => window.clearTimeout(pendingClose.current), [expanded, cardId]);
+  const { bodyFont, bodySize, bodyLineHeight, boardWidth } = appearance.value ?? {};
+  const canAdjust = !!appearance.value && appearance.issue !== 'read' && appearance.issue !== 'denied';
   const anchor = useRef<ReadingAnchor | null>(null);
   const restoredTop = useRef(0);
   const identity = useRef("");
@@ -27,6 +38,8 @@ export function WritingBoard({ reading, editTitle, titleEditor, navigation, proj
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const full = view === "board" || narrow;
   const visible = view !== "canvas" && mainVisible;
+  const showLayout = expanded && visible && canAdjust;
+  useLayoutEffect(() => { if (!visible || !canAdjust) setExpanded(false); }, [visible, canAdjust]);
   const max = Math.min(MAX_WIDTH, workspaceWidth - canvasMinimum);
   const clamp = (value: number) => Math.min(max, Math.max(MIN_WIDTH, value));
   const width = full ? workspaceWidth : clamp(dragWidth ?? preferred ?? DEFAULT_WIDTH);
@@ -63,7 +76,7 @@ export function WritingBoard({ reading, editTitle, titleEditor, navigation, proj
     }
     restoreReadingAnchor(scroll.current!, anchor.current);
     restoredTop.current = scroll.current!.scrollTop;
-  }, [width, full, view, visible, projectId, cardId, opened]);
+  }, [width, full, view, visible, projectId, cardId, opened, bodyFont, bodySize, bodyLineHeight, boardWidth, showLayout]);
   useEffect(() => {
     const workspace = board.current!.closest<HTMLElement>(".workspace")!;
     return () => { workspace.style.removeProperty("--board-width"); delete workspace.dataset.boardFull; };
@@ -78,7 +91,14 @@ export function WritingBoard({ reading, editTitle, titleEditor, navigation, proj
     window.addEventListener("blur", stop);
     return () => window.removeEventListener("blur", stop);
   }, []);
-  return <aside hidden={view === "canvas"} inert={!visible} ref={board} className={`body-editor${full ? " board-full" : ""}${narrow ? " board-narrow" : ""}`} style={{ width }} aria-label="写字板" onKeyDown={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()}>
+  return <aside hidden={view === "canvas"} inert={!visible} ref={board} className={`body-editor${full ? " board-full" : ""}${narrow ? " board-narrow" : ""}`} style={{ width }} aria-label="写字板" onKeyDown={e => {
+    e.stopPropagation();
+    if (showLayout && e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      setExpanded(false);
+      aa.current?.focus({ preventScroll: true });
+    }
+  }} onPointerDown={e => e.stopPropagation()}>
     {!full && <div
       className="board-resizer" role="separator" aria-label="调整写字板宽度" aria-orientation="vertical"
       aria-valuemin={MIN_WIDTH} aria-valuemax={max} aria-valuenow={Math.round(width)} tabIndex={0}
@@ -119,6 +139,8 @@ export function WritingBoard({ reading, editTitle, titleEditor, navigation, proj
         data-saved={status === "已保存到本机" || status === "正文已保存"}
         data-failed={status === "保存未完成"}>{status}</p>
       <div className="board-actions">
+        <button type="button" ref={aa} data-board-settings aria-expanded={showLayout} aria-description={t.reading}
+          disabled={!canAdjust} onClick={() => setExpanded(!expanded)}>Aa</button>
         <details className="board-details" key={cardId}
           onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
           onKeyDown={e => {
@@ -149,19 +171,35 @@ export function WritingBoard({ reading, editTitle, titleEditor, navigation, proj
       </div>
       {identifyCard && <p className="board-current-card" title={documentTitle}>正在编辑：{documentTitle}</p>}
     </header>
+    {showLayout && <section className="board-reading" aria-label={t.reading}>
+      <TypographyControls appearance={appearance} />
+      <button type="button" disabled={!openSettings} onClick={() => {
+        setExpanded(false);
+        openSettings?.(aa.current!);
+      }}>{t.boardSettings}</button>
+    </section>}
     {saveFailure && <div className="board-save-failure">{saveFailure}</div>}
     {notice && <p className="board-notice" aria-live="polite">{notice}</p>}
-    <div className="board-scroll" ref={scroll} tabIndex={-1} onScroll={() => {
+    <div className="board-scroll" ref={scroll} onPointerDownCapture={() => window.clearTimeout(pendingClose.current)} onClick={event => {
+      if (!showLayout) return;
+      window.clearTimeout(pendingClose.current);
+      // 首击就移动正文会让双击选词的第二击落到别处。
+      if (event.detail === 1 && (event.target as Element).closest('.paragraph-editor')) {
+        pendingClose.current = window.setTimeout(() => setExpanded(false), 500);
+      } else setExpanded(false);
+    }} tabIndex={-1} onScroll={() => {
       if (!visible || scroll.current!.scrollTop === restoredTop.current) return;
       restoredTop.current = scroll.current!.scrollTop;
       anchor.current = readingPosition();
       reading.interrupt();
     }}>
-      <div className="board-document">
+      <div className="board-document" style={readingStyle(appearance.value)} data-width={full ? boardWidth : undefined}>
         {titleEditor ?? <h2 className="board-title" title={documentTitle}>
           {editTitle ? <button type="button" aria-label="编辑卡片标题" onClick={editTitle}>{documentTitle}</button> : documentTitle}
         </h2>}
-        {children}
+        <DismissReadingLayout value={showLayout ? () => setExpanded(false) : null}>
+          {children}
+        </DismissReadingLayout>
       </div>
     </div>
   </aside>;

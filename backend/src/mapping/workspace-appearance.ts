@@ -8,8 +8,12 @@ const connectorStyle = z.object({ path: ConnectorPathSchema, style: ConnectorSty
 const shapeStyle = ShapeContentSchema.omit({ shapeType: true, shortText: true })
   .required({ stroke: true, strokeWidth: true, opacity: true });
 
-// 兼容旧版 recent_styles，只保存主动设置过的工具偏好。
+// 兼容旧版 recent_styles，只保存主动设置过的编辑器偏好。
 export const toolPreferences = z.object({
+  bodyFont: z.enum(['system', 'pingfang', 'song', 'kai', 'helvetica', 'georgia', 'times', 'mono']),
+  bodySize: z.literal([14, 16, 18, 20, 22]),
+  bodyLineHeight: z.literal([24, 28, 32, 36, 40]),
+  boardWidth: z.enum(['standard', 'full']),
   toolLock: z.boolean(),
   edgeAutoScroll: z.boolean(),
   fullCardSelection: z.boolean(),

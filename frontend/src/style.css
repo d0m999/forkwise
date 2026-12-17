@@ -698,15 +698,16 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   flex: 1;
   min-height: 100px;
   overflow: visible;
-  font-size: 16px;
-  line-height: 28px;
+  font-family: var(--reading-font, system-ui);
+  font-size: var(--reading-size, 16px);
+  line-height: var(--reading-height, 28px);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.paragraph-editor p { margin: 0 0 8px; min-height: 28px; }
+.paragraph-editor p { margin: 0 0 8px; min-height: var(--reading-height, 28px); }
 .general-editor { position: relative; padding-left: var(--editor-control-gutter); }
 .body-input-surface { position: relative; }
-.body-placeholder { position: absolute; left: 0; top: 0; color: var(--inline-gray); line-height: 28px; pointer-events: none; }
+.body-placeholder { position: absolute; left: 0; top: 0; color: var(--inline-gray); font: var(--reading-size, 16px)/var(--reading-height, 28px) var(--reading-font, system-ui); pointer-events: none; }
 .inline-toolbar { position: fixed; z-index: 41; display: flex; flex-wrap: wrap; width: max-content; padding: 4px; border: 1px solid var(--workspace-line); border-radius: 8px; background: var(--workspace-surface); }
 .inline-toolbar button { padding: 6px 8px; font-size: 13px; }
 .format-panel { flex-basis: 100%; min-width: 0; display: flex; flex-wrap: wrap; max-width: 320px; padding: 8px; gap: 4px; }
@@ -757,7 +758,7 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   padding: 10px 16px;
   border-bottom: 1px solid var(--search-divider);
 }
-.board-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.board-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; margin-left: auto; }
 .board-toolbar button, .board-details summary, .board-tags-trigger {
   border: 0;
   background: transparent;
@@ -800,7 +801,7 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   line-height: 18px;
   font-weight: 600;
 }
-.board-status { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--search-muted); font-size: 12px; }
+.board-status { flex: 1 1 6rem; min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--search-muted); font-size: 12px; }
 .board-status[data-saved=true] { color: #41644f; }
 .board-status[data-failed=true], .board-save-failure [role="alert"] { color: #a52e39; }
 .board-save-failure, .board-notice {
@@ -814,6 +815,51 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
 .board-save-failure button { flex: 0 0 auto; }
 .board-scroll { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 32px 24px 80px; }
 .board-document { max-width: 760px; margin: auto; }
+.board-document[data-width="full"] { max-width: none; }
+.board-actions [data-board-settings][aria-expanded="true"] { background: var(--search-selected); color: var(--workspace-ink); }
+.board-reading {
+  overflow: auto;
+  max-height: 35%;
+  flex: none;
+  padding: var(--search-space-md) var(--search-space-lg);
+  background: var(--workspace-surface);
+  border-bottom: var(--search-border-width) solid var(--search-divider);
+}
+.body-editor:has(.board-list[data-floating="false"]) .board-reading { margin-left: 260px; }
+.board-reading > button { margin-top: var(--search-space-sm); padding: var(--search-space-xs) var(--search-space-sm); }
+.reading-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: var(--search-space-sm) var(--search-space-md);
+}
+.reading-controls label {
+  display: grid;
+  gap: var(--search-space-xs);
+  min-width: 0;
+  margin: 0;
+  color: var(--workspace-ink);
+  font-size: var(--search-font-13);
+}
+.reading-controls select {
+  width: 100%;
+  min-width: 0;
+  background: var(--workspace-paper);
+  color: var(--workspace-ink);
+  font: inherit;
+  padding: var(--search-space-sm);
+  border: var(--search-border-width) solid var(--workspace-line);
+  border-radius: var(--search-radius-6);
+}
+.workspace-settings .reading-controls { margin-block: var(--search-space-md); }
+.reading-preview {
+  margin-inline: auto;
+  padding: var(--search-space-md);
+  background: var(--workspace-surface);
+  border-radius: var(--search-radius-6);
+  font: var(--reading-size)/var(--reading-height) var(--reading-font);
+}
+.reading-preview[data-width="standard"] { width: 80%; }
+.reading-preview p:first-child { font-weight: 600; }
 .board-title {
   margin: 0 0 12px var(--editor-control-gutter);
   font-size: 28px;

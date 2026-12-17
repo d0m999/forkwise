@@ -1,5 +1,6 @@
+import { DismissReadingLayout } from './board-typography';
 import { useTooltips } from './workspace-appearance';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Block } from '../../backend/src/mapping/contracts';
 import { plainParagraph } from '../../backend/src/mapping/body-text';
@@ -137,6 +138,7 @@ export function ParagraphEditor({
   onOriginalCopy: (before: Block[], after: Block[]) => void;
 }) {
   const tooltips = useTooltips();
+  const dismissLayout = useContext(DismissReadingLayout);
   const element = useRef<HTMLDivElement>(null),
     wrapper = useRef<HTMLDivElement>(null);
   const composing = useRef(false),
@@ -224,6 +226,12 @@ export function ParagraphEditor({
     [],
   );
   const [formatTarget, setFormatTarget] = useState<FormatTarget | null>(null);
+  const layoutOpen = !!dismissLayout;
+  useLayoutEffect(() => {
+    // Aa 下推正文后，旧选区的浮层坐标会盖住排版控件。
+    if (layoutOpen) setFormatTarget(null);
+    else if (formatTarget && element.current === document.activeElement) selected();
+  }, [layoutOpen]);
   const [linkTarget, setLinkTarget] = useState<{
     key: string;
     target: FormatTarget;
@@ -1906,6 +1914,7 @@ export function ParagraphEditor({
       <div
         id="card-body"
         className="paragraph-editor"
+        spellCheck={false}
         ref={element}
         role="textbox"
         aria-label="卡片正文"
@@ -2257,6 +2266,7 @@ export function ParagraphEditor({
             event.preventDefault();
           if (event.key === 'Escape') {
             event.preventDefault();
+            if (dismissLayout && !formatTarget && !linkTarget) return dismissLayout();
             setFormatTarget(null);
             window.getSelection()?.removeAllRanges();
             (document.activeElement as HTMLElement | null)?.blur();

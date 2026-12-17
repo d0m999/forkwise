@@ -78,11 +78,13 @@ export function useAppearance(ready: boolean, onUnauthorized: () => void) {
       if (!response.ok && !denied) throw new Error();
       // 只在即将移除的按钮仍有焦点时还焦，等待响应期间用户可能已经转到其他控件。
       const active = document.activeElement;
-      if (active?.closest('.dialog-language') && (active.matches('.appearance-save-error button') ||
+      if (denied && active?.closest('.board-reading, [data-board-settings]')) {
+        active.closest('.body-editor')?.querySelector<HTMLElement>('.board-scroll')?.focus({ preventScroll: true });
+      } else if (active?.closest('.dialog-language') && (active.matches('.appearance-save-error button') ||
           (denied && active.matches('.language-options button')))) {
         focusDialogControl(active);
       } else if (active && (active.matches('.appearance-save-error button') ||
-          (denied && active.matches('.workspace-settings :is(.language-options button, .theme-options button, .settings-tooltips, .creation-style-settings *)')))) {
+          (denied && active.matches('.workspace-settings :is(.language-options button, .theme-options button, .settings-tooltips, .creation-style-settings *, .reading-controls select)')))) {
         const target = active.closest('.workspace-settings')?.querySelector<HTMLButtonElement>('header > button')
           ?? active.closest('.project-nav')?.querySelector<HTMLButtonElement>('[data-quick-preferences]')
           ?? document.querySelector<HTMLButtonElement>('.workspace-brand');

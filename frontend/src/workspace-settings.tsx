@@ -1,3 +1,4 @@
+import { BoardSettings } from './board-typography';
 import { useMessages } from './workspace-language';
 import { useLayoutEffect, useState, type RefObject } from 'react';
 import { AppearanceControls, AppearanceSaveError, CheckIcon, type AppearanceControlsProps } from './workspace-appearance';
@@ -141,6 +142,7 @@ const groups = [
     { id: 'appearance', Content: AppearanceControls, items: ['theme', 'mode', 'interfaceLanguage', 'tooltips'] },
   ] },
   { id: 'editor', pages: [
+    { id: 'writingBoard', Content: BoardSettings, items: ['bodyFont', 'bodySize', 'bodyLineHeight', 'boardWidth'] },
     { id: 'canvasControls', Content: CanvasControls, items: [...switches, 'inputDevice'] },
     { id: 'creationStyles', Content: CreationStyleSettings },
   ] },
@@ -164,7 +166,8 @@ function searchSettings(t: ReturnType<typeof useMessages>, term: string, availab
     }
     if (!available && page.id !== 'privacy') continue;
     if (page.id !== 'creationStyles') {
-      for (const key of page.items) results.push({ page, key, name: t[key], path });
+      for (const key of page.items) results.push({ page, key, name: t[key],
+        path: page.id === 'writingBoard' ? path + ' › ' + t.reading : path });
       continue;
     }
     for (const tool of styleTools) {
@@ -183,14 +186,15 @@ function searchSettings(t: ReturnType<typeof useMessages>, term: string, availab
     ...settings.filter(item => item.name.toLowerCase() !== term)];
 }
 
-export function WorkspaceSettings({ dialog, narrow, close, quick, appearance }: AppearanceControlsProps & {
+export function WorkspaceSettings({ dialog, narrow, close, quick, fromBoard, appearance }: AppearanceControlsProps & {
   quick: boolean;
+  fromBoard: boolean;
   narrow: boolean;
   dialog: RefObject<HTMLDialogElement | null>;
   close: () => void;
 }) {
   const t = useMessages();
-  const [current, setCurrent] = useState(pages[0]!);
+  const [current, setCurrent] = useState<SettingsPage>(() => fromBoard ? pages.find(page => page.id === 'writingBoard')! : pages[0]!);
   const [filter, setFilter] = useState('');
   const [query, setQuery] = useState('');
   const [target, setTarget] = useState('');

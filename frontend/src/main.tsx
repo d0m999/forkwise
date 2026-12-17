@@ -4909,10 +4909,14 @@ function Workspace() {
         editInProgress={guideEditInProgress} open={openGuide} dialog={guideDialog} navigation={navigation}
         onAccess={handleGuideAccess} />
       {workspaceAccess === 'ready' && settingsSource && <WorkspaceSettings dialog={settingsDialog}
+        fromBoard={settingsSource.hasAttribute('data-board-settings')}
         quick={settingsSource.hasAttribute('data-quick-preferences')} appearance={workspaceAppearance} narrow={layout.viewport <= 700}
         close={() => {
           setSettingsSource(null);
-          (settingsSource.isConnected ? settingsSource : navigation.current)?.focus({ preventScroll: true });
+          const focus = settingsSource.disabled
+            ? settingsSource.closest('.body-editor')?.querySelector<HTMLElement>('.board-scroll')
+            : settingsSource.isConnected ? settingsSource : null;
+          (focus ?? navigation.current)?.focus({ preventScroll: true });
         }} />}
       {workspaceAccess === 'ready' && backupSource && <WorkspaceBackup dialog={backupDialog} onUnauthorized={revokeWorkspaceView}
         close={() => {
@@ -5795,6 +5799,9 @@ function Workspace() {
           key={state!.project.id}
           projectId={state!.project.id} cardId={panelCard.id} opened={bodyOpened}
           reading={readingTrail}
+          appearance={workspaceAppearance}
+          openSettings={workspaceAccess === 'ready' && !attachmentPick && !guideEditInProgress
+            ? source => { if (!composition.current) setSettingsSource(source); } : undefined}
           view={visibleMainView} changeView={changeMainView} mainVisible={layout.mainVisible}
           workspaceWidth={mainWidth} narrow={narrowBoard} canvasMinimum={layout.sidebar ? 280 : 480}
           title={draftView[draftKey(state!.project.id, panelCard.id, "title")]?.value ?? panelCard.title}
