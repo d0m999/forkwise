@@ -1,8 +1,9 @@
+import type { Language } from "./workspace-language";
 import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
-export type ChatMentionCandidate = { cardId: string; title: string; body: string };
-type ChatMentionOption = Omit<ChatMentionCandidate, "body"> & { summary: string; showIdentity: boolean };
+export type ChatMentionCandidate = { cardId: string; title: string; body: string; reading: boolean; selected: boolean };
+type ChatMentionOption = Omit<ChatMentionCandidate, "body"> & { summary: string; showIdentity: boolean; status: string };
 type MentionRow = { body: string; option: ChatMentionOption };
 
 function bodyFragment(body: string, start: number, limit: RegExp) {
@@ -49,13 +50,13 @@ function includeEarlierText(peers: MentionRow[]) {
   }
 }
 
-function optionName({ title, summary, cardId, showIdentity }: ChatMentionOption) {
-  return (title + " " + summary + (showIdentity ? " 卡片 " + cardId : "")).replace(/\s+/g, " ").trim();
+function optionName({ title, summary, cardId, showIdentity, status }: ChatMentionOption) {
+  return (title + " " + status + " " + summary + (showIdentity ? " 卡片 " + cardId : "")).replace(/\s+/g, " ").trim();
 }
 
-export function matchingChatMentions(cards: ChatMentionCandidate[], query: string): ChatMentionOption[] {
-  const rows = cards.map(({ cardId, title, body }) => ({
-    body, option: { cardId, title, summary: bodyExcerpt(body), showIdentity: false },
+export function matchingChatMentions(cards: ChatMentionCandidate[], query: string, language: Language): ChatMentionOption[] {
+  const rows = cards.map(({ cardId, title, body, reading, selected }) => ({
+    body, option: { cardId, title, reading: !query && reading, selected: !query && selected, summary: bodyExcerpt(body), showIdentity: false, status: "" },
   }));
   const initialLabels = groupRows(rows, ({ option }) => JSON.stringify([option.title.replace(/\s+/g, " ").trim(), option.summary]));
   for (const peers of initialLabels.values()) {
@@ -72,6 +73,18 @@ export function matchingChatMentions(cards: ChatMentionCandidate[], query: strin
 
   for (const peers of groupRows(rows, ({ option }) => optionName(option)).values()) {
     if (peers.length > 1) includeEarlierText(peers);
+  }
+  // 同名同文保留身份行，再复查状态文字与另一张卡正文拼成同名的情况。
+  for (const peers of groupRows(rows, ({ option }) => optionName(option)).values()) {
+    if (peers.length > 1) for (const { option } of peers) option.showIdentity = true;
+  }
+  const english = language === "en";
+  const readingLabel = english ? "Reading" : "正在读";
+  const selectedLabel = english ? "Selected on canvas" : "画布选中";
+  const bothLabel = english ? "Reading · Selected" : "正在读 · 已选中";
+  for (const { option } of rows) {
+    if (option.reading) option.status = option.selected ? bothLabel : readingLabel;
+    else if (option.selected) option.status = selectedLabel;
   }
   // Recheck the actual names because a body can contain the same words as an identity line.
   while (true) {
@@ -169,9 +182,11 @@ export function ChatMentionPicker({ anchor, listId, options, active, query, sear
       onKeyDown={onKeyDown} onCompositionEnd={onCompositionEnd} onBlur={onDismiss} />}
     <div ref={list} id={listId} className="agent-chat-mention-options" role="listbox" aria-label="引用项目卡片"
       onMouseDown={event => event.preventDefault()}>
-      {options.map(({ cardId, title, summary, showIdentity }, index) =>
+      {options.map(({ cardId, title, summary, showIdentity, status }, index) =>
         <div key={cardId} id={listId + "-" + index} role="option" aria-selected={active === index} onClick={() => onPick(cardId)}>
-          <strong>{title}</strong><span>{summary}</span>
+          <strong>{title}</strong>
+          {status && <span>{status}</span>}
+          <span>{summary}</span>
           {showIdentity && <span>卡片 {cardId}</span>}
         </div>)}
     </div>

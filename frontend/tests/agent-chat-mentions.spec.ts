@@ -1,7 +1,7 @@
 import { chatMenuAction, chooseConversation, conversationSwitcher } from './agent-chat-header-fixture';
 import type { Page } from '@playwright/test';
 import { createTestProject } from './project-fixture';
-import { expect, test } from './writing-board-fixture';
+import { expect, place, test } from './writing-board-fixture';
 
 async function seedConversation(page: Page, origin: string, projectId: string) {
   const response = await page.request.post(origin + '/api/agent-chat/conversations', {
@@ -351,8 +351,10 @@ test('中文组字的 Enter 先确认文字，候选查询停在本行和卡片�
 
 for (const viewport of [{ width: 390, height: 500 }, { width: 700, height: 360 }]) {
   test.describe(`${viewport.width}×${viewport.height} 模拟触屏`, () => {
-    test.use({ viewport, isMobile: true, hasTouch: true });
+    test.use({ viewport, isMobile: true, hasTouch: true, workspaceStartsEmpty: true });
     test('可滚动选卡，浏览器无障碍树保留标题与摘要', async ({ page, workspace }, testInfo) => {
+      await createTestProject(page, '未命名研究', page.getByRole('region', { name: '尚无研究' })
+        .getByRole('button', { name: '创建研究', exact: true }));
       await page.route(url => url.pathname === '/api/agent-chat/status', route =>
         route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
       const { project } = await workspace.state();
@@ -419,8 +421,10 @@ for (const viewport of [{ width: 390, height: 500 }, { width: 700, height: 360 }
 }
 
 test.describe('390×500 长同名卡', () => {
-  test.use({ viewport: { width: 390, height: 500 }, isMobile: true, hasTouch: true });
+  test.use({ viewport: { width: 390, height: 500 }, isMobile: true, hasTouch: true, workspaceStartsEmpty: true });
   test('长正文的不同片段可见可搜，完全相同的卡片也能区分', async ({ page, workspace }, testInfo) => {
+    await createTestProject(page, '未命名研究', page.getByRole('region', { name: '尚无研究' })
+      .getByRole('button', { name: '创建研究', exact: true }));
     await page.route(url => url.pathname === '/api/agent-chat/status', route =>
       route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
     const { project } = await workspace.state();
@@ -516,4 +520,157 @@ test.describe('390×500 长同名卡', () => {
       '和', { kind: 'card', projectId: project.id, cardId: 'repeat-ba' },
     ]);
   });
+});
+
+test('独立换卡后两种 @ 入口优先正在读和单选，重复插入不改变视野或阅读位置', async ({ page, workspace }) => {
+  await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+    route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
+  const { project } = await workspace.state();
+  const conversation = await seedConversation(page, workspace.origin, project.id);
+  const b = (name: string) => page.getByRole('button', { name, exact: true });
+  await place(page, '其他材料', 100, 105);
+  await place(page, '乙', 420, 105);
+  await page.locator('.react-flow__node.selected').getByRole('button', { name: '编辑正文' }).click();
+  const body = page.locator('#card-body');
+  await body.fill('乙的原文'.repeat(600));
+  await body.blur();
+  await expect(page.locator('.board-status')).toHaveText('正文已保存');
+  await b('返回画布').click();
+  await place(page, '甲', 740, 105);
+  const selected = page.locator('.react-flow__node.selected');
+  const id = (await workspace.state()).cards.find(card => card.title === '甲')!.item.id;
+  await b('切换到写字板').click();
+  await b('与画布并排').click();
+  const { draft, list, trigger, panel } = await openChat(page, conversation);
+  const options = list.getByRole('option');
+  const requests: string[] = [];
+  page.on('request', req => {
+    if (req.method() === 'POST' && /\/(context|turns)$/.test(new URL(req.url()).pathname)) requests.push(req.url());
+  });
+  await trigger.click();
+  await expect(options.first()).toContainText('正在读 · 已选中', { timeout: 2500 });
+  await expect(options).toHaveCount(3);
+  await page.keyboard.press('Escape');
+  await expect(draft).toHaveText('');
+  await b('卡片列表').click();
+  await page.getByRole('navigation', { name: '全部卡片' }).getByRole('button', { name: '乙' }).click();
+  await expect(page.locator('.board-title')).toHaveText('乙');
+  const scroller = page.locator('.board-scroll');
+  await scroller.evaluate(el => el.scrollTop = 320);
+  await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBe(320);
+  const pose = () => page.locator('.react-flow__viewport').evaluate(el => getComputedStyle(el).transform);
+  const before = await pose();
+  await draft.fill('先后');
+  await draft.press('ArrowLeft');
+  await trigger.click();
+  await expect(options.first()).toHaveAccessibleName(/乙.*正在读/);
+  await expect(options.nth(1)).toHaveAccessibleName(/甲.*画布选中/);
+  const search = page.getByRole('combobox', { name: '搜索引用卡片' });
+  await search.fill('其他');
+  await expect(options).toHaveCount(1);
+  await expect(options.first()).toContainText('其他材料');
+  await search.press('Escape');
+  await expect(draft).toHaveText('先后');
+  await page.keyboard.press('@');
+  await expect(options.first()).toHaveAccessibleName(/乙.*正在读/);
+  await expect(options.nth(1)).toHaveAccessibleName(/甲.*画布选中/);
+  await page.keyboard.press('Enter');
+  await expect(draft).toHaveText('先乙后');
+  await trigger.click();
+  await options.first().click();
+  await expect(draft).toHaveText('先乙乙后');
+  await draft.press('Backspace');
+  await expect(draft).toHaveText('先乙后');
+  await expect(selected).toHaveAttribute('data-id', id);
+  expect(await pose()).toBe(before);
+  expect(await scroller.evaluate(el => el.scrollTop)).toBe(320);
+  await expect(panel.getByRole('region', { name: '本对话固定' })).toHaveCount(0);
+  expect(requests).toEqual([]);
+});
+
+test('同名卡按身份分别标注，全宽聊天保留阅读上下文，返回画布后仅标单选', async ({ page, workspace }) => {
+  await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+    route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
+  const { project } = await workspace.state();
+  const conversation = await seedConversation(page, workspace.origin, project.id);
+  const b = (name: string) => page.getByRole('button', { name, exact: true });
+  await place(page, '同名', 80, 130);
+  await place(page, '同名', 420, 130);
+  await b('切换到写字板').click();
+  await b('与画布并排').click();
+  const { trigger, list, draft } = await openChat(page, conversation);
+  await b('卡片列表').click();
+  await page.getByRole('navigation', { name: '全部卡片' }).locator('button[aria-current=false]').filter({ hasText: '同名' }).click();
+  await expect(page.getByText('正在编辑：同名', { exact: true })).toBeVisible();
+  const options = list.getByRole('option');
+  await trigger.click();
+  await expect(options).toHaveCount(2);
+  await expect(options.first()).toHaveAccessibleName(/同名.*正在读.*卡片/);
+  await expect(options.last()).toHaveAccessibleName(/同名.*画布选中.*卡片/);
+  const ids = await options.evaluateAll(rows => rows.map(row => row.lastElementChild!.textContent));
+  expect(new Set(ids).size).toBe(2);
+  const search = page.getByRole('combobox', { name: '搜索引用卡片' });
+  await search.fill('同名');
+  await expect(list).not.toContainText('正在读');
+  await search.clear();
+  await expect(options.first()).toContainText('正在读');
+  await search.press('Escape');
+  await b('占满内容区').click();
+  await trigger.click();
+  await expect(options.first()).toContainText('正在读');
+  await page.keyboard.press('Escape');
+  await b('还原侧栏').click();
+  await b('返回画布').click();
+  await trigger.click();
+  await expect(options.first()).toContainText('画布选中');
+  await expect(list).not.toContainText('正在读');
+  await page.keyboard.press('Escape');
+  await expect(draft).toHaveText('');
+});
+
+test('普通连线与一张卡混选时 @ 不标为画布单选', async ({ page, workspace }) => {
+  await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+    route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
+  await place(page, '原卡', 80, 120);
+  const projectId = (await workspace.state()).project.id;
+  await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'connector.create',
+    expected: null, payload: { id: 'mixed-line', start: { kind: 'free', point: { x: 140, y: 390 } },
+      end: { kind: 'free', point: { x: 500, y: 390 } } } });
+  await page.reload();
+  await page.getByRole('button', { name: '原卡', exact: true }).click();
+  const line = page.getByRole('button', { name: '普通连线', exact: true });
+  await line.click({ modifiers: ['Shift'] });
+  await expect(line).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.react-flow__node.selected')).toHaveCount(1);
+  const { trigger, list } = await openChat(page, await seedConversation(page, workspace.origin, projectId));
+  await trigger.click();
+  await expect(list.getByRole('option')).toContainText('原卡');
+  await expect(list).not.toContainText('画布选中');
+});
+
+test('同名卡的正文和正在读标记相撞时仍有独立读屏名称', async ({ page, workspace }) => {
+  await page.route(url => url.pathname === '/api/agent-chat/status', route =>
+    route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
+  const projectId = (await workspace.state()).project.id;
+  for (const [id, text, x] of [['reading', '三体', 60], ['other', '正在读 三体', 370], ['selected', '甲', 690]] as const)
+    await workspace.execute(page, { type: 'thought.create', projectId, commandId: crypto.randomUUID(), expected: null,
+      payload: { id, title: id === 'selected' ? '单选' : '书单', text, x, y: 130 } });
+  await page.reload();
+  const b = (name: string) => page.getByRole('button', { name, exact: true });
+  await b('单选').click();
+  await b('切换到写字板').click();
+  await b('与画布并排').click();
+  const { list, trigger } = await openChat(page, await seedConversation(page, workspace.origin, projectId));
+  await b('卡片列表').click();
+  const books = page.getByRole('navigation', { name: '全部卡片' }).getByRole('button', { name: '书单' });
+  await books.first().click();
+  await expect(page.locator('.board-title')).toHaveText('书单');
+  if (await page.locator('#card-body').innerText() !== '三体') {
+    await b('卡片列表').click();
+    await books.last().click();
+  }
+  await expect(page.locator('#card-body')).toHaveText('三体');
+  await trigger.click();
+  for (const id of ['reading', 'other'])
+    await expect(list.getByRole('option', { name: '书单 正在读 三体 卡片 ' + id, exact: true })).toBeVisible({ timeout: 2500 });
 });

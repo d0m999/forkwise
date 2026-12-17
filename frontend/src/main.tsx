@@ -5161,7 +5161,10 @@ function Workspace() {
         readMentionCards: projectId => {
           const current = authority.current;
           if (current?.project.id !== projectId) return [];
+          // 聊天临时占满窗口时保留阅读对象，主动返回画布后不再标为正在读。
+          const reading = visibleMainView !== 'canvas' ? currentBody?.id : undefined;
           return current.cards.map(card => ({
+            reading: card.id === reading, selected: card.item.id === exclusiveItemId,
             cardId: card.id, title: card.title || "未命名卡片", body: bodyPreviewText(card.body).replace(/\s+/g, " ").trim(),
           }));
         },

@@ -1,5 +1,6 @@
 import { useTooltips } from './workspace-appearance';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { WorkspaceLanguage } from "./workspace-language";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import type { CardChip } from "../../backend/src/agent-chat/card-context";
 import type { OpenChatCard } from "./chat-card-links";
 import { ChatMentionPicker, matchingChatMentions, type ChatMentionCandidate } from "./chat-mention-picker";
@@ -250,8 +251,11 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
   const query = activeMention?.query.trim().toLocaleLowerCase() ?? "";
   const preferred = new Set(mentionSource?.pinnedCardIds);
   for (const part of draft.parts) if (typeof part !== "string") preferred.add(part.cardId);
-  const options = activeMention && mentionSource ? matchingChatMentions(mentionSource.readCandidates(), query)
-    .sort((a, b) => Number(preferred.has(b.cardId)) - Number(preferred.has(a.cardId))) : [];
+  const language = useContext(WorkspaceLanguage);
+  const priority = (card: Omit<ChatMentionCandidate, "body">) =>
+    card.reading ? 3 : card.selected ? 2 : Number(preferred.has(card.cardId));
+  const options = activeMention && mentionSource ? matchingChatMentions(mentionSource.readCandidates(), query, language)
+    .sort((a, b) => priority(b) - priority(a)) : [];
   const active = options.length ? Math.max(0, options.findIndex(option => option.cardId === activeCardId)) : -1;
 
   useLayoutEffect(() => {
