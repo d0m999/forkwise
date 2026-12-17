@@ -99,10 +99,12 @@ test('段落原请求丢ACK、切卡和关闭保持原卡绑定，重开明确�
     await editor.click(); await editor.press('End'); await editor.press('Enter'); await page.keyboard.insertText('甲第二段');
     await expect.poll(() => written).toBe(true);
     await page.getByRole('button', { name: 'b', exact: true }).click();
-    ack.release();
     await expect(page.locator('.body-editor h2')).toHaveText('b');
     await expect(editor).toHaveText('初始b');
-    expect((await workspace.state()).cards.find(c => c.id === 'a')!.body.blocks.map(b => b.text)).toEqual(['初始a', '甲第二段']);
+    ack.release();
+    // 换卡不再等待原卡保存；回车后的第二笔输入仍需按顺序落库。
+    await expect.poll(async () => (await workspace.state()).cards.find(c => c.id === 'a')!.body.blocks.map(b => b.text))
+      .toEqual(['初始a', '甲第二段']);
     expect((await workspace.state()).cards.find(c => c.id === 'b')!.body.blocks.map(b => b.text)).toEqual(['初始b']);
     await editor.press('End'); await editor.press('Enter'); await page.keyboard.insertText('乙待恢复段落');
     await page.route('**/api/mapping/execute', route => route.request().postDataJSON().type === 'body.edit' ? route.abort('failed') : route.continue());

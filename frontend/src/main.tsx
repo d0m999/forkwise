@@ -3225,7 +3225,7 @@ function Workspace() {
     const epoch = followingSelection ? editorEpoch.current : ++editorEpoch.current;
     const projectId = authority.current?.project.id;
     breakBodyGroup();
-    if (boardNavigation) void flush();
+    if (boardNavigation || followingSelection) void flush();
     else await flush();
     if (!(await shapeMove.flush()) || !(await connectorLabel.finish()) || !(await shapeText.finish())) return;
     if (authority.current?.project.id !== projectId || epoch !== editorEpoch.current || !valid()) return;

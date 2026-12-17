@@ -18,6 +18,8 @@ async function reading(page: Page, workspace: Workspace) {
   const end = (id: string) => ({ kind: 'bound', itemId: cards.find(c => c.id === id)!.item.id, side: 'left' });
   await execute('connector.create', { id: 'line', start: end('甲'), end: end('乙') });
   await page.reload();
+  // 卡片初次测高会写入布局版本，在保存阅读历史基线前等它完成。
+  await expect.poll(async () => (await workspace.state()).cards.every(c => c.item.heightPolicy.necessaryHeight > 0)).toBe(true);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const title = page.locator('.board-title');
   const scroll = page.locator('.board-scroll');
@@ -105,6 +107,7 @@ test('连续单选合并，滚动、正文编辑和主动列表逐步中断合�
   await canvas('丁');
   await back.click();
   await expect(at('丙0')).toContainText('丙卡草稿');
+  await expect(page.locator('.board-status')).toHaveText('正文已保存');
   const edited = await history();
   await choose('甲');
   await choose('乙');
@@ -258,4 +261,99 @@ test('关闭固定列表后按离开时实际可见段落恢复', async ({ page,
   await expect(at('甲0')).toBeInViewport();
   await forward.click();
   await expect(at(id)).toBeInViewport({ timeout: 2000 });
+});
+
+test('联验：原卡保存回执跨连续单选、后退与两种 @ 插入，不串写对话或研究历史', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 1720, height: 880 });
+  await page.route('**/api/agent-chat/status*', route =>
+    route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
+  const { button, canvas, at, back, forward, title, matrix, history, end } = await reading(page, workspace);
+  const before = await workspace.state();
+  const projectId = before.project.id;
+  await button('Codex 对话').click();
+  await button('新建对话').click();
+  const chat = page.getByRole('complementary', { name: 'Codex 对话' });
+  const draft = chat.getByRole('textbox', { name: '消息' });
+  await expect(draft).toBeVisible();
+  const switcher = button('对话列表');
+  const conversation = await switcher.getAttribute('data-conversation-id');
+  const path = '/api/agent-chat/conversations/' + conversation;
+  const pins = async () => (await (await page.request.get(workspace.origin + path + '/context', { params: { projectId } })).json()).pinnedCards;
+  await button('固定到本对话').click();
+  await expect.poll(pins).toMatchObject([{ cardId: '甲' }]);
+  await draft.fill('比较两者');
+  const trigger = button('引用画布卡片');
+  const options = page.getByRole('listbox', { name: '引用项目卡片' }).getByRole('option');
+  await trigger.click();
+  await expect(options).toHaveCount(4);
+  await expect(options.first()).toHaveAccessibleName(/甲.*正在读 · 已选中/);
+  await page.keyboard.press('Escape');
+
+  const held = Promise.withResolvers<void>();
+  let pending = false;
+  await page.route('**/api/mapping/execute', async route => {
+    if (route.request().postDataJSON().type !== 'body.edit') return route.continue();
+    const response = await route.fetch();
+    pending = true;
+    await held.promise;
+    await route.fulfill({ response });
+  });
+  const turns: unknown[] = [];
+  await page.route('**/turns*', route => {
+    turns.push([new URL(route.request().url()).pathname, route.request().postDataJSON().questionParts]);
+    return route.fulfill({ status: 403, json: { error: 'fixture' } });
+  });
+  const view = await matrix();
+  const mark = at('甲15');
+  try {
+    await mark.click();
+    await page.keyboard.insertText('原稿改动');
+    await expect.poll(() => pending).toBe(true);
+    const edited = await history();
+    for (const name of ['乙', '丙', '丁']) await canvas(name);
+    await page.getByRole('separator', { name: '调整写字板宽度' }).press('ArrowLeft');
+    await button('Aa').click();
+    await page.locator('.body-editor').getByLabel('正文字号').selectOption('20');
+    await button('Aa').click();
+    await back.click();
+    await expect(title).toHaveText('甲');
+    await expect(mark).toBeInViewport();
+    await expect(mark).toContainText('原稿改动');
+    await forward.click();
+    await expect(title).toHaveText('丁');
+    await back.click();
+    await expect(mark).toBeInViewport();
+    await draft.press('End');
+    await trigger.click();
+    await expect(options.first()).toHaveAccessibleName(/甲.*正在读/);
+    await expect(options.nth(1)).toHaveAccessibleName(/丁.*画布选中/);
+    await options.first().click();
+    await draft.press('@');
+    await expect(options.first()).toHaveAccessibleName(/甲.*正在读/);
+    await options.nth(1).click();
+    await expect(draft).toHaveText('比较两者甲丁');
+    await draft.press('ControlOrMeta+z');
+    // 输入 @ 和用引用替换 @ 是两个连续的草稿编辑动作。
+    await expect(draft).toHaveText('比较两者甲@');
+    await draft.press('ControlOrMeta+z');
+    await expect(draft).toHaveText('比较两者甲');
+    await draft.press('ControlOrMeta+Shift+z');
+    await draft.press('ControlOrMeta+Shift+z');
+    await expect(draft).toHaveText('比较两者甲丁');
+    expect(turns).toEqual([]);
+    expect(await history()).toEqual(edited);
+  } finally { held.resolve(); }
+  await expect(page.locator('.board-status')).toHaveText('正文已保存');
+  await expect(mark).toBeInViewport();
+  await expect(switcher).toHaveAttribute('data-conversation-id', conversation!);
+  await expect(page.locator('.react-flow__node.selected')).toHaveAttribute('data-id', end('丁').itemId);
+  expect(await matrix()).toBe(view);
+  const after = await workspace.state();
+  expect(after.cards.find(card => card.id === '甲')!.body.blocks[15]!.text).toContain('原稿改动');
+  expect(after.cards.filter(card => card.id !== '甲')).toEqual(before.cards.filter(card => card.id !== '甲'));
+  expect(await pins()).toMatchObject([{ cardId: '甲' }]);
+  await expect(draft).toHaveText('比较两者甲丁');
+  await button('发送').click();
+  await expect.poll(() => turns).toEqual([[path + '/turns', ['比较两者',
+    { kind: 'card', projectId, cardId: '甲' }, { kind: 'card', projectId, cardId: '丁' }]]]);
 });
