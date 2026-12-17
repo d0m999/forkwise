@@ -30,7 +30,31 @@
 .workspace-settings nav {
   border-right: var(--search-border-width) solid var(--workspace-line);
   padding: var(--search-space-xl) var(--search-space-md);
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--search-space-md);
+  min-height: 0;
+}
+.workspace-settings nav > div { overflow: auto; }
+.workspace-settings nav input {
+  width: 100%;
+  flex: none;
+  border: var(--search-border-width) solid var(--workspace-line);
+  border-radius: var(--search-radius-6);
+  padding: var(--search-space-sm);
+  color: inherit;
+  font: inherit;
+  background: var(--workspace-paper);
+}
+.workspace-settings nav .settings-results button {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.settings-results small { display: block; color: var(--workspace-muted); }
+.workspace-settings .setting-match {
+  background: var(--search-selected);
+  box-shadow: 0 0 0 var(--search-outline-width) var(--workspace-focus);
 }
 .workspace-settings nav h3 {
   color: var(--workspace-muted);
@@ -65,9 +89,15 @@
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto minmax(0, 1fr);
   }
-  .workspace-settings > select {
+  .workspace-settings nav {
+    padding: var(--search-space-sm) var(--search-space-lg);
+    gap: var(--search-space-xs);
+    border-right: none;
+    max-height: 42dvh;
+  }
+  .workspace-settings nav select {
     display: block;
-    margin: var(--search-space-sm) var(--search-space-lg) 0;
+    max-width: 100%;
     padding: var(--search-space-sm);
     border: var(--search-border-width) solid var(--workspace-line);
     border-radius: var(--search-radius-6);

@@ -179,7 +179,7 @@ export function AppearanceControls({ appearance: { value, issue, save, retry } }
   if (issue === 'denied') return <p>{t.denied}</p>;
   return <>
     {value && <>
-      <section>
+      <section data-setting="theme">
         <h4>{t.theme}</h4>
         <div className="theme-options" role="group" aria-label={t.theme}>
           {themes.map(id => <button key={id} type="button" data-skin={id} aria-pressed={value.theme === id}
@@ -188,7 +188,7 @@ export function AppearanceControls({ appearance: { value, issue, save, retry } }
           </button>)}
         </div>
       </section>
-      <section>
+      <section data-setting="mode">
         <h4>{t.mode}</h4>
         <div className="theme-options" role="group" aria-label={t.mode}>
           {modes.map(id => <button key={id} type="button" data-mode={id} aria-pressed={value.mode === id}
@@ -197,11 +197,11 @@ export function AppearanceControls({ appearance: { value, issue, save, retry } }
           </button>)}
         </div>
       </section>
-      <section>
+      <section data-setting="interfaceLanguage">
         <h4>{t.interfaceLanguage}</h4>
         <LanguageOptions save={save} />
       </section>
-      <button className="settings-tooltips" type="button" role="switch" aria-label={t.tooltips} aria-checked={value.tooltips}
+      <button data-setting="tooltips" className="settings-tooltips" type="button" role="switch" aria-label={t.tooltips} aria-checked={value.tooltips}
         onClick={() => save({ tooltips: !value.tooltips })}>
         {t.tooltips}<span>{value.tooltips ? t.on : t.off}{value.tooltips && <CheckIcon />}</span>
       </button>

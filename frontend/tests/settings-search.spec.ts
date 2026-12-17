@@ -1,0 +1,95 @@
+import { test, expect } from './writing-board-fixture';
+
+test('搜索设置从隐私说明定位外观，保留原值', async ({ page, workspace }) => {
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '设置', exact: true });
+  const search = dialog.getByRole('searchbox', { name: '搜索设置' });
+  await expect(search).toBeVisible({ timeout: 3000 });
+  await search.fill('工具提');
+  await dialog.getByRole('button', { name: /工具提示.*工作台.*外观/ }).click();
+  await expect(search).toHaveValue('');
+  await expect(dialog.getByRole('button', { name: '外观' })).toHaveAttribute('aria-current', 'page');
+  const toggle = dialog.getByRole('switch', { name: '工具提示' });
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toBeInViewport({ ratio: 1 });
+  await expect(toggle).toBeChecked();
+});
+
+test('同名设置按工具区分，窄窗键盘定位不改样式或研究搜索历史', async ({ page, workspace }) => {
+  const project = await page.getByRole('tab', { selected: true }).getAttribute('data-project-id');
+  const history = async () => (await page.request.get(workspace.origin + '/api/mapping/projects/' + project + '/search-state')).json();
+  const before = await history();
+  const writes: string[] = [];
+  page.on('request', request => {
+    if (request.method() !== 'GET' && /appearance|backup|search-state/.test(request.url())) writes.push(request.method());
+  });
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '设置', exact: true });
+  const search = dialog.getByRole('searchbox');
+  await search.fill('不透明度');
+  const results = dialog.getByRole('navigation').getByRole('button');
+  await expect(results).toHaveCount(4, { timeout: 3000 });
+  await results.filter({ hasText: '普通笔' }).click();
+  await expect(dialog.getByRole('button', { name: '普通笔', pressed: true })).toBeVisible();
+  await page.setViewportSize({ width: 360, height: 560 });
+  await search.fill('不透明度');
+  await search.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  await expect(dialog.getByRole('button', { name: '荧光笔', pressed: true })).toBeVisible();
+  const opacity = dialog.getByRole('combobox', { name: '不透明度' });
+  await expect(opacity).toBeFocused();
+  await expect(opacity).toBeInViewport({ ratio: 1 });
+  await opacity.click({ trial: true });
+  for (const term of ['费用概览', '备份', project!]) {
+    await search.fill(term);
+    await expect(dialog.getByRole('status')).toHaveText('没有匹配的设置');
+  }
+  await search.clear();
+  await expect(dialog.getByRole('button', { name: '荧光笔', pressed: true })).toBeVisible();
+  await search.fill('工具锁定');
+  await search.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  await expect(search).toHaveValue('工具锁定');
+  await search.press('Enter');
+  await expect(dialog.getByRole('switch', { name: '工具锁定' })).not.toBeChecked();
+  await expect(dialog.getByRole('switch', { name: '工具锁定' })).toBeFocused();
+  await search.fill('单独授权');
+  await search.press('Enter');
+  await expect(dialog.getByRole('heading', { name: '每次任务单独授权' })).toBeInViewport();
+  expect(await history()).toEqual(before);
+  expect(writes).toEqual([]);
+});
+
+test('窄窗英文长名称可读，重复查找可重新定位，拒绝访问时只查隐私标题', async ({ page, workspace }) => {
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  const dialog = page.locator('.workspace-settings');
+  await dialog.getByRole('button', { name: '外观' }).click();
+  const saved = page.waitForResponse(response => response.url().endsWith('/workspace/appearance') && response.status() === 204);
+  await dialog.getByRole('button', { name: 'English' }).click();
+  await saved;
+  await page.setViewportSize({ width: 340, height: 520 });
+  const search = dialog.getByRole('searchbox', { name: 'Search settings' });
+  for (let i = 0; i < 2; i++) {
+    await search.fill('FULL CARD');
+    const result = dialog.getByRole('button', { name: /Require full card selection.*Editor/ });
+    expect(await result.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await result.click();
+    const toggle = dialog.getByRole('switch', { name: 'Require full card selection' });
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toBeInViewport({ ratio: 1 });
+    await expect(toggle).not.toHaveCSS('box-shadow', 'none');
+    await toggle.click({ trial: true });
+    await dialog.getByRole('article').evaluate(node => { node.scrollTop = node.scrollHeight; });
+  }
+  await page.route('**/api/workspace/appearance', route => route.fulfill({ status: 403 }));
+  await page.setViewportSize({ width: 1200, height: 760 });
+  await page.reload();
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await dialog.getByRole('searchbox').fill('工具提示');
+  await expect(dialog.getByRole('status')).toHaveText('没有匹配的设置');
+  await dialog.getByRole('searchbox').fill('单次任务记录');
+  await expect(dialog.getByRole('button', { name: /单次任务记录.*隐私/ })).toBeVisible();
+});

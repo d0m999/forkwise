@@ -1767,6 +1767,8 @@ test('设置跨宽窄窗口保留分类焦点，逐层退出保留原研究、�
   await page.keyboard.press('Tab');
   await expect(close).toBeFocused();
   await page.keyboard.press('Tab');
+  await expect(dialog.getByRole('searchbox', { name: '搜索设置' })).toBeFocused();
+  await page.keyboard.press('Tab');
   await expect(category).toBeFocused();
   await expect(category).toHaveAttribute('aria-current', 'page');
   for (const text of ['OpenAI Responses API', '勾选的标题和正文文字', '每次任务单独授权', '不训练承诺',

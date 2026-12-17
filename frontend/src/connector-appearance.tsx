@@ -34,12 +34,12 @@ function StyleControls({ value, blocked, change, colorLabel, initialWidth = 2, i
   const t = useMessages();
   const opacity = value.opacity ?? 1;
   return <>
-    <label>{colorLabel ?? t.lineColor}<input type="color" disabled={blocked} value={value.color} onChange={event => change({ color: event.target.value })} /></label>
-    <label>{t.opacity}<select disabled={blocked} value={opacity} onChange={event => change({ opacity: Number(event.target.value) })}>
+    <label data-setting={colorLabel ? "strokeColor" : "lineColor"}>{colorLabel ?? t.lineColor}<input type="color" disabled={blocked} value={value.color} onChange={event => change({ color: event.target.value })} /></label>
+    <label data-setting="opacity">{t.opacity}<select disabled={blocked} value={opacity} onChange={event => change({ opacity: Number(event.target.value) })}>
       {[...new Set([0, 0.25, 0.5, 0.75, 1, initialOpacity, opacity])].sort((a, b) => a - b).map(amount =>
         <option key={amount} value={amount}>{Number((amount * 100).toFixed(2))}%</option>)}
     </select></label>
-    <label>{t.lineWidth}<select disabled={blocked} value={value.width} onChange={event => change({ width: Number(event.target.value) })}>
+    <label data-setting="lineWidth">{t.lineWidth}<select disabled={blocked} value={value.width} onChange={event => change({ width: Number(event.target.value) })}>
       {[...new Set([initialWidth, 2, 4, 8, value.width])].sort((a, b) => a - b).map(width => <option key={width} value={width}>{width} px</option>)}
     </select></label>
   </>;
@@ -61,12 +61,12 @@ export function ConnectorAppearance({ value = DEFAULT_CONNECTOR_STYLE, blocked, 
   return <>
     <StyleControls value={value} blocked={blocked} change={change} />
     {full && <>
-      <label>{t.dash}<select disabled={blocked} value={value.dash} onChange={event => change({ dash: event.target.value as ConnectorStyle['dash'] })}>
+      <label data-setting="dash">{t.dash}<select disabled={blocked} value={value.dash} onChange={event => change({ dash: event.target.value as ConnectorStyle['dash'] })}>
         <option value="solid">{t.solid}</option><option value="dashed">{t.dashed}</option>
       </select></label>
       <div className="connector-style-row">
         {(['straight', 'elbow', 'curve'] as const).map(option =>
-          <button key={option} type="button" aria-pressed={path === option} disabled={blocked} onClick={event => choose(option, event.currentTarget)}>{t[option]}</button>)}
+          <button data-setting={option} key={option} type="button" aria-pressed={path === option} disabled={blocked} onClick={event => choose(option, event.currentTarget)}>{t[option]}</button>)}
       </div>
       <div className="connector-markers" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(null); }}
         onKeyDown={event => {
@@ -75,7 +75,7 @@ export function ConnectorAppearance({ value = DEFAULT_CONNECTOR_STYLE, blocked, 
         <div className="connector-style-row">{endpoints.map(key => {
           const name = t[key];
           const caption = t.markers[value[key]];
-          return <button type="button" key={key} aria-label={name + t.marker} aria-description={caption}
+          return <button type="button" key={key} data-setting={key} aria-label={name + t.marker} aria-description={caption}
             title={tooltips ? caption : undefined} aria-expanded={open === key} aria-disabled={blocked || undefined}
             onClick={event => {
               // Keep keyboard focus on the trigger while the selected marker is saved.
@@ -94,7 +94,7 @@ export function ConnectorAppearance({ value = DEFAULT_CONNECTOR_STYLE, blocked, 
           </button>)}
         </div>}
       </div>
-      <button type="button" disabled={blocked} onClick={reverse}>{t.reverse}</button>
+      <button type="button" data-setting="reverse" disabled={blocked} onClick={reverse}>{t.reverse}</button>
     </>}
   </>;
 }
@@ -119,9 +119,9 @@ export function ToolControls({ tool, styles, blocked, full, save }: ToolProps & 
     const value = styles.shape;
     const style = { color: value.stroke, width: value.strokeWidth, opacity: value.opacity };
     return <>
-      <label>{t.fillColor}<input type="color" disabled={blocked} value={value.fill ?? '#ffffff'}
+      <label data-setting="fillColor">{t.fillColor}<input type="color" disabled={blocked} value={value.fill ?? '#ffffff'}
         onChange={event => save({ recentShape: { ...value, fill: event.target.value } })} /></label>
-      <button type="button" disabled={blocked} aria-pressed={!value.fill}
+      <button type="button" data-setting="noFill" disabled={blocked} aria-pressed={!value.fill}
         onClick={() => {
           const { fill, ...outline } = value;
           save({ recentShape: fill ? outline : { ...outline, fill: '#ffffff' } });

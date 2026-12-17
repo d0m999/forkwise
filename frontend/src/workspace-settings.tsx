@@ -10,18 +10,18 @@ function PrivacyNotice() {
   return <>
     <p>{t.localData}</p>
     <section>
-      <h4>{t.processing}</h4>
+      <h4 data-setting="processing" tabIndex={-1}>{t.processing}</h4>
       <p>{t.organize}</p>
       <p>{t.questions}</p>
       <p>{t.verification}</p>
     </section>
     <section>
-      <h4>{t.consent}</h4>
+      <h4 data-setting="consent" tabIndex={-1}>{t.consent}</h4>
       <p>{t.scope}</p>
       <p>{t.terms}</p>
     </section>
     <section>
-      <h4>{t.retention}</h4>
+      <h4 data-setting="retention" tabIndex={-1}>{t.retention}</h4>
       <p>{t.zdr}</p>
       <p>{t.store}<code>store: false</code>{t.monitoring}</p>
       <p className="settings-policies">
@@ -30,11 +30,14 @@ function PrivacyNotice() {
       </p>
     </section>
     <section>
-      <h4>{t.records}</h4>
+      <h4 data-setting="records" tabIndex={-1}>{t.records}</h4>
       <p>{t.cost}</p>
     </section>
   </>;
 }
+
+const switches = ['toolLock', 'edgeAutoScroll', 'fullCardSelection', 'pasteAtCursor', 'canvasDots', 'alignmentSnap'] as const;
+const styleTools = ['connector', 'shape', 'pen', 'highlighter'] as const;
 
 function CanvasControls({ appearance: { value, issue, retry, save } }: AppearanceControlsProps) {
   const t = useMessages();
@@ -42,14 +45,14 @@ function CanvasControls({ appearance: { value, issue, retry, save } }: Appearanc
   if (issue === 'read') return <p role="alert">{t.readFailed} <button type="button" onClick={retry}>{t.retry}</button></p>;
   if (!value) return <p>{t.loading}</p>;
   return <>
-    {(['toolLock', 'edgeAutoScroll', 'fullCardSelection', 'pasteAtCursor', 'canvasDots', 'alignmentSnap'] as const).map(key => {
+    {switches.map(key => {
       const enabled = value[key] ?? (key !== 'toolLock');
-      return <button key={key} className="settings-tooltips" type="button" role="switch" aria-label={t[key]}
+      return <button key={key} data-setting={key} className="settings-tooltips" type="button" role="switch" aria-label={t[key]}
         aria-checked={enabled} onClick={() => save({ [key]: !enabled })}>
         {t[key]} {key === 'toolLock' && <kbd>Q</kbd>}<span>{enabled ? t.on : t.off}{enabled && <CheckIcon />}</span>
       </button>;
     })}
-    <section>
+    <section data-setting="inputDevice">
       <h4>{t.inputDevice}</h4>
       <div className="theme-options" role="group" aria-label={t.inputDevice}>
         {(['auto', 'mouse', 'trackpad'] as const).map(inputDevice => {
@@ -64,16 +67,18 @@ function CanvasControls({ appearance: { value, issue, retry, save } }: Appearanc
   </>;
 }
 
-function CreationStyleSettings({ appearance: { value, issue, retry, save } }: AppearanceControlsProps) {
+function CreationStyleSettings({ appearance: { value, issue, retry, save }, tool, setTool }: AppearanceControlsProps & {
+  tool: StyleTool;
+  setTool: (tool: StyleTool) => void;
+}) {
   const t = useMessages();
-  const [tool, setTool] = useState<StyleTool>('connector');
   if (issue === 'denied') return <p>{t.denied}</p>;
   if (issue === 'read') return <p role="alert">{t.readFailed} <button type="button" onClick={retry}>{t.retry}</button></p>;
   if (!value) return <p>{t.loading}</p>;
   return <div className="creation-style-settings">
     <p>{t.styleHelp}</p>
     <div className="theme-options" role="group" aria-label={t.creationStyles}>
-      {(['connector', 'shape', 'pen', 'highlighter'] as const).map(id =>
+      {styleTools.map(id =>
         <button key={id} type="button" aria-pressed={tool === id} onClick={() => setTool(id)}>
           {t.tools[id]}{tool === id && <CheckIcon />}
         </button>)}
@@ -82,23 +87,48 @@ function CreationStyleSettings({ appearance: { value, issue, retry, save } }: Ap
       <ToolControls tool={tool} full blocked={false} styles={creationStyles(value, true)}
         save={patch => save(changeDefaults(value, patch))} />
     </div>
-    <button type="button" onClick={() => save(restoreStyle(value, tool))}>{t.restoreStyle}</button>
+    <button type="button" data-setting="restoreStyle" onClick={() => save(restoreStyle(value, tool))}>{t.restoreStyle}</button>
   </div>;
 }
 
 // 只登记已接通的页面。每组直接列出页面，宽窄布局共用同一份分类和选中项。
 const groups = [
   { id: 'workspace', pages: [
-    { id: 'privacy', Content: PrivacyNotice },
-    { id: 'appearance', Content: AppearanceControls },
+    { id: 'privacy', Content: PrivacyNotice, items: ['processing', 'consent', 'retention', 'records'] },
+    { id: 'appearance', Content: AppearanceControls, items: ['theme', 'mode', 'interfaceLanguage', 'tooltips'] },
   ] },
   { id: 'editor', pages: [
-    { id: 'canvasControls', Content: CanvasControls },
+    { id: 'canvasControls', Content: CanvasControls, items: [...switches, 'inputDevice'] },
     { id: 'creationStyles', Content: CreationStyleSettings },
   ] },
 ] as const;
 type SettingsPage = typeof groups[number]['pages'][number];
 const pages = groups.flatMap<SettingsPage>(group => group.pages);
+
+type SettingResult = { page: SettingsPage; key: string; name: string; path: string; tool?: StyleTool };
+
+function searchSettings(t: ReturnType<typeof useMessages>, term: string, available: boolean) {
+  const results: SettingResult[] = [];
+  if (!term) return results;
+  for (const group of groups) for (const page of group.pages) {
+    if (!available && page.id !== 'privacy') continue;
+    const path = t[group.id] + ' › ' + t[page.id];
+    if (page.id !== 'creationStyles') {
+      for (const key of page.items) results.push({ page, key, name: t[key], path });
+      continue;
+    }
+    for (const tool of styleTools) {
+      const specific = tool === 'connector'
+        ? ['lineColor', 'dash', 'straight', 'elbow', 'curve', 'startMarker', 'endMarker', 'reverse'] as const
+        : tool === 'shape' ? ['fillColor', 'noFill', 'strokeColor'] as const : ['lineColor'] as const;
+      for (const key of [...specific, 'opacity', 'lineWidth', 'restoreStyle'] as const) {
+        const name = key === 'startMarker' || key === 'endMarker' ? t[key] + t.marker : t[key];
+        results.push({ page, key, name, path: path + ' › ' + t.tools[tool], tool });
+      }
+    }
+  }
+  return results.filter(item => (item.name + ' ' + item.path).toLowerCase().includes(term));
+}
 
 export function WorkspaceSettings({ dialog, narrow, close, quick, appearance }: AppearanceControlsProps & {
   quick: boolean;
@@ -108,6 +138,30 @@ export function WorkspaceSettings({ dialog, narrow, close, quick, appearance }: 
 }) {
   const t = useMessages();
   const [current, setCurrent] = useState(pages[0]!);
+  const [query, setQuery] = useState('');
+  const [target, setTarget] = useState('');
+  const [tool, setTool] = useState<StyleTool>('connector');
+  const term = query.trim().toLowerCase();
+  const available = !!appearance.value && appearance.issue !== 'denied' && appearance.issue !== 'read';
+  const results = searchSettings(t, term, available);
+
+  function navigate(page: SettingsPage, result?: SettingResult) {
+    if (page !== current || result?.tool) setTool(result?.tool ?? 'connector');
+    setCurrent(page);
+    setQuery('');
+    setTarget(result?.key ?? '');
+  }
+
+  useLayoutEffect(() => {
+    if (!target) return;
+    const row = dialog.current?.querySelector<HTMLElement>(`article [data-setting="${target}"]`);
+    if (!row) return;
+    row.classList.add('setting-match');
+    (row.querySelector<HTMLElement>('button, select, input') ?? row).focus({ preventScroll: true });
+    row.scrollIntoView({ block: 'center' });
+    return () => row.classList.remove('setting-match');
+  }, [dialog, target]);
+
   useLayoutEffect(() => {
     const element = dialog.current!;
     element.showModal();
@@ -130,7 +184,7 @@ export function WorkspaceSettings({ dialog, narrow, close, quick, appearance }: 
   return <dialog ref={dialog} className="workspace-settings" data-quick={quick || undefined} data-project-navigation aria-labelledby="settings-title"
     onCancel={event => { event.preventDefault(); requestClose(); }}
     onKeyDown={event => {
-      if (event.key !== 'Tab') return;
+      if (event.nativeEvent.isComposing || event.keyCode === 229 || event.key !== 'Tab') return;
       const stops = [...event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, select:enabled, input:enabled, a[href], [tabindex="0"]')]
         .filter(node => node.getClientRects().length);
       const first = stops[0], last = stops.at(-1);
@@ -148,21 +202,47 @@ export function WorkspaceSettings({ dialog, narrow, close, quick, appearance }: 
       <AppearanceControls appearance={appearance} />
       {appearance.value && appearance.issue !== 'denied' && <CanvasControls appearance={appearance} />}
     </div> : <>
-      {!narrow ? <nav aria-label={t.categories}>
-        {groups.map(group => <section key={group.id}>
-          <h3>{t[group.id]}</h3>
-          {group.pages.map(page => <button key={page.id} type="button" aria-current={page === current ? 'page' : undefined}
-            onClick={() => setCurrent(page)}>{t[page.id]}{page === current && <CheckIcon />}</button>)}
-        </section>)}
-      </nav> : <select aria-label={t.categories} value={current.id}
-        onChange={event => setCurrent(pages.find(page => page.id === event.target.value)!)}>
-        {groups.map(group => <optgroup key={group.id} label={t[group.id]}>
-          {group.pages.map(page => <option key={page.id} value={page.id}>{t[page.id]}</option>)}
-        </optgroup>)}
-      </select>}
+      <nav aria-label={t.categories} onKeyDown={event => {
+        if (!term || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        const input = event.currentTarget.querySelector('input')!;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          setQuery('');
+          input.focus();
+        } else if (event.key === 'Enter' && event.target === input && results[0]) {
+          event.preventDefault();
+          navigate(results[0].page, results[0]);
+        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          const stops: HTMLElement[] = [input, ...event.currentTarget.querySelectorAll('button')];
+          const next = stops.indexOf(event.target as HTMLElement) + (event.key === 'ArrowDown' ? 1 : -1);
+          stops[(next + stops.length) % stops.length]?.focus();
+        }
+      }}>
+        <input type="search" placeholder={t.searchSettings} aria-label={t.searchSettings}
+          value={query} onChange={event => { setTarget(''); setQuery(event.target.value); }} />
+        {term ? <div className="settings-results">
+          {!results.length && <p role="status">{t.noSettings}</p>}
+          {results.map(result => <button key={result.page.id + ':' + result.tool + ':' + result.key}
+            type="button" onClick={() => navigate(result.page, result)}>
+            {result.name}<small>{result.path}</small>
+          </button>)}
+        </div> : !narrow ? <div>
+          {groups.map(group => <section key={group.id}>
+            <h3>{t[group.id]}</h3>
+            {group.pages.map(page => <button key={page.id} type="button" aria-current={page === current ? 'page' : undefined}
+              onClick={() => navigate(page)}>{t[page.id]}{page === current && <CheckIcon />}</button>)}
+          </section>)}
+        </div> : <select aria-label={t.categories} value={current.id}
+          onChange={event => navigate(pages.find(page => page.id === event.target.value)!)}>
+          {groups.map(group => <optgroup key={group.id} label={t[group.id]}>
+            {group.pages.map(page => <option key={page.id} value={page.id}>{t[page.id]}</option>)}
+          </optgroup>)}
+        </select>}
+      </nav>
       <article key={current.id} tabIndex={0} aria-labelledby="settings-page">
         <h3 id="settings-page">{t[current.id]}</h3>
-        <current.Content appearance={appearance} />
+        <current.Content appearance={appearance} tool={tool} setTool={id => { setTarget(''); setTool(id); }} />
       </article>
     </>}
   </dialog>;
