@@ -179,7 +179,8 @@ test('D414写字板editable内真实组合键不修改所选Group', async ({ pag
   await page.getByRole('button', { name: '与画布并排', exact: true }).click();
   await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });
   await expect(page.locator('.react-flow__node.selected')).toHaveCount(0);
-  await f.visuals.shape.click();
+  // 并排时右上方的样式面板会遮住椭圆，点同组左下方的图片选中整组。
+  await f.visuals.image.click();
   await expect(page.getByRole('button', { name: '取消组合', exact: true })).toBeEnabled();
   const before = await workspace.state(), historyUrl = workspace.origin + '/api/mapping/projects/' + before.project.id + '/history';
   const timeline = await (await page.request.get(historyUrl)).json(), commands: any[] = [];

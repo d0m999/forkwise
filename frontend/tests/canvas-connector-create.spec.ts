@@ -165,11 +165,11 @@ test('卡片四边连接入口分别保存所选固定边', async ({ page, works
   for (const [side, label] of sides) {
     await page.getByRole('button', { name: '连线', exact: true }).click();
     await expect(page.getByRole('button', { name: '连线', exact: true })).toHaveAttribute('aria-pressed', 'true');
-    expect(await page.getByRole('button', { name: /^卡片 连线的卡片 连线起点：[上下左右]$/ }).count(), '连线工具必须展示卡片四边入口').toBe(4);
+    expect(await page.getByRole('button', { name: /^卡片 连线的卡片连线起点：[上下左右]$/ }).count(), '连线工具必须展示卡片四边入口').toBe(4);
     const box = await connectorSurfaceBox(page, card.item.id);
     const midpoint = { x: side === 'left' ? box.x : side === 'right' ? box.x + box.width : box.x + box.width / 2,
       y: side === 'top' ? box.y : side === 'bottom' ? box.y + box.height : box.y + box.height / 2 };
-    const entry = await page.getByRole('button', { name: '卡片 ' + card.title + ' 连线起点：' + label, exact: true }).boundingBox();
+    const entry = await page.getByRole('button', { name: '卡片 ' + card.title + '连线起点：' + label, exact: true }).boundingBox();
     expect(entry).not.toBeNull();
     const start = { x: entry!.x + entry!.width / 2, y: entry!.y + entry!.height / 2 }, end = { x: 860, y: 540 };
     expect(start.x).toBeCloseTo(midpoint.x, 0); expect(start.y).toBeCloseTo(midpoint.y, 0);

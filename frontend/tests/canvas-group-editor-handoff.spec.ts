@@ -16,7 +16,7 @@ async function seed(page: Page, workspace: Workspace, owner: 'shape' | 'label', 
   }
   if (late) await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'text.create', expected: null,
     payload: { id: 'handoff-last-text', content: { runs: [{ text: '最后目标C' }], fontSize: 18, lineHeight: 1.5, align: 'left', widthMode: 'fixed', width: 180 },
-      pose: { x: 1020, y: 450, width: 180, height: 27 } } });
+      pose: { x: 710, y: 450, width: 180, height: 27 } } });
   await page.reload(); await expect(page.getByRole('status')).toHaveText('已保存到本机');
   await page.getByRole('button', { name: '适应画布', exact: true }).click();
   const before = await workspace.state(), timeline = await (await page.request.get(workspace.origin + '/api/mapping/projects/' + projectId + '/history')).json(), commands: any[] = [];

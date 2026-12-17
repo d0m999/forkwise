@@ -136,7 +136,7 @@ async function heldSave(page: Page, workspace: Workspace, data: Awaited<ReturnTy
       await data.b.click();
       await expect.poll(() => committed).toBe(true); expect(delivered).toBe(false);
       await expect(page.locator('.react-flow__node[data-id="' + data.cardB.item.id + '"]')).toHaveClass(/selected/);
-      await frames(page); expect(delivered).toBe(false); await bound(page, data.cardA.id, '甲旧正文短');
+      await frames(page); expect(delivered).toBe(false); await bound(page, data.cardB.id, '乙旧正文');
       const pending = await read(page, workspace, data.projectId);
       expect(pending.cards.find(card => card.id === data.cardA.id)!.body.blocks.map(block => block.text)).toEqual(['甲旧正文短']);
       expect(pending.project.revision).toBe(data.before.project.revision + 1);
@@ -158,12 +158,12 @@ test('dirty甲保存等待时乙再丙，旧乙不覆盖丙且正文只保存回
     await held.finish(pending); await bound(page, data.cardC.id, '丙旧正文');
   } finally { await held.close(); }
 });
-test('dirty甲保存等待时乙再Group加乙，旧单Card请求不得绑定混选', async ({ page, workspace }) => {
+test('dirty甲保存等待时乙再Group加乙，混选保留已跟随的乙', async ({ page, workspace }) => {
   const data = await seed(page, workspace), held = await heldSave(page, workspace, data);
   try {
     const pending = await held.start(); await data.visuals.shape.click(); await data.b.click({ modifiers: ['Shift'] });
     await expect(page.locator('.react-flow__node.selected')).toHaveCount(6);
-    await held.finish(pending); await bound(page, data.cardA.id, '甲旧正文短');
+    await held.finish(pending); await bound(page, data.cardB.id, '乙旧正文');
   } finally { await held.close(); }
 });
 test('dirty甲保存等待时乙再切项目，旧乙不在目标项目重开写字板', async ({ page, workspace }) => {

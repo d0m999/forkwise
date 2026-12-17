@@ -410,6 +410,11 @@ test('单元格内结构化粘贴仍是行内内容，图片字节不能静默�
   });
   await expect(cell.locator('em')).toHaveText('单元格文字');
   await expect.poll(async () => (await workspace.state()).cards[0]!.body.blocks.length).toBe(1);
+  await expect.poll(async () => {
+    const rows = (await workspace.state()).cards[0]!.body.blocks[0]!.rows as unknown[][] | undefined;
+    return rows?.[0]?.[0];
+  }).toMatchObject({ text: '单元格文字', marks: [{ type: 'italic', start: 0, end: 5 }] });
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
   const before = await workspace.state();
   await cell.evaluate((el) => {
     const clipboardData = new DataTransfer();

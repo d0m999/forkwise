@@ -315,7 +315,7 @@ test('画布长附件名保留文件末尾，窄窗可在写字板复制并回�
     .toEqual(target.attachments!.items[0]!.assetId);
 });
 
-test('写字板能添加第一个附件，选择另一卡等待保存时仍显示原卡附件', async ({ page, workspace }) => {
+test('写字板能添加第一个附件，原卡等待保存时切换卡片只显示当前卡附件', async ({ page, workspace }) => {
   await place(page, '原卡', 80, 120);
   await place(page, '另一卡', 430, 300);
   const state = await workspace.state();
@@ -348,14 +348,20 @@ test('写字板能添加第一个附件，选择另一卡等待保存时仍显�
     await expect(board.getByText('正在保存…', { exact: true })).toBeVisible();
     await otherNode.locator('.title-button').click();
     await expect(otherNode).toHaveClass(/\bselected\b/);
-    await expect(board.getByRole('heading', { name: '原卡' })).toBeVisible();
-    await expect(opened).toBeVisible();
+    await expect(board.getByRole('heading', { name: '另一卡' })).toBeVisible();
+    await expect(opened).toHaveCount(0);
+    await expect(editor).toHaveText('');
     release();
     await expect.poll(async () => (await workspace.state()).cards.find(card => card.id === original.id)!.body.blocks[0]!.text)
       .toBe('原卡正在保存的笔记');
     const cards = (await workspace.state()).cards;
     expect(cards.find(card => card.id === original.id)!.attachments?.items[0]?.name).toBe('原卡资料.pdf');
     expect(cards.find(card => card.id === other.id)!.attachments).toBeUndefined();
+    expect(cards.find(card => card.id === other.id)!.body).toEqual(other.body);
+    await sourceNode.locator('.title-button').click();
+    await expect(board.getByRole('heading', { name: '原卡' })).toBeVisible();
+    await expect(opened).toBeVisible();
+    await expect(editor).toHaveText('原卡正在保存的笔记');
   } finally {
     release();
     await page.unrouteAll({ behavior: 'wait' });

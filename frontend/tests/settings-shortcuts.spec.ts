@@ -55,7 +55,7 @@ test('快捷键页和设置搜索共用组合键匹配，定位时清除页内�
   await expect(filter).toBeFocused();
   await dialog.getByRole('combobox').selectOption('appearance');
   await dialog.getByRole('button', { name: 'English' }).click();
-  await dialog.getByRole('combobox').selectOption('shortcuts');
+  await dialog.getByRole('combobox', { name: 'Settings categories' }).selectOption('shortcuts');
   const en = dialog.getByRole('searchbox', { name: 'Search shortcuts' });
   const englishSearch = dialog.getByRole('searchbox', { name: 'Search settings' });
   await englishSearch.fill('Q');

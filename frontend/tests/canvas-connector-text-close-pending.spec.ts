@@ -102,7 +102,7 @@ test('先结束非空文字后继续清空需再次明确结束才删除关联�
     const peer = await workspace.state(), peerHistory = await (await page.request.get(historyUrl)).json();
     releaseSync(); await expect(page.locator('.workspace')).toHaveAttribute('data-revision', String(peer.project.revision));
     await expect(page.getByRole('button', { name: '普通连线', exact: true })).toHaveCount(2);
-    const retained = page.getByLabel('创作工具', { exact: true }).getByText('文字已变化，请再次明确结束编辑', { exact: true }).waitFor({ state: 'visible' }).then(() => 'retained' as const);
+    const retained = page.getByLabel('未命名研究画布', { exact: true }).getByRole('alert').filter({ hasText: /^文字已变化，请再次明确结束编辑$/ }).waitFor({ state: 'visible' }).then(() => 'retained' as const);
     const acknowledged = page.waitForResponse(response => response.url().endsWith('/api/mapping/execute') && response.request().postDataJSON()?.commandId === saves[0]!.command.commandId);
     releaseAck(); await acknowledged; const completion = await Promise.race([deleted, retained]);
     const afterFirst = await workspace.state(), afterFirstHistory = await (await page.request.get(historyUrl)).json();

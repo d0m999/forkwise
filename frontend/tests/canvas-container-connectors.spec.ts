@@ -228,9 +228,9 @@ test('组本体和成员分别提供键盘连线入口，解组冻结真实外�
     containment: Object.fromEntries(before.shapes!.map(shape => [shape.item.id, null])) }, payload: { id: 'g', itemIds: before.shapes!.map(shape => shape.item.id) } });
   await page.reload(); await expect(page.getByRole('status')).toHaveText('已保存到本机');
   await page.getByRole('button', { name: '连线', exact: true }).click();
-  const target = page.getByRole('button', { name: '组合 连线起点：右', exact: true });
+  const target = page.getByRole('button', { name: '组合连线起点：右', exact: true });
   await expect(target).toBeVisible({ timeout: 3000 });
-  await expect(page.getByRole('button', { name: '形状 a 连线起点：右', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '形状 a连线起点：右', exact: true })).toBeVisible();
   await target.focus(); await page.keyboard.press('Enter');
   await page.getByRole('button', { name: '连线自由终点', exact: true }).press('ArrowRight');
   await page.keyboard.press('Enter');
@@ -394,9 +394,9 @@ test('Frame本体键盘创建和重接，Esc取消恢复焦点，移动预览和
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'frame.create', expected: { frame: null, groups: {}, containment: {}, poses: {} }, payload: { id: 'frame', itemIds: [], pose: { x: 100, y: 150, width: 200, height: 160 } } });
   await page.reload(); await expect(page.getByRole('status')).toHaveText('已保存到本机');
   await page.getByRole('button', { name: '连线', exact: true }).click();
-  const target = page.getByRole('button', { name: '分区 分区1 连线起点：右', exact: true });
+  const target = page.getByRole('button', { name: '分区 分区1连线起点：右', exact: true });
   await target.focus(); await page.keyboard.press('Enter');
-  const ordinary = page.getByRole('button', { name: '形状 ordinary 连线起点：左', exact: true });
+  const ordinary = page.getByRole('button', { name: '形状 ordinary连线起点：左', exact: true });
   await ordinary.focus(); await page.keyboard.press('Enter');
   await expect.poll(async () => (await workspace.state()).connectors!.length).toBe(1);
   const original = (await workspace.state()).connectors![0]!;
@@ -405,7 +405,7 @@ test('Frame本体键盘创建和重接，Esc取消恢复焦点，移动预览和
   await page.getByRole('button', { name: '普通连线', exact: true }).click();
   const handle = page.getByRole('button', { name: '连线起点', exact: true });
   await handle.focus(); await page.keyboard.press('Enter');
-  const bottom = page.getByRole('button', { name: '分区 分区1 连线起点：下', exact: true });
+  const bottom = page.getByRole('button', { name: '分区 分区1连线起点：下', exact: true });
   await bottom.focus(); await page.keyboard.press('Escape');
   await expect(handle).toBeFocused(); expect((await workspace.state()).connectors![0]).toEqual(original);
   await page.keyboard.press('Enter'); await bottom.focus(); await page.keyboard.press('Enter');
