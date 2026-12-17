@@ -1,3 +1,4 @@
+import { chatFeedback, useChatText } from './chat-language';
 import { useLayoutEffect, useEffect, useRef, useState } from 'react';
 import { api, MappingError, type Card, type Command } from './api';
 import { organizeTextBlocks } from '../../backend/src/mapping/organize-blocks';
@@ -16,10 +17,11 @@ const blockNames: Record<string, string> = {
 };
 const taskReadError = '暂时无法读取任务状态，正在重新连接';
 
-function ReviewGaps({ gaps, heading = '资料缺口' }: { gaps: readonly string[]; heading?: string }) {
+function ReviewGaps({ gaps, heading }: { gaps: readonly string[]; heading?: string }) {
+  const ui = useChatText();
   if (!gaps.length) return null;
-  return <section aria-label={heading}>
-    <h3>{heading}</h3>
+  return <section aria-label={heading ?? ui("资料缺口")}>
+    <h3>{heading ?? ui("资料缺口")}</h3>
     <ul>{gaps.map((gap, index) => <li key={index}>{gap}</li>)}</ul>
   </section>;
 }
@@ -35,6 +37,7 @@ export function OrganizeDialog({ projectId, source, verification, cards, pending
   close: () => void;
   onAdded: (cardId: string | undefined) => Promise<void>;
 }) {
+  const ui = useChatText();
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const cancelStartButton = useRef<HTMLButtonElement>(null);
@@ -82,13 +85,13 @@ export function OrganizeDialog({ projectId, source, verification, cards, pending
   const query = verification ? VerificationQuery.safeParse({
     ...queryDraft, periodStart: queryDraft.periodStart || null,
   }) : null;
-  const actionName = verification ? '公开查证' : 'AI 整理';
-  const recordName = verification ? '查证记录' : '整理记录';
+  const actionName = verification ? ui("公开查证") : ui("AI 整理");
+  const recordName = verification ? ui("查证记录") : ui("整理记录");
   const previousVerification = task?.verification && task.output && task.outputAttempt !== task.attempt;
   const latestVerificationOutput = previousVerification ? task.attempts.at(-1)?.output : undefined;
   const latestVerification = latestVerificationOutput?.verification;
-  const stateName = (state: OrganizeTask['state']) => !verification ? states[state]
-    : state === 'running' ? '正在查证' : state === 'failed' ? '查证失败' : states[state];
+  const stateName = (state: OrganizeTask['state']) => !verification ? ui(states[state])
+    : state === 'running' ? ui("正在查证") : state === 'failed' ? ui("查证失败") : ui(states[state]);
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -112,10 +115,10 @@ export function OrganizeDialog({ projectId, source, verification, cards, pending
       setModelStatus(status);
       if (!startingRequest.current) setTask(previous => previous ?? latest);
     }).catch(() => {
-      if (active) setError(`无法读取${actionName}设置和任务，请关闭后重新打开`);
+      if (active) setError("无法读取{0}设置和任务，请关闭后重新打开");
     });
     return () => { active = false; };
-  }, [projectId, source?.id, verification, actionName]);
+  }, [projectId, source?.id, verification]);
 
   useEffect(() => {
     if (!task || (task.state !== 'running' && !checkingRetry) || busy) return;
@@ -202,7 +205,7 @@ export function OrganizeDialog({ projectId, source, verification, cards, pending
       if (settled) {
         const cleared = onPendingCancellationChange(flight.input, 'settled');
         if (!cleared && saved) {
-          const warning = '当前标签页无法清除旧记录，刷新后可能再次显示“取消结果未确认”。';
+          const warning = ui("当前标签页无法清除旧记录，刷新后可能再次显示“取消结果未确认”。");
           setError(previous => previous ? `${previous} ${warning}` : warning);
         }
         startingRequest.current = null;
@@ -300,47 +303,46 @@ export function OrganizeDialog({ projectId, source, verification, cards, pending
     }}>
     <header>
       <div>
-        <h2 id="organize-heading">{source ? actionName : `${actionName}记录`}</h2>
+        <h2 id="organize-heading">{source ? actionName : ui("{0}记录", actionName)}</h2>
         {(source || cardId) && <p className="organize-source">
-          <span>{source ? '当前卡片' : '原卡：'}</span>
-          <strong>{(source ?? current)?.title || (source || current ? '未命名卡片' : '原卡已删除')}</strong>
+          <span>{source ? ui("当前卡片") : ui("原卡：")}</span>
+          <strong>{(source ?? current)?.title || (source || current ? ui("未命名卡片") : ui("原卡已删除"))}</strong>
         </p>}
       </div>
-      <button type="button" ref={closeButton} disabled={busy} onClick={close} aria-label={`关闭 ${actionName}`}>关闭</button>
+      <button type="button" ref={closeButton} disabled={busy} onClick={close} aria-label={ui("关闭 {0}", actionName)}>{ui("关闭")}</button>
     </header>
     <div className="organize-content">
-      {stale && <p role="status">{freshness === 'deleted' ? '原卡已删除，仍可查看旧结果。' : '原卡内容已更新。关闭后重新打开，可选择当前内容。'}</p>}
+      {stale && <p role="status">{freshness === 'deleted' ? ui("原卡已删除，仍可查看旧结果。") : ui("原卡内容已更新。关闭后重新打开，可选择当前内容。")}</p>}
       {(error || unsavedCancellation) && <p role="alert" className="organize-error">
-        {error}{error && unsavedCancellation && <br />}
-        {unsavedCancellation && '当前标签页无法保存这次取消请求，请保持页面打开并重试取消。'}
+        {error === "无法读取{0}设置和任务，请关闭后重新打开" ? ui(error, actionName) : chatFeedback(error, ui)}{error && unsavedCancellation && <br />}
+        {unsavedCancellation && ui("当前标签页无法保存这次取消请求，请保持页面打开并重试取消。")}
       </p>}
       {(history.length > 0 || (!source && pendingCancellations.length > 0)) && <label className="organize-history">{recordName}
         <select value={task?.id ?? (!source && startingInput ? `cancel:${startingInput.requestId}` : '')}
           disabled={busy || (!!source && starting)} onChange={event => void selectRecord(event.currentTarget.value)}>
-          <option value="" disabled={!source}>{source ? (verification ? '重新查证' : '新建整理') : '选择任务'}</option>
+          <option value="" disabled={!source}>{source ? (verification ? ui("重新查证") : ui("新建整理")) : ui("选择任务")}</option>
           {!source && pendingCancellations.map(request => {
             const card = cards.find(item => item.id === request.cardId);
-            return <option key={request.requestId} value={`cancel:${request.requestId}`}>
-              取消结果未确认 · {card?.title || `${card ? '原卡无标题' : '原卡已删除'}（${request.cardId.slice(0, 8)}）`}
+            return <option key={request.requestId} value={`cancel:${request.requestId}`}>{ui("取消结果未确认 ·")} {card?.title || `${card ? ui("原卡无标题") : ui("原卡已删除")}（${request.cardId.slice(0, 8)}）`}
             </option>;
           })}
           {history.map(item => <option key={item.id} value={item.id}>
-            {verification ? (item.verificationFixture ? '模拟查证' : actionName) : modeName(item.mode)} {new Date(item.createdAt).toLocaleString()}{!source && ` · ${cards.find(card => card.id === item.cardId)?.title || '原卡无标题或已删除'}`}
+            {verification ? (item.verificationFixture ? ui("模拟查证") : actionName) : ui(modeName(item.mode))} {new Date(item.createdAt).toLocaleString()}{!source && ` · ${cards.find(card => card.id === item.cardId)?.title || ui("原卡无标题或已删除")}`}
           </option>)}
         </select>
       </label>}
       {!task && source && !cancellationRequested ? verification ? <VerificationForm
         draft={queryDraft} onChange={setQueryDraft} disabled={stale || busy || starting}
         blockedReason={modelStatus?.blockedReason} fixture={modelStatus?.verificationFixture === true}
-        invalid={queryDraft.periodStart && queryDraft.periodEnd && queryDraft.periodStart > queryDraft.periodEnd ? '业务期间起日须早于或等于末日。' : null}
+        invalid={queryDraft.periodStart && queryDraft.periodEnd && queryDraft.periodStart > queryDraft.periodEnd ? ui("业务期间起日须早于或等于末日。") : null}
       /> : <>
         <fieldset disabled={stale || busy || starting}>
-          <legend>选择本次处理的内容</legend>
+          <legend>{ui("选择本次处理的内容")}</legend>
           {source.title.trim() && <label><input type="checkbox" checked={title} onChange={event => setTitle(event.currentTarget.checked)} />
-            <span><strong>卡片标题</strong><span>{source.title}</span></span>
+            <span><strong>{ui("卡片标题")}</strong><span>{source.title}</span></span>
           </label>}
           {blocks.map((block, index) => {
-            const label = `${blockNames[block.type]} ${index + 1}`;
+            const label = `${ui(blockNames[block.type]!)} ${index + 1}`;
             return <label key={block.id}>
               <input type="checkbox" checked={selected.includes(block.id)} aria-label={label}
                 onChange={event => {
@@ -350,111 +352,105 @@ export function OrganizeDialog({ projectId, source, verification, cards, pending
               <span><strong>{label}</strong><span>{block.text}</span></span>
             </label>;
           })}
-          {!source.title.trim() && blocks.length === 0 && <p>请先给这张卡添加标题或正文文字。</p>}
+          {!source.title.trim() && blocks.length === 0 && <p>{ui("请先给这张卡添加标题或正文文字。")}</p>}
         </fieldset>
-        <p className="organize-muted">本次处理勾选的标题与正文文字。{model ? `当前模型为 ${model}。` : model === null ? modelStatus?.blockedReason ?? 'OpenAI 尚未启用，可试用模拟整理。' : '正在读取模型设置。'}</p>
-        <p className="organize-muted">模拟整理仅用于演示或测试。示例在本机生成。</p>
-        {length > 24_000 && <p role="alert">选中的文字超过 24,000 字符，请减少范围。</p>}
+        <p className="organize-muted">{ui("本次处理勾选的标题与正文文字。")}{model ? ui("当前模型为 {0}。", model) : model === null ? modelStatus?.blockedReason ? chatFeedback(modelStatus.blockedReason, ui) : ui("OpenAI 尚未启用，可试用模拟整理。") : ui("正在读取模型设置。")}</p>
+        <p className="organize-muted">{ui("模拟整理仅用于演示或测试。示例在本机生成。")}</p>
+        {length > 24_000 && <p role="alert">{ui("选中的文字超过 24,000 字符，请减少范围。")}</p>}
       </> : task ? <>
-        <p role="status" className="organize-status"><strong>{verification ? (task.verificationFixture ? '模拟查证' : actionName) : modeName(task.mode)}</strong> {stateName(task.state)}{task.applied
-          ? task.candidateOnCanvas ? '，已添加为新卡' : '，新卡已撤销或删除'
+        <p role="status" className="organize-status"><strong>{verification ? (task.verificationFixture ? ui("模拟查证") : actionName) : ui(modeName(task.mode))}</strong> {stateName(task.state)}{task.applied
+          ? task.candidateOnCanvas ? ui("，已添加为新卡") : ui("，新卡已撤销或删除")
           : ''}</p>
-        {task.error && <p role="alert" className="organize-error">{task.error}</p>}
-        {canRetry && retryBlockedReason && <p className="organize-muted">{retryBlockedReason}</p>}
-        {latestVerification && <p role="status" className="organize-error">
-          第 {task.attempt} 次查证{latestVerification.evidence.status === 'access_failed' ? `访问失败。 ${latestVerification.evidence.reason}`
+        {task.error && <p role="alert" className="organize-error">{chatFeedback(task.error, ui)}</p>}
+        {canRetry && retryBlockedReason && <p className="organize-muted">{chatFeedback(retryBlockedReason, ui)}</p>}
+        {latestVerification && <p role="status" className="organize-error">{ui("第 {0} 次查证", task.attempt)}{latestVerification.evidence.status === 'access_failed' ? ui("访问失败。 {0}", chatFeedback(latestVerification.evidence.reason, ui))
             : latestVerification.evidence.status === 'not_accessed' || latestVerification.evidence.status === 'not_retained'
-              ? `未取得可回查的原文。 ${latestVerification.evidence.reason}` : '未得到可添加的结果。'}
+              ? ui("未取得可回查的原文。 {0}", chatFeedback(latestVerification.evidence.reason, ui)) : ui("未得到可添加的结果。")}
         </p>}
-        {latestVerificationOutput && <ReviewGaps gaps={latestVerificationOutput.gaps} heading={`第 ${task.attempt} 次查证资料缺口`} />}
-        {task.output && task.outputAttempt !== task.attempt && <p className="organize-muted">下方显示第 {task.outputAttempt} 次的结果。</p>}
+        {latestVerificationOutput && <ReviewGaps gaps={latestVerificationOutput.gaps.map(gap => chatFeedback(gap, ui))} heading={ui("第 {0} 次查证资料缺口", task.attempt)} />}
+        {task.output && task.outputAttempt !== task.attempt && <p className="organize-muted">{ui("下方显示第")} {task.outputAttempt} {ui("次的结果。")}</p>}
         {task.verification && <VerificationScope query={task.verification} subject={task.output?.verification?.subject} />}
         {task.verification && task.output?.verification && <VerificationReview projectId={projectId}
           query={task.verification} result={task.output.verification} fixture={task.verificationFixture === true} />}
         {task.output?.candidate && (verification ? <details className="organize-result">
-          <summary>要添加的卡片内容</summary>
+          <summary>{ui("要添加的卡片内容")}</summary>
           <h3>{task.output.candidate.title}</h3>
           <p>{task.output.candidate.text}</p>
         </details> : <article className="organize-result">
           <h3>{task.output.candidate.title}</h3>
           <p>{task.output.candidate.text}</p>
         </article>)}
-        {task.output && <ReviewGaps gaps={task.output.gaps} />}
-        {task.cutCopyAvailable && !stale && !pendingAdd && <p className="organize-muted">
-          之前添加的卡片仍有首次粘贴资格。另建会生成一张独立的候选卡。
-        </p>}
+        {task.output && <ReviewGaps gaps={verification ? task.output.gaps.map(gap => chatFeedback(gap, ui)) : task.output.gaps} />}
+        {task.cutCopyAvailable && !stale && !pendingAdd && <p className="organize-muted">{ui("之前添加的卡片仍有首次粘贴资格。另建会生成一张独立的候选卡。")} </p>}
         <details>
-          <summary>{verification ? '原卡版本和查证尝试' : '输入范围与用量'}</summary>
-          {!verification && <p>{task.input.title === null ? '未选标题' : `标题：${task.input.title}`}，选了 {task.input.blocks.length} 个正文块，另有 {task.input.omittedBlockCount} 个块未处理。</p>}
+          <summary>{verification ? ui("原卡版本和查证尝试") : ui("输入范围与用量")}</summary>
+          {!verification && <p>{task.input.title === null ? ui("未选标题") : ui("标题：{0}", task.input.title)}{ui("，选了")} {task.input.blocks.length} {ui("个正文块，另有")} {task.input.omittedBlockCount} {ui("个块未处理。")}</p>}
           {task.input.blocks.map(block => <p className="organize-trace" key={block.id}>{block.text}</p>)}
-          <p className="organize-trace">标题版本 {task.input.thoughtVersionId}<br />正文版本 {task.input.bodyVersionId}<br />任务 {task.id}</p>
-          {task.verification ? <ul>{task.attempts.map(attempt => <li key={attempt.number}>
-            第 {attempt.number} 次 · {new Date(attempt.requestedAt).toLocaleString()} · {stateName(attempt.state)}
-            {attempt.error && <p>{attempt.error}</p>}
+          <p className="organize-trace">{ui("标题版本")} {task.input.thoughtVersionId}<br />{ui("正文版本")} {task.input.bodyVersionId}<br />{ui("任务")} {task.id}</p>
+          {task.verification ? <ul>{task.attempts.map(attempt => <li key={attempt.number}>{ui("第 {0} 次 ·", attempt.number)} {new Date(attempt.requestedAt).toLocaleString()} · {stateName(attempt.state)}
+            {attempt.error && <p>{chatFeedback(attempt.error, ui)}</p>}
             {attempt.output?.verification && attempt.number !== task.outputAttempt && <details>
-              <summary>查看这次结果</summary>
+              <summary>{ui("查看这次结果")}</summary>
               <VerificationReview projectId={projectId} query={task.verification!} result={attempt.output.verification}
                 fixture={task.verificationFixture === true} />
-              <ReviewGaps gaps={attempt.output.gaps} />
+              <ReviewGaps gaps={attempt.output.gaps.map(gap => chatFeedback(gap, ui))} />
             </details>}
-          </li>)}</ul> : task.mode === 'simulate' ? <p>模拟在工作台中生成，无模型用量。</p> : <>
-            <p>模型 {task.model}。费用未知。</p>
-            <ul>{task.attempts.map(attempt => <li key={attempt.number}>
-              第 {attempt.number} 次，{new Date(attempt.requestedAt).toLocaleString()}，{states[attempt.state]}
-              {attempt.error && <p>{attempt.error}</p>}
+          </li>)}</ul> : task.mode === 'simulate' ? <p>{ui("模拟在工作台中生成，无模型用量。")}</p> : <>
+            <p>{ui("模型")} {task.model}{ui("。费用未知。")}</p>
+            <ul>{task.attempts.map(attempt => <li key={attempt.number}>{ui("第 {0} 次，", attempt.number)}{new Date(attempt.requestedAt).toLocaleString()}，{ui(states[attempt.state])}
+              {attempt.error && <p>{chatFeedback(attempt.error, ui)}</p>}
               {attempt.output && attempt.number !== task.outputAttempt && <details>
-                <summary>查看这次结果</summary>
+                <summary>{ui("查看这次结果")}</summary>
                 {attempt.output.candidate && <p className="organize-trace">{attempt.output.candidate.title}<br />{attempt.output.candidate.text}</p>}
                 {!!attempt.output.gaps.length && <ul>{attempt.output.gaps.map((gap, index) => <li key={index}>{gap}</li>)}</ul>}
               </details>}
-              {attempt.usage?.modelDigest && <p className="organize-trace">{task.model?.startsWith('openai/') ? '模型配置摘要' : '模型摘要'} {attempt.usage.modelDigest}</p>}
+              {attempt.usage?.modelDigest && <p className="organize-trace">{task.model?.startsWith('openai/') ? ui("模型配置摘要") : ui("模型摘要")} {attempt.usage.modelDigest}</p>}
               {attempt.usage?.attempts.length ? <ul>{attempt.usage.attempts.map((call, index) => {
                 const phase = call.phase ?? (index === 0 ? 'generate' : 'repair');
-                return <li key={index}>{phase === 'repair' ? '格式修复' : '生成候选'} · {call.requestedModel ? `请求模型 ${call.requestedModel}` : call.model}
-                  {call.model.startsWith('openai/') && `，返回模型 ${call.returnedModel ?? '未知'}`}
-                  {call.returnedModel === 'gpt-6-luna' && '（具体日期版本未知）'}，
-                  {call.responseReceived === false ? '已发起，用量未返回'
-                    : `输入 ${call.inputTokens ?? '未知'}、输出 ${call.outputTokens ?? '未知'} token`}
+                return <li key={index}>{phase === 'repair' ? ui("格式修复") : ui("生成候选")} · {call.requestedModel ? ui("请求模型 {0}", call.requestedModel) : call.model}
+                  {call.model.startsWith('openai/') && ui("，返回模型 {0}", call.returnedModel ?? ui("未知"))}
+                  {call.returnedModel === 'gpt-6-luna' && ui("（具体日期版本未知）")}，
+                  {call.responseReceived === false ? ui("已发起，用量未返回")
+                    : ui("输入 {0}、输出 {1} token", call.inputTokens ?? ui("未知"), call.outputTokens ?? ui("未知"))}
                   {call.responseReceived !== false && call.model.startsWith('openai/') &&
-                    (call.cachedInputTokens == null ? '，缓存命中未知' : `，缓存命中 ${call.cachedInputTokens} token`)}
-                  {call.providerRequestId && `，请求号 ${call.providerRequestId}`}</li>;
+                    (call.cachedInputTokens == null ? ui("，缓存命中未知") : ui("，缓存命中 {0} token", call.cachedInputTokens))}
+                  {call.providerRequestId && ui("，请求号 {0}", call.providerRequestId)}</li>;
               })}</ul>
-                : attempt.state === 'running' ? '，正在检查模型' : '，未记录模型调用'}
+                : attempt.state === 'running' ? ui("，正在检查模型") : ui("，未记录模型调用")}
             </li>)}</ul>
           </>}
         </details>
-      </> : !starting && <p>{model === undefined ? `正在读取${recordName}。`
-        : history.length ? `请选择要查看的${recordName}。` : `还没有${recordName}。请从卡片的 ${verification ? '公开查证' : 'AI'} 入口开始。`}</p>}
-      {starting && <p role="status">{cancellingStart ? '正在确认取消'
-        : cancellationRequested ? '取消结果未确认' : verification ? '正在发起查证' : '正在检查整理模型'}</p>}
+      </> : !starting && <p>{model === undefined ? ui("正在读取{0}。", recordName)
+        : history.length ? ui("请选择要查看的{0}。", recordName) : ui("还没有{0}。请从卡片的 {1} 入口开始。", recordName, verification ? ui("公开查证") : "AI")}</p>}
+      {starting && <p role="status">{cancellingStart ? ui("正在确认取消")
+        : cancellationRequested ? ui("取消结果未确认") : verification ? ui("正在发起查证") : ui("正在检查整理模型")}</p>}
     </div>
     <footer>
-      {visibleDisclosure && <p id="organize-send-disclosure" className="organize-muted organize-send-disclosure">
-        发送给 OpenAI API 的内容仅限{task ? '此任务原先选定并保存的' : '本次勾选的'}标题和正文文字，用于生成整理候选。请求关闭 OpenAI 用于后续取回的响应存储。{visibleDisclosure.retention}
+      {visibleDisclosure && <p id="organize-send-disclosure" className="organize-muted organize-send-disclosure">{ui("发送给 OpenAI API 的内容仅限")}{task ? ui("此任务原先选定并保存的") : ui("本次勾选的")}{ui("标题和正文文字，用于生成整理候选。请求关闭 OpenAI 用于后续取回的响应存储。")}{visibleDisclosure.retention}
       </p>}
       {task ? <>
-        {task.state === 'running' && <button type="button" disabled={busy} onClick={() => void change('cancel')}>取消任务</button>}
+        {task.state === 'running' && <button type="button" disabled={busy} onClick={() => void change('cancel')}>{ui("取消任务")}</button>}
         {canRetry &&
           <button type="button" disabled={busy || stale || checkingRetry || !!retryBlockedReason || (openAIRetry && !visibleDisclosure)}
             aria-describedby={visibleDisclosure ? 'organize-send-disclosure' : undefined}
-            onClick={() => void change('retry')}>{verification ? '重试查证' : '重试整理'}</button>}
+            onClick={() => void change('retry')}>{verification ? ui("重试查证") : ui("重试整理")}</button>}
         {pendingAdd
-          ? <button type="button" className="primary" disabled={busy} onClick={() => void add()}>确认添加结果</button>
+          ? <button type="button" className="primary" disabled={busy} onClick={() => void add()}>{ui("确认添加结果")}</button>
           : task.cutCopyAvailable
-          ? <button type="button" className="primary" disabled={busy || stale} onClick={() => void add(true)}>另建候选卡</button>
+          ? <button type="button" className="primary" disabled={busy || stale} onClick={() => void add(true)}>{ui("另建候选卡")}</button>
           : task.addAvailable &&
             <button type="button" className="primary" disabled={busy || stale} onClick={() => void add()}>
-              {previousVerification ? `添加第 ${task.outputAttempt} 次结果` : '添加为新卡'}
+              {previousVerification ? ui("添加第 {0} 次结果", task.outputAttempt) : ui("添加为新卡")}
             </button>}
       </> : starting
-      ? <button type="button" ref={cancelStartButton} aria-disabled={cancelStartBlocked} onClick={() => void cancelStart()}>取消任务</button>
+      ? <button type="button" ref={cancelStartButton} aria-disabled={cancelStartBlocked} onClick={() => void cancelStart()}>{ui("取消任务")}</button>
       : source && (verification ? <button type="button" className="primary"
-        disabled={busy || stale || !query?.success || model === undefined || !!modelStatus?.blockedReason} onClick={() => void start('real')}>开始查证</button> : <>
+        disabled={busy || stale || !query?.success || model === undefined || !!modelStatus?.blockedReason} onClick={() => void start('real')}>{ui("开始查证")}</button> : <>
         <button type="button" disabled={busy || stale || !length || length > 24_000 || selected.length > 100 || model === undefined}
-          onClick={() => void start('simulate')}>试用模拟整理</button>
+          onClick={() => void start('simulate')}>{ui("试用模拟整理")}</button>
         <button type="button" className="primary" disabled={busy || stale || !model || (openAIStart && !visibleDisclosure) || !length || length > 24_000 || selected.length > 100}
           aria-describedby={visibleDisclosure ? 'organize-send-disclosure' : undefined}
-          onClick={() => void start('real')}>用模型整理</button>
+          onClick={() => void start('real')}>{ui("用模型整理")}</button>
       </>)}
     </footer>
   </dialog>;

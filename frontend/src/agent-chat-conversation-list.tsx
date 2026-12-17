@@ -1,3 +1,4 @@
+import { useChatText } from './chat-language';
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 const stateLabels = {
@@ -29,6 +30,7 @@ export function ConversationList({ id, scopeControl, focusScope, state, rows, se
   selectedId: string | undefined; project: string; pending: boolean; approvalChecking: boolean;
   select: (id: string) => void; close: () => void;
 }) {
+  const ui = useChatText();
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState<ConversationState[]>([]);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -53,7 +55,7 @@ export function ConversationList({ id, scopeControl, focusScope, state, rows, se
     }
   });
 
-  return <section id={id} ref={section} className="agent-chat-conversation-list" aria-label="对话列表"
+  return <section id={id} ref={section} className="agent-chat-conversation-list" aria-label={ui("对话列表")}
     onFocusCapture={event => { if (event.target instanceof HTMLElement) focused.current = event.target; }}
     onKeyDown={event => {
       if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -84,31 +86,30 @@ export function ConversationList({ id, scopeControl, focusScope, state, rows, se
     <div className="agent-chat-list-controls">
       {scopeControl}
       <div className="agent-chat-list-query">
-        <input ref={search} type="search" aria-label="查找对话" placeholder="按名称或编号查找"
+        <input ref={search} type="search" aria-label={ui("查找对话")} placeholder={ui("按名称或编号查找")}
           value={query} onChange={event => setQuery(event.target.value)} />
-        <button type="button" ref={filterButton} aria-label="状态筛选" aria-expanded={filtersOpen}
-          aria-controls={filterId} onClick={() => setFiltersOpen(open => !open)}>
-          状态{filters.length ? ` ${filters.length}` : ''}
+        <button type="button" ref={filterButton} aria-label={ui("状态筛选")} aria-expanded={filtersOpen}
+          aria-controls={filterId} onClick={() => setFiltersOpen(open => !open)}>{ui("状态")}{filters.length ? ` ${filters.length}` : ''}
         </button>
-        <button type="button" aria-label="重置筛选" onClick={() => {
+        <button type="button" aria-label={ui("重置筛选")} onClick={() => {
           setQuery('');
           setFilters([]);
           setFiltersOpen(false);
           search.current?.focus({ preventScroll: true });
-        }}>重置</button>
+        }}>{ui("重置")}</button>
       </div>
-      <div id={filterId} role="group" aria-label="状态筛选" className="agent-chat-list-filters" hidden={!filtersOpen}>
+      <div id={filterId} role="group" aria-label={ui("状态筛选")} className="agent-chat-list-filters" hidden={!filtersOpen}>
         {(Object.keys(stateLabels) as ConversationState[]).map(item => <label key={item}>
           <input type="checkbox" checked={filters.includes(item)} onChange={event => {
             const checked = event.target.checked;
             setFilters(previous => checked ? [...previous, item] : previous.filter(filter => filter !== item));
-          }} />{stateLabels[item]}
+          }} />{ui(stateLabels[item])}
         </label>)}
       </div>
     </div>
     <div className="agent-chat-list-results">
-      {state !== 'ready' ? <p className="agent-chat-session-empty" role="status">{listMessages[state]}</p>
-        : matching.length ? <ul role="list" aria-label="会话">
+      {state !== 'ready' ? <p className="agent-chat-session-empty" role="status">{ui(listMessages[state])}</p>
+        : matching.length ? <ul role="list" aria-label={ui("会话")}>
           {matching.map(row => <li key={row.id} data-current={row.id === selectedId || undefined}>
             <button type="button" className="agent-chat-list-select" data-conversation-id={row.id}
               aria-current={row.id === selectedId || undefined} disabled={pending}
@@ -117,17 +118,17 @@ export function ConversationList({ id, scopeControl, focusScope, state, rows, se
               <span className="agent-chat-session-project" title={project}>{project}</span>
               {row.states.length > 0 && <span className="agent-chat-list-states">
                 {row.states.map(item => <span key={item} className="agent-chat-session-state" data-state={item}>
-                  <span>{item === 'waiting' && row.approvalCount ? `待批准 ${row.approvalCount}` : stateLabels[item]}</span>
-                  {item === 'waiting' && !row.approvalCount && <span>待核验</span>}
+                  <span>{item === 'waiting' && row.approvalCount ? ui("待批准 {0}", row.approvalCount) : ui(stateLabels[item])}</span>
+                  {item === 'waiting' && !row.approvalCount && <span>{ui("待核验")}</span>}
                 </span>)}
               </span>}
             </button>
             {row.visitApproval && <button type="button" className="agent-chat-list-approval"
-              aria-label={`查看待批准请求 · ${row.title}`} aria-disabled={approvalChecking || undefined}
-              disabled={pending} onClick={() => { if (!approvalChecking) row.visitApproval?.(); }}>查看审批</button>}
+              aria-label={ui("查看待批准请求 · {0}", row.title)} aria-disabled={approvalChecking || undefined}
+              disabled={pending} onClick={() => { if (!approvalChecking) row.visitApproval?.(); }}>{ui("查看审批")}</button>}
           </li>)}
         </ul> : <p className="agent-chat-session-empty" role="status">
-          {rows.length ? '没有符合筛选条件的对话。' : '当前范围暂无对话。'}
+          {rows.length ? ui("没有符合筛选条件的对话。") : ui("当前范围暂无对话。")}
         </p>}
     </div>
   </section>;

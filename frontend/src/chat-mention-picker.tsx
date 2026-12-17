@@ -1,3 +1,4 @@
+import { chatText, useChatText } from "./chat-language";
 import type { Language } from "./workspace-language";
 import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -11,9 +12,9 @@ function bodyFragment(body: string, start: number, limit: RegExp) {
   return { start, text: body.slice(start).match(limit)![0] };
 }
 
-function bodyExcerpt(body: string, offset = 0) {
+function bodyExcerpt(body: string, empty: string, offset = 0) {
   const { start, text: excerpt } = bodyFragment(body, offset, /^.{0,96}/u);
-  return (start ? "…" : "") + excerpt + (start + excerpt.length < body.length ? "…" : "") || "正文为空";
+  return (start ? "…" : "") + excerpt + (start + excerpt.length < body.length ? "…" : "") || empty;
 }
 
 function commonPrefix(left: string, right: string) {
@@ -33,11 +34,11 @@ function groupRows(rows: MentionRow[], keyFor: (row: MentionRow) => string) {
   return groups;
 }
 
-function includeEarlierText(peers: MentionRow[]) {
+function includeEarlierText(peers: MentionRow[], ui: ReturnType<typeof chatText>) {
   const textRows = peers.filter(row => row.body);
   if (!textRows.length) return;
   if (textRows.length !== peers.length) {
-    for (const { option } of textRows) option.summary = "正文摘录「" + option.summary + "」";
+    for (const { option } of textRows) option.summary = ui("正文摘录「{0}」", option.summary);
   }
   const bodies = [...new Set(textRows.map(row => row.body))].sort();
   if (bodies.length < 2) return;
@@ -46,17 +47,18 @@ function includeEarlierText(peers: MentionRow[]) {
   // This window contains the first differing character, so every subgroup is smaller.
   for (const [fragment, group] of groups) {
     for (const { option } of group) option.summary = "「" + fragment + "」 · " + option.summary;
-    if (group.length > 1) includeEarlierText(group);
+    if (group.length > 1) includeEarlierText(group, ui);
   }
 }
 
-function optionName({ title, summary, cardId, showIdentity, status }: ChatMentionOption) {
-  return (title + " " + status + " " + summary + (showIdentity ? " 卡片 " + cardId : "")).replace(/\s+/g, " ").trim();
+function optionName({ title, summary, cardId, showIdentity, status }: ChatMentionOption, card: string) {
+  return (title + " " + status + " " + summary + (showIdentity ? " " + card + " " + cardId : "")).replace(/\s+/g, " ").trim();
 }
 
 export function matchingChatMentions(cards: ChatMentionCandidate[], query: string, language: Language): ChatMentionOption[] {
+  const ui = chatText(language);
   const rows = cards.map(({ cardId, title, body, reading, selected }) => ({
-    body, option: { cardId, title, reading: !query && reading, selected: !query && selected, summary: bodyExcerpt(body), showIdentity: false, status: "" },
+    body, option: { cardId, title: title || ui("未命名卡片"), reading: !query && reading, selected: !query && selected, summary: bodyExcerpt(body, ui("正文为空")), showIdentity: false, status: "" },
   }));
   const initialLabels = groupRows(rows, ({ option }) => JSON.stringify([option.title.replace(/\s+/g, " ").trim(), option.summary]));
   for (const peers of initialLabels.values()) {
@@ -66,16 +68,16 @@ export function matchingChatMentions(cards: ChatMentionCandidate[], query: strin
     for (const [index, body] of bodies.entries()) {
       // The closest earlier and later text share the longest prefixes in this group.
       const boundary = Math.max(commonPrefix(body, bodies[index - 1] ?? ""), commonPrefix(body, bodies[index + 1] ?? ""));
-      const summary = bodyExcerpt(body, Math.max(0, boundary - 12));
+      const summary = bodyExcerpt(body, ui("正文为空"), Math.max(0, boundary - 12));
       for (const row of byBody.get(body)!) row.option.summary = summary;
     }
   }
 
-  for (const peers of groupRows(rows, ({ option }) => optionName(option)).values()) {
-    if (peers.length > 1) includeEarlierText(peers);
+  for (const peers of groupRows(rows, ({ option }) => optionName(option, ui("卡片"))).values()) {
+    if (peers.length > 1) includeEarlierText(peers, ui);
   }
   // 同名同文保留身份行，再复查状态文字与另一张卡正文拼成同名的情况。
-  for (const peers of groupRows(rows, ({ option }) => optionName(option)).values()) {
+  for (const peers of groupRows(rows, ({ option }) => optionName(option, ui("卡片"))).values()) {
     if (peers.length > 1) for (const { option } of peers) option.showIdentity = true;
   }
   const english = language === "en";
@@ -88,7 +90,7 @@ export function matchingChatMentions(cards: ChatMentionCandidate[], query: strin
   }
   // Recheck the actual names because a body can contain the same words as an identity line.
   while (true) {
-    const sharedNames = [...groupRows(rows, ({ option }) => optionName(option)).values()];
+    const sharedNames = [...groupRows(rows, ({ option }) => optionName(option, ui("卡片"))).values()];
     const unresolved = sharedNames.flatMap(peers => peers.length > 1 ? peers.filter(({ option }) => !option.showIdentity) : []);
     if (!unresolved.length) break;
     for (const { option } of unresolved) option.showIdentity = true;
@@ -110,6 +112,7 @@ export function ChatMentionPicker({ anchor, listId, options, active, query, sear
   onPick: (cardId: string) => void;
   onDismiss: () => void;
 }) {
+  const ui = useChatText();
   const popup = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -176,20 +179,20 @@ export function ChatMentionPicker({ anchor, listId, options, active, query, sear
   }, [anchor, onDismiss]);
 
   return createPortal(<div ref={popup} className="agent-chat-mention-picker" data-chat-layout-control>
-    {assisted && <input ref={input} role="combobox" aria-label="搜索引用卡片" aria-expanded="true" aria-controls={listId}
+    {assisted && <input ref={input} role="combobox" aria-label={ui("搜索引用卡片")} aria-expanded="true" aria-controls={listId}
       aria-autocomplete="list" aria-activedescendant={active < 0 ? undefined : listId + "-" + active}
-      value={search} placeholder="搜索卡片" onChange={event => onSearch(event.target.value)}
+      value={search} placeholder={ui("搜索卡片")} onChange={event => onSearch(event.target.value)}
       onKeyDown={onKeyDown} onCompositionEnd={onCompositionEnd} onBlur={onDismiss} />}
-    <div ref={list} id={listId} className="agent-chat-mention-options" role="listbox" aria-label="引用项目卡片"
+    <div ref={list} id={listId} className="agent-chat-mention-options" role="listbox" aria-label={ui("引用项目卡片")}
       onMouseDown={event => event.preventDefault()}>
       {options.map(({ cardId, title, summary, showIdentity, status }, index) =>
         <div key={cardId} id={listId + "-" + index} role="option" aria-selected={active === index} onClick={() => onPick(cardId)}>
           <strong>{title}</strong>
           {status && <span>{status}</span>}
           <span>{summary}</span>
-          {showIdentity && <span>卡片 {cardId}</span>}
+          {showIdentity && <span>{ui("卡片")} {cardId}</span>}
         </div>)}
     </div>
-    {!options.length && <p role="status">没有匹配的卡片</p>}
+    {!options.length && <p role="status">{ui("没有匹配的卡片")}</p>}
   </div>, document.body);
 }

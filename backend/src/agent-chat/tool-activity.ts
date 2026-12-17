@@ -17,6 +17,8 @@ type ActivityScope = z.infer<typeof activityScope>;
 export type NativeToolStatus = z.infer<typeof nativeStatus> | 'blocked' | 'interrupted' | 'waitingApproval' | 'waitingInput' | 'unverified';
 export type NativeToolActivity = ActivityScope & {
   kind: NativeToolItem['type'] | 'requestUserInput'; status: NativeToolStatus; summary: string;
+  // UTF-16 offsets into the original text. Never infer labels from command output or patches.
+  labelRanges?: [number, number][];
 };
 const inputQuestions = z.array(z.object({ header: z.string(), question: z.string() }));
 export function questionFingerprint(questions: readonly { id: string; header: string; question: string;
@@ -42,9 +44,21 @@ const labels: Record<NativeToolStatus, string> = {
   interrupted: '已中断', waitingApproval: '等待审批', waitingInput: '等待回答', unverified: '结果未确认',
 };
 
-export function toolActivityMessage(tool: NativeToolActivity, details: string[], label = labels[tool.status]) {
-  return { id: tool.itemId, role: 'tool' as const,
-    text: [label, ...details.filter(Boolean)].join('\n'), tool };
+type ToolLine = string | { label: string; value?: string };
+
+export function toolActivityMessage(tool: NativeToolActivity, details: ToolLine[], label = labels[tool.status]) {
+  let text = label;
+  const labelRanges: [number, number][] = [[0, label.length]];
+  for (const line of details) {
+    if (!line) continue;
+    text += '\n';
+    if (typeof line === 'string') text += line;
+    else {
+      labelRanges.push([text.length, text.length + line.label.length]);
+      text += line.label + (line.value === undefined ? '' : ' ' + line.value);
+    }
+  }
+  return { id: tool.itemId, role: 'tool' as const, text, tool: { ...tool, labelRanges } };
 }
 
 export function nativeToolMessage(item: NativeToolItem, scope: Omit<ActivityScope, 'itemId'>,
@@ -55,13 +69,13 @@ export function nativeToolMessage(item: NativeToolItem, scope: Omit<ActivityScop
     : native === 'inProgress' && turnStatus !== 'inProgress' ? 'unverified'
     : native ?? 'unverified';
   const summary = item.command ?? item.changes?.[0]?.path ?? '';
-  const changes = item.changes?.map(({ path, diff, kind }) => {
+  const changes = item.changes?.flatMap<ToolLine>(({ path, diff, kind }) => {
     const destination = kind?.move_path ?? kind?.movePath;
     const operation = kind?.type === 'add' ? '新增' : kind?.type === 'delete' ? '删除' : kind?.type === 'update' ? '修改' : '';
-    return [operation ? `${operation} ${path}` : path, destination ? `移动至 ${destination}` : undefined, diff].filter(Boolean).join('\n');
+    return [operation ? { label: operation, value: path } : path, destination ? { label: '移动至', value: destination } : '', diff];
   }) ?? [];
   return toolActivityMessage({ ...scope, itemId: item.id, kind: item.type, status, summary },
-    [item.command ?? '', item.cwd ? `工作目录 ${item.cwd}` : '', item.exitCode != null ? `退出码 ${item.exitCode}` : '',
+    [item.command ?? '', item.cwd ? { label: '工作目录', value: item.cwd } : '', item.exitCode != null ? { label: '退出码', value: String(item.exitCode) } : '',
       item.aggregatedOutput ?? '', ...changes],
     status === 'unverified' && turnStatus === 'interrupted' ? '本轮已中断，工具结果未确认' : undefined);
 }
@@ -70,5 +84,5 @@ export function inputActivityMessage(scope: ActivityScope, questions: z.infer<ty
   status: NativeToolStatus, positionUnknown = false) {
   const summary = questions[0]?.header || questions[0]?.question || '';
   return toolActivityMessage({ ...scope, kind: 'requestUserInput', status, summary },
-    [...questions.flatMap(({ header, question }) => [header, question]), ...(positionUnknown ? ['同回合内的具体位置未确认。'] : [])]);
+    [...questions.flatMap(({ header, question }) => [header, question]), ...(positionUnknown ? [{ label: '同回合内的具体位置未确认。' }] : [])]);
 }

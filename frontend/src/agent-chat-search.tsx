@@ -1,3 +1,4 @@
+import { useChatText } from './chat-language';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { CardIcon } from './card-icons';
 
@@ -54,6 +55,7 @@ export function ChatConversationSearch({ state, transcript, scope, input, locate
   close: () => void;
   locate: (article: HTMLElement, keyword: string) => void;
 }) {
+  const ui = useChatText();
   const [messages, setMessages] = useState<SearchMessage[]>([]);
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState<string | null>();
@@ -114,7 +116,7 @@ export function ChatConversationSearch({ state, transcript, scope, input, locate
     locate(target, keyword);
   }
 
-  return <section role="search" aria-label="搜索本对话" className="agent-chat-search"
+  return <section role="search" aria-label={ui("搜索本对话")} className="agent-chat-search"
     onKeyDown={event => {
       if (event.defaultPrevented) return;
       if (event.nativeEvent.isComposing || event.keyCode === 229 || composing.current) {
@@ -136,7 +138,7 @@ export function ChatConversationSearch({ state, transcript, scope, input, locate
       }
     }}>
     <div className="agent-chat-search-bar">
-      <input ref={input} type="search" aria-label="搜索本对话" placeholder="搜索本对话" autoComplete="off"
+      <input ref={input} type="search" aria-label={ui("搜索本对话")} placeholder={ui("搜索本对话")} autoComplete="off"
         aria-controls={hits.length ? listId : undefined} aria-activedescendant={activeOption} aria-describedby={feedbackId}
         value={query} onChange={event => {
           const next = event.currentTarget.value;
@@ -148,19 +150,19 @@ export function ChatConversationSearch({ state, transcript, scope, input, locate
         }}
         onCompositionStart={() => { composing.current = true; }}
         onCompositionEnd={() => { composing.current = false; lastCompositionEnd.current = performance.now(); }} />
-      <button className="agent-chat-search-close" type="button" aria-label="关闭对话搜索" onClick={close}><CardIcon name="关闭" /></button>
+      <button className="agent-chat-search-close" type="button" aria-label={ui("关闭对话搜索")} onClick={close}><CardIcon name="关闭" /></button>
     </div>
     <p id={feedbackId} role="status">
-      {state === 'loading' ? '正在读取对话历史…'
-        : state === 'failed' ? '暂时无法读取对话历史。'
-        : hits.length ? `${hits.length} 条消息，共 ${hits.reduce((sum, hit) => sum + hit.count, 0)} 处命中`
-        : keyword ? '已读取的消息里没有匹配。' : '输入要查找的文字。'}
+      {state === 'loading' ? ui("正在读取对话历史…")
+        : state === 'failed' ? ui("暂时无法读取对话历史。")
+        : hits.length ? ui("{0} 条消息，共 {1} 处命中", hits.length, hits.reduce((sum, hit) => sum + hit.count, 0))
+        : keyword ? ui("已读取的消息里没有匹配。") : ui("输入要查找的文字。")}
     </p>
-    {!!hits.length && <div id={listId} ref={resultList} className="agent-chat-search-results" role="listbox" aria-label="搜索结果">
+    {!!hits.length && <div id={listId} ref={resultList} className="agent-chat-search-results" role="listbox" aria-label={ui("搜索结果")}>
       {hits.map(({ id, role, count, context: [before, match, after] }, index) =>
         <button type="button" role="option" tabIndex={-1} key={id} id={`${listId}-${index}`} aria-selected={id === activeId}
           onClick={() => goTo(id)}>
-          <span className="agent-chat-search-result-meta"><span>{roleLabels[role]}</span><span>{count} 处</span></span>
+          <span className="agent-chat-search-result-meta"><span>{ui(roleLabels[role])}</span><span>{count} {ui("处")}</span></span>
           <span>{before}<mark>{match}</mark>{after}</span>
         </button>)}
     </div>}

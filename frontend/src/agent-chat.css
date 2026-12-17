@@ -567,6 +567,10 @@
   font-size: 11px;
   line-height: 16px;
 }
+.agent-chat-meta-bar:lang(en) { flex-wrap: wrap; row-gap: 0; }
+.agent-chat-meta-bar:lang(en) .agent-chat-meta-items { flex-basis: 100%; }
+.agent-chat-meta-bar:lang(en) .agent-chat-permissions { flex: 1 1 0; min-width: 0; }
+.agent-chat-meta-bar:lang(en) .agent-chat-permissions-trigger { overflow-wrap: anywhere; }
 .agent-chat-meta-items { display: flex; flex-wrap: wrap; min-width: 0; }
 .agent-chat-meta-state {
   display: flex;

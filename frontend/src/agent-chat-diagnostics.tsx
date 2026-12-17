@@ -1,8 +1,10 @@
+import { useChatText } from './chat-language';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 export function DiagnosticValue({ label, value, disabled, beforeCopy }: {
   label: string; value: string; disabled?: boolean; beforeCopy?: () => boolean;
 }) {
+  const ui = useChatText();
   const code = useRef<HTMLElement>(null);
   const copying = useRef(false);
   const timer = useRef<number | undefined>(undefined);
@@ -40,12 +42,12 @@ export function DiagnosticValue({ label, value, disabled, beforeCopy }: {
 
   return <div className="agent-chat-diagnostic-value">
     <code tabIndex={-1} ref={code}>{value}</code>
-    <button type="button" aria-label={`复制${label}`} disabled={disabled} onClick={() => void copy()}>
-      {feedback === 'copied' ? '已复制' : '复制'}
+    <button type="button" aria-label={ui("复制{0}", label)} disabled={disabled} onClick={() => void copy()}>
+      {feedback === 'copied' ? ui("已复制") : ui("复制")}
     </button>
     <span role="status" className={feedback === 'manual' ? 'agent-chat-copy-hint' : 'agent-chat-live-status'}>
-      {feedback === 'copied' && '已复制'}
-      {feedback === 'manual' && '无法访问剪贴板。请按 Ctrl/Cmd+C 复制。'}
+      {feedback === 'copied' && ui("已复制")}
+      {feedback === 'manual' && ui("无法访问剪贴板。请按 Ctrl/Cmd+C 复制。")}
     </span>
   </div>;
 }

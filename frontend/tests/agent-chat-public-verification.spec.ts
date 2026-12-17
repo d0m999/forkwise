@@ -165,6 +165,11 @@ test('正式右栏按次批准 SEC 查证并在同一原生对话读回', async 
     { headers: authentication() })).ok()).toBe(true);
   expect(requests()).toHaveLength(5);
 
+  // 移除和恢复由测试直接调用 API。若界面在两者之间读到 404，须从界面刷新已恢复的对话。
+  await (await chatMenuAction(chat, '刷新')).click();
+  await expect(transcript.getByText('本地提问哨兵', { exact: true })).toBeVisible();
+  await expect(transcript.getByRole('button', { name: /公开查证.*预览已失效/u })).toBeVisible();
+  expect(requests()).toHaveLength(5);
   const pendingAtRestart = await request.post(scopePath(before.project.id), { headers: authentication(), data: {
     cik: '1234', taxonomy: 'us-gaap', tag: 'Assets', unit: 'USD', periodStart: null,
     periodEnd: '2024-12-31', knownByDate: '2025-03-19',
@@ -185,6 +190,7 @@ test('正式右栏按次批准 SEC 查证并在同一原生对话读回', async 
   await page.getByRole('tab', { name: '未命名研究', exact: false }).click();
   await reopenChat(page, chat);
   await chooseConversation(chat, id);
+  await expect(transcript.getByText('本地提问哨兵', { exact: true })).toBeVisible();
   await matched.click();
   await expect(details).toContainText('9007199254740993');
   const link = await details.getByRole('link', { name: '下载查证原文' }).getAttribute('href');
@@ -232,6 +238,8 @@ test('同一预览在断线后可继续审批，查证保持第一轮的位置�
   await page.reload();
   await reopenChat(page, chat);
   await chooseConversation(chat, first.id);
+  // 先等原回合读回，避免在查证记录还未归入该回合时展开临时的对话级记录。
+  await expect(transcript.locator(`[data-message-id="turn-status-${first.activeTurnId}"]`)).toBeVisible();
   const pending = transcript.getByRole('button', { name: /公开查证.*已预览/u });
   const resume = pending.locator('..').getByRole('button', { name: '继续确认原预览' });
   await pending.click();

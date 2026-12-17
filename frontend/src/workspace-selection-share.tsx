@@ -1,3 +1,4 @@
+import { chatFeedback, useChatText } from './chat-language';
 import { useMessages } from './workspace-language';
 import { useTooltips } from './workspace-appearance';
 import { useLayoutEffect, useState, type RefObject } from 'react';
@@ -48,6 +49,7 @@ export function WorkspaceSelectionShare({ project, targets, disabled, dialog }: 
 function SelectionDialog({ project, targets, dialog, close, pending, retainPending }: Omit<Props, 'disabled'> & {
   close: () => void; pending: ShareConfirmationAttempt | undefined; retainPending: (attempt: ShareConfirmationAttempt | undefined) => void;
 }) {
+  const ui = useChatText();
   const base = '/api/mapping/projects/' + encodeURIComponent(project.id);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [sessionId, setSessionId] = useState('');
@@ -102,30 +104,29 @@ function SelectionDialog({ project, targets, dialog, close, pending, retainPendi
   return <dialog ref={dialog} className="workspace-backup workspace-external-access" aria-labelledby="selection-share-title"
     onCancel={event => { event.preventDefault(); if (!busy) close(); }} onKeyDown={event => event.stopPropagation()}>
     <header>
-      <h2 id="selection-share-title">分享选区给外部 Agent</h2>
-      <button type="button" autoFocus disabled={busy} onClick={close}>关闭</button>
+      <h2 id="selection-share-title">{ui("分享选区给外部 Agent")}</h2>
+      <button type="button" autoFocus disabled={busy} onClick={close}>{ui("关闭")}</button>
     </header>
-    <p className="workspace-backup-version">当前项目 · {project.name}</p>
-    {error && <p role="alert">{error}</p>}
+    <p className="workspace-backup-version">{ui("当前项目 ·")} {project.name}</p>
+    {error && <p role="alert">{chatFeedback(error, ui)}</p>}
     {shared ? <section>
-      <p role="status">{notice || `已分享 ${shared.memberCount} 个保存对象 · 修订 ${shared.revision}`}</p>
-      {shared.snapshot === null && <p>初始快照已失效，可凭分享编号在原范围开启最新保存版本。</p>}
-      <label>分享编号<input readOnly value={shared.shareId} onFocus={event => event.currentTarget.select()} /></label>
+      <p role="status">{ui(notice) || ui("已分享 {0} 个保存对象 · 修订 {1}", shared.memberCount, shared.revision)}</p>
+      {shared.snapshot === null && <p>{ui("初始快照已失效，可凭分享编号在原范围开启最新保存版本。")}</p>}
+      <label>{ui("分享编号")}<input readOnly value={shared.shareId} onFocus={event => event.currentTarget.select()} /></label>
       <button type="button" onClick={() => void navigator.clipboard.writeText(shared.shareId)
-        .then(() => setNotice('已复制分享编号'), () => setError('复制分享编号失败，请手动选取。'))}>复制分享编号</button>
+        .then(() => setNotice('已复制分享编号'), () => setError('复制分享编号失败，请手动选取。'))}>{ui("复制分享编号")}</button>
     </section> : pending ? <section>
-      <p>上次确认分享的结果待核对。重试会沿用此前确认的会话和范围。</p>
-      <button type="button" disabled={busy} onClick={() => void submit()}>重试确认分享</button>
+      <p>{ui("上次确认分享的结果待核对。重试会沿用此前确认的会话和范围。")}</p>
+      <button type="button" disabled={busy} onClick={() => void submit()}>{ui("重试确认分享")}</button>
     </section> : <form onSubmit={event => { event.preventDefault(); void submit(); }}>
-      {!busy && !sessions.length && <p>请先在「外部 Agent 授权」批准可读取当前项目的会话。</p>}
+      {!busy && !sessions.length && <p>{ui("请先在「外部 Agent 授权」批准可读取当前项目的会话。")}</p>}
       {sessions.length > 0 && <>
-        <label>接收会话
-          <select value={sessionId} required disabled={busy} onChange={event => {
+        <label>{ui("接收会话")} <select value={sessionId} required disabled={busy} onChange={event => {
             setSessionId(event.target.value);
             setIncludeAdjacentConnectors(false);
             setPreview(undefined);
           }}>
-            <option value="">请选择</option>
+            <option value="">{ui("请选择")}</option>
             {sessions.map(row => <option key={row.id} value={row.id}>{row.label} · {row.id}</option>)}
           </select>
         </label>
@@ -133,17 +134,16 @@ function SelectionDialog({ project, targets, dialog, close, pending, retainPendi
           <input type="checkbox" checked={includeAdjacentConnectors} disabled={busy} onChange={event => {
             setIncludeAdjacentConnectors(event.target.checked);
             setPreview(undefined);
-          }} />包括获准卡片的一跳连线
-        </label>}
+          }} />{ui("包括获准卡片的一跳连线")} </label>}
         {preview ? <>
-          <p>将分享以下 {preview.members.length} 个已保存对象 · 修订 {preview.revision}</p>
-          {preview.restricted && <p>有对象超出会话范围或已不可用。</p>}
-          <ul className="external-access-options" aria-label="将分享的已保存对象">
-            {preview.members.map(row => <li key={row.reference}><span>{labels[row.kind]} · {row.label || row.id}</span>
+          <p>{ui("将分享以下")} {preview.members.length} {ui("个已保存对象 · 修订")} {preview.revision}</p>
+          {preview.restricted && <p>{ui("有对象超出会话范围或已不可用。")}</p>}
+          <ul className="external-access-options" aria-label={ui("将分享的已保存对象")}>
+            {preview.members.map(row => <li key={row.reference}><span>{ui(labels[row.kind])} · {row.label || row.id}</span>
               {row.label && row.label !== row.id && <small> · {row.id}</small>}</li>)}
           </ul>
-        </> : <p>分区与组合按已保存的成员展开。之后的草稿和新增成员留在工作台。</p>}
-        <button type="submit" disabled={!sessionId || busy}>{preview ? '确认分享' : '核对分享范围'}</button>
+        </> : <p>{ui("分区与组合按已保存的成员展开。之后的草稿和新增成员留在工作台。")}</p>}
+        <button type="submit" disabled={!sessionId || busy}>{preview ? ui("确认分享") : ui("核对分享范围")}</button>
       </>}
     </form>}
   </dialog>;

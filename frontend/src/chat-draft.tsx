@@ -1,3 +1,4 @@
+import { chatFeedback, useChatText } from './chat-language';
 import { useTooltips } from './workspace-appearance';
 import { WorkspaceLanguage } from "./workspace-language";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
@@ -231,6 +232,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
   action: ReactNode;
   metadata: ReactNode;
 }) {
+  const ui = useChatText();
   const tooltips = useTooltips();
   const composer = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -268,6 +270,15 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
     renderDraft(root, draft);
   }, [draft, editor]);
 
+  useLayoutEffect(() => {
+    editor.current?.querySelectorAll<HTMLElement>('[data-chat-card]').forEach(chip => {
+      const part = cards.current[Number(chip.dataset.chatCard)]!;
+      const title = part.title || ui("未命名卡片");
+      chip.setAttribute("aria-label", ui("打开{0}正文", title));
+      if (!part.title) chip.textContent = title;
+    });
+  }, [editor, ui]);
+
   function renderDraft(root: HTMLDivElement, { parts, selection }: DraftEdit) {
     rendered.current = parts;
     cards.current = [];
@@ -285,8 +296,8 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
         chip.contentEditable = "false";
         chip.setAttribute("role", "button");
         chip.tabIndex = 0;
-        const title = part.title || "未命名卡片";
-        chip.setAttribute("aria-label", `打开${title}正文`);
+        const title = part.title || ui("未命名卡片");
+        chip.setAttribute("aria-label", ui("打开{0}正文", title));
         chip.textContent = title;
         children.push(chip);
       }
@@ -468,7 +479,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
   }
 
   return <div className="agent-chat-draft-composer" ref={composer}>
-    <span id="agent-chat-message-label" className="agent-chat-visually-hidden">消息</span>
+    <span id="agent-chat-message-label" className="agent-chat-visually-hidden">{ui("消息")}</span>
     <div ref={editor} id="agent-chat-message" className="agent-chat-draft" role="textbox" tabIndex={0}
     aria-labelledby="agent-chat-message-label" aria-multiline="true" aria-readonly={readOnly} aria-placeholder={placeholder}
     aria-autocomplete={mentionSource ? "list" : undefined} aria-controls={typed ? listId : undefined}
@@ -551,7 +562,7 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
     }} />
     <div className="agent-chat-compose-toolbar">
       {settings}
-      {mentionSource && <button type="button" ref={trigger} className="agent-chat-mention-trigger" aria-label="引用画布卡片" title={tooltips ? '引用画布卡片' : undefined}
+      {mentionSource && <button type="button" ref={trigger} className="agent-chat-mention-trigger" aria-label={ui("引用画布卡片")} title={tooltips ? ui("引用画布卡片") : undefined}
       aria-haspopup="listbox" aria-expanded={!!activeMention} aria-controls={activeMention ? listId : undefined}
       disabled={readOnly} onMouseDown={event => event.preventDefault()} onClick={() => {
         if (composing.current) return;
@@ -578,6 +589,6 @@ export function ChatDraftEditor({ editor, draft, getDraft, change, remember, rea
       }}
       onCompositionEnd={() => { lastCompositionEnd.current = performance.now(); }}
       onPick={pick} onDismiss={() => setMention(undefined)} />}
-    {cardError && <p className="agent-chat-error" role="alert">{cardError}</p>}
+    {cardError && <p className="agent-chat-error" role="alert">{chatFeedback(cardError, ui)}</p>}
   </div>;
 }

@@ -1,3 +1,4 @@
+import { chatFeedback, useChatText } from './chat-language';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { PublicVerificationActivity } from '../../backend/src/agent-chat/public-verification';
 import { VerificationQuery } from '../../backend/src/mapping/verification-contracts';
@@ -66,14 +67,15 @@ export function usePublicVerificationActivities(scope: PublicVerificationScope |
 }
 
 function QueryDisclosure({ row }: { row: PublicVerificationActivity }) {
+  const ui = useChatText();
   return <>
-    {row.fixture && <p><strong>模拟查证</strong> · 使用本机夹具。</p>}
+    {row.fixture && <p><strong>{ui("模拟查证")}</strong> {ui("· 使用本机夹具。")}</p>}
     <dl className="agent-chat-verification-disclosure">
-      <dt>接收方</dt><dd>SEC EDGAR · data.sec.gov</dd>
-      <dt>请求</dt><dd><code>GET {row.url}</code></dd>
-      <dt>传输字段</dt><dd>地址中的 CIK {row.query.cik}。<br />
-        Accept: application/json<br />User-Agent: 本机配置的 SEC 联系标识<br />请求正文为空。</dd>
-      <dt>本机匹配范围</dt><dd>按下列口径在取得的披露中查找。</dd>
+      <dt>{ui("接收方")}</dt><dd>SEC EDGAR · data.sec.gov</dd>
+      <dt>{ui("请求")}</dt><dd><code>GET {row.url}</code></dd>
+      <dt>{ui("传输字段")}</dt><dd>{ui("地址中的 CIK")} {row.query.cik}。<br />
+        Accept: application/json<br />{ui("User-Agent: 本机配置的 SEC 联系标识")}<br />{ui("请求正文为空。")}</dd>
+      <dt>{ui("本机匹配范围")}</dt><dd>{ui("按下列口径在取得的披露中查找。")}</dd>
     </dl>
     <VerificationScope query={row.query} subject={row.result?.verification.subject} />
   </>;
@@ -84,6 +86,7 @@ export function PublicVerificationForm({ scope, request, disabled, initialPrevie
   initialPreview?: PublicVerificationActivity | undefined;
   onReadback: (receiptId: string, notice?: string) => void;
 }) {
+  const ui = useChatText();
   const [draft, setDraft] = useState(emptyVerificationDraft);
   const [preview, setPreview] = useState(initialPreview);
   const [invalid, setInvalid] = useState<string | null>(null);
@@ -140,24 +143,24 @@ export function PublicVerificationForm({ scope, request, disabled, initialPrevie
     if (!controller.signal.aborted) { onReadback(preview.id, notice); onClose(); }
   }
 
-  return <section className="agent-chat-request agent-chat-public-verification-form" aria-label="公开查证">
-    <h3 tabIndex={-1} ref={heading}>{preview ? '确认本次公开查证' : '公开查证'}</h3>
+  return <section className="agent-chat-request agent-chat-public-verification-form" aria-label={ui("公开查证")}>
+    <h3 tabIndex={-1} ref={heading}>{preview ? ui("确认本次公开查证") : ui("公开查证")}</h3>
     {preview ? <>
       <QueryDisclosure row={preview} />
-      <p>本次只访问以上地址。遇到暂时失败时，最多向同一地址发送 3 次。</p>
-      <p>分类体系、指标、单位和日期在本机匹配。聊天、卡片及附件内容留在本机。</p>
-      {preview.blockedReason && <p role="status">{preview.blockedReason}</p>}
+      <p>{ui("本次只访问以上地址。遇到暂时失败时，最多向同一地址发送 3 次。")}</p>
+      <p>{ui("分类体系、指标、单位和日期在本机匹配。聊天、卡片及附件内容留在本机。")}</p>
+      {preview.blockedReason && <p role="status">{chatFeedback(preview.blockedReason, ui)}</p>}
       <div className="agent-chat-public-verification-actions">
         <button type="button" className="agent-chat-primary" disabled={disabled || busy || !!preview.blockedReason}
-          onClick={() => void decide('approve')}>批准并发送一次</button>
-        <button type="button" disabled={disabled || busy} onClick={() => void decide('deny')}>拒绝本次查证</button>
-        <button type="button" disabled={disabled || busy} onClick={() => void decide('cancel')}>取消查证</button>
+          onClick={() => void decide('approve')}>{ui("批准并发送一次")}</button>
+        <button type="button" disabled={disabled || busy} onClick={() => void decide('deny')}>{ui("拒绝本次查证")}</button>
+        <button type="button" disabled={disabled || busy} onClick={() => void decide('cancel')}>{ui("取消查证")}</button>
       </div>
     </> : <form ref={form} onSubmit={event => void prepare(event)}>
       <VerificationForm draft={draft} onChange={setDraft} disabled={disabled || busy} blockedReason={null} invalid={invalid} fixture={false} skipIntro />
       <div className="agent-chat-public-verification-actions">
-        <button type="submit" className="agent-chat-primary" disabled={disabled || busy}>预览请求</button>
-        <button type="button" disabled={busy} onClick={onClose}>取消查证</button>
+        <button type="submit" className="agent-chat-primary" disabled={disabled || busy}>{ui("预览请求")}</button>
+        <button type="button" disabled={busy} onClick={onClose}>{ui("取消查证")}</button>
       </div>
     </form>}
   </section>;
@@ -166,18 +169,19 @@ export function PublicVerificationForm({ scope, request, disabled, initialPrevie
 export function PublicVerificationDetails({ row, projectId, resume }: {
   row: PublicVerificationActivity; projectId?: string | undefined; resume?: (() => void) | undefined;
 }) {
+  const ui = useChatText();
   const query = projectId ? '?' + new URLSearchParams({ projectId }) : '';
   const source = '/api/agent-chat' + verificationPath(row.conversationId) + '/' + encodeURIComponent(row.id) + '/source' + query;
   return <>
-    <p>预览时间 <time dateTime={row.createdAt}>{row.createdAt}</time></p>
-    {row.decidedAt && <p>{row.decision === 'approve' ? '批准时间' : '决定时间'} <time dateTime={row.decidedAt}>{row.decidedAt}</time></p>}
+    <p>{ui("预览时间")} <time dateTime={row.createdAt}>{row.createdAt}</time></p>
+    {row.decidedAt && <p>{row.decision === 'approve' ? ui("批准时间") : ui("决定时间")} <time dateTime={row.decidedAt}>{row.decidedAt}</time></p>}
     <QueryDisclosure row={row} />
-    {row.state === 'pending' && <button type="button" disabled={!resume} onClick={resume}>继续确认原预览</button>}
+    {row.state === 'pending' && <button type="button" disabled={!resume} onClick={resume}>{ui("继续确认原预览")}</button>}
     {row.result && <>
       <VerificationReview query={row.query} result={row.result.verification} fixture={!!row.fixture} sourceHref={source}
-        {...(row.result.status === 'no_result' && { coverageLabel: '无结果，未找到符合本次期间和已知截止日的披露。' })} />
-      {row.openSourceUrl && <a href={row.openSourceUrl} target="_blank" rel="noreferrer">在 SEC 打开当前原文</a>}
-      {!!row.result.gaps.length && <ul>{row.result.gaps.map((gap, index) => <li key={index}>{gap}</li>)}</ul>}
+        {...(row.result.status === 'no_result' && { coverageLabel: ui("无结果，未找到符合本次期间和已知截止日的披露。") })} />
+      {row.openSourceUrl && <a href={row.openSourceUrl} target="_blank" rel="noreferrer">{ui("在 SEC 打开当前原文")}</a>}
+      {!!row.result.gaps.length && <ul>{row.result.gaps.map((gap, index) => <li key={index}>{chatFeedback(gap, ui)}</li>)}</ul>}
     </>}
   </>;
 }

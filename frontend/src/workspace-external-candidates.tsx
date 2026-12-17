@@ -1,3 +1,4 @@
+import { chatFeedback, useChatText } from './chat-language';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { blockPlainText } from '../../backend/src/mapping/body-text';
 import { parseCardReference } from '../../backend/src/mapping/card-reference';
@@ -22,6 +23,7 @@ function CandidateSources({ projectId, sources, gaps, readBody, locate, availabl
   projectId: string; sources: ExternalCandidateDisplaySource[]; locate?: (reference: string) => Promise<void>; availableCardIds?: Set<string>;
   readBody: (sourceIndex: number) => Promise<Card['body']>;
 }) {
+  const ui = useChatText();
   const [read, setRead] = useState<{ index: number; text?: string; error?: string }>();
   const readRequest = useRef(0);
 
@@ -37,34 +39,33 @@ function CandidateSources({ projectId, sources, gaps, readBody, locate, availabl
   }
 
   return <>
-    {!!sources.length && <><h5>已核验的来源版本</h5>
+    {!!sources.length && <><h5>{ui("已核验的来源版本")}</h5>
       <ul>{sources.map((source, index) => {
         const reference = parseCardReference(source.reference);
         const viewed = read?.index === index ? read : undefined;
         return <li key={`${source.reference}/${source.part}/${index}`}>
-          <p>{source.part === 'title' ? '卡片标题' : '卡片正文'} <code>{source.reference}</code></p>
-          <p>保存版本 <code>{source.version}</code></p>
+          <p>{source.part === 'title' ? ui("卡片标题") : ui("卡片正文")} <code>{source.reference}</code></p>
+          <p>{ui("保存版本")} <code>{source.version}</code></p>
           {source.part === 'title' && source.title !== undefined &&
-            <blockquote aria-label="保存的标题版本">{source.title || '未命名卡片'}</blockquote>}
+            <blockquote aria-label={ui("保存的标题版本")}>{source.title || ui("未命名卡片")}</blockquote>}
           {source.part === 'title' && source.title === undefined && <>
-            <p>标题摘要 {source.titlePreview || '未命名卡片'}</p>
+            <p>{ui("标题摘要")} {source.titlePreview || ui("未命名卡片")}</p>
             <button type="button" onClick={() => void openVersion(index, async () =>
-              (await api.externalCandidateTitleVersion(projectId, reference.cardId, source.version)).title)}>查看保存的标题版本</button>
+              (await api.externalCandidateTitleVersion(projectId, reference.cardId, source.version)).title)}>{ui("查看保存的标题版本")}</button>
           </>}
           {source.part === 'body' && <button type="button" onClick={() => void openVersion(index, async () =>
-            (await readBody(index)).blocks.map(blockPlainText).join('\n\n'))}>
-            查看保存的正文版本</button>}
+            (await readBody(index)).blocks.map(blockPlainText).join('\n\n'))}>{ui("查看保存的正文版本")}</button>}
           {reference.projectId === projectId && availableCardIds?.has(reference.cardId) && locate && <button type="button" onClick={() => void locate(source.reference).catch(cause => {
             readRequest.current++;
             setRead({ index, error: errorText(cause) });
-          })}>定位原卡当前位置</button>}
-          {viewed?.error && <p role="alert">{viewed.error}</p>}
-          {viewed?.text !== undefined && <blockquote aria-label={source.part === 'title' ? '保存的标题版本' : '保存的正文版本'}>
-            {viewed.text || (source.part === 'title' ? '未命名卡片' : '（空白正文）')}</blockquote>}
+          })}>{ui("定位原卡当前位置")}</button>}
+          {viewed?.error && <p role="alert">{chatFeedback(viewed.error, ui)}</p>}
+          {viewed?.text !== undefined && <blockquote aria-label={source.part === 'title' ? ui("保存的标题版本") : ui("保存的正文版本")}>
+            {viewed.text || (source.part === 'title' ? ui("未命名卡片") : ui("（空白正文）"))}</blockquote>}
         </li>;
       })}</ul></>}
-    {!!gaps.length && <><h5>来源缺口</h5>
-      <ul>{gaps.map(gap => <li key={gap.index ?? 'unprovided'}>{gap.index && `第 ${gap.index} 条来源 `}{gapText[gap.reason]}</li>)}</ul></>}
+    {!!gaps.length && <><h5>{ui("来源缺口")}</h5>
+      <ul>{gaps.map(gap => <li key={gap.index ?? 'unprovided'}>{gap.index && ui("第 {0} 条来源", gap.index)}{ui(gapText[gap.reason])}</li>)}</ul></>}
   </>;
 }
 
@@ -72,18 +73,19 @@ export function ExternalCandidateSourceDialog({ projectId, cardId, source, avail
   projectId: string; cardId: string; source: ExternalCandidateOrigin; availableCardIds: Set<string>;
   locate: (reference: string, valid: () => boolean) => Promise<void>; close: () => void;
 }) {
+  const ui = useChatText();
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const element = dialog.current;
     element?.showModal();
     return () => element?.close();
   }, []);
-  return <dialog ref={dialog} className="workspace-backup workspace-external-access external-candidate-dialog" aria-label="外部 AI 候选来源"
+  return <dialog ref={dialog} className="workspace-backup workspace-external-access external-candidate-dialog" aria-label={ui("外部 AI 候选来源")}
     onCancel={event => { event.preventDefault(); close(); }}>
-    <div className="external-access-section-title"><h3>外部 AI 候选来源</h3><button type="button" onClick={close}>关闭</button></div>
-    <p>外部 Agent {source.agent.label} · {source.agent.id}</p>
-    <p>批准人 {source.approvedBy}</p>
-    <p>展示版本 <code>{source.displayVersion}</code></p>
+    <div className="external-access-section-title"><h3>{ui("外部 AI 候选来源")}</h3><button type="button" onClick={close}>{ui("关闭")}</button></div>
+    <p>{ui("外部 Agent")} {source.agent.label} · {source.agent.id}</p>
+    <p>{ui("批准人")} {source.approvedBy}</p>
+    <p>{ui("展示版本")} <code>{source.displayVersion}</code></p>
     <CandidateSources projectId={projectId} sources={source.sources} gaps={source.gaps} availableCardIds={availableCardIds}
       readBody={sourceIndex => api.externalCandidateBodyVersion(projectId, { kind: 'card', cardId, displayVersion: source.displayVersion, sourceIndex })}
       locate={async reference => {
@@ -96,6 +98,7 @@ export function ExternalCandidateSourceDialog({ projectId, cardId, source, avail
 export function WorkspaceExternalCandidates({ projectId, locate, committed }: {
   projectId: string; locate: (reference: string) => Promise<void>; committed: () => Promise<void>;
 }) {
+  const ui = useChatText();
   const endpoint = `/api/mapping/projects/${encodeURIComponent(projectId)}/external-candidates`;
   const [operations, setOperations] = useState<Operation[]>([]);
   const [busy, setBusy] = useState(true);
@@ -126,45 +129,45 @@ export function WorkspaceExternalCandidates({ projectId, locate, committed }: {
 
   return <section aria-labelledby="external-candidate-operations">
     <div className="external-access-section-title">
-      <h3 id="external-candidate-operations">外部 AI 候选记录</h3>
+      <h3 id="external-candidate-operations">{ui("外部 AI 候选记录")}</h3>
       <button type="button" disabled={busy} onClick={() => void update(async () => {
         setOperations(await requestWorkspaceApproval<Operation[]>(endpoint));
-      })}>刷新候选记录</button>
+      })}>{ui("刷新候选记录")}</button>
     </div>
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert">{chatFeedback(error, ui)}</p>}
     {operations.map(operation => {
       const { display, displayVersion, previewId, selectionId, receipt, proposedPoint, reviewError } = operation;
       const outcome = receipt?.externalCandidate;
       const actionable = operation.status === 'pending' || operation.status === 'approved';
       const selection = selectionId && display.target && { selectionId, displayVersion, previewId };
-      return <article key={previewId} className="external-candidate-record" aria-label={`AI 候选 ${operation.commandId}`}>
-        <h4>{display.title} <small>{statusNames[operation.status]}</small></h4>
-        <p>提议 Agent {operation.actor.label} · {operation.actor.id}</p>
-        <p>展示版本 <code>{displayVersion}</code></p>
-        <blockquote aria-label="待添加段落">{display.text}</blockquote>
-        {display.target ? <p>目标位置（{display.target.x}, {display.target.y}） · {display.target.frame ? `分区 ${display.target.frame.name}` : '画布顶层'}</p>
-          : <p>提议坐标（{proposedPoint.x}, {proposedPoint.y}）</p>}
-        {display.target?.frame && <p><code>{display.target.frame.reference}</code> · 版本 <code>{display.target.frame.version}</code></p>}
-        {display.target?.frame?.ancestors && <><h5>外层分区</h5>
-          <ul>{display.target.frame.ancestors.map(frame => <li key={frame.reference}>{frame.name} <code>{frame.reference}</code> · 版本 <code>{frame.version}</code></li>)}</ul></>}
-        {reviewError && <p role="status">{reviewError}</p>}
+      return <article key={previewId} className="external-candidate-record" aria-label={ui("AI 候选 {0}", operation.commandId)}>
+        <h4>{display.title} <small>{ui(statusNames[operation.status])}</small></h4>
+        <p>{ui("提议 Agent")} {operation.actor.label} · {operation.actor.id}</p>
+        <p>{ui("展示版本")} <code>{displayVersion}</code></p>
+        <blockquote aria-label={ui("待添加段落")}>{display.text}</blockquote>
+        {display.target ? <p>{ui("目标位置（")}{display.target.x}, {display.target.y}） · {display.target.frame ? ui("分区 {0}", display.target.frame.name) : ui("画布顶层")}</p>
+          : <p>{ui("提议坐标（")}{proposedPoint.x}, {proposedPoint.y}）</p>}
+        {display.target?.frame && <p><code>{display.target.frame.reference}</code> {ui("· 版本")} <code>{display.target.frame.version}</code></p>}
+        {display.target?.frame?.ancestors && <><h5>{ui("外层分区")}</h5>
+          <ul>{display.target.frame.ancestors.map(frame => <li key={frame.reference}>{frame.name} <code>{frame.reference}</code> {ui("· 版本")} <code>{frame.version}</code></li>)}</ul></>}
+        {reviewError && <p role="status">{chatFeedback(reviewError, ui)}</p>}
         <CandidateSources projectId={projectId} sources={display.sources} gaps={display.gaps}
           readBody={sourceIndex => api.externalCandidateBodyVersion(projectId, { kind: 'preview', previewId, displayVersion, sourceIndex })} />
-        {operation.approval && <p>批准人 {operation.approval}</p>}
-        {outcome && <p>已添加于项目修订 {receipt.revision} <button type="button" disabled={busy}
-          onClick={() => void update(() => locate(outcome.reference))}>定位候选卡</button></p>}
+        {operation.approval && <p>{ui("批准人")} {operation.approval}</p>}
+        {outcome && <p>{ui("已添加于项目修订")} {receipt.revision} <button type="button" disabled={busy}
+          onClick={() => void update(() => locate(outcome.reference))}>{ui("定位候选卡")}</button></p>}
         {actionable && <div className="workspace-backup-actions">
-          <button type="button" disabled={busy} onClick={() => void update(() => decide({ action: 'cancel', previewId }))}>取消候选</button>
+          <button type="button" disabled={busy} onClick={() => void update(() => decide({ action: 'cancel', previewId }))}>{ui("取消候选")}</button>
           {operation.status === 'pending' && display.target && !selection && <button type="button" disabled={busy} onClick={() => void update(() =>
-            decide({ action: 'select', displayVersion, previewId }))}>选中这段内容</button>}
+            decide({ action: 'select', displayVersion, previewId }))}>{ui("选中这段内容")}</button>}
           {selection && <>
             <button type="button" disabled={busy} onClick={() => void update(() =>
-              decide({ action: 'execute', ...selection }))}>{operation.status === 'approved' ? '添加到画布' : '批准并添加到画布'}</button>
+              decide({ action: 'execute', ...selection }))}>{operation.status === 'approved' ? ui("添加到画布") : ui("批准并添加到画布")}</button>
             {operation.status === 'pending' && <button type="button" disabled={busy} onClick={() => void update(() =>
-              decide({ action: 'approve', ...selection }))}>仅批准 Agent 添加</button>}
+              decide({ action: 'approve', ...selection }))}>{ui("仅批准 Agent 添加")}</button>}
           </>}
         </div>}
-        {selection && operation.status === 'pending' && <p role="status">已选中这段内容，待本人批准。</p>}
+        {selection && operation.status === 'pending' && <p role="status">{ui("已选中这段内容，待本人批准。")}</p>}
       </article>;
     })}
   </section>;

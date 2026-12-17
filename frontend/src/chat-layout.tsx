@@ -1,3 +1,4 @@
+import { useChatText } from './chat-language';
 import { useEffect, useRef, useState } from "react";
 import type { ChatLayout } from "../../backend/src/mapping/chat-layout";
 
@@ -163,6 +164,7 @@ export function useChatLayout(ready: boolean, split: boolean) {
 export function ChatDivider({ width, maximum, preview, commit }: {
   width: number; maximum: number; preview: (width: number | null) => void; commit: (width: number) => void;
 }) {
+  const ui = useChatText();
   const drag = useRef<{ id: number; start: number; width: number; handle: HTMLDivElement } | null>(null);
   const [announcedWidth, setAnnouncedWidth] = useState<number>();
   const live = useRef(preview);
@@ -186,7 +188,7 @@ export function ChatDivider({ width, maximum, preview, commit }: {
     window.addEventListener("blur", cancel);
     return () => { window.removeEventListener("keydown", escape, true); window.removeEventListener("blur", cancel); cancel(); };
   }, []);
-  return <><div className="chat-divider" data-chat-layout-control role="separator" aria-label="调整聊天宽度"
+  return <><div className="chat-divider" data-chat-layout-control role="separator" aria-label={ui("调整聊天宽度")}
     aria-orientation="vertical" aria-valuemin={minimumWidth} aria-valuemax={maximum} aria-valuenow={width} tabIndex={0}
     onPointerDown={event => {
       if (event.button !== 0 || !event.isPrimary || drag.current) return;
@@ -222,6 +224,6 @@ export function ChatDivider({ width, maximum, preview, commit }: {
       commit(event.key === "Home" ? minimumWidth : event.key === "End" ? maximum :
         width + (event.key === "ArrowLeft" ? step : -step));
     }} />
-    <span className="agent-chat-live-status" role="status">{announcedWidth !== undefined && `面板宽度 ${announcedWidth} 像素`}</span>
+    <span className="agent-chat-live-status" role="status">{announcedWidth !== undefined && ui("面板宽度 {0} 像素", announcedWidth)}</span>
   </>;
 }

@@ -1,9 +1,18 @@
 import type { NativePreviewUpdate } from '../../backend/src/agent-chat/chat';
 import type { NativeContextUsage } from '../../backend/src/agent-chat/native-context-usage';
 
-function isNativeToolActivity(value: unknown, update: Record<string, unknown>) {
+function isNativeToolActivity(value: unknown, update: Record<string, unknown>, text: string) {
   if (!value || typeof value !== 'object') return false;
   const tool = value as Record<string, unknown>;
+  if (tool.labelRanges !== undefined) {
+    if (!Array.isArray(tool.labelRanges)) return false;
+    let previous = 0;
+    for (const range of tool.labelRanges) {
+      if (!Array.isArray(range) || range.length !== 2 || !range.every(Number.isSafeInteger) ||
+          range[0] < previous || range[0] >= range[1] || range[1] > text.length) return false;
+      previous = range[1];
+    }
+  }
   return tool.projectId === update.projectId && tool.conversationId === update.conversationId &&
     tool.threadId === update.threadId && tool.turnId === update.turnId && tool.model === update.model &&
     typeof tool.itemId === 'string' && typeof tool.summary === 'string' &&
@@ -35,7 +44,7 @@ function isNativePreviewUpdate(value: unknown): value is NativePreviewUpdate {
       typeof message.text === 'string' && (message.nativeOrder === undefined || Number.isSafeInteger(message.nativeOrder))) &&
     (update.activities === undefined || Array.isArray(update.activities) && update.activities.every(activity => activity &&
       typeof activity.id === 'string' && typeof activity.text === 'string' &&
-      (activity.nativeOrder === undefined || Number.isSafeInteger(activity.nativeOrder)) && isNativeToolActivity(activity.tool, update)));
+      (activity.nativeOrder === undefined || Number.isSafeInteger(activity.nativeOrder)) && isNativeToolActivity(activity.tool, update, activity.text)));
 }
 
 export async function readNativePreview(response: Response, onUpdate: (update: NativePreviewUpdate) => void) {

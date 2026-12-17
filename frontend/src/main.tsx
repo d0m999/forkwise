@@ -5165,7 +5165,7 @@ function Workspace() {
           const reading = visibleMainView !== 'canvas' ? currentBody?.id : undefined;
           return current.cards.map(card => ({
             reading: card.id === reading, selected: card.item.id === exclusiveItemId,
-            cardId: card.id, title: card.title || "未命名卡片", body: bodyPreviewText(card.body).replace(/\s+/g, " ").trim(),
+            cardId: card.id, title: card.title, body: bodyPreviewText(card.body).replace(/\s+/g, " ").trim(),
           }));
         },
         materialVersion: (projectId,kind,id) => {

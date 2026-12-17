@@ -1,3 +1,4 @@
+import { useChatText } from './chat-language';
 import type { CSSProperties, ReactNode } from 'react';
 import type { NativeProjectPermissions } from '../../backend/src/agent-chat/chat';
 import type { NativeContextUsage } from '../../backend/src/agent-chat/native-context-usage';
@@ -45,22 +46,23 @@ export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recor
   nativeContextUsage: NativeContextUsage | undefined;
   selectedModel: string;
 }) {
+  const ui = useChatText();
   const row = turnStates[state];
-  const status = state === 'running' && receivedCharacters ? `正在生成 · 已收到 ${receivedCharacters} 个字符` : row.label;
+  const status = state === 'running' && receivedCharacters ? ui("正在生成 · 已收到 {0} 个字符", receivedCharacters) : ui(row.label);
   const { usedTokens, windowTokens, totalTokens, model, estimated } = nativeContextUsage ?? {};
   const window = model === selectedModel && windowTokens !== undefined && usedTokens !== undefined ? { usedTokens, windowTokens } : undefined;
   const contextFreePercent = window ? Math.round(Math.max(0, (window.windowTokens - window.usedTokens) / window.windowTokens) * 100) : null;
   const contextDescription = window
-    ? `余量 ${contextFreePercent}%，${estimated ? '压缩后估计占用' : '占用'} ${tokenCount.format(window.usedTokens)} / ${tokenCount.format(window.windowTokens)} token`
-    : '未报告';
-  const contextHint = totalTokens === undefined ? contextDescription : `${contextDescription}。原生累计报告 ${tokenCount.format(totalTokens)} token`;
-  const actualPermission = permissions && permissionLabels[permissions.approvalPolicy];
-  const actualLabel = permissionActive ? '本轮实际权限' : '上轮实际权限';
-  const permissionStatus = permissionMismatch ? '实际权限与所选权限不符' : '实际权限未核验';
-  return <div className="agent-chat-meta-bar" role="group" aria-label="Codex 运行状态">
+    ? ui("余量 {0}%，{1} {2} / {3} token", contextFreePercent, estimated ? ui("压缩后估计占用") : ui("占用"), tokenCount.format(window.usedTokens), tokenCount.format(window.windowTokens))
+    : ui("未报告");
+  const contextHint = totalTokens === undefined ? contextDescription : ui("{0}。原生累计报告 {1} token", contextDescription, tokenCount.format(totalTokens));
+  const actualPermission = permissions && ui(permissionLabels[permissions.approvalPolicy]);
+  const actualLabel = permissionActive ? ui("本轮实际权限") : ui("上轮实际权限");
+  const permissionStatus = permissionMismatch ? ui("实际权限与所选权限不符") : ui("实际权限未核验");
+  return <div className="agent-chat-meta-bar" role="group" aria-label={ui("Codex 运行状态")}>
     <div className="agent-chat-meta-items">
       <p className="agent-chat-meta-state" data-tone={row.tone}>{status}</p>
-      <div className="agent-chat-visually-hidden" role="status" aria-atomic="true">{'announce' in row && row.announce}</div>
+      <div className="agent-chat-visually-hidden" role="status" aria-atomic="true">{'announce' in row && ui(row.announce)}</div>
     </div>
     <details className="agent-chat-permissions" onKeyDown={event => {
       if (event.key !== 'Escape' || !event.currentTarget.open) return;
@@ -71,50 +73,50 @@ export function ChatMetaBar({ state, receivedCharacters, projectDirectory, recor
     }}>
       <summary className="agent-chat-permissions-trigger">
         <span className="agent-chat-permissions-icon" aria-hidden="true">{permissionIcon}</span>
-        <span>权限详情</span>
-        <span className="agent-chat-permissions-summary">{permissions ? '已核验 · 只读' : permissionMismatch ? '权限失配' : '权限未核验'}</span>
+        <span>{ui("权限详情")}</span>
+        <span className="agent-chat-permissions-summary">{permissions ? ui("已核验 · 只读") : permissionMismatch ? ui("权限失配") : ui("权限未核验")}</span>
       </summary>
-      <div className="agent-chat-permissions-details" role="region" aria-label="权限范围" tabIndex={0}>
+      <div className="agent-chat-permissions-details" role="region" aria-label={ui("权限范围")} tabIndex={0}>
         <dl>
           {projectDirectory !== undefined && <>
-            <dt>项目绑定目录</dt><dd>{projectDirectory ?? '尚未绑定'}</dd>
+            <dt>{ui("项目绑定目录")}</dt><dd>{projectDirectory ?? ui("尚未绑定")}</dd>
           </>}
           {!permissions && recordedDirectory && <>
-            <dt>会话记录的目录</dt><dd>{recordedDirectory}</dd>
+            <dt>{ui("会话记录的目录")}</dt><dd>{recordedDirectory}</dd>
           </>}
-          {defaultReadOnly && <><dt>项目默认</dt><dd>{permissionLabels['on-request']}</dd></>}
+          {defaultReadOnly && <><dt>{ui("项目默认")}</dt><dd>{ui(permissionLabels['on-request'])}</dd></>}
           {permissionSelection && <>
-            <dt>下一轮权限</dt><dd>
-              <select aria-label="下一轮权限" value={permissionSelection.strict ? 'never' : 'on-request'}
+            <dt>{ui("下一轮权限")}</dt><dd>
+              <select aria-label={ui("下一轮权限")} value={permissionSelection.strict ? 'never' : 'on-request'}
                 disabled={permissionSelection.locked} onChange={event => permissionSelection.select(event.target.value === 'never')}>
-                <option value="on-request">{permissionLabels['on-request']}</option>
-                <option value="never" disabled={!permissionSelection.strictAvailable}>{permissionLabels.never}</option>
+                <option value="on-request">{ui(permissionLabels['on-request'])}</option>
+                <option value="never" disabled={!permissionSelection.strictAvailable}>{ui(permissionLabels.never)}</option>
               </select>
             </dd>
-            <dt>下一轮可读范围</dt><dd>本项目工作目录与必要的运行文件</dd>
-            <dt>下一轮工具权限</dt><dd>禁止写入与联网</dd>
-            <dt>下一轮询问规则</dt><dd>{permissionSelection.strict ? '不申请提升权限' : '按请求由你审核'}</dd>
+            <dt>{ui("下一轮可读范围")}</dt><dd>{ui("本项目工作目录与必要的运行文件")}</dd>
+            <dt>{ui("下一轮工具权限")}</dt><dd>{ui("禁止写入与联网")}</dd>
+            <dt>{ui("下一轮询问规则")}</dt><dd>{permissionSelection.strict ? ui("不申请提升权限") : ui("按请求由你审核")}</dd>
           </>}
           {permissions && <>
             <dt>{actualLabel}</dt><dd>{actualPermission}</dd>
-            <dt>实际工作目录</dt><dd>{permissions.cwd}</dd>
-            <dt>可读范围</dt><dd>工作目录与必要的运行文件</dd>
-            <dt>工具沙箱写入</dt><dd>禁止写入</dd>
-            <dt>联网</dt><dd>禁止工具沙箱联网</dd>
-            <dt>询问</dt><dd>{permissions.approvalPolicy === 'never' ? '不申请提升权限' : '按请求由你审核'}</dd>
+            <dt>{ui("实际工作目录")}</dt><dd>{permissions.cwd}</dd>
+            <dt>{ui("可读范围")}</dt><dd>{ui("工作目录与必要的运行文件")}</dd>
+            <dt>{ui("工具沙箱写入")}</dt><dd>{ui("禁止写入")}</dd>
+            <dt>{ui("联网")}</dt><dd>{ui("禁止工具沙箱联网")}</dd>
+            <dt>{ui("询问")}</dt><dd>{permissions.approvalPolicy === 'never' ? ui("不申请提升权限") : ui("按请求由你审核")}</dd>
           </>}
         </dl>
         {!permissions && <p role="status">{permissionStatus}</p>}
-        {permissionSelection?.capabilityUnverified && <p>当前仅可选默认只读，严格权限待核验。</p>}
-        {defaultReadOnly && !permissions && <p>项目对话默认只读，发送时核验。</p>}
+        {permissionSelection?.capabilityUnverified && <p>{ui("当前仅可选默认只读，严格权限待核验。")}</p>}
+        {defaultReadOnly && !permissions && <p>{ui("项目对话默认只读，发送时核验。")}</p>}
       </div>
     </details>
     <div className="agent-chat-context" role="group" tabIndex={0}
-      aria-label="上下文余量" aria-description={contextHint} data-tooltip={'上下文余量 · ' + contextHint}>
+      aria-label={ui("上下文余量")} aria-description={contextHint} data-tooltip={ui("上下文余量 ·") + contextHint}>
       <span className="agent-chat-context-ring" aria-hidden="true" style={{ '--context-free': contextFreePercent ?? 0 } as CSSProperties}>
         <span className="agent-chat-context-value" />
       </span>
-      <span aria-hidden="true">{contextFreePercent === null ? '未报告' : `${contextFreePercent}%`}</span>
+      <span aria-hidden="true">{contextFreePercent === null ? ui("未报告") : `${contextFreePercent}%`}</span>
     </div>
   </div>;
 }

@@ -1,3 +1,4 @@
+import { useChatText } from './chat-language';
 import { useTooltips } from './workspace-appearance';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { CardIcon } from './card-icons';
@@ -39,6 +40,7 @@ export function ChatHeader({ open, title, project, selectedId, listOpen, listId,
   diagnostics: { scope: string; render: (visible: boolean) => ReactNode } | undefined;
   conversationTrigger: RefObject<HTMLButtonElement | null>; moreTrigger: RefObject<HTMLButtonElement | null>;
 }) {
+  const ui = useChatText();
   const tooltips = useTooltips();
   const [popup, setPopup] = useState<Popup>();
   const [compact, setCompact] = useState(false);
@@ -52,7 +54,7 @@ export function ChatHeader({ open, title, project, selectedId, listOpen, listId,
   const diagnosticsTitleId = useId();
   const detailsId = useId();
   const approvalStatusId = useId();
-  const fullLabel = full ? '还原侧栏' : '占满内容区';
+  const fullLabel = full ? ui("还原侧栏") : ui("占满内容区");
   const showingDiagnostics = open && typeof popup === 'object' && popup.diagnosticScope === diagnostics?.scope;
   const hasApproval = approvalCount > 0 || hasUnverifiedApproval;
 
@@ -136,9 +138,9 @@ export function ChatHeader({ open, title, project, selectedId, listOpen, listId,
       if (popup) { event.preventDefault(); dismiss(true); }
       else if (listOpen) { event.preventDefault(); closeList(); }
     }}>
-    <h2 id="agent-chat-title" className="agent-chat-live-status">Codex 对话</h2>
-    <button type="button" className="agent-chat-switcher" aria-label="对话列表" aria-describedby={hasApproval ? `${detailsId} ${approvalStatusId}` : detailsId}
-      aria-expanded={listOpen} aria-controls={listOpen ? listId : undefined} title={!tooltips ? undefined : listOpen ? '返回对话' : '对话列表'}
+    <h2 id="agent-chat-title" className="agent-chat-live-status">{ui("Codex 对话")}</h2>
+    <button type="button" className="agent-chat-switcher" aria-label={ui("对话列表")} aria-describedby={hasApproval ? `${detailsId} ${approvalStatusId}` : detailsId}
+      aria-expanded={listOpen} aria-controls={listOpen ? listId : undefined} title={!tooltips ? undefined : listOpen ? ui("返回对话") : ui("对话列表")}
       data-conversation-id={selectedId} ref={conversationTrigger}
       disabled={!scopeReady && !listOpen}
       onClick={() => { dismiss(); toggleList(); }}>
@@ -151,10 +153,10 @@ export function ChatHeader({ open, title, project, selectedId, listOpen, listId,
       {!listOpen && <HeaderIcon name="down" />}
     </button>
     <div className="agent-chat-header-actions">
-      <button type="button" aria-label="新建对话" title={tooltips ? '新建对话' : undefined} disabled={createDisabled} onClick={() => { dismiss(); create(); }}>
+      <button type="button" aria-label={ui("新建对话")} title={tooltips ? ui("新建对话") : undefined} disabled={createDisabled} onClick={() => { dismiss(); create(); }}>
         <HeaderIcon name="new" />
       </button>
-      <button type="button" aria-label="更多对话操作" title={tooltips ? '更多对话操作' : undefined} ref={moreTrigger}
+      <button type="button" aria-label={ui("更多对话操作")} title={tooltips ? ui("更多对话操作") : undefined} ref={moreTrigger}
         aria-haspopup={showingDiagnostics ? 'dialog' : 'menu'} aria-expanded={popup === 'more' || showingDiagnostics}
         aria-controls={showingDiagnostics ? diagnosticsId : popup === 'more' ? menuId : undefined}
         onClick={() => {
@@ -163,11 +165,11 @@ export function ChatHeader({ open, title, project, selectedId, listOpen, listId,
         }}><CardIcon name="更多" /></button>
       {!compact && <button type="button" data-chat-layout-control ref={fullButton} aria-label={fullLabel} title={tooltips ? fullLabel : undefined}
         aria-pressed={full} onClick={toggleFull}><HeaderIcon name={full ? 'restore' : 'expand'} /></button>}
-      <button type="button" data-chat-layout-control data-chat-close aria-label="关闭对话面板" title={tooltips ? '关闭对话面板' : undefined}
+      <button type="button" data-chat-layout-control data-chat-close aria-label={ui("关闭对话面板")} title={tooltips ? ui("关闭对话面板") : undefined}
         onClick={close}><CardIcon name="关闭" /></button>
     </div>
     {popup === 'more' && <div id={menuId} className="agent-chat-header-popover agent-chat-more-menu" role="menu"
-      aria-label="更多对话操作" ref={popover}
+      aria-label={ui("更多对话操作")} ref={popover}
       onKeyDown={event => movePopupFocus(event, Array.from(event.currentTarget.querySelectorAll('button:enabled')))}>
       {compact && <button type="button" role="menuitemcheckbox" aria-checked={full} tabIndex={-1} onClick={() => {
         dismiss(true);
@@ -179,11 +181,11 @@ export function ChatHeader({ open, title, project, selectedId, listOpen, listId,
         {action.label}
       </button>)}
       {diagnostics && <button type="button" role="menuitem" aria-haspopup="dialog" tabIndex={-1} className="agent-chat-diagnostics-entry"
-        onClick={() => setPopup({ diagnosticScope: diagnostics.scope })}>诊断信息</button>}
+        onClick={() => setPopup({ diagnosticScope: diagnostics.scope })}>{ui("诊断信息")}</button>}
     </div>}
     {diagnostics && <div id={diagnosticsId} className="agent-chat-header-popover agent-chat-diagnostics" role="dialog"
       aria-labelledby={diagnosticsTitleId} hidden={!showingDiagnostics} ref={showingDiagnostics ? popover : undefined}>
-      {showingDiagnostics && <h3 id={diagnosticsTitleId} tabIndex={-1}>诊断信息</h3>}
+      {showingDiagnostics && <h3 id={diagnosticsTitleId} tabIndex={-1}>{ui("诊断信息")}</h3>}
       {diagnostics.render(showingDiagnostics)}
     </div>}
   </header>;
@@ -192,16 +194,17 @@ export function ChatHeader({ open, title, project, selectedId, listOpen, listId,
 export function BackgroundApprovalStatus({ count, unverified, descriptionId }: {
   count: number; unverified: boolean; descriptionId: string;
 }) {
+  const ui = useChatText();
   return <>
     {(count > 0 || unverified) && <span className="agent-chat-session-state" data-state="waiting" aria-hidden="true">
       <HeaderIcon name="waiting" />
       <span className="agent-chat-session-badge-text">
-        <span>{count ? `${count} 待批准` : '待批准'}</span>
-        {count > 0 && unverified && <span>待核验</span>}
+        <span>{count ? ui("{0} 待批准", count) : ui("待批准")}</span>
+        {count > 0 && unverified && <span>{ui("待核验")}</span>}
       </span>
     </span>}
     <span id={descriptionId} className="agent-chat-live-status">
-      {count > 0 && `后台有 ${count} 项待批准。`}{unverified && ' 后台有待批准请求，详情待核验。'}
+      {count > 0 && ui("后台有 {0} 项待批准。", count)}{unverified && " " + ui("后台有待批准请求，详情待核验。")}
     </span>
   </>;
 }
@@ -209,6 +212,7 @@ export function BackgroundApprovalStatus({ count, unverified, descriptionId }: {
 export function RemoveConversationDialog({ title, project, canRemove, keep, remove }: {
   title: string; project: string; canRemove: boolean; keep: () => void; remove: () => void;
 }) {
+  const ui = useChatText();
   const dialog = useRef<HTMLDialogElement>(null);
   const keepButton = useRef<HTMLButtonElement>(null);
   const titleId = useId();
@@ -221,15 +225,15 @@ export function RemoveConversationDialog({ title, project, canRemove, keep, remo
   }, []);
   return <dialog ref={dialog} className="agent-chat-remove-dialog" aria-labelledby={titleId} aria-describedby={descriptionId}
     onCancel={event => { event.preventDefault(); keep(); }}>
-    <h3 id={titleId}>从见岔列表移除对话</h3>
+    <h3 id={titleId}>{ui("从见岔列表移除对话")}</h3>
     <div id={descriptionId}>
-      <p>将移除「{title}」（{project}）的见岔入口。</p>
-      <p>原始会话文件和画布卡片会保留。</p>
-      {!canRemove && <p>当前会话暂时无法移除。</p>}
+      <p>{ui("将移除「{0}」（{1}）的见岔入口。", title, project)}</p>
+      <p>{ui("原始会话文件和画布卡片会保留。")}</p>
+      {!canRemove && <p>{ui("当前会话暂时无法移除。")}</p>}
     </div>
     <div className="agent-chat-remove-actions">
-      <button type="button" ref={keepButton} onClick={keep}>保留会话</button>
-      <button type="button" disabled={!canRemove} onClick={remove}>从见岔列表移除</button>
+      <button type="button" ref={keepButton} onClick={keep}>{ui("保留会话")}</button>
+      <button type="button" disabled={!canRemove} onClick={remove}>{ui("从见岔列表移除")}</button>
     </div>
   </dialog>;
 }

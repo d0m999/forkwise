@@ -242,8 +242,9 @@ test('单一匹配可以审阅并安全退出，项目保留模拟查证记录',
     payload: { poses: [{ ...candidate.item.pose, id: candidate.id, width: 120, height: candidate.item.heightPolicy!.necessaryHeight }] } });
   await page.reload();
   const article = page.locator('.thought-card').filter({ has: download });
-  await article.locator('.title-button').click();
+  // 窄窗查证与候选可见性已在上方核对。先展开画布，避免常驻连线面板挡住缩放测试的卡片标题。
   await page.setViewportSize({ width: 1360, height: 900 });
+  await article.locator('.title-button').click();
   const north = article.getByRole('button', { name: '调整卡片尺寸：上', exact: true });
   await expect(north).toBeVisible();
   await expect(page.getByRole('status')).toHaveText('已保存到本机');
