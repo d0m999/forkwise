@@ -22,7 +22,7 @@
   background: var(--search-selected);
   border-radius: var(--search-radius-6);
 }
-.workspace-backup-result code { overflow-wrap: anywhere; }
+.workspace-backup code { overflow-wrap: anywhere; }
 .workspace-backup [role="status"]:not(:empty) { margin-top: var(--search-space-md); }
 .workspace-backup [role="alert"] {
   margin: var(--search-space-md) 0 0;

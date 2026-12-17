@@ -316,11 +316,28 @@ function members(db: Database.Database) {
   return result.data;
 }
 
+// Compare persisted content, not SQLite pages, session credentials or idempotency receipts.
+// Compute the publication baseline from the same online copy before credential scrubbing.
+export function savedFingerprint(db: Database.Database) {
+  const hash = createHash('sha256');
+  const tables = db.prepare(`SELECT name FROM sqlite_schema WHERE type='table'
+    AND ((name GLOB 'mapping_*' AND name <> 'mapping_receipts')
+      OR name IN ('workspace_appearance','workspace_chat_layout','workspace_guide'))
+    ORDER BY name`).pluck().all() as string[];
+  for (const name of tables) {
+    hash.update(JSON.stringify(name));
+    const rows = db.prepare(`SELECT * FROM "${name.replaceAll('"', '""')}" ORDER BY rowid`).raw().iterate();
+    for (const row of rows) hash.update(JSON.stringify(row));
+  }
+  return hash.digest('hex');
+}
+
 export async function writeWorkspaceSnapshot(source: Database.Database, destination: string) {
   await source.backup(destination);
   await chmod(destination, 0o600);
   const db = new Database(destination, { fileMustExist: true });
   try {
+    const fingerprint = savedFingerprint(db);
     db.pragma('journal_mode = DELETE');
     db.pragma('foreign_keys = ON');
     db.pragma('secure_delete = ON');
@@ -349,7 +366,7 @@ export async function writeWorkspaceSnapshot(source: Database.Database, destinat
     })();
     db.exec('VACUUM');
     checkSnapshot(db);
-    return members(db);
+    return { members: members(db), fingerprint };
   } finally {
     db.close();
   }

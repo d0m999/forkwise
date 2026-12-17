@@ -1358,3 +1358,229 @@ it.skipIf(!ageDirectory)('无创建记录的旧研究升级后仍可备份，删
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it.skipIf(!ageDirectory)('每日自动备份仅在保存后满一天执行，跨期先清理、失败可重试，主动删除不补', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-daily-'));
+  const directory = join(root, 'source');
+  const folder = join(directory, 'workspace-backups');
+  const clock = join(root, 'clock');
+  const full = join(root, 'full');
+  const day = 86400000;
+  const start = Date.now();
+  const advance = (offset: number) => writeFileSync(clock, String(start + offset));
+  advance(0);
+  const preload = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (fs.existsSync(${JSON.stringify(full)}) && (from.includes('.forkwise-backup-') ||
+          (to.endsWith('/catalog.json') && fs.readFileSync(${JSON.stringify(full)}, 'utf8') === 'intent')))
+        throw Object.assign(new Error(), { code: 'ENOSPC' });
+      return rename(from, to);
+    };
+    syncBuiltinESMExports();
+    Date.now = () => Number(fs.readFileSync(${JSON.stringify(clock)}));
+    const interval = global.setInterval;
+    global.setInterval = (fn, ms, ...args) => interval(fn, ms === 60000 ? 50 : ms, ...args);
+  `;
+  const settings = makeKey(root, 'local.identity');
+  let w = await launch(directory, settings, preload);
+  const reopen = async (offset: number) => {
+    await stop(w.child);
+    advance(offset);
+    w = await launch(directory, settings, preload);
+  };
+  const post = (action: string, body?: object) => w.request(backupEndpoint + action, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const status = async () => (await w.request(backupEndpoint)).json();
+  const toggle = (enabled: boolean) => post('/automatic', { enabled });
+  const settle = () => new Promise(resolve => setTimeout(resolve, 300));
+  try {
+    expect(await status()).toMatchObject({ automatic: false, canEnable: false });
+    expect((await toggle(true)).status).toBe(409);
+    await execute(w, { type: 'project.create', commandId: 'p', payload: { name: '每日', workspaceDirectory: { mode: 'default' } } });
+    await json(await post('/retention', { days: 7 }));
+    await json(await post('/create'), 201);
+    await json(await toggle(true));
+    await reopen(day);
+    await settle();
+    expect(await status()).toMatchObject({ automatic: true, records: [{ kind: 'manual' }] });
+    await json(await post('/create'), 201);
+    await execute(w, { type: 'asset.save', commandId: 'asset', payload: {
+      id: 'attachment', name: '原件.txt', mime: 'text/plain', base64: 'YQ==', kind: 'file',
+    } });
+    await reopen(2 * day - 1);
+    await settle();
+    expect((await status()).records).toHaveLength(2);
+    writeFileSync(full, '');
+    expect((await post('/create')).status).toBe(503);
+    advance(2 * day);
+    await expect.poll(async () => (await status()).automaticError).toContain('空间');
+    expect((await status()).records).toHaveLength(2);
+    unlinkSync(full);
+    await json(await post('/retry-automatic'));
+    await expect.poll(async () => (await status()).records).toHaveLength(3);
+    expect((await status()).records[0].kind).toBe('automatic');
+    await json(await toggle(false));
+    await reopen(8 * day);
+    await settle();
+    expect(await status()).toMatchObject({ automatic: false, records: [{ kind: 'automatic' }] });
+    const { records: [manual], lastSuccessAt } = await (await post('/create')).json();
+    expect(lastSuccessAt).toBe(new Date(start + 8 * day).toISOString());
+    await json(await post('/records/' + manual.id + '/remove', { confirm: manual.confirm }));
+    expect((await status()).lastSuccessAt).toBe(lastSuccessAt);
+    await json(await toggle(true));
+    await expect.poll(async () => (await status()).records).toHaveLength(2);
+    const [newest, last] = (await status()).records;
+    await json(await post('/records/' + newest.id + '/remove', { confirm: newest.confirm }));
+    await reopen(8 * day + 1);
+    await settle();
+    expect((await status()).records).toHaveLength(1);
+    writeFileSync(full, 'intent');
+    await reopen(10 * day);
+    await expect.poll(async () => (await status()).automaticError).toContain('空间');
+    expect(existsSync(join(folder, last.id + '.tar.age'))).toBe(true);
+    writeFileSync(full, '');
+    await reopen(11 * day);
+    await expect.poll(async () => (await status()).automaticError).toContain('空间');
+    expect(readdirSync(folder)).toEqual(['catalog.json']);
+    expect(existsSync(join(folder, last.id + '.tar.age'))).toBe(false);
+    unlinkSync(full);
+    await json(await toggle(false));
+    await reopen(12 * day);
+    await json(await toggle(true));
+    await expect.poll(async () => (await status()).records).toHaveLength(1);
+    const [replacement] = (await status()).records;
+    expect(replacement.kind).toBe('automatic');
+    await json(await uploadBackup(w, 'validate', readFileSync(join(folder, replacement.id + '.tar.age'))));
+    await json(await post('/records/' + replacement.id + '/remove', { confirm: replacement.confirm }));
+    await reopen(14 * day);
+    await settle();
+    expect((await status()).records).toEqual([]);
+  } finally {
+    await stop(w.child);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+it.skipIf(!ageDirectory)('停服和关闭每日自动备份都阻止在途密文发布，并释放临时目录', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-daily-stop-'));
+  const directory = join(root, 'source');
+  const folder = join(directory, 'workspace-backups');
+  const settings = makeKey(root, 'local.identity');
+  const ready = join(root, 'ready');
+  const preload = `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const open = fs.open;
+    fs.open = async (file, ...args) => {
+      if (file.endsWith('/workspace.tar.age')) {
+        await fs.writeFile(${JSON.stringify(ready)}, '');
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+      return open(file, ...args);
+    };
+    syncBuiltinESMExports();
+    Date.now = () => ${Date.now() + 29 * 86400000 + 60000};
+  `;
+  let w = await launch(directory, settings);
+  const toggle = (enabled: boolean) => w.request(backupEndpoint + '/automatic', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }),
+  });
+  try {
+    expect((await w.request(backupEndpoint + '/create', { method: 'POST' })).status).toBe(201);
+    await json(await toggle(true));
+    await stop(w.child);
+    const before = readdirSync(folder);
+    for (const action of ['shutdown', 'disable']) {
+      w = await launch(directory, settings, preload);
+      await expect.poll(() => existsSync(ready)).toBe(true);
+      if (action === 'disable') {
+        await json(await toggle(false));
+        await expect.poll(() => readdirSync(root).some(file => file.startsWith('.forkwise-backup-'))).toBe(false);
+      }
+      await stop(w.child);
+      expect(readdirSync(root).some(file => file.startsWith('.forkwise-backup-'))).toBe(false);
+      expect(readdirSync(folder)).toEqual(before);
+      unlinkSync(ready);
+    }
+  } finally {
+    await stop(w.child);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 15000);
+
+it('自动备份状态、开关与重试均限本人且可访问整个工作台', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-daily-access-'));
+  const mapping = openMapping(root, { workspaceBackup: {
+    version: '0.1.0 (123456789abc)', recipient: undefined, identityFile: undefined,
+  } });
+  try {
+    for (const token of [mapping.access.issue('agent', ['p']), mapping.access.issue('human', ['p'])]) {
+      const actor = mapping.access.authenticate(token);
+      expect(() => mapping.backup!.status(actor)).toThrow();
+      expect(() => mapping.backup!.setAutomatic(actor, false)).toThrow();
+      await expect(mapping.backup!.retryAutomatic(actor)).rejects.toMatchObject({ status: 403 });
+    }
+    expect(existsSync(join(root, 'workspace-backups'))).toBe(false);
+  } finally {
+    mapping.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(!ageDirectory).each(['延迟发布', '写入失败'])('同目录两个工作台服务并行补备，第一端%s后仅保留另一端的成功结果', async phase => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-daily-pair-'));
+  const directory = join(root, 'source');
+  const settings = makeKey(root, 'local.identity');
+  const ready = join(root, 'ready');
+  const release = join(root, 'release');
+  const delay = `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const open = fs.open;
+    fs.open = async (file, ...args) => {
+      if (file.endsWith('/workspace.tar.age')) {
+        if (${phase === '写入失败'}) throw Object.assign(new Error(), { code: 'ENOSPC' });
+        await fs.writeFile(${JSON.stringify(ready)}, '');
+        while (!await fs.stat(${JSON.stringify(release)}).catch(() => false))
+          await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      return open(file, ...args);
+    };
+    syncBuiltinESMExports();
+  `;
+  const children: ChildProcess[] = [];
+  try {
+    const source = await launch(directory, settings);
+    children.push(source.child);
+    expect((await source.request(backupEndpoint + '/create', { method: 'POST' })).status).toBe(201);
+    await json(await source.request(backupEndpoint + '/automatic', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }),
+    }));
+    await stop(source.child);
+    const clock = `Date.now = () => ${Date.now() + 29 * 86400000};`;
+    const a = await launch(directory, settings, clock + delay);
+    children.push(a.child);
+    const firstStatus = async () => (await a.request(backupEndpoint)).json();
+    if (phase === '写入失败') await expect.poll(async () => (await firstStatus()).automaticError).toContain('空间');
+    else await expect.poll(() => existsSync(ready)).toBe(true);
+    const b = await launch(directory, settings, clock);
+    children.push(b.child);
+    expect(a.origin).not.toBe(b.origin);
+    const records = async () => (await (await b.request(backupEndpoint)).json()).records;
+    await expect.poll(records).toHaveLength(2);
+    writeFileSync(release, '');
+    await expect.poll(() => readdirSync(root).some(file => file.startsWith('.forkwise-backup-'))).toBe(false);
+    expect((await records()).map((r: { kind: string }) => r.kind)).toEqual(['automatic', 'manual']);
+    expect((await firstStatus()).automaticError).toBeNull();
+    expect(await json(await a.request(backupEndpoint + '/retry-automatic', { method: 'POST' })))
+      .toMatchObject({ automaticError: null, records: [{ kind: 'automatic' }, { kind: 'manual' }] });
+  } finally {
+    writeFileSync(release, '');
+    for (const child of children.reverse()) await stop(child);
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 15000);

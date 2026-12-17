@@ -158,10 +158,11 @@ export class Mapping {
   }
   close() {
     for (const request of this.metadataRequests.values()) request.abort();
-    this.backup?.close();
+    const pending = this.backup?.close();
     this.externalExports.close();
     this.organize.close();
-    this.db.close();
+    if (pending) void pending.then(() => this.db.close());
+    else this.db.close();
   }
 
   resolveObjectReference(projectId: string, target: CanvasObjectRef, actor: Principal) {

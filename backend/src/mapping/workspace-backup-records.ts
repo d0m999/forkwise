@@ -14,6 +14,10 @@ export const retentionDays = z.literal([7, 14, 30]);
 const catalogSchema = z.object({
   recipient: z.string().regex(recipientPattern).nullable(),
   retentionDays: retentionDays.default(30),
+  automatic: z.boolean().default(false),
+  lastSuccess: z.object({ at: z.iso.datetime(), fingerprint: z.hash('sha256') }).optional(),
+  replenish: z.boolean().optional(),
+  skipExpiring: z.uuid().optional(),
   replacedStartup: z.string().regex(recipientPattern).optional(),
   records: z.array(z.object({
     id: z.uuid(), createdAt: z.iso.datetime(), expiresAt: z.iso.datetime(),
@@ -100,8 +104,18 @@ export class BackupRecords {
     const conflict = this.configured !== undefined && (!recipientPattern.test(this.configured) ||
       (this.configured !== recipient && this.configured !== replacedStartup));
     return { recipient, unknown, visible: records, records: records.map(record => display(record, records.length === 1)), conflict, replacedStartup, hasRecipient: !!catalog?.recipient,
-      data: catalog ?? { recipient: this.configured ?? null, retentionDays: 30 as const, records: [] as Entry[] },
+      data: catalog ?? ({ recipient: this.configured ?? null, retentionDays: 30, automatic: false, records: [] } as Catalog),
       all: catalog?.records ?? [] };
+  }
+
+  setAutomatic(enabled: boolean) {
+    const { data, conflict } = this.read(false);
+    requireThat(!enabled || (!conflict && data.recipient && data.lastSuccess),
+      'BACKUP_CHANGED', '请先成功创建一次本机备份。', 409);
+    if (enabled === data.automatic) return;
+    data.automatic = enabled;
+    delete data.skipExpiring;
+    writeIndex(this.directory, 'catalog.json', data);
   }
 
   setRetention(days: z.infer<typeof retentionDays>) {
@@ -146,6 +160,12 @@ export class BackupRecords {
       'BACKUP_CLEANUP', message, 409);
     // Persist intent before unlink so an interrupted catalog update can be retried.
     if (!entry.removing) {
+      if (current) {
+        const remaining = records.filter(record => record !== current);
+        if (data.automatic && remaining.length === 1 && Date.parse(remaining[0]!.expiresAt) - Date.now() <= 86400000)
+          data.skipExpiring = remaining[0]!.id;
+        delete data.replenish;
+      }
       entry.removing = true;
       writeIndex(this.directory, 'catalog.json', data);
     }
@@ -153,27 +173,30 @@ export class BackupRecords {
     writeIndex(this.directory, 'catalog.json', { ...data, records: data.records.filter(r => r !== entry) });
   }
 
-  expire() {
-    const { data } = this.read(false);
+  expire(current = this.read()) {
+    const { data, records } = current;
     const due = data.records.filter(r => Date.parse(r.expiresAt) <= Date.now() && r.identity);
-    if (!due.length) return;
+    if (!due.length) return current;
     if (due.some(entry => !entry.removing)) {
+      // Keep the catch-up obligation even if cleanup succeeds and the next write fails.
+      if (data.automatic && !records.length) data.replenish = true;
       for (const entry of due) entry.removing = true;
       writeIndex(this.directory, 'catalog.json', data);
     }
     const removed = new Set(due.filter(entry => this.clear(entry)));
     if (removed.size) writeIndex(this.directory, 'catalog.json', { ...data, records: data.records.filter(entry => !removed.has(entry)) });
+    return this.read();
   }
 
   // Keep the final read and publication synchronous within the workspace writer.
-  publish(ciphertext: string, stage: string, recipient: string, previous: string | undefined, id: string, createdAt: string, size: number, sha256: string, members: NonNullable<Entry['members']>) {
+  publish(ciphertext: string, stage: string, recipient: string, previous: string | undefined, id: string, createdAt: string, size: number, sha256: string, members: NonNullable<Entry['members']>, kind: 'manual' | 'automatic', fingerprint: string) {
     const current = this.read();
     requireThat(!current.conflict && current.recipient === previous,
       'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
     const { deadlines } = this.retention.read();
     requireAllowed(members, deadlines);
     const record: Catalog['records'][number] = {
-      id, createdAt, size, members, kind: 'manual', verified: false, identity: identity(ciphertext), sha256,
+      id, createdAt, size, members, kind, verified: false, identity: identity(ciphertext), sha256,
       expiresAt: new Date(Math.min(deadline(members, deadlines), Date.parse(createdAt) + current.data.retentionDays * 86400000)).toISOString(),
     };
     const latestFirst = (a: { createdAt: string }, b: { createdAt: string }) => b.createdAt.localeCompare(a.createdAt);
@@ -189,11 +212,16 @@ export class BackupRecords {
       renameSync(initial, join(this.directory, 'catalog.json'));
     }
     const destination = this.file(id);
+    const lastSuccessAt = new Date(Date.now()).toISOString();
     linkSync(ciphertext, destination);
     try {
       unlinkSync(ciphertext);
       record.stamp = stamp(destination);
-      writeFileSync(next, JSON.stringify({ ...current.data, recipient, replacedStartup, records: [record, ...current.all].sort(latestFirst) }),
+      const data = current.data;
+      delete data.replenish;
+      delete data.skipExpiring;
+      data.lastSuccess = { at: lastSuccessAt, fingerprint };
+      writeFileSync(next, JSON.stringify({ ...data, recipient, replacedStartup, records: [record, ...current.all].sort(latestFirst) }),
         { mode: 0o600, flag: 'wx', flush: true });
       // The recipient and its record become visible in the same rename.
       renameSync(next, join(this.directory, 'catalog.json'));
@@ -202,6 +230,6 @@ export class BackupRecords {
       throw error;
     }
     const visible = [record, ...current.visible].sort(latestFirst);
-    return { records: visible.map(entry => display(entry, visible.length === 1)) };
+    return { lastSuccessAt, records: visible.map(entry => display(entry, visible.length === 1)) };
   }
 }

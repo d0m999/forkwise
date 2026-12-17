@@ -513,6 +513,12 @@ export function createWorkspaceApp(
   const backup = mapping.backup;
   if (backup) {
     app.get('/api/workspace/backup', (c) => c.json(backup.status(c.get('principal'))));
+    app.post('/api/workspace/backup/automatic', async (c) => {
+      const { enabled } = z.strictObject({ enabled: z.boolean() }).parse(await c.req.json());
+      return c.json(backup.setAutomatic(c.get('principal'), enabled));
+    });
+    app.post('/api/workspace/backup/retry-automatic', async (c) =>
+      c.json(await backup.retryAutomatic(c.get('principal'))));
     app.post('/api/workspace/backup/retry-copies', (c) => c.json(backup.retryCopies(c.get('principal'))));
     app.post('/api/workspace/backup/records/:id/remove', async (c) => {
       const { confirm } = z.strictObject({ confirm: z.hash('sha256') }).parse(await c.req.json());

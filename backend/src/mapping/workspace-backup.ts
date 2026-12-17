@@ -13,12 +13,13 @@ import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { z } from 'zod';
 import { DomainError, requireThat } from '../domain/errors.js';
 import type { AccessService, Principal } from '../services/access.js';
-import { checkWorkspaceRestore, workspaceFileDigest, writeWorkspaceSnapshot } from './workspace-backup-snapshot.js';
+import { checkWorkspaceRestore, savedFingerprint, workspaceFileDigest, writeWorkspaceSnapshot } from './workspace-backup-snapshot.js';
 import { BACKUP_MANIFEST, unpackWorkspaceBackup } from './workspace-backup-tar.js';
 import { WORKSPACE_DATABASE_FILENAME, WORKSPACE_DATABASE_VERSION } from './workspace-storage-contract.js';
 
 import { requireAllowed, type ProjectPurge, type Members } from './workspace-backup-retention.js';
 import { display, BackupRecords, backupDirectoryName, recipientPattern } from './workspace-backup-records.js';
+type EncryptedResult<T> = (path: string, stage: string, id: string, createdAt: string, members: Members, fingerprint: string) => Promise<T>;
 const identityPattern = /^AGE-SECRET-KEY-1[023456789ACDEFGHJKLMNPQRSTUVWXYZ]{58}$/;
 const manifestSchema = z.object({
   format: z.literal('forkwise-workspace-backup'),
@@ -115,11 +116,7 @@ export class WorkspaceBackup {
       } catch {
         // The next tick retries the independent copy ledger.
       }
-      try {
-        this.catalog.expire();
-      } catch {
-        // An unreadable catalog is reported by status and retried on the next tick.
-      }
+      void this.checkAutomatic();
     };
     expire();
     this.timer = setInterval(expire, 60_000).unref();
@@ -127,16 +124,82 @@ export class WorkspaceBackup {
 
   private readonly timer: NodeJS.Timeout;
 
+  private closed = false;
+  private readonly active = new Set<Promise<unknown>>();
+  private generation = 0;
+  private failure?: { baseline: string; message: string; retryAfter: number };
+  private unchanged?: string;
+
   close() {
+    this.closed = true;
     clearInterval(this.timer);
+    if (this.active.size) return Promise.allSettled(this.active);
+  }
+
+  setAutomatic(actor: Principal, enabled: boolean) {
+    this.authorize(actor);
+    this.updateCatalog(catalog => catalog.setAutomatic(enabled));
+    if (!enabled) {
+      this.generation++;
+      delete this.failure;
+    } else void this.checkAutomatic();
+    return this.status(actor);
+  }
+
+  async retryAutomatic(actor: Principal) {
+    this.authorize(actor);
+    requireThat(this.catalog.read(false).data.automatic, 'BACKUP_CHANGED', '自动备份已关闭。', 409);
+    await this.checkAutomatic(true);
+    return this.status(actor);
+  }
+
+  private async checkAutomatic(retry = false) {
+    if (this.closed) return;
+    const generation = this.generation;
+    let baseline: string | undefined;
+    try {
+      const { data, records, recipient, conflict } = this.updateCatalog(catalog => {
+        const current = catalog.read();
+        if (current.data.automatic) baseline = current.data.lastSuccess?.at;
+        return catalog.expire(current);
+      });
+      if (this.active.size || !data.automatic || !data.lastSuccess) return;
+      if (this.failure?.baseline !== baseline) delete this.failure;
+      if (!retry && this.failure && Date.now() < this.failure.retryAfter) return;
+      const last = records.length === 1 ? records[0] : undefined;
+      const day = 86400000;
+      if (!data.replenish && !(last && last.id !== data.skipExpiring && Date.parse(last.expiresAt) - Date.now() <= day)) {
+        if (Date.now() - Date.parse(data.lastSuccess.at) < day) return;
+        // Avoid rescanning the saved workspace on idle minutes. A restart always compares actual content.
+        const changes = this.db.prepare('SELECT total_changes()').pluck().get() + '/' + this.db.pragma('data_version', { simple: true });
+        if (changes === this.unchanged) return;
+        if (savedFingerprint(this.db) === data.lastSuccess.fingerprint) {
+          this.unchanged = changes;
+          delete this.failure;
+          return;
+        }
+      }
+      requireThat(recipient && !conflict, 'BACKUP_CHANGED', '请检查当前工作台的加密配置。', 409);
+      await this.saveManaged(recipient, recipient, () => {
+        const current = this.catalog.read(false).data;
+        requireThat(generation === this.generation && current.automatic &&
+          current.lastSuccess?.at === data.lastSuccess?.at && current.records.length === data.records.length &&
+          current.records.every((entry, i) => entry.id === data.records[i]?.id && entry.removing === data.records[i]?.removing),
+          'BACKUP_CANCELLED', '自动备份已取消。', 409);
+      }, 'automatic');
+    } catch (error) {
+      if (!baseline || generation !== this.generation || this.closed || (error instanceof DomainError && error.code === 'BACKUP_CANCELLED')) return;
+      const message = error instanceof DomainError ? error.message : '请检查磁盘空间和目录权限后重试。';
+      this.failure = { baseline, message, retryAfter: Date.now() + 3600000 };
+    }
   }
 
   // Internal project lifecycle input only. Never infer deletion from absence or a UI action.
   scheduleProjectPurge(event: ProjectPurge) {
     const catalog = this.catalog;
-    catalog.retention.schedule(event);
+    this.updateCatalog(current => current.retention.schedule(event));
     catalog.retention.copies(true);
-    catalog.expire();
+    this.updateCatalog(current => current.expire());
   }
 
   retryCopies(actor: Principal) {
@@ -147,13 +210,14 @@ export class WorkspaceBackup {
 
   remove(actor: Principal, id: string, confirm: string) {
     this.authorize(actor);
-    this.catalog.remove(id, confirm);
+    this.updateCatalog(catalog => catalog.remove(id, confirm));
+    this.generation++;
     return this.status(actor);
   }
 
   setRetention(actor: Principal, days: 7 | 14 | 30) {
     this.authorize(actor);
-    this.catalog.setRetention(days);
+    this.updateCatalog(catalog => catalog.setRetention(days));
     return this.status(actor);
   }
 
@@ -167,6 +231,12 @@ export class WorkspaceBackup {
 
   private get catalog() {
     return new BackupRecords(join(dirname(realpathSync(this.db.name)), backupDirectoryName), this.settings.recipient);
+  }
+
+  // Multiple local ports can share a workspace. Keep only synchronous index mutations
+  // under the SQLite writer lock, never snapshotting, encryption or network I/O.
+  private updateCatalog<T>(write: (catalog: BackupRecords) => T) {
+    return this.db.transaction(() => write(this.catalog)).immediate();
   }
 
   checkKey(actor: Principal, input: string) {
@@ -226,6 +296,10 @@ export class WorkspaceBackup {
       const unavailable = data.records.filter(record => !available.has(record.id))
         .map(record => ({ ...display(record), verified: false, unknownOrigin: unknown.has(record.id) }));
       return { version, records, unavailable, ...this.catalog.retention.copies(false),
+        lastSuccessAt: data.lastSuccess?.at ?? null,
+        automatic: data.automatic, canEnable: !!data.lastSuccess,
+        automaticError: data.automatic && this.failure && this.failure.baseline === data.lastSuccess?.at ? this.failure.message : null,
+        backupDirectory: join(dirname(realpathSync(this.db.name)), backupDirectoryName),
         retentionDays: data.retentionDays, needsKey: recipient === undefined, backupBlockedReason, restoreBlockedReason };
     } catch (error) {
       if (!(error instanceof DomainError) || error.code !== 'BACKUP_CATALOG') throw error;
@@ -243,9 +317,19 @@ export class WorkspaceBackup {
       ? pending && pending.previous === current.recipient && pending.digest === digest
       : digest === undefined), 'BACKUP_CHANGED', '密钥不匹配或配置已变更，请重新打开备份页。', 409);
     const recipient = change ? pending!.recipient : current.recipient!;
+    this.generation++;
+    const result = await this.saveManaged(recipient, current.recipient, () => {
+      this.authorize(actor);
+      requireThat(!replace || !signal.aborted, 'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
+    }, 'manual');
+    if (change && this.pending === pending) delete this.pending;
+    return result;
+  }
+
+  private async saveManaged(recipient: string, previous: string | undefined, authorize: () => void, kind: 'manual' | 'automatic') {
     let committed: ReturnType<BackupRecords['publish']> | undefined;
     try {
-      return await this.encrypt(recipient, async (path, stage, id, createdAt, members) => {
+      return await this.encrypt(recipient, async (path, stage, id, createdAt, members, fingerprint) => {
         const file = await open(path, 'r');
         let size: number;
         try {
@@ -257,10 +341,13 @@ export class WorkspaceBackup {
           await file.close();
         }
         const { sha256 } = await workspaceFileDigest(path);
-        this.authorize(actor);
-        requireThat(!replace || !signal.aborted, 'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
-        committed = catalog.publish(path, stage, recipient, current.recipient, id, createdAt, size, sha256, members);
-        if (change && this.pending === pending) delete this.pending;
+        requireThat(!this.closed, 'BACKUP_CHANGED', '工作台正在关闭。', 409);
+        committed = this.updateCatalog(catalog => {
+          authorize();
+          return catalog.publish(path, stage, recipient, previous, id, createdAt, size, sha256, members, kind, fingerprint);
+        });
+        delete this.failure;
+        delete this.unchanged;
         return committed;
       });
     } catch (error) {
@@ -301,7 +388,18 @@ export class WorkspaceBackup {
     }
   }
 
-  private async encrypt<T>(recipient: string, complete: (path: string, stage: string, id: string, createdAt: string, members: Members) => Promise<T>) {
+  private async encrypt<T>(recipient: string, complete: EncryptedResult<T>) {
+    requireThat(!this.closed, 'BACKUP_CHANGED', '工作台正在关闭。', 409);
+    const operation = this.writeEncrypted(recipient, complete);
+    this.active.add(operation);
+    try {
+      return await operation;
+    } finally {
+      this.active.delete(operation);
+    }
+  }
+
+  private async writeEncrypted<T>(recipient: string, complete: EncryptedResult<T>) {
     const version = this.settings.version;
     const age = findAge();
     requireThat(age, 'BACKUP_CONFIG', '找不到 age，请安装并重开工作台。', 503);
@@ -309,15 +407,16 @@ export class WorkspaceBackup {
     const stage = await makeStage(parent, 'backup');
     try {
       const database = join(stage, WORKSPACE_DATABASE_FILENAME);
-      let members;
+      let snapshot;
       try {
-        members = await writeWorkspaceSnapshot(this.db, database);
+        snapshot = await writeWorkspaceSnapshot(this.db, database);
       } catch (error) {
         if (error instanceof DomainError) throw error;
         throw new DomainError('BACKUP_SNAPSHOT', '无法生成工作台快照，请检查数据库和可用磁盘空间。', 503);
       }
+      const { members, fingerprint } = snapshot;
       const backupId = randomUUID();
-      const createdAt = new Date().toISOString();
+      const createdAt = new Date(Date.now()).toISOString();
       const manifest: BackupManifest = {
         format: 'forkwise-workspace-backup', version: 1, backupId, createdAt, sourceVersion: version,
         databaseVersion: WORKSPACE_DATABASE_VERSION, database: await workspaceFileDigest(database),
@@ -331,7 +430,7 @@ export class WorkspaceBackup {
       await rm(database);
       await rm(join(stage, BACKUP_MANIFEST));
       requireAllowed(members, this.catalog.retention.read().deadlines);
-      return await complete(ciphertext, stage, backupId, createdAt, members);
+      return await complete(ciphertext, stage, backupId, createdAt, members, fingerprint);
     } finally {
       // An open descriptor can serve the ciphertext after unlink on macOS.
       await rm(stage, { recursive: true, force: true });
@@ -417,7 +516,8 @@ export class WorkspaceBackup {
         throw new DomainError('BACKUP_DATABASE_INTEGRITY', '无法读取或校验备份数据库。');
       }
       try {
-        this.catalog.verified(manifest.backupId, (await workspaceFileDigest(ciphertext)).sha256);
+        const digest = await workspaceFileDigest(ciphertext);
+        this.updateCatalog(catalog => catalog.verified(manifest.backupId, digest.sha256));
       } catch (error) {
         // An unreadable local index must not block an independently verified upload.
         if (!(error instanceof DomainError)) throw error;

@@ -22,6 +22,11 @@ type BackupStatus = {
   needsKey: boolean;
   records: BackupEntry[] | null;
   retentionDays: number;
+  lastSuccessAt: string | null;
+  automatic: boolean;
+  automaticError: string | null;
+  canEnable: boolean;
+  backupDirectory: string;
   unavailable: BackupEntry[];
   pendingCopies: string[];
   unknownCopies: string[];
@@ -30,9 +35,11 @@ type BackupStatus = {
 };
 type BackupPreview = { sourceVersion: string };
 type RestoreResult = BackupPreview & { directory: string };
-type BackupAction = 'copies' | 'retention' | 'remove' | 'create' | 'key' | 'check' | 'current' | 'download' | 'validate' | 'restore';
+type BackupAction = 'automatic' | 'retryAutomatic' | 'copies' | 'retention' | 'remove' | 'create' | 'key' | 'check' | 'current' | 'download' | 'validate' | 'restore';
 const endpoint = '/api/workspace/backup';
 const progress = {
+  automatic: '正在保存自动备份设置…',
+  retryAutomatic: '正在重试自动备份…',
   copies: '正在核对并清理到期副本…',
   retention: '正在保存保留期…',
   remove: '正在清理备份…',
@@ -93,8 +100,7 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
   const tick = useEffectEvent(() => {
     const time = Date.now();
     setNow(time);
-    if (!busy && (status?.unknownCopies?.length || status?.pendingCopies?.length || status?.records?.some(entry => Date.parse(entry.expiresAt) <= time) ||
-        status?.unavailable?.some(entry => entry.confirm && Date.parse(entry.expiresAt) <= time))) {
+    if (!busy && status?.records) {
       setAttempt(value => value + 1);
     }
   });
@@ -109,7 +115,8 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
   const formatTime = (date: string) => new Date(date).toLocaleString(en ? 'en' : 'zh-CN');
   const day = 86_400_000;
   const daysLeft = removal && Math.max(0, Math.ceil((Date.parse(removal.expiresAt) - now) / day));
-  const lastBackup = records[0] && new Date(records[0].createdAt);
+  const lastSuccess = status?.lastSuccessAt ?? status?.records?.[0]?.createdAt;
+  const lastBackup = lastSuccess && new Date(lastSuccess);
   const issueLabels: Record<string, string> = en
     ? { cards: 'Card drafts or conflicts', media: 'Images or attachments', canvas: 'Canvas edits or unconfirmed operations' }
     : { cards: '卡片草稿或冲突', media: '图片或附件', canvas: '画布编辑或尚未确认的操作' };
@@ -167,7 +174,17 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     }
     let replacementSent = false;
     try {
-      if (action === 'copies') {
+      if (action === 'automatic' || action === 'retryAutomatic') {
+        const response = action === 'automatic'
+          ? await backupRequest('/automatic', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: !status.automatic }),
+          })
+          : await backupRequest('/retry-automatic', { method: 'POST' });
+        const next = await response.json() as BackupStatus;
+        setStatus({ ...status, ...next });
+        if (!next.automaticError) setCompleted(action);
+      } else if (action === 'copies') {
         const response = await backupRequest('/retry-copies', { method: 'POST' });
         setStatus({ ...status, ...await response.json() });
         setCompleted(action);
@@ -217,10 +234,10 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
         const response = await backupRequest(replacing ? '/create/replace' : '/create', {
           method: 'POST', headers: expected ? { 'X-Recovery-Digest': expected } : {},
         });
-        const result = await response.json() as Pick<BackupStatus, 'records'> & { cleanupPending?: boolean };
+        const result = await response.json() as Pick<BackupStatus, 'records' | 'lastSuccessAt'> & { cleanupPending?: boolean };
         if (replacing && (!Array.isArray(result?.records) || !result.records.length)) throw new Error();
         setCleanupPending(!!result.cleanupPending);
-        setStatus({ ...status, records: result.records, needsKey: false });
+        setStatus({ ...status, records: result.records, lastSuccessAt: result.lastSuccessAt, needsKey: false, canEnable: true, automaticError: null });
         cancel();
         setCompleted(replacing ? 'replaced' : action);
       } else if (action === 'download') {
@@ -260,6 +277,8 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
   }
 
   const pending = en ? {
+    automatic: 'Saving automatic backup settings…',
+    retryAutomatic: 'Retrying automatic backup…',
     copies: 'Checking and removing expired copies…',
     retention: 'Saving retention period…',
     remove: 'Removing backup…',
@@ -272,6 +291,8 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     restore: 'Checking again and creating an isolated copy…',
   } : progress;
   const done = en ? {
+    automatic: 'Automatic backup settings saved.',
+    retryAutomatic: 'Automatic backup check complete.',
     copies: 'Finished checking expired copies.',
     retention: 'Retention period saved.',
     remove: 'Local backup removed.',
@@ -284,6 +305,8 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     validate: 'Backup verified. You can now create an isolated copy.',
     restore: 'Isolated copy created. Open it separately to check it.',
   } : {
+    automatic: '自动备份设置已保存。',
+    retryAutomatic: '已重新检查自动备份。',
     copies: '已重新检查到期副本。',
     retention: '已保存新备份保留期。',
     remove: '已清理本机备份。',
@@ -410,7 +433,30 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     </section>
     <section>
       <h4>{en ? 'Automatic backup' : '自动备份'}</h4>
-      <p>{en ? 'Unavailable in this version. Back up manually.' : '当前版本暂不支持自动备份，请手动备份。'}</p>
+      {status?.records && <>
+        <p><strong>{status.automatic ? en ? 'On' : '已开启' : en ? 'Off' : '已关闭'}</strong>
+          {' · '}{en ? `Keep new backups for ${status.retentionDays} days` : `新备份保留 ${status.retentionDays} 天`}
+          {' · '}{en ? 'Recorded size' : '记录占用'} {[...records, ...unavailable].reduce((sum, entry) => sum + entry.size, 0).toLocaleString()} {en ? 'bytes' : '字节'}</p>
+        <p>{en ? 'Local folder' : '本机位置'} <code>{status.backupDirectory}</code></p>
+        <p>{en ? 'While running, the local service backs up saved changes 24 hours after the last success. Unsaved drafts are excluded. Nothing is uploaded or synced.'
+          : '本机服务运行时，距上次成功满 24 小时且有已保存的更改才备份。未保存的草稿不入包，不上传或同步。'}</p>
+        <p>{en ? 'The last copy is renewed from saved content within 24 hours of expiry, even without edits. Turning this off keeps existing backups until they expire.'
+          : '最后一份将在 24 小时内到期时，即使没有编辑也会从已保存内容新建。关闭后，已有备份仍按原期限保留。'}</p>
+        {!status.canEnable && <p>{status.needsKey
+          ? en ? 'Use Back up now to verify your recovery key and create your first backup.' : '请先点「立即备份」，核对恢复密钥并完成首次备份。'
+          : en ? 'Use Back up now once to start tracking changes.' : '请先点「立即备份」成功备份一次，以便判断后续更改。'}</p>}
+        <button type="button" disabled={!!busy || !!setup || (!status.automatic && (!status.canEnable || !!status.backupBlockedReason))}
+          onClick={() => void run('automatic')}>{status.automatic
+          ? en ? 'Turn off daily automatic backup' : '关闭每日自动备份'
+          : en ? 'Turn on daily automatic backup' : '开启每日自动备份'}</button>
+        {status.automaticError && <div role="alert">
+          <p>{en ? 'Automatic backup failed. ' : '自动备份失败。'}{workspaceError(status.automaticError, language)}</p>
+          <p>{records.length ? en ? 'Local backups are still available.' : '仍有可用的本机备份。'
+            : en ? 'No local backup available.' : '暂无可用的本机备份。'}</p>
+          <button type="button" disabled={!!busy} onClick={() => void run('retryAutomatic')}>
+            {en ? 'Retry automatic backup' : '重试自动备份'}</button>
+        </div>}
+      </>}
     </section>
     <section>
       <h4>{en ? 'Local backups' : '本机备份'}</h4>
@@ -444,7 +490,7 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
           setManage(!manage);
           setRemoval(undefined);
         }}>{en ? 'Manage storage' : '管理空间'}</button>
-        {!records.length && <p>{en ? 'No local backup available.' : '暂无可用的本机备份。'}</p>}
+        {!records.length && !status.automaticError && <p>{en ? 'No local backup available.' : '暂无可用的本机备份。'}</p>}
       </>}
       {records.length === 1 && Date.parse(records[0]!.expiresAt) - now <= day && <p>
         {en ? 'The last backup expires within 24 hours. Save a copy first.' : '最后一份本机备份将在 24 小时内到期，请先另存。'}

@@ -197,6 +197,7 @@ export async function startWorkspace(host: {
   function close() {
     if (closing) return;
     closing = true;
+    void mapping.backup?.close();
     lifetime.abort();
     server.close(() => {
       mapping.close();

@@ -507,6 +507,9 @@ test('首次受管备份核对、重试保存、重开免密并解密三份真�
     await place(page, '首份合成研究', 350, 250);
     const { dialog } = await openBackup(page);
     const now = dialog.getByRole('button', { name: '立即备份' });
+    const enable = dialog.getByRole('button', { name: '开启每日自动备份' });
+    const disable = dialog.getByRole('button', { name: '关闭每日自动备份' });
+    await expect(enable).toBeDisabled({ timeout: 3000 });
     await now.click();
     await expect(dialog).toContainText('分开保管', { timeout: 3000 });
     await expect(dialog).toContainText('无法解密');
@@ -529,6 +532,11 @@ test('首次受管备份核对、重试保存、重开免密并解密三份真�
     const copies = dialog.getByRole('button', { name: '另存加密文件' });
     await expect(copies).toHaveCount(1);
     await expect(dialog).toContainText('未校验');
+    await expect(dialog).toContainText('workspace-backups');
+    await expect(dialog).toContainText('未保存的草稿');
+    await expect(dialog).toContainText('占用');
+    await enable.click();
+    await expect(disable).toBeVisible();
     await page.keyboard.press('Escape');
     await stop(server, record);
     server = undefined;
@@ -545,6 +553,9 @@ test('首次受管备份核对、重试保存、重开免密并解密三份真�
     const title = page.getByLabel('卡片标题', { exact: true });
     await title.fill('第二份合成研究');
     await openBackup(page);
+    await disable.click();
+    await expect(enable).toBeEnabled();
+    await expect(copies).toHaveCount(1);
     await now.click();
     await expect(dialog).toContainText('卡片');
     await expect(dialog.getByRole('button', { name: '仅备份已保存内容' })).toBeVisible();
@@ -861,6 +872,81 @@ test('本机保留期与清理确认，取消、失败和重试保护另存件',
     await expect(dialog).toContainText('旧研究来源无法核实', { timeout: 3000 });
     await expect(dialog.getByRole('button', { name: /重试清理/ })).toHaveCount(0);
 
+  } finally {
+    if (server) await stop(server, record);
+    rmSync(root, { recursive: true });
+    expect(existsSync(root)).toBe(false);
+    record({ event: 'directory-reclaimed' });
+  }
+});
+
+test('每日自动备份失败后显示本机可用状态，跨期重开清理后可重试', async ({ page }, testInfo) => {
+  test.skip(!ageDirectory, '需要隔离的 age 和 age-keygen');
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'forkwise-key-browser-')));
+  const evidence = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
+  const record: RecordResource = event => {
+    if (evidence) appendFileSync(evidence, JSON.stringify({ at: new Date().toISOString(), fixturePID: process.pid, fixturePPID: process.ppid, directory: root, ...event }) + '\n');
+  };
+  record({ event: 'allocate-directory' });
+  const directory = join(root, 'source');
+  let server: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const original = join(root, 'original.txt');
+    const keygen = join(ageDirectory!, 'age-keygen');
+    execFileSync(keygen, ['-pq=false', '-o', original], { env: {}, stdio: 'pipe' });
+    const recipient = execFileSync(keygen, ['-y', original], { env: {}, encoding: 'utf8' }).trim();
+    const day = 86400000;
+    const startTime = Date.now();
+    const service = async (offset: number) => {
+      const preload = `
+        import fs from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        const rename = fs.renameSync;
+        let full = ${offset > 0};
+        fs.renameSync = (from, to) => {
+          if (full && from.includes('.forkwise-backup-')) {
+            full = false;
+            throw Object.assign(new Error(), { code: 'ENOSPC' });
+          }
+          return rename(from, to);
+        };
+        syncBuiltinESMExports();
+        Date.now = () => ${startTime + offset};
+      `;
+      server = await start(directory, { PATH: ageDirectory, FORKWISE_BACKUP_RECIPIENT: recipient,
+        NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(preload) }, record);
+      await page.goto(server.url);
+      if (!offset) await createTestProject(page);
+      return openBackup(page);
+    };
+    const { dialog } = await service(0);
+    const click = (name: string) => dialog.getByRole('button', { name, exact: true }).click();
+    await click('立即备份');
+    await click('开启每日自动备份');
+    await expect(dialog.getByRole('button', { name: '关闭每日自动备份' })).toBeVisible();
+    await stop(server!, record);
+    server = undefined;
+    await service(29 * day);
+    await expect(dialog.getByRole('alert')).toContainText('仍有可用的本机备份');
+    await expect(dialog.getByRole('alert')).toContainText('空间不足');
+    await click('管理空间');
+    await expect(dialog.getByRole('button', { name: '提前删除' })).toBeVisible();
+    await stop(server!, record);
+    server = undefined;
+    await service(31 * day);
+    await expect(dialog.getByRole('alert')).toContainText('暂无可用的本机备份');
+    await expect(dialog.locator('time')).toHaveAttribute('datetime', new Date(startTime).toISOString(), { timeout: 2000 });
+    if (process.env.FORKWISE_BACKUP_CAPTURE === '1') {
+      await dialog.getByRole('alert').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: testInfo.outputPath('daily-failed.png') });
+    }
+    await click('重试自动备份');
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
+    await expect(dialog.locator('.workspace-backup-result').filter({ hasText: '自动备份' })).toHaveCount(1);
+    if (process.env.FORKWISE_BACKUP_CAPTURE === '1') {
+      await dialog.locator('.workspace-backup-result').filter({ hasText: '自动备份' }).scrollIntoViewIfNeeded();
+      await page.screenshot({ path: testInfo.outputPath('daily-recovered.png') });
+    }
   } finally {
     if (server) await stop(server, record);
     rmSync(root, { recursive: true });
