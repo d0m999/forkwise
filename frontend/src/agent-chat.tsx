@@ -3502,6 +3502,10 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
             {!current && !detailError && <p className="agent-chat-muted">{selectedId ? "正在读取对话…" : conversations?.length === 0 ? "新建一段对话开始聊天。" : "正在读取对话列表…"}</p>}
             {current && messages.map(message => {
               const messageId = transcriptMessageId(message);
+              const attached = message.role === 'user' && message.questionParts
+                ? message.attached?.filter(card => !message.questionParts?.some(part =>
+                    typeof part !== 'string' && part.reference === card.reference))
+                : message.attached;
               const approval = message.approval && approvalKey(approvalTarget(current, message.approval));
               const submission = approval && lifecycleScope ? approvalSubmissions.get(approval) : undefined;
               const model = modelByMessage.get(message.id);
@@ -3569,7 +3573,7 @@ function ConversationPanel({ canvasContext, open, enabled, projectId, entryAppro
                   showEntry(result);
                   if (!await canvasContext.selectProject(targetProjectId)) throw new Error('交接说明已保存，请打开目标项目继续讨论。');
                 }} />}
-              <ChatCardLinks conversationId={current.id} imageSources={message.imageSources} onImage={canvasContext.openImage} attachedObjects={message.attachedObjects} selectionSources={message.selectionSources} projectId={projectId} pdfSources={message.pdfSources} {...(message.attached ? { attached: message.attached } : {})} {...(message.sources ? { sources: message.sources } : {})} onOpen={canvasContext.openCard}
+              <ChatCardLinks conversationId={current.id} imageSources={message.imageSources} onImage={canvasContext.openImage} attachedObjects={message.attachedObjects} selectionSources={message.selectionSources} projectId={projectId} pdfSources={message.pdfSources} {...(attached ? { attached } : {})} {...(message.sources ? { sources: message.sources } : {})} onOpen={canvasContext.openCard}
                 restoreExpanded={expanded?.includes('sources') ?? false} navigate={navigate} />
               </>}
             </article>

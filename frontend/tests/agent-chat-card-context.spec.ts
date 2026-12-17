@@ -363,12 +363,25 @@ test('重开仍在原句展示发送时标题并打开原卡最新正文，旧�
   const question = userMessages.last();
   await expect(question.locator('p')).toHaveText('AB发送时标题CD发送时标题EF');
   await panel.getByRole('button', { name: '占满内容区' }).click();
-  const secondReference = question.getByRole('button', { name: '发送时标题' }).nth(1);
+  const secondReference = question.getByRole('button', { name: '发送时标题', exact: true }).nth(1);
   await secondReference.click();
   await expect(panel).toBeVisible();
   await expect(page.getByLabel('卡片正文', { exact: true })).toHaveText('原卡最新正文');
   await page.getByRole('button', { name: '返回回答', exact: true }).click();
   await expect(secondReference).toBeFocused();
+  const locate = question.getByRole('button', { name: '在画布中定位：发送时标题' });
+  await expect(locate).toHaveCount(2, { timeout: 2000 });
+  const offset = await locate.last().evaluate(el => {
+    const button = el.getBoundingClientRect(), icon = el.querySelector('svg')!.getBoundingClientRect();
+    return Math.abs(icon.left + icon.width / 2 - button.left - button.width / 2);
+  });
+  expect(offset).toBeLessThan(1);
+  await locate.last().click();
+  const original = (await workspace.state()).cards.find(card => card.id === 'original')!;
+  await expect(page.locator('[data-card-item="' + original.item.id + '"]').first()).toBeVisible();
+  await expect(page.locator('#card-body')).toBeHidden();
+  await page.getByRole('button', { name: '返回回答', exact: true }).click();
+  await expect(locate.last()).toBeFocused();
   await expect(panel.getByRole('button', { name: '还原侧栏' })).toBeVisible();
 });
 
@@ -974,3 +987,48 @@ for (const { mode, expected } of [
     ]);
   });
 }
+
+test('轻量对话长短问题靠右，长引用不撑宽窄栏，回答分段且追问在下方', async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  const chat = { id: crypto.randomUUID(), threadId: crypto.randomUUID(), projectId, model: 'gpt-6-luna' };
+  const title = 'Margin'.repeat(40);
+  const part = { kind: 'card', projectId, cardId: 'sample', title, reference: 'forkwise:card/' + projectId + '/sample' };
+  await page.route('**/api/agent-chat/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { loggedIn: true, modelAvailable: true } });
+    if (path.endsWith('/conversations')) return route.fulfill({ json: { conversations: [chat], workspaceDirectory: '/synthetic' } });
+    return route.fulfill({ json: { ...chat, busy: false, messages: [
+      { id: 'short', role: 'user', text: '为什么？' },
+      { id: 'long', role: 'user', text: '依据' + title + '说明', questionParts: ['依据', part, '说明'],
+        attached: [part, { ...part, cardId: 'extra', reference: 'forkwise:card/' + projectId + '/extra', title: '另附材料' }] },
+      { id: 'one', role: 'assistant', text: '第一段。\n\n第二段。' },
+      { id: 'two', role: 'assistant', text: '后续说明。'.repeat(100) },
+    ] } });
+  });
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  const log = page.getByRole('log', { name: '对话消息' });
+  const questions = log.getByRole('article', { name: '你的消息' });
+  const answers = log.getByRole('article', { name: 'AI 回答' });
+  await expect(questions).toHaveCount(2);
+  await expect(answers.first().locator('p')).toHaveText(['第一段。', '第二段。']);
+  await page.getByRole('textbox', { name: '消息', exact: true }).focus();
+  for (const width of [1360, 320]) {
+    await page.setViewportSize({ width, height: 660 });
+    if (width === 320) await page.getByRole("button", { name: "切换到聊天", exact: true }).click();
+    await expect(log).toBeVisible();
+    await expect.poll(() => log.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    const rect = await answers.first().boundingBox();
+    for (const q of await questions.all()) {
+      const box = (await q.boundingBox())!;
+      expect(box.x).toBeGreaterThan(rect!.x);
+      expect(Math.abs(box.x + box.width - rect!.x - rect!.width)).toBeLessThan(1);
+      await expect(q).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    }
+    const input = (await page.getByRole('textbox', { name: '消息', exact: true }).boundingBox())!;
+    const viewport = (await log.boundingBox())!;
+    expect(input.y).toBeGreaterThanOrEqual(viewport.y + viewport.height - 1);
+  }
+  const attached = questions.last().getByRole('region', { name: '本次附加' });
+  await expect(attached).toContainText('另附材料');
+  await expect(attached).not.toContainText(title, { timeout: 2000 });
+});

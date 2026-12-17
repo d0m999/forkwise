@@ -3,7 +3,8 @@ import { parseCardReference } from '../../backend/src/mapping/card-reference';
 import type { CanvasChip, CanvasTarget } from "../../backend/src/mapping/canvas-context";
 import type { PdfSource } from "../../backend/src/agent-chat/pdf-context";
 import { openCardAttachment } from "./card-attachments";
-import { useEffect, useState } from "react";
+import { WorkspaceLanguage } from "./workspace-language";
+import { useContext, useEffect, useState } from "react";
 import type { CardChip, CardSource, ImageSource, RecordedQuestionPart } from "../../backend/src/agent-chat/card-context";
 
 export type OpenChatCard = (reference: string, mode: "body" | "canvas", inline?: true, stillCurrent?: () => boolean) => Promise<void>;
@@ -11,15 +12,30 @@ export type NavigateChatSource = (action: string, visit: (stillCurrent: () => bo
 
 export function ChatQuestion({ parts, onOpen, navigate }: { parts: RecordedQuestionPart[]; onOpen: OpenChatCard; navigate: NavigateChatSource }) {
   const [error, setError] = useState("");
+  const tooltips = useTooltips();
+  const english = useContext(WorkspaceLanguage) === "en";
+  const locate = english ? "Locate on canvas" : "在画布中定位";
   return <>
     <p data-chat-search-part>{parts.map((part, index) => {
       if (typeof part === "string") return part;
-      const action = `inline:${index}:${part.reference}`;
-      return <button key={index} className="agent-chat-inline-card" data-source-action={action} type="button" onClick={() => {
+      const title = part.title || (english ? "Untitled card" : "未命名卡片");
+      const body = `inline:${index}:${part.reference}`;
+      const canvas = `inline-canvas:${index}:${part.reference}`;
+      const open = (action: string, mode: "body" | "canvas") => {
         setError("");
-        void navigate(action, stillCurrent => onOpen(part.reference, "body", true, stillCurrent))
+        void navigate(action, stillCurrent => onOpen(part.reference, mode, true, stillCurrent))
           .catch(failure => setError((failure as Error).message));
-      }}>{part.title || "未命名卡片"}</button>;
+      };
+      return <span className="chat-question-reference" key={index}>
+        <button className="agent-chat-inline-card" data-source-action={body} type="button"
+          onClick={() => open(body, "body")}>{title}</button>
+        <button className="chat-question-locate" type="button" aria-label={locate + (english ? ": " : "：") + title}
+          title={tooltips ? locate : undefined} data-source-action={canvas} onClick={() => open(canvas, "canvas")}>
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <circle cx="10" cy="10" r="6"/><circle cx="10" cy="10" r="2"/><path d="M10 1v4m0 10v4M1 10h4m10 0h4"/>
+          </svg>
+        </button>
+      </span>;
     })}</p>
     {error && <span role="alert">{error}</span>}
   </>;
