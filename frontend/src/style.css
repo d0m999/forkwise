@@ -1726,7 +1726,13 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 .table-tools form { display: flex; gap: var(--body-tool-gap); align-items: center; }
 .code-tools { display: flex; flex-wrap: wrap; gap: var(--body-section-gap); padding: var(--body-section-gap); border: 1px solid var(--card-color-edf1fa); font-size: var(--body-tool-font-size); white-space: normal; }
 .code-tools span { flex-basis: 100%; color: var(--inline-gray); }
-.paragraph-editor pre[data-kind=code] { margin: var(--body-block-spacing) 0; max-width: 100%; font: var(--body-detail-font-size)/var(--body-code-line-height) ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 2; }
+.paragraph-editor pre[data-kind=code], .code-numbers {
+  font: var(--code-size, 14px)/var(--body-code-line-height) ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.paragraph-editor pre[data-kind=code] { margin: var(--body-block-spacing) 0; max-width: 100%; tab-size: 2; }
+.code-numbers + .paragraph-editor pre[data-kind=code] { margin-left: 5ch; }
+.code-numbers { pointer-events: none; user-select: none; color: var(--inline-gray); }
+.code-numbers span { position: absolute; left: 0; width: 4ch; text-align: right; }
 .imported-table th {
   background: var(--card-color-edf1fa);
   text-align: left;

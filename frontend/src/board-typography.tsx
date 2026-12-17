@@ -55,6 +55,7 @@ export function BoardSettings({ appearance }: AppearanceControlsProps) {
   if (appearance.issue === 'denied') return <p>{t.denied}</p>;
   if (appearance.issue === 'read') return <p role="alert">{t.readFailed} <button type="button" onClick={appearance.retry}>{t.retry}</button></p>;
   if (!appearance.value) return <p>{t.loading}</p>;
+  const { value, save } = appearance;
   return <>
     <section>
       <h4>{t.reading}</h4>
@@ -62,6 +63,26 @@ export function BoardSettings({ appearance }: AppearanceControlsProps) {
       <div className="reading-preview" style={readingStyle(appearance.value)} data-width={appearance.value.boardWidth ?? 'standard'}>
         <p>毛利率有望回升吗？</p>
         <p>2026 Q1 · Gross margin<br />原材料成本下降后，下一季度的销售结构也值得关注。</p>
+      </div>
+    </section>
+    <section>
+      <h4>{t.codeBlocks}</h4>
+      <button type="button" className="settings-tooltips" data-setting="codeNumbers" role="switch"
+        aria-label={t.codeNumbers} aria-checked={value.codeNumbers ?? false}
+        onClick={() => save({ codeNumbers: !value.codeNumbers })}>
+        {t.codeNumbers}<span>{value.codeNumbers ? t.on : t.off}</span>
+      </button>
+      <div className="reading-controls">
+        <label data-setting="codeSize">{t.codeSize}
+          <select value={value.codeSize ?? 14} onChange={e => save({ codeSize: Number(e.target.value) as NonNullable<WorkspaceAppearance['codeSize']> })}>
+            {[12, 14, 16, 18, 20].map(size => <option key={size} value={size}>{size} px</option>)}
+          </select>
+        </label>
+        <label data-setting="codeTab">{t.codeTab}
+          <select value={value.codeTab ?? 2} onChange={e => save({ codeTab: e.target.value === '4' ? 4 : 2 })}>
+            {[2, 4].map(count => <option key={count} value={count}>{count} {t.spaces}</option>)}
+          </select>
+        </label>
       </div>
     </section>
   </>;

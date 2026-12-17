@@ -10,6 +10,9 @@ const shapeStyle = ShapeContentSchema.omit({ shapeType: true, shortText: true })
 
 // 兼容旧版 recent_styles，只保存主动设置过的编辑器偏好。
 export const toolPreferences = z.object({
+  codeSize: z.literal([12, 14, 16, 18, 20]),
+  codeNumbers: z.boolean(),
+  codeTab: z.literal([2, 4]),
   bodyFont: z.enum(['system', 'pingfang', 'song', 'kai', 'helvetica', 'georgia', 'times', 'mono']),
   bodySize: z.literal([14, 16, 18, 20, 22]),
   bodyLineHeight: z.literal([24, 28, 32, 36, 40]),

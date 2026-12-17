@@ -634,7 +634,9 @@ for (const activation of ['Enter', 'Space']) {
       );
     const redone = await workspace.state();
     await expect(editor).toHaveAttribute('aria-readonly', 'false');
-    await expect(page.getByRole('button', { name: '重做', exact: true })).toBeEnabled();
+    // 最后一次重做已耗尽重做栈，等撤销恢复可用才算历史刷新完成。
+    await expect(page.getByRole('button', { name: '撤销', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: '重做', exact: true })).toBeDisabled();
     await expect(page.locator('.workspace')).toHaveAttribute(
       'data-revision',
       String(redone.project.revision),

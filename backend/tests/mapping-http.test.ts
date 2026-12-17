@@ -271,9 +271,10 @@ it('工作台外观只允许本人调整，按字段保存且不占研究历史'
     expect((await request(owner, { defaultPen: greenPen, recentPen: { ...greenPen, width: 8 } })).status).toBe(204);
     expect(await (await request(owner)).json()).toEqual({ ...preferences, ...defaults, toolLock: true, defaultPen: greenPen,
       recentShape, recentPen: { ...greenPen, width: 8 }, recentHighlighter, recentConnector });
-    const reading = { bodyFont: 'georgia', bodySize: 18, bodyLineHeight: 32, boardWidth: 'full' };
+    const reading = { bodyFont: 'georgia', bodySize: 18, bodyLineHeight: 32, boardWidth: 'full', codeSize: 18, codeNumbers: true, codeTab: 4 };
     expect((await request(owner, reading)).status).toBe(204);
-    for (const invalid of [{ bodyFont: 'url(remote)' }, { bodySize: -1 }, { bodyLineHeight: '32' }, { boardWidth: 440 }])
+    for (const invalid of [{ bodyFont: 'url(remote)' }, { bodySize: -1 }, { bodyLineHeight: '32' }, { boardWidth: 440 },
+      { codeSize: 100 }, { codeNumbers: 'yes' }, { codeTab: 3 }])
       expect((await request(owner, invalid)).status).toBe(400);
     const controls = { edgeAutoScroll: false, fullCardSelection: false, pasteAtCursor: false, canvasDots: false, alignmentSnap: false };
     expect((await request(owner, controls)).status).toBe(204);

@@ -1,3 +1,4 @@
+import type { WorkspaceAppearance } from '../../backend/src/mapping/workspace-appearance';
 import { DismissReadingLayout } from './board-typography';
 import { useTooltips } from './workspace-appearance';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -111,6 +112,7 @@ function matchesTarget(blocks: Block[], target: FormatTarget): boolean {
   );
 }
 export function ParagraphEditor({
+  codePreferences,
   readingIdentity,
   searchReading,
   projectId,
@@ -124,6 +126,7 @@ export function ParagraphEditor({
   onHistory,
   onOriginalCopy,
 }: {
+  codePreferences: Pick<WorkspaceAppearance, 'codeTab' | 'codeNumbers' | 'codeSize'> | undefined;
   readingIdentity: string;
   searchReading?: SearchReading | null;
   projectId: string;
@@ -138,6 +141,8 @@ export function ParagraphEditor({
   onOriginalCopy: (before: Block[], after: Block[]) => void;
 }) {
   const tooltips = useTooltips();
+  const { codeSize = 14, codeNumbers = false, codeTab = 2 } = codePreferences ?? {};
+  const [lineNumbers, setLineNumbers] = useState<{ line: number; top: number }[]>([]);
   const dismissLayout = useContext(DismissReadingLayout);
   const element = useRef<HTMLDivElement>(null),
     wrapper = useRef<HTMLDivElement>(null);
@@ -401,6 +406,26 @@ export function ParagraphEditor({
             ]
           : [];
       });
+      if (codeNumbers) {
+        const origin = editor.parentElement!.getBoundingClientRect().top;
+        const lines: { line: number; top: number }[] = [];
+        for (const block of blocks) {
+          if (block.type !== 'code' || hidden.has(block.id)) continue;
+          const pre = nodes.get(block.id);
+          if (!pre) continue;
+          const first = pre.getBoundingClientRect().top;
+          const height = parseFloat(getComputedStyle(pre).lineHeight);
+          // 软折行没有 br，最后一个占位 br 不算新的逻辑行。
+          const breaks = block.wrap ? pre.querySelectorAll('br') : null;
+          const count = (block.text ?? '').split('\n').length;
+          for (let i = 0; i < count; i++) {
+            const br = breaks?.[i - 1];
+            const row = br ? Math.round((br.getBoundingClientRect().top - first) / height) + 1 : i;
+            lines.push({ line: i + 1, top: first - origin + row * height });
+          }
+        }
+        setLineNumbers(lines);
+      }
       setBlockControls((current) =>
         JSON.stringify(current) === JSON.stringify(controls) ? current : controls,
       );
@@ -425,7 +450,7 @@ export function ParagraphEditor({
     const observer = new ResizeObserver(measure);
     observer.observe(editor);
     return () => observer.disconnect();
-  }, [blocks, supported, readingRevision]);
+  }, [blocks, supported, readingRevision, codeNumbers, codeSize]);
   const keepSearchReading = '.body-find, [data-workspace-guide]';
   const wasSearching = useRef(false), deferredSearchCursor = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -1905,7 +1930,10 @@ export function ParagraphEditor({
           </button>
         ))}
       </div>
-      <div className="body-input-surface">
+      <div className="body-input-surface" style={{ '--code-size': codeSize + 'px' } as React.CSSProperties}>
+      {codeNumbers && <div className="code-numbers" aria-hidden="true">
+        {lineNumbers.map(({ line, top }, i) => <span key={i} style={{ top }}>{line}</span>)}
+      </div>}
       {blocks.length === 1 && blocks[0]!.type === 'text' && !blocks[0]!.text && (
         <span className="body-placeholder" aria-hidden="true">
           输入文字，或用 / 插入
@@ -2120,7 +2148,7 @@ export function ParagraphEditor({
               const replacement = replaceTextSelection(
                 read(),
                 codeSelection,
-                plainTextBlocks('  '),
+                plainTextBlocks(' '.repeat(codeTab)),
               );
               if (replacement) apply(replacement.blocks, replacement.point, 'insertText');
               return;

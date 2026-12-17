@@ -135,6 +135,7 @@ function Shortcuts({ filter, setFilter }: { filter: string; setFilter: (value: s
 }
 
 // 只登记已接通的页面。每组直接列出页面，宽窄布局共用同一份分类和选中项。
+const codeItems = ['codeNumbers', 'codeSize', 'codeTab'] as const;
 const groups = [
   { id: 'workspace', pages: [
     { id: 'privacy', Content: PrivacyNotice, items: ['processing', 'consent', 'retention', 'records'] },
@@ -142,7 +143,7 @@ const groups = [
     { id: 'appearance', Content: AppearanceControls, items: ['theme', 'mode', 'interfaceLanguage', 'tooltips'] },
   ] },
   { id: 'editor', pages: [
-    { id: 'writingBoard', Content: BoardSettings, items: ['bodyFont', 'bodySize', 'bodyLineHeight', 'boardWidth'] },
+    { id: 'writingBoard', Content: BoardSettings, items: ['bodyFont', 'bodySize', 'bodyLineHeight', 'boardWidth', ...codeItems] },
     { id: 'canvasControls', Content: CanvasControls, items: [...switches, 'inputDevice'] },
     { id: 'creationStyles', Content: CreationStyleSettings },
   ] },
@@ -167,7 +168,7 @@ function searchSettings(t: ReturnType<typeof useMessages>, term: string, availab
     if (!available && page.id !== 'privacy') continue;
     if (page.id !== 'creationStyles') {
       for (const key of page.items) results.push({ page, key, name: t[key],
-        path: page.id === 'writingBoard' ? path + ' › ' + t.reading : path });
+        path: page.id === 'writingBoard' ? path + ' › ' + (codeItems.some(item => item === key) ? t.codeBlocks : t.reading) : path });
       continue;
     }
     for (const tool of styleTools) {

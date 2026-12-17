@@ -5852,6 +5852,7 @@ function Workspace() {
             </section>
           ) : null}
           <ParagraphEditor
+            codePreferences={workspaceAppearance.value}
             key={"body-editor:" + state!.project.id + ":" + panelCard.id}
             projectId={state!.project.id}
             onMediaRetry={block=>{void mediaQueue.retry(block);}}
