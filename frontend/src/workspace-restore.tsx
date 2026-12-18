@@ -51,6 +51,9 @@ const nodeTypes = {
   canvasStroke: CanvasStrokeNode,
 };
 
+// 保持初始参数引用稳定，避免触控后重渲染覆盖 React Flow 已排队的手动适应参数。
+const initialFitOptions = { maxZoom: 1 };
+
 function ReviewCanvas({ scene, select, en }: { scene: Snapshot; select: (card: Card) => void; en: boolean }) {
   const nodes = useMemo(() => {
     const media = new Map(scene.media.map(asset => [asset.id, `data:${asset.mime};base64,${asset.base64}`]));
@@ -77,7 +80,7 @@ function ReviewCanvas({ scene, select, en }: { scene: Snapshot; select: (card: C
 
   return <div className="review-canvas" aria-label={en ? 'Copy canvas' : '副本画布'}>
     <ReactFlowProvider>
-      <ReactFlow nodes={nodes} nodeTypes={nodeTypes} fitView fitViewOptions={{ maxZoom: 1 }}
+      <ReactFlow nodes={nodes} nodeTypes={nodeTypes} fitView fitViewOptions={initialFitOptions}
         nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} nodesFocusable={false}
         deleteKeyCode={null} selectionKeyCode={null} panActivationKeyCode={null} disableKeyboardA11y>
         <Background gap={24} size={1.5} color="var(--canvas-grid-color)" />

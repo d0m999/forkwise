@@ -267,6 +267,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
       await expect(close).toBeFocused();
       await expect(download).toBeEnabled();
       const original = await dialog.elementHandle();
+      if (!original) throw new Error('开始备份前未找到原设置对话框');
       await tabTo(download, 'Tab');
       await page.keyboard.press('Enter');
       await expect(status).toHaveText('正在制作加密备份…');
@@ -2001,7 +2002,7 @@ test('设置联验：同一工作台换肤、画图、读写、引用、跨研�
     await draft.fill('乙独立草稿');
     await button('关闭对话面板').click();
     await place(page, '乙独立卡', 380, 260);
-    await expect.poll(async () => (await state(second)).cards[0]!.item.heightPolicy.necessaryHeight).toBeGreaterThan(0);
+    await expect.poll(async () => (await state(second)).cards[0]!.item.heightPolicy?.necessaryHeight).toBeGreaterThan(0);
     const other = await state(second);
     await selectProject(page, first);
     await expect(button('甲起点')).toBeVisible();
@@ -2060,4 +2061,77 @@ test('设置联验：同一工作台换肤、画图、读写、引用、跨研�
     expect(existsSync(root)).toBe(false);
     record({ event: 'directory-reclaimed' });
   }
+});
+
+test.describe('恢复副本触控', () => {
+  test.use({ hasTouch: true, viewport: { width: 1440, height: 900 } });
+  test('初次适应不放大，缩小后触控与鼠标手动适应一致且只读', async ({ page }) => {
+    test.skip(!ageDirectory, '需要隔离的 age 和 age-keygen');
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'forkwise-review-zoom-')));
+    const evidence = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
+    const record: RecordResource = event => {
+      if (evidence) appendFileSync(evidence, JSON.stringify({ at: new Date().toISOString(), fixturePID: process.pid, directory: root, ...event }) + '\n');
+    };
+    record({ event: 'allocate-directory' });
+    let server: Awaited<ReturnType<typeof start>> | undefined;
+    try {
+      server = await start(join(root, 'source'), { PATH: ageDirectory }, record);
+      await page.goto(server.url);
+      await createTestProject(page);
+      await place(page, '甲起点', 390, 240);
+      const { dialog } = await openBackup(page);
+      await dialog.getByRole('button', { name: '立即备份' }).click();
+      const download = page.waitForEvent('download');
+      await dialog.getByRole('button', { name: '保存恢复密钥' }).click();
+      const key = join(root, 'key.txt');
+      await (await download).saveAs(key);
+      await dialog.getByLabel('选择刚保存的恢复密钥').setInputFiles(key);
+      await dialog.getByRole('button', { name: '创建加密备份' }).click();
+      await dialog.getByRole('button', { name: '查看与校验' }).click();
+      await dialog.getByLabel('本次恢复密钥文件').setInputFiles(key);
+      for (const name of ['校验备份', '建立恢复副本', '打开副本核对'])
+        await dialog.getByRole('button', { name, exact: true }).click();
+      const review = page.locator('.workspace-restore[open]');
+      await review.locator('.review-card').click();
+      const view = review.locator('.react-flow__viewport');
+      const scale = () => view.evaluate(el => new DOMMatrixReadOnly(getComputedStyle(el).transform).a);
+      const fit = review.locator('.react-flow__controls-fitview');
+      const out = review.locator('.react-flow__controls-zoomout');
+      const renderer = page.frame({ url: server.origin + EXPORT_RENDERER_PATH });
+      const writes: Request[] = [];
+      page.on('request', req => { if (req.method() !== 'GET') writes.push(req); });
+      await expect.poll(scale).toBe(1);
+      for (const [width,height] of [[320,568], [1024,768], [1440,900]] as const) {
+        await page.setViewportSize({ width, height });
+        await expect(fit).toBeInViewport({ ratio: 1 });
+        const before = await scale();
+        await out.tap();
+        await expect.poll(scale).toBeLessThan(before);
+        const zoomedOut = await scale();
+        const box = (await fit.boundingBox())!;
+        await page.touchscreen.tap(box.x + box.width/2, box.y + box.height/2);
+        await expect.poll(scale, { timeout: 2500 }).toBeGreaterThan(Math.max(1, zoomedOut));
+        const fitted = await view.evaluate(el => el.style.transform);
+        const manual = await scale();
+        await out.tap();
+        await expect.poll(scale).toBeLessThan(manual);
+        await fit.click();
+        await expect.poll(() => view.evaluate(el => el.style.transform)).toBe(fitted);
+      }
+      // 主工作台的导出 iframe 独立领取任务。核对它仅收到空响应，拒绝其他写请求。
+      for (const req of writes) {
+        expect(req.frame()).toBe(renderer);
+        expect(req.url()).toBe(server.origin + EXPORT_CLAIM_PATH);
+        expect(req.method()).toBe('POST');
+        expect(req.postData()).toBeNull();
+        expect(await req.headerValue('X-Backup-Review')).toBeNull();
+        expect(await (await req.response())?.json()).toBeNull();
+      }
+    } finally {
+      if (server) await stop(server, record);
+      rmSync(root, { recursive: true });
+      expect(existsSync(root)).toBe(false);
+      record({ event: 'directory-reclaimed' });
+    }
+  });
 });
