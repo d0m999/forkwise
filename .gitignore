@@ -3,6 +3,8 @@
 # 本机工具状态，不进仓库
 .workbuddy/
 .qoder/
+.box-agent/
+.box-agent-scratch/
 **/node_modules/
 backend/dist/
 backend/web/canvas/
