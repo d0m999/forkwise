@@ -117,7 +117,19 @@ it.skipIf(!ageDirectory)('查证原文、实际访问回执和候选经过真实
     expect(download.status).toBe(200);
     const encrypted = Buffer.from(await download.arrayBuffer());
     expect(encrypted.subarray(0, 21).toString()).toBe('age-encryption.org/v1');
-    const { directory } = await json<{ directory: string }>(await uploadBackup(source, 'restore', encrypted), 201);
+    const { proof } = await json<{ proof: string }>(await uploadBackup(source, 'validate', encrypted,
+      { Accept: 'application/vnd.forkwise.backup-preview+json' }));
+    const { directory, review } = await json<{ directory: string; review: string }>(
+      await uploadBackup(source, 'restore', encrypted, { 'X-Backup-Preview': proof }), 201);
+    const copyPath = join(directory, 'workspace.sqlite');
+    const copyDigest = sha(readFileSync(copyPath));
+    const inspect = (path: string) => source.request(backupEndpoint + '/review/' + path,
+      { method: 'POST', headers: { 'X-Backup-Review': review } });
+    expect(await json(await inspect('project/pending'))).toMatchObject({ cards: [pending] });
+    expect(await json(await inspect('project/p'))).toMatchObject({ cards: before.cards });
+    expect((await inspect('close')).status).toBe(204);
+    expect(sha(readFileSync(copyPath))).toEqual(copyDigest);
+    expect(await json(await source.request(`${tasks}/${id}`))).toEqual(receipt);
     expect(readdirSync(directory)).toEqual(['workspace.sqlite']);
     const reopened = await launch(directory, { PATH: root });
     children.push(reopened.child);
@@ -693,9 +705,23 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
     });
     expect(readdirSync(root).filter(name => name.startsWith('forkwise-restored-') || name.startsWith('.forkwise-'))).toEqual([]);
 
+    const preview = await json<{ proof: string }>(await selected(encrypted));
+    expect(preview.proof).toEqual(expect.any(String));
+    const build = (bytes = encrypted, keys = readFileSync(settings.FORKWISE_BACKUP_IDENTITY)) => {
+      const request = selectedBackup(keys, bytes);
+      return source.request(backupEndpoint + '/restore', { ...request, headers: { ...request.headers, 'X-Backup-Preview': preview.proof } });
+    };
+    const different = Buffer.from(await (await source.request(backupEndpoint + '/download', { method: 'POST' })).arrayBuffer());
+    expect((await build(different)).status).toBe(409);
+    expect((await build(encrypted, Buffer.concat([readFileSync(settings.FORKWISE_BACKUP_IDENTITY),
+      readFileSync(other.FORKWISE_BACKUP_IDENTITY)]))).status).toBe(409);
+    expect((await uploadBackup(source, 'restore', encrypted, { 'X-Backup-Preview': preview.proof })).status).toBe(409);
+    expect((await build(truncated)).status).toBe(422);
+    expect(readdirSync(root).filter(name => name.includes('restore-') && name.startsWith('.forkwise-'))).toEqual([]);
     const collision = join(root, `forkwise-restored-${manifest.backupId}`);
     mkdirSync(collision, { mode: 0o700 });
     expect(await json(await uploadBackup(source, 'restore', encrypted), 409)).toMatchObject({ code: 'BACKUP_TARGET_EXISTS' });
+    expect((await build()).status).toBe(409);
     expect(readdirSync(collision)).toEqual([]);
     rmdirSync(collision);
     const restored = await json<{ directory: string; sourceVersion: string }>(await uploadBackup(source, 'restore', encrypted), 201);
@@ -708,6 +734,51 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
     expect(Object.fromEntries(Object.keys(filesBefore).map(path => [path, [statSync(path).mode, sha(readFileSync(path))]]))).toEqual(filesBefore);
     expect(readdirSync(root).filter(name => name.startsWith('.forkwise-'))).toEqual([]);
 
+    const { review } = await json<{ review: string }>(await build(), 201);
+    const inspect = (path: string, token = source.token) => source.request(backupEndpoint + '/review/' + path,
+      { method: 'POST', headers: { 'X-Backup-Review': review, Authorization: 'Bearer ' + token } });
+    expect((await inspect('project/p', agent)).status).toBe(403);
+    expect((await inspect('project/p', scopedHuman)).status).toBe(403);
+    expect((await source.request('/mapping/execute', { method: 'POST', headers: { Authorization: 'Bearer ' + review } })).status).toBe(401);
+    expect((await inspect('execute')).ok).toBe(false);
+    for (const [path, body, token] of [
+      ['/mapping/execute', { ...createCard, commandId: 'no-copy-edit', projectId: 'p', expected: null }, source.token],
+      ['/mapping/execute', { type: 'pose.move', projectId: 'p', commandId: 'no-agent', expected: pose, payload: { id: 'card', x: 0, y: 0 } }, agent],
+      ...['history.undo', 'history.redo'].map(type => ['/mapping/execute', { type, commandId: type, projectId: 'p',
+        expected: stateBefore.project.revision, payload: {} }, source.token] as const),
+      ['/mapping/projects/p/organize/tasks', {}, source.token],
+      ['/mapping/projects/p/organize/tasks/task/retry', {}, source.token],
+      ['/agent-chat/conversations/copy/turns', {}, source.token],
+    ] as const) {
+      expect(await json(await source.request(path, { method: 'POST', body: JSON.stringify(body),
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, 'X-Backup-Review': review } }), 403))
+        .toMatchObject({ code: 'BACKUP_READ_ONLY' });
+    }
+    expect(await json(await inspect('project/p'))).toMatchObject({ cards: stateBefore.cards, history: historyBefore });
+    expect((await inspect('asset/past-media/historical-card/' + historicAssetId)).status).toBe(404);
+    expect(await (await inspect('asset/p/card/attachment')).text()).toBe(attachmentBytes.toString());
+    for (const path of ['asset/old/card/attachment', 'asset/p/wrong/attachment', 'asset/old/card/restricted-file'])
+      expect((await inspect(path)).status).toBe(404);
+    const database = join(restored.directory, 'workspace.sqlite');
+    const moved = join(root, 'moved-database');
+    const original = readFileSync(database);
+    writeFileSync(database, Buffer.concat([original, Buffer.from('changed')]));
+    expect((await inspect('project/p')).status).toBe(409);
+    expect((await build()).status).toBe(409);
+    expect(readFileSync(database).length).toBe(original.length + 7);
+    writeFileSync(database, original);
+    chmodSync(database, 0o644);
+    expect((await inspect('project/p')).status).toBe(409);
+    chmodSync(database, 0o600);
+    expect((await inspect('project/p')).status).toBe(200);
+    renameSync(database, moved);
+    writeFileSync(database, readFileSync(moved), { mode: 0o600 });
+    expect((await inspect('project/p')).status).toBe(409);
+    expect((await build()).status).toBe(409);
+    renameSync(moved, database);
+    expect((await inspect('close')).ok).toBe(true);
+    expect((await inspect('project/p')).ok).toBe(false);
+    expect(sha(readFileSync(database))).toBe(manifest.database.sha256);
     const reopened = await launch(restored.directory, { PATH: root });
     children.push(reopened.child);
     expect(reopened.token).not.toBe(source.token);
@@ -1668,6 +1739,17 @@ it.skipIf(!ageDirectory)('外部密文在新装校验，选错不回退，按来
     expect(readdirSync(root).filter(name => name.includes('restore'))).toEqual([]);
     const copy = await json<{ directory: string }>(await restore(encrypted), 201);
     expect(readdirSync(copy.directory)).toEqual(['workspace.sqlite']);
+    const { proof } = await json<{ proof: string }>(await validate(fresh));
+    const upload = selectedBackup(key, encrypted);
+    const { review } = await json<{ review: string }>(await fresh.request(backupEndpoint + '/restore', {
+      ...upload, headers: { ...upload.headers, 'X-Backup-Preview': proof },
+    }), 201);
+    const inspect = () => fresh.request(backupEndpoint + '/review/project/p', { method: 'POST', headers: { 'X-Backup-Review': review } });
+    expect(await json(await inspect())).toMatchObject({ project: { id: 'p', name: '同名' } });
+    const mapping = openMapping(fresh.directory);
+    try { mapping.access.revoke(sha(fresh.token)); } finally { mapping.close(); }
+    expect((await inspect()).status).toBe(401);
+    expect(readdirSync(copy.directory)).toEqual(['workspace.sqlite']);
   } finally {
     for (const child of children.reverse()) await stop(child);
     rmSync(root, { recursive: true, force: true });
@@ -1713,14 +1795,16 @@ it.skipIf(!ageDirectory)('外部校验中取消、撤权或停服均释放 age �
     const encrypted = readFileSync(join(folder, result.records[0].id + '.tar.age'));
     const catalog = join(folder, 'catalog.json');
     const baseline = sha(readFileSync(catalog));
-    for (const action of ['cancel', 'revoke', 'shutdown']) {
+    for (const action of ['cancel', 'cancel-build', 'revoke', 'shutdown']) {
       if (action === 'shutdown') w = await launch(directory, settings, preload);
       const current = () => ['workspace.sqlite', 'workspace.sqlite-wal', 'local-access.json']
         .map(name => sha(readFileSync(join(directory, name))));
       const before = current();
       const controller = new AbortController();
-      const pending = w.request(backupEndpoint + '/validate', {
-        ...selectedBackup(key, encrypted), signal: controller.signal,
+      const request = selectedBackup(key, encrypted);
+      const pending = w.request(backupEndpoint + (action === 'cancel-build' ? '/restore' : '/validate'), {
+        ...request, signal: controller.signal,
+        headers: { ...request.headers, ...(action === 'cancel-build' ? { 'X-Backup-Preview': 'pending' } : {}) },
       }).catch(() => null);
       await expect.poll(() => existsSync(ready)).toBe(true);
       const pid = Number(readFileSync(ready, 'utf8'));
@@ -1744,7 +1828,8 @@ it.skipIf(!ageDirectory)('外部校验中取消、撤权或停服均释放 age �
       await expect.poll(() => existsSync(join(root, stage))).toBe(false);
       expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
       expect(sha(readFileSync(catalog))).toBe(baseline);
-      if (action === 'cancel') expect(current()).toEqual(before);
+      if (action.startsWith('cancel')) expect(current()).toEqual(before);
+      expect(readdirSync(root).filter(file => file.startsWith('forkwise-restored-'))).toEqual([]);
       unlinkSync(ready);
     }
   } finally {

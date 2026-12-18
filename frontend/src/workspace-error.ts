@@ -4,6 +4,12 @@ import type { Language } from './workspace-language';
 // 部分服务错误共用一个 code，备份配置甚至只返回原因。按原文区分这些情况，
 // 未知诊断保留在本地化操作提示之后，不尝试替换用户提供的名称或路径。
 const reasons: Record<string, string> = {
+  '请更新并重开工作台后重新校验。': 'Update and reopen the workspace before verifying again.',
+  '备份、密钥或会话已变化，请重新校验。': 'Backup, key or session changed. Verify again.',
+  '已有恢复目录的身份、权限或内容不匹配。请检查原目录，保留已有文件后重新校验。': 'Restore folder identity, permissions or contents do not match. Check the folder, preserve the existing files and verify again.',
+  '核对已结束，请重新校验备份。': 'Review ended. Verify the backup again.',
+  '副本中没有这项研究。': 'Project not found in this copy.',
+  '原件缺失或不属于这张卡片。': 'Original missing or not attached to this card.',
   '请先成功创建一次本机备份。': 'Create a successful local backup first.',
   '自动备份已关闭。': 'Automatic backup is off.',
   '请检查当前工作台的加密配置。': 'Check the current workspace encryption settings.',

@@ -84,6 +84,27 @@ function isVerificationKind(kind: string | undefined) {
   return kind === 'verification';
 }
 
+function assetResponse(asset: import('./media.js').MediaAsset, requested?: string) {
+  const bytes = new Uint8Array(Buffer.from(asset.base64, 'base64'));
+  if (asset.kind !== 'file') {
+    return new Response(bytes, { headers: { 'Content-Type': asset.mime, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox; style-src 'none'; img-src 'none'" } });
+  }
+  if (requested !== undefined && requested !== 'inline' && requested !== 'attachment')
+    throw new DomainError('INVALID_COMMAND', '打开方式只能是 inline 或 attachment', 400);
+  const mime = asset.mime;
+  const forced = mime === 'text/html' || mime === 'application/xhtml+xml' || mime === 'image/svg+xml' || mime === 'application/xml' || mime === 'text/xml' || mime.endsWith('+xml') || mime === 'application/javascript' || mime === 'text/javascript' || mime === 'application/ecmascript' || mime === 'text/ecmascript';
+  const inlineable = !forced && (mime === 'application/pdf' || mime === 'text/plain' || mime.startsWith('image/'));
+  const disposition = !inlineable || requested === 'attachment' ? 'attachment' : 'inline';
+  const encoded = encodeURIComponent(asset.name).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+  return new Response(bytes, { headers: {
+    'Content-Type': mime,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': disposition === 'inline' ? "default-src 'none'; style-src 'none'; img-src 'none'" : "default-src 'none'; sandbox; style-src 'none'; img-src 'none'",
+    'Content-Disposition': `${disposition}; filename*=UTF-8''${encoded}`,
+  } });
+}
+
 export function createWorkspaceApp(
   mapping: Mapping,
   origin: string,
@@ -140,6 +161,8 @@ export function createWorkspaceApp(
     await next();
   });
   app.use('/api/*', async (c, next) => {
+    requireThat(c.req.header('X-Backup-Review') === undefined || c.req.path.startsWith('/api/workspace/backup/review/'),
+      'BACKUP_READ_ONLY', '恢复副本仅供只读核对。', 403);
     if (c.req.path === externalSelfPath && (c.req.method === 'GET' || c.req.method === 'POST')) return next();
     const token =
       c.req.header('authorization')?.replace(/^Bearer /, '') ?? getCookie(c, cookieName) ?? '';
@@ -549,6 +572,19 @@ export function createWorkspaceApp(
         'Content-Disposition': `attachment; filename="${filename}"`,
       });
     });
+    app.post('/api/workspace/backup/review/close', c => {
+      backup.review(c.get('principal'), c.req.header('X-Backup-Review') ?? '');
+      return c.body(null, 204);
+    });
+    app.post('/api/workspace/backup/review/project/:id', c => {
+      const result = backup.review(c.get('principal'), c.req.header('X-Backup-Review') ?? '', c.req.param('id'));
+      return c.json(result!.state, 200, { 'Cache-Control': 'no-store' });
+    });
+    app.post('/api/workspace/backup/review/asset/:id/:cardId/:assetId', c => {
+      const result = backup.review(c.get('principal'), c.req.header('X-Backup-Review') ?? '', c.req.param('id'),
+        { cardId: c.req.param('cardId'), assetId: c.req.param('assetId') });
+      return assetResponse(result!.asset!, 'attachment');
+    });
     app.on('POST', ['/api/workspace/backup/validate', '/api/workspace/backup/restore'], async (c) => {
       const selected = c.req.header('content-type') === 'application/vnd.forkwise.keyed-backup';
       requireThat(selected || c.req.header('content-type') === 'application/octet-stream', 'BACKUP_FILE_REQUIRED', '请选择一个已加密的工作台备份文件。', 400);
@@ -557,7 +593,7 @@ export function createWorkspaceApp(
       const response = c.req.path.endsWith('/validate')
         ? c.json(await backup.validate(actor, c.req.raw.body, { selected, signal,
           preview: selected || c.req.header('accept') === 'application/vnd.forkwise.backup-preview+json' }))
-        : c.json(await backup.restore(actor, c.req.raw.body, { selected, signal }), 201);
+        : c.json(await backup.restore(actor, c.req.raw.body, { selected, signal, proof: c.req.header('X-Backup-Preview') }), 201);
       response.headers.set('Cache-Control', 'no-store');
       return response;
     });
@@ -658,25 +694,7 @@ export function createWorkspaceApp(
     }
     const version = c.req.query('version');
     requireThat(!version || asset.hash === version,'ASSET_VERSION_MISMATCH','原件版本与引用不一致。',409);
-    const bytes = new Uint8Array(Buffer.from(asset.base64, 'base64'));
-    if (asset.kind !== 'file') {
-      return new Response(bytes, { headers: { 'Content-Type': asset.mime, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox; style-src 'none'; img-src 'none'" } });
-    }
-    const requested = c.req.query('disposition');
-    if (requested !== undefined && requested !== 'inline' && requested !== 'attachment')
-      throw new DomainError('INVALID_COMMAND', '打开方式只能是 inline 或 attachment', 400);
-    const mime = asset.mime;
-    const forced = mime === 'text/html' || mime === 'application/xhtml+xml' || mime === 'image/svg+xml' || mime === 'application/xml' || mime === 'text/xml' || mime.endsWith('+xml') || mime === 'application/javascript' || mime === 'text/javascript' || mime === 'application/ecmascript' || mime === 'text/ecmascript';
-    const inlineable = !forced && (mime === 'application/pdf' || mime === 'text/plain' || mime.startsWith('image/'));
-    const disposition = !inlineable || requested === 'attachment' ? 'attachment' : 'inline';
-    const encoded = encodeURIComponent(asset.name).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-    return new Response(bytes, { headers: {
-      'Content-Type': mime,
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': disposition === 'inline' ? "default-src 'none'; style-src 'none'; img-src 'none'" : "default-src 'none'; sandbox; style-src 'none'; img-src 'none'",
-      'Content-Disposition': `${disposition}; filename*=UTF-8''${encoded}`,
-    } });
+    return assetResponse(asset, c.req.query('disposition'));
   });
   const savedForExport = (projectId: string, revision: string | undefined, actor: Principal) => {
     const expectedRevision = z.coerce.number().int().nonnegative().optional().parse(revision);

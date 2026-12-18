@@ -556,6 +556,8 @@ function Workspace() {
   const workspaceRevoked = useRef(false);
   const [guideAccess, setGuideAccess] = useState<'pending' | 'allowed' | 'retry' | 'denied'>('pending');
   const guideDialog = useRef<HTMLDialogElement>(null);
+  const reviewingBackup = useRef(false);
+  const deferredBackupSave = useRef(false);
   const settingsDialog = useRef<HTMLDialogElement>(null);
   const [settingsSource, setSettingsSource] = useState<HTMLButtonElement | null>(null);
   const newProjectDialog = useRef<HTMLDialogElement>(null);
@@ -2160,6 +2162,10 @@ function Workspace() {
     completedPrefix = false,
     excludedCard?: string,
   ): Promise<boolean> {
+    if (reviewingBackup.current) {
+      deferredBackupSave.current = true;
+      return false;
+    }
     limit = Math.min(limit, layoutBarrier.current?.cutoff ?? Infinity);
     clearTimeout(timer.current);
     clearTimeout(maxTimer.current);
@@ -4950,7 +4956,14 @@ function Workspace() {
       {workspaceAccess === 'ready' && settingsSource && <WorkspaceSettings dialog={settingsDialog}
         initialPage={settingsSource.hasAttribute('data-board-settings') ? 'writingBoard'
           : settingsSource.hasAttribute('data-workspace-backup') ? 'backup' : 'privacy'}
-        backup={{ prepareBackup, onUnauthorized: revokeWorkspaceView }}
+        backup={{ prepareBackup, onUnauthorized: revokeWorkspaceView, reviewing: active => {
+          reviewingBackup.current = active;
+          if (!active && deferredBackupSave.current) {
+            deferredBackupSave.current = false;
+            maxTimer.current = undefined;
+            if (nextSaveDraft() && !conflictRef.current && !draftFailure) scheduleSave();
+          }
+        } }}
         quick={settingsSource.hasAttribute('data-quick-preferences')} appearance={workspaceAppearance} narrow={layout.viewport <= 700}
         close={() => {
           setSettingsSource(null);

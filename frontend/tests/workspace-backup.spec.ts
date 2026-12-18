@@ -6,7 +6,8 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rea
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { test, expect, type Locator, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page, type Request } from '@playwright/test';
+import { EXPORT_CLAIM_PATH, EXPORT_RENDERER_PATH } from '../../backend/src/mapping/external-export-contracts';
 import Database from '../../backend/node_modules/better-sqlite3/lib/index.js';
 import { place } from './writing-board-fixture';
 
@@ -192,7 +193,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     const download = dialog.getByRole('button', { name: '立即备份' });
     const chooser = dialog.getByLabel('加密备份文件');
     const validate = dialog.getByRole('button', { name: '校验备份', exact: true });
-    const restore = dialog.getByRole('button', { name: '建立隔离恢复副本', exact: true });
+    const restore = dialog.getByRole('button', { name: '建立恢复副本', exact: true });
     const status = dialog.getByRole('status');
     await expect(download).toBeEnabled();
     await expect(restore).toBeDisabled();
@@ -394,17 +395,109 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     await expect(result).toBeFocused();
     await expect(result).toBeInViewport();
     await expect(status).toHaveText('已建立隔离恢复副本，可单独打开核对。');
-    await expect(result.locator('code').filter({ hasText: 'start:workspace' })).toHaveText(`FORKWISE_DATA_DIR='${restored}' FORKWISE_PORT=8791 npm run start:workspace`);
+    const openReview = result.getByRole('button', { name: '打开副本核对' });
+    await expect(page.getByText('恢复副本 · 只读')).toHaveCount(0);
+    const originalView = page.locator('#project-canvas .react-flow__viewport');
+    const view = await originalView.evaluate(node => (node as HTMLElement).style.transform);
+    const writes: string[] = [];
+    // 原工作台的选区图像 iframe 独立轮询，只允许它收到没有任务的响应。
+    const renderer = page.frame({ url: source.origin + EXPORT_RENDERER_PATH });
+    expect(renderer?.parentFrame()).toBe(page.mainFrame());
+    const polls: Request[] = [];
+    const watch = (request: Request) => {
+      const url = new URL(request.url());
+      if (url.pathname === EXPORT_CLAIM_PATH) {
+        polls.push(request);
+        return;
+      }
+      if (url.origin !== source.origin || request.method() !== 'GET' && !url.pathname.startsWith(endpoint + '/review/'))
+        writes.push(request.method() + ' ' + url.pathname);
+    };
+    page.on('request', watch);
+    await openReview.click();
+    const review = page.getByRole('dialog', { name: '恢复副本 · 只读' });
+    await expect(review).toBeVisible();
+    const priorPolls = polls.length;
+    const chooseProject = review.getByRole('combobox', { name: '研究', exact: true });
+    await chooseProject.selectOption(projectId);
+    await expect(review.locator('.review-body')).toHaveText('隔离副本保留的完整正文');
+    for (let repeat = 0; repeat < 2; repeat++) {
+      await chooseProject.selectOption(projectId);
+      await expect(review.locator('.review-body')).toHaveText('隔离副本保留的完整正文');
+    }
+    await review.getByRole('button', { name: '从已校验的副本读回', exact: true }).first().click();
+    await expect(review.getByText('操作历史')).toBeVisible();
+    await expect(review.getByRole('button', { name: '合成资料.pdf' })).toBeVisible();
+    await expect(review.locator('time')).toHaveAttribute('datetime', manifest.createdAt);
+    await expect(review.locator('.review-body')).toHaveText('隔离副本保留的完整正文');
+    await expect(review.locator('[contenteditable=true], input, textarea')).toHaveCount(0);
+    await expect(review.getByRole('button', { name: /^(编辑|撤销|重做|发送|保存)$/ })).toHaveCount(0);
+    for (const key of ['Delete', 'Backspace', 'Control+z', 'Meta+z', 'Meta+Shift+z', 'Control+y', 'Meta+s', 'Control+v'])
+      await page.keyboard.press(key);
+    const viewport = review.locator('.react-flow__viewport');
+    const transform = () => viewport.evaluate(node => (node as HTMLElement).style.transform);
+    const initial = await transform();
+    const pane = await review.locator('.react-flow__pane').boundingBox();
+    await page.mouse.move(pane!.x + 55, pane!.y + 60);
+    await page.mouse.down();
+    await page.mouse.move(pane!.x + 95, pane!.y + 100, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(transform).not.toBe(initial);
+    const panned = await transform();
+    await review.locator('.react-flow__controls-zoomin').click();
+    await expect.poll(transform).not.toBe(panned);
+    const attachment = page.waitForEvent('download');
+    await review.getByRole('button', { name: '合成资料.pdf' }).click();
+    const file = await attachment;
+    expect(readFileSync(await file.path())).toEqual(pdf);
     await capture(page, 'restored');
+    await chooseProject.selectOption('backup-second-project');
+    await expect(review.locator('.review-card')).toHaveCount(0);
+    await expect(review.getByText('操作历史')).toBeVisible();
+    await chooseProject.selectOption(projectId);
+    await expect(review.locator('.review-body')).toHaveText('隔离副本保留的完整正文');
+    await expect(review.getByText('恢复副本 · 只读')).toBeInViewport();
+    await expect.poll(() => polls.length).toBeGreaterThan(priorPolls);
+    const closed = page.waitForResponse(value => value.url() === source.origin + endpoint + '/review/close');
+    await review.getByRole('button', { name: '返回原工作台' }).click();
+    await expect(dialog).not.toBeVisible();
+    expect((await closed).status()).toBe(204);
+    page.off('request', watch);
+    expect(writes).toEqual([]);
+    for (const poll of polls) {
+      expect(poll.frame()).toBe(renderer);
+      expect(poll.url()).toBe(source.origin + EXPORT_CLAIM_PATH);
+      expect(poll.method()).toBe('POST');
+      expect(poll.postData()).toBeNull();
+      expect(await poll.headerValue('X-Backup-Review')).toBeNull();
+      const response = await poll.response();
+      expect(response?.ok()).toBe(true);
+      expect(await response!.json()).toBeNull();
+    }
+    await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', 'backup-second-project');
+    expect(await originalView.evaluate(node => (node as HTMLElement).style.transform)).toBe(view);
+    expect(fingerprint(readFileSync(downloaded))).toBe(fingerprint(encrypted));
     expect(readdirSync(restored)).toEqual(['workspace.sqlite']);
     expect(fingerprint(readFileSync(join(restored, 'workspace.sqlite')))).toBe(manifest.database.sha256);
     expect(sourceFingerprints(sourceFiles)).toEqual(before);
-    await page.keyboard.press('Escape');
     await expect(trigger).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(logo).toHaveAttribute('aria-expanded', 'false');
     await expect(logo).toBeFocused();
 
+    const copyBefore = sourceFingerprints([join(restored, 'workspace.sqlite')]);
+    await openBackup(page);
+    await fromFile.click();
+    await choose(downloaded);
+    await validate.click();
+    await restore.click();
+    await openReview.click();
+    await chooseProject.selectOption(projectId);
+    await expect(review.locator('.review-body')).toHaveText('隔离副本保留的完整正文');
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+    expect(sourceFingerprints([join(restored, 'workspace.sqlite')])).toEqual(copyBefore);
+    expect(dataDirectories()).toEqual(['forkwise-restored-' + manifest.backupId]);
     const reopened = await start(restored, { PATH: root }, record);
     children.push(reopened);
     const wrong = await start(join(root, 'wrong-key'), { ...settings, FORKWISE_BACKUP_IDENTITY: wrongIdentity }, record);
@@ -449,7 +542,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
       await expect(wrongAlert).toHaveText('所配置的 age 私钥与此备份不匹配。');
       await expect(wrongAlert).toBeFocused();
       await expect(wrongAlert).toBeInViewport();
-      await expect(wrongBackup.dialog.getByRole('button', { name: '建立隔离恢复副本', exact: true })).toBeDisabled();
+      await expect(wrongBackup.dialog.getByRole('button', { name: '建立恢复副本', exact: true })).toBeDisabled();
       await capture(copy, 'wrong-key');
       // 在独立的错钥工作台改偏好，源库的字节核验保持不变。
       const requests: string[] = [];
@@ -524,7 +617,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
       await capture(copy, 'external-preview');
       await key.setInputFiles(wrongIdentity);
       await expect(verify).not.toContainText('另一个独立研究');
-      await expect(verify.getByRole('button', { name: '建立隔离恢复副本' })).toBeDisabled();
+      await expect(verify.getByRole('button', { name: '建立恢复副本' })).toBeDisabled();
       await key.setInputFiles(identity);
       await check.click();
       await finish.click();
@@ -630,6 +723,24 @@ test('首次受管备份核对、重试保存、重开免密并解密三份真�
     expect(saves).toBeGreaterThan(0);
     await dialog.getByRole('button', { name: '仅备份已保存内容' }).click();
     await expect(copies).toHaveCount(2);
+    const pendingSaves = saves;
+    const savedCopy = page.waitForEvent('download');
+    await copies.first().click();
+    const external = join(root, 'draft-test.tar.age');
+    await (await savedCopy).saveAs(external);
+    await dialog.getByRole('button', { name: '从文件恢复' }).click();
+    await dialog.getByLabel('加密备份文件').setInputFiles(external);
+    await dialog.getByLabel('本次恢复密钥文件').setInputFiles(key);
+    await dialog.getByRole('button', { name: '校验备份', exact: true }).click();
+    await dialog.getByRole('button', { name: '建立恢复副本' }).click();
+    await dialog.getByRole('button', { name: '打开副本核对' }).click();
+    const review = page.getByRole('dialog', { name: '恢复副本 · 只读' });
+    await expect(review.getByRole('button', { name: '首份合成研究' })).toBeVisible();
+    await expect(review).not.toContainText('第二份合成研究');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.thought-card')).toContainText('第二份合成研究');
+    expect(saves).toBe(pendingSaves);
+    await openBackup(page);
     await now.click();
     await expect(dialog.getByRole('button', { name: '重试保存' })).toBeVisible();
     reject = false;
@@ -842,7 +953,7 @@ test('本机保留期与清理确认，取消、失败和重试保护另存件',
     await dialog.getByLabel('加密备份文件').setInputFiles(copy);
     await click('校验备份');
     await expect(dialog.locator('.workspace-backup-result').filter({ hasText: '手动备份' })).toContainText('已校验');
-    await click('建立隔离恢复副本');
+    await click('建立恢复副本');
     const restored = join(root, 'forkwise-restored-' + entry.id);
     await expect(dialog).toContainText(restored);
     const extra = join(restored, 'extra.txt');

@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 import { execFile, execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import {
   accessSync, constants, closeSync, createWriteStream, fstatSync, linkSync, mkdirSync,
   openSync, readFileSync, realpathSync, rmdirSync, statSync, unlinkSync,
@@ -19,6 +19,8 @@ import { WORKSPACE_DATABASE_FILENAME, WORKSPACE_DATABASE_VERSION } from './works
 
 import { requireAllowed, type ProjectPurge, type Members } from './workspace-backup-retention.js';
 import { display, BackupRecords, backupDirectoryName, recipientPattern } from './workspace-backup-records.js';
+import { checkedCopy, readCopy, type ReviewCopy } from './workspace-restore.js';
+
 type EncryptedResult<T> = (path: string, stage: string, id: string, createdAt: string, members: Members, fingerprint: string) => Promise<T>;
 const identityPattern = /^AGE-SECRET-KEY-1[023456789ACDEFGHJKLMNPQRSTUVWXYZ]{58}$/;
 const manifestSchema = z.object({
@@ -50,7 +52,7 @@ function findAge(name = 'age') {
   }
 }
 
-type Upload = { selected: boolean; signal: AbortSignal; preview?: boolean };
+type Upload = { selected: boolean; signal: AbortSignal; preview?: boolean; proof?: string | undefined };
 
 function nativeKeys(input: string) {
   const keys = input.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
@@ -159,6 +161,7 @@ export class WorkspaceBackup {
     private readonly settings: WorkspaceBackupSettings,
   ) {
     const expire = () => {
+      for (const [id, entry] of this.reviews) if (entry.expires <= Date.now()) this.reviews.delete(id);
       try {
         this.catalog.retention.copies(true);
       } catch {
@@ -180,6 +183,7 @@ export class WorkspaceBackup {
 
   close() {
     this.closed = true;
+    this.reviews.clear();
     clearInterval(this.timer);
     if (this.active.size) return Promise.allSettled(this.active);
   }
@@ -488,17 +492,45 @@ export class WorkspaceBackup {
     }
   }
 
+  private readonly proofKey = randomBytes(32);
+  private readonly reviews = new Map<string, ReviewCopy & { owner: string; expires: number }>();
+
+  review(actor: Principal, token: string, projectId?: string, attachment?: { cardId: string; assetId: string }) {
+    this.authorize(actor);
+    const copy = this.reviews.get(token);
+    requireThat(copy && copy.owner === actor.tokenHash && copy.expires > Date.now(),
+      'BACKUP_REVIEW_EXPIRED', '核对已结束，请重新校验备份。', 403);
+    if (projectId === undefined) {
+      this.reviews.delete(token);
+      return;
+    }
+    const path = checkedCopy(copy, this.catalog.retention);
+    copy.expires = Date.now() + 30 * 60_000;
+    return readCopy(path, projectId, attachment);
+  }
+
   validate(actor: Principal, input: ReadableStream<Uint8Array> | null, upload: Upload) {
-    return this.track(this.withValidatedSnapshot(actor, input, upload, ({ sourceVersion, createdAt }, _db, _parent, backup) =>
-      upload.preview ? { sourceVersion, createdAt, ...compareProjects(this.db, backup) } : { sourceVersion }));
+    return this.track(this.withValidatedSnapshot(actor, input, upload, ({ sourceVersion, createdAt }, _db, _parent, backup, proof) =>
+      upload.preview ? { sourceVersion, createdAt, proof, ...compareProjects(this.db, backup) } : { sourceVersion }));
   }
 
   restore(actor: Principal, input: ReadableStream<Uint8Array> | null, upload: Upload) {
-    return this.track(this.withValidatedSnapshot(actor, input, upload, (manifest, database, parent, { members }) => {
+    return this.track(this.withValidatedSnapshot(actor, input, upload, (manifest, database, parent, { members }, proof) => {
+      requireThat(upload.proof === undefined || upload.proof === proof, 'BACKUP_CHANGED',
+        '备份、密钥或会话已变化，请重新校验。', 409);
       const directory = join(parent, `forkwise-restored-${manifest.backupId}`);
+      const copy = { directory, members, id: manifest.backupId, sha256: manifest.database.sha256 };
+      const deliver = () => {
+        if (upload.proof === undefined) return { directory, sourceVersion: manifest.sourceVersion };
+        checkedCopy(copy, this.catalog.retention);
+        const review = randomUUID();
+        this.reviews.set(review, { ...copy, owner: actor.tokenHash, expires: Date.now() + 30 * 60_000 });
+        return { directory, sourceVersion: manifest.sourceVersion, review };
+      };
       try {
         mkdirSync(directory, { mode: 0o700 });
       } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST' && upload.proof !== undefined) return deliver();
         if ((error as NodeJS.ErrnoException).code === 'EEXIST')
           throw new DomainError('BACKUP_TARGET_EXISTS', '此备份的恢复目录已存在，请检查先前恢复的副本。', 409);
         throw new DomainError('BACKUP_TARGET', '无法在工作台旁创建恢复目录，请检查目录权限和可用空间。', 503);
@@ -512,7 +544,7 @@ export class WorkspaceBackup {
         throw new DomainError('BACKUP_TARGET', '无法交付已校验的数据库，请检查目录权限和可用空间。', 503);
       }
       unlinkSync(database);
-      return { directory, sourceVersion: manifest.sourceVersion };
+      return deliver();
     }));
   }
 
@@ -520,7 +552,7 @@ export class WorkspaceBackup {
     actor: Principal,
     input: ReadableStream<Uint8Array> | null,
     upload: Upload,
-    read: (manifest: BackupManifest, database: string, parent: string, backup: ReturnType<typeof checkWorkspaceRestore>) => Result,
+    read: (manifest: BackupManifest, database: string, parent: string, backup: ReturnType<typeof checkWorkspaceRestore>, proof: string) => Result,
   ) {
     this.authorize(actor);
     const age = findAge();
@@ -571,7 +603,9 @@ export class WorkspaceBackup {
         requireThat(!this.closed, 'BACKUP_CHANGED', '工作台正在关闭。', 409);
         this.authorize(actor);
         requireAllowed(backup.members, catalog.retention.read().deadlines);
-        const result = read(manifest, database, parent, backup);
+        const proof = createHmac('sha256', this.proofKey)
+          .update(JSON.stringify([actor.tokenHash, digest.sha256, upload.selected, selected ?? configured])).digest('hex');
+        const result = read(manifest, database, parent, backup, proof);
         try {
           catalog.verified(manifest.backupId, digest.sha256);
         } catch (error) {

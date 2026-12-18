@@ -232,7 +232,8 @@ test('工作台操作双语：备份空间不足、资料原件缺失、校验�
       json: { code: 'BACKUP_SNAPSHOT', message: '无法生成工作台快照，请检查数据库和可用磁盘空间。' } });
     if (suffix === '/validate' && requests.length === 3) return route.fulfill({ status: 400,
       json: { code: 'BACKUP_ASSET_MISSING', message: '备份数据库缺少当前内容引用的原件' } });
-    return route.fulfill({ json: { sourceVersion: '1.0', directory: '/tmp/原件 Copy' } });
+    if (suffix === '/validate' && requests.length === 7) return route.fulfill({ json: { sourceVersion: '1.0' } });
+    return route.fulfill({ json: { sourceVersion: '1.0', directory: '/tmp/原件 Copy', proof: 'verified', review: 'copy' } });
   });
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
   await page.getByRole('button', { name: '备份与恢复' }).click();
@@ -254,17 +255,24 @@ test('工作台操作双语：备份空间不足、资料原件缺失、校验�
   await dialog.getByRole('button', { name: '简体中文' }).click();
   await expect(dialog.getByRole('alert')).toContainText('缺少当前内容引用的原件');
   await dialog.getByRole('button', { name: '校验备份' }).click();
-  await expect(dialog.getByRole('button', { name: '建立隔离恢复副本' })).toBeFocused();
+  await expect(dialog.getByRole('button', { name: '建立恢复副本' })).toBeFocused();
   await dialog.getByRole('button', { name: 'English' }).click();
   await expect(dialog.getByRole('status')).toContainText('Backup verified');
   expect(await dialog.getByLabel('Encrypted backup file').evaluate(input => (input as HTMLInputElement).files?.[0]?.name)).toBe(filename);
   expect(requests).toEqual(['', '/create', '/validate', '/validate']);
   await dialog.getByRole('button', { name: 'Create isolated copy' }).press('Enter');
-  const command = dialog.locator('code').filter({ hasText: 'start:workspace' });
-  await expect(command).toHaveText("FORKWISE_DATA_DIR='/tmp/原件 Copy' FORKWISE_PORT=8791 npm run start:workspace");
+  await expect(dialog.getByRole('button', { name: 'Open copy for review' })).toBeVisible();
+  await expect(dialog.locator('code')).toContainText('/tmp/原件 Copy');
   await dialog.getByRole('button', { name: '简体中文' }).click();
-  await expect(command).toHaveText("FORKWISE_DATA_DIR='/tmp/原件 Copy' FORKWISE_PORT=8791 npm run start:workspace");
+  await expect(dialog.getByRole('button', { name: '打开副本核对' })).toBeVisible();
+  await expect(page.getByText('恢复副本 · 只读')).toHaveCount(0);
   expect(requests).toEqual(['', '/create', '/validate', '/validate', '/restore']);
+  await dialog.getByRole('button', { name: '结束校验' }).click();
+  await expect.poll(() => requests.at(-1)).toBe('/review/close');
+  await dialog.getByLabel('加密备份文件').setInputFiles({ name: filename, mimeType: 'application/octet-stream', buffer: Buffer.from('fixture') });
+  await dialog.getByRole('button', { name: '校验备份' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('重新校验');
+  await expect(dialog.getByRole('button', { name: '建立恢复副本' })).toBeDisabled();
   expect(downloads).toBe(0);
 });
 

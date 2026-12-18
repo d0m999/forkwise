@@ -315,7 +315,7 @@ export function WorkspaceSettings({ dialog, narrow, close, quick, initialPage, b
           tabIndex={current.id === 'backup' ? -1 : undefined}>{t[current.id]}</h3>
         {current.id === 'shortcuts'
           ? <Shortcuts filter={filter} setFilter={value => { setTarget(''); setFilter(value); }} />
-          : current.id === 'backup' ? <WorkspaceBackup {...backup} onBusy={setBackupBusy} />
+          : current.id === 'backup' ? <WorkspaceBackup {...backup} onBusy={setBackupBusy} returnToWorkspace={requestClose} />
           : <current.Content appearance={appearance} tool={tool} setTool={id => { setTarget(''); setTool(id); }} />}
         {available && current.id !== 'privacy' && current.id !== 'shortcuts' && current.id !== 'backup' &&
           <SettingsReset page={current.id} appearance={appearance} />}

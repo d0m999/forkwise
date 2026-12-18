@@ -4,6 +4,7 @@ import { api, MappingError } from './api';
 import { workspaceError } from './workspace-error';
 import { useContext, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { downloadBlob } from './download';
+import { WorkspaceRestore } from './workspace-restore';
 import './workspace-backup.css';
 
 type BackupEntry = {
@@ -36,6 +37,7 @@ type BackupStatus = {
 };
 type ProjectIdentity = { id: string; name: string; origin: string | null };
 type BackupPreview = {
+  proof: string;
   sourceVersion: string;
   createdAt: string;
   projects: (ProjectIdentity & {
@@ -49,7 +51,7 @@ type BackupPreview = {
   })[];
   currentOnly: ProjectIdentity[];
 };
-type RestoreResult = { directory: string; sourceVersion: string };
+type RestoreResult = { review: string; directory: string; sourceVersion: string };
 type BackupAction = 'automatic' | 'retryAutomatic' | 'copies' | 'retention' | 'remove' | 'create' | 'key' | 'check' | 'current' | 'download' | 'validate' | 'restore';
 const endpoint = '/api/workspace/backup';
 const progress = {
@@ -79,10 +81,12 @@ async function backupRequest(path: string, options?: RequestInit) {
 export type BackupProps = {
   prepareBackup: () => Promise<string[]>;
   onUnauthorized: () => void;
+  reviewing: (open: boolean) => void;
 };
 
-export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: BackupProps & {
+export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy, reviewing, returnToWorkspace }: BackupProps & {
   onBusy: (busy: boolean) => void;
+  returnToWorkspace: () => void;
 }) {
   const language = useContext(WorkspaceLanguage);
   const en = language === 'en';
@@ -108,7 +112,21 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
   const [completed, setCompleted] = useState<BackupAction | 'replaced'>();
   const [error, setError] = useState<Error | string>('');
   const [validated, setValidated] = useState<BackupPreview>();
+  const [reading, setReading] = useState(false);
   const [restored, setRestored] = useState<RestoreResult>();
+
+  useLayoutEffect(() => {
+    if (!restored) return;
+    const close = () => {
+      void backupRequest('/review/close', { method: 'POST', keepalive: true,
+        headers: { 'X-Backup-Review': restored.review } }).catch(() => {});
+    };
+    window.addEventListener('pagehide', close);
+    return () => {
+      window.removeEventListener('pagehide', close);
+      close();
+    };
+  }, [restored]);
 
   const [cleanupPending, setCleanupPending] = useState(false);
   const [setup, setSetup] = useState<'first' | 'manage' | 'replace'>();
@@ -124,7 +142,7 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
   const tick = useEffectEvent(() => {
     const time = Date.now();
     setNow(time);
-    if (!busy && status?.records) {
+    if (!reading && !busy && status?.records) {
       setAttempt(value => value + 1);
     }
   });
@@ -214,8 +232,8 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     setBusy(action);
     setError('');
     setCompleted(undefined);
-    if (action === 'validate') {
-      clearPreview();
+    if (action === 'validate' || action === 'restore') {
+      if (action === 'validate') clearPreview();
       validation.current = new AbortController();
     }
     let replacementSent = false;
@@ -296,6 +314,7 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
         const signal = validation.current?.signal ?? null;
         const headers = new Headers({ 'Content-Type': 'application/octet-stream' });
         if (action === 'validate') headers.set('Accept', 'application/vnd.forkwise.backup-preview+json');
+        else headers.set('X-Backup-Preview', validated!.proof);
         let body: Blob = file!;
         if (key) {
           if (!key.size || key.size > 16_384) throw new MappingError('BACKUP_KEY_FILE', '请选择不超过 16 KiB 的 X25519 恢复密钥文件。');
@@ -308,11 +327,18 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
         if (action === 'validate') {
           const preview = await response.json() as BackupPreview;
           if (signal?.aborted) return;
+          if (!preview.proof) throw new Error('请更新并重开工作台后重新校验。');
           setValidated(preview);
           if (records.length) setAttempt(value => value + 1);
           setCompleted(action);
         } else {
-          setRestored(await response.json() as RestoreResult);
+          const copy = await response.json() as RestoreResult;
+          if (!copy.review) throw new Error('请更新并重开工作台后重新校验。');
+          if (signal?.aborted) {
+            await backupRequest('/review/close', { method: 'POST', headers: { 'X-Backup-Review': copy.review } });
+            return;
+          }
+          setRestored(copy);
           setCompleted(action);
         }
       }
@@ -471,7 +497,8 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
     </section>}
     <section hidden={!restoreOpen} aria-labelledby="workspace-backup-restore">
       <h4 id="workspace-backup-restore">{en ? 'Verify and restore separately' : '校验与隔离恢复'}</h4>
-      <p>{en ? 'Choose and verify a file before creating an isolated copy next to the current data folder. The original workspace stays unchanged.' : '先选文件并校验，再决定是否在当前数据目录旁建立新的恢复副本。原工作台的数据保持原样。'}</p>
+      <p>{en ? 'Verify first. Creating a copy keeps an unencrypted database next to the current data folder after review. An existing matching copy is checked and reused. The original workspace stays unchanged.'
+        : '先校验再建立。未加密的恢复副本保存在当前数据目录旁，退出核对后仍会保留。已有副本核验匹配后可重新打开，不覆盖原目录。原工作台保持原样。'}</p>
       {blocked && <p>{workspaceError(blocked, language)}</p>}
       <label>{en ? 'Encrypted backup file' : '加密备份文件'}
         <input ref={fileInput} type="file" accept=".age,.zip" disabled={!status || !!blocked || !!busy}
@@ -495,11 +522,11 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
         <button type="button" disabled={!status || !!blocked || !file || zip || (needsKey && !key)}
           aria-disabled={!!busy || undefined} onClick={() => void run('validate')}>{en ? 'Verify backup' : '校验备份'}</button>
         <button ref={restoreButton} type="button" disabled={!validated || !!restored}
-          aria-disabled={!!busy || undefined} onClick={() => void run('restore')}>{en ? 'Create isolated copy' : '建立隔离恢复副本'}</button>
-        {file && <button type="button" disabled={!!busy && busy !== 'validate'} onClick={() => {
+          aria-disabled={!!busy || undefined} onClick={() => void run('restore')}>{en ? 'Create isolated copy' : '建立恢复副本'}</button>
+        {file && <button type="button" disabled={!!busy && busy !== 'validate' && busy !== 'restore'} onClick={() => {
           selectBackup();
           fileInput.current?.focus();
-        }}>{validated ? en ? 'Finish verification' : '结束校验' : en ? 'Cancel verification' : '取消校验'}</button>}
+        }}>{busy === 'restore' ? en ? 'Cancel creation' : '取消建立' : validated ? en ? 'Finish verification' : '结束校验' : en ? 'Cancel verification' : '取消校验'}</button>}
       </div>
       {validated && <div className="workspace-backup-preview">
         <p>{en ? 'Backup source version' : '备份来源版本'} {validated.sourceVersion}</p>
@@ -524,11 +551,12 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy }: Backu
         </>}
       </div>}
       {restored && <div ref={result} className="workspace-backup-result" tabIndex={-1}>
-        <p>{en ? <>Run this command in <code>backend</code> to open the copy separately. If port 8791 is busy, use an available port.</>
-          : <>在 <code>backend</code> 目录运行下面的命令可单独打开副本。若 8791 已被占用，请改用空闲端口。</>}</p>
-        <code>FORKWISE_DATA_DIR={'\'' + restored.directory.replaceAll("'", "'\\''") + '\''} FORKWISE_PORT=8791 npm run start:workspace</code>
-        <p>{en ? <>Open the URL in <code>local-access.json</code> in the new folder to check projects and original files.</>
-          : <>打开新目录下 <code>local-access.json</code> 里的网址，核对项目和原件。</>}</p>
+        <button type="button" disabled={!!busy} onClick={() => setReading(true)}>{en ? 'Open copy for review' : '打开副本核对'}</button>
+        <p>{en ? 'Local copy' : '本机副本'} <code>{restored.directory}</code></p>
+        {reading && validated && <WorkspaceRestore projects={validated.projects} createdAt={validated.createdAt}
+          request={(path, signal) => backupRequest('/review/' + path, { method: 'POST', signal,
+            headers: { 'X-Backup-Review': restored.review } })}
+          reviewing={reviewing} close={returnToWorkspace} onUnauthorized={onUnauthorized} />}
       </div>}
     </section>
     <section>
