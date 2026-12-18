@@ -218,3 +218,42 @@ test('确认框打开时前一笔偏好写入迟到拒绝，回到设置关闭�
   await expect(page.locator('.page-reset')).toHaveCount(0);
   await expect(page.locator('.workspace-settings header > button')).toBeFocused({ timeout: 2000 });
 });
+
+for (const hasTouch of [false, true]) test.describe(hasTouch ? '触控重置' : '鼠标重置', () => {
+  test.use({ hasTouch });
+  test('英文窄窗关闭按钮与外观表头不拆词，长透明度值不撑宽确认框', async ({ page, workspace }) => {
+    const style = { color: '#626E81', width: 8, opacity: 0.1234567890123456, startMarker: 'none', endMarker: 'open-arrow', dash: 'solid' };
+    const data = { language: 'en', theme: 'mist', defaultConnector: { path: 'straight', style } };
+    expect((await page.request.put(workspace.origin + '/api/workspace/appearance', { headers: { Origin: workspace.origin }, data })).ok()).toBe(true);
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.reload();
+    await page.locator('.workspace-brand').click();
+    await page.locator('#project-navigation').getByRole('button', { name: 'Settings', exact: true }).click();
+    const trigger = page.locator('.page-reset > button');
+    const preview = page.locator('.page-reset dialog');
+    for (const label of ['Appearance', 'Creation styles']) {
+      await page.locator('.workspace-settings nav select').selectOption({ label });
+      await trigger.click();
+      const close = preview.getByRole('button', { name: 'Close' });
+      await expect(close).toBeFocused();
+      await expect(preview.locator('thead th').first()).toHaveText(label);
+      if (label === 'Creation styles') await expect(preview).toContainText('12.34567890123456%');
+      for (const width of [320, 390, 430]) {
+        await page.setViewportSize({ width, height: 568 });
+        await expect(preview).toBeInViewport({ ratio: 1 });
+        expect(await preview.evaluate(dialog => [dialog, dialog.querySelector('.reset-changes')!]
+          .every(node => node.scrollWidth <= node.clientWidth))).toBe(true);
+        const words = label === 'Appearance' ? [close, preview.locator('thead th').first()] : [close];
+        for (const word of words) expect(await word.evaluate(node => {
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return range.getClientRects().length;
+        })).toBe(1);
+      }
+      await page.keyboard.press('Shift+Tab');
+      await expect(preview.getByRole('button', { name: 'Confirm reset' })).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(trigger).toBeFocused();
+    }
+  });
+});

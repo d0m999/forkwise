@@ -50,3 +50,63 @@ test('切到英文后搜索图标不随桌面搜索框压缩', async ({page, wor
     expect.soft([icon?.width, icon?.height], String(width)).toEqual([20, 20]);
   }
 });
+
+test('极矮触屏横滚两栏后每一项完整可点，预设、键盘和扩窗仍可用', async ({page, workspace: _workspace}) => {
+  const dock = page.locator('.canvas-tool-dock');
+  const quick = page.locator('.canvas-quick-tools');
+  const tools = page.locator('.canvas-tool-dock .canvas-tool-button, .canvas-quick-tools button, .canvas-zoom-tools button');
+  for (const [width, height] of [[320, 220], [320, 320], [320, 360], [320, 361], [320, 421], [550, 240], [640, 240], [850, 340]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(tools).toHaveCount(20);
+    const empty = page.locator('.workspace-empty button');
+    await empty.tap({ trial: true });
+    const entry = (await empty.boundingBox())!;
+    const styles = (await page.locator('.connector-style-panel').boundingBox())!;
+    expect(entry.x + entry.width).toBeLessThanOrEqual(styles.x);
+    const misses = await tools.evaluateAll(async buttons => {
+      const failures = [];
+      for (const button of buttons) {
+        button.scrollIntoView({block: 'nearest', inline: 'nearest'});
+        await new Promise(done => requestAnimationFrame(done));
+        const {x, y, width, height} = button.getBoundingClientRect();
+        const icon = button.querySelector('svg')!.getBoundingClientRect();
+        const size = button.closest('.canvas-tool-dock') ? 24 : button.closest('.canvas-zoom-tools') ? 16 : 20;
+        const hit = [[width/2, height/2],[3, height/2],[width-3, height/2],[width/2, 3],[width/2, height-3]]
+          .every(([dx, dy]) => button.contains(document.elementFromPoint(x+dx!, y+dy!)));
+        if (width < 44 || height < 44 || icon.width !== size || icon.height !== size || !hit) failures.push([button.ariaLabel, x, y, width, height, hit]);
+      }
+      return failures;
+    });
+    expect.soft(misses, width + '×' + height).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
+  await page.setViewportSize({width: 320, height: 220});
+  await quick.getByRole('button', {name: '更多操作'}).tap();
+  await expect(page.getByRole('menu', {name: '复制操作'})).toBeInViewport({ratio: 1});
+  await page.keyboard.press('Escape');
+  await dock.getByRole('button', { name: '连线', exact: true }).tap();
+  await page.getByRole('button', { name: '展开常用样式' }).tap();
+  await page.getByRole('button', { name: '从画布中央起线' }).tap();
+  await expect(page.getByRole('button', { name: '连线自由终点' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  const shape = dock.getByRole('button', {name: '形状', exact: true});
+  await shape.tap();
+  const rectangle = dock.getByRole('menuitem', {name: '矩形', exact: true});
+  await expect(rectangle).toBeInViewport({ratio: 1, timeout: 2000});
+  await page.keyboard.press('Tab');
+  await expect(rectangle).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(shape).toBeFocused();
+  await shape.tap();
+  await rectangle.tap();
+  await expect(shape).toHaveAttribute('aria-pressed','true');
+  await page.keyboard.press('Escape');
+  const video = dock.getByRole('button', {name: '添加视频链接'});
+  await video.focus();
+  await expect(video).toBeInViewport({ratio: 1});
+  await page.keyboard.press('Shift+Tab');
+  await expect(dock.getByRole('button', {name: '图片', exact: true})).toBeFocused();
+  await page.setViewportSize({width: 850, height: 400});
+  await expect(dock.getByRole('button', {name: '复制', exact: true})).toBeInViewport({ratio: 1});
+  await expect(video).toBeInViewport({ratio: 1});
+});

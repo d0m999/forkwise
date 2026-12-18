@@ -1,6 +1,6 @@
 import { appendFileSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { createCanvas, loadImage } from '../../backend/node_modules/@napi-rs/canvas/index.js';
-import type { Page, TestInfo } from '@playwright/test';
+import type { ElementHandle, Page, TestInfo } from '@playwright/test';
 import { expect, test } from './writing-board-fixture';
 import { pages } from './visual-baseline-checks';
 import { sha } from './visual-appearance-checks';
@@ -9,7 +9,7 @@ import { study } from './visual-baseline-study';
 
 test.use({ workspaceStartsEmpty: true, codexStreamingFixture: true });
 
-async function record(page: Page, info: TestInfo, id: string, selector: string) {
+async function record(page: Page, info: TestInfo, id: string, selector: string, pan?: ElementHandle<Element>) {
   const detail = page.locator(selector).first();
   const frame = await detail.evaluate(async root => {
     await document.fonts.ready;
@@ -68,7 +68,36 @@ async function record(page: Page, info: TestInfo, id: string, selector: string) 
   const clip = { x:left,y:top,width:Math.min(frame.viewport[0]!,Math.ceil(x+width))-left,
     height:Math.min(frame.viewport[1]!,Math.ceil(y+height))-top };
   expect(Math.min(clip.width,clip.height),id).toBeGreaterThan(0);
-  const full = await page.screenshot({ caret:'hide', path:info.outputPath(id+'.png') });
+  const path = info.outputPath(id+'.png');
+  let full: Buffer;
+  if (pan) {
+    // 有窗 Chromium 的裁剪截图可能重置指针，只读取当前视口，再从原图裁出工具栏。
+    const active = id.endsWith('-down');
+    const checkPan = async () => {
+      expect(await pan.evaluate(button => {
+        const { x,y,width,height } = button.getBoundingClientRect();
+        const center = document.elementFromPoint(x+width/2,y+height/2);
+        return { hover:button.matches(':hover'), active:button.matches(':active'), hit:button.contains(center) };
+      }),id).toEqual({ hover:true, active, hit:true });
+    };
+    const log = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
+    const sessionId = crypto.randomUUID();
+    const resource = (event:string) => {
+      if (log) appendFileSync(log,JSON.stringify({ at:new Date().toISOString(), fixturePID:process.pid, event, sessionId })+'\n');
+    };
+    const session = await page.context().newCDPSession(page);
+    try {
+      resource('cdp-session-open');
+      await checkPan();
+      const { data } = await session.send('Page.captureScreenshot',{ format:'png', fromSurface:true, captureBeyondViewport:false });
+      await checkPan();
+      full = Buffer.from(data,'base64');
+      writeFileSync(path,full);
+    } finally {
+      await session.detach();
+      resource('cdp-session-detached');
+    }
+  } else full = await page.screenshot({ caret:'hide', path });
   const image = await loadImage(full);
   const canvas = createCanvas(clip.width,clip.height);
   canvas.getContext('2d').drawImage(image,-clip.x,-clip.y);
@@ -130,7 +159,7 @@ test('A03/A04 语言、提示、键盘与反馈状态', async ({ page, workspace
     const themes = mode === 'smoke' || mode === 'limits' ? ['pine'] : ['apricot','mist','pine'];
     for (const theme of themes) for (const scheme of mode === 'smoke' || mode === 'limits' ? ['dark'] : ['light','dark']) {
       const id = [width+'x'+height,lang,theme,scheme].join('-');
-      const capture = (scene:string,selector:string) => record(page,info,id+'-'+scene,selector);
+      const capture = (scene:string,selector:string,pan?:ElementHandle<Element>) => record(page,info,id+'-'+scene,selector,pan);
       console.log(id);
       await page.setViewportSize({width:width!,height:height!});
       await open(/^(偏好设置|Preferences)$/);
@@ -153,10 +182,14 @@ test('A03/A04 语言、提示、键盘与反馈状态', async ({ page, workspace
       await expect(plus).toBeFocused();
       await capture('zoom','.canvas-zoom-tools');
       if (pointer === 'fine') {
-        await move.hover();
-        await capture('hover','.canvas-tool-dock');
-        await page.mouse.down();
-        try { await capture('down','.canvas-tool-dock'); } finally { await page.mouse.up(); }
+        const pan = await move.elementHandle();
+        if (!pan) throw new Error(id+" 缺少移动工具");
+        try {
+          await move.hover();
+          await capture('hover','.canvas-tool-dock',pan);
+          await page.mouse.down();
+          try { await capture('down','.canvas-tool-dock',pan); } finally { await page.mouse.up(); }
+        } finally { await pan.dispose(); }
       } else await move.tap();
       await expect(move).toHaveAttribute('aria-pressed','true');
       await page.mouse.move(0,0);

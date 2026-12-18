@@ -293,12 +293,17 @@
 .page-reset dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 1rem; }
 .page-reset dialog::backdrop { background: var(--search-backdrop); }
 .reset-heading, .reset-actions { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.reset-heading button { flex: none; }
 .reset-actions { justify-content: flex-end; flex-wrap: wrap; }
 .reset-actions button:last-child { background: var(--search-selected); font-weight: 600; }
 .reset-changes { overflow: auto; }
 .reset-changes table { width: 100%; table-layout: fixed; text-align: left; border-collapse: collapse; }
 .reset-changes :is(th, td) { padding: .5rem; border-bottom: 1px solid var(--workspace-line); }
 .reset-changes td:last-child { font-weight: 600; }
+@media (max-width: 480px) {
+  .reset-changes:lang(en) thead th:first-child { width: 40%; }
+  .reset-changes:lang(en) :is(th, td) { padding-inline: var(--search-space-xs); }
+}
 
 @media (pointer: coarse) {
   .workspace-settings :is(button, select, input:not([type=hidden])),
