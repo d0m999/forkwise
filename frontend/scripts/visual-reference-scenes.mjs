@@ -146,7 +146,10 @@ export async function sample(id, { click, fill, key, select, resize, capture, re
       await capture('canvas', '.fs-product', '.fs-choice', '.fs-page', '并列切换')
       break
     case 'R16':
-      await capture('recent', '.fs-product', '.fs-choose', '.fs-option')
+      // 首帧菜单虽已展开，输入框要从写字板重新进入才会获得焦点。
+      await click('[data-a=note][aria-expanded=true]')
+      await click('[data-a=note][aria-expanded=false]')
+      await capture('recent', '.fs-product', '.fs-choose', '.fs-query input:focus')
       await fill('.fs-query input','单位固定成本')
       await capture('search', '.fs-product', '.fs-choose', '.fs-option')
       await fill('.fs-query input','合格晶圆数量')

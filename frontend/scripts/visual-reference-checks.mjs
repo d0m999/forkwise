@@ -70,6 +70,14 @@ export function measure({ id, name, container, detail, witness, variant }) {
         clip: after.clipPath, radius: after.borderRadius, transform: after.transform }
     })
   }
+  if (id === 'R16') {
+    result.picker = {
+      expanded: find('[data-a=note]').ariaExpanded,
+      label: find('.fs-legend').innerText,
+      titles: all('.fs-option strong').map(e => e.innerText),
+      query: find('.fs-query input').value,
+    }
+  }
   if (id === 'R17') {
     result.rows = all('.fs-nav .fs-item').length
     result.current = all('.fs-nav .fs-item[aria-current=true]').map(e => e.innerText)
@@ -174,6 +182,18 @@ export function verify(id, name, s) {
     assert.deepEqual([p.size,p.lineHeight], name === 'zh' ? ['16px','28px'] : ['18px','36px'])
     if (name !== 'zh') assert.match(p.font, /^"PingFang SC"/)
     assert.equal(p.box.width, ['zh','standard'].includes(name) ? 454.46875 : 598)
+  }
+  if (id === 'R16') {
+    assert.equal(s.picker.expanded, 'true')
+    assert.equal(s.focus[0], 'INPUT')
+    assert.equal(s.focus[2], '搜索标题或正文')
+    if (name === 'recent') {
+      assert.equal(s.picker.query, '')
+      assert.equal(s.picker.label, '最近使用')
+      assert.deepEqual(s.picker.titles, ['毛利率能回升吗？', '单位固定成本', '产能利用率'])
+    } else {
+      assert.deepEqual(s.picker.titles, name === 'empty' ? [] : ['单位固定成本'])
+    }
   }
   if (id === 'R18') assert.deepEqual(s.list, {connected:[12,0], edges:[12,3], search:[1,0], all:[16,0]}[name])
   if (id === 'R22' && name !== 'draft') {
