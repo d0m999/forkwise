@@ -1,3 +1,4 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import { useResearchText } from './research-language';
 import { useRef, useState } from "react";
 import { api, MappingError, type ProjectState, type Command } from "./api";
@@ -28,7 +29,7 @@ type Conflict = {
   replaceContent?: boolean;
   resolution?: { copy: Create; followup?: Create; replace?: Replacement };
 };
-const prefix = "forkwise:text-conflict-recovery:v1:";
+const prefix = workspaceRecoveryPrefix + "forkwise:text-conflict-recovery:v1:";
 function remoteSnapshot(state: ProjectState, id: string, rejected: Command, local: CanvasText, replaceContent = false) {
   const remote = state.texts?.find(text => text.id === id) ?? null;
   const placement = (rejected.type === 'text.move' || rejected.type === 'text.transform') && rejected.placement

@@ -1,3 +1,4 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import type { TextOperationTarget } from "./text-operations";
 import { useRef, useState } from "react";
 import { api, type Command, type ProjectState } from "./api";
@@ -21,7 +22,7 @@ type Enqueue = (
   done?: (state: ProjectState, receipt: Awaited<ReturnType<typeof api.execute>>) => void,
   target?: TextOperationTarget,
 ) => void;
-const prefix = "forkwise:text-format-recovery:v1:";
+const prefix = workspaceRecoveryPrefix + "forkwise:text-format-recovery:v1:";
 class FormatRecovery {
   private key = prefix + crypto.randomUUID();
   write(intents: Intent[]) {

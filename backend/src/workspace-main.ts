@@ -142,7 +142,6 @@ export async function startWorkspace(host: {
   const data = directory;
   let mapping = openMapping(data, options);
   const control = mapping.activation!;
-  const chatDirectory = openAgentChatDirectory(data);
   const openAIChat = host.openAIChat ?? openAIChatProvider(process.env.FORKWISE_OPENAI_CHAT_QUALIFICATION, openAIChatKey);
   let resumeKey: string | undefined;
   let credentials: string | undefined;
@@ -150,6 +149,7 @@ export async function startWorkspace(host: {
   let closing = false;
 
   function runtime(mapping: ReturnType<typeof openMapping>) {
+    const chatDirectory = openAgentChatDirectory(data, control.chatGeneration);
     const chat = new AgentChat(chatDirectory, version, { ...host, ...(openAIChat ? { openAIChat } : {}), projectDirectory: id => mapping.projectDirectory(id),
       protectedProjectRoots: () => mapping.boundDirectoryPaths(), verificationSource: verificationSource ?? { blockedReason: SEC_UNCONFIGURED } });
     const types: Record<string, string> = {
@@ -168,17 +168,17 @@ export async function startWorkspace(host: {
       )
         return new Response('资源不存在', { status: 404 });
       const content = readFileSync(file);
-      const marker = control.active
-        ? `<meta name="workspace-generation" content="${control.active.generation}" data-time="${control.active.createdAt}">`
-        : control.recovered ? '<meta name="workspace-recovered" content="true">' : '';
+      const marker = (control.active
+        ? `<meta name="workspace-generation" content="${control.active.generation}" data-time="${control.active.createdAt}" data-protection="${control.active.protection ?? ''}">`
+        : '') + (control.recovered ? '<meta name="workspace-recovered" content="true">' : '');
       return new Response(path === '/index.html' && marker ? content.toString().replace('</head>', marker + '</head>') : content,
         { headers: { 'Content-Type': types[extname(file)]! } });
     }, chat, lifetime.signal, {
-      restart(source, digest, createdAt) {
+      restart(source, digest, createdAt, protection) {
         switching = true;
         resumeKey = randomUUID();
         credentials = undefined;
-        setImmediate(() => void restart(source, digest, createdAt).catch(() => {
+        setImmediate(() => void restart(source, digest, createdAt, protection).catch(() => {
           console.error('无法重新打开工作台。请使用原目录重启，检查切换记录和启动凭证。');
           process.exitCode = 1;
           switching = false;
@@ -253,10 +253,10 @@ export async function startWorkspace(host: {
     await mapping.close(switching);
   }
 
-  async function restart(source: string, digest: string, createdAt: string) {
+  async function restart(source: string, digest: string, createdAt: string, protection?: string) {
     await stop();
     try {
-      control.install(source, digest, createdAt);
+      control.install(source, digest, createdAt, protection);
       mapping = openDatabase(data, options, control);
     } catch {
       control.restore();

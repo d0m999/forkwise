@@ -1,3 +1,4 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import { chatFeedback, useChatText } from './chat-language';
 import { useMessages } from './workspace-language';
 import { useTooltips } from './workspace-appearance';
@@ -25,7 +26,7 @@ export function WorkspaceSelectionShare({ project, targets, disabled, dialog }: 
   const t = useMessages();
   const tooltips = useTooltips();
   const [selection, setSelection] = useState<CanvasObjectRef[]>();
-  const journalKey = 'forkwise.pendingShare:' + project.id;
+  const journalKey = workspaceRecoveryPrefix + 'forkwise.pendingShare:' + project.id;
   const [pending, setPending] = useState<ShareConfirmationAttempt | undefined>(() => {
     try { return ShareConfirmationAttempt.safeParse(JSON.parse(sessionStorage.getItem(journalKey) ?? 'null')).data; }
     catch { return undefined; }

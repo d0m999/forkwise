@@ -1991,3 +1991,125 @@ it.skipIf(!ageDirectory)('本机记录绑定预览、复验和空副本打开，
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it.skipIf(!ageDirectory).each(['copying', 'scrub', 'before', 'corrupt', 'baseline', 'decrypt', 'verified', 'moved', 'inflight'])(
+  '受保护切换 %s：正式本机服务中断或保护失败后原库保持可写，在途变更必须重审', async phase => {
+    const root = mkdtempSync(join(tmpdir(), 'protected-switch-'));
+    const directory = join(root, 'work');
+    const settings = makeKey(root, 'switch.identity');
+    const children: ChildProcess[] = [];
+    try {
+      mkdirSync(join(root, 'test-home'));
+      const fixture = new URL('./fixtures/video-metadata-transport.mjs', import.meta.url);
+      const preload = phase === 'inflight' ? `await import(${JSON.stringify(fixture.href)})` : `
+        import fs from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        const phase = ${JSON.stringify(phase)};
+        import { createRequire } from 'node:module';
+        const DB = createRequire(process.cwd() + '/package.json')('better-sqlite3');
+        const copy = DB.prototype.backup, exec = DB.prototype.exec;
+        DB.prototype.backup = function(path, options) {
+          if (phase === 'copying' && path.includes('/protection-'))
+            return copy.call(this, path, { progress: () => process.exit(0) });
+          return copy.call(this, path, options);
+        };
+        DB.prototype.exec = function(sql) {
+          const result = exec.call(this, sql);
+          if (phase === 'scrub' && this.name.includes('/protection-') && sql === 'DELETE FROM sessions') process.exit(0);
+          return result;
+        };
+        const rename = fs.renameSync, link = fs.linkSync;
+        const stream = fs.createReadStream;
+        let published = false;
+        fs.createReadStream = (file, options) => {
+          if (published && phase === 'decrypt' && file.endsWith('/workspace.tar')) process.exit(0);
+          return stream(file, options);
+        };
+        fs.linkSync = (from, to) => {
+          if (to.endsWith('.tar.age') && phase === 'before') process.exit(0);
+          link(from, to);
+        };
+        fs.renameSync = (from, to) => {
+          rename(from, to);
+          if (to.endsWith('/original') && phase === 'moved') process.exit(0);
+          if (!to.endsWith('/catalog.json')) return;
+          const entry = JSON.parse(fs.readFileSync(to, 'utf8')).records[0];
+          if (entry?.kind !== 'pre-switch') return;
+          published = true;
+          if (entry.verified && phase === 'verified') process.exit(0);
+          if (phase === 'corrupt' || phase === 'baseline') fs.truncateSync(process.env.FORKWISE_DATA_DIR + '/workspace-backups/' + entry.id + '.tar.age', 32);
+        };
+        syncBuiltinESMExports();`;
+      const source = await launch(directory, settings, preload);
+      children.push(source.child);
+      await execute(source, { type: 'project.create', commandId: 'project', payload: { name: '已有研究', workspaceDirectory: { mode: 'default' } } });
+      const download = await source.request(backupEndpoint + '/download', { method: 'POST' });
+      const bytes = Buffer.from(await download.arrayBuffer());
+      const { proof } = await json<{ proof: string }>(await uploadBackup(source, 'validate', bytes,
+        { Accept: 'application/vnd.forkwise.backup-preview+json' }));
+      const { review } = await json<{ review: string }>(await uploadBackup(source, 'restore', bytes, { 'X-Backup-Preview': proof }), 201);
+      await execute(source, { type: 'thought.create', commandId: 'card', payload: { id: 'card', title: '当前独有', text: '', x: 10, y: 10 } });
+      if (phase === 'inflight') await execute(source, { type: 'video.create', commandId: 'video', payload: { id: 'v',
+        url: 'https://www.bilibili.com/video/BV1xx411c7mE', pose: { x: 0, y: 0, width: 240, height: 180 } } });
+      const activate = (body: object) => source.request(backupEndpoint + '/review/activate', {
+        method: 'POST', headers: { 'X-Backup-Review': review }, body: JSON.stringify(body),
+      });
+      const preview = await json<{ proof: string; eligible: boolean }>(await activate({ action: 'preview' }));
+      expect(preview.eligible).toBe(false);
+      expect((await activate({ action: 'confirm', proof: preview.proof })).status).toBe(409);
+      const protect = () => activate({ action: 'protect', proof: preview.proof, key: readFileSync(settings.FORKWISE_BACKUP_IDENTITY, 'utf8') });
+      let current = source;
+      const index = join(directory, 'workspace-backups', 'catalog.json');
+      const catalog = () => JSON.parse(readFileSync(index, 'utf8'));
+      const previous = { at: '2025-12-01T00:00:00.000Z', fingerprint: 'a'.repeat(64) };
+      const skipExpiring = crypto.randomUUID();
+      if (phase === 'baseline') {
+        mkdirSync(join(directory, 'workspace-backups'), { recursive: true, mode: 0o700 });
+        writeFileSync(index, JSON.stringify({ recipient: settings.FORKWISE_BACKUP_RECIPIENT, records: [],
+          lastSuccess: previous, automatic: true, replenish: true, skipExpiring }), { mode: 0o600 });
+      }
+      if (phase === 'inflight') {
+        const video = (await json<ProjectState>(await source.request(mappingEndpoint))).videos![0]!;
+        const operation = source.request('/mapping/video/metadata', { method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ type: 'video.metadata', commandId: 'title', projectId: 'p', expected: video.versionId, payload: { id: 'v', field: 'title' } }) });
+        await expect.poll(() => existsSync(join(root, 'test-home', 'metadata-start-1'))).toBe(true);
+        const switching = protect();
+        try {
+          await expect.poll(async () => (await source.request(mappingEndpoint)).status).toBe(503);
+          expect((await source.request('/mapping/execute', { method: 'POST', body: '{}' })).status).toBe(503);
+        } finally { writeFileSync(join(root, 'test-home', 'metadata-release-1'), ''); }
+        expect((await operation).ok).toBe(true);
+        expect(await json(await switching, 409)).toMatchObject({ code: 'WORKSPACE_CHANGED' });
+      } else if (phase === 'corrupt' || phase === 'baseline') {
+        expect(await json(await protect(), 404)).toMatchObject({ code: 'BACKUP_MISSING' });
+      } else {
+        const exited = once(source.child, 'exit');
+        await protect().catch(() => undefined);
+        expect(await exited).toEqual([0, null]);
+        expect(existsSync(join(directory, 'workspace.sqlite'))).toBe(phase !== 'moved');
+        if (phase === 'copying' || phase === 'scrub') {
+          const folder = join(directory, 'workspace-activation');
+          const stage = readdirSync(folder).find(name => name.startsWith('protection-'))!;
+          console.log(phase, 'interrupted temporary files', readdirSync(join(folder, stage)));
+        }
+        current = await launch(directory, settings);
+        children.push(current.child);
+      }
+      expect((await project(current)).cards[0]?.title).toBe('当前独有');
+      const status = await json<{ records: unknown[]; lastSuccessAt: string | null }>(await current.request(backupEndpoint));
+      if (phase === 'corrupt') expect(status.lastSuccessAt).toBeNull();
+      if (phase === 'baseline') expect(catalog()).toMatchObject({ lastSuccess: previous, replenish: true, skipExpiring });
+      for (const parent of [root, join(directory, 'workspace-activation')])
+        for (const name of readdirSync(parent).filter(name => name.startsWith('.forkwise-') || name.startsWith('protection-')))
+          expect(readdirSync(join(parent, name))).toEqual([]);
+      if (phase === 'decrypt') {
+        expect(status.lastSuccessAt).toBeNull();
+        expect(status.records).toMatchObject([{ kind: 'pre-switch', verified: false }]);
+      } else expect(status.records).toEqual(['verified', 'moved'].includes(phase) ? [expect.objectContaining({ kind: 'pre-switch', verified: true })] : []);
+      await execute(current, { type: 'thought.create', commandId: 'after', payload: { id: 'after', title: '继续', text: '', x: 10, y: 30 } });
+      expect((await project(current)).cards).toHaveLength(2);
+    } finally {
+      await Promise.all(children.map(stop));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20_000);

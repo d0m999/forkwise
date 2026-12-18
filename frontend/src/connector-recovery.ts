@@ -1,9 +1,10 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import { ConnectorCreateCommand } from '../../backend/src/mapping/connector-contracts';
 import type { Command, Receipt } from '../../backend/src/mapping/contracts';
 
 type Create = Extract<Command, { type: 'connector.create' }>;
 type Saved = { command: Create; receipt?: Receipt };
-const prefix = 'forkwise:connector-create-recovery:v1:';
+const prefix = workspaceRecoveryPrefix + 'forkwise:connector-create-recovery:v1:';
 
 function matches(receipt: Receipt, command: Create) {
   return !!receipt && receipt.commandId === command.commandId && receipt.projectId === command.projectId &&

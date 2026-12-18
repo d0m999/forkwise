@@ -113,7 +113,7 @@ export function createWorkspaceApp(
   chat?: AgentChat,
   shutdown?: AbortSignal,
   activation?: {
-    restart: (source: string, digest: string, createdAt: string) => string;
+    restart: (source: string, digest: string, createdAt: string, protection?: string) => string;
     resume: (key: string) => string | undefined;
   },
 ) {
@@ -167,10 +167,11 @@ export function createWorkspaceApp(
   });
   let stopping = false;
   let requests = 0;
+  let drained: (() => void) | undefined;
   app.use('/api/*', async (c, next) => {
     requireThat(!stopping, 'WORKSPACE_STOPPING', '工作台正在重新打开。', 503);
     requests++;
-    try { await next(); } finally { requests--; }
+    try { await next(); } finally { if (--requests === 1) drained?.(); }
   });
   if (activation) app.post('/api/workspace/resume', c => {
     const fragment = activation.resume(c.req.header('X-Workspace-Resume') ?? '');
@@ -593,23 +594,44 @@ export function createWorkspaceApp(
       });
     });
     if (activation) app.post('/api/workspace/backup/review/activate', async c => {
-      const body = z.union([z.strictObject({ action: z.literal('preview') }),
-        z.strictObject({ action: z.literal('confirm'), proof: z.string() })]).parse(await c.req.json());
-      const { source, digest, preview } = backup.activation(c.get('principal'), c.req.header('X-Backup-Review') ?? '');
+      const body = z.discriminatedUnion('action', [
+        z.strictObject({ action: z.literal('preview') }),
+        z.strictObject({ action: z.literal('confirm'), proof: z.string() }),
+        z.strictObject({ action: z.literal('protect'), proof: z.string(), key: z.string().max(16384) }),
+      ]).parse(await c.req.json());
+      const actor = c.get('principal');
+      const review = c.req.header('X-Backup-Review') ?? '';
+      const { preview } = backup.activation(actor, review);
       if (body.action === 'preview') return c.json({ ...preview, eligible: mapping.canActivate() });
-      requireThat(requests === 1 && !shutdown?.aborted && preview.proof === body.proof && mapping.canActivate(),
-        'WORKSPACE_CHANGED', '工作台有变化、待处理请求或已不再空白。请返回核对。', 409);
+      const changed = '工作台有变化，请重新核对差异后确认。';
+      requireThat(!stopping && !shutdown?.aborted && preview.proof === body.proof, 'WORKSPACE_CHANGED', changed, 409);
+      if (body.action === 'protect') backup.checkKey(actor, body.key);
+      else requireThat(mapping.canActivate(), 'WORKSPACE_CHANGED', changed, 409);
       const control = mapping.activation!;
       control.exclusive();
+      stopping = true;
       try {
-        requireThat(mapping.canActivate(), 'WORKSPACE_CHANGED', '工作台已有内容，请返回核对。', 409);
-        const key = activation.restart(source, digest, preview.createdAt);
-        stopping = true;
-        return c.json({ key }, 202);
+        const signal = shutdown ? AbortSignal.any([shutdown, c.req.raw.signal]) : c.req.raw.signal;
+        const automatic = backup.pause();
+        if (requests > 1) await new Promise<void>(resolve => { drained = resolve; });
+        await Promise.all([automatic, mapping.organize.drain()]);
+        signal.throwIfAborted();
+        requireThat(!chat?.busy, 'WORKSPACE_BUSY', '请先完成或停止正在运行的对话和查证任务。', 409);
+        const current = backup.activation(actor, review);
+        requireThat(current.preview.proof === body.proof && (body.action === 'protect' || mapping.canActivate()),
+          'WORKSPACE_CHANGED', changed, 409);
+        const protection = body.action === 'protect' ? await backup.protect(actor, body.key, signal, control) : undefined;
+        signal.throwIfAborted();
+        // The copy and its source may expire during encryption and verification.
+        const { source, digest, preview: final } = backup.activation(actor, review);
+        requireThat(final.proof === body.proof, 'WORKSPACE_CHANGED', changed, 409);
+        return c.json({ key: activation.restart(source, digest, final.createdAt, protection) }, 202);
       } catch (error) {
+        backup.resume();
+        stopping = false;
         control.release();
         throw error;
-      }
+      } finally { drained = undefined; }
     });
     app.post('/api/workspace/backup/review/retrieve/:id', async c => {
       const body = z.discriminatedUnion('action', [

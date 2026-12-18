@@ -1,3 +1,4 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import { DialogLanguage } from './workspace-appearance';
 import { WorkspaceLanguage, useMessages } from './workspace-language';
 import { workspaceError } from './workspace-error';
@@ -76,7 +77,7 @@ export function importDialogOpen() {
 type Phase = 'idle' | 'verifying' | 'submitting';
 type Attempt = { commandId: string; projectId: string; name: string; workspacePath?: string | null };
 const settledAttempt = 'settled';
-const attemptPrefix = 'forkwise:import-attempt:v1:';
+const attemptPrefix = workspaceRecoveryPrefix + 'forkwise:import-attempt:v1:';
 
 function readAttempt(key: string): Attempt | null {
   const raw = sessionStorage.getItem(key);

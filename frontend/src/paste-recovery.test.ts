@@ -65,6 +65,16 @@ describe('目标粘贴恢复记录', () => {
     expect(storage.getItem('forkwise.paste-pending.v1:b')).toBe('{broken');
   });
 
+  it('暂停期间拒绝首次请求，但不能清除原结果未知的重放命令', () => {
+    const storage = new MemoryStorage();
+    const journal = new PasteRecovery(() => storage);
+    journal.write('b', command('original'));
+    const stopped = { status: 503, code: 'WORKSPACE_STOPPING' };
+    expect(pasteNotCommitted(stopped, 'first')).toBe(true);
+    if (pasteNotCommitted(stopped, 'replay')) journal.clear('b', 'original');
+    expect(journal.read('b')?.command).toEqual(command('original'));
+  });
+
   it('业务拒绝可确认未提交，兜底 503 与传输层故障按结果未知', () => {
     // 首次发送：命令编号从未发出，所有真实业务拒绝都发生在事务回滚之后。
     for (const [code, status] of [['INVALID_COMMAND', 400], ['NOT_FOUND', 404], ['VERSION_CONFLICT', 409],

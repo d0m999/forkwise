@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, renameSync, copyFileSync, existsSync, readdirSync } from 'node:fs';
+import { linkSync, symlinkSync, writeFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, renameSync, copyFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { it, expect } from 'vitest';
@@ -130,5 +130,75 @@ it('切换记录无法发布时回收本次空暂存，保留冲突条目和原�
   } finally {
     control.close();
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('受保护切回在移动原库后中断，重启仍保留上次启用批次、保护入口和可写的研究', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'switch-back-'));
+  const path = join(root, 'work');
+  const initial = openMapping(path);
+  const control = initial.activation!;
+  try {
+    const snapshot = join(root, 'copy');
+    await writeWorkspaceSnapshot(initial.access.db, snapshot);
+    const digest = hashFile(snapshot);
+    const when = new Date().toISOString();
+    control.exclusive();
+    await initial.close(true);
+    const protection = '00000000-0000-4000-8000-000000000203';
+    control.install(snapshot, digest, when, protection);
+    const current = openDatabase(path, {}, control);
+    control.complete();
+    const generation = control.active!.generation;
+    const owner = current.access.authenticate(current.access.issue('human', ['*']));
+    current.execute({ type: 'project.create', projectId: 'p', commandId: 'p', expected: null, payload: { name: '当前' } }, owner);
+    await current.close(true);
+    control.install(snapshot, digest, when, protection);
+    const stage = readdirSync(control.folder).find(name => name.length === 36 && name !== generation)!;
+    renameSync(control.live, join(control.folder, stage, 'target'));
+    control.close();
+    const reopened = openMapping(path);
+    try {
+      expect(reopened.activation?.active).toMatchObject({ generation, createdAt: when, protection });
+      expect(reopened.activation?.recovered).toBe(true);
+      const actor = reopened.access.authenticate(reopened.access.issue('human', ['*']));
+      expect(reopened.read({ type: 'projects' }, actor)).toMatchObject([{ name: '当前' }]);
+      reopened.execute({ type: 'project.create', projectId: 'q', commandId: 'q', expected: null, payload: { name: '继续' } }, actor);
+    } finally { reopened.close(); }
+  } finally {
+    if (!control.closed) control.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('保护暂存中断后只清理本次已登记文件，不碰替换、链接或额外条目', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'protection-stage-'));
+  const path = join(root, 'work');
+  const mapping = openMapping(path);
+  const control = mapping.activation!;
+  try {
+    control.exclusive();
+    const stage = control.protectionStage();
+    const archive = join(stage, 'workspace.tar');
+    const database = join(stage, 'workspace.sqlite');
+    const manifest = join(stage, 'manifest.json');
+    const extra = join(stage, 'unexpected');
+    writeFileSync(extra, '未登记');
+    renameSync(archive, join(root, 'moved'));
+    symlinkSync(extra, archive);
+    linkSync(database, join(root, 'linked'));
+    renameSync(manifest, join(root, 'manifest'));
+    writeFileSync(manifest, '替换文件');
+    await mapping.close();
+    const reopened = openMapping(path);
+    try {
+      expect(readdirSync(stage).sort()).toEqual(['manifest.json', 'unexpected', 'workspace.sqlite', 'workspace.tar']);
+      expect(readFileSync(extra, 'utf8')).toBe('未登记');
+      expect(readFileSync(manifest, 'utf8')).toBe('替换文件');
+      expect(identity(database)).toBe(identity(join(root, 'linked')));
+    } finally { reopened.close(); }
+  } finally {
+    if (!control.closed) await mapping.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

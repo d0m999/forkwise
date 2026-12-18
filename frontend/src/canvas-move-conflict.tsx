@@ -1,3 +1,4 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import { useResearchText } from './research-language';
 import { useRef, useState } from "react";
 import { api, type Command, type ProjectState } from "./api";
@@ -16,7 +17,7 @@ export type CanvasMoveIntent = { targets: {
   x: number; y: number;
 }[] };
 type Conflict = CanvasMoveIntent & { command: GeometryCommand; saved: { itemId: string; position?: Point & Partial<Size> | null }[] };
-const prefix = "forkwise:canvas-move-conflict:v1:";
+const prefix = workspaceRecoveryPrefix + "forkwise:canvas-move-conflict:v1:";
 const point = (value: unknown): value is Point => !!value && typeof value === 'object' &&
   Number.isFinite((value as Point).x) && Number.isFinite((value as Point).y);
 

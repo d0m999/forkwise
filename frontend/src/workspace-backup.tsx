@@ -81,6 +81,7 @@ async function backupRequest(path: string, options?: RequestInit) {
 }
 
 export type BackupProps = {
+  protection?: string | undefined;
   blocked: () => boolean;
   prepareBackup: () => Promise<string[]>;
   onUnauthorized: () => void;
@@ -88,13 +89,14 @@ export type BackupProps = {
   onRetrieved: (projects: import('../../backend/src/mapping/contracts').Project[]) => void;
 };
 
-export function WorkspaceBackup({ blocked: activationBlocked, prepareBackup, onUnauthorized, onBusy, reviewing, onRetrieved, returnToWorkspace }: BackupProps & {
+export function WorkspaceBackup({ protection, blocked: activationBlocked, prepareBackup, onUnauthorized, onBusy, reviewing, onRetrieved, returnToWorkspace }: BackupProps & {
   onBusy: (busy: boolean) => void;
   returnToWorkspace: () => void;
 }) {
   const language = useContext(WorkspaceLanguage);
   const en = language === 'en';
   const t = useMessages();
+  const requestedProtection = useRef(protection);
   const [scopeOpen, setScopeOpen] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -221,6 +223,15 @@ export function WorkspaceBackup({ blocked: activationBlocked, prepareBackup, onU
     ]).then(([settings, projects]) => {
       if (request.signal.aborted) return;
       setStatus({ ...settings, count: projects.length });
+      if (requestedProtection.current) {
+        const record = settings.records?.find(entry => entry.id === requestedProtection.current);
+        requestedProtection.current = undefined;
+        if (record) {
+          selectBackup(undefined, record);
+          setRestoreOpen(true);
+          requestAnimationFrame(() => keyInput.current?.focus());
+        } else setError('切换前备份已过期或不可用，请检查本机备份。');
+      }
       setRemoval(previous => [...settings.records ?? [], ...settings.unavailable ?? []]
         .find(entry => previous && !entry.unknownOrigin && entry.id === previous.id && entry.confirm === previous.confirm));
     }, failure => {

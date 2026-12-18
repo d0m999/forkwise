@@ -1,3 +1,4 @@
+import type { WorkspaceActivation } from './workspace-activation.js';
 import type Database from 'better-sqlite3';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
@@ -13,7 +14,7 @@ import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { z } from 'zod';
 import { DomainError, requireThat } from '../domain/errors.js';
 import type { AccessService, Principal } from '../services/access.js';
-import { checkWorkspaceRestore, compareProjects, projectIdentities, savedFingerprint, workspaceFileDigest, writeWorkspaceSnapshot } from './workspace-backup-snapshot.js';
+import { checkWorkspaceRestore, compareProjects, currentArchiveGaps, projectIdentities, savedFingerprint, workspaceFileDigest, writeWorkspaceSnapshot } from './workspace-backup-snapshot.js';
 import { BACKUP_MANIFEST, unpackWorkspaceBackup } from './workspace-backup-tar.js';
 import { WORKSPACE_DATABASE_FILENAME, WORKSPACE_DATABASE_VERSION } from './workspace-storage-contract.js';
 
@@ -165,8 +166,18 @@ export class WorkspaceBackup {
     if (!deferStart) this.start();
   }
 
+  private paused = false;
+
+  async pause() {
+    this.paused = true;
+    await Promise.allSettled(this.active);
+  }
+
+  resume() { this.paused = false; }
+
   start() {
     const expire = () => {
+      if (this.paused) return;
       for (const [id, entry] of this.reviews) if (entry.expires <= Date.now()) this.reviews.delete(id);
       try {
         this.catalog.retention.copies(true);
@@ -214,7 +225,7 @@ export class WorkspaceBackup {
   }
 
   private async checkAutomatic(retry = false) {
-    if (this.closed) return;
+    if (this.closed || this.paused) return;
     const generation = this.generation;
     let baseline: string | undefined;
     try {
@@ -383,11 +394,12 @@ export class WorkspaceBackup {
       requireThat(!replace || !signal.aborted, 'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
     }, 'manual');
     if (change && this.pending === pending) delete this.pending;
-    return result;
+    const { id: _id, fingerprint: _fingerprint, ...saved } = result;
+    return saved;
   }
 
-  private async saveManaged(recipient: string, previous: string | undefined, authorize: () => void, kind: 'manual' | 'automatic') {
-    let committed: ReturnType<BackupRecords['publish']> | undefined;
+  private async saveManaged(recipient: string, previous: string | undefined, authorize: () => void, kind: 'manual' | 'automatic' | 'pre-switch', control?: WorkspaceActivation) {
+    let committed: (ReturnType<BackupRecords['publish']> & { id: string; fingerprint: string }) | undefined;
     try {
       return await this.encrypt(recipient, async (path, stage, id, createdAt, members, fingerprint) => {
         const file = await open(path, 'r');
@@ -404,15 +416,17 @@ export class WorkspaceBackup {
         requireThat(!this.closed, 'BACKUP_CHANGED', '工作台正在关闭。', 409);
         committed = this.updateCatalog(catalog => {
           authorize();
-          return catalog.publish(path, stage, recipient, previous, id, createdAt, size, sha256, members, kind, fingerprint);
+          return { ...catalog.publish(path, stage, recipient, previous, id, createdAt, size, sha256, members, kind, fingerprint), id, fingerprint };
         });
-        delete this.failure;
-        delete this.unchanged;
+        if (!control) {
+          delete this.failure;
+          delete this.unchanged;
+        }
         return committed;
-      });
+      }, control);
     } catch (error) {
       // Once published, only the empty staging directory remains to be removed.
-      if (committed) return { ...committed, cleanupPending: true };
+      if (committed && !control) return { ...committed, cleanupPending: true };
       if (error instanceof DomainError) throw error;
       if ((error as NodeJS.ErrnoException).code === 'ENOSPC')
         throw new DomainError('BACKUP_SPACE', '磁盘空间不足，请释放空间后重试。已有备份不会自动删除。', 503);
@@ -447,9 +461,9 @@ export class WorkspaceBackup {
     }
   }
 
-  private async encrypt<T>(recipient: string, complete: EncryptedResult<T>) {
+  private async encrypt<T>(recipient: string, complete: EncryptedResult<T>, control?: WorkspaceActivation) {
     requireThat(!this.closed, 'BACKUP_CHANGED', '工作台正在关闭。', 409);
-    return this.track(this.writeEncrypted(recipient, complete));
+    return this.track(this.writeEncrypted(recipient, complete, control));
   }
 
   private async track<T>(operation: Promise<T>) {
@@ -461,17 +475,17 @@ export class WorkspaceBackup {
     }
   }
 
-  private async writeEncrypted<T>(recipient: string, complete: EncryptedResult<T>) {
+  private async writeEncrypted<T>(recipient: string, complete: EncryptedResult<T>, control?: WorkspaceActivation) {
     const version = this.settings.version;
     const age = findAge();
     requireThat(age, 'BACKUP_CONFIG', '找不到 age，请安装并重开工作台。', 503);
     const parent = dirname(dirname(realpathSync(this.db.name)));
-    const stage = await makeStage(parent, 'backup');
+    const stage = control?.protectionStage() ?? await makeStage(parent, 'backup');
     try {
       const database = join(stage, WORKSPACE_DATABASE_FILENAME);
       let snapshot;
       try {
-        snapshot = await writeWorkspaceSnapshot(this.db, database);
+        snapshot = await writeWorkspaceSnapshot(this.db, database, !!control);
       } catch (error) {
         if (error instanceof DomainError) throw error;
         throw new DomainError('BACKUP_SNAPSHOT', '无法生成工作台快照，请检查数据库和可用磁盘空间。', 503);
@@ -483,19 +497,22 @@ export class WorkspaceBackup {
         format: 'forkwise-workspace-backup', version: 1, backupId, createdAt, sourceVersion: version,
         databaseVersion: WORKSPACE_DATABASE_VERSION, database: await workspaceFileDigest(database),
       };
-      await writeFile(join(stage, BACKUP_MANIFEST), JSON.stringify(manifest) + '\n', { mode: 0o600, flag: 'wx' });
+      await writeFile(join(stage, BACKUP_MANIFEST), JSON.stringify(manifest) + '\n', { mode: 0o600, flag: control ? 'r+' : 'wx' });
       const archive = join(stage, 'workspace.tar');
       const ciphertext = join(stage, 'workspace.tar.age');
       await runTool('/usr/bin/tar', ['--format', 'ustar', '-cf', archive, '-C', stage, BACKUP_MANIFEST, WORKSPACE_DATABASE_FILENAME], 'pack');
       await runTool(age, ['-r', recipient, '-o', ciphertext, archive], 'encrypt');
-      await rm(archive);
-      await rm(database);
-      await rm(join(stage, BACKUP_MANIFEST));
+      if (!control) {
+        await rm(archive);
+        await rm(database);
+        await rm(join(stage, BACKUP_MANIFEST));
+      }
       requireAllowed(members, this.catalog.retention.read().deadlines);
       return await complete(ciphertext, stage, backupId, createdAt, members, fingerprint);
     } finally {
       // An open descriptor can serve the ciphertext after unlink on macOS.
-      await rm(stage, { recursive: true, force: true });
+      if (control) control.clearProtection();
+      else await rm(stage, { recursive: true, force: true });
     }
   }
 
@@ -517,6 +534,23 @@ export class WorkspaceBackup {
     copy.expires = Date.now() + 30 * 60_000;
   }
 
+  async protect(actor: Principal, key: string, signal: AbortSignal, control: WorkspaceActivation) {
+    const { recipient } = this.catalog.read(false);
+    requireThat(recipient, 'BACKUP_CONFIG', '请先完成首次备份设置。', 409);
+    const { id, records, fingerprint } = await this.saveManaged(recipient, recipient, () => {
+      signal.throwIfAborted();
+      this.authorize(actor);
+    }, 'pre-switch', control);
+    const { source } = records.find(entry => entry.id === id)!;
+    // Verify the published file via the same path as an explicit local restore.
+    await this.track(this.withValidatedSnapshot(actor, null, { selected: true, signal, preview: true, local: { id, source, key } },
+      () => undefined, { control, fingerprint }));
+    delete this.failure;
+    delete this.unchanged;
+    requireThat(this.catalog.selected(id, source).verified, 'BACKUP_CHANGED', '无法登记校验结果，请重选本机记录。', 409);
+    return id;
+  }
+
   activation(actor: Principal, token: string) {
     const copy = this.currentReview(actor, token);
     const source = checkedCopy(copy, this.catalog.retention);
@@ -524,12 +558,14 @@ export class WorkspaceBackup {
     const comparison = this.db.transaction(() => ({
       ...compareProjects(this.db, backup),
       currentCount: projectIdentities(this.db).length,
+      currentGaps: currentArchiveGaps(this.db),
       fingerprint: savedFingerprint(this.db),
     }))();
     const { fingerprint, ...summary } = comparison;
+    const { recipient } = this.catalog.read(false);
     const proof = createHmac('sha256', this.proofKey).update('activate').update(token).update(copy.sha256)
-      .update(fingerprint).digest('hex');
-    return { source, digest: copy.sha256, preview: { ...summary, proof, createdAt: copy.createdAt, now: new Date().toISOString() } };
+      .update(fingerprint).update(recipient ?? '').digest('hex');
+    return { source, digest: copy.sha256, preview: { ...summary, needsKey: !recipient, proof, createdAt: copy.createdAt, now: new Date().toISOString() } };
   }
 
   retrieve(actor: Principal, token: string, projectId: string, limit: number) {
@@ -595,6 +631,7 @@ export class WorkspaceBackup {
     input: ReadableStream<Uint8Array> | null,
     upload: Upload,
     read: (manifest: BackupManifest, database: string, parent: string, backup: ReturnType<typeof checkWorkspaceRestore>, proof: string) => Result,
+    protection?: { control: WorkspaceActivation; fingerprint: string },
   ) {
     this.authorize(actor);
     const age = findAge();
@@ -604,7 +641,8 @@ export class WorkspaceBackup {
     const { local } = upload;
     const dataDirectory = dirname(realpathSync(this.db.name));
     const parent = dirname(dataDirectory);
-    const stage = await makeStage(parent, 'restore');
+    const control = protection?.control;
+    const stage = control?.protectionStage() ?? await makeStage(parent, 'restore');
     try {
       const ciphertext = join(stage, 'workspace.tar.age');
       const archive = join(stage, 'workspace.tar');
@@ -619,7 +657,7 @@ export class WorkspaceBackup {
         try {
           const encrypted = await open(catalog.file(local.id), constants.O_RDONLY | constants.O_NOFOLLOW);
           await pipeline(encrypted.createReadStream(),
-            createWriteStream(ciphertext, { flags: 'wx', mode: 0o600 }), { signal: upload.signal });
+            createWriteStream(ciphertext, { flags: control ? 'r+' : 'wx', mode: 0o600 }), { signal: upload.signal });
         } catch {
           throw new DomainError('BACKUP_UPLOAD', '无法暂存本机备份，请检查文件和可用空间后重试。');
         }
@@ -633,7 +671,7 @@ export class WorkspaceBackup {
       const database = join(stage, WORKSPACE_DATABASE_FILENAME);
       let json: string;
       try {
-        json = await unpackWorkspaceBackup(archive, database, upload.signal);
+        json = await unpackWorkspaceBackup(archive, database, upload.signal, !!control);
       } catch (error) {
         if (error instanceof DomainError) throw error;
         throw new DomainError('BACKUP_RESTORE_STAGING', '无法在私有临时目录写入恢复数据库，请检查磁盘空间和目录权限。', 503);
@@ -658,6 +696,7 @@ export class WorkspaceBackup {
         throw new DomainError('BACKUP_DATABASE_INTEGRITY', '无法读取或校验备份数据库。');
       }
       const digest = await workspaceFileDigest(ciphertext, upload.signal);
+      control?.clearProtection();
       return this.updateCatalog(catalog => {
         upload.signal.throwIfAborted();
         requireThat(!this.closed, 'BACKUP_CHANGED', '工作台正在关闭。', 409);
@@ -673,7 +712,7 @@ export class WorkspaceBackup {
         requireThat(upload.preview || (!local && upload.proof === undefined) || proof === upload.proof,
           'BACKUP_CHANGED', '备份、密钥或会话已变化，请重新校验。', 409);
         if (local) {
-          catalog.verified(manifest.backupId, digest.sha256);
+          catalog.verified(manifest.backupId, digest.sha256, protection?.fingerprint);
           requireThat(catalog.selected(local.id, local.source, digest.sha256).verified,
             'BACKUP_CHANGED', '无法登记校验结果，请重选本机记录。', 409);
           return read(manifest, database, parent, backup, proof);
@@ -688,7 +727,8 @@ export class WorkspaceBackup {
         return result;
       });
     } finally {
-      await rm(stage, { recursive: true, force: true });
+      if (control) control.clearProtection();
+      else await rm(stage, { recursive: true, force: true });
     }
   }
 }

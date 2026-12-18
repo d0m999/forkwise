@@ -1,4 +1,4 @@
-import { ActivationNotice, startWorkspacePage } from './workspace-activation';
+import { ActivationNotice, startWorkspacePage, useSwitchGuard } from './workspace-activation';
 import { researchError, researchText, useResearchText } from './research-language';
 import { useBoardHistory, type ReadingDirection } from './board-history';
 import { boardCardPosition } from './board-placement';
@@ -4765,6 +4765,9 @@ function Workspace() {
   const editingOnCanvas = !!editing || texts.nodes.some(node => node.data.editing);
   const guideEditInProgress = editingOnCanvas || !!connectorLabel.session || frameMove.hasKeyboardResize() ||
     !!(state && currentBody && draftView[draftKey(state.project.id, currentBody.id, 'body')]);
+  const switchBlocked = () => !!(workspaceAccess !== 'ready' || guideEditInProgress || busy || historyBlocked || backupIssues.current().length ||
+    guideActivationBlocked.current || guideAccess !== 'allowed' || workspaceAppearance.issue || layout.issue || !layout.loaded || chatActivationBlocked.current());
+  useSwitchGuard(switchBlocked);
   // 标题 blur 和独立文字的 document pointerdown 都可能在 click 前结束编辑。
   // 本次点击仍交给原有选择逻辑，下一次按下才允许在空白或已有对象上放置。
   const editingAtPress = useRef(false);
@@ -4950,7 +4953,7 @@ function Workspace() {
         }
       }}
     >
-      {workspaceAccess === 'ready' && <ActivationNotice />}
+      {workspaceAccess === 'ready' && <ActivationNotice open={setSettingsSource} />}
       {workspaceAccess === 'ready' && Object.keys(workspaceApprovalHeaders()).length > 0 &&
         <iframe src={EXPORT_RENDERER_PATH} title="选区图像渲染" aria-hidden="true" tabIndex={-1}
           style={{ position: 'fixed', inset: '0 auto auto 0', width: 960, height: 720, opacity: 0, border: 0, pointerEvents: 'none' }} />}
@@ -4960,8 +4963,7 @@ function Workspace() {
       {workspaceAccess === 'ready' && settingsSource && <WorkspaceSettings dialog={settingsDialog}
         initialPage={settingsSource.hasAttribute('data-board-settings') ? 'writingBoard'
           : settingsSource.hasAttribute('data-workspace-backup') ? 'backup' : 'privacy'}
-        backup={{ blocked: () => !!(projects.length || state || busy || historyBlocked || backupIssues.current().length ||
-          guideActivationBlocked.current || guideAccess !== 'allowed' || workspaceAppearance.issue || layout.issue || !layout.loaded || chatActivationBlocked.current()),
+        backup={{ blocked: switchBlocked, protection: settingsSource.dataset.protection,
           prepareBackup, onRetrieved: publishProjects, onUnauthorized: revokeWorkspaceView, reviewing: active => {
           reviewingBackup.current = active;
           if (!active && deferredBackupSave.current) {

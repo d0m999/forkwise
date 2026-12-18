@@ -58,8 +58,6 @@ type Gap = { kind: 'file' | 'material'; id: string | null; name: string | null; 
 type Inventory = { originals: number; historyOnly: number; archived: number; gaps: Gap[] };
 
 function checkArchivedResearch(archive: Record<string, unknown>, inventory: Inventory) {
-  requireThat(!records(archive.tasks).some(task => task.runToken != null),
-    'BACKUP_SESSIONS', '备份中的旧研究归档含任务运行凭据');
   const objects = records(archive.objects);
   const restricted = new Set(objects.flatMap(object =>
     object.kind === 'source' && typeof object.id === 'string' && isRecord(object.data) && object.data.rights === 'restricted'
@@ -132,6 +130,17 @@ function checkArchivedResearch(archive: Record<string, unknown>, inventory: Inve
       '旧研究归档的画布含有权利限制的原件，无法生成或恢复此备份',
     );
   }
+}
+
+export function currentArchiveGaps(db: Database.Database) {
+  const rows = db.prepare('SELECT project_id, research FROM mapping_import_archive WHERE research IS NOT NULL')
+    .all() as { project_id: string; research: string }[];
+  return rows.flatMap(row => {
+    const archive: unknown = JSON.parse(row.research);
+    const inventory: Inventory = { originals: 0, historyOnly: 0, archived: 0, gaps: [] };
+    if (isRecord(archive)) checkArchivedResearch(archive, inventory);
+    return inventory.gaps.map(gap => ({ ...gap, projectId: row.project_id }));
+  });
 }
 
 function checkSnapshot(db: Database.Database, beforeVideos = false) {
@@ -304,7 +313,11 @@ function checkSnapshot(db: Database.Database, beforeVideos = false) {
       .get(project.id) as { research: string; extensions: string } | undefined;
     if (archived) {
       const research: unknown = JSON.parse(archived.research);
-      if (isRecord(research)) checkArchivedResearch(research, inventory);
+      if (isRecord(research)) {
+        requireThat(!records(research.tasks).some(task => task.runToken != null),
+          'BACKUP_SESSIONS', '备份中的旧研究归档含任务运行凭据');
+        checkArchivedResearch(research, inventory);
+      }
       const extensions: unknown = JSON.parse(archived.extensions);
       verifyVideoPlacementArchive(isRecord(extensions) ? extensions.forkwiseVideoPlacement : undefined, videoReferences, failures);
       requireThat(failures.length === 0, 'BACKUP_DATABASE_INTEGRITY', '备份中的视频摆放依据与布局版本不一致');
@@ -356,13 +369,15 @@ export function savedFingerprint(db: Database.Database) {
   return hash.digest('hex');
 }
 
-export async function writeWorkspaceSnapshot(source: Database.Database, destination: string) {
+export async function writeWorkspaceSnapshot(source: Database.Database, destination: string, protection = false) {
   await source.backup(destination);
   await chmod(destination, 0o600);
   const db = new Database(destination, { fileMustExist: true });
   try {
+    // The protection copy is disposable until fully verified. Do not put
+    // old pages containing session data in a second on-disk rollback file.
+    db.pragma(protection ? 'journal_mode = MEMORY' : 'journal_mode = DELETE');
     const fingerprint = savedFingerprint(db);
-    db.pragma('journal_mode = DELETE');
     db.pragma('foreign_keys = ON');
     db.pragma('secure_delete = ON');
     db.transaction(() => {
@@ -389,6 +404,7 @@ export async function writeWorkspaceSnapshot(source: Database.Database, destinat
       }
     })();
     db.exec('VACUUM');
+    if (protection) db.pragma('journal_mode = DELETE');
     checkSnapshot(db);
     return { members: members(db), fingerprint };
   } finally {

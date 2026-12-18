@@ -197,6 +197,8 @@ export class PublicVerifications {
     this.generations.delete(conversationId);
   }
 
+  get busy() { return this.running.size > 0; }
+
   async close() {
     const active = [...this.running.values()];
     for (const row of active) row.abort.abort();

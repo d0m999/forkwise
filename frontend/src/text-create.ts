@@ -1,3 +1,4 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import { useRef, useState } from "react";
 import { api, MappingError, type ProjectState } from "./api";
 import {
@@ -5,7 +6,7 @@ import {
   type TextCommand,
 } from "../../backend/src/mapping/text-contracts";
 type Create = Extract<TextCommand, { type: "text.create" }>;
-const prefix = "forkwise:text-create-recovery:v1:";
+const prefix = workspaceRecoveryPrefix + "forkwise:text-create-recovery:v1:";
 export function useTextCreate(
   created: (state: ProjectState, command: Create) => void,
   publish: (state: ProjectState) => void,

@@ -4046,6 +4046,8 @@ export class AgentChat {
     }
   }
 
+  get busy() { return !!(this.running.size || this.qualifiedRunning.size || this.publicVerifications?.busy); }
+
   async close() {
     this.closing = true;
     const closingPublicVerification = this.publicVerifications?.close();
@@ -4061,6 +4063,7 @@ export class AgentChat {
   }
 }
 
-export function openAgentChatDirectory(workspaceDirectory: string) {
-  return privateDirectory(join(workspaceDirectory, 'agent-chat'));
+export function openAgentChatDirectory(workspaceDirectory: string, generation?: string) {
+  const root = privateDirectory(join(workspaceDirectory, 'agent-chat'));
+  return generation ? privateDirectory(join(root, generation)) : root;
 }

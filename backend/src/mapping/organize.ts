@@ -420,10 +420,15 @@ export class OrganizeTasks {
     return true;
   }
 
+  private readonly jobs = new Set<Promise<void>>();
+
+  async drain() { await Promise.all(this.jobs); }
+
   private launch(projectId: string, task: StoredTask, verifiedDigest: string | null = null) {
-    void this.run(projectId, task, verifiedDigest).catch(() => {
+    const job = this.run(projectId, task, verifiedDigest).catch(() => {
       console.error('整理结果未保存；任务超时后可重试');
-    });
+    }).finally(() => this.jobs.delete(job));
+    this.jobs.add(job);
   }
 
   private async run(projectId: string, source: StoredTask, verifiedDigest: string | null) {

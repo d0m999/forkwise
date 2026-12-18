@@ -1,3 +1,4 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import { useEffect, useRef, useState } from 'react';
 import { ConnectorCreateCommand, ConnectorLabelCommand, type CanvasConnector, type ConnectorLabel } from '../../backend/src/mapping/connector-contracts';
 import { api, MappingError, type Command, type ProjectState } from './api';
@@ -215,7 +216,7 @@ export function useConnectorLabelEdit(publish: (value: ProjectState) => void, cu
 
 type LabelRecord = { schema: 1; purpose?: 'preserved-remote'; session: ConnectorLabelSession; pending: Edit | null;
   confirmed: { projectId: string; value: CanvasConnector } | null; needsRead: boolean; conflict?: LabelConflict | null; closed?: LabelDraft[] };
-const recoveryPrefix = 'forkwise:connector-label-recovery:v1:';
+const recoveryPrefix = workspaceRecoveryPrefix + 'forkwise:connector-label-recovery:v1:';
 function validLine(value: CanvasConnector, projectId: string): boolean {
   if (!value || value.kind !== 'connector' || !ConnectorLabelCommand.shape.expected.safeParse(value.versionId).success || typeof value.path !== 'string') return false;
   const envelope = { commandId: 'validate-record', projectId };

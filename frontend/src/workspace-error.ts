@@ -4,6 +4,11 @@ import type { Language } from './workspace-language';
 // 部分服务错误共用一个 code，备份配置甚至只返回原因。按原文区分这些情况，
 // 未知诊断保留在本地化操作提示之后，不尝试替换用户提供的名称或路径。
 const reasons: Record<string, string> = {
+  '工作台有变化，请重新核对差异后确认。': 'The workspace changed. Review the updated comparison and confirm again.',
+  '工作台仍被其他服务或工具占用。请关闭其他入口后重试。': 'Another service or tool is using this workspace. Close it and retry.',
+  '请先完成或停止正在运行的对话和查证任务。': 'Finish or stop active conversations and verification tasks first.',
+  '请先完成首次备份设置。': 'Complete initial backup setup first.',
+  '切换前备份已过期或不可用，请检查本机备份。': 'The pre-switch backup expired or is unavailable. Check local backups.',
   '本机备份已到期、缺失或被替换，请重选记录或使用另存的加密文件。': 'The local backup expired, is missing or was replaced. Select another record or use a saved encrypted file.',
   '本机备份已变化，请重选记录并重新校验。': 'The local backup changed. Select it again and verify it.',
   '请选择不超过 16 KiB 的恢复密钥文件。': 'Choose a recovery key file up to 16 KiB.',

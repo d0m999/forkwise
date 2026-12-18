@@ -58,7 +58,8 @@
 .activation-sides h3 { font-size: 1em; }
 .activation-comparison footer { display: flex; justify-content: space-between; gap: .5rem; }
 .activation-comparison [role="alert"] { color: var(--workspace-danger, #ad3030); }
-.activation-notice { position: fixed; inset: auto auto .4rem .5rem; z-index: 12; padding: .25rem .5rem; font-size: .8rem; background: var(--workspace-paper); color: var(--workspace-ink); border-radius: .4rem; pointer-events: none; }
+.activation-notice { position: fixed; inset: auto auto calc(var(--quick-bottom) + var(--quick-height) + 8px) .5rem; max-width: calc(100vw - 2rem); z-index: 12; padding: .25rem .5rem; font-size: .8rem; background: var(--workspace-paper); color: var(--workspace-ink); border-radius: .4rem; pointer-events: none; }
 .activation-comparison footer button { border: 1px solid var(--workspace-line); border-radius: .5rem; padding: .5rem .75rem; }
 .activation-comparison footer button:first-child { background: var(--search-selected); }
 .activation-comparison button:disabled { opacity: .55; cursor: not-allowed; }
+.activation-notice button { pointer-events: auto; margin-inline-start: .5rem; text-decoration: underline; }

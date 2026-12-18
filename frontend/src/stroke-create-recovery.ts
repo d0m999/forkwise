@@ -1,7 +1,8 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import { StrokeCreateCommand } from "../../backend/src/mapping/stroke-contracts";
 
 type Create = ReturnType<typeof StrokeCreateCommand.parse>;
-const prefix = "forkwise:stroke-create-recovery:v1:";
+const prefix = workspaceRecoveryPrefix + "forkwise:stroke-create-recovery:v1:";
 
 function parse(raw: string): Create | null {
   try {

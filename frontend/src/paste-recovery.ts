@@ -1,3 +1,4 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import type { Command } from './api';
 import { UNKNOWN_RESULT_CODES } from '../../backend/src/mapping/recovery-contract';
 
@@ -5,7 +6,7 @@ import { UNKNOWN_RESULT_CODES } from '../../backend/src/mapping/recovery-contrac
 // 冻结资源、落点与全部目标 ID），刷新后按原 commandId 重放。与源项目的 cutJournal 分开存放。
 // 这是本机临时恢复记录，不是项目领域数据：不进导出／备份／投影，也不做跨设备同步（D467）。
 // 工程口径与边界见 docs/adr/0028-cross-project-paste-recovery.md。
-const PREFIX = 'forkwise.paste-pending.v1:';
+const PREFIX = workspaceRecoveryPrefix + 'forkwise.paste-pending.v1:';
 const SCHEMA = 1;
 export type PendingPaste = { projectId: string; command: Command };
 
@@ -79,6 +80,6 @@ export function pasteNotCommitted(error: unknown, attempt: PasteAttempt): boolea
   // 第一次发送：命令编号此前从未发出，业务拒绝都发生在事务回滚之后。
   if (attempt === 'first') return true;
   // 重放：解析类拒绝在回执查询之前，但对同一份本机持久化载荷结果确定，能证明从未进入事务；
-  // 事务内校验发生在回执查询之后，同样能证明。只有权限类（401/403）在查询之前且不确定。
-  return status !== 401 && status !== 403;
+  // 事务内校验发生在回执查询之后，同样能证明。权限和暂停检查均早于回执查询，无法据此确认旧请求未提交。
+  return status !== 401 && status !== 403 && code !== 'WORKSPACE_STOPPING';
 }

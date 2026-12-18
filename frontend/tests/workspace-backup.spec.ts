@@ -1454,7 +1454,8 @@ test('空白新装确认启用：取消、待处理输入、其他端口和写�
     await open(join(root, 'old', 'source'));
     await compare.click();
     await expect(diff).toContainText('同一研究回到备份时的版本');
-    await expect(activation).toBeDisabled();
+    await expect(activation).toHaveCount(0);
+    await expect(diff.getByRole('button', { name: '备份当前并切换' })).toBeDisabled();
     await page.keyboard.press('Escape');
     await expect(diff).toHaveCount(0);
     await page.getByRole('button', { name: '返回原工作台' }).click();
@@ -1498,7 +1499,9 @@ test('空白新装确认启用：取消、待处理输入、其他端口和写�
     await keep.click();
     await compare.click();
     await expect(diff).toContainText('未提交的新建名');
-    await expect(activation).toBeDisabled();
+    await expect(activation).toHaveCount(0);
+    await expect(diff).toContainText('完成首次密钥设置');
+    await expect(diff.getByRole('button', { name: '备份当前并切换' })).toBeDisabled();
     await keep.click();
     await page.getByRole('button', { name: '返回原工作台' }).click();
     await stop(server!, record);
@@ -1599,6 +1602,178 @@ test('空白新装确认启用：取消、待处理输入、其他端口和写�
     const restored = await (await page.request.get(server.origin + '/api/mapping/projects/' + original[0].id)).json();
     expect(restored.cards).toHaveLength(2);
     record({ event: 'activation-verified', originalProjects: original.length, cardsAfterRestart: restored.cards.length });
+  } finally {
+    if (server) await stop(server, record);
+    rmSync(root, { recursive: true });
+    expect(existsSync(root)).toBe(false);
+    record({ event: 'directory-reclaimed' });
+  }
+});
+
+test('保护切换与切回：跨页差异更新、同号研究、重启、原件和历史', async ({ browser, page }, testInfo) => {
+  test.skip(!ageDirectory, '需要隔离的 age 和 age-keygen');
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'forkwise-switch-')));
+  const evidence = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
+  const record: RecordResource = event => {
+    if (evidence) appendFileSync(evidence, JSON.stringify({ at: new Date().toISOString(), fixturePID: process.pid, fixturePPID: process.ppid, directory: root, ...event }) + '\n');
+  };
+  record({ event: 'allocate-directory' });
+  let server: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const identity = join(root, 'key');
+    const wrong = join(root, 'other');
+    const keygen = join(ageDirectory!, 'age-keygen');
+    for (const path of [identity, wrong]) execFileSync(keygen, ['-pq=false', '-o', path], { env: {}, stdio: 'pipe' });
+    const settings = { PATH: ageDirectory, FORKWISE_BACKUP_RECIPIENT: execFileSync(keygen, ['-y', identity], { env: {}, encoding: 'utf8' }).trim() };
+    const directory = join(root, 'work');
+    server = await start(directory, settings, record);
+    const originalToken = new URL(server.url).hash.slice(1);
+    await page.goto(server.url);
+    await createTestProject(page, '同一研究');
+    await place(page, '已保存', 375, 250);
+    const get = async (path: string) => (await page.request.get(server!.origin + '/api/mapping/projects' + path)).json();
+    const id = (await get(''))[0].id;
+    const card = (await get('/' + id)).cards[0];
+    const bytes = Buffer.from('切换前后原件一致');
+    const execute = async (target: Page, command: object) => {
+      const response = await target.request.post(server!.origin + '/api/mapping/execute', {
+        headers: { Origin: server!.origin }, data: { commandId: crypto.randomUUID(), projectId: id, expected: null, ...command },
+      });
+      expect(response.ok(), await response.text()).toBe(true);
+    };
+    await execute(page, { type: 'asset.save', payload: { id: 'original', kind: 'file', name: '原件.txt', mime: 'text/plain', base64: bytes.toString('base64') } });
+    await execute(page, { type: 'card.attachment.add', expected: { attachments: null }, payload: { id: card.id, assetId: 'original', name: '原件.txt' } });
+    // Let the canvas measure the newly attached file before capturing the revision.
+    const layout = page.waitForResponse(response => response.url().endsWith('/mapping/execute') &&
+      response.request().postDataJSON().type === 'card.layout');
+    await page.reload();
+    expect((await layout).ok()).toBe(true);
+    const history = () => get('/' + id + '/history');
+    const { dialog } = await openBackup(page);
+    await dialog.getByLabel('新备份保留期').selectOption('7');
+    await dialog.getByRole('button', { name: '立即备份' }).click();
+    await dialog.getByRole('button', { name: '开启每日自动备份' }).click();
+    const originalHistory = await history();
+    await dialog.getByRole('button', { name: '查看与校验' }).click();
+    const compare = async () => {
+      await dialog.getByLabel('本次恢复密钥文件').setInputFiles(identity);
+      for (const name of ['校验备份', '建立恢复副本', '打开副本核对', '切换整个工作台'])
+        await page.getByRole('button', { name, exact: true }).click();
+    };
+    const secondProfile = await browser.newContext();
+    const oldPage = await secondProfile.newPage();
+    await oldPage.goto(server.url);
+    await expect(oldPage.getByRole('tab', { selected: true })).toBeVisible();
+    await compare();
+    const diff = page.getByRole('dialog', { name: '切换整个工作台' });
+    const key = diff.getByLabel('当前工作台恢复密钥文件');
+    const protect = diff.getByRole('button', { name: '备份当前并切换' });
+    await expect(diff.getByRole('button', { name: '保留当前工作台' })).toBeFocused();
+    await expect(protect).toBeDisabled();
+    await key.setInputFiles(wrong);
+    await protect.click();
+    await expect(diff.getByRole('alert')).toContainText('不匹配');
+    const other = await page.context().newPage();
+    await other.goto(server.origin);
+    await expect(other.getByRole('tab', { selected: true })).toBeVisible();
+    await place(other, '同号中的新卡', 750, 390);
+    await execute(other, { type: 'project.create', projectId: 'other', payload: { name: '当前独有的新研究', workspaceDirectory: { mode: 'default' } } });
+    const newer = await history();
+    await key.setInputFiles(identity);
+    await protect.click();
+    await expect(diff.getByRole('alert')).toContainText('变化');
+    await expect(diff).toContainText('当前独有的新研究');
+    await expect(protect).toBeDisabled();
+    await key.setInputFiles(identity);
+    if (process.env.FORKWISE_BACKUP_CAPTURE) await page.screenshot({ path: testInfo.outputPath('protect.png') });
+    await protect.click();
+    const view = page.getByRole('button', { name: '查看切换前备份' });
+    await expect(view).toBeVisible();
+    await expect(other.getByText(/入口已变化/)).toBeVisible();
+    await other.close();
+    const verify = async (expected: unknown) => {
+      expect(await history()).toEqual(expected);
+      expect(await (await page.request.get(server!.origin + '/api/mapping/projects/' + id + '/assets/original/content')).body()).toEqual(bytes);
+      const state = await (await page.request.get(server!.origin + endpoint)).json();
+      expect(state).toMatchObject({ automatic: true, retentionDays: 7, needsKey: false });
+      expect(state.records[0]).toMatchObject({ kind: 'pre-switch', verified: true });
+      return state.records[0].id;
+    };
+    const first = await verify(originalHistory);
+    expect(await get('')).toHaveLength(1);
+    const token = new URLSearchParams(originalToken).get('token');
+    expect((await page.request.get(server.origin + '/api/mapping/projects', { headers: { Authorization: 'Bearer ' + token } })).status()).toBe(401);
+    // A second profile can keep a previous document alive after a new
+    // tab there has adopted this batch. Late journals belong to the old page.
+    const fresh = await secondProfile.newPage();
+    await fresh.goto(JSON.parse(readFileSync(join(directory, 'local-access.json'), 'utf8')).url);
+    await expect(fresh.getByRole('tab', { selected: true })).toBeVisible();
+    const late = await oldPage.evaluate(({ projectId, cardId, expected }) => {
+      const value = { titleColor: '#f7e9bd', showPreview: false };
+      const original = {
+        ['forkwise.paste-pending.v1:' + projectId]: { schema: 1, projectId, command: {
+          projectId, type: 'canvas.paste', commandId: 'late-paste', expected: null, payload: {
+            translation: { x: 0, y: 0 }, connectors: [], objects: [{ kind: 'card', copyId: 'late-card', stack: 1,
+              title: '迟到粘贴', blocks: [{ id: 't', type: 'text', text: '旧工作台' }], tagIds: null, appearance: null,
+              pose: { x: 10, y: 20, width: 280, height: 160 }, heightPolicy: { manualHeight: 160, necessaryHeight: 64, previewFloor: 120 } }],
+          } } },
+        'forkwise:recovery:v1:late': { schema: 1, projectId, cardId, pending: null, closed: [],
+          drafts: [{ projectId, cardId, expected, field: 'title', value: '旧草稿', generation: 1 }] },
+        'forkwise-appearance-recovery-v1': [{ projectId, cardId, value, generation: 1, submitted: 1, expected: null,
+          command: { projectId, type: 'card.appearance', commandId: 'late-style', expected: null, payload: { id: cardId, ...value } } }],
+      };
+      for (const [key, entry] of Object.entries(original)) localStorage.setItem(key, JSON.stringify(entry));
+      return original;
+    }, { projectId: id, cardId: card.id, expected: card.versionId });
+    const replay: string[] = [];
+    fresh.on('request', request => {
+      if (request.url().endsWith('/mapping/execute')) replay.push(request.postDataJSON().commandId);
+    });
+    await fresh.reload();
+    await expect(fresh.getByRole('tab', { selected: true })).toBeVisible();
+    await openBackup(fresh);
+    expect(replay).not.toContain('late-paste');
+    expect(replay).not.toContain('late-style');
+    expect(await fresh.evaluate(keys => Object.fromEntries(keys.map(key => [key, JSON.parse(localStorage.getItem(key)!)])), Object.keys(late))).toEqual(late);
+    expect(await history()).toEqual(originalHistory);
+    await secondProfile.close();
+    const stale = await page.context().newPage();
+    await stale.addInitScript(() => localStorage.setItem('forkwise.paste-pending.v1:test', 'pending'));
+    await stale.addInitScript(() => localStorage.removeItem('forkwise.generation'));
+    await stale.goto(server.origin);
+    await expect(stale.getByText(/旧工作台待处理/)).toBeVisible();
+    await stale.close();
+    await stop(server, record);
+    server = undefined;
+    server = await start(directory, settings, record);
+    await page.goto(server.url);
+    await view.click();
+    await expect(dialog.getByText(/已选本机备份/)).toContainText(first);
+    // The document belongs to B. An older A tab can still leave legacy
+    // records at this origin. They cannot strand B on reentry after switching.
+    await page.evaluate(entries => {
+      for (const [key, entry] of Object.entries(entries)) localStorage.setItem(key, JSON.stringify(entry));
+    }, late);
+    await compare();
+    await expect(protect).toBeDisabled();
+    await key.setInputFiles(identity);
+    await protect.click();
+    await expect(view).not.toHaveAttribute('data-protection', first);
+    await expect(view).toBeVisible();
+    expect(await verify(newer)).not.toBe(first);
+    expect(await page.evaluate(keys => Object.fromEntries(keys.map(key => [key, JSON.parse(localStorage.getItem(key)!)])), Object.keys(late))).toEqual(late);
+    expect(await get('')).toHaveLength(2);
+    for (const width of [1360, 760]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const selector of ['.canvas-zoom-tools', '.canvas-quick-tools', '.canvas-tool-dock']) {
+        const controls = page.locator(selector);
+        await expect(controls).toBeVisible();
+        const notice = await page.locator('.activation-notice').boundingBox();
+        expect(notice!.y + notice!.height, width + ' ' + selector).toBeLessThan((await controls.boundingBox())!.y);
+      }
+      if (process.env.FORKWISE_BACKUP_CAPTURE) await page.screenshot({ path: testInfo.outputPath('switched-back-' + width + '.png') });
+    }
+    record({ event: 'switch-back-verified', sameId: true, originalBytes: bytes.length, history: [originalHistory.undo.length, newer.undo.length] });
   } finally {
     if (server) await stop(server, record);
     rmSync(root, { recursive: true });

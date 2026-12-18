@@ -1,3 +1,4 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import { ShapeCreateCommand, ShapeEditCommand, type CanvasShape } from "../../backend/src/mapping/shape-contracts";
 import type { Command } from "./api";
 export type ShapeAppearanceFields = { fill: string; stroke: string; strokeWidth: string; opacity?: string };
@@ -9,7 +10,7 @@ export type ShapeAppearanceRecord = {
   conflict: ShapeAppearanceConflict | null; recovery: Extract<Command, { type: "shape.create" }> | null;
   copy?: ShapeAppearanceCopy; copyPending?: Extract<Command, { type: "shape.edit" }> | null;
 };
-const prefix = "forkwise:shape-appearance-recovery:v1:";
+const prefix = workspaceRecoveryPrefix + "forkwise:shape-appearance-recovery:v1:";
 function shape(value: CanvasShape, projectId: string): boolean {
   return !!value && value.kind === "shape" && typeof value.versionId === "string" && !!value.versionId &&
     !!value.item && typeof value.item.id === "string" && !!value.item.id &&

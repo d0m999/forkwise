@@ -8,10 +8,22 @@ import { hashFile, identity, writeIndex } from './workspace-backup-retention.js'
 import { WORKSPACE_DATABASE_FILENAME } from './workspace-storage-contract.js';
 
 export const controlName = 'workspace-activation';
-const record = z.object({
+// The online backup opens a rollback journal before copying its first page.
+// Register that empty file too. SQLite removes it once the copy commits.
+const protectionNames = [WORKSPACE_DATABASE_FILENAME, 'workspace.sqlite-journal', 'workspace.tar', 'workspace.tar.age', 'manifest.json'] as const;
+const temporary = z.strictObject({
+  id: z.uuid(), directory: z.string(),
+  files: z.array(z.strictObject({
+    name: z.enum(protectionNames),
+    identity: z.string(),
+  })),
+});
+const stable = z.object({
+  protection: z.uuid().optional(), interrupted: z.boolean().optional(),
   original: z.string(), phase: z.enum(['new','pending','restored','active']),
   stage: z.string().optional(), target: z.string().optional(), createdAt: z.iso.datetime().optional(), generation: z.uuid().optional(),
 });
+const record = stable.extend({ previous: stable.optional() });
 type Record = z.infer<typeof record>;
 const occupied = () => new DomainError('WORKSPACE_OCCUPIED', '工作台仍被其他服务或工具占用。请关闭其他入口后重试。', 409);
 function sync(path: string) {
@@ -39,8 +51,9 @@ export class WorkspaceActivation {
   private exclusiveHeld = false;
   get closed() { return !this.lease.open; }
   get active() { return this.state?.phase === 'active' ? this.state : undefined; }
+  get chatGeneration() { return this.state?.protection ? this.state.generation : undefined; }
   get pending() { return this.state?.phase === 'pending'; }
-  get recovered() { return this.state?.phase === 'restored'; }
+  get recovered() { return this.state?.phase === 'restored' || !!this.state?.interrupted; }
   constructor(readonly directory: string) {
     this.folder = join(directory, controlName);
     this.live = join(directory, WORKSPACE_DATABASE_FILENAME);
@@ -52,6 +65,11 @@ export class WorkspaceActivation {
         this.gate.exec('BEGIN EXCLUSIVE');
         this.lease.exec('BEGIN; SELECT * FROM sqlite_schema');
         this.gate.exec('ROLLBACK');
+        if (lstatSync(join(this.folder, 'protection.json'), { throwIfNoEntry: false })) {
+          this.exclusive();
+          this.clearProtection();
+          this.release();
+        }
         const path = join(this.folder, 'state.json');
         const file = lstatSync(path, { throwIfNoEntry: false });
         if (file) {
@@ -104,14 +122,53 @@ export class WorkspaceActivation {
     this.state = next;
     sync(this.folder);
   }
+  // Record private, empty files before any plaintext is written. On restart
+  // reclaim only the identities this workspace owns, even for partial copies.
+  protectionStage() {
+    requireThat(this.exclusiveHeld, 'WORKSPACE_OCCUPIED', '工作台未暂停。');
+    const id = randomUUID();
+    const directory = join(this.folder, 'protection-' + id);
+    mkdirSync(directory, { mode: 0o700 });
+    const files = protectionNames.map(name => {
+      const file = join(directory, name);
+      closeSync(openSync(file, 'wx', 0o600));
+      return { name, identity: identity(file) };
+    });
+    sync(directory);
+    writeIndex(this.folder, 'protection.json', { id, directory: identity(directory), files });
+    sync(this.folder);
+    return directory;
+  }
+
+  clearProtection() {
+    const path = join(this.folder, 'protection.json');
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (!info) return;
+    requireThat(this.exclusiveHeld && info.isFile() && info.uid === process.getuid?.() && info.nlink === 1 && !(info.mode & 0o077),
+      'WORKSPACE_STATE', '切换暂存记录不可用。');
+    const entry = temporary.parse(JSON.parse(readFileSync(path, 'utf8')));
+    const directory = join(this.folder, 'protection-' + entry.id);
+    if (lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() && identity(directory) === entry.directory) {
+      for (const file of entry.files) {
+        const target = join(directory, file.name);
+        const current = lstatSync(target, { throwIfNoEntry: false });
+        if (current?.isFile() && current.nlink === 1 && identity(target) === file.identity) unlinkSync(target);
+      }
+      sync(directory);
+      if (!readdirSync(directory).length) rmdirSync(directory);
+    }
+    unlinkSync(path);
+    sync(this.folder);
+  }
+
   register() { this.save({ phase: 'new', original: identity(this.live) }); }
   fresh() {
     return !!this.state && ['new','restored'].includes(this.state.phase) && this.state.original === identity(this.live) &&
       !lstatSync(join(this.directory, 'agent-chat', 'conversations.json'), { throwIfNoEntry: false });
   }
   // Called only after the HTTP listener, background jobs and database have closed.
-  install(source: string, digest: string, createdAt: string) {
-    requireThat(this.exclusiveHeld && this.fresh() && !readdirSync(this.directory).some(name => name.startsWith(WORKSPACE_DATABASE_FILENAME + '-')),
+  install(source: string, digest: string, createdAt: string, protection?: string) {
+    requireThat(this.exclusiveHeld && (protection || this.fresh()) && !readdirSync(this.directory).some(name => name.startsWith(WORKSPACE_DATABASE_FILENAME + '-')),
       'WORKSPACE_CHANGED', '工作台仍在写入或已变化。');
     const generation = randomUUID();
     const stage = join(this.folder, generation);
@@ -126,7 +183,8 @@ export class WorkspaceActivation {
       // Register the empty file before writing plaintext so interrupted copies
       // can be reclaimed by identity even when their digest is incomplete.
       sync(stage);
-      this.save({ phase: 'pending', original: identity(this.live), stage: stageId, target: targetId, createdAt, generation });
+      this.save({ phase: 'pending', original: identity(this.live), stage: stageId, target: targetId, createdAt, generation, protection,
+        previous: this.active });
     } catch (error) {
       if (output !== undefined) closeSync(output);
       if (!this.pending && identity(stage) === stageId) {
@@ -158,11 +216,11 @@ export class WorkspaceActivation {
   complete() {
     requireThat(this.exclusiveHeld && this.state?.phase === 'pending' && identity(this.live) === this.state.target,
       'WORKSPACE_CHANGED', '启用时主库身份不匹配。');
-    this.save({ ...this.state, phase: 'active' });
+    this.save({ ...this.state, previous: undefined, phase: 'active' });
   }
   restore() {
     if (this.state?.phase !== 'pending') {
-      if (this.fresh()) this.state = { original: identity(this.live), phase: 'restored' };
+      this.state = this.active ? { ...this.active, interrupted: true } : { original: identity(this.live), phase: 'restored' };
       return;
     }
     const { generation, original, target } = this.state;
@@ -199,7 +257,7 @@ export class WorkspaceActivation {
     if (file?.isFile() && file.nlink === 1 && identity(copy) === target) unlinkSync(copy);
     sync(this.directory);
     sync(stage);
-    this.save({ original, phase: 'restored' });
+    this.save(this.state.previous ? { ...this.state.previous, interrupted: true } : { original, phase: 'restored' });
     if (!readdirSync(stage).length) rmdirSync(stage);
   }
 }

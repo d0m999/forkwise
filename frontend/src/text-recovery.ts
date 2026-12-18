@@ -1,3 +1,4 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import {
   TextCommands,
   TextContentSchema,
@@ -9,7 +10,7 @@ export type TextRecoveryRecord = {
   session: TextSession;
   pending: TextSubmitted | null;
 };
-const prefix = "forkwise:text-recovery:v1:";
+const prefix = workspaceRecoveryPrefix + "forkwise:text-recovery:v1:";
 function validSession(value: TextSession): boolean {
   return (
     !!value &&

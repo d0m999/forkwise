@@ -1,9 +1,10 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import { SpatialExpected, captureSpatial } from '../../backend/src/mapping/frame-spatial';
 import { MappingCommand, type Command } from '../../backend/src/mapping/contracts';
 
 export type ImagePlacement = { projectId: string; x: number; y: number; maxWidth: number; maxHeight: number; spatial?: ReturnType<typeof captureSpatial> };
 export type ImageInput = { name: string; placement: ImagePlacement; asset: Extract<Command, { type: 'asset.save' }>; image?: Extract<Command, { type: 'image.create' }> };
-const prefix = 'forkwise:canvas-image-input:v1:';
+const prefix = workspaceRecoveryPrefix + 'forkwise:canvas-image-input:v1:';
 const knownKeys = (value: unknown, keys: string[]) => !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(key => keys.includes(key));
 function parse(raw: string): ImageInput | null {
   try {

@@ -1,3 +1,4 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import { ShapeCreateCommand, ShapeEditCommand, type CanvasShape } from "../../backend/src/mapping/shape-contracts";
 import type { Command } from "./api";
 import type { ShapeTextConflict, ShapeTextSession } from "./shape-text-save";
@@ -10,7 +11,7 @@ export type ShapeTextRecord = {
   copy: Pick<CanvasShape, "versionId" | "content"> | null;
   copyPending: Extract<Command, { type: "shape.edit" }> | null;
 };
-const prefix = "forkwise:shape-text-recovery:v1:";
+const prefix = workspaceRecoveryPrefix + "forkwise:shape-text-recovery:v1:";
 function shape(value: CanvasShape, projectId: string): boolean {
   return !!value && value.kind === "shape" && typeof value.versionId === "string" && !!value.versionId &&
     !!value.item && typeof value.item.id === "string" && !!value.item.id &&

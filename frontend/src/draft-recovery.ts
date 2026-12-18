@@ -1,3 +1,4 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import type { Command } from "./api";
 import type { Block } from "../../backend/src/mapping/contracts";
 import { bodyText, validBlocks } from "../../backend/src/mapping/body-text";
@@ -23,7 +24,7 @@ export interface Recovery {
   pending: Draft | null;
   closed: Draft[];
 }
-const prefix = "forkwise:recovery:v1:";
+const prefix = workspaceRecoveryPrefix + "forkwise:recovery:v1:";
 // Each mounted editor owns its own journal. Another tab's drafts cannot be
 // overwritten or removed by this tab's ACK. This is recovery, never authority.
 export class DraftRecovery {

@@ -1,3 +1,4 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import { TITLE_COLORS } from "../../backend/src/mapping/presentation-values";
 import { useCallback, useRef, useState } from "react";
 import type { Receipt } from "../../backend/src/mapping/contracts";
@@ -25,7 +26,7 @@ interface Input {
 }
 const key = (projectId: string, cardId: string) =>
   JSON.stringify([projectId, cardId]);
-const journal = "forkwise-appearance-recovery-v1";
+const journal = workspaceRecoveryPrefix + "forkwise-appearance-recovery-v1";
 const colors = Object.values(TITLE_COLORS);
 function valid(input: Input) {
   if (

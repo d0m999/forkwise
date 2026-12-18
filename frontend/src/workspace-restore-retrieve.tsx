@@ -1,3 +1,4 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import { useContext, useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { Project } from '../../backend/src/mapping/contracts';
@@ -57,7 +58,7 @@ export function WorkspaceRetrieve({ project, createdAt, request, close, onUnauth
     setRetry(false);
     // Keep only a destination UUID. The server derives the command ID from the
     // selected source and destination, and recognizes edited retries of the same import.
-    const key = 'forkwise:retrieve:v1:' + preview.digest;
+    const key = workspaceRecoveryPrefix + 'forkwise:retrieve:v1:' + preview.digest;
     let projectId: string;
     try {
       projectId = sessionStorage.getItem(key) ?? crypto.randomUUID();

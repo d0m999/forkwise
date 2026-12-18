@@ -150,7 +150,7 @@ export class BackupRecords {
     writeIndex(this.directory, 'catalog.json', { ...data, retentionDays: days });
   }
 
-  verified(id: string, digest: string) {
+  verified(id: string, digest: string, protectionFingerprint?: string) {
     const { data, unknown } = this.read(false);
     const entry = data.records.find(r => r.id === id);
     if (!entry || entry.removing || unknown.has(id) || Date.parse(entry.expiresAt) <= Date.now()) return;
@@ -160,6 +160,11 @@ export class BackupRecords {
       entry.sha256 = digest;
       entry.stamp = stamp(this.file(id));
       entry.verified = true;
+      if (protectionFingerprint) {
+        data.lastSuccess = { at: new Date().toISOString(), fingerprint: protectionFingerprint };
+        delete data.replenish;
+        delete data.skipExpiring;
+      }
       writeIndex(this.directory, 'catalog.json', data);
     }
   }
@@ -216,7 +221,7 @@ export class BackupRecords {
   }
 
   // Keep the final read and publication synchronous within the workspace writer.
-  publish(ciphertext: string, stage: string, recipient: string, previous: string | undefined, id: string, createdAt: string, size: number, sha256: string, members: NonNullable<Entry['members']>, kind: 'manual' | 'automatic', fingerprint: string) {
+  publish(ciphertext: string, stage: string, recipient: string, previous: string | undefined, id: string, createdAt: string, size: number, sha256: string, members: NonNullable<Entry['members']>, kind: Entry['kind'], fingerprint: string) {
     const current = this.read();
     requireThat(!current.conflict && current.recipient === previous,
       'BACKUP_CHANGED', '加密配置已变更，请重新打开备份页。', 409);
@@ -245,9 +250,12 @@ export class BackupRecords {
       unlinkSync(ciphertext);
       record.stamp = stamp(destination);
       const data = current.data;
-      delete data.replenish;
-      delete data.skipExpiring;
-      data.lastSuccess = { at: lastSuccessAt, fingerprint };
+      // A protection file counts only after a full restore check.
+      if (kind !== 'pre-switch') {
+        delete data.replenish;
+        delete data.skipExpiring;
+        data.lastSuccess = { at: lastSuccessAt, fingerprint };
+      }
       writeFileSync(next, JSON.stringify({ ...data, recipient, replacedStartup, records: [record, ...current.all].sort(latestFirst) }),
         { mode: 0o600, flag: 'wx', flush: true });
       // The recipient and its record become visible in the same rename.

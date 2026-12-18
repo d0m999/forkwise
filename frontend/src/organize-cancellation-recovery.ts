@@ -1,6 +1,7 @@
+import { recoveryPrefix as workspaceRecoveryPrefix } from './workspace-recovery';
 import { OrganizeRequest } from '../../backend/src/mapping/organize-contracts';
 
-const KEY = 'forkwise.organize-cancellation.v1';
+const KEY = workspaceRecoveryPrefix + 'forkwise.organize-cancellation.v1';
 type PendingCancellation = { projectId: string; request: OrganizeRequest };
 
 function readPending(): Map<string, PendingCancellation> | null {
