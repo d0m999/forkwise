@@ -31,12 +31,12 @@ function sync(path: string) {
   try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 
-function lock(path: string) {
+function lock(path: string, timeout: number) {
   const file = lstatSync(path, { throwIfNoEntry: false });
   if (!file) closeSync(openSync(path,'wx',0o600));
   else requireThat(file.isFile() && file.nlink === 1 && file.uid === process.getuid?.() && !(file.mode & 0o077),
     'WORKSPACE_LOCK', '工作台锁文件不安全。');
-  return new Database(path, { timeout: 0, fileMustExist: true });
+  return new Database(path, { timeout, fileMustExist: true });
 }
 
 // Every Mapping holds a SQLite read transaction for its entire lifetime.
@@ -58,9 +58,10 @@ export class WorkspaceActivation {
     this.folder = join(directory, controlName);
     this.live = join(directory, WORKSPACE_DATABASE_FILENAME);
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
-    this.gate = lock(join(this.folder, 'admission'));
+    // 允许并发打开在入口短暂排队，切换与使用中的工作台冲突仍立即拒绝。
+    this.gate = lock(join(this.folder, 'admission'), 1000);
     try {
-      this.lease = lock(join(this.folder, 'lease'));
+      this.lease = lock(join(this.folder, 'lease'), 0);
       try {
         this.gate.exec('BEGIN EXCLUSIVE');
         this.lease.exec('BEGIN; SELECT * FROM sqlite_schema');

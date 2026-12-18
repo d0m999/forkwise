@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { linkSync, symlinkSync, writeFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, renameSync, copyFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -7,6 +9,42 @@ import { hashFile, identity } from '../src/mapping/workspace-backup-retention.js
 import { writeWorkspaceSnapshot } from '../src/mapping/workspace-backup-snapshot.js';
 import { OrganizeStore } from '../src/mapping/organize-store.js';
 import { openDatabase, openMapping } from '../src/mapping/storage.js';
+
+it.each(['admission', 'lease'])('另一进程短暂独占 %s 时，普通打开只等待入口锁', async name => {
+  const root = mkdtempSync(join(tmpdir(), 'activation-admission-'));
+  try {
+    const initial = openMapping(root);
+    const path = join(initial.activation!.folder, name);
+    await initial.close();
+    // openMapping 是同步操作，必须由另一个进程独立释放锁。
+    const holder = spawn(process.execPath, ['-e', `
+      const Database = require('better-sqlite3');
+      const lock = new Database(process.argv[1], { fileMustExist: true });
+      lock.exec('BEGIN EXCLUSIVE');
+      const fallback = setTimeout(() => process.exit(1), 3000);
+      process.once('message', delay => {
+        clearTimeout(fallback);
+        setTimeout(() => lock.close(), delay);
+      });
+      process.send('locked');
+    `, path], { cwd: new URL('../', import.meta.url), stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+    const closed = once(holder, 'close');
+    try {
+      expect(await Promise.race([once(holder, 'message'), closed])).toContain('locked');
+      if (name === 'admission') {
+        holder.send(250);
+        await openMapping(root).close();
+      } else {
+        try {
+          expect(() => openMapping(root).close()).toThrow(expect.objectContaining({ code: 'WORKSPACE_OCCUPIED', status: 409 }));
+        } finally { holder.send(0); }
+      }
+    } finally {
+      expect(await closed).toEqual([0, null]);
+    }
+    await openMapping(root).close();
+  } finally { rmSync(root, { recursive: true }); }
+});
 
 it('新装资格跟随工作台身份，其他连接、外观写入或复制来的空库均不能直接启用', () => {
   const root = mkdtempSync(join(tmpdir(), 'activation-'));
