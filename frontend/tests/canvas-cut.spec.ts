@@ -365,6 +365,21 @@ test.describe('跨项目剪切包边界', () => {
 
 test.describe('外端在剪切后被修改', () => {
   test.skip(systemClipboard, '这三个剪切回归只使用默认浏览器内存剪贴板');
+
+  async function expectRejectedPaste(page: Page, cutId: string) {
+    const [response] = await Promise.all([
+      page.waitForResponse(response => {
+        if (!response.url().endsWith('/api/mapping/execute')) return false;
+        const command = response.request().postDataJSON();
+        return command?.type === 'canvas.paste-cut' && command.payload.cutId === cutId;
+      }, { timeout: 20000 }),
+      page.locator('.canvas').press('Meta+v'),
+    ]);
+    expect(response.status()).toBe(409);
+    expect(await response.json()).toMatchObject({ code: 'CUT_OUTER_CHANGED' });
+    await expect(page.getByRole('alert')).toContainText('剪切后外部连线端点已变化');
+  }
+
   test('首次粘贴前外端被移动时经真实入口拒绝，画布与剪切资格不变', async ({ page, workspace }) => {
     test.setTimeout(180000);
     const checks: Record<string, { status: CheckStatus; via: string }> = {};
@@ -389,14 +404,15 @@ test.describe('外端在剪切后被修改', () => {
       const item = (await navigator.clipboard.read()).find(value => value.types.includes('web application/x-forkwise-canvas'));
       return item ? await (await item.getType('web application/x-forkwise-canvas')).text() : '';
     }));
+    await expect(page.getByRole('button', { name: '甲', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '撤销', exact: true })).toBeEnabled();
     const cutUrl = `${workspace.origin}/api/mapping/projects/${projectId}/cuts/${envelope.cut.cutId}`;
     // 外端在剪切之后被移动：首次粘贴必须经真实 UI 拒绝，而不是按当前几何静默恢复连线。
     const moved = (await workspace.state()).cards.find(card => card.id === 'b')!;
     await execute('card.edit', { id: 'b', text: '乙的新正文，长度明显增加以触发增高', x: 640, y: 480 },
       { body: moved.body.versionId, pose: moved.item.versionId });
     await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });
-    await page.locator('.canvas').press('Meta+v');
-    await expect(page.getByRole('alert')).toContainText('剪切后外部连线端点已变化');
+    await expectRejectedPaste(page, envelope.cut.cutId);
     const after = await workspace.state();
     expect(after.cards.map(card => card.id)).toEqual(['b']);
     expect(after.connectors ?? []).toEqual([]);
@@ -443,12 +459,13 @@ test.describe('外端在剪切后被修改', () => {
       const item = (await navigator.clipboard.read()).find(value => value.types.includes('web application/x-forkwise-canvas'));
       return item ? await (await item.getType('web application/x-forkwise-canvas')).text() : '';
     }));
+    await expect(page.getByRole('button', { name: '甲', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '撤销', exact: true })).toBeEnabled();
     const cutUrl = `${workspace.origin}/api/mapping/projects/${projectId}/cuts/${envelope.cut.cutId}`;
     const frame = (await workspace.state()).frames!.find(value => value.id === 'frame')!;
     await execute('frame.edit', { id: 'frame', name: '改过名', background: null }, frame.versionId);
     await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });
-    await page.locator('.canvas').press('Meta+v');
-    await expect(page.getByRole('alert')).toContainText('剪切后外部连线端点已变化');
+    await expectRejectedPaste(page, envelope.cut.cutId);
     const after = await workspace.state();
     expect(after.cards).toEqual([]);
     expect(after.connectors ?? []).toEqual([]);
@@ -487,13 +504,14 @@ test.describe('外端在剪切后被修改', () => {
       const item = (await navigator.clipboard.read()).find(value => value.types.includes('web application/x-forkwise-canvas'));
       return item ? await (await item.getType('web application/x-forkwise-canvas')).text() : '';
     }));
+    await expect(page.getByRole('button', { name: '甲', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '撤销', exact: true })).toBeEnabled();
     const cutUrl = `${workspace.origin}/api/mapping/projects/${projectId}/cuts/${envelope.cut.cutId}`;
     const moved = (await workspace.state()).cards.find(card => card.id === 'b')!;
     await execute('card.edit', { id: 'b', text: '成员 b 的新正文，长度明显增加以触发增高', x: 660, y: 520 },
       { body: moved.body.versionId, pose: moved.item.versionId });
     await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });
-    await page.locator('.canvas').press('Meta+v');
-    await expect(page.getByRole('alert')).toContainText('剪切后外部连线端点已变化');
+    await expectRejectedPaste(page, envelope.cut.cutId);
     const after = await workspace.state();
     expect(after.cards.map(card => card.id).sort()).toEqual(['b', 'c']);
     expect(after.connectors ?? []).toEqual([]);
