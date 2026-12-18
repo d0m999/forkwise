@@ -117,7 +117,7 @@ test('项目菜单 roving tabindex、导出两级 Escape 与 Tab 相邻焦点', 
 test.describe('项目菜单触控', () => {
   test.use({ hasTouch: true });
 
-  for (const [width, height] of [[1360, 800], [320, 360]]) {
+  for (const [width, height] of [[1360, 800], [320, 360]] as const) {
     test(`${width}×${height} 主菜单和导出目标至少 44px，点按命令后逐层还焦`, async ({ page, workspace: _workspace }) => {
       await page.setViewportSize({ width, height });
       await expect(page.getByRole('banner')).toHaveCSS('height', width > 850 ? '64px' : '104px');
@@ -503,6 +503,35 @@ test.describe('同名项目的触屏页签', () => {
       expect(label.x + label.width <= number.x || label.y + label.height <= number.y).toBe(true);
       expect(await tab.locator('small').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     }
+
+    // 英文品牌和视图按钮更宽，单行顶栏刚展开时，页签右侧曾被 More 遮住。
+    await page.setViewportSize({ width: 851, height: 768 });
+    await brand.tap();
+    const nav = page.locator('#project-navigation');
+    await nav.getByRole('button', { name: '语言', exact: true }).tap();
+    await nav.getByRole('button', { name: 'English' }).tap();
+    await page.keyboard.press('Escape');
+    if (await nav.isVisible()) await page.keyboard.press('Escape');
+    const overflow = page.getByRole('button', { name: /^More projects / });
+    await tab.focus();
+    for (const width of [851, 852, 880, 900, 959, 960, 850, 851]) {
+      await page.setViewportSize({ width, height: 768 });
+      await expect(page.getByRole('banner')).toHaveCSS('height', width > 850 ? '64px' : '104px');
+      await expect(tab).toBeFocused();
+      const active = (await tab.boundingBox())!;
+      const next = (await overflow.boundingBox())!;
+      expect(active.x + active.width, String(width)).toBeLessThanOrEqual(next.x);
+      expect((await tab.locator('.project-name').boundingBox())!.width).toBeGreaterThanOrEqual(42);
+      for (const control of [tab, overflow]) {
+        const box = (await control.boundingBox())!;
+        expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+        for (const x of [3, box.width - 3]) await control.tap({ trial: true, position: { x, y: 22 } });
+      }
+    }
+    await page.keyboard.press('Tab');
+    await expect(overflow).toBeFocused();
+    await overflow.tap({ position: { x: 3, y: 22 } });
+    await expect(nav).toBeVisible();
   });
 });
 

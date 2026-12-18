@@ -2565,6 +2565,14 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 }
 @media (max-width: 959px) and (min-width: 851px) {
   .workspace { --workspace-search-width: 100px; --workspace-gutter: 8px; }
+  /* 英文单行触屏顶栏给当前页签和 More 各留出完整的触控区域。 */
+  @media (pointer: coarse) {
+    .workspace-projects:lang(en):has(.main-views) {
+      gap: 2px;
+      & .workspace-brand { gap: 2px; padding-inline: 0; font-size: 12px; }
+      & :is(.main-views button, .project-overflow) { padding-inline: 3px; font-size: 12px; }
+    }
+  }
   .workspace-search .project-search-trigger { padding: 8px 6px; }
   .project-search-trigger kbd { display: none; }
   .workspace-controls,
