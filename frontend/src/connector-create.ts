@@ -43,7 +43,7 @@ export function useConnectorCreate(adapters: Adapters) {
   const [rejected, setRejected] = useState(false);
   const [focusId, setFocusId] = useState<string | null>(null);
   const keyboard = useRef<{ value: ConnectorDraft; origin: HTMLElement } | null>(null);
-  const active = useRef<{ value: ConnectorDraft; pointerId: number; element: HTMLElement; startClient: ConnectorPoint; panned: boolean } | null>(null);
+  const active = useRef<{ value: ConnectorDraft; pointerId: number; element: HTMLElement; startClient: ConnectorPoint; panned: boolean; blankTouch: boolean } | null>(null);
   const pending = useRef<Create | null>(null), activation = useRef(0), click = useRef<ConnectorPoint | null>(null);
   const preparingDirect = useRef(false);
   const confirmed = useRef<Receipt | null>(null);
@@ -189,6 +189,11 @@ export function useConnectorCreate(adapters: Adapters) {
   }
   function input(event: PointerEvent<HTMLElement>, entries: ConnectorTarget[] = []) {
     if (event.type === 'pointerdown') {
+      // 第二指加入时把手势交给画布缩放，后续非主触点也不能另起一条线。
+      if (mode && event.pointerType === 'touch' && !event.isPrimary) {
+        if (active.current?.blankTouch) cancelDraft();
+        return false;
+      }
       if (event.button !== 0 || keyboardBlocked() || keyboard.current) return false;
       const target = event.target as Element, projectId = latest.current.current()?.project.id;
       const entry = target.closest<HTMLElement>('.connector-entry');
@@ -200,7 +205,8 @@ export function useConnectorCreate(adapters: Adapters) {
       const bound = anchor ? { endpoint: bindTarget(anchor), point: anchor.point } : latest.current.origin(client);
       const start = bound?.point ?? latest.current.point(client);
       const value = { ...latest.current.defaults, projectId, start, end: start, startEndpoint: bound?.endpoint ?? { kind: 'free' as const, point: start }, endEndpoint: { kind: 'free' as const, point: start } };
-      active.current = { value, pointerId: event.pointerId, element: event.currentTarget, startClient: client, panned: false };
+      active.current = { value, pointerId: event.pointerId, element: event.currentTarget, startClient: client,
+        panned: false, blankTouch: !entry && event.pointerType === 'touch' };
       event.preventDefault(); event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId); setDraft(value);
       return true;
     }
@@ -243,6 +249,7 @@ export function useConnectorCreate(adapters: Adapters) {
   }
   return { mode, draft, working, error: error || restored.error, retryable: !!pending.current, retry, rejected, abandon,
     pointerActive: !!active.current,
+    hasBlankTouch: () => !!active.current?.blankTouch,
     hasWorkspaceRecovery: restored.records.length > 0,
     recoveries: pending.current ? [] : restored.records.filter(record => record.command.projectId === latest.current.current()?.project.id), recover,
     activate, deactivate, input, cancelDraft, consumeClick, chooseAnchor, previewAnchor, focusId, focused: () => setFocusId(null),

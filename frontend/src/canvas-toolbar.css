@@ -1161,6 +1161,10 @@
       padding: 0;
       scrollbar-width: none;
     }
+    /* 文字和控件各占一个网格单元。整行 label 被裁剪时，在可见文字
+       附近短滑曾命中面板后方的画布并误起线。 */
+    .canvas > .creation-tools.connector-style-panel > label { display: contents; }
+    .canvas > .creation-tools.connector-style-panel > label :is(input, select) { width: 100%; }
     .canvas > .connector-keyboard-create {
       left: 0;
       right: auto;

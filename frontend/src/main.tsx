@@ -5470,6 +5470,11 @@ function Workspace() {
               { x: event.clientX, y: event.clientY });
         }}
         onTouchStartCapture={event => {
+          // 空白起线已由 pointerdown 接管，避免同一次单指拖动也平移画布。
+          if (event.touches.length === 1 && connectorCreate.hasBlankTouch()) {
+            event.stopPropagation();
+            return;
+          }
           const hit = (event.target as Element).closest<HTMLElement>('.react-flow__node')?.dataset.id, touch = event.touches[0];
           if (hit && touch && !(event.target as Element).closest('.nodrag, input, textarea, [contenteditable=true]'))
             canvasMove.touchOrigin(hit, flow.screenToFlowPosition({ x: touch.clientX, y: touch.clientY }, { snapToGrid: false }),

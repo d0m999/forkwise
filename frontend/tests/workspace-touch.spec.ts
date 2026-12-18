@@ -151,3 +151,77 @@ for (const [width, height] of [[320,220], [320,433], [550,361], [850,400], [320,
     await expect(panel.locator('[data-setting=lineWidth] select')).toHaveValue('4');
   });
 }
+
+test('极矮触屏在连线样式内连续短滑只滚面板，画布空白仍可起线', async ({page, workspace}) => {
+  await page.setViewportSize({width: 320, height: 310});
+  const connector = page.locator('.canvas-tool-dock').getByRole('button', {name: '连线', exact: true});
+  await connector.tap();
+  const panel = page.locator('.canvas > .connector-style-panel');
+  await panel.getByRole('button', {name: '展开常用样式'}).tap();
+  const box = (await panel.boundingBox())!;
+  const viewport = page.locator('.react-flow__viewport');
+  const before = await viewport.evaluate(el => el.style.transform);
+  const writes: string[] = [];
+  page.on('request', request => {
+    if (request.url().endsWith('/api/mapping/execute')) writes.push(request.postDataJSON().type);
+  });
+  const { appendFileSync } = await import('node:fs');
+  const log = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
+  const sessionId = crypto.randomUUID();
+  const record = (event: string) => {
+    if (log) appendFileSync(log, JSON.stringify({ at: new Date().toISOString(), fixturePID: process.pid, event, sessionId }) + '\n');
+  };
+  const device = await page.context().newCDPSession(page);
+  const swipe = async (x: number, y: number, dx: number, dy: number, cancel = false) => {
+    for (let step = 0; step <= 8; step++) {
+      await device.send('Input.dispatchTouchEvent', {type: step ? 'touchMove' : 'touchStart',
+        touchPoints: [{x: x + dx * step / 8, y: y + dy * step / 8}]});
+    }
+    if (cancel) await expect(page.getByRole('img', {name: '连线预览'})).toBeVisible();
+    await device.send('Input.dispatchTouchEvent', {type: cancel ? 'touchCancel' : 'touchEnd', touchPoints: []});
+  };
+  try {
+    record('cdp-session-open');
+    // 旧布局滚到 73px 时，在颜色标签下沿短滑会从后方画布起线。
+    await panel.evaluate(el => { el.scrollTop = 73; });
+    expect(await panel.evaluate(el => el.scrollTop)).toBe(73);
+    for (const down of [true, false]) {
+      let remaining = Infinity;
+      for (let step = 0; step < 32 && remaining > 1; step++) {
+        await swipe(box.x + box.width / 2, box.y + (down ? box.height - 6 : 6), 0, (down ? -1 : 1) * (box.height - 12));
+        await page.waitForTimeout(50);
+        remaining = await panel.evaluate((el, down) => down ? el.scrollHeight - el.clientHeight - el.scrollTop : el.scrollTop, down);
+        expect(writes).toEqual([]);
+      }
+      expect(remaining).toBeLessThanOrEqual(1);
+      expect(await viewport.evaluate(el => el.style.transform)).toBe(before);
+      await expect(panel.locator('input').first()).toBeEnabled();
+    }
+    await swipe(80, 160, 110, 0, true);
+    await expect(page.getByRole('img', {name: '连线预览'})).toHaveCount(0);
+    expect(await viewport.evaluate(el => el.style.transform)).toBe(before);
+    expect(writes).toEqual([]);
+    await connector.tap();
+    // 已出现起线预览后再加一指，缩放结束也不能把原草稿写出去。
+    await device.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: 115, y: 160, id: 1}]});
+    await device.send('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: [{x: 100, y: 160, id: 1}]});
+    await expect(page.getByRole('img', {name: '连线预览'})).toBeVisible();
+    for (let step = 0; step <= 8; step++) {
+      await device.send('Input.dispatchTouchEvent', {type: step ? 'touchMove' : 'touchStart',
+        touchPoints: [{x: 100 - 5 * step, y: 160, id: 1}, {x: 180 + 5 * step, y: 160, id: 2}]});
+    }
+    await device.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+    await expect(page.getByRole('img', {name: '连线预览'})).toHaveCount(0);
+    await expect.poll(() => viewport.evaluate(el => new DOMMatrix(getComputedStyle(el).transform).a)).toBeGreaterThan(1);
+    const zoomed = await viewport.evaluate(el => el.style.transform);
+    expect(writes).toEqual([]);
+    await expect(connector).toHaveAttribute('aria-pressed', 'true');
+    await swipe(80, 160, 110, 0);
+    await expect.poll(async () => (await workspace.state()).connectors).toHaveLength(1);
+    expect(writes).toEqual(['connector.create']);
+    expect(await viewport.evaluate(el => el.style.transform)).toBe(zoomed);
+  } finally {
+    await device.detach();
+    record('cdp-session-detached');
+  }
+});
