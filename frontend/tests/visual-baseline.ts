@@ -81,7 +81,7 @@ test('G03/G04 正式改造前基线与独立校准', async ({ page, workspace, b
   };
   const capture = async (id: string, detail: string, parts: string) => {
     await settle(page);
-    const state = await page.evaluate(parts => {
+    const measure = () => page.evaluate(parts => {
       const sample = (e: Element) => {
         const style = getComputedStyle(e);
         const { x,y,width,height } = e.getBoundingClientRect();
@@ -106,6 +106,7 @@ test('G03/G04 正式改造前基线与独立校准', async ({ page, workspace, b
         panels: all('#project-canvas,.body-editor,#agent-chat,.workspace-settings,.workspace-settings article'),
         cards: all('.thought-card'), parts: all(parts) };
     }, parts);
+    const state = await measure();
     expect(state.parts.length).toBeGreaterThan(0);
     expect(state.focused).toBe(true);
     expect(state.dpr).toBe(1);
@@ -115,7 +116,22 @@ test('G03/G04 正式改造前基线与独立校准', async ({ page, workspace, b
     const b = (await page.locator(detail).first().boundingBox())!;
     const x = Math.floor(b.x), y = Math.floor(b.y);
     const clip = { x,y, width: Math.ceil(b.x+b.width)-x, height: Math.ceil(b.y+b.height)-y };
-    const screen = await page.screenshot({ path: info.outputPath(id + '-screen.png'), caret: 'hide' });
+    const shot = () => page.screenshot({ caret: 'hide' });
+    let screen = await shot();
+    const frameHashes = [sha(screen)];
+    if (id === 'R11-styles') {
+      // 工具预览与底层画布可能分帧合成。只取连续两帧完全一致的画面，记录所有尝试。
+      await expect.poll(async () => {
+        await settle(page);
+        const next = await shot();
+        frameHashes.push(sha(next));
+        const stable = screen.equals(next);
+        screen = next;
+        return stable;
+      }).toBe(true);
+    }
+    expect(await measure()).toEqual(state);
+    writeFileSync(info.outputPath(id + '-screen.png'),screen);
     const crop = Buffer.from(await page.evaluate(async ({ clip, bytes }) => {
       const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(bytes), c => c.charCodeAt(0))], { type: 'image/png' }));
       const surface = document.createElement('canvas');
@@ -126,7 +142,7 @@ test('G03/G04 正式改造前基线与独立校准', async ({ page, workspace, b
       return surface.toDataURL().split(',')[1]!;
     }, {clip,bytes:screen.toString('base64')}), 'base64');
     writeFileSync(info.outputPath(id + '-detail.png'),crop);
-    output(id, { ...state, clip, screen: sha(screen), detail: sha(crop) });
+    output(id, { ...state, clip, frameHashes, screen: sha(screen), detail: sha(crop) });
   };
   await open('备份与恢复');
   await expect(button('立即备份')).toBeVisible();
@@ -138,8 +154,19 @@ test('G03/G04 正式改造前基线与独立校准', async ({ page, workspace, b
   const data = await study(page, workspace, content.branch);
   output('study', { cards: data.cards.map(c => [c.id,c.title,c.item.pose]), edges: data.edges });
 
+  // card.layout 已写回 SQLite 时，前端可能仍显示创建时的默认高度。
+  const branch = content.branch.map((_,i) => data.cards.find(c => c.id === 'card-' + i)!.item);
   for (const width of [1440,850]) {
     await page.setViewportSize({ width, height: width === 1440 ? 900 : 400 });
+    await expect.poll(() => page.evaluate(ids => {
+      const canvas = document.querySelector('#project-canvas')!.getBoundingClientRect();
+      return ids.map(id => {
+        const node = document.querySelector('.react-flow__node[data-id="' + CSS.escape(id) + '"] .thought-card');
+        if (!node) return null;
+        const r = node.getBoundingClientRect();
+        return [r.x-canvas.x,r.y-canvas.y,r.width,r.height];
+      });
+    }, branch.map(item => item.id))).toEqual(branch.map(({ pose }) => [pose.x,pose.y,pose.width,pose.height]));
     await capture('R01-' + width,'.topbar','.workspace-brand,.project-search-trigger,.workspace-controls,.title-button,.preview,.card-heading,.card-visible-tags > *,.topbar-grid,.canvas-tool-button svg');
     const old = await topbar(page);
     output('old-' + width,old);
