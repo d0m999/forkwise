@@ -144,10 +144,11 @@ test('G03/G04 正式改造前基线与独立校准', async ({ page, workspace, b
     const old = await topbar(page);
     output('old-' + width,old);
     expect(old.drags[0]!.before).toEqual([0,0,1]);
-    expect(old.grid).toBeTruthy();
+    expect(old.grid.canvas.below).toBeGreaterThan(0);
+    expect(old.grid.canvas.top).toBe(0);
     expect(old.canvas.y).toBe(width === 1440 ? 64 : 104);
     expect(old.header.height).toBe(old.canvas.y);
-    expect(canvasFailures(old)).toEqual(['canvas-top','gap-hit','gap-pan']);
+    expect(canvasFailures(old)).toEqual(['canvas-top','copied-grid','canvas-grid','gap-hit','gap-pan']);
     const float = await page.addStyleTag({ content: `
       #project-canvas { top: 0 !important }
       .workspace .topbar { background: transparent !important; pointer-events: none !important }
@@ -166,6 +167,17 @@ test('G03/G04 正式改造前基线与独立校准', async ({ page, workspace, b
     expect(fake.canvas).toEqual(good.canvas);
     expect(canvasFailures(fake)).toEqual(['gap-hit','gap-pan']);
     await block.evaluate(e => e.parentNode!.removeChild(e));
+    // 独立反例：恢复旧顶栏复制的点阵。它不截走鼠标，真实画布仍延伸至顶。
+    const copy = await page.addStyleTag({ content: '.topbar .topbar-grid { display: block }' });
+    await page.screenshot({ path: info.outputPath('copied-grid-' + width + '.png'), clip: {
+      x: 0, y: 0, width, height: old.header.height + 48,
+    } });
+    const doubled = await topbar(page);
+    output('copied-grid-' + width, doubled);
+    expect(doubled.points).toEqual(good.points);
+    expect(doubled.canvas).toEqual(good.canvas);
+    expect(canvasFailures(doubled)).toEqual(['copied-grid']);
+    await copy.evaluate(e => e.parentNode!.removeChild(e));
     await float.evaluate(e => e.parentNode!.removeChild(e));
     await page.waitForLoadState('networkidle');
     await page.reload();

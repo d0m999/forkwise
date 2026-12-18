@@ -9,6 +9,45 @@ export async function settle(page: Page) {
   });
 }
 
+// 分别消去两个 SVG 的圆点，观察顶栏区域和其下两排点的实际像素贡献。
+// 不隐藏 SVG 底色或调整布局。恢复后逐像素核对，排除取样期间的其他重绘。
+async function gridPaint(page: Page, width: number, height: number) {
+  const shot = async () => (await page.screenshot({
+    clip: { x: 0, y: 0, width, height: height + 48 }, caret: 'hide',
+  })).toString('base64');
+  const original = await shot();
+  const without = async (selector: string) => {
+    const hide = await page.addStyleTag({ content: selector + ' .react-flow__background pattern circle { fill-opacity: 0 !important }' });
+    try { return await shot(); }
+    finally { await hide.evaluate(e => e.parentNode!.removeChild(e)); }
+  };
+  const frames = [original, await without('.topbar-grid'), await without('#project-canvas'), await shot()];
+  const [copy, canvas, restored] = await page.evaluate(async ({ frames, height }) => {
+    const pixels = await Promise.all(frames.map(async frame => {
+      const image = await createImageBitmap(new Blob([Uint8Array.from(atob(frame), c => c.charCodeAt(0))], { type: 'image/png' }));
+      const surface = document.createElement('canvas');
+      surface.width = image.width;
+      surface.height = image.height;
+      const ctx = surface.getContext('2d')!;
+      ctx.drawImage(image,0,0);
+      image.close();
+      return new Uint32Array(ctx.getImageData(0,0,surface.width,surface.height).data.buffer);
+    }));
+    const initial = pixels[0]!;
+    return pixels.slice(1).map(frame => {
+      let top = 0, below = 0;
+      for (let i = 0; i < frame.length; i++) {
+        if (frame[i] === initial[i]) continue;
+        if (i < height * innerWidth) top++;
+        else below++;
+      }
+      return { top, below };
+    });
+  }, { frames, height });
+  expect(restored).toEqual({ top: 0, below: 0 });
+  return { copy: copy!, canvas: canvas!, restored };
+}
+
 export async function topbar(page: Page) {
   await settle(page);
   const layout = await page.evaluate(() => {
@@ -30,10 +69,11 @@ export async function topbar(page: Page) {
         brand: !!hit.closest('.workspace-brand') };
     });
     return { gaps, compact, header, left, search, right, points, canvas: rect('#project-canvas'), pane: rect('.react-flow__pane'),
-      grid: !!document.querySelector('.topbar-grid svg'), overflow: document.body.scrollWidth - innerWidth };
+      overflow: document.body.scrollWidth - innerWidth };
   });
   expect(layout.gaps.every(([left,right]) => right! > left!)).toBe(true);
   expect(layout.points.map(p => p.button)).toEqual([false,false,true]);
+  const grid = await gridPaint(page, layout.header.width, layout.header.height);
   const transform = () => page.locator('.react-flow__viewport').evaluate(node => {
     const m = new DOMMatrix(getComputedStyle(node).transform);
     return [m.e,m.f,m.a];
@@ -49,12 +89,14 @@ export async function topbar(page: Page) {
     const after = await transform();
     drags.push({ before,after, dx: after[0]! - before[0]!, dy: after[1]! - before[1]! });
   }
-  return { ...layout, drags };
+  return { ...layout, grid, drags };
 }
 
 export function canvasFailures(actual: Awaited<ReturnType<typeof topbar>>) {
   const problems = [];
   if (actual.canvas.top !== 0 || actual.pane.top !== 0) problems.push('canvas-top');
+  if (actual.grid.copy.top) problems.push('copied-grid');
+  if (!actual.grid.canvas.top || !actual.grid.canvas.below) problems.push('canvas-grid');
   if (!actual.points.slice(0,2).every(p => p.canvas)) problems.push('gap-hit');
   if (!actual.drags.slice(0,2).every(d => d.dx === 24 && d.dy === 12 && d.after[2] === d.before[2])) problems.push('gap-pan');
   if (!actual.points[2]!.brand || actual.drags[2]!.dx || actual.drags[2]!.dy) problems.push('control');
