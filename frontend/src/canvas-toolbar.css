@@ -794,7 +794,7 @@
 :root[data-theme="pine"] .canvas-zoom-tools .react-flow__controls-button:focus-visible {
   outline-color: currentColor;
 }
-.canvas-tool-button[aria-pressed="true"]:focus-visible {
+:root[data-theme] .canvas-tool-button[aria-pressed="true"]:focus-visible {
   outline-color: var(--canvas-tool-selected-ink);
 }
 

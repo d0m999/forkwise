@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync, lstatSync } from 'node:fs';
 import { platform, release, arch } from 'node:os';
 import { expect, test } from './writing-board-fixture';
 import { study } from './visual-baseline-study';
-import { capture, failures, measure, sha } from './visual-appearance-checks';
+import { capture, failures, measure, sha, topbarColors } from './visual-appearance-checks';
 
 test.use({ workspaceStartsEmpty: true, codexStreamingFixture: true });
 
@@ -146,9 +146,17 @@ test('A01/A02 正式工作台外观与对象保留', async ({ page, workspace, b
       }
       events.push({ start,dx,dy, end: await measure(page) });
       for (const theme of ['apricot','mist','pine'] as const) for (const mode of ['light','dark'] as const) {
-        if (smoke && (lang!=='zh'||width!==1440) && (theme!=='pine'||mode!=='dark')) continue;
+        if (smoke && (lang!=='zh'||width!==1440) && theme!=='pine') continue;
         const id = [width+'x'+height,lang,theme,mode].join('-');
         const before = await measure(page);
+        const checkTopbar = async (stage: string) => {
+          const readings = await topbarColors(page);
+          events.push({id:id+'-'+stage,topbar:readings});
+          if (!readings.length) errors.push(id+' '+stage+' missing topbar');
+          for (const item of readings) {
+            if (!item.disabled && item.ratio < 4.5) errors.push(id+' '+stage+' '+item.name+' '+item.tag+' '+item.ratio);
+          }
+        };
         const record = async (scene: string) => {
           await page.mouse.move(0,0);
           const r = await measure(page);
@@ -182,6 +190,7 @@ test('A01/A02 正式工作台外观与对象保留', async ({ page, workspace, b
         await escape();
         await escape();
         const canvas = await record('canvas');
+        if (theme==='pine' && mode==='light') await checkTopbar('initial');
         await logo.click();
         await record('menu');
         await open(true);
@@ -191,15 +200,136 @@ test('A01/A02 正式工作台外观与对象保留', async ({ page, workspace, b
         const back = await record('return');
         expect(back.transform).toBe(canvas.transform);
         expect(back.card).toEqual(canvas.card);
+        if (theme==='pine' && mode==='light') {
+          await checkTopbar('closed');
+          const actions = page.locator('.workspace-actions');
+          for (const viewport of width===390 ? [479,480,481,width] : [width]) {
+            if (width===390) await page.setViewportSize({width:viewport,height});
+            const area = await actions.evaluate(el => {
+              const {x,y,width,height} = el.getBoundingClientRect();
+              const box = (s:string) => document.querySelector(s)!.getBoundingClientRect();
+              return {x,y,width,height,max:el.scrollWidth-el.clientWidth,
+                searchRight:box('.project-search-trigger').right, projectLeft:box('.project-menu-trigger').left,
+                viewsRight:box('.main-views').right, contextLeft:document.querySelector('.topbar-context')?.getBoundingClientRect().left};
+            });
+            events.push({id:id+'-bounds',viewport,area});
+            if (area.width<=0 || area.searchRight>area.projectLeft || area.viewsRight>area.x ||
+              (viewport<=480 && area.contextLeft!==undefined && area.x+area.width>area.contextLeft)) {
+              errors.push(id+' overlap at '+viewport);
+            }
+            if (area.max>0) {
+              await page.mouse.move(area.x+area.width/2,area.y+area.height/2);
+              for (const dir of [1,-1]) {
+                await page.mouse.wheel(dir*area.max*2,0);
+                await measure(page);
+                const left = await actions.evaluate(el=>el.scrollLeft);
+                events.push({id:id+'-actions',viewport,area,dir,left});
+                // scrollWidth/clientWidth 是整数，合成层的滚动位置允许保留亚像素。
+                if (Math.abs(left-(dir===1 ? area.max : 0))>=1) errors.push(id+' scroll '+viewport+' '+dir);
+                await checkTopbar('scroll-'+dir);
+              }
+              for (const button of await actions.locator(':scope > button:visible').all()) {
+                await button.scrollIntoViewIfNeeded();
+                const inside = await button.evaluate(el => {
+                  const r = el.parentElement!.getBoundingClientRect();
+                  const content = el.querySelector('.topbar-short-label')!;
+                  const visible = content.getBoundingClientRect().width ? content : el.querySelector('svg')!;
+                  const box = visible.getBoundingClientRect();
+                  return { name:el.className, left:box.left-r.left, right:r.right-box.right, width:box.width };
+                });
+                events.push({id:id+'-action-label',viewport,inside});
+                if (inside.left<0 || inside.right<0 || !inside.width) errors.push(id+' clipped '+viewport+' '+inside.name);
+              }
+            }
+          }
+          const buttons = page.locator('.topbar :is(.workspace-brand,.project-overflow,.project-create,.project-tabs button,.project-search-trigger,.topbar-reference,.project-menu-trigger):visible');
+          for (const [index,button] of (await buttons.all()).entries()) {
+            // 窄窗操作区可以横滚。仅在指针实际命中时记作悬停，保留被挡控件供后续布局核验。
+            if (await button.evaluate(el=>el.classList.contains('topbar-reference'))) await button.press('ArrowLeft');
+            const point = await button.evaluate(el => {
+              const r = el.getBoundingClientRect();
+              const y = r.y+r.height/2;
+              for (let x=Math.ceil(r.left)+2; x<r.right-2; x++) {
+                if (el.contains(document.elementFromPoint(x,y))) return {x,y};
+              }
+              return null;
+            });
+            if (!point) {
+              const name = await button.getAttribute('class');
+              events.push({id:id+'-occluded',button:name,rect:await button.boundingBox(),area:await actions.boundingBox()});
+              errors.push(id+' unreachable '+name);
+              continue;
+            }
+            await page.mouse.move(point.x,point.y);
+            expect(await button.evaluate(el => el.matches(':hover'))).toBe(true);
+            await checkTopbar('hover-'+index);
+          }
+          const projectMenu = page.locator('.project-menu-trigger');
+          await projectMenu.click();
+          await page.mouse.move(0,0);
+          await expect(projectMenu).toHaveAttribute('aria-expanded','true');
+          await checkTopbar('project-open');
+          await escape();
+          await expect(projectMenu).toHaveAttribute('aria-expanded','false');
+          await checkTopbar('project-return');
+          if (width===320 || width===390) {
+            const device = await page.context().newCDPSession(page);
+            await device.send('Emulation.setTouchEmulationEnabled',{enabled:true});
+            expect(await page.evaluate(()=>matchMedia('(pointer: coarse)').matches)).toBe(true);
+            await page.locator('.canvas-stroke').locator('..').press('Enter');
+            await expect(page.locator('.topbar-copy-reference')).toBeEnabled();
+            const targets = page.locator('.topbar :is(.main-views button,.workspace-actions > button,.project-search-trigger,.project-menu-trigger,.chat-entry):visible');
+            for (const [index,target] of (await targets.all()).entries()) {
+              await target.scrollIntoViewIfNeeded();
+              await target.click({trial:true});
+              const box = await target.evaluate(el => {
+                const {x,y,width,height} = el.getBoundingClientRect();
+                const hit = el.contains(document.elementFromPoint(x+width/2,y+height/2));
+                const scroll = el.closest('.workspace-actions')?.scrollLeft;
+                return {name:el.getAttribute('aria-label'),x,y,width,height,hit,scroll};
+              });
+              events.push({id:id+'-coarse-'+index,box});
+              if (!box.hit || Math.min(box.width,box.height)<44) errors.push(id+' coarse '+box.name);
+              await checkTopbar('coarse-'+index);
+            }
+            await page.keyboard.press('Escape');
+            await device.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+            await device.detach();
+            await page.locator('.topbar-reference').press('ArrowLeft');
+            await page.mouse.move(0,0);
+          }
+          if (width===1440 && lang==='zh') {
+            for (const enabled of [false,true]) {
+              await open(true);
+              await dialog.locator('[data-setting=canvasDots]').click();
+              await expect.poll(prefs).toMatchObject({canvasDots:enabled});
+              await escape();
+              await escape();
+              await page.mouse.move(0,0);
+              await checkTopbar('dots-'+enabled);
+            }
+            await page.locator('.thought-card:has(.project-tag[title="INTC"]) .preview').click();
+            await expect(page.locator('.topbar-share')).toBeEnabled();
+            await expect(page.locator('.topbar-copy-reference')).toBeDisabled();
+            await checkTopbar('selected');
+            await page.getByRole('button',{name:'选择普通笔笔迹'}).press('Enter');
+            await expect(page.locator('.topbar-copy-reference')).toBeEnabled();
+            await checkTopbar('selected-stroke');
+            await page.locator('.react-flow__pane').click({position:{x:20,y:120}});
+          }
+        }
         if (width===1440 && lang==='zh') {
           const active = page.locator('.canvas-tool-dock [data-mode-tool][aria-pressed=true]');
           await active.press('Space');
           const focused = await measure(page);
           expect(focused.tool?.focus).toBe(true);
           expect(focused.tool?.outline).toContain('solid');
-          events.push(await capture(page,info,id+'-focus',focused));
+          const focusFrame = await capture(page,info,id+'-focus',focused);
+          if (focusFrame.contrasts.focus! < 3) errors.push(id+' focus '+focusFrame.contrasts.focus);
+          events.push(focusFrame);
           await page.locator('.thought-card:has(.project-tag[title="INTC"]) .preview').dblclick();
           await expect(page.locator('.body-editor .project-tag[title="INTC"]')).toBeInViewport();
+          if (theme==='pine' && mode==='light') await checkTopbar('board-only');
           await page.getByRole('button',{name:'与画布并排'}).click();
           const split = await measure(page);
           for (const [a,b] of [[split.tag,split.board],[split.neutral,split.boardNeutral]]) {

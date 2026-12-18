@@ -56,6 +56,7 @@
 .workspace-restore .review-selection > button:not(.react-flow__controls-button) { background: #365ec9; color: white; }
 .review-selection button:disabled { opacity: .6; }
 .retrieve-project { overflow-wrap: anywhere; }
+:root[data-color-scheme="dark"] :is(.retrieve-project, .activation-comparison) { --workspace-danger: var(--chat-danger); }
 .retrieve-project [role="alert"] { color: var(--workspace-danger, #ad3030); }
 .workspace-project-dialog:has(> .activation-comparison) { width: min(48rem, 94vw); max-height: 90dvh; overflow: auto; }
 .activation-comparison { overflow-wrap: anywhere; }

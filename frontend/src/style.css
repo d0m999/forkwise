@@ -12,6 +12,9 @@
   --canvas-tool-active-ink: #623c2a;
   --canvas-tool-surface: #ffffff;
   --canvas-tool-ink: #2c2926;
+  --appearance-strong: #cf6a26;
+  --appearance-active: #ffe8d5;
+  --appearance-brand: #924617;
   --apricot-sample: #f3ac64;
   --mist-sample: #679bce;
   --pine-sample: #163f36;
@@ -2688,7 +2691,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   }
 }
 @media (pointer: coarse) {
-  .topbar button { min-width: 44px; min-height: 44px; }
+  .topbar button, .workspace[data-compact-topbar] .main-views button { min-width: 44px; min-height: 44px; }
   .workspace-actions .project-menu > button,
   .project-menu-popover [role="menuitem"] { min-height: 44px; }
   .workspace[data-compact-topbar] .workspace-search,
@@ -2721,6 +2724,9 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   --chat-border-strong: #9cb7d1;
   --chat-border-subtle: #d6e4f2;
   --canvas-tool-ink: #1b2c43;
+  --appearance-strong: #427bc0;
+  --appearance-active: #dceafb;
+  --appearance-brand: #275e9f;
   --canvas-tool-selected: #285c98;
   --canvas-tool-selected-ink: #ffffff;
 }
@@ -2737,6 +2743,9 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   --workspace-hover: #deefe3;
   --canvas-tool-active: #ffcf99;
   --canvas-tool-ink: #f7fbf8;
+  --appearance-strong: #27795f;
+  --appearance-active: #d5ede1;
+  --appearance-brand: #16604a;
   --canvas-tool-surface: #1e3c35;
   --search-selected: #d4eadc;
   --chat-bg: #eff7f1;
@@ -2773,6 +2782,9 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 
 /* 深色外观只转换显示色。主题的画布、面板和选中色各自独立。 */
 :root[data-color-scheme="dark"] {
+  --appearance-strong: #f6a565;
+  --appearance-active: #4c3325;
+  --appearance-brand: #ffc497;
   color-scheme: dark;
   --canvas-grid-surface: #151416;
   --canvas-grid-color: #343134;
@@ -2844,6 +2856,9 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   --canvas-card-copy: #dfdbda;
 }
 :root[data-color-scheme="dark"][data-theme="mist"] {
+  --appearance-strong: #94bfff;
+  --appearance-active: #253f61;
+  --appearance-brand: #afcffc;
   --canvas-grid-surface: #10141d;
   --canvas-grid-color: #2c3442;
   --workspace-surface: #263648;
@@ -2862,6 +2877,9 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   --canvas-card-copy: #dce3f0;
 }
 :root[data-color-scheme="dark"][data-theme="pine"] {
+  --appearance-strong: #79ceac;
+  --appearance-active: #22463c;
+  --appearance-brand: #a3e0c9;
   --canvas-grid-surface: #101617;
   --canvas-grid-color: #293335;
   --workspace-surface: #253b33;
@@ -2977,6 +2995,24 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 }
 .workspace:not([data-compact-topbar]) .workspace-controls { justify-self: end; }
 
+/* 松绿浅色只有画布顶栏使用深墨底。保留选中页签、视图切换、快捷键和浮层自身的浅底深字。 */
+:root[data-theme="pine"][data-color-scheme="light"] .topbar:has(.topbar-grid) {
+  & :is(.workspace-brand, .project-create, .project-overflow, .project-search-trigger,
+    .project-tabs > button[aria-selected="false"], .workspace-actions > button:not(.project-directory-chip),
+    .project-menu-trigger, .topbar-context-more):not([aria-expanded="true"]) {
+    color: var(--canvas-tool-ink);
+    &:hover {
+      background: var(--workspace-hover);
+      color: var(--workspace-ink);
+    }
+  }
+  & .project-tabs > button[aria-selected="false"] small { color: inherit; }
+  & :is(.workspace-brand, .project-menu-trigger, .topbar-context-more)[aria-expanded="true"] {
+    background: var(--search-selected);
+    color: var(--workspace-ink);
+  }
+}
+
 .project-nav-workspace:has([data-enter-focus]) {
   justify-content: space-between;
   gap: 0;
@@ -3045,6 +3081,21 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   z-index: 4;
 }
 .workspace[data-compact-topbar] .topbar:has(.main-views) .workspace-actions { margin-left: 128px; width: calc(100% - 128px); }
+/* 紧凑顶栏为搜索和可横滚的操作区留出空间，沿用按钮的完整辅助名称。 */
+.workspace[data-compact-topbar] .project-menu-trigger { padding-inline: 4px; }
+.workspace[data-compact-topbar]:lang(en) .project-menu-trigger svg { display: none; }
+.workspace[data-compact-topbar] .topbar-context-primary:has(.topbar-short-label) .topbar-full-label { display: none; }
+.workspace[data-compact-topbar] .topbar-context-primary .topbar-short-label { display: inline; }
+@media (max-width: 480px) {
+  .workspace[data-compact-topbar] :is(.main-views button, .topbar-context-primary, .topbar-reference, .chat-entry) {
+    padding-inline: 4px;
+    font-size: 12px;
+  }
+  .workspace[data-compact-topbar] .topbar:has(.main-views) .workspace-actions {
+    margin-left: 104px;
+    width: calc(100% - 104px);
+  }
+}
 .board-entry {
   position: fixed;
   inset: var(--workspace-topbar-height) auto auto var(--workspace-gutter);

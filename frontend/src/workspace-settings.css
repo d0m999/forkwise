@@ -150,6 +150,11 @@
   color: var(--canvas-tool-active-ink);
   font-weight: 600;
 }
+.theme-options button:is([data-skin], [data-mode])[aria-pressed="true"] {
+  border-color: var(--appearance-strong);
+  background: var(--appearance-active);
+  color: var(--appearance-brand);
+}
 .settings-tooltips {
   margin-top: var(--search-space-xl);
   width: 100%;

@@ -12,6 +12,13 @@ const palette = {
   pine: { light: ['edf4f0','1e3c35','fac087','ffffff'], dark: ['101617','24463e','ffc58f','2a3235'] },
 };
 
+// R11 中主题与明暗的选中外框、底色和勾选文字独立于画布工具的选中色。
+const choice = {
+  apricot: { light: 'cf6a26 ffe8d5 924617', dark: 'f6a565 4c3325 ffc497' },
+  mist: { light: '427bc0 dceafb 275e9f', dark: '94bfff 253f61 afcffc' },
+  pine: { light: '27795f d5ede1 16604a', dark: '79ceac 22463c a3e0c9' },
+};
+
 export async function measure(page: Page) {
   return page.evaluate(async () => {
     const ctx = document.createElement('canvas').getContext('2d',{willReadFrequently:true})!;
@@ -32,8 +39,8 @@ export async function measure(page: Page) {
         return [...ctx.getImageData(0,0,1,1).data].map(v => v.toString(16).padStart(2,'0')).join('').replace(/ff$/, '');
       };
       return { x,y,width,height, lines, padding:s.padding, gap:s.gap, layer:s.zIndex, bg: rgb(s.backgroundColor), fg: rgb(s.color), stroke: s.stroke, paint: s.stroke === 'none' ? null : rgb(s.stroke),
-        color: s.color, background: s.backgroundColor, font: s.font, shadow: s.boxShadow, outline: s.outline,
-        border: s.border, radius: s.borderRadius, scroll: [e.scrollLeft,e.scrollTop], text: e.textContent?.slice(0,80),
+        color: s.color, background: s.backgroundColor, font: s.font, shadow: s.boxShadow, outline: s.outline, outlineColor: rgb(s.outlineColor),
+        edge: rgb(s.borderColor), border: s.border, radius: s.borderRadius, scroll: [e.scrollLeft,e.scrollTop], text: e.textContent?.slice(0,80),
         hit: !!target && e.contains(target), focus: e.matches(':focus-visible'), pressed: e.getAttribute('aria-pressed') };
     };
     const one = (selector: string) => {
@@ -70,15 +77,48 @@ function luminance(hex: string) {
   };
   return 0.2126*channel(0)+0.7152*channel(2)+0.0722*channel(4);
 }
+function contrast(fg: string, bg: string) {
+  const a = luminance(fg), b = luminance(bg);
+  return (Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);
+}
+
+// 顶栏有透明按钮、独立浅底和半透明选中底。按实际祖先层逐层合成，不能只看工具栏令牌。
+export async function topbarColors(page: Page) {
+  const readings = await page.evaluate(() => {
+    const ctx = document.createElement('canvas').getContext('2d',{willReadFrequently:true})!;
+    const hex = () => [...ctx.getImageData(0,0,1,1).data.slice(0,3)].map(v => v.toString(16).padStart(2,'0')).join('');
+    const selector = '.topbar :is(.workspace-brand,.workspace-wordmark,.project-create,.project-overflow,.project-tabs button,.project-tabs small,.project-search-trigger,kbd,.workspace-actions > button,.project-menu-trigger,.main-views button,.chat-entry,.topbar-context > button,.project-menu-popover [role=menuitem])';
+    return [...document.querySelectorAll(selector)].flatMap(el => {
+      const {x,y,width,height} = el.getBoundingClientRect();
+      const button = el.closest('button')!;
+      if (!width || !height || !button.contains(document.elementFromPoint(x+width/2,y+height/2))) return [];
+      const layers: string[] = [];
+      for (let node: Element|null = el; node; node=node.parentElement) {
+        const style = getComputedStyle(node);
+        if (style.display !== 'contents') layers.unshift(style.backgroundColor);
+      }
+      ctx.clearRect(0,0,1,1);
+      for (const layer of layers) { ctx.fillStyle = layer; ctx.fillRect(0,0,1,1); }
+      const bg = hex();
+      ctx.fillStyle = getComputedStyle(el).color;
+      ctx.fillRect(0,0,1,1);
+      return [{ name: button.className || button.getAttribute('aria-label') || button.textContent, tag: el.tagName,
+        fg: hex(), bg, hover: button.matches(':hover'), expanded: button.getAttribute('aria-expanded'),
+        disabled: button.matches(':disabled,[aria-disabled=true]'), x,y,width,height }];
+    });
+  });
+  return readings.map(r => ({...r, ratio: contrast(r.fg,r.bg)}));
+}
+
 export function contrasts(r: Reading) {
   const values: Record<string,number> = {};
   for (const key of ['title','tag','neutral','body','dock','tool','menu','dialog','line','pen'] as const) {
     const part = r[key];
     if (!part) continue;
-    const a = luminance(key === 'pen' ? part.paint! : part.fg);
-    const b = luminance(key === 'line' || key === 'pen' ? r.canvas!.bg : part.bg);
-    values[key] = (Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);
+    values[key] = contrast(key === 'pen' ? part.paint! : part.fg,
+      key === 'line' || key === 'pen' ? r.canvas!.bg : part.bg);
   }
+  if (r.tool?.focus) values.focus = contrast(r.tool.outlineColor,r.tool.bg);
   return values;
 }
 
@@ -89,7 +129,11 @@ export function failures(r: Reading, theme: keyof typeof palette, mode: 'light' 
     if (r[key]?.bg !== targets[i]) errors.push(key + ' ' + r[key]?.bg + ' ≠ ' + targets[i]);
   }
   for (const [key,value] of Object.entries(contrasts(r))) {
-    if (value < (['tool','line','pen'].includes(key) ? 3 : 4.5)) errors.push(key+' contrast '+value);
+    if (value < (['tool','line','pen','focus'].includes(key) ? 3 : 4.5)) errors.push(key+' contrast '+value);
+  }
+  if (r.dialog) {
+    const selected = r.choices.filter(c => c.pressed==='true');
+    if (selected.length!==2 || selected.some(c => [c.edge,c.bg,c.fg].join(' ') !== choice[theme][mode])) errors.push('appearance choice');
   }
   const dark = mode === 'dark';
   if (r.body?.bg !== r.card?.bg) errors.push('body');
