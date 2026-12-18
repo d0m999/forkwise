@@ -1927,7 +1927,7 @@ test('设置联验：同一工作台换肤、画图、读写、引用、跨研�
     const image = await loadImage(await (await download).path());
     const ctx = createCanvas(image.width, image.height).getContext('2d');
     ctx.drawImage(image, 0, 0);
-    expect([...ctx.getImageData(4, 4, 1, 1).data]).toEqual([233, 241, 249, 255]);
+    expect([...ctx.getImageData(4, 4, 1, 1).data]).toEqual([238, 243, 249, 255]);
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await button('甲起点').click();

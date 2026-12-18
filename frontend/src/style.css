@@ -1,5 +1,5 @@
 :root {
-  --canvas-grid-color: #d6d7cf;
+  --canvas-grid-color: #dbd5c9;
   --workspace-line: #e2e3dc;
   --workspace-ink: #292b29;
   --workspace-muted: #676961;
@@ -10,12 +10,12 @@
   --workspace-hover: #f0eee8;
   --canvas-tool-active: #ffdeb6;
   --canvas-tool-active-ink: #623c2a;
-  --canvas-tool-surface: #fffdf9;
-  --canvas-tool-ink: var(--workspace-ink);
+  --canvas-tool-surface: #ffffff;
+  --canvas-tool-ink: #2c2926;
   --apricot-sample: #f3ac64;
   --mist-sample: #679bce;
   --pine-sample: #163f36;
-  --canvas-grid-surface: #f6f5f1;
+  --canvas-grid-surface: #f8f5ef;
   --connector-ink: #626e81;
   --connector-stroke: 4;
   --connector-endpoint-size: 14px;
@@ -39,6 +39,8 @@
   background: #f6f7f9;
   font-synthesis: none;
   font-size: 14px;
+  --canvas-tool-selected: #f3ac64;
+  --canvas-tool-selected-ink: #4b2d20;
 }
 .project-tag, .tag-measure-chip { display: inline-block; padding: 3px 7px; border-radius: 4px; background: color-mix(in srgb, var(--tag-color) var(--tag-pigment, 55%), white); color: var(--tag-ink); font-size: 12px; line-height: 18px; }
 .card-attachments { display: grid; justify-items: start; gap: 4px; padding: 2px 10px 4px; }
@@ -2696,8 +2698,8 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 
 /* 只替换界面令牌。卡片标题色、标签色和画布对象样式仍由各自数据决定。 */
 :root[data-theme="mist"] {
-  --canvas-grid-surface: #e9f1f9;
-  --canvas-grid-color: #bdcfe1;
+  --canvas-grid-surface: #eef3f9;
+  --canvas-grid-color: #c6d1e0;
   --workspace-line: #afc5da;
   --workspace-card-line: #89accd;
   --workspace-ink: #1e354b;
@@ -2708,7 +2710,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   --workspace-hover: #deecfa;
   --canvas-tool-active: #c5dffc;
   --canvas-tool-active-ink: #154e84;
-  --canvas-tool-surface: #f8fbff;
+  --canvas-tool-surface: #ffffff;
   --search-selected: #d9eafa;
   --chat-primary: #a1ccf9;
   --chat-bg: #f2f7fc;
@@ -2718,10 +2720,13 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   --chat-user-bg: #dfedfc;
   --chat-border-strong: #9cb7d1;
   --chat-border-subtle: #d6e4f2;
+  --canvas-tool-ink: #1b2c43;
+  --canvas-tool-selected: #285c98;
+  --canvas-tool-selected-ink: #ffffff;
 }
 :root[data-theme="pine"] {
-  --canvas-grid-surface: #e9f3ec;
-  --canvas-grid-color: #b8d2c7;
+  --canvas-grid-surface: #edf4f0;
+  --canvas-grid-color: #c5d6cd;
   --workspace-line: #b6cec2;
   --workspace-card-line: #94b7a4;
   --workspace-ink: #183b31;
@@ -2731,8 +2736,8 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   --workspace-paper: #fbfefb;
   --workspace-hover: #deefe3;
   --canvas-tool-active: #ffcf99;
-  --canvas-tool-ink: #f2fcf5;
-  --canvas-tool-surface: var(--pine-sample);
+  --canvas-tool-ink: #f7fbf8;
+  --canvas-tool-surface: #1e3c35;
   --search-selected: #d4eadc;
   --chat-bg: #eff7f1;
   --chat-text: #183b31;
@@ -2741,6 +2746,8 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   --chat-user-bg: #d8eee0;
   --chat-border-strong: #8db8a2;
   --chat-border-subtle: #d1e5da;
+  --canvas-tool-selected: #fac087;
+  --canvas-tool-selected-ink: #402b17;
 }
 :root:is([data-theme="pine"], [data-theme="mist"], [data-color-scheme="dark"]) {
   --search-surface: var(--workspace-surface);
@@ -2767,8 +2774,8 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 /* 深色外观只转换显示色。主题的画布、面板和选中色各自独立。 */
 :root[data-color-scheme="dark"] {
   color-scheme: dark;
-  --canvas-grid-surface: #1d1b19;
-  --canvas-grid-color: #46413b;
+  --canvas-grid-surface: #151416;
+  --canvas-grid-color: #343134;
   --workspace-surface: #312e29;
   --workspace-paper: #292724;
   --workspace-hover: #433e36;
@@ -2777,8 +2784,8 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   --workspace-focus: #ffbc76;
   --canvas-tool-active: #604129;
   --canvas-tool-active-ink: #ffdab0;
-  --canvas-tool-surface: var(--workspace-surface);
-  --canvas-tool-ink: var(--workspace-ink);
+  --canvas-tool-surface: #3b3536;
+  --canvas-tool-ink: #f1ece9;
   --workspace-ink: #f2f1ed;
   --workspace-muted: #c2c4c7;
   color: var(--workspace-ink);
@@ -2831,10 +2838,14 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   --chat-success: var(--inline-green);
   --chat-success-bg: var(--inline-highlight-green);
   --chat-shadow: rgb(0 0 0 / 30%);
+  --canvas-tool-selected: #ffb581;
+  --canvas-tool-selected-ink: #402614;
+  --canvas-card-surface: #302e31;
+  --canvas-card-copy: #dfdbda;
 }
 :root[data-color-scheme="dark"][data-theme="mist"] {
-  --canvas-grid-surface: #131c27;
-  --canvas-grid-color: #35475b;
+  --canvas-grid-surface: #10141d;
+  --canvas-grid-color: #2c3442;
   --workspace-surface: #263648;
   --workspace-paper: #202c3b;
   --workspace-hover: #34485f;
@@ -2843,16 +2854,32 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   --workspace-focus: #91caff;
   --canvas-tool-active: #2b4c70;
   --canvas-tool-active-ink: #c5e4ff;
+  --canvas-tool-surface: #303e53;
+  --canvas-tool-ink: #e3ebfc;
+  --canvas-tool-selected: #96c4ff;
+  --canvas-tool-selected-ink: #102743;
+  --canvas-card-surface: #29313f;
+  --canvas-card-copy: #dce3f0;
 }
 :root[data-color-scheme="dark"][data-theme="pine"] {
-  --canvas-grid-surface: #121f1b;
-  --canvas-grid-color: #354c43;
+  --canvas-grid-surface: #101617;
+  --canvas-grid-color: #293335;
   --workspace-surface: #253b33;
   --workspace-paper: #1e302a;
   --workspace-hover: #354d42;
   --workspace-line: #49675a;
   --workspace-card-line: #638774;
-  --canvas-tool-surface: #123b31;
+  --canvas-tool-surface: #24463e;
+  --canvas-tool-ink: #f7fbf8;
+  --canvas-tool-selected: #ffc58f;
+  --canvas-tool-selected-ink: #402614;
+  --canvas-card-surface: #2a3235;
+  --canvas-card-copy: #dce5e3;
+}
+
+:root[data-color-scheme="dark"] .thought-card {
+  --card-color-ffffff: var(--canvas-card-surface);
+  color: var(--canvas-card-copy);
 }
 
 /* 固定明度，沿用原色相。淡色稍加饱和，默认和灰色标签保持中性。 */

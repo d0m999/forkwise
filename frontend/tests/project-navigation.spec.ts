@@ -1832,7 +1832,7 @@ test('两处外观即时同步，工具提示关闭后保留名称与焦点，�
   await expect(panel.getByRole('button', { name: '松绿深墨', pressed: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
-  await expect(dock).toHaveCSS('background-color', 'rgb(22, 63, 54)');
+  await expect(dock).toHaveCSS('background-color', 'rgb(30, 60, 53)');
   expect(await geometry()).toEqual(original);
   expect(await workspace.state()).toEqual(before);
   await select.press('Space');

@@ -212,8 +212,8 @@
 }
 
 .canvas-tool-button[aria-pressed="true"] {
-  background: var(--canvas-tool-active);
-  color: var(--canvas-tool-active-ink);
+  background: var(--canvas-tool-selected);
+  color: var(--canvas-tool-selected-ink);
   box-shadow: inset 0 -2px currentColor;
 }
 
@@ -794,8 +794,8 @@
 :root[data-theme="pine"] .canvas-zoom-tools .react-flow__controls-button:focus-visible {
   outline-color: currentColor;
 }
-:root[data-theme="pine"] .canvas-tool-button[aria-pressed="true"]:focus-visible {
-  outline-color: var(--canvas-tool-active-ink);
+.canvas-tool-button[aria-pressed="true"]:focus-visible {
+  outline-color: var(--canvas-tool-selected-ink);
 }
 
 /* 矮窗将卡旁操作分两行放在卡片侧面，给标题和上下连线入口让位。 */
