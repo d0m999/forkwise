@@ -33,3 +33,20 @@ for (const [width, height] of [[320,568], [850,400], [1440,900]] as const) {
     expect((await motion.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   });
 }
+
+test('切到英文后搜索图标不随桌面搜索框压缩', async ({page, workspace: _workspace}) => {
+  await page.locator('.workspace-brand').tap();
+  const nav = page.locator('#project-navigation');
+  await nav.getByRole('button', {name: '语言', exact: true}).tap();
+  await nav.getByRole('button', {name: 'English'}).tap();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  await page.keyboard.press('Escape');
+  if (await nav.isVisible()) await page.keyboard.press('Escape');
+  const search = page.getByRole('button', {name: 'Search cards in this project'});
+  for (const width of [654, 655, 656, 699, 700, 701, 799, 800, 801, 849, 850, 851, 959, 960, 961, 1023, 1024, 1025, 1440]) {
+    await page.setViewportSize({width, height: 768});
+    await search.tap({trial: true});
+    const icon = await search.locator('svg').boundingBox();
+    expect.soft([icon?.width, icon?.height], String(width)).toEqual([20, 20]);
+  }
+});

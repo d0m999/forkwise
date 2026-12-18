@@ -2365,6 +2365,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   line-height: 20px;
   white-space: nowrap;
 }
+.project-search-trigger > svg { flex: none; }
 .project-search-trigger > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .project-search-trigger kbd {
   margin-left: auto;
