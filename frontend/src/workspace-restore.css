@@ -45,3 +45,9 @@
 @media (max-width: 620px) {
   .review-content { grid-template-columns: 100%; grid-template-rows: 45% minmax(0, 1fr); }
 }
+.review-selection { display: flex; align-items: center; gap: .5rem; padding-inline-end: 1rem; border-bottom: 1px solid var(--workspace-line); }
+.review-selection label { flex: 1; min-width: 0; border: none; }
+.workspace-restore .review-selection > button:not(.react-flow__controls-button) { background: #365ec9; color: white; }
+.review-selection button:disabled { opacity: .6; }
+.retrieve-project { overflow-wrap: anywhere; }
+.retrieve-project [role="alert"] { color: var(--workspace-danger, #ad3030); }

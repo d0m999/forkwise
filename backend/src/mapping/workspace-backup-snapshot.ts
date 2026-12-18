@@ -396,7 +396,7 @@ export async function writeWorkspaceSnapshot(source: Database.Database, destinat
   }
 }
 
-function projectIdentities(db: Database.Database, identities = members(db)) {
+export function projectIdentities(db: Database.Database, identities = members(db)) {
   const names = new Map((db.prepare('SELECT id,name FROM mapping_projects').all() as { id: string; name: string }[])
     .map(project => [project.id, project.name]));
   return identities.map(({ id, origin }) => ({ id, origin, name: names.get(id)! }));

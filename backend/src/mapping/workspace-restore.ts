@@ -3,6 +3,9 @@ import { lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { DomainError, requireThat } from '../domain/errors.js';
+import type { AccessService } from '../services/access.js';
+import { OrganizeTasks } from './organize.js';
+import { buildFullPackage, startRetrievalSizeCheck } from './full-package.js';
 import type { Project } from './contracts.js';
 import { readHistory } from './history.js';
 import { readAsset } from './media.js';
@@ -42,10 +45,27 @@ export function checkedCopy(copy: ReviewCopy, retention: BackupRetention) {
 
 // Each request has its own read-only connection. No workspace startup, migrations,
 // execution, external references or background task runners are available here.
-export function readCopy(path: string, projectId: string, attachment?: { cardId: string; assetId: string }) {
+function withCopy<T>(path: string, read: (db: Database.Database) => T): T {
   const db = new Database(path, { readonly: true, fileMustExist: true });
   try {
     db.pragma('trusted_schema = OFF');
+    return read(db);
+  } finally {
+    db.close();
+  }
+}
+
+export function packageCopy(path: string, projectId: string, createdAt: string, access: AccessService, limit: number) {
+  return withCopy(path, db => {
+    const countBytes = startRetrievalSizeCheck(db, projectId, limit);
+    // Project task state at backup time so retries produce the same receipt fingerprint.
+    const tasks = new OrganizeTasks(db, access).archive(projectId, Date.parse(createdAt), countBytes);
+    return buildFullPackage(db, projectId, createdAt, undefined, tasks, limit);
+  });
+}
+
+export function readCopy(path: string, projectId: string, attachment?: { cardId: string; assetId: string }) {
+  return withCopy(path, db => {
     const project = db.prepare('SELECT id,name,version_id AS versionId,revision FROM mapping_projects WHERE id=?')
       .get(projectId) as Project | undefined;
     requireThat(project, 'NOT_FOUND', '副本中没有这项研究。', 404);
@@ -62,7 +82,5 @@ export function readCopy(path: string, projectId: string, attachment?: { cardId:
     const imageIds = new Set(state.images?.map(image => image.content.assetId));
     const media = [...imageIds].map(id => readAsset(db, projectId, id)).filter(asset => asset.kind !== 'file');
     return { state: { ...state, media, history: readHistory(db, project) } };
-  } finally {
-    db.close();
-  }
+  });
 }

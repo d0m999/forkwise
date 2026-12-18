@@ -127,6 +127,10 @@ it.skipIf(!ageDirectory)('查证原文、实际访问回执和候选经过真实
       { method: 'POST', headers: { 'X-Backup-Review': review } });
     expect(await json(await inspect('project/pending'))).toMatchObject({ cards: [pending] });
     expect(await json(await inspect('project/p'))).toMatchObject({ cards: before.cards });
+    const taskPreview = await json(await source.request(backupEndpoint + '/review/retrieve/p', {
+      method: 'POST', headers: { 'X-Backup-Review': review }, body: JSON.stringify({ action: 'preview' }),
+    }));
+    expect(taskPreview).toMatchObject({ extensionKeys: expect.arrayContaining(['forkwiseOrganize']), failures: [] });
     expect((await inspect('close')).status).toBe(204);
     expect(sha(readFileSync(copyPath))).toEqual(copyDigest);
     expect(await json(await source.request(`${tasks}/${id}`))).toEqual(receipt);
@@ -759,11 +763,28 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
     expect(await (await inspect('asset/p/card/attachment')).text()).toBe(attachmentBytes.toString());
     for (const path of ['asset/old/card/attachment', 'asset/p/wrong/attachment', 'asset/old/card/restricted-file'])
       expect((await inspect(path)).status).toBe(404);
+    const retrieve = (id: string, body: unknown, token = source.token) =>
+      source.request(backupEndpoint + '/review/retrieve/' + id, { method: 'POST', body: JSON.stringify(body),
+        headers: { 'X-Backup-Review': review, 'Content-Type': 'application/json', Authorization: 'Bearer ' + token } });
+    const projectsBefore = await json<Project[]>(await source.request('/mapping/projects'));
+    for (const token of [agent, scopedHuman]) expect((await retrieve('p', { action: 'preview' }, token)).status).toBe(403);
+    const previewProject = await json<{ proof: string }>(await retrieve('p', { action: 'preview' }));
+    expect(previewProject).toMatchObject({ sourceProjectId: 'p', suggestedName: '合成工作台', failures: [] });
+    expect(await json(await retrieve('old', { action: 'preview' }))).toMatchObject({
+      gaps: expect.arrayContaining([expect.stringContaining('来源权利限制')]),
+    });
+    const target = 'acaa20f1-04a1-4367-9132-b4ad946cb609';
+    const confirm = { action: 'confirm', proof: previewProject.proof, projectId: target, name: '合成工作台', workspaceDirectory: { mode: 'default' } };
+    expect((await retrieve('p', { ...confirm, base64: 'AAAA' })).status).toBe(400);
+    expect((await retrieve('old', confirm)).status).toBe(409);
+    expect(await json(await retrieve('p', confirm), 409)).toMatchObject({ code: 'PROJECT_DIRECTORY_CONFLICT' });
+    expect(await json(await source.request('/mapping/projects'))).toEqual(projectsBefore);
     const database = join(restored.directory, 'workspace.sqlite');
     const moved = join(root, 'moved-database');
     const original = readFileSync(database);
     writeFileSync(database, Buffer.concat([original, Buffer.from('changed')]));
     expect((await inspect('project/p')).status).toBe(409);
+    expect((await retrieve('p', confirm)).status).toBe(409);
     expect((await build()).status).toBe(409);
     expect(readFileSync(database).length).toBe(original.length + 7);
     writeFileSync(database, original);
@@ -776,8 +797,23 @@ it.skipIf(!ageDirectory)('WAL 在线下载真密文、保留原件与完整历�
     expect((await inspect('project/p')).status).toBe(409);
     expect((await build()).status).toBe(409);
     renameSync(moved, database);
+    const destination = join(root, 'destination');
+    mkdirSync(destination);
+    const renamed = { ...confirm, workspaceDirectory: { mode: 'existing', path: destination } };
+    const retrieved = await json(await retrieve('p', renamed));
+    expect(await json(await retrieve('p', renamed))).toEqual(retrieved);
+    expect(await json(await source.request('/mapping/projects'))).toHaveLength(projectsBefore.length + 1);
+    const copyUrl = '/mapping/projects/' + target;
+    const result = await json<ProjectState>(await source.request(copyUrl));
+    expect(result.project).toMatchObject({ name: '合成工作台', revision: 1, id: target });
+    expect(result.cards[0]!.id).not.toBe('card');
+    const newAsset = result.cards[0]!.attachments!.items[0]!.assetId;
+    expect(await (await source.request(copyUrl + '/assets/' + newAsset + '/content')).text()).toBe(attachmentBytes.toString());
+    expect(await json(await source.request(copyUrl + '/history'))).toMatchObject({ undo: [], redo: [] });
+    expect(await json(await source.request(mappingEndpoint + '/history'))).toEqual(historyBefore);
     expect((await inspect('close')).ok).toBe(true);
     expect((await inspect('project/p')).ok).toBe(false);
+    expect((await retrieve('p', renamed)).status).toBe(403);
     expect(sha(readFileSync(database))).toBe(manifest.database.sha256);
     const reopened = await launch(restored.directory, { PATH: root });
     children.push(reopened.child);
@@ -1746,9 +1782,15 @@ it.skipIf(!ageDirectory)('外部密文在新装校验，选错不回退，按来
     }), 201);
     const inspect = () => fresh.request(backupEndpoint + '/review/project/p', { method: 'POST', headers: { 'X-Backup-Review': review } });
     expect(await json(await inspect())).toMatchObject({ project: { id: 'p', name: '同名' } });
+    const retrieve = (body: unknown) => fresh.request(backupEndpoint + '/review/retrieve/p', {
+      method: 'POST', headers: { 'X-Backup-Review': review, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const checked = await json<{ proof: string }>(await retrieve({ action: 'preview' }));
     const mapping = openMapping(fresh.directory);
     try { mapping.access.revoke(sha(fresh.token)); } finally { mapping.close(); }
     expect((await inspect()).status).toBe(401);
+    expect((await retrieve({ action: 'confirm', proof: checked.proof, projectId: crypto.randomUUID(),
+      name: '撤权后不可取回', workspaceDirectory: { mode: 'default' } })).status).toBe(401);
     expect(readdirSync(copy.directory)).toEqual(['workspace.sqlite']);
   } finally {
     for (const child of children.reverse()) await stop(child);

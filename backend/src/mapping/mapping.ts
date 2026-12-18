@@ -418,11 +418,11 @@ export class Mapping {
     })();
   }
 
-  previewImport(base64: string, actor: Principal): ImportPreview {
+  previewImport(base64: string, actor: Principal, source: 'package' | 'workspace' = 'package'): ImportPreview {
     return this.db.transaction(() => {
       this.access.validate(actor);
       this.access.human(actor);
-      return previewPackageSource(base64);
+      return previewPackageSource(base64, source);
     })();
   }
 
@@ -531,8 +531,8 @@ export class Mapping {
   private commit(input: unknown, actor: Principal, candidate?: {text:string; origin:ChatCandidateOrigin},
     recognition?: ShortLinkResult, metadata?: MetadataResult, titleApproval?: ApprovedExternalTitle,
     layoutApproval?: ApprovedExternalLayout, candidateApproval?: ApprovedExternalCandidate): Receipt {
-    return this.db
-      .transaction(() => {
+    let rollbackDirectory: (() => void) | undefined;
+    const transaction = this.db.transaction(() => {
         // Re-read the session row once per execute: project, edit and layout
         // checks all use this snapshot, so a grant revoked or narrowed after
         // issue is never honoured from memory.
@@ -1141,7 +1141,8 @@ export class Mapping {
             if (prior) throw new DomainError('ID_CONFLICT', '前一次导入已生效。', 409, { priorImport: prior });
             throw error;
           }
-          bindProjectDirectory(this.db, this.options.defaultProjectParent, command.projectId, command.payload);
+          bindProjectDirectory(this.db, this.options.defaultProjectParent, command.projectId, command.payload,
+            rollback => { rollbackDirectory = rollback; });
           changedIds = [command.projectId];
           after = this.project(command.projectId);
         } else if (command.type === 'thought.create' || command.type === 'organize.add' || command.type === 'chat.candidate.add' || command.type === 'external.candidate.add') {
@@ -1595,8 +1596,13 @@ export class Mapping {
           );
         this.options.checkpoint?.('receipt', structuredClone(change));
         return receipt;
-      })
-      .immediate();
+      });
+    try {
+      return transaction.immediate();
+    } catch (error) {
+      rollbackDirectory?.();
+      throw error;
+    }
   }
 
   observe(query: ObserveQuery, actor: Principal) {

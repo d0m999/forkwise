@@ -71,9 +71,9 @@ export class OrganizeTasks {
       ? 'current' : 'changed';
   }
 
-  private view(projectId: string, task: StoredTask): OrganizeTask {
+  private view(projectId: string, task: StoredTask, now?: number): OrganizeTask {
     const data = structuredClone(task);
-    this.expire(data);
+    this.expire(data, now);
     const { candidateId, cutCandidateIds, deadline, modelDigest, configuredModelDigest, startRequestId, attempts, ...value } = data;
     const candidateState = this.candidateState(projectId, data);
     const freshness = this.freshness(projectId, task.input);
@@ -112,8 +112,12 @@ export class OrganizeTasks {
     return this.store.list(projectId, cardId, verification);
   }
 
-  archive(projectId: string) {
-    return this.store.all(projectId).map(task => this.view(projectId, task));
+  archive(projectId: string, now?: number, countBytes?: (bytes: number) => void) {
+    return Array.from(this.store.iterate(projectId), task => {
+      const projected = this.view(projectId, task, now);
+      countBytes?.(Buffer.byteLength(JSON.stringify(projected)));
+      return projected;
+    });
   }
 
   get(projectId: string, id: string, actor: Principal): OrganizeTaskView {
@@ -402,8 +406,8 @@ export class OrganizeTasks {
     task.usage = usage;
   }
 
-  private expire(task: StoredTask) {
-    if (task.state !== 'running' || task.deadline > Date.now()) return false;
+  private expire(task: StoredTask, now = Date.now()) {
+    if (task.state !== 'running' || task.deadline > now) return false;
     this.finishAttempt(task, 'interrupted', task.usage, null, '运行已中断，可以重试', new Date(task.deadline).toISOString());
     return true;
   }

@@ -44,10 +44,10 @@ export class OrganizeStore {
     return rows.map(({ fixture, ...summary }) => ({ ...summary, ...(fixture ? { verificationFixture: true } : {}) }));
   }
 
-  all(projectId: string): StoredTask[] {
+  *iterate(projectId: string): Iterable<StoredTask> {
     const rows = this.db.prepare('SELECT task FROM mapping_organize_tasks WHERE project_id=? ORDER BY rowid')
-      .all(projectId) as { task: string }[];
-    return rows.map(row => JSON.parse(row.task) as StoredTask);
+      .pluck().iterate(projectId) as Iterable<string>;
+    for (const row of rows) yield JSON.parse(row) as StoredTask;
   }
 
   get(projectId: string, id: string): StoredTask {

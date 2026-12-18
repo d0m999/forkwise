@@ -26,6 +26,9 @@ type RecordName = keyof typeof RECORD_QUERIES;
 type JsonRecord = Record<string, unknown>;
 
 function records(db: Database.Database, projectId: string, name: RecordName): { parsed: unknown[]; stored: { json: string }[] } {
+  // A validated pre-video workspace is opened read-only, without running migrations.
+  if (db.readonly && name === 'videos' && !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='mapping_videos'").get())
+    return { parsed: [], stored: [] };
   const rows = db.prepare(RECORD_QUERIES[name]).all(projectId) as { value: string }[];
   return {
     parsed: rows.map((row) => JSON.parse(row.value) as unknown),
@@ -42,6 +45,55 @@ function redactSecrets(value: unknown): unknown {
     copy[key] = redactSecrets(child);
   }
   return copy;
+}
+
+// Retrieval only. Count a lower bound before materializing all rows or
+// allocating the ZIP. Individual JSON rows and originals still need memory. The HTTP boundary still checks the final ZIP.
+export function startRetrievalSizeCheck(db: Database.Database, projectId: string, limit: number) {
+  let minimum = 0;
+  function count(bytes: number) {
+    minimum += bytes;
+    if (minimum > limit) throw new DomainError('BACKUP_PACKAGE_LIMIT',
+      `完整项目包至少为 ${minimum} 字节，超过取回上限 ${limit} 字节（命令上限 48 MiB）。请保留备份，继续只读核对。`, 413);
+  }
+  // Current records and versions each appear twice: parsed and as stored JSON strings.
+  for (const [name, query] of Object.entries({ ...RECORD_QUERIES, versions: 'SELECT value FROM mapping_versions WHERE project_id=?' })) {
+    if (name === 'videos' && !db.prepare("SELECT 1 FROM sqlite_schema WHERE name='mapping_videos'").get()) continue;
+    const values = db.prepare(query).pluck().iterate(projectId) as Iterable<string>;
+    for (const value of values) {
+      count(Buffer.byteLength(JSON.stringify(value)));
+      count(Buffer.byteLength(JSON.stringify(JSON.parse(value))));
+    }
+  }
+  // Use the exporter's JS parser and decoder for deep vendor metadata and non-canonical base64.
+  const assets = db.prepare('SELECT value FROM mapping_assets WHERE project_id=?').pluck().iterate(projectId) as Iterable<string>;
+  for (const value of assets) {
+    const asset = JSON.parse(value) as unknown;
+    count(Buffer.byteLength(JSON.stringify(asset)));
+    for (const resource of resourceDrafts([asset], null)) count(resource.bytes.length);
+  }
+
+  // Include keys and structure, using the exporter's JSON semantics even when
+  // vendor data exceeds SQLite's JSON nesting limit. Live tasks only append.
+  const archive = db.prepare('SELECT research, extensions FROM mapping_import_archive WHERE project_id=?')
+    .get(projectId) as { research: string; extensions: string } | undefined;
+  if (archive) {
+    const research = JSON.parse(archive.research) ?? null;
+    count(Buffer.byteLength(JSON.stringify(research)));
+    for (const resource of resourceDrafts([], research)) count(resource.bytes.length);
+    count(Buffer.byteLength(JSON.stringify(JSON.parse(archive.extensions) ?? {})));
+  }
+  // JSON formatting and credentials are not part of the exported history.
+  // Walk one entry at a time so an oversized change log never accumulates in memory.
+  const rows = db.prepare(`
+    SELECT receipt AS value FROM mapping_changes WHERE project_id=?
+    UNION ALL SELECT value FROM mapping_history WHERE project_id=?
+    UNION ALL SELECT history FROM mapping_import_archive WHERE project_id=?
+    UNION ALL SELECT changes FROM mapping_import_archive WHERE project_id=?
+  `).pluck().iterate(projectId, projectId, projectId, projectId) as Iterable<string>;
+  for (const value of rows) count(Buffer.byteLength(JSON.stringify(redactSecrets(JSON.parse(value)))));
+  // Continue the same budget as each live task is projected for the archive.
+  return count;
 }
 
 function stackOf(mapping: {
@@ -114,14 +166,13 @@ interface DraftResource {
   bytes: Buffer;
 }
 
-function resourceDrafts(assets: unknown[], research: unknown): DraftResource[] {
-  const drafts: DraftResource[] = [];
+function* resourceDrafts(assets: unknown[], research: unknown): Generator<DraftResource> {
   for (const asset of assets) {
     if (!asset || typeof asset !== 'object') continue;
     const record = asset as JsonRecord;
     if (typeof record.id !== 'string' || typeof record.mime !== 'string' || typeof record.base64 !== 'string' || record.base64.length === 0)
       continue;
-    drafts.push({ id: record.id, mime: record.mime, bytes: Buffer.from(record.base64, 'base64') });
+    yield { id: record.id, mime: record.mime, bytes: Buffer.from(record.base64, 'base64') };
   }
   const files = research && typeof research === 'object' ? (research as JsonRecord).files : undefined;
   if (Array.isArray(files)) {
@@ -129,18 +180,16 @@ function resourceDrafts(assets: unknown[], research: unknown): DraftResource[] {
       if (!file || typeof file !== 'object') continue;
       const record = file as JsonRecord;
       if (typeof record.id !== 'string' || typeof record.base64 !== 'string' || record.base64.length === 0) continue;
-      drafts.push({
+      yield {
         id: `research:${record.id}`,
         mime: typeof record.mime === 'string' ? record.mime : 'application/octet-stream',
         bytes: Buffer.from(record.base64, 'base64'),
-      });
+      };
     }
   }
-  drafts.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
-  return drafts;
 }
 
-export function buildFullPackage(db: Database.Database, projectId: string, exportedAt: string, research?: unknown, organizeTasks: OrganizeTask[] | null = []): Buffer {
+export function buildFullPackage(db: Database.Database, projectId: string, exportedAt: string, research?: unknown, organizeTasks: OrganizeTask[] | null = [], retrievalLimit?: number): Buffer {
   const project = db
     .prepare('SELECT id, name, version_id AS versionId, revision FROM mapping_projects WHERE id=?')
     .get(projectId) as { id: string; name: string; versionId: string; revision: number } | undefined;
@@ -194,7 +243,8 @@ export function buildFullPackage(db: Database.Database, projectId: string, expor
     }[]
   ).map((row) => ({ revision: row.revision, receipt: redactSecrets(JSON.parse(row.receipt) as unknown) }));
   const mappingRecords = Object.fromEntries((Object.keys(RECORD_QUERIES) as RecordName[]).map((name) => [name, loaded[name].parsed]));
-  const drafts = resourceDrafts(assets, effectiveResearch);
+  const drafts = [...resourceDrafts(assets, effectiveResearch)];
+  drafts.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
   const resources = drafts.map((draft, index) => {
     const sha256 = assetHash(draft.bytes);
     return {
@@ -231,8 +281,15 @@ export function buildFullPackage(db: Database.Database, projectId: string, expor
     resources: resources.map(({ id, mime, sha256, path }) => ({ id, mime, sha256, path })),
     extensions,
   };
-  return writeZip([
+  const entries = [
     { name: 'forkwise-project.json', data: Buffer.from(JSON.stringify(manifest)) },
     ...resources.map((resource) => ({ name: resource.path, data: resource.bytes })),
-  ]);
+  ];
+  if (retrievalLimit !== undefined) {
+    // STORE writes a 30-byte header and a 46-byte directory entry per file, plus the end record.
+    const size = entries.reduce((sum, entry) => sum + 30 + 46 + 2 * Buffer.byteLength(entry.name) + entry.data.length, 22);
+    if (size > retrievalLimit) throw new DomainError('BACKUP_PACKAGE_LIMIT',
+      `完整项目包为 ${size} 字节，超过取回上限 ${retrievalLimit} 字节（命令上限 48 MiB）。请保留备份，继续只读核对。`, 413);
+  }
+  return writeZip(entries);
 }

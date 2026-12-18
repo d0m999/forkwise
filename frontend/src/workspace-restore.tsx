@@ -15,16 +15,16 @@ import { ImageSurface } from './image-surface';
 import { downloadBlob } from './download';
 import { workspaceError } from './workspace-error';
 import { WorkspaceLanguage } from './workspace-language';
+import { WorkspaceRetrieve } from './workspace-restore-retrieve';
+import type { BackupProps, BackupPreview } from './workspace-backup';
 import './workspace-restore.css';
 
 type Snapshot = ProjectState & { history: ProjectHistory; media: MediaAsset[] };
-type ReviewProps = {
+export type ReviewProps = Pick<BackupProps, 'onRetrieved' | 'onUnauthorized' | 'reviewing'> & {
   createdAt: string;
-  projects: { id: string; name: string }[];
-  request: (path: string, signal: AbortSignal) => Promise<Response>;
+  projects: BackupPreview['projects'];
+  request: (path: string, signal: AbortSignal, body?: object) => Promise<Response>;
   close: () => void;
-  onUnauthorized: () => void;
-  reviewing: (open: boolean) => void;
 };
 
 const historyNames = new Map<string, [string, string]>([
@@ -100,12 +100,13 @@ function ReviewCanvas({ scene, select, en }: { scene: Snapshot; select: (card: C
   </div>;
 }
 
-export function WorkspaceRestore({ projects, createdAt, request, reviewing, close, onUnauthorized }: ReviewProps) {
+export function WorkspaceRestore({ projects, createdAt, request, reviewing, close, onUnauthorized, onRetrieved }: ReviewProps) {
   const language = useContext(WorkspaceLanguage);
   const en = language === 'en';
   const dialog = useRef<HTMLDialogElement>(null);
   const [id, setId] = useState(projects[0]?.id);
   const [scene, setScene] = useState<Snapshot>();
+  const [retrieving, setRetrieving] = useState(false);
   const [card, select] = useState<Card>();
   const [error, setError] = useState('');
   const active = useRef<AbortController | null>(null);
@@ -162,17 +163,17 @@ export function WorkspaceRestore({ projects, createdAt, request, reviewing, clos
   }
   const title = en ? 'Restored copy · Read only' : '恢复副本 · 只读';
   return createPortal(<dialog ref={dialog} className="workspace-restore" data-project-navigation aria-label={title}
-    onCancel={event => { event.preventDefault(); leave(); }}
+    onCancel={event => { event.preventDefault(); if (!retrieving) leave(); }}
     onKeyDown={event => {
       event.stopPropagation();
-      if ((event.ctrlKey || event.metaKey) && ['z', 'y', 's', 'v', 'x'].includes(event.key.toLowerCase())) event.preventDefault();
+      if (!retrieving && (event.ctrlKey || event.metaKey) && ['z', 'y', 's', 'v', 'x'].includes(event.key.toLowerCase())) event.preventDefault();
     }}>
     <header>
       <strong>{title}</strong>
       <time dateTime={createdAt}>{new Date(createdAt).toLocaleString(en ? 'en' : 'zh-CN')}</time>
       <button type="button" onClick={leave}>{en ? 'Return to workspace' : '返回原工作台'}</button>
     </header>
-    {id ? <label>{en ? 'Project' : '研究'}
+    {id ? <div className="review-selection"><label>{en ? 'Project' : '研究'}
       <select value={id} onChange={event => {
         if (event.target.value === id) return;
         active.current?.abort();
@@ -183,7 +184,9 @@ export function WorkspaceRestore({ projects, createdAt, request, reviewing, clos
       }}>
         {projects.map(item => <option key={item.id} value={item.id}>{item.name} · {item.id}</option>)}
       </select>
-    </label> : <p>{en ? 'No saved projects' : '副本中没有研究'}</p>}
+    </label>
+      <button type="button" disabled={!scene} onClick={() => setRetrieving(true)}>{en ? 'Retrieve as new project' : '取回为新研究'}</button>
+    </div> : <p>{en ? 'No saved projects' : '副本中没有研究'}</p>}
     {error ? <p role="alert">{error}</p> : scene && <div className="review-content">
       <ReviewCanvas scene={scene} select={select} en={en} />
       <aside>
@@ -208,5 +211,7 @@ export function WorkspaceRestore({ projects, createdAt, request, reviewing, clos
         </div>)}
       </aside>
     </div>}
+    {retrieving && <WorkspaceRetrieve project={projects.find(item => item.id === id)!} createdAt={createdAt}
+      request={request} onRetrieved={onRetrieved} onUnauthorized={onUnauthorized} close={() => setRetrieving(false)} />}
   </dialog>, document.body);
 }

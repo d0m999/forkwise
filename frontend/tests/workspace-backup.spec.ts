@@ -737,6 +737,11 @@ test('首次受管备份核对、重试保存、重开免密并解密三份真�
     const review = page.getByRole('dialog', { name: '恢复副本 · 只读' });
     await expect(review.getByRole('button', { name: '首份合成研究' })).toBeVisible();
     await expect(review).not.toContainText('第二份合成研究');
+    await review.getByRole('button', { name: '取回为新研究' }).click();
+    const retrieve = page.getByRole('dialog', { name: '取回为新研究' });
+    await retrieve.getByRole('button', { name: '确认取回' }).click();
+    await expect(retrieve).toContainText('已取回');
+    await retrieve.getByRole('button', { name: '完成' }).click();
     await page.keyboard.press('Escape');
     await expect(page.locator('.thought-card')).toContainText('第二份合成研究');
     expect(saves).toBe(pendingSaves);
@@ -1125,6 +1130,191 @@ test('每日自动备份失败后显示本机可用状态，跨期重开清理�
       await dialog.locator('.workspace-backup-result').filter({ hasText: '自动备份' }).scrollIntoViewIfNeeded();
       await page.screenshot({ path: testInfo.outputPath('daily-recovered.png') });
     }
+  } finally {
+    if (server) await stop(server, record);
+    rmSync(root, { recursive: true });
+    expect(existsSync(root)).toBe(false);
+    record({ event: 'directory-reclaimed' });
+  }
+});
+
+test('从只读副本取回为新研究，失败后重试、丢失回执和重开均保持独立', async ({ page }, testInfo) => {
+  test.skip(!ageDirectory, '需要隔离的 age 和 age-keygen');
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'forkwise-retrieve-')));
+  const evidence = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
+  const record: RecordResource = event => {
+    if (evidence) appendFileSync(evidence, JSON.stringify({ at: new Date().toISOString(), fixturePID: process.pid, fixturePPID: process.ppid, directory: root, ...event }) + '\n');
+  };
+  record({ event: 'allocate-directory' });
+  const directory = join(root, 'source');
+  let server: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const identity = join(root, 'key');
+    const keygen = join(ageDirectory!, 'age-keygen');
+    execFileSync(keygen, ['-pq=false', '-o', identity], { env: {}, stdio: 'pipe' });
+    const settings = { PATH: ageDirectory, FORKWISE_BACKUP_RECIPIENT: execFileSync(keygen, ['-y', identity], { env: {}, encoding: 'utf8' }).trim() };
+    server = await start(directory, settings, record);
+    await page.goto(server.url);
+    await createTestProject(page, '原研究');
+    await place(page, '备份里的卡片', 375, 250);
+    const get = async (path: string) => (await page.request.get(new URL('/api/mapping/projects' + path, page.url()).href)).json();
+    const original = (await get(''))[0].id;
+    const card = (await get('/' + original)).cards[0];
+    const bytes = Buffer.from('独立原件');
+    for (const command of [
+      { type: 'asset.save', payload: { id: 'original', kind: 'file', name: '原件.txt', mime: 'text/plain', base64: bytes.toString('base64') } },
+      { type: 'card.attachment.add', expected: { attachments: null }, payload: { id: card.id, assetId: 'original', name: '原件.txt' } },
+      { projectId: 'large', type: 'project.create', payload: { name: '超限研究', workspaceDirectory: { mode: 'default' } } },
+    ]) {
+      const response = await page.request.post(server.origin + '/api/mapping/execute', {
+        headers: { Origin: server.origin }, data: { commandId: crypto.randomUUID(), projectId: original, expected: null, ...command },
+      });
+      expect(response.ok(), await response.text()).toBe(true);
+    }
+    const dbPath = join(directory, 'workspace.sqlite');
+    const db = new Database(dbPath);
+    try {
+      const archive = db.prepare("INSERT INTO mapping_import_archive VALUES(?,?,'{\"undo\":[],\"redo\":[]}','[]',?)");
+      archive.run(original, JSON.stringify({ format: 'forkwise-project', schemaVersion: 1, project: { id: original }, objects: [{ id: 's', kind: 'source', data: { rights: 'restricted' } }],
+        materials: [{ id: 'missing-text', omission: '来源限制' }, { id: 'missing-copy', text: null, omission: '原文未随附' }],
+        files: [{ id: 'limited', name: '受限报告.pdf', sourceId: 's', base64: null, omission: '来源权利限制，仅导出索引' }] }), '{}');
+      archive.run('large', 'null', JSON.stringify({ data: 'x'.repeat(36 * 1024 * 1024) }));
+    } finally { db.close(); }
+    await page.reload();
+    await expect(page.getByRole('status')).toHaveText('已保存到本机');
+    const history = await get('/' + original + '/history');
+    const { dialog } = await openBackup(page);
+    await dialog.getByRole('button', { name: '立即备份' }).click();
+    const download = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: '另存加密文件' }).click();
+    const external = join(root, 'backup.tar.age');
+    await (await download).saveAs(external);
+    await dialog.getByRole('button', { name: '从文件恢复' }).click();
+    await dialog.getByLabel('加密备份文件').setInputFiles(external);
+    await dialog.getByLabel('本次恢复密钥文件').setInputFiles(identity);
+    await dialog.getByRole('button', { name: '校验备份', exact: true }).click();
+    await dialog.getByRole('button', { name: '建立恢复副本' }).click();
+    await dialog.getByRole('button', { name: '打开副本核对' }).click();
+    const review = page.getByRole('dialog', { name: '恢复副本 · 只读' });
+    const select = review.getByRole('combobox', { name: '研究', exact: true });
+    const retrieve = review.getByRole('button', { name: '取回为新研究' });
+    await select.selectOption('large');
+    await expect(retrieve).toBeVisible({ timeout: 3000 });
+    await retrieve.click();
+    const preview = page.getByRole('dialog', { name: '取回为新研究' });
+    await expect(preview.getByRole('alert')).toContainText('超过取回上限');
+    await preview.getByRole('button', { name: '取消' }).click();
+    await select.selectOption(original);
+    // Another workspace tab adds a same-name project after the backup was validated.
+    const other = 'same-name-other-id';
+    const add = await page.request.post(server.origin + '/api/mapping/execute', {
+      headers: { Origin: server.origin }, data: { type: 'project.create', commandId: crypto.randomUUID(), projectId: other,
+        expected: null, payload: { name: '原研究', workspaceDirectory: { mode: 'existing', path: root } } },
+    });
+    expect(add.ok()).toBe(true);
+    const before = await get('');
+    const url = '**/review/retrieve/' + original;
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    await page.route(url, async route => {
+      const response = await route.fetch();
+      await hold;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    const started = page.waitForRequest(url);
+    await retrieve.click();
+    await started;
+    await preview.getByRole('button', { name: '取消' }).click();
+    release();
+    await expect(review).toBeVisible();
+    await retrieve.click();
+    const name = preview.getByRole('textbox', { name: '新研究名称' });
+    await expect(name).toHaveValue(/^原研究 \d{4}-\d{2}-\d{2}$/);
+    const gaps = preview.getByRole('region', { name: '导入缺口' });
+    await expect(gaps.getByRole('listitem').filter({ hasText: '受限报告.pdf' })).toHaveCount(1);
+    await expect(gaps.getByRole('listitem').filter({ hasText: 'missing-text' })).toHaveText(/missing-text.*来源限制/, { timeout: 3000 });
+    await expect(gaps.getByRole('listitem').filter({ hasText: 'missing-copy' })).toHaveText(/missing-copy.*原文未随附/);
+    await expect(preview).toContainText('来源权利限制');
+    await expect(preview).toContainText('48 MiB');
+    await expect(preview).toContainText(original);
+    await expect(preview).toContainText(other, { timeout: 3000 });
+    await expect(preview).toContainText(before.find((item: { id: string }) => item.id === other).versionId);
+    await expect(preview).not.toContainText('超限研究');
+    await name.fill('超限研究');
+    await expect(preview).toContainText('超限研究 · large');
+    await expect(preview).toContainText(other);
+    await name.fill('新名称');
+    await expect(preview).not.toContainText('超限研究');
+    if (process.env.FORKWISE_BACKUP_CAPTURE === '1') await page.screenshot({ path: testInfo.outputPath('retrieve.png') });
+    await page.keyboard.press('Escape');
+    await expect(review).toBeVisible();
+    expect(await get('')).toEqual(before);
+    await retrieve.click();
+    const confirm = preview.getByRole('button', { name: '确认取回' });
+    await name.fill('原研究');
+    await confirm.click();
+    await expect(preview.getByRole('alert')).toContainText('工作目录已绑定');
+    const folder = join(root, 'home', 'Documents', '见岔', '独立研究');
+    const copy = join(root, readdirSync(root).find(path => path.startsWith('forkwise-restored-'))!, 'workspace.sqlite');
+    const digest = fingerprint(readFileSync(copy));
+    await name.fill('独立研究');
+    // Simulate a changed managed directory without modifying its database.
+    const unregistered = join(copy, '..', 'extra');
+    writeFileSync(unregistered, 'changed');
+    await confirm.click();
+    await expect(preview.getByRole('alert')).toContainText('已有恢复目录');
+    rmSync(unregistered);
+    expect(await get('')).toEqual(before);
+    const faults = new Database(dbPath);
+    try {
+      faults.exec("CREATE TRIGGER fail_retrieval BEFORE INSERT ON mapping_receipts BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+      await confirm.click();
+      await expect(preview.getByRole('alert')).toContainText('重试');
+      expect(await get('')).toEqual(before);
+      expect(existsSync(folder)).toBe(false);
+      faults.exec('DROP TRIGGER fail_retrieval');
+    } finally { faults.close(); }
+    await page.route('**/review/retrieve/*', async route => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.abort();
+    }, { times: 1 });
+    await confirm.click();
+    await expect(preview.getByRole('alert')).toContainText('重试');
+    await expect.poll(async () => (await get('')).length).toBe(4);
+    const pending = await page.evaluate(() => Object.entries(sessionStorage).filter(([key]) => key.startsWith('forkwise:retrieve:')));
+    expect(pending).toEqual([[expect.stringMatching(/^forkwise:retrieve:v1:[a-f0-9]{64}$/), expect.stringMatching(/^[a-f0-9-]{36}$/)]]);
+    await name.fill('回执丢失后改名');
+    await confirm.click();
+    await expect(preview).toContainText('已取回');
+    await expect(preview).toContainText('独立研究');
+    await preview.getByRole('button', { name: '完成' }).click();
+    await review.getByRole('button', { name: '返回原工作台' }).click();
+    await expect(page.getByRole('group', { name: '项目列表' })).toContainText('独立研究');
+    expect(await get('/' + original + '/history')).toEqual(history);
+    expect(fingerprint(readFileSync(copy))).toBe(digest);
+    expect(readdirSync(root).filter(path => path.endsWith('.zip') || path.startsWith('.forkwise-'))).toEqual([]);
+    expect(readdirSync(folder)).toEqual([]);
+    await stop(server, record);
+    server = undefined;
+    server = await start(directory, settings, record);
+    await page.goto(server.url);
+    await expect(page.getByRole('tab', { selected: true })).toBeVisible();
+    const projects = await get('');
+    expect(projects).toHaveLength(4);
+    const target = projects.find((p: { name: string }) => p.name === '独立研究').id;
+    const restored = await get('/' + target);
+    expect(restored.cards[0].id).not.toBe(card.id);
+    expect(await get('/' + target + '/history')).toMatchObject({ undo: [], redo: [] });
+    const asset = restored.cards[0].attachments.items[0].assetId;
+    expect(await (await page.request.get(server.origin + '/api/mapping/projects/' + target + '/assets/' + asset + '/content')).body()).toEqual(bytes);
+    const nav = page.getByRole('button', { name: '项目导航', exact: true });
+    if (await nav.getAttribute('aria-expanded') !== 'true') await nav.click();
+    await page.getByRole('group', { name: '项目列表' }).getByRole('button', { name: /独立研究/ }).click();
+    await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', target);
+    await place(page, '只写入新研究', 850, 450);
+    await expect.poll(async () => (await get('/' + target)).cards.length).toBe(2);
+    expect(await get('/' + original + '/history')).toEqual(history);
   } finally {
     if (server) await stop(server, record);
     rmSync(root, { recursive: true });

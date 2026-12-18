@@ -22,7 +22,7 @@ const expectedLabels = new Map([
   ['VERIFICATION_EVIDENCE:可回查的 SEC 原文与锚点', 'traceable SEC source text and anchors'],
 ]);
 
-function failureLine(failure: PackageFailure, en: boolean) {
+export function failureLine(failure: PackageFailure, en: boolean) {
   const actual = en && failure.code === 'VERIFICATION_EVIDENCE' ? workspaceError(failure.actual, 'en')
     : en && failure.code === 'FORMAT' && failure.path === 'package' ? failure.actual
     .replace(/^ZIP 缺少目录$/, 'Missing ZIP directory')
@@ -318,7 +318,6 @@ export function ImportPackage({ disabled, revoked, onUnauthorized, onImported, m
     }
   }
 
-  const counts = source?.preview.counts;
   return (
     <span className="import-package">
       <input
@@ -401,46 +400,7 @@ export function ImportPackage({ disabled, revoked, onUnauthorized, onImported, m
                   onChoosing={setChoosingDirectory} onError={setMessage} onUnauthorized={onUnauthorized} />
                 <p className="import-hint">{en ? 'Creates a separate project without overwriting the current canvas. Duplicate project names are allowed.' : '将新建一份独立研究，不覆盖当前画布；名称可以与现有项目相同。'}</p>
 
-                <section className="import-block" aria-label={en ? 'Import scope' : '导入范围'}>
-                  <h3>{en ? 'Scope' : '范围'}</h3>
-                  <dl className="import-scope">
-                    {counts && <>
-                      <div><dt>{en ? 'Cards' : '卡片'}</dt><dd>{counts.cards}</dd></div>
-                      <div><dt>{en ? 'Text' : '独立文字'}</dt><dd>{counts.texts}</dd></div>
-                      <div><dt>{en ? 'Shapes' : '形状'}</dt><dd>{counts.shapes}</dd></div>
-                      <div><dt>{en ? 'Strokes' : '笔迹'}</dt><dd>{counts.strokes}</dd></div>
-                      <div><dt>{en ? 'Images' : '图片'}</dt><dd>{counts.images}</dd></div>
-                      <div><dt>{en ? 'Videos' : '视频'}</dt><dd>{counts.videos}</dd></div>
-                      <div><dt>{en ? 'Connectors' : '普通连线'}</dt><dd>{counts.connectors}</dd></div>
-                      <div><dt>{en ? 'Frames' : '分区'}</dt><dd>{counts.frames}</dd></div>
-                      <div><dt>{en ? 'Groups' : '组合'}</dt><dd>{counts.groups}</dd></div>
-                      <div><dt>{en ? 'Memberships' : '归属'}</dt><dd>{counts.containment}</dd></div>
-                      <div><dt>{en ? 'Annotations' : '附着'}</dt><dd>{counts.attachments}</dd></div>
-                      <div><dt>{en ? 'Tags' : '标签'}</dt><dd>{counts.tags}</dd></div>
-                      <div><dt>{en ? 'Resources' : '资源'}</dt><dd>{source.preview.resources}{!en && ' 份'}</dd></div>
-                      <div><dt>{en ? 'Versions' : '版本'}</dt><dd>{source.preview.versions}{!en && ' 条'}</dd></div>
-                    </>}
-                  </dl>
-                  <p className="import-hint">
-                    {en ? `Stacking and memberships verified. ${source.preview.hasResearch ? 'The legacy archive retains its original structure.' : 'See gaps below for the legacy archive.'}`
-                      : `叠放与归属已按包内原文重算通过；旧研究归档${source.preview.hasResearch ? '随包导入，按原结构保留' : '见下方缺口'}。`}
-                  </p>
-                </section>
-
-                <section className="import-block" aria-label={en ? 'Import gaps' : '导入缺口'}>
-                  <h3>{en ? 'Gaps' : '缺口'}</h3>
-                  {source.preview.gaps.length
-                    ? <ul>{source.preview.gaps.map((gap) => <li key={gap}>{en ? englishGap(gap) : gap}</li>)}</ul>
-                    : <p className="import-hint">{en ? 'No gaps to report.' : '没有需要说明的缺口。'}</p>}
-                </section>
-
-                <section className="import-block" aria-label={en ? 'ID mapping' : '身份映射'}>
-                  <h3>{en ? 'IDs' : '身份'}</h3>
-                  <p className="import-hint">
-                    {en ? 'The project, cards, text, shapes, strokes, images, connectors, frames, groups and tags get new IDs. Resource, body block, placement and version IDs stay the same. Undo and redo history starts empty. Import cannot be undone.'
-                      : '将使用新的项目编号；卡片、文字、形状、笔迹、图片、连线、分区、组合和标签换成新编号。资源编号、正文块、摆放和版本编号保持。撤销和重做不会从包里恢复；新项目的可执行历史从空栈开始，导入这一步本身不可撤销。'}
-                  </p>
-                </section>
+                <ImportScope preview={source.preview} en={en} />
 
                 {(message || failures.length > 0) && (
                   <section ref={failureRef} tabIndex={-1} className="import-block import-failed" role="alert">
@@ -465,4 +425,46 @@ export function ImportPackage({ disabled, revoked, onUnauthorized, onImported, m
       )}
     </span>
   );
+}
+
+export function ImportScope({ preview, en }: { preview: ImportPreview; en: boolean }) {
+  const { counts } = preview;
+  return <>
+    <section className="import-block" aria-label={en ? 'Import scope' : '导入范围'}>
+      <h3>{en ? 'Scope' : '范围'}</h3>
+      <dl className="import-scope">
+        <div><dt>{en ? 'Cards' : '卡片'}</dt><dd>{counts.cards}</dd></div>
+        <div><dt>{en ? 'Text' : '独立文字'}</dt><dd>{counts.texts}</dd></div>
+        <div><dt>{en ? 'Shapes' : '形状'}</dt><dd>{counts.shapes}</dd></div>
+        <div><dt>{en ? 'Strokes' : '笔迹'}</dt><dd>{counts.strokes}</dd></div>
+        <div><dt>{en ? 'Images' : '图片'}</dt><dd>{counts.images}</dd></div>
+        <div><dt>{en ? 'Videos' : '视频'}</dt><dd>{counts.videos}</dd></div>
+        <div><dt>{en ? 'Connectors' : '普通连线'}</dt><dd>{counts.connectors}</dd></div>
+        <div><dt>{en ? 'Frames' : '分区'}</dt><dd>{counts.frames}</dd></div>
+        <div><dt>{en ? 'Groups' : '组合'}</dt><dd>{counts.groups}</dd></div>
+        <div><dt>{en ? 'Memberships' : '归属'}</dt><dd>{counts.containment}</dd></div>
+        <div><dt>{en ? 'Annotations' : '附着'}</dt><dd>{counts.attachments}</dd></div>
+        <div><dt>{en ? 'Tags' : '标签'}</dt><dd>{counts.tags}</dd></div>
+        <div><dt>{en ? 'Resources' : '资源'}</dt><dd>{preview.resources}{!en && ' 份'}</dd></div>
+        <div><dt>{en ? 'Versions' : '版本'}</dt><dd>{preview.versions}{!en && ' 条'}</dd></div>
+      </dl>
+      <p className="import-hint">
+        {en ? `Stacking and memberships verified. ${preview.hasResearch ? 'The legacy archive retains its original structure.' : 'See gaps below for the legacy archive.'}`
+          : `叠放与归属已按包内原文重算通过；旧研究归档${preview.hasResearch ? '随包导入，按原结构保留' : '见下方缺口'}。`}
+      </p>
+    </section>
+    <section className="import-block" aria-label={en ? 'Import gaps' : '导入缺口'}>
+      <h3>{en ? 'Gaps' : '缺口'}</h3>
+      {preview.gaps.length
+        ? <ul>{preview.gaps.map((gap) => <li key={gap}>{en ? englishGap(gap) : gap}</li>)}</ul>
+        : <p className="import-hint">{en ? 'No gaps to report.' : '没有需要说明的缺口。'}</p>}
+    </section>
+    <section className="import-block" aria-label={en ? 'ID mapping' : '身份映射'}>
+      <h3>{en ? 'IDs' : '身份'}</h3>
+      <p className="import-hint">
+        {en ? 'The project, cards, text, shapes, strokes, images, connectors, frames, groups and tags get new IDs. Resource, body block, placement and version IDs stay the same. Undo and redo history starts empty. Import cannot be undone.'
+          : '将使用新的项目编号；卡片、文字、形状、笔迹、图片、连线、分区、组合和标签换成新编号。资源编号、正文块、摆放和版本编号保持。撤销和重做不会从包里恢复；新项目的可执行历史从空栈开始，导入这一步本身不可撤销。'}
+      </p>
+    </section>
+  </>;
 }

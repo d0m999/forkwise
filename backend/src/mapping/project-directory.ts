@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { constants, accessSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { constants, accessSync, mkdirSync, realpathSync, rmdirSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import type Database from 'better-sqlite3';
@@ -21,7 +21,8 @@ export function inspectProjectDirectory(path: string): ProjectDirectory {
 }
 
 export function bindProjectDirectory(db: Database.Database, parent: string | undefined, projectId: string,
-  { name, workspaceDirectory }: { name: string; workspaceDirectory?: WorkspaceDirectorySelection | undefined }) {
+  { name, workspaceDirectory }: { name: string; workspaceDirectory?: WorkspaceDirectorySelection | undefined },
+  onCreated?: (rollback: () => void) => void) {
   if (!parent && !workspaceDirectory) return; // Legacy mapping-only host.
   requireThat(parent && workspaceDirectory, 'PROJECT_DIRECTORY_REQUIRED', '创建项目时请选择工作目录。', 400);
   let path: string;
@@ -34,7 +35,15 @@ export function bindProjectDirectory(db: Database.Database, parent: string | und
       mkdirSync(parent, { recursive: true, mode: 0o700 });
       path = join(realpathSync.native(parent), name);
       if (db.prepare('SELECT 1 FROM mapping_project_directories WHERE path=?').get(path)) throw directoryConflict();
-      mkdirSync(path, { recursive: true, mode: 0o700 });
+      if (mkdirSync(path, { recursive: true, mode: 0o700 }) && onCreated) {
+        const created = inspectProjectDirectory(path);
+        onCreated(() => {
+          // Only remove our own empty directory if the database transaction failed.
+          try {
+            if (inspectProjectDirectory(path).identity === created.identity) rmdirSync(path);
+          } catch { /* Preserve a directory that changed or acquired files. */ }
+        });
+      }
     } catch (error) {
       if (error instanceof DomainError) throw error;
       throw new DomainError('PROJECT_DIRECTORY_UNAVAILABLE', '无法创建默认工作目录，请检查权限或另选文件夹。', 409);

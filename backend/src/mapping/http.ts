@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { retentionDays } from './workspace-backup-records.js';
 import { serveYouTubePlayer, youtubePlayerOrigin, youtubePlayerPath } from './video-player-origin.js';
 import { handoffRequest, handoffAccess } from '../agent-chat/handoff.js';
@@ -571,6 +572,40 @@ export function createWorkspaceApp(
         'Content-Length': String(size),
         'Content-Disposition': `attachment; filename="${filename}"`,
       });
+    });
+    app.post('/api/workspace/backup/review/retrieve/:id', async c => {
+      const body = z.discriminatedUnion('action', [
+        z.strictObject({ action: z.literal('preview') }),
+        z.strictObject({ action: z.literal('confirm'), proof: z.string(), projectId: z.uuid(),
+          name: z.string(), workspaceDirectory: z.object({}).passthrough() }),
+      ]).parse(await c.req.json());
+      const actor = c.get('principal');
+      const id = c.req.param('id');
+      const { archive, digest, proof, currentProjects } = backup.retrieve(actor, c.req.header('X-Backup-Review') ?? '', id, PACKAGE_MAX_BYTES);
+      requireThat(archive.length <= PACKAGE_MAX_BYTES, 'BACKUP_PACKAGE_LIMIT',
+        `完整项目包为 ${archive.length} 字节，超过取回上限 ${PACKAGE_MAX_BYTES} 字节（命令上限 48 MiB）。请保留备份，继续只读核对。`, 413);
+      const base64 = archive.toString('base64');
+      if (body.action === 'preview') return c.json({
+        ...mapping.previewImport(base64, actor, 'workspace'), digest, proof, bytes: archive.length, limit: PACKAGE_MAX_BYTES,
+        currentProjects: currentProjects(),
+      });
+      requireThat(body.proof === proof && body.projectId !== id, 'BACKUP_CHANGED', '来源或目标不匹配，请重新预览。', 409);
+      const command = {
+        type: 'project.import', expected: null, projectId: body.projectId,
+        commandId: createHash('sha256').update(JSON.stringify([digest, body.projectId, body.name, body.workspaceDirectory])).digest('hex'),
+        payload: { name: body.name, workspaceDirectory: body.workspaceDirectory, base64 },
+      };
+      requireThat(Buffer.byteLength(JSON.stringify(command)) <= EXECUTE_BODY_LIMIT, 'BACKUP_COMMAND_LIMIT',
+        '取回命令超过 48 MiB，请缩短研究名称或工作目录路径。', 413);
+      try {
+        mapping.execute(command, actor);
+      } catch (error) {
+        // A retry after a lost response may have a different name or folder.
+        // Mapping only reports priorImport for this actor, target ID and archive hash.
+        if (!(error instanceof DomainError && error.code === 'ID_CONFLICT' && error.details &&
+          typeof error.details === 'object' && 'priorImport' in error.details)) throw error;
+      }
+      return c.json({ projects: mapping.read({ type: 'projects' }, actor) });
     });
     app.post('/api/workspace/backup/review/close', c => {
       backup.review(c.get('principal'), c.req.header('X-Backup-Review') ?? '');

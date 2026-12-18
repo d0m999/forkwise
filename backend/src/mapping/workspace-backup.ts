@@ -13,13 +13,13 @@ import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { z } from 'zod';
 import { DomainError, requireThat } from '../domain/errors.js';
 import type { AccessService, Principal } from '../services/access.js';
-import { checkWorkspaceRestore, compareProjects, savedFingerprint, workspaceFileDigest, writeWorkspaceSnapshot } from './workspace-backup-snapshot.js';
+import { checkWorkspaceRestore, compareProjects, projectIdentities, savedFingerprint, workspaceFileDigest, writeWorkspaceSnapshot } from './workspace-backup-snapshot.js';
 import { BACKUP_MANIFEST, unpackWorkspaceBackup } from './workspace-backup-tar.js';
 import { WORKSPACE_DATABASE_FILENAME, WORKSPACE_DATABASE_VERSION } from './workspace-storage-contract.js';
 
 import { requireAllowed, type ProjectPurge, type Members } from './workspace-backup-retention.js';
 import { display, BackupRecords, backupDirectoryName, recipientPattern } from './workspace-backup-records.js';
-import { checkedCopy, readCopy, type ReviewCopy } from './workspace-restore.js';
+import { checkedCopy, packageCopy, readCopy, type ReviewCopy } from './workspace-restore.js';
 
 type EncryptedResult<T> = (path: string, stage: string, id: string, createdAt: string, members: Members, fingerprint: string) => Promise<T>;
 const identityPattern = /^AGE-SECRET-KEY-1[023456789ACDEFGHJKLMNPQRSTUVWXYZ]{58}$/;
@@ -493,13 +493,28 @@ export class WorkspaceBackup {
   }
 
   private readonly proofKey = randomBytes(32);
-  private readonly reviews = new Map<string, ReviewCopy & { owner: string; expires: number }>();
+  private readonly reviews = new Map<string, ReviewCopy & { createdAt: string; owner: string; expires: number }>();
 
-  review(actor: Principal, token: string, projectId?: string, attachment?: { cardId: string; assetId: string }) {
+  private currentReview(actor: Principal, token: string) {
     this.authorize(actor);
     const copy = this.reviews.get(token);
     requireThat(copy && copy.owner === actor.tokenHash && copy.expires > Date.now(),
       'BACKUP_REVIEW_EXPIRED', '核对已结束，请重新校验备份。', 403);
+    return copy;
+  }
+
+  retrieve(actor: Principal, token: string, projectId: string, limit: number) {
+    const copy = this.currentReview(actor, token);
+    const path = checkedCopy(copy, this.catalog.retention);
+    copy.expires = Date.now() + 30 * 60_000;
+    const archive = packageCopy(path, projectId, copy.createdAt, this.access, limit);
+    const digest = createHash('sha256').update(JSON.stringify([copy.sha256, projectId, copy.createdAt])).digest('hex');
+    const proof = createHmac('sha256', this.proofKey).update(token).update(digest).update(archive).digest('hex');
+    return { archive, digest, proof, currentProjects: () => this.db.transaction(() => projectIdentities(this.db))() };
+  }
+
+  review(actor: Principal, token: string, projectId?: string, attachment?: { cardId: string; assetId: string }) {
+    const copy = this.currentReview(actor, token);
     if (projectId === undefined) {
       this.reviews.delete(token);
       return;
@@ -524,7 +539,7 @@ export class WorkspaceBackup {
         if (upload.proof === undefined) return { directory, sourceVersion: manifest.sourceVersion };
         checkedCopy(copy, this.catalog.retention);
         const review = randomUUID();
-        this.reviews.set(review, { ...copy, owner: actor.tokenHash, expires: Date.now() + 30 * 60_000 });
+        this.reviews.set(review, { ...copy, createdAt: manifest.createdAt, owner: actor.tokenHash, expires: Date.now() + 30 * 60_000 });
         return { directory, sourceVersion: manifest.sourceVersion, review };
       };
       try {

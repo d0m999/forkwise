@@ -4956,7 +4956,7 @@ function Workspace() {
       {workspaceAccess === 'ready' && settingsSource && <WorkspaceSettings dialog={settingsDialog}
         initialPage={settingsSource.hasAttribute('data-board-settings') ? 'writingBoard'
           : settingsSource.hasAttribute('data-workspace-backup') ? 'backup' : 'privacy'}
-        backup={{ prepareBackup, onUnauthorized: revokeWorkspaceView, reviewing: active => {
+        backup={{ prepareBackup, onRetrieved: publishProjects, onUnauthorized: revokeWorkspaceView, reviewing: active => {
           reviewingBackup.current = active;
           if (!active && deferredBackupSave.current) {
             deferredBackupSave.current = false;

@@ -6,6 +6,8 @@ import type { Language } from './workspace-language';
 const reasons: Record<string, string> = {
   '请更新并重开工作台后重新校验。': 'Update and reopen the workspace before verifying again.',
   '备份、密钥或会话已变化，请重新校验。': 'Backup, key or session changed. Verify again.',
+  '取回命令超过 48 MiB，请缩短研究名称或工作目录路径。': 'The command exceeds 48 MiB. Shorten the project name or folder path.',
+  '来源或目标不匹配，请重新预览。': 'Source or destination mismatch. Preview again.',
   '已有恢复目录的身份、权限或内容不匹配。请检查原目录，保留已有文件后重新校验。': 'Restore folder identity, permissions or contents do not match. Check the folder, preserve the existing files and verify again.',
   '核对已结束，请重新校验备份。': 'Review ended. Verify the backup again.',
   '副本中没有这项研究。': 'Project not found in this copy.',
@@ -196,6 +198,8 @@ export function workspaceError(error: Error | string, language: Language) {
   if (language === 'zh-CN') return detail || code;
   const diagnostic = code ? ' (' + code + ')' : '';
   if (Object.hasOwn(reasons, detail)) return reasons[detail] + diagnostic;
+  const packageSize = detail.match(/^完整项目包(?:至少)?为 (\d+) 字节，超过取回上限 (\d+) 字节/);
+  if (packageSize) return `Package size ${detail.includes('至少') ? 'of at least ' : ''}${packageSize[1]} bytes exceeds the ${packageSize[2]} byte limit (48 MiB per command). Keep the backup for read-only review.` + diagnostic;
   const png = detail.match(/^画布图像生成失败：(.*)；请重试，项目未修改$/s);
   if (png) {
     const reason = png[1]!;

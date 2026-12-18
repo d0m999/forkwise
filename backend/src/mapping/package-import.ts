@@ -82,15 +82,22 @@ function recordsOf(value: Json, name: string): Json[] {
   return Array.isArray(entries) ? entries.filter(isRecord) : [];
 }
 
-function omissionGap(kind: '原件' | '材料原文', entries: Json[], missing: (entry: Json) => boolean): string[] {
+function omissionGap(kind: '原件' | '材料原文', entries: Json[], missing: (entry: Json) => boolean, individual: boolean): string[] {
   const omitted = entries.filter(missing);
   if (!omitted.length) return [];
-  const labels = omitted.map((entry) => (typeof entry.name === 'string' && entry.name ? entry.name : typeof entry.id === 'string' ? entry.id : '未命名'));
-  const reasons = [...new Set(omitted.map((entry) => (typeof entry.omission === 'string' && entry.omission ? entry.omission : '未说明原因')))];
-  return [`旧研究归档有 ${omitted.length} 份${kind}未随包提供，只保留索引：${labels.join('、')}；原因：${reasons.join('；')}。`];
+  const groups = individual ? omitted.map(entry => [entry]) : [omitted];
+  return groups.map(group => {
+    const labels = group.map(entry => {
+      const name = typeof entry.name === 'string' ? entry.name : '';
+      const id = typeof entry.id === 'string' ? entry.id : '';
+      return individual && name && id ? `${name} · ${id}` : name || id || '未命名';
+    });
+    const reasons = [...new Set(group.map(entry => typeof entry.omission === 'string' && entry.omission ? entry.omission : '未说明原因'))];
+    return `旧研究归档有 ${group.length} 份${kind}未随包提供，只保留索引：${labels.join('、')}；原因：${reasons.join('；')}。`;
+  });
 }
 
-export function previewImport(base64: string): ImportPreview {
+export function previewImport(base64: string, source: 'package' | 'workspace' = 'package'): ImportPreview {
   const inspection = inspectPackage(decodeArchive(base64));
   const manifest = inspection.ok ? inspection.manifest : undefined;
   const mapping = (manifest?.mapping && typeof manifest.mapping === 'object' ? manifest.mapping : undefined) as Json | undefined;
@@ -115,9 +122,11 @@ export function previewImport(base64: string): ImportPreview {
   const gaps: string[] = [];
   if (manifest && research === null) gaps.push('包内没有旧研究归档（research: null）；旧研究记录不会出现在这次导入中。');
   if (isRecord(research)) {
+    const individual = source === 'workspace';
     gaps.push(
-      ...omissionGap('原件', recordsOf(research, 'files'), (file) => typeof file.base64 !== 'string' || !file.base64),
-      ...omissionGap('材料原文', recordsOf(research, 'materials'), (material) => material.text === null),
+      ...omissionGap('原件', recordsOf(research, 'files'), (file) => typeof file.base64 !== 'string' || !file.base64, individual),
+      ...omissionGap('材料原文', recordsOf(research, 'materials'), (material) =>
+        individual ? typeof material.text !== 'string' || !!material.omission : material.text === null, individual),
     );
   }
   const archive = isRecord(mapping?.archive) ? mapping.archive : null;
