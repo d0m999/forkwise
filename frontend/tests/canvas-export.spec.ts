@@ -478,8 +478,8 @@ test('跟随系统时 PNG 保留画布配色，单次浅色与同一皮肤浅色
   await releaseCanvasExport(page);
   const dark = await darkDownload;
   const once = await download(light);
-  expect(rgbAt(dark, 4, 4)).toEqual({ r: 19, g: 28, b: 39 });
-  expect(rgbAt(once, 4, 4)).toEqual({ r: 233, g: 241, b: 249 });
+  expect(rgbAt(dark, 4, 4)).toEqual({ r: 16, g: 20, b: 29 });
+  expect(rgbAt(once, 4, 4)).toEqual({ r: 238, g: 243, b: 249 });
   for (const { selector, x, y, color } of samples) {
     expect(rgbAt(dark, x, y), selector).toEqual(color);
     expect(rgbAt(once, x, y), selector).not.toEqual(color);
