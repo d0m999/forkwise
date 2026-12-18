@@ -1222,7 +1222,7 @@ test('每日自动备份失败后显示本机可用状态，跨期重开清理�
   }
 });
 
-test('从只读副本取回为新研究，失败后重试、丢失回执和重开均保持独立', async ({ page }, testInfo) => {
+test('从只读副本取回为新研究，失败重试、重开和跨工作台同名取回均保持独立', async ({ page }, testInfo) => {
   test.skip(!ageDirectory, '需要隔离的 age 和 age-keygen');
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'forkwise-retrieve-')));
   const evidence = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
@@ -1399,6 +1399,66 @@ test('从只读副本取回为新研究，失败后重试、丢失回执和重�
     await place(page, '只写入新研究', 850, 450);
     await expect.poll(async () => (await get('/' + target)).cards.length).toBe(2);
     expect(await get('/' + original + '/history')).toEqual(history);
+
+    // Bring the same exported file into a different installation with its own
+    // same-name project. Neither installation may resolve a project by name.
+    await stop(server, record);
+    server = undefined;
+    const sentinel = join(root, 'unrelated.txt');
+    writeFileSync(sentinel, '保留原件');
+    const protectedFiles = [dbPath, copy, external, sentinel];
+    const beforeTransfer = protectedFiles.map(path => fingerprint(readFileSync(path)));
+    const destination = join(root, 'second', 'work');
+    server = await start(destination, { PATH: ageDirectory }, record);
+    await page.goto(server.url);
+    await createTestProject(page, '原研究');
+    await place(page, '本机保留的卡片', 375, 250);
+    const [local] = await get('');
+    expect(local.id).not.toBe(original);
+    const localState = await get('/' + local.id);
+    const localHistory = await get('/' + local.id + '/history');
+    const navigation = page.getByRole('button', { name: '项目导航', exact: true });
+    if (await navigation.getAttribute('aria-expanded') !== 'true') await navigation.click();
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    await dialog.getByRole('button', { name: '备份与恢复', exact: true }).click();
+    await expect(dialog).toContainText('暂无成功备份记录');
+    await dialog.getByRole('button', { name: '外观', exact: true }).click();
+    await dialog.getByRole('searchbox').fill('恢复');
+    await dialog.getByRole('button', { name: /备份与恢复.*工作台/ }).click();
+    await expect(dialog.getByRole('button', { name: '备份与恢复', exact: true })).toHaveAttribute('aria-current', 'page');
+    await dialog.getByRole('button', { name: '从文件恢复' }).click();
+    await dialog.getByLabel('加密备份文件').setInputFiles(external);
+    await dialog.getByLabel('本次恢复密钥文件').setInputFiles(identity);
+    for (const action of ['校验备份', '建立恢复副本', '打开副本核对'])
+      await dialog.getByRole('button', { name: action, exact: true }).click();
+    await select.selectOption(original);
+    await retrieve.click();
+    for (const value of [original, local.id, local.versionId, '受限报告.pdf']) await expect(preview).toContainText(value);
+    await name.fill('从另一工作台取回');
+    if (process.env.FORKWISE_BACKUP_CAPTURE) await page.screenshot({ path: testInfo.outputPath('transfer.png') });
+    await confirm.click();
+    await expect(preview).toContainText('已取回');
+    await preview.getByRole('button', { name: '完成' }).click();
+    await review.getByRole('button', { name: '返回原工作台' }).click();
+    const result = await get('');
+    expect(result).toHaveLength(2);
+    expect(result).toContainEqual(local);
+    expect(await get('/' + local.id)).toEqual(localState);
+    expect(await get('/' + local.id + '/history')).toEqual(localHistory);
+    const incoming = result.find((item: { name: string }) => item.name === '从另一工作台取回');
+    expect([original, local.id, target]).not.toContain(incoming.id);
+    expect(await get('/' + incoming.id + '/history')).toMatchObject({ undo: [], redo: [] });
+    const [imported] = (await get('/' + incoming.id)).cards;
+    expect(imported.title).toBe(card.title);
+    const content = await page.request.get(server.origin + '/api/mapping/projects/' + incoming.id + '/assets/' + imported.attachments.items[0].assetId + '/content');
+    expect(fingerprint(await content.body())).toBe(fingerprint(bytes));
+    expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]).includes('AGE-SECRET-KEY-'))).toBe(false);
+    expect(readdirSync(join(root, 'second')).filter(path => path.endsWith('.zip') || path.startsWith('.forkwise-'))).toEqual([]);
+    await stop(server, record);
+    server = undefined;
+    expect(protectedFiles.map(path => fingerprint(readFileSync(path)))).toEqual(beforeTransfer);
+    record({ event: 'transfer-verified', original, local: local.id, version: local.versionId, incoming: incoming.id,
+      attachment: fingerprint(bytes), protectedFiles: beforeTransfer });
   } finally {
     if (server) await stop(server, record);
     rmSync(root, { recursive: true });
