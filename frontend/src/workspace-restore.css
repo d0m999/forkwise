@@ -38,7 +38,13 @@
 .review-content label { padding: 0 0 .75rem; }
 .review-content aside button { margin: 0 .25rem .25rem 0; max-width: 100%; }
 .review-body, .review-card span { white-space: pre-wrap; }
-.review-canvas { min-height: 0; background: var(--canvas-grid-surface); }
+.review-canvas {
+  min-height: 0;
+  background: var(--canvas-grid-surface);
+  --xy-controls-button-background-color: var(--workspace-surface);
+  --xy-controls-button-border-color: var(--workspace-line);
+  --xy-controls-button-color: var(--workspace-ink);
+}
 .review-card { width: 100%; height: 100%; text-align: start; overflow: hidden; pointer-events: auto; }
 .review-card strong { display: block; margin-block-end: .5rem; }
 .workspace-restore [role=alert] { padding: 1rem; }
