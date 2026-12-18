@@ -52,7 +52,8 @@ function findAge(name = 'age') {
   }
 }
 
-type Upload = { selected: boolean; signal: AbortSignal; preview?: boolean; proof?: string | undefined };
+type LocalSource = { id: string; source: string; key?: string };
+type Upload = { local?: LocalSource; selected: boolean; signal: AbortSignal; preview?: boolean; proof?: string | undefined };
 
 function nativeKeys(input: string) {
   const keys = input.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
@@ -419,11 +420,10 @@ export class WorkspaceBackup {
     }
   }
 
-  async download(actor: Principal, id: string) {
+  async download(actor: Principal, id: string, source?: string) {
     this.authorize(actor);
     const catalog = this.catalog;
-    const record = catalog.read().records.find(item => item.id === id);
-    requireThat(record, 'BACKUP_MISSING', '找不到完整的本机备份文件。', 404);
+    const record = catalog.selected(id, source);
     return this.stream(catalog.file(id), id, record.createdAt);
   }
 
@@ -500,14 +500,21 @@ export class WorkspaceBackup {
   }
 
   private readonly proofKey = randomBytes(32);
-  private readonly reviews = new Map<string, ReviewCopy & { createdAt: string; owner: string; expires: number }>();
+  private readonly reviews = new Map<string, ReviewCopy & { source: string | undefined; createdAt: string; owner: string; expires: number }>();
 
-  private currentReview(actor: Principal, token: string) {
+  private currentReview(actor: Principal, token: string, closing = false) {
     this.authorize(actor);
     const copy = this.reviews.get(token);
     requireThat(copy && copy.owner === actor.tokenHash && copy.expires > Date.now(),
       'BACKUP_REVIEW_EXPIRED', '核对已结束，请重新校验备份。', 403);
+    if (!closing && copy.source) this.catalog.selected(copy.id, copy.source);
     return copy;
+  }
+
+  openReview(actor: Principal, token: string) {
+    const copy = this.currentReview(actor, token);
+    checkedCopy(copy, this.catalog.retention);
+    copy.expires = Date.now() + 30 * 60_000;
   }
 
   activation(actor: Principal, token: string) {
@@ -536,7 +543,7 @@ export class WorkspaceBackup {
   }
 
   review(actor: Principal, token: string, projectId?: string, attachment?: { cardId: string; assetId: string }) {
-    const copy = this.currentReview(actor, token);
+    const copy = this.currentReview(actor, token, projectId === undefined);
     if (projectId === undefined) {
       this.reviews.delete(token);
       return;
@@ -553,15 +560,13 @@ export class WorkspaceBackup {
 
   restore(actor: Principal, input: ReadableStream<Uint8Array> | null, upload: Upload) {
     return this.track(this.withValidatedSnapshot(actor, input, upload, (manifest, database, parent, { members }, proof) => {
-      requireThat(upload.proof === undefined || upload.proof === proof, 'BACKUP_CHANGED',
-        '备份、密钥或会话已变化，请重新校验。', 409);
       const directory = join(parent, `forkwise-restored-${manifest.backupId}`);
       const copy = { directory, members, id: manifest.backupId, sha256: manifest.database.sha256 };
       const deliver = () => {
         if (upload.proof === undefined) return { directory, sourceVersion: manifest.sourceVersion };
         checkedCopy(copy, this.catalog.retention);
         const review = randomUUID();
-        this.reviews.set(review, { ...copy, createdAt: manifest.createdAt, owner: actor.tokenHash, expires: Date.now() + 30 * 60_000 });
+        this.reviews.set(review, { ...copy, source: upload.local?.source, createdAt: manifest.createdAt, owner: actor.tokenHash, expires: Date.now() + 30 * 60_000 });
         return { directory, sourceVersion: manifest.sourceVersion, review };
       };
       try {
@@ -596,14 +601,32 @@ export class WorkspaceBackup {
     requireThat(age, 'BACKUP_CONFIG', '找不到 age，请安装并重开工作台。', 503);
     const configured = upload.selected ? undefined : readIdentity(this.settings.identityFile);
     upload.signal.throwIfAborted();
-    requireThat(input, 'BACKUP_FILE_REQUIRED', '请先选择一个已加密的工作台备份。', 400);
+    const { local } = upload;
     const dataDirectory = dirname(realpathSync(this.db.name));
     const parent = dirname(dataDirectory);
     const stage = await makeStage(parent, 'restore');
     try {
       const ciphertext = join(stage, 'workspace.tar.age');
       const archive = join(stage, 'workspace.tar');
-      const selected = await receiveBackup(input, ciphertext, upload);
+      let selected: string | undefined;
+      if (local) {
+        if (upload.selected) {
+          selected = nativeKeys(local.key ?? '');
+          requireThat(selected, 'BACKUP_KEY_FILE', '请选择对应的 X25519 恢复密钥文件。', 400);
+        }
+        const catalog = this.catalog;
+        catalog.selected(local.id, local.source);
+        try {
+          const encrypted = await open(catalog.file(local.id), constants.O_RDONLY | constants.O_NOFOLLOW);
+          await pipeline(encrypted.createReadStream(),
+            createWriteStream(ciphertext, { flags: 'wx', mode: 0o600 }), { signal: upload.signal });
+        } catch {
+          throw new DomainError('BACKUP_UPLOAD', '无法暂存本机备份，请检查文件和可用空间后重试。');
+        }
+      } else {
+        requireThat(input, 'BACKUP_FILE_REQUIRED', '请先选择一个已加密的工作台备份。', 400);
+        selected = await receiveBackup(input, ciphertext, upload);
+      }
       upload.signal.throwIfAborted();
       await runTool(age, ['-d', '-i', '-', '-o', archive, ciphertext], 'decrypt', selected ?? configured, upload);
       upload.signal.throwIfAborted();
@@ -640,8 +663,21 @@ export class WorkspaceBackup {
         requireThat(!this.closed, 'BACKUP_CHANGED', '工作台正在关闭。', 409);
         this.authorize(actor);
         requireAllowed(backup.members, catalog.retention.read().deadlines);
+        if (local) {
+          const entry = catalog.selected(local.id, local.source, digest.sha256);
+          requireThat(entry.id === manifest.backupId && entry.createdAt === manifest.createdAt,
+            'BACKUP_CHANGED', '备份清单与本机记录不符，请重选记录或使用另存的加密文件。', 409);
+        }
         const proof = createHmac('sha256', this.proofKey)
-          .update(JSON.stringify([actor.tokenHash, digest.sha256, upload.selected, selected ?? configured])).digest('hex');
+          .update(JSON.stringify([actor.tokenHash, local?.source, digest.sha256, upload.selected, selected ?? configured])).digest('hex');
+        requireThat(upload.preview || (!local && upload.proof === undefined) || proof === upload.proof,
+          'BACKUP_CHANGED', '备份、密钥或会话已变化，请重新校验。', 409);
+        if (local) {
+          catalog.verified(manifest.backupId, digest.sha256);
+          requireThat(catalog.selected(local.id, local.source, digest.sha256).verified,
+            'BACKUP_CHANGED', '无法登记校验结果，请重选本机记录。', 409);
+          return read(manifest, database, parent, backup, proof);
+        }
         const result = read(manifest, database, parent, backup, proof);
         try {
           catalog.verified(manifest.backupId, digest.sha256);

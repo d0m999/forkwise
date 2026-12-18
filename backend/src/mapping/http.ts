@@ -585,7 +585,7 @@ export function createWorkspaceApp(
     });
     app.on('POST', ['/api/workspace/backup/download', '/api/workspace/backup/records/:id'], async (c) => {
       const id = c.req.param('id');
-      const { body, filename, size } = id ? await backup.download(c.get('principal'), id) : await backup.create(c.get('principal'));
+      const { body, filename, size } = id ? await backup.download(c.get('principal'), id, c.req.header('X-Backup-Record')) : await backup.create(c.get('principal'));
       return c.body(body, 200, {
         'Content-Type': 'application/octet-stream',
         'Content-Length': String(size),
@@ -645,6 +645,10 @@ export function createWorkspaceApp(
       }
       return c.json({ projects: mapping.read({ type: 'projects' }, actor) });
     });
+    app.post('/api/workspace/backup/review/open', c => {
+      backup.openReview(c.get('principal'), c.req.header('X-Backup-Review') ?? '');
+      return c.body(null, 204);
+    });
     app.post('/api/workspace/backup/review/close', c => {
       backup.review(c.get('principal'), c.req.header('X-Backup-Review') ?? '');
       return c.body(null, 204);
@@ -657,6 +661,18 @@ export function createWorkspaceApp(
       const result = backup.review(c.get('principal'), c.req.header('X-Backup-Review') ?? '', c.req.param('id'),
         { cardId: c.req.param('cardId'), assetId: c.req.param('assetId') });
       return assetResponse(result!.asset!, 'attachment');
+    });
+    app.on('POST', ['/api/workspace/backup/records/:id/validate', '/api/workspace/backup/records/:id/restore'], async c => {
+      const selected = c.req.header('content-type') === 'application/octet-stream';
+      const key = await c.req.text();
+      requireThat(selected ? Buffer.byteLength(key) <= 16_384 : !key, 'BACKUP_KEY_FILE', '请选择不超过 16 KiB 的恢复密钥文件。', 400);
+      const local = { id: c.req.param('id')!, source: c.req.header('X-Backup-Record') ?? '', key };
+      const signal = shutdown ? AbortSignal.any([shutdown, c.req.raw.signal]) : c.req.raw.signal;
+      const actor = c.get('principal');
+      c.header('Cache-Control', 'no-store');
+      return c.req.path.endsWith('/validate')
+        ? c.json(await backup.validate(actor, null, { local, selected, signal, preview: true }))
+        : c.json(await backup.restore(actor, null, { local, selected, signal, proof: c.req.header('X-Backup-Preview') }), 201);
     });
     app.on('POST', ['/api/workspace/backup/validate', '/api/workspace/backup/restore'], async (c) => {
       const selected = c.req.header('content-type') === 'application/vnd.forkwise.keyed-backup';

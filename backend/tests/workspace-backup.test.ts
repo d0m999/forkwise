@@ -1158,6 +1158,8 @@ it.skipIf(!ageDirectory)('保留期只改新记录，运行中到期和重开清
     const copy = Buffer.from(await (await post('/records/' + second.id)).arrayBuffer());
     const saved = join(root, 'saved.tar.age');
     writeFileSync(saved, copy);
+    const { proof } = await json<{ proof: string }>(await w.request(backupEndpoint + '/records/' + second.id + '/validate',
+      { method: 'POST', headers: { 'X-Backup-Record': second.source } }));
     await json(await uploadBackup(w, 'validate', copy));
     expect((await status()).records.map((r: { verified: boolean }) => r.verified)).toEqual([true, false]);
     await json(await post('/retention', { days: 14 }));
@@ -1166,6 +1168,9 @@ it.skipIf(!ageDirectory)('保留期只改新记录，运行中到期和重开清
     await expect.poll(() => readdirSync(folder)).not.toContain(second.id + '.tar.age');
     rmSync(clock); // Restore the original session clock after the expiry tick.
     expect((await post('/records/' + second.id)).status).toBe(404);
+    expect((await w.request(backupEndpoint + '/records/' + second.id + '/restore',
+      { method: 'POST', headers: { 'X-Backup-Record': second.source, 'X-Backup-Preview': proof } })).status).toBe(404);
+    expect(existsSync(join(root, 'forkwise-restored-' + second.id))).toBe(false);
     expect((await status()).records).toEqual([first]);
     await stop(w.child);
     writeFileSync(clock, String(Date.parse(first.expiresAt)));
@@ -1412,8 +1417,23 @@ it.skipIf(!ageDirectory)('旧密文完整核验后标记已校验但无删除权
     const { id, size, kind, createdAt, expiresAt, verified } = catalog.records[0];
     catalog.records = [{ id, size, kind, createdAt, expiresAt, verified }];
     writeFileSync(catalogPath, JSON.stringify(catalog));
-    await json(await uploadBackup(w, 'validate', readFileSync(file)));
-    expect(await json(await w.request(backupEndpoint))).toMatchObject({ records: [{ id, verified: true, confirm: null }] });
+    const original = readFileSync(file);
+    chmodSync(file, 0o000);
+    try {
+      expect(await json(await w.request(backupEndpoint))).toMatchObject({
+        records: [], unavailable: [{ id, verified: false, confirm: null }],
+      });
+      expect(await json(await create(), 201)).toMatchObject({ records: [{ verified: false }] });
+      await json(await uploadBackup(w, 'validate', original));
+    } finally { chmodSync(file, 0o600); }
+    await json(await uploadBackup(w, 'validate', original));
+    const row = async () => (await (await w.request(backupEndpoint)).json()).records.find((record: { id: string }) => record.id === id);
+    expect(await row()).toMatchObject({ id, verified: true, confirm: null });
+    renameSync(file, file + '.original');
+    writeFileSync(file, original, { mode: 0o600 });
+    expect(await row()).toMatchObject({ verified: false, confirm: null });
+    await json(await uploadBackup(w, 'validate', original));
+    expect(await row()).toMatchObject({ verified: true, confirm: null });
     await json(await create(), 201);
     await stop(w.child);
     w = await launch(directory, settings, `
@@ -1427,8 +1447,8 @@ it.skipIf(!ageDirectory)('旧密文完整核验后标记已校验但无删除权
       syncBuiltinESMExports();
     `);
     const status = async () => (await w.request(backupEndpoint)).json();
-    expect((await status()).records).toHaveLength(2);
-    expect((await (await create()).json()).records).toHaveLength(3);
+    expect((await status()).records).toHaveLength(3);
+    expect((await (await create()).json()).records).toHaveLength(4);
     writeFileSync(file, Buffer.alloc(size, 65));
     expect((await status()).records.some((entry: { id: string }) => entry.id === id)).toBe(false);
   } finally {
@@ -1928,6 +1948,44 @@ it.skipIf(!ageDirectory)('分段上传跨块长度、密钥与密文，上传中
         request.destroy();
       }
     }
+  } finally {
+    await stop(w.child);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(!ageDirectory)('本机记录绑定预览、复验和空副本打开，失效后仍能释放核对权限', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'forkwise-local-review-'));
+  const directory = join(root, 'source');
+  const w = await launch(directory, makeKey(root, 'temporary'));
+  try {
+    const create = () => w.request(backupEndpoint + '/create', { method: 'POST' });
+    const { records: [first] } = await (await create()).json();
+    const { records: [second] } = await (await create()).json();
+    const local = (entry: typeof first, action: string, proof?: string) => w.request(
+      backupEndpoint + '/records/' + entry.id + '/' + action, { method: 'POST', headers: {
+        'X-Backup-Record': entry.source, ...(proof && { 'X-Backup-Preview': proof }),
+      } });
+    const preview = await json<{ proof: string }>(await local(first, 'validate'));
+    expect(preview).toMatchObject({ projects: [], proof: expect.any(String) });
+    const file = join(directory, 'workspace-backups', first.id + '.tar.age');
+    const saved = readFileSync(file);
+    expect((await local(first, 'restore')).status).toBe(409);
+    expect((await local(second, 'restore', preview.proof)).status).toBe(409);
+    expect((await uploadBackup(w, 'restore', saved, { 'X-Backup-Preview': preview.proof })).status).toBe(409);
+    const { review } = await json<{ review: string }>(await local(first, 'restore', preview.proof), 201);
+    const inspect = (action: string) => w.request(backupEndpoint + '/review/' + action,
+      { method: 'POST', headers: { 'X-Backup-Review': review } });
+    expect((await inspect('open')).status).toBe(204);
+    renameSync(file, file + '.moved');
+    expect((await local(first, 'restore', preview.proof)).status).toBe(404);
+    writeFileSync(file, saved, { mode: 0o600 });
+    expect((await inspect('open')).status).toBe(404);
+    expect((await inspect('close')).status).toBe(204);
+    expect((await inspect('open')).status).toBe(403);
+    expect(await json(await w.request(backupEndpoint))).toMatchObject({
+      records: [{ id: second.id, verified: false }], unavailable: [{ id: first.id, verified: false }],
+    });
   } finally {
     await stop(w.child);
     rmSync(root, { recursive: true, force: true });

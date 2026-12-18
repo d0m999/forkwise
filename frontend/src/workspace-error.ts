@@ -4,6 +4,13 @@ import type { Language } from './workspace-language';
 // 部分服务错误共用一个 code，备份配置甚至只返回原因。按原文区分这些情况，
 // 未知诊断保留在本地化操作提示之后，不尝试替换用户提供的名称或路径。
 const reasons: Record<string, string> = {
+  '本机备份已到期、缺失或被替换，请重选记录或使用另存的加密文件。': 'The local backup expired, is missing or was replaced. Select another record or use a saved encrypted file.',
+  '本机备份已变化，请重选记录并重新校验。': 'The local backup changed. Select it again and verify it.',
+  '请选择不超过 16 KiB 的恢复密钥文件。': 'Choose a recovery key file up to 16 KiB.',
+  '请选择对应的 X25519 恢复密钥文件。': 'Choose the matching X25519 recovery key file.',
+  '无法暂存本机备份，请检查文件和可用空间后重试。': 'Cannot stage the local backup. Check the file and available space, then retry.',
+  '备份清单与本机记录不符，请重选记录或使用另存的加密文件。': 'The manifest does not match the local record. Select another record or use a saved encrypted file.',
+  '无法登记校验结果，请重选本机记录。': 'Cannot record the verification result. Select the local backup again.',
   '请更新并重开工作台后重新校验。': 'Update and reopen the workspace before verifying again.',
   '备份、密钥或会话已变化，请重新校验。': 'Backup, key or session changed. Verify again.',
   '取回命令超过 48 MiB，请缩短研究名称或工作目录路径。': 'The command exceeds 48 MiB. Shorten the project name or folder path.',

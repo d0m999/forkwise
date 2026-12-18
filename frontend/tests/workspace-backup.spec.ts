@@ -306,8 +306,17 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
       await expect(dialog).toContainText('无法读取本机备份记录', { timeout: 3000 });
       await expect(download).toBeDisabled();
       await expect(dialog).not.toContainText('暂无成功备份记录');
-    } else await expect(dialog.locator('time')).toBeVisible();
+    }
+    let localSummary: string | undefined;
+    if (width === 1360) {
+      await expect(dialog.locator('time')).toBeVisible();
+      await dialog.getByRole('button', { name: '查看与校验' }).click();
+      await validate.click();
+      await expect(restore).toBeEnabled();
+      localSummary = await dialog.locator('.workspace-backup-preview').innerText();
+    }
     await fromFile.click();
+    await expect(restore).toBeDisabled();
     const tar = join(root, 'reference.tar');
     execFileSync(age, ['-d', '-i', identity, '-o', tar, downloaded], { env: {}, stdio: 'pipe' });
     expect(execFileSync('/usr/bin/tar', ['-tf', tar], { encoding: 'utf8' }).trim().split('\n')).toEqual(['manifest.json', 'workspace.sqlite']);
@@ -355,6 +364,7 @@ for (const width of [1360, 760]) test(`${width}px：正式工作台加密下载�
     await expect(status).toHaveText('校验通过。可以建立隔离恢复副本。');
     await expect(restore).toBeFocused();
     expect(dataDirectories()).toEqual([]);
+    if (localSummary) await expect(dialog.locator('.workspace-backup-preview')).toHaveText(localSummary, { useInnerText: true });
     await capture(page, 'validate-only');
     await fromFile.click();
     await expect(chooser).toBeHidden();
@@ -728,10 +738,48 @@ test('首次受管备份核对、重试保存、重开免密并解密三份真�
     await copies.first().click();
     const external = join(root, 'draft-test.tar.age');
     await (await savedCopy).saveAs(external);
+    const folder = join(directory, 'workspace-backups');
+    const [chosen, other] = JSON.parse(readFileSync(join(folder, 'catalog.json'), 'utf8')).records;
+    const rows = dialog.locator('.workspace-backup-result').filter({ hasText: '手动备份' });
+    const chooseLocal = dialog.getByRole('button', { name: '查看与校验' });
+    const verify = dialog.getByRole('button', { name: '校验备份', exact: true });
+    const build = dialog.getByRole('button', { name: '建立恢复副本' });
+    const wrongKey = join(root, 'wrong-key.txt');
+    execFileSync(join(ageDirectory!, 'age-keygen'), ['-pq=false', '-o', wrongKey], { env: {}, stdio: 'pipe' });
+    await expect(rows.first()).toContainText(chosen.id);
+    await expect(rows.last()).toContainText(other.id);
+    await chooseLocal.first().click();
+    await dialog.getByLabel('本次恢复密钥文件').setInputFiles(wrongKey);
+    await verify.click();
+    await expect(dialog.getByRole('alert')).toContainText('不匹配');
+    await expect(build).toBeDisabled();
+    await expect(rows.first()).toContainText('未校验');
+    await dialog.getByLabel('本次恢复密钥文件').setInputFiles(key);
+    await verify.click();
+    await expect(rows.first()).toContainText('已校验');
+    await expect(rows.last()).toContainText('未校验');
+    const summary = await dialog.locator('.workspace-backup-preview').innerText();
+    await chooseLocal.last().click();
+    await expect(build).toBeDisabled();
+    await expect(dialog.locator('.workspace-backup-preview')).toHaveCount(0);
+    await chooseLocal.first().click();
+    await dialog.getByLabel('本次恢复密钥文件').setInputFiles(key);
+    await verify.click();
+    await build.click();
+    await dialog.getByRole('button', { name: '打开副本核对' }).click();
+    const localReview = page.getByRole('dialog', { name: '恢复副本 · 只读' });
+    await expect(localReview.getByRole('button', { name: '首份合成研究' })).toBeVisible();
+    if (process.env.FORKWISE_BACKUP_CAPTURE === '1') await page.screenshot({ path: testInfo.outputPath('local-review.png') });
+    await localReview.getByRole('button', { name: '返回原工作台' }).click();
+    await expect(page.locator('.thought-card')).toContainText('第二份合成研究');
+    expect(saves).toBe(pendingSaves);
+    expect(fingerprint(readFileSync(join(folder, chosen.id + '.tar.age')))).toEqual(fingerprint(readFileSync(external)));
+    await openBackup(page);
     await dialog.getByRole('button', { name: '从文件恢复' }).click();
     await dialog.getByLabel('加密备份文件').setInputFiles(external);
     await dialog.getByLabel('本次恢复密钥文件').setInputFiles(key);
     await dialog.getByRole('button', { name: '校验备份', exact: true }).click();
+    await expect(dialog.locator('.workspace-backup-preview')).toHaveText(summary, { useInnerText: true });
     await dialog.getByRole('button', { name: '建立恢复副本' }).click();
     await dialog.getByRole('button', { name: '打开副本核对' }).click();
     const review = page.getByRole('dialog', { name: '恢复副本 · 只读' });
@@ -770,6 +818,42 @@ test('首次受管备份核对、重试保存、重开免密并解密三份真�
       expect(tar.includes(Buffer.from('AGE-SECRET-KEY-'))).toBe(false);
       await expect(dialog.getByRole('status')).toContainText('已发起下载');
     }
+    // A late open response for an expired selection cannot open the next copy.
+    await page.keyboard.press('Escape');
+    const current = JSON.parse(readFileSync(catalog, 'utf8'));
+    current.records[0].expiresAt = new Date(Date.now() + 45_000).toISOString();
+    writeFileSync(catalog, JSON.stringify(current));
+    await page.clock.install();
+    await openBackup(page);
+    const prepare = async () => {
+      await chooseLocal.first().click();
+      await dialog.getByLabel('本次恢复密钥文件').setInputFiles(key);
+      await verify.click();
+      await build.click();
+    };
+    await prepare();
+    const delayed = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await page.route('**/backup/review/open', async route => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(204);
+      delayed.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    try {
+      await dialog.getByRole('button', { name: '打开副本核对' }).click();
+      await delayed.promise;
+      await page.clock.fastForward(61_000);
+      await expect(dialog.getByRole('alert')).toContainText('已到期');
+    } finally { release.resolve(); }
+    await dialog.getByRole('button', { name: 'English' }).click();
+    const english = page.getByRole('article', { name: 'Backup and restore' });
+    await expect(english.getByRole('alert')).toContainText('Select another record or use a saved encrypted file.');
+    await english.getByRole('button', { name: '简体中文' }).click();
+    await prepare();
+    await expect(dialog.getByRole('button', { name: '打开副本核对' })).toBeVisible({ timeout: 3000 });
+    await expect(localReview).toHaveCount(0);
     expect(readFileSync(catalog).includes(Buffer.from('AGE-SECRET-KEY-'))).toBe(false);
     expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]).includes('AGE-SECRET-KEY-'))).toBe(false);
   } finally {

@@ -29,6 +29,15 @@ const catalogSchema = z.object({
 });
 type Catalog = z.infer<typeof catalogSchema>;
 type Entry = Catalog['records'][number];
+type Visible = Entry & { fileIdentity: string; digest: string };
+
+function listed(entry: Visible, only: boolean) {
+  // Unlike cleanup confirmation, this binding survives changes to other records.
+  const source = createHash('sha256').update(JSON.stringify([
+    entry.id, entry.createdAt, entry.fileIdentity, entry.digest,
+  ])).digest('hex');
+  return { ...display(entry, only), source };
+}
 
 function stamp(path: string) {
   const { ctimeNs, mtimeNs } = lstatSync(path, { bigint: true });
@@ -53,15 +62,32 @@ export class BackupRecords {
     return join(this.directory, id + '.tar.age');
   }
 
-  private matches(record: Entry, full = false) {
+  selected(id: string, source?: string, digest?: string) {
+    const { records, visible } = this.read();
+    const entry = visible.find(record => record.id === id);
+    requireThat(entry, 'BACKUP_MISSING', '本机备份已到期、缺失或被替换，请重选记录或使用另存的加密文件。', 404);
+    requireThat((source === undefined || records.some(row => row.id === id && row.source === source)) &&
+      (!digest || entry.digest === digest),
+      'BACKUP_CHANGED', '本机备份已变化，请重选记录并重新校验。', 409);
+    return entry;
+  }
+
+  private inspect(record: Entry, full = false): Visible | undefined {
     const path = this.file(record.id);
     try {
       const info = lstatSync(path);
-      return info.isFile() && info.nlink === 1 && info.uid === process.getuid?.() && !(info.mode & 0o077) &&
-        info.size === record.size && (!record.identity || record.identity === identity(path)) &&
-        (!record.sha256 || (!full && record.stamp === stamp(path)) || hashFile(path) === record.sha256);
+      if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || (info.mode & 0o077) ||
+          info.size !== record.size) return;
+      const fileIdentity = identity(path);
+      if (record.identity && record.identity !== fileIdentity) return;
+      const digest = !full && record.sha256 && record.stamp === stamp(path) ? record.sha256 : hashFile(path);
+      if (record.sha256 && record.sha256 !== digest) return;
+      // Legacy verification stored a stamp, never ownership for automatic deletion.
+      const verified = record.verified && !!record.sha256 &&
+        (!!record.identity || !!record.stamp?.startsWith(fileIdentity + '/'));
+      return { ...record, fileIdentity, digest, verified };
     } catch {
-      return false;
+      return undefined;
     }
   }
 
@@ -69,7 +95,7 @@ export class BackupRecords {
     const { deadlines } = this.retention.read();
     let catalog: Catalog | undefined;
     const unknown = new Set<string>();
-    let records: Catalog['records'];
+    let records: Visible[];
     try {
       const directory = lstatSync(this.directory, { throwIfNoEntry: false });
       if (directory) {
@@ -94,7 +120,7 @@ export class BackupRecords {
             unknownOriginDue(entry.members, deadlines)))) unknown.add(entry.id);
       }
       records = list ? all.filter(r => !r.removing && Date.parse(r.expiresAt) > Date.now() &&
-        !unknown.has(r.id) && this.matches(r))
+        !unknown.has(r.id)).map(r => this.inspect(r)).filter(r => r !== undefined)
         .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)) : [];
     } catch {
       throw new DomainError('BACKUP_CATALOG', '无法读取本机备份记录，请检查目录权限和记录文件。', 503);
@@ -103,7 +129,7 @@ export class BackupRecords {
     const replacedStartup = catalog?.replacedStartup;
     const conflict = this.configured !== undefined && (!recipientPattern.test(this.configured) ||
       (this.configured !== recipient && this.configured !== replacedStartup));
-    return { recipient, unknown, visible: records, records: records.map(record => display(record, records.length === 1)), conflict, replacedStartup, hasRecipient: !!catalog?.recipient,
+    return { recipient, unknown, visible: records, records: records.map(record => listed(record, records.length === 1)), conflict, replacedStartup, hasRecipient: !!catalog?.recipient,
       data: catalog ?? ({ recipient: this.configured ?? null, retentionDays: 30, automatic: false, records: [] } as Catalog),
       all: catalog?.records ?? [] };
   }
@@ -127,8 +153,9 @@ export class BackupRecords {
   verified(id: string, digest: string) {
     const { data, unknown } = this.read(false);
     const entry = data.records.find(r => r.id === id);
-    if (entry && !entry.removing && !unknown.has(id) && !entry.verified && (!entry.sha256 || entry.sha256 === digest) &&
-        this.matches(entry) && hashFile(this.file(id)) === digest && Date.parse(entry.expiresAt) > Date.now()) {
+    if (!entry || entry.removing || unknown.has(id) || Date.parse(entry.expiresAt) <= Date.now()) return;
+    const file = this.inspect(entry, true);
+    if (file && !file.verified && file.digest === digest) {
       // A matching upload proves integrity, never ownership of a legacy file.
       entry.sha256 = digest;
       entry.stamp = stamp(this.file(id));
@@ -141,7 +168,7 @@ export class BackupRecords {
     try {
       const path = this.file(entry.id);
       if (!lstatSync(path, { throwIfNoEntry: false })) return !!entry.removing;
-      if (!entry.identity || !entry.sha256 || !this.matches(entry, true)) return false;
+      if (!entry.identity || !entry.sha256 || !this.inspect(entry, true)) return false;
       unlinkSync(path);
       return true;
     } catch {
@@ -156,7 +183,7 @@ export class BackupRecords {
     const current = records.find(record => record.id === id);
     requireThat(!unknown.has(id) && (!current || current.confirm === confirm),
       'BACKUP_CHANGED', '本机备份或剩余份数已变更，请重新核对后确认。', 409);
-    requireThat(entry && (current || (display(entry).confirm === confirm && (entry.removing || this.matches(entry)))),
+    requireThat(entry && (current || (display(entry).confirm === confirm && (entry.removing || this.inspect(entry)))),
       'BACKUP_CLEANUP', message, 409);
     // Persist intent before unlink so an interrupted catalog update can be retried.
     if (!entry.removing) {
@@ -229,7 +256,7 @@ export class BackupRecords {
       unlinkSync(destination);
       throw error;
     }
-    const visible = [record, ...current.visible].sort(latestFirst);
-    return { lastSuccessAt, records: visible.map(entry => display(entry, visible.length === 1)) };
+    const visible = [{ ...record, fileIdentity: record.identity!, digest: sha256 }, ...current.visible].sort(latestFirst);
+    return { lastSuccessAt, records: visible.map(entry => listed(entry, visible.length === 1)) };
   }
 }
