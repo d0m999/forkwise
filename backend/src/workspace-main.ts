@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { serve } from '@hono/node-server';
 import {
   existsSync,
@@ -57,7 +58,7 @@ export async function startWorkspace(host: {
   const { version } = JSON.parse(readFileSync(resolve(webRoot, 'build-info.json'), 'utf8')) as { version: string };
   const origin = `http://127.0.0.1:${port}`;
   // 环境校验先于工作台模块加载：缺目录时立即失败，不因新增映射模块拖慢启动。
-  const { openMapping } = await import('./mapping/storage.js');
+  const { openMapping, openDatabase } = await import('./mapping/storage.js');
   const { createWorkspaceApp } = await import('./mapping/http.js');
   const { AgentChat, openAgentChatDirectory } = await import('./agent-chat/chat.js');
   const { openAIChatProvider } = await import('./agent-chat/openai-chat.js');
@@ -126,7 +127,7 @@ export async function startWorkspace(host: {
       verificationSource = { blockedReason: cause.message };
     }
   }
-  const mapping = openMapping(directory, {
+  const options: CommitOptions = {
     ...organizeConfig,
     ...(host.metadataTransport ? { metadataTransport: host.metadataTransport } : {}),
     ...(host.bilibiliTransport ? { bilibiliTransport: host.bilibiliTransport } : {}),
@@ -137,30 +138,67 @@ export async function startWorkspace(host: {
       recipient: process.env.FORKWISE_BACKUP_RECIPIENT,
       identityFile: process.env.FORKWISE_BACKUP_IDENTITY,
     },
-  });
-  const chatDirectory = openAgentChatDirectory(directory);
-  const openAIChat = host.openAIChat ?? openAIChatProvider(process.env.FORKWISE_OPENAI_CHAT_QUALIFICATION, openAIChatKey);
-  const chat = new AgentChat(chatDirectory, version, { ...host, ...(openAIChat ? { openAIChat } : {}), projectDirectory: id => mapping.projectDirectory(id),
-    protectedProjectRoots: () => mapping.boundDirectoryPaths(), verificationSource: verificationSource ?? { blockedReason: SEC_UNCONFIGURED } });
-  const types: Record<string, string> = {
-    '.html': 'text/html; charset=utf-8',
-    '.js': 'text/javascript; charset=utf-8',
-    '.css': 'text/css; charset=utf-8',
   };
-  const lifetime = new AbortController();
-  const app = createWorkspaceApp(mapping, origin, (path) => {
-    const file = resolve(webRoot, '.' + path);
-    if (
-      !file.startsWith(webRoot + sep) ||
-      !existsSync(file) ||
-      !lstatSync(file).isFile() ||
-      !types[extname(file)]
-    )
-      return new Response('资源不存在', { status: 404 });
-    return new Response(readFileSync(file), { headers: { 'Content-Type': types[extname(file)]! } });
-  }, chat, lifetime.signal);
-  const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, () => {
-    const accessPath = resolve(directory, 'local-access.json');
+  const data = directory;
+  let mapping = openMapping(data, options);
+  const control = mapping.activation!;
+  const chatDirectory = openAgentChatDirectory(data);
+  const openAIChat = host.openAIChat ?? openAIChatProvider(process.env.FORKWISE_OPENAI_CHAT_QUALIFICATION, openAIChatKey);
+  let resumeKey: string | undefined;
+  let credentials: string | undefined;
+  let switching = false;
+  let closing = false;
+
+  function runtime(mapping: ReturnType<typeof openMapping>) {
+    const chat = new AgentChat(chatDirectory, version, { ...host, ...(openAIChat ? { openAIChat } : {}), projectDirectory: id => mapping.projectDirectory(id),
+      protectedProjectRoots: () => mapping.boundDirectoryPaths(), verificationSource: verificationSource ?? { blockedReason: SEC_UNCONFIGURED } });
+    const types: Record<string, string> = {
+      '.html': 'text/html; charset=utf-8',
+      '.js': 'text/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+    };
+    const lifetime = new AbortController();
+    const app = createWorkspaceApp(mapping, origin, (path) => {
+      const file = resolve(webRoot, '.' + path);
+      if (
+        !file.startsWith(webRoot + sep) ||
+        !existsSync(file) ||
+        !lstatSync(file).isFile() ||
+        !types[extname(file)]
+      )
+        return new Response('资源不存在', { status: 404 });
+      const content = readFileSync(file);
+      const marker = control.active
+        ? `<meta name="workspace-generation" content="${control.active.generation}" data-time="${control.active.createdAt}">`
+        : control.recovered ? '<meta name="workspace-recovered" content="true">' : '';
+      return new Response(path === '/index.html' && marker ? content.toString().replace('</head>', marker + '</head>') : content,
+        { headers: { 'Content-Type': types[extname(file)]! } });
+    }, chat, lifetime.signal, {
+      restart(source, digest, createdAt) {
+        switching = true;
+        resumeKey = randomUUID();
+        credentials = undefined;
+        setImmediate(() => void restart(source, digest, createdAt).catch(() => {
+          console.error('无法重新打开工作台。请使用原目录重启，检查切换记录和启动凭证。');
+          process.exitCode = 1;
+          switching = false;
+          close();
+        }));
+        return resumeKey;
+      },
+      resume(key) {
+        if (!credentials || key !== resumeKey) return;
+        resumeKey = undefined;
+        return credentials;
+      },
+    });
+    return { app, chat, lifetime };
+  }
+
+  let current = runtime(mapping);
+  const server = serve({ fetch: request => current.app.fetch(request), hostname: '127.0.0.1', port });
+  server.on('listening', () => {
+    const accessPath = resolve(data, 'local-access.json');
     let fd: number | undefined;
     try {
       fd = openSync(accessPath, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
@@ -177,37 +215,67 @@ export async function startWorkspace(host: {
       const fragment = new URLSearchParams({ token, workspaceApproval });
       ftruncateSync(fd, 0);
       writeFileSync(fd, JSON.stringify({ url: `${origin}/#${fragment}`, origin }));
+      if (switching) {
+        if (control.pending) {
+          control.complete();
+          mapping.backup?.start();
+        }
+        control.release();
+        switching = false;
+        credentials = fragment.toString();
+      }
       console.log(
         `见岔开放工作台 ${version}：${origin}（仅本机）。请用本机账户打开 ${accessPath} 中的 url；凭证不会输出到日志。`,
       );
     } catch {
       console.error('无法写入仅本人可读的启动凭证，已停止新入口；原入口未改变');
       process.exitCode = 1;
+      switching = false;
       close();
     } finally {
       if (fd !== undefined) closeSync(fd);
     }
   });
   server.on('error', () => {
-    mapping.close();
+    switching = false;
+    close();
     console.error('开放工作台启动失败；请检查端口占用，旧入口未改变');
     process.exitCode = 1;
   });
-  let closing = false;
+
+  async function stop() {
+    current.lifetime.abort();
+    const stopped = new Promise<void>(resolve => server.close(() => resolve()));
+    if ('closeIdleConnections' in server) server.closeIdleConnections();
+    // Include incomplete preconnections in the stop barrier.
+    if ('closeAllConnections' in server) server.closeAllConnections();
+    await Promise.all([stopped, current.chat.close(), mapping.backup?.close()]);
+    await mapping.close(switching);
+  }
+
+  async function restart(source: string, digest: string, createdAt: string) {
+    await stop();
+    try {
+      control.install(source, digest, createdAt);
+      mapping = openDatabase(data, options, control);
+    } catch {
+      control.restore();
+      mapping = openDatabase(data, options, control);
+      console.error('备份未能启用，已重新打开原工作台。');
+    }
+    current = runtime(mapping);
+    if (closing) {
+      switching = false;
+      await stop();
+      return;
+    }
+    server.listen(port, '127.0.0.1');
+  }
+
   function close() {
     if (closing) return;
     closing = true;
-    void mapping.backup?.close();
-    lifetime.abort();
-    server.close(() => {
-      mapping.close();
-    });
-    void chat.close();
-    if ('closeIdleConnections' in server) server.closeIdleConnections();
-    // Accepted preconnections/incomplete HTTP requests are not classified as
-    // idle by Node. Explicit shutdown closes them after synchronous Mapping
-    // transactions have completed; it must not wait for a browser context.
-    if ('closeAllConnections' in server) server.closeAllConnections();
+    if (!switching) void stop();
   }
   process.on('SIGTERM', close);
   process.on('SIGINT', close);

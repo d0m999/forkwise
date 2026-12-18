@@ -1322,3 +1322,203 @@ test('从只读副本取回为新研究，失败后重试、丢失回执和重�
     record({ event: 'directory-reclaimed' });
   }
 });
+
+test('空白新装确认启用：取消、待处理输入、其他端口和写入、自动重开及重启', async ({ page }, testInfo) => {
+  test.skip(!ageDirectory, '需要隔离的 age 和 age-keygen');
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'forkwise-activate-')));
+  const evidence = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
+  const record: RecordResource = event => {
+    if (evidence) appendFileSync(evidence, JSON.stringify({ at: new Date().toISOString(), fixturePID: process.pid, fixturePPID: process.ppid, directory: root, ...event }) + '\n');
+  };
+  record({ event: 'allocate-directory' });
+  let server: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    const identity = join(root, 'key');
+    const keygen = join(ageDirectory!, 'age-keygen');
+    execFileSync(keygen, ['-pq=false', '-o', identity], { env: {}, stdio: 'pipe' });
+    const settings = { PATH: ageDirectory };
+    server = await start(join(root, 'old', 'source'), { ...settings,
+      FORKWISE_BACKUP_RECIPIENT: execFileSync(keygen, ['-y', identity], { env: {}, encoding: 'utf8' }).trim() }, record);
+    await page.goto(server.url);
+    await createTestProject(page, '来自旧档');
+    await place(page, '备份中保留的卡片', 375, 250);
+    const projects = async () => (await page.request.get(server!.origin + '/api/mapping/projects')).json();
+    const original = await projects();
+    const source = await openBackup(page);
+    await source.dialog.getByRole('button', { name: '立即备份' }).click();
+    const download = page.waitForEvent('download');
+    await source.dialog.getByRole('button', { name: '另存加密文件' }).click();
+    const external = join(root, 'backup.tar.age');
+    await (await download).saveAs(external);
+    await stop(server, record);
+    server = undefined;
+    const open = async (directory: string, extra: NodeJS.ProcessEnv = {}) => {
+      server = await start(directory, { ...settings, ...extra }, record);
+      await page.goto(server.url);
+      const { dialog } = await openBackup(page);
+      await dialog.getByRole('button', { name: '从文件恢复' }).click();
+      await dialog.getByLabel('加密备份文件').setInputFiles(external);
+      await dialog.getByLabel('本次恢复密钥文件').setInputFiles(identity);
+      await dialog.getByRole('button', { name: '校验备份', exact: true }).click();
+      await dialog.getByRole('button', { name: '建立恢复副本' }).click();
+      await dialog.getByRole('button', { name: '打开副本核对' }).click();
+    };
+    const compare = page.getByRole('button', { name: '切换整个工作台' });
+    const diff = page.getByRole('dialog', { name: '切换整个工作台' });
+    const keep = diff.getByRole('button', { name: '保留当前工作台' });
+    const activation = diff.getByRole('button', { name: '确认启用此备份' });
+    await open(join(root, 'old', 'source'));
+    await compare.click();
+    await expect(diff).toContainText('同一研究回到备份时的版本');
+    await expect(activation).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(diff).toHaveCount(0);
+    await page.getByRole('button', { name: '返回原工作台' }).click();
+    await stop(server!, record);
+    server = undefined;
+
+    const first = join(root, 'first');
+    await open(first);
+    await compare.click();
+    await expect(keep).toBeFocused();
+    await expect(diff).toContainText('来自旧档');
+    await expect(diff).toContainText('research.sqlite');
+    await expect(activation).toBeEnabled({ timeout: 3000 });
+    await keep.click();
+    expect(await projects()).toEqual([]);
+    await page.evaluate(() => sessionStorage.setItem('forkwise:retrieve:v1:test', 'unknown'));
+    await compare.click();
+    await expect(diff.getByRole('alert')).toContainText('未确认');
+    await expect(activation).toBeDisabled();
+    await keep.click();
+    await page.evaluate(() => sessionStorage.removeItem('forkwise:retrieve:v1:test'));
+    const other = await page.context().newPage();
+    await other.goto(server!.origin);
+    await other.getByRole('button', { name: '新建研究', exact: true }).click();
+    await other.getByRole('textbox', { name: '项目名称' }).fill('未提交的新建名');
+    await compare.click();
+    await activation.click();
+    await expect(diff.getByRole('alert')).toContainText('标签页');
+    await expect(other.getByRole('textbox', { name: '项目名称' })).toHaveValue('未提交的新建名');
+    await keep.click();
+    await compare.click();
+    await expect(activation).toBeEnabled();
+    await other.getByRole('button', { name: '创建', exact: true }).click();
+    await expect(other.getByRole('tab', { selected: true })).toContainText('未提交的新建名');
+    await other.close();
+    const changed = page.waitForResponse(response => response.url().endsWith('/review/activate'));
+    await activation.click();
+    expect((await changed).status()).toBe(409);
+    record({ event: 'cross-page', status: 409 });
+    await expect(diff.getByRole('alert')).toContainText('变化');
+    await keep.click();
+    await compare.click();
+    await expect(diff).toContainText('未提交的新建名');
+    await expect(activation).toBeDisabled();
+    await keep.click();
+    await page.getByRole('button', { name: '返回原工作台' }).click();
+    await stop(server!, record);
+    server = undefined;
+    // Each host owns a separate managed copy beside its data directory.
+    // Hold an uncoordinated reader on the original WAL. The host must
+    // refuse to replace that database and bring back the usable original.
+    const held = join(root, 'held', 'fresh');
+    await open(held);
+    const reader = new Database(join(held, 'workspace.sqlite'));
+    try {
+      reader.exec('BEGIN; SELECT * FROM mapping_projects');
+      await compare.click();
+      await activation.click();
+      await expect(page.getByText(/已恢复原工作台/)).toBeVisible();
+      expect(await projects()).toEqual([]);
+      await expect(page.getByText(/正在使用的备份时间/)).toHaveCount(0);
+    } finally { reader.close(); }
+    await stop(server!, record);
+    server = undefined;
+
+    // A fixture-only Node preload exits immediately after moving the original.
+    // Restart the unmodified production entrypoint without the preload.
+    const interrupted = join(root, 'interrupted', 'fresh');
+    const fault = `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        rename(from, to);
+        if (from === process.env.FORKWISE_DATA_DIR + '/workspace.sqlite' && to.endsWith('/original')) process.exit(0);
+      };
+      syncBuiltinESMExports();`;
+    await open(interrupted, { NODE_OPTIONS: '--import=data:text/javascript;base64,' + Buffer.from(fault).toString('base64') });
+    await compare.click();
+    const exited = once(server!.child, 'exit');
+    await activation.click();
+    expect(await exited).toEqual([0, null]);
+    expect(existsSync(join(interrupted, 'workspace.sqlite'))).toBe(false);
+    await stop(server!, record);
+    server = undefined;
+    server = await start(interrupted, settings, record);
+    await page.goto(server.url);
+    await expect(page.getByText(/已恢复原工作台/)).toBeVisible();
+    expect(await projects()).toEqual([]);
+    await createTestProject(page, '中断回原后可写');
+    await stop(server, record);
+    server = undefined;
+    record({ event: 'rollback-verified', WAL: true, interruptedAfterOriginalRename: true });
+
+    const localKey = join(root, 'local-key');
+    execFileSync(keygen, ['-pq=false', '-o', localKey], { env: {}, stdio: 'pipe' });
+    const recipient = execFileSync(keygen, ['-y', localKey], { env: {}, encoding: 'utf8' }).trim();
+    await open(join(root, 'configured', 'fresh'), { FORKWISE_BACKUP_RECIPIENT: recipient });
+    await compare.click();
+    await activation.click();
+    await expect(page.getByText(/正在使用的备份时间/)).toBeVisible();
+    const configured = await openBackup(page);
+    await configured.dialog.getByRole('button', { name: '立即备份' }).click();
+    const encrypted = page.waitForEvent('download');
+    await configured.dialog.getByRole('button', { name: '另存加密文件' }).click();
+    const after = join(root, 'local.tar.age');
+    await (await encrypted).saveAs(after);
+    expect(execFileSync(join(ageDirectory!, 'age'), ['-d','-i',localKey,after], { env: {}, stdio: 'pipe' }).length).toBeGreaterThan(0);
+    expect(() => execFileSync(join(ageDirectory!, 'age'), ['-d','-i',identity,after], { env: {}, stdio: 'pipe' })).toThrow();
+    await stop(server!, record);
+    server = undefined;
+    record({ event: 'local-recipient-verified' });
+
+    const fresh = join(root, 'host', 'fresh');
+    await open(fresh);
+    await compare.click();
+    const second = await start(fresh, settings, record);
+    try {
+      await activation.click();
+      await expect(diff.getByRole('alert')).toContainText('占用');
+      await keep.click();
+    } finally { await stop(second, record); }
+    await compare.click();
+    await expect(activation).toBeEnabled();
+    if (process.env.FORKWISE_BACKUP_CAPTURE === '1') await page.screenshot({ path: testInfo.outputPath('difference.png') });
+    const oldToken = new URLSearchParams(new URL(server!.url).hash.slice(1)).get('token');
+    await activation.click();
+    await expect(page.getByText(/正在使用的备份时间/)).toBeVisible();
+    await expect(page.getByRole('tab', { selected: true })).toContainText('来自旧档');
+    expect(await projects()).toEqual(original);
+    expect((await page.request.get(server!.origin + '/api/mapping/projects', { headers: { Authorization: 'Bearer ' + oldToken } })).status()).toBe(401);
+    expect((await page.request.post(server!.origin + '/api/mapping/execute', { headers: { Origin: server!.origin }, data: {} })).status()).toBe(401);
+    expect((await (await page.request.get(server!.origin + endpoint)).json()).needsKey).toBe(true);
+    const db = new Database(join(fresh, 'workspace.sqlite'), { readonly: true });
+    try { expect(db.prepare('SELECT * FROM mapping_project_directories').all()).toEqual([]); } finally { db.close(); }
+    await place(page, '恢复后的新卡片', 770, 390);
+    await stop(server!, record);
+    server = undefined;
+    server = await start(fresh, settings, record);
+    await page.goto(server.url);
+    await expect(page.getByText(/正在使用的备份时间/)).toBeVisible();
+    const restored = await (await page.request.get(server.origin + '/api/mapping/projects/' + original[0].id)).json();
+    expect(restored.cards).toHaveLength(2);
+    record({ event: 'activation-verified', originalProjects: original.length, cardsAfterRestart: restored.cards.length });
+  } finally {
+    if (server) await stop(server, record);
+    rmSync(root, { recursive: true });
+    expect(existsSync(root)).toBe(false);
+    record({ event: 'directory-reclaimed' });
+  }
+});

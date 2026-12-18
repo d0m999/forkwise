@@ -406,6 +406,14 @@ export class OrganizeTasks {
     task.usage = usage;
   }
 
+  interruptRestored(projectId: string) {
+    for (const task of [...this.store.iterate(projectId)]) {
+      if (task.state !== 'running') continue;
+      this.finishAttempt(task, 'interrupted', task.usage, null, '备份中的运行已中断，可以重试');
+      this.store.save(projectId, task);
+    }
+  }
+
   private expire(task: StoredTask, now = Date.now()) {
     if (task.state !== 'running' || task.deadline > now) return false;
     this.finishAttempt(task, 'interrupted', task.usage, null, '运行已中断，可以重试', new Date(task.deadline).toISOString());

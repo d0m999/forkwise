@@ -112,6 +112,10 @@ export function createWorkspaceApp(
   staticFile: (path: string) => Response,
   chat?: AgentChat,
   shutdown?: AbortSignal,
+  activation?: {
+    restart: (source: string, digest: string, createdAt: string) => string;
+    resume: (key: string) => string | undefined;
+  },
 ) {
   const url = new URL(origin);
   requireThat(
@@ -161,12 +165,27 @@ export function createWorkspaceApp(
     );
     await next();
   });
+  let stopping = false;
+  let requests = 0;
+  app.use('/api/*', async (c, next) => {
+    requireThat(!stopping, 'WORKSPACE_STOPPING', '工作台正在重新打开。', 503);
+    requests++;
+    try { await next(); } finally { requests--; }
+  });
+  if (activation) app.post('/api/workspace/resume', c => {
+    const fragment = activation.resume(c.req.header('X-Workspace-Resume') ?? '');
+    requireThat(fragment, 'UNAUTHORIZED', '请从 local-access.json 重新打开工作台。', 401);
+    return c.json({ fragment });
+  });
   app.use('/api/*', async (c, next) => {
     requireThat(c.req.header('X-Backup-Review') === undefined || c.req.path.startsWith('/api/workspace/backup/review/'),
       'BACKUP_READ_ONLY', '恢复副本仅供只读核对。', 403);
     if (c.req.path === externalSelfPath && (c.req.method === 'GET' || c.req.method === 'POST')) return next();
     const token =
       c.req.header('authorization')?.replace(/^Bearer /, '') ?? getCookie(c, cookieName) ?? '';
+    const generation = mapping.activation?.active?.generation;
+    if (generation && !c.req.header('authorization') && !['GET','HEAD'].includes(c.req.method))
+      requireThat(c.req.header('X-Workspace-Generation') === generation, 'UNAUTHORIZED', '工作台已切换，请重新打开。', 401);
     const principal = mapping.access.authenticate(token);
     requireThat(!principal.restricted || restrictedWorkspaceRoute(c.req.method, c.req.path),
       'EXTERNAL_SCOPE_FORBIDDEN', '此外部授权不包含此工作台入口', 403);
@@ -572,6 +591,25 @@ export function createWorkspaceApp(
         'Content-Length': String(size),
         'Content-Disposition': `attachment; filename="${filename}"`,
       });
+    });
+    if (activation) app.post('/api/workspace/backup/review/activate', async c => {
+      const body = z.union([z.strictObject({ action: z.literal('preview') }),
+        z.strictObject({ action: z.literal('confirm'), proof: z.string() })]).parse(await c.req.json());
+      const { source, digest, preview } = backup.activation(c.get('principal'), c.req.header('X-Backup-Review') ?? '');
+      if (body.action === 'preview') return c.json({ ...preview, eligible: mapping.canActivate() });
+      requireThat(requests === 1 && !shutdown?.aborted && preview.proof === body.proof && mapping.canActivate(),
+        'WORKSPACE_CHANGED', '工作台有变化、待处理请求或已不再空白。请返回核对。', 409);
+      const control = mapping.activation!;
+      control.exclusive();
+      try {
+        requireThat(mapping.canActivate(), 'WORKSPACE_CHANGED', '工作台已有内容，请返回核对。', 409);
+        const key = activation.restart(source, digest, preview.createdAt);
+        stopping = true;
+        return c.json({ key }, 202);
+      } catch (error) {
+        control.release();
+        throw error;
+      }
     });
     app.post('/api/workspace/backup/review/retrieve/:id', async c => {
       const body = z.discriminatedUnion('action', [

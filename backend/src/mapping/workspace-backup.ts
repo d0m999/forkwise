@@ -159,7 +159,12 @@ export class WorkspaceBackup {
     private readonly db: Database.Database,
     private readonly access: AccessService,
     private readonly settings: WorkspaceBackupSettings,
+    deferStart = false,
   ) {
+    if (!deferStart) this.start();
+  }
+
+  start() {
     const expire = () => {
       for (const [id, entry] of this.reviews) if (entry.expires <= Date.now()) this.reviews.delete(id);
       try {
@@ -173,13 +178,15 @@ export class WorkspaceBackup {
     this.timer = setInterval(expire, 60_000).unref();
   }
 
-  private readonly timer: NodeJS.Timeout;
+  private timer?: NodeJS.Timeout;
 
   private closed = false;
   private readonly active = new Set<Promise<unknown>>();
   private generation = 0;
   private failure?: { baseline: string; message: string; retryAfter: number };
   private unchanged?: string;
+
+  get busy() { return this.active.size > 0; }
 
   close() {
     this.closed = true;
@@ -501,6 +508,21 @@ export class WorkspaceBackup {
     requireThat(copy && copy.owner === actor.tokenHash && copy.expires > Date.now(),
       'BACKUP_REVIEW_EXPIRED', '核对已结束，请重新校验备份。', 403);
     return copy;
+  }
+
+  activation(actor: Principal, token: string) {
+    const copy = this.currentReview(actor, token);
+    const source = checkedCopy(copy, this.catalog.retention);
+    const backup = checkWorkspaceRestore(this.db, source);
+    const comparison = this.db.transaction(() => ({
+      ...compareProjects(this.db, backup),
+      currentCount: projectIdentities(this.db).length,
+      fingerprint: savedFingerprint(this.db),
+    }))();
+    const { fingerprint, ...summary } = comparison;
+    const proof = createHmac('sha256', this.proofKey).update('activate').update(token).update(copy.sha256)
+      .update(fingerprint).digest('hex');
+    return { source, digest: copy.sha256, preview: { ...summary, proof, createdAt: copy.createdAt, now: new Date().toISOString() } };
   }
 
   retrieve(actor: Principal, token: string, projectId: string, limit: number) {

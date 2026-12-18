@@ -1,3 +1,4 @@
+import { ActivationNotice, startWorkspacePage } from './workspace-activation';
 import { researchError, researchText, useResearchText } from './research-language';
 import { useBoardHistory, type ReadingDirection } from './board-history';
 import { boardCardPosition } from './board-placement';
@@ -556,6 +557,8 @@ function Workspace() {
   const workspaceRevoked = useRef(false);
   const [guideAccess, setGuideAccess] = useState<'pending' | 'allowed' | 'retry' | 'denied'>('pending');
   const guideDialog = useRef<HTMLDialogElement>(null);
+  const guideActivationBlocked = useRef(false);
+  const chatActivationBlocked = useRef(() => true);
   const reviewingBackup = useRef(false);
   const deferredBackupSave = useRef(false);
   const settingsDialog = useRef<HTMLDialogElement>(null);
@@ -4947,16 +4950,19 @@ function Workspace() {
         }
       }}
     >
+      {workspaceAccess === 'ready' && <ActivationNotice />}
       {workspaceAccess === 'ready' && Object.keys(workspaceApprovalHeaders()).length > 0 &&
         <iframe src={EXPORT_RENDERER_PATH} title="选区图像渲染" aria-hidden="true" tabIndex={-1}
           style={{ position: 'fixed', inset: '0 auto auto 0', width: 960, height: 720, opacity: 0, border: 0, pointerEvents: 'none' }} />}
-      <WorkspaceGuide ready={workspaceAccess === 'ready'} showInvitation={layout.mainVisible && canOpenGuide && showNoProjects && !nav}
+      <WorkspaceGuide activationBlocked={guideActivationBlocked} ready={workspaceAccess === 'ready'} showInvitation={layout.mainVisible && canOpenGuide && showNoProjects && !nav}
         editInProgress={guideEditInProgress} open={openGuide} dialog={guideDialog} navigation={navigation}
         onAccess={handleGuideAccess} />
       {workspaceAccess === 'ready' && settingsSource && <WorkspaceSettings dialog={settingsDialog}
         initialPage={settingsSource.hasAttribute('data-board-settings') ? 'writingBoard'
           : settingsSource.hasAttribute('data-workspace-backup') ? 'backup' : 'privacy'}
-        backup={{ prepareBackup, onRetrieved: publishProjects, onUnauthorized: revokeWorkspaceView, reviewing: active => {
+        backup={{ blocked: () => !!(projects.length || state || busy || historyBlocked || backupIssues.current().length ||
+          guideActivationBlocked.current || guideAccess !== 'allowed' || workspaceAppearance.issue || layout.issue || !layout.loaded || chatActivationBlocked.current()),
+          prepareBackup, onRetrieved: publishProjects, onUnauthorized: revokeWorkspaceView, reviewing: active => {
           reviewingBackup.current = active;
           if (!active && deferredBackupSave.current) {
             deferredBackupSave.current = false;
@@ -5191,7 +5197,7 @@ function Workspace() {
         {layout.issue === "read" ? t.chatRead : t.chatWrite}
         <button type="button" onClick={layout.retry}>{t.retry}</button>
       </div>}
-      {layout.loaded && <AgentChat open={layout.chatVisible} enabled={layout.value.visible} project={state?.project} entryApproval={chatEntryApproval}
+      {layout.loaded && <AgentChat activationBlocked={chatActivationBlocked} open={layout.chatVisible} enabled={layout.value.visible} project={state?.project} entryApproval={chatEntryApproval}
         layoutControl={{ full: layout.full, toggleFull: layout.toggleMode, close: closeChat, opened: chatOpened,
           closedApprovalsReady: layout.visibilityKnown && !layout.value.visible,
           setSidebarWidth: layout.sidebar ? layout.rememberWidth : undefined, scope: chatScope }}
@@ -6235,8 +6241,8 @@ function Workspace() {
     </WorkspaceLanguage>
   );
 }
-createRoot(document.getElementById("root")!).render(
+startWorkspacePage(() => createRoot(document.getElementById("root")!).render(
   location.pathname === EXPORT_RENDERER_PATH ? <SelectionExportRenderer thought={ThoughtCard} /> : <ReactFlowProvider>
     <Workspace />
   </ReactFlowProvider>,
-);
+));

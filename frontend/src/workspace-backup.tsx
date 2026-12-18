@@ -79,13 +79,14 @@ async function backupRequest(path: string, options?: RequestInit) {
 }
 
 export type BackupProps = {
+  blocked: () => boolean;
   prepareBackup: () => Promise<string[]>;
   onUnauthorized: () => void;
   reviewing: (open: boolean) => void;
   onRetrieved: (projects: import('../../backend/src/mapping/contracts').Project[]) => void;
 };
 
-export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy, reviewing, onRetrieved, returnToWorkspace }: BackupProps & {
+export function WorkspaceBackup({ blocked: activationBlocked, prepareBackup, onUnauthorized, onBusy, reviewing, onRetrieved, returnToWorkspace }: BackupProps & {
   onBusy: (busy: boolean) => void;
   returnToWorkspace: () => void;
 }) {
@@ -554,7 +555,7 @@ export function WorkspaceBackup({ prepareBackup, onUnauthorized, onBusy, reviewi
       {restored && <div ref={result} className="workspace-backup-result" tabIndex={-1}>
         <button type="button" disabled={!!busy} onClick={() => setReading(true)}>{en ? 'Open copy for review' : '打开副本核对'}</button>
         <p>{en ? 'Local copy' : '本机副本'} <code>{restored.directory}</code></p>
-        {reading && validated && <WorkspaceRestore projects={validated.projects} createdAt={validated.createdAt}
+        {reading && validated && <WorkspaceRestore blocked={activationBlocked} projects={validated.projects} createdAt={validated.createdAt}
           onRetrieved={onRetrieved}
           request={(path, signal, body) => backupRequest('/review/' + path, { method: 'POST', signal,
             headers: { 'X-Backup-Review': restored.review, ...(body && { 'Content-Type': 'application/json' }) },

@@ -1,3 +1,4 @@
+import { WorkspaceActivation } from './workspace-activation';
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Background, Controls, ReactFlow, ReactFlowProvider, ViewportPortal, type Node, type NodeProps } from '@xyflow/react';
@@ -20,7 +21,7 @@ import type { BackupProps, BackupPreview } from './workspace-backup';
 import './workspace-restore.css';
 
 type Snapshot = ProjectState & { history: ProjectHistory; media: MediaAsset[] };
-export type ReviewProps = Pick<BackupProps, 'onRetrieved' | 'onUnauthorized' | 'reviewing'> & {
+export type ReviewProps = Pick<BackupProps, 'blocked' | 'onRetrieved' | 'onUnauthorized' | 'reviewing'> & {
   createdAt: string;
   projects: BackupPreview['projects'];
   request: (path: string, signal: AbortSignal, body?: object) => Promise<Response>;
@@ -100,12 +101,13 @@ function ReviewCanvas({ scene, select, en }: { scene: Snapshot; select: (card: C
   </div>;
 }
 
-export function WorkspaceRestore({ projects, createdAt, request, reviewing, close, onUnauthorized, onRetrieved }: ReviewProps) {
+export function WorkspaceRestore({ blocked, projects, createdAt, request, reviewing, close, onUnauthorized, onRetrieved }: ReviewProps) {
   const language = useContext(WorkspaceLanguage);
   const en = language === 'en';
   const dialog = useRef<HTMLDialogElement>(null);
   const [id, setId] = useState(projects[0]?.id);
   const [scene, setScene] = useState<Snapshot>();
+  const [activating, setActivating] = useState(false);
   const [retrieving, setRetrieving] = useState(false);
   const [card, select] = useState<Card>();
   const [error, setError] = useState('');
@@ -163,7 +165,11 @@ export function WorkspaceRestore({ projects, createdAt, request, reviewing, clos
   }
   const title = en ? 'Restored copy · Read only' : '恢复副本 · 只读';
   return createPortal(<dialog ref={dialog} className="workspace-restore" data-project-navigation aria-label={title}
-    onCancel={event => { event.preventDefault(); if (!retrieving) leave(); }}
+    onCancel={event => {
+      if (event.target !== event.currentTarget) return;
+      event.preventDefault();
+      if (!retrieving && !activating) leave();
+    }}
     onKeyDown={event => {
       event.stopPropagation();
       if (!retrieving && (event.ctrlKey || event.metaKey) && ['z', 'y', 's', 'v', 'x'].includes(event.key.toLowerCase())) event.preventDefault();
@@ -171,6 +177,7 @@ export function WorkspaceRestore({ projects, createdAt, request, reviewing, clos
     <header>
       <strong>{title}</strong>
       <time dateTime={createdAt}>{new Date(createdAt).toLocaleString(en ? 'en' : 'zh-CN')}</time>
+      <button type="button" onClick={() => setActivating(true)}>{en ? 'Switch entire workspace' : '切换整个工作台'}</button>
       <button type="button" onClick={leave}>{en ? 'Return to workspace' : '返回原工作台'}</button>
     </header>
     {id ? <div className="review-selection"><label>{en ? 'Project' : '研究'}
@@ -211,6 +218,7 @@ export function WorkspaceRestore({ projects, createdAt, request, reviewing, clos
         </div>)}
       </aside>
     </div>}
+    {activating && <WorkspaceActivation request={request} onUnauthorized={onUnauthorized} blocked={blocked} close={() => setActivating(false)} />}
     {retrieving && <WorkspaceRetrieve project={projects.find(item => item.id === id)!} createdAt={createdAt}
       request={request} onRetrieved={onRetrieved} onUnauthorized={onUnauthorized} close={() => setRetrieving(false)} />}
   </dialog>, document.body);

@@ -938,7 +938,8 @@ type CanvasContext = { cardMenu: ChatCardMenu | undefined; closeCardMenu(): void
   rememberAnswer(origin:ChatAnswerReturn):void;
   returningAnswer:ChatAnswerReturn | undefined;
   finishAnswerReturn():void };
-export function AgentChat({ open, enabled, project, entryApproval, layoutControl, canvasContext }: {
+export function AgentChat({ activationBlocked, open, enabled, project, entryApproval, layoutControl, canvasContext }: {
+  activationBlocked?: { current: () => boolean };
   canvasContext: CanvasContext; open: boolean; enabled: boolean; project: ChatProject | undefined;
   entryApproval: HTMLSpanElement | null; layoutControl: ChatLayoutControl;
 }) {
@@ -967,6 +968,10 @@ export function AgentChat({ open, enabled, project, entryApproval, layoutControl
   const planHintSeen = useRef(false);
   const sendingConversations = useRef(new Map<string, ComposerSend>()).current;
   const sendErrors = useRef(new Map<string, ComposerDraftRecoveries>()).current;
+  useLayoutEffect(() => {
+    if (activationBlocked) activationBlocked.current = () => !!(sendingConversations.size || sendErrors.size) ||
+      [...draftsByScope.values()].some(scope => [...scope.values()].some(draft => draft.parts.some(part => part !== '')));
+  });
   const sendCooldowns = useRef(new Map<string, { until: number; timer: number }>()).current;
   const primaryPointers = useRef(new Map<number, string>()).current;
   const [, refreshSends] = useState(0);

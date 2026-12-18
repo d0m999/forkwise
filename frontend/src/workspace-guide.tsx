@@ -38,7 +38,8 @@ const englishSteps = [
   },
 ];
 
-export function WorkspaceGuide({ ready, showInvitation, editInProgress, open, dialog, navigation, onAccess }: {
+export function WorkspaceGuide({ activationBlocked, ready, showInvitation, editInProgress, open, dialog, navigation, onAccess }: {
+  activationBlocked: { current: boolean };
   ready: boolean;
   showInvitation: boolean;
   editInProgress: boolean;
@@ -55,6 +56,7 @@ export function WorkspaceGuide({ ready, showInvitation, editInProgress, open, di
   const [readFailed, setReadFailed] = useState(false);
   const [readAttempt, setReadAttempt] = useState(0);
   const [save, setSave] = useState<PreferenceSave | null>(null);
+  useLayoutEffect(() => { activationBlocked.current = !!save; }, [save, activationBlocked]);
   const [index, setIndex] = useState(0);
   const review = useRef(0);
   const composing = useRef(false);

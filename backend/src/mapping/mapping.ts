@@ -1,3 +1,5 @@
+import type { WorkspaceActivation } from './workspace-activation.js';
+import { imageTask } from './media-blocks.js';
 import type { ChatCandidateOrigin } from './chat-candidate.js';
 import { centerMotion } from './image-placement.js';
 import { initialAppearance, toolPreferences, type AppearancePatch, type WorkspaceAppearance } from './workspace-appearance.js';
@@ -140,9 +142,9 @@ export class Mapping {
   constructor(
     private readonly db: Database.Database,
     private readonly options: CommitOptions = {},
+    readonly activation?: WorkspaceActivation,
   ) {
     this.access = new AccessService(db);
-    if (options.workspaceBackup) this.backup = new WorkspaceBackup(db, this.access, options.workspaceBackup);
     this.organize = new OrganizeTasks(db, this.access, options.organizeModel, options.organizeBlockedReason, options.verificationSource);
     this.compact = new CompactMaps(db, options.compact);
     this.searchLibraries = new SearchLibraries(options.searchAssetReader);
@@ -155,14 +157,52 @@ export class Mapping {
         this.commit(command, actor, undefined, undefined, undefined, undefined, approval));
     this.externalCandidates = new ExternalCandidateOperations(db, this.access, this.externalShares, (command, actor, approval) =>
       this.commit(command, actor, undefined, undefined, undefined, undefined, undefined, approval));
+    if (activation?.pending) this.prepareActivatedProjects();
+    if (options.workspaceBackup) this.backup = new WorkspaceBackup(db, this.access, options.workspaceBackup, activation?.pending);
   }
-  close() {
+  canActivate() {
+    if (!this.activation?.fresh() || this.backup?.busy) return false;
+    const tables = this.db.prepare(`SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name <> 'sessions'`).pluck().all() as string[];
+    return tables.every(name => !this.db.prepare(`SELECT 1 FROM "${name.replaceAll('"','""')}" LIMIT 1`).get());
+  }
+
+  // The backup is a verified snapshot. Stop live capabilities, retaining
+  // completed results and recording interrupted media via normal versioning.
+  private prepareActivatedProjects() {
+    const db = this.db;
+    db.transaction(() => {
+      db.exec('DELETE FROM sessions; DELETE FROM mapping_project_directories; DELETE FROM mapping_organize_requests');
+      const actor = this.access.authenticate(this.access.issue('human', ['*']));
+      for (const { id } of this.read({ type: 'projects' }, actor)) {
+        this.organize.interruptRestored(id);
+        const state = this.read({ type: 'project', projectId: id }, actor);
+        for (const card of state.cards) for (const block of card.body.blocks) {
+          const task = imageTask(block);
+          if (task?.status === 'queued') this.execute({
+            commandId: randomUUID(), projectId: id, type: 'media.fail', expected: task.ticket,
+            payload: { id: card.id, blockId: block.id, reason: '备份中的原请求已停止，请明确重试' },
+          }, actor);
+        }
+        this.read({ type: 'history', projectId: id }, actor);
+      }
+      db.exec("UPDATE mapping_media_tickets SET state='retired' WHERE state='active'");
+      this.access.revoke(actor.tokenHash);
+    })();
+    requireThat(db.pragma('integrity_check', { simple: true }) === 'ok' && !db.prepare('PRAGMA foreign_key_check').get(),
+      'BACKUP_DATABASE_INTEGRITY', '启用后完整性检查失败。');
+  }
+
+  close(keepLease = false) {
     for (const request of this.metadataRequests.values()) request.abort();
     const pending = this.backup?.close();
     this.externalExports.close();
     this.organize.close();
-    if (pending) void pending.then(() => this.db.close());
-    else this.db.close();
+    const finish = () => {
+      this.db.close();
+      if (!keepLease) this.activation?.close();
+    };
+    if (pending) return pending.then(finish);
+    finish();
   }
 
   resolveObjectReference(projectId: string, target: CanvasObjectRef, actor: Principal) {

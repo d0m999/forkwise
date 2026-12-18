@@ -15,7 +15,7 @@ import type { ReviewProps } from './workspace-restore';
 type Preview = ImportPreview & { digest: string; proof: string; currentProjects: ProjectIdentity[]; bytes: number; limit: number };
 
 export function WorkspaceRetrieve({ project, createdAt, request, close, onUnauthorized, onRetrieved }:
-  Omit<ReviewProps, 'reviewing' | 'projects'> & { project: ReviewProps['projects'][number] }) {
+  Omit<ReviewProps, 'blocked' | 'reviewing' | 'projects'> & { project: ReviewProps['projects'][number] }) {
   const language = useContext(WorkspaceLanguage);
   const en = language === 'en';
   const title = en ? 'Retrieve as new project' : '取回为新研究';

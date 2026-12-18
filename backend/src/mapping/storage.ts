@@ -1,3 +1,4 @@
+import { WorkspaceActivation, controlName } from './workspace-activation.js';
 import { initializeFrames } from './frame.js';
 import { initializeGroups } from './group.js';
 import { initializeAttachments } from './attachment.js';
@@ -56,13 +57,15 @@ function requirePrivateWorkspaceFile(info: Stats) {
     throw new Error('数据文件必须仅归当前本机账户访问（0600）；原权限未修改');
 }
 
-function inspectWorkspaceDirectory(directory: string) {
+function inspectWorkspaceDirectory(directory: string, beforeRecovery = false) {
   if (!directory || !isAbsolute(directory)) throw new Error('必须显式提供绝对路径的数据目录');
   let existing = false;
   let sidecar = false;
   let accessFile = false;
   let agentChat = false;
   let backups = false;
+  let control = false;
+  let rollbackJournal = false;
   try {
     const directoryInfo = lstatSync(directory);
     if (!directoryInfo.isDirectory()) throw new Error('请使用独立的真实数据目录');
@@ -70,9 +73,18 @@ function inspectWorkspaceDirectory(directory: string) {
       throw new Error('数据目录必须仅归当前本机账户访问（0700）；原权限未修改');
     for (const entry of readdirSync(directory)) {
       const info = lstatSync(join(directory, entry));
+      if (beforeRecovery && entry === WORKSPACE_DATABASE_FILENAME + '-journal') {
+        requirePrivateWorkspaceFile(info);
+        rollbackJournal = true;
+        continue;
+      }
       if (entry === WORKSPACE_DATABASE_FILENAME) existing = true;
       if (entry === workspaceAccessFilename) accessFile = true;
       if (entry === workspaceWalFilename || entry === workspaceShmFilename) sidecar = true;
+      if (entry === controlName && info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o077) === 0) {
+        control = true;
+        continue;
+      }
       if (entry === backupDirectoryName && info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o077) === 0) {
         backups = true;
         continue;
@@ -88,11 +100,14 @@ function inspectWorkspaceDirectory(directory: string) {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
+  if (control && beforeRecovery) return { existing, accessFile, control };
+  if (rollbackJournal) throw new Error('数据目录包含未登记的回滚日志，请保留原件');
+  if (!existing && control) throw new Error('缺失主库，切换记录已保留');
   if (!existing && sidecar) throw new Error('缺失主库，残留 WAL/SHM 已保留；请先恢复完整副本');
   if (!existing && accessFile) throw new Error('缺失主库，启动凭证原件已保留');
   if (!existing && backups) throw new Error('缺失主库，本机备份已保留');
   if (!existing && agentChat) throw new Error('缺失主库，本机对话原件已保留');
-  return { existing, accessFile };
+  return { existing, accessFile, control };
 }
 
 export function readWorkspaceAccessFile(directory: string): string {
@@ -110,28 +125,42 @@ export function readWorkspaceAccessFile(directory: string): string {
   }
 }
 
-// Separate from research.sqlite: opening the workspace never runs legacy migrations,
-// activation recovery, background jobs, or retention cleanup.
+// Only recover the workspace's own journal. Never open or migrate research.sqlite.
 export function openMapping(directory: string, options: CommitOptions = {}): Mapping {
-  const { existing } = inspectWorkspaceDirectory(directory);
+  const initial = inspectWorkspaceDirectory(directory, true);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (initial.existing && !initial.control) checkHeader(join(directory, WORKSPACE_DATABASE_FILENAME));
+  const activation = new WorkspaceActivation(directory);
+  try {
+    const existing = initial.control ? inspectWorkspaceDirectory(directory).existing : initial.existing;
+    return openDatabase(directory, options, activation, existing);
+  } catch (error) {
+    activation.close();
+    throw error;
+  }
+}
+
+function checkHeader(path: string) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const header = Buffer.alloc(100);
+    const length = readSync(fd, header, 0, header.length, 0);
+    if (
+      length !== 100 ||
+      header.subarray(0, 16).toString() !== 'SQLite format 3\0' ||
+      header.readUInt32BE(68) !== WORKSPACE_APPLICATION_ID ||
+      header.readUInt32BE(60) !== WORKSPACE_DATABASE_VERSION
+    )
+      throw new Error('数据库不是受支持的开放工作台格式；原件已保留');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function openDatabase(directory: string, options: CommitOptions, activation: WorkspaceActivation, existing = true) {
   const path = join(directory, WORKSPACE_DATABASE_FILENAME);
-  if (existing) {
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-    try {
-      const header = Buffer.alloc(100);
-      const length = readSync(fd, header, 0, header.length, 0);
-      if (
-        length !== 100 ||
-        header.subarray(0, 16).toString() !== 'SQLite format 3\0' ||
-        header.readUInt32BE(68) !== WORKSPACE_APPLICATION_ID ||
-        header.readUInt32BE(60) !== WORKSPACE_DATABASE_VERSION
-      )
-        throw new Error('数据库不是受支持的开放工作台格式；原件已保留');
-    } finally {
-      closeSync(fd);
-    }
-  } else {
+  if (existing) checkHeader(path);
+  else {
     // Fail rather than follow a concurrently created file or symlink.
     closeSync(openSync(path, 'wx', 0o600));
   }
@@ -193,7 +222,8 @@ export function openMapping(directory: string, options: CommitOptions = {}): Map
     initializeFrames(db);
     initializeCuts(db);
     initializeOrganize(db);
-    return new Mapping(db, options);
+    if (!existing) activation.register();
+    return new Mapping(db, options, activation);
   } catch (error) {
     db.close();
     throw error;
