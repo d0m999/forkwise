@@ -209,6 +209,8 @@ export function ParagraphEditor({
     const panel = element.current?.closest<HTMLElement>('.body-editor');
     if (!actions || !panel?.parentElement) return;
     const bars = panel.parentElement.querySelectorAll('.save-state, :scope > .canvas-history-tools');
+    const toggle = imageTarget?.node.querySelector<HTMLElement>('[data-gif-toggle]');
+    const scroll = toggle?.closest('.board-scroll');
     const measure = () => {
       const panelBox = panel.getBoundingClientRect();
       let clearance = 0;
@@ -217,13 +219,35 @@ export function ParagraphEditor({
         if (box.width && box.height && box.left < panelBox.right && box.right > panelBox.left)
           clearance = Math.max(clearance, panelBox.bottom - box.top);
       }
+      // 不能让移到动图上的鼠标把图片操作组唤到播放键正上方。
+      if (toggle && scroll && imageTarget) {
+        const control = toggle.getBoundingClientRect();
+        const top = scroll.getBoundingClientRect().top;
+        const gap = 8; // 操作组上下各留 4px，与 --body-control-gap 一致。
+        const row = 44 + gap;
+        const available = panelBox.bottom - clearance - control.bottom;
+        if (control.top < panelBox.bottom && available < actions.scrollHeight + gap && control.top >= top + row) {
+          const image = imageTarget.node.getBoundingClientRect();
+          const above = Math.max(top + row, Math.min(image.top, control.top));
+          clearance = Math.max(clearance, panelBox.bottom - above);
+          actions.style.maxHeight = `min(40%, ${above - top - gap}px)`;
+        } else actions.style.removeProperty('max-height');
+      } else actions.style.removeProperty('max-height');
       actions.style.setProperty('--body-save-state-clearance', `${clearance}px`);
     };
     const observer = new ResizeObserver(measure);
     bars.forEach(bar => observer.observe(bar));
     observer.observe(panel);
+    if (toggle) {
+      observer.observe(toggle);
+      observer.observe(actions);
+      scroll?.addEventListener('scroll', measure);
+    }
     measure();
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      scroll?.removeEventListener('scroll', measure);
+    };
   });
   const [activeCell, setActiveCell] = useState('0,0');
   const [readingState] = useState(() => new BodyReadingState(readingIdentity));
@@ -1974,7 +1998,7 @@ export function ParagraphEditor({
         }}
         onPointerMove={(event) => {
           const block = (event.target as Element).closest<HTMLElement>('[data-block-id]');
-          if (menu || !block || document.activeElement?.closest('.block-handle-row')) return;
+          if (menu || !block || document.activeElement?.closest('.block-handle-row') || (event.target as Element).closest('[data-gif-toggle]')) return;
           const cell = (event.target as Element).closest<HTMLElement>('[data-cell]');
           activateBlock(block.dataset.blockId!, cell?.dataset.cell);
         }}
@@ -2126,6 +2150,7 @@ export function ParagraphEditor({
           }
         }}
         onDoubleClick={event => {
+          if ((event.target as Element).closest('[data-gif-toggle]')) return;
           const target = (event.target as Element).closest<HTMLElement>('[data-kind=image]');
           const block = target && read().find(b => b.id === target.dataset.blockId);
           if (block && block.type === 'image') { event.preventDefault(); openImage(block); }

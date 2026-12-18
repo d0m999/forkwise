@@ -38,9 +38,10 @@ export function WorkspaceSelectionShare({ project, targets, disabled, dialog }: 
       else sessionStorage.removeItem(journalKey);
     } catch { /* The live dialog still retains the fixed confirmation. */ }
   }
+  const reason = disabled ? t.beforeShare : !targets.length && !pending ? t.selectToShare : undefined;
   return <>
     <button type="button" className="topbar-share" data-project-action aria-label={t.share} aria-haspopup="dialog" disabled={disabled || !targets.length && !pending}
-      title={disabled ? t.beforeShare : !targets.length && !pending ? t.selectToShare : tooltips ? t.share : undefined}
+      aria-description={reason} title={tooltips ? reason ?? t.share : undefined}
       onMouseDown={event => event.preventDefault()} onClick={() => setSelection(pending?.input.targets ?? targets)}><span className="topbar-full-label">{t.share}</span><span className="topbar-short-label">{t.shareShort}</span></button>
     {selection && <SelectionDialog project={project} targets={selection} dialog={dialog} close={() => setSelection(undefined)}
       pending={pending} retainPending={retainPending} />}

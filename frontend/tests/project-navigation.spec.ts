@@ -1902,10 +1902,11 @@ test('先恢复关闭工具提示的偏好再加载项目，缩放按钮只保�
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.locator('html')).toHaveAttribute('data-hide-tooltips');
   gate.resolve();
-  for (const name of ['放大', '缩小', '适应画布']) {
+  for (const name of ['放大', '缩小', '适应画布', '分享选区给外部 Agent', '复制对象引用']) {
     const button = page.getByRole('button', { name, exact: true });
     await expect(button).toBeVisible();
     await expect(button).not.toHaveAttribute('title', { timeout: 2000 });
+    if (await button.isDisabled()) await expect(button).toHaveAccessibleDescription(/.+/);
   }
 });
 

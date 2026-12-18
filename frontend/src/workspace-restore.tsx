@@ -1,12 +1,13 @@
 import { WorkspaceActivation } from './workspace-activation';
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Background, Controls, ReactFlow, ReactFlowProvider, ViewportPortal, type Node, type NodeProps } from '@xyflow/react';
+import { Background, ReactFlow, ReactFlowProvider, ViewportPortal, type Node, type NodeProps } from '@xyflow/react';
 import type { Card, MediaAsset, ProjectHistory, ProjectState } from '../../backend/src/mapping/contracts';
 import { bodyText } from '../../backend/src/mapping/body-text';
 import { endpointBounds, sidePoint } from '../../backend/src/mapping/container-endpoints';
 import { validImage } from '../../backend/src/mapping/media-blocks';
 import { MappingError } from './api';
+import { CanvasZoomTools } from './canvas-tool-button';
 import { CanvasConnector } from './canvas-connector';
 import { orderCanvas } from './canvas-order';
 import { CanvasShapeNode, shapeNodes } from './canvas-shape';
@@ -77,12 +78,9 @@ function ReviewCanvas({ scene, select, en }: { scene: Snapshot; select: (card: C
   return <div className="review-canvas" aria-label={en ? 'Copy canvas' : '副本画布'}>
     <ReactFlowProvider>
       <ReactFlow nodes={nodes} nodeTypes={nodeTypes} fitView fitViewOptions={{ maxZoom: 1 }}
-        ariaLabelConfig={en ? {} : { 'controls.ariaLabel': '画布视野', 'controls.zoomIn.ariaLabel': '放大',
-          'controls.zoomOut.ariaLabel': '缩小', 'controls.fitView.ariaLabel': '适应画布' }}
         nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} nodesFocusable={false}
         deleteKeyCode={null} selectionKeyCode={null} panActivationKeyCode={null} disableKeyboardA11y>
         <Background gap={24} size={1.5} color="var(--canvas-grid-color)" />
-        <Controls showInteractive={false} />
         <ViewportPortal>
           <div inert>
             {scene.frames?.map(frame => <div key={frame.id} className="canvas-frame"
@@ -97,6 +95,7 @@ function ReviewCanvas({ scene, select, en }: { scene: Snapshot; select: (card: C
           </div>
         </ViewportPortal>
       </ReactFlow>
+      <CanvasZoomTools />
     </ReactFlowProvider>
   </div>;
 }

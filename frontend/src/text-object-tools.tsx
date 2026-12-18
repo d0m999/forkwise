@@ -40,6 +40,7 @@ export function TextObjectTools({
       <button
         aria-label={ui("加粗文字")}
         aria-pressed={bold}
+        aria-description={!bold && content.runs.some(run => run.text && run.bold) ? ui("部分文字已加粗") : undefined}
         onClick={() =>
           format({
             runs: content.runs.map((run) => {

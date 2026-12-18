@@ -1,5 +1,6 @@
 .workspace-restore[open] {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto minmax(0, 1fr);
   width: 100%;
   height: 100dvh;
@@ -41,9 +42,19 @@
 .review-canvas {
   min-height: 0;
   background: var(--canvas-grid-surface);
-  --xy-controls-button-background-color: var(--workspace-surface);
-  --xy-controls-button-border-color: var(--workspace-line);
-  --xy-controls-button-color: var(--workspace-ink);
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  --canvas-tool-size: 36px;
+  --canvas-tool-gap: 3px;
+}
+.review-canvas .canvas-zoom-tools {
+  position: static;
+  justify-self: start;
+  margin: 2px 8px;
+}
+@media (pointer: coarse) {
+  .review-canvas { --canvas-tool-size: 44px; }
+  .workspace-restore :is(button:not(.review-card), select) { min-width: 44px; min-height: 44px; }
 }
 .review-card { width: 100%; height: 100%; text-align: start; overflow: hidden; pointer-events: auto; }
 .review-card strong { display: block; margin-block-end: .5rem; }
@@ -54,6 +65,11 @@
 .review-selection { display: flex; align-items: center; gap: .5rem; padding-inline-end: 1rem; border-bottom: 1px solid var(--workspace-line); }
 .review-selection label { flex: 1; min-width: 0; border: none; }
 .workspace-restore .review-selection > button:not(.react-flow__controls-button) { background: #365ec9; color: white; }
+@media (max-width: 480px) {
+  .review-selection { flex-wrap: wrap; padding: 0 1rem .5rem; }
+  .review-selection label { flex-basis: 100%; padding: .5rem 0 0; }
+  .review-selection button { margin-inline-start: auto; }
+}
 .review-selection button:disabled { opacity: .6; }
 .retrieve-project { overflow-wrap: anywhere; }
 :root[data-color-scheme="dark"] :is(.retrieve-project, .activation-comparison) { --workspace-danger: var(--chat-danger); }

@@ -231,7 +231,7 @@ export function ProjectMenu({ project, disabled, exportDisabled, report, image, 
     <button ref={trigger} type="button" className="project-menu-trigger" aria-label={t.projectMenu} title={tooltips ? t.projectMenu : undefined} aria-haspopup="menu"
       onMouseDown={event => { if (editInProgress) event.preventDefault(); }}
       aria-expanded={open} aria-controls={open ? menuId : undefined} onClick={() => onOpenChange(!open)}>
-      <span>{t.project}</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+      <span>{t.project}</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
     </button>
     <div id={menuId} className="project-menu-popover export-popover" hidden={!open}>
       <div role="menu" aria-label={view === 'export' ? (en ? 'Export current project' : '导出当前项目') : t.projectMenu} hidden={view !== 'main'}>

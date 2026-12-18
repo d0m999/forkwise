@@ -85,7 +85,7 @@ export function BoardNavigation({ back, forward, projectId, revoke, create, card
     <div className="board-navigation">
       <button type="button" ref={trigger} aria-label={label} title={tips ? label : undefined}
         aria-expanded={open} onClick={() => setOpen(!open)}>
-        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
           <rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14M4 7h2m-2 3h2"/>
         </svg>
       </button>
@@ -102,7 +102,7 @@ export function BoardNavigation({ back, forward, projectId, revoke, create, card
       })}
       <button type="button" aria-label={locate} title={tips ? locate : undefined} disabled={!card}
         onClick={() => { if (card) void navigate(card, true); }}>
-        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
           <circle cx="10" cy="10" r="6"/><circle cx="10" cy="10" r="2"/><path d="M10 1v4m0 10v4M1 10h4m10 0h4"/>
         </svg>
       </button>

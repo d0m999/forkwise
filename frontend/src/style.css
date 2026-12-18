@@ -2039,6 +2039,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 .text-actions { position: fixed; z-index: 40; display: flex; flex-wrap: wrap; background: var(--workspace-surface); border: var(--text-tool-stroke) solid var(--workspace-line); border-radius: var(--text-tool-radius); white-space: nowrap; font-size: var(--text-tool-font-size); line-height: var(--text-tool-line-height); text-align: left; }
 .canvas-text-input[contenteditable] { height: auto; min-height: 1.5em; cursor: text; outline-color: var(--drawing-selection-color); }
 .canvas-text-content:focus-visible { outline: var(--text-tool-stroke) solid var(--editor-focus); outline-offset: var(--text-tool-gap); }
+.text-actions button[aria-pressed=false][aria-description] { text-decoration: underline dashed; text-underline-offset: .25em; }
 .text-actions label { display: flex; align-items: center; gap: var(--text-tool-gap); padding: var(--text-tool-inset); }
 .text-actions input { width: var(--text-tool-input-width); min-width: 0; }
 .text-resize { position: absolute; width: var(--text-tool-handle-size); height: var(--text-tool-handle-size); padding: 0; border: var(--text-tool-stroke) solid var(--drawing-selection-color); background: var(--tag-surface); border-radius: var(--text-tool-handle-radius); z-index: 1; }
@@ -2691,7 +2692,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   }
 }
 @media (pointer: coarse) {
-  .topbar button, .workspace[data-compact-topbar] .main-views button { min-width: 44px; min-height: 44px; }
+  .topbar button, .topbar .main-views button, .topbar .workspace-search .project-search-trigger { min-width: 44px; min-height: 44px; }
   .workspace-actions .project-menu > button,
   .project-menu-popover [role="menuitem"] { min-height: 44px; }
   .workspace[data-compact-topbar] .workspace-search,
@@ -3138,12 +3139,16 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   gap: 4px;
   padding: 12px;
   width: min(260px, 92%);
-  max-height: calc(100dvh - var(--workspace-topbar-height) - 120px);
+  /* 100% 是实际工具栏高度，窄窗换行后仍为历史按钮留出空间。 */
+  max-height: calc(100dvh - var(--workspace-topbar-height) - 100% - var(--search-space-sm));
   overflow: auto;
   background: var(--workspace-surface);
   border: 1px solid var(--search-divider);
   border-radius: 0 0 12px 0;
   box-shadow: 0 8px 24px #0002;
+}
+.board-full .board-list {
+  max-height: calc(100dvh - var(--workspace-topbar-height) - 100% - var(--canvas-corner-bottom) - var(--canvas-tool-size) - 12px);
 }
 .board-list strong { padding: 6px 8px; font-size: 13px; }
 .board-toolbar .board-list button { flex: none; text-align: left; white-space: normal; overflow-wrap: anywhere; font-size: 14px; border-radius: 7px; }
@@ -3176,3 +3181,11 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   background: transparent;
 }
 .board-title > button { font: inherit; text-align: left; white-space: inherit; overflow-wrap: anywhere; padding: 0; }
+
+@media (pointer: coarse) {
+  :is(.board-toolbar, .board-reading, .board-entry, .text-actions) :is(button, summary, input, select),
+  .body-editor [data-gif-toggle], .body-image-actions button, .body-image-viewer-toolbar button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

@@ -142,7 +142,8 @@
 }
 .theme-options [data-skin="mist"] span { background: var(--mist-sample); }
 .theme-options [data-skin="pine"] span { background: var(--pine-sample); }
-.theme-options svg { margin-left: auto; flex: none; }
+.theme-options svg { margin-left: auto; }
+.workspace-settings :is(nav, .theme-options, .settings-tooltips, .language-options) svg { flex: none; }
 .workspace-settings button:hover { background: var(--workspace-hover); }
 .theme-options button[aria-pressed="true"] {
   border-color: var(--workspace-focus);
@@ -298,3 +299,11 @@
 .reset-changes table { width: 100%; table-layout: fixed; text-align: left; border-collapse: collapse; }
 .reset-changes :is(th, td) { padding: .5rem; border-bottom: 1px solid var(--workspace-line); }
 .reset-changes td:last-child { font-weight: 600; }
+
+@media (pointer: coarse) {
+  .workspace-settings :is(button, select, input:not([type=hidden])),
+  .workspace-settings .settings-policies a, .appearance-save-error button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

@@ -27,6 +27,7 @@ export function TextEditor({
   const editor = useRef<HTMLDivElement>(null),
     range = useRef<Range | null>(null);
   const [bold, setBold] = useState(false), [colors, setColors] = useState(false);
+  const [partialBold, setPartialBold] = useState(false);
   const [color, setColor] = useState<string | undefined>();
   const composing = useRef(false);
   const latest = useRef(content);
@@ -47,6 +48,7 @@ export function TextEditor({
       position.start,
       position.end,
     );
+    setPartialBold(runs.some(run => run.bold) && runs.some(run => !run.bold));
     setBold(
       runs.length
         ? runs.every((run) => run.bold)
@@ -127,6 +129,7 @@ export function TextEditor({
         <button
           aria-label={ui("加粗文字")}
           aria-pressed={bold}
+          aria-description={partialBold ? ui("部分文字已加粗") : undefined}
           onClick={() => format("bold")}
         >
           B

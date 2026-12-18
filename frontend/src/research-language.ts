@@ -550,6 +550,7 @@ const english: Record<string, string> = {
   "固定宽": "Fixed width",
   "；位置": " · Position",
   "加粗文字": "Bold text",
+  "部分文字已加粗": "Some text is bold",
   "文字字号": "Text size",
   "独立文字": "Canvas text",
   "生成文字副本": "Duplicate text",

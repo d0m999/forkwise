@@ -68,6 +68,14 @@ test('始终减少时正文动图初始暂停，手动播放和暂停仍可用',
   await expect(frame).toHaveAttribute('data-playing', 'true');
   await button('暂停动图').click();
   await expect(frame).toHaveAttribute('data-playing', 'false');
+  await button('播放动图').dblclick();
+  await expect(frame).toHaveAttribute('data-playing', 'false');
+  const viewer = page.getByRole('dialog', { name: '正文大图' });
+  await expect(viewer).toHaveCount(0);
+  await frame.dblclick();
+  await expect(viewer).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await expect(frame).toHaveAttribute('data-playing', 'false');
 });

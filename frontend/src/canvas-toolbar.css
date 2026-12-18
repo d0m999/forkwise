@@ -21,7 +21,7 @@
   background: var(--canvas-tool-surface);
   color: var(--canvas-tool-ink);
   border: 1px solid var(--workspace-line);
-  border-radius: 10px;
+  border-radius: var(--search-radius-12);
   box-shadow: var(--canvas-tool-shadow);
 }
 
@@ -204,6 +204,13 @@
   max-height: var(--search-space-lg);
 }
 
+.canvas-tool-dock .canvas-tool-button > svg {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  stroke-width: 2;
+}
+
 .canvas-tool-button:has(.canvas-tool-label) {
   padding-inline: 8px;
   border-color: var(--workspace-line);
@@ -227,6 +234,11 @@
 .canvas-zoom-tools .react-flow__controls-button:hover:not(:disabled) {
   background: var(--canvas-grid-surface);
   color: var(--workspace-ink);
+}
+
+.canvas-tool-button:not(:disabled, [aria-disabled="true"]):active,
+.canvas-zoom-tools .react-flow__controls-button:not(:disabled):active {
+  box-shadow: inset 0 0 0 2px currentColor;
 }
 
 .canvas-tool-button:focus-visible,
@@ -1062,5 +1074,6 @@
   box-shadow: var(--canvas-tool-shadow);
 }
 @media (pointer: coarse) {
-  .canvas-focus-exit { min-height: 44px; }
+  .workspace, .workspace:has(.canvas.with-editor) { --canvas-tool-size: 44px; }
+  .canvas-focus-exit, .canvas-preset-items button { min-height: 44px; }
 }

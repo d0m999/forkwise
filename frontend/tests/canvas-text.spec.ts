@@ -143,11 +143,13 @@ test("局部颜色加粗保留其他文字，混合加粗按钮不高亮且统�
   await page.getByRole("button", { name: "红色文字", exact: true }).click();
   await editor.press("ControlOrMeta+a");
   await expect(bold).toHaveAttribute("aria-pressed", "false");
+  await expect(bold).toHaveAccessibleDescription("部分文字已加粗");
   await expect(
     page.getByRole("button", { name: "文字颜色", exact: true }),
   ).toHaveText("颜色");
   await bold.click();
   await expect(bold).toHaveAttribute("aria-pressed", "true");
+  await expect(bold).not.toHaveAttribute("aria-description");
   await editor.press("Escape");
   await expect(editor).toHaveCount(0);
   await page

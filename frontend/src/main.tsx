@@ -5114,18 +5114,19 @@ function Workspace() {
             {state && workspaceAccess === 'ready' && <WorkspaceSelectionShare key={state.project.id} project={state.project}
               targets={selectedReferences} disabled={busy || historyBlocked || !!attachmentPick || guideEditInProgress} dialog={selectionShareDialog} />}
             {state && <button type="button" className="topbar-copy-reference" data-project-action aria-label={t.copyObject} disabled={!!copyReferenceReason}
-              title={copyReferenceReason ?? (tooltips ? t.copyObject : undefined)} onMouseDown={event => event.preventDefault()}
+              aria-description={copyReferenceReason ?? undefined}
+              title={tooltips ? copyReferenceReason ?? t.copyObject : undefined} onMouseDown={event => event.preventDefault()}
               onClick={() => {
                 if (copyReferenceReason) return;
                 void navigator.clipboard.writeText(formatCanvasReference(state.project.id, selectedReferences[0]!))
                   .then(() => setStatus({ key: 'objectCopied' }), () => setStatus({ key: 'copyFailed' }));
-              }}><span className="topbar-full-label">{t.copyObject}</span><span className="topbar-short-label">{t.copy}</span><svg className="topbar-copy-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg></button>}
+              }}><span className="topbar-full-label">{t.copyObject}</span><span className="topbar-short-label">{t.copy}</span><svg className="topbar-copy-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg></button>}
             <ProjectDirectoryControl projectId={state?.project.id} disabled={busy || historyBlocked} onUnauthorized={revokeWorkspaceView}>
               {directory => {
                 const issue = directoryIssue(directory, language === 'en');
                 return <>
                   {state && issue && <button type="button" className="project-directory-chip" data-project-action data-kind={issue.kind} aria-label={issue.label} title={tooltips ? issue.label : undefined}
-                    onClick={() => setTopbarPopover('project')}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 3.7 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0Z" /></svg><span>{issue.short}</span></button>}
+                    onClick={() => setTopbarPopover('project')}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 3.7 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0Z" /></svg><span>{issue.short}</span></button>}
                   <ProjectMenu project={state?.project} disabled={busy || historyBlocked} exportDisabled={exportBlocked} report={setExportStatus}
                     open={topbarPopover === 'project'} onOpenChange={open => setTopbarPopover(open ? 'project' : null)}
                     onRecords={setOrganizing} editInProgress={guideEditInProgress} externalAccess={workspaceAccess === 'ready'
