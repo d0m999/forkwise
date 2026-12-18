@@ -6,5 +6,12 @@ export default defineConfig({
   ...appearance,
   testMatch: 'visual-feedback.ts',
   timeout: 1800000,
-  use: { ...appearance.use, hasTouch: process.env.FW_POINTER === 'coarse' },
+  use: {
+    ...appearance.use,
+    hasTouch: process.env.FW_POINTER === 'coarse',
+    launchOptions: {
+      ...appearance.use?.launchOptions,
+      args: [...(appearance.use?.launchOptions?.args ?? []), '--force-device-scale-factor=1'],
+    },
+  },
 });

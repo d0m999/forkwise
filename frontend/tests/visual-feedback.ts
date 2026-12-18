@@ -99,6 +99,7 @@ async function record(page: Page, info: TestInfo, id: string, selector: string, 
     }
   } else full = await page.screenshot({ caret:'hide', path });
   const image = await loadImage(full);
+  expect([image.width,image.height],id+' 原图像素尺寸与视口不一致').toEqual(frame.viewport);
   const canvas = createCanvas(clip.width,clip.height);
   canvas.getContext('2d').drawImage(image,-clip.x,-clip.y);
   const crop = canvas.toBuffer('image/png');

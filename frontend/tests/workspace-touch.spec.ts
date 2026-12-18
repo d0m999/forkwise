@@ -110,3 +110,44 @@ test('极矮触屏横滚两栏后每一项完整可点，预设、键盘和扩�
   await expect(dock.getByRole('button', {name: '复制', exact: true})).toBeInViewport({ratio: 1});
   await expect(video).toBeInViewport({ratio: 1});
 });
+
+for (const [width, height] of [[320,220], [320,433], [550,361], [850,400], [320,568], [1440,900]] as const) {
+  test(`粗指针 ${width}×${height} 连线样式滚入后可点按尺寸、路径、两端标记和恢复`, async ({ page, workspace: _workspace }) => {
+    await page.setViewportSize({ width, height });
+    await page.locator('.canvas-tool-dock').getByRole('button', { name: '连线', exact: true }).tap();
+    const panel = page.locator('.canvas > .connector-style-panel');
+    const button = (name: string) => panel.getByRole('button', { name, exact: true });
+    if (await button('展开常用样式').isVisible()) await button('展开常用样式').tap();
+    const checkTargets = async (selector: string) => {
+      const controls = panel.locator(selector);
+      const misses = await controls.evaluateAll(async nodes => {
+        const failures = [];
+        for (const node of nodes) {
+          node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          await new Promise(done => requestAnimationFrame(done));
+          const { x,y,width,height } = node.getBoundingClientRect();
+          const hit = [[width/2,height/2],[3,height/2],[width-3,height/2],[width/2,3],[width/2,height-3]]
+            .every(([dx,dy]) => node.contains(document.elementFromPoint(x+dx!,y+dy!)));
+          if (width < 44 || height < 44 || !hit) failures.push([node.ariaLabel || node.closest('label')?.innerText || node.textContent, width, height, hit]);
+        }
+        return failures;
+      });
+      expect.soft(misses).toEqual([]);
+      expect(await panel.evaluate(n => n.scrollWidth)).toBe(await panel.evaluate(n => n.clientWidth));
+    };
+    await expect(panel.locator('[data-setting=lineWidth] select')).toBeVisible();
+    await checkTargets('button, input, select');
+    await panel.locator('[data-setting=lineWidth] select').selectOption('8');
+    await button('曲线').tap();
+    await expect(button('曲线')).toHaveAttribute('aria-pressed', 'true');
+    for (const end of ['起点', '终点']) {
+      await button(end + '标记').tap();
+      await expect(panel.locator('.connector-markers [role=group] button')).toHaveCount(5);
+      await checkTargets('.connector-markers [role=group] button');
+      await button(end + '菱形').tap();
+      await expect(button(end + '标记')).toHaveAttribute('aria-expanded', 'false');
+    }
+    await button('恢复默认样式').tap();
+    await expect(panel.locator('[data-setting=lineWidth] select')).toHaveValue('4');
+  });
+}
