@@ -1,4 +1,7 @@
 import { createTestProject } from "./project-fixture";
+import { openExportMenu, selectProject } from './topbar-fixture';
+import { createCanvas, loadImage } from '../../backend/node_modules/@napi-rs/canvas/index.js';
+import type { ProjectState } from '../src/api';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -1834,6 +1837,223 @@ test('保护切换与切回：跨页差异更新、同号研究、重启、原�
       if (process.env.FORKWISE_BACKUP_CAPTURE) await page.screenshot({ path: testInfo.outputPath('switched-back-' + width + '.png') });
     }
     record({ event: 'switch-back-verified', sameId: true, originalBytes: bytes.length, history: [originalHistory.undo.length, newer.undo.length] });
+  } finally {
+    if (server) await stop(server, record);
+    rmSync(root, { recursive: true });
+    expect(existsSync(root)).toBe(false);
+    record({ event: 'directory-reclaimed' });
+  }
+});
+
+test('设置联验：同一工作台换肤、画图、读写、引用、跨研究核对与单项取回', async ({ page }, testInfo) => {
+  test.skip(!ageDirectory, '需要隔离的 age 和 age-keygen');
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'forkwise-settings-')));
+  const evidence = process.env.FORKWISE_ISSUE10_RESOURCE_LOG;
+  const record: RecordResource = event => {
+    if (evidence) appendFileSync(evidence, JSON.stringify({ at: new Date().toISOString(), fixturePID: process.pid, fixturePPID: process.ppid, directory: root, ...event }) + '\n');
+  };
+  record({ event: 'allocate-directory' });
+  let server: Awaited<ReturnType<typeof start>> | undefined;
+  try {
+    server = await start(join(root, 'source'), { PATH: ageDirectory, TMPDIR: root }, record);
+    const { origin, url } = server;
+    const projects = origin + '/api/mapping/projects';
+    const state = async (id: string): Promise<ProjectState> => (await page.request.get(projects + '/' + id)).json();
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const settings = page.locator('.workspace-settings');
+    const close = settings.locator('header > button');
+    const logo = button('项目导航');
+    const current = page.getByRole('tab', { selected: true });
+    const html = page.locator('html');
+    const pose = () => page.locator('.react-flow__viewport').evaluate(el => getComputedStyle(el).transform);
+    const resize = (width: number) => page.setViewportSize({ width, height: 900 });
+    const turns: string[] = [];
+    await page.route('**/api/agent-chat/status*', route => route.fulfill({ json: { loggedIn: true, modelAvailable: true } }));
+    await page.route('**/api/agent-chat/**/turns*', route => {
+      if (route.request().method() === 'GET') return route.continue();
+      turns.push(route.request().method());
+      return route.abort();
+    });
+    await resize(1620);
+    await page.goto(url);
+    await createTestProject(page, '研究甲');
+    const first = (await current.getAttribute('data-project-id'))!;
+    await place(page, '甲起点', 390, 240);
+    await place(page, '甲邻卡', 860, 240);
+    const cards = (await state(first)).cards;
+    const item = (name: string) => cards.find(card => card.title === name)!.item.id;
+    const link = await page.request.post(origin + '/api/mapping/execute', {
+      headers: { Origin: origin }, data: { commandId: crypto.randomUUID(), projectId: first, type: 'connector.create', expected: null,
+        payload: { id: 'link', start: { kind: 'bound', itemId: item('甲起点'), side: 'right' },
+          end: { kind: 'bound', itemId: item('甲邻卡'), side: 'left' } } },
+    });
+    expect(link.ok(), await link.text()).toBe(true);
+    await page.reload();
+    await expect(page.locator('.canvas-connector')).toBeVisible();
+    const initial = await pose();
+    await button('放大').click();
+    await expect.poll(pose).not.toBe(initial);
+    const zoomed = await pose();
+    await logo.click();
+    await button('设置').click();
+    await settings.getByRole('button', { name: '外观', exact: true }).click();
+    await settings.locator('[data-mode=system]').click();
+    for (const theme of ['pine', 'apricot', 'mist']) {
+      await settings.locator('[data-skin=' + theme + ']').click();
+      await expect(html).toHaveAttribute('data-theme', theme);
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme });
+        await expect(html).toHaveAttribute('data-color-scheme', colorScheme);
+      }
+    }
+    await settings.getByRole('switch', { name: '工具提示' }).click();
+    const search = settings.locator('nav input');
+    await search.fill('字号');
+    const results = settings.locator('nav button');
+    await expect(results).toHaveText([/正文字号.*阅读排版/, /代码字号.*代码块/]);
+    await results.last().click();
+    const code = settings.getByLabel('代码字号');
+    await expect(code).toBeFocused();
+    await expect(code).toBeInViewport();
+    await expect(settings.locator('.setting-match')).toContainText('代码字号');
+    await expect(code).toHaveValue('14');
+    await expect(settings.getByLabel('正文字号')).toHaveValue('16');
+    await code.selectOption('18');
+    await close.click();
+    await logo.click();
+    const menu = await openExportMenu(page);
+    const download = page.waitForEvent('download');
+    await menu.getByRole('menuitem', { name: '仅本次下载浅色版（PNG）' }).click();
+    const image = await loadImage(await (await download).path());
+    const ctx = createCanvas(image.width, image.height).getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    expect([...ctx.getImageData(4, 4, 1, 1).data]).toEqual([233, 241, 249, 255]);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await button('甲起点').click();
+    await button('切换到写字板').click();
+    await expect(button('卡片列表')).toBeVisible();
+    await expect(button('卡片列表')).not.toHaveAttribute('title');
+    await page.locator('.paragraph-editor').fill('甲的研究正文');
+    await expect.poll(async () => (await state(first)).cards.find(c => c.title === '甲起点')!.body.blocks[0]!.text).toBe('甲的研究正文');
+    const saved = await state(first);
+    await button('Aa').click();
+    await page.getByLabel('正文字号').selectOption('20');
+    await button('写字板设置').click();
+    await button('恢复本页默认值').click();
+    const reset = settings.locator('.page-reset dialog');
+    await expect(reset.locator('tbody tr')).toHaveCount(2);
+    await expect(reset).toContainText(/20 px.*16 px/);
+    await expect(reset).toContainText(/18 px.*14 px/);
+    await button('确认恢复').click();
+    await expect(button('恢复本页默认值')).toBeDisabled();
+    await close.click();
+    await button('返回画布').click();
+    expect(await pose()).toBe(zoomed);
+    let reloaded = '';
+    for (const reopen of [false, true]) {
+      if (reopen) {
+        await page.reload();
+        await expect(button('甲起点')).toBeVisible();
+        reloaded = await pose();
+      }
+      await logo.click();
+      await button('偏好设置').click();
+      await expect(settings.locator('[data-skin=mist]')).toHaveAttribute('aria-pressed', 'true');
+      await expect(settings.locator('[data-mode=system]')).toHaveAttribute('aria-pressed', 'true');
+      await expect(settings.getByRole('switch', { name: '工具提示' })).not.toBeChecked();
+      await expect(html).toHaveAttribute('data-color-scheme', 'dark');
+      await close.click();
+      await logo.click();
+      expect(await state(first)).toEqual(saved);
+      expect(await pose()).toBe(reopen ? reloaded : zoomed);
+    }
+    await button('甲起点').click();
+    await button('切换到写字板').click();
+    await expect(page.locator('.paragraph-editor')).toHaveCSS('font-size', '16px');
+    await button('与画布并排').click();
+    await button('Codex 对话').click();
+    await button('新建对话').click();
+    const draft = page.getByRole('textbox', { name: '消息' });
+    await draft.fill('甲专属草稿');
+    await button('相连 1 张').click();
+    await page.getByRole('navigation', { name: '相连卡片' }).getByRole('button', { name: '甲邻卡', exact: true }).click();
+    await expect(page.locator('.board-title')).toHaveText('甲邻卡');
+    await button('引用画布卡片').click();
+    await page.getByRole('option', { name: /甲邻卡.*正在读/ }).click();
+    await expect(draft).toHaveText('甲专属草稿甲邻卡');
+    await draft.press('End');
+    await resize(799);
+    await expect(draft).toBeFocused();
+    await expect(page.getByRole('main')).toBeHidden();
+    await resize(1620);
+    await expect(page.getByRole('main')).toBeVisible();
+    await expect(page.locator('.board-title')).toHaveText('甲邻卡');
+    await expect(draft).toHaveText('甲专属草稿甲邻卡');
+    if (process.env.FORKWISE_BACKUP_CAPTURE) await page.screenshot({ path: testInfo.outputPath('columns.png') });
+    await createTestProject(page, '研究乙');
+    const second = (await current.getAttribute('data-project-id'))!;
+    expect(second).not.toBe(first);
+    await expect(page.getByText('甲专属草稿', { exact: false })).toHaveCount(0);
+    await expect(html).toHaveAttribute('data-theme', 'mist');
+    await button('新建对话').click();
+    await expect(draft).toHaveText('');
+    await draft.fill('乙独立草稿');
+    await button('关闭对话面板').click();
+    await place(page, '乙独立卡', 380, 260);
+    await expect.poll(async () => (await state(second)).cards[0]!.item.heightPolicy.necessaryHeight).toBeGreaterThan(0);
+    const other = await state(second);
+    await selectProject(page, first);
+    await expect(button('甲起点')).toBeVisible();
+    await selectProject(page, second);
+    await expect(button('乙独立卡')).toBeVisible();
+    const { dialog } = await openBackup(page);
+    await dialog.getByRole('button', { name: '立即备份' }).click();
+    const recovery = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: '保存恢复密钥' }).click();
+    const key = join(root, 'key.txt');
+    await (await recovery).saveAs(key);
+    await dialog.getByLabel('选择刚保存的恢复密钥').setInputFiles(key);
+    await dialog.getByRole('button', { name: '创建加密备份' }).click();
+    const encrypted = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: '另存加密文件' }).click();
+    const external = join(root, 'backup.tar.age');
+    await (await encrypted).saveAs(external);
+    await dialog.getByRole('button', { name: '从文件恢复' }).click();
+    await dialog.getByLabel('加密备份文件').setInputFiles(external);
+    await dialog.getByLabel('本次恢复密钥文件').setInputFiles(key);
+    await dialog.getByRole('button', { name: '校验备份', exact: true }).click();
+    await dialog.getByRole('button', { name: '建立恢复副本' }).click();
+    await dialog.getByRole('button', { name: '打开副本核对' }).click();
+    const review = page.getByRole('dialog', { name: '恢复副本 · 只读' });
+    const choose = review.getByRole('combobox', { name: '研究', exact: true });
+    await choose.selectOption(second);
+    await expect(review.locator('.review-card')).toHaveCount(1);
+    await choose.selectOption(first);
+    await expect(review.locator('.review-card')).toHaveCount(2);
+    await review.getByRole('button', { name: '甲起点', exact: true }).first().click();
+    await expect(review.locator('.review-body')).toHaveText('甲的研究正文');
+    await expect(review.locator('[contenteditable=true], input, textarea')).toHaveCount(0);
+    await page.keyboard.press('Delete');
+    await review.getByRole('button', { name: '取回为新研究' }).click();
+    const preview = page.getByRole('dialog', { name: '取回为新研究' });
+    await preview.getByRole('textbox', { name: '新研究名称' }).fill('单独取回甲');
+    await preview.getByRole('button', { name: '确认取回' }).click();
+    await expect(preview).toContainText('已取回');
+    await preview.getByRole('button', { name: '完成' }).click();
+    await review.getByRole('button', { name: '返回原工作台' }).click();
+    const list = await (await page.request.get(projects)).json();
+    expect(list).toHaveLength(3);
+    const retrieved = list.find((project: { name: string }) => project.name === '单独取回甲').id;
+    expect([first, second]).not.toContain(retrieved);
+    const copy = await state(retrieved);
+    expect(copy.cards.map(c => c.title).sort()).toEqual(['甲起点', '甲邻卡']);
+    expect(copy.cards.find(c => c.title === '甲起点')!.body.blocks[0]!.text).toBe('甲的研究正文');
+    expect(copy.connectors).toHaveLength(1);
+    expect(await state(first)).toEqual(saved);
+    expect(await state(second)).toEqual(other);
+    expect(turns).toEqual([]);
+    record({ event: 'settings-verified', first, second, retrieved, initial, zoomed, reloaded, png: [image.width, image.height] });
   } finally {
     if (server) await stop(server, record);
     rmSync(root, { recursive: true });
