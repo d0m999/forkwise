@@ -5558,7 +5558,10 @@ function Workspace() {
               bypass.current = event.altKey;
               if (gate === 'activate') beginCanvasNodeDrag(event, node);
               else preview(false);
-              edgeScroll.track(client, () => canvasMove.hasMove() || !!moving.current || shapeMove.hasMove() || texts.hasMove(), () => preview(true));
+              edgeScroll.track(client, () => canvasMove.hasMove() || !!moving.current || shapeMove.hasMove() || texts.hasMove(), () => {
+                if (canvasMove.hasMove()) flushSync(() => preview(true));
+                else preview(true);
+              });
             }}
             onNodeDragStop={(event, node) => {
               edgeScroll.stop();
