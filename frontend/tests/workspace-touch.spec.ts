@@ -378,7 +378,9 @@ async function checkSelectionTools(page: Page, width: number, height: number, ha
   await expect(chat.locator('button:visible')).toHaveCount(2);
   const quick = page.locator('.canvas-quick-tools');
   await expect(quick.locator('button:visible')).toHaveCount(5);
-  const misses = await card.or(chat).or(quick).locator('button:visible').evaluateAll(async buttons => {
+  const dock = page.locator('.canvas-tool-dock .canvas-tool-button:visible');
+  await expect(dock).toHaveCount(12);
+  const misses = await card.or(chat).or(quick).locator('button:visible').or(dock).evaluateAll(async buttons => {
     const failures = [];
     await document.fonts.ready;
     await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
@@ -399,7 +401,7 @@ async function checkSelectionTools(page: Page, width: number, height: number, ha
       const { x, y, width, height, right, bottom } = button.getBoundingClientRect();
       const hit = [1, width / 2, width - 1].every(dx => [1, height / 2, height - 1].every(dy =>
         button.contains(document.elementFromPoint(x + dx, y + dy))));
-      const bar = button.closest('.card-actions, .chat-context-tools, .canvas-quick-tools')!.getBoundingClientRect();
+      const bar = button.closest('.card-actions, .chat-context-tools, .canvas-quick-tools, .canvas-tool-dock')!.getBoundingClientRect();
       const visible = x >= bar.x && right <= bar.right && y >= bar.y && bottom <= bar.bottom;
       const range = document.createRange();
       range.selectNodeContents(button);
@@ -462,5 +464,37 @@ for (const language of ['zh-CN', 'en']) {
       await expect(page.locator('.connector-style-panel')).toBeVisible();
       await checkSelectionTools(page, width, height, false);
     }
+  });
+}
+
+for (const [width, height, offset] of [
+  [320, 433, 65], [320, 433, 120], [320, 521, 120], [320, 541, 65],
+  [320, 541, 120], [320, 568, 120], [960, 400, 65], [960, 400, 120],
+] as const) {
+  test(`粗指针 ${width}×${height} 在 y=${offset} 双击标题时浮栏不抢第二击`, async ({ page, workspace: _workspace }) => {
+    await place(page, '卡片', 100, offset);
+    if (width === 960) {
+      await page.getByRole('button', { name: '写字板', exact: true }).click();
+      await page.getByRole('button', { name: '与画布并排', exact: true }).click();
+      await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    }
+    await page.setViewportSize({ width, height });
+    const card = page.locator('.card-actions.card-floating');
+    const title = page.locator('.title-button');
+    const editor = page.getByLabel('卡片标题', { exact: true });
+    await page.locator('.react-flow__pane').click({ position: { x: 18, y: 6 } });
+    await expect(card).toHaveCount(0);
+    const center = await title.evaluate(button => {
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      const rect = range.getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    });
+    await expect(title).toBeVisible();
+    await page.mouse.dblclick(center.x, center.y);
+    await expect(editor).toBeFocused();
+    await editor.press('Escape');
+    await expect(editor).toHaveCount(0);
+    await expect(title).toHaveText('卡片');
   });
 }

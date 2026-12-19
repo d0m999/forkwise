@@ -938,6 +938,7 @@ test('原生预览暂时缺少模型时隐藏正文，核验恢复后由详情�
   await expect(chat.getByRole('button', { name: '中断本轮' })).toBeVisible();
   writeFileSync(join(nativeHome, threadId + '-finish'), '', { mode: 0o600 });
   await expect(transcript.getByRole('separator', { name: '本轮已完成' })).toBeVisible();
+  await page.unrouteAll({ behavior: 'wait' });
 });
 
 for (const scenario of ['失败', '模型改派', '访问失效', '先待批准', '正文后待批准'] as const) {
