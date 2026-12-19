@@ -277,6 +277,9 @@ test('从原地或小窗进入全屏时项目撤销和重做停止，退出后�
   const history = async () => (await page.request.get(workspace.origin + '/api/mapping/projects/' + state.project.id + '/history')).json();
   const before = await history();
   await watch(page, 'YouTube');
+  const provider = frames('YouTube');
+  const play = provider.getByRole('button', { name: '播放样本' });
+  await expect(play).toBeVisible();
   const { x, y, width, height } = await box(button(page, '小窗观看'));
   // Compare the rendered label, excluding the neighboring button's focus ring.
   const clip = { x: x + 2, y: y + 2, width: width - 4, height: height - 4 };
@@ -285,9 +288,9 @@ test('从原地或小窗进入全屏时项目撤销和重做停止，退出后�
   for (const base of ['inline', 'mini']) {
     if (base === 'mini') {
       // Chrome may still display the full-screen provider after the DOM moves.
-      // Park the pointer before the button reappears, then press it once.
-      await page.mouse.move(x + width / 2, y + height / 2);
+      // Compare before moving the pointer, which changes the button's hover background.
       await expect.poll(async () => (await captureControl()).equals(inlineControl)).toBe(true);
+      await page.mouse.move(x + width / 2, y + height / 2);
       await page.mouse.down();
       await page.mouse.up();
       await expect(page.locator(viewer)).toHaveAttribute('data-mode', 'mini');
@@ -300,9 +303,8 @@ test('从原地或小窗进入全屏时项目撤销和重做停止，退出后�
     await expect(close).toBeFocused();
     await page.keyboard.press('Delete');
     expect((await workspace.state()).videos).toHaveLength(1);
-    const provider = frames('YouTube');
     await page.keyboard.press('Tab');
-    await expect(provider.getByRole('button', { name: '播放样本' })).toBeFocused();
+    await expect(play).toBeFocused();
     await page.keyboard.press('Shift+Tab');
     await expect(close).toBeFocused();
     for (const name of ['播放样本', '暂停样本', '临时失败', '禁止嵌入', '缓冲后失败', '暂停在开头']) {

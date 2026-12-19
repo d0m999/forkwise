@@ -696,6 +696,7 @@ test('S14 lifecycle historical rich import color and nested paragraph boundaries
     ]),
   );
   expect(blocks[1]!.marks).toEqual([{ type: 'bold', start: 2, end: 3 }]);
+  await expect(page.locator('.workspace')).toHaveAttribute('data-revision', String(saved.project.revision));
   const snapshot = await page.locator('.workspace').getAttribute('data-snapshot');
   const agent = await workspace.agentBody(saved.project.id, saved.cards[0]!.id, snapshot!);
   expect(agent.body.blocks).toEqual(blocks);
