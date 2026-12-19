@@ -131,6 +131,7 @@ export function SearchHistory({
     };
   }, [notice, paused]);
   const remove = (entry?: SearchStateView["history"][number]) => {
+    trigger.current?.focus();
     const id = records.write(
       entry
         ? { type: "search.delete", payload: { query, id: entry.id } }
@@ -224,6 +225,7 @@ export function SearchHistory({
           <button
             aria-label={ui("撤销历史清理")}
             onClick={() => {
+              trigger.current?.focus();
               records.write({
                 type: "search.restore",
                 payload: { undoId: notice.id },

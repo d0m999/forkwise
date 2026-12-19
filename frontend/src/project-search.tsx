@@ -798,6 +798,13 @@ export function ProjectSearch({
           )}
         <div
           ref={content}
+          onLoadCapture={(event) => {
+            // 图片加载成功会移除重试按钮。仅在焦点还在这张图的重试按钮上时还焦。
+            if (!(event.target instanceof HTMLImageElement)) return;
+            const image = event.target.closest<HTMLElement>(".body-image, .search-thumbnail-area");
+            if (!image?.querySelector(".image-load-error button:focus, .search-thumbnail-area button:focus")) return;
+            (image.matches(".body-image") ? image : input.current)?.focus({ preventScroll: true });
+          }}
           className={`search-content${narrow ? " search-narrow" : ""}${previewPage ? " showing-preview" : ""}`}
         >
           <ul
@@ -911,7 +918,15 @@ export function ProjectSearch({
                 <HitNavigation
                   count={current.bodyHits.length}
                   hit={hit}
-                  onHit={setHit}
+                  onHit={(next) => {
+                    if (next > 0 && next < current.bodyHits.length - 1) {
+                      setHit(next);
+                      return;
+                    }
+                    // 到达首尾时原按钮会禁用，等另一个按钮可用后立即接续焦点。
+                    flushSync(() => setHit(next));
+                    content.current?.querySelector<HTMLButtonElement>(".search-navigation button:enabled")?.focus();
+                  }}
                 />
                 {cached && (
                   <div className="search-preview-document" hidden={!document}>
@@ -935,7 +950,11 @@ export function ProjectSearch({
               <p>{ui("选择一张卡片预览")}</p>
             )}
             <footer>
-              <button disabled={!canOpen} onClick={() => void openCurrent()}>
+              <button disabled={!canOpen} onClick={() => {
+                // 等待打开校验期间按钮会禁用，Esc 仍应只关闭搜索。
+                input.current?.focus({ preventScroll: true });
+                void openCurrent();
+              }}>
                 {ui("在画布中打开")}
               </button>
             </footer>

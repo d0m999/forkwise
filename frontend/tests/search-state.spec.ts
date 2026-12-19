@@ -185,6 +185,10 @@ test("真实Esc在连续清理撤销后仍逐层关闭，关键词和标签搜�
 }) => {
   const projectId = (await workspace.state()).project.id;
   await workspace.execute(page, {
+    type: "thought.create", projectId, commandId: "background", expected: null,
+    payload: { id: "background", title: "背景卡片", text: "库存", x: 100, y: 170 },
+  });
+  await workspace.execute(page, {
     type: "search.record",
     projectId,
     commandId: "escape-history",
@@ -192,6 +196,8 @@ test("真实Esc在连续清理撤销后仍逐层关闭，关键词和标签搜�
     payload: { query: { text: "库存", tagIds: [] }, intent: "exit" },
   });
   await page.reload();
+  const background = page.locator(".react-flow__node");
+  await background.click();
   const opener = page.getByRole("button", {
     name: "搜索当前项目卡片",
     exact: true,
@@ -204,8 +210,15 @@ test("真实Esc在连续清理撤销后仍逐层关闭，关键词和标签搜�
   for (let round = 0; round < 3; round++) {
     await history.click();
     await popup
-      .getByRole("button", { name: "清空全部历史", exact: true })
+      .getByRole("button", { name: round === 0 ? "删除历史 库存" : "清空全部历史", exact: true })
       .click();
+    if (round < 2) {
+      await page.keyboard.press("Escape");
+      await expect(popup).toBeHidden();
+      await expect(history).toBeFocused();
+      await expect(background).toHaveClass(/selected/);
+      await history.click();
+    }
     const undo = dialog.getByRole("button", {
       name: "撤销历史清理",
       exact: true,
@@ -217,8 +230,8 @@ test("真实Esc在连续清理撤销后仍逐层关闭，关键词和标签搜�
     await expect(
       popup.getByRole("button", { name: "恢复搜索 库存", exact: true }),
     ).toBeVisible();
-    await history.focus();
     await page.keyboard.press("Escape");
+    await expect(background).toHaveClass(/selected/);
     await expect(dialog, `第${round + 1}轮Esc保留搜索窗口`).toBeVisible();
     await expect(popup).not.toBeVisible();
     await expect(history).toBeFocused();

@@ -261,6 +261,11 @@ test("40/60只读全文首命中导航，切卡不动地图，窄窗列表与预
   await expect(
     preview.getByRole("button", { name: "下一处", exact: true }),
   ).toBeDisabled();
+  const previousHit = preview.getByRole("button", { name: "上一处", exact: true });
+  await expect(previousHit).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(preview.getByText("1 / 2", { exact: true })).toBeVisible();
+  await expect(nextHit).toBeFocused();
   await dialog.locator("[data-card-id=alpha]").click();
   await expect(
     preview.getByRole("heading", { name: "alpha", exact: true }),
@@ -323,8 +328,13 @@ test("40/60只读全文首命中导航，切卡不动地图，窄窗列表与预
   expect(bounds.y + bounds.height).toBeLessThanOrEqual((await show.boundingBox())!.y);
   await show.press("Enter");
   await expect(back).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(nextHit).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(previousHit).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
+  expect(await viewport.getAttribute("style")).toBe(pose);
 });
 
 for (const mode of ["普通画布", "写字板并排", "减少动态效果", "始终减少", "中键接管", "形状引用"]) {
@@ -869,7 +879,7 @@ test("明确打开的晚到校验不能覆盖已关闭搜索，窗口内快捷�
     .getByRole("button", { name: "在画布中打开", exact: true })
     .click();
   await waiting;
-  await dialog.press("Escape");
+  await page.keyboard.press("Escape");
   await expect(dialog).not.toBeVisible();
   release();
   await page.waitForTimeout(300);
@@ -1124,6 +1134,8 @@ test("纯图结果保留图片数与失败重试，重试不打开卡片", async
     payload: { id: "other", title: "其他卡", text: "正文", x: 500, y: 100 },
   });
   await page.reload();
+  const background = page.locator(".react-flow__node").filter({ hasText: "其他卡" });
+  await background.click();
   let failed = true;
   await page.route("**/assets/photo-asset/content", (route) =>
     failed
@@ -1153,6 +1165,20 @@ test("纯图结果保留图片数与失败重试，重试不打开卡片", async
     "aria-selected",
     "true",
   );
+  await expect(dialog.getByRole("searchbox", { name: "关键词" })).toBeFocused();
+  failed = true;
+  await row.click();
+  const image = dialog.locator(".search-preview .body-image").first();
+  const retry = image.getByRole("button", { name: "重新加载图片" });
+  await expect(retry).toBeVisible();
+  failed = false;
+  await retry.click();
+  await expect(image.locator("img")).toHaveJSProperty("naturalWidth", 160);
+  await expect(retry).toHaveCount(0);
+  await expect(image).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(background).toHaveClass(/selected/);
 });
 
 test("表格同偏移命中按单元格保位，导航横向显露宽表格和代码", async ({
