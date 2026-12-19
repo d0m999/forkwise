@@ -16,10 +16,20 @@ for (const [width, height] of [[320,568], [850,400], [1440,900]] as const) {
       const size = button.closest('.canvas-tool-dock') ? 24 : button.closest('.canvas-zoom-tools') ? 16 : 20;
       const hit = [[width/2,height/2], [3, height/2], [width-3,height/2], [width/2,3], [width/2,height-3]]
         .every(([dx,dy]) => button.contains(document.elementFromPoint(x+dx!, y+dy!)));
-      return width >= 44 && height >= 44 && icon.width === size && icon.height === size && hit
-        ? [] : [{ name: button.ariaLabel, width, height, size: icon.width, hit }];
+      const fullTarget = [1, width/2, width-1].every(dx => [1, height/2, height-1].every(dy =>
+        button.contains(document.elementFromPoint(x+dx, y+dy))));
+      const outside = [[-1, height/2], [width+1, height/2], [width/2, -1], [width/2, height+1]]
+        .some(([dx,dy]) => button.contains(document.elementFromPoint(x+dx!, y+dy!)));
+      return width >= 44 && height >= 44 && icon.width === size && icon.height === size && hit && fullTarget && !outside
+        ? [] : [{ name: button.ariaLabel, width, height, size: icon.width, hit, fullTarget, outside }];
     }));
     expect(misses).toEqual([]);
+    const select = dock.getByRole('button', { name: '选择', exact: true });
+    for (const button of [move, select]) {
+      const { x, y, width, height } = (await button.boundingBox())!;
+      await page.touchscreen.tap(x + width - 1, y + height - 1);
+      await expect(button).toHaveAttribute('aria-pressed', 'true');
+    }
     await move.tap({ position: { x: 3, y: 22 } });
     await expect(move).toHaveAttribute('aria-pressed', 'true');
     for (const control of await page.locator('.topbar .main-views button, .project-search-trigger').all()) {

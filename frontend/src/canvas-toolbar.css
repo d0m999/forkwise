@@ -1082,6 +1082,14 @@
   .workspace, .workspace:has(.canvas.with-editor) { --canvas-tool-size: 44px; }
   .canvas-focus-exit, .canvas-preset-items button { min-height: 44px; }
 
+  /* 透明命中区补齐圆角，向外覆盖按钮自身的 1px 边框。 */
+  :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-button::before,
+  .canvas-zoom-tools .react-flow__controls-button::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+  }
+
   /* 窄面板内路径和端点选项换行，保留每个选项的完整触控区域。 */
   .canvas > .connector-style-panel:not(:has(.connector-style-summary[aria-expanded=false])) {
     grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
