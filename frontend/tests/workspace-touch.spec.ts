@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { expect, place, test } from './writing-board-fixture';
 import { openExportMenu } from './topbar-fixture';
 
@@ -358,3 +359,108 @@ test('320×220 重试保存时创作栏仍能滚入最后一枚按钮', async ({
   await expect.poll(async () => (await workspace.state()).cards.length).toBe(1);
   expect(attempts).toBe(2);
 });
+
+async function switchToEnglish(page: Page) {
+  await page.locator('.workspace-brand').tap();
+  const nav = page.locator('#project-navigation');
+  await nav.getByRole('button', { name: '语言', exact: true }).tap();
+  await nav.getByRole('button', { name: 'English' }).tap();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  await page.keyboard.press('Escape');
+  if (await nav.isVisible()) await page.keyboard.press('Escape');
+}
+
+async function checkSelectionTools(page: Page, width: number, height: number, hasCard: boolean) {
+  const card = page.locator('.card-actions.card-floating');
+  const chat = page.locator('.chat-context-tools');
+  await page.setViewportSize({ width, height });
+  await expect(card.locator('button:visible')).toHaveCount(hasCard ? 6 : 0);
+  await expect(chat.locator('button:visible')).toHaveCount(2);
+  const quick = page.locator('.canvas-quick-tools');
+  await expect(quick.locator('button:visible')).toHaveCount(5);
+  const misses = await card.or(chat).or(quick).locator('button:visible').evaluateAll(async buttons => {
+    const failures = [];
+    await document.fonts.ready;
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const bars = document.querySelectorAll('.card-actions.card-floating, .chat-context-tools, .canvas-quick-tools, .canvas-tool-dock, .canvas-zoom-tools, .save-state, .react-flow__attribution, .connector-style-panel');
+    for (const bar of bars) {
+      if (!bar.matches('.card-actions, .chat-context-tools')) continue;
+      const a = bar.getBoundingClientRect();
+      for (const other of bars) {
+        const b = other.getBoundingClientRect();
+        if (bar !== other && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) {
+          failures.push([bar.className, other.className]);
+        }
+      }
+    }
+    for (const button of buttons) {
+      button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      await new Promise(done => requestAnimationFrame(done));
+      const { x, y, width, height, right, bottom } = button.getBoundingClientRect();
+      const hit = [1, width / 2, width - 1].every(dx => [1, height / 2, height - 1].every(dy =>
+        button.contains(document.elementFromPoint(x + dx, y + dy))));
+      const bar = button.closest('.card-actions, .chat-context-tools, .canvas-quick-tools')!.getBoundingClientRect();
+      const visible = x >= bar.x && right <= bar.right && y >= bar.y && bottom <= bar.bottom;
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      const clipped = [...range.getClientRects()].some(r => r.x < x || r.right > right || r.y < y || r.bottom > bottom);
+      if (width < 44 || height < 44 || !hit || !visible || clipped) {
+        failures.push({ name: button.ariaLabel ?? button.textContent, width, height, hit, visible, clipped });
+      }
+    }
+    return failures;
+  });
+  expect.soft(misses, width + '×' + height).toEqual([]);
+}
+
+for (const language of ['zh-CN', 'en']) {
+  test(`粗指针选中卡片后，卡片操作和选区对话逐项滚入后完整可点（${language}）`, async ({ page, workspace: _workspace }) => {
+    await place(page, '卡片', 100, 65);
+    if (language === 'en') await switchToEnglish(page);
+    const card = page.locator('.card-actions.card-floating');
+    const chat = page.locator('.chat-context-tools');
+    for (const [width, height] of [
+      [320, 220], [320, 360], [320, 361], [320, 374], [320, 400], [320, 401], [320, 432],
+      [320, 433], [320, 520], [320, 521], [320, 540], [320, 541], [320, 568], [850, 400], [1440, 900], [960, 768], [960, 400], [960, 360],
+    ] as const) {
+      if (width === 960 && height === 768) {
+        await card.getByRole('button', { name: language === 'en' ? 'Writing board' : '写字板' }).tap();
+        await page.getByRole('button', { name: language === 'en' ? 'Side by side' : '与画布并排', exact: true }).tap();
+        await page.getByRole('button', { name: language === 'en' ? 'Codex chat' : 'Codex 对话', exact: true }).tap();
+      }
+      await checkSelectionTools(page, width, height, true);
+      if (height === 361) {
+        const more = card.locator('button').last();
+        await more.focus();
+        await expect(card.getByRole('tooltip')).toBeInViewport({ ratio: 1 });
+        await more.tap();
+        await expect(page.locator('.card-popup')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(more).toBeFocused();
+        await expect(more).toBeInViewport({ ratio: 1 });
+        await chat.locator('button').first().focus();
+        await page.keyboard.press('Tab');
+        await expect(chat.locator('button').last()).toBeFocused();
+      }
+      if (height === 521) {
+        await card.locator('button').first().tap();
+        await expect(page.locator('.thought-card textarea').first()).toBeFocused();
+        await page.keyboard.press('Escape');
+      }
+    }
+  });
+
+  test(`粗指针选中已有连线时，选区对话避开样式面板（${language}）`, async ({ page, workspace }) => {
+    await workspace.execute(page, {
+      commandId: crypto.randomUUID(), projectId: (await workspace.state()).project.id, type: 'connector.create', expected: null,
+      payload: { id: 'touch-line', start: { kind: 'free', point: { x: 240, y: 380 } }, end: { kind: 'free', point: { x: 640, y: 380 } } },
+    });
+    await page.reload();
+    await page.getByRole('button', { name: '普通连线', exact: true }).click();
+    if (language === 'en') await switchToEnglish(page);
+    for (const [width, height] of [[320, 220], [320, 400], [640, 400], [641, 400], [851, 340], [851, 400]] as const) {
+      await expect(page.locator('.connector-style-panel')).toBeVisible();
+      await checkSelectionTools(page, width, height, false);
+    }
+  });
+}

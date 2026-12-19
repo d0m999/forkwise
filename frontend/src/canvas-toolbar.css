@@ -932,8 +932,7 @@
 
 /* 画布净高连一张卡都放不下时，卡旁操作与选区对话各使用快捷栏右侧的一半，
    保留横向滚动和键盘访问，不覆盖撤销、创作和缩放。 */
-@media (max-height: 310px) and (max-width: 500px),
-       (pointer: coarse) and (max-height: 360px) and (max-width: 850px) {
+@media (max-height: 310px) and (max-width: 500px) {
   .workspace:has(.canvas-quick-tools):has(.card-actions.card-floating) {
     --compact-selection-width: calc((100% - var(--canvas-quick-right, 210px) - 22px) / 2);
   }
@@ -956,23 +955,79 @@
   .chat-context-tools button { height: var(--canvas-tool-size); line-height: 1; padding-block: 0; }
 }
 
-/* 320px 触屏中快捷栏、卡片操作和选区对话各保留一枚完整按钮。 */
-@media (pointer: coarse) and (max-height: 360px) and (max-width: 850px) {
+@media (pointer: coarse) {
+  :is(.card-actions.card-floating, .chat-context-tools) button {
+    position: relative;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .card-actions.card-floating {
+    display: flex;
+    padding: 1px;
+    > * { flex: none; }
+    > button { width: 44px; padding: 1px; font-size: 12px; line-height: 1; white-space: normal; }
+  }
+  .chat-context-tools {
+    padding: 1px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    > button { width: auto; padding-inline: 2px; }
+  }
+}
+
+/* 短屏将选中卡片的两栏操作排在快捷栏右侧，三栏并排时按实际画布宽度分配。 */
+@media (pointer: coarse) and (max-height: 540px) {
   .workspace:has(.canvas-quick-tools):has(.card-actions.card-floating) {
-    --compact-selection-width: max(48px, round(down, (100% - var(--canvas-quick-right) - 34px) / 2, 1px));
-    .canvas-quick-tools { max-width: calc(100% - 130px); }
+    --selection-space: calc(100vw - var(--board-width, 0px) - var(--agent-chat-width, 0px));
+    --compact-selection-width: max(48px, round(down, (var(--selection-space) - var(--canvas-quick-right) - 34px) / 2, 1px));
+    .canvas-quick-tools {
+      min-width: 47px;
+      padding-inline-end: 1px;
+      max-width: calc(100% - 130px);
+      overflow-x: auto;
+      scrollbar-width: none;
+      .canvas-tool-divider { flex: none; }
+      .canvas-tool-hint {
+        position: fixed;
+        bottom: calc(100% + var(--quick-height) + var(--quick-gap));
+        left: 50%;
+        transform: translateX(-50%);
+      }
+    }
     .card-actions.card-floating {
+      top: auto !important;
       left: auto !important;
-      right: calc(var(--compact-selection-width) + 29px);
-      > button { width: 44px; }
+      right: calc(100vw - var(--selection-space) + var(--compact-selection-width) + 29px);
+      max-width: var(--compact-selection-width);
+      overflow-x: auto;
+      scrollbar-width: none;
+      .card-tooltip {
+        position: fixed;
+        inset: auto calc(100vw - var(--selection-space)) calc(var(--quick-bottom) + var(--quick-height)) 0;
+        margin-inline: auto;
+        width: max-content;
+        transform: none;
+      }
     }
     .chat-context-tools {
+      flex-wrap: nowrap;
+      > * { flex: none; }
+      top: auto;
       max-width: calc(var(--compact-selection-width) + 12px);
       > button { width: 56px; }
     }
     :is(.card-actions.card-floating, .chat-context-tools) {
+      bottom: var(--quick-bottom);
+      height: var(--quick-height);
+      align-items: center;
       padding: 0;
-      button { min-width: 44px; height: 44px; white-space: normal; }
+      button { padding: 1px; font-size: 12px; line-height: 1; height: 44px; white-space: normal; }
+    }
+  }
+  @media (min-width: 851px) and (max-height: 374px) {
+    .workspace[data-agent-chat-open]:has(.canvas.with-editor):has(.canvas-quick-tools) .card-actions.card-floating {
+      left: 0 !important;
+      max-width: var(--zoom-width);
     }
   }
 }
@@ -994,6 +1049,19 @@
     padding: var(--search-border-width);
     font-size: var(--search-font-12);
     line-height: 1.2;
+  }
+}
+
+/* 选中已有连线时，右侧留给样式面板，选区对话用缩放栏上方的空位。 */
+@media (pointer: coarse) and (max-height: 400px) {
+  .canvas:has(> .connector-style-panel) > .chat-context-tools {
+    padding: 0;
+    > button { width: 56px; line-height: 1; white-space: normal; }
+    @media (max-height: 374px), (max-width: 640px) {
+      left: 0;
+      right: auto;
+      max-width: var(--zoom-width);
+    }
   }
 }
 
@@ -1125,6 +1193,7 @@
 
   /* 透明命中区补齐圆角，向外覆盖按钮自身的 1px 边框。 */
   :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-button::before,
+  :is(.card-actions.card-floating, .chat-context-tools) button::before,
   .canvas-zoom-tools .react-flow__controls-button::before {
     content: "";
     position: absolute;
