@@ -35,10 +35,11 @@ export function InlineTitle({
     const box = title.getBoundingClientRect();
     title.style.maxWidth = `${(pane.width - 8) / viewport.zoom}px`;
     // 进出专注只调整输入框，给退出按钮、底部署名和保存状态留出空间，不再平移视口。
-    title.style.translate = `0 calc(var(--title-top-gap, 0px) / ${viewport.zoom})`;
+    const inset = title.closest(".workspace")!.querySelector<HTMLElement>(".topbar")!.offsetHeight;
+    title.style.translate = `0 calc((var(--workspace-topbar-height) - ${inset}px + var(--title-top-gap, 0px)) / ${viewport.zoom})`;
     title.style.maxHeight = `calc((100dvh - var(--workspace-topbar-height) - var(--title-top-gap, 0px) - 30px) / ${viewport.zoom})`;
     const x = Math.max(pane.left + 4, Math.min(box.left, pane.right - 4 - box.width));
-    const y = pane.top + 4;
+    const y = pane.top + inset + 4;
     void flow.setViewport({ ...viewport, x: viewport.x + x - box.left, y: viewport.y + y - box.top });
     return () => {
       title.style.maxWidth = "";

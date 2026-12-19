@@ -58,8 +58,10 @@ export async function topbar(page: Page) {
     const buttons = [...document.querySelectorAll('.topbar button')].map(e => e.getBoundingClientRect()).filter(r => r.width);
     const brand = rect('.workspace-brand');
     const midpoint = (x: number, y: number) => ({ x: Math.floor(x), y: Math.floor(y) });
-    const gaps = compact ? [[rect('.project-create').right, search.x], [rect('.project-menu-trigger').right,rect('.chat-entry').left]]
-      : [[left.right,search.x],[search.right,right.x]];
+    // 旧版紧凑顶栏在左组右侧用 padding 占位。悬浮版按实底边缘取样，项目和 Codex 共用右组。
+    const gaps = compact && document.querySelector('.topbar-grid')
+      ? [[rect('.project-create').right, search.x], [rect('.project-menu-trigger').right,rect('.chat-entry').left]]
+      : [[left.right,search.x],[search.right,compact ? rect('.project-menu').left : right.x]];
     const probes = gaps.map(([start,end]) => midpoint((start!+end!)/2, search.y + search.height / 2));
     const pane = document.querySelector('.react-flow__pane')!;
     const points = [...probes, midpoint(brand.x + brand.width/2, brand.y + brand.height/2)].map(({x,y}) => {
@@ -68,7 +70,7 @@ export async function topbar(page: Page) {
         button: buttons.some(r => x >= r.left && x < r.right && y >= r.top && y < r.bottom),
         brand: !!hit.closest('.workspace-brand') };
     });
-    return { gaps, compact, header, left, search, right, points, canvas: rect('#project-canvas'), pane: rect('.react-flow__pane'),
+    return { gaps, compact, header, brand, left, search, right, points, canvas: rect('#project-canvas'), pane: rect('.react-flow__pane'),
       overflow: document.body.scrollWidth - innerWidth };
   });
   expect(layout.gaps.every(([left,right]) => right! > left!)).toBe(true);

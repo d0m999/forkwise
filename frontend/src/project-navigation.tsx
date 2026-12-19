@@ -114,7 +114,9 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
       tip.toggleAttribute('data-beside', innerWidth - right >= 160);
       if (tip.offsetHeight > innerHeight) tip.removeAttribute('data-beside');
       const height = tip.getBoundingClientRect().height;
+      const lastBottom = panel.lastElementChild!.getBoundingClientRect().bottom;
       const top = tip.hasAttribute('data-beside') ? Math.min(row.top, innerHeight - height)
+        : lastBottom + height <= bounds.bottom ? lastBottom
         : row.bottom + height <= innerHeight ? row.bottom : row.top - height;
       tip.style.top = `${Math.max(0, top)}px`;
     };
@@ -130,7 +132,7 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
       window.removeEventListener('resize', position);
       window.removeEventListener('pointermove', dismiss);
     };
-  }, [nameRow, fullName, activeProjectId, mobile]);
+  }, [nameRow, fullName, activeProjectId, mobile, projects.length]);
   useLayoutEffect(() => {
     const panel = list.current;
     const current = panel?.querySelector<HTMLButtonElement>('button[tabindex="0"]');

@@ -151,12 +151,32 @@ test.describe('可控嵌入对照', () => {
     await expect.poll(async () => Math.abs((await cover.boundingBox())!.y - pane.y - 10)).toBeLessThan(3);
     const placed = (await cover.boundingBox())!;
     expect(Math.abs(pane.x + pane.width - placed.x - placed.width - 10)).toBeLessThan(3);
+    await expect(cover).toBeEnabled();
+    await expect(page.getByRole('status')).toHaveText('已保存到本机');
     const before = (await workspace.state()).videos![0]!.item.pose;
-    await cover.locator('.canvas-video-picture').dblclick();
+    const picture = cover.locator('.canvas-video-picture');
+    // 封面部分藏在浮岛后，在画面与两排控件之间的交集内实际双击。
+    const position = await picture.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      const first = document.querySelector('.project-menu-trigger')!.getBoundingClientRect();
+      const second = document.querySelector('.workspace-actions')!.getBoundingClientRect();
+      const start = Math.max(first.bottom, rect.top);
+      const end = second.top > first.bottom ? Math.min(second.top, rect.bottom) : rect.bottom;
+      const x = rect.width / 2, y = (start + end) / 2 - rect.top;
+      if (start >= end || !el.contains(document.elementFromPoint(rect.left + x, rect.top + y))) return null;
+      return { x, y };
+    });
+    expect(position).not.toBeNull();
+    await picture.dblclick({ position: position! });
     await page.getByRole('button', { name: '放大观看' }).click();
     const close = page.getByRole('button', { name: '关闭观看' });
     const box = (await close.boundingBox())!;
     expect(box.y).toBeGreaterThanOrEqual(pane.y);
+    expect(box.y).toBeGreaterThanOrEqual((await page.getByRole('banner').boundingBox())!.height);
+    expect(await close.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    })).toBe(true);
     expect(box.x + box.width).toBeLessThanOrEqual(pane.x + pane.width + 1);
     const player = providerFrame(page, 'YouTube').getByRole('button', { name: '播放器控件' });
     await player.click();

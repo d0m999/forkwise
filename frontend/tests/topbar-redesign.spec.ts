@@ -1,7 +1,8 @@
 import type { Locator, Page } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import { expect, place, test } from './writing-board-fixture';
-import { openExportMenu, openExternalAccess, openImport, openProjectMenu } from './topbar-fixture';
+import { canvasFailures, topbar } from './visual-baseline-checks';
+import { expectFloatingTopbar, openExportMenu, openExternalAccess, openImport, openProjectMenu } from './topbar-fixture';
 
 async function recordLayout(page: Page, name: string, data: object) {
   const info = test.info();
@@ -32,13 +33,14 @@ test('1280/1440/1920 顶栏单行、搜索居中，聊天开关不改变搜索�
   const brand = page.getByRole('button', { name: '项目导航', exact: true });
   await page.locator('.project-search-trigger').waitFor();
   await page.locator('.chat-entry').waitFor();
-  for (const [width, searchWidth, gutter] of [[1280, 280, 16], [1440, 360, 24], [1920, 400, 32]] as const) {
+  for (const [width, searchWidth, gutter] of [[1280, 248, 16], [1440, 248, 24], [1920, 248, 32]] as const) {
     await page.setViewportSize({ width, height: 900 });
     const before = await geometry(page);
     await recordLayout(page, `desktop-${width}`, before);
     await expect(brand.getByText('见岔', { exact: true })).toBeVisible({ timeout: 3000 });
-    expect(before.topbar.height).toBe(64);
-    expect(before.canvas.y).toBe(64);
+    await expectFloatingTopbar(page, width);
+    expect(before.search.height).toBe(42);
+    expect(before.search.y).toBe(14);
     expect(before.canvas.width).toBe(width);
     expect(before.search.width).toBe(searchWidth);
     expect(Math.abs(before.search.x + before.search.width / 2 - width / 2)).toBeLessThanOrEqual(1);
@@ -64,6 +66,62 @@ test('1280/1440/1920 顶栏单行、搜索居中，聊天开关不改变搜索�
   await expect(page.locator('.project-search-short-label')).toHaveText('搜索卡片');
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(page.locator('.project-search-full-label')).toBeVisible();
+});
+
+test('画布到顶，左右空隙可平移，浮岛与控件不穿透，点阵可关闭再开启', async ({ page, workspace: _workspace }) => {
+  await page.locator('.project-search-trigger').waitFor();
+  for (const [width, height] of [[1440, 900], [850, 400], [320, 568]] as const) {
+    await page.setViewportSize({ width, height });
+    await expectFloatingTopbar(page, width);
+    const layout = await topbar(page);
+    await recordLayout(page, 'islands-' + width, layout);
+    expect(canvasFailures(layout)).toEqual([]);
+    expect(layout.pane).toEqual(layout.canvas);
+    expect(layout.canvas).toMatchObject({ x: 0, y: 0, width, height });
+    // 岛内按在按钮之间也不应把指针交给画布。
+    const end = (await page.locator(width <= 480 ? '.project-tabs' : width <= 850 ? '.chat-entry' : '.main-views').boundingBox())!;
+    const start = width <= 480 || width > 850 ? layout.brand : (await page.locator('.project-menu-trigger').boundingBox())!;
+    const x = (start.x + start.width + end.x) / 2;
+    const y = start.y + start.height / 2;
+    expect(end.x).toBeGreaterThan(start.x + start.width);
+    expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.matches('.workspace-projects, .project-menu'), { x, y })).toBe(true);
+    const viewport = page.locator('.react-flow__viewport');
+    const before = await viewport.getAttribute('style');
+    await page.mouse.move(x, y);
+    await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(x + 24, y + 12, { steps: 4 });
+    await page.mouse.up({ button: 'middle' });
+    expect(await viewport.getAttribute('style')).toBe(before);
+  }
+  for (const enabled of [false, true]) {
+    await page.locator('.workspace-brand').click();
+    await page.getByRole('button', { name: '偏好设置', exact: true }).press('Enter');
+    await page.locator('dialog.workspace-settings [data-setting=canvasDots]').click();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.react-flow__background pattern circle')).toHaveCount(enabled ? 1 : 0);
+    await expectFloatingTopbar(page, 320);
+  }
+});
+
+test('矮窗打开高卡时标题避开悬浮导航，保留缩放和原始坐标', async ({ page, workspace }) => {
+  const { project } = await workspace.state();
+  await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: project.id, type: 'thought.create',
+    payload: { id: 'far', title: '卡片测试', text: '库存需求'.repeat(200), x: 4200, y: 1000 }, expected: null });
+  await page.reload();
+  const before = (await workspace.state()).cards[0]!.item.pose;
+  await page.locator('.project-search-trigger').click();
+  await page.getByRole('searchbox', { name: '关键词', exact: true }).fill('卡片测试');
+  await expect(page.getByRole('heading', { name: '卡片测试', level: 2 })).toBeVisible();
+  await page.setViewportSize({ width: 850, height: 300 });
+  await page.getByRole('button', { name: '在画布中打开', exact: true }).click();
+  const title = page.locator('.react-flow__node.selected .title-button');
+  await expect(title).toBeInViewport({ ratio: 1 });
+  await title.click({ trial: true });
+  const actions = (await page.locator('.workspace-actions').boundingBox())!;
+  expect((await title.boundingBox())!.y).toBeGreaterThanOrEqual(actions.y + actions.height);
+  expect(await page.locator('.react-flow__viewport').evaluate(el => new DOMMatrix(getComputedStyle(el).transform).a)).toBe(1);
+  expect((await workspace.state()).cards[0]!.item.pose).toEqual(before);
 });
 
 test('项目菜单 roving tabindex、导出两级 Escape 与 Tab 相邻焦点', async ({ page, workspace: _workspace }) => {
@@ -120,7 +178,7 @@ test.describe('项目菜单触控', () => {
   for (const [width, height] of [[1360, 800], [320, 360]] as const) {
     test(`${width}×${height} 主菜单和导出目标至少 44px，点按命令后逐层还焦`, async ({ page, workspace: _workspace }) => {
       await page.setViewportSize({ width, height });
-      await expect(page.getByRole('banner')).toHaveCSS('height', width > 850 ? '64px' : '104px');
+      await expectFloatingTopbar(page, width);
       expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
       const trigger = page.getByRole('button', { name: '项目菜单', exact: true });
       const menu = page.getByRole('menu', { name: '项目菜单', exact: true });
@@ -480,7 +538,7 @@ test.describe('同名项目的触屏页签', () => {
 
     for (const width of [851, 541, 540, 521, 520, 481, 390, 340, 320]) {
       await page.setViewportSize({ width, height: 600 });
-      await expect(page.getByRole('banner')).toHaveCSS('height', width > 850 ? '64px' : '104px');
+      await expectFloatingTopbar(page, width);
       for (const control of [brand, tab, more]) await control.tap({ trial: true });
       const layout = await geometry(page);
       const active = (await tab.boundingBox())!;
@@ -516,7 +574,7 @@ test.describe('同名项目的触屏页签', () => {
     await tab.focus();
     for (const width of [851, 852, 880, 900, 959, 960, 850, 851]) {
       await page.setViewportSize({ width, height: 768 });
-      await expect(page.getByRole('banner')).toHaveCSS('height', width > 850 ? '64px' : '104px');
+      await expectFloatingTopbar(page, width);
       await expect(tab).toBeFocused();
       const active = (await tab.boundingBox())!;
       const next = (await overflow.boundingBox())!;
@@ -536,6 +594,7 @@ test.describe('同名项目的触屏页签', () => {
 });
 
 test('缩窄窗口时保留项目导航中的焦点，Enter 仍切换到原项目', async ({ page, workspace }) => {
+  const current = (await workspace.state()).project.id;
   const projectId = crypto.randomUUID();
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'project.create', expected: null,
     payload: { name: '导航内聚焦的研究', workspaceDirectory: { mode: 'default' } } });
@@ -543,6 +602,9 @@ test('缩窄窗口时保留项目导航中的焦点，Enter 仍切换到原项�
   await page.reload();
   await page.getByRole('button', { name: '项目导航', exact: true }).press('Enter');
   const row = page.getByRole('group', { name: '项目列表' }).getByRole('button', { name: /导航内聚焦的研究/ });
+  // 重新加载时项目列表先出现，首个画布仍在打开期间不能切换。
+  await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', current);
+  await expect(row).toBeEnabled();
   await row.focus();
   await expect(page.getByRole('tab', { name: '导航内聚焦的研究' })).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 800 });
@@ -636,8 +698,10 @@ test('compact 两行最低可用，480px 新建移入项目导航且 body 不横
     await brand.click({ trial: true });
     await page.locator('.project-search-trigger').click({ trial: true });
     await page.locator('.chat-entry').click({ trial: true });
-    expect(current.canvas.y).toBe(104);
-    expect(current.topbar.height).toBe(104);
+    await expectFloatingTopbar(page, width);
+    expect(current.search.width).toBe(width === 850 ? 212 : 38);
+    expect(current.search.height).toBe(width === 850 ? 42 : 38);
+    expect(current.search.x + current.search.width / 2).toBe(width / 2);
     expect(current.body).toEqual([width, width]);
     await expect(page.getByRole('button', { name: '项目菜单', exact: true })).toBeInViewport();
     await expect(page.getByRole('button', { name: 'Codex 对话', exact: true })).toBeInViewport();

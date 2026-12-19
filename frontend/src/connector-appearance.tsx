@@ -147,8 +147,10 @@ export function NewToolAppearance({ compact, appearance, ...props }: ToolProps &
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const canvas = panel.current!.closest('.canvas')!;
-    const observer = new ResizeObserver(() => setNarrow(canvas.clientWidth <= 540 || canvas.clientHeight <= 336));
+    const topbar = canvas.closest('.workspace')!.querySelector<HTMLElement>('.topbar')!;
+    const observer = new ResizeObserver(() => setNarrow(canvas.clientWidth <= 540 || canvas.clientHeight - topbar.offsetHeight <= 336));
     observer.observe(canvas);
+    observer.observe(topbar);
     return () => observer.disconnect();
   }, []);
   const collapsible = compact || narrow;

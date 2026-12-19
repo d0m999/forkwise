@@ -74,6 +74,7 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
   const [started, setStarted] = useState(false);
   const [enlargedAt, setEnlargedAt] = useState<number | null>(null);
   const [position, setPosition] = useState<MiniPosition | null>(() => miniPosition.current);
+  const [inset, setInset] = useState(0);
   const [toolTop, setToolTop] = useState<number | null>(null);
   const [drag, setDrag] = useState<{ pointer: number; dx: number; dy: number } | null>(null);
   function moveMini(event: PointerEvent<HTMLButtonElement>) {
@@ -82,25 +83,28 @@ export function CanvasVideoPlayer({ site, src, originalUrl, anchor, aspect, titl
   const previousMode = useRef<string | null>(null);
   const mode = display.full ? 'full' : display.base;
   useLayoutEffect(() => {
-    if (!pane || mode !== 'mini') return;
-    const tools = boardCoversCanvas ? [] : [...pane.closest('.canvas')!.querySelectorAll<HTMLElement>('.canvas-tool-dock, .canvas-quick-tools, .canvas-zoom-tools')];
+    const layer = shell.current?.parentElement;
+    if (!pane || !layer) return;
+    const tools = mode !== 'mini' || boardCoversCanvas ? [] : [...pane.closest('.canvas')!.querySelectorAll<HTMLElement>('.canvas-tool-dock, .canvas-quick-tools, .canvas-zoom-tools')];
     const measure = () => {
-      const top = pane.getBoundingClientRect().top;
-      setToolTop(Math.min(pane.clientHeight, ...tools.filter(el => el.offsetWidth).map(el => el.getBoundingClientRect().top - top)));
+      const top = layer.getBoundingClientRect().top;
+      setInset(top - pane.getBoundingClientRect().top);
+      setToolTop(Math.min(layer.clientHeight, ...tools.filter(el => el.offsetWidth).map(el => el.getBoundingClientRect().top - top)));
     };
     measure();
     const observer = new ResizeObserver(measure);
-    for (const element of [pane, ...tools]) observer.observe(element);
+    for (const element of [pane, layer, ...tools]) observer.observe(element);
     return () => observer.disconnect();
   }, [pane, mode, paneWidth, paneHeight, boardCoversCanvas]);
 
-  const size = { width: paneWidth, height: paneHeight };
-  const inline = inlineVideoLayout(size, anchor, viewport, aspect, minHeight, enlargedAt, !!problem);
+  // 源视频按完整画布判定是否离屏，播放器的坐标和可用高度则从浮岛下方算起。
+  const size = { width: paneWidth, height: Math.max(0, paneHeight - inset) };
+  const inline = inlineVideoLayout(size, anchor, { ...viewport, y: viewport.y - inset }, aspect, minHeight, enlargedAt, !!problem);
   const { left, top, width, height, header, small } = mode === 'mini'
     ? miniVideoLayout(size, toolTop ?? paneHeight, aspect, minHeight, position)
     : mode === 'full' ? { ...inline, header: videoToolbarHeight(window.innerWidth),
         small: window.innerWidth < 200 || window.innerHeight - videoToolbarHeight(window.innerWidth) < minHeight }
-    : inline;
+    : { ...inline, top: Math.max(0, inline.top), left: Math.max(0, Math.min(size.width - inline.width, inline.left)) };
   const sourceLeft = viewport.x + anchor.x * viewport.zoom;
   const sourceTop = viewport.y + anchor.y * viewport.zoom;
   const docked = mode === 'inline' && (boardCoversCanvas || !videoIntersectsPane(

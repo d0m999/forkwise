@@ -1095,20 +1095,22 @@ function Workspace() {
     }
     const measured = dimensions[card.item.id];
     if (!measured) return;
-    const { width, height, minZoom } = canvasStore.getState();
+    const { width, height, minZoom, domNode } = canvasStore.getState();
     if (!width || !height) return;
     const { x, y } = card.item.pose;
     const viewport = flow.getViewport();
     const inset = 24;
+    const topbar = domNode?.closest('.workspace')?.querySelector<HTMLElement>('.topbar')?.offsetHeight ?? 0;
+    const top = topbar + inset;
     const right = width - inset;
-    const bottom = height - Math.min(96, height / 3);
+    const bottom = height - Math.min(96, (height - topbar) / 3);
     const zoom = Math.max(minZoom, Math.min(viewport.zoom, (right - inset) / measured.width,
-      (bottom - inset) / measured.height));
+      (bottom - top) / measured.height));
     const next = zoom === viewport.zoom
       ? { x: Math.max(inset - x * zoom, Math.min(viewport.x, right - (x + measured.width) * zoom)),
-          y: Math.max(inset - y * zoom, Math.min(viewport.y, bottom - (y + measured.height) * zoom)), zoom }
+          y: Math.max(top - y * zoom, Math.min(viewport.y, bottom - (y + measured.height) * zoom)), zoom }
       : { x: (inset + right - measured.width * zoom) / 2 - x * zoom,
-          y: (inset + bottom - measured.height * zoom) / 2 - y * zoom, zoom };
+          y: Math.max(top, (top + bottom - measured.height * zoom) / 2) - y * zoom, zoom };
     if (next.x !== viewport.x || next.y !== viewport.y || next.zoom !== viewport.zoom) void flow.setViewport(next);
     setAddedCandidate(undefined);
   }, [addedCandidate, state, dimensions, canvasStore, flow]);
@@ -4557,16 +4559,22 @@ function Workspace() {
         const pane = view.getBoundingClientRect();
         const left = pane.left + (pane.width - pose.width * zoom) / 2;
         const right = left + pose.width * zoom;
+        let top = pane.top;
+        for (const island of document.querySelectorAll('.topbar[data-floating] :is(.workspace-projects, .workspace-search, .workspace-controls, .main-views, .workspace-actions, .project-menu, .chat-entry, .topbar-context)')) {
+          const box = island.getBoundingClientRect();
+          if (box.left < right && box.right > left) top = Math.max(top, box.bottom);
+        }
         let bottom = pane.bottom;
         for (const tool of view.closest('.canvas')!.querySelectorAll('.canvas-quick-tools, .canvas-tool-dock, .canvas-zoom-tools')) {
           const box = tool.getBoundingClientRect();
           if (box.left < right && box.right > left) bottom = Math.min(bottom, box.top);
         }
-        // 仅当按原视口居中会被底栏挡住时，在剩余可见高度内居中。
-        if (pane.top + (pane.height + pose.height * zoom) / 2 > bottom) {
-          const available = bottom - pane.top;
+        // 仅当原居中位置被顶部浮岛或底栏挡住时，改用剩余可见高度。
+        const centeredTop = pane.top + (pane.height - pose.height * zoom) / 2;
+        if (centeredTop < top || centeredTop + pose.height * zoom > bottom) {
+          const available = bottom - top;
           // 放不下整卡时保留标题上沿，仍可自行平移查看正文。
-          viewport.y = Math.max(0, (available - pose.height * zoom) / 2) - pose.y * zoom;
+          viewport.y = top - pane.top + Math.max(0, (available - pose.height * zoom) / 2) - pose.y * zoom;
         }
       }
       void flow.setViewport(viewport, {
@@ -5023,14 +5031,11 @@ function Workspace() {
           if (pinned && layout.viewport > 520) setNav(true);
           else closeNavigation(true);
         }}>{t.exitFocusMode}</button>}
-      <header className="topbar" onPointerDownCapture={event => {
+      <header className="topbar" data-floating={canvasVisible || undefined} onPointerDownCapture={event => {
         if (!(event.target as Element).closest('[data-popover-root]')) setTopbarPopover(null);
       }} onKeyDownCapture={event => {
         if ((event.key === 'Enter' || event.key === ' ') && !(event.target as Element).closest('[data-popover-root]')) setTopbarPopover(null);
       }}>
-        {canvasVisible && <div className="topbar-grid" aria-hidden="true">
-          {canvasDots && <Background id="topbar" gap={24} size={1.5} color="var(--canvas-grid-color)" />}
-        </div>}
         {/* 顶栏入口、新建对话框和导航浮层共享编辑保护。确认创建或切换时再由 action / select 收尾。 */}
         <div className="workspace-projects" data-project-navigation onKeyDown={event => {
           // 非模态导航打开时，焦点可能仍在页签上。此次 Esc 只收起导航，不清画布选区。
@@ -5299,7 +5304,7 @@ function Workspace() {
           open: source => { if (!composition.current) setSettingsSource(source); } } : undefined}
         guide={canOpenGuide ? { disabled: guideEditInProgress, open: openGuide } : undefined}
         backup={workspaceAccess === 'ready' ? { disabled: !!attachmentPick || guideEditInProgress, open: source => { if (!composition.current) setSettingsSource(source); } } : undefined} />}
-      {!nav && switchMessage && <div className="project-switch-error" role="alert">{switchMessage}</div>}
+      {!nav && switchMessage && <div className="project-switch-error" role="alert" tabIndex={0}>{switchMessage}</div>}
       <div ref={setCanvasTools} data-workspace-tools="canvas" hidden={!canvasVisible} inert={mobileNavigation || !canvasVisible} />
       <div ref={setBoardTools} data-workspace-tools="board" hidden={!boardVisible} inert={mobileNavigation || !boardVisible} />
       <WorkspacePortal.Provider value={canvasTools}>

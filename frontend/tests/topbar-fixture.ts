@@ -1,5 +1,14 @@
 import { expect, type Page } from '@playwright/test';
 
+// 64/104px 仍是菜单和侧栏的避让高度，不能再从画布高度中扣除。
+export async function expectFloatingTopbar(page: Page, width: number) {
+  const banner = page.locator('.topbar');
+  await expect(banner).toHaveCSS('height', width > 850 ? '64px' : '104px');
+  await expect(banner).toHaveCSS('pointer-events', 'none');
+  await expect(banner).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  expect((await page.locator('#project-canvas').boundingBox())!.y).toBe(0);
+}
+
 export async function openProjectMenu(page: Page) {
   const trigger = page.getByRole('button', { name: '项目菜单', exact: true });
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click();

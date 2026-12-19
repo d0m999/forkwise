@@ -111,6 +111,12 @@
       left: calc(var(--workspace-gutter) + 44px);
       max-width: max(196px, calc(var(--canvas-nav-width) - 44px));
       max-height: 114px;
+      /* 鼠标布局保留第一行的新建入口，关闭对话框时能回到原按钮。 */
+      @media (pointer: fine) {
+        top: 52px;
+        left: var(--workspace-gutter);
+        max-width: var(--canvas-nav-width);
+      }
     }
   }
   /* 矮窗将缩放和署名放在底部，纯写字板沿用历史按钮。 */
@@ -413,12 +419,12 @@
 }
 
 .canvas > .connector-style-panel {
-  inset: var(--search-input-inset) var(--search-input-inset) auto auto;
+  inset: calc(var(--workspace-topbar-height) + var(--search-input-inset)) var(--search-input-inset) auto auto;
   transform: none;
   box-sizing: border-box;
   width: 208px;
   max-width: calc(100% - 20px);
-  max-height: calc(100% - var(--quick-bottom) - var(--quick-height) - 22px);
+  max-height: calc(100% - var(--workspace-topbar-height) - var(--quick-bottom) - var(--quick-height) - 22px);
   overflow: auto;
   overscroll-behavior: contain;
   display: grid;
@@ -430,14 +436,14 @@
   box-shadow: var(--canvas-tool-shadow);
 }
 .canvas:has(> .connector-keyboard-create) > .connector-style-panel {
-  max-height: calc(100% - var(--quick-bottom) - var(--quick-height) - 112px);
+  max-height: calc(100% - var(--workspace-topbar-height) - var(--quick-bottom) - var(--quick-height) - 112px);
 }
 /* 激活连线后给右上方的连接点留出空间，收起时仍在右上角。 */
 @media (min-width: 541px) and (min-height: 441px) {
   /* 未选择对象时，常驻新建样式面板上方留出一行独立文字的点击区域。 */
   .canvas:not([data-drawing-tool], :has(> .connector-keyboard-create)) > .connector-style-panel:has(> .creation-style-header):not(:has(.connector-style-summary)) {
-    top: calc(var(--search-action-clearance) - var(--search-space-sm));
-    max-height: calc(100% - var(--quick-bottom) - var(--quick-height) - var(--search-action-clearance));
+    top: calc(var(--workspace-topbar-height) + var(--search-action-clearance) - var(--search-space-sm));
+    max-height: calc(100% - var(--workspace-topbar-height) - var(--quick-bottom) - var(--quick-height) - var(--search-action-clearance));
   }
   .canvas:has(> .connector-keyboard-create) > .connector-style-panel:not(:has(.connector-style-summary[aria-expanded=false])) {
     top: auto;
@@ -447,8 +453,8 @@
 /* 选区对话操作位于右上角；极矮窗口已将它移至快捷栏右侧。 */
 @media (min-height: 401px) {
   .canvas:has(> .chat-context-tools:not(:empty)) > .connector-style-panel {
-    top: 72px;
-    max-height: calc(100% - var(--quick-bottom) - var(--quick-height) - 80px);
+    top: calc(var(--workspace-topbar-height) + 72px);
+    max-height: calc(100% - var(--workspace-topbar-height) - var(--quick-bottom) - var(--quick-height) - 80px);
   }
 }
 .connector-style-panel :is(label, .connector-markers, .connector-style-row, .connector-label-position, .connector-style-summary, p) {
@@ -1069,13 +1075,13 @@
 /* 窄窗把连线工具收在快捷栏旁，留出空白拖线与空画布建卡的位置。 */
 @media (max-width: 540px), (max-height: 440px) {
   .canvas > .connector-style-panel {
-    top: var(--text-tool-inset);
+    top: calc(var(--workspace-topbar-height) + var(--text-tool-inset));
     right: var(--search-space-xs);
     gap: var(--text-tool-inset);
     padding: var(--text-tool-inset);
   }
   .canvas > .connector-style-panel, .canvas:has(> .connector-keyboard-create) > .connector-style-panel {
-    max-height: calc(100% - var(--quick-bottom) - var(--quick-height) - var(--search-space-sm));
+    max-height: calc(100% - var(--workspace-topbar-height) - var(--quick-bottom) - var(--quick-height) - var(--search-space-sm));
   }
   .canvas:has(.canvas-tool-dock) > .connector-keyboard-create {
     left: auto;
@@ -1114,8 +1120,8 @@
   .canvas:has(.connector-style-panel) .canvas-tool-button:has(.canvas-tool-label) { padding: 0; }
   .canvas:has(.connector-style-panel) .canvas-tool-label { display: none; }
   .canvas > .connector-style-panel, .canvas:has(> .connector-keyboard-create) > .connector-style-panel {
-    top: 0;
-    max-height: max(26px, calc(100% - var(--quick-bottom) - var(--quick-height)));
+    top: var(--workspace-topbar-height);
+    max-height: max(26px, calc(100% - var(--workspace-topbar-height) - var(--quick-bottom) - var(--quick-height)));
     padding-block: 0;
   }
   .canvas > .connector-style-panel:has(.connector-style-summary[aria-expanded=false]) { padding-block: 0; }

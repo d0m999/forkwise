@@ -1,7 +1,7 @@
 import { createTestProject } from "./project-fixture";
 import { expect, test, type Workspace } from './writing-board-fixture';
 import type { Page, Request } from '@playwright/test';
-import { openImport, openProjectMenu } from './topbar-fixture';
+import { expectFloatingTopbar, openImport, openProjectMenu } from './topbar-fixture';
 
 test.use({ workspaceStartsEmpty: true });
 
@@ -53,7 +53,8 @@ test('零项目导航提示空态，从底部创建成功后还焦 Logo', async 
   await page.screenshot({ path: info.outputPath('empty-projects.png') });
   await page.setViewportSize({ width: 320, height: 220 });
   await expect(page.getByRole('banner', { includeHidden: true })
-    .filter({ has: page.locator('[aria-controls="project-navigation"]') })).toHaveCSS('height', '104px');
+    .filter({ has: page.locator('[aria-controls="project-navigation"]') })).toHaveCount(1);
+  await expectFloatingTopbar(page, 320);
   await expect(navigation).toHaveAttribute('aria-modal', 'true');
   await expect(create).toBeFocused();
   await page.screenshot({ path: info.outputPath('empty-projects-short.png') });

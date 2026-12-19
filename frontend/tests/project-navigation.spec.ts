@@ -3,11 +3,11 @@ import { EXPORT_CLAIM_PATH, EXPORT_RENDERER_PATH } from '../../backend/src/mappi
 import { createTestProject } from "./project-fixture";
 import { test, expect, place } from './writing-board-fixture';
 import { croppedCanvasImage } from './canvas-image-reading-fixture';
-import { openExportMenu, openExternalAccess, openImport, openProjectMenu, openRename } from './topbar-fixture';
+import { expectFloatingTopbar, openExportMenu, openExternalAccess, openImport, openProjectMenu, openRename } from './topbar-fixture';
 
 test('从顶栏创建、改名和切换研究，项目导航和搜索跟随活动项目', async ({ page, workspace }) => {
   const selected = page.getByRole('tab', { selected: true });
-  const firstId = await selected.getAttribute('data-project-id');
+  const firstId = (await selected.getAttribute('data-project-id'))!;
   const rename = page.getByRole('button', { name: '项目菜单', exact: true });
   const name = page.getByRole('textbox', { name: '项目名称', exact: true });
   const saveName = page.getByRole('button', { name: '保存名称', exact: true });
@@ -24,7 +24,7 @@ test('从顶栏创建、改名和切换研究，项目导航和搜索跟随活�
   await saveName.click();
   await expect(selected).toHaveText(/消费需求研究/);
   await place(page, '细分市场跟踪', 400, 245);
-  const secondId = await selected.getAttribute('data-project-id');
+  const secondId = (await selected.getAttribute('data-project-id'))!;
   expect(secondId).not.toBe(firstId);
   for (const [id, title] of [[firstId, '设备产能与资本开支'], [secondId, '细分市场跟踪']]) {
     const response = await page.request.get(workspace.origin + '/api/mapping/projects/' + id);
@@ -281,10 +281,10 @@ test.describe('项目导航触屏', () => {
     const canvas = page.locator('#project-canvas');
     expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
     for (const [width, height] of [[851, 700], [850, 700], [521, 700], [520, 700], [481, 700], [480, 700],
-      [320, 360], [850, 320], [521, 240]]) {
+      [320, 360], [850, 320], [521, 240]] as const) {
       await page.setViewportSize({ width, height });
       const nav = page.getByRole(width > 520 ? 'complementary' : 'dialog', { name: navigation });
-      await expect(page.getByRole('banner')).toHaveCSS('height', width > 850 ? '64px' : '104px');
+      await expectFloatingTopbar(page, width);
       await expect(topCreate).toBeVisible({ visible: width > 480 });
       const before = await canvas.boundingBox();
       const button = (await logo.boundingBox())!;
@@ -380,7 +380,7 @@ for (const [width, action] of [[390, '画布引导'], [760, '备份与恢复']] 
     await expect(dialog.getByRole('textbox', { name: '项目名称' })).toBeFocused();
     // 在浏览器原生还焦与稍迟派发的 close 之间移焦，避免依赖两次键盘操作的间隔。
     const pending = await dialog.evaluateHandle((node, buttons) => {
-      buttons.create.addEventListener('focus', () => queueMicrotask(() => buttons.next.focus()), { once: true });
+      buttons.create!.addEventListener('focus', () => queueMicrotask(() => buttons.next!.focus()), { once: true });
       return { closed: new Promise<void>(resolve => node.addEventListener('close', () => resolve(), { once: true })) };
     }, buttons);
     await page.keyboard.press('Escape');
@@ -624,7 +624,7 @@ for (const failure of ['目标项目', '项目列表']) {
     await createTestProject(page, '现有研究');
     await place(page, '原有卡片', 500, 245);
     const selected = page.getByRole('tab', { selected: true });
-    const source = await selected.getAttribute('data-project-id');
+    const source = (await selected.getAttribute('data-project-id'))!;
     const url = page.url();
     const logo = page.getByRole('button', { name: '项目导航', exact: true });
     const list = page.getByRole('group', { name: '项目列表' });
@@ -806,7 +806,7 @@ for (const name of ['备份与恢复', '画布引导']) for (const action of ['�
       }
       await trigger.click();
       await expect(close).toBeFocused();
-      const original = await dialog.elementHandle();
+      const original = (await dialog.elementHandle())!;
       read.resolve();
       await expect(page).toHaveURL(new RegExp(`project=${target.id}`));
       await expect(tab).toHaveAttribute('aria-selected', 'true');
@@ -863,7 +863,8 @@ test('顶栏新建打开时切入全屏导航，还焦可见关闭入口，顶�
     await expect(dialog).toBeVisible();
     await page.setViewportSize({ width, height: 240 });
     await expect(page.getByRole('banner', { includeHidden: true })
-      .filter({ has: page.locator('[aria-controls="project-navigation"]') })).toHaveCSS('height', '104px');
+      .filter({ has: page.locator('[aria-controls="project-navigation"]') })).toHaveCount(1);
+    await expectFloatingTopbar(page, width);
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
     await expect(page.locator('[aria-controls="project-navigation"]')).toHaveAttribute('aria-expanded', 'true');
@@ -1018,6 +1019,43 @@ for (const outcome of ['成功', '失败']) {
   });
 }
 
+test('320×568 同名研究的全名提示避开其他行，键盘和鼠标按编号切换', async ({ page, workspace }) => {
+  const name = '产业周期和供应链跟踪'.repeat(12);
+  const ids = ['a94b7c1-2025', 'a94b7c2-2025'] as const;
+  for (const projectId of ids) {
+    await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'project.create', expected: null,
+      payload: { name: projectId, workspaceDirectory: { mode: 'default' } } });
+    const projects = await (await page.request.get(workspace.origin + '/api/mapping/projects')).json();
+    const saved = projects.find((item: { id: string }) => item.id === projectId);
+    await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'project.rename',
+      expected: saved.versionId, payload: { name } });
+  }
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.reload();
+  const logo = page.getByRole('button', { name: '项目导航', exact: true });
+  const rows = page.getByRole('group', { name: '项目列表' }).getByRole('button');
+  const selected = page.getByRole('tab', { selected: true });
+  const tip = page.locator('#project-navigation').getByRole('tooltip');
+  await logo.press('Enter');
+  await expect(rows).toHaveCount(3);
+  const first = rows.filter({ hasText: name }).first();
+  await expect(first).toBeEnabled();
+  await first.focus();
+  await expect(tip).toHaveText(name);
+  const last = (await rows.last().boundingBox())!;
+  expect((await tip.boundingBox())!.y).toBeGreaterThanOrEqual(last.y + last.height);
+  const id = (await first.getAttribute('data-project-id'))!;
+  await page.keyboard.press('Enter');
+  await expect(selected).toHaveAttribute('data-project-id', id);
+  await logo.click();
+  const other = ids.find(value => value !== id)!;
+  const target = rows.filter({ hasText: other.slice(0, 7) });
+  await target.hover();
+  await expect(tip).toHaveText(name);
+  await target.click();
+  await expect(selected).toHaveAttribute('data-project-id', other);
+});
+
 test('Logo 的 8 个研究中同名和同前缀可辨认，鼠标和键盘可读完 240 字全名', async ({ page, workspace, browserName }, info) => {
   const { project } = await workspace.state();
   const prefix = '产业周期'.repeat(59) + '跟踪第';
@@ -1158,7 +1196,7 @@ test('30 个研究只滚动项目列表，桌面与矮窗固定头底可用且�
   for (const [width, height] of [[1360, 900], [760, 600], [480, 320], [320, 360], [320, 220], [640, 240]] as const) {
     await page.setViewportSize({ width, height });
     await expect(logo).toBeVisible();
-    await expect(page.getByRole('banner')).toHaveCSS('height', width <= 850 ? '104px' : '64px');
+    await expectFloatingTopbar(page, width);
     const before = await canvas.boundingBox();
     await logo.click();
     await expect(rows).toHaveCount(30);
@@ -1373,7 +1411,7 @@ test('1360px 缩至 760px 后活动页签保留，隐藏焦点返回活动页签
   const workbench = page.locator('.workspace');
   const tabs = page.getByRole('tablist', { name: '研究项目' });
   const selected = tabs.getByRole('tab', { selected: true });
-  const selectedId = await selected.getAttribute('data-project-id');
+  const selectedId = (await selected.getAttribute('data-project-id'))!;
   await expect(tabs.getByRole('tab')).not.toHaveCount(0);
   await selected.focus();
   await page.keyboard.press('End');
@@ -1684,7 +1722,7 @@ for (const outcome of ['延迟', '失败']) {
     const tabs = page.getByRole('tablist', { name: '研究项目' });
     const selected = page.locator('.project-tabs [aria-selected="true"]');
     await expect(tabs.getByRole('tab')).toHaveCount(1);
-    const selectedId = await selected.getAttribute('data-project-id');
+    const selectedId = (await selected.getAttribute('data-project-id'))!;
     await page.getByRole('button', { name: '项目导航', exact: true }).click();
     const navigation = page.locator('#project-navigation');
     const rename = page.getByRole('button', { name: '项目菜单', exact: true });
