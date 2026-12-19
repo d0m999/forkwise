@@ -2101,10 +2101,24 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 .search-result-tags .project-tag { white-space: nowrap; }
 @media (max-height: 599px) {
   .project-search[open] { gap: var(--search-control-gap); padding: var(--search-space-sm); }
+}
+@media (max-height: 599px), (max-width: 719px) and (max-height: 659px) {
   .search-preview { gap: var(--search-control-gap); }
   .project-search .search-preview > h2 { max-height: 2lh; }
   .search-preview .search-navigation button { padding-inline: var(--search-space-xs); }
   .search-preview > footer { padding-block: var(--search-space-xs); }
+}
+@media (max-width: 719px) and (max-height: 659px) {
+  /* 触控下保留返回、两行标题、命中导航、一行正文和打开操作，其余高度让给条件。 */
+  .project-search { --search-short-content-height: 256px; }
+}
+@media (max-width: 379px) and (max-height: 659px) {
+  /* 英文计数独占首行，让清词和匹配说明并排，不把最后一个按钮截在滚动区边缘。 */
+  .search-summary:lang(en):has(button[aria-expanded]) {
+    row-gap: var(--search-control-gap);
+    & > span { flex-basis: 100%; }
+    & > button { padding-inline: var(--search-space-xs); }
+  }
 }
 @media (min-width: 560px) and (max-height: 599px) {
   .project-search { --search-short-content-height: 224px; }

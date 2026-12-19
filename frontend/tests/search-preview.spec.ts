@@ -481,6 +481,38 @@ for (const mode of ["普通画布", "写字板并排", "减少动态效果", "�
   });
 }
 
+test("英文窄窗进入预览后，匹配说明完整可见且正文和打开按钮仍可达", async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  for (const title of ["工厂成本", "工厂产能", "工厂库存"]) {
+    await workspace.execute(page, {
+      type: "thought.create", projectId, commandId: title, expected: null,
+      payload: { id: title, title, text: "下一季度的生产安排", x: 100, y: 170 },
+    });
+  }
+  await page.reload();
+  await page.locator(".workspace-brand").click();
+  const nav = page.locator("#project-navigation");
+  await nav.getByRole("button", { name: "语言", exact: true }).click();
+  await nav.getByRole("button", { name: "English" }).click();
+  await page.keyboard.press("Escape");
+  if (await nav.isVisible()) await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.locator(".project-search-trigger").click();
+  const dialog = page.locator(".project-search");
+  await dialog.getByRole("searchbox").fill("工厂");
+  await expect(dialog.locator(".search-results mark")).toHaveCount(3);
+  await dialog.locator(".search-show-preview").click();
+  const how = dialog.getByRole("button", { name: "How matches work" });
+  await expect(how).toBeInViewport({ ratio: 1 });
+  await expect(dialog.locator(".search-summary > span")).toHaveCSS("line-height", "18px");
+  await expect(dialog.locator(".search-preview-scroll")).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole("button", { name: "Open on canvas" })).toBeInViewport({ ratio: 1 });
+  await how.click();
+  await expect(dialog.locator(".search-explanation")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(how).toBeFocused();
+});
+
 test("窄窗缩小后从搜索打开卡片，标题和操作栏均可点击", async ({ page, workspace }) => {
   const projectId = (await workspace.state()).project.id;
   for (const payload of [
