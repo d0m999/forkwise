@@ -1718,7 +1718,7 @@ function Workspace() {
     // 导航卸载后再交接焦点。鼠标切换时保留画布上仍在输入的编辑器。
     else if (document.activeElement === document.body || document.activeElement === navigation.current) focusExit.current?.focus({ preventScroll: true });
   }, [focusMode]);
-  const connectorTargets = useConnectorTargets(state, canvasVisible && !exportVisual, client => flow.screenToFlowPosition(client, { snapToGrid: false }), ui);
+  const connectorTargets = useConnectorTargets(state, canvasVisible && !exportVisual, client => flow.screenToFlowPosition(client, { snapToGrid: false }), ui, mobileNavigation);
   const marqueeSelection = useCanvasMarquee(canvasStore, state, canvasSelection, {
     targets: connectorTargets.values, fullCardSelection: preferences?.fullCardSelection ?? true,
     connectors: selectedConnectors, frames: selectedFrameIds,

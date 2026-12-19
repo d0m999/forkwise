@@ -89,7 +89,7 @@ function drawingTarget({ itemId, targetKind, side, point, label }: ConnectorTarg
   return { itemId, ...(targetKind ? { targetKind } : {}), side, point, label };
 }
 
-export function useConnectorTargets(state: ProjectState | null, visible: boolean, world: (client: ConnectorPoint) => ConnectorPoint, ui: (label: string, ...args: string[]) => string) {
+export function useConnectorTargets(state: ProjectState | null, visible: boolean, world: (client: ConnectorPoint) => ConnectorPoint, ui: (label: string, ...args: string[]) => string, mobileNavigation: boolean) {
   const nodesInitialized = useNodesInitialized();
   // Object ranks and the temporary selected-card lift can exceed the default control layer.
   const controlsLayer = useStore(store => connectorControlsLayer(store.nodes));
@@ -100,12 +100,17 @@ export function useConnectorTargets(state: ProjectState | null, visible: boolean
   const { findBound, resolve } = useMemo(() => indexConnectorTargets(targets), [targets]);
   const updateGeometry = useRef<((nodes: Node[]) => void) | null>(null);
 
-  function read(forExport = false) {
+  function read(purpose: 'draw' | 'hit' | 'export') {
     const { surfaces, itemCount } = collectSurfaces(current.current.state, ui);
     const values = surfaces.flatMap(target => {
       const { surface } = target;
-      if (!surface.getClientRects().length || (!forExport &&
-          (surface.closest('[inert]') || getComputedStyle(surface).visibility !== 'visible'))) return [];
+      if (!surface.getClientRects().length) return [];
+      if (purpose !== 'export') {
+        const inert = surface.closest('[inert]');
+        // 手机导航只阻止画布交互，背景仍需绘制连线。对象自身的禁用状态继续生效。
+        if (inert && !(purpose === 'draw' && mobileNavigation && inert.matches('.workspace-main'))) return [];
+        if (getComputedStyle(surface).visibility !== 'visible') return [];
+      }
       return measureSurface(target, current.current.world);
     });
     return { surfaces, itemCount, values };
@@ -133,7 +138,7 @@ export function useConnectorTargets(state: ProjectState | null, visible: boolean
     let movable: Map<string, { target: TargetSurface; offset: number }> | null = null;
 
     function measureAll() {
-      const { surfaces, itemCount, values } = read();
+      const { surfaces, itemCount, values } = read('draw');
       const next = new Set(surfaces.map(target => target.surface));
       for (const surface of observed) if (!next.has(surface)) resize.unobserve(surface);
       movement.disconnect();
@@ -190,19 +195,19 @@ export function useConnectorTargets(state: ProjectState | null, visible: boolean
       resize.disconnect();
       movement.disconnect();
     };
-  }, [state, visible, nodesInitialized, ui]);
+  }, [state, visible, nodesInitialized, ui, mobileNavigation]);
   // Compare the complete batch after React Flow has committed all follower transforms.
   useLayoutEffect(() => { updateGeometry.current?.(nodes); }, [nodes]);
   return {
     controlsLayer,
-    values: targets,
+    values: mobileNavigation ? [] : targets,
     measureForExport() {
       // Measure before capture changes the viewport. Hidden workspace panes
       // retain their real layout boxes, even though they cannot accept hits.
-      return indexConnectorTargets(read(true).values).resolve;
+      return indexConnectorTargets(read('export').values).resolve;
     },
     origin(client: ConnectorPoint, lookup?: 'card-edge') {
-      const candidates = read().values;
+      const candidates = read('hit').values;
       let nearest = candidates.map(value => ({ ...value, distance: Math.hypot(value.client.x - client.x, value.client.y - client.y) }))
         .filter(value => value.distance <= SNAP_DISTANCE).sort((a, b) => a.distance - b.distance)[0];
       if (!nearest && lookup === 'card-edge') {

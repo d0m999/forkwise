@@ -1,4 +1,33 @@
 import { expect, test } from './writing-board-fixture';
+import { seedConnectorCard } from './connector-ui-fixture';
+
+test('手机导航切换语言后，退出导航即恢复卡片间的连线', async ({ page, workspace }) => {
+  const a = await seedConnectorCard(page, workspace, 'first', 30, 150);
+  const b = await seedConnectorCard(page, workspace, 'second', 30, 480);
+  const projectId = (await workspace.state()).project.id;
+  await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'connector.create', expected: null,
+    payload: { id: 'pair', start: { kind: 'bound', itemId: a.item.id, side: 'bottom' },
+      end: { kind: 'bound', itemId: b.item.id, side: 'top' } } });
+  await page.setViewportSize({ width: 390, height: 810 });
+  await page.reload();
+  const line = page.locator('svg[data-connector-id="pair"]');
+  await expect(line).toBeInViewport();
+  const nav = page.getByRole('dialog', { name: /项目导航|Project navigation/ });
+  await page.getByRole('button', { name: '项目导航', exact: true }).click();
+  await nav.getByRole('button', { name: '语言', exact: true }).click();
+  await nav.getByRole('button', { name: 'English', exact: true }).click();
+  await expect(nav).toHaveAccessibleName('Project navigation');
+  await expect(page.locator('.workspace-main')).toHaveJSProperty('inert', true);
+  await expect(line).toBeInViewport();
+  await line.focus();
+  await expect(line).not.toBeFocused();
+  await page.keyboard.press('Escape');
+  if (await nav.isVisible()) await page.keyboard.press('Escape');
+  await expect(nav).toBeHidden();
+  await expect(line).toBeInViewport();
+  await line.focus();
+  await expect(line).toBeFocused();
+});
 
 test('首次匹配按浏览器顺序，手动选择当前语言后重开优先使用该语言', async ({ page, workspace }) => {
   for (const [languages, expected] of [

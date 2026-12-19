@@ -59,6 +59,7 @@ test('代码显示与 Tab 偏好独立于阅读字号，换行、复制与重开
   await page.keyboard.insertText('next');
   const after = original + '    \n    next';
   await expect.poll(async () => (await workspace.state()).cards[0]!.body.blocks[0]!.text).toBe(after);
+  await expect(page.locator('.board-status')).toHaveText('正文已保存');
   await workspace.restart();
   await workspace.open(page);
   await button('代码偏好').click();
