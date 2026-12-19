@@ -2,6 +2,7 @@ import { useResearchError, useResearchText } from './research-language';
 import { useMessages } from './workspace-language';
 import { useTooltips } from './workspace-appearance';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { api, type Card } from "./api";
 import { retainSearchHit, type SearchReading } from "./search-reading";
 import { SearchDocument, HitNavigation } from "./search-preview";
@@ -407,6 +408,8 @@ export function ProjectSearch({
     const values = result?.results ?? [];
     const card = values[Math.max(0, Math.min(values.length - 1, index))];
     if (!card) return;
+    // 单栏预览隐藏了结果列表，先显示列表才能把键盘焦点交给当前项。
+    if (narrow && previewPage) flushSync(() => setPreviewPage(false));
     navigation.current++;
     if (card.cardId !== selected) setHit(0);
     setSelected(card.cardId);

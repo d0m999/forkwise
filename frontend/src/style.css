@@ -1978,6 +1978,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 .project-search p { margin: 0; }
 .project-search button:focus-visible, .project-search input:focus-visible { outline: var(--search-outline-width) solid var(--search-focus); outline-offset: var(--search-outline-width); }
 .search-input { display: flex; flex-direction: column; gap: var(--search-control-gap); font-size: var(--search-font-12); }
+.project-search input::placeholder { color: var(--search-muted); opacity: 1; }
 .search-input input { box-sizing: border-box; width: 100%; font: inherit; font-size: var(--search-font-18); line-height: var(--search-line-26); padding: var(--search-input-inset) var(--search-space-md); border: var(--search-border-width) solid var(--search-input-border); border-radius: var(--search-radius-6); }
 .search-summary { position: relative; display: flex; align-items: center; gap: var(--search-space-md); flex-wrap: wrap; font-size: var(--search-font-12); }
 .search-explanation { display: flex; flex-wrap: wrap; gap: var(--search-space-sm); font-size: var(--search-font-12); }
@@ -2000,8 +2001,8 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 .search-content { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); flex: 1 0 var(--search-short-content-height); min-height: 0; overflow: hidden; }
 .search-results { min-height: 0; }
 .search-results li { cursor: pointer; }
-.search-results li[aria-selected=true] {
-  background: var(--search-selected);
+.project-search .search-results li[aria-selected=true] {
+  background: color-mix(in srgb, var(--search-surface) 92%, var(--search-ink));
   box-shadow: inset var(--search-space-xs) 0 var(--search-selected-edge);
 }
 .search-results li:focus-visible { outline: var(--search-outline-width) solid var(--search-focus); outline-offset: var(--search-focus-inset); }
@@ -2024,6 +2025,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 
 .search-preview > footer {
   flex: none;
+  margin-top: auto;
   display: flex;
   justify-content: flex-end;
   padding: var(--search-space-sm) var(--search-space-xs) var(--search-space-xs) 0;
