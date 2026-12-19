@@ -140,10 +140,13 @@ test('原稿响应延迟时三栏新建，拖动、正文和创建按顺序独�
   const note = async () => (await workspace.state()).cards.find(c => c.title === '可移动');
   await expect.poll(async () => (await note())?.body.blocks[0]?.text).toBe('单独撤销');
   await button('关闭对话面板').click();
+  const { id, pose: start } = (await note())!.item;
+  const selected = page.locator('.react-flow__node.selected');
   await button('在画布中定位').click();
+  await expect(selected).toHaveAttribute('data-id', id);
   await button('返回画布').click();
-  const box = (await page.locator('.react-flow__node.selected').boundingBox())!;
-  const start = (await note())!.item.pose;
+  await selected.hover();
+  const box = (await selected.boundingBox())!;
   await page.mouse.move(box.x + 45, box.y + box.height - 9);
   await page.mouse.down();
   await page.mouse.move(box.x + 140, box.y + box.height + 60, { steps: 10 });
