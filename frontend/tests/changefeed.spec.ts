@@ -1,3 +1,4 @@
+import { panBelowTopbar } from "./canvas-blank-fixture";
 import { expectTextValue } from "./text-editor-assertions";
 import { test, expect, type Browser } from "@playwright/test";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
@@ -557,10 +558,12 @@ for (const field of ["body", "title"] as const) {
           await f.page
             .getByRole("button", { name: "编辑正文", exact: true })
             .click();
-        else
+        else {
+          await panBelowTopbar(f.page);
           await f.page
             .getByRole("button", { name: "同步卡片", exact: true })
             .dblclick();
+        }
         const editor = f.page.getByLabel(
           field === "body" ? "卡片正文" : "卡片标题",
           { exact: true },

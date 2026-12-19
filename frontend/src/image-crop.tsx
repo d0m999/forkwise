@@ -35,7 +35,8 @@ export function ImageCrop({ projectId, value, asset, playbackPreferences, blocke
       if (!element || !bar || !canvas || !box) return;
       const origin = element.getBoundingClientRect(), menu = bar.getBoundingClientRect(), bounds = canvas.getBoundingClientRect();
       const gap = Number.parseFloat(getComputedStyle(element).getPropertyValue('--body-section-gap')) * viewport.zoom;
-      const left = Math.max(0, bounds.left) + gap, top = Math.max(0, bounds.top) + gap;
+      const topbar = canvas.closest('.workspace')?.querySelector('.topbar[data-floating]');
+      const left = Math.max(0, bounds.left) + gap, top = Math.max(topbar?.getBoundingClientRect().bottom ?? 0, bounds.top) + gap;
       const right = Math.min(innerWidth, bounds.right) - gap, bottom = Math.min(innerHeight, bounds.bottom) - gap;
       const x = Math.max(left, Math.min(Math.max(box.left, left), right - menu.width));
       const above = Math.max(box.top, top) - menu.height - gap;

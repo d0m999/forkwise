@@ -172,13 +172,18 @@ test('已裁图移到画布边缘重入时完成取消均可点击，缩放后�
     for (const name of ['完成', '取消']) {
       const button = crop.getByRole('button', { name, exact: true }); await expect(button).toBeVisible();
       const box = (await button.boundingBox())!;
+      await button.click({ trial: true });
       expect(box.x, name + '左边在可见画布内').toBeGreaterThanOrEqual(bounds.x);
       expect(box.y, name + '上边在可见画布内').toBeGreaterThanOrEqual(bounds.y);
       expect(box.x + box.width, name + '右边在可见画布内').toBeLessThanOrEqual(bounds.x + bounds.width);
       expect(box.y + box.height, name + '下边在可见画布内').toBeLessThanOrEqual(bounds.y + bounds.height);
     }
   };
-  let crop = await f.enter(); await accessible();
+  // 图片仍在 (8, 8)，中心被悬浮导航遮住，从露出的下部进入，不平移画布。
+  await f.visual.click({ position: { x: 50, y: 64 } });
+  await page.getByRole('toolbar', { name: '图片操作', exact: true }).getByRole('button', { name: '裁剪', exact: true }).click();
+  let crop = page.getByRole('region', { name: '图片裁剪', exact: true });
+  await accessible();
   expect({ project: await workspace.state(), history: await f.history(), bytes: await f.asset() }).toEqual(before);
   await crop.getByRole('button', { name: '取消', exact: true }).click(); await expect(crop).toHaveCount(0);
   expect({ project: await workspace.state(), history: await f.history(), bytes: await f.asset() }).toEqual(before);

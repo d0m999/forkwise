@@ -1,3 +1,4 @@
+import { panBelowTopbar } from './canvas-blank-fixture';
 import { test, expect, place } from './writing-board-fixture';
 import type { Page } from '@playwright/test';
 import type { Command, Receipt } from '../../backend/src/mapping/contracts';
@@ -92,7 +93,7 @@ for (const chained of [false, true]) test(
         pose: { x: 430, y: 350, width: 150, height: 90, rotation: 0 } } });
   }
   const image = (await workspace.state()).images?.[0];
-  for (const [item, target] of image ? [[image.item, card.item], [follower.item, image.item]] : [[follower.item, card.item]]) {
+  for (const [item, target] of image ? [[image.item, card.item], [follower.item, image.item]] as const : [[follower.item, card.item]] as const) {
     await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'attachment.attach',
       expected: { attachment: null, target: { itemId: target.id, versionId: target.versionId }, containment: null },
       payload: { itemId: item.id, targetItemId: target.id } });
@@ -348,6 +349,7 @@ test('拖缩分区时清空正文改变成员计划，保留原分区并要求�
   await page.reload();
   await page.locator('.thought-card').getByRole('button', { name: '编辑正文', exact: true }).click();
   await page.getByRole('button', { name: '与画布并排', exact: true }).click();
+  await panBelowTopbar(page);
   await page.getByRole('button', { name: '分区1', exact: true }).click();
   const before = await workspace.state();
   const gate = holdFirstBody(page, card.id);

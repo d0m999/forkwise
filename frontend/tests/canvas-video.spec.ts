@@ -37,7 +37,7 @@ test.describe('逐项补齐', () => {
     await importPackage(page, path, '旧时间参数', 1);
     await expect(node.getByRole('link', { name: '打开原页' })).toHaveAttribute('href', legacy);
     await expect(node.locator('.canvas-video-title')).toContainText('竖屏分 P');
-    await expect.poll(() => node.locator('img').evaluate(img => img.naturalWidth)).toBe(32);
+    await expect.poll(() => node.locator('img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(32);
   });
 
   test('切项目终止旧回包，回到同一视频手移并手调后保留最新外框', async ({ page, workspace }) => {
@@ -576,6 +576,11 @@ test('画布比视频占位还小时仍把站点和链接放在可见区域', as
   await addVideo(page, url);
   const node = page.locator(videoNode);
   const placeholder = node.getByRole('button', { name: '哔哩哔哩视频链接' });
+  await expect(node.getByText('哔哩哔哩', { exact: true })).toBeInViewport();
+  await expect(node.getByText(url, { exact: true })).toBeInViewport();
+  expect((await placeholder.boundingBox())!.y).toBeGreaterThanOrEqual((await page.locator('.topbar').boundingBox())!.height);
+  // 画布已延伸至窗口上沿，再缩矮至小于放大后的占位。
+  await page.setViewportSize({ width: 500, height: 320 });
   const canvas = await page.locator('main .react-flow').boundingBox();
   expect((await placeholder.boundingBox())!.height).toBeGreaterThan(canvas!.height);
   await expect(node.getByText('哔哩哔哩', { exact: true })).toBeInViewport();

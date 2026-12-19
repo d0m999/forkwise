@@ -1004,7 +1004,8 @@ test("文字工具条在视口顶部右缘保持完整可操作，编辑颜色�
     },
   });
   await page.reload();
-  await page.locator(".canvas-text-content").click();
+  // 保留文字在画布右上缘的原坐标，点击悬浮工具栏上方露出的部分。
+  await page.locator(".canvas-text-content").click({ position: { x: 18, y: 4 } });
   const toolbar = page.getByRole("toolbar", {
       name: "独立文字样式",
       exact: true,

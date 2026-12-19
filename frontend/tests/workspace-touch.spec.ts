@@ -265,6 +265,8 @@ test('独立文字整块操作和混合选区保留快捷栏完整触控区', as
   const more = quick.getByRole('button', {name: '更多操作'});
   for (const [width, height] of [[850, 400], [320, 568]] as const) {
     await page.setViewportSize({width, height});
+    // 320px 时文字中心正好被第二行的引用按钮挡住，先平移露出原文。
+    if (width === 320) await panBelowTopbar(page);
     await page.locator('.canvas-text-content').tap();
     for (const editing of [false, true]) {
       if (editing) {
@@ -459,7 +461,7 @@ for (const language of ['zh-CN', 'en']) {
       payload: { id: 'touch-line', start: { kind: 'free', point: { x: 240, y: 380 } }, end: { kind: 'free', point: { x: 640, y: 380 } } },
     });
     await page.reload();
-    await page.getByRole('button', { name: '普通连线', exact: true }).click();
+    await page.getByRole('button', { name: '普通连线', exact: true }).tap();
     if (language === 'en') await switchToEnglish(page);
     for (const [width, height] of [[320, 220], [320, 400], [640, 400], [641, 400], [851, 340], [851, 400]] as const) {
       await expect(page.locator('.connector-style-panel')).toBeVisible();

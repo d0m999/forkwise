@@ -1,3 +1,4 @@
+import { clickBlankCanvas } from "./canvas-blank-fixture";
 import { writeFileSync } from "node:fs";
 import { test, expect } from "./writing-board-fixture";
 
@@ -721,7 +722,7 @@ test("结束正文查找不隐藏编辑光标，离开编辑后恢复折叠", as
   await expect(guide).toHaveCount(0);
   await expect(editor).toBeFocused();
   await expect(board.locator("[data-block-id=inside]")).toBeVisible();
-  await page.locator(".react-flow__pane").click({ position: { x: 360, y: 310 } });
+  await clickBlankCanvas(page);
   await expect(board.locator("[data-block-id=inside]")).toBeHidden();
 });
 

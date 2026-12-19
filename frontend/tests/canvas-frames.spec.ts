@@ -1,3 +1,4 @@
+import { panBelowTopbar } from './canvas-blank-fixture';
 import { test, expect, type Workspace } from './writing-board-fixture';
 import type { Page } from '@playwright/test';
 import { createFrameCommand } from '../src/canvas-frame-commands';
@@ -327,6 +328,7 @@ test('删除分区只释放直接成员，保留 Group/内容/成员连线，一
     if (request.url().endsWith('/api/mapping/execute') && request.method() === 'POST') writes.push(request.postDataJSON());
   });
   await page.getByRole('button', { name: '分区1', exact: true }).click();
+  await panBelowTopbar(page);
   await page.getByRole('button', { name: '删除分区', exact: true }).click();
   await expect.poll(async () => (await workspace.state()).frames?.length).toBe(0);
   await expect(page.getByRole('status')).toHaveText('已保存到本机');
@@ -662,6 +664,7 @@ for (const operation of ['取消组合', '删除组合'] as const) {
 
 test('删框释放 Group 后多选删除捕获 null 父归属，不依赖已删 Frame 并可恢复', async ({ page, workspace }) => {
   const f = await frameWithGroup(page, workspace), writes: any[] = [];
+  await panBelowTopbar(page);
   await page.getByRole('button', { name: '删除分区', exact: true }).click();
   await expect.poll(async () => (await workspace.state()).frames!.length).toBe(0);
   const released = await workspace.state(), own = released.containment!.find(value => value.id === f.group.itemId)!;

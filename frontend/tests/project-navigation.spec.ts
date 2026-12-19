@@ -286,6 +286,14 @@ test.describe('项目导航触屏', () => {
       const nav = page.getByRole(width > 520 ? 'complementary' : 'dialog', { name: navigation });
       await expectFloatingTopbar(page, width);
       await expect(topCreate).toBeVisible({ visible: width > 480 });
+      if (width === 320) {
+        const actions = page.locator('.workspace-actions');
+        const codex = page.locator('.chat-entry');
+        const box = (await actions.boundingBox())!;
+        expect(box.x + box.width).toBeLessThanOrEqual((await codex.boundingBox())!.x);
+        await actions.locator('.topbar-copy-reference').scrollIntoViewIfNeeded();
+        await codex.tap({ position: { x: 3, y: 22 }, trial: true });
+      }
       const before = await canvas.boundingBox();
       const button = (await logo.boundingBox())!;
       expect(Math.min(button.height, button.width)).toBeGreaterThanOrEqual(44);
@@ -665,6 +673,32 @@ for (const failure of ['目标项目', '项目列表']) {
     expect(reads).toEqual(failure === '目标项目' ? ['目标项目', '目标项目', '项目列表'] : ['目标项目', '项目列表', '目标项目', '项目列表']);
   });
 }
+
+test('矮窗选卡切换失败，Esc 关闭导航后提示与选区操作各自可达', async ({ page, workspace }) => {
+  const { project } = await workspace.state();
+  await createTestProject(page, '原项目');
+  await place(page, '保留选中', 210, 120);
+  await page.setViewportSize({ width: 521, height: 240 });
+  await page.route(`**/projects/${project.id}/map?view=index*`, route =>
+    route.fulfill({ status: 503, json: { message: '目标暂不可读' } }), { times: 1 });
+  const logo = page.locator('.workspace-brand');
+  await logo.click();
+  await page.locator('#project-navigation').getByRole('button', { name: /未命名研究/ }).press('Enter');
+  await expect(page.locator('#project-navigation .project-switch-error')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(logo).toBeFocused();
+  const alert = page.locator('.workspace > .project-switch-error');
+  await expect(alert).toBeInViewport({ ratio: 1 });
+  const header = (await page.locator('.topbar').boundingBox())!;
+  const error = (await alert.boundingBox())!;
+  expect(error.y).toBeGreaterThanOrEqual(header.y + header.height);
+  for (const selector of ['.canvas-quick-tools', '.card-actions', '.chat-context-tools']) {
+    const tools = page.locator(selector);
+    await expect(tools).toBeVisible();
+    expect((await tools.boundingBox())!.y).toBeGreaterThanOrEqual(error.y + error.height);
+    await tools.getByRole('button').last().click({ trial: true });
+  }
+});
 
 for (const mode of ['首屏项目不可读', 'Codex 占满内容区', '矮窗口长名提示']) {
   test(`Logo 切换错误在${mode}时可见，仍可原地重试`, async ({ page, workspace }) => {

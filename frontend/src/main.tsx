@@ -3097,10 +3097,12 @@ function Workspace() {
     const projectId = current.project.id;
     const box = canvas.getBoundingClientRect();
     const dock = canvas.closest(".canvas")?.querySelector(".canvas-dock-stack")?.getBoundingClientRect();
-    const bottom = dock && dock.top > box.top + 16 ? Math.min(box.bottom, dock.top - 8) : box.bottom;
-    const center = flow.screenToFlowPosition({ x: box.left + box.width / 2, y: (box.top + bottom) / 2 }, { snapToGrid: false });
+    const topbar = canvas.closest(".workspace")?.querySelector(".topbar[data-floating]");
+    const visibleTop = Math.max(box.top, topbar?.getBoundingClientRect().bottom ?? 0);
+    const bottom = dock && dock.top > visibleTop + 16 ? Math.min(box.bottom, dock.top - 8) : box.bottom;
+    const center = flow.screenToFlowPosition({ x: box.left + box.width / 2, y: (visibleTop + bottom) / 2 }, { snapToGrid: false });
     const edge = flow.screenToFlowPosition({ x: box.right - 8, y: bottom }, { snapToGrid: false });
-    const top = flow.screenToFlowPosition({ x: box.left, y: box.top + 8 }, { snapToGrid: false }).y;
+    const top = flow.screenToFlowPosition({ x: box.left, y: visibleTop + 8 }, { snapToGrid: false }).y;
     const { width, height } = VIDEO_DEFAULT_SIZE, stepX = 28, stepY = 44;
     let x = center.x - width / 2, y = Math.max(top, center.y - height / 2);
     const occupied = new Set(current.videos?.map(({ item }) => `${item.pose.x}:${item.pose.y}`));
@@ -5550,7 +5552,7 @@ function Workspace() {
         {state ? (
           <ReactFlow
             ref={canvasWheel}
-            style={{ '--connector-controls-layer': connectorTargets.controlsLayer, '--export-viewport-transform': exportVisual?.transform } as CSSProperties}
+            style={{ '--connector-controls-layer': connectorTargets.controlsLayer, '--export-viewport-transform': exportVisual?.transform, '--export-preview-height': exportVisual && `${exportVisual.height}px` } as CSSProperties}
             nodes={singleCardDragNodes ?? [...nodes, ...textNodes, ...canvasVideos, ...canvasImages, ...shapeNodes(state.shapes ?? [], selection, (id, extend) => void chooseCanvasItem(id, extend), busy || historyBlocked || placing || !!shapePreset || texts.placing || panTool, id => void beginShapeText(id), !!shapeText.session, (id, trigger) => void beginShapeAppearance(id, trigger), value => void removeShape(value), shapeMove.positions, shapeMove, composition.current || !!pendingAction.current || pose.pending || pose.dragging || canvasMove.dragging || texts.hasPending() || appearance.pending || cardLayout.pending, singleItemId, memberAction, annotationAction, layerProps), ...canvasStrokes].map(projectCanvasNode)}
             onNodeClick={(event, node) => {
               awaitBodySelection.current = false;

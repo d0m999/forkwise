@@ -1043,10 +1043,9 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   @media (min-height: 401px) {
     --error-top: calc(var(--workspace-topbar-height) + 72px);
   }
-  @media (max-height: 284px) and (min-width: 521px) and (max-width: 850px) {
-    left: calc(var(--canvas-quick-right) + 8px);
-    max-width: calc(100% - var(--canvas-quick-right) - 120px);
-    max-height: calc(100% - var(--error-top) - var(--quick-bottom));
+  @media (pointer: coarse) and (max-height: 374px),
+         (pointer: coarse) and (max-width: 640px) and (max-height: 432px) {
+    --error-clearance: 172px;
   }
 }
 @media (min-height: 390px) {
@@ -1357,6 +1356,11 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   background: #6888de;
   pointer-events: none;
   z-index: 10000;
+}
+/* 仅工作台的导出预览避开悬浮顶栏。整图坐标与独立成图副本仍从原点算起。 */
+.workspace:has(> .topbar[data-floating]) #project-canvas[data-exporting="true"] > .react-flow {
+  /* 矮窗按图像与底栏之间的余量居中，整图过高时保留原点。 */
+  top: clamp(0px, (100% - var(--canvas-dock-bottom) - var(--export-preview-height)) / 2, var(--workspace-topbar-height));
 }
 .canvas[data-exporting="true"] .react-flow__viewport {
   transform: var(--export-viewport-transform) !important;
@@ -3156,10 +3160,15 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   top: 60px;
   z-index: 4;
 }
-.workspace[data-compact-topbar] .topbar:has(.main-views) .workspace-actions { margin-left: 128px; width: calc(100% - 128px); }
+.workspace[data-compact-topbar] .topbar:has(.main-views) .workspace-actions {
+  --views-space: 128px;
+  margin-left: var(--views-space);
+  width: calc(100% - var(--views-space));
+}
 /* 无情境按钮时底板随内容收窄，超出可用列宽时仍在原列内横滚。 */
 .workspace[data-compact-topbar] .topbar[data-floating]:has(.main-views):not(:has(.topbar-context)) .workspace-actions {
   width: fit-content;
+  max-width: calc(100% - var(--views-space));
   justify-self: start;
 }
 /* 紧凑顶栏为搜索和可横滚的操作区留出空间，沿用按钮的完整辅助名称。 */
@@ -3173,8 +3182,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
     font-size: 12px;
   }
   .workspace[data-compact-topbar] .topbar:has(.main-views) .workspace-actions {
-    margin-left: 104px;
-    width: calc(100% - 104px);
+    --views-space: 104px;
   }
 }
 .board-entry {

@@ -186,6 +186,25 @@
   @media (pointer: fine) and (max-height: 284px) and (min-width: 521px) {
     .workspace:has(> .project-nav:not([aria-modal])):has(.canvas-quick-tools):not([data-agent-chat-open], :has(.canvas.with-editor)) {
       & .canvas-quick-tools { left: 50%; }
+      &[data-compact-topbar] {
+        /* 导出长提示使用第二行右侧的空位，滚动时不与下方快捷栏争抢指针。 */
+        & .save-state:has(.export-operation-status[role="alert"]) {
+          top: 54px;
+          left: 330px;
+          max-height: 46px;
+          padding-block: 2px;
+        }
+        &:has(.card-actions.card-floating) {
+          /* 右半行内依次放五个快捷按钮、卡片操作和选区对话。 */
+          --selection-start: calc(50% + 130px);
+          & .chat-context-tools:lang(en) > button { width: 50px; font-size: 11px; padding-inline: 0; }
+          & .canvas-quick-tools {
+            --canvas-tool-gap: 1px;
+            & .canvas-tool-divider { display: none; }
+            & .canvas-tool-button { min-width: 24px; }
+          }
+        }
+      }
       & .save-state:has(> [role="status"]:only-child) {
         inset: auto 30% 0;
         max-height: var(--canvas-dock-bottom);
@@ -861,12 +880,8 @@
   .chat-context-tools > span { display: flex; white-space: nowrap; }
   .chat-context-tools button { height: 34px; padding: 1px; font-size: 12px; line-height: 1.2; }
   .chat-context-tools > button { width: 40px; }
-  .workspace:has(> .project-switch-error) .chat-context-tools {
-    @media (max-height: 284px) and (min-width: 521px) {
-      max-width: 100px;
-    }
-    & > button { width: 88px; padding-inline: 4px; }
-  }
+  .workspace:has(.card-actions.card-floating) .chat-context-tools:lang(en) > button,
+  .workspace:has(> .project-switch-error) .chat-context-tools > button { width: 88px; padding-inline: 4px; }
   .workspace[data-zoom-row] .canvas-tool-dock { padding-block: 1px; }
 }
 
@@ -923,6 +938,15 @@
   .canvas .thought-card:has(.card-title:focus) { overflow: visible; }
   .canvas .thought-card:has(.card-title:focus) > :not(.card-heading),
   .canvas .card-heading:has(.card-title:focus) > button { visibility: hidden; }
+  @media (pointer: fine) {
+    .workspace[data-zoom-row]:has(.canvas-quick-tools) .save-state:has(> [role="status"]:only-child) { bottom: 2px; }
+    /* 同行给编辑标题和两行英文对话按钮留足宽度。 */
+    .workspace:has(.card-actions.card-floating) .canvas-quick-tools .canvas-tool-button { min-width: 24px; }
+    .workspace:has(.card-actions.card-floating):is(:lang(en), :has(> .project-switch-error)) {
+      .card-actions.card-floating { max-width: calc(var(--compact-selection-width) - 12px); }
+      .chat-context-tools { max-width: calc(var(--compact-selection-width) + 12px); }
+    }
+  }
   .workspace[data-zoom-row]:has(.canvas-quick-tools) {
     --canvas-tool-size: clamp(24px, calc((100dvh - 124px) / 4), 34px);
     --canvas-tool-gap: 2px;
@@ -956,13 +980,14 @@
 
 /* 画布净高连一张卡都放不下时，卡旁操作与选区对话各使用快捷栏右侧的一半，
    保留横向滚动和键盘访问，不覆盖撤销、创作和缩放。 */
-@media (max-height: 310px) and (max-width: 500px) {
+@media (max-height: 310px) and (max-width: 500px),
+       (pointer: fine) and (max-height: 310px) and (max-width: 850px) {
   .workspace:has(.canvas-quick-tools):has(.card-actions.card-floating) {
-    --compact-selection-width: calc((100% - var(--canvas-quick-right, 210px) - 22px) / 2);
+    --compact-selection-width: calc((100% - var(--selection-start, var(--canvas-quick-right, 210px)) - 22px) / 2);
   }
   .workspace:has(.canvas-quick-tools) .card-actions.card-floating {
     display: flex;
-    left: calc(var(--canvas-quick-right, 210px) + 5px) !important;
+    left: calc(var(--selection-start, var(--canvas-quick-right, 210px)) + 5px) !important;
     top: auto !important;
     bottom: var(--quick-bottom);
     max-width: var(--compact-selection-width);
@@ -1125,18 +1150,19 @@
   .canvas:has(.connector-style-panel) > .workspace-empty { right: var(--search-space-xs); }
 }
 @media (max-height: 310px), (min-width: 501px) and (max-height: 340px) {
-  .canvas:has(.connector-style-panel) .canvas-tool-dock {
+  /* 单卡选中时也保持单行，避免换行把快捷栏顶到导航下方。 */
+  :is(.canvas:has(.connector-style-panel), .workspace:where([data-compact-topbar]):has(.card-actions)) .canvas-tool-dock {
     --canvas-tool-size: 24px;
     gap: 0;
     padding: 0;
+    .canvas-tool-button:has(.canvas-tool-label) { padding: 0; }
+    .canvas-tool-label { display: none; }
     /* 图标与按钮等大，边框不额外占用行宽，提示贴齐按钮外沿。 */
     @media (pointer: fine) {
       .canvas-tool-button { width: var(--canvas-tool-size); }
       .canvas-tool-hint { bottom: calc(100% + 1px); }
     }
   }
-  .canvas:has(.connector-style-panel) .canvas-tool-button:has(.canvas-tool-label) { padding: 0; }
-  .canvas:has(.connector-style-panel) .canvas-tool-label { display: none; }
   .canvas > .connector-style-panel, .canvas:has(> .connector-keyboard-create) > .connector-style-panel {
     top: var(--workspace-topbar-height);
     max-height: max(26px, calc(100% - var(--workspace-topbar-height) - var(--quick-bottom) - var(--quick-height)));

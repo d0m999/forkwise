@@ -502,7 +502,8 @@ test('超大卡片标题滚出视口时就近栏避开可见标签，+N 仍能�
     { [card.id]: card.item.versionId });
   await page.reload();
   await expect(page.getByRole('status')).toHaveText('已保存到本机');
-  await article.locator('.preview').click({ position: { x: 50, y: 10 } });
+  // 保持标题在视口上方，从项目页签与搜索之间露出的正文选择卡片。
+  await article.locator('.preview').click({ position: { x: 250, y: 10 } });
   const toolbar = page.getByRole('toolbar', { name: '卡片操作' });
   await expect(toolbar).toBeVisible();
   const labels = (await row.boundingBox())!, bar = (await toolbar.boundingBox())!;
