@@ -116,6 +116,7 @@ test('段落原请求丢ACK、切卡和关闭保持原卡绑定，重开明确�
     await page.getByRole('button', { name: '恢复草稿', exact: true }).click();
     await expect.poll(async () => (await workspace.state()).cards.find(c => c.id === 'b')!.body.blocks.map(b => b.text)).toEqual(['初始b', '乙待恢复段落']);
     const saved = (await workspace.state()).cards.find(c => c.id === 'b')!.body.blocks;
+    await expect(page.getByRole('status')).toHaveText('已保存到本机');
     await workspace.restart(); await workspace.open(page);
     expect((await workspace.state()).cards.find(c => c.id === 'b')!.body.blocks).toEqual(saved);
   } finally { ack.release(); await page.unrouteAll({ behavior: 'wait' }); }
