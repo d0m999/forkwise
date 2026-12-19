@@ -14,6 +14,69 @@ import type { useSearchRecords } from "./search-records";
 import type { Tag } from "../../backend/src/mapping/contracts";
 import { TagChip } from "./project-tags";
 
+export function useSearchPopup(
+  visible: boolean,
+  trigger: RefObject<HTMLButtonElement | null>,
+  list: RefObject<HTMLElement | null>,
+  tags: Tag[],
+  tagIds: string[],
+  history?: SearchStateView["history"],
+) {
+  useLayoutEffect(() => {
+    const popup = list.current,
+      button = trigger.current;
+    const dialog = button?.closest("dialog");
+    if (!visible || !popup || !button || !dialog) return;
+    const anchorRoot = button.closest(".search-history") ?? button;
+    const position = () => {
+      const bounds = dialog.getBoundingClientRect(),
+        anchor = anchorRoot.getBoundingClientRect();
+      const padding = getComputedStyle(dialog);
+      const left = Math.max(
+        0,
+        bounds.left + dialog.clientLeft + parseFloat(padding.paddingLeft),
+      );
+      const right = Math.min(
+        window.innerWidth,
+        bounds.right - dialog.clientLeft - parseFloat(padding.paddingRight),
+      );
+      const top = Math.max(
+        0,
+        bounds.top + dialog.clientTop + parseFloat(padding.paddingTop),
+      );
+      const bottom = Math.min(
+        window.innerHeight,
+        bounds.bottom - dialog.clientTop - parseFloat(padding.paddingBottom),
+      );
+      popup.style.maxWidth = `${Math.max(0, right - left)}px`;
+      popup.style.maxHeight = `min(var(--search-popover-height), 45vh, ${Math.max(0, bottom - top)}px)`;
+      const below = Math.max(0, bottom - Math.max(top, anchor.bottom));
+      const above = Math.max(0, Math.min(bottom, anchor.top) - top);
+      const preferBelow =
+        popup.getBoundingClientRect().height <= below || below >= above;
+      popup.style.maxHeight = `min(var(--search-popover-height), 45vh, ${preferBelow ? below : above}px)`;
+      const size = popup.getBoundingClientRect();
+      const start = popup.classList.contains("search-explanation") ? right - size.width : anchor.left;
+      popup.style.left = `${Math.max(left, Math.min(start, right - size.width))}px`;
+      popup.style.top = `${preferBelow ? Math.max(top, anchor.bottom) : Math.min(bottom, anchor.top) - size.height}px`;
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(dialog);
+    observer.observe(popup);
+    observer.observe(anchorRoot);
+    const row = button.closest(".search-tags, .search-summary");
+    if (row) observer.observe(row);
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+    };
+  }, [visible, trigger, list, tags, tagIds, history]);
+}
+
 export function SearchHistory({
   open,
   visible,
@@ -49,58 +112,7 @@ export function SearchHistory({
     setHovered(element?.matches(":hover") ?? false);
     setFocused(element?.contains(document.activeElement) ?? false);
   }, [notice?.id, visible]);
-  useLayoutEffect(() => {
-    const popup = list.current,
-      button = trigger.current;
-    const dialog = button?.closest("dialog");
-    if (!open || !visible || !popup || !button || !dialog) return;
-    const anchorRoot = button.parentElement ?? button;
-    const position = () => {
-      const bounds = dialog.getBoundingClientRect(),
-        anchor = anchorRoot.getBoundingClientRect();
-      const padding = getComputedStyle(dialog);
-      const left = Math.max(
-        0,
-        bounds.left + dialog.clientLeft + parseFloat(padding.paddingLeft),
-      );
-      const right = Math.min(
-        window.innerWidth,
-        bounds.right - dialog.clientLeft - parseFloat(padding.paddingRight),
-      );
-      const top = Math.max(
-        0,
-        bounds.top + dialog.clientTop + parseFloat(padding.paddingTop),
-      );
-      const bottom = Math.min(
-        window.innerHeight,
-        bounds.bottom - dialog.clientTop - parseFloat(padding.paddingBottom),
-      );
-      popup.style.maxWidth = `${Math.max(0, right - left)}px`;
-      popup.style.maxHeight = `min(var(--search-popover-height), 45vh, ${Math.max(0, bottom - top)}px)`;
-      const below = Math.max(0, bottom - Math.max(top, anchor.bottom));
-      const above = Math.max(0, Math.min(bottom, anchor.top) - top);
-      const preferBelow =
-        popup.getBoundingClientRect().height <= below || below >= above;
-      popup.style.maxHeight = `min(var(--search-popover-height), 45vh, ${preferBelow ? below : above}px)`;
-      const size = popup.getBoundingClientRect();
-      popup.style.left = `${Math.max(left, Math.min(anchor.left, right - size.width))}px`;
-      popup.style.top = `${preferBelow ? Math.max(top, anchor.bottom) : Math.min(bottom, anchor.top) - size.height}px`;
-    };
-    position();
-    const observer = new ResizeObserver(position);
-    observer.observe(dialog);
-    observer.observe(popup);
-    observer.observe(anchorRoot);
-    const row = button.closest(".search-tags");
-    if (row) observer.observe(row);
-    window.addEventListener("resize", position);
-    window.addEventListener("scroll", position, true);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", position);
-      window.removeEventListener("scroll", position, true);
-    };
-  }, [open, visible, tags, query.tagIds, records.state?.history]);
+  useSearchPopup(open && visible, trigger, list, tags, query.tagIds, records.state?.history);
   useEffect(() => {
     if (!notice) return;
     if (timedNotice.current !== notice.id) {

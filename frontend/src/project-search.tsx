@@ -8,7 +8,7 @@ import { SearchDocument, HitNavigation } from "./search-preview";
 import type { Tag } from "../../backend/src/mapping/contracts";
 import { cardTags, compareTagNames, TagChip } from "./project-tags";
 import { useSearchRecords } from "./search-records";
-import { SearchHistory } from "./search-history";
+import { SearchHistory, useSearchPopup } from "./search-history";
 import type {
   SearchRange,
   SearchResult,
@@ -164,6 +164,10 @@ export function ProjectSearch({
   const tagTrigger = useRef<HTMLButtonElement>(null),
     explanationTrigger = useRef<HTMLButtonElement>(null),
     historyTrigger = useRef<HTMLButtonElement>(null);
+  const tagPicker = useRef<HTMLElement>(null);
+  const explanation = useRef<HTMLDivElement>(null);
+  useSearchPopup(open && picker, tagTrigger, tagPicker, tags, tagIds);
+  useSearchPopup(open && explain, explanationTrigger, explanation, tags, tagIds);
   const [selected, setSelected] = useState<string>(),
     [hit, setHit] = useState(0),
     [previewPage, setPreviewPage] = useState(false);
@@ -304,6 +308,13 @@ export function ProjectSearch({
     observer.observe(content.current);
     return () => observer.disconnect();
   }, [open]);
+  useLayoutEffect(() => {
+    if (!open || !narrow || !content.current) return;
+    const active = window.document.activeElement;
+    if (active !== window.document.body && !content.current.contains(active)) return;
+    const target = previewPage ? ".search-preview > button" : '[aria-selected="true"]';
+    (content.current.querySelector<HTMLElement>(target) ?? input.current)?.focus();
+  }, [open, narrow, previewPage]);
   const current = result?.results.find((card) => card.cardId === selected);
   const source = cards.find(
     (card) =>
@@ -487,6 +498,12 @@ export function ProjectSearch({
       >
         <header>
           <h2>{t.search}</h2>
+          {result?.query.unclosedQuote && <p>{ui("可补全右引号")}</p>}
+          {result?.state === "degraded" && (
+            <p className="search-limited">
+              {feedback(result.message ?? '')} <button onClick={repeat}>{ui("重试完整搜索")}</button>
+            </p>
+          )}
           <button aria-label={ui("关闭搜索")} onClick={() => close()}>
             {ui("关闭")}
           </button>
@@ -497,228 +514,229 @@ export function ProjectSearch({
             <button onClick={records.retry}>{ui("重试保存搜索记录")}</button>
           </div>
         )}
-        <label className="search-input">
-          {ui("关键词")}
-          <input
-            ref={input}
-            type="search"
-            value={text}
-            disabled={!records.state}
-            maxLength={10000}
-            placeholder={ui("搜索标题和完整正文")}
-            onChange={(event) => {
-              invalidate();
-              setText(event.target.value);
-            }}
-            onCompositionStart={() => {
-              composition.current = true;
-              invalidate();
-              setComposing(true);
-            }}
-            onCompositionEnd={() => {
-              composition.current = false;
-              invalidate();
-              setComposing(false);
-            }}
-            onKeyDown={(event) => {
-              if (
-                !composition.current &&
-                !event.nativeEvent.isComposing &&
-                event.keyCode !== 229 &&
-                event.key === "ArrowDown"
-              ) {
-                event.preventDefault();
-                focusResult(
-                  Math.max(
-                    0,
-                    result?.results.findIndex(
-                      (card) => card.cardId === selected,
-                    ) ?? 0,
-                  ),
-                );
-              }
-              if (
-                event.key === "Enter" &&
-                !composition.current &&
-                !event.nativeEvent.isComposing &&
-                event.keyCode !== 229
-              ) {
-                event.preventDefault();
-                if (canOpen) void openCurrent();
-                else if (pending) {
-                  invalidate();
-                  delay.current = 0;
-                  setAttempt((value) => value + 1);
+        <div className="search-conditions">
+          <label className="search-input">
+            {ui("关键词")}
+            <input
+              ref={input}
+              type="search"
+              value={text}
+              disabled={!records.state}
+              maxLength={10000}
+              placeholder={ui("搜索标题和完整正文")}
+              onChange={(event) => {
+                invalidate();
+                setText(event.target.value);
+              }}
+              onCompositionStart={() => {
+                composition.current = true;
+                invalidate();
+                setComposing(true);
+              }}
+              onCompositionEnd={() => {
+                composition.current = false;
+                invalidate();
+                setComposing(false);
+              }}
+              onKeyDown={(event) => {
+                if (
+                  !composition.current &&
+                  !event.nativeEvent.isComposing &&
+                  event.keyCode !== 229 &&
+                  event.key === "ArrowDown"
+                ) {
+                  event.preventDefault();
+                  focusResult(
+                    Math.max(
+                      0,
+                      result?.results.findIndex(
+                        (card) => card.cardId === selected,
+                      ) ?? 0,
+                    ),
+                  );
                 }
-              }
-            }}
-          />
-        </label>
-        <div className="search-tags">
-          <span>{ui("满足全部标签")}</span>
-          <button
-            ref={tagTrigger}
-            aria-label={ui("筛选标签")}
-            aria-expanded={picker}
-            onClick={() => {
-              setHistoryOpen(false);
-              setExplain(false);
-              setPicker(!picker);
-            }}
-          >
-            {ui("筛选标签")}
-          </button>
-          {tagIds.map((id) => {
-            const tag = tags.find((t) => t.id === id);
-            return (
+                if (
+                  event.key === "Enter" &&
+                  !composition.current &&
+                  !event.nativeEvent.isComposing &&
+                  event.keyCode !== 229
+                ) {
+                  event.preventDefault();
+                  if (canOpen) void openCurrent();
+                  else if (pending) {
+                    invalidate();
+                    delay.current = 0;
+                    setAttempt((value) => value + 1);
+                  }
+                }
+              }}
+            />
+          </label>
+          <div className="search-tags">
+            <span>{ui("满足全部标签")}</span>
+            <button
+              ref={tagTrigger}
+              aria-label={ui("筛选标签")}
+              aria-expanded={picker}
+              onClick={() => {
+                setHistoryOpen(false);
+                setExplain(false);
+                setPicker(!picker);
+              }}
+            >
+              {ui("筛选标签")}
+            </button>
+            {tagIds.map((id) => {
+              const tag = tags.find((t) => t.id === id);
+              return (
+                <button
+                  key={id}
+                  aria-label={ui('移除筛选标签 {0}', tag?.name ?? id)}
+                  onClick={() => {
+                    invalidate();
+                    delay.current = 0;
+                    setTagIds((ids) => ids.filter((v) => v !== id));
+                  }}
+                >
+                  {tag && !tag.deleted ? (
+                    <TagChip tag={tag} />
+                  ) : (
+                    `${tag?.name ?? id}${ui("（已删除）")}`
+                  )}{" "}
+                  ×
+                </button>
+              );
+            })}
+            {!!tagIds.length && (
               <button
-                key={id}
-                aria-label={ui('移除筛选标签 {0}', tag?.name ?? id)}
                 onClick={() => {
                   invalidate();
                   delay.current = 0;
-                  setTagIds((ids) => ids.filter((v) => v !== id));
+                  setTagIds([]);
                 }}
               >
-                {tag && !tag.deleted ? (
-                  <TagChip tag={tag} />
-                ) : (
-                  `${tag?.name ?? id}${ui("（已删除）")}`
-                )}{" "}
-                ×
+                {ui("清除标签")}
               </button>
-            );
-          })}
-          {!!tagIds.length && (
-            <button
-              onClick={() => {
-                invalidate();
-                delay.current = 0;
-                setTagIds([]);
+            )}
+            <SearchHistory
+              open={historyOpen}
+              visible={open}
+              trigger={historyTrigger}
+              records={records}
+              query={{ text, tagIds }}
+              tags={tags}
+              onToggle={() => {
+                setHistoryOpen(!historyOpen);
+                setPicker(false);
+                setExplain(false);
+                historyTrigger.current?.focus();
               }}
-            >
-              {ui("清除标签")}
-            </button>
-          )}
-          <SearchHistory
-            open={historyOpen}
-            visible={open}
-            trigger={historyTrigger}
-            records={records}
-            query={{ text, tagIds }}
-            tags={tags}
-            onToggle={() => {
-              setHistoryOpen(!historyOpen);
-              setPicker(false);
-              setExplain(false);
-              historyTrigger.current?.focus();
-            }}
-            onRestore={(query) => {
-              invalidate();
-              setText(query.text);
-              setTagIds(query.tagIds);
-              setHistoryOpen(false);
-              input.current?.focus();
-            }}
-          />
-          {picker && (
-            <section className="search-tag-picker" aria-label={ui("标签筛选")}>
-              <label>
-                {ui("查找已有标签")}
-                <input
-                  autoFocus
-                  type="search"
-                  value={tagQuery}
-                  onChange={(e) => setTagQuery(e.target.value)}
-                />
-              </label>
-              {tags
-                .filter(
+              onRestore={(query) => {
+                invalidate();
+                setText(query.text);
+                setTagIds(query.tagIds);
+                setHistoryOpen(false);
+                input.current?.focus();
+              }}
+            />
+            {picker && (
+              <section ref={tagPicker} className="search-tag-picker" aria-label={ui("标签筛选")}>
+                <label>
+                  {ui("查找已有标签")}
+                  <input
+                    autoFocus
+                    type="search"
+                    value={tagQuery}
+                    onChange={(e) => setTagQuery(e.target.value)}
+                  />
+                </label>
+                {tags
+                  .filter(
+                    (t) =>
+                      !t.deleted &&
+                      t.name.toLowerCase().includes(tagQuery.toLowerCase()),
+                  )
+                  .sort(compareTagNames)
+                  .map((tag) => (
+                    <button
+                      key={tag.id}
+                      role="checkbox"
+                      aria-checked={tagIds.includes(tag.id)}
+                      onClick={() => {
+                        invalidate();
+                        delay.current = 0;
+                        setTagIds((ids) =>
+                          ids.includes(tag.id)
+                            ? ids.filter((id) => id !== tag.id)
+                            : [...ids, tag.id],
+                        );
+                      }}
+                    >
+                      <TagChip tag={tag} />
+                    </button>
+                  ))}
+                {!tags.some(
                   (t) =>
                     !t.deleted &&
                     t.name.toLowerCase().includes(tagQuery.toLowerCase()),
-                )
-                .sort(compareTagNames)
-                .map((tag) => (
-                  <button
-                    key={tag.id}
-                    role="checkbox"
-                    aria-checked={tagIds.includes(tag.id)}
-                    onClick={() => {
-                      invalidate();
-                      delay.current = 0;
-                      setTagIds((ids) =>
-                        ids.includes(tag.id)
-                          ? ids.filter((id) => id !== tag.id)
-                          : [...ids, tag.id],
-                      );
-                    }}
-                  >
-                    <TagChip tag={tag} />
-                  </button>
-                ))}
-              {!tags.some(
-                (t) =>
-                  !t.deleted &&
-                  t.name.toLowerCase().includes(tagQuery.toLowerCase()),
-              ) && <p>{ui("没有匹配的标签")}</p>}
+                ) && <p>{ui("没有匹配的标签")}</p>}
+                <button
+                  aria-label={ui("完成标签筛选")}
+                  onClick={() => {
+                    setPicker(false);
+                    tagTrigger.current?.focus();
+                  }}
+                >
+                  {ui("完成")}
+                </button>
+              </section>
+            )}
+          </div>
+          <div className="search-summary" aria-live="polite">
+            {pending || composing ? (
+              <span>{ui("正在搜索…")}</span>
+            ) : result &&
+              result.state !== "failed" &&
+              result.state !== "invalid_tags" ? (
+              <span>{result.results.length === 1 ? ui("1 张卡片") : <>{result.results.length} {ui("张卡片")}</>}</span>
+            ) : null}
+            {text && (
               <button
-                aria-label={ui("完成标签筛选")}
                 onClick={() => {
-                  setPicker(false);
-                  tagTrigger.current?.focus();
+                  invalidate();
+                  setText("");
                 }}
               >
-                {ui("完成")}
+                {ui("清除关键词")}
               </button>
-            </section>
-          )}
+            )}
+            {!pending && result?.query.units.length ? (
+              <button
+                ref={explanationTrigger}
+                aria-expanded={explain}
+                onClick={() => {
+                  setPicker(false);
+                  setHistoryOpen(false);
+                  setExplain(!explain);
+                }}
+              >
+                {ui("匹配说明")}
+              </button>
+            ) : null}
+            {explain && !pending && !!result?.query.units.length && (
+              <div ref={explanation} className="search-explanation">
+                <span>{ui("同时包含：")}</span>
+                {result.query.units.map((unit, index) => (
+                  <span key={index}>
+                    {unit.text}
+                    {unit.phrase ? ui("（连续文字）") : ""}
+                  </span>
+                ))}
+                <p>{ui("不区分英文大小写和简繁体")}</p>
+              </div>
+            )}
+          </div>
         </div>
-        <div className="search-summary" aria-live="polite">
-          {pending || composing ? (
-            <span>{ui("正在搜索…")}</span>
-          ) : result &&
-            result.state !== "failed" &&
-            result.state !== "invalid_tags" ? (
-            <span>{result.results.length === 1 ? ui("1 张卡片") : <>{result.results.length} {ui("张卡片")}</>}</span>
-          ) : null}
-          {text && (
-            <button
-              onClick={() => {
-                invalidate();
-                setText("");
-              }}
-            >
-              {ui("清除关键词")}
-            </button>
-          )}
-          {!pending && result?.query.units.length ? (
-            <button
-              ref={explanationTrigger}
-              aria-expanded={explain}
-              onClick={() => {
-                setPicker(false);
-                setHistoryOpen(false);
-                setExplain(!explain);
-              }}
-            >
-              {ui("匹配说明")}
-            </button>
-          ) : null}
-          {explain && !pending && !!result?.query.units.length && (
-            <div className="search-explanation">
-              <span>{ui("同时包含：")}</span>
-              {result.query.units.map((unit, index) => (
-                <span key={index}>
-                  {unit.text}
-                  {unit.phrase ? ui("（连续文字）") : ""}
-                </span>
-              ))}
-              <p>{ui("不区分英文大小写和简繁体")}</p>
-            </div>
-          )}
-        </div>
-        {result?.query.unclosedQuote && <p>{ui("可补全右引号")}</p>}
         {(error || result?.state === "failed") && (
           <div className="search-failure" role="alert">
             <p>{feedback(error || result?.message || '')}</p>
@@ -738,11 +756,6 @@ export function ProjectSearch({
                 </button>
               )}
           </div>
-        )}
-        {result?.state === "degraded" && (
-          <p className="search-limited">
-            {feedback(result.message ?? '')} <button onClick={repeat}>{ui("重试完整搜索")}</button>
-          </p>
         )}
         {!pending && result?.state === "invalid_tags" && (
           <div role="alert">

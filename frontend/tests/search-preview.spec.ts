@@ -282,6 +282,33 @@ test("40/60只读全文首命中导航，切卡不动地图，窄窗列表与预
     preview.getByRole("heading", { name: "beta", exact: true }),
   ).toBeVisible();
   await expect(dialog.locator(".search-results")).not.toBeVisible();
+
+  await page.setViewportSize({ width: 850, height: 400 });
+  const body = preview.getByLabel("只读正文滚动区域");
+  await expect(body).toBeInViewport({ ratio: 1 });
+  expect((await body.boundingBox())!.height).toBeGreaterThanOrEqual(24);
+  await expect(openCard).toBeInViewport({ ratio: 1 });
+  const back = dialog.getByRole("button", { name: "返回结果列表" });
+  const query = dialog.getByRole("searchbox", { name: "关键词" });
+  await expect(query).toBeInViewport({ ratio: 1 });
+  await query.fill("未找到库存记录");
+  await expect(dialog.getByText("没有符合全部条件的卡片")).toBeInViewport();
+  await expect(openCard).toBeDisabled();
+  await expect(back).toBeInViewport({ ratio: 1 });
+  await back.click();
+  await query.fill("库存");
+  await expect(dialog.getByRole("option")).toHaveCount(2);
+  const list = dialog.getByRole("listbox");
+  const show = dialog.getByRole("button", { name: "查看预览" });
+  await expect(show).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(show).toBeInViewport({ ratio: 1 });
+  const bounds = (await list.boundingBox())!;
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual((await show.boundingBox())!.y);
+  await show.press("Enter");
+  await expect(back).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
 });
 
 for (const mode of ["普通画布", "写字板并排", "减少动态效果", "始终减少", "中键接管", "形状引用"]) {
