@@ -270,3 +270,55 @@ test('表格撤销后切换英文重新显示定位提示，正文和重做仍�
   expect((await workspace.state()).cards[0]!.body.blocks).toEqual(blocks);
   await expect(button('Redo')).toBeEnabled();
 });
+
+test('英文历史翻译两种笔迹、图片和副本，保留与系统名相同的卡片标题', async ({ page, workspace }) => {
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const notice = page.locator('.history-notice');
+  const checkHistory = async (title: string) => {
+    await button('Undo').click();
+    await expect(notice).toHaveText('Undone: ' + title, { timeout: 3000 });
+    await button('Redo').click();
+    await expect(notice).toHaveText('Redone: ' + title, { timeout: 3000 });
+  };
+  const titles = ['笔迹', '荧光笔', '图片', '连线'];
+  for (const [index, title] of titles.entries()) await place(page, title, 70 + 310 * index, 180);
+  await button('项目导航').click();
+  await button('语言').press('Enter');
+  await button('English').click();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await checkHistory('连线');
+  for (const title of titles) {
+    await button(title).click();
+    await button('Duplicate').click();
+    await checkHistory(title);
+  }
+  for (const [tool, title, y] of [['Pen', 'Stroke', 400], ['Highlighter', 'Highlighter', 520]] as const) {
+    await button('Draw').click();
+    await page.getByRole('menuitem', { name: tool, exact: true }).click();
+    await expect(button('Draw')).toHaveAttribute('aria-pressed', 'true');
+    await page.mouse.move(125, y);
+    await page.mouse.down();
+    await page.mouse.move(250, y + 30, { steps: 6 });
+    await page.mouse.up();
+    await expect(page.getByRole('img', { name: tool + ' stroke', exact: true })).toBeVisible();
+    await checkHistory(title);
+    await button('Select').click();
+    await button('Select ' + tool + ' stroke').press('Enter');
+    await button('Duplicate').click();
+    await checkHistory(title);
+  }
+  const chooser = page.waitForEvent('filechooser');
+  await button('Image').click();
+  await (await chooser).setFiles({ name: '笔迹.svg', mimeType: 'image/svg+xml',
+    buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="60" height="30"><rect width="60" height="30"/></svg>') });
+  const image = page.getByRole('img', { name: '笔迹.svg', exact: true });
+  await expect(image).toBeVisible();
+  await checkHistory('Image');
+  await image.click();
+  await button('Duplicate').click();
+  await checkHistory('Image');
+  const state = await workspace.state();
+  expect(state.strokes).toHaveLength(4);
+  expect(state.images).toHaveLength(2);
+});

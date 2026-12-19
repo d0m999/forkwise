@@ -3,7 +3,7 @@ import { researchError, researchText, useResearchText } from './research-languag
 import { useBoardHistory, type ReadingDirection } from './board-history';
 import { boardCardPosition } from './board-placement';
 import { workspaceError } from './workspace-error';
-import { canvasObjectRows, formatCanvasReference, formatCardReference, objectForCanvasItem, parseCardReference, parsePdfReference, type CanvasObjectRef } from '../../backend/src/mapping/card-reference';
+import { canvasObjectKinds, canvasObjectRows, formatCanvasReference, formatCardReference, objectForCanvasItem, parseCardReference, parsePdfReference, type CanvasObjectRef } from '../../backend/src/mapping/card-reference';
 import { chatImageLayout } from './chat-image-layout';
 import { captureSpatial, frameCandidate, frameCreationParent, spatialItems } from '../../backend/src/mapping/frame-spatial';
 import { canvasPasteAllowed, canvasPlainText } from "./canvas-paste";
@@ -157,9 +157,24 @@ import { bodyPreviewText, useCardPresentation } from "./card-presentation";
 import { useCardLayoutSave } from "./card-layout-save";
 import { useAppearanceSave, type AppearanceInput } from "./appearance-save";
 import { ProjectTags, CardTagSummary } from "./project-tags";
-import type { Tag } from "../../backend/src/mapping/contracts";
+import type { Receipt, Tag } from "../../backend/src/mapping/contracts";
 
 const brandMark = new URL('../../assets/brand/forkwise-basic-kit/01-logos/logo-mark.svg', import.meta.url).href;
+
+// history.ts 的单对象操作使用固定名称。混合操作还可能带用户标题，必须在对象实际
+// 存在的版本上确认类型；不同类型共用 ID 时保留原始标题。
+function isSystemHistoryTitle(target: Receipt["historyTarget"], snapshot: ProjectState | null) {
+  if (!target) return false;
+  const { label, title, id } = target;
+  const kind = title === '连线' ? 'connector' : title === '图片' ? 'image'
+    : title === '笔迹' || title === '荧光笔' ? 'stroke' : undefined;
+  if (!kind) return false;
+  if (label.startsWith(kind + '.')) return true;
+  if (!snapshot || !['canvas.duplicate', 'canvas.paste', 'canvas.paste-cut', 'canvas.cut', 'canvas.delete-selection',
+    'canvas.move', 'canvas.move-selection', 'canvas.layer', 'group.move', 'group.scale', 'group.rotate90'].includes(label)) return false;
+  const matches = canvasObjectKinds.filter(type => canvasObjectRows(snapshot, type).some(item => item.id === id));
+  return matches.length === 1 && matches[0] === kind;
+}
 
 function observeCreationDockHeight(dock: HTMLDivElement | null) {
   if (!dock) return;
@@ -1151,7 +1166,7 @@ function Workspace() {
     return () => { active = false; clearTimeout(retry); };
   }, [state?.project.id, state?.project.revision, currentStack]);
   const [historyBusy, setHistoryBusy] = useState(false);
-  const [historyNotice, setHistoryNotice] = useState<{ action: 'history.undo' | 'history.redo'; title: string; connector: boolean }>();
+  const [historyNotice, setHistoryNotice] = useState<{ action: 'history.undo' | 'history.redo'; title: string; systemTitle: boolean }>();
   const [unavailableActionId, setUnavailableActionId] = useState<string>();
   useEffect(() => {
     if (!historyNotice) return;
@@ -1265,17 +1280,13 @@ function Workspace() {
       historyCommand.current = null;
       historyActionId.current = null;
       const target = receipt.historyTarget;
-      // 复制和粘贴的标题也可能来自用户。只在副本所在的确切版本能唯一识别连线时翻译。
-      const undo = command.type === 'history.undo';
-      const copies = undo ? beforeTravel : authority.current;
-      const copiedLine = target?.title === '连线' && ['canvas.duplicate', 'canvas.paste', 'canvas.paste-cut'].includes(target.label)
-        && copies?.project.id === projectId && copies.project.revision === (undo ? command.expected : receipt.revision)
-        && copies.connectors?.some(line => line.id === target.id)
-        && ![copies.cards, copies.texts, copies.shapes, copies.images, copies.videos, copies.strokes, copies.frames, copies.groups]
-          .some(items => items?.some(item => item.id === target.id));
+      const removal = target?.label === 'canvas.cut' || target?.label === 'canvas.delete-selection';
+      const useBefore = (command.type === 'history.undo') !== removal;
+      const snapshot = useBefore ? beforeTravel : authority.current;
+      const exact = snapshot?.project.id === projectId && snapshot.project.revision === (useBefore ? command.expected : receipt.revision);
       setUnavailableActionId(undefined);
       setHistoryNotice({ action: command.type, title: target?.title ?? '',
-        connector: target?.title === '连线' && (target.label.startsWith('connector.') || !!copiedLine) });
+        systemTitle: isSystemHistoryTitle(target, exact ? snapshot : null) });
       const retained = !!unconfirmed.current || closedDrafts.current.length > 0 || Object.keys(drafts.current).length > 0;
       setStatus(retained ? { key: 'failed' } : savedLocally);
       setError(retained ? "原卡草稿仍未确认，请重试原请求或明确处理版本冲突" : "");
@@ -6150,7 +6161,7 @@ function Workspace() {
       <div aria-live="polite" aria-atomic="true">
         {historyNotice && <div className="history-notice" ref={positionHistoryNotice}>
           {ui(historyNotice.action === 'history.undo' ? '已撤销：{0}' : '已重做：{0}',
-            historyNotice.connector ? ui('连线') : historyNotice.title || ui('未命名卡片'))}
+            historyNotice.systemTitle ? ui(historyNotice.title) : historyNotice.title || ui('未命名卡片'))}
         </div>}
       </div>
       <div className="save-state">
