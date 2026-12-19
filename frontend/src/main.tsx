@@ -3279,16 +3279,16 @@ function Workspace() {
   const highlightedReference = state?.project.id === referenceHighlight?.projectId && referenceHighlight
     ? (referenceHighlight.kind === 'image' ? state?.images : state?.cards)?.find(row=>row.item.id === referenceHighlight.itemId) : undefined;
   const [canvasLocation, setCanvasLocation] = useState<{
-    projectId: string; target: {kind: 'card' | 'image' | 'text' | 'shape' | 'stroke' | 'video'; itemId:string; highlight?:boolean} |
+    projectId: string; target: {kind: 'card' | 'image' | 'text' | 'shape' | 'stroke' | 'video'; itemId:string; highlight?:boolean; fromSearch?:boolean} |
       {kind:'group'|'frame'|'connector';id:string}; epoch: number; generation: number;
   } | null>(null);
-  function locateCardOnCanvas(projectId: string, card: Card, highlight = false) {
+  function locateCardOnCanvas(projectId: string, card: Card, options: { highlight?: boolean; fromSearch?: boolean } = {}) {
     layout.revealMain();
     awaitBodySelection.current = true;
     clearConnectorSelection();
     setSelection([card.item.id]);
     setPlacing(false); setPanTool(false); setFrameTool(false);
-    setCanvasLocation({ projectId, target:{kind:'card',itemId:card.item.id,highlight}, epoch: editorEpoch.current, generation: canvasSelection.generation() });
+    setCanvasLocation({ projectId, target:{kind:'card',itemId:card.item.id,...options}, epoch: editorEpoch.current, generation: canvasSelection.generation() });
   }
   async function navigateBoard(card: Card, locate: boolean, readingDirection?: ReadingDirection): Promise<boolean> {
     const projectId = state!.project.id;
@@ -3323,7 +3323,7 @@ function Workspace() {
       requireSavedFrameDraft();
       if (composition.current || historyLock.current || historyCommand.current) return false;
       revealCanvas();
-      locateCardOnCanvas(projectId, card, true);
+      locateCardOnCanvas(projectId, card, { highlight: true });
       return true;
     } catch (error) {
       if (authority.current?.project.id === projectId && error instanceof MappingError &&
@@ -3438,7 +3438,7 @@ function Workspace() {
     if (!card) throw new Error(interrupted);
     if (mode === "body") { layout.revealMain(); return; }
     if (mode === "canvas") revealCanvas();
-    locateCardOnCanvas(target.projectId, card,mode === 'canvas');
+    locateCardOnCanvas(target.projectId, card, { highlight: mode === 'canvas' });
   }
   function requireSavedFrameDraft() {
     if (frameDraft.current) throw new Error('请先保存分区修改，再打开画布对象引用');
@@ -3532,7 +3532,7 @@ function Workspace() {
     if (bodyCard) { if (!(await editCard(card.id, 'body', { valid }))) return false; setSearchSeed(reading); setBodySearchReading(reading); }
     if (!valid() || authority.current?.project.id !== projectId) return false;
     revealCanvas();
-    locateCardOnCanvas(projectId, card);
+    locateCardOnCanvas(projectId, card, { fromSearch: true });
     return true;
   }
   const following = useRef<{ projectId: string; generation: number; itemId: string } | null>(null);
@@ -4591,6 +4591,23 @@ function Workspace() {
           const available = bottom - top;
           // 放不下整卡时保留标题上沿，仍可自行平移查看正文。
           viewport.y = top - pane.top + Math.max(0, (available - pose.height * zoom) / 2) - pose.y * zoom;
+        }
+        if (target.fromSearch) {
+          const canvas = view.closest('.canvas')!;
+          const bar = canvasTools?.querySelector('.card-actions')?.getBoundingClientRect();
+          // 与选区浮栏保持相同的连线入口间隙和左右边距。左右能放下时保留居中。
+          const gap = canvas.querySelector('.connector-entry[data-direct-entry="true"]') ? 20 : 12;
+          if (bar && Math.max(left - pane.left, pane.right - right) < bar.width + gap + 8) {
+            const chat = canvas.querySelector('.chat-context-tools')?.getBoundingClientRect();
+            if (chat && chat.left < right && chat.right > left && chat.top < bottom) top = Math.max(top, chat.bottom);
+            const cardTop = pane.top + pose.y * zoom + viewport.y;
+            const above = cardTop - top, below = bottom - cardTop - pose.height * zoom;
+            const needed = Math.ceil(bar.height + gap) + 1; // 避免缩放后的亚像素误差造成相交。
+            // 上下都放不下时，向最近能同时容纳整卡和浮栏的位置平移。
+            if (Math.max(above, below) < needed && above + below >= needed) {
+              viewport.y += above >= below ? needed - above : below - needed;
+            }
+          }
         }
       }
       void flow.setViewport(viewport, {

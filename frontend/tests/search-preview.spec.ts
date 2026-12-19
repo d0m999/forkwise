@@ -467,6 +467,66 @@ for (const mode of ["普通画布", "写字板并排", "减少动态效果", "�
   });
 }
 
+test("窄窗缩小后从搜索打开卡片，标题和操作栏均可点击", async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  for (const payload of [
+    { id: "start", title: "毛利率", text: "读下一季财报", x: 60, y: 260 },
+    { id: "target", title: "工厂成本", text: "如果产量增加，每颗芯片能少分摊多少固定成本？", x: 425, y: 115 },
+  ]) await workspace.execute(page, {
+    type: "thought.create", projectId, commandId: payload.id, expected: null, payload,
+  });
+  await workspace.execute(page, {
+    type: "tag.create", projectId, commandId: "tag", expected: { cardTags: null },
+    payload: { id: "tag", name: "产能利用率", cardId: "target" },
+  });
+  await page.reload();
+  await page.locator(".react-flow__node").filter({ hasText: "毛利率" }).click();
+  await page.getByRole("button", { name: "缩小", exact: true }).click();
+  const viewport = page.locator(".react-flow__viewport");
+  const transform = () => viewport.evaluate(el => {
+    const m = new DOMMatrixReadOnly(getComputedStyle(el).transform);
+    return { x: m.e, y: m.f, zoom: m.a };
+  });
+  await expect.poll(async () => (await transform()).zoom).toBeCloseTo(1 / 1.2, 5);
+  await page.setViewportSize({ width: 320, height: 568 });
+  const before = await transform();
+  const target = (await workspace.state()).cards.find(c => c.id === "target")!;
+  await page.getByRole("button", { name: "搜索当前项目卡片", exact: true }).click();
+  const dialog = page.locator(".project-search");
+  await dialog.getByRole("searchbox").fill("工厂成本");
+  await dialog.locator('[data-card-id="target"]').click();
+  const open = dialog.getByRole("button", { name: "在画布中打开", exact: true });
+  await expect(open).toBeVisible();
+  expect(await transform()).toEqual(before);
+  await expect(page.locator(".react-flow__node.selected")).toContainText("毛利率");
+  await open.click();
+  const card = page.locator(".react-flow__node.selected").filter({ hasText: "工厂成本" });
+  await expect(card.locator("article")).toBeFocused();
+  // 等定位动画结束，避免经过可点击位置时误判。
+  await card.evaluate(() => new Promise<void>(resolve => {
+    const start = performance.now();
+    requestAnimationFrame(function sample(t) {
+      if (t - start >= 300) resolve();
+      else requestAnimationFrame(sample);
+    });
+  }));
+  const after = await transform();
+  expect(after).not.toEqual(before);
+  expect(after.zoom).toBe(before.zoom);
+  expect((await workspace.state()).cards.find(c => c.id === "target")!.item.pose).toEqual(target.item.pose);
+  const bar = page.locator(".card-actions");
+  await expect(bar).toBeVisible();
+  await expect(bar.locator("button:visible")).toHaveCount(6);
+  const title = (await card.locator(".title-button").boundingBox())!;
+  const actions = (await bar.boundingBox())!;
+  expect(actions.y + actions.height <= title.y || actions.y >= title.y + title.height).toBe(true);
+  const controls = page.locator(".react-flow__node.selected .title-button, .card-actions button:visible");
+  expect(await controls.evaluateAll(elements => elements.filter(el => {
+    const box = el.getBoundingClientRect();
+    return !el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  }).map(el => el.getAttribute("aria-label") || el.textContent))).toEqual([]);
+});
+
 test("明确打开保持缩放几何并临时置前，外点关闭不穿透，输入与结果键盘可达", async ({
   page,
   workspace,
