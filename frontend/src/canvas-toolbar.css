@@ -1702,11 +1702,11 @@
     .react-flow__attribution { bottom: 94px !important; left: 0; }
     /* 极矮窗口的剩余空间只有一行，历史结果临时使用快捷键提示的位置。 */
     @media (max-height: 280px) {
+      .image-import-recover { line-height: 12px; }
       .canvas:has(.image-import-recover):not(:has(.canvas-tool-feedback > section)) {
         > .workspace-empty { width: 86px; }
         .canvas-quick-tools { left: 42px; max-width: calc(100% - 136px); }
         .canvas-tool-feedback { inset-inline: -48px auto; width: 88px; }
-        .image-import-recover { line-height: 12px; }
         /* 锁标紧靠署名，在恢复和建卡入口之外保留横滚槽。 */
         .canvas-tool-lock { right: auto; left: -76px; bottom: 97px; }
         .canvas-dock-stack :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-hint {
