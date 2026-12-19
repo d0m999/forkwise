@@ -241,6 +241,10 @@ test("40/60只读全文首命中导航，切卡不动地图，窄窗列表与预
   });
   await expect(preview).toBeVisible();
   await expect(preview.getByText("1 / 2", { exact: true })).toBeVisible();
+  for (const info of [dialog.locator(".search-summary > span"), preview.locator(".search-navigation > span")]) {
+    await expect(info).toHaveCSS("font-size", "12px");
+    await expect(info).toHaveCSS("line-height", "18px");
+  }
   await expect(preview.locator("[contenteditable=true]")).toHaveCount(0);
   await expect(preview.locator(".search-document")).toContainText("开头");
   await expect(preview.locator(".search-document")).toContainText("最后一处");
@@ -1150,7 +1154,10 @@ test("纯图结果保留图片数与失败重试，重试不打开卡片", async
       exact: true,
     }),
     row = dialog.locator("[data-card-id=photos]");
-  await expect(row.getByText("2 张图片", { exact: true })).toBeVisible();
+  const count = row.getByText("2 张图片", { exact: true });
+  await expect(count).toBeVisible();
+  await expect(count).toHaveCSS("font-size", "12px");
+  await expect(count).toHaveCSS("line-height", "18px");
   await expect(row.getByText("缩略图加载失败", { exact: true })).toBeVisible();
   failed = false;
   await row.getByRole("button", { name: "重新加载缩略图" }).click();

@@ -1943,6 +1943,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   --search-font-13: 13px;
   --search-line-26: 26px;
   --search-line-20: 20px;
+  --search-line-18: 18px;
   --search-radius-12: 12px;
   --search-radius-6: 6px;
   --search-window-width: 1200px;
@@ -2077,7 +2078,16 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 }
 .search-conditions > * { flex: none; }
 .project-search > header > h2 { flex: 1 0 150px; }
-.project-search > header > p { font-size: var(--search-font-12); }
+/* D247 辅助信息。仅限搜索弹窗，写字板的命中导航沿用原排版。 */
+.project-search > header > p,
+.project-search :is(.search-input, .search-tags, .search-summary, .search-navigation,
+  .search-history-entry time, .search-result-summary > span) {
+  font-size: var(--search-font-12);
+  line-height: var(--search-line-18);
+}
+/* 按钮与标签筛选框原本继承 normal，不随说明文字增高。 */
+.project-search :is(.search-limited, .search-tags, .search-summary, .search-navigation, .search-thumbnail-area) button,
+.project-search .search-tag-picker input { line-height: normal; }
 @media (max-width: 799px) { .project-search > header > p { order: 1; } }
 .project-search > header > .search-limited { padding-block: 0; }
 .search-narrow:not(.showing-preview) { flex-basis: 120px; }
