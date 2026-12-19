@@ -243,6 +243,30 @@ test('窄窗绘制和放置期间，快捷栏提示、操作反馈和历史结�
         box.y >= result!.y + result!.height || box.y + box.height <= result!.y).toBe(true);
     }
   }
+  await page.mouse.move(20, 180);
+  await page.locator('#project-canvas').press('ControlOrMeta+z');
+  await expect(notice).toHaveText('已撤销：荧光笔');
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(notice).toHaveText('已重做：荧光笔');
+  // 先让历史结果独立完成定位，再移入提示。
+  await notice.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  for (const [name, focus] of [['撤销', false], ['重做', false], ['撤销', true]] as const) {
+    if (focus) {
+      await page.mouse.move(20, 180);
+      await button('重做').focus();
+      await page.keyboard.press('Shift+Tab');
+      await expect(button(name)).toBeFocused();
+      await page.keyboard.press('ControlOrMeta+z');
+      await expect(notice).toHaveText('已撤销：荧光笔');
+    } else {
+      await button(name).hover();
+    }
+    await expect(hint).toContainText(name);
+    await expect.poll(async () => {
+      const [tip, result] = await Promise.all([hint.boundingBox(), notice.boundingBox()]);
+      return tip && result && (result.y + result.height <= tip.y || result.x + result.width <= tip.x || tip.x + tip.width <= result.x);
+    }, { timeout: 1500 }).toBe(true);
+  }
   await button('更多操作').click();
   await expect(page.getByRole('menu', { name: '复制操作' })).toBeVisible();
   await expect(feedback).toBeHidden();

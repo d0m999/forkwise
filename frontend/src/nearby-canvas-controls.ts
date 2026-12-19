@@ -104,6 +104,8 @@ export function positionHistoryNotice(notice: HTMLDivElement | null) {
   const observer = new ResizeObserver(position);
   observer.observe(history);
   observer.observe(notice);
+  // 快捷键先产生历史反馈，随后悬停或聚焦才会显示工具提示。
+  for (const hint of workspace.querySelectorAll(".canvas-dock-stack .canvas-tool-hint")) observer.observe(hint);
   return () => observer.disconnect();
 }
 

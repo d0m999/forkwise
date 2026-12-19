@@ -186,7 +186,7 @@ function observeCreationDockHeight(dock: HTMLDivElement | null) {
     // 两侧各留出缩放控件及外边距。写字板或 Codex 开合时按实际画布宽度换行。
     const zoom = canvas.querySelector('.canvas-zoom-tools');
     workspace.toggleAttribute('data-zoom-row', canvas.clientWidth < dock.offsetWidth + 2 * ((zoom?.clientWidth ?? 128) + 40));
-    dock.parentElement!.style.setProperty('--canvas-feedback-height', `${feedback.offsetHeight}px`);
+    canvas.style.setProperty('--canvas-feedback-height', `${feedback.offsetHeight}px`);
     if (quick) workspace.style.setProperty('--canvas-quick-right', `${quick.getBoundingClientRect().right - canvas.getBoundingClientRect().left}px`);
     workspace.style.setProperty('--canvas-dock-height', `${dock.offsetHeight}px`);
   });
@@ -197,6 +197,7 @@ function observeCreationDockHeight(dock: HTMLDivElement | null) {
   return () => {
     observer.disconnect();
     workspace.removeAttribute('data-zoom-row');
+    canvas.style.removeProperty('--canvas-feedback-height');
     workspace.style.removeProperty('--canvas-quick-right');
     workspace.style.removeProperty('--canvas-dock-height');
   };

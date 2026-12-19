@@ -17,6 +17,24 @@ test('原件保存失败显示文件名与原因，明确重试同一资源请�
   expect((await workspace.state()).images).toEqual([]);
   await expect(page.getByRole('alert').filter({ hasText: '需重试.svg' })).toContainText('原件存储暂时失败');
   expect(await page.getByRole('button', { name: '重试图片保存', exact: true }).count()).toBe(1);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.locator('.canvas-quick-tools [aria-haspopup=menu]').hover();
+  const hint = page.getByRole('tooltip');
+  await expect(hint).toBeVisible();
+  const tip = (await hint.boundingBox())!;
+  const feedback = (await page.locator('.canvas-tool-feedback').boundingBox())!;
+  expect(tip.y + tip.height).toBeLessThanOrEqual(feedback.y);
+  const empty = page.locator('.workspace-empty');
+  await expect(empty.getByRole('button')).toBeInViewport({ ratio: 1 });
+  expect(await empty.evaluate((node, top) => [...node.children].filter(child =>
+    getComputedStyle(child).clipPath === 'none' && child.getBoundingClientRect().bottom > top
+  ).map(child => child.tagName), tip.y)).toEqual([]);
+  const status = (await page.locator('.save-state').boundingBox())!;
+  const dock = (await page.locator('.canvas-tool-dock').boundingBox())!;
+  const credit = (await page.locator('.react-flow__attribution').boundingBox())!;
+  expect(status.y).toBeGreaterThanOrEqual(dock.y + dock.height);
+  expect(status.x).toBeGreaterThanOrEqual(credit.x + credit.width);
+  await page.getByRole('button', { name: '取消图片导入' }).click({ trial: true });
   await page.getByRole('button', { name: '重试图片保存', exact: true }).click();
   await expect.poll(async () => (await workspace.state()).images?.length).toBe(1);
   await expect(page.getByRole('status')).toHaveText('已保存到本机');
