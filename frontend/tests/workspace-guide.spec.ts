@@ -655,6 +655,8 @@ test('项目范围的真实 403 撤下引导，允许原项目继续建卡', asy
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
   await expect(page.locator('.project-nav').getByRole('button', { name: '画布引导', exact: true })).toHaveCount(0);
   await expect(page.getByRole('tab', { selected: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.project-nav')).toBeHidden();
   await place(page, '授权项目内继续记录', 360, 210);
   expect((await workspace.state()).cards[0]?.title).toBe('授权项目内继续记录');
 });
@@ -662,8 +664,8 @@ test('项目范围的真实 403 撤下引导，允许原项目继续建卡', asy
 test('左上方对象工具与导航重叠时，真实指针仍可打开引导', async ({ page, workspace }) => {
   await page.getByRole('button', { name: '形状', exact: true }).click();
   await page.getByRole('menuitem', { name: '矩形', exact: true }).click();
-  // Place the shape so its floating toolbar is under the fixed workspace footer.
-  await page.locator('.react-flow__pane').click({ position: { x: 210, y: 203 } });
+  // 画布已延伸至窗口上沿，让形状浮栏仍位于导航的引导入口下方。
+  await page.locator('.react-flow__pane').click({ position: { x: 210, y: 267 } });
   await expect(page.getByRole('status')).toHaveText('已保存到本机');
   await page.getByRole('img', { name: '矩形', exact: true }).click();
   const tools = page.getByRole('toolbar', { name: '形状操作' });

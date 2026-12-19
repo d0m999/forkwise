@@ -978,6 +978,16 @@
   .canvas:has(.canvas-quick-tools) > .workspace-empty button { height: var(--canvas-tool-size); padding: 0 4px; gap: 3px; }
 }
 
+/* 220px 矮窗仍给切换失败提示留出一行，保持快捷栏与创作栏的点击区域分离。 */
+@media (pointer: fine) and (max-height: 239px) and (max-width: 850px) {
+  .workspace:has(> .project-switch-error):has(.canvas-quick-tools) {
+    --canvas-tool-size: clamp(24px, calc((100dvh - 124px) / 4), 34px);
+    --quick-gap: 3px;
+    --canvas-dock-bottom: calc(var(--canvas-tool-size) + 6px);
+    :is(.card-actions.card-floating, .chat-context-tools) button { height: 28px; }
+  }
+}
+
 /* 画布净高连一张卡都放不下时，卡旁操作与选区对话各使用快捷栏右侧的一半，
    保留横向滚动和键盘访问，不覆盖撤销、创作和缩放。 */
 @media (max-height: 310px) and (max-width: 500px),

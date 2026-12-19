@@ -323,7 +323,7 @@ test("切项目等待连续三批输入的最新确认，第二批 ACK 不能放
     if (command.type !== "body.edit") return route.continue();
     const response = await route.fetch(); // Write really succeeds; only the ACK is delayed.
     const value = commandBodyText(command);
-    seen.add(value);
+    seen.add(value!);
     if (value === "A") await a.promise;
     if (value === "AB") await ab.promise;
     if (value === "ABC") await abc.promise;
@@ -1666,7 +1666,7 @@ for (const lostAck of [false, true]) {
       if (c.type === "body.edit") {
         bodyCommands.push(c);
         submitted.push({
-          value: commandBodyText(c),
+          value: commandBodyText(c)!,
           expected: c.expected,
           commandId: c.commandId,
         });
@@ -1846,6 +1846,9 @@ for (const lostAck of [false, true]) {
   test(`R2 完整正文前序组${lostAck ? "丢ACK原命令重试" : "迟ACK"}先于布局，新组合输入保持完整且不阻塞布局落盘`, async ({
     page,
   }, testInfo) => {
+    // D283 按 1 秒分组，让等待服务落盘的耗时不改变 A、B 连续输入的前提。
+    const inputClock = Date.now();
+    await page.clock.setFixedTime(inputClock);
     await openWorkspace(page);
     const projectId = await newCard(page, "split");
     const body = page.getByLabel("卡片正文", { exact: true });
@@ -1887,6 +1890,7 @@ for (const lostAck of [false, true]) {
     try {
       await body.pressSequentially("A");
       await expect.poll(() => written).toBe(true);
+      await page.clock.setFixedTime(inputClock + 200);
       await body.pressSequentially("B");
       // Synthetic events cover the coordinator, not real system IME acceptance.
       await body.dispatchEvent("compositionstart");

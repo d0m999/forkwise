@@ -1005,7 +1005,7 @@ test("混合移动未知ACK保持原键，确定409保整组意图重载显式�
   await panel.getByRole("button", { name: "放弃本次混合移动，保留已保存位置", exact: true }).click();
   await expect(panel).toHaveCount(0);
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
-  expect((await workspace.state()).cards[0].item.pose).toEqual(remote.cards[0].item.pose);
+  expect((await workspace.state()).cards[0]!.item.pose).toEqual(remote.cards[0].item.pose);
   expect(((await workspace.state()) as any).texts[0].item.pose).toEqual(remote.texts[0].item.pose);
   await createTestProject(page);
   await expect(page.getByRole("tab")).toHaveCount(2);
@@ -1244,7 +1244,6 @@ test("副本prepare在途后排样式与冻结副本分别持久恢复，未知�
   await page.reload(); await expect(page.getByRole("status")).toHaveText("已保存到本机");
   await page.locator(".canvas-text-content").click();
   state = (await workspace.state()) as any; const initial = state.texts[0];
-  await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: state.project.id, type: "text.delete", expected: { text: initial.versionId, pose: initial.item.versionId }, payload: { id: initial.id } });
   let hold = true, held = false, release!: () => void, lose = true;
   const gate = new Promise<void>((resolve) => { release = resolve; }), creates: any[] = [], stale: any[] = [];
   await page.route("**/api/mapping/projects/*/map?**", async (route) => {
@@ -1261,6 +1260,9 @@ test("副本prepare在途后排样式与冻结副本分别持久恢复，未知�
     return route.continue();
   });
   try {
+    // 先让生成副本读取已删除的对象，避免后台 changes 先撤下原文或占用 index 拦截。
+    await page.route("**/api/mapping/projects/*/changes?*", async route => { await gate; await route.continue(); });
+    await workspace.execute(page, { commandId: crypto.randomUUID(), projectId: state.project.id, type: "text.delete", expected: { text: initial.versionId, pose: initial.item.versionId }, payload: { id: initial.id } });
     await page.getByRole("button", { name: "生成文字副本", exact: true }).click(); await expect.poll(() => held).toBe(true);
     await page.getByRole("spinbutton", { name: "文字字号", exact: true }).fill("32");
     await page.getByRole("button", { name: "文字居中", exact: true }).click();

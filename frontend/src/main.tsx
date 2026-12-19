@@ -3371,6 +3371,17 @@ function Workspace() {
     layout.revealChat();
   }
   const [cardContextToolbar, setCardContextToolbar] = useState<HTMLDivElement | null>(null);
+  // 选区对话按钮由 Portal 挂载，直接监听实际滚动容器内的焦点变化。
+  useEffect(() => {
+    if (!cardContextToolbar) return;
+    const reveal = ({ target }: FocusEvent) => {
+      if (target instanceof HTMLButtonElement && target.matches(':focus-visible') &&
+        cardContextToolbar.scrollWidth > cardContextToolbar.clientWidth)
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    };
+    cardContextToolbar.addEventListener('focusin', reveal);
+    return () => cardContextToolbar.removeEventListener('focusin', reveal);
+  }, [cardContextToolbar]);
   const [chatCardMenu, setChatCardMenu] = useState<ChatCardMenu>();
   const chatCardsByItem = new Map(state && !selectedConnectors.length && !selectedFrameIds.length &&
     canvasSelection.value.targets.every(target => target.kind === 'item')

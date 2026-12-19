@@ -688,16 +688,32 @@ test('矮窗选卡切换失败，Esc 关闭导航后提示与选区操作各自�
   await page.keyboard.press('Escape');
   await expect(logo).toBeFocused();
   const alert = page.locator('.workspace > .project-switch-error');
-  await expect(alert).toBeInViewport({ ratio: 1 });
-  const header = (await page.locator('.topbar').boundingBox())!;
-  const error = (await alert.boundingBox())!;
-  expect(error.y).toBeGreaterThanOrEqual(header.y + header.height);
-  for (const selector of ['.canvas-quick-tools', '.card-actions', '.chat-context-tools']) {
-    const tools = page.locator(selector);
-    await expect(tools).toBeVisible();
-    expect((await tools.boundingBox())!.y).toBeGreaterThanOrEqual(error.y + error.height);
-    await tools.getByRole('button').last().click({ trial: true });
+  for (const [width, height] of [[521, 240], [521, 220], [640, 240]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(alert).toBeInViewport({ ratio: 1 });
+    const header = (await page.locator('.topbar').boundingBox())!;
+    const error = (await alert.boundingBox())!;
+    expect(error.y).toBeGreaterThanOrEqual(header.y + header.height);
+    for (const selector of ['.canvas-quick-tools', '.card-actions', '.chat-context-tools']) {
+      const tools = page.locator(selector);
+      await expect(tools).toBeVisible();
+      expect((await tools.boundingBox())!.y).toBeGreaterThanOrEqual(error.y + error.height);
+      await tools.getByRole('button').last().click({ trial: true });
+    }
   }
+  const context = page.locator('.chat-context-tools');
+  const add = context.getByRole('button', { name: '加入本次提问' });
+  const pin = context.getByRole('button', { name: '固定到本对话' });
+  // 前面的 trial 会将末项滚入，先还原初始位置，后续只通过键盘移动焦点。
+  await context.evaluate(element => { element.scrollLeft = 0; });
+  await add.focus();
+  await expect(add).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Tab');
+  await expect(pin).toBeFocused();
+  await expect(pin).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Shift+Tab');
+  await expect(add).toBeFocused();
+  await expect(add).toBeInViewport({ ratio: 1 });
 });
 
 for (const mode of ['首屏项目不可读', 'Codex 占满内容区', '矮窗口长名提示']) {

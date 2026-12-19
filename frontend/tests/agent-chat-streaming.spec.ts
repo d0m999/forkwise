@@ -771,16 +771,21 @@ for (const [scenario, title] of Object.entries(interruptionCases)) test(title, a
   let olderDetail: object | undefined;
   let holdOldDetail = false;
   let delivered = 0;
+  let activeDetails = 0;
   await page.route(detailPath, async route => {
-    const response = await route.fetch();
-    if (!response.ok()) return route.fulfill({ response });
-    const detail = await response.json();
-    if (detail.messages.some((row: { text: string }) => row.text === first) && !olderDetail) olderDetail = detail;
-    if (holdOldDetail && detail.busy && olderDetail) {
-      delivered++;
-      return route.fulfill({ response, json: olderDetail });
+    activeDetails++;
+    try {
+      const response = await route.fetch();
+      if (!response.ok()) return await route.fulfill({ response });
+      const detail = await response.json();
+      if (detail.messages.some((row: { text: string }) => row.text === first) && !olderDetail) olderDetail = detail;
+      if (holdOldDetail && detail.busy && olderDetail) {
+        delivered++;
+        await route.fulfill({ response, json: olderDetail });
+      } else await route.fulfill({ response });
+    } finally {
+      activeDetails--;
     }
-    return route.fulfill({ response });
   });
   let sendInterrupt!: () => void;
   const waitForOldRead = new Promise<void>(resolve => { sendInterrupt = resolve; });
@@ -843,6 +848,8 @@ for (const [scenario, title] of Object.entries(interruptionCases)) test(title, a
       await expect(transcript.getByText(second, { exact: true })).toHaveCount(0);
     } else await expect(transcript.getByText(second, { exact: true })).toBeVisible({ timeout: 4000 });
   }
+  // 终态可先于最后一次详情读取呈现。等在途响应发完再撤拦截，避免与 fulfill 争用同一路由。
+  await expect.poll(() => activeDetails).toBe(0);
   await page.unrouteAll({ behavior: 'wait' });
 });
 

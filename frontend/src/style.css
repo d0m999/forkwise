@@ -1033,7 +1033,7 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   --error-clearance: 248px;
   top: var(--error-top);
   max-width: calc(100% - var(--agent-chat-width, 0px) - var(--board-width, 0px) - var(--workspace-gutter) - var(--error-clearance));
-  min-height: 24px;
+  min-height: 22px;
   max-height: calc(100% - var(--error-top) - var(--quick-bottom) - var(--quick-height));
   padding-block: 2px;
   overflow: auto;

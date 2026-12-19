@@ -30,7 +30,10 @@ test("附着到卡片后拖动跟随，解除留在原地，Esc 取消附着，�
   const cardBefore = attached.cards[0]!.item.pose;
   const node = page.locator(".react-flow__node").filter({ has: page.locator(".title-button") });
   await node.click();
-  await page.getByRole("button", { name: "移动卡片：方向键调整位置" }).focus();
+  // 后端读到附着时，前端可能仍在等待回执，移动入口此时禁止按键。
+  const move = page.getByRole("button", { name: "移动卡片：方向键调整位置" });
+  await expect(move).toBeEnabled();
+  await move.focus();
   await page.keyboard.press("ArrowRight");
   await expect.poll(async () => (await workspace.state()).cards[0]!.item.pose.x).toBeGreaterThan(cardBefore.x);
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
