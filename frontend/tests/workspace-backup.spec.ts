@@ -2118,6 +2118,18 @@ test.describe('恢复副本触控', () => {
         await fit.click();
         await expect.poll(() => view.evaluate(el => el.style.transform)).toBe(fitted);
       }
+      // 这里的画布高度与英文 320×568 相当。卡片放大到贴住底边后，再点按钮左上角。
+      await page.setViewportSize({ width: 320, height: 496 });
+      await expect(fit).toBeInViewport({ ratio: 1 });
+      await fit.tap();
+      await expect.poll(scale).toBeCloseTo(1.04, 2);
+      const zoomIn = review.locator('.react-flow__controls-zoomin');
+      for (const offset of [2, 22, 1]) {
+        const before = await scale();
+        const { x, y } = (await zoomIn.boundingBox())!;
+        await page.touchscreen.tap(x + offset, y + offset);
+        await expect.poll(scale, { timeout: 2500 }).toBeGreaterThan(before);
+      }
       // 主工作台的导出 iframe 独立领取任务。核对它仅收到空响应，拒绝其他写请求。
       for (const req of writes) {
         expect(req.frame()).toBe(renderer);
