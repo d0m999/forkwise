@@ -1,3 +1,4 @@
+import { clickBlankCanvas } from './canvas-blank-fixture';
 import { test, expect } from './writing-board-fixture';
 import { connectorSurfaceBox, seedConnectorCard } from './connector-ui-fixture';
 
@@ -161,7 +162,7 @@ test('标签外点Shift点击当前线取消选中而Shift点击空白保留选�
   await expect(input).toHaveCount(0); await expect(label).toHaveText('点线前保存');
   await expect(line, '与未编辑时相同，Shift点击已选线应切换为未选中').toHaveAttribute('aria-pressed', 'false');
   await label.dblclick(); await input.fill('点空白前保存');
-  await page.locator('.react-flow__pane').click({ position: { x: 40, y: 40 }, modifiers: ['Shift'] });
+  await clickBlankCanvas(page, ['Shift']);
   await expect(input).toHaveCount(0); await expect(label).toHaveText('点空白前保存');
   await expect(line, 'Shift点击空白不应清掉当前线选区').toHaveAttribute('aria-pressed', 'true');
   expect((await workspace.state()).connectors![0]!.label!.text).toBe('点空白前保存');
@@ -924,7 +925,7 @@ test('标签沿真实曲线路径拖动只在松开保存一次并接入统一�
     const initialBox = (await label.boundingBox())!, historyUrl = workspace.origin + '/api/mapping/projects/' + encodeURIComponent(projectId) + '/history';
     const history = await (await page.request.get(historyUrl)).json();
     for (const cancel of ['Escape', 'lostpointercapture'] as const) await test.step(cancel + '取消标签预览且晚到松手不写入', async () => {
-      await label.evaluate(element => element.addEventListener('pointerdown', event => { (element as HTMLElement).dataset.labelPointer = String(event.pointerId); }, { once: true }));
+      await label.evaluate((element: HTMLElement) => element.addEventListener('pointerdown', event => { element.dataset.labelPointer = String(event.pointerId); }, { once: true }));
       await label.hover(); await page.mouse.down(); await page.mouse.move(target.x, target.y, { steps: 8 });
       const pointer = Number(await label.getAttribute('data-label-pointer'));
       expect(await label.evaluate((element, id) => element.hasPointerCapture(id), pointer)).toBe(true);
@@ -1031,8 +1032,8 @@ test('标签自动保存保留晚于旧回执的新输入且一个连续编辑�
     await expect.poll(async () => (await workspace.state()).connectors![0]!.label?.text).toBe('前批之后的新输入');
     await expect(input).toHaveValue('前批之后的新输入'); await expect(input).toBeFocused();
     await input.press('Escape'); await expect(input).toHaveCount(0);
-    expect(commands).toHaveLength(2); expect(commands[1].editGroup).toBe(commands[0].editGroup); expect(commands[0].editGroup).toBeTruthy();
-    expect(commands[1].expected).not.toBe(commands[0].expected);
+    expect(commands).toHaveLength(2); expect(commands[1]!.editGroup).toBe(commands[0]!.editGroup); expect(commands[0]!.editGroup).toBeTruthy();
+    expect(commands[1]!.expected).not.toBe(commands[0]!.expected);
     expect((await (await page.request.get(historyUrl)).json()).undo).toHaveLength(beforeHistory.undo.length + 1);
     await page.getByRole('button', { name: '撤销', exact: true }).click();
     await expect(page.getByRole('button', { name: '连线文字', exact: true })).toHaveCount(0);

@@ -1,3 +1,4 @@
+import { panBelowTopbar } from './canvas-blank-fixture';
 import { test, expect, place } from './writing-board-fixture';
 import { openMapping } from '../../backend/src/mapping/storage';
 import { openExportMenu } from './topbar-fixture';
@@ -285,6 +286,7 @@ test('画布长附件名保留文件末尾，窄窗可在写字板复制并回�
   })).toBe(true);
 
   const source = page.locator('.react-flow__node').filter({ has: canvasAttachment });
+  await panBelowTopbar(page);
   await source.locator('.title-button').click();
   await source.getByRole('button', { name: '编辑正文' }).click();
   const board = page.getByRole('complementary', { name: '写字板' });

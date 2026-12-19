@@ -1028,7 +1028,7 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   max-width: calc(100% - 2 * var(--workspace-gutter));
 }
 /* 切换失败后提示留在当前画布。常规窗口让出样式摘要，矮窗左右分列并可滚动阅读全文。 */
-.workspace:has(.canvas:not([inert]) > .connector-style-panel) > .project-switch-error {
+.workspace:has(.canvas:not([inert]) > :is(.connector-style-panel, .chat-context-tools:not(:empty))) > .project-switch-error {
   --error-top: var(--workspace-topbar-height);
   --error-clearance: 248px;
   top: var(--error-top);
@@ -1037,6 +1037,17 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
   max-height: calc(100% - var(--error-top) - var(--quick-bottom) - var(--quick-height));
   padding-block: 2px;
   overflow: auto;
+}
+.workspace:has(.canvas:not([inert]) > .chat-context-tools:not(:empty)):not(:has(.connector-style-panel)) > .project-switch-error {
+  --error-clearance: var(--workspace-gutter);
+  @media (min-height: 401px) {
+    --error-top: calc(var(--workspace-topbar-height) + 72px);
+  }
+  @media (max-height: 284px) and (min-width: 521px) and (max-width: 850px) {
+    left: calc(var(--canvas-quick-right) + 8px);
+    max-width: calc(100% - var(--canvas-quick-right) - 120px);
+    max-height: calc(100% - var(--error-top) - var(--quick-bottom));
+  }
 }
 @media (min-height: 390px) {
   .workspace:has(.canvas:not([inert]) .connector-style-summary[aria-expanded="false"]) > .project-switch-error {
@@ -2737,8 +2748,6 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   .workspace-actions .project-menu > button,
   .project-menu-popover [role="menuitem"] { min-height: 44px; }
   .workspace[data-compact-topbar] { --workspace-search-width: 44px; }
-  .workspace[data-compact-topbar] .workspace-search { top: 4px; height: 44px; }
-  .workspace[data-compact-topbar] .workspace-search .project-search-trigger { height: 44px; }
 }
 /* 紧凑布局给项目名、短编号和溢出入口优先留位，其余场景保持搜索居中。 */
 @media (min-width: 700px) {
@@ -2752,6 +2761,10 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
     }
     & .workspace-search .project-search-short-label, & .workspace-search kbd { display: inline; }
   }
+}
+@media (pointer: coarse) {
+  .workspace[data-compact-topbar] .workspace-search { top: 4px; height: 44px; }
+  .workspace[data-compact-topbar] .workspace-search .project-search-trigger { height: 44px; }
 }
 @media (min-width: 481px) and (max-width: 540px) {
   .workspace[data-compact-topbar] .topbar:has(.project-overflow) {
@@ -3021,6 +3034,9 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   background: var(--workspace-focus);
 }
 
+/* 单独合成画布点阵，更新背景时避免重绘悬浮导航的阴影与圆角。 */
+#project-canvas .react-flow__background { will-change: opacity; }
+
 /* 顶栏高度只给菜单、侧栏和工具避让。组间空白直接交给下方的画布。 */
 .topbar[data-floating] {
   pointer-events: none;
@@ -3141,6 +3157,11 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   z-index: 4;
 }
 .workspace[data-compact-topbar] .topbar:has(.main-views) .workspace-actions { margin-left: 128px; width: calc(100% - 128px); }
+/* 无情境按钮时底板随内容收窄，超出可用列宽时仍在原列内横滚。 */
+.workspace[data-compact-topbar] .topbar[data-floating]:has(.main-views):not(:has(.topbar-context)) .workspace-actions {
+  width: fit-content;
+  justify-self: start;
+}
 /* 紧凑顶栏为搜索和可横滚的操作区留出空间，沿用按钮的完整辅助名称。 */
 .workspace[data-compact-topbar] .project-menu-trigger { padding-inline: 4px; }
 .workspace[data-compact-topbar]:lang(en) .project-menu-trigger svg { display: none; }

@@ -1,3 +1,4 @@
+import { clickBlankCanvas } from './canvas-blank-fixture';
 import { chooseConversation, conversationSwitcher, openConversationList } from './agent-chat-header-fixture';
 import { test, expect } from './writing-board-fixture';
 
@@ -134,7 +135,7 @@ test('混选保留原入口，单独选独立形状不能加入提问', async ({
   const draft = panel.getByRole('textbox', { name: '消息' });
   await expect(draft).toHaveText('混选卡B');
   await page.getByRole('button', { name: '适应画布', exact: true }).click();
-  await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });
+  await clickBlankCanvas(page);
   await expect(selection).toHaveCount(0);
   await shape.click();
   await expect(selection).toHaveCount(1);

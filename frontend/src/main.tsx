@@ -4562,7 +4562,10 @@ function Workspace() {
         let top = pane.top;
         for (const island of document.querySelectorAll('.topbar[data-floating] :is(.workspace-projects, .workspace-search, .workspace-controls, .main-views, .workspace-actions, .project-menu, .chat-entry, .topbar-context)')) {
           const box = island.getBoundingClientRect();
-          if (box.left < right && box.right > left) top = Math.max(top, box.bottom);
+          // 紧凑顶栏第二行的空白可拖动画布，定位卡片时仍让标题避开整行。
+          if ((box.left < right && box.right > left) || island.matches('[data-compact-topbar] .workspace-actions')) {
+            top = Math.max(top, box.bottom);
+          }
         }
         let bottom = pane.bottom;
         for (const tool of view.closest('.canvas')!.querySelectorAll('.canvas-quick-tools, .canvas-tool-dock, .canvas-zoom-tools')) {

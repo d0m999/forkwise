@@ -2,6 +2,7 @@ import { useMessages, WorkspaceLanguage } from './workspace-language';
 import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Project } from './api';
 import { LanguageOptions, type AppearanceControlsProps } from './workspace-appearance';
+import { projectShortId } from './project-tabs';
 import { NewProjectIcon } from './new-project';
 
 type WorkspaceAction = { disabled: boolean; open: (source: HTMLButtonElement) => void };
@@ -202,9 +203,6 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
       {empty && <p>{t.empty}</p>}
       {projects.map(project => {
         const current = project.id === activeProjectId;
-        let length = 6;
-        while (length < project.id.length && projects.some(other =>
-          other.id !== project.id && other.id.startsWith(project.id.slice(0, length)))) length++;
         return <button type="button" key={project.id} data-project-id={project.id} aria-disabled={disabled || undefined}
           aria-current={current} tabIndex={project === tabStop ? 0 : -1}
           onMouseEnter={event => setNameRow(event.currentTarget)} onMouseLeave={() => setNameRow(null)}
@@ -218,7 +216,7 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
             </svg>
             <span>{t.current}</span>
           </span>}
-          <small>{project.id.slice(0, length)}</small>
+          <small>{projectShortId(project.id, projects)}</small>
         </button>;
       })}
     </div>

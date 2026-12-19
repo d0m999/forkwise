@@ -1,3 +1,4 @@
+import { panBelowTopbar } from "./canvas-blank-fixture";
 import {createCanvas,loadImage} from "../../backend/node_modules/@napi-rs/canvas/index.js";
 import { test, expect } from "./writing-board-fixture";
 import {
@@ -80,6 +81,9 @@ test("提问采用画布三行连线标签的实际边框，整块遮住图例�
     },
   );
   await page.reload();
+  const pose = (await workspace.state()).images![0]!.item.pose;
+  await panBelowTopbar(page);
+  expect((await workspace.state()).images![0]!.item.pose).toEqual(pose);
   const image = page.getByRole("img", { name: "合成红图.png" });
   await image.click({ position: { x: 10, y: 10 } });
   await page.getByRole("button", { name: "固定到本对话", exact: true }).click();
@@ -220,6 +224,9 @@ test("放大的两条黑白线按画布浏览器插值，传入图保留过渡�
     pose: { x: 10, y: 20, width: 96, height: 32, rotation: 0 },
   });
   await page.reload();
+  const pose = (await workspace.state()).images![0]!.item.pose;
+  await panBelowTopbar(page);
+  expect((await workspace.state()).images![0]!.item.pose).toEqual(pose);
   const node = page.getByRole("img", { name: "合成细线.png" });
   await expect(node.locator("img")).toBeVisible();
   await node.locator("img").evaluate((el: HTMLImageElement) => el.decode());
@@ -374,6 +381,9 @@ test('36px 粗体批注附着到图片后的实际字高与画布一致', async 
   await execute('text.create',{id:'glyph',content:{runs:[{text:'H',bold:true,color:'#f00000'}],fontSize:36,lineHeight:1.5,align:'left',widthMode:'fixed',width:95},
     pose:{x:80,y:65,width:95,height:54}});
   await page.reload();
+  const pose = (await workspace.state()).images![0]!.item.pose;
+  await panBelowTopbar(page);
+  expect((await workspace.state()).images![0]!.item.pose).toEqual(pose);
   const text=page.locator('.canvas-text-content');
   await text.click();
   await page.getByRole('button',{name:'附着到卡片或图片',exact:true}).click();

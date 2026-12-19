@@ -80,12 +80,17 @@ function placeNear(
 function readPositions(surface: HTMLElement, bar: HTMLElement, popup?: HTMLElement | null) {
   const canvas = surface.closest(".canvas");
   if (!canvas) return null;
-  const a = surface.getBoundingClientRect(), c = canvas.getBoundingClientRect();
+  const workspace = canvas.closest(".workspace")!;
+  const a = surface.getBoundingClientRect(), pane = canvas.getBoundingClientRect();
+  // 画布延伸到窗口上沿，选区操作仍在悬浮导航下方的可见区域定位。
+  const top = Math.max(pane.top, workspace.querySelector(".topbar[data-floating]")?.getBoundingClientRect().bottom ?? 0);
+  const c = new DOMRect(pane.left, top, pane.width, pane.bottom - top);
   const barSize = bar.getBoundingClientRect();
   const inset = bar.matches(".card-actions") && barSize.height <= 52 && c.height <= 230 ? 2 : 8;
   const bounds = new DOMRect(c.left + 8, c.top + inset, c.width - 16, c.height - 2 * inset);
-  if (!overlaps(a, c) || bounds.width <= 0 || bounds.height <= 0) return null;
+  if (!overlaps(a, pane) || bounds.width <= 0 || bounds.height <= 0) return null;
   const reserved = [
+    ...workspace.querySelectorAll(":scope > .project-switch-error"),
     ...canvas.querySelectorAll(".connector-entry, .connector-endpoint, .canvas-tool-dock, .canvas-quick-tools, .chat-context-tools, .creation-tools, .canvas-zoom-tools"),
   ].map(element => element.getBoundingClientRect())
     .filter(box => box.width > 0 && box.height > 0 && overlaps(box, c));

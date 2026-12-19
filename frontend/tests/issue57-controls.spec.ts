@@ -1,3 +1,4 @@
+import { panBelowTopbar } from './canvas-blank-fixture';
 import { test, expect, place } from './writing-board-fixture';
 import { connectorSvgEnds, connectorWorldPoint } from './connector-ui-fixture';
 import { createFrameCommand } from '../src/canvas-frame-commands';
@@ -26,7 +27,7 @@ for (const width of [1360, 760]) test(`${width}px 四卡样例的浮栏衔接标
   for (const [id, from, a, to, b, path, text] of [
     ['sample-line-1', 'title', 'right', 'short', 'left', 'straight', '等交付凭证'],
     ['sample-line-2', 'short', 'bottom', 'overlap', 'top', 'curve', '核对到账'],
-  ]) {
+  ] as const) {
     await run('connector.create', { id, path, start: { kind: 'bound', itemId: itemId(from), side: a },
       end: { kind: 'bound', itemId: itemId(to), side: b } });
     const connector = (await workspace.state()).connectors!.find(line => line.id === id)!;
@@ -193,6 +194,7 @@ for (const width of [1360, 760]) test(`${width}px 卡面占满上下空间时，
   const second = await connectorWorldPoint(page, { x: cardBox.x + cardBox.width + 95, y: cardBox.y + 140 });
   await run('connector.create', { id: 'edge-line', path: 'straight', start: { kind: 'free', point: first }, end: { kind: 'free', point: second } });
   await page.reload();
+  await panBelowTopbar(page);
   await page.getByRole('button', { name: '靠边的卡片' }).click();
   const toolbar = page.getByRole('toolbar', { name: '卡片操作' });
   await expect(toolbar).toBeVisible();
@@ -381,13 +383,17 @@ for (const width of [1360, 760]) test(`${width}px 卡边浮层和层级面板保
   const card = page.getByRole('button', { name: '上下贴边', exact: true });
   const historyBox = (await history.boundingBox())!, dockBox = (await dock.boundingBox())!;
   const canvas = (await page.locator('.canvas').boundingBox())!;
+  const topbar = (await page.locator('.topbar').boundingBox())!;
   await run('thought.create', { id: 'dock-card', title: '上下贴边', text: '保留卡片正文入口', x: 1, y: 0 });
   for (const target of [historyBox, dockBox]) {
     const { item } = (await workspace.state()).cards[0]!;
-    await run('pose.batch', { poses: [{ id: 'dock-card', x: target.x - canvas.x, y: 0, width: 280, height: target.y - canvas.y - 12 }] },
+    await run('pose.batch', { poses: [{ id: 'dock-card', x: target.x - canvas.x, y: 0, width: 280, height: target.y - topbar.height - 12 }] },
       { 'dock-card': item.versionId });
     await page.reload();
     await expect(page.getByRole('status')).toHaveText('已保存到本机');
+    await panBelowTopbar(page);
+    const placed = (await page.locator('.thought-card').boundingBox())!;
+    expect(placed.y + placed.height).toBeCloseTo(target.y - 12);
     await card.click();
     const toolbar = page.getByRole('toolbar', { name: '卡片操作' });
     await toolbar.getByRole('button', { name: '层级' }).click();

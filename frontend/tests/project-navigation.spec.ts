@@ -1047,13 +1047,21 @@ test('320×568 同名研究的全名提示避开其他行，键盘和鼠标按�
   const id = (await first.getAttribute('data-project-id'))!;
   await page.keyboard.press('Enter');
   await expect(selected).toHaveAttribute('data-project-id', id);
-  await logo.click();
+  await expect(selected.locator('small')).toHaveText(id.slice(0, 7));
+  await page.getByRole('button', { name: /^更多项目 / }).click();
   const other = ids.find(value => value !== id)!;
   const target = rows.filter({ hasText: other.slice(0, 7) });
   await target.hover();
   await expect(tip).toHaveText(name);
   await target.click();
   await expect(selected).toHaveAttribute('data-project-id', other);
+  await expect(selected.locator('small')).toHaveText(other.slice(0, 7));
+  await page.setViewportSize({ width: 1920, height: 900 });
+  for (const projectId of ids) {
+    const number = `[data-project-id="${projectId}"] small`;
+    await expect(page.locator('.project-tabs ' + number)).toHaveText(projectId.slice(0, 7));
+    await expect(page.locator('.project-tab-measure ' + number)).toHaveText(projectId.slice(0, 7));
+  }
 });
 
 test('Logo 的 8 个研究中同名和同前缀可辨认，鼠标和键盘可读完 240 字全名', async ({ page, workspace, browserName }, info) => {

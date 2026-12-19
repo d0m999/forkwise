@@ -182,6 +182,18 @@
       }
     }
   }
+  /* 极矮窗口的左半边已由导航占用。快捷操作从画布中线开始，保存状态在缩放和署名之间。 */
+  @media (pointer: fine) and (max-height: 284px) and (min-width: 521px) {
+    .workspace:has(> .project-nav:not([aria-modal])):has(.canvas-quick-tools):not([data-agent-chat-open], :has(.canvas.with-editor)) {
+      & .canvas-quick-tools { left: 50%; }
+      & .save-state:has(> [role="status"]:only-child) {
+        inset: auto 30% 0;
+        max-height: var(--canvas-dock-bottom);
+        margin-inline: auto;
+        padding-block: 2px;
+      }
+    }
+  }
 }
 
 .react-flow__controls.canvas-zoom-tools {
@@ -849,6 +861,12 @@
   .chat-context-tools > span { display: flex; white-space: nowrap; }
   .chat-context-tools button { height: 34px; padding: 1px; font-size: 12px; line-height: 1.2; }
   .chat-context-tools > button { width: 40px; }
+  .workspace:has(> .project-switch-error) .chat-context-tools {
+    @media (max-height: 284px) and (min-width: 521px) {
+      max-width: 100px;
+    }
+    & > button { width: 88px; padding-inline: 4px; }
+  }
   .workspace[data-zoom-row] .canvas-tool-dock { padding-block: 1px; }
 }
 

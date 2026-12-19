@@ -92,6 +92,18 @@ test('画布到顶，左右空隙可平移，浮岛与控件不穿透，点阵�
     await page.mouse.move(x + 24, y + 12, { steps: 4 });
     await page.mouse.up({ button: 'middle' });
     expect(await viewport.getAttribute('style')).toBe(before);
+    if (width === 850) {
+      const row = (await page.locator('.workspace-actions').boundingBox())!;
+      const point = { x: width / 2, y: row.y + row.height / 2 };
+      expect(row.x + row.width).toBeLessThan(point.x);
+      expect(await page.evaluate(p => document.elementFromPoint(p.x, p.y)?.matches('.react-flow__pane'), point)).toBe(true);
+      const startY = await viewport.evaluate(el => new DOMMatrix(getComputedStyle(el).transform).f);
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down({ button: 'middle' });
+      await page.mouse.move(point.x, point.y + 12, { steps: 4 });
+      await page.mouse.up({ button: 'middle' });
+      await expect.poll(() => viewport.evaluate(el => new DOMMatrix(getComputedStyle(el).transform).f)).toBe(startY + 12);
+    }
   }
   for (const enabled of [false, true]) {
     await page.locator('.workspace-brand').click();

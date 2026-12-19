@@ -1,3 +1,4 @@
+import { clickBlankCanvas } from './canvas-blank-fixture';
 import { test, expect } from './writing-board-fixture';
 import { fiveMembers } from './group-selection-fixture';
 
@@ -177,7 +178,7 @@ test('D414写字板editable内真实组合键不修改所选Group', async ({ pag
   const f = await fiveMembers(page, workspace);
   await page.getByRole('button', { name: '编辑正文', exact: true }).click();
   await page.getByRole('button', { name: '与画布并排', exact: true }).click();
-  await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });
+  await clickBlankCanvas(page);
   await expect(page.locator('.react-flow__node.selected')).toHaveCount(0);
   // 并排时右上方的样式面板会遮住椭圆，点同组左下方的图片选中整组。
   await f.visuals.image.click();

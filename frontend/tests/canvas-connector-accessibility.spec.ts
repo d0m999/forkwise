@@ -1,3 +1,4 @@
+import { panBelowTopbar } from './canvas-blank-fixture';
 import { test, expect } from './writing-board-fixture';
 import type { Locator, Page } from '@playwright/test';
 import type { Command, ProjectHistory, Receipt } from '../../backend/src/mapping/contracts';
@@ -65,6 +66,7 @@ test('窄屏底栏的连线入口具有可见焦点且实际可达', async ({ pa
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'connector.create', expected: null,
     payload: { id: 'narrow-line', path: 'straight', start: { kind: 'free', point: { x: 40, y: 70 } }, end: { kind: 'free', point: { x: 300, y: 90 } } } });
   await page.reload(); await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  await panBelowTopbar(page);
   const before = await workspace.state(), historyUrl = workspace.origin + '/api/mapping/projects/' + encodeURIComponent(projectId) + '/history', history = await (await page.request.get(historyUrl)).json();
   const boxes: unknown[] = [], commands: unknown[] = []; page.on('request', request => { if (request.url().endsWith('/api/mapping/execute') && request.postDataJSON()?.type.startsWith('connector.')) commands.push(request.postDataJSON()); });
   const tool = page.getByRole('button', { name: '连线', exact: true });

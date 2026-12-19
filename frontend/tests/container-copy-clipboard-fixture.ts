@@ -253,13 +253,13 @@ export async function withNativeCanvasClipboard<T>(page: Page, origin: string, r
       });
       const text = card.title || '画布对象';
       const projectId = state.project.id;
-      const document = { kind: 'forkwise-canvas-snapshot', version: 1, objects: [expectedCard(card)], connectors: [],
+      const snapshot = { kind: 'forkwise-canvas-snapshot', version: 1, objects: [expectedCard(card)], connectors: [],
         ...(tags.length || assets.length ? { library: { tags, assets } } : {}) };
       // The first UUID requested by this scoped action is the cut ID. All
       // other UUIDs still come from Chrome, and the API checks this same ID.
       const cutId = kind === 'cut' ? crypto.randomUUID() : null;
-      const copy = { ...document, sourceProjectId: projectId };
-      const documents = cutId ? [{ ...document, cut: { cutId, sourceProjectId: projectId } }, copy] : [copy];
+      const copy = { ...snapshot, sourceProjectId: projectId };
+      const documents = cutId ? [{ ...snapshot, cut: { cutId, sourceProjectId: projectId } }, copy] : [copy];
       const expected = documents.map(value => {
         const raw = JSON.stringify(value), index = nextFile++;
         const file = join(directory, 'expected-' + index + '.json');
@@ -270,7 +270,7 @@ export async function withNativeCanvasClipboard<T>(page: Page, origin: string, r
         if (command('save', original) !== 'SAVED') throw new Error('系统剪贴板原值未保存');
         saved = true;
       }
-      attempt = { url, text, remaining: [...expected], first: expected[0]!.raw, firstConfirmed: false, beforeWrite };
+      attempt = { url, text, remaining: [...expected], first: expected[0]!.raw, firstConfirmed: false, ...(beforeWrite && { beforeWrite }) };
       await page.evaluate(({ cutId, url }) => {
         const scope = window as typeof window & {
           __forkwiseNativeCanvasWrite(phase: 'before' | 'after', raw?: number[], text?: number[]): Promise<void>;

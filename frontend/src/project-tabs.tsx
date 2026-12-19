@@ -3,6 +3,13 @@ import { useTooltips } from './workspace-appearance';
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { Project } from './api';
 
+export function projectShortId(id: string, projects: Project[]) {
+  let length = 6;
+  while (length < id.length && projects.some(other =>
+    other.id !== id && other.id.startsWith(id.slice(0, length)))) length++;
+  return id.slice(0, length);
+}
+
 export function ProjectTabs({ projects, activeProjectId, disabled, compact, containerRef, onSelect, onMore }: {
   projects: Project[];
   activeProjectId: string | undefined;
@@ -97,7 +104,7 @@ export function ProjectTabs({ projects, activeProjectId, disabled, compact, cont
           onClick={() => { if (!disabled) onSelect(project.id); }}
           title={duplicate ? `${project.name} · ${project.id}` : project.name}>
           <span className="project-name">{project.name}</span>
-          {duplicate && <small>{project.id.slice(0, 6)}</small>}
+          {duplicate && <small>{projectShortId(project.id, projects)}</small>}
         </button>;
       })}
     </div>
@@ -105,7 +112,7 @@ export function ProjectTabs({ projects, activeProjectId, disabled, compact, cont
       {projects.map(project => {
         const duplicate = projects.some(other => other.id !== project.id && other.name === project.name);
         return <button key={project.id} data-project-id={project.id} aria-selected={project.id === activeProjectId} tabIndex={-1}>
-          <span className="project-name">{project.name}</span>{duplicate && <small>{project.id.slice(0, 6)}</small>}
+          <span className="project-name">{project.name}</span>{duplicate && <small>{projectShortId(project.id, projects)}</small>}
         </button>;
       })}
     </div>

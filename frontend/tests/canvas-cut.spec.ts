@@ -1,3 +1,4 @@
+import { clickBlankCanvas } from './canvas-blank-fixture';
 import { createTestProject } from "./project-fixture";
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -352,7 +353,7 @@ test.describe('跨项目剪切包边界', () => {
     await expect(page.locator(`[role="tab"][data-project-id="${targetId}"]`)).toHaveAttribute('aria-selected', 'true');
     const pane = (await page.locator('.react-flow__pane').boundingBox())!;
     await page.mouse.move(pane.x + 420, pane.y + 300);
-    await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });
+    await clickBlankCanvas(page);
     await page.locator('.canvas').press('Meta+v');
     await expect(page.getByRole('status')).toHaveText('已保存到本机');
     await expect.poll(async () => (await (await page.request.get(`${workspace.origin}/api/mapping/projects/${targetId}`)).json()).cards.length).toBe(1);
@@ -411,7 +412,7 @@ test.describe('外端在剪切后被修改', () => {
     const moved = (await workspace.state()).cards.find(card => card.id === 'b')!;
     await execute('card.edit', { id: 'b', text: '乙的新正文，长度明显增加以触发增高', x: 640, y: 480 },
       { body: moved.body.versionId, pose: moved.item.versionId });
-    await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });
+    await clickBlankCanvas(page);
     await expectRejectedPaste(page, envelope.cut.cutId);
     const after = await workspace.state();
     expect(after.cards.map(card => card.id)).toEqual(['b']);
@@ -464,7 +465,7 @@ test.describe('外端在剪切后被修改', () => {
     const cutUrl = `${workspace.origin}/api/mapping/projects/${projectId}/cuts/${envelope.cut.cutId}`;
     const frame = (await workspace.state()).frames!.find(value => value.id === 'frame')!;
     await execute('frame.edit', { id: 'frame', name: '改过名', background: null }, frame.versionId);
-    await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });
+    await clickBlankCanvas(page);
     await expectRejectedPaste(page, envelope.cut.cutId);
     const after = await workspace.state();
     expect(after.cards).toEqual([]);
@@ -510,7 +511,7 @@ test.describe('外端在剪切后被修改', () => {
     const moved = (await workspace.state()).cards.find(card => card.id === 'b')!;
     await execute('card.edit', { id: 'b', text: '成员 b 的新正文，长度明显增加以触发增高', x: 660, y: 520 },
       { body: moved.body.versionId, pose: moved.item.versionId });
-    await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });
+    await clickBlankCanvas(page);
     await expectRejectedPaste(page, envelope.cut.cutId);
     const after = await workspace.state();
     expect(after.cards.map(card => card.id).sort()).toEqual(['b', 'c']);

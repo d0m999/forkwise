@@ -1,3 +1,5 @@
+import type { ProjectState } from '../src/api';
+import { clickBlankCanvas } from './canvas-blank-fixture';
 import { createTestProject } from "./project-fixture";
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -12,14 +14,11 @@ const artifacts = join(repo, 'backend/artifacts/issue45-20261109');
 const systemClipboard = process.env.FORKWISE_SYSTEM_CLIPBOARD === '1';
 const artifact = (name: string) => join(artifacts, name);
 
-type Project = { project: { id: string; revision: number };
-  cards: { id: string; title: string; item: { id: string; pose: { x: number; y: number } } }[];
-  connectors?: { id: string }[] };
 // 源/目标项目按 id 显式读取：workspace.state() 固定读首个项目，跨项目断言会假通过。
-async function read(page: Page, workspace: Workspace, projectId: string): Promise<Project> {
+async function read(page: Page, workspace: Workspace, projectId: string): Promise<ProjectState> {
   const response = await page.request.get(`${workspace.origin}/api/mapping/projects/${projectId}`);
   expect(response.ok(), `读取项目 ${projectId} 失败：${response.status()} ${await response.text()}`).toBe(true);
-  return response.json() as Promise<Project>;
+  return response.json() as Promise<ProjectState>;
 }
 async function readClipboard(page: Page) {
   return page.evaluate(async () => {
@@ -86,7 +85,7 @@ async function pasteInto(page: Page, targetId: string, native?: NativeCanvasClip
   await expect(page.locator(`[role="tab"][data-project-id="${targetId}"]`)).toHaveAttribute('aria-selected', 'true');
   const pane = (await page.locator('.react-flow__pane').boundingBox())!;
   await page.mouse.move(pane.x + 420, pane.y + 260);
-  await page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });
+  await clickBlankCanvas(page);
   const paste = () => page.locator('.canvas').press('Meta+v');
   if (native) await native.paste(paste);
   else await paste();

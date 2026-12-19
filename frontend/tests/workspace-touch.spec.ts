@@ -1,3 +1,4 @@
+import { clickBlankCanvas, panBelowTopbar } from './canvas-blank-fixture';
 import type { Page } from '@playwright/test';
 import { expect, place, test } from './writing-board-fixture';
 import { openExportMenu } from './topbar-fixture';
@@ -482,8 +483,12 @@ for (const [width, height, offset] of [
     const card = page.locator('.card-actions.card-floating');
     const title = page.locator('.title-button');
     const editor = page.getByLabel('卡片标题', { exact: true });
-    await page.locator('.react-flow__pane').click({ position: { x: 18, y: 6 } });
+    if (width === 960) await page.locator('.react-flow__pane').click({ position: { x: 18, y: 6 } });
+    else await clickBlankCanvas(page);
     await expect(card).toHaveCount(0);
+    const pose = (await _workspace.state()).cards[0]!.item.pose;
+    await panBelowTopbar(page);
+    expect((await _workspace.state()).cards[0]!.item.pose).toEqual(pose);
     const center = await title.evaluate(button => {
       const range = document.createRange();
       range.selectNodeContents(button);
@@ -491,6 +496,7 @@ for (const [width, height, offset] of [
       return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     });
     await expect(title).toBeVisible();
+    expect(await title.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), center)).toBe(true);
     await page.mouse.dblclick(center.x, center.y);
     await expect(editor).toBeFocused();
     await editor.press('Escape');
