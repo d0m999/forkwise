@@ -2121,3 +2121,69 @@ for (const stage of ['目标画布', '项目列表']) {
     await expect(page.getByRole('button', { name: '项目导航', exact: true })).toBeFocused();
   });
 }
+
+test('固定导航切换失败时错误留在导航内，英文入口完整且可原地重试', async ({ page, workspace }) => {
+  const { project } = await workspace.state();
+  await createTestProject(page, '原研究');
+  const nav = page.locator('#project-navigation');
+  const logo = page.locator('.workspace-brand');
+  await logo.click();
+  await nav.getByRole('button', { name: '语言', exact: true }).click();
+  await nav.getByRole('button', { name: 'English', exact: true }).click();
+  await nav.getByRole('button', { name: 'Keep open' }).click();
+  const target = nav.locator(`[data-project-id="${project.id}"]`);
+  await page.setViewportSize({ width: 521, height: 220 });
+  await page.route(`**/projects/${project.id}/map?view=index*`, route =>
+    route.fulfill({ status: 503, json: { message: '目标项目暂时无法读取' } }), { times: 1 });
+  await target.press('Enter');
+  const alert = nav.getByRole('alert');
+  await expect(alert).toContainText('目标项目暂时无法读取');
+  for (const height of [220, 240, 360, 361]) {
+    await page.setViewportSize({ width: 521, height });
+    await expect(target).toBeFocused();
+    await expect(alert).toBeInViewport({ ratio: 1 });
+    const panel = (await nav.boundingBox())!;
+    const error = (await alert.boundingBox())!;
+    expect(error.y + error.height).toBeLessThanOrEqual(panel.y + panel.height);
+    expect(await nav.locator('.project-nav-workspace > button').evaluateAll(buttons => buttons.every(button => {
+      const range = document.createRange();
+      range.selectNodeContents(Array.from(button.children).find(child => child.getClientRects().length > 0) ?? button);
+      return range.getClientRects().length === 1;
+    }))).toBe(true);
+  }
+  await page.keyboard.press('Enter');
+  await expect(target).toHaveAttribute('aria-current', 'true');
+  await expect(alert).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(logo).toBeFocused();
+});
+
+test.describe('固定导航与 Codex 侧栏并排', () => {
+  test.use({ hasTouch: true });
+  test('极矮触屏快捷栏和样式保留独立命中区，放宽后导航也避开摘要', async ({ page, workspace: _workspace }) => {
+    await page.route('**/api/agent-chat/status*', route => route.fulfill({ json: { loggedIn: false, modelAvailable: false } }));
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).tap();
+    await page.locator('.chat-divider').press('End');
+    await page.locator('.workspace-brand').tap();
+    const nav = page.locator('#project-navigation');
+    await nav.getByRole('button', { name: '语言', exact: true }).tap();
+    await nav.getByRole('button', { name: 'English', exact: true }).tap();
+    await nav.getByRole('button', { name: 'Keep open' }).tap();
+    for (const [width, height, chatWidth] of [[800, 220, 400], [1220, 375, 520]] as const) {
+      await page.setViewportSize({ width, height });
+      await expect(page.locator('.chat-divider')).toHaveAttribute('aria-valuenow', String(chatWidth));
+      const quick = page.locator('.canvas-quick-tools');
+      const left = (await (width === 800 ? quick : nav).boundingBox())!;
+      const styles = (await page.locator('.connector-style-panel').boundingBox())!;
+      expect(left.x + left.width).toBeLessThanOrEqual(styles.x);
+      const more = quick.getByRole('button').last();
+      expect((await more.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+      expect(await more.evaluate(button => {
+        const box = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(box.right - 0.5, box.top + box.height / 2));
+      })).toBe(true);
+      // tap 相对内边距定位，扣除左侧 1px 边框后落在按钮最右像素。
+      await more.tap({ position: { x: 42, y: 21 }, trial: true });
+    }
+  });
+});

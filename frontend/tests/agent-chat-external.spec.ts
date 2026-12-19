@@ -340,7 +340,7 @@ for (const inputRejection of [
       if (writes.length === 6) return route.fulfill({ status: 503, json: { code: 'CODEX_DISPATCH_NOT_STARTED', message: '合成原生连接暂不可用。' } });
       if (writes.length === 7) return route.fulfill({ status: 503, json: { code: 'CODEX_UNAVAILABLE', message: '合成发送回执未知。' } });
     } else expect(endpoint).toBe(row.id);
-    return route.fulfill({ json: { ...row, busy: false,
+    return route.fulfill({ headers: { 'x-test-stage': stage }, json: { ...row, busy: false,
       messages: [{ id: 'turn-status-earlier', role: 'turn-status', text: '较早一轮已中断。', turnStatus: 'interrupted' },
         ...(stage === 'failed' ? [{ id: 'recorded-reply', role: 'assistant', text: '回读已找到本轮保留的合成内容。' }] : [])],
       ...(stage === 'previous' && { nativeTurn: { id: 'previous-terminal', status: 'completed' } }),
@@ -410,7 +410,9 @@ for (const inputRejection of [
   await expect(chat.getByRole('alert').filter({ hasText: '尚未读到上一轮之后经核对的回合结果' })).toBeVisible();
   await expect(confirm).toBeDisabled();
   stage = 'conflicting';
-  const conflictingRead = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/' + row.id));
+  // 前一阶段的后台回读可能仍在途。只核对本阶段的响应，正文单独断言。
+  const conflictingRead = page.waitForResponse(response =>
+    new URL(response.url()).pathname.endsWith('/' + row.id) && response.headers()['x-test-stage'] === 'conflicting');
   await verifyReceipt.click();
   expect(await (await conflictingRead).json()).not.toHaveProperty('nativeTurn');
   await expect(chat.getByRole('alert').filter({ hasText: '尚未读到上一轮之后经核对的回合结果' })).toBeVisible();
@@ -442,6 +444,8 @@ test('外部确认回读发现固定材料同数替换时收回旧授权', async
     expected: { frame: null, groups: {}, containment: { [member.item.id]: null }, poses: { [member.item.id]: member.item.versionId } },
     payload: { id: frameId, itemIds: [member.item.id], pose: { x: x - 10, y: y - 10, width: width + 20, height: height + 20 } } });
   const frame = (await workspace.state()).frames!.find(item => item.id === frameId)!;
+  // 先让画布同步新分区，避免初次回读在确认点击前切换固定材料。
+  await expect(page.getByRole('group', { name: `分区：${frame.name}`, exact: true })).toBeVisible();
   const row = { id: 'changed-pin', threadId: 'change-thread', external: true, model: 'gpt-6-luna', projectId: project.id };
   let pinned = old.id;
   let holdCheck = false;

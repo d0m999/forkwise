@@ -36,10 +36,13 @@ function reader(page: Page, workspace: Workspace, records: MapRecord[], hold: (r
   await expect.poll(async () => await page.locator('.workspace').getAttribute('data-revision') === String((await workspace.state()).project.revision)).toBe(true);
   const hosts = await workspace.state();
   const card = hosts.cards[0]!, shape = hosts.shapes![0]!;
+  // 先暂停原页轮询，防止它的详情请求混进 reload 后的冷开快照。
+  const nextPoll = gate();
+  await page.route(/\/api\/mapping\/projects\/[^/]+\/changes\?/, async route => { await nextPoll.wait; await route.continue(); });
   await execute('connector.create', { id: 'line-bound', start: { kind: 'bound', itemId: card.item.id, side: 'right' }, end: { kind: 'bound', itemId: shape.item.id, side: 'left' } });
   await execute('connector.create', { id: 'line-tail', start: { kind: 'free', point: { x: -80, y: 60 } }, end: { kind: 'free', point: { x: 180, y: -40 } } });
   const pinned = await workspace.state();
-  const moduleGate = gate(), servedGate = gate(), nextPoll = gate();
+  const moduleGate = gate(), servedGate = gate();
   const moduleRecords: MapRecord[] = [], servedRecords: MapRecord[] = [];
   let moduleHeld: MapRecord | undefined, moduleProjection: WorkspaceProjection | undefined, moduleError: unknown, settled = false;
   let servedHeld: MapRecord | undefined, servedRoot: CompactPage | undefined;
@@ -75,7 +78,6 @@ function reader(page: Page, workspace: Workspace, records: MapRecord[], hold: (r
     expect(servedHeld, '真实served工作台不能在最后连线详情完成前发布根快照').toBeDefined();
     expect(servedHeld!.body.snapshot).toBe(servedRoot!.snapshot); expect(servedHeld!.body.revision).toBe(servedRoot!.revision);
     expect(servedRoot!.revision).toBe(servedExpected.project.revision);
-    await page.route(/\/api\/mapping\/projects\/[^/]+\/changes\?/, async route => { await nextPoll.wait; await route.continue(); });
     const latest = servedExpected.connectors!.find(value => value.id === line.id)!;
     await execute('connector.reconnect', { id: line.id, endpoint: 'end', value: { kind: 'free', point: { x: 700, y: -120 } } }, latest.versionId);
     const waitingMarkers = await page.locator('.workspace').evaluateAll(elements => elements.map(element => element.getAttribute('data-snapshot')));
