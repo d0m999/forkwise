@@ -29,6 +29,16 @@ type ToolButtonProps = ComponentPropsWithRef<'button'> & {
   hint?: string;
 };
 
+// 固定提示不受横滚容器裁剪，按钮滚出时只隐藏提示，保留键盘焦点。
+function observeHintTarget(hint: HTMLSpanElement | null) {
+  if (!hint) return;
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) hint.hidden = !entry.isIntersecting;
+  });
+  observer.observe(hint.parentElement!);
+  return () => observer.disconnect();
+}
+
 export function CanvasToolButton({ label, hint = label, children, ...props }: ToolButtonProps) {
   const ui = useResearchText();
   const tooltips = useTooltips();
@@ -40,7 +50,7 @@ export function CanvasToolButton({ label, hint = label, children, ...props }: To
         {icons[label]}
       </svg>
       {children}
-      {tooltips && <span role="tooltip" className="canvas-tool-hint">{ui(hint)}</span>}
+      {tooltips && <span ref={observeHintTarget} role="tooltip" className="canvas-tool-hint">{ui(hint)}</span>}
     </button>
   );
 }

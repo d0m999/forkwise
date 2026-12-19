@@ -498,3 +498,41 @@ for (const [width, height, offset] of [
     await expect(title).toHaveText('卡片');
   });
 }
+
+test('触屏横滚创作栏时，屏外视频按钮保留焦点，提示随按钮隐藏和恢复', async ({ page, workspace: _workspace }) => {
+  const dock = page.locator('.canvas-tool-dock');
+  const video = dock.getByRole('button', { name: '添加视频链接' });
+  const hint = video.getByRole('tooltip');
+  await place(page, '卡片', 100, 65);
+  for (const [width, height] of [[320, 433], [320, 320], [960, 400]] as const) {
+    if (width === 960) {
+      await page.setViewportSize({ width: 1360, height: 900 });
+      await page.getByRole('button', { name: '写字板', exact: true }).click();
+      await page.getByRole('button', { name: '与画布并排', exact: true }).click();
+      await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    }
+    await page.setViewportSize({ width, height });
+    await dock.evaluate(bar => { bar.scrollLeft = bar.scrollWidth; });
+    await video.tap();
+    const dialog = page.getByRole('dialog', { name: '添加视频链接' });
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(video).toBeFocused();
+    await expect(hint).toBeInViewport({ ratio: 1 });
+    const tip = (await hint.boundingBox())!;
+    const quick = (await page.locator('.canvas-quick-tools').boundingBox())!;
+    expect(tip.y + tip.height).toBeLessThanOrEqual(quick.y);
+    await dock.evaluate(bar => { bar.scrollLeft = 0; });
+    await expect(video).not.toBeInViewport();
+    await expect(hint).toBeHidden({ timeout: 2500 });
+    await expect(video).toBeFocused();
+    await dock.evaluate(bar => { bar.scrollLeft = bar.scrollWidth; });
+    await expect(hint).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Shift+Tab');
+    await expect(dock.getByRole('button', { name: '图片', exact: true })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(video).toBeFocused();
+    await expect(hint).toBeInViewport({ ratio: 1 });
+  }
+});

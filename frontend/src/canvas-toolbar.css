@@ -361,7 +361,7 @@
   display: none;
 }
 
-.canvas-tool-button:not([aria-expanded="true"]):is(:hover, :focus-visible) .canvas-tool-hint {
+.canvas-tool-button:not([aria-expanded="true"]):is(:hover, :focus-visible) .canvas-tool-hint:not([hidden]) {
   display: block;
 }
 
@@ -1231,6 +1231,7 @@
     scrollbar-width: none;
     padding-block: 2px;
     .canvas-tool-button, .canvas-tool-divider, .canvas-tool-presets { flex: none; }
+    .canvas-tool-hint { bottom: calc(100% + var(--quick-height) + var(--quick-gap)); }
     .canvas-preset-menu, .canvas-tool-hint {
       position: fixed;
       left: 50%;
@@ -1288,7 +1289,17 @@
       max-width: 100%;
       white-space: normal;
     }
-    .canvas-quick-tools .canvas-tool-hint { bottom: calc(100% + var(--quick-height) + var(--quick-gap)); }
+    .canvas-tool-hint { bottom: calc(100% + var(--quick-height) + var(--quick-gap)); }
+    /* 极矮窗口的提示横跨两列，避免折行后被顶栏或保存状态盖住。 */
+    .canvas-tool-dock .canvas-tool-hint {
+      left: calc((100% - var(--zoom-width)) / 2);
+      width: max-content;
+      max-width: calc(100% + var(--zoom-width));
+      padding: 2px 4px;
+    }
+    .canvas-dock-stack:has(.canvas-tool-dock .canvas-tool-button:is(:hover, :focus-visible) .canvas-tool-hint:not([hidden])) {
+      z-index: 11;
+    }
     .canvas:has(.canvas-quick-tools) > .workspace-empty {
       inset: auto auto var(--quick-bottom) 0;
       width: var(--zoom-width);
