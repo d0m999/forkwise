@@ -225,3 +225,52 @@ test('极矮触屏在连线样式内连续短滑只滚面板，画布空白仍�
     record('cdp-session-detached');
   }
 });
+
+test('独立文字整块操作和混合选区保留快捷栏完整触控区', async ({page, workspace}) => {
+  const projectId = (await workspace.state()).project.id;
+  await workspace.execute(page, {commandId: crypto.randomUUID(), projectId, type: 'text.create', expected: null,
+    payload: {id: 'weight', content: {runs: [{text: 'Alpha', bold: true}, {text: ' Beta'}],
+      fontSize: 18, lineHeight: 1.5, align: 'left', widthMode: 'fixed', width: 160},
+      pose: {x: 36, y: 62.25, width: 160, height: 27}}});
+  await page.reload();
+  const toolbar = page.locator('.text-actions');
+  const quick = page.locator('.canvas-quick-tools');
+  const undo = quick.getByRole('button', {name: '撤销', exact: true});
+  const more = quick.getByRole('button', {name: '更多操作'});
+  for (const [width, height] of [[850, 400], [320, 568]] as const) {
+    await page.setViewportSize({width, height});
+    await page.locator('.canvas-text-content').tap();
+    for (const editing of [false, true]) {
+      if (editing) {
+        await toolbar.getByRole('button', {name: '编辑文字', exact: true}).tap();
+        await page.locator('.canvas-text-input').press('ControlOrMeta+a');
+        await expect(toolbar.getByRole('button', {name: '加粗文字'})).toHaveAttribute('aria-pressed', 'false');
+      }
+      const text = (await page.locator(editing ? '.canvas-text-input' : '.canvas-text-content').boundingBox())!;
+      const bar = (await toolbar.boundingBox())!;
+      expect(bar.y + bar.height <= text.y || bar.y >= text.y + text.height).toBe(true);
+      expect(bar.y + bar.height).toBeLessThanOrEqual((await quick.boundingBox())!.y);
+      const heights = await toolbar.evaluate(async el => {
+        const sizes = [];
+        for (let i = 0; i < 4; i++) {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          sizes.push(el.getBoundingClientRect().height);
+        }
+        return sizes;
+      });
+      expect(new Set(heights).size).toBe(1);
+      for (const control of [undo, more]) await control.tap({trial: true, position: {x: 22, y: 3}});
+      for (const control of await toolbar.locator('button, input').all()) {
+        await control.scrollIntoViewIfNeeded();
+        const box = (await control.boundingBox())!;
+        expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+        await expect(control).toBeInViewport({ratio: 1});
+      }
+      if (editing) expect(await page.evaluate(() => getSelection()?.toString())).toBe('Alpha Beta');
+    }
+    await more.tap({position: {x: 22, y: 3}});
+    await expect(page.getByRole('menu', {name: '复制操作'})).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+  }
+});

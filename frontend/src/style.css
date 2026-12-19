@@ -2042,6 +2042,14 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 .text-actions button[aria-pressed=false][aria-description] { text-decoration: underline dashed; text-underline-offset: .25em; }
 .text-actions label { display: flex; align-items: center; gap: var(--text-tool-gap); padding: var(--text-tool-inset); }
 .text-actions input { width: var(--text-tool-input-width); min-width: 0; }
+/* 保持静态定位，弹出的色板仍相对外层浮栏定位，不随按钮滚动或裁剪。 */
+.text-action-controls { display: flex; flex-wrap: wrap; overflow-y: auto; overscroll-behavior: contain; }
+@media (max-height: 480px) {
+  .text-action-controls > button, .text-action-controls > div > button { padding-inline: 8px; }
+}
+@media (pointer: coarse) and (max-height: 600px) {
+  .text-action-controls > label { padding-block: 0; }
+}
 .text-resize { position: absolute; width: var(--text-tool-handle-size); height: var(--text-tool-handle-size); padding: 0; border: var(--text-tool-stroke) solid var(--drawing-selection-color); background: var(--tag-surface); border-radius: var(--text-tool-handle-radius); z-index: 1; }
 .text-resize-w, .text-resize-e { top: calc(50% - var(--text-tool-gap)); cursor: ew-resize; }
 .text-resize-w, .text-resize-nw, .text-resize-sw { left: calc(-1 * var(--text-tool-gap)); }
