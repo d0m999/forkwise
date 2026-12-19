@@ -235,6 +235,8 @@ test('拖入 PDF、三个普通文件和图片分别建卡或图片，中文名�
     { name: '丙.txt', type: 'text/plain', text: '丙' },
   ], 420, 80);
   await expect.poll(async () => (await workspace.state()).cards.map(card => card.title).sort()).toEqual(['丙', '乙', '甲', '财报', '页面']);
+  // 卡片落库后画布仍在刷新，等下一次拖入可用再继续。
+  await expect(page.getByRole('button', { name: '图片', exact: true })).toBeEnabled();
   await page.screenshot({ path: test.info().outputPath('03-three-files.png') });
 
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="green"/></svg>';
@@ -757,7 +759,10 @@ test('项目切换等待原卡正文保存时，旧写字板附件仍可读并�
     await expect(board.getByRole('button', { name: '打开 保护.pdf' })).toBeEnabled();
     const detach = board.getByRole('button', { name: '解除 保护.pdf' });
     await expect.soft(detach).toBeDisabled({ timeout: 3000 });
-    await detach.evaluate(button => button.click());
+    await detach.evaluate(button => {
+      if (!(button instanceof HTMLButtonElement)) throw new Error('解除附件控件必须是按钮');
+      button.click();
+    });
     release();
     await expect(nextTab).toHaveAttribute('aria-selected', 'true');
     await page.clock.resume();
