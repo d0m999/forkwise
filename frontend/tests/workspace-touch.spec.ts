@@ -1,4 +1,5 @@
-import { expect, test } from './writing-board-fixture';
+import { expect, place, test } from './writing-board-fixture';
+import { openExportMenu } from './topbar-fixture';
 
 test.use({ hasTouch: true });
 
@@ -44,7 +45,7 @@ for (const [width, height] of [[320,568], [850,400], [1440,900]] as const) {
   });
 }
 
-test('切到英文后搜索图标不随桌面搜索框压缩', async ({page, workspace: _workspace}) => {
+test('切到英文后搜索图标不随桌面搜索框压缩，窄画布署名不被底栏遮挡', async ({page, workspace: _workspace}) => {
   await page.locator('.workspace-brand').tap();
   const nav = page.locator('#project-navigation');
   await nav.getByRole('button', {name: '语言', exact: true}).tap();
@@ -58,6 +59,19 @@ test('切到英文后搜索图标不随桌面搜索框压缩', async ({page, wor
     await search.tap({trial: true});
     const icon = await search.locator('svg').boundingBox();
     expect.soft([icon?.width, icon?.height], String(width)).toEqual([20, 20]);
+  }
+  for (const [width, height] of [[851, 768], [850, 400], [320, 568]] as const) {
+    await page.setViewportSize({ width, height });
+    const link = page.getByRole('link', {name: 'React Flow attribution'});
+    await expect(link).toBeInViewport({ ratio: 1 });
+    const credit = (await page.locator('.react-flow__attribution').boundingBox())!;
+    for (const item of await page.locator('.canvas-zoom-tools, .save-state, .canvas-tool-dock').all()) {
+      const box = (await item.boundingBox())!;
+      const overlaps = credit.x < box.x + box.width && box.x < credit.x + credit.width &&
+        credit.y < box.y + box.height && box.y < credit.y + credit.height;
+      expect.soft(overlaps, width + '×' + height + ' ' + await item.getAttribute('class')).toBe(false);
+    }
+    await link.tap({ trial: true, position: { x: 1, y: 5 }, timeout: 2500 });
   }
 });
 
@@ -283,4 +297,64 @@ test('独立文字整块操作和混合选区保留快捷栏完整触控区', as
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
   }
+});
+
+test('选中卡片后，极矮触屏能滚动长导出错误并点按署名与卡片操作', async ({ page, workspace: _workspace }) => {
+  await place(page, '核对卡片');
+  await page.setViewportSize({ width: 320, height: 320 });
+  const message = '下载可读摘要失败，请检查项目文件后再试。'.repeat(20);
+  await page.route('**/api/mapping/projects/*/export.md?*', route =>
+    route.fulfill({ status: 503, json: { message } }));
+  const menu = await openExportMenu(page);
+  await menu.getByRole('menuitem', { name: '下载可读摘要（Markdown）', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  const panel = page.locator('.save-state');
+  await expect(panel.getByRole('alert')).toHaveText(message);
+  for (const [width, height] of [[320, 320], [550, 240], [640, 240]] as const) {
+    await page.setViewportSize({ width, height });
+    await panel.hover({ timeout: 2500 });
+    await page.mouse.wheel(0, 160);
+    await expect.poll(() => panel.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+    await page.mouse.wheel(0, -1000);
+    await expect.poll(() => panel.evaluate(node => node.scrollTop)).toBe(0);
+    const link = page.getByRole('link', { name: 'React Flow attribution' });
+    await link.tap({ trial: true, position: { x: 45, y: 5 }, timeout: 2500 });
+    const card = page.getByRole('toolbar', { name: '卡片操作' });
+    for (const button of [card.locator('button').first(), card.locator('button').last()]) {
+      await button.scrollIntoViewIfNeeded();
+      await expect(button).toBeInViewport({ ratio: 1, timeout: 2500 });
+      const box = (await button.boundingBox())!;
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    }
+  }
+});
+
+test('320×220 重试保存时创作栏仍能滚入最后一枚按钮', async ({ page, workspace }) => {
+  let attempts = 0;
+  await page.route('**/api/mapping/execute', async route => {
+    if (route.request().postDataJSON().type !== 'thought.create' || ++attempts > 1) return route.continue();
+    return route.fulfill({ status: 503, json: { code: 'UNAVAILABLE', message: '暂时不能保存' } });
+  });
+  const dock = page.locator('.canvas-tool-dock');
+  await dock.getByRole('button', { name: '卡片', exact: true }).tap();
+  await page.locator('.react-flow__pane').tap({ position: { x: 170, y: 170 } });
+  const retry = page.getByRole('button', { name: '重试保存', exact: true });
+  await expect(retry).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 220 });
+  const last = dock.getByRole('button', { name: '添加视频链接' });
+  await last.scrollIntoViewIfNeeded();
+  await retry.scrollIntoViewIfNeeded();
+  for (const button of [last, retry]) {
+    await expect(button).toBeInViewport({ ratio: 1 });
+    const box = (await button.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    expect(await button.evaluate(node => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(x + width/2, y + height/2));
+    })).toBe(true);
+  }
+  await retry.tap();
+  await expect.poll(async () => (await workspace.state()).cards.length).toBe(1);
+  expect(attempts).toBe(2);
 });

@@ -168,6 +168,12 @@
         padding: 2px var(--search-space-xs);
         line-height: 1.25;
       }
+      /* 极矮触屏的两栏并排横滚，错误区止于快捷栏上方，左侧保留署名。 */
+      @media (pointer: coarse) {
+        top: var(--workspace-topbar-height);
+        max-height: calc(100% - var(--workspace-topbar-height) - var(--quick-bottom) - var(--quick-height));
+        @media (max-width: 520px) { left: 64px; }
+      }
     }
   }
 }
@@ -926,7 +932,8 @@
 
 /* 画布净高连一张卡都放不下时，卡旁操作与选区对话各使用快捷栏右侧的一半，
    保留横向滚动和键盘访问，不覆盖撤销、创作和缩放。 */
-@media (max-height: 310px) and (max-width: 500px) {
+@media (max-height: 310px) and (max-width: 500px),
+       (pointer: coarse) and (max-height: 360px) and (max-width: 850px) {
   .workspace:has(.canvas-quick-tools):has(.card-actions.card-floating) {
     --compact-selection-width: calc((100% - var(--canvas-quick-right, 210px) - 22px) / 2);
   }
@@ -947,6 +954,27 @@
     height: var(--quick-height);
   }
   .chat-context-tools button { height: var(--canvas-tool-size); line-height: 1; padding-block: 0; }
+}
+
+/* 320px 触屏中快捷栏、卡片操作和选区对话各保留一枚完整按钮。 */
+@media (pointer: coarse) and (max-height: 360px) and (max-width: 850px) {
+  .workspace:has(.canvas-quick-tools):has(.card-actions.card-floating) {
+    --compact-selection-width: max(48px, round(down, (100% - var(--canvas-quick-right) - 34px) / 2, 1px));
+    .canvas-quick-tools { max-width: calc(100% - 130px); }
+    .card-actions.card-floating {
+      left: auto !important;
+      right: calc(var(--compact-selection-width) + 29px);
+      > button { width: 44px; }
+    }
+    .chat-context-tools {
+      max-width: calc(var(--compact-selection-width) + 12px);
+      > button { width: 56px; }
+    }
+    :is(.card-actions.card-floating, .chat-context-tools) {
+      padding: 0;
+      button { min-width: 44px; height: 44px; white-space: normal; }
+    }
+  }
 }
 
 /* 宽矮窗口也将连线选区操作放在快捷栏右侧，面板上方无需再预留一行。 */
@@ -1082,6 +1110,19 @@
   .workspace, .workspace:has(.canvas.with-editor) { --canvas-tool-size: 44px; }
   .canvas-focus-exit, .canvas-preset-items button { min-height: 44px; }
 
+  /* 缩放栏最多宽 144px。署名和保存状态共用右侧空间，三栏并排时画布可窄至 280px。 */
+  .workspace[data-zoom-row] .react-flow__attribution {
+    left: calc(var(--workspace-gutter) + 150px);
+    bottom: 44px !important;
+  }
+  .workspace[data-zoom-row]:not([data-board-full="true"]) .save-state {
+    max-width: calc(100% - var(--board-width, 0px) - var(--agent-chat-width, 0px) - var(--workspace-gutter) - 164px);
+    max-height: 34px;
+    overflow: auto;
+    &:where(:has(button)) { bottom: 0; max-height: 44px; padding: 0; }
+    button { min-width: 44px; min-height: 44px; padding-inline: 2px; }
+  }
+
   /* 透明命中区补齐圆角，向外覆盖按钮自身的 1px 边框。 */
   :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-button::before,
   .canvas-zoom-tools .react-flow__controls-button::before {
@@ -1190,7 +1231,20 @@
       line-height: 1.1;
     }
     .connector-style-summary small { grid-column: 1 / -1; white-space: nowrap; }
-    .save-state { bottom: 94px; max-height: 22px; padding-block: 0; overflow: auto; }
+    .save-state {
+      bottom: 94px;
+      max-height: 22px;
+      &:has(button) { max-height: 44px; }
+      padding-block: 0;
+      overflow: auto;
+    }
     .react-flow__attribution { bottom: 94px !important; left: 0; }
+    /* 顶栏和两行工具以外不足 44px 时，重试按钮使用创作栏右端。 */
+    @media (max-height: 241px) and (max-width: 850px) {
+      &:has(.save-state button) {
+        .canvas-tool-dock { max-width: calc(100% - 116px); }
+        .save-state { top: auto; bottom: 0; right: 0; width: 114px; max-height: 44px; padding: 0; }
+      }
+    }
   }
 }
