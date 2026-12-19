@@ -122,6 +122,7 @@ test("真实库文件读取失败可见，保留当前输入，显式受限后�
     });
     try {
       await expect(limited).toBeDisabled();
+      await expect(input).toBeFocused();
       await limited.click({ force: true });
       expect(limitedRequests).toBe(1);
     } finally {
@@ -134,12 +135,14 @@ test("真实库文件读取失败可见，保留当前输入，显式受限后�
       }),
     ).toBeVisible();
     await expect(input).toHaveValue("多头平仓");
+    expect(await dialog.evaluate(node => node.contains(document.activeElement))).toBe(true);
     missing = false;
     await dialog
       .getByRole("button", { name: "重试完整搜索", exact: true })
       .click();
     await expect(dialog.getByText("2 张卡片", { exact: true })).toBeVisible();
     await expect(input).toHaveValue("多头平仓");
+    await expect(input).toBeFocused();
     await expect(dialog.locator("mark")).toHaveText([
       "多头",
       "平仓",

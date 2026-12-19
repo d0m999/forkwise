@@ -415,6 +415,8 @@ export function ProjectSearch({
       [values.indexOf(card)]?.focus();
   };
   const repeat = () => {
+    // 重试会移除触发按钮，先在弹窗内还焦，避免下一次 Esc 传给画布。
+    input.current?.focus();
     invalidate();
     retry.current = true;
     delay.current = 0;
@@ -511,7 +513,10 @@ export function ProjectSearch({
         {open && records.error && (
           <div role="alert" className="search-record-error">
             <span>{feedback(records.error)}</span>
-            <button onClick={records.retry}>{ui("重试保存搜索记录")}</button>
+            <button onClick={() => {
+              (records.state ? input.current : tagTrigger.current)?.focus();
+              records.retry();
+            }}>{ui("重试保存搜索记录")}</button>
           </div>
         )}
         <div className="search-conditions">
@@ -593,6 +598,7 @@ export function ProjectSearch({
                   key={id}
                   aria-label={ui('移除筛选标签 {0}', tag?.name ?? id)}
                   onClick={() => {
+                    tagTrigger.current?.focus();
                     invalidate();
                     delay.current = 0;
                     setTagIds((ids) => ids.filter((v) => v !== id));
@@ -610,6 +616,7 @@ export function ProjectSearch({
             {!!tagIds.length && (
               <button
                 onClick={() => {
+                  tagTrigger.current?.focus();
                   invalidate();
                   delay.current = 0;
                   setTagIds([]);
@@ -703,6 +710,7 @@ export function ProjectSearch({
             {text && (
               <button
                 onClick={() => {
+                  input.current?.focus();
                   invalidate();
                   setText("");
                 }}
@@ -747,6 +755,7 @@ export function ProjectSearch({
                   disabled={pending || composing}
                   onClick={() => {
                     if (pending || composing) return;
+                    input.current?.focus();
                     invalidate();
                     delay.current = 0;
                     setLiteral(true);
@@ -762,6 +771,7 @@ export function ProjectSearch({
             <p>{ui("标签条件已失效，请移除或恢复对应标签后重试。")}</p>
             <button
               onClick={() => {
+                tagTrigger.current?.focus();
                 invalidate();
                 delay.current = 0;
                 setTagIds((ids) =>

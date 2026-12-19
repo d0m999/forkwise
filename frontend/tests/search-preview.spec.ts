@@ -185,11 +185,13 @@ test("标签筛选按名称查找并全部满足，清词与清标签独立且�
   await dialog.getByRole("button", { name: "匹配说明", exact: true }).click();
   await expect(dialog.getByText("同时包含：", { exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "清除关键词", exact: true }).click();
+  await expect(input).toBeFocused();
   await expect(dialog.getByText("同时包含：", { exact: true })).toHaveCount(0);
   await expect(
     dialog.getByText("没有符合全部条件的卡片", { exact: true }),
   ).toBeVisible();
   await dialog.getByRole("button", { name: "清除标签", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "筛选标签", exact: true })).toBeFocused();
   await expect(dialog.getByText("2 张卡片", { exact: true })).toBeVisible();
   await input.fill("平仓");
   await expect(dialog.getByText("1 张卡片", { exact: true })).toBeVisible();

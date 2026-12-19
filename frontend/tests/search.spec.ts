@@ -159,3 +159,38 @@ test("组合输入不查询或关闭，过期响应和背景撤销不能改变�
     page.getByRole("button", { name: "搜索当前项目卡片", exact: true }),
   ).toBeFocused();
 });
+
+test("窄窗重试搜索后一次 Esc 关闭并还焦入口，保留画布选区和视野", async ({
+  page,
+  workspace,
+}) => {
+  const projectId = (await workspace.state()).project.id;
+  await workspace.execute(page, {
+    type: "thought.create", projectId, commandId: "retry-card", expected: null,
+    payload: { id: "retry-card", title: "库存", text: "季度库存", x: 40, y: 160 },
+  });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.reload();
+  const card = page.locator(".react-flow__node");
+  await card.click();
+  await expect(card).toHaveClass(/selected/);
+  const viewport = page.locator(".react-flow__viewport");
+  const before = await viewport.getAttribute("style");
+  const trigger = page.getByRole("button", { name: "搜索当前项目卡片", exact: true });
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "搜索当前项目卡片" });
+  await expect(dialog.getByRole("option")).toHaveCount(1);
+  await page.route("**/search", route => route.fulfill({
+    status: 503, json: { message: "搜索失败" },
+  }), { times: 1 });
+  const input = dialog.getByRole("searchbox", { name: "关键词" });
+  await input.fill("库存");
+  await dialog.getByRole("button", { name: "重试搜索" }).click();
+  await expect(dialog.getByRole("option")).toHaveCount(1);
+  await expect(input).toHaveValue("库存");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(card).toHaveClass(/selected/);
+  expect(await viewport.getAttribute("style")).toBe(before);
+});
