@@ -596,7 +596,7 @@ async function holdCanvasExport(page: Page) {
   await page.evaluate((eventName) => {
     const root = document.querySelector('.canvas .react-flow');
     if (!root) throw new Error('画布尚未完成绘制');
-    let release = () => undefined;
+    let release: () => void = () => undefined;
     const gate = new Promise<void>(resolve => { release = resolve; });
     const listener = (event: Event) => {
       (event as CustomEvent<{ hold: (paused: Promise<void>) => void }>).detail.hold(gate);
@@ -818,7 +818,7 @@ test('导出进行中修改连线文字时，不把草稿下载为旧 revision �
   await page.reload();
   await expect(page.locator('.save-state').getByRole('status').first()).toHaveText('已保存到本机');
   const revision = (await workspace.state()).project.revision;
-  let releaseSave = () => undefined;
+  let releaseSave: () => void = () => undefined;
   await page.route('**/api/mapping/execute', async route => {
     const command = route.request().postDataJSON() as { type?: string };
     if (command.type === 'connector.label') await new Promise<void>(resolve => { releaseSave = resolve; });
