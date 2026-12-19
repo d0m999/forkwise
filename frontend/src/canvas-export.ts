@@ -78,7 +78,8 @@ function contentBounds(root: HTMLElement): Rect {
 }
 
 // 皮肤与深色样式都限定在 :root。用独立文档重算已就绪画布的样式，避免切换工作台。
-async function projectCanvasPng(root: HTMLElement, theme: string, scheme: string, options: Parameters<typeof toBlob>[1]) {
+async function projectCanvasPng(root: HTMLElement, theme: string, scheme: string,
+  options: Parameters<typeof toBlob>[1] & Pick<CanvasExportVisual, 'width' | 'height'>) {
   const frame = document.createElement('iframe');
   frame.inert = true;
   frame.style.cssText = `position:fixed;left:-100vw;top:0;width:100vw;height:100vh;border:0;opacity:0;pointer-events:none`;
@@ -99,6 +100,12 @@ async function projectCanvasPng(root: HTMLElement, theme: string, scheme: string
     const { width, height } = root.getBoundingClientRect();
     canvas.style.cssText = `inset:0;width:${width}px;height:${height}px`;
     const copy = root.cloneNode(true) as HTMLElement;
+    // html-to-image 会把百分比宽高固化成源视口像素。只让点阵铺满成图，不改变连线文字的排版。
+    const grid = copy.querySelector<SVGSVGElement>('.react-flow__background');
+    if (grid) {
+      grid.style.width = `${options.width}px`;
+      grid.style.height = `${options.height}px`;
+    }
     // cloneNode 不复制画布像素，动图的首帧已经在原画布解码完成。
     const originals = root.querySelectorAll('canvas');
     copy.querySelectorAll('canvas').forEach((node, index) => {
@@ -141,7 +148,7 @@ export async function renderCanvasPng(
     await waitForCapture(root);
     await waitForCanvasImages(root, isCurrent);
     if (!isCurrent()) throw new Error('导出时出现尚未保存的编辑或已保存状态已变化，已取消下载；请重新导出，项目未修改');
-    const capture: NonNullable<Parameters<typeof toBlob>[1]> = {
+    const capture = {
       width,
       height,
       style: { width: `${width}px`, height: `${height}px` },
@@ -151,7 +158,7 @@ export async function renderCanvasPng(
       includeQueryParams: true,
       fetchRequestInit: { credentials: 'embeddedMediaOnly' in options ? 'omit' : 'same-origin' },
       filter: node => node.nodeType !== Node.ELEMENT_NODE || !node.closest(EXPORT_IGNORE_SELECTOR),
-    };
+    } satisfies NonNullable<Parameters<typeof toBlob>[1]>;
     const blob = 'light' in options
       ? await projectCanvasPng(root, theme, options.light ? 'light' : colorScheme, capture)
       : await toBlob(root, capture);
