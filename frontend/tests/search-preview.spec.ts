@@ -481,6 +481,101 @@ for (const mode of ["普通画布", "写字板并排", "减少动态效果", "�
   });
 }
 
+test("搜索切回双栏或更新结果移除焦点时，Esc 仍关闭搜索并保留画布选区", async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  await workspace.execute(page, {
+    type: "thought.create", projectId, commandId: "selected", expected: null,
+    payload: { id: "selected", title: "库存", text: "库存变化", x: 90, y: 170 },
+  });
+  await page.reload();
+  const card = page.locator(".react-flow__node");
+  await card.click();
+  const trigger = page.locator(".project-search-trigger");
+  const dialog = page.locator(".project-search");
+  const query = dialog.getByRole("searchbox", { name: "关键词" });
+  const row = dialog.getByRole("option");
+  await page.setViewportSize({ width: 1013, height: 600 });
+  await trigger.click();
+  await dialog.getByRole("button", { name: "查看预览" }).click();
+  await expect(dialog.getByRole("button", { name: "返回结果列表" })).toBeFocused();
+  await page.setViewportSize({ width: 1014, height: 600 });
+  await expect(row).toBeVisible();
+  await expect(query).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(card).toHaveClass(/selected/);
+
+  await trigger.click();
+  await expect(row).toBeVisible();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/search", async route => {
+    await gate;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await query.fill("没有匹配");
+    await query.press("ArrowDown");
+    await expect(row).toBeFocused();
+  } finally {
+    release();
+  }
+  await expect(dialog.locator(".search-empty")).toBeVisible();
+  await expect(query).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(card).toHaveClass(/selected/);
+});
+
+test.describe("触控搜索长标题预览", () => {
+  test.use({ hasTouch: true });
+
+  test("单栏与双栏切换保留至少一行正文，标题独立滚动", async ({ page, workspace }) => {
+    const projectId = (await workspace.state()).project.id;
+    await workspace.execute(page, {
+      type: "thought.create", projectId, commandId: "long-title", expected: null,
+      payload: { id: "long-title", title: "跨季度比较生产与产品结构的变动".repeat(10),
+        text: "前文。".repeat(300) + "成本第一处\n" + "中段。".repeat(300) + "成本第二处\n" + "后文。".repeat(300),
+        x: 100, y: 170 },
+    });
+    await page.setViewportSize({ width: 720, height: 600 });
+    await page.reload();
+    await page.locator(".project-search-trigger").tap();
+    const dialog = page.locator(".project-search");
+    await dialog.getByRole("searchbox").fill("成本");
+    await dialog.locator(".search-show-preview").tap();
+    const preview = dialog.locator(".search-preview");
+    await expect(preview.locator(".search-navigation span")).toHaveText("1 / 2");
+    for (const width of [720, 1013, 1014, 721]) {
+      await page.setViewportSize({ width, height: 600 });
+      await expect(dialog.locator(".search-results")).toBeVisible({ visible: width === 1014 });
+      const body = preview.locator(".search-preview-scroll");
+      await expect(body).toBeInViewport({ ratio: 1 });
+      expect((await body.boundingBox())!.height).toBeGreaterThanOrEqual(24);
+      const title = preview.locator("h2");
+      expect(await title.evaluate(el => el.clientHeight % parseFloat(getComputedStyle(el).lineHeight))).toBe(0);
+      expect(await title.evaluate(el => {
+        el.scrollTop = 32;
+        return el.scrollTop;
+      })).toBe(32);
+      await expect(preview.locator("footer button")).toBeInViewport({ ratio: 1 });
+    }
+    await page.setViewportSize({ width: 850, height: 400 });
+    for (const direction of ["下一处", "上一处"]) {
+      await preview.getByRole("button", { name: direction, exact: true }).tap();
+      await expect(preview.locator(".search-navigation span")).toHaveText(direction === "下一处" ? "2 / 2" : "1 / 2");
+      const visible = await preview.locator(".search-preview-scroll").evaluate(el => {
+        const range = [...(CSS.highlights.get("search-preview-current") ?? [])][0] as Range;
+        const hit = range.getBoundingClientRect(), bounds = el.getBoundingClientRect();
+        return hit.height > 0 && hit.top >= bounds.top && hit.bottom <= bounds.bottom;
+      });
+      expect(visible).toBe(true);
+    }
+  });
+});
+
 test("英文窄窗进入预览后，匹配说明完整可见且正文和打开按钮仍可达", async ({ page, workspace }) => {
   const projectId = (await workspace.state()).project.id;
   for (const title of ["工厂成本", "工厂产能", "工厂库存"]) {

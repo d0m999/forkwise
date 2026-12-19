@@ -1967,7 +1967,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
   --search-action-clearance: 48px;
   --search-popover-width: 420px;
   --search-thumbnail-message-width: 120px;
-  --search-short-content-height: 288px;
+  --search-short-content-height: 256px;
   --search-fold-offset: -24px;
 }
 
@@ -2065,7 +2065,7 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 .project-search { opacity: 0; transition: opacity 120ms, display 120ms allow-discrete, overlay 120ms allow-discrete; }
 .project-search[open] { opacity: 1; }
 @starting-style { .project-search[open] { opacity: 0; } }
-.project-search .search-preview > h2 { max-height: 30%; overflow: auto; flex: none; }
+.project-search .search-preview > h2 { max-height: round(down, 30%, 1lh); overflow: auto; flex: none; }
 /* 条件独立滚动，给标题、命中导航、正文和打开操作留出空间。 */
 .search-conditions {
   display: flex;
@@ -2102,15 +2102,14 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
 @media (max-height: 599px) {
   .project-search[open] { gap: var(--search-control-gap); padding: var(--search-space-sm); }
 }
-@media (max-height: 599px), (max-width: 719px) and (max-height: 659px) {
+/* 有结果时按实际内容区高度排版。单栏触控的返回和导航各 44px、底栏 57px、
+   四个间距 48px，加一行正文 24px 共 217px，标题最多占 30%，故 310px 以下收紧。 */
+.search-content:has([role="option"]) { container: search-content / size; }
+@container search-content (height < 310px) {
   .search-preview { gap: var(--search-control-gap); }
   .project-search .search-preview > h2 { max-height: 2lh; }
   .search-preview .search-navigation button { padding-inline: var(--search-space-xs); }
   .search-preview > footer { padding-block: var(--search-space-xs); }
-}
-@media (max-width: 719px) and (max-height: 659px) {
-  /* 触控下保留返回、两行标题、命中导航、一行正文和打开操作，其余高度让给条件。 */
-  .project-search { --search-short-content-height: 256px; }
 }
 @media (max-width: 379px) and (max-height: 659px) {
   /* 英文计数独占首行，让清词和匹配说明并排，不把最后一个按钮截在滚动区边缘。 */
@@ -2120,8 +2119,11 @@ body:has(.workspace > .project-nav, .workspace > .topbar .project-menu-popover:n
     & > button { padding-inline: var(--search-space-xs); }
   }
 }
-@media (min-width: 560px) and (max-height: 599px) {
-  .project-search { --search-short-content-height: 224px; }
+/* 返回和导航可以并排时，触控下两行标题、一行正文和底栏共需至少 203px。 */
+@media (min-width: 560px) {
+  .project-search { --search-short-content-height: 204px; }
+}
+@container search-content (width >= 494px) and (height < 310px) {
   .search-narrow.showing-preview .search-preview:has(.search-navigation) {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);

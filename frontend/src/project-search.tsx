@@ -316,6 +316,12 @@ export function ProjectSearch({
     const target = previewPage ? ".search-preview > button" : '[aria-selected="true"]';
     (content.current.querySelector<HTMLElement>(target) ?? input.current)?.focus();
   }, [open, narrow, previewPage]);
+  useLayoutEffect(() => {
+    // 切回双栏或替换结果可能卸载当前控件。焦点已丢失时才还给关键词框，
+    // 让下一次 Esc 仍由搜索处理，并保留其他仍可用的焦点。
+    if (open && dialog.current?.open && window.document.activeElement === window.document.body)
+      input.current?.focus();
+  }, [open, narrow, result, pending]);
   const current = result?.results.find((card) => card.cardId === selected);
   const source = cards.find(
     (card) =>

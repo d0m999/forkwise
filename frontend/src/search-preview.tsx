@@ -179,7 +179,7 @@ export function SearchDocument({
     if (!visible) return;
     const identity = searchHitIdentity(result, hit);
     if (previousHit.current !== identity)
-      scrollToSearchHit(root.current!, scroll.current!, result, hit);
+      scrollToSearchHit(root.current!, scroll.current!, result, hit, "preview");
     else restoreReadingAnchor(scroll.current!, anchor.current);
     previousHit.current = identity;
   }, [result, hit, visible]);

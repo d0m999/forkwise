@@ -94,6 +94,7 @@ export function scrollToSearchHit(
   scroller: HTMLElement,
   result: SearchCard,
   hit: number,
+  scope: "board" | "preview" = "board",
 ) {
   const range = searchRanges(root, result)[hit];
   if (!range) {
@@ -116,5 +117,8 @@ export function scrollToSearchHit(
     container = container.parentElement;
   }
   const box = range.getBoundingClientRect();
-  scroller.scrollTop += box.top - scroller.getBoundingClientRect().top - 48;
+  // 预览放不下原有留白时居中显示命中，跨行超高时从首行开始。
+  const remaining = scroller.clientHeight - box.height;
+  const inset = scope === "preview" && remaining < 48 ? Math.max(0, remaining / 2) : 48;
+  scroller.scrollTop += box.top - scroller.getBoundingClientRect().top - inset;
 }
