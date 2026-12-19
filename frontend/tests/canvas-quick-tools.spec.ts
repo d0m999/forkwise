@@ -108,6 +108,11 @@ for (const width of [1360, 320]) test(`${width}px 非原始缩放下只复制选
   }
   await button('创建副本').click();
   await expect(line).toHaveCount(2);
+  const tip = button('创建副本').getByRole('tooltip');
+  await expect(tip).toBeInViewport({ ratio: 1 });
+  const hint = (await tip.boundingBox())!;
+  const panel = (await page.locator('.canvas > .connector-style-panel').boundingBox())!;
+  expect(hint.x + hint.width <= panel.x || hint.y >= panel.y + panel.height).toBe(true);
   const copied = await workspace.state();
   const copy = copied.connectors!.find(value => value.id !== 'quick-line')!;
   expect(copy).toMatchObject({
@@ -210,4 +215,47 @@ test('窄屏连续撤销重做后选线和新建连线时收起历史提示，�
   await expect(notice).toHaveText('Undone: Connector');
   await button('Connector').click();
   await expect(notice).toBeHidden({ timeout: 500 });
+});
+
+test('窄窗绘制和放置期间，快捷栏提示、操作反馈和历史结果互不遮挡', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const feedback = page.locator('.canvas-tool-feedback');
+  const notice = page.locator('.history-notice');
+  const hint = page.getByRole('tooltip');
+  await button('画笔').click();
+  await page.getByRole('menuitem', { name: '荧光笔', exact: true }).click();
+  await expect(feedback).toContainText('拖动绘制荧光笔迹');
+  await page.mouse.move(30, 200);
+  await page.mouse.down();
+  await page.mouse.move(135, 225, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await workspace.state()).strokes?.length).toBe(1);
+  for (const action of ['撤销', '重做']) {
+    await button(action).click();
+    await expect(notice).toHaveText('已' + action + '：荧光笔');
+    await expect(hint).toContainText(action);
+    await expect(feedback).toBeVisible();
+    const [tip, message, result] = await Promise.all([hint.boundingBox(), feedback.boundingBox(), notice.boundingBox()]);
+    expect(tip!.y + tip!.height).toBeLessThanOrEqual(message!.y);
+    for (const box of [tip!, message!]) {
+      expect(box.x >= result!.x + result!.width || box.x + box.width <= result!.x ||
+        box.y >= result!.y + result!.height || box.y + box.height <= result!.y).toBe(true);
+    }
+  }
+  await button('更多操作').click();
+  await expect(page.getByRole('menu', { name: '复制操作' })).toBeVisible();
+  await expect(feedback).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(feedback).toBeVisible();
+  await expect(button('画笔')).toHaveAttribute('aria-pressed', 'true');
+  await button('卡片').click();
+  await page.mouse.move(20, 180);
+  await button('重做').focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(button('撤销')).toBeFocused();
+  await expect(hint).toContainText('撤销');
+  await expect(feedback).toContainText('点击画布放置卡片');
+  const tip = (await hint.boundingBox())!;
+  expect(tip.y + tip.height).toBeLessThanOrEqual((await feedback.boundingBox())!.y);
 });

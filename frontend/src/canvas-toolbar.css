@@ -460,17 +460,19 @@
 }
 
 /* 提示显示在快捷栏与操作反馈上方，长说明按实际可用宽度换行。 */
-.canvas-tool-dock .canvas-tool-hint {
+.canvas-tool-dock .canvas-tool-hint,
+.canvas-dock-stack:has(.canvas-tool-feedback:not(:empty)) .canvas-quick-tools .canvas-tool-hint {
   position: fixed;
   bottom: calc(100% + var(--quick-height) + 2 * var(--quick-gap));
   left: 50%;
+  transform: translateX(-50%);
   width: max-content;
   max-width: 100%;
   white-space: normal;
 }
 
 @media (min-height: 311px), (min-width: 501px) {
-  .canvas-dock-stack:has(.canvas-tool-feedback:not(:empty)) .canvas-tool-dock .canvas-tool-hint {
+  .canvas-dock-stack:has(.canvas-tool-feedback:not(:empty)) :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-hint {
     bottom: calc(100% + var(--quick-height) + 20px + var(--canvas-feedback-height));
   }
 }
@@ -483,6 +485,17 @@
   transform: none;
 }
 
+/* 选线时面板靠右下，快捷提示靠左并在面板前换行。 */
+:where(.canvas:has(> .connector-style-panel > .connector-markers)) .canvas-quick-tools .canvas-tool-hint {
+  position: fixed;
+  left: 0;
+  transform: none;
+  bottom: calc(100% + var(--quick-height) + 2 * var(--quick-gap));
+  width: max-content;
+  max-width: calc(100% - 208px);
+  white-space: normal;
+}
+
 .canvas-zoom-tools .react-flow__controls-button:focus-visible::after {
   content: attr(aria-label);
   inset-inline: 0 auto;
@@ -492,7 +505,7 @@
 :root[data-hide-tooltips] .canvas-zoom-tools .react-flow__controls-button:focus-visible::after { content: none; }
 
 .canvas-tool-feedback:empty { display: none; }
-.canvas-dock-stack:has(.canvas-tool-presets > [aria-expanded="true"])
+.canvas-dock-stack:has(.canvas-tool-presets > [aria-expanded="true"], .canvas-quick-tools [aria-expanded="true"])
   .canvas-tool-feedback:has(> span:only-child:not([role="alert"])) { visibility: hidden; }
 
 .canvas-tool-feedback:not(:empty) {
@@ -1029,16 +1042,6 @@
     height: calc(var(--canvas-tool-size) + 2px);
     padding-block: 0;
   }
-  .canvas-tool-feedback:has(> span:only-child:not([role="alert"])) {
-    bottom: calc(100% + var(--quick-gap));
-    height: var(--quick-height);
-    inset-inline: auto 0;
-    max-width: calc(100% - var(--canvas-quick-right, 210px) + var(--workspace-gutter) - 5px);
-    padding: 0 4px;
-    line-height: 1.15;
-    transform: none;
-    pointer-events: none;
-  }
   .canvas:has(.canvas-quick-tools) > .workspace-empty {
     top: auto;
     left: calc(var(--canvas-quick-right, 210px) + 4px);
@@ -1046,6 +1049,51 @@
     height: var(--quick-height);
   }
   .canvas:has(.canvas-quick-tools) > .workspace-empty button { height: var(--canvas-tool-size); padding: 0 4px; gap: 3px; }
+}
+
+/* 矮窗的放置说明与快捷栏同行，左上方给出快捷键或刚完成的历史结果。 */
+@media (pointer: fine) and (max-width: 500px) and (max-height: 440px) {
+  .canvas-tool-feedback:has(> span:only-child:not([role="alert"])) {
+    bottom: calc(100% + var(--quick-gap));
+    height: calc(var(--quick-height) - 2px);
+    inset-inline: auto 0;
+    max-width: calc(100% - var(--canvas-quick-right, 210px) + var(--workspace-gutter) - 3px);
+    font-size: 11px;
+    padding: 0 2px;
+    line-height: 1.1;
+    transform: none;
+    pointer-events: none;
+  }
+  .workspace:has(.canvas-quick-tools):has(.canvas-tool-feedback > span:only-child:not([role="alert"]), .canvas > .connector-style-panel > .connector-markers) {
+    --history-gap: 0px;
+    @media (min-height: 318px) { --history-gap: 27px; }
+    @media (max-height: 317px) {
+      &:has(.history-notice) .canvas-tool-hint { visibility: hidden; }
+    }
+    .canvas-dock-stack :is(.canvas-quick-tools, .canvas-tool-dock) .canvas-tool-hint {
+      position: fixed;
+      inset: auto auto calc(100% + var(--quick-gap) + var(--quick-height)) calc((100% - 100vw) / 2 + 3px);
+      transform: none;
+      padding: 1px 2px;
+      font-size: 10px;
+      line-height: 11px;
+      width: max-content;
+      max-width: calc(100vw - 228px);
+      white-space: normal;
+    }
+    .history-notice {
+      inset: auto auto calc(var(--quick-bottom) + var(--quick-height) + var(--history-gap)) 3px !important;
+      max-width: calc(100vw - 228px) !important;
+      display: grid;
+      align-items: center;
+      height: 24px;
+      padding: 0 3px;
+      text-align: center;
+      white-space: normal;
+      line-height: 11px;
+      font-size: 10px;
+    }
+  }
 }
 
 /* 220px 矮窗仍给切换失败提示留出一行，保持快捷栏与创作栏的点击区域分离。 */
