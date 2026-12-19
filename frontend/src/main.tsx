@@ -5935,10 +5935,10 @@ function Workspace() {
                   : ui('{0}：{1}', imageInput.error.name, feedback(imageInput.error.reason))}</p>
                 <button onClick={() => void imageInput.retry()}>{ui("重试图片保存")}</button>
               </section>}
-              {imageInput.active && <button disabled={!imageInput.cancellable} onClick={imageInput.cancel}>{ui("取消图片导入")}</button>}
+              {imageInput.active && <button className="image-import-cancel" disabled={!imageInput.cancellable} onClick={imageInput.cancel}>{ui("取消图片导入")}</button>}
               {imageInput.recoveryError && <p role="alert">{feedback(imageInput.recoveryError)}</p>}
               {imageInput.recoveries.filter(record => record.input.placement.projectId === state.project.id).map(record =>
-                <button key={record.key} disabled={busy || historyBlocked} onClick={() => void imageInput.recover(record.key)}>{ui("恢复未确认图片")}</button>)}
+                <button key={record.key} className="image-import-recover" disabled={busy || historyBlocked} onClick={() => void imageInput.recover(record.key)}>{ui("恢复未确认图片")}</button>)}
               {shapePreset && <span>{ui("点击画布放置")}{shapePreset === "roundedRectangle" ? ui("圆角矩形") : shapePreset === "rectangle" ? ui("矩形") : shapePreset === "ellipse" ? ui("椭圆") : shapePreset === "diamond" ? ui("菱形") : ui("三角形")}</span>}
               {texts.placing && <span>{ui("点击画布开始输入")}</span>}
               {strokeDraw.mode && <span>{strokeDraw.mode === "pen" ? ui("拖动绘制普通笔迹") : ui("拖动绘制荧光笔迹")}</span>}

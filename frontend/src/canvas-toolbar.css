@@ -991,18 +991,20 @@
   bottom: calc(var(--quick-bottom) + var(--quick-height));
   container: empty-canvas / size;
 }
-/* 图片保存失败时按反馈实高和一行快捷提示收缩空态，仍保留建卡入口。 */
+/* 图片保存失败或有待恢复图片时按反馈实高和一行快捷提示收缩空态，仍保留建卡入口。 */
 @media (height > 540px) {
-  .canvas:has(.canvas-tool-feedback > section) > .workspace-empty {
+  .canvas:has(.canvas-tool-feedback > :is(section, .image-import-recover)) > .workspace-empty {
     top: calc(var(--workspace-topbar-height) + 58px);
     bottom: calc(var(--quick-bottom) + var(--quick-height) + var(--canvas-feedback-height) + 46px);
   }
 }
+.canvas-tool-feedback:has(> section > [role="alert"], > .image-import-recover) {
+  max-height: calc(100dvh - var(--workspace-topbar-height) - var(--quick-bottom) - var(--quick-height) - 148px);
+  overflow: auto;
+}
 .canvas-tool-feedback:has(> section > [role="alert"]) {
   display: grid;
   width: min(100%, 360px);
-  max-height: calc(100dvh - var(--workspace-topbar-height) - var(--quick-bottom) - var(--quick-height) - 148px);
-  overflow: auto;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   overflow-wrap: anywhere;
 
@@ -1013,11 +1015,11 @@
     grid-column: 1 / 3;
   }
   p { grid-column: span 2; }
-  > button { grid-area: 2 / 2; }
+  > .image-import-cancel { grid-area: 2 / 2; }
   button { padding-inline: 4px; }
 }
 @media (pointer: fine) {
-  .workspace[data-zoom-row]:has(.canvas-tool-feedback > section) .save-state:has(> [role="status"]:only-child) {
+  .workspace[data-zoom-row]:has(.canvas-tool-feedback > :is(section, .image-import-recover)) .save-state:has(> [role="status"]:only-child) {
     bottom: 2px;
     max-width: calc(100% - var(--board-width, 0px) - var(--agent-chat-width, 0px) - 216px);
     max-height: round(down, var(--canvas-dock-bottom) - 4px, 13px);
@@ -1028,15 +1030,15 @@
   }
 }
 @media (pointer: coarse) {
-  .workspace[data-zoom-row]:has(.canvas-tool-feedback > section) .save-state:has(> [role="status"]:only-child) {
+  .workspace[data-zoom-row]:has(.canvas-tool-feedback > :is(section, .image-import-recover)) .save-state:has(> [role="status"]:only-child) {
     font-size: 11px;
     line-height: 11px;
     padding: 0 4px;
   }
 }
-/* 矮窗将建卡入口移至快捷栏旁，图片保存失败期间用已锁定的预设区域显示错误。 */
+/* 矮窗将建卡入口移至快捷栏旁，图片保存失败或等待恢复时给操作区让位。 */
 @media (max-height: 540px) {
-  .canvas:has(.canvas-tool-feedback > section) {
+  .canvas:has(.canvas-tool-feedback > :is(section, .image-import-recover)) {
     > .connector-style-panel:has(.creation-style-header > button:disabled) { display: none; }
     > .workspace-empty {
       inset: auto 4px var(--quick-bottom) calc(var(--canvas-quick-right) + 2px);
@@ -1049,7 +1051,7 @@
   }
 }
 @media (pointer: fine) and (max-height: 380px) {
-  .canvas:has(.canvas-tool-feedback > section) {
+  .canvas:has(.canvas-tool-feedback > :is(section, .image-import-recover)) {
     .canvas-tool-feedback {
       inset: auto 0 calc(100% + var(--quick-height) + var(--quick-gap)) auto;
       transform: none;
@@ -1067,7 +1069,7 @@
   }
 }
 @media (pointer: coarse) and (max-height: 374px), (pointer: coarse) and (max-width: 640px) and (max-height: 432px) {
-  .canvas:has(.canvas-tool-feedback > section) .canvas-tool-feedback {
+  .canvas:has(.canvas-tool-feedback > :is(section, .image-import-recover)) .canvas-tool-feedback {
     bottom: calc(100% + var(--quick-height) + 26px);
     max-height: calc(2px + round(down, 100dvh - var(--workspace-topbar-height) - 120px, 22px));
     @media (max-height: 280px) {
@@ -1078,10 +1080,27 @@
     }
   }
 }
+/* 取消当前导入后样式控件恢复可用，旧图恢复入口与样式面板分列。 */
+@media (pointer: fine) and (max-width: 500px) and (max-height: 380px) {
+  .canvas:has(.image-import-recover):not(:has(.canvas-tool-feedback > section)) {
+    .canvas-tool-feedback { inset-inline: calc((100% - 100vw) / 2 + 3px) auto; max-width: 106px; }
+    .image-import-recover:lang(en) { font-size: 10px; line-height: 11px; min-height: 22px; }
+    .canvas-dock-stack :is(.canvas-quick-tools, .canvas-tool-dock) .canvas-tool-hint {
+      left: calc((100% - 100vw) / 2 + 111px);
+      max-width: 74px;
+    }
+    > .connector-style-panel:lang(en) .connector-style-summary small { display: none; }
+    &:has(.canvas-tool-button:is(:hover, :focus-visible) .canvas-tool-hint:not([hidden])) > .connector-style-panel {
+      max-width: calc(100% - 190px);
+      .connector-style-summary:lang(en) { font-size: 10px; gap: 2px; }
+      .connector-style-summary small { display: none; }
+    }
+  }
+}
 /* 只有一两行净高时，错误和两个操作按整行滚动，避免换行按钮只露出半行。 */
 @media (pointer: fine) and (max-height: 380px), (pointer: coarse) and (max-height: 374px),
        (pointer: coarse) and (max-width: 640px) and (max-height: 432px) {
-  .canvas .canvas-tool-feedback:has(> section > [role="alert"]) {
+  .canvas .canvas-tool-feedback:has(> section > [role="alert"], > .image-import-recover) {
     display: block;
     padding: 0 2px;
     font-size: 11px;
@@ -1103,7 +1122,7 @@
     }
   }
 }
-.workspace:not([data-zoom-row]):has(.canvas-tool-feedback > section) .save-state:has(> [role="status"]:only-child) {
+.workspace:not([data-zoom-row]):has(.canvas-tool-feedback > :is(section, .image-import-recover)) .save-state:has(> [role="status"]:only-child) {
   max-width: 128px;
 }
 @container empty-canvas (height < 250px) {
@@ -1676,6 +1695,21 @@
     .react-flow__attribution { bottom: 94px !important; left: 0; }
     /* 极矮窗口的剩余空间只有一行，历史结果临时使用快捷键提示的位置。 */
     @media (max-height: 280px) {
+      .canvas:has(.image-import-recover):not(:has(.canvas-tool-feedback > section)) {
+        > .workspace-empty { width: 86px; }
+        .canvas-quick-tools { left: 42px; max-width: calc(100% - 136px); }
+        .canvas-tool-feedback { inset-inline: -48px auto; width: 88px; }
+        .image-import-recover { line-height: 12px; }
+        /* 锁标紧靠署名，在恢复和建卡入口之外保留横滚槽。 */
+        .canvas-tool-lock { right: auto; left: -76px; bottom: 97px; }
+        .canvas-dock-stack :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-hint {
+          left: calc((100% - var(--zoom-width)) / 2 - 36px);
+          max-width: calc(100% + var(--zoom-width) - 232px);
+          padding: 0 2px;
+          font-size: 10px;
+          line-height: 10px;
+        }
+      }
       &:has(.history-notice) .canvas-tool-hint { display: none; }
       .history-notice {
         inset: auto 112px 94px 64px !important;

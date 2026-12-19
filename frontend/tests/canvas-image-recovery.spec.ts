@@ -92,3 +92,45 @@ test('已落盘图片丢创建ACK后跨服务重启和刷新，明确恢复重�
   const history = await (await page.request.get(workspace.origin + '/api/mapping/projects/' + committed.project.id + '/history')).json();
   expect(history.undo.map((action: any) => action.label)).toEqual(['image.create']);
 });
+
+for (const [width, height] of [[1280, 800], [320, 568]] as const) test(`${width}px 新图保存失败时可单独取消，再恢复同项目的旧图`, async ({ page, workspace }) => {
+  await page.setViewportSize({ width, height });
+  const requests: any[] = [];
+  await page.route('**/api/mapping/execute', async route => {
+    const command = route.request().postDataJSON();
+    if (command.type !== 'asset.save') return route.continue();
+    requests.push(command);
+    if (requests.length <= 2) return route.fulfill({ status: 503, json: { code: 'SAVE_FAILED', message: '原件存储暂时失败' } });
+    await route.continue();
+  });
+  const recover = page.getByRole('button', { name: '恢复未确认图片', exact: true });
+  for (const name of ['旧图.svg', '新图.svg']) {
+    await page.locator('.react-flow__pane').evaluate((element, name) => {
+      const data = new DataTransfer();
+      const source = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="${name === '旧图.svg' ? 'green' : 'red'}"/></svg>`;
+      data.items.add(new File([source], name, { type: 'image/svg+xml' }));
+      element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    }, name);
+    await expect(page.getByRole('alert').filter({ hasText: name })).toContainText('原件存储暂时失败');
+    if (name === '旧图.svg') {
+      await page.reload();
+      await expect(recover).toBeVisible();
+    }
+  }
+  const cancel = page.getByRole('button', { name: '取消图片导入', exact: true });
+  const [current, previous] = await Promise.all([cancel.boundingBox(), recover.boundingBox()]);
+  expect(current!.y + current!.height).toBeLessThanOrEqual(previous!.y);
+  await cancel.click();
+  await expect(cancel).toBeHidden();
+  const pasteHint = page.locator('.workspace-empty p');
+  await expect.poll(() => pasteHint.evaluate(node => getComputedStyle(node).clipPath !== 'none' ||
+    node.getBoundingClientRect().bottom <= document.querySelector('.canvas-tool-feedback')!.getBoundingClientRect().top
+  )).toBe(true);
+  expect((await workspace.state()).images).toEqual([]);
+  await recover.click();
+  await expect(page.getByRole('img', { name: '旧图.svg', exact: true })).toBeVisible();
+  await expect(recover).toBeHidden();
+  expect(requests).toHaveLength(3);
+  expect(requests[2]).toEqual(requests[0]);
+  expect((await workspace.state()).images?.map(image => image.content.assetId)).toEqual([requests[0].payload.id]);
+});
