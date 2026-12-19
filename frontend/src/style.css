@@ -1458,17 +1458,18 @@ body:has(.workspace[data-board-full="true"]) .card-tooltip { display: none; }
 }
 
 .history-notice {
-  position: absolute;
+  position: fixed;
   top: calc(var(--workspace-topbar-height) + 10px);
-  left: 50%;
-  transform: translateX(-50%);
+  width: max-content;
   z-index: 9;
   background: white;
   border: 1px solid #dce0e7;
   border-radius: 8px;
   padding: 8px 14px;
-  max-width: 60vw;
-  overflow-wrap: anywhere;
+  max-width: 80vw;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   pointer-events: none;
 }
 

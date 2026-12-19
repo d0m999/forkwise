@@ -148,6 +148,7 @@ import { usePoseSave } from "./pose-save";
 import { alignMove, type Guide, type Position } from "./canvas-geometry";
 import { useCardResize } from "./card-resize";
 import { createDerivedPoseAcknowledgements } from './derived-pose-acknowledgements';
+import { positionHistoryNotice } from "./nearby-canvas-controls";
 import { InlineTitle } from "./inline-title";
 import { CardMenu } from "./card-menu";
 import { OrganizeDialog } from "./organize-dialog";
@@ -1150,7 +1151,22 @@ function Workspace() {
     return () => { active = false; clearTimeout(retry); };
   }, [state?.project.id, state?.project.revision, currentStack]);
   const [historyBusy, setHistoryBusy] = useState(false);
-  const [historyNotice, setHistoryNotice] = useState<{ action: 'history.undo' | 'history.redo'; title: string } | 'unavailable'>();
+  const [historyNotice, setHistoryNotice] = useState<{ action: 'history.undo' | 'history.redo'; title: string; connector: boolean }>();
+  const [unavailableActionId, setUnavailableActionId] = useState<string>();
+  useEffect(() => {
+    if (!historyNotice) return;
+    const dismiss = () => setHistoryNotice(undefined);
+    const timer = window.setTimeout(dismiss, 3000);
+    window.addEventListener('resize', dismiss);
+    window.addEventListener('pointerdown', dismiss, true);
+    window.addEventListener('keydown', dismiss, true);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('pointerdown', dismiss, true);
+      window.removeEventListener('keydown', dismiss, true);
+    };
+  }, [historyNotice]);
   const historyCommand = useRef<Extract<
     Command,
     { type: "history.undo" | "history.redo" }
@@ -1214,7 +1230,7 @@ function Workspace() {
           setDeletedBody((previous) =>
             previous ? { ...previous, canRestore: false } : previous,
           );
-          setHistoryNotice('unavailable');
+          setUnavailableActionId(restoreActionId);
           return;
         }
         historyActionId.current = target?.id ?? null;
@@ -1230,6 +1246,7 @@ function Workspace() {
       }
       const command = historyCommand.current;
       if (!command) return;
+      const beforeTravel = authority.current;
       const receipt = await api.execute(command);
       const binding = bodyBinding.current;
       if (
@@ -1247,7 +1264,18 @@ function Workspace() {
       }
       historyCommand.current = null;
       historyActionId.current = null;
-      setHistoryNotice({ action: command.type, title: receipt.historyTarget?.title ?? '' });
+      const target = receipt.historyTarget;
+      // 复制和粘贴的标题也可能来自用户。只在副本所在的确切版本能唯一识别连线时翻译。
+      const undo = command.type === 'history.undo';
+      const copies = undo ? beforeTravel : authority.current;
+      const copiedLine = target?.title === '连线' && ['canvas.duplicate', 'canvas.paste', 'canvas.paste-cut'].includes(target.label)
+        && copies?.project.id === projectId && copies.project.revision === (undo ? command.expected : receipt.revision)
+        && copies.connectors?.some(line => line.id === target.id)
+        && ![copies.cards, copies.texts, copies.shapes, copies.images, copies.videos, copies.strokes, copies.frames, copies.groups]
+          .some(items => items?.some(item => item.id === target.id));
+      setUnavailableActionId(undefined);
+      setHistoryNotice({ action: command.type, title: target?.title ?? '',
+        connector: target?.title === '连线' && (target.label.startsWith('connector.') || !!copiedLine) });
       const retained = !!unconfirmed.current || closedDrafts.current.length > 0 || Object.keys(drafts.current).length > 0;
       setStatus(retained ? { key: 'failed' } : savedLocally);
       setError(retained ? "原卡草稿仍未确认，请重试原请求或明确处理版本冲突" : "");
@@ -1393,6 +1421,8 @@ function Workspace() {
       }
     }
     if (current?.project.id !== value.project.id) {
+      setHistoryNotice(undefined);
+      setUnavailableActionId(undefined);
       setTextUndo(undefined);
       setExternalAccessProjectId(undefined);
       setSwitchError(undefined);
@@ -5879,7 +5909,7 @@ function Workspace() {
               setStyleTool('shape');
               strokeDraw.setMode(null); setPlacing(false); texts.setPlacing(false); setPanTool(false); setFrameTool(false); setShapePreset(type);
             }} />
-            <StrokeTools active={strokeDraw.mode} disabled={stylesUnavailable || busy || historyBlocked || strokeDraw.drawing} choose={chooseStroke} />
+            <StrokeTools active={strokeDraw.mode} styles={recentStyles} disabled={stylesUnavailable || busy || historyBlocked || strokeDraw.drawing} choose={chooseStroke} />
             <span className="canvas-tool-divider" aria-hidden="true" />
             <CanvasToolButton label="图片" disabled={busy || historyBlocked || imageInput.pending || strokeDraw.drawing} onClick={() => imageFile.current?.click()} />
             <AddVideoLink key={state.project.id} disabled={busy || historyBlocked || !!pendingAction.current || strokeDraw.hasPending() || connectorCreate.hasPending()}
@@ -5945,7 +5975,7 @@ function Workspace() {
             floating={mainWidth < 720 || visibleMainView === 'split'} navigate={navigateBoard} />}
           onClose={closeWritingBoard}
         >
-          {currentBody && <ProjectTags key={state!.project.id + ':' + currentBody.id} state={state!} card={currentBody} blocked={busy || historyBlocked} execute={action} refresh={refresh} undo={id => void travel('undo', id)} />}
+          {currentBody && <ProjectTags key={state!.project.id + ':' + currentBody.id} state={state!} card={currentBody} blocked={busy || historyBlocked} execute={action} refresh={refresh} unavailableActionId={unavailableActionId} undo={id => void travel('undo', id)} />}
           {currentBodyData && <CardAttachmentList key={currentBodyData.card.id}
             card={currentBodyData.card} projectCards={currentBodyData.attachmentTargets} blocked={currentBodyData.historyBlocked} writeBlocked={currentBodyData.attachmentWriteBlocked}
             onOpen={currentBodyData.onOpenAttachment} onRemove={currentBodyData.onRemoveAttachment}
@@ -5963,7 +5993,7 @@ function Workspace() {
               >
                 {ui("撤销删除")}
               </button>
-              {!deletedBody?.canRestore && <p>{ui("这次删除的恢复已不可用")}</p>}
+              <div aria-live="polite">{!deletedBody?.canRestore && <p>{ui("这次删除的恢复已不可用")}</p>}</div>
             </section>
           ) : null}
           <ParagraphEditor
@@ -6110,17 +6140,19 @@ function Workspace() {
             >
               {ui("撤销删除")}
             </button>
-            {!deletedRecovery?.actionId && <p>{ui("这次删除的恢复已不可用")}</p>}
+            <div aria-live="polite">
+              {(!deletedRecovery.actionId || unavailableActionId === deletedRecovery.actionId) && <p>{ui("这次删除的恢复已不可用")}</p>}
+            </div>
             <button onClick={() => setDeletedRecovery(null)}>{ui("关闭")}</button>
           </aside>
         )}
       {!hasRecovery && recoveryAlert}
-      {historyNotice && (
-        <div className="history-notice" aria-live="polite">
-          {historyNotice === 'unavailable' ? ui('这次删除的恢复已不可用')
-            : ui(historyNotice.action === 'history.undo' ? '已撤销：{0}' : '已重做：{0}', historyNotice.title || ui('未命名卡片'))}
-        </div>
-      )}
+      <div aria-live="polite" aria-atomic="true">
+        {historyNotice && <div className="history-notice" ref={positionHistoryNotice}>
+          {ui(historyNotice.action === 'history.undo' ? '已撤销：{0}' : '已重做：{0}',
+            historyNotice.connector ? ui('连线') : historyNotice.title || ui('未命名卡片'))}
+        </div>}
+      </div>
       <div className="save-state">
         {attachmentReadPending && <>
           {saveStatus !== ATTACHMENT_READ_FAILED && <span role="alert">{ui(ATTACHMENT_READ_FAILED)}</span>}

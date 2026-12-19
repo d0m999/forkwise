@@ -131,3 +131,83 @@ for (const width of [1360, 320]) test(`${width}px 非原始缩放下只复制选
   expect(after.connectors).toEqual(before.connectors);
   expect(after.cards).toEqual(before.cards);
 });
+
+test('画笔菜单跟随两种笔的最近颜色与实际工具，不改变设置', async ({ page, workspace }) => {
+  const endpoint = workspace.origin + '/api/workspace/appearance';
+  const data = {
+    recentPen: { color: '#123456', width: 2, opacity: 1 },
+    recentHighlighter: { color: '#abcdef', width: 10, opacity: 0.4 },
+  };
+  expect((await page.request.put(endpoint, { headers: { Origin: workspace.origin }, data })).ok()).toBe(true);
+  await page.reload();
+  await page.setViewportSize({ width: 320, height: 568 });
+  const trigger = page.getByRole('button', { name: '画笔', exact: true });
+  const menu = page.getByRole('menu', { name: '画笔类型' });
+  await trigger.click();
+  await expect(menu.locator('[aria-current=true]')).toHaveCount(0);
+  for (const [index, color] of ['rgb(18, 52, 86)', 'rgb(171, 205, 239)'].entries()) {
+    const item = menu.getByRole('menuitem').nth(index);
+    await expect(item.locator('svg')).toHaveCSS('width', '16px');
+    await expect(item.locator('.pen-swatch')).toHaveCSS('background-color', color);
+    await item.click();
+    await expect(menu).toBeHidden();
+    await expect(trigger).toHaveAttribute('aria-pressed', 'true');
+    await trigger.click();
+    await expect(menu.locator('[aria-current=true]')).toHaveText([index ? '荧光笔' : '普通笔']);
+    await expect(page.locator('.canvas-tool-feedback')).toBeHidden();
+  }
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByText('拖动绘制荧光笔迹')).toBeVisible();
+  expect(await (await page.request.get(endpoint)).json()).toMatchObject(data);
+});
+
+test('窄屏连续撤销重做后选线和新建连线时收起历史提示，系统连线名跟随语言', async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'connector.create', expected: null,
+    payload: { id: 'history-line', start: { kind: 'free', point: { x: 70, y: 180 } }, end: { kind: 'free', point: { x: 220, y: 180 } } } });
+  await page.reload();
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const notice = page.locator('.history-notice');
+  for (const english of [false, true]) {
+    if (english) {
+      await button('项目导航').click();
+      await button('语言').press('Enter');
+      await button('English').click();
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+    }
+    await page.setViewportSize(english ? { width: 390, height: 844 } : { width: 320, height: 568 });
+    await button(english ? 'Undo' : '撤销').click();
+    await expect(notice).toHaveText(english ? 'Undone: Connector' : '已撤销：连线');
+    await button(english ? 'Redo' : '重做').click();
+    await expect(notice).toHaveText(english ? 'Redone: Connector' : '已重做：连线');
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    expect(await notice.evaluate(node => {
+      const box = node.getBoundingClientRect();
+      return [...document.querySelectorAll('.topbar, .connector-style-panel, .canvas-quick-tools, .canvas-tool-hint, .save-state')]
+        .filter(control => {
+          const rect = control.getBoundingClientRect();
+          return rect.width && rect.height && rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top;
+        }).map(control => control.className);
+    })).toEqual([]);
+    const line = button(english ? 'Connector line' : '普通连线');
+    await line.click();
+    await expect(line).toHaveAttribute('aria-pressed', 'true');
+    await expect(notice).toBeHidden({ timeout: 500 });
+    if (english) {
+      await button('Duplicate').click();
+      await expect(line).toHaveCount(2);
+      await button('Undo').click();
+      await expect(notice).toHaveText('Undone: Connector');
+      await button('Redo').click();
+      await expect(notice).toHaveText('Redone: Connector');
+    }
+    await page.keyboard.press('Escape');
+  }
+  await button('Undo').click();
+  await expect(notice).toHaveText('Undone: Connector');
+  await button('Connector').click();
+  await expect(notice).toBeHidden({ timeout: 500 });
+});

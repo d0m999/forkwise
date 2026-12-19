@@ -125,11 +125,12 @@ export function CanvasZoomTools() {
   </Controls>;
 }
 
-export function CanvasPresetTool<T extends string>({ label, menuLabel, options, active, disabled, choose, toolLock }: {
+export function CanvasPresetTool<T extends string>({ label, menuLabel, options, active, disabled, choose, toolLock, pens }: {
   label: '形状' | '画笔';
   toolLock?: boolean;
   menuLabel: string;
   options: Record<T, string>;
+  pens?: { current: T | null; styles: Record<T, { color: string }> };
   active: boolean;
   disabled: boolean;
   choose: (value: T) => void;
@@ -178,7 +179,17 @@ export function CanvasPresetTool<T extends string>({ label, menuLabel, options, 
       <div className="canvas-preset-items">
         {(Object.entries(options) as [T, string][]).map(([value, name]) =>
           <button type="button" key={value} role="menuitem" disabled={disabled}
-            onClick={() => { closeAndFocus(); choose(value); }}><span>{ui(name)}</span></button>)}
+            aria-current={pens?.current === value || undefined}
+            onClick={() => { closeAndFocus(); choose(value); }}>
+            {pens ? <span className="pen-option">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                {value === 'pen' ? icons.画笔 : <path d="m9 11-6 6v3h9l3-3 M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />}
+              </svg>
+              {ui(name)}
+              <span className="pen-swatch" aria-hidden="true" style={{ backgroundColor: pens.styles[value].color }} />
+            </span> : <span>{ui(name)}</span>}
+          </button>)}
       </div>
     </div>
   </div>;

@@ -77,6 +77,36 @@ function placeNear(
   return choices[0]!;
 }
 
+// 历史提示跟随快捷栏，给选区操作、工具提示和空画布入口让位。
+export function positionHistoryNotice(notice: HTMLDivElement | null) {
+  if (!notice) return;
+  const workspace = notice.closest(".workspace")!;
+  const history = workspace.querySelector(".canvas-history-tools");
+  if (!history) return;
+  const position = () => {
+    const pane = (history.closest(".canvas") ?? workspace).getBoundingClientRect();
+    const top = Math.max(pane.top, workspace.querySelector(".topbar")!.getBoundingClientRect().bottom);
+    const bounds = new DOMRect(pane.left + 4, top + 4, pane.width - 8, pane.bottom - top - 8);
+    notice.style.maxWidth = Math.min(bounds.width, 320) + "px";
+    const boxes = (selector: string) => [...workspace.querySelectorAll(selector)]
+      .map(node => node.getBoundingClientRect()).filter(box => box.width && box.height && overlaps(box, bounds));
+    const reserved = boxes(
+      ".canvas-tool-dock, .canvas-quick-tools, .canvas-history-tools, .canvas-zoom-tools, .canvas-tool-hint, " +
+      ".canvas-tool-feedback, .canvas-tool-lock, .save-state, .workspace-empty button, .card-actions, .connector-style-panel, " +
+      ".chat-context-tools, .project-nav, .react-flow__attribution",
+    );
+    const point = placeNear(history.getBoundingClientRect(), notice.getBoundingClientRect(), bounds,
+      reserved, ["top", "right", "left"], gap, boxes(".react-flow__node, .workspace-empty :is(h2, img, p)"));
+    notice.style.left = point.left + "px";
+    notice.style.top = point.top + "px";
+  };
+  position();
+  const observer = new ResizeObserver(position);
+  observer.observe(history);
+  observer.observe(notice);
+  return () => observer.disconnect();
+}
+
 function readPositions(surface: HTMLElement, bar: HTMLElement, popup?: HTMLElement | null) {
   const canvas = surface.closest(".canvas");
   if (!canvas) return null;

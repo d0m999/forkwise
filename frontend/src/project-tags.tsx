@@ -57,6 +57,7 @@ type Props = {
   execute: (command: Command, onDone?: () => void) => Promise<boolean | undefined>;
   refresh: (projectId: string) => Promise<ProjectState>;
   undo: (actionId: string) => void;
+  unavailableActionId: string | undefined;
 };
 function TagName({ tag, blocked, save }: { tag: Tag; blocked: boolean; save: (name: string) => void }) {
   const ui = useResearchText();
@@ -90,7 +91,7 @@ function Palette({ tag, blocked, close, save }: { tag: Tag; blocked: boolean; cl
     {tagColorName(tag.color) === '原有颜色' && <p className="tag-legacy"><span style={tagStyle(tag)} />{ui("原有颜色已保留")}</p>}
   </div>;
 }
-export function ProjectTags({ state, card, blocked, execute, refresh, undo }: Props) {
+export function ProjectTags({ state, card, blocked, execute, refresh, undo, unavailableActionId }: Props) {
   const ui = useResearchText();
   const [open, setOpen] = useState(false), [colorId, setColorId] = useState<string | null>(null);
   const [name, setName] = useState(''), [query, setQuery] = useState('');
@@ -198,6 +199,10 @@ export function ProjectTags({ state, card, blocked, execute, refresh, undo }: Pr
         <button type="button" disabled={blocked} onClick={() => void confirmDelete()}>{ui("确认删除标签")}</button>
       </section>}
     </section>}
-    {deletedAction && state.tags?.find(t => t.id === deletedAction.tagId)?.deleted && <div className="tag-deleted-notice" aria-live="polite"><p>{ui("已删除标签：")}{deletedAction.name}</p><button type="button" disabled={blocked} aria-label={ui("撤销标签删除")} onClick={() => undo(deletedAction.id)}>{ui("撤销")}</button></div>}
+    {deletedAction && state.tags?.find(t => t.id === deletedAction.tagId)?.deleted && <div className="tag-deleted-notice" aria-live="polite">
+      <p>{ui("已删除标签：")}{deletedAction.name}</p>
+      <button type="button" disabled={blocked} aria-label={ui("撤销标签删除")} onClick={() => undo(deletedAction.id)}>{ui("撤销")}</button>
+      {unavailableActionId === deletedAction.id && <p>{ui("这次删除的恢复已不可用")}</p>}
+    </div>}
   </section>;
 }
