@@ -38,7 +38,7 @@ test('播放和暂停在原地、小窗、全屏之间连续，编辑与菜单�
   await page.keyboard.press('Escape');
   await expect(page.locator(viewer)).toHaveAttribute('data-mode', 'inline');
   await button(page, '放大观看').press('Enter');
-  await clickSampleButton(frame('YouTube'), '播放样本');
+  await clickSampleButton(frame('YouTube'), '播放样本', { restoreHeadlessSurface: info.project.use.headless === true });
   await expect.poll(async () => (await mediaState(page)).t).toBeGreaterThan(1.3);
   const samples = [await mediaState(page)];
   for (const name of ['小窗观看', '全屏观看', '返回小窗', '回到画布', '全屏观看', '返回画布']) {

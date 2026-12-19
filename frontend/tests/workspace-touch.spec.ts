@@ -486,7 +486,10 @@ for (const [width, height, offset] of [
     const title = page.locator('.title-button');
     const editor = page.getByLabel('卡片标题', { exact: true });
     if (width === 960) await page.locator('.react-flow__pane').click({ position: { x: 18, y: 6 } });
-    else await clickBlankCanvas(page);
+    else {
+      await expect(page.locator('.workspace')).toHaveAttribute('data-compact-topbar', 'true');
+      await clickBlankCanvas(page);
+    }
     await expect(card).toHaveCount(0);
     const pose = (await _workspace.state()).cards[0]!.item.pose;
     await panBelowTopbar(page);

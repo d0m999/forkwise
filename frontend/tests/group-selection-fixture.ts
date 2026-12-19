@@ -30,7 +30,9 @@ export async function fiveMembers(page: Page, workspace: Workspace) {
   const ids = Object.values(items).map(value => value.item.id);
   await execute('group.create', { id: 'selection-group', itemIds: ids },
     { groups: { 'selection-group': null }, containment: Object.fromEntries(ids.map(id => [id, null])) });
-  await page.reload(); expect((await layout).status()).toBe(200); await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  // 旧页同步到新卡后会提交布局。先收齐回执，避免刷新取消已落库的响应。
+  expect((await layout).status()).toBe(200);
+  await page.reload(); await expect(page.getByRole('status')).toHaveText('已保存到本机');
   const visuals = { card: page.getByRole('button', { name: '组合卡片', exact: true }),
     text: page.getByRole('group', { name: '独立文字：方向键调整位置，Enter编辑', exact: true }),
     shape: page.getByRole('img', { name: '组内椭圆', exact: true }), image: page.getByRole('img', { name: '组内图片.svg', exact: true }),

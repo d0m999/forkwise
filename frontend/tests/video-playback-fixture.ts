@@ -74,7 +74,7 @@ export async function controlledPlayer(page: Page, terminalError: 100 | 101 | 15
   return (site: string) => providerFrame(page, site);
 }
 
-export async function clickSampleButton(frame: FrameLocator, name: string) {
+export async function clickSampleButton(frame: FrameLocator, name: string, options?: { restoreHeadlessSurface: boolean }) {
   const control = frame.getByRole('button', { name, exact: true });
   const previous = await control.getAttribute('data-last-pointer-move');
   // The provider document can be ready before Chrome routes pointer input to
@@ -84,7 +84,14 @@ export async function clickSampleButton(frame: FrameLocator, name: string) {
     x = x === 8 ? 12 : 8;
     await control.hover({ position: { x, y: 8 } });
     const current = await control.getAttribute('data-last-pointer-move');
-    return current !== null && current !== previous;
+    if (current !== null && current !== previous) return true;
+    // 全屏缩放切回内嵌后，无窗 Chromium 偶尔仍把移动交给外层 iframe。
+    // 仅恢复该测试页的输入，下一轮仍须在样本按钮收到新的受信移动。
+    if (options?.restoreHeadlessSurface) {
+      console.warn('播放器未收到受信移动，重新激活无窗测试页');
+      await control.page().bringToFront();
+    }
+    return false;
   }).toBe(true);
   await control.click({ position: { x, y: 8 } });
 }

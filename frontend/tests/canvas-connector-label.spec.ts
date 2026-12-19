@@ -988,6 +988,7 @@ test('标签外点先保存再切换路径和卡片且绑定曲线随对象移�
   await expect(input, '路径动作应先保留并结束标签编辑').toHaveCount(0);
   const label = page.getByRole('button', { name: '连线文字', exact: true }); await expect(label).toHaveText('路径切换前的输入');
   await expect.poll(async () => (await workspace.state()).connectors![0]!.path).toBe('curve');
+  await expect(page.getByRole('button', { name: '曲线', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await label.dblclick(); await input.fill('点击卡片前的输入');
   const box = await connectorSurfaceBox(page, card.item.id);
   await page.mouse.click(box.x + 80, box.y + box.height - 12);

@@ -122,6 +122,36 @@ test('项目导航键盘在项目间循环，Tab 离开尊重保持展开且不�
   await expect(logo).toBeFocused();
 });
 
+test('保持展开时常用样式仍能点击和键盘收起，关闭导航恢复布局', async ({ page, workspace: _workspace }) => {
+  const nav = page.locator('#project-navigation');
+  const logo = page.locator('.workspace-brand');
+  const summary = page.locator('.connector-style-summary');
+  const quick = page.locator('.canvas-quick-tools');
+  await page.setViewportSize({ width: 521, height: 768 });
+  await expect(summary).toBeVisible();
+  const initial = await summary.boundingBox();
+  await logo.click();
+  const pin = nav.getByRole('button', { name: '保持展开' });
+  await pin.click();
+  for (const [width, height] of [[521, 768], [522, 361], [521, 360], [521, 220]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(pin).toHaveAttribute('aria-pressed', 'true');
+    await summary.click();
+    await expect(summary).toHaveAttribute('aria-expanded', 'true');
+    await expect(summary).toBeFocused();
+    await page.keyboard.press('Space');
+    await expect(summary).toHaveAttribute('aria-expanded', 'false');
+    await expect(summary).toBeFocused();
+    await quick.getByRole('button').last().click({ trial: true });
+    await pin.click({ trial: true });
+  }
+  await page.setViewportSize({ width: 521, height: 768 });
+  await pin.press('Escape');
+  await expect(logo).toBeFocused();
+  await expect(nav).toBeHidden();
+  expect(await summary.boundingBox()).toEqual(initial);
+});
+
 test('项目导航跨断点保留非当前行，手机隔离画布和焦点，选完关闭并保留桌面偏好', async ({ page, workspace }) => {
   const { project } = await workspace.state();
   await createTestProject(page, '原研究');
