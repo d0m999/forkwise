@@ -187,7 +187,7 @@ test('画布快照、图片、富文本和编辑焦点保持粘贴优先级', as
     });
   });
   await page.getByRole('button', { name: '原卡用于快照', exact: true }).click();
-  await page.getByRole('button', { name: '复制', exact: true }).click();
+  await page.getByRole('button', { name: '更多操作', exact: true }).click();
   await page.getByRole('menuitem', { name: '复制到剪贴板', exact: true }).click();
   const raw = await page.evaluate(async type => {
     const item = (await navigator.clipboard.read()).find(value => value.types.includes(type));

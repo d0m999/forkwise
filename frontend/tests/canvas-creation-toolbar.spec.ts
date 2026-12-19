@@ -13,7 +13,7 @@ test('创作工具从指针或 Tab 显示名称，Escape 取消放置后恢复�
   await select.focus();
   await page.keyboard.press('Tab');
   await expect(move).toBeFocused();
-  await expect(page.getByRole('tooltip', { name: '移动', exact: true })).toBeVisible();
+  await expect(page.getByRole('tooltip', { name: '移动 · 空格', exact: true })).toBeVisible();
   await card.press('Enter');
   await expect(card).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByText('点击画布放置卡片', { exact: true })).toBeVisible();
@@ -238,7 +238,7 @@ test('长项目导航或同步提示展开时，项目历史仍可点按和键�
   await button('项目导航').click();
   await expect(navigation.getByRole('button', { name: /查看研究列表和历史操作/ })).toHaveCount(30);
   await navigation.getByRole('button', { name: '保持展开' }).click();
-  const undoTip = page.getByRole('tooltip', { name: '撤销', exact: true });
+  const undoTip = page.getByRole('tooltip', { name: /^撤销 · (⌘|Ctrl) \+ Z$/ });
   await undo.hover();
   await expect(undoTip).toBeInViewport({ ratio: 1 });
   await page.mouse.move(400, 160);
@@ -527,7 +527,7 @@ test('窄窗打开长项目导航和聊天后，仍可搜索、选择导入文�
   const importDialog = page.getByRole('dialog', { name: '导入项目包' });
   const exportMenu = page.getByRole('menu', { name: '导出当前项目' });
   const history = button('撤销');
-  const historyTip = page.getByRole('tooltip', { name: '撤销', exact: true });
+  const historyTip = page.getByRole('tooltip', { name: /^撤销 · (⌘|Ctrl) \+ Z$/ });
   const topbar = page.getByRole('banner');
   const projectMenu = button('项目菜单');
   for (const viewport of [
@@ -873,8 +873,23 @@ test('Q 锁定后标题首击空白只结束编辑，Enter 后可直接放置，
   const pane = page.locator('.react-flow__pane');
   const selected = page.locator('.react-flow__node.selected');
   await expect(page.getByRole('button', { name: '形状', exact: true })).toBeEnabled();
+  await card.hover();
+  await expect(card.getByRole('tooltip')).toHaveText('新建卡片 · 工具锁定 关闭 · Q');
   await card.press('q');
-  await card.click();
+  await expect(card.getByRole('tooltip')).toHaveText('新建卡片 · 工具锁定 开启 · Q');
+  const lock = page.getByRole('img', { name: '工具锁定 开启 · Q' });
+  await expect(lock).toBeInViewport({ ratio: 1 });
+  expect(await lock.boundingBox()).toMatchObject({ width: 16, height: 16 });
+  await card.press('Enter');
+  const feedback = page.getByText('点击画布放置卡片', { exact: true });
+  await expect(feedback).toBeVisible();
+  const hint = card.getByRole('tooltip');
+  await expect.poll(async () => {
+    const tip = (await hint.boundingBox())!;
+    return tip.y + tip.height <= (await feedback.boundingBox())!.y;
+  }).toBe(true);
+  await page.getByRole('button', { name: '选择', exact: true }).hover();
+  await expect(page.getByRole('tooltip')).toHaveText('选择');
   await pane.click({ position: { x: 120, y: 170 } });
   await title.press('q');
   await expect(title).toHaveValue('q');

@@ -362,7 +362,7 @@ test('删除分区只释放直接成员，保留 Group/内容/成员连线，一
   expect((await workspace.state()).containment).toEqual(restored.containment);
 
   await page.getByRole('button', { name: '移动普通成员', exact: true }).click();
-  await page.getByRole('button', { name: '复制', exact: true }).click();
+  await page.getByRole('button', { name: '更多操作', exact: true }).click();
   await page.getByRole('menuitem', { name: '复制副本', exact: true }).click();
   await expect.poll(async () => (await workspace.state()).cards.length).toBe(2);
   const copied = await workspace.state(), copy = copied.cards.find(card => card.id !== f.card.id)!;

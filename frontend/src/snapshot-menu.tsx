@@ -5,8 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useViewport } from "@xyflow/react";
 
-export function SnapshotMenu({ more = false, canCopy, canCut, blocked, cut, copy, paste, duplicate }: {
-  more?: boolean;
+export function SnapshotMenu({ canCopy, canCut, blocked, cut, copy, paste, duplicate }: {
   canCopy: boolean;
   canCut: boolean;
   blocked: boolean;
@@ -30,7 +29,7 @@ export function SnapshotMenu({ more = false, canCopy, canCut, blocked, cut, copy
     const box = trigger.current?.getBoundingClientRect(), size = menu.current?.getBoundingClientRect();
     if (!box || !size) return;
     const left = Math.max(8, Math.min(box.left, innerWidth - size.width - 8));
-    const top = box.bottom + 4 + size.height <= innerHeight - 8 ? box.bottom + 4 : Math.max(8, box.top - size.height - 4);
+    const top = Math.max(8, box.top - size.height - 4);
     setPoint(current => current?.left === left && current.top === top ? current : { left, top });
   }
   function close(restore = true) {
@@ -65,13 +64,13 @@ export function SnapshotMenu({ more = false, canCopy, canCut, blocked, cut, copy
     menu.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
   }, [open, point]);
   return <>
-    <CanvasToolButton data-project-action label={more ? "更多操作" : "复制"} hint={more ? ui("更多") : ui("复制")} ref={trigger} aria-haspopup="menu" aria-expanded={open} aria-disabled={blocked}
+    <CanvasToolButton data-project-action label="更多操作" hint="更多" ref={trigger} aria-haspopup="menu" aria-expanded={open} aria-disabled={blocked}
       onBlur={event => {
         if (!menu.current?.contains(event.relatedTarget)) close(false);
       }}
       onPointerDown={event => event.stopPropagation()}
       onClick={event => { event.stopPropagation(); if (!blocked) setOpen(value => !value); }} />
-    {open && createPortal(<div ref={menu} data-project-action role="menu" aria-label={ui("复制操作")} className="layer-menu-popup"
+    {open && createPortal(<div ref={menu} data-project-action role="menu" aria-label={ui("复制操作")} className="layer-menu-popup canvas-snapshot-menu"
       style={{ position: "fixed", left: point?.left ?? 0, top: point?.top ?? 0, visibility: point ? "visible" : "hidden" }}
       onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}
       onBlur={event => {

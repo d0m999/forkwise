@@ -208,7 +208,7 @@ async function runCutFlow(page: Page, workspace: Workspace, native?: NativeCanva
   checks.redo = { status: 'EXECUTED', via: '重做按逆序恢复剪切(eligible)→首次搬动(consumed)，再撤销/重做仍同步' };
 
   // 菜单入口的可访问性：首项自动聚焦、Tab/Shift+Tab 在菜单项间移动、Esc 关闭并归还焦点、IME 组合期间的 Esc 不误关。
-  const copyTrigger = page.getByRole('button', { name: '复制', exact: true });
+  const copyTrigger = page.getByRole('button', { name: '更多操作', exact: true });
   const copyMenu = page.getByRole('menu', { name: '复制操作' });
   await page.getByRole('button', { name: '甲', exact: true }).click();
   await copyTrigger.click();
@@ -235,7 +235,7 @@ async function runCutFlow(page: Page, workspace: Workspace, native?: NativeCanva
 
   // AC4：替换剪贴板不复活原件，撤销剪切仍可用。
   await page.getByRole('button', { name: '乙', exact: true }).click();
-  await page.getByRole('button', { name: '复制', exact: true }).click();
+  await page.getByRole('button', { name: '更多操作', exact: true }).click();
   const cutB = () => page.getByRole('menuitem', { name: '剪切到剪贴板' }).click();
   const menuRaw = native ? await native.write(await read(), 'b', 'cut', cutB) : undefined;
   if (!native) await cutB();
@@ -304,7 +304,7 @@ test.describe('页面剪贴板剪切状态机', () => {
   test('菜单与真实键盘剪切、首次搬动、副本、撤销、重开', async ({ page, workspace }) => {
     test.setTimeout(240000);
     await workspace.open(page);
-    await expect(page.getByRole('button', { name: '复制', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '更多操作', exact: true })).toBeVisible();
     (await runCutFlow(page, workspace))();
   });
 });
@@ -529,7 +529,7 @@ test.describe('剪切 ACK 丢失后的 journal 重放', () => {
   test('丢 ACK 后重开按原请求重放剪切，不重复删除也不降级剪贴板', async ({ page, workspace }) => {
     test.setTimeout(180000);
     await workspace.open(page);
-    await expect(page.getByRole('button', { name: '复制', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '更多操作', exact: true })).toBeVisible();
     const projectId = (await workspace.state()).project.id;
     await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'thought.create',
       expected: null, payload: { id: 'replay', title: '待重放', text: '正文', x: 160, y: 200 } });

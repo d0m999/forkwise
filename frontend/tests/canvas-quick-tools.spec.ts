@@ -5,6 +5,11 @@ test('快捷栏在空栈和空选区禁用相应操作，窄窗换行后菜单�
   const tools = page.getByRole('group', { name: '快捷操作' });
   const dock = page.getByRole('group', { name: '创作工具' });
   const zoom = page.getByLabel('画布视图', { exact: true });
+  const creation = dock.locator('.canvas-tool-button');
+  await expect(creation).toHaveCount(11);
+  for (const [index, name] of ['选择', '移动', '对齐吸附', '分区', '卡片', '连线', '文字', '形状', '画笔', '图片', '添加视频链接'].entries()) {
+    await expect(creation.nth(index)).toHaveAccessibleName(name);
+  }
   const actions = tools.locator('button, [role=separator]');
   await expect(actions).toHaveCount(6);
   for (const [index, name] of ['撤销', '重做', '', '删除', '创建副本', '更多操作'].entries()) {
@@ -14,6 +19,8 @@ test('快捷栏在空栈和空选区禁用相应操作，窄窗换行后菜单�
       if (index < 5) await expect(actions.nth(index)).toBeDisabled();
     }
   }
+  const more = tools.getByRole('button', { name: '更多操作' });
+  const menu = page.getByRole('menu', { name: '复制操作' });
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 720 });
     await expect.poll(async () => {
@@ -24,24 +31,62 @@ test('快捷栏在空栈和空选区禁用相应操作，窄窗换行后菜单�
         (view.x + view.width <= create.x || view.y >= create.y + create.height) &&
         (width > 390 || create.height > 70);
     }).toBe(true);
+    if (width === 1440) {
+      const bar = (await dock.boundingBox())!;
+      const quick = (await tools.boundingBox())!;
+      expect(720 - bar.y - bar.height).toBe(18);
+      expect(bar.y - quick.y - quick.height).toBe(6);
+      expect(await creation.evaluateAll(buttons => buttons.map(button => {
+        const { width, height } = button.getBoundingClientRect();
+        return [width, height];
+      })))
+        .toEqual(Array(11).fill([36, 36]));
+      for (const [group, positions] of [[dock, [2, 4, 9]], [tools, [2]]] as const) {
+        const buttons = await group.locator('.canvas-tool-button').all();
+        const rules = group.locator('.canvas-tool-divider');
+        await expect(rules).toHaveCount(positions.length);
+        for (const [index, position] of positions.entries()) {
+          const rule = (await rules.nth(index).boundingBox())!;
+          const before = (await buttons[position - 1]!.boundingBox())!;
+          const after = (await buttons[position]!.boundingBox())!;
+          expect([rule.width, rule.height]).toEqual([1, 17]);
+          expect(rule.x).toBeGreaterThan(before.x + before.width);
+          expect(rule.x + rule.width).toBeLessThan(after.x);
+        }
+      }
+    }
+    const pen = dock.getByRole('button', { name: '画笔', exact: true });
+    await pen.click();
+    const brush = dock.getByRole('menu', { name: '画笔类型' });
+    await expect(brush.getByRole('menuitem')).toHaveText(['普通笔', '荧光笔']);
+    await expect(brush).toBeInViewport({ ratio: 1 });
+    const brushBox = (await brush.boundingBox())!;
+    expect(brushBox.y + brushBox.height).toBeLessThanOrEqual((await tools.boundingBox())!.y);
+    await more.click();
+    await expect(brush).toBeHidden();
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    const popup = (await menu.boundingBox())!;
+    expect(popup.y + popup.height).toBeLessThanOrEqual((await tools.boundingBox())!.y);
+    await page.keyboard.press('Escape');
+    await expect(more).toBeFocused();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   }
-  const more = tools.getByRole('button', { name: '更多操作' });
   await more.press('Enter');
-  const menu = page.getByRole('menu', { name: '复制操作' });
   await expect(menu.getByRole('menuitem', { name: '粘贴' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
   await expect(more).toBeFocused();
-  await dock.getByRole('button', { name: '复制', exact: true }).click();
+  await expect(dock.getByRole('button', { name: '复制', exact: true })).toHaveCount(0);
   await more.click();
   await expect(menu).toHaveCount(1);
   await expect(more).toHaveAttribute('aria-expanded', 'true');
-  await page.keyboard.press('Escape');
+  await more.click();
+  await expect(menu).toBeHidden();
+  await expect(more).toBeFocused();
   expect((await workspace.state()).cards).toHaveLength(0);
 });
 
-test('非原始缩放下只复制选中的普通线，副本偏移 24 画布单位，删除和历史不影响原件', async ({ page, workspace }) => {
+for (const width of [1360, 320]) test(`${width}px 非原始缩放下只复制选中的普通线，副本偏移 24 画布单位，删除和历史不影响原件`, async ({ page, workspace }) => {
   const pair = await connectorCardPair(page, workspace);
   const projectId = (await workspace.state()).project.id;
   await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: 'connector.create', expected: null,
@@ -56,6 +101,11 @@ test('非原始缩放下只复制选中的普通线，副本偏移 24 画布单�
   await expect.poll(() => page.locator('.react-flow__viewport').evaluate(node => new DOMMatrix(getComputedStyle(node).transform).a)).toBeLessThan(1);
   const line = page.getByRole('button', { name: '普通连线', exact: true });
   await line.click();
+  if (width === 320) {
+    await page.setViewportSize({ width, height: 720 });
+    const dock = page.getByRole('group', { name: '创作工具' });
+    await expect.poll(async () => (await dock.boundingBox())!.height).toBeGreaterThan(70);
+  }
   await button('创建副本').click();
   await expect(line).toHaveCount(2);
   const copied = await workspace.state();

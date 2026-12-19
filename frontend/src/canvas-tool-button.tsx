@@ -1,32 +1,72 @@
+import { useMessages } from './workspace-language';
 import { useResearchText } from './research-language';
 import { ControlButton, Controls, useReactFlow, useStore } from '@xyflow/react';
 import { useTooltips } from './workspace-appearance';
 import { useLayoutEffect, useRef, useState, type ComponentPropsWithRef } from 'react';
 
-// Outlines from the R2 prototype. See its vendor/LICENSE-lucide.txt.
+// Lucide outlines. See prototype/open-canvas-r2-20261011/vendor/LICENSE-lucide.txt.
 const icons = {
-  选择: <path d="m4 3 7.07 17 2.51-6.42L20 11.07 4 3Z" />,
-  移动: <path d="M18 11V7a2 2 0 0 0-4 0v4M14 10V5a2 2 0 0 0-4 0v6M10 10.5V7a2 2 0 0 0-4 0v9a6 6 0 0 0 6 6h2a6 6 0 0 0 6-6v-3a2 2 0 0 0-4 0" />,
-  卡片: <><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 9h18m-12 6h6m-3-3v6" /></>,
-  文字: <path d="M4 7V4h16v3M9 20h6M12 4v16" />,
-  形状: <rect x="4" y="4" width="16" height="16" rx="2" />,
-  连线: <path d="M4 20 20 4m-9 0h9v9" />,
-  画笔: <path d="m16 3 5 5L8 21H3v-5L16 3Zm-2 2 5 5" />,
-  图片: <><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m21 15-5-5L5 21" /></>,
-  添加视频链接: <><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m10 9 5 3-5 3Z" /></>,
-  分区: <path d="M4 2v20M20 2v20M2 4h20M2 20h20" />,
-  对齐吸附: <><path d="M6 3v18m12-18v18M1 8h3m-3 8h3m16-8h3m-3 8h3" /><rect x="9" y="8" width="6" height="8" rx="1" /></>,
+  选择: <path d="M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z" />,
+  移动: <>
+    <path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2" />
+    <path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2" />
+    <path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8" />
+    <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+  </>,
+  卡片: <>
+    <rect width="18" height="18" x="3" y="3" rx="2" />
+    <path d="M8 12h8" />
+    <path d="M12 8v8" />
+  </>,
+  文字: <>
+    <path d="M12 4v16" />
+    <path d="M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2" />
+    <path d="M9 20h6" />
+  </>,
+  形状: <>
+    <path d="M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z" />
+    <rect x="3" y="14" width="7" height="7" rx="1" />
+    <circle cx="17.5" cy="17.5" r="3.5" />
+  </>,
+  连线: <>
+    <path d="M13 5H19V11" />
+    <path d="M19 5L5 19" />
+  </>,
+  画笔: <>
+    <path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" />
+    <path d="m15 5 4 4" />
+  </>,
+  图片: <>
+    <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+    <circle cx="9" cy="9" r="2" />
+    <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+  </>,
+  添加视频链接: <>
+    <rect x="3" y="3" width="18" height="18" rx="2" />
+    <path d="M9 9.003a1 1 0 0 1 1.517-.859l4.997 2.997a1 1 0 0 1 0 1.718l-4.997 2.997A1 1 0 0 1 9 14.996z" />
+  </>,
+  分区: <>
+    <line x1="22" x2="2" y1="6" y2="6" />
+    <line x1="22" x2="2" y1="18" y2="18" />
+    <line x1="6" x2="6" y1="2" y2="22" />
+    <line x1="18" x2="18" y1="2" y2="22" />
+  </>,
+  对齐吸附: <>
+    <path d="m12 15 4 4" />
+    <path d="M2.352 10.648a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.029-6.029a1 1 0 1 1 3 3l-6.029 6.029a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.365-6.367A1 1 0 0 0 8.716 4.282z" />
+    <path d="m5 8 4 4" />
+  </>,
   撤销: <path d="M3 7h11a7 7 0 0 1 0 14M3 7l6-6M3 7l6 6" />,
   重做: <path d="M21 7H10a7 7 0 0 0 0 14M21 7l-6-6M21 7l-6 6" />,
   删除: <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />,
   创建副本: <><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1M12 15.5h7m-3.5-3.5v7" /></>,
   更多操作: <>{[5, 12, 19].map(x => <circle key={x} cx={x} cy="12" r="1.25" fill="currentColor" />)}</>,
-  复制: <><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></>,
 };
 
 type ToolButtonProps = ComponentPropsWithRef<'button'> & {
   label: keyof typeof icons;
   hint?: string;
+  toolLock?: boolean | undefined;
 };
 
 // 固定提示不受横滚容器裁剪，按钮滚出时只隐藏提示，保留键盘焦点。
@@ -39,18 +79,25 @@ function observeHintTarget(hint: HTMLSpanElement | null) {
   return () => observer.disconnect();
 }
 
-export function CanvasToolButton({ label, hint = label, children, ...props }: ToolButtonProps) {
+export function CanvasToolButton({ label, hint = label, toolLock, ...props }: ToolButtonProps) {
   const ui = useResearchText();
   const tooltips = useTooltips();
+  const t = useMessages();
+  const mod = navigator.userAgent.includes('Mac') ? '⌘' : 'Ctrl';
+  const shortcut: Partial<Record<keyof typeof icons, string>> = {
+    移动: t.spaceKey, 撤销: mod + ' + Z', 重做: mod + ' + Shift + Z', 删除: 'Delete', 创建副本: mod + ' + D',
+  };
+  const lockHint = toolLock === undefined ? undefined : t.toolLock + ' ' + (toolLock ? t.on : t.off) + ' · Q';
   return (
-    <button type="button" className="canvas-tool-button" aria-label={ui(label)}
+    <button aria-description={lockHint} type="button" className="canvas-tool-button" aria-label={ui(label)}
       data-mode-tool={label === '选择' || label === '移动' || undefined} {...props}>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
         strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         {icons[label]}
       </svg>
-      {children}
-      {tooltips && <span ref={observeHintTarget} role="tooltip" className="canvas-tool-hint">{ui(hint)}</span>}
+      {tooltips && <span ref={observeHintTarget} role="tooltip" className="canvas-tool-hint">
+        {ui(hint)}{shortcut[label] && ' · ' + shortcut[label]}{lockHint && ' · ' + lockHint}
+      </span>}
     </button>
   );
 }
@@ -78,8 +125,9 @@ export function CanvasZoomTools() {
   </Controls>;
 }
 
-export function CanvasPresetTool<T extends string>({ label, menuLabel, options, active, disabled, choose }: {
+export function CanvasPresetTool<T extends string>({ label, menuLabel, options, active, disabled, choose, toolLock }: {
   label: '形状' | '画笔';
+  toolLock?: boolean;
   menuLabel: string;
   options: Record<T, string>;
   active: boolean;
@@ -124,7 +172,7 @@ export function CanvasPresetTool<T extends string>({ label, menuLabel, options, 
       event.stopPropagation();
       closeAndFocus();
     }}>
-    <CanvasToolButton label={label} ref={trigger} disabled={disabled} aria-haspopup="menu" aria-expanded={open}
+    <CanvasToolButton label={label} toolLock={toolLock} ref={trigger} disabled={disabled} aria-haspopup="menu" aria-expanded={open}
       aria-pressed={active} onClick={() => setOpen(value => !value)} />
     <div role="menu" aria-label={ui(menuLabel)} className="canvas-preset-menu" inert={!open} aria-hidden={!open}>
       <div className="canvas-preset-items">

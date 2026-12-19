@@ -1,12 +1,12 @@
 .workspace {
-  --canvas-dock-bottom: 34px;
+  --canvas-dock-bottom: 18px;
   --canvas-corner-bottom: 38px;
-  --canvas-tool-size: 38px;
-  --canvas-tool-gap: 3px;
+  --canvas-tool-size: 36px;
+  --canvas-tool-gap: 2px;
   --canvas-history-clearance: 96px;
   --quick-gap: 6px;
   --quick-height: calc(var(--canvas-tool-size) + 6px);
-  --quick-bottom: calc(var(--canvas-dock-bottom) + var(--canvas-dock-height, 52px) + var(--quick-gap));
+  --quick-bottom: calc(var(--canvas-dock-bottom) + var(--canvas-dock-height, 48px) + var(--quick-gap));
   --canvas-tool-shadow: 0 8px 30px #292b290a, 0 2px 6px #292b2905;
 }
 
@@ -37,7 +37,7 @@
 
 .canvas-tool-dock {
   position: relative;
-  padding: 6px;
+  padding: 5px;
   justify-content: center;
   flex-wrap: wrap;
 }
@@ -91,9 +91,11 @@
     z-index: 9;
   }
   /* Show the active hint above the status panel without shrinking its scroll area. */
-  .workspace:has(> .project-nav) .canvas-dock-stack:has(.canvas-tool-button:is(:hover, :focus-visible)) {
+  .workspace .canvas-dock-stack:has(.canvas-tool-button:is(:hover, :focus-visible) .canvas-tool-hint:not([hidden])) {
     z-index: 11;
   }
+  /* 矮窗导航展开时，底行同时容纳缩放、保存状态与署名。 */
+  .workspace:where(:has(> .project-nav)) { --canvas-dock-bottom: 34px; }
   .workspace {
     --canvas-nav-width: min(280px, calc((100% - var(--board-width, 0px) - var(--agent-chat-width, 0px)
       - 2 * var(--workspace-gutter) - var(--search-space-sm)) / 2));
@@ -254,17 +256,31 @@
   stroke-width: 2;
 }
 
-.canvas-tool-button:has(.canvas-tool-label) {
-  padding-inline: 8px;
-  border-color: var(--workspace-line);
-  font-size: 12px;
-  font-weight: 600;
+.canvas-tool-lock {
+  flex: none;
+  margin-inline: 2px;
+}
+
+.canvas-tool-button[aria-expanded="true"] {
+  border-color: currentColor;
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+
+.workspace:not([data-zoom-row]):has(.canvas-quick-tools) .react-flow__attribution {
+  bottom: 1px !important;
 }
 
 .canvas-tool-button[aria-pressed="true"] {
   background: var(--canvas-tool-selected);
   color: var(--canvas-tool-selected-ink);
   box-shadow: inset 0 -2px currentColor;
+}
+
+/* 吸附是独立开关，使用描边区别于当前工具的底线。 */
+.canvas-tool-button[data-snap-tool][aria-pressed="true"] {
+  --canvas-tool-selected-ink: var(--canvas-tool-active-ink);
+  background: var(--canvas-tool-active);
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -303,15 +319,21 @@
   background: transparent;
 }
 
-.canvas-tool-button:is(:disabled, [aria-disabled="true"]) > :is(svg, .canvas-tool-label) {
+.canvas-tool-button:is(:disabled, [aria-disabled="true"]) > svg {
   opacity: .5;
 }
 
 .canvas-tool-divider {
   width: 1px;
-  height: 21px;
+  height: 17px;
   margin-inline: 3px;
   background: var(--workspace-line);
+}
+
+.canvas-snapshot-menu {
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  box-sizing: border-box;
 }
 
 .canvas-preset-menu {
@@ -322,6 +344,14 @@
   left: clamp(0px, var(--preset-center, 50%) - var(--preset-width) / 2, 100% - var(--preset-width));
   width: var(--preset-width);
   max-height: calc(100dvh - var(--canvas-dock-bottom) - var(--canvas-dock-height, 0px) - 12px);
+}
+
+/* 窄窗折行时，预设也可能落在快捷栏正上方。极矮屏优先留出可滚动的菜单空间。 */
+@media (min-height: 320px) {
+  .canvas-preset-menu {
+    bottom: calc(100% + var(--quick-height) + 2 * var(--quick-gap));
+    max-height: calc(100dvh - var(--quick-bottom) - var(--quick-height) - var(--quick-gap) - 8px);
+  }
 }
 
 .canvas-preset-menu[aria-hidden="true"] {
@@ -400,6 +430,27 @@
 
 .canvas-tool-button:not([aria-expanded="true"]):is(:hover, :focus-visible) .canvas-tool-hint:not([hidden]) {
   display: block;
+}
+
+/* 指针从保有键盘焦点的按钮移至另一项时，只显示当前指向的提示。 */
+.canvas-dock-stack:has(.canvas-tool-button:hover) .canvas-tool-button:focus-visible:not(:hover) .canvas-tool-hint {
+  display: none;
+}
+
+/* 提示显示在快捷栏与操作反馈上方，长说明按实际可用宽度换行。 */
+.canvas-tool-dock .canvas-tool-hint {
+  position: fixed;
+  bottom: calc(100% + var(--quick-height) + 2 * var(--quick-gap));
+  left: 50%;
+  width: max-content;
+  max-width: 100%;
+  white-space: normal;
+}
+
+@media (min-height: 311px), (min-width: 501px) {
+  .canvas-dock-stack:has(.canvas-tool-feedback:not(:empty)) .canvas-tool-dock .canvas-tool-hint {
+    bottom: calc(100% + var(--quick-height) + 20px + var(--canvas-feedback-height));
+  }
 }
 
 .canvas-history-tools .canvas-tool-hint {
@@ -550,13 +601,6 @@
 .canvas.with-editor .canvas-dock-stack { max-width: calc(100% - 16px); }
 .canvas.with-editor .canvas-tool-dock {
   padding: 5px;
-}
-
-@media (max-width: 850px) {
-  .workspace {
-
-    --canvas-tool-size: 36px;
-  }
 }
 
 @media (max-width: 500px) {
@@ -939,6 +983,7 @@
   .canvas .thought-card:has(.card-title:focus) > :not(.card-heading),
   .canvas .card-heading:has(.card-title:focus) > button { visibility: hidden; }
   @media (pointer: fine) {
+    .canvas-tool-dock .canvas-tool-button { width: var(--canvas-tool-size); }
     .workspace[data-zoom-row]:has(.canvas-quick-tools) .save-state:has(> [role="status"]:only-child) { bottom: 2px; }
     /* 同行给编辑标题和两行英文对话按钮留足宽度。 */
     .workspace:has(.card-actions.card-floating) .canvas-quick-tools .canvas-tool-button { min-width: 24px; }
@@ -1085,9 +1130,14 @@
     }
   }
   @media (min-width: 851px) and (max-height: 374px) {
-    .workspace[data-agent-chat-open]:has(.canvas.with-editor):has(.canvas-quick-tools) .card-actions.card-floating {
-      left: 0 !important;
-      max-width: var(--zoom-width);
+    .workspace[data-agent-chat-open]:has(.canvas.with-editor):has(.canvas-quick-tools) {
+      .card-actions.card-floating {
+        left: 0 !important;
+        max-width: var(--zoom-width);
+      }
+      &:has(.canvas-tool-lock) .card-actions.card-floating {
+        max-width: calc(var(--zoom-width) - 20px);
+      }
     }
   }
 }
@@ -1165,12 +1215,9 @@
     --canvas-tool-size: 24px;
     gap: 0;
     padding: 0;
-    .canvas-tool-button:has(.canvas-tool-label) { padding: 0; }
-    .canvas-tool-label { display: none; }
-    /* 图标与按钮等大，边框不额外占用行宽，提示贴齐按钮外沿。 */
+    /* 图标与按钮等大，边框不额外占用行宽。 */
     @media (pointer: fine) {
       .canvas-tool-button { width: var(--canvas-tool-size); }
-      .canvas-tool-hint { bottom: calc(100% + 1px); }
     }
   }
   .canvas > .connector-style-panel, .canvas:has(> .connector-keyboard-create) > .connector-style-panel {
@@ -1237,7 +1284,27 @@
 }
 @media (pointer: coarse) {
   .workspace, .workspace:has(.canvas.with-editor) { --canvas-tool-size: 44px; }
-  .canvas-focus-exit, .canvas-preset-items button { min-height: 44px; }
+  /* 触控命中会偏向邻近按钮。折行对齐各列，避免上一行边角误触下一行中部。 */
+  .workspace[data-zoom-row] .canvas-tool-dock { justify-content: start; }
+  .canvas-focus-exit, .canvas-preset-items button, .canvas-snapshot-menu button { min-height: 44px; }
+
+  /* 触控窄窗的缩放栏紧贴创作栏或卡旁操作，键盘提示放在按钮内。 */
+  :root:not([data-hide-tooltips]) .workspace[data-zoom-row] .canvas-zoom-tools > button:focus-visible {
+    flex-direction: column;
+    gap: 0;
+    svg { flex: none; }
+    &::after {
+      position: static;
+      width: 100%;
+      padding: 0;
+      background: transparent;
+      color: inherit;
+      white-space: normal;
+      text-wrap: balance;
+      font-size: 11px;
+      line-height: 12px;
+    }
+  }
 
   /* 缩放栏最多宽 144px。署名和保存状态共用右侧空间，三栏并排时画布可窄至 280px。 */
   .workspace[data-zoom-row] .react-flow__attribution {
@@ -1339,8 +1406,21 @@
       scrollbar-width: none;
     }
     .canvas-quick-tools { max-width: calc(100% - 94px); }
+    /* 锁定指示置于横滚区外，给左列放置反馈和建卡按钮各留足宽度。 */
+    .canvas-tool-lock {
+      position: fixed;
+      right: 100%;
+      bottom: calc(100% + var(--quick-gap) + 15px);
+    }
+    .canvas-tool-feedback:has(> span:only-child:not([role="alert"])) {
+      inset: auto auto var(--quick-bottom) calc(-1 * var(--zoom-width) - 2px);
+      width: calc(var(--zoom-width) - 20px);
+      max-width: none;
+      height: var(--quick-height);
+      padding: 0 4px;
+      transform: none;
+    }
     .canvas-tool-divider, .canvas-tool-presets { flex: none; }
-    .canvas-tool-dock .canvas-tool-label { display: none; }
     .canvas-tool-dock .canvas-tool-button { padding: 0; }
     .canvas-preset-menu, .canvas-tool-hint {
       position: fixed;
@@ -1350,19 +1430,21 @@
       white-space: normal;
     }
     .canvas-tool-hint { bottom: calc(100% + var(--quick-height) + var(--quick-gap)); }
-    /* 极矮窗口的提示横跨两列，避免折行后被顶栏或保存状态盖住。 */
-    .canvas-tool-dock .canvas-tool-hint {
-      left: calc((100% - var(--zoom-width)) / 2);
+    /* 提示放在署名和保存状态之间。 */
+    .canvas-dock-stack .canvas-tool-dock .canvas-tool-hint {
+      left: calc((100% - var(--zoom-width)) / 2 - 24px);
       width: max-content;
-      max-width: calc(100% + var(--zoom-width));
-      padding: 2px 4px;
+      max-width: calc(100% + var(--zoom-width) - 176px);
+      padding: 1px 3px;
+      font-size: 11px;
+      bottom: calc(100% + var(--quick-height) + var(--quick-gap));
     }
     .canvas-dock-stack:has(.canvas-tool-dock .canvas-tool-button:is(:hover, :focus-visible) .canvas-tool-hint:not([hidden])) {
       z-index: 11;
     }
     .canvas:has(.canvas-quick-tools) > .workspace-empty {
       inset: auto auto var(--quick-bottom) 0;
-      width: var(--zoom-width);
+      width: calc(var(--zoom-width) - 20px);
       height: var(--quick-height);
     }
     .workspace-empty button { min-height: 44px; padding: 0 4px; }

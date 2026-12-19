@@ -164,16 +164,20 @@ function observeCreationDockHeight(dock: HTMLDivElement | null) {
   if (!dock) return;
   const workspace = dock.closest<HTMLElement>('.workspace')!;
   const canvas = dock.closest<HTMLElement>('.canvas')!;
+  const quick = canvas.querySelector('.canvas-quick-tools');
+  const feedback = canvas.querySelector<HTMLElement>('.canvas-tool-feedback')!;
   const observer = new ResizeObserver(() => {
     // 两侧各留出缩放控件及外边距。写字板或 Codex 开合时按实际画布宽度换行。
     const zoom = canvas.querySelector('.canvas-zoom-tools');
     workspace.toggleAttribute('data-zoom-row', canvas.clientWidth < dock.offsetWidth + 2 * ((zoom?.clientWidth ?? 128) + 40));
-    const quick = canvas.querySelector('.canvas-quick-tools');
+    dock.parentElement!.style.setProperty('--canvas-feedback-height', `${feedback.offsetHeight}px`);
     if (quick) workspace.style.setProperty('--canvas-quick-right', `${quick.getBoundingClientRect().right - canvas.getBoundingClientRect().left}px`);
     workspace.style.setProperty('--canvas-dock-height', `${dock.offsetHeight}px`);
   });
   observer.observe(canvas);
   observer.observe(dock, { box: 'border-box' });
+  observer.observe(feedback, { box: 'border-box' });
+  if (quick) observer.observe(quick, { box: 'border-box' });
   return () => {
     observer.disconnect();
     workspace.removeAttribute('data-zoom-row');
@@ -5827,10 +5831,13 @@ function Workspace() {
               <span className="canvas-tool-divider" role="separator" aria-orientation="vertical" />
               <CanvasToolButton label="删除" disabled={toolsBlocked || !removeSelection} onClick={removeSelection} />
               <CanvasToolButton label="创建副本" disabled={toolsBlocked || !snapshotActions.canCopy} onClick={snapshotActions.duplicate} />
-              <SnapshotMenu key={state.project.id} more {...snapshotActions} />
+              <SnapshotMenu key={state.project.id} {...snapshotActions} />
+              {toolLock && <svg role="img" aria-label={t.toolLock + ' ' + t.on + ' · Q'} className="canvas-tool-lock"
+                width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>}
             </div>}
-          {!focusMode && <div className="canvas-tool-dock" ref={observeCreationDockHeight} role="group" aria-label={ui("创作工具")}>
-            <SnapshotMenu key={`snapshot:${state.project.id}`} {...snapshotActions} />
+          {!focusMode && <div className="canvas-tool-dock" ref={canvasVisible ? observeCreationDockHeight : undefined} role="group" aria-label={ui("创作工具")}>
             <CanvasToolButton label="选择"
               aria-disabled={strokeDraw.hasPending() || connectorCreate.hasPending() || undefined}
               aria-pressed={!placing && !shapePreset && !strokeDraw.mode && !connectorCreate.mode && !panTool && !texts.placing && !frameTool && !attachmentPick}
@@ -5841,7 +5848,8 @@ function Workspace() {
               aria-pressed={panTool}
               onClick={() => { if (chooseSelectionTool()) setPanTool(true); }}
             />
-            <CanvasToolButton label="对齐吸附" aria-pressed={snap}
+            <span className="canvas-tool-divider" aria-hidden="true" />
+            <CanvasToolButton label="对齐吸附" data-snap-tool aria-pressed={snap}
               hint={snap ? ui("对齐吸附：开（拖动时按 Alt 临时关闭）") : ui("对齐吸附：关")}
               disabled={!preferences || workspaceAppearance.issue === 'denied'}
               onClick={() => workspaceAppearance.save({ alignmentSnap: !snap })}
@@ -5853,27 +5861,26 @@ function Workspace() {
                 setFrameTool(true);
               }} />
             <span className="canvas-tool-divider" aria-hidden="true" />
-            <CanvasToolButton label="卡片" hint="新建卡片"
+            <CanvasToolButton label="卡片" toolLock={toolLock} hint="新建卡片"
               aria-pressed={placing}
               disabled={busy || historyBlocked}
               onClick={chooseCardPlacement}
-            >
-              <span className="canvas-tool-label">{ui("卡片")}</span>
-            </CanvasToolButton>
-            <CanvasToolButton label="连线" aria-pressed={connectorCreate.mode} disabled={stylesUnavailable || busy || historyBlocked || connectorCreate.hasPending() || strokeDraw.hasPending()}
+            />
+            <CanvasToolButton label="连线" toolLock={toolLock} aria-pressed={connectorCreate.mode} disabled={stylesUnavailable || busy || historyBlocked || connectorCreate.hasPending() || strokeDraw.hasPending()}
               onClick={() => {
                 if (!authority.current?.project.id || connectorCreationBlocked() || connectorCreate.hasPending()) return;
                 setAnnotationPick(null);
                 connectorEdit.cancel();
                 void connectorCreate.activate();
               }} />
-            <CanvasToolButton label="文字" aria-pressed={texts.placing} disabled={busy || historyBlocked || strokeDraw.drawing} onClick={() => { beginCreationToolChoice(); strokeDraw.setMode(null); setPlacing(false); setShapePreset(null); setPanTool(false); setFrameTool(false); texts.setPlacing(true); }} />
-            <ShapeTools placing={shapePreset} disabled={stylesUnavailable || busy || historyBlocked || strokeDraw.drawing} choose={type => {
+            <CanvasToolButton label="文字" toolLock={toolLock} aria-pressed={texts.placing} disabled={busy || historyBlocked || strokeDraw.drawing} onClick={() => { beginCreationToolChoice(); strokeDraw.setMode(null); setPlacing(false); setShapePreset(null); setPanTool(false); setFrameTool(false); texts.setPlacing(true); }} />
+            <ShapeTools toolLock={toolLock} placing={shapePreset} disabled={stylesUnavailable || busy || historyBlocked || strokeDraw.drawing} choose={type => {
               beginCreationToolChoice();
               setStyleTool('shape');
               strokeDraw.setMode(null); setPlacing(false); texts.setPlacing(false); setPanTool(false); setFrameTool(false); setShapePreset(type);
             }} />
             <StrokeTools active={strokeDraw.mode} disabled={stylesUnavailable || busy || historyBlocked || strokeDraw.drawing} choose={chooseStroke} />
+            <span className="canvas-tool-divider" aria-hidden="true" />
             <CanvasToolButton label="图片" disabled={busy || historyBlocked || imageInput.pending || strokeDraw.drawing} onClick={() => imageFile.current?.click()} />
             <AddVideoLink key={state.project.id} disabled={busy || historyBlocked || !!pendingAction.current || strokeDraw.hasPending() || connectorCreate.hasPending()}
               add={addVideo} viewingId={viewingVideoId} closeViewer={closeVideoViewer} />

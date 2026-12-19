@@ -24,7 +24,7 @@ test('整组从菜单复制为独立新组，只选新组且保留写字板绑�
   await expect(page.getByRole('button', { name: '进入组合', exact: true })).toBeVisible();
   const sourceGroup = (await workspace.state()).groups!.find(g => g.id === 'bundle')!;
   await expect.poll(async () => page.locator('.react-flow__node.selected').evaluateAll(nodes => nodes.map(n => n.getAttribute('data-id')).sort())).toEqual([...sourceGroup.memberItemIds].sort());
-  await page.getByRole('button', { name: '复制', exact: true }).click();
+  await page.getByRole('button', { name: '更多操作', exact: true }).click();
   await expect(page.getByRole('menuitem', { name: '复制副本', exact: true })).toBeVisible();
   await page.getByRole('menuitem', { name: '复制副本', exact: true }).click();
   await expect.poll(async () => (await workspace.state()).groups!.length).toBe(2);
@@ -50,9 +50,9 @@ test('独立Frame选择支持空框键盘复制，菜单Escape与Tab保留，原
   await workspace.execute(page, createFrameCommand(await workspace.state(), [], { x: 150, y: 200, width: 400, height: 280 }));
   await page.reload(); await expect(page.getByRole('status')).toHaveText('已保存到本机');
   await page.getByRole('button', { name: '分区1', exact: true }).click();
-  await page.getByRole('button', { name: '复制', exact: true }).click();
+  await page.getByRole('button', { name: '更多操作', exact: true }).click();
   await expect(page.getByRole('menuitem', { name: '复制到剪贴板', exact: true })).toBeVisible();
-  await page.keyboard.press('Escape'); await expect(page.getByRole('button', { name: '复制', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape'); await expect(page.getByRole('button', { name: '更多操作', exact: true })).toBeFocused();
   await page.keyboard.press('Tab'); await page.keyboard.press('Meta+d');
   await expect.poll(async () => (await workspace.state()).frames!.length).toBe(2);
   const s = await workspace.state();

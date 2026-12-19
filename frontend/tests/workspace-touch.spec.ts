@@ -83,7 +83,10 @@ test('极矮触屏横滚两栏后每一项完整可点，预设、键盘和扩�
   const tools = page.locator('.canvas-tool-dock .canvas-tool-button, .canvas-quick-tools button, .canvas-zoom-tools button');
   for (const [width, height] of [[320, 220], [320, 320], [320, 360], [320, 361], [320, 421], [550, 240], [640, 240], [850, 340]] as const) {
     await page.setViewportSize({ width, height });
-    await expect(tools).toHaveCount(20);
+    await expect(dock.locator('.canvas-tool-button')).toHaveCount(11);
+    await expect(quick.locator('button')).toHaveCount(5);
+    await expect(page.locator('.canvas-zoom-tools button')).toHaveCount(3);
+    await expect(tools).toHaveCount(19);
     const empty = page.locator('.workspace-empty button');
     await empty.tap({ trial: true });
     const entry = (await empty.boundingBox())!;
@@ -133,7 +136,7 @@ test('极矮触屏横滚两栏后每一项完整可点，预设、键盘和扩�
   await page.keyboard.press('Shift+Tab');
   await expect(dock.getByRole('button', {name: '图片', exact: true})).toBeFocused();
   await page.setViewportSize({width: 850, height: 400});
-  await expect(dock.getByRole('button', {name: '复制', exact: true})).toBeInViewport({ratio: 1});
+  await expect(dock.getByRole('button', {name: '选择', exact: true})).toBeInViewport({ratio: 1});
   await expect(video).toBeInViewport({ratio: 1});
 });
 
@@ -382,7 +385,7 @@ async function checkSelectionTools(page: Page, width: number, height: number, ha
   const quick = page.locator('.canvas-quick-tools');
   await expect(quick.locator('button:visible')).toHaveCount(5);
   const dock = page.locator('.canvas-tool-dock .canvas-tool-button:visible');
-  await expect(dock).toHaveCount(12);
+  await expect(dock).toHaveCount(11);
   const misses = await card.or(chat).or(quick).locator('button:visible').or(dock).evaluateAll(async buttons => {
     const failures = [];
     await document.fonts.ready;
@@ -434,6 +437,35 @@ for (const language of ['zh-CN', 'en']) {
         await page.getByRole('button', { name: language === 'en' ? 'Codex chat' : 'Codex 对话', exact: true }).tap();
       }
       await checkSelectionTools(page, width, height, true);
+      if ((width === 320 && [220, 360, 433, 568].includes(height)) || (width === 960 && height === 360)) {
+        await page.locator('.canvas-zoom-tools button').first().press('q');
+        const lock = page.locator('.canvas-quick-tools .canvas-tool-lock');
+        await expect(lock).toBeVisible();
+        await checkSelectionTools(page, width, height, true);
+        await lock.scrollIntoViewIfNeeded();
+        await expect(lock).toBeInViewport({ ratio: 1 });
+        const visible = await lock.evaluate(icon => {
+          const { x, y, width, height } = icon.getBoundingClientRect();
+          return [1, width / 2, width - 1].every(dx => [1, height / 2, height - 1].every(dy =>
+            icon.contains(document.elementFromPoint(x + dx, y + dy))));
+        });
+        expect(visible, width + '×' + height).toBe(true);
+        const zoom = page.locator('.canvas-zoom-tools button');
+        if (height === 433 || width === 960) {
+          for (const [index, button] of (await zoom.all()).entries()) {
+            if (index > 0) await page.keyboard.press('Tab');
+            await expect(button).toBeFocused();
+            const clip = (await button.boundingBox())!;
+            const hint = '.canvas-zoom-tools :focus-visible::after';
+            const white = await page.screenshot({ clip, style: hint + ' { color: white !important; }' });
+            const black = await page.screenshot({ clip, style: hint + ' { color: black !important; }' });
+            expect(white.equals(black)).toBe(false);
+            await expect(button.locator('svg')).toHaveCSS('height', '16px');
+          }
+        }
+        await zoom.first().press('q');
+        await expect(lock).toBeHidden();
+      }
       if (height === 361) {
         const more = card.locator('button').last();
         await more.focus();

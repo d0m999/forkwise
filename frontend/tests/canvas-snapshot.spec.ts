@@ -106,7 +106,7 @@ test("整组选中可复制完整组，成员单独复制仍在组外", async ({
   await page.getByRole("button", { name: "组合所选对象", exact: true }).click();
   await expect(page.getByRole("status")).toHaveText("已保存到本机");
   const grouped = (await workspace.state()).texts!.length;
-  await page.getByRole("button", { name: "复制", exact: true }).click();
+  await page.getByRole("button", { name: "更多操作", exact: true }).click();
   await expect(page.getByRole("menuitem", { name: "复制副本", exact: true })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "粘贴", exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
@@ -118,7 +118,7 @@ test("整组选中可复制完整组，成员单独复制仍在组外", async ({
   await page.locator(`.react-flow__node[data-id="${note.item.id}"]`).click();
   await page.getByRole("button", { name: "进入组合", exact: true }).click();
   await page.locator(`.react-flow__node[data-id="${note.item.id}"]`).click();
-  await page.getByRole("button", { name: "复制", exact: true }).click();
+  await page.getByRole("button", { name: "更多操作", exact: true }).click();
   await page.getByRole("menuitem", { name: "复制副本", exact: true }).click();
   await expect.poll(async () => (await workspace.state()).texts!.length).toBe(grouped + 1);
   const copy = (await workspace.state()).texts!.find(value => value.id !== note.id)!;

@@ -68,7 +68,7 @@ test('Card与容器单端连线支持两向Shift共同选择并将副本重新�
   let owned = '';
   try {
     await cardButton.click();
-    await page.getByRole('button', { name: '复制', exact: true }).click();
+    await page.getByRole('button', { name: '更多操作', exact: true }).click();
     await page.getByRole('menuitem', { name: '复制到剪贴板', exact: true }).click();
     await expect.poll(async () => {
       const { raw } = await readCanvasCopySample(page), value = JSON.parse(raw || '{}');
@@ -77,7 +77,7 @@ test('Card与容器单端连线支持两向Shift共同选择并将副本重新�
     }).toBe(true);
     expect(JSON.parse(owned).connectors).toEqual([]);
     await lineButton.click({ modifiers: ['Shift'] });
-    await page.getByRole('button', { name: '复制', exact: true }).click();
+    await page.getByRole('button', { name: '更多操作', exact: true }).click();
     await page.getByRole('menuitem', { name: '复制到剪贴板', exact: true }).click();
     await expect.poll(async () => {
       const { raw } = await readCanvasCopySample(page), value = JSON.parse(raw || '{}');

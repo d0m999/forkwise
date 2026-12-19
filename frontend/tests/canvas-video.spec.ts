@@ -204,7 +204,7 @@ test.describe('逐项补齐', () => {
     await isolateClipboard(page, info.project.use.headless === false);
     await node(original!.item.id).click();
     const menu = async (label: string) => {
-      await button(page, '复制').click();
+      await button(page, '更多操作').click();
       await page.getByRole('menuitem', { name: label, exact: true }).click();
     };
     await menu('复制到剪贴板');
@@ -629,7 +629,7 @@ test('正式画布移动、四角缩放、叠放并复制连线视频，删除�
     await finish(response);
   }
   async function copyMenu(label: string) {
-    await button(page, '复制').click();
+    await button(page, '更多操作').click();
     await page.getByRole('menuitem', { name: label, exact: true }).click();
   }
 
@@ -844,7 +844,7 @@ test('合法项目包的扩展跨视频剪贴板和缩放，并可正常组合�
   const status = page.locator('.save-state').getByRole('status', { includeHidden: true });
   const response = (type: string) => page.waitForResponse(r => r.url().endsWith('/api/mapping/execute') && r.request().postDataJSON()?.type === type, { timeout: 10000 });
   async function menu(name: string) {
-    await button(page, '复制').click();
+    await button(page, '更多操作').click();
     await page.getByRole('menuitem', { name, exact: true }).click();
   }
   async function drag(handle: Locator, type: string) {
@@ -864,7 +864,7 @@ test('合法项目包的扩展跨视频剪贴板和缩放，并可正常组合�
   await expect(page.getByRole('toolbar', { name: '组合操作', exact: true })).toBeVisible();
   await expect(button(page, '组合所选对象')).toHaveCount(0);
   await expect(button(page, '创建分区')).toHaveCount(0);
-  await expect(button(page, '复制')).toHaveCount(1);
+  await expect(button(page, '更多操作')).toHaveCount(1);
   await menu('复制到剪贴板');
   await expect.poll(() => readCanvasClipboard(page)).toMatchObject({ objects: expect.arrayContaining([
     expect.objectContaining({ kind: 'video', itemId: video.item.id, pose: video.item.pose }),
