@@ -28,6 +28,7 @@ test('当前围栏以Enter转换为可读代码，代码内Markdown与换行保�
   await expect(editor.locator('strong,h1')).toHaveCount(0);
   const saved = (await workspace.state()).cards[0]!.body.blocks;
   expect(saved[0]).toMatchObject({ type: 'code', language: 'js', wrap: false });
+  await expect(page.locator('.save-state').getByRole('status', { includeHidden: true })).toHaveText('已保存到本机');
   await workspace.restart();
   await workspace.open(page);
   await page.getByRole('button', { name: '围栏', exact: true }).click();
