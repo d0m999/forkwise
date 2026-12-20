@@ -422,6 +422,29 @@ async function checkSelectionTools(page: Page, width: number, height: number, ha
 }
 
 for (const language of ['zh-CN', 'en']) {
+  test(`三栏矮窗选卡后，锁定放置说明与卡片操作分开显示（${language}）`, async ({ page, workspace: _workspace }) => {
+    await place(page, '卡片', 100, 65);
+    await page.keyboard.press('q');
+    const en = language === 'en';
+    if (en) await switchToEnglish(page);
+    const card = page.locator('.card-actions.card-floating');
+    await page.setViewportSize({ width: 960, height: 768 });
+    await card.getByRole('button', { name: en ? 'Writing board' : '写字板', exact: true }).tap();
+    await page.getByRole('button', { name: en ? 'Side by side' : '与画布并排', exact: true }).tap();
+    await page.getByRole('button', { name: en ? 'Codex chat' : 'Codex 对话', exact: true }).tap();
+    await page.setViewportSize({ width: 960, height: 374 });
+    await page.locator('.canvas-tool-dock').getByRole('button', { name: en ? 'Card' : '卡片', exact: true }).tap();
+    await expect(page.locator('.canvas-tool-lock')).toBeVisible();
+    await expect(card).toBeVisible();
+    const feedback = page.locator('.canvas-tool-feedback');
+    await expect(feedback).toBeVisible();
+    await expect.poll(() => feedback.evaluate(node => {
+      const a = node.getBoundingClientRect();
+      const b = document.querySelector('.card-actions.card-floating')!.getBoundingClientRect();
+      return a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+    }), { timeout: 1500 }).toBe(true);
+  });
+
   test(`粗指针选中卡片后，卡片操作和选区对话逐项滚入后完整可点（${language}）`, async ({ page, workspace: _workspace }) => {
     await place(page, '卡片', 100, 65);
     if (language === 'en') await switchToEnglish(page);

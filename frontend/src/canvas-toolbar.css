@@ -1038,7 +1038,7 @@
 }
 /* 矮窗将建卡入口移至快捷栏旁，图片保存失败或等待恢复时给操作区让位。 */
 @media (max-height: 540px) {
-  .canvas:has(.canvas-tool-feedback > :is(section, .image-import-recover)) {
+  .canvas:has(.canvas-tool-feedback > :is(section, .image-import-recover, .image-import-cancel)) {
     > .connector-style-panel:has(.creation-style-header > button:disabled) { display: none; }
     > .workspace-empty {
       inset: auto 4px var(--quick-bottom) calc(var(--canvas-quick-right) + 2px);
@@ -1069,9 +1069,10 @@
   }
 }
 @media (pointer: coarse) and (max-height: 374px), (pointer: coarse) and (max-width: 640px) and (max-height: 432px) {
-  .canvas:has(.canvas-tool-feedback > :is(section, .image-import-recover)) .canvas-tool-feedback {
-    bottom: calc(100% + var(--quick-height) + 26px);
-    max-height: calc(2px + round(down, 100dvh - var(--workspace-topbar-height) - 120px, 22px));
+  .canvas:has(.canvas-tool-feedback > :is(section, .image-import-recover, .image-import-cancel)) .canvas-tool-feedback {
+    bottom: calc(100% + var(--quick-height) + 25px);
+    /* 两道边框与相邻操作的间距另计。 */
+    max-height: calc(3px + round(down, 100dvh - var(--workspace-topbar-height) - 120px, 22px));
     @media (max-height: 280px) {
       inset: auto 0 var(--quick-bottom) auto;
       width: 92px;
@@ -1100,7 +1101,7 @@
 /* 只有一两行净高时，错误和两个操作按整行滚动，避免换行按钮只露出半行。 */
 @media (pointer: fine) and (max-height: 380px), (pointer: coarse) and (max-height: 374px),
        (pointer: coarse) and (max-width: 640px) and (max-height: 432px) {
-  .canvas .canvas-tool-feedback:has(> section > [role="alert"], > .image-import-recover) {
+  .canvas .canvas-tool-feedback:has(> section > [role="alert"], > .image-import-recover, > .image-import-cancel) {
     display: block;
     padding: 0 2px;
     font-size: 11px;
@@ -1108,13 +1109,13 @@
     scroll-snap-type: y mandatory;
     section { display: block; }
     p, button { scroll-snap-align: start; }
-    @media (pointer: coarse) and (max-height: 280px) {
-      /* 单行窗口中隔开相邻按钮，末行触点不落入下一项。 */
+    @media (pointer: coarse) {
+      /* 隔开相邻按钮，末行触点不落入下一项。 */
       section + .image-import-cancel, button + .image-import-recover { margin-top: 1px; }
     }
     @media (pointer: coarse) and (min-height: 281px) {
       /* 保留上方错误文本，同时让重试按钮底边完整进入可视区。 */
-      section button { scroll-snap-align: end; }
+      button { scroll-snap-align: end; }
     }
     button {
       display: block;
@@ -1638,6 +1639,11 @@
       scrollbar-width: none;
     }
     .canvas-quick-tools { max-width: calc(100% - 94px); }
+    &:has(.card-actions.card-floating) .canvas-quick-tools {
+      scroll-snap-type: x mandatory;
+      .canvas-tool-button { scroll-snap-align: start; scroll-snap-stop: always; }
+    }
+    .canvas-quick-tools, .canvas-tool-dock { --canvas-tool-gap: 1px; }
     /* 锁定指示置于横滚区外，给左列放置反馈和建卡按钮各留足宽度。 */
     .canvas-tool-lock {
       position: fixed;
@@ -1651,6 +1657,43 @@
       height: var(--quick-height);
       padding: 0 4px;
       transform: none;
+    }
+    /* 选卡后右侧若有形状面板，左列分给卡片操作和选区对话。 */
+    &:has(.card-actions.card-floating):has(.canvas > .creation-tools.connector-style-panel) {
+      .card-actions.card-floating { left: 0 !important; max-width: 48px; }
+      .chat-context-tools { left: 52px; right: auto; max-width: 60px; }
+    }
+    /* 左列已放置操作栏，单行说明留在快捷提示上方。 */
+    &:has(.card-actions.card-floating):is([data-agent-chat-open]:has(.canvas.with-editor), :has(.canvas > .creation-tools.connector-style-panel))
+      .canvas-tool-feedback:has(> span:only-child:not([role="alert"])) {
+      bottom: calc(100% + var(--quick-height) + 40px);
+      width: calc(100% + var(--zoom-width));
+      height: auto;
+      padding: 2px;
+      font-size: 11px;
+      line-height: 14px;
+      pointer-events: none;
+    }
+    /* 双行顶栏下最少只剩 22px。说明在上，署名、快捷提示与保存状态在下。 */
+    @media (max-height: 255px) {
+      &[data-compact-topbar]:has(.card-actions.card-floating):has(.canvas > .creation-tools.connector-style-panel):has(.canvas-tool-feedback > span:only-child:not([role="alert"])) {
+        .canvas-tool-feedback {
+          bottom: calc(100% + var(--quick-height) + var(--quick-gap) + 11px);
+          left: calc((100% - var(--zoom-width)) / 2 - 1px);
+          transform: translateX(-50%);
+          width: max-content;
+          padding: 0 2px;
+          border: 0;
+          font-size: 9.8px;
+          line-height: 11px;
+        }
+        .canvas-dock-stack :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-hint,
+        .save-state:has(> [role="status"]:only-child), .react-flow__attribution {
+          padding-block: 0;
+          font-size: 9.8px;
+          line-height: 11px;
+        }
+      }
     }
     .canvas-tool-divider, .canvas-tool-presets { flex: none; }
     .canvas-tool-dock .canvas-tool-button { padding: 0; }
