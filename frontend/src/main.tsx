@@ -5083,6 +5083,7 @@ function Workspace() {
       data-chat-only={!layout.mainVisible || undefined}
       data-narrow-layout={layout.narrow || undefined}
       data-compact-topbar={layout.viewport <= 850 || undefined}
+      data-compact-main={mainWidth <= 850 || undefined}
       data-compact-navigation={(layout.sidebar ? layout.viewport - layout.width < 700 : layout.viewport < 650) || undefined}
       onPointerDownCapture={event => interact(event.target)}
       onKeyDownCapture={event => interact(event.target)}

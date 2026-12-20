@@ -1,4 +1,5 @@
 .workspace {
+  --canvas-available-width: calc(100vw - var(--board-width, 0px) - var(--agent-chat-width, 0px));
   --canvas-dock-bottom: 18px;
   --canvas-corner-bottom: 38px;
   --canvas-tool-size: 36px;
@@ -27,7 +28,6 @@
 
 .canvas-dock-stack {
   /* 快捷栏右缘相对画布量取；居中主栏的子元素还要扣除主栏左侧余量。 */
-  --canvas-available-width: calc(100vw - var(--board-width, 0px) - var(--agent-chat-width, 0px));
   --canvas-dock-offset: calc((var(--canvas-available-width) - 100%) / 2);
   position: absolute;
   z-index: 5;
@@ -938,8 +938,9 @@
   outline-color: var(--canvas-tool-selected-ink);
 }
 
-/* 卡旁操作和选区对话会横滚，焦点轮廓须留在按钮内。 */
+/* 卡旁操作、选区对话和图片反馈可滚动，焦点轮廓须留在按钮内。 */
 :is(.card-actions.card-floating, .chat-context-tools) button:focus-visible { outline-offset: -3px; }
+.canvas-tool-feedback button:focus-visible { outline-offset: -2px; }
 /* 键盘进入卡旁图标后，不让指针停留在创作栏时的旧提示与当前提示重叠。 */
 .workspace:has(.card-actions.card-floating .card-tooltip) .canvas-tool-button:hover:not(:focus-visible) .canvas-tool-hint {
   display: none;
@@ -2269,9 +2270,31 @@
     bottom: auto;
   }
 }
-@media (pointer: fine) and (max-width: 500px) and (max-height: 600px) {
-  .workspace:has(.card-actions.card-floating):has(.canvas-placement-feedback:not(:empty), .canvas-tool-feedback > span:only-child:not([role="alert"])) {
-    --compact-selection-width: calc((100% - var(--canvas-quick-right) - 22px) / 2);
+/* 画布与卡旁浮层分别挂在主区和工作区下。按扣除侧栏后的同一宽度分配横滚区。
+   说明、提示、图片反馈沿画布左缘依次排开，反馈的宽度不随提示的显隐变化。 */
+@media (pointer: fine) and (max-height: 600px) {
+  .workspace[data-compact-main]:has(.card-actions.card-floating):has(.canvas:not(.with-editor) :is(
+    .canvas-placement-feedback:not(:empty), .canvas-tool-feedback > span:only-child:not([role="alert"])
+  )) {
+    @media (max-height: 340px) and (min-width: 501px) {
+      .canvas-tool-dock {
+        --canvas-tool-size: 24px;
+        gap: 0;
+        padding: 0;
+        .canvas-tool-button { width: var(--canvas-tool-size); }
+      }
+    }
+    --compact-selection-width: calc((var(--canvas-available-width) - var(--canvas-quick-right) - 22px) / 2);
+    --placement-width: clamp(110px, calc(var(--canvas-available-width) - 210px), 132px);
+    --hint-left: calc(var(--placement-width) + 4px);
+    --feedback-right: 2px;
+    &[data-agent-chat-open] { --feedback-right: 6px; }
+    @media (min-width: 501px) and (max-height: 260px) {
+      --canvas-tool-size: 24px;
+      --quick-gap: 3px;
+      --canvas-dock-bottom: var(--quick-height);
+      .canvas-zoom-tools { bottom: 0; }
+    }
     .canvas-quick-tools .canvas-tool-button { min-width: 24px; }
     .card-actions.card-floating, .chat-context-tools {
       top: auto !important;
@@ -2285,25 +2308,19 @@
       overflow-x: auto;
       scrollbar-width: none;
       > * { flex: none; }
-      button { font-size: 11px; line-height: 11px; padding: 0; height: var(--canvas-tool-size); white-space: normal; }
+      button { font-size: 11px; line-height: 11px; padding: 0; min-height: 24px; height: var(--canvas-tool-size); white-space: normal; }
     }
     .card-actions.card-floating { left: calc(var(--canvas-quick-right) + 5px) !important; }
+    /* 卡旁提示位于工作区浮层，工具提示位于画布，二者共用说明右侧的空位。 */
+    --feedback-offset: 0px;
+    @media (min-height: 381px) {
+      &:has(.canvas-placement-feedback:not(:empty)) { --feedback-offset: calc(var(--canvas-feedback-height) + 16px); }
+    }
     .card-actions.card-floating .card-tooltip {
       position: fixed;
-      inset: auto auto calc(var(--quick-bottom) + var(--quick-height)) 50%;
-      transform: translateX(-50%);
-    }
-    /* 卡旁提示与工具提示共用放置说明右侧的空位，图片反馈较高时随说明上移。 */
-    &:has(.canvas-placement-feedback:not(:empty)) .card-actions.card-floating .card-tooltip {
-      left: 94px;
-      line-height: 14px;
+      inset: auto auto calc(var(--quick-bottom) + var(--quick-height) + var(--feedback-offset)) var(--hint-left);
       transform: none;
-      @media (min-height: 381px) {
-        bottom: calc(var(--quick-bottom) + var(--quick-height) + var(--canvas-feedback-height) + 16px);
-      }
-      @media (min-height: 541px) {
-        bottom: calc(var(--quick-bottom) + var(--quick-height) + var(--canvas-feedback-height) + 52px);
-      }
+      line-height: 14px;
     }
     .card-actions.card-floating > button { width: 36px; }
     &:lang(en) {
@@ -2311,85 +2328,39 @@
       .chat-context-tools { max-width: calc(var(--compact-selection-width) + 12px); }
       .chat-context-tools > button { width: 61px; font-size: 10px; text-wrap: balance; }
     }
-    @media (max-height: 540px) {
-      --placement-bottom: calc(100% + var(--quick-gap) + var(--quick-height));
-      @media (min-height: 381px) {
-        .canvas:has(.canvas-placement-feedback:not(:empty)) {
-          --placement-bottom: calc(100% + var(--quick-gap) + var(--quick-height) + var(--canvas-feedback-height) + 16px);
-        }
-      }
-      .canvas-dock-stack :is(.canvas-placement-feedback, .canvas-tool-feedback:has(> span:only-child:not([role="alert"]))) {
-        inset: auto auto var(--placement-bottom) calc(2px - var(--canvas-dock-offset));
-        width: 90px;
-        max-width: none;
-        height: 24px;
-        transform: none;
-        padding: 0;
-        font-size: 9.5px;
-        line-height: 10px;
-        text-align: center;
-      }
-      .canvas-dock-stack :is(.canvas-quick-tools, .canvas-tool-dock) .canvas-tool-hint {
-        inset: auto auto var(--placement-bottom) calc(94px - var(--canvas-dock-offset));
-        transform: none;
-        padding: 0;
-        font-size: 9px;
-        line-height: 11px;
-        max-width: 116px;
-      }
-      @media (max-height: 380px) {
-        /* 聚焦反馈按钮时提示会消失，固定反馈列宽，防止按下重试后取消按钮移到指针下。 */
-        .canvas-dock-stack .canvas-tool-feedback:has(> section, > button) {
-          inset-inline: auto calc(2px - var(--canvas-dock-offset));
-          max-width: calc(100vw - 214px);
-          line-height: 11px;
-          button { min-height: 22px; line-height: 11px; font-size: 10px; }
-        }
-      }
-    }
-  }
-}
-
-/* 较宽的矮窗里，图片反馈会占用卡旁第二行。选卡且正在放置时给三组操作各留一段。 */
-@media (pointer: fine) and (min-width: 501px) and (max-width: 850px) and (max-height: 540px) {
-  .workspace:has(.card-actions.card-floating):has(.canvas:not(.with-editor) .canvas-placement-feedback:not(:empty)) {
-    @media (max-height: 260px) {
-      --canvas-tool-size: 24px;
-      --quick-gap: 3px;
-      --canvas-dock-bottom: var(--quick-height);
-      .canvas-zoom-tools { bottom: 0; }
-    }
-    --compact-selection-width: calc((100% - var(--canvas-quick-right) - 22px) / 2);
-    .card-actions.card-floating, .chat-context-tools {
-      top: auto !important;
-      bottom: var(--quick-bottom);
-      display: flex;
-      flex-wrap: nowrap;
-      max-width: var(--compact-selection-width);
-      height: var(--quick-height);
-      padding: 1px;
-      overflow-x: auto;
-      scrollbar-width: none;
-      > * { flex: none; }
-      button { height: var(--canvas-tool-size); font-size: 12px; line-height: 1; padding: 1px; }
-    }
-    .card-actions.card-floating { left: calc(var(--canvas-quick-right) + 5px) !important; }
-    .card-actions.card-floating .card-tooltip {
-      position: fixed;
-      inset: auto auto calc(var(--quick-bottom) + var(--quick-height)) 96px;
-      line-height: 14px;
-      transform: none;
-    }
-    .canvas-dock-stack .canvas-placement-feedback {
-      inset: auto auto calc(100% + var(--quick-gap) + var(--quick-height)) calc(2px - var(--canvas-dock-offset));
-      width: 90px;
+    --placement-bottom: calc(100% + var(--quick-gap) + var(--quick-height) + var(--feedback-offset));
+    .canvas-dock-stack :is(.canvas-placement-feedback, .canvas-tool-feedback:has(> span:only-child:not([role="alert"]))) {
+      inset: auto auto var(--placement-bottom) calc(2px - var(--canvas-dock-offset));
+      width: var(--placement-width);
+      max-width: none;
       height: 24px;
-    }
-    .canvas-dock-stack .canvas-tool-feedback {
-      inset: auto calc(2px - var(--canvas-dock-offset)) calc(100% + var(--quick-gap) + var(--quick-height)) auto;
-      max-width: calc(100vw - 214px);
-      min-height: 24px;
       transform: none;
+      padding: 0;
+      font-size: 9px;
+      line-height: 10px;
+      text-align: center;
+    }
+    .canvas-dock-stack :is(.canvas-quick-tools, .canvas-tool-dock) .canvas-tool-hint {
+      inset: auto auto var(--placement-bottom) calc(var(--hint-left) - var(--canvas-dock-offset));
+      transform: none;
+      padding: 0;
+      font-size: 9px;
+      line-height: 11px;
+      max-width: 116px;
+    }
+    @media (max-height: 380px) {
+      /* 聚焦反馈按钮时提示会消失，固定反馈列宽，防止按下重试后取消按钮移到指针下。 */
+      .canvas-dock-stack .canvas-tool-feedback:has(> section, > button) {
+        inset-inline: auto calc(var(--feedback-right) - var(--canvas-dock-offset));
+        max-width: calc(var(--canvas-available-width) - var(--hint-left) - 118px - var(--feedback-right));
+        min-height: 24px;
+        line-height: 11px;
+        /* 320px 窗口扣除滚动条预留后不足 70px，单列须随内容区收窄。 */
+        @media (max-width: 360px) {
+          &:has(> section) { grid-template-columns: minmax(0, 1fr); }
+        }
+        button { min-height: 22px; line-height: 10px; font-size: 9px; }
+      }
     }
   }
 }

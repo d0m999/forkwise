@@ -855,3 +855,48 @@ test('触屏横滚创作栏时，屏外视频按钮保留焦点，提示随按�
     await expect(hint).toBeInViewport({ ratio: 1 });
   }
 });
+
+test.describe('细指针下选卡和图片反馈共存', () => {
+  test.use({ hasTouch: false });
+  test('侧栏压窄画布后，选区对话、卡旁提示和图片重试仍能分别操作', async ({ page, workspace: _workspace }) => {
+    await page.route('**/api/agent-chat/status*', route => route.fulfill({ json: { loggedIn: false, modelAvailable: false } }));
+    await place(page, '保留选区', 30, 115);
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const dock = page.locator('.canvas-tool-dock');
+    await dock.getByRole('button', { name: '选择', exact: true }).press('q');
+    let saves = 0;
+    await page.route('**/api/mapping/execute', route => {
+      if (route.request().postDataJSON().type === 'asset.save' && ++saves === 1)
+        return route.fulfill({ status: 503, json: { code: 'SAVE_FAILED', message: '原件暂时未保存' } });
+      return route.continue();
+    });
+    const chooser = page.waitForEvent('filechooser');
+    await dock.getByRole('button', { name: '图片', exact: true }).click();
+    await (await chooser).setFiles({ name: 'retry.svg', mimeType: 'image/svg+xml',
+      buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"></svg>') });
+    const retry = page.getByRole('button', { name: '重试图片保存' });
+    await expect(retry).toBeVisible();
+    await dock.getByRole('button', { name: '卡片', exact: true }).click();
+    await page.mouse.move(2, 2);
+    for (const width of [800, 920]) {
+      await page.setViewportSize({ width, height: 400 });
+      const divider = page.locator('.chat-divider');
+      await expect(divider).toHaveAttribute('aria-valuemax', String(width - 400));
+      await divider.press('End');
+      await expect(page.locator('.canvas')).toHaveCSS('width', '400px');
+      await page.locator('.card-actions.card-floating button').nth(1).press('Tab');
+      const tip = page.locator('.card-tooltip');
+      await expect(tip).toBeVisible();
+      await expect.poll(() => tip.evaluate(node => {
+        const a = node.getBoundingClientRect(), b = document.querySelector('.canvas-tool-feedback')!.getBoundingClientRect();
+        return a.right <= b.left || a.bottom <= b.top;
+      })).toBe(true);
+      const chat = page.locator('.chat-context-tools button');
+      await chat.last().press('Shift+Tab');
+      await expect(chat.first()).toBeFocused();
+      await chat.first().click({ trial: true, timeout: 2000 });
+    }
+    await retry.click({ timeout: 2000 });
+    await expect.poll(() => saves).toBe(2);
+  });
+});
