@@ -1189,3 +1189,53 @@ test('边缘自动滚动在框选中持续平移，取消及关闭偏好后停�
   await page.mouse.up();
   expect(await x()).toBe(before);
 });
+
+test.describe('固定导航与触屏分栏', () => {
+  test.use({ hasTouch: true });
+
+  test('英文建卡按钮保留完整加号，右缘点按不触发对话分隔条', async ({ page, workspace: _workspace }) => {
+    await page.route('**/api/agent-chat/status*', route => route.fulfill({ json: { loggedIn: false, modelAvailable: false } }));
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).tap();
+    const dock = page.locator('.canvas-tool-dock');
+    await dock.getByRole('button', { name: '选择', exact: true }).press('q');
+    await page.locator('.workspace-brand').tap();
+    const nav = page.locator('#project-navigation');
+    await nav.getByRole('button', { name: '语言', exact: true }).tap();
+    await nav.getByRole('button', { name: 'English' }).tap();
+    await nav.getByRole('button', { name: 'Keep open' }).tap();
+    await page.setViewportSize({ width: 920, height: 541 });
+    const divider = page.locator('.chat-divider');
+    await divider.press('End');
+    await expect(page.locator('.canvas')).toHaveCSS('width', '400px');
+    const create = page.locator('.workspace-empty button');
+    const box = (await create.boundingBox())!;
+    expect.soft(box.x + box.width).toBeLessThanOrEqual((await divider.boundingBox())!.x);
+    expect.soft(await create.locator('svg').boundingBox()).toMatchObject({ width: 16, height: 16 });
+    await page.touchscreen.tap(box.x + box.width - 1, box.y + box.height / 2);
+    await expect(dock.getByRole('button', { name: 'Card', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('选卡后横滚创作栏到底，视频按钮右侧不被对话分隔条截走', async ({ page, workspace: _workspace }) => {
+    await place(page, '选中卡片', 30, 90);
+    await page.route('**/api/agent-chat/status*', route => route.fulfill({ json: { loggedIn: false, modelAvailable: false } }));
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).tap();
+    await page.locator('.chat-divider').press('End');
+    const dock = page.locator('.canvas-tool-dock');
+    await dock.getByRole('button', { name: '选择', exact: true }).press('q');
+    await page.locator('.workspace-brand').tap();
+    await page.locator('#project-navigation').getByRole('button', { name: '保持展开' }).tap();
+    await page.setViewportSize({ width: 800, height: 220 });
+    await expect(page.locator('.canvas')).toHaveCSS('width', '400px');
+    await expect(page.locator('.react-flow__node.selected')).toHaveCount(1);
+    await dock.hover();
+    await page.mouse.wheel(1000, 0);
+    await page.mouse.move(2, 2);
+    await expect.poll(() => dock.evaluate(row => row.scrollLeft > 0 && row.scrollLeft + row.clientWidth === row.scrollWidth)).toBe(true);
+    const video = dock.getByRole('button', { name: '添加视频链接', exact: true });
+    expect(await video.evaluate(button => {
+      const box = button.getBoundingClientRect();
+      return [2, box.width / 2, box.width - 2].flatMap(x => [2, box.height / 2, box.height - 2].map(y =>
+        button.contains(document.elementFromPoint(box.left + x, box.top + y))));
+    })).toEqual(Array(9).fill(true));
+  });
+});
