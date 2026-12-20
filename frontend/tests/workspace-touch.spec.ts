@@ -275,11 +275,11 @@ test('极矮写字板铺满底边，Aa 在工具条下推开正文，Esc 后返�
   const aa = page.locator('[data-board-settings]');
   await expect(aa).toBeVisible();
   expect(await page.locator('.body-editor.board-full').evaluate(el => el.getBoundingClientRect().bottom)).toBe(220);
-  const before = await body.evaluate(el => el.offsetTop);
+  const before = await body.evaluate((el: HTMLElement) => el.offsetTop);
   await aa.tap();
   const settings = page.locator('.board-reading');
   await expect(settings.locator('select').first()).toBeInViewport({ ratio: 1 });
-  expect(await body.evaluate(el => el.offsetTop)).toBeGreaterThan(before);
+  expect(await body.evaluate((el: HTMLElement) => el.offsetTop)).toBeGreaterThan(before);
   expect(await settings.evaluate(el => el.getBoundingClientRect().top >=
     document.querySelector('.board-toolbar')!.getBoundingClientRect().bottom)).toBe(true);
   expect(await aa.evaluate(el => {
@@ -290,7 +290,7 @@ test('极矮写字板铺满底边，Aa 在工具条下推开正文，Esc 后返�
   await expect(settings).toBeHidden();
   await expect(aa).toBeFocused();
   await expect(aa).toBeInViewport({ ratio: 1 });
-  expect(await body.evaluate(el => el.offsetTop)).toBe(before);
+  expect(await body.evaluate((el: HTMLElement) => el.offsetTop)).toBe(before);
 });
 
 test('极矮触屏 Q 锁定提交标题后，署名恢复不拦截下一次空白落卡', async ({ page, workspace }) => {
