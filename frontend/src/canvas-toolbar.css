@@ -991,9 +991,18 @@
   bottom: calc(var(--quick-bottom) + var(--quick-height));
   container: empty-canvas / size;
 }
-/* 图片保存失败或有待恢复图片时按反馈实高和一行快捷提示收缩空态，仍保留建卡入口。 */
+@media (pointer: coarse) {
+  .canvas:has(.canvas-quick-tools) > .workspace-empty button { min-height: 44px; }
+}
+/* 给顶部样式栏与底部快捷提示留位，按实际反馈高度收缩空态。 */
+@media (max-width: 540px) and (height > 520px), (min-width: 541px) and (max-height: 440px) {
+  .canvas:has(.canvas-quick-tools) > .workspace-empty {
+    top: calc(var(--workspace-topbar-height) + 58px);
+    bottom: calc(var(--quick-bottom) + var(--quick-height) + 46px);
+  }
+}
 @media (height > 540px) {
-  .canvas:has(.canvas-tool-feedback > :is(section, .image-import-recover)) > .workspace-empty {
+  .canvas:has(.canvas-tool-feedback > :is(section, .image-import-recover, .image-import-cancel)) > .workspace-empty {
     top: calc(var(--workspace-topbar-height) + 58px);
     bottom: calc(var(--quick-bottom) + var(--quick-height) + var(--canvas-feedback-height) + 46px);
   }
@@ -1036,6 +1045,45 @@
     padding: 0 4px;
   }
 }
+/* 展开样式板占右侧 208px，左右各留 10px。空态保留 300px 内容列，
+   两侧能留同样的空间时居中。矮窗图片反馈下的同行建卡沿用下方定位。 */
+@media (min-width: 541px) and (min-height: 441px) {
+  .canvas:where(:has(> .workspace-empty):has(> .creation-tools.connector-style-panel):not(:has(.connector-style-summary))) {
+    > .workspace-empty {
+      right: 228px;
+      left: clamp(var(--workspace-gutter), 100% - 228px - 300px, 228px);
+    }
+    &:not(:has(.canvas-tool-feedback:not(:empty))) > .workspace-empty {
+      bottom: calc(var(--quick-bottom) + var(--quick-height) + 46px);
+    }
+    @media (max-width: 816px) {
+      .canvas-dock-stack :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-hint { position: fixed; }
+      .canvas-dock-stack :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-hint,
+      .canvas-tool-feedback:not(:empty) {
+        left: 0;
+        transform: none;
+        max-width: calc(100% - 228px);
+      }
+    }
+  }
+}
+/* 建卡和锁标在快捷栏外，横滚不带走锁标。 */
+@media (pointer: coarse) and (min-height: 433px) and (max-height: 540px) {
+  .canvas:has(> .workspace-empty):has(.canvas-tool-feedback > :is(section, .image-import-recover, .image-import-cancel)) {
+    .canvas-quick-tools {
+      max-width: calc(100% - 116px);
+      overflow-x: auto;
+      scrollbar-width: none;
+      .canvas-tool-divider { flex: none; }
+    }
+    .canvas-tool-lock {
+      position: fixed;
+      left: calc(var(--canvas-quick-right) - (100vw - var(--board-width, 0px) - var(--agent-chat-width, 0px) - 100%) / 2);
+      bottom: calc(100% + var(--quick-gap) + (var(--quick-height) - 16px) / 2);
+    }
+    > .workspace-empty { left: calc(var(--canvas-quick-right) + 22px); }
+  }
+}
 /* 矮窗将建卡入口移至快捷栏旁，图片保存失败或等待恢复时给操作区让位。 */
 @media (max-height: 540px) {
   .canvas:has(.canvas-tool-feedback > :is(section, .image-import-recover, .image-import-cancel)) {
@@ -1052,6 +1100,7 @@
 }
 @media (pointer: fine) and (max-height: 380px) {
   .canvas:has(.canvas-tool-feedback > :is(section, .image-import-recover)),
+  .canvas:has(> .workspace-empty):has(.canvas-tool-feedback > .image-import-cancel:only-child),
   .workspace[data-zoom-row] .canvas:has(.canvas-tool-feedback > .image-import-cancel:only-child) {
     .canvas-tool-feedback {
       inset: auto 0 calc(100% + var(--quick-height) + var(--quick-gap)) auto;
@@ -1110,10 +1159,8 @@
     scroll-snap-type: y mandatory;
     section { display: block; }
     p, button { scroll-snap-align: start; }
-    @media (pointer: coarse) {
-      /* 隔开相邻按钮，末行触点不落入下一项。 */
-      section + .image-import-cancel, button + .image-import-recover { margin-top: 1px; }
-    }
+    /* 隔开相邻按钮，末行触点不落入下一项。 */
+    section + .image-import-cancel, button + .image-import-recover { margin-top: 1px; }
     @media (pointer: coarse) and (min-height: 281px) {
       /* 保留上方错误文本，同时让重试按钮底边完整进入可视区。 */
       button { scroll-snap-align: end; }
@@ -1196,6 +1243,66 @@
     height: var(--quick-height);
   }
   .canvas:has(.canvas-quick-tools) > .workspace-empty button { height: var(--canvas-tool-size); padding: 0 4px; gap: 3px; }
+}
+
+/* 样式栏折叠后，空态建卡与快捷栏同行，上方一行分给反馈和提示。 */
+@media (pointer: fine) and (max-height: 540px) {
+  @media (max-width: 360px) {
+    .workspace .canvas:has(.canvas-quick-tools) > .workspace-empty button {
+      padding-inline: 1px;
+      gap: 2px;
+      font-size: 11px;
+      white-space: nowrap;
+    }
+  }
+  @media (max-height: 310px) {
+    .workspace:has(.workspace-empty):has(.canvas-quick-tools) {
+      --canvas-tool-size: clamp(24px, calc((100dvh - 124px) / 4), 34px);
+      --quick-gap: 5px;
+      &[data-zoom-row] {
+        --quick-gap: 3px;
+        --canvas-dock-bottom: calc(var(--canvas-tool-size) + 6px);
+      }
+      .canvas-quick-tools { padding-block: 1px; }
+      .workspace-empty button { height: var(--canvas-tool-size); padding-block: 0; }
+      .canvas-zoom-tools {
+        height: calc(var(--canvas-tool-size) + 2px);
+        padding-block: 0;
+        @media (min-width: 501px) { min-width: 118px; justify-content: space-around; }
+      }
+    }
+  }
+  @media (min-width: 501px) and (max-height: 380px) {
+    .canvas:has(> .workspace-empty):has(.image-import-recover):not(:has(.canvas-tool-feedback > section)) {
+      /* 右侧提示从 165px 开始。给恢复按钮留整像素宽度，避开圆角边缘的像素取整。 */
+      .canvas-tool-feedback { inset-inline: calc((100% - 100vw) / 2 + 3px) auto; width: 156px; }
+      .canvas-dock-stack :is(.canvas-quick-tools, .canvas-tool-dock) .canvas-tool-hint {
+        left: calc((100% - 100vw) / 2 + 165px);
+      }
+    }
+  }
+  @media (max-height: 440px) {
+    .canvas:has(.canvas-quick-tools):has(.connector-style-summary) {
+      > .workspace-empty { inset: auto 4px var(--quick-bottom) calc(var(--canvas-quick-right) + 2px); height: var(--quick-height); }
+      &:has(> .workspace-empty):not(:has(.canvas-tool-feedback:not(:empty))) .canvas-dock-stack :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-hint {
+        position: fixed;
+        inset: auto auto calc(100% + var(--quick-gap) + var(--quick-height)) calc((100% - 100vw) / 2 + 3px);
+        transform: none;
+        max-width: calc(100vw - 228px);
+        white-space: normal;
+        padding: 1px 2px;
+        font-size: 10px;
+        line-height: 11px;
+      }
+    }
+  }
+  @media (height > 380px) and (max-width: 540px) {
+    .canvas:has(> .workspace-empty):has(.image-import-recover) .canvas-dock-stack :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-hint {
+      left: 0;
+      transform: none;
+      max-width: calc(100vw - 228px);
+    }
+  }
 }
 
 /* 矮窗的放置说明与快捷栏同行，左上方给出快捷键或刚完成的历史结果。 */
@@ -1768,7 +1875,7 @@
     /* 图片处理中、失败和待恢复共用 22px 高的状态区，左侧留给快捷提示。 */
     &:has(.canvas-tool-feedback > :is(section, .image-import-recover, .image-import-cancel)) .save-state:has(> [role="status"]:only-child) {
       max-width: 100px;
-      font-size: 9.8px;
+      font-size: 9.2px;
       line-height: 11px;
       text-wrap: balance;
       padding: 0 4px;
@@ -1778,7 +1885,7 @@
     @media (max-height: 280px) {
       .image-import-recover { line-height: 12px; }
       .canvas:has(.image-import-recover):not(:has(.canvas-tool-feedback > section)) {
-        > .workspace-empty { width: 86px; }
+        > .workspace-empty { width: 86px; button { gap: 2px; padding-inline: 2px; } }
         .canvas-quick-tools { left: 42px; max-width: calc(100% - 136px); }
         .canvas-tool-feedback { inset-inline: -48px auto; width: 88px; }
         /* 锁标紧靠署名，在恢复和建卡入口之外保留横滚槽。 */

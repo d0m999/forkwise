@@ -339,6 +339,8 @@ test('选中卡片后，极矮触屏能滚动长导出错误并点按署名与�
 
 test('窄窗导入图片等待保存时，英文状态文字完整可见', async ({ page, workspace: _workspace }) => {
   await switchToEnglish(page);
+  await page.locator('.canvas-tool-dock .canvas-tool-button').first().press('q');
+  await expect(page.locator('.canvas-tool-lock')).toBeVisible();
   const gate = Promise.withResolvers<void>();
   await page.route('**/api/mapping/execute', async route => {
     if (route.request().postDataJSON().type === 'asset.save') await gate.promise;
@@ -351,7 +353,7 @@ test('窄窗导入图片等待保存时，英文状态文字完整可见', async
       buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"></svg>') });
     const status = page.locator('.save-state > [role="status"]');
     await expect(status).toHaveText('Processing image · Not saved');
-    for (const height of [220, 280, 281]) {
+    for (const height of [220, 280, 281, 432, 433, 540, 541, 568]) {
       await page.setViewportSize({ width: 320, height });
       await expect(status).toBeVisible();
       await expect.poll(() => status.evaluate(node => {
@@ -363,6 +365,22 @@ test('窄窗导入图片等待保存时，英文状态文字完整可见', async
         return lines.length > 0 && container.scrollHeight <= container.clientHeight &&
           lines.every(line => line.top >= box.top && line.bottom <= box.bottom && line.left >= box.left && line.right <= box.right);
       }), { timeout: 1500 }).toBe(true);
+      const create = page.locator('.workspace-empty button');
+      await expect(create).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => create.evaluate(node => {
+        const box = node.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const lines = [...range.getClientRects()];
+        if (Math.min(box.width, box.height) < 44 || !lines.length ||
+            lines.some(line => line.top < box.top || line.bottom > box.bottom || line.left < box.left || line.right > box.right)) return false;
+        for (let x = -21.5; x < 22; x++) {
+          for (let y = -21.5; y < 22; y++) {
+            if (!node.contains(document.elementFromPoint(box.x + box.width / 2 + x, box.y + box.height / 2 + y))) return false;
+          }
+        }
+        return true;
+      })).toBe(true);
     }
     await page.getByRole('button', { name: 'Cancel image import' }).tap();
   } finally {
