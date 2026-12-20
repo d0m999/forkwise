@@ -1108,6 +1108,14 @@
     scroll-snap-type: y mandatory;
     section { display: block; }
     p, button { scroll-snap-align: start; }
+    @media (pointer: coarse) and (max-height: 280px) {
+      /* 单行窗口中隔开相邻按钮，末行触点不落入下一项。 */
+      section + .image-import-cancel, button + .image-import-recover { margin-top: 1px; }
+    }
+    @media (pointer: coarse) and (min-height: 281px) {
+      /* 保留上方错误文本，同时让重试按钮底边完整进入可视区。 */
+      section button { scroll-snap-align: end; }
+    }
     button {
       display: block;
       width: 100%;

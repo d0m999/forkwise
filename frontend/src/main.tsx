@@ -176,6 +176,11 @@ function isSystemHistoryTitle(target: Receipt["historyTarget"], snapshot: Projec
   return matches.length === 1 && matches[0] === kind;
 }
 
+// 当前图片的操作或错误出现时，矮窗不应继续吸附到旧恢复按钮。
+function showImageFeedback(element: HTMLElement | null) {
+  if (element) element.parentElement!.scrollTop = 0;
+}
+
 function observeCreationDockHeight(dock: HTMLDivElement | null) {
   if (!dock) return;
   const workspace = dock.closest<HTMLElement>('.workspace')!;
@@ -5930,15 +5935,15 @@ function Workspace() {
               onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void imageInput.begin(file); }} />
           </div>}
             <div className="canvas-tool-feedback">
-              {imageInput.error && <section aria-label={ui("图片导入失败")}>
+              {imageInput.error && <section ref={showImageFeedback} aria-label={ui("图片导入失败")}>
                 <p role="alert">{typeof imageInput.error === 'string' ? feedback(imageInput.error)
                   : ui('{0}：{1}', imageInput.error.name, feedback(imageInput.error.reason))}</p>
                 <button onClick={() => void imageInput.retry()}>{ui("重试图片保存")}</button>
               </section>}
-              {imageInput.active && <button className="image-import-cancel" disabled={!imageInput.cancellable} onClick={imageInput.cancel}>{ui("取消图片导入")}</button>}
+              {imageInput.active && <button ref={imageInput.error ? undefined : showImageFeedback} className="image-import-cancel" disabled={!imageInput.cancellable} onClick={imageInput.cancel}>{ui("取消图片导入")}</button>}
               {imageInput.recoveryError && <p role="alert">{feedback(imageInput.recoveryError)}</p>}
               {imageInput.recoveries.filter(record => record.input.placement.projectId === state.project.id).map(record =>
-                <button key={record.key} className="image-import-recover" disabled={busy || historyBlocked} onClick={() => void imageInput.recover(record.key)}>{ui("恢复未确认图片")}</button>)}
+                <button key={record.key} className="image-import-recover" disabled={imageInput.active || busy || historyBlocked} onClick={() => void imageInput.recover(record.key)}>{ui("恢复未确认图片")}</button>)}
               {shapePreset && <span>{ui("点击画布放置")}{shapePreset === "roundedRectangle" ? ui("圆角矩形") : shapePreset === "rectangle" ? ui("矩形") : shapePreset === "ellipse" ? ui("椭圆") : shapePreset === "diamond" ? ui("菱形") : ui("三角形")}</span>}
               {texts.placing && <span>{ui("点击画布开始输入")}</span>}
               {strokeDraw.mode && <span>{strokeDraw.mode === "pen" ? ui("拖动绘制普通笔迹") : ui("拖动绘制荧光笔迹")}</span>}

@@ -93,7 +93,7 @@ test('已落盘图片丢创建ACK后跨服务重启和刷新，明确恢复重�
   expect(history.undo.map((action: any) => action.label)).toEqual(['image.create']);
 });
 
-for (const [width, height] of [[1280, 800], [320, 568]] as const) test(`${width}px 新图保存失败时可单独取消，再恢复同项目的旧图`, async ({ page, workspace }) => {
+for (const [width, height] of [[1280, 800], [320, 568], [320, 220]] as const) test(`${width}×${height}px 新图保存失败时可单独取消，再恢复同项目的旧图`, async ({ page, workspace }) => {
   await page.setViewportSize({ width, height });
   const requests: any[] = [];
   await page.route('**/api/mapping/execute', async route => {
@@ -115,13 +115,17 @@ for (const [width, height] of [[1280, 800], [320, 568]] as const) test(`${width}
     if (name === '旧图.svg') {
       await page.reload();
       await expect(recover).toBeVisible();
+      await expect(recover).toBeEnabled();
     }
   }
+  await expect(recover).toBeDisabled();
+  await expect(page.locator('.canvas-tool-feedback')).toHaveJSProperty('scrollTop', 0);
   const cancel = page.getByRole('button', { name: '取消图片导入', exact: true });
   const [current, previous] = await Promise.all([cancel.boundingBox(), recover.boundingBox()]);
   expect(current!.y + current!.height).toBeLessThanOrEqual(previous!.y);
   await cancel.click();
   await expect(cancel).toBeHidden();
+  await expect(recover).toBeEnabled();
   const pasteHint = page.locator('.workspace-empty p');
   await expect.poll(() => pasteHint.evaluate(node => getComputedStyle(node).clipPath !== 'none' ||
     node.getBoundingClientRect().bottom <= document.querySelector('.canvas-tool-feedback')!.getBoundingClientRect().top
