@@ -429,7 +429,8 @@ for (const language of ['zh-CN', 'en']) {
     const chat = page.locator('.chat-context-tools');
     for (const [width, height] of [
       [320, 220], [320, 360], [320, 361], [320, 374], [320, 400], [320, 401], [320, 432],
-      [320, 433], [320, 520], [320, 521], [320, 540], [320, 541], [320, 568], [850, 400], [1440, 900], [960, 768], [960, 400], [960, 360],
+      [320, 433], [320, 520], [320, 521], [320, 540], [320, 541], [320, 568], [320, 640], [320, 641], [850, 400], [1440, 900],
+      [960, 768], [960, 541], [960, 540], [960, 400], [960, 375], [960, 374], [960, 360],
     ] as const) {
       if (width === 960 && height === 768) {
         await card.getByRole('button', { name: language === 'en' ? 'Writing board' : '写字板' }).tap();
@@ -437,21 +438,25 @@ for (const language of ['zh-CN', 'en']) {
         await page.getByRole('button', { name: language === 'en' ? 'Codex chat' : 'Codex 对话', exact: true }).tap();
       }
       await checkSelectionTools(page, width, height, true);
-      if ((width === 320 && [220, 360, 433, 568].includes(height)) || (width === 960 && height === 360)) {
+      if ((width === 320 && [220, 360, 432, 433, 568, 640, 641].includes(height)) || width === 850 || width === 960) {
         await page.locator('.canvas-zoom-tools button').first().press('q');
         const lock = page.locator('.canvas-quick-tools .canvas-tool-lock');
         await expect(lock).toBeVisible();
         await checkSelectionTools(page, width, height, true);
-        await lock.scrollIntoViewIfNeeded();
-        await expect(lock).toBeInViewport({ ratio: 1 });
-        const visible = await lock.evaluate(icon => {
-          const { x, y, width, height } = icon.getBoundingClientRect();
-          return [1, width / 2, width - 1].every(dx => [1, height / 2, height - 1].every(dy =>
-            icon.contains(document.elementFromPoint(x + dx, y + dy))));
-        });
-        expect(visible, width + '×' + height).toBe(true);
+        // 用户不应先横滚到末尾才能确认工具锁定状态。
+        for (const end of [false, true]) {
+          await page.locator('.canvas-quick-tools').evaluate((bar, end) => { bar.scrollLeft = end ? bar.scrollWidth : 0; }, end);
+          await expect.soft(lock).toBeInViewport({ ratio: 1, timeout: 1000 });
+          const visible = await lock.evaluate(async icon => {
+            await new Promise(done => requestAnimationFrame(done));
+            const { x, y, width, height } = icon.getBoundingClientRect();
+            return width === 16 && height === 16 && [1, 8, 15].every(dx => [1, 8, 15].every(dy =>
+              icon.contains(document.elementFromPoint(x + dx, y + dy))));
+          });
+          expect.soft(visible, width + '×' + height + (end ? ' 末端' : ' 起点')).toBe(true);
+        }
         const zoom = page.locator('.canvas-zoom-tools button');
-        if (height === 433 || width === 960) {
+        if (height === 433 || (width === 960 && height === 360)) {
           for (const [index, button] of (await zoom.all()).entries()) {
             if (index > 0) await page.keyboard.press('Tab');
             await expect(button).toBeFocused();

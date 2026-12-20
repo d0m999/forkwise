@@ -1290,11 +1290,11 @@
        (pointer: coarse) and (max-width: 540px) and (max-height: 640px) {
   .workspace:has(.canvas-quick-tools):has(.card-actions.card-floating) {
     --selection-space: calc(100vw - var(--board-width, 0px) - var(--agent-chat-width, 0px));
-    --compact-selection-width: max(48px, round(down, (var(--selection-space) - var(--canvas-quick-right) - 34px) / 2, 1px));
+    --compact-selection-width: max(48px, round(down, (var(--selection-space) - var(--canvas-quick-right) - var(--lock-space, 0px) - 34px) / 2, 1px));
     .canvas-quick-tools {
       min-width: 47px;
       padding-inline-end: 1px;
-      max-width: calc(100% - 130px);
+      max-width: calc(100% - 130px - var(--lock-space, 0px));
       overflow-x: auto;
       scrollbar-width: none;
       .canvas-tool-divider { flex: none; }
@@ -1303,6 +1303,16 @@
         bottom: calc(100% + var(--quick-height) + var(--quick-gap));
         left: 50%;
         transform: translateX(-50%);
+      }
+    }
+    /* 锁标留在横滚区右侧，极矮分栏沿用下方的独立左列。 */
+    @media (height > 432px), (width > 640px) and (height > 374px) {
+      &:has(.canvas-tool-lock) { --lock-space: 20px; }
+      .canvas-tool-lock {
+        position: fixed;
+        /* 快捷栏右缘相对画布量取，锁标相对居中的主栏定位。 */
+        left: calc(var(--canvas-quick-right) - (var(--selection-space) - 100%) / 2);
+        bottom: calc(100% + var(--quick-gap) + (var(--quick-height) - 16px) / 2);
       }
     }
     .card-actions.card-floating {
