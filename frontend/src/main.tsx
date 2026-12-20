@@ -5572,8 +5572,8 @@ function Workspace() {
               { x: event.clientX, y: event.clientY });
         }}
         onTouchStartCapture={event => {
-          // 空白起线已由 pointerdown 接管，避免同一次单指拖动也平移画布。
-          if (event.touches.length === 1 && connectorCreate.hasBlankTouch()) {
+          // 画分区和空白起线已由 pointerdown 接管，避免同一次单指拖动也平移画布。
+          if (event.touches.length === 1 && (frameDrag.current || connectorCreate.hasBlankTouch())) {
             event.stopPropagation();
             return;
           }

@@ -181,6 +181,37 @@ for (const [width, height] of [[320,220], [320,433], [550,361], [850,400], [320,
   });
 }
 
+test('极矮触屏单指画分区不平移画布，重开保留原落点和尺寸', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 320, height: 220 });
+  const dock = page.locator('.canvas-tool-dock');
+  await dock.getByRole('button', { name: '选择', exact: true }).press('q');
+  await dock.getByRole('button', { name: '分区', exact: true }).tap();
+  const viewport = page.locator('.react-flow__viewport');
+  const before = await viewport.evaluate(el => el.style.transform);
+  const writes: string[] = [];
+  page.on('request', request => {
+    if (request.url().endsWith('/api/mapping/execute')) writes.push(request.postDataJSON().type);
+  });
+  const device = await page.context().newCDPSession(page);
+  try {
+    for (let step = 0; step <= 8; step++) {
+      await device.send('Input.dispatchTouchEvent', {
+        type: step ? 'touchMove' : 'touchStart',
+        touchPoints: [{ x: 70 + 4 * step, y: 113 + 4 * step, radiusX: 8, radiusY: 8 }],
+      });
+    }
+    await device.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } finally {
+    await device.detach();
+  }
+  expect(await viewport.evaluate(el => el.style.transform)).toBe(before);
+  await expect(page.locator('.canvas-frame')).toHaveCount(1);
+  expect(writes).toEqual(['frame.create']);
+  await page.reload();
+  await expect(page.locator('.canvas-frame')).toHaveCount(1);
+  expect((await workspace.state()).frames![0]!.pose).toMatchObject({ x: 70, y: 113, width: 32, height: 32 });
+});
+
 test('极矮触屏在连线样式内连续短滑只滚面板，画布空白仍可起线', async ({page, workspace}) => {
   await page.setViewportSize({width: 320, height: 310});
   const connector = page.locator('.canvas-tool-dock').getByRole('button', {name: '连线', exact: true});
