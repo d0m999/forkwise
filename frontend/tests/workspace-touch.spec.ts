@@ -858,10 +858,32 @@ test('触屏横滚创作栏时，屏外视频按钮保留焦点，提示随按�
 
 test.describe('细指针下选卡和图片反馈共存', () => {
   test.use({ hasTouch: false });
-  test('侧栏压窄画布后，选区对话、卡旁提示和图片重试仍能分别操作', async ({ page, workspace: _workspace }) => {
-    await page.route('**/api/agent-chat/status*', route => route.fulfill({ json: { loggedIn: false, modelAvailable: false } }));
-    await place(page, '保留选区', 30, 115);
-    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  test('选卡时吸附提示避开卡旁操作，焦点和悬停不改变操作栏位置', async ({ page, workspace: _workspace }) => {
+    await place(page, '保留选区', 280, 90);
+    await page.setViewportSize({ width: 960, height: 320 });
+    const bar = page.locator('.card-actions.card-floating');
+    const snap = page.locator('.canvas-tool-dock [data-snap-tool]');
+    const hint = snap.locator('.canvas-tool-hint');
+    await page.mouse.move(2, 2);
+    await expect(bar).toBeVisible();
+    const initial = await bar.boundingBox();
+    for (const input of ['hover', 'Tab']) {
+      if (input === 'hover') await snap.hover();
+      else {
+        await page.mouse.move(2, 2);
+        await page.locator('.canvas-tool-dock').getByRole('button', { name: '移动', exact: true }).press('Tab');
+        await expect(snap).toBeFocused();
+      }
+      await expect(hint).toBeVisible();
+      await expect.poll(() => hint.evaluate(node => {
+        const a = node.getBoundingClientRect(), b = document.querySelector('.card-actions.card-floating')!.getBoundingClientRect();
+        return a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+      }), { timeout: 2000 }).toBe(true);
+      expect(await bar.boundingBox()).toEqual(initial);
+    }
+  });
+
+  async function failImageAndSelectCard(page: Page) {
     const dock = page.locator('.canvas-tool-dock');
     await dock.getByRole('button', { name: '选择', exact: true }).press('q');
     let saves = 0;
@@ -877,6 +899,24 @@ test.describe('细指针下选卡和图片反馈共存', () => {
     const retry = page.getByRole('button', { name: '重试图片保存' });
     await expect(retry).toBeVisible();
     await dock.getByRole('button', { name: '卡片', exact: true }).click();
+    return { retry, saveCount: () => saves };
+  }
+
+  test('宽画布下方的选卡不会挡住图片重试', async ({ page, workspace: _workspace }) => {
+    await place(page, '保留选区', 280, 590);
+    await page.setViewportSize({ width: 960, height: 720 });
+    const { retry, saveCount } = await failImageAndSelectCard(page);
+    await page.locator('.card-actions.card-floating button').nth(1).press('Tab');
+    await expect(page.locator('.card-tooltip')).toBeVisible();
+    await retry.click({ timeout: 2000 });
+    await expect.poll(saveCount).toBe(2);
+  });
+
+  test('侧栏压窄画布后，选区对话、卡旁提示和图片重试仍能分别操作', async ({ page, workspace: _workspace }) => {
+    await page.route('**/api/agent-chat/status*', route => route.fulfill({ json: { loggedIn: false, modelAvailable: false } }));
+    await place(page, '保留选区', 30, 115);
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+    const { retry, saveCount } = await failImageAndSelectCard(page);
     await page.mouse.move(2, 2);
     for (const width of [800, 920]) {
       await page.setViewportSize({ width, height: 400 });
@@ -897,6 +937,6 @@ test.describe('细指针下选卡和图片反馈共存', () => {
       await chat.first().click({ trial: true, timeout: 2000 });
     }
     await retry.click({ timeout: 2000 });
-    await expect.poll(() => saves).toBe(2);
+    await expect.poll(saveCount).toBe(2);
   });
 });
