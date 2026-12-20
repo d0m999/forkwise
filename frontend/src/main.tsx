@@ -5949,7 +5949,18 @@ function Workspace() {
           <span>{ui("已选")} {selectedConnectors.length} {ui("条连线")}</span><button type="button" disabled={busy || historyBlocked || composition.current || !!pendingAction.current || connectorEdit.hasPending()} onClick={reverseConnectors}>{ui("反转方向")}</button>
         </div>}
         {state && (
-          <div className="canvas-dock-stack">
+          <div className="canvas-dock-stack" onFocus={({ target }) => {
+            if (!target.matches('button.canvas-tool-button:focus-visible')) return;
+            const row = target.closest<HTMLElement>('.canvas-tool-dock, .canvas-quick-tools');
+            if (!row || row.scrollWidth <= row.clientWidth) return;
+            const left = row.getBoundingClientRect().left + row.clientLeft;
+            const right = left + row.clientWidth;
+            const button = target.getBoundingClientRect();
+            if (button.left >= left && button.right <= right) return;
+            // 快捷栏按按钮起点吸附，只补右侧裁切量会弹回。其余按钮就近露全，只滚动当前栏。
+            const alignStart = button.left < left || getComputedStyle(target).scrollSnapAlign === 'start';
+            row.scrollLeft += alignStart ? button.left - left : button.right - right;
+          }}>
             {canvasVisible && !focusMode && <div className="canvas-quick-tools" data-project-action role="group" aria-label={ui("快捷操作")}>
               {historyTools}
               <span className="canvas-tool-divider" role="separator" aria-orientation="vertical" />

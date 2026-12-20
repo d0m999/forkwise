@@ -818,6 +818,28 @@ for (const [width, height, offset] of [
   });
 }
 
+test('窄触屏 Tab 和 Shift+Tab 逐项露全快捷栏和创作栏的按钮', async ({ page, workspace: _workspace }) => {
+  await page.setViewportSize({ width: 320, height: 320 });
+  const quick = page.locator('.canvas-quick-tools');
+  const dock = page.locator('.canvas-tool-dock');
+  const undo = quick.getByRole('button', { name: '撤销', exact: true });
+  await expect(undo).toBeVisible();
+  for (let i = 0; i < 50 && !await undo.evaluate(node => node === document.activeElement); i++)
+    await page.keyboard.press('Tab');
+  await expect(undo).toBeFocused();
+  const buttons = quick.or(dock).locator('button.canvas-tool-button:not(:disabled)');
+  const count = await buttons.count();
+  expect(count).toBeGreaterThan(11);
+  for (const step of [1, -1]) {
+    for (let i = step === 1 ? 0 : count - 2; i >= 0 && i < count; i += step) {
+      if (step < 0 || i > 0) await page.keyboard.press(step === 1 ? 'Tab' : 'Shift+Tab');
+      const button = buttons.nth(i);
+      await expect(button).toBeFocused();
+      await expect.soft(button).toBeInViewport({ ratio: 1, timeout: 500 });
+    }
+  }
+});
+
 test('触屏横滚创作栏时，屏外视频按钮保留焦点，提示随按钮隐藏和恢复', async ({ page, workspace: _workspace }) => {
   const dock = page.locator('.canvas-tool-dock');
   const video = dock.getByRole('button', { name: '添加视频链接' });
