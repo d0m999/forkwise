@@ -2570,25 +2570,142 @@
       }
       .project-nav:lang(en) .project-nav-workspace, .project-nav-workspace { display: flex; }
       .connector-style-panel .connector-style-summary { padding-block: 0; }
-      & > .project-nav {
-        width: 340px;
-        max-width: 340px;
-        --nav-min-height: 164px;
-        &:has(.project-switch-error) { --nav-min-height: 164px; }
-      }
-      @media (max-height: 263px) {
-        & > .project-nav {
-          top: 2px;
-          display: grid;
-          grid-template-columns: auto minmax(0, 1fr);
-          grid-template-rows: minmax(46px, 1fr) auto;
-          --nav-min-height: 104px;
-          max-height: calc(100% - var(--nav-tools-bottom) - 6px);
-          &:has(.project-switch-error) { --nav-min-height: 118px; grid-template-rows: 20px minmax(46px, 1fr) auto; }
+      /* 左列已有选区操作或放置说明时，快捷栏回到两列之间横滚。 */
+      &:has(.canvas > .chat-context-tools:not(:empty), .card-actions.card-floating, .canvas-tool-feedback > span:only-child:not([role="alert"])) {
+        .canvas-quick-tools {
+          left: 0;
+          max-width: calc(100% - var(--nav-style-width) - var(--nav-style-gap) - 2px);
+          overflow-x: auto;
         }
-        .nav-heading h2 { position: absolute; clip-path: inset(50%); }
-        .project-nav-footer, .project-switch-error { grid-column: 1 / -1; }
+        .canvas-tool-lock { position: fixed; }
+        /* 左列三行放置说明用同一行距，末行不贴 44px 内容区的边框。 */
+        &:not(:has(.card-actions.card-floating)) .canvas-tool-feedback:has(> span:only-child:not([role="alert"])) {
+          line-height: 14px;
+        }
       }
     }
+  }
+}
+
+/* 固定导航按底部两栏及提示的实际可用空间收紧，选区变化不再依赖常用样式是否挂载。 */
+@media (min-width: 521px) and (pointer: coarse) and (max-height: 540px),
+       (min-width: 521px) and (pointer: fine) and (max-height: 440px) {
+  .workspace:not([data-chat-only]):has(> .project-nav:not([aria-modal]) .nav-heading [aria-pressed=true]):has(.canvas:not([inert], .with-editor) .canvas-quick-tools) {
+    --nav-hint-space: 40px;
+    --nav-row-height: 46px;
+    --nav-rows: minmax(var(--nav-row-height), 1fr) auto;
+    @media (pointer: fine) {
+      --nav-hint-space: 46px;
+      .save-state:has(> [role="status"]:only-child) {
+        inset: auto calc(100% - var(--canvas-available-width)) 0 0;
+        margin-inline: auto;
+        width: fit-content;
+        max-height: var(--canvas-dock-bottom);
+      }
+      @media (max-height: 340px) {
+        --canvas-tool-size: 24px;
+        --quick-gap: 3px;
+        .canvas-tool-dock { padding: 0; gap: 0; }
+        .canvas-tool-dock .canvas-tool-button { width: var(--canvas-tool-size); }
+      }
+      --nav-row-height: 28px;
+      @media (min-height: 361px) { --nav-row-height: 38px; }
+    }
+    @media (pointer: coarse) and (max-height: 374px), (pointer: coarse) and (max-width: 640px) and (max-height: 432px) {
+      --nav-hint-space: 25px;
+      /* 双行顶栏下的极矮布局把放置说明压在提示带内，其余高度另留一行。 */
+      @media (min-height: 256px) {
+        &:has(.card-actions.card-floating):has(.creation-tools.connector-style-panel):has(.canvas-tool-feedback > span:only-child:not([role="alert"])) {
+          --nav-hint-space: 60px;
+        }
+      }
+      .canvas-tool-dock [data-snap-tool] .canvas-tool-hint {
+        font-size: 10px;
+        line-height: 10px;
+        padding-block: 1px;
+      }
+      .save-state:has(> [role="status"]:only-child) { top: auto; bottom: calc(var(--quick-bottom) + var(--quick-height)); }
+    }
+    & > .topbar:not(:has(.project-menu-popover:not([hidden]), .topbar-context-menu:not([hidden]), .search-record-error)) { z-index: 9; }
+    @media (pointer: coarse) and (min-height: 375px) and (min-width: 641px), (pointer: coarse) and (min-height: 433px), (pointer: fine) {
+      &:is([data-agent-chat-open], [data-compact-topbar]):has(.canvas > .creation-tools.connector-style-panel) {
+        --nav-columns: 1fr;
+        --nav-panel-width: calc(var(--canvas-available-width) - var(--nav-style-width) - var(--nav-style-gap) - 18px);
+        --nav-rows: auto minmax(var(--nav-row-height), 1fr) auto;
+        --nav-lines: 4;
+        --nav-footer: grid;
+        @media (pointer: fine) {
+          --nav-hint-space: 30px;
+          &:has(.canvas-tool-feedback > span:only-child:not([role="alert"])) {
+            --nav-hint-space: 46px;
+            &:has(.canvas > .workspace-empty) .canvas-quick-tools { left: 0; }
+            @media (max-height: 340px) {
+              /* 与紧凑快捷栏共用距主栏 1px 的底边，避开上方样式面板。 */
+              &:has(.canvas > .workspace-empty) .canvas-tool-feedback { bottom: calc(100% + 1px); }
+              &:has(.card-actions.card-floating) :is(.card-actions.card-floating, .chat-context-tools) {
+                bottom: calc(var(--quick-bottom) - var(--quick-gap) + 1px);
+              }
+            }
+          }
+          --nav-panel-width: calc(var(--canvas-available-width) / 2 - 16px);
+          @media (max-height: 284px) and (max-width: 850px) {
+            --nav-columns: auto minmax(0, 1fr);
+            --nav-rows: minmax(var(--nav-row-height), 1fr) auto;
+            --nav-lines: 3;
+            --nav-panel-width: 340px;
+            --nav-style-top: calc(var(--workspace-topbar-height) - 2px);
+          }
+          /* 样式在上、选区在下，快捷栏的实际右缘决定卡旁和选区对话的可用宽度。 */
+          @media (max-height: 400px) {
+            &:has(.canvas > .chat-context-tools:not(:empty), .card-actions.card-floating) .canvas-quick-tools { left: 0; }
+          }
+          .canvas-dock-stack :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-hint {
+            position: fixed;
+            inset: auto auto calc(100% + var(--quick-height) + var(--quick-gap)) calc(4px - var(--canvas-dock-offset));
+            max-width: calc(var(--canvas-available-width) / 2 - 16px);
+            width: max-content;
+            transform: none;
+            padding: 0 3px;
+            font-size: 11px;
+            line-height: 14px;
+          }
+        }
+      }
+    }
+    & > .project-nav:not([aria-modal]) {
+      --nav-room: min(var(--nav-style-top, 100%), 100% - var(--quick-bottom) - var(--quick-height) - var(--nav-hint-space));
+      --nav-min-height: calc(var(--nav-lines, 2) * var(--nav-row-height) + 6px);
+      --nav-top: clamp(2px, calc(var(--nav-room) - var(--nav-min-height)), var(--workspace-topbar-height));
+      top: var(--nav-top);
+      width: var(--nav-panel-width, 340px);
+      max-width: 340px;
+      min-height: min(var(--nav-min-height), calc(var(--nav-room) - 2px));
+      max-height: calc(var(--nav-room) - var(--nav-top));
+      padding-block: 1px;
+      overflow: auto;
+      display: grid;
+      grid-template-columns: var(--nav-columns, auto minmax(0, 1fr));
+      grid-template-rows: var(--nav-rows);
+      &:has(.project-switch-error) { grid-template-rows: 20px var(--nav-rows); }
+    }
+    .nav-heading, .project-nav-footer { padding-block: 0; }
+    .nav-heading h2, .project-nav-workspace > h3 { position: absolute; clip-path: inset(50%); }
+    .project-nav-footer, .project-switch-error { grid-column: 1 / -1; }
+    .project-nav > .project-switch-error {
+      position: static;
+      order: -1;
+      overflow: auto;
+      max-height: calc(var(--nav-compact-line) + 4px);
+      line-height: var(--nav-compact-line);
+      padding: 2px 4px;
+      font-size: var(--search-font-12);
+    }
+    .project-nav-footer { display: flex; align-items: center; }
+    .project-nav-footer .project-nav-create { width: auto; }
+    .project-nav-footer .project-nav-create span { display: none; }
+    .project-nav .project-nav-workspace { display: var(--nav-footer, flex); flex: 1; margin: 0; padding: 0; border: 0; }
+    .project-nav-workspace > button { padding-inline: 0; white-space: normal; }
+    .project-nav:lang(en) .project-nav-workspace:has([data-enter-focus]) { gap: 0; }
+    .project-nav-workspace:lang(en) > button { font-size: var(--search-font-12); }
   }
 }

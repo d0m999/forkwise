@@ -818,6 +818,41 @@ for (const [width, height, offset] of [
   });
 }
 
+test('固定导航在极矮分栏中避开选卡快捷栏和卡旁操作', async ({ page, workspace: _workspace }) => {
+  await place(page, '保留选区', 30, 90);
+  await page.route('**/api/agent-chat/status*', route => route.fulfill({ json: { loggedIn: false, modelAvailable: false } }));
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).tap();
+  await page.locator('.chat-divider').press('End');
+  await page.locator('.canvas-tool-dock').getByRole('button', { name: '选择', exact: true }).press('q');
+  await expect(page.locator('.canvas-tool-lock')).toBeVisible();
+  await page.locator('.workspace-brand').tap();
+  const nav = page.locator('#project-navigation');
+  await nav.getByRole('button', { name: '保持展开' }).tap();
+  await page.setViewportSize({ width: 800, height: 220 });
+  await expect(page.locator('.canvas')).toHaveCSS('width', '400px');
+  const quick = page.locator('.canvas-quick-tools');
+  await quick.getByRole('button', { name: '重做', exact: true }).press('Tab');
+  await expect(quick.getByRole('button', { name: '删除', exact: true })).toBeFocused();
+  await expect.poll(() => nav.evaluate(panel => {
+    const bottom = panel.getBoundingClientRect().bottom;
+    return [...document.querySelectorAll('.canvas-quick-tools, .card-actions, .chat-context-tools, .canvas-tool-hint')]
+      .every(element => !element.getBoundingClientRect().width || element.getBoundingClientRect().top >= bottom);
+  }), { timeout: 1500 }).toBe(true);
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  const more = quick.getByRole('button', { name: '更多操作' });
+  await expect(more).toBeFocused();
+  const preferences = nav.getByRole('button', { name: '偏好设置', exact: true });
+  const box = (await preferences.boundingBox())!;
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height - 2);
+  await expect(page.locator('.workspace-settings')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.workspace-settings')).toBeHidden();
+  await more.tap();
+  await expect(page.getByRole('menu', { name: '复制操作' })).toBeVisible();
+  await expect(page.locator('.react-flow__node.selected')).toHaveCount(1);
+});
+
 test('窄触屏 Tab 和 Shift+Tab 逐项露全快捷栏和创作栏的按钮', async ({ page, workspace: _workspace }) => {
   await page.setViewportSize({ width: 320, height: 320 });
   const quick = page.locator('.canvas-quick-tools');
