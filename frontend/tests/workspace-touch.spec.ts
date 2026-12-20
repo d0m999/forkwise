@@ -883,6 +883,26 @@ test.describe('细指针下选卡和图片反馈共存', () => {
     }
   });
 
+  test('键盘聚焦吸附时悬停卡旁图标只显示图标名称，移开后恢复吸附提示', async ({ page, workspace: _workspace }) => {
+    await place(page, '保留选区', 30, 90);
+    await page.setViewportSize({ width: 320, height: 401 });
+    const dock = page.locator('.canvas-tool-dock');
+    const snap = dock.locator('[data-snap-tool]');
+    const bar = page.locator('.card-actions.card-floating');
+    await page.mouse.move(2, 2);
+    await dock.getByRole('button', { name: '移动', exact: true }).press('Tab');
+    await expect(snap).toBeFocused();
+    await expect(snap.getByRole('tooltip')).toBeVisible();
+    const initial = await bar.boundingBox();
+    await bar.getByRole('button', { name: '更多', exact: true }).hover();
+    await expect(page.getByRole('tooltip')).toHaveText(['更多'], { timeout: 2000 });
+    await expect(snap).toBeFocused();
+    expect(await bar.boundingBox()).toEqual(initial);
+    await page.mouse.move(2, 2);
+    await expect(snap.getByRole('tooltip')).toBeVisible();
+    await expect(snap).toBeFocused();
+  });
+
   test('窄窗吸附提示换行后文字仍在背景内，避开顶栏和选区操作', async ({ page, workspace: _workspace }) => {
     await place(page, '保留选区', 30, 90);
     const snap = page.locator('.canvas-tool-dock [data-snap-tool]');

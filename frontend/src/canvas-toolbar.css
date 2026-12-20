@@ -941,8 +941,8 @@
 /* 卡旁操作、选区对话和图片反馈可滚动，焦点轮廓须留在按钮内。 */
 :is(.card-actions.card-floating, .chat-context-tools) button:focus-visible { outline-offset: -3px; }
 .canvas-tool-feedback button:focus-visible { outline-offset: -2px; }
-/* 键盘进入卡旁图标后，不让指针停留在创作栏时的旧提示与当前提示重叠。 */
-.workspace:has(.card-actions.card-floating .card-tooltip) .canvas-tool-button:hover:not(:focus-visible) .canvas-tool-hint {
+/* 卡旁提示优先，移开后自动恢复创作栏或快捷栏的焦点提示。 */
+.workspace:has(.card-actions.card-floating .card-tooltip) .canvas-tool-button:is(:hover, :focus-visible) .canvas-tool-hint {
   display: none;
 }
 
