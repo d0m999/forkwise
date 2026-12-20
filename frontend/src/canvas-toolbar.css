@@ -1232,18 +1232,41 @@
 /* 极矮空画布将建卡入口放在快捷栏右侧。两排创作工具和缩放共用同一尺寸，
    在 220px 高度仍保留至少 24px 的按钮，预设菜单和提示可正常向上展开。 */
 @media (max-height: 310px) and (max-width: 500px) {
+  /* 键盘沿卡内标题、移动、浮栏、正文切换。保留浮栏的布局和 Tab 桥接，
+     只在焦点回到卡内时让出画布，不能用 visibility 隐去浮栏。 */
+  .workspace:has(.canvas .card-heading[data-compact-focus] > button:focus-visible) :is(.canvas-dock-stack, .canvas-zoom-tools, .card-actions.card-floating, .chat-context-tools) {
+    clip-path: inset(50%);
+  }
+  .canvas .card-heading[data-compact-focus]:has(> button:focus-visible) {
+    z-index: 4;
+    /* 只限制外层，标题按钮仍按全文自然高度参与卡片测量。 */
+    max-height: calc(100dvh - var(--workspace-topbar-height) - 30px);
+    overflow: clip;
+    :is(.move-handle, .body-button) {
+      top: 2px;
+      bottom: auto;
+      outline-offset: -1px;
+    }
+  }
+  .canvas .card-heading[data-compact-focus]:has(> .title-button:focus-visible) {
+    overflow: auto;
+    scrollbar-width: none;
+    outline: 2px solid var(--workspace-focus);
+    outline-offset: -2px;
+    .title-button { outline: none; }
+  }
   .workspace:has(.card-title:focus) :is(.canvas-dock-stack, .canvas-zoom-tools, .card-actions.card-floating, .chat-context-tools) {
     visibility: hidden;
   }
   .canvas .card-title:focus { overflow-y: auto; padding-block: 4px; }
   /* 编辑框底部只留 26px，署名和保存回执紧贴底边，退出时随工具栏恢复。 */
-  .workspace:has(.card-title:focus) .save-state {
+  .workspace:has(.card-title:focus, .card-heading[data-compact-focus] > button:focus-visible) .save-state {
     bottom: 0 !important;
     padding-block: 2px;
     max-height: 24px;
     overflow: auto;
   }
-  .workspace:has(.canvas .card-title:focus) .react-flow__attribution { left: 8px; bottom: 0 !important; }
+  .workspace:has(.canvas :is(.card-title:focus, .card-heading[data-compact-focus] > button:focus-visible)) .react-flow__attribution { left: 8px; bottom: 0 !important; }
   /* 旧卡可能只有一行高，编辑框可越过卡底，卡内按钮暂时让出输入区域。 */
   .canvas .thought-card:has(.card-title:focus) { overflow: visible; }
   .canvas .thought-card:has(.card-title:focus) > :not(.card-heading),
@@ -1535,6 +1558,7 @@
     scrollbar-width: none;
   }
   .card-actions.card-floating > * { flex: none; min-width: 34px; }
+  :is(.card-actions.card-floating, .chat-context-tools) button:focus-visible { outline-offset: -3px; }
   .workspace:has(.card-actions.card-floating) .chat-context-tools {
     max-width: var(--compact-selection-width);
     height: var(--quick-height);
@@ -2170,6 +2194,11 @@
           max-width: calc(100vw - 214px);
           line-height: 11px;
           button { min-height: 22px; line-height: 11px; font-size: 10px; }
+        }
+        /* 工具提示收起后，把中间空位还给失败反馈，让重试和取消同排滚入。 */
+        .canvas-dock-stack:not(:has(.canvas-tool-button:is(:hover, :focus-visible) .canvas-tool-hint:not([hidden])))
+          .canvas-tool-feedback:has(> section) {
+          max-width: calc(100vw - 98px);
         }
       }
     }

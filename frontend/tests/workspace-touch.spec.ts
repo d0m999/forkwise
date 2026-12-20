@@ -181,6 +181,75 @@ for (const [width, height] of [[320,220], [320,433], [550,361], [850,400], [320,
   });
 }
 
+test('极矮触屏提交长标题后，Tab 可见地走过卡内按钮和六项卡旁操作', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 320, height: 220 });
+  await page.locator('.workspace-empty button').tap();
+  await page.touchscreen.tap(60, 110);
+  const title = page.getByLabel('卡片标题', { exact: true });
+  await expect(title).toBeFocused();
+  await page.keyboard.type('Research ' + 'a'.repeat(91));
+  await page.keyboard.press('Enter');
+  const heading = page.locator('.thought-card .title-button');
+  await expect(heading).toBeFocused();
+  const viewport = page.locator('.react-flow__viewport');
+  const transform = await viewport.evaluate(el => el.style.transform);
+  const device = await page.context().newCDPSession(page);
+  try {
+    for (let step = 0; step <= 9; step++) {
+      await device.send('Input.dispatchTouchEvent', {
+        type: step ? 'touchMove' : 'touchStart',
+        touchPoints: [{ x: 145, y: 184 - step * 12 }],
+      });
+    }
+    await device.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } finally {
+    await device.detach();
+  }
+  await expect.poll(() => page.locator('.card-heading').evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect(await viewport.evaluate(el => el.style.transform)).toBe(transform);
+  const actions = page.locator('.card-actions.card-floating button');
+  await expect(actions).toHaveCount(6);
+  const order = [heading, page.locator('.move-handle'), ...await actions.all(), page.locator('.body-button')];
+  for (const [i, button] of order.entries()) {
+    if (i) await page.keyboard.press('Tab');
+    await expect(button).toBeFocused();
+    expect(await button.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      const y = el.matches('.title-button') ? el.parentElement!.getBoundingClientRect().top + 26 : rect.top + rect.height / 2;
+      const ring = el.closest('.card-actions') ? parseFloat(getComputedStyle(el).outlineOffset) < 0 : true;
+      return ring && el.matches(':focus-visible') && el.contains(document.elementFromPoint(rect.left + rect.width / 2, y));
+    }), String(i)).toBe(true);
+  }
+  for (const button of order.slice(0, -1).reverse()) {
+    await page.keyboard.press('Shift+Tab');
+    await expect(button).toBeFocused();
+  }
+  await page.keyboard.press('Enter');
+  await expect(title).toBeFocused();
+  await expect(title).toHaveValue('Research ' + 'a'.repeat(91));
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.locator('.canvas-tool-dock').getByRole('button', { name: '选择', exact: true }).tap();
+  expect((await workspace.state()).cards).toHaveLength(1);
+});
+
+test('极矮触屏 Q 锁定提交标题后，署名恢复不拦截下一次空白落卡', async ({ page, workspace }) => {
+  await page.locator('.canvas-tool-dock').getByRole('button', { name: '选择', exact: true }).press('q');
+  await page.setViewportSize({ width: 320, height: 220 });
+  await page.locator('.workspace-empty button').tap();
+  await page.touchscreen.tap(60, 111);
+  const editor = page.getByLabel('卡片标题', { exact: true });
+  await expect(editor).toBeFocused();
+  await page.keyboard.type('Research');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.title-button')).toBeFocused();
+  await expect(page.getByRole('status')).toHaveText('已保存到本机');
+  expect(await page.locator('.react-flow__pane').evaluate(el => document.elementFromPoint(8, 111) === el)).toBe(true);
+  await page.touchscreen.tap(8, 111);
+  await expect(editor).toBeFocused();
+  expect((await workspace.state()).cards.map(card => card.item.pose)).toMatchObject([{ x: 60, y: 111 }, { x: 31, y: 115 }]);
+});
+
 test('极矮触屏单指画分区不平移画布，重开保留原落点和尺寸', async ({ page, workspace }) => {
   await page.setViewportSize({ width: 320, height: 220 });
   const dock = page.locator('.canvas-tool-dock');

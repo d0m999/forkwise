@@ -907,6 +907,46 @@ test('Q 锁定后标题首击空白只结束编辑，Enter 后可直接放置，
   expect((await workspace.state()).cards).toHaveLength(3);
 });
 
+test('Q 锁定时键盘打开标题和正文只操作当前卡片', async ({ page, workspace }) => {
+  await page.getByRole('button', { name: '卡片', exact: true }).press('q');
+  await place(page, '当前卡片', 350, 300);
+  const heading = page.locator('.title-button');
+  await expect(heading).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByLabel('卡片标题', { exact: true })).toHaveValue('当前卡片');
+  await page.keyboard.press('Escape');
+  await expect(heading).toBeFocused();
+  for (let i = 0; i < 8; i++) await page.keyboard.press('Tab');
+  await expect(page.locator('.body-button')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.board-toolbar')).toBeVisible();
+  expect((await workspace.state()).cards).toHaveLength(1);
+});
+
+for (const tool of ['形状', '文字']) {
+  test(`锁定${tool}后从键盘激活已有标题不误放置，继续点击空白仍能创建`, async ({ page, workspace }) => {
+    await place(page, '已有卡片', 30, 112);
+    const button = page.locator('.canvas-tool-dock').getByRole('button', { name: tool, exact: true });
+    await button.press('q');
+    await button.click();
+    if (tool === '形状') await page.getByRole('menuitem', { name: '矩形', exact: true }).click();
+    const heading = page.locator('.title-button');
+    for (let i = 0; i < 40 && !await heading.evaluate(el => el === document.activeElement); i++) {
+      await page.keyboard.press('Tab');
+    }
+    await expect(heading).toBeFocused();
+    await expect(button).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Enter');
+    await expect(page.getByLabel('卡片标题', { exact: true })).toHaveValue('已有卡片');
+    const objects = tool === '形状' ? 'shapes' : 'texts';
+    expect((await workspace.state())[objects]).toHaveLength(0);
+    await page.keyboard.press('Enter');
+    await expect(heading).toBeFocused();
+    await page.mouse.click(700, 360);
+    await expect.poll(async () => (await workspace.state())[objects]?.length).toBe(1);
+  });
+}
+
 test('工具锁定时，空文字结束后移除，再点空白才新建，Esc 后可连续输入', async ({ page, workspace }) => {
   const text = page.getByRole('button', { name: '文字', exact: true });
   const editor = page.getByRole('textbox', { name: '独立文字' });

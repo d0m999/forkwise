@@ -304,6 +304,15 @@ function bindCardActions(card: Card, current: React.RefObject<CardActionBinding>
     onRemoveFromGroup: bind("onRemoveFromGroup"),
   };
 }
+function compactCardFocus() {
+  return document.activeElement?.matches(".canvas .card-heading[data-compact-focus] > button:focus-visible") === true &&
+    matchMedia("(max-height: 310px) and (max-width: 500px)").matches;
+}
+function scrollingCardTitle(target: EventTarget) {
+  if (target !== document.activeElement || !document.activeElement?.matches(".title-button") || !compactCardFocus()) return false;
+  const heading = document.activeElement.parentElement!;
+  return heading.scrollHeight > heading.clientHeight;
+}
 function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
   const ui = useResearchText();
   const anchor = useRef<HTMLElement>(null);
@@ -314,6 +323,7 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
   const bridgeToolbarFocus = selected && data.showMenu && !data.editing &&
     !data.historyBlocked && !data.strokeSelected && !data.movingDisabled;
   const restoreTitleFocus = useRef(false);
+  const [compactFocus, setCompactFocus] = useState(false);
   useLayoutEffect(() => {
     if (!data.editing && restoreTitleFocus.current) {
       restoreTitleFocus.current = false;
@@ -347,6 +357,10 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
         data.onChatContextMenu(origin ?? titleButton.current ?? event.currentTarget, event.clientX, event.clientY, false);
       }}
       onKeyDown={event => {
+        if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing &&
+          event.keyCode !== 229 && compactCardFocus()) {
+          event.currentTarget.closest<HTMLElement>(".canvas")?.focus({ preventScroll: true });
+        }
         if (!data.editing && !event.nativeEvent.isComposing && event.currentTarget.contains(event.target as Element) &&
           (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
           event.preventDefault();
@@ -410,7 +424,19 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
           layer={data.layer}
         />
       )}
-      <header className="card-heading" data-title-color={data.appearanceValue.titleColor}>
+      <header className="card-heading" data-title-color={data.appearanceValue.titleColor}
+        data-compact-focus={compactFocus || undefined}
+        // 仅在矮窗获得键盘焦点时让位，大窗已有的焦点不能在缩窗时突然收起工具。
+        onFocus={event => setCompactFocus(event.target.matches("button:focus-visible") &&
+          matchMedia("(max-height: 310px) and (max-width: 500px)").matches)}
+        onBlur={() => setCompactFocus(false)}
+        onTouchStartCapture={event => {
+          // 在有焦点的长标题上滑动只滚动标题，不让 React Flow 同时平移画布。
+          if (event.touches.length === 1 && scrollingCardTitle(event.target)) event.stopPropagation();
+        }}
+        onWheelCapture={event => {
+          if (!event.ctrlKey && scrollingCardTitle(event.target)) event.stopPropagation();
+        }}>
         {data.editing ? (
           <InlineTitle
             compact={compactTitle}
@@ -430,6 +456,8 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
             disabled={data.historyBlocked}
             onClick={event => {
               if (event.detail === 0 && !event.shiftKey) data.onEdit(event.currentTarget);
+              if (event.detail === 1 && compactCardFocus())
+                event.currentTarget.closest<HTMLElement>(".canvas")?.focus({ preventScroll: true });
             }}
             onDoubleClick={event => data.onEdit(document.activeElement === event.currentTarget ? event.currentTarget : undefined)}
           >
@@ -4864,7 +4892,11 @@ function Workspace() {
   // 本次点击仍交给原有选择逻辑，下一次按下才允许在空白或已有对象上放置。
   const editingAtPress = useRef(false);
   useEffect(() => {
-    const press = () => { editingAtPress.current = editingOnCanvas; };
+    // 在极矮窗的卡片上点回指针操作时不穿透放置。已结束编辑后，空白处仍可连续建卡。
+    const press = (event: PointerEvent) => {
+      editingAtPress.current = editingOnCanvas || (event.target instanceof Element &&
+        !!event.target.closest('.thought-card') && compactCardFocus());
+    };
     const toggleLock = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== 'q' || event.repeat || event.defaultPrevented || event.isComposing ||
         event.keyCode === 229 || composition.current || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
@@ -5520,12 +5552,14 @@ function Workspace() {
             const itemId = (event.target as Element).closest<HTMLElement>('.react-flow__node')?.dataset.id ?? null;
             void leaveShapeSelection(itemId, event.shiftKey); return;
           }
-          if (shapePreset && !busy && !historyBlocked && (event.target as Element).closest('.react-flow__node, .react-flow__pane') && !(event.target as Element).closest('.card-actions, .text-actions, .react-flow__controls')) {
+          // Enter/Space 仍要激活卡内按钮，不能在 (0, 0) 放置锁定工具的对象。
+          const cardKey = event.detail === 0 && (event.target as Element).matches('.card-heading > button');
+          if (shapePreset && !cardKey && !busy && !historyBlocked && (event.target as Element).closest('.react-flow__node, .react-flow__pane') && !(event.target as Element).closest('.card-actions, .text-actions, .react-flow__controls')) {
             event.preventDefault(); event.stopPropagation();
             const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
             void createShape(point.x, point.y); return;
           }
-          const canPlace = !editingAtPress.current && !editingOnCanvas && !busy && !historyBlocked;
+          const canPlace = !cardKey && !editingAtPress.current && !editingOnCanvas && !busy && !historyBlocked;
           if (texts.placing && canPlace && (event.target as Element).closest('.react-flow__node, .react-flow__pane') && !(event.target as Element).closest('.text-actions, .react-flow__controls')) {
             event.preventDefault(); event.stopPropagation(); const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); void texts.create(point.x, point.y); return;
           }
@@ -5566,6 +5600,9 @@ function Workspace() {
           if (disabledMovePointer.current?.pointerId === event.pointerId) disabledMovePointer.current = null;
         }}
         onMouseDownCapture={event => {
+          // 保持空白落点直到 click，避免焦点离卡后复现的工具或署名接走 mouseup。
+          if (placing && event.button === 0 && (event.target as Element).classList.contains('react-flow__pane') &&
+            compactCardFocus()) event.preventDefault();
           const hit = (event.target as Element).closest<HTMLElement>('.react-flow__node')?.dataset.id;
           if (hit && event.button === 0 && !(event.target as Element).closest('.nodrag, input, textarea, [contenteditable=true]'))
             canvasMove.mouseOrigin(hit, flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }, { snapToGrid: false }),
@@ -5610,6 +5647,8 @@ function Workspace() {
           }
           canvasSelection.retirePointer();
           canvasMove.retirePointer();
+          // 在已聚焦的标题内滑动时不创建拖卡会话，否则取消拖动会吞掉下一次 Enter。
+          if (event.pointerType === 'touch' && event.isPrimary && scrollingCardTitle(event.target)) return;
           const hit = (event.target as Element).closest<HTMLElement>('.react-flow__node')?.dataset.id;
           if (hit && event.button === 0 && !(event.target as Element).closest('.nodrag, input, textarea, [contenteditable=true]')) {
             const captured = canvasSelection.capture(hit, event.shiftKey);
