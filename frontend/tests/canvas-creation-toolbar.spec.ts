@@ -1238,4 +1238,85 @@ test.describe('固定导航与触屏分栏', () => {
         button.contains(document.elementFromPoint(box.left + x, box.top + y))));
     })).toEqual(Array(9).fill(true));
   });
+
+  async function pinSplitCanvas(page: Page, width: number, height: number) {
+    await page.route('**/api/agent-chat/status*', route => route.fulfill({ json: { loggedIn: false, modelAvailable: false } }));
+    await page.getByRole('button', { name: 'Codex 对话', exact: true }).tap();
+    await page.locator('.chat-divider').press('End');
+    const dock = page.locator('.canvas-tool-dock');
+    await dock.getByRole('button', { name: '选择', exact: true }).press('q');
+    await page.locator('.workspace-brand').tap();
+    const nav = page.locator('#project-navigation');
+    await nav.getByRole('button', { name: '保持展开' }).tap();
+    await page.setViewportSize({ width, height });
+    await expect(page.locator('.canvas')).toHaveCSS('width', '400px');
+    return { dock, nav };
+  }
+
+  async function chooseRectangle(page: Page) {
+    const dock = page.locator('.canvas-tool-dock');
+    await dock.getByRole('button', { name: '形状', exact: true }).tap();
+    await page.getByRole('menuitem', { name: '矩形', exact: true }).tap();
+  }
+
+  test('固定分栏退出矩形放置并清除选卡后，快捷栏仍与创作栏左齐', async ({ page, workspace: _workspace }) => {
+    await place(page, '选中卡片', 30, 90);
+    const { dock, nav } = await pinSplitCanvas(page, 800, 220);
+    await expect(page.locator('.react-flow__node.selected')).toHaveCount(1);
+    await chooseRectangle(page);
+    await page.keyboard.press('Escape');
+    await expect(nav).toBeVisible();
+    await expect(page.locator('.react-flow__node.selected')).toHaveCount(0);
+    const quick = page.locator('.canvas-quick-tools');
+    expect((await quick.boundingBox())!.x).toBe((await dock.boundingBox())!.x);
+  });
+
+  test('单栏固定导航旁的建卡按钮中心能进入放置', async ({ page, workspace: _workspace }) => {
+    await page.locator('.workspace-brand').tap();
+    await page.locator('#project-navigation').getByRole('button', { name: '保持展开' }).tap();
+    await page.setViewportSize({ width: 640, height: 560 });
+    await page.locator('.workspace-empty button').tap({ timeout: 2000 });
+    await expect(page.locator('.canvas-tool-dock').getByRole('button', { name: '卡片', exact: true }))
+      .toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('选中连线后放置矩形，放置说明不挡选区对话', async ({ page, workspace }) => {
+    await workspace.execute(page, {
+      commandId: crypto.randomUUID(), projectId: (await workspace.state()).project.id, type: 'connector.create', expected: null,
+      payload: { id: 'selected-line', start: { kind: 'free', point: { x: 430, y: 250 } }, end: { kind: 'free', point: { x: 600, y: 250 } } },
+    });
+    await page.reload();
+    await page.getByRole('button', { name: '普通连线', exact: true }).tap();
+    await pinSplitCanvas(page, 800, 220);
+    await chooseRectangle(page);
+    const feedback = page.locator('.canvas-tool-feedback');
+    const chat = page.locator('.chat-context-tools');
+    await expect(feedback).toBeVisible();
+    await expect(chat).toBeVisible();
+    const box = (await feedback.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual((await chat.boundingBox())!.y);
+    await chat.getByRole('button').first().tap({ trial: true, timeout: 2000 });
+  });
+
+  test('分栏固定导航不拦截刷新后的图片恢复入口', async ({ page, workspace }) => {
+    let saves = 0;
+    await page.route('**/api/mapping/execute', route => {
+      if (route.request().postDataJSON().type === 'asset.save' && ++saves === 1)
+        return route.fulfill({ status: 503, json: { code: 'SAVE_FAILED', message: '原件暂时未保存' } });
+      return route.continue();
+    });
+    const chooser = page.waitForEvent('filechooser');
+    await page.locator('.canvas-tool-dock').getByRole('button', { name: '图片', exact: true }).tap();
+    await (await chooser).setFiles({ name: 'recover.svg', mimeType: 'image/svg+xml',
+      buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"></svg>') });
+    await expect(page.getByRole('alert').filter({ hasText: 'recover.svg' })).toBeVisible();
+    await page.reload();
+    const recover = page.getByRole('button', { name: '恢复未确认图片', exact: true });
+    await expect(recover).toBeVisible();
+    const { nav } = await pinSplitCanvas(page, 920, 281);
+    await expect(nav).toHaveRole('complementary');
+    await recover.tap({ timeout: 2000 });
+    await expect.poll(async () => (await workspace.state()).images).toHaveLength(1);
+    expect(saves).toBe(2);
+  });
 });

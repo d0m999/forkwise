@@ -2007,7 +2007,9 @@
 @media (pointer: coarse) and (max-height: 540px) {
   /* 只收紧主栏的横滚视口，避免末项被对话分隔条截走。写字板另留分隔条。 */
   .workspace:where([data-agent-chat-open]) .canvas:where(:not(.with-editor)) .canvas-tool-dock {
-    max-width: calc(100% - max(0px, 12px - var(--dock-right-gap, var(--workspace-gutter))));
+    /* 两侧自动余量各占一半，极矮窗先扣除左列。 */
+    --dock-right-gap: calc(var(--canvas-dock-offset) - var(--dock-left-column, 0px) / 2);
+    max-width: calc(100% - max(0px, 12px - var(--dock-right-gap)));
   }
   .workspace[data-zoom-row] .canvas-tool-dock {
     flex-wrap: nowrap;
@@ -2044,10 +2046,10 @@
       padding: 0;
     }
     .canvas-dock-stack {
-      --dock-right-gap: 0px;
-      inset-inline: calc(var(--zoom-width) + 2px) 0;
+      --dock-left-column: calc(var(--zoom-width) + 2px);
+      inset-inline: var(--dock-left-column) 0;
       margin-inline: auto;
-      max-width: calc(100% - var(--zoom-width) - 2px);
+      max-width: calc(100% - var(--dock-left-column));
       transform: translateX(0);
     }
     /* 写字板分隔条伸入画布 4px，不让它截走横滚末端按钮的点击。 */
@@ -2090,7 +2092,7 @@
       .chat-context-tools { left: 52px; right: auto; max-width: 60px; }
     }
     /* 左列已放置操作栏，单行说明留在快捷提示上方。 */
-    &:has(.card-actions.card-floating):is([data-agent-chat-open]:has(.canvas.with-editor), :has(.canvas > .creation-tools.connector-style-panel))
+    &:has(.card-actions.card-floating, .canvas > .chat-context-tools:not(:empty)):is([data-agent-chat-open]:has(.canvas.with-editor), :has(.canvas > .creation-tools.connector-style-panel))
       .canvas-tool-feedback:has(> span:only-child:not([role="alert"])) {
       bottom: calc(100% + var(--quick-height) + 40px);
       width: calc(100% + var(--zoom-width));
@@ -2102,7 +2104,7 @@
     }
     /* 双行顶栏下最少只剩 22px。说明在上，署名、快捷提示与保存状态在下。 */
     @media (max-height: 255px) {
-      &[data-compact-topbar]:has(.card-actions.card-floating):has(.canvas > .creation-tools.connector-style-panel):has(.canvas-tool-feedback > span:only-child:not([role="alert"])) {
+      &[data-compact-topbar]:has(.card-actions.card-floating, .canvas > .chat-context-tools:not(:empty)):has(.canvas > .creation-tools.connector-style-panel):has(.canvas-tool-feedback > span:only-child:not([role="alert"])) {
         .canvas-tool-feedback {
           bottom: calc(100% + var(--quick-height) + var(--quick-gap) + 11px);
           left: calc((100% - var(--zoom-width)) / 2 - 1px);
@@ -2202,30 +2204,31 @@
       padding: 0 4px;
     }
     .react-flow__attribution { bottom: 94px !important; left: 0; }
+    .image-import-recover { line-height: 12px; }
+    &:not(:has(.card-actions.card-floating)) .canvas:has(.image-import-recover):not(:has(.canvas-tool-feedback > section)) {
+      > .workspace-empty { width: 86px; button { gap: 2px; padding-inline: 2px; } }
+      /* 建卡和恢复并排时，两栏一起让出左列。 */
+      &:has(> .workspace-empty button) .canvas-dock-stack { --zoom-width: 176px; }
+      .canvas-tool-feedback { inset: auto auto var(--quick-bottom) -90px; width: 88px; max-height: var(--quick-height); transform: none; }
+      /* 锁标紧靠署名，在恢复和建卡入口之外保留横滚槽。 */
+      .canvas-tool-lock { right: auto; left: calc(62px - var(--dock-left-column)); bottom: 97px; }
+      .canvas-dock-stack .canvas-tool-dock [data-snap-tool] .canvas-tool-hint {
+        left: calc((100% - var(--zoom-width)) / 2 - 16px);
+        max-width: calc(100% + var(--zoom-width) - 188px);
+        padding-block: 0;
+        font-size: 9.5px;
+        line-height: 11px;
+      }
+      .canvas-dock-stack :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-hint {
+        left: calc((100% - var(--zoom-width)) / 2 - 36px);
+        max-width: calc(100% + var(--zoom-width) - 232px);
+        padding: 1px 2px;
+        font-size: 10px;
+        line-height: 10px;
+      }
+    }
     /* 极矮窗口的剩余空间只有一行，历史结果临时使用快捷键提示的位置。 */
     @media (max-height: 280px) {
-      .image-import-recover { line-height: 12px; }
-      &:not(:has(.card-actions.card-floating)) .canvas:has(.image-import-recover):not(:has(.canvas-tool-feedback > section)) {
-        > .workspace-empty { width: 86px; button { gap: 2px; padding-inline: 2px; } }
-        .canvas-quick-tools { left: 42px; max-width: calc(100% - 136px); }
-        .canvas-tool-feedback { inset-inline: -48px auto; width: 88px; }
-        /* 锁标紧靠署名，在恢复和建卡入口之外保留横滚槽。 */
-        .canvas-tool-lock { right: auto; left: -76px; bottom: 97px; }
-        .canvas-dock-stack .canvas-tool-dock [data-snap-tool] .canvas-tool-hint {
-          left: calc((100% - var(--zoom-width)) / 2 - 16px);
-          max-width: calc(100% + var(--zoom-width) - 188px);
-          padding-block: 0;
-          font-size: 9.5px;
-          line-height: 11px;
-        }
-        .canvas-dock-stack :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-hint {
-          left: calc((100% - var(--zoom-width)) / 2 - 36px);
-          max-width: calc(100% + var(--zoom-width) - 232px);
-          padding: 1px 2px;
-          font-size: 10px;
-          line-height: 10px;
-        }
-      }
       &:has(.history-notice) .canvas-tool-hint { display: none; }
       .history-notice {
         inset: auto 112px 94px 64px !important;
@@ -2487,9 +2490,8 @@
         & > .project-nav {
           width: calc(50% - 16px);
           min-width: 0;
-          max-height: min(70dvh, calc(100% - var(--workspace-topbar-height) - var(--quick-bottom) - 12px));
+          max-height: min(70dvh, calc(100% - var(--workspace-topbar-height) - var(--nav-tools-bottom) - 12px));
         }
-        .canvas-quick-tools { left: 50%; }
       }
       @media (max-width: 540px) and (max-height: 520px) {
         .canvas > .connector-style-panel:has(.connector-style-summary[aria-expanded=true]) { width: 208px; }
@@ -2572,19 +2574,13 @@
     @media (pointer: coarse) and (max-height: 374px), (pointer: coarse) and (max-width: 640px) and (max-height: 432px) {
       .canvas-quick-tools { left: 0; }
       &:where([data-agent-chat-open]) {
-        .canvas-quick-tools { left: calc(-1 * var(--zoom-width) - 2px); max-width: var(--nav-quick-width); }
         /* 230px 内保留五个 44px 触控目标和分隔线，最右侧不穿入样式摘要。 */
         .canvas-quick-tools .canvas-tool-divider { margin-inline: 1px; }
-        /* 快捷栏已移到画布左缘，锁标跟随最后一个按钮，避免覆盖删除。 */
-        &:has(.canvas-tool-lock) {
-          --nav-quick-width: 251px;
-          .canvas-tool-lock { position: static; }
-        }
         .canvas > .creation-tools.connector-style-panel { max-width: var(--nav-style-width); }
       }
       .project-nav:lang(en) .project-nav-workspace, .project-nav-workspace { display: flex; }
       .connector-style-panel .connector-style-summary { padding-block: 0; }
-      &:where([data-agent-chat-open]):has(.workspace-empty button):not(:has(.canvas-tool-lock)) {
+      &:where([data-agent-chat-open]):has(.workspace-empty button):not(:has(.canvas-tool-lock, .image-import-recover)) {
         /* 快捷栏与主栏左齐，建卡移到主栏右端。缩放按可用整列换行，
            最窄时留在顶栏下方，超出的 18px 在缩放栏内纵滚。 */
         --nav-style-width: 106px;
@@ -2604,7 +2600,7 @@
           button:first-child svg { transform: translateY(var(--icon-offset)); }
           button:last-child svg { transform: translateY(calc(-1 * var(--icon-offset))); }
         }
-        .canvas-dock-stack { --dock-right-gap: 114px; inset-inline-end: var(--dock-right-gap); max-width: calc(100% - var(--zoom-width) - 116px); }
+        .canvas-dock-stack { inset-inline-end: 114px; max-width: calc(100% - var(--dock-left-column) - 114px); }
         .canvas-quick-tools { left: 0; min-width: var(--nav-quick-width); }
         .canvas > .workspace-empty { inset: auto 12px 0 auto; width: 100px; }
         .react-flow__attribution { left: 48px; }
@@ -2625,7 +2621,8 @@
           i { width: 10px; height: 10px; }
         }
       }
-      /* 左列已有选区操作或放置说明时，快捷栏回到两列之间横滚。 */
+      /* 快捷栏与主栏共用左缘，右侧留出样式栏，空间不足时横滚。 */
+      &:where([data-agent-chat-open]),
       &:has(.canvas > .chat-context-tools:not(:empty), .card-actions.card-floating, .canvas-tool-feedback > span:only-child:not([role="alert"])),
       &:has(.workspace-empty button):has(.canvas-tool-lock) {
         .canvas-quick-tools {
@@ -2686,7 +2683,7 @@
       --nav-hint-space: 25px;
       /* 双行顶栏下的极矮布局把放置说明压在提示带内，其余高度另留一行。 */
       @media (min-height: 256px) {
-        &:has(.card-actions.card-floating):has(.creation-tools.connector-style-panel):has(.canvas-tool-feedback > span:only-child:not([role="alert"])) {
+        &:has(.card-actions.card-floating, .canvas > .chat-context-tools:not(:empty)):has(.creation-tools.connector-style-panel):has(.canvas-tool-feedback > span:only-child:not([role="alert"])) {
           --nav-hint-space: 60px;
         }
       }
@@ -2806,6 +2803,18 @@
 }
 
 @media (pointer: fine) and (min-height: 481px), (pointer: coarse) and (min-height: 541px) {
+  /* 单画布：左侧按固定导航的 420px 上限留位，右侧沿用样式栏的 228px。
+     空间充足时仍居中，窄窗将空态排在样式栏下方，至少保留一行建卡入口。 */
+  .workspace:not([data-agent-chat-open]):has(> .project-nav:not([aria-modal]) .nav-heading [aria-pressed=true])
+    .canvas:not([inert], .with-editor):has(.canvas-quick-tools):has(> .creation-tools.connector-style-panel) > .workspace-empty:has(button) {
+    --nav-end: calc(420px + var(--workspace-gutter) + 4px);
+    left: var(--nav-end);
+    right: clamp(228px, 100% - var(--nav-end) - 300px, var(--nav-end));
+    @media (max-width: 850px) {
+      inset: auto var(--workspace-gutter) var(--quick-bottom) max(var(--canvas-quick-right) + 4px, min(var(--nav-end), 100% - 206px));
+      height: max(var(--quick-height), 100% - var(--quick-bottom) - var(--workspace-topbar-height) - 290px);
+    }
+  }
   .workspace[data-agent-chat-open][data-compact-navigation]:has(> .project-nav:not([aria-modal]) .nav-heading [aria-pressed=true]) .canvas:not([inert], .with-editor):has(.canvas-quick-tools) > .workspace-empty:has(button) {
     left: calc(max(var(--canvas-quick-right), var(--workspace-gutter) + var(--nav-chat-width, 0px)) + 4px);
     top: calc(var(--workspace-topbar-height) + 72px);
