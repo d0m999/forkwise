@@ -371,6 +371,47 @@ test('320×320 关闭全屏导航后，键盘聚焦缩放按钮仍显示名称',
   }
 });
 
+test('极矮分栏固定导航时空态建卡、保存和署名留在画布内，选卡后署名仍可命中', async ({ page, workspace: _workspace }) => {
+  await page.route('**/api/agent-chat/status*', route => route.fulfill({ json: { loggedIn: false, modelAvailable: false } }));
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  await page.locator('.chat-divider').press('End');
+  await page.locator('.canvas-tool-dock').getByRole('button', { name: '选择', exact: true }).press('q');
+  await page.locator('.workspace-brand').click();
+  const nav = page.locator('#project-navigation');
+  await nav.getByRole('button', { name: '保持展开' }).click();
+  await page.setViewportSize({ width: 800, height: 220 });
+  const canvas = page.locator('.canvas');
+  await expect(canvas).toHaveCSS('width', '400px');
+  const link = page.getByRole('link', { name: 'React Flow attribution' });
+  const create = page.locator('.workspace-empty button');
+  const checkBottomRow = async (expectedCount: number) => {
+    await expect.poll(() => canvas.evaluate((root, count) => {
+      const bounds = root.getBoundingClientRect();
+      const boxes = [...document.querySelectorAll(
+        '.workspace-empty button, .save-state, .react-flow__attribution, .canvas-zoom-tools, .canvas-tool-dock, .canvas-quick-tools',
+      )].map(element => element.getBoundingClientRect());
+      return boxes.length === count && boxes.every((box, i) => box.width > 0 && box.height > 0 &&
+        box.left >= bounds.left && box.right <= bounds.right && box.top >= bounds.top && box.bottom <= bounds.bottom &&
+        boxes.slice(i + 1).every(other => box.right <= other.left || other.right <= box.left ||
+          box.bottom <= other.top || other.bottom <= box.top));
+    }, expectedCount)).toBe(true);
+    await link.click({ trial: true, timeout: 2000 });
+  };
+  await checkBottomRow(6);
+  await create.click({ timeout: 2000 });
+  await expect(page.locator('.canvas-tool-dock').getByRole('button', { name: '卡片', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.locator('.react-flow__pane').click({ position: { x: 500, y: 360 } });
+  const title = page.getByLabel('卡片标题', { exact: true });
+  await title.fill('保留选卡');
+  await title.press('Enter');
+  await expect(page.locator('.save-state').getByRole('status')).toHaveText('已保存到本机');
+  await page.setViewportSize({ width: 800, height: 220 });
+  await expect(nav).toBeVisible();
+  await expect(page.locator('.react-flow__node.selected')).toHaveCount(1);
+  await checkBottomRow(5);
+});
+
 test('960×320 导航展开时，可点击项目历史右侧的 React Flow 署名链接', async ({ page, workspace: _workspace }) => {
   await page.setViewportSize({ width: 960, height: 320 });
   await page.getByRole('button', { name: '项目导航', exact: true }).click();
