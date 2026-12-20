@@ -337,6 +337,40 @@ test('选中卡片后，极矮触屏能滚动长导出错误并点按署名与�
   }
 });
 
+test('窄窗导入图片等待保存时，英文状态文字完整可见', async ({ page, workspace: _workspace }) => {
+  await switchToEnglish(page);
+  const gate = Promise.withResolvers<void>();
+  await page.route('**/api/mapping/execute', async route => {
+    if (route.request().postDataJSON().type === 'asset.save') await gate.promise;
+    await route.continue();
+  });
+  try {
+    const chooser = page.waitForEvent('filechooser');
+    await page.locator('.canvas-tool-dock').getByRole('button', { name: 'Image', exact: true }).tap();
+    await (await chooser).setFiles({ name: 'delay.svg', mimeType: 'image/svg+xml',
+      buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"></svg>') });
+    const status = page.locator('.save-state > [role="status"]');
+    await expect(status).toHaveText('Processing image · Not saved');
+    for (const height of [220, 280, 281]) {
+      await page.setViewportSize({ width: 320, height });
+      await expect(status).toBeVisible();
+      await expect.poll(() => status.evaluate(node => {
+        const container = node.parentElement!;
+        const box = container.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const lines = [...range.getClientRects()];
+        return lines.length > 0 && container.scrollHeight <= container.clientHeight &&
+          lines.every(line => line.top >= box.top && line.bottom <= box.bottom && line.left >= box.left && line.right <= box.right);
+      }), { timeout: 1500 }).toBe(true);
+    }
+    await page.getByRole('button', { name: 'Cancel image import' }).tap();
+  } finally {
+    gate.resolve();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});
+
 test('320×220 重试保存时创作栏仍能滚入最后一枚按钮', async ({ page, workspace }) => {
   let attempts = 0;
   await page.route('**/api/mapping/execute', async route => {
