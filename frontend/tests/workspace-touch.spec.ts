@@ -215,9 +215,22 @@ test('极矮触屏提交长标题后，Tab 可见地走过卡内按钮和六项�
     await expect(button).toBeFocused();
     expect(await button.evaluate(el => {
       const rect = el.getBoundingClientRect();
-      const y = el.matches('.title-button') ? el.parentElement!.getBoundingClientRect().top + 26 : rect.top + rect.height / 2;
+      if (el.matches('.title-button')) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const last = Array.from(range.getClientRects()).at(-1)!;
+        const heading = el.parentElement!.getBoundingClientRect();
+        return el.matches(':focus-visible') && last.top >= heading.top && last.bottom <= heading.bottom &&
+          el.contains(document.elementFromPoint(last.left + last.width / 2, last.top + last.height / 2));
+      }
+      if (el.matches('.move-handle, .body-button')) {
+        if (rect.width < 44 || rect.height < 44) return false;
+        for (const y of [rect.top + 2, rect.bottom - 2]) {
+          if (!el.contains(document.elementFromPoint(rect.left + rect.width / 2, y))) return false;
+        }
+      }
       const ring = el.closest('.card-actions') ? parseFloat(getComputedStyle(el).outlineOffset) < 0 : true;
-      return ring && el.matches(':focus-visible') && el.contains(document.elementFromPoint(rect.left + rect.width / 2, y));
+      return ring && el.matches(':focus-visible') && el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
     }), String(i)).toBe(true);
   }
   for (const button of order.slice(0, -1).reverse()) {
@@ -230,6 +243,27 @@ test('极矮触屏提交长标题后，Tab 可见地走过卡内按钮和六项�
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await page.locator('.canvas-tool-dock').getByRole('button', { name: '选择', exact: true }).tap();
+  expect((await workspace.state()).cards).toHaveLength(1);
+});
+
+test('极矮全屏写字板的历史与保存状态不挡导航、返回和关闭', async ({ page, workspace }) => {
+  await place(page, '已有卡片');
+  await page.setViewportSize({ width: 320, height: 220 });
+  const board = page.getByRole('button', { name: '切换到写字板', exact: true });
+  const close = page.getByRole('button', { name: '关闭正文', exact: true });
+  await board.tap();
+  await expect(close).toBeVisible();
+  const controls = page.locator('.workspace-main > .canvas-history-tools button, .board-navigation button, .board-actions > button');
+  expect(await controls.evaluateAll(buttons => buttons.every(button => {
+    const rect = button.getBoundingClientRect();
+    return rect.width >= 44 && rect.height >= 44 && rect.bottom <= innerHeight &&
+      button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+  }))).toBe(true);
+  await page.getByRole('button', { name: '返回画布', exact: true }).tap();
+  await expect(close).toBeHidden();
+  await board.tap();
+  await close.tap();
+  await expect(close).toBeHidden();
   expect((await workspace.state()).cards).toHaveLength(1);
 });
 

@@ -305,7 +305,7 @@ function bindCardActions(card: Card, current: React.RefObject<CardActionBinding>
   };
 }
 function compactCardFocus() {
-  return document.activeElement?.matches(".canvas .card-heading[data-compact-focus] > button:focus-visible") === true &&
+  return document.activeElement?.matches(".canvas .card-heading[data-compact-focus] > button:focus") === true &&
     matchMedia("(max-height: 310px) and (max-width: 500px)").matches;
 }
 function scrollingCardTitle(target: EventTarget) {
@@ -323,7 +323,7 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
   const bridgeToolbarFocus = selected && data.showMenu && !data.editing &&
     !data.historyBlocked && !data.strokeSelected && !data.movingDisabled;
   const restoreTitleFocus = useRef(false);
-  const [compactFocus, setCompactFocus] = useState(false);
+  const [compactFocus, setCompactFocus] = useState<CSSProperties>();
   useLayoutEffect(() => {
     if (!data.editing && restoreTitleFocus.current) {
       restoreTitleFocus.current = false;
@@ -425,11 +425,23 @@ function ThoughtCard({ data, selected }: NodeProps<Node<CardData>>) {
         />
       )}
       <header className="card-heading" data-title-color={data.appearanceValue.titleColor}
-        data-compact-focus={compactFocus || undefined}
-        // 仅在矮窗获得键盘焦点时让位，大窗已有的焦点不能在缩窗时突然收起工具。
-        onFocus={event => setCompactFocus(event.target.matches("button:focus-visible") &&
-          matchMedia("(max-height: 310px) and (max-width: 500px)").matches)}
-        onBlur={() => setCompactFocus(false)}
+        data-compact-focus={compactFocus ? true : undefined} style={compactFocus}
+        onFocus={event => {
+          if (!event.target.matches("button:focus-visible") || !matchMedia("(max-height: 310px) and (max-width: 500px)").matches) return;
+          // 仅让聚焦中的标题按屏幕尺寸阅读，卡片的自然测量和画布缩放保持不变。
+          const card = anchor.current!;
+          const box = card.getBoundingClientRect();
+          const zoom = box.width / card.offsetWidth;
+          const left = Math.max(4, Math.min(box.left, window.innerWidth - card.offsetWidth - 4));
+          setCompactFocus({
+            "--heading-scale": 1 / zoom,
+            "--heading-shift": (left - box.left) / zoom + "px",
+          } as CSSProperties);
+        }}
+        onBlur={event => {
+          // 标题和卡内按钮之间换焦时，保留同一排位置直到原生 click。
+          if (!event.currentTarget.contains(event.relatedTarget)) setCompactFocus(undefined);
+        }}
         onTouchStartCapture={event => {
           // 在有焦点的长标题上滑动只滚动标题，不让 React Flow 同时平移画布。
           if (event.touches.length === 1 && scrollingCardTitle(event.target)) event.stopPropagation();
@@ -5552,14 +5564,16 @@ function Workspace() {
             const itemId = (event.target as Element).closest<HTMLElement>('.react-flow__node')?.dataset.id ?? null;
             void leaveShapeSelection(itemId, event.shiftKey); return;
           }
-          // Enter/Space 仍要激活卡内按钮，不能在 (0, 0) 放置锁定工具的对象。
-          const cardKey = event.detail === 0 && (event.target as Element).matches('.card-heading > button');
-          if (shapePreset && !cardKey && !busy && !historyBlocked && (event.target as Element).closest('.react-flow__node, .react-flow__pane') && !(event.target as Element).closest('.card-actions, .text-actions, .react-flow__controls')) {
+          // 标题输入、卡内快捷操作和键盘激活不放置对象。指针点普通标题仍沿用原规则。
+          const target = event.target as Element;
+          const cardControl = target.matches('.card-heading > :is(.card-title, .move-handle, .body-button)') ||
+            (event.detail === 0 && target.matches('.card-heading > .title-button'));
+          if (shapePreset && !cardControl && !busy && !historyBlocked && (event.target as Element).closest('.react-flow__node, .react-flow__pane') && !(event.target as Element).closest('.card-actions, .text-actions, .react-flow__controls')) {
             event.preventDefault(); event.stopPropagation();
             const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
             void createShape(point.x, point.y); return;
           }
-          const canPlace = !cardKey && !editingAtPress.current && !editingOnCanvas && !busy && !historyBlocked;
+          const canPlace = !cardControl && !editingAtPress.current && !editingOnCanvas && !busy && !historyBlocked;
           if (texts.placing && canPlace && (event.target as Element).closest('.react-flow__node, .react-flow__pane') && !(event.target as Element).closest('.text-actions, .react-flow__controls')) {
             event.preventDefault(); event.stopPropagation(); const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); void texts.create(point.x, point.y); return;
           }

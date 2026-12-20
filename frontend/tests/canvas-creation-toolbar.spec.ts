@@ -937,7 +937,12 @@ for (const tool of ['形状', '文字']) {
     await expect(heading).toBeFocused();
     await expect(button).toHaveAttribute('aria-pressed', 'true');
     await page.keyboard.press('Enter');
-    await expect(page.getByLabel('卡片标题', { exact: true })).toHaveValue('已有卡片');
+    const editor = page.getByLabel('卡片标题', { exact: true });
+    await expect(editor).toHaveValue('已有卡片');
+    await editor.click({ position: { x: 10, y: 24 } });
+    await expect(editor).toBeFocused();
+    await page.keyboard.type('A');
+    await expect(editor).toHaveValue('A已有卡片');
     const objects = tool === '形状' ? 'shapes' : 'texts';
     expect((await workspace.state())[objects]).toHaveLength(0);
     await page.keyboard.press('Enter');
@@ -946,6 +951,58 @@ for (const tool of ['形状', '文字']) {
     await expect.poll(async () => (await workspace.state())[objects]?.length).toBe(1);
   });
 }
+
+for (const tool of ['形状', '文字', '卡片']) {
+  test(`矮窗锁定${tool}后直接点击移动和编辑正文，保留卡内操作`, async ({ page, workspace }) => {
+    await place(page, '已有卡片', 30, 112);
+    const button = page.locator('.canvas-tool-dock').getByRole('button', { name: tool, exact: true });
+    await button.press('q');
+    await button.click();
+    if (tool === '形状') await page.getByRole('menuitem', { name: '矩形', exact: true }).click();
+    await page.setViewportSize({ width: 480, height: 300 });
+    const heading = page.locator('.title-button');
+    for (let i = 0; i < 40 && !await heading.evaluate(el => el === document.activeElement); i++) {
+      await page.keyboard.press('Tab');
+    }
+    await expect(heading).toBeFocused();
+    await page.locator('.move-handle').click();
+    await expect(page.locator('.move-handle')).toBeFocused();
+    await expect(button).toHaveAttribute('aria-pressed', 'true');
+    await page.locator('.body-button').click();
+    await expect(page.locator('.board-toolbar')).toBeVisible();
+    const state = await workspace.state();
+    expect(state.cards).toHaveLength(1);
+    expect(state.shapes).toHaveLength(0);
+    expect(state.texts).toHaveLength(0);
+  });
+}
+
+test('矮窗连续放置矩形后，放置提示全文留在快捷栏右侧', async ({ page, workspace }) => {
+  await place(page, '已有卡片', 30, 112);
+  const shape = page.locator('.canvas-tool-dock').getByRole('button', { name: '形状', exact: true });
+  await shape.press('q');
+  await shape.click();
+  await page.getByRole('menuitem', { name: '矩形', exact: true }).click();
+  await page.setViewportSize({ width: 480, height: 300 });
+  for (const [index, x] of [445, 315].entries()) {
+    await expect(shape).toBeEnabled();
+    await page.locator('.react-flow__pane').click({ position: { x, y: 145 } });
+    await expect.poll(async () => (await workspace.state()).shapes?.length).toBe(index + 1);
+  }
+  const hint = page.getByText('点击画布放置矩形', { exact: true });
+  await expect(hint).toBeVisible();
+  for (const width of [480, 320, 380, 381, 500]) {
+    await page.setViewportSize({ width, height: 300 });
+    await expect.poll(() => hint.evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const quick = document.querySelector('.canvas-quick-tools')!.getBoundingClientRect();
+      const dock = document.querySelector('.canvas-tool-dock')!.getBoundingClientRect();
+      return Array.from(range.getClientRects()).every(line =>
+        line.left >= quick.right && line.right <= innerWidth && line.top >= quick.top && line.bottom <= dock.top);
+    })).toBe(true);
+  }
+});
 
 test('工具锁定时，空文字结束后移除，再点空白才新建，Esc 后可连续输入', async ({ page, workspace }) => {
   const text = page.getByRole('button', { name: '文字', exact: true });

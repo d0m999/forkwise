@@ -1211,12 +1211,57 @@
     }
   }
 }
-.workspace:not([data-zoom-row]):has(.canvas-tool-feedback > :is(section, .image-import-recover)) .save-state:has(> [role="status"]:only-child) {
+.workspace:not([data-zoom-row], [data-board-full="true"]):has(.canvas-tool-feedback > :is(section, .image-import-recover)) .save-state:has(> [role="status"]:only-child) {
   max-width: 128px;
 }
 /* 保存等待时为居中主栏（触屏最宽 543px）及两侧间距留位，宽画布保留单行。 */
-.workspace:not([data-zoom-row]):has(.canvas-tool-feedback > .image-import-cancel:only-child) .save-state:has(> [role="status"]:only-child) {
+.workspace:not([data-zoom-row], [data-board-full="true"]):has(.canvas-tool-feedback > .image-import-cancel:only-child) .save-state:has(> [role="status"]:only-child) {
   max-width: max(128px, calc((100% - var(--board-width, 0px) - var(--agent-chat-width, 0px)) / 2 - 300px));
+}
+
+/* 双排顶栏下的全屏写字板：历史独占左列，底边留给回执，右侧可滚到正文。 */
+@media (max-height: 310px) {
+  .workspace[data-compact-topbar][data-board-full="true"]:not([data-chat-only], :has(> .project-nav)):has(.save-state > [role="status"]:only-child) {
+    .workspace-main > .canvas-history-tools {
+      inset: var(--workspace-topbar-height) auto auto 1px;
+      flex-direction: column;
+      padding: 0;
+    }
+    .save-state {
+      bottom: 0;
+      padding: 0;
+      font-size: 11px;
+      line-height: 13px;
+      max-height: 13px;
+      overflow: auto;
+    }
+    .body-editor.board-full { padding-left: 50px; bottom: 13px; overflow-y: auto; }
+    .board-toolbar {
+      flex: none;
+      padding: 0;
+      gap: 0;
+      .board-navigation button { padding-inline: 2px; }
+      .board-actions { flex-basis: 100%; justify-content: flex-start; gap: 1px; }
+      .board-actions > button, .board-details summary { padding-inline: 4px; }
+      .board-status { order: 1; flex-basis: 100%; font-size: 11px; line-height: 13px; }
+    }
+    /* 保留开关所在的左列，列表、详情和阅读设置各自在剩余区域滚动。 */
+    .board-list, .board-details-content, .board-reading {
+      position: fixed;
+      inset: var(--workspace-topbar-height) var(--agent-chat-width, 0px) auto 96px;
+      width: auto;
+      max-height: calc(100dvh - var(--workspace-topbar-height) - 13px);
+    }
+    .board-details-content { left: 156px; }
+    .board-reading { z-index: 6; }
+    /* 常驻列表与正文并排，工具和详情也沿用正文已有的 260px 左间距。 */
+    .board-toolbar:has(.board-list[data-floating="false"]) {
+      margin-left: 260px;
+      .board-list { left: 50px; width: 260px; }
+      .board-details-content { margin-left: 260px; }
+    }
+    .board-scroll { flex: none; height: 100%; }
+  }
 }
 @container empty-canvas (height < 250px) {
   .workspace-empty img { display: none; }
@@ -1234,10 +1279,13 @@
 @media (max-height: 310px) and (max-width: 500px) {
   /* 键盘沿卡内标题、移动、浮栏、正文切换。保留浮栏的布局和 Tab 桥接，
      只在焦点回到卡内时让出画布，不能用 visibility 隐去浮栏。 */
-  .workspace:has(.canvas .card-heading[data-compact-focus] > button:focus-visible) :is(.canvas-dock-stack, .canvas-zoom-tools, .card-actions.card-floating, .chat-context-tools) {
+  .workspace:has(.canvas .card-heading[data-compact-focus] > button:focus) :is(.canvas-dock-stack, .canvas-zoom-tools, .card-actions.card-floating, .chat-context-tools) {
     clip-path: inset(50%);
   }
-  .canvas .card-heading[data-compact-focus]:has(> button:focus-visible) {
+  .canvas .thought-card:has(.card-heading[data-compact-focus]) { overflow: visible; }
+  .canvas .card-heading[data-compact-focus]:has(> button:focus) {
+    transform-origin: top left;
+    transform: translateX(var(--heading-shift)) scale(var(--heading-scale));
     z-index: 4;
     /* 只限制外层，标题按钮仍按全文自然高度参与卡片测量。 */
     max-height: calc(100dvh - var(--workspace-topbar-height) - 30px);
@@ -1246,6 +1294,11 @@
       top: 2px;
       bottom: auto;
       outline-offset: -1px;
+    }
+    @media (pointer: coarse) {
+      padding-top: 45px;
+      background: var(--workspace-surface);
+      :is(.move-handle, .body-button) { top: 0; min-width: 45px; height: 45px; }
     }
   }
   .canvas .card-heading[data-compact-focus]:has(> .title-button:focus-visible) {
@@ -1260,13 +1313,13 @@
   }
   .canvas .card-title:focus { overflow-y: auto; padding-block: 4px; }
   /* 编辑框底部只留 26px，署名和保存回执紧贴底边，退出时随工具栏恢复。 */
-  .workspace:has(.card-title:focus, .card-heading[data-compact-focus] > button:focus-visible) .save-state {
+  .workspace:has(.card-title:focus, .card-heading[data-compact-focus] > button:focus) .save-state {
     bottom: 0 !important;
     padding-block: 2px;
     max-height: 24px;
     overflow: auto;
   }
-  .workspace:has(.canvas :is(.card-title:focus, .card-heading[data-compact-focus] > button:focus-visible)) .react-flow__attribution { left: 8px; bottom: 0 !important; }
+  .workspace:has(.canvas :is(.card-title:focus, .card-heading[data-compact-focus] > button:focus)) .react-flow__attribution { left: 8px; bottom: 0 !important; }
   /* 旧卡可能只有一行高，编辑框可越过卡底，卡内按钮暂时让出输入区域。 */
   .canvas .thought-card:has(.card-title:focus) { overflow: visible; }
   .canvas .thought-card:has(.card-title:focus) > :not(.card-heading),
@@ -1444,10 +1497,11 @@
     @media (pointer: coarse) and (min-height: 433px) { margin-left: 20px; }
   }
 }
-@media (pointer: fine) and (max-height: 310px) and (max-width: 360px) {
-  .canvas:has(> .workspace-empty):has(.canvas-placement-feedback:not(:empty), .canvas-tool-feedback > span:only-child:not([role="alert"])) .canvas-quick-tools {
+@media (pointer: fine) and (max-height: 310px) and (max-width: 380px) {
+  /* 锁定指示与英文圆角矩形说明同时出现时，为三行文字留出宽度。 */
+  .canvas:has(.canvas-placement-feedback:not(:empty), .canvas-tool-feedback > span:only-child:not([role="alert"])) .canvas-quick-tools {
     --canvas-tool-gap: 1px;
-    .canvas-tool-button { min-width: min(28px, var(--canvas-tool-size)); }
+    .canvas-tool-button { min-width: 24px; }
   }
 }
 @media (pointer: coarse) and (max-height: 374px), (pointer: coarse) and (max-width: 640px) and (max-height: 432px) {
@@ -1488,12 +1542,13 @@
 @media (pointer: fine) and (max-width: 500px) and (max-height: 440px) {
   .canvas-tool-feedback:has(> span:only-child:not([role="alert"])) {
     bottom: calc(100% + var(--quick-gap));
-    height: calc(var(--quick-height) - 2px);
-    inset-inline: auto 0;
-    max-width: calc(100% - var(--canvas-quick-right, 210px) + var(--workspace-gutter) - 3px);
-    font-size: 11px;
+    min-height: calc(var(--quick-height) - 2px);
+    inset-inline: calc(var(--canvas-quick-right) - var(--canvas-dock-offset) + 3px) calc(4px - var(--canvas-dock-offset));
+    width: auto;
+    max-width: none;
+    font-size: 10px;
     padding: 0 2px;
-    line-height: 1.1;
+    line-height: 11px;
     transform: none;
     pointer-events: none;
   }
