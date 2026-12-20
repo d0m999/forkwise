@@ -941,14 +941,6 @@
 /* 卡旁操作、选区对话和图片反馈可滚动，焦点轮廓须留在按钮内。 */
 :is(.card-actions.card-floating, .chat-context-tools) button:focus-visible { outline-offset: -3px; }
 .canvas-tool-feedback button:focus-visible { outline-offset: -2px; }
-.workspace .canvas-dock-stack .canvas-tool-button .canvas-tool-hint[data-compact-hint] {
-  max-width: var(--hint-room);
-  white-space: normal;
-  text-wrap: balance;
-  font-size: 11px;
-  line-height: 14px;
-  padding: 0 1px;
-}
 /* 键盘进入卡旁图标后，不让指针停留在创作栏时的旧提示与当前提示重叠。 */
 .workspace:has(.card-actions.card-floating .card-tooltip) .canvas-tool-button:hover:not(:focus-visible) .canvas-tool-hint {
   display: none;
@@ -2281,10 +2273,15 @@
 /* 画布与卡旁浮层分别挂在主区和工作区下。按扣除侧栏后的同一宽度分配横滚区。
    说明、提示、图片反馈沿画布左缘依次排开，反馈的宽度不随提示的显隐变化。 */
 @media (pointer: fine) {
+  /* 就近定位前按实际换行测量整组工具提示，悬停或聚焦只改变可见性。 */
+  .canvas-dock-stack[data-measure-hints] .canvas-tool-hint {
+    display: block !important;
+    visibility: hidden;
+  }
   /* 图片操作存在时有独立的放置容器（未开始放置时为空），图片操作结束后说明回到反馈栏。 */
   .workspace:has(.card-actions.card-floating):is(
     :has(.canvas:not(.with-editor) :is(.canvas-placement-feedback, .canvas-tool-feedback > span:only-child:not([role="alert"]))),
-    [data-short-canvas]:has(.canvas:not(.with-editor) .canvas-tool-feedback:empty)
+    :has(.canvas:not(.with-editor) .canvas-tool-feedback:empty)
   ) {
     @media (max-height: 340px) and (min-width: 501px) {
       &[data-compact-main] .canvas-tool-dock {
@@ -2317,45 +2314,48 @@
       &[data-zoom-row] .save-state:has(> [role="status"]:only-child) { bottom: 2px; }
     }
     .canvas-quick-tools .canvas-tool-button { min-width: 24px; }
-    .card-actions.card-floating, .chat-context-tools {
-      top: auto !important;
-      bottom: var(--quick-bottom);
-      display: flex;
-      flex-wrap: nowrap;
-      height: var(--quick-height);
-      padding: 1px;
-      align-items: center;
-      max-width: var(--compact-selection-width);
-      overflow-x: auto;
-      scrollbar-width: none;
-      > * { flex: none; }
-      button { min-height: 24px; height: var(--canvas-tool-size); padding-block: 0; }
-    }
-    .card-actions.card-floating { left: calc(var(--canvas-quick-right) + 5px) !important; }
-    /* 卡旁提示位于工作区浮层，工具提示位于画布，二者共用说明右侧的空位。 */
+    .card-actions.card-floating .card-tooltip { line-height: 16px; }
     --feedback-offset: 0px;
     @media (min-height: 381px) {
       &:has(.canvas-placement-feedback) { --feedback-offset: calc(var(--canvas-feedback-height) + 16px); }
     }
-    .card-actions.card-floating .card-tooltip {
-      position: fixed;
-      inset: auto auto calc(var(--quick-bottom) + var(--quick-height) + var(--feedback-offset)) var(--hint-left);
-      transform: none;
-      line-height: 14px;
-    }
-    &[data-compact-main] {
-      :is(.card-actions.card-floating, .chat-context-tools) button { font-size: 11px; line-height: 11px; padding: 0; white-space: normal; }
-      .card-actions.card-floating > button { width: 36px; }
-      &:lang(en) {
-        .card-actions.card-floating { max-width: calc(var(--compact-selection-width) - 12px); }
-        .chat-context-tools { max-width: calc(var(--compact-selection-width) + 12px); }
-        .chat-context-tools > button { width: 61px; font-size: 10px; text-wrap: balance; }
+    &:is([data-short-canvas], :has(.card-actions[data-dock-selection])) {
+      .card-actions.card-floating, .chat-context-tools {
+        top: auto !important;
+        bottom: var(--quick-bottom);
+        display: flex;
+        flex-wrap: nowrap;
+        height: var(--quick-height);
+        padding: 1px;
+        align-items: center;
+        max-width: var(--compact-selection-width);
+        overflow-x: auto;
+        scrollbar-width: none;
+        > * { flex: none; }
+        button { min-height: 24px; height: var(--canvas-tool-size); padding-block: 0; }
       }
-    }
-    &:not([data-compact-main]) .chat-context-tools > button {
-      width: max-content;
-      padding-inline: 4px;
-      white-space: nowrap;
+      .card-actions.card-floating { left: calc(var(--canvas-quick-right) + 5px) !important; }
+      /* 卡旁提示位于工作区浮层，工具提示位于画布，二者共用说明右侧的空位。 */
+      .card-actions.card-floating .card-tooltip {
+        position: fixed;
+        inset: auto auto calc(var(--quick-bottom) + var(--quick-height) + var(--feedback-offset)) var(--hint-left);
+        transform: none;
+        line-height: 14px;
+      }
+      &[data-compact-main] {
+        :is(.card-actions.card-floating, .chat-context-tools) button { font-size: 11px; line-height: 11px; padding: 0; white-space: normal; }
+        .card-actions.card-floating > button { width: 36px; }
+        &:lang(en) {
+          .card-actions.card-floating { max-width: calc(var(--compact-selection-width) - 12px); }
+          .chat-context-tools { max-width: calc(var(--compact-selection-width) + 12px); }
+          .chat-context-tools > button { width: 61px; font-size: 10px; text-wrap: balance; }
+        }
+      }
+      &:not([data-compact-main]) .chat-context-tools > button {
+        width: max-content;
+        padding-inline: 4px;
+        white-space: nowrap;
+      }
     }
     --placement-bottom: calc(100% + var(--quick-gap) + var(--quick-height) + var(--feedback-offset));
     .canvas-dock-stack :is(.canvas-placement-feedback, .canvas-tool-feedback:has(> span:only-child:not([role="alert"]))) {
@@ -2377,7 +2377,7 @@
       line-height: var(--hint-line, 14px);
       max-width: var(--hint-width);
     }
-    /* 净高不足时卡旁操作与快捷栏同行，空反馈区整行留给提示。 */
+    /* 空反馈区整行留给提示，按画布净宽换行。 */
     .canvas-dock-stack:has(.canvas-tool-feedback:empty) :is(.canvas-quick-tools, .canvas-tool-dock) .canvas-tool-hint {
       position: fixed;
       left: 50%;

@@ -883,6 +883,47 @@ test.describe('细指针下选卡和图片反馈共存', () => {
     }
   });
 
+  test('窄窗吸附提示换行后文字仍在背景内，避开顶栏和选区操作', async ({ page, workspace: _workspace }) => {
+    await place(page, '保留选区', 30, 90);
+    const snap = page.locator('.canvas-tool-dock [data-snap-tool]');
+    for (const height of [401, 440, 410]) {
+      await page.setViewportSize({ width: 320, height });
+      await snap.hover();
+      const hint = snap.locator('.canvas-tool-hint');
+      await expect(hint).toBeVisible();
+      await expect.poll(() => hint.evaluate(node => {
+        const box = node.getBoundingClientRect(), text = document.createRange();
+        text.selectNodeContents(node);
+        return [...text.getClientRects()].every(r => r.left >= box.left && r.right <= box.right &&
+          r.top >= box.top && r.bottom <= box.bottom) &&
+          [...document.querySelectorAll('.topbar, .card-actions, .chat-context-tools')].every(element => {
+            const r = element.getBoundingClientRect();
+            return box.right <= r.left || r.right <= box.left || box.bottom <= r.top || r.bottom <= box.top;
+          });
+      }), { timeout: 2000 }).toBe(true);
+    }
+  });
+
+  test('宽画布上方有空间时，放置说明和图片反馈不把操作栏推离卡片', async ({ page, workspace: _workspace }) => {
+    await place(page, '保留选区', 280, 150);
+    const bar = page.locator('.card-actions.card-floating');
+    await expect(bar).toBeVisible();
+    const expectNearby = async () => {
+      const box = (await bar.boundingBox())!;
+      expect(box.x).toBeLessThan(420);
+      expect(box.x + box.width).toBeGreaterThan(420);
+      expect(150 - box.y - box.height).toBeGreaterThanOrEqual(0);
+      expect(150 - box.y - box.height).toBeLessThanOrEqual(20);
+    };
+    const dock = page.locator('.canvas-tool-dock');
+    await dock.getByRole('button', { name: '卡片', exact: true }).click();
+    await expectNearby();
+    await dock.getByRole('button', { name: '选择', exact: true }).click();
+    const { retry } = await failImageAndSelectCard(page);
+    await expectNearby();
+    await retry.click({ timeout: 2000 });
+  });
+
   async function failImageAndSelectCard(page: Page) {
     const dock = page.locator('.canvas-tool-dock');
     await dock.getByRole('button', { name: '选择', exact: true }).press('q');

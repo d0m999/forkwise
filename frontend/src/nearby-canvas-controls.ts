@@ -117,6 +117,11 @@ function readPositions(surface: HTMLElement, bar: HTMLElement, popup?: HTMLEleme
   // 画布延伸到窗口上沿，选区操作仍在悬浮导航下方的可见区域定位。
   const top = Math.max(pane.top, workspace.querySelector(".topbar[data-floating]")?.getBoundingClientRect().bottom ?? 0);
   const c = new DOMRect(pane.left, top, pane.width, pane.bottom - top);
+  const dock = canvas.querySelector(".canvas-dock-stack");
+  const measureSelection = dock && bar.matches(".card-actions.card-floating") &&
+    !canvas.matches(".with-editor") && matchMedia("(pointer: fine)").matches;
+  // 每次从普通栏测量，避免同行后的窄尺寸反过来触发恢复。
+  bar.removeAttribute("data-dock-selection");
   const barSize = bar.getBoundingClientRect();
   const inset = bar.matches(".card-actions") && barSize.height <= 52 && c.height <= 230 ? 2 : 8;
   const bounds = new DOMRect(c.left + 8, c.top + inset, c.width - 16, c.height - 2 * inset);
@@ -126,6 +131,19 @@ function readPositions(surface: HTMLElement, bar: HTMLElement, popup?: HTMLEleme
     ...canvas.querySelectorAll(".connector-entry, .connector-endpoint, .canvas-tool-dock, .canvas-quick-tools, .chat-context-tools, .creation-tools, .canvas-zoom-tools"),
   ].map(element => element.getBoundingClientRect())
     .filter(box => box.width > 0 && box.height > 0 && overlaps(box, c));
+  if (measureSelection) {
+    // 单行卡旁提示从栏底下 1px 开始，行高 16px、上下各 4px 内边距。
+    // 它与创作提示不同时显示，只给实际控件和反馈多留出这一行。
+    const tipSpace = getComputedStyle(bar).display === "flex" && dock.querySelector(".canvas-tool-hint") ? 25 : 0;
+    dock.setAttribute("data-measure-hints", "");
+    for (const element of dock.querySelectorAll(".canvas-tool-feedback, .canvas-placement-feedback, .canvas-tool-hint, .canvas-quick-tools, .canvas-tool-dock")) {
+      const box = element.getBoundingClientRect();
+      if (!box.width || !box.height) continue;
+      const extra = element.matches(".canvas-tool-hint") ? 0 : tipSpace;
+      reserved.push(new DOMRect(box.x, box.y - extra, box.width, box.height + extra));
+    }
+    dock.removeAttribute("data-measure-hints");
+  }
   for (const path of canvas.querySelectorAll<SVGPathElement>(".canvas-connector:not(.connector-preview) > path")) {
     const screen = path.getScreenCTM();
     if (!screen) continue;
@@ -162,6 +180,10 @@ function readPositions(surface: HTMLElement, bar: HTMLElement, popup?: HTMLEleme
   // 直接拉线入口的中心在卡片外 10px，半径 7px。浮栏放在入口之外。
   const clearance = surface.matches(".thought-card") && canvas.querySelector('.connector-entry[data-direct-entry="true"]') ? 20 : gap;
   const toolbarPosition = placeNear(a, barSize, bounds, reserved, ["top", "bottom", "right", "left"], clearance, preview);
+  if (measureSelection) {
+    const box = new DOMRect(toolbarPosition.left, toolbarPosition.top, barSize.width, barSize.height);
+    if (reserved.some(other => overlaps(box, other))) bar.setAttribute("data-dock-selection", "");
+  }
   const popupSize = popup?.getBoundingClientRect();
   const popupPosition = popupSize && placeNear(a, popupSize, bounds,
     [...reserved, ...preview, new DOMRect(toolbarPosition.left, toolbarPosition.top, barSize.width, barSize.height)],
@@ -210,6 +232,10 @@ export function useNearbyCanvasControls(
     if (!surface || !bar || !canvas) return;
     const resize = new ResizeObserver(position);
     for (const element of [surface, bar, canvas, panel, canvas.querySelector(".chat-context-tools")]) if (element) resize.observe(element);
+    if (bar.matches(".card-actions")) {
+      for (const element of canvas.querySelectorAll(".canvas-tool-feedback, .canvas-quick-tools, .canvas-tool-dock"))
+        resize.observe(element, { box: "border-box" });
+    }
     // 布局回执可能在浮栏显示后才放开连线入口，不能等按钮获焦才避让。
     const move = new MutationObserver(changes => {
       const changed = changes.some(({ type, addedNodes, removedNodes }) =>

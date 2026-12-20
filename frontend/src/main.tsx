@@ -187,58 +187,6 @@ function observeCreationDockHeight(dock: HTMLDivElement | null) {
   const canvas = dock.closest<HTMLElement>('.canvas')!;
   const quick = canvas.querySelector('.canvas-quick-tools');
   const feedback = canvas.querySelector<HTMLElement>('.canvas-tool-feedback')!;
-  const stack = dock.parentElement!;
-  const portal = workspace.querySelector('[data-workspace-tools="canvas"]')!;
-  let moved: HTMLElement | undefined;
-  const resetHint = () => {
-    moved?.style.removeProperty('translate');
-    moved?.style.removeProperty('--hint-room');
-    moved?.removeAttribute('data-compact-hint');
-    moved = undefined;
-  };
-  const positionHint = () => {
-    resetHint();
-    if (feedback.childElementCount || workspace.hasAttribute('data-short-canvas') ||
-        canvas.classList.contains('with-editor') || !matchMedia('(pointer: fine)').matches) return;
-    const bar = portal.querySelector('.card-actions.card-floating');
-    if (!bar) return;
-    const hint = [...stack.querySelectorAll<HTMLElement>('.canvas-tool-button:is(:hover, :focus-visible) .canvas-tool-hint')]
-      .find(node => node.offsetWidth);
-    if (!hint) return;
-    const box = hint.getBoundingClientRect(), pane = canvas.getBoundingClientRect();
-    const top = workspace.querySelector('.topbar')!.getBoundingClientRect().bottom;
-    const obstacles = [bar, ...canvas.querySelectorAll('.chat-context-tools')]
-      .map(node => node.getBoundingClientRect()).sort((a, b) => a.left - b.left);
-    if (box.top >= top && !obstacles.some(r => box.left < r.right && box.right > r.left &&
-      box.top < r.bottom && box.bottom > r.top)) return;
-
-    // 只移动相交的提示。在快捷栏上方取出卡旁操作和选区对话之间的空段，优先保留原字号。
-    const bottom = (quick ?? dock).getBoundingClientRect().top - 2;
-    const slots = [];
-    let left = pane.left + 4;
-    for (const rect of obstacles) {
-      if (rect.bottom <= Math.max(top, bottom - box.height) || rect.top >= bottom) continue;
-      slots.push({ left, width: rect.left - 4 - left });
-      left = Math.max(left, rect.right + 4);
-    }
-    slots.push({ left, width: pane.right - 4 - left });
-    const room = slots.sort((a, b) => b.width - a.width)[0]!;
-    if (room.width < box.width || bottom - top < box.height) {
-      hint.toggleAttribute('data-compact-hint', true);
-      hint.style.setProperty('--hint-room', `${room.width}px`);
-    }
-    const actual = hint.getBoundingClientRect();
-    const x = Math.max(room.left, Math.min(box.left, room.left + room.width - actual.width));
-    hint.style.translate = `${x - actual.left}px ${bottom - actual.bottom}px`;
-    moved = hint;
-  };
-  // 键盘、指针、选卡位移或工具切换都可改变提示位置，按钮本身保持原位。
-  stack.addEventListener('focusin', positionHint);
-  stack.addEventListener('pointerover', positionHint);
-  stack.addEventListener('pointerout', positionHint);
-  const controls = new MutationObserver(positionHint);
-  controls.observe(portal, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
-  controls.observe(stack, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'aria-pressed'] });
   const observer = new ResizeObserver(() => {
     // 两侧各留出缩放控件及外边距。写字板或 Codex 开合时按实际画布宽度换行。
     const zoom = canvas.querySelector('.canvas-zoom-tools');
@@ -248,18 +196,12 @@ function observeCreationDockHeight(dock: HTMLDivElement | null) {
     workspace.style.setProperty('--canvas-feedback-height', `${feedback.offsetHeight}px`);
     if (quick) workspace.style.setProperty('--canvas-quick-right', `${quick.getBoundingClientRect().right - canvas.getBoundingClientRect().left}px`);
     workspace.style.setProperty('--canvas-dock-height', `${dock.offsetHeight}px`);
-    positionHint();
   });
   observer.observe(canvas);
   observer.observe(dock, { box: 'border-box' });
   observer.observe(feedback, { box: 'border-box' });
   if (quick) observer.observe(quick, { box: 'border-box' });
   return () => {
-    resetHint();
-    stack.removeEventListener('focusin', positionHint);
-    stack.removeEventListener('pointerover', positionHint);
-    stack.removeEventListener('pointerout', positionHint);
-    controls.disconnect();
     observer.disconnect();
     workspace.removeAttribute('data-short-canvas');
     workspace.removeAttribute('data-zoom-row');
