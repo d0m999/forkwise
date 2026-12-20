@@ -4901,13 +4901,15 @@ function Workspace() {
     guideActivationBlocked.current || guideAccess !== 'allowed' || workspaceAppearance.issue || layout.issue || !layout.loaded || chatActivationBlocked.current());
   useSwitchGuard(switchBlocked);
   // 标题 blur 和独立文字的 document pointerdown 都可能在 click 前结束编辑。
-  // 本次点击仍交给原有选择逻辑，下一次按下才允许在空白或已有对象上放置。
-  const editingAtPress = useRef(false);
+  // 记住按下前的卡内焦点，避免把本次按下产生的移动按钮焦点误判为卡内操作。
+  const editingAtPress = useRef<"card" | "text" | null>(null);
   useEffect(() => {
     // 在极矮窗的卡片上点回指针操作时不穿透放置。已结束编辑后，空白处仍可连续建卡。
     const press = (event: PointerEvent) => {
-      editingAtPress.current = editingOnCanvas || (event.target instanceof Element &&
-        !!event.target.closest('.thought-card') && compactCardFocus());
+      const cardPress = editing || (event.target instanceof Element && (
+        event.target.matches('.card-heading:focus-within > .move-handle') ||
+        (event.target.closest('.thought-card:focus-within') && compactCardFocus())));
+      editingAtPress.current = cardPress ? "card" : editingOnCanvas ? "text" : null;
     };
     const toggleLock = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== 'q' || event.repeat || event.defaultPrevented || event.isComposing ||
@@ -5566,9 +5568,13 @@ function Workspace() {
           }
           // 标题输入、卡内快捷操作和键盘激活不放置对象。指针点普通标题仍沿用原规则。
           const target = event.target as Element;
-          const cardControl = target.matches('.card-heading > :is(.card-title, .move-handle, .body-button)') ||
-            (event.detail === 0 && target.matches('.card-heading > .title-button'));
-          const canPlace = !cardControl && !editingAtPress.current && !editingOnCanvas && !busy && !historyBlocked;
+          const cardControl = target.matches('.card-heading > :is(.card-title, .body-button)') ||
+            (event.detail === 0 && target.matches('.card-heading > :is(.title-button, .move-handle)'));
+          // 形状沿用 createShape 的独立文字保存流程，卡片编辑的首击仍只结束编辑。
+          const editBlocksPlacement = shapePreset
+            ? editingAtPress.current === "card" || !!editing
+            : !!editingAtPress.current || editingOnCanvas;
+          const canPlace = !cardControl && !editBlocksPlacement && !busy && !historyBlocked;
           if (shapePreset && canPlace && (event.target as Element).closest('.react-flow__node, .react-flow__pane') && !(event.target as Element).closest('.card-actions, .text-actions, .react-flow__controls')) {
             event.preventDefault(); event.stopPropagation();
             const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });

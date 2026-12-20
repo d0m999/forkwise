@@ -674,6 +674,23 @@ for (const language of ['zh-CN', 'en']) {
       const b = document.querySelector('.card-actions.card-floating')!.getBoundingClientRect();
       return a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
     }), { timeout: 1500 }).toBe(true);
+    await page.setViewportSize({ width: 960, height: 400 });
+    // 按钮中心命中时，外侧轮廓仍可能被横滚容器完全裁掉。
+    for (const bar of [card, page.locator('.chat-context-tools')]) {
+      await bar.locator('button').first().press('Tab');
+      const focused = bar.locator('button:focus-visible');
+      await expect(focused).toBeInViewport({ ratio: 1 });
+      expect(await focused.evaluate(button => {
+        const style = getComputedStyle(button);
+        const width = parseFloat(style.outlineWidth);
+        return width > 0 && width + parseFloat(style.outlineOffset) <= 0;
+      })).toBe(true);
+    }
+    await card.locator('button').nth(1).press('Tab');
+    const hint = card.getByRole('tooltip');
+    await expect(hint).toBeInViewport({ ratio: 1 });
+    const box = (await hint.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual((await feedback.boundingBox())!.y);
   });
 
   test(`粗指针选中卡片后，卡片操作和选区对话逐项滚入后完整可点（${language}）`, async ({ page, workspace: _workspace }) => {
