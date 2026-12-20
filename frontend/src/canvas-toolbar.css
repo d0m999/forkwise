@@ -1028,6 +1028,8 @@
   button { padding-inline: 4px; }
 }
 @media (pointer: fine) {
+  /* 图片取消后，锁定放置仍可能等待新卡的布局回执。 */
+  .workspace[data-zoom-row]:has(.card-actions.card-floating):has(.canvas-tool-feedback > span:only-child:not([role="alert"])) .save-state:has(> [role="status"]:only-child),
   .workspace[data-zoom-row]:has(.canvas-tool-feedback > :is(section, .image-import-recover, .image-import-cancel)) .save-state:has(> [role="status"]:only-child) {
     bottom: 2px;
     max-width: calc(100% - var(--board-width, 0px) - var(--agent-chat-width, 0px) - 216px);
@@ -1140,6 +1142,9 @@
       left: calc((100% - 100vw) / 2 + 111px);
       max-width: 74px;
     }
+    &:not(:has(> .connector-style-panel)) .canvas-dock-stack :is(.canvas-quick-tools, .canvas-tool-dock) .canvas-tool-hint {
+      max-width: calc(100vw - 116px);
+    }
     > .connector-style-panel:lang(en) .connector-style-summary small { display: none; }
     &:has(.canvas-tool-button:is(:hover, :focus-visible) .canvas-tool-hint:not([hidden])) > .connector-style-panel {
       max-width: calc(100% - 190px);
@@ -1157,6 +1162,10 @@
     font-size: 11px;
     line-height: 22px;
     scroll-snap-type: y mandatory;
+    /* macOS 的浮动滚动条在滚动刚结束时仍拦截右侧点击。 */
+    @media (pointer: fine) {
+      &:has(> section, > button + button) { padding-inline-end: 18px; }
+    }
     section { display: block; }
     p, button { scroll-snap-align: start; }
     /* 隔开相邻按钮，末行触点不落入下一项。 */
@@ -1170,10 +1179,12 @@
       width: 100%;
       padding: 0;
       border: 0;
+      text-wrap: balance;
       @media (pointer: coarse) and (min-height: 281px) {
         display: flex;
         align-items: start;
         justify-content: center;
+        &.image-import-cancel:only-child { align-items: center; }
       }
     }
   }
@@ -1286,9 +1297,10 @@
       > .workspace-empty { inset: auto 4px var(--quick-bottom) calc(var(--canvas-quick-right) + 2px); height: var(--quick-height); }
       &:has(> .workspace-empty):not(:has(.canvas-tool-feedback:not(:empty))) .canvas-dock-stack :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-hint {
         position: fixed;
-        inset: auto auto calc(100% + var(--quick-gap) + var(--quick-height)) calc((100% - 100vw) / 2 + 3px);
+        inset: auto auto calc(100% + var(--quick-gap) + var(--quick-height)) 0;
         transform: none;
-        max-width: calc(100vw - 228px);
+        max-width: min(100%, calc((100vw + 100%) / 2 - 222px));
+        @media (min-width: 541px) { max-width: calc((100vw + 100%) / 2 - 246px); }
         white-space: normal;
         padding: 1px 2px;
         font-size: 10px;
@@ -1302,6 +1314,122 @@
       transform: none;
       max-width: calc(100vw - 228px);
     }
+  }
+}
+
+/* 仅在长吸附提示出现时给它留两行，离开后摘要恢复原宽。 */
+@media (pointer: fine) and (max-height: 440px) {
+  .canvas:has(> .workspace-empty):has([data-snap-tool][aria-pressed=true]:is(:hover, :focus-visible) .canvas-tool-hint:not([hidden])) {
+    .canvas-tool-dock [data-snap-tool] .canvas-tool-hint {
+      font-size: 9.5px;
+      line-height: 11px;
+      padding: 0 2px;
+    }
+    @media (max-height: 270px) {
+      .canvas-tool-dock [data-snap-tool] .canvas-tool-hint {
+        left: max(calc((100% - 100vw) / 2 + 2px), min(0px, calc((100% + 100vw) / 2 - 380px)));
+        max-width: 128px;
+        transform: none;
+      }
+      .canvas-tool-feedback:has(> section, > .image-import-cancel) { max-width: calc(100% - 132px); }
+      @media (max-width: 380px) {
+        > .connector-style-panel:has(.connector-style-summary[aria-expanded=false]) {
+          padding-inline: 1px;
+          .connector-style-summary { font-size: 10px; padding-inline: 0; gap: 2px; }
+        }
+      }
+      &:has(.image-import-recover):not(:has(.canvas-tool-feedback > section)) {
+        .canvas-tool-dock [data-snap-tool] .canvas-tool-hint { left: calc((100% - 100vw) / 2 + 98px); }
+        .canvas-tool-feedback { max-width: 94px; }
+        .image-import-recover:lang(en) { font-size: 9px; }
+        > .connector-style-panel:has(.connector-style-summary[aria-expanded=false]) {
+          max-width: calc(100% - 232px);
+          .creation-style-header { gap: 1px; }
+          .connector-style-summary { font-size: 9px; white-space: normal; line-height: 10px; }
+          .connector-style-summary i { flex: none; width: 9px; height: 9px; }
+        }
+      }
+    }
+  }
+}
+
+/* 放置期间不再显示建卡按钮，图片操作与说明分开排布。 */
+.canvas-placement-feedback:empty { display: none; }
+.canvas-placement-feedback:where(:not(:empty)) {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  font-size: 11px;
+  line-height: 12px;
+  padding: 0 2px;
+  border-radius: 6px;
+  background: var(--workspace-surface);
+  color: var(--workspace-ink);
+}
+@media (height > 540px) {
+  .canvas:has(.canvas-placement-feedback:not(:empty)) {
+    .canvas-placement-feedback {
+      inset: auto 0 calc(100% + var(--quick-gap) + var(--quick-height) + var(--canvas-feedback-height) + 16px);
+      height: 26px;
+    }
+    .canvas-dock-stack :is(.canvas-quick-tools, .canvas-tool-dock) .canvas-tool-hint {
+      bottom: calc(100% + var(--quick-height) + var(--canvas-feedback-height) + 52px);
+    }
+    > .workspace-empty {
+      bottom: calc(var(--quick-bottom) + var(--quick-height) + var(--canvas-feedback-height) + 80px);
+    }
+  }
+}
+@media (max-height: 540px) {
+  .canvas-placement-feedback {
+    bottom: calc(100% + var(--quick-gap));
+    height: var(--quick-height);
+    left: calc(var(--canvas-quick-right) - (100vw - 100%) / 2 + 3px);
+    right: calc((100% - 100vw) / 2 + 3px);
+    @media (pointer: fine) { font-size: 10px; line-height: 11px; }
+    @media (pointer: coarse) and (min-height: 433px) { margin-left: 20px; }
+  }
+}
+@media (pointer: fine) and (max-height: 310px) and (max-width: 360px) {
+  .canvas:has(> .workspace-empty):has(.canvas-placement-feedback:not(:empty), .canvas-tool-feedback > span:only-child:not([role="alert"])) .canvas-quick-tools {
+    --canvas-tool-gap: 1px;
+    .canvas-tool-button { min-width: min(28px, var(--canvas-tool-size)); }
+  }
+}
+@media (pointer: coarse) and (max-height: 374px), (pointer: coarse) and (max-width: 640px) and (max-height: 432px) {
+  .canvas-placement-feedback {
+    inset-inline: calc(-1 * var(--zoom-width) - 2px) auto;
+    width: calc(var(--zoom-width) - 20px);
+  }
+  @media (max-height: 280px) {
+    .canvas:has(.image-import-recover):not(:has(.canvas-tool-feedback > section)) .canvas-placement-feedback { width: 86px; }
+  }
+}
+@media (pointer: fine) and (max-height: 440px) {
+  .canvas:has(> .workspace-empty) .canvas-tool-feedback:has(> span:only-child:not([role="alert"])) {
+    inset: auto calc((100% - 100vw) / 2 + 3px) calc(100% + var(--quick-gap)) calc(var(--canvas-quick-right) - (100vw - 100%) / 2 + 3px);
+    width: auto;
+    max-width: none;
+    height: var(--quick-height);
+    transform: none;
+    font-size: 10px;
+    line-height: 11px;
+    padding: 0 2px;
+    pointer-events: none;
+  }
+  .canvas:has(> .workspace-empty) .canvas-dock-stack:has(.canvas-tool-feedback > span:only-child) :is(.canvas-quick-tools, .canvas-tool-dock) .canvas-tool-hint {
+    inset: auto auto calc(100% + var(--quick-gap) + var(--quick-height)) 0;
+    transform: none;
+    font-size: 10px;
+    padding: 1px 2px;
+  }
+}
+@media (min-height: 433px) {
+  .canvas:has(.canvas-tool-feedback > span:only-child:not([role="alert"])) > .workspace-empty {
+    bottom: calc(var(--quick-bottom) + var(--quick-height) + var(--canvas-feedback-height) + 48px);
   }
 }
 
@@ -1548,7 +1676,7 @@
 }
 @media (max-height: 310px), (min-width: 501px) and (max-height: 340px) {
   /* 单卡选中时也保持单行，避免换行把快捷栏顶到导航下方。 */
-  :is(.canvas:has(.connector-style-panel), .workspace:where([data-compact-topbar]):has(.card-actions)) .canvas-tool-dock {
+  :is(.canvas:has(.connector-style-panel), .canvas:has(> .workspace-empty), .workspace:where([data-compact-topbar]):has(.card-actions)) .canvas-tool-dock {
     --canvas-tool-size: 24px;
     gap: 0;
     padding: 0;
@@ -1826,6 +1954,12 @@
       font-size: 11px;
       bottom: calc(100% + var(--quick-height) + var(--quick-gap));
     }
+    &:has(.workspace-empty, .card-actions.card-floating) .canvas-tool-dock [data-snap-tool] .canvas-tool-hint {
+      font-size: 10px;
+      line-height: 10px;
+      padding-block: 1px;
+      max-width: calc(100% + var(--zoom-width) - 176px);
+    }
     .canvas-dock-stack:has(.canvas-tool-dock .canvas-tool-button:is(:hover, :focus-visible) .canvas-tool-hint:not([hidden])) {
       z-index: 11;
     }
@@ -1872,7 +2006,8 @@
       padding-block: 0;
       overflow: auto;
     }
-    /* 图片处理中、失败和待恢复共用 22px 高的状态区，左侧留给快捷提示。 */
+    /* 图片与锁定放置后的布局回执共用 22px 高的状态区，左侧留给快捷提示。 */
+    &:has(.card-actions.card-floating):has(.canvas-tool-feedback > span:only-child:not([role="alert"])) .save-state:has(> [role="status"]:only-child),
     &:has(.canvas-tool-feedback > :is(section, .image-import-recover, .image-import-cancel)) .save-state:has(> [role="status"]:only-child) {
       max-width: 100px;
       font-size: 9.2px;
@@ -1884,12 +2019,18 @@
     /* 极矮窗口的剩余空间只有一行，历史结果临时使用快捷键提示的位置。 */
     @media (max-height: 280px) {
       .image-import-recover { line-height: 12px; }
-      .canvas:has(.image-import-recover):not(:has(.canvas-tool-feedback > section)) {
+      &:not(:has(.card-actions.card-floating)) .canvas:has(.image-import-recover):not(:has(.canvas-tool-feedback > section)) {
         > .workspace-empty { width: 86px; button { gap: 2px; padding-inline: 2px; } }
         .canvas-quick-tools { left: 42px; max-width: calc(100% - 136px); }
         .canvas-tool-feedback { inset-inline: -48px auto; width: 88px; }
         /* 锁标紧靠署名，在恢复和建卡入口之外保留横滚槽。 */
         .canvas-tool-lock { right: auto; left: -76px; bottom: 97px; }
+        .canvas-dock-stack .canvas-tool-dock [data-snap-tool] .canvas-tool-hint {
+          left: calc((100% - var(--zoom-width)) / 2 - 16px);
+          max-width: calc(100% + var(--zoom-width) - 188px);
+          font-size: 9.5px;
+          line-height: 11px;
+        }
         .canvas-dock-stack :is(.canvas-tool-dock, .canvas-quick-tools) .canvas-tool-hint {
           left: calc((100% - var(--zoom-width)) / 2 - 36px);
           max-width: calc(100% + var(--zoom-width) - 232px);
@@ -1914,6 +2055,93 @@
       &:has(.save-state button) {
         .canvas-tool-dock { max-width: calc(100% - 116px); }
         .save-state { top: auto; bottom: 0; right: 0; width: 114px; max-height: 44px; padding: 0; }
+      }
+    }
+  }
+}
+
+/* 锁定放置后新卡保持选中，快捷栏右侧留给卡片操作和选区对话。 */
+@media (pointer: coarse) and (max-height: 280px) {
+  .workspace:has(.card-actions.card-floating) .canvas:has(.canvas-tool-feedback > :is(section, .image-import-recover, .image-import-cancel)) {
+    .canvas-quick-tools { left: 0; max-width: calc(100% - 130px); }
+    .canvas-tool-lock { left: auto; right: 100%; bottom: calc(100% + var(--quick-gap) + 15px); }
+    .canvas-tool-feedback { inset-inline: calc(-1 * var(--zoom-width) - 2px) auto; width: calc(var(--zoom-width) - 20px); }
+    &:has(.canvas-placement-feedback:not(:empty)) {
+      .canvas-tool-dock { max-width: calc(100% - 88px); }
+      .canvas-placement-feedback { inset: auto 0 0 auto; width: 86px; }
+    }
+  }
+}
+@media (pointer: coarse) and (min-height: 433px) and (max-height: 540px) {
+  .workspace:has(.card-actions.card-floating) .canvas:has(.canvas-placement-feedback:not(:empty)) {
+    .canvas-placement-feedback {
+      inset: auto 0 calc(100% + var(--quick-gap) + var(--quick-height) + var(--canvas-feedback-height) + 16px);
+      margin: 0;
+      height: 26px;
+    }
+    .canvas-dock-stack :is(.canvas-quick-tools, .canvas-tool-dock) .canvas-tool-hint {
+      bottom: calc(100% + var(--quick-height) + var(--canvas-feedback-height) + 52px);
+    }
+  }
+}
+@media (pointer: fine) and (max-width: 500px) and (max-height: 600px) {
+  .workspace:has(.card-actions.card-floating):has(.canvas-placement-feedback:not(:empty), .canvas-tool-feedback > span:only-child:not([role="alert"])) {
+    --compact-selection-width: calc((100% - var(--canvas-quick-right) - 22px) / 2);
+    .canvas-quick-tools .canvas-tool-button { min-width: 24px; }
+    .card-actions.card-floating, .chat-context-tools {
+      top: auto !important;
+      bottom: var(--quick-bottom);
+      display: flex;
+      flex-wrap: nowrap;
+      height: var(--quick-height);
+      padding: 1px;
+      align-items: center;
+      max-width: var(--compact-selection-width);
+      overflow-x: auto;
+      scrollbar-width: none;
+      > * { flex: none; }
+      button { font-size: 11px; line-height: 11px; padding: 0; height: var(--canvas-tool-size); white-space: normal; }
+    }
+    .card-actions.card-floating { left: calc(var(--canvas-quick-right) + 5px) !important; }
+    .card-actions.card-floating > button { width: 36px; }
+    &:lang(en) {
+      .card-actions.card-floating { max-width: calc(var(--compact-selection-width) - 12px); }
+      .chat-context-tools { max-width: calc(var(--compact-selection-width) + 12px); }
+      .chat-context-tools > button { width: 61px; font-size: 10px; text-wrap: balance; }
+    }
+    @media (max-height: 540px) {
+      --placement-bottom: calc(100% + var(--quick-gap) + var(--quick-height));
+      @media (min-height: 381px) {
+        .canvas:has(.canvas-placement-feedback:not(:empty)) {
+          --placement-bottom: calc(100% + var(--quick-gap) + var(--quick-height) + var(--canvas-feedback-height) + 16px);
+        }
+      }
+      .canvas-dock-stack :is(.canvas-placement-feedback, .canvas-tool-feedback:has(> span:only-child:not([role="alert"]))) {
+        inset: auto auto var(--placement-bottom) calc((100% - 100vw) / 2 + 2px);
+        width: 90px;
+        max-width: none;
+        height: 24px;
+        transform: none;
+        padding: 0;
+        font-size: 9.5px;
+        line-height: 10px;
+        text-align: center;
+      }
+      .canvas-dock-stack :is(.canvas-quick-tools, .canvas-tool-dock) .canvas-tool-hint {
+        inset: auto auto var(--placement-bottom) calc((100% - 100vw) / 2 + 94px);
+        transform: none;
+        padding: 0;
+        font-size: 9px;
+        line-height: 11px;
+        max-width: 116px;
+      }
+      @media (max-height: 380px) {
+        .canvas-dock-stack .canvas-tool-feedback:has(> section, > button) {
+          inset-inline: auto calc((100% - 100vw) / 2 + 2px);
+          max-width: calc(100vw - 214px);
+          line-height: 11px;
+          button { min-height: 22px; line-height: 11px; font-size: 10px; }
+        }
       }
     }
   }

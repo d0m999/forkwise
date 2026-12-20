@@ -381,6 +381,25 @@ test('窄窗导入图片等待保存时，英文状态文字完整可见', async
         }
         return true;
       })).toBe(true);
+      if (height === 220 || height === 433 || height === 540 || height === 541) {
+        await create.tap();
+        await page.locator('.canvas-tool-dock .canvas-tool-button').first().press('Shift');
+        const placement = page.getByText('Click the canvas to place a card', { exact: true });
+        await expect(placement).toBeInViewport({ ratio: 1 });
+        await expect.poll(() => placement.evaluate(node => {
+          const text = document.createRange();
+          text.selectNodeContents(node);
+          const lines = [...text.getClientRects()];
+          const bars = document.querySelectorAll('.canvas-quick-tools, .canvas-tool-dock, .canvas-tool-feedback, .canvas-tool-hint');
+          return lines.length > 0 && lines.every(line => [...bars].every(bar => {
+            const box = bar.getBoundingClientRect();
+            return line.right <= box.left || line.left >= box.right || line.bottom <= box.top || line.top >= box.bottom;
+          }));
+        })).toBe(true);
+        await page.getByRole('button', { name: 'Cancel image import' }).tap({ trial: true });
+        await page.keyboard.press('Escape');
+        await expect(create).toBeVisible();
+      }
     }
     await page.getByRole('button', { name: 'Cancel image import' }).tap();
   } finally {

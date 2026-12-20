@@ -123,6 +123,24 @@ for (const [width, height] of [[1280, 800], [320, 568], [320, 220]] as const) te
   const cancel = page.getByRole('button', { name: '取消图片导入', exact: true });
   const [current, previous] = await Promise.all([cancel.boundingBox(), recover.boundingBox()]);
   expect(current!.y + current!.height).toBeLessThanOrEqual(previous!.y);
+  if (width === 320 && height === 220) {
+    await page.locator('.workspace-empty button').click();
+    const placement = page.getByText('点击画布放置卡片', { exact: true });
+    await expect(placement).toBeInViewport({ ratio: 1 });
+    const before = await placement.boundingBox();
+    const retry = page.getByRole('button', { name: '重试图片保存', exact: true });
+    await retry.scrollIntoViewIfNeeded();
+    await expect(retry).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => retry.evaluate(node => {
+      const panel = node.closest('.canvas-tool-feedback')!;
+      const box = node.getBoundingClientRect();
+      const edge = document.elementFromPoint(box.right - 8, box.y + box.height / 2);
+      return panel.scrollTop > 0 && panel.getBoundingClientRect().right - box.right >= 16 && node.contains(edge);
+    })).toBe(true);
+    expect(await placement.boundingBox()).toEqual(before);
+    await page.keyboard.press('Escape');
+    await expect(placement).toBeHidden();
+  }
   await cancel.click();
   await expect(cancel).toBeHidden();
   await expect(recover).toBeEnabled();

@@ -5010,6 +5010,18 @@ function Workspace() {
     cut: () => void cutSelection(), copy: () => void copySelection(), paste: () => void pasteSelection(), duplicate: () => void duplicateSelection(),
   };
 
+  const projectRecoveries = imageInput.recoveries.filter(record => record.input.placement.projectId === state?.project.id);
+  const hasImageFeedback = imageInput.active || imageInput.error || imageInput.recoveryError || projectRecoveries.length > 0;
+  // 图片错误和操作可单独滚动，放置说明始终留在工具栏附近。
+  const placementFeedback = state && <>
+    {shapePreset && <span>{ui("点击画布放置")}{shapePreset === "roundedRectangle" ? ui("圆角矩形") : shapePreset === "rectangle" ? ui("矩形") : shapePreset === "ellipse" ? ui("椭圆") : shapePreset === "diamond" ? ui("菱形") : ui("三角形")}</span>}
+    {texts.placing && <span>{ui("点击画布开始输入")}</span>}
+    {strokeDraw.mode && <span>{strokeDraw.mode === "pen" ? ui("拖动绘制普通笔迹") : ui("拖动绘制荧光笔迹")}</span>}
+    {frameTool && <span>{ui("拖动画出分区")}</span>}
+    {attachmentPick && <span aria-live="polite">{state.images?.some(image => image.item.id !== attachmentPick.itemId) ? ui("点击要附着的卡片或图片") : ui("点击要附着的卡片")}</span>}
+    {placing && <span>{ui("点击画布放置卡片")}</span>}
+  </>;
+
   return (
     <WorkspaceLanguage value={language}>
     <DialogAppearance value={workspaceAppearance}>
@@ -5942,16 +5954,12 @@ function Workspace() {
               </section>}
               {imageInput.active && <button ref={imageInput.error ? undefined : showImageFeedback} className="image-import-cancel" disabled={!imageInput.cancellable} onClick={imageInput.cancel}>{ui("取消图片导入")}</button>}
               {imageInput.recoveryError && <p role="alert">{feedback(imageInput.recoveryError)}</p>}
-              {imageInput.recoveries.filter(record => record.input.placement.projectId === state.project.id).map(record =>
+              {projectRecoveries.map(record =>
                 <button key={record.key} className="image-import-recover" disabled={imageInput.active || busy || historyBlocked} onClick={() => void imageInput.recover(record.key)}>{ui("恢复未确认图片")}</button>)}
-              {shapePreset && <span>{ui("点击画布放置")}{shapePreset === "roundedRectangle" ? ui("圆角矩形") : shapePreset === "rectangle" ? ui("矩形") : shapePreset === "ellipse" ? ui("椭圆") : shapePreset === "diamond" ? ui("菱形") : ui("三角形")}</span>}
-              {texts.placing && <span>{ui("点击画布开始输入")}</span>}
-              {strokeDraw.mode && <span>{strokeDraw.mode === "pen" ? ui("拖动绘制普通笔迹") : ui("拖动绘制荧光笔迹")}</span>}
-              {frameTool && <span>{ui("拖动画出分区")}</span>}
-              {attachmentPick && <span aria-live="polite">{state.images?.some(image => image.item.id !== attachmentPick.itemId) ? ui("点击要附着的卡片或图片") : ui("点击要附着的卡片")}</span>}
               {texts.error && <span role="alert">{feedback(texts.error)}</span>}
-              {placing && <span>{ui("点击画布放置卡片")}</span>}
+              {!hasImageFeedback && placementFeedback}
             </div>
+            {hasImageFeedback && <div className="canvas-placement-feedback">{placementFeedback}</div>}
           </div>
         )}
       </main>
