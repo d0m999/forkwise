@@ -267,6 +267,32 @@ test('极矮全屏写字板的历史与保存状态不挡导航、返回和关�
   expect((await workspace.state()).cards).toHaveLength(1);
 });
 
+test('极矮写字板铺满底边，Aa 在工具条下推开正文，Esc 后返回原位', async ({ page, workspace: _workspace }) => {
+  await place(page, 'Research ' + 'a'.repeat(88) + 'END', 30, 112);
+  await page.setViewportSize({ width: 320, height: 220 });
+  await page.getByRole('button', { name: '切换到写字板', exact: true }).tap();
+  const body = page.locator('.board-scroll');
+  const aa = page.locator('[data-board-settings]');
+  await expect(aa).toBeVisible();
+  expect(await page.locator('.body-editor.board-full').evaluate(el => el.getBoundingClientRect().bottom)).toBe(220);
+  const before = await body.evaluate(el => el.offsetTop);
+  await aa.tap();
+  const settings = page.locator('.board-reading');
+  await expect(settings.locator('select').first()).toBeInViewport({ ratio: 1 });
+  expect(await body.evaluate(el => el.offsetTop)).toBeGreaterThan(before);
+  expect(await settings.evaluate(el => el.getBoundingClientRect().top >=
+    document.querySelector('.board-toolbar')!.getBoundingClientRect().bottom)).toBe(true);
+  expect(await aa.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return [r.top, r.bottom - 1].every(y => el.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+  })).toBe(true);
+  await settings.locator('button').press('Escape');
+  await expect(settings).toBeHidden();
+  await expect(aa).toBeFocused();
+  await expect(aa).toBeInViewport({ ratio: 1 });
+  expect(await body.evaluate(el => el.offsetTop)).toBe(before);
+});
+
 test('极矮触屏 Q 锁定提交标题后，署名恢复不拦截下一次空白落卡', async ({ page, workspace }) => {
   await page.locator('.canvas-tool-dock').getByRole('button', { name: '选择', exact: true }).press('q');
   await page.setViewportSize({ width: 320, height: 220 });

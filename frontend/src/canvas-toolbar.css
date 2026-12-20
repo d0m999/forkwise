@@ -1235,7 +1235,7 @@
       max-height: 13px;
       overflow: auto;
     }
-    .body-editor.board-full { padding-left: 50px; bottom: 13px; overflow-y: auto; }
+    .body-editor.board-full { padding-left: 50px; border-bottom: 13px solid transparent; overflow-y: auto; }
     .board-toolbar {
       flex: none;
       padding: 0;
@@ -1243,24 +1243,31 @@
       .board-navigation button { padding-inline: 2px; }
       .board-actions { flex-basis: 100%; justify-content: flex-start; gap: 1px; }
       .board-actions > button, .board-details summary { padding-inline: 4px; }
+      [data-board-settings]:focus-visible { outline-offset: -3px; }
       .board-status { order: 1; flex-basis: 100%; font-size: 11px; line-height: 13px; }
     }
-    /* 保留开关所在的左列，列表、详情和阅读设置各自在剩余区域滚动。 */
-    .board-list, .board-details-content, .board-reading {
+    /* 保留开关所在的左列，列表和详情各自在剩余区域滚动。 */
+    .board-list, .board-details-content {
       position: fixed;
       inset: var(--workspace-topbar-height) var(--agent-chat-width, 0px) auto 96px;
       width: auto;
       max-height: calc(100dvh - var(--workspace-topbar-height) - 13px);
     }
     .board-details-content { left: 156px; }
-    .board-reading { z-index: 6; }
+    /* 阅读排版跟在工具条下推正文。最矮时保留 Aa、保存状态和首个触控选项。 */
+    .board-reading {
+      max-height: max(45px, calc(100% - 58px));
+      padding: 0 4px;
+      .reading-controls label { grid-template-columns: 38% 1fr; align-items: center; }
+    }
     /* 常驻列表与正文并排，工具和详情也沿用正文已有的 260px 左间距。 */
     .board-toolbar:has(.board-list[data-floating="false"]) {
       margin-left: 260px;
       .board-list { left: 50px; width: 260px; }
       .board-details-content { margin-left: 260px; }
     }
-    .board-scroll { flex: none; height: 100%; }
+    /* 顶部 32px 与底部内距合计应小于最矮可读区 103px，避免首行滚到顶栏背后。 */
+    .board-scroll { flex: none; height: 100%; padding-bottom: 64px; }
   }
 }
 @container empty-canvas (height < 250px) {

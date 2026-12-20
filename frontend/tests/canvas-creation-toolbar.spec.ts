@@ -952,6 +952,29 @@ for (const tool of ['形状', '文字']) {
   });
 }
 
+test('锁定矩形编辑标题时，先点空白只保存并清选，下一击才放置', async ({ page, workspace }) => {
+  await place(page, '已有卡片', 30, 112);
+  const shape = page.locator('.canvas-tool-dock').getByRole('button', { name: '形状', exact: true });
+  await shape.press('q');
+  await shape.click();
+  await page.getByRole('menuitem', { name: '矩形', exact: true }).click();
+  const heading = page.locator('.title-button');
+  for (let i = 0; i < 40 && !await heading.evaluate(el => el === document.activeElement); i++) {
+    await page.keyboard.press('Tab');
+  }
+  await expect(heading).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.getByLabel('卡片标题', { exact: true }).fill('保留修改');
+  await page.mouse.click(700, 360);
+  await expect(heading).toHaveText('保留修改');
+  await expect(page.locator('.react-flow__node.selected')).toHaveCount(0);
+  await expect.poll(async () => (await workspace.state()).cards[0]?.title).toBe('保留修改');
+  expect((await workspace.state()).shapes).toHaveLength(0);
+  await expect(shape).toHaveAttribute('aria-pressed', 'true');
+  await page.mouse.click(700, 360);
+  await expect.poll(async () => (await workspace.state()).shapes?.length).toBe(1);
+});
+
 for (const tool of ['形状', '文字', '卡片']) {
   test(`矮窗锁定${tool}后直接点击移动和编辑正文，保留卡内操作`, async ({ page, workspace }) => {
     await place(page, '已有卡片', 30, 112);

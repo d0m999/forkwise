@@ -21,6 +21,7 @@ export function WritingBoard({ appearance, openSettings, reading, editTitle, tit
   const { restore } = reading;
   const t = useMessages();
   const aa = useRef<HTMLButtonElement>(null);
+  const readingPanel = useRef<HTMLElement>(null);
   const [expanded, setExpanded] = useState(false);
   const pendingClose = useRef<number | undefined>(undefined);
   useLayoutEffect(() => () => window.clearTimeout(pendingClose.current), [expanded, cardId]);
@@ -51,10 +52,17 @@ export function WritingBoard({ appearance, openSettings, reading, editTitle, tit
     const scroller = scroll.current!;
     return scroller.scrollTop > 0 ? captureReadingAnchor(scroller) : null;
   }
-  // A floating list covers the caret hit-test point. Use the last unobstructed reading there.
-  useImperativeHandle(reading.position, () => () =>
-    !visible || board.current?.querySelector('.board-list[data-floating="true"]')
-      ? anchor.current : readingPosition());
+  useImperativeHandle(reading.position, () => () => {
+    const container = board.current!;
+    if (!visible || container.querySelector('.board-list[data-floating="true"]')) return anchor.current;
+    // 极矮全屏滚回工具栏时，captureReadingAnchor 的取样点可能已被写字板裁掉。
+    if (full && getComputedStyle(container).overflowY === "auto") {
+      const top = container.getBoundingClientRect().top + container.clientTop;
+      const sampleY = scroll.current!.getBoundingClientRect().top + 2;
+      if (sampleY < top || sampleY >= top + container.clientHeight) return anchor.current;
+    }
+    return readingPosition();
+  });
   function remember(value: number | null) {
     setPreferred(value);
     try {
@@ -79,6 +87,17 @@ export function WritingBoard({ appearance, openSettings, reading, editTitle, tit
     restoreReadingAnchor(scroll.current!, anchor.current);
     restoredTop.current = scroll.current!.scrollTop;
   }, [width, full, view, visible, projectId, cardId, opened, bodyFont, bodySize, bodyLineHeight, boardWidth, showLayout]);
+  useLayoutEffect(() => {
+    // 极矮全屏下只滚动外层写字板，让排版选项进入视口，保留正文的阅读位置。
+    const panel = readingPanel.current;
+    const container = board.current!;
+    if (!panel || getComputedStyle(container).overflowY !== "auto") return;
+    const previousTop = container.scrollTop;
+    container.scrollTop = panel.offsetTop + panel.offsetHeight - container.clientHeight;
+    return () => {
+      if (document.activeElement === aa.current) container.scrollTop = previousTop;
+    };
+  }, [showLayout]);
   useEffect(() => {
     const workspace = board.current!.closest<HTMLElement>(".workspace")!;
     return () => { workspace.style.removeProperty("--board-width"); delete workspace.dataset.boardFull; };
@@ -173,7 +192,7 @@ export function WritingBoard({ appearance, openSettings, reading, editTitle, tit
       </div>
       {identifyCard && <p className="board-current-card" title={documentTitle}>{ui("正在编辑：")}{documentTitle}</p>}
     </header>
-    {showLayout && <section className="board-reading" aria-label={t.reading}>
+    {showLayout && <section ref={readingPanel} className="board-reading" aria-label={t.reading}>
       <TypographyControls appearance={appearance} />
       <button type="button" disabled={!openSettings} onClick={() => {
         setExpanded(false);

@@ -5568,12 +5568,12 @@ function Workspace() {
           const target = event.target as Element;
           const cardControl = target.matches('.card-heading > :is(.card-title, .move-handle, .body-button)') ||
             (event.detail === 0 && target.matches('.card-heading > .title-button'));
-          if (shapePreset && !cardControl && !busy && !historyBlocked && (event.target as Element).closest('.react-flow__node, .react-flow__pane') && !(event.target as Element).closest('.card-actions, .text-actions, .react-flow__controls')) {
+          const canPlace = !cardControl && !editingAtPress.current && !editingOnCanvas && !busy && !historyBlocked;
+          if (shapePreset && canPlace && (event.target as Element).closest('.react-flow__node, .react-flow__pane') && !(event.target as Element).closest('.card-actions, .text-actions, .react-flow__controls')) {
             event.preventDefault(); event.stopPropagation();
             const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
             void createShape(point.x, point.y); return;
           }
-          const canPlace = !cardControl && !editingAtPress.current && !editingOnCanvas && !busy && !historyBlocked;
           if (texts.placing && canPlace && (event.target as Element).closest('.react-flow__node, .react-flow__pane') && !(event.target as Element).closest('.text-actions, .react-flow__controls')) {
             event.preventDefault(); event.stopPropagation(); const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); void texts.create(point.x, point.y); return;
           }
