@@ -338,3 +338,43 @@ for (const flow of ["before", "after", "retry", "retry-edit", "retry-title"] as 
     } finally { releaseText(); releaseDestination(); releaseShape(); }
   });
 }
+
+for (const locked of [false, true]) {
+  test(`矩形待放置时键盘进入已有文字，移光标和退出编辑都不穿透放置（工具锁定${locked ? "开" : "关"}）`, async ({ page, workspace }) => {
+    const projectId = (await workspace.state()).project.id;
+    await workspace.execute(page, { commandId: crypto.randomUUID(), projectId, type: "text.create", expected: null,
+      payload: { id: "edit-before-placement", content: {
+        runs: [{ text: "原始文字" }], fontSize: 18, lineHeight: 1.5, align: "left", widthMode: "fixed", width: 190,
+      }, pose: { x: 200, y: 230, width: 190, height: 27 } } });
+    await page.reload();
+    await expect(page.getByRole("status")).toHaveText("已保存到本机");
+    const shapes: string[] = [];
+    page.on("request", request => {
+      if (request.url().endsWith("/api/mapping/execute") && request.postDataJSON()?.type === "shape.create")
+        shapes.push(request.postDataJSON().commandId);
+    });
+    const tool = page.getByRole("button", { name: "形状", exact: true });
+    if (locked) await tool.press("q");
+    await tool.click();
+    await page.getByRole("menuitem", { name: "矩形", exact: true }).click();
+    const text = page.locator(".canvas-text-content"), editor = page.locator(".canvas-text-input");
+    for (let step = 0; step < 100 && !(await text.evaluate(element => element === document.activeElement)); step++)
+      await page.keyboard.press("Tab");
+    await expect(text).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(editor).toBeFocused();
+    await editor.press("End");
+    await page.keyboard.insertText("修改");
+    await editor.click({ position: { x: 14, y: 12 } });
+    await expect(editor).toBeFocused();
+    const pane = page.locator(".react-flow__pane");
+    await pane.click({ position: { x: 450, y: 400 } });
+    await expect(text).toHaveText("原始文字修改");
+    await expect(page.locator(".react-flow__node.selected")).toHaveCount(0);
+    expect(shapes).toHaveLength(0);
+    await pane.click({ position: { x: 620, y: 410 } });
+    await expect(page.locator(".react-flow__node-canvasShape")).toHaveCount(1);
+    expect(shapes).toHaveLength(1);
+    await expect(tool).toHaveAttribute("aria-pressed", String(locked));
+  });
+}

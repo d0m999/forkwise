@@ -278,6 +278,7 @@ export function useTextSave(
     recoveries,
     recover,
     isSaving: () => !!saving.current,
+    isSavingClose: () => !!saving.current && !!closeAttempt.current && sameClose(current.current, closeAttempt.current),
     hasPending: () =>
       !!pending.current ||
       (!!current.current &&

@@ -191,7 +191,7 @@ function observeCreationDockHeight(dock: HTMLDivElement | null) {
     // 两侧各留出缩放控件及外边距。写字板或 Codex 开合时按实际画布宽度换行。
     const zoom = canvas.querySelector('.canvas-zoom-tools');
     workspace.toggleAttribute('data-zoom-row', canvas.clientWidth < dock.offsetWidth + 2 * ((zoom?.clientWidth ?? 128) + 40));
-    canvas.style.setProperty('--canvas-feedback-height', `${feedback.offsetHeight}px`);
+    workspace.style.setProperty('--canvas-feedback-height', `${feedback.offsetHeight}px`);
     if (quick) workspace.style.setProperty('--canvas-quick-right', `${quick.getBoundingClientRect().right - canvas.getBoundingClientRect().left}px`);
     workspace.style.setProperty('--canvas-dock-height', `${dock.offsetHeight}px`);
   });
@@ -202,7 +202,7 @@ function observeCreationDockHeight(dock: HTMLDivElement | null) {
   return () => {
     observer.disconnect();
     workspace.removeAttribute('data-zoom-row');
-    canvas.style.removeProperty('--canvas-feedback-height');
+    workspace.style.removeProperty('--canvas-feedback-height');
     workspace.style.removeProperty('--canvas-quick-right');
     workspace.style.removeProperty('--canvas-dock-height');
   };
@@ -4902,14 +4902,17 @@ function Workspace() {
   useSwitchGuard(switchBlocked);
   // 标题 blur 和独立文字的 document pointerdown 都可能在 click 前结束编辑。
   // 记住按下前的卡内焦点，避免把本次按下产生的移动按钮焦点误判为卡内操作。
-  const editingAtPress = useRef<"card" | "text" | null>(null);
+  const editingAtPress = useRef<"editing" | "closingText" | null>(null);
   useEffect(() => {
     // 在极矮窗的卡片上点回指针操作时不穿透放置。已结束编辑后，空白处仍可连续建卡。
     const press = (event: PointerEvent) => {
       const cardPress = editing || (event.target instanceof Element && (
         event.target.matches('.card-heading:focus-within > .move-handle') ||
         (event.target.closest('.thought-card:focus-within') && compactCardFocus())));
-      editingAtPress.current = cardPress ? "card" : editingOnCanvas ? "text" : null;
+      // document 的本次按下也会请求结束文字编辑。只复用按下前已在保存的同一轮退出。
+      const closingText = !cardPress && shapePreset && texts.isSavingClose() &&
+        !document.activeElement?.closest('.canvas-text-input, .text-actions');
+      editingAtPress.current = closingText ? "closingText" : cardPress || editingOnCanvas ? "editing" : null;
     };
     const toggleLock = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== 'q' || event.repeat || event.defaultPrevented || event.isComposing ||
@@ -5570,11 +5573,10 @@ function Workspace() {
           const target = event.target as Element;
           const cardControl = target.matches('.card-heading > :is(.card-title, .body-button)') ||
             (event.detail === 0 && target.matches('.card-heading > :is(.title-button, .move-handle)'));
-          // 形状沿用 createShape 的独立文字保存流程，卡片编辑的首击仍只结束编辑。
-          const editBlocksPlacement = shapePreset
-            ? editingAtPress.current === "card" || !!editing
-            : !!editingAtPress.current || editingOnCanvas;
-          const canPlace = !cardControl && !editBlocksPlacement && !busy && !historyBlocked;
+          const shareTextSave = shapePreset && editingAtPress.current === "closingText" && !editing;
+          const editBlocksPlacement = (editingAtPress.current || editingOnCanvas) && !shareTextSave;
+          const canPlace = !cardControl && !target.closest('.canvas-text-input, .text-actions') &&
+            !editBlocksPlacement && !busy && !historyBlocked;
           if (shapePreset && canPlace && (event.target as Element).closest('.react-flow__node, .react-flow__pane') && !(event.target as Element).closest('.card-actions, .text-actions, .react-flow__controls')) {
             event.preventDefault(); event.stopPropagation();
             const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
