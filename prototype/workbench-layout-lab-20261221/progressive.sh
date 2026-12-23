@@ -11,8 +11,16 @@ bash "$L/series-type.sh" "$D" tests/frequent-{cost,panel,actions,hint,create,rep
 python3 "$L/progressive-check.py" "$D" notice
 bash "$L/series-type.sh" "$D" tests/progressive-notice.spec.ts
 python3 "$L/lab.py" test "$D" A before-cost 'tests/frequent-cost.spec.ts$'
-python3 "$L/lab.py" test "$D" A before-hint 'tests/frequent-hint.spec.ts$' || echo '保留对照失败'
-python3 "$L/lab.py" test "$D" A before-notice 'tests/progressive-notice.spec.ts$' || echo '保留对照失败'
+run_control() {
+  local label=$1 spec=$2 code
+  python3 "$L/lab.py" test "$D" A "$label" "tests/$spec.spec.ts$" || {
+    code=$?
+    if [[ $code != 1 ]]; then exit "$code"; fi
+    echo "保留 $label 对照失败，汇总时核验用例数和终态"
+  }
+}
+run_control before-hint frequent-hint
+run_control before-notice progressive-notice
 cp "$L/progressive-fit.py" "$E/final-fit.py.txt"
 python3 "$L/progressive-fit.py" "$D"
 python3 "$L/progressive-check.py" "$D" notice panel edge transition

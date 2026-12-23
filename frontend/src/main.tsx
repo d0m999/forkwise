@@ -310,6 +310,7 @@ function bindCardActions(card: Card, current: React.RefObject<CardActionBinding>
 const canvasClickDistance = 3;
 function isCardPlacementTarget(target: Element) {
   return !!target.closest('.react-flow__pane, .react-flow__node') &&
+    !target.closest('.canvas-frame, .frame-resize-overlay') &&
     !target.closest('.thought-card button:not(.title-button), .card-actions, .react-flow__controls, input, textarea, [contenteditable=true]');
 }
 

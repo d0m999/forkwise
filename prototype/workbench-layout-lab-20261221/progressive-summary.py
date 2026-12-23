@@ -52,6 +52,21 @@ def notices(group):
         all(l['inside'] and not l['leak'] and not l['over'] for l in d['layers']))]
     return dict(total=len(a),failed=len(bad),misses=[d['key']for d in bad],tips=sum(l['tip'] for d in a for l in d['layers']),
         minFont=min(l['font'] for d in a for l in d['layers']))
+# 先核对进程终态。对照可以复现预期失败，但采样写完后进程仍可能中断。
+controls = {}
+for group, expected, code in (
+    ('before-cost', {'passed': 2}, 0),
+    ('before-hint', {'failed': 2}, 1),
+    ('before-notice', {'failed': 2}, 1),
+):
+    batch = ref / ('A-' + group)
+    log = read(batch / 'tests.log')
+    controls[group] = playwright_counts(log)
+    # 退出码记录和 playwright_counts.py 同版引入；此前的历史回执只有报告文本。
+    legacy = '实验进程退出码：' not in log and 'playwright_counts.py' not in json.loads(read(batch / 'lab.json'))
+    if controls[group] != expected or (not legacy and not log.rstrip().endswith(f'实验进程退出码：{code}')):
+        sys.exit(f'对照批次终态异常：{group}，实收 {controls[group]}，预期 {expected}、退出码 {code}')
+
 baseline=measure('before-cost')
 current=measure('final-cost')
 before=hints('before')
@@ -109,7 +124,7 @@ focus=get('neighbors','focus')
 cycles=get('repeat','cycle')
 db=get('create','committed')
 activations=get('actions','activation')
-out=dict(status=statuses,baseline=baseline,current=current,before=before,after=after,
+out=dict(status=statuses,controls=controls,baseline=baseline,current=current,before=before,after=after,
     beforeNotice=notices('before-notice'),notice=notice,transition=transitions,empty=empty,breakpoints=points,
     geometry=len(states),geometryFailures=[d for d in states if not d['valid']],partial=sum(bool(d['partial'])for d in states),
     returns=sum(d['restored'] for d in get('state','return')),modal=sum(d['tools']['modal'] for d in get('state','audit')),

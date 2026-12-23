@@ -25,6 +25,34 @@ class PreparationTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('关闭 Python 优化模式', result.stderr)
 
+    def test_progressive_summary_rejects_incomplete_controls(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            logs = {
+                'before-cost': '  2 passed (1.0s)\n实验进程退出码：0\n',
+                'before-hint': '  2 failed\n实验进程退出码：1\n',
+                'before-notice': '  2 failed\n实验进程退出码：1\n',
+            }
+            for group, text in logs.items():
+                batch = root / ('A-' + group)
+                batch.mkdir()
+                (batch / 'lab.json').write_text('{"playwright_counts.py": {}}')
+                (batch / 'tests.log').write_text(text)
+            for group, invalid in (
+                ('before-cost', '  1 passed (1.0s)\n实验进程退出码：0\n'),
+                ('before-hint', '  2 failed\n实验进程退出码：130\n'),
+                ('before-notice', '  2 failed\n实验进程退出码：-9\n'),
+                ('before-notice', '  2 failed\n'),
+            ):
+                with self.subTest(group=group, log=invalid):
+                    path = root / ('A-' + group) / 'tests.log'
+                    path.write_text(invalid)
+                    result = subprocess.run([sys.executable, lab / 'progressive-summary.py', root],
+                                            capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f'对照批次终态异常：{group}', result.stderr)
+                    path.write_text(logs[group])
+
     def test_behavior_collection_detects_renamed_case(self):
         work = Path(subprocess.check_output([sys.executable, lab / 'lab.py', 'init'], text=True).strip())
         try:

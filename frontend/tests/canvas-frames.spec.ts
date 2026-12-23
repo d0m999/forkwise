@@ -119,6 +119,34 @@ test('拖框只收纳完整顶层对象和完整 Group，部分对象不进入�
   await expect(page.getByRole('button', { name: '完整卡片', exact: true })).toBeVisible();
 });
 
+test.describe('触控保存分区', () => {
+  test.use({ hasTouch: true });
+
+  test('卡片工具激活时轻点保存分区并偏移 8px，只保存改名，不创建卡片', async ({ page, workspace }) => {
+    await workspace.execute(page, createFrameCommand(await workspace.state(), [], { x: 620, y: 150, width: 340, height: 280 }));
+    await page.reload();
+    await page.getByRole('button', { name: '分区1', exact: true }).dblclick();
+    await page.getByLabel('分区名称').fill('行业研究');
+    const card = page.getByRole('button', { name: '卡片', exact: true });
+    await card.tap();
+    await expect(card).toHaveAttribute('aria-pressed', 'true');
+
+    const save = page.getByRole('button', { name: '保存分区' });
+    await expect(save).toBeEnabled();
+    const box = (await save.boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    const remote = await page.context().newCDPSession(page);
+    await remote.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await remote.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + 8, y }] });
+    await remote.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+
+    await expect.poll(() => workspace.state(), { timeout: 5000 }).toMatchObject({
+      frames: [{ name: '行业研究' }], cards: [],
+    });
+    await expect(page.getByRole('button', { name: '行业研究', exact: true })).toBeVisible();
+  });
+});
+
 test('同父多选从正式入口创建分区，直接归属唯一并保存重开', async ({ page, workspace }) => {
   const { place } = await import('./writing-board-fixture');
   await place(page, '选区甲', 100, 120);
