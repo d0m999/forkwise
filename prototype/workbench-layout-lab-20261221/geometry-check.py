@@ -1,0 +1,21 @@
+"""Build a separate journey from the same unified prototype through undo. Leave the full regression intact."""
+from pathlib import Path
+import runpy,sys
+lab=Path(__file__).resolve().parent
+sys.argv[2:]=['unified']
+tests=runpy.run_path(str(lab/'stable-check.py'))['tests']
+s=(tests/'stable.spec.ts').read_text()
+start="        const blank=await page.evaluate"
+end="      }finally{\n        releaseTitle();"
+assert s.count(start)==s.count(end)==1
+s=s[:s.index(start)]+(lab/'geometry-actions.ts').read_text()+s[s.index(end):]
+s=s.replace("        await page.keyboard.press('Escape');\n        await waitSaved(label,59)", "        await monitor.start('finish-short');await page.keyboard.press('Escape');\n        await waitSaved(label,59)")
+p=(tests/'stable-probe.ts').read_text()
+assert p.count('  const w=window as any, frames')==p.count('frames.push({at:clock(),feedback,')==1
+p=p.replace('  const w=window as any, frames',(lab/'geometry-probe.ts').read_text()+'\n  const w=window as any, frames')
+p=p.replace('frames.push({at:clock(),feedback,',"""frames.push({geo:state==='visible'&&node&&t?measureCard(node,t):null,at:clock(),feedback,""")
+(tests/'geometry-monitor.ts').write_text(p)
+(tests/'geometry.spec.ts').write_text(s.replace("from './stable-probe'","from './geometry-monitor'"))
+extended=s.replace("        await monitor.stop();","        await monitor.stop();\n"+(lab/'geometry-narrow.ts').read_text())
+assert extended!=s
+(tests/'geometry-narrow.spec.ts').write_text(extended.replace("from './stable-probe'","from './geometry-monitor'"))

@@ -1,0 +1,4 @@
+{
+  "name":"forkwise-workbench-lab","private":true,
+  "dependencies":{"@floating-ui/dom":"1.8.1","@radix-ui/react-dropdown-menu":"2.3.1"}
+}
