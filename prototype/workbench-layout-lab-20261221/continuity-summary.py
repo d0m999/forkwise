@@ -1,6 +1,5 @@
 """从每一组的浏览器记录和数据库回读独立核对两项隔离验证。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 from playwright_counts import playwright_counts
 from pathlib import Path
 import json,sys,stat

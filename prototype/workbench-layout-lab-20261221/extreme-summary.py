@@ -1,6 +1,5 @@
 """从原始浏览器记录复算，模态不计作可用按钮。缺组、只露一部分或丢失焦点均不放行。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 from playwright_counts import playwright_counts
 from pathlib import Path
 import json,sys,stat

@@ -1480,6 +1480,42 @@ async function withPendingTextClose(page: Page, text: string, pause: 'beforeFail
   }
 }
 
+test.describe('触控建卡', () => {
+  test.use({ hasTouch: true });
+
+  async function startCardTouch(page: Page) {
+    await page.getByRole('button', { name: '卡片', exact: true }).tap();
+    const remote = await page.context().newCDPSession(page);
+    const view = page.locator('.react-flow__viewport');
+    const before = await view.evaluate(el => getComputedStyle(el).transform);
+    await remote.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 600, y: 540 }] });
+    return { remote, view, before };
+  }
+
+  for (const drift of [4, 8]) test(`轻点偏移 ${drift}px 且画布未移动时，首个落点只建一张卡`, async ({ page, workspace }) => {
+    const { remote, view, before } = await startCardTouch(page);
+    await remote.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 600 + drift, y: 540 }] });
+    await remote.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(page.getByLabel('卡片标题', { exact: true })).toBeFocused();
+    await expect(view).toHaveCSS('transform', before);
+    expect((await workspace.state()).cards.map(card => card.item.pose)).toMatchObject([{ x: 600 + drift, y: 540 }]);
+  });
+
+  test('触摸按下后视野变化取消落点，下一次轻点仍可建卡', async ({ page, workspace }) => {
+    await page.mouse.move(600, 540);
+    const { remote, view, before } = await startCardTouch(page);
+    await page.mouse.wheel(0, -120);
+    await expect(view).not.toHaveCSS('transform', before);
+    await remote.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.touchscreen.tap(350, 240);
+    await expect(page.getByLabel('卡片标题', { exact: true })).toBeFocused();
+    expect((await workspace.state()).cards).toHaveLength(1);
+    const box = await page.locator('.react-flow__node').boundingBox();
+    expect(box!.x).toBeCloseTo(350, 0);
+    expect(box!.y).toBeCloseTo(240, 0);
+  });
+});
+
 test('卡片工具激活后撤销，提示仍可见时首次点击空白即可建卡', async ({ page, workspace }) => {
   await place(page, '撤销这张卡', 500, 240);
   const card = page.getByRole('button', { name: '卡片', exact: true });

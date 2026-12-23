@@ -1,6 +1,5 @@
 """从两份同构建实验回执重算直达、焦点、业务操作、状态和剩余边界。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 from playwright_counts import playwright_counts
 import json,sys,stat,itertools
 from pathlib import Path

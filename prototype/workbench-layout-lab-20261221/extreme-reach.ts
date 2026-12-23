@@ -19,13 +19,11 @@
             return g;
           };
           let g=await check();
-          for(const direction of [1,-1]){
+          for(const direction of [1,-1] as const){
             for(let j=0;j<n+2;j++){
               if(!g.box||g.max<2||(direction===1?g.scroll>=g.max-1:g.scroll<=1))break;
               const b=await row.boundingBox();if(!b)break;
-              const step=direction*(direction>0?(touch?44:36):Math.min(130,g.scroll+10));
-              const x=direction>0?b.x+b.width-14:b.x+12,y=b.y+b.height/2;
-              await scrollToolbar(page,remote,touch,x,y,step,direction);
+              await scrollToolbar(page,remote,touch,{box:b,scrollLeft:g.scroll,direction});
               const prev=g.scroll;g=await check();
               if((g.scroll-prev)*direction<=0)break;
             }

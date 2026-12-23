@@ -1,6 +1,5 @@
 """只在已核验的实验副本中切换 React Flow 的交互模式，保留原生 click 和内部选区重置。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 from pathlib import Path
 from runpy import run_path
 

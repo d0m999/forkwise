@@ -14,10 +14,10 @@
       const tool=async(i:number)=>(await inspect()).groups[0]!.buttons[i]!;
       const esc=async()=>{await page.keyboard.press('Escape');await settle()};
       const remote=await page.context().newCDPSession(page);
-      const scroll=async(direction:number)=>{
-        const b=(await dock.boundingBox())!, x=direction>0?b.x+b.width-14:b.x+12,y=b.y+b.height/2;
-        const step=direction*(direction>0?(touch?44:36):Math.min(130,await dock.evaluate(e=>e.scrollLeft)+10));
-        await scrollToolbar(page,remote,touch,x,y,step,direction);
+      const scroll=async(direction:1|-1)=>{
+        const box=(await dock.boundingBox())!;
+        const scrollLeft=await dock.evaluate(e=>e.scrollLeft);
+        await scrollToolbar(page,remote,touch,{box,scrollLeft,direction});
       };
       const reset=async()=>{
         let n=0;

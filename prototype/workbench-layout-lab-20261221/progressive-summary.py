@@ -1,6 +1,5 @@
 """对应同一次运行的分组回执。对照的失败作为反例，不计入候选通过数。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 from playwright_counts import playwright_counts
 import json,sys,stat,itertools
 from pathlib import Path

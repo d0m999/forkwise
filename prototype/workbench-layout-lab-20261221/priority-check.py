@@ -1,6 +1,5 @@
 """Use the existing compact fixture, and run the same independent probes on both layouts."""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 import sys,runpy
 from pathlib import Path
 lab=Path(__file__).resolve().parent

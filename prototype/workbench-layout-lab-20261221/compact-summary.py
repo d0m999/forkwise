@@ -1,6 +1,5 @@
 """复核停稳后的按钮、边界和混合输入。只要焦点或菜单被挡，就返回非零。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 import json,sys,stat,math
 from collections import Counter
 from pathlib import Path

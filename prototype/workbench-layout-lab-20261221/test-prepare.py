@@ -18,6 +18,9 @@ class PreparationTest(unittest.TestCase):
         self.assertEqual(playwright_counts('  2 passed (3.0s)\n  1 error was not a part of any test, see above for details\n'),
                          {'passed': 2, 'errors': 1})
         self.assertEqual(playwright_counts('  2 passed (3.0s)\n实验进程退出码：1\n'), {'passed': 2, 'exitCode': 1})
+        self.assertEqual(playwright_counts('  2 failed\n实验进程退出码：1\n'), {'failed': 2})
+        for code in (-9, 130):
+            self.assertEqual(playwright_counts(f'  2 failed\n实验进程退出码：{code}\n'), {'failed': 2, 'exitCode': code})
         result = subprocess.run([sys.executable, '-O', lab / 'continuity-summary.py'], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('关闭 Python 优化模式', result.stderr)
@@ -30,6 +33,10 @@ class PreparationTest(unittest.TestCase):
                                       capture_output=True, text=True)
             complete = collect('A')
             self.assertEqual(complete.returncode, 0, complete.stdout + complete.stderr)
+            inputs = json.loads((lab.parents[1] / 'backend/artifacts' / work.name / 'A-behavior/lab.json').read_text())
+            self.assertIn('lab_guard.py', inputs)
+            self.assertIn('playwright_counts.py', inputs)
+            self.assertFalse(any('__pycache__' in Path(name).parts for name in inputs))
             spec = work / 'B/frontend/tests/canvas-creation-toolbar.spec.ts'
             spec.write_text(spec.read_text().replace('文字退出保存期间选卡片', '改名后的测试'))
             incomplete = collect('B')
@@ -83,7 +90,7 @@ class PreparationTest(unittest.TestCase):
             source = root / 'prototype' / lab.name
             source.mkdir(parents=True)
             shutil.copy(lab / 'lab.py', source)
-            for helper in ('layout-projects.ts', 'layout-gesture.ts'):
+            for helper in ('lab_guard.py', 'layout-projects.ts', 'layout-gesture.ts'):
                 shutil.copy(lab / helper, source)
             tools = root / 'bin'
             tools.mkdir()
@@ -116,6 +123,25 @@ class PreparationTest(unittest.TestCase):
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn('缺少浏览器批次的资源回执', missing.stderr)
             self.assertTrue(work.exists())
+            other = log.parents[1] / 'A-other/resources.jsonl'
+            other.parent.mkdir()
+            other.with_name('tests.log').write_text(report.read_text())
+            # 两批各有一次分配，第一批的回收误写进了第二批。合计数量仍正确。
+            first, second = str(work / 'tmp/first'), str(work / 'tmp/second')
+            log.write_text(json.dumps(dict(event='allocate-directory', directory=first)) + '\n' +
+                           json.dumps(dict(event='server-spawn', pid=10000000)) + '\n')
+            other.write_text('\n'.join(map(json.dumps, [
+                dict(event='allocate-directory', directory=second), dict(event='server-spawn', pid=10000001),
+                dict(event='directory-reclaimed', directory=first), dict(event='server-closed', pid=10000000),
+                dict(event='directory-reclaimed', directory=second), dict(event='server-closed', pid=10000001),
+            ])))
+            mixed = subprocess.run([*cmd, 'close', work], env=env, text=True, capture_output=True)
+            self.assertNotEqual(mixed.returncode, 0)
+            self.assertIn('回收回执不完整', mixed.stderr)
+            self.assertTrue(work.exists())
+            other.unlink()
+            other.with_name('tests.log').unlink()
+            log.unlink()
             report.unlink()
             subprocess.run([*cmd, 'close', work], env=env, check=True)
             self.assertFalse(work.exists())
@@ -155,6 +181,7 @@ class PreparationTest(unittest.TestCase):
             source = root / 'prototype' / lab.name
             source.mkdir(parents=True)
             shutil.copy(lab / 'lab.py', source)
+            shutil.copy(lab / 'lab_guard.py', source)
             shutil.copy(lab / 'package.json', source)
             base = Path(work)
             (base / 'C').mkdir()

@@ -1,6 +1,5 @@
 """复算实验样本。既检查停稳状态也检查途经尺寸，未采满或原测试失败不能记为通过。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 from playwright_counts import playwright_counts
 import sys,json,stat
 from pathlib import Path

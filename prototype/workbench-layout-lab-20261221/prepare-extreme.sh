@@ -18,6 +18,7 @@ python3 - "$D" "$L" <<'PY'
 from pathlib import Path
 import sys,runpy,os
 w,l=map(Path,sys.argv[1:])
+sys.path.insert(0, str(l))
 ctx=runpy.run_path(str(l/'active-check.py'))
 reg,tests=ctx['reg'],ctx['tests']
 p=tests/'extreme-tight.spec.ts'

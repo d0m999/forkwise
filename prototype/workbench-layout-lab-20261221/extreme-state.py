@@ -1,6 +1,5 @@
 """在相同候选上逐尺寸对比原生和 ARIA 状态。原冻结测试不覆盖。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 import os,sys,runpy
 from pathlib import Path
 lab=Path(__file__).resolve().parent

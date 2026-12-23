@@ -1,6 +1,5 @@
 """对照与候选同一构建。独立重算五组按钮、动态分配、业务动作和相邻回归。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 from playwright_counts import playwright_counts
 from pathlib import Path
 import json,stat,sys,itertools

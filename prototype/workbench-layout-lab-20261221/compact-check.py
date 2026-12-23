@@ -1,6 +1,5 @@
 """Generate a separate compact layout journey without changing previous assertions."""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 from pathlib import Path
 import sys,runpy
 lab=Path(__file__).resolve().parent

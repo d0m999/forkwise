@@ -1,5 +1,5 @@
 """在一次性工作台副本上接通卡片布局提交与原有四边索引。"""
-import json
+from lab_guard import check_root
 import os
 from pathlib import Path
 from runpy import run_path
@@ -15,15 +15,11 @@ def regular(path):
 
 
 def check_workspace(work, *folders, group='A'):
-    if work.parent != Path('/private/tmp') or not work.name.startswith('fw-layout-'):
-        raise ValueError(work)
-    for folder in (work, work / group, work / group / 'frontend', *folders):
+    check_root(work)
+    for folder in (work / group, work / group / 'frontend', *folders):
         entry = folder.lstat()
         if not stat.S_ISDIR(entry.st_mode) or entry.st_uid != os.getuid():
             raise ValueError(folder)
-    owner = json.loads(regular(work / 'owner.json').read_text())
-    if owner != dict(root=str(Path(__file__).resolve().parents[2]), uid=os.getuid(), id=work.name):
-        raise ValueError('实验目录归属不符')
 
 
 def template_parts(source, start, end):

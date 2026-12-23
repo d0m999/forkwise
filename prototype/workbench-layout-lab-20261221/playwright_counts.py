@@ -11,6 +11,8 @@ def playwright_counts(log):
         counts['errors'] = int(fatal[1])
     # 旧批次只有报告文本；新批次还记录进程终态。保留负对照已有的 failed 计数。
     exit_code = re.search(r'^实验进程退出码：(-?\d+)$', log, re.M)
-    if exit_code and int(exit_code[1]) and 'failed' not in counts:
-        counts['exitCode'] = int(exit_code[1])
+    if exit_code:
+        code = int(exit_code[1])
+        if code and not (code == 1 and counts.get('failed')):
+            counts['exitCode'] = code
     return counts

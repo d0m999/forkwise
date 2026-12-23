@@ -1,6 +1,5 @@
 """在未改动的联合检查路径中加一次真实的导航纵向滑动，保持聊天草稿待恢复。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 import sys
 from pathlib import Path
 from runpy import run_path

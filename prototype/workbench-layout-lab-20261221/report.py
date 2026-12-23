@@ -1,6 +1,5 @@
 """为已跑完的三组生成离线对照页。图片按相对路径读取，保留原像素。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 from pathlib import Path
 import json, os, stat, sys
 os.umask(0o077)

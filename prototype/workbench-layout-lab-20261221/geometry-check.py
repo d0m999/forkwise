@@ -1,6 +1,5 @@
 """Build a separate journey from the same unified prototype through undo. Leave the full regression intact."""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 from pathlib import Path
 import runpy,sys
 lab=Path(__file__).resolve().parent

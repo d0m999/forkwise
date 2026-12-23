@@ -1,6 +1,5 @@
 """独立于分配器的 DOM 测量和实际输入。保留原来的严格跨区用例。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 import os,sys,runpy
 from pathlib import Path
 lab=Path(__file__).resolve().parent

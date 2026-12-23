@@ -1,8 +1,7 @@
 """独立布局实验。只生成临时源码，不写正式包或数据库。"""
 from pathlib import Path
 import gzip,hashlib,json,os,re,shutil,stat,subprocess as sp,sys,tempfile
-if not __debug__:
-    sys.exit('布局实验依赖完整断言，请关闭 Python 优化模式')
+from lab_guard import check_root
 os.umask(0o077)
 lab=Path(__file__).resolve().parent
 root=lab.parents[1]
@@ -41,6 +40,7 @@ def run(cmd,base,log):
 def measures(d):
     files={}
     for path in sorted(d.rglob('*')):
+        if '__pycache__' in path.relative_to(d).parts:continue
         st=path.lstat()
         if stat.S_ISDIR(st.st_mode):continue
         v=ident(path)
@@ -68,16 +68,6 @@ def prepare_workspace(base):
         for helper in ('layout-projects.ts','layout-gesture.ts'):
             shutil.copyfile(regular(lab/helper),dst/'frontend/tests'/helper)
         for k in ['frontend','backend']:(dst/k/'node_modules').symlink_to(root/k/'node_modules',target_is_directory=True)
-def checked_workspace(base):
-    if base.parent != Path('/private/tmp') or not base.name.startswith('fw-layout-'):
-        raise ValueError(f'不在实验临时目录内：{base}')
-    entry=base.lstat()
-    if not stat.S_ISDIR(entry.st_mode) or entry.st_uid != os.getuid():
-        raise ValueError(f'实验根目录类型或用户不符：{base}')
-    if json.loads(regular(base/'owner.json').read_text()) != dict(root=str(root),uid=os.getuid(),id=base.name):
-        raise ValueError(f'实验目录归属不符：{base}')
-    return root/'backend/artifacts'/base.name
-
 action=sys.argv[1]
 if action=='init':
     base=Path(tempfile.mkdtemp(prefix='fw-layout-',dir='/private/tmp'))
@@ -90,7 +80,8 @@ if action=='init':
         raise
     sys.exit()
 base=Path(sys.argv[2])
-evidence=checked_workspace(base)
+check_root(base)
+evidence=root/'backend/artifacts'/base.name
 env=dict(PATH=os.environ['PATH'],HOME=str(base/'home'),TMPDIR=str(base/'tmp'),PLAYWRIGHT_BROWSERS_PATH=str(Path.home()/'Library/Caches/ms-playwright'),LANG='en_US.UTF-8',CI='1',npm_config_cache=str(base/'cache'),npm_config_update_notifier='false',npm_config_audit='false',npm_config_fund='false')
 if action=='deps':
     d=base/'C'
@@ -101,19 +92,21 @@ if action=='deps':
     for name in ['react','react-dom','@types']:(d/'node_modules'/name).symlink_to(root/'frontend/node_modules'/name)
     dump(evidence/'packages.json',{k:dict(version=v.get('version'),license=v.get('license'),integrity=v.get('integrity')) for k,v in json.loads((d/'package-lock.json').read_text())['packages'].items() if k})
 elif action=='close':
-    events=[]
+    dirs, pids = [], []
     for folder in evidence.iterdir():
         if not folder.is_dir():continue
         log=folder/'resources.jsonl'
         batch=[json.loads(x) for x in regular(log).read_text().splitlines()] if log.exists() else []
         if (folder/'tests.log').exists() and not {'allocate-directory','server-spawn'} <= {x['event'] for x in batch}:
             raise RuntimeError(f'缺少浏览器批次的资源回执：{folder.name}')
-        events.extend(batch)
-    def select(kind,k):return [x[k] for x in events if x['event']==kind]
-    dirs=select('allocate-directory','directory')
-    pids=select('server-spawn','pid')
-    if sorted(dirs)!=sorted(select('directory-reclaimed','directory')) or sorted(pids)!=sorted(select('server-closed','pid')):
-        raise RuntimeError('实验目录或服务的回收回执不完整')
+        for allocated, reclaimed, key, all_ids in (
+            ('allocate-directory', 'directory-reclaimed', 'directory', dirs),
+            ('server-spawn', 'server-closed', 'pid', pids),
+        ):
+            ids = sorted(x[key] for x in batch if x['event'] == allocated)
+            if ids != sorted(x[key] for x in batch if x['event'] == reclaimed):
+                raise RuntimeError(f'实验目录或服务的回收回执不完整：{folder.name} ({key})')
+            all_ids.extend(ids)
     if any(os.path.lexists(d) for d in dirs):
         raise RuntimeError('实验目录尚未回收')
     for pid in pids:

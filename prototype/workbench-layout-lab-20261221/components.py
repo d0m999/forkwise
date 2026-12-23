@@ -1,6 +1,5 @@
 """C 保留区域与见岔的命令，在临时应用中替换菜单和吸附提示的定位。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 import sys
 from pathlib import Path
 from runpy import run_path

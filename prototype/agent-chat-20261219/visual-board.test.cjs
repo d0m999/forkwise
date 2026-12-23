@@ -74,9 +74,58 @@ test('对话视觉板：浅深主题、触控命中、确认与候选归属', as
         })));
         assert.deepEqual(await page.locator('.msg-ops use[href="#i-copy"], .hover-ops use[href="#i-copy"]')
           .evaluateAll(copies => copies.map(copy => copy.ownerSVGElement.getBoundingClientRect().width)), [16,16]);
+        assert.deepEqual(await page.locator('use[href="#i-edit"]')
+          .evaluateAll(icons => icons.map(icon => icon.ownerSVGElement.getBoundingClientRect().width)), [16,16,16]);
+        const gone = page.locator('.srcs li.gone');
+        assert.match(await gone.innerText(), /这张卡已删除/);
+        assert.equal(await gone.locator('button, a, [tabindex]').count(), 0);
+        assert.equal(await gone.locator('.status use').getAttribute('href'), '#i-x');
+        assert.equal(await page.locator('.cand-ft .candidate-status svg.ic').count(), 2);
+        for (const selector of ['.vnone', '.draft.err .editor', '.draft.off .editor', '.list-i .n:has-text("已归档")'])
+          assert.equal(await page.locator(`${selector} svg.ic`).count(), 1);
+        assert.equal(await page.locator('.divider[data-status] .dot').count(), 2);
+        assert.equal(await page.locator('.divider[data-status=interrupted] use').getAttribute('href'), '#i-x');
+        assert.equal(await page.locator('.divider[data-status=failed] use').getAttribute('href'), '#i-warn');
+        const ratiosOfDots = await page.locator('.list-i .run, .vstat:not(.done) .dot').evaluateAll(dots => {
+          const luminance = rgb => {
+            const channels = rgb.match(/\d+/g).map(value => {
+              const v = Number(value) / 255;
+              return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+            });
+            return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+          };
+          return dots.map(dot => {
+            const style = getComputedStyle(dot);
+            const fg = luminance(style.borderWidth === '0px' ? style.backgroundColor : style.borderColor);
+            const bg = luminance(getComputedStyle(dot.closest('.list-i, .vstat')).backgroundColor);
+            return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+          });
+        });
+        assert.equal(ratiosOfDots.length, 2);
+        assert.ok(ratiosOfDots.every(ratio => ratio >= 3), `运行状态点对比度：${ratiosOfDots}`);
+        await page.getByLabel('编辑队列项').focus();
+        const chips = await page.locator('.recs .scroll .chip').all();
+        assert.equal(chips.length, 3);
+        assert.deepEqual(await page.locator('.recs').evaluate(row => {
+          const chip = row.querySelector('.chip').getBoundingClientRect();
+          return [chip.top - row.previousElementSibling.getBoundingClientRect().bottom,
+            row.nextElementSibling.getBoundingClientRect().top - chip.bottom];
+        }), [8, 8]);
+        for (const chip of chips) {
+          await page.keyboard.press('Tab');
+          assert.ok(await chip.evaluate(button => {
+            const style = getComputedStyle(button);
+            const edge = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+            const rect = button.getBoundingClientRect();
+            const area = button.parentElement.getBoundingClientRect();
+            return button.matches(':focus-visible') && edge === 4 &&
+              rect.left - edge >= area.left && rect.right + edge <= area.right &&
+              rect.top - edge >= area.top && rect.bottom + edge <= area.bottom;
+          }), '追问推荐横滚后应完整显示键盘焦点环');
+        }
         const items = page.locator('.confirm:has(.seg) dt');
         for (const i of [0, 1]) assert.match(await items.nth(i).innerText(), /v\d+/);
-        assert.match(await page.locator('.cand.adopted .unadopted').innerText(), /AI 推断/);
+        assert.match(await page.locator('.cand.adopted .candidate-status').innerText(), /AI 推断/);
         assert.equal(await page.locator('.cand.adopted').getByText(/个人论证/).count(), 0);
         assert.ok(await page.locator('svg.ic:visible').evaluateAll(icons => icons.every(icon => {
           const { width, height } = icon.getBoundingClientRect();

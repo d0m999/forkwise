@@ -1,6 +1,5 @@
 """Reuse the frozen motion tests inside their disposable work directory."""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 import sys,runpy,shutil
 if 'mode' not in globals():mode=sys.argv[2]
 assert mode in ['control','space']

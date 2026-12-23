@@ -66,7 +66,7 @@ code,.mono{font-family:var(--chat-font-mono);font-size:var(--chat-size-12);line-
 svg{display:block;flex:none}
 .ic{width:var(--chat-icon-size,16px);height:var(--chat-icon-size,16px);stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .ibtn,.send,.stop,.menu button{--chat-icon-size:20px}
-.hover-ops .ibtn{--chat-icon-size:16px}
+.hover-ops .ibtn,.q-i .ibtn{--chat-icon-size:16px}
 .confirm-hd{--chat-icon-size:24px}
 
 /* ============ 页面骨架 ============ */
@@ -199,7 +199,8 @@ svg{display:block;flex:none}
 .cand p{margin:0;font-size:var(--chat-size-13);line-height:var(--chat-line-20);color:var(--chat-text)}
 .cand-ft{display:flex;align-items:center;flex-wrap:wrap;gap:var(--chat-space-3);margin-top:var(--chat-space-4)}
 .cand-ft .sp{flex:1}
-.cand-ft .unadopted{font-size:var(--chat-size-11);line-height:var(--chat-line-16);font-weight:var(--chat-weight-500);color:var(--chat-prov-ai)}
+.cand-ft .candidate-status{font-size:var(--chat-size-11);line-height:var(--chat-line-16);font-weight:var(--chat-weight-500);color:var(--chat-prov-ai)}
+.candidate-status .ic,.vnone .ic,.editor .ic,.list-i .n .ic{display:inline-block;vertical-align:middle;margin-right:var(--chat-space-2)}
 .cand-src{margin-top:var(--chat-space-3);font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3)}
 
 /* 阶段条 */
@@ -250,11 +251,12 @@ tr:last-child td{border-bottom:0}
 .srcs li .nm{font-size:var(--chat-size-12);line-height:var(--chat-line-18);font-weight:var(--chat-weight-500);color:var(--chat-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .srcs li .sp{flex:1}
 .srcs li.gone .nm{color:var(--chat-text-disabled);text-decoration:line-through}
-.srcs li.gone .btn.txt{color:var(--chat-text-3);cursor:default}
+.srcs li.gone .status{display:inline-flex;align-items:center;gap:var(--chat-space-2);color:var(--chat-text-3);font-size:var(--chat-size-12);line-height:var(--chat-line-18);white-space:nowrap}
 
 /* 查证 */
 .vstat{display:flex;align-items:center;gap:var(--chat-space-4);min-height:28px;padding:var(--chat-space-2) var(--chat-space-4);border-radius:var(--chat-radius-md);background:var(--chat-surface-2);font-size:var(--chat-size-12);line-height:var(--chat-line-18);color:var(--chat-text-2)}
 .vstat .dot{width:6px;height:6px;border-radius:var(--chat-radius-circle);background:var(--chat-primary);flex:none}
+.list-i .n .run,.vstat:not(.done) .dot{border:1px solid var(--chat-accent)}
 .vstat.done .dot{background:var(--chat-success)}
 .vres{border:1px solid var(--chat-border);border-radius:var(--chat-radius-md);background:var(--chat-surface);padding:var(--chat-space-10px) var(--chat-space-5);margin-top:var(--chat-space-3);display:grid;gap:var(--chat-space-4)}
 .vres .r{display:grid;grid-template-columns:minmax(0,1fr) max-content;overflow-wrap:anywhere;gap:var(--chat-space-1) var(--chat-space-5);align-items:start}
@@ -269,6 +271,7 @@ tr:last-child td{border-bottom:0}
 .divider::before,.divider::after{content:"";height:1px;background:var(--chat-border)}
 .divider::before{flex:0 0 24px}
 .divider::after{flex:1}
+.divider .dot{width:6px;height:6px;flex:none;border-radius:var(--chat-radius-circle);background:currentColor}
 .divider[data-status="interrupted"]{color:var(--chat-warning)}
 .divider[data-status="failed"]{color:var(--chat-danger)}
 
@@ -290,7 +293,7 @@ tr:last-child td{border-bottom:0}
 .q-i.editing input:focus-visible{outline:2px solid var(--chat-focus-ring);outline-offset:0}
 
 .recs{display:flex;align-items:center;gap:var(--chat-space-3)}
-.recs .scroll{display:flex;gap:var(--chat-space-3);overflow-x:auto;scrollbar-width:none;flex:1}
+.recs .scroll{display:flex;gap:var(--chat-space-3);overflow-x:auto;scrollbar-width:none;flex:1;padding:var(--chat-space-2);margin-block:calc(-1 * var(--chat-space-2));scroll-padding-inline:var(--chat-space-2)}
 .recs .scroll::-webkit-scrollbar{display:none}
 .chip{display:inline-flex;align-items:center;gap:var(--chat-space-2);height:28px;padding:var(--chat-space-2) var(--chat-space-10px);border:1px solid var(--chat-border-control);border-radius:var(--chat-radius-pill);background:var(--chat-surface);color:var(--chat-text);font-size:var(--chat-size-13);line-height:var(--chat-line-20);white-space:nowrap;cursor:pointer}
 .chip:hover{background:var(--chat-hover-bg);border-color:var(--chat-accent)}
@@ -727,7 +730,7 @@ SOFTWARE.
             </button>
             <div class="cgroup">其他项目</div>
             <button class="list-i" type="button" disabled>
-              <span class="n">已归档 · 只读会话</span><span class="tm num">11-30</span>
+              <span class="n"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>已归档 · 只读会话</span><span class="tm num">11-30</span>
               <span class="s">归档后不可继续发送</span>
             </button>
           </div>
@@ -796,7 +799,7 @@ SOFTWARE.
               <div class="cand" style="margin-top:var(--chat-space-4)">
                 <p>候选：数据中心毛利率在 2026 年可能维持在 73%–75% 区间，前提是折旧年限不变。</p>
                 <div class="cand-ft">
-                  <span class="unadopted">未采用 · AI 推断</span>
+                  <span class="candidate-status"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg>未采用 · AI 推断</span>
                   <span class="sp"></span>
                   <button class="btn txt" type="button">查看依据</button>
                   <button class="btn sm" type="button">采用为个人研究项</button>
@@ -832,7 +835,7 @@ SOFTWARE.
                 <ul>
                   <li><span class="dot"></span><span class="nm">2025 年报 · 毛利段</span><span class="sp"></span><button class="btn txt" type="button">在画布定位</button></li>
                   <li><span class="dot"></span><span class="nm">折旧年限假设</span><span class="sp"></span><button class="btn txt" type="button">在画布定位</button></li>
-                  <li class="gone"><span class="dot"></span><span class="nm">HBM 报价单 · 11 月</span><span class="sp"></span><button class="btn txt" type="button">这张卡已删除</button></li>
+                  <li class="gone"><span class="dot"></span><span class="nm">HBM 报价单 · 11 月</span><span class="sp"></span><span class="status"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg>这张卡已删除</span></li>
                 </ul>
               </div>
 
@@ -873,7 +876,7 @@ SOFTWARE.
             <div class="cand adopted">
               <p>候选已采用：数据中心毛利率在 2026 年可能维持在 73%–75% 区间。</p>
               <div class="cand-ft">
-                <span class="unadopted">AI 推断 · 已添加到个人研究</span><span class="sp"></span>
+                <span class="candidate-status"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>AI 推断 · 已添加到个人研究</span><span class="sp"></span>
                 <button class="btn txt" type="button">撤销采用</button>
               </div>
               <div class="cand-src">来源：AI 推断 · 采用于 12-19 14:20 · 依据 3 步</div>
@@ -909,7 +912,7 @@ SOFTWARE.
                 <span class="ex">披露为 5–8 年，与假设中的 6 年一致，但未说明是否在 2025 年调整过。</span>
               </div>
             </div>
-            <div class="vnone">未在授权范围内找到可佐证来源</div>
+            <div class="vnone"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>未在授权范围内找到可佐证来源</div>
             <p class="note">查证结果不自动进入研究项；「未找到」不显示任何评分或概率。</p>
           </div>
         </div>
@@ -918,9 +921,9 @@ SOFTWARE.
           <div class="frame-hd">回合分隔条 · 三态</div>
           <div class="frame-bd">
             <div class="divider" style="margin-top:0"><span>第 3 轮 · 14:20 · 3 张卡</span></div>
-            <div class="divider" data-status="interrupted"><span>第 4 轮 · 已中断</span></div>
-            <div class="divider" data-status="failed"><span>第 5 轮 · 失败 · 供应商超时</span></div>
-            <p class="note">状态只改文字色，不改线色，避免整屏变红。</p>
+            <div class="divider" data-status="interrupted"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg><span>第 4 轮</span><span class="dot" aria-hidden="true"></span><span>已中断</span></div>
+            <div class="divider" data-status="failed"><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg><span>第 5 轮</span><span class="dot" aria-hidden="true"></span><span>失败 · 供应商超时</span></div>
+            <p class="note">状态由圆点和文字标明，分隔线保持原色。</p>
           </div>
         </div>
       </div>
@@ -1014,9 +1017,9 @@ SOFTWARE.
 
           <div class="recs">
             <div class="scroll">
-              <button class="chip" type="button">补一份同业毛利率对比</button>
+              <button class="chip" type="button">补充同业毛利率对比</button>
               <button class="chip" type="button">把折旧年限写进条件</button>
-              <button class="chip" type="button">区分作者原文与我的推断</button>
+              <button class="chip" type="button">区分原文与我的推断</button>
             </div>
             <span class="tail">
               <button class="btn txt" type="button">换一条</button>
@@ -1074,11 +1077,11 @@ SOFTWARE.
               </div>
             </div>
             <div class="draft err">
-              <div class="editor">发送失败，重试或修改后重发</div>
+              <div class="editor"><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg>发送失败，重试或修改后重发</div>
               <div class="tbar"><span class="sp"></span><button class="btn sm" type="button">重试</button></div>
             </div>
             <div class="draft off">
-              <div class="editor"><span class="ph">该会话已归档，只读</span></div>
+              <div class="editor"><span class="ph"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg>该会话已归档，只读</span></div>
               <div class="tbar"><span class="sp"></span><button class="send" type="button" disabled aria-label="发送"><svg class="ic"><use href="#i-send"/></svg></button></div>
             </div>
             <p class="note">默认 / 聚焦（focus-within）/ 错误 / 禁用。禁用态去掉阴影，底改 surface-2。</p>
@@ -1394,6 +1397,13 @@ SOFTWARE.
     themeLabel.textContent = dark ? '切换到浅色' : '切换到深色';
     renderSwatches();
   });
+
+  // 浏览器可能保留仅露出一部分的推荐项；键盘聚焦时把整项和轮廓滚入可见区。
+  for (const chip of document.querySelectorAll('.recs .scroll .chip')) {
+    chip.addEventListener('focus', () => {
+      if (chip.matches(':focus-visible')) chip.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+  }
 
   for (const usage of document.querySelectorAll('.usage')) {
     const percent = Number(usage.dataset.percent);

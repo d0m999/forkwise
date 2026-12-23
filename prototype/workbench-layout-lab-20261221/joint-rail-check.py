@@ -1,6 +1,5 @@
 """只在一次性测试副本扩充命中记录。保留旧的分栏和拖动断言。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 from pathlib import Path
 from runpy import run_path
 import sys

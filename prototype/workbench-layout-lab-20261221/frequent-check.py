@@ -1,6 +1,5 @@
 """在一次性工作台中复用上轮双卡、导航、命中及取证逻辑。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 import os,runpy,sys
 from pathlib import Path
 lab=Path(__file__).resolve().parent

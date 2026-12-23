@@ -1,6 +1,5 @@
 """按实测状态统计，保留各独立检查的失败数；不把内部坐标正确等同可见。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 import collections, json, stat, sys
 from pathlib import Path
 root=Path(sys.argv[1])

@@ -1,6 +1,5 @@
 """在一次性副本复用整套上一轮用例，保留原断言和触摸失败对照。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 from pathlib import Path
 import sys,stat,json,os,shutil
 lab=Path(__file__).resolve().parent

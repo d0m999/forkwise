@@ -308,7 +308,10 @@ function bindCardActions(card: Card, current: React.RefObject<CardActionBinding>
   };
 }
 const canvasClickDistance = 3;
-const cardPlacementControls = '.thought-card button:not(.title-button), .card-actions, .react-flow__controls, input, textarea, [contenteditable=true]';
+function isCardPlacementTarget(target: Element) {
+  return !!target.closest('.react-flow__pane, .react-flow__node') &&
+    !target.closest('.thought-card button:not(.title-button), .card-actions, .react-flow__controls, input, textarea, [contenteditable=true]');
+}
 
 function compactCardFocus() {
   return document.activeElement?.matches(".canvas .card-heading[data-compact-focus] > button:focus") === true &&
@@ -1924,8 +1927,8 @@ function Workspace() {
     return epoch;
   }
   // 退出保存完成后，旧文字节点可能还在渲染。按下时用当前会话区分真实编辑。
-  function canPlaceCardAfterText() {
-    return placing && texts.closePhase() !== 'editing';
+  function canPlaceCardAfterText(phase = texts.closePhase()) {
+    return placing && phase !== 'editing';
   }
   function chooseCardPlacement() {
     if (strokeDraw.hasPending() || projectSelectionLock.current) return false;
@@ -3819,8 +3822,11 @@ function Workspace() {
       window.removeEventListener("blur", leave);
     };
   }, []);
+  const placementPress = useRef<{ pointerId: number; touch: boolean; x: number; y: number; placement: number } | null>(null);
   useEffect(() => canvasStore.subscribe((next, previous) => {
     if (next.transform.some((value, index) => value !== previous.transform[index])) {
+      // 触屏轻点允许手指微移；一旦画布平移或缩放，即使回到原位也取消这次落点。
+      if (placementPress.current?.touch) placementPress.current = null;
       pasteViewEpoch.current++;
       pasteSequence.current = null;
     }
@@ -4936,20 +4942,18 @@ function Workspace() {
   // 标题 blur 和独立文字的 document pointerdown 都可能在 click 前结束编辑。
   // 记住按下前的卡内焦点，避免把本次按下产生的移动按钮焦点误判为卡内操作。
   const editingAtPress = useRef<"editing" | "closingText" | null>(null);
-  const placementPress = useRef<{ pointerId: number; x: number; y: number; placement: number } | null>(null);
   // 撤销提示会在同一捕获阶段关闭。保持监听注册，避免重渲染丢掉本次按下。
   const press = useEffectEvent((event: PointerEvent) => {
     const target = event.target instanceof Element ? event.target : null;
-    placementPress.current = placing && event.isPrimary && event.button === 0 &&
-      target?.closest('.react-flow__pane, .react-flow__node') && !target.closest(cardPlacementControls)
-      ? { pointerId: event.pointerId, x: event.clientX, y: event.clientY, placement: cardPlacement.current }
+    placementPress.current = placing && event.isPrimary && event.button === 0 && target && isCardPlacementTarget(target)
+      ? { pointerId: event.pointerId, touch: event.pointerType === 'touch', x: event.clientX, y: event.clientY, placement: cardPlacement.current }
       : null;
     const cardPress = editing || target?.matches('.card-heading:focus-within > .move-handle') ||
       (target?.closest('.thought-card:focus-within') && compactCardFocus());
     // document 的本次按下也会请求结束文字编辑。只复用按下前已在保存的同一轮退出。
     const phase = texts.closePhase();
     const closingText = !cardPress &&
-      ((shapePreset && (phase === 'saving' || phase === 'deleting')) || (editingOnCanvas && canPlaceCardAfterText())) &&
+      ((shapePreset && (phase === 'saving' || phase === 'deleting')) || (editingOnCanvas && canPlaceCardAfterText(phase))) &&
       !document.activeElement?.closest('.canvas-text-input, .text-actions');
     editingAtPress.current = closingText ? "closingText" : cardPress || editingOnCanvas ? "editing" : null;
   });
@@ -4958,7 +4962,8 @@ function Workspace() {
     const trackPlacement = (event: PointerEvent) => {
       const start = placementPress.current;
       if (start?.pointerId !== event.pointerId) return;
-      if (event.type === 'pointercancel' || Math.hypot(event.clientX - start.x, event.clientY - start.y) > canvasClickDistance)
+      if (event.type === 'pointercancel' ||
+        (!start.touch && Math.hypot(event.clientX - start.x, event.clientY - start.y) > canvasClickDistance))
         placementPress.current = null;
     };
     window.addEventListener('pointerdown', press, true);
@@ -5643,11 +5648,7 @@ function Workspace() {
           if (texts.placing && canPlace && (event.target as Element).closest('.react-flow__node, .react-flow__pane') && !(event.target as Element).closest('.text-actions, .react-flow__controls')) {
             event.preventDefault(); event.stopPropagation(); const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); void texts.create(point.x, point.y); return;
           }
-          if (
-            placing && canPlace &&
-            target.closest(".react-flow__node, .react-flow__pane") &&
-            !target.closest(cardPlacementControls)
-          ) {
+          if (placing && canPlace && isCardPlacementTarget(target)) {
             event.preventDefault();
             event.stopPropagation();
             const start = placementPress.current;

@@ -1,6 +1,5 @@
 """只在本次归属核实的测试目录拼接附加探针。原始测试保持不变。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 import sys,os,runpy
 from pathlib import Path
 work=Path(sys.argv[1])

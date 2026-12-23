@@ -1,6 +1,5 @@
 """复用同一合成工作台，从固定三项探针构建随实际槽数变化的核对路径。"""
-if not __debug__:
-    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import lab_guard
 from pathlib import Path
 import runpy,sys,os
 lab=Path(__file__).resolve().parent
