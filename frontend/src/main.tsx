@@ -1920,8 +1920,12 @@ function Workspace() {
     setFramePreview(null);
     return epoch;
   }
+  // 退出保存完成后，旧文字节点可能还在渲染。按下时用当前会话区分真实编辑。
+  function canPlaceCardAfterText() {
+    return placing && (texts.isSavingClose() || !texts.hasActiveSession());
+  }
   function chooseCardPlacement() {
-    if (strokeDraw.hasPending()) return false;
+    if (strokeDraw.hasPending() || projectSelectionLock.current) return false;
     beginCreationToolChoice();
     strokeDraw.setMode(null);
     setPanTool(false);
@@ -2079,7 +2083,8 @@ function Workspace() {
         cancel();
         return;
       }
-      if (shapeText.session || connectorLabel.session || texts.nodes.some(node => node.data.editing)) return;
+      if (shapeText.session || connectorLabel.session ||
+        (texts.nodes.some(node => node.data.editing) && !canPlaceCardAfterText())) return;
       const target = event.target as HTMLElement;
       if (videoViewing?.display.base === 'inline' && !editing && !showingPlacement && !panTool && !imageGeometry.cropping && !attachmentPick &&
           !target.closest('dialog, [role=dialog], [role=menu], [aria-expanded=true]')) {
@@ -3255,6 +3260,22 @@ function Workspace() {
   const newBoardCard = boardTitle && boardTitle.projectId === state?.project.id && boardTitle.id === currentBody?.id
     ? boardTitle : undefined;
   const creatingBoardCard = useRef(false);
+  function cardSubmission(prepare: () => boolean) {
+    let epoch: number | undefined;
+    return {
+      ownsEditor: () => editorEpoch.current === epoch,
+      beforeSubmit(start: number, next: number) {
+        if (epoch === undefined) {
+          if (editorEpoch.current !== next || !prepare()) return false;
+          epoch = next;
+        } else if (epoch === start) {
+          // 原命令可以重试，只有期间未切换编辑目标时才延续编辑权。
+          epoch = next;
+        }
+        return true;
+      },
+    };
+  }
   async function createBoardCard() {
     if (!state || !currentBody || creatingBoardCard.current || composition.current) return;
     const projectId = state.project.id, sourceId = currentBody.id;
@@ -3265,54 +3286,59 @@ function Workspace() {
     };
     const readingSource = () => authority.current?.project.id === projectId &&
       bodyBinding.current?.card.id === sourceId && !workspaceRevoked.current;
-    let epoch: number | undefined;
+    const submission = cardSubmission(() => {
+      const latest = authority.current;
+      const source = latest?.cards.find(card => card.id === sourceId);
+      if (!latest || !source || !readingSource()) return false;
+      Object.assign(command.payload, boardCardPosition(latest, source.item.pose));
+      command.placement = { expected: captureSpatial(latest) };
+      return true;
+    });
     creatingBoardCard.current = true;
     try {
       await action(command, async () => {
-        if (!readingSource() || editorEpoch.current !== epoch) return;
+        if (!readingSource() || !submission.ownsEditor()) return;
         if (await editCard(id, 'body', { boardNavigation: true, valid: readingSource })) {
           titleGroup.current = { cardId: id, id: editGroup };
           setBoardTitle({ projectId, id, editing: true });
         }
-      }, { beforeSubmit: (start, next) => {
-        if (epoch !== undefined) {
-          if (epoch === start) epoch = next;
-          return true;
-        }
-        const latest = authority.current;
-        const source = latest?.cards.find(card => card.id === sourceId);
-        if (!latest || !source || !readingSource() || editorEpoch.current !== next) return false;
-        Object.assign(command.payload, boardCardPosition(latest, source.item.pose));
-        command.placement = { expected: captureSpatial(latest) };
-        epoch = next;
-        return true;
-      } });
+      }, { beforeSubmit: submission.beforeSubmit });
     } finally { creatingBoardCard.current = false; }
   }
+  const creatingCard = useRef<number | null>(null);
   async function createCard(x: number, y: number) {
-    if (!state) return;
     const placement = cardPlacement.current;
-    const id = crypto.randomUUID();
-    const editGroup = crypto.randomUUID();
-    await action(
-      {
-        commandId: crypto.randomUUID(),
-        projectId: state.project.id,
-        editGroup,
-        type: "thought.create",
-        expected: null,
-        payload: { id, title: "", text: "", x, y },
-      },
-      () => {
+    if (!state || projectSelectionLock.current || composition.current || creatingCard.current === placement) return;
+    const projectId = state.project.id, id = crypto.randomUUID(), editGroup = crypto.randomUUID();
+    const command: Extract<Command, { type: 'thought.create' }> = {
+      commandId: crypto.randomUUID(), projectId, editGroup, type: "thought.create", expected: null,
+      payload: { id, title: "", text: "", x, y },
+    };
+    const closingText = texts.isSavingClose();
+    const submission = cardSubmission(() => {
+      const current = authority.current;
+      if (workspaceRevoked.current || projectSelectionLock.current || current?.project.id !== projectId ||
+        placement !== cardPlacement.current) return false;
+      // 文字退出可能移除空文字，首次提交使用退出后的空间版本。
+      if (closingText) command.placement = { expected: captureSpatial(current) };
+      return true;
+    });
+    creatingCard.current = placement;
+    try {
+      await action(command, () => {
         // 旧请求照常确认或重试，只有原放置仍有效时才接管选区与标题编辑。
-        if (placement !== cardPlacement.current) return;
+        const current = authority.current;
+        if (workspaceRevoked.current || current?.project.id !== projectId ||
+          placement !== cardPlacement.current || !submission.ownsEditor()) return;
         setPlacing(false);
-        const card = authority.current?.cards.find((c) => c.id === id);
+        const card = current.cards.find(c => c.id === id);
         if (card) { awaitBodySelection.current = false; setSelection([card.item.id]); }
         titleGroup.current = { cardId: id, id: editGroup, created: true };
         setEditing(id);
-      },
-    );
+      }, { beforeSubmit: submission.beforeSubmit });
+    } finally {
+      if (creatingCard.current === placement) creatingCard.current = null;
+    }
   }
   async function editCard(id: string, field: "title" | "body", {
     valid = () => true,
@@ -4913,7 +4939,8 @@ function Workspace() {
         event.target.matches('.card-heading:focus-within > .move-handle') ||
         (event.target.closest('.thought-card:focus-within') && compactCardFocus())));
       // document 的本次按下也会请求结束文字编辑。只复用按下前已在保存的同一轮退出。
-      const closingText = !cardPress && shapePreset && texts.isSavingClose() &&
+      const closingText = !cardPress &&
+        ((shapePreset && texts.isSavingClose()) || (editingOnCanvas && canPlaceCardAfterText())) &&
         !document.activeElement?.closest('.canvas-text-input, .text-actions');
       editingAtPress.current = closingText ? "closingText" : cardPress || editingOnCanvas ? "editing" : null;
     };
@@ -5577,7 +5604,9 @@ function Workspace() {
           const target = event.target as Element;
           const cardControl = target.matches('.card-heading > :is(.card-title, .body-button)') ||
             (event.detail === 0 && target.matches('.card-heading > :is(.title-button, .move-handle)'));
-          const shareTextSave = shapePreset && editingAtPress.current === "closingText" && !editing;
+          // 按住期间退出保存可能已失败，松开不能替用户重试并沿用这个落点。
+          const shareTextSave = editingAtPress.current === "closingText" && !editing &&
+            (shapePreset || canPlaceCardAfterText());
           const editBlocksPlacement = (editingAtPress.current || editingOnCanvas) && !shareTextSave;
           const canPlace = !cardControl && !target.closest('.canvas-text-input, .text-actions') &&
             !editBlocksPlacement && !busy && !historyBlocked;

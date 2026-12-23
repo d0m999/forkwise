@@ -12,6 +12,15 @@
   --canvas-tool-active-ink: #623c2a;
   --canvas-tool-surface: #ffffff;
   --canvas-tool-ink: #2c2926;
+  --canvas-hint-compact-line: 14px;
+  --canvas-hint-compact-padding: 2px 6px;
+  --canvas-nav-hint-space: 40px;
+  --canvas-nav-compact-top: 52px;
+  --canvas-nav-style-gap: 14px;
+  --canvas-empty-style-width: 228px;
+  --canvas-empty-copy-width: 194px;
+  --canvas-empty-top-gap: 72px;
+  --canvas-empty-bottom-gap: 46px;
   --appearance-strong: #cf6a26;
   --appearance-active: #ffe8d5;
   --appearance-brand: #924617;

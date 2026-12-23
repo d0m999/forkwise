@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, place, test } from './writing-board-fixture';
+import { expect, place, test, type Workspace } from './writing-board-fixture';
 import { openExportMenu, openProjectMenu, openRename } from './topbar-fixture';
 
 test('创作工具从指针或 Tab 显示名称，Escape 取消放置后恢复选择', async ({ page, workspace: _workspace }) => {
@@ -1190,10 +1190,20 @@ test('边缘自动滚动在框选中持续平移，取消及关闭偏好后停�
   expect(await x()).toBe(before);
 });
 
+async function prepareLongProjectList(page: Page, workspace: Workspace) {
+  for (let i = 0; i < 10; i++) {
+    await workspace.execute(page, {
+      commandId: crypto.randomUUID(), projectId: crypto.randomUUID(), type: 'project.create', expected: null,
+      payload: { name: '研究 ' + i, workspaceDirectory: { mode: 'default' } },
+    });
+  }
+  await page.reload();
+}
+
 test.describe('固定导航与触屏分栏', () => {
   test.use({ hasTouch: true });
 
-  test('英文建卡按钮保留完整加号，右缘点按不触发对话分隔条', async ({ page, workspace: _workspace }) => {
+  async function pinEnglishChatCanvas(page: Page) {
     await page.route('**/api/agent-chat/status*', route => route.fulfill({ json: { loggedIn: false, modelAvailable: false } }));
     await page.getByRole('button', { name: 'Codex 对话', exact: true }).tap();
     const dock = page.locator('.canvas-tool-dock');
@@ -1203,6 +1213,11 @@ test.describe('固定导航与触屏分栏', () => {
     await nav.getByRole('button', { name: '语言', exact: true }).tap();
     await nav.getByRole('button', { name: 'English' }).tap();
     await nav.getByRole('button', { name: 'Keep open' }).tap();
+    return { dock, nav };
+  }
+
+  test('英文建卡按钮保留完整加号，右缘点按不触发对话分隔条', async ({ page, workspace: _workspace }) => {
+    const { dock } = await pinEnglishChatCanvas(page);
     await page.setViewportSize({ width: 920, height: 541 });
     const divider = page.locator('.chat-divider');
     await divider.press('End');
@@ -1271,6 +1286,17 @@ test.describe('固定导航与触屏分栏', () => {
     expect((await quick.boundingBox())!.x).toBe((await dock.boundingBox())!.x);
   });
 
+  test('触屏单栏固定导航让出连线样式的左缘', async ({ page, workspace: _workspace }) => {
+    await page.locator('.workspace-brand').tap();
+    const nav = page.locator('#project-navigation');
+    await nav.getByRole('button', { name: '保持展开' }).tap();
+    await page.setViewportSize({ width: 521, height: 433 });
+    const summary = page.locator('.connector-style-summary');
+    await summary.tap({ position: { x: 8, y: 20 }, timeout: 2000 });
+    await expect(summary).toHaveAttribute('aria-expanded', 'true');
+    await expect(nav).toBeVisible();
+  });
+
   test('单栏固定导航旁的建卡按钮中心能进入放置', async ({ page, workspace: _workspace }) => {
     await page.locator('.workspace-brand').tap();
     await page.locator('#project-navigation').getByRole('button', { name: '保持展开' }).tap();
@@ -1319,4 +1345,196 @@ test.describe('固定导航与触屏分栏', () => {
     await expect.poll(async () => (await workspace.state()).images).toHaveLength(1);
     expect(saves).toBe(2);
   });
+
+  test('矮窗重开固定导航及键盘返回列表时，焦点行完整可见', async ({ page, workspace }) => {
+    await prepareLongProjectList(page, workspace);
+    const brand = page.locator('.workspace-brand');
+    const nav = page.locator('#project-navigation');
+    await brand.tap();
+    await nav.getByRole('button', { name: '保持展开' }).tap();
+    await page.setViewportSize({ width: 641, height: 375 });
+    await page.keyboard.press('Escape');
+    await expect(brand).toBeFocused();
+    await page.keyboard.press('Enter');
+    const rows = nav.locator('.project-nav-list button');
+    await expect(rows.first()).toBeFocused();
+    await expect(rows.first()).toBeInViewport({ ratio: 1, timeout: 2000 });
+    await page.keyboard.press('End');
+    await expect(rows.last()).toBeFocused();
+    await expect(rows.last()).toBeInViewport({ ratio: 1, timeout: 2000 });
+    await page.setViewportSize({ width: 641, height: 400 });
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Tab');
+    await expect(nav.locator('.project-nav-create')).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(rows.first()).toBeFocused();
+    await expect(rows.first()).toBeInViewport({ ratio: 1, timeout: 2000 });
+  });
+
+  for (const expanded of [false, true]) test(`聊天并排主区增至 700px 后，固定导航旁仍能点按英文建卡入口 · 样式${expanded ? '展开' : '收起'}`, async ({ page, workspace: _workspace }) => {
+    const { dock, nav } = await pinEnglishChatCanvas(page);
+    for (const width of [699, 700]) {
+      await page.setViewportSize({ width: width + 320, height: 641 });
+      await page.locator('.chat-divider').press('Home');
+      await expect(page.locator('.canvas')).toHaveCSS('width', width + 'px');
+      if (expanded && width === 699) await page.locator('.connector-style-summary').tap();
+    }
+    await expect(page.locator('.connector-style-summary')).toHaveAttribute('aria-expanded', String(expanded));
+    const style = page.locator('.connector-style-panel');
+    const panel = (await style.boundingBox())!;
+    const navigation = (await nav.boundingBox())!;
+    for (const selector of ['h2', 'p']) {
+      const text = page.locator(`.workspace-empty ${selector}`);
+      await expect(text).toBeInViewport({ ratio: 1 });
+      await expect(text).toHaveCSS('clip-path', 'none');
+      const box = (await text.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(navigation.x + navigation.width);
+      expect(box.x + box.width <= panel.x || box.y >= panel.y + panel.height).toBe(true);
+    }
+    await page.locator('.workspace-empty button').tap({ timeout: 2000 });
+    await expect(dock.getByRole('button', { name: 'Card', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(nav).toBeVisible();
+  });
+
+  test('并排聊天时，键盘吸附提示不遮挡固定导航旁的建卡按钮和说明', async ({ page, workspace: _workspace }) => {
+    const { dock, nav } = await pinEnglishChatCanvas(page);
+    for (const height of [541, 640]) {
+      await page.setViewportSize({ width: 800, height });
+      const divider = page.locator('.chat-divider');
+      await expect(divider).toHaveAttribute('aria-valuemax', '400');
+      await divider.press('End');
+      await expect(page.locator('.canvas')).toHaveCSS('width', '400px');
+      await dock.getByRole('button', { name: 'Pan', exact: true }).press('Tab');
+      const hint = dock.getByRole('tooltip', { name: /Snap/ });
+      await expect(hint).toBeVisible();
+      const box = (await hint.boundingBox())!;
+      const target = page.locator(height === 541 ? '.workspace-empty button' : '.workspace-empty p');
+      await expect(target).toBeVisible();
+      await expect(target).toHaveCSS('clip-path', 'none');
+      expect.soft(box.x + box.width).toBeLessThanOrEqual((await target.boundingBox())!.x);
+      expect.soft(box.y + box.height).toBeLessThan((await page.locator('.canvas-quick-tools').boundingBox())!.y);
+      const panel = (await nav.boundingBox())!;
+      expect.soft(panel.y + panel.height).toBeLessThan(box.y);
+    }
+  });
+});
+
+test('并排聊天主区增至 700px 后，固定导航长列表仍为吸附提示留出空间', async ({ page, workspace }) => {
+  await prepareLongProjectList(page, workspace);
+  await page.route('**/api/agent-chat/status*', route => route.fulfill({ json: { loggedIn: false, modelAvailable: false } }));
+  await page.getByRole('button', { name: 'Codex 对话', exact: true }).click();
+  await page.locator('.workspace-brand').click();
+  const nav = page.locator('#project-navigation');
+  await nav.getByRole('button', { name: '保持展开', exact: true }).click();
+  for (const height of [640, 641]) {
+    await page.setViewportSize({ width: 1020, height });
+    await page.locator('.chat-divider').press('Home');
+    await expect(page.locator('.canvas')).toHaveCSS('width', '700px');
+    await page.getByRole('button', { name: '对齐吸附', exact: true }).hover();
+    const hint = page.getByRole('tooltip', { name: /对齐吸附/ });
+    await expect(hint).toBeVisible();
+    const panel = (await nav.boundingBox())!;
+    expect.soft(panel.y + panel.height).toBeLessThan((await hint.boundingBox())!.y);
+  }
+});
+
+function placementCommand(data: unknown) {
+  if (!data || typeof data !== 'object' || !('type' in data) ||
+      (data.type !== 'text.edit' && data.type !== 'thought.create')) return null;
+  if (!('commandId' in data) || typeof data.commandId !== 'string' || !data.commandId.trim()) {
+    throw new Error(`${data.type} 缺少有效的命令 ID`);
+  }
+  return { type: data.type, commandId: data.commandId };
+}
+
+test('按住建卡落点期间文字退出保存失败，松开不重试也不重放旧落点', async ({ page, workspace }) => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const edits: string[] = [], creates: string[] = [];
+  await page.route('**/api/mapping/execute', async route => {
+    const command = placementCommand(route.request().postDataJSON());
+    if (command?.type === 'thought.create') creates.push(command.commandId);
+    if (command?.type !== 'text.edit') return route.continue();
+    edits.push(command.commandId);
+    if (edits.length === 1) {
+      await gate;
+      return route.fulfill({ status: 503, json: { code: 'SAVE_FAILED', message: '文字退出保存失败' } });
+    }
+    return route.continue();
+  });
+  try {
+    const pane = page.locator('.react-flow__pane');
+    await page.getByRole('button', { name: '文字', exact: true }).click();
+    await pane.click({ position: { x: 350, y: 350 } });
+    const editor = page.getByRole('textbox', { name: '独立文字' });
+    await editor.fill('手动重试');
+    await editor.press('Escape');
+    await expect.poll(() => edits.length).toBe(1);
+    const card = page.getByRole('button', { name: '卡片', exact: true });
+    await card.click();
+    await pane.hover({ position: { x: 80, y: 100 } });
+    await page.mouse.down();
+    release();
+    const status = page.locator('.save-state');
+    await expect(status).toContainText('文字退出保存失败');
+    await page.mouse.up();
+    await expect(editor).toHaveText('手动重试', { timeout: 1500 });
+    expect((await workspace.state()).cards).toHaveLength(0);
+    await expect(status).toContainText('文字退出保存失败', { timeout: 1500 });
+    expect(edits).toHaveLength(1);
+    expect(creates).toHaveLength(0);
+
+    await editor.click();
+    await editor.press('Escape');
+    await expect(editor).toBeHidden();
+    expect(edits).toEqual([edits[0], edits[0]]);
+    if (await card.getAttribute('aria-pressed') !== 'true') await card.click();
+    await pane.click({ position: { x: 700, y: 200 } });
+    await expect(page.getByLabel('卡片标题', { exact: true })).toBeFocused();
+    expect(creates).toHaveLength(1);
+    expect((await workspace.state()).cards[0]!.item.pose).toMatchObject({ x: 700, y: 200 });
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});
+
+test('文字退出保存期间选卡片，首次落点等待保存后只建一张并进入标题编辑', async ({ page, workspace }) => {
+  let release!: () => void, held = false;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const creates: string[] = [];
+  await page.route('**/api/mapping/execute', async route => {
+    const command = placementCommand(route.request().postDataJSON());
+    if (command?.type === 'thought.create') creates.push(command.commandId);
+    if (command?.type !== 'text.edit') return route.continue();
+    const response = await route.fetch();
+    held = true;
+    await gate;
+    await route.fulfill({ response });
+  });
+  try {
+    const pane = page.locator('.react-flow__pane');
+    await page.getByRole('button', { name: '文字', exact: true }).click();
+    await pane.click({ position: { x: 350, y: 350 } });
+    const editor = page.getByRole('textbox', { name: '独立文字' });
+    await editor.fill('退出保存');
+    await editor.press('Escape');
+    await expect.poll(() => held).toBe(true);
+    await page.getByRole('button', { name: '卡片', exact: true }).click();
+    await pane.click({ position: { x: 80, y: 100 } });
+    expect(creates).toHaveLength(0);
+    release();
+    const title = page.getByLabel('卡片标题', { exact: true });
+    await expect(title).toBeFocused({ timeout: 3000 });
+    await title.fill('首次落点');
+    await title.press('Enter');
+    await expect.poll(async () => (await workspace.state()).cards.map(card => card.title)).toEqual(['首次落点']);
+    const state = await workspace.state();
+    expect(state.cards[0]!.item.pose).toMatchObject({ x: 80, y: 100 });
+    expect(state.texts?.[0]?.content.runs[0]?.text).toBe('退出保存');
+    expect(creates).toHaveLength(1);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
 });

@@ -7,7 +7,7 @@ import { NewProjectIcon } from './new-project';
 
 type WorkspaceAction = { disabled: boolean; open: (source: HTMLButtonElement) => void };
 
-function revealRow(panel: HTMLDivElement, current: HTMLButtonElement) {
+function revealInPanel(panel: HTMLDivElement, current: HTMLButtonElement) {
   // 列表底边可能落在半像素处，clientHeight 会向上取整。
   const bounds = panel.getBoundingClientRect();
   const top = bounds.top + panel.clientTop;
@@ -42,6 +42,11 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
   const t = useMessages();
   const english = useContext(WorkspaceLanguage) === 'en';
   const navigation = useRef<HTMLDivElement>(null);
+  function revealRow(panel: HTMLDivElement, current: HTMLButtonElement) {
+    revealInPanel(panel, current);
+    // 矮窗的导航本身也能滚动。列表滚完后按焦点行的新位置调整外层。
+    if (current === document.activeElement && navigation.current) revealInPanel(navigation.current, current);
+  }
   const [languagesOpen, setLanguagesOpen] = useState(false);
   const languageButton = useRef<HTMLButtonElement>(null);
   function closeLanguages() {
@@ -104,20 +109,23 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
     const label = nameRow?.querySelector<HTMLElement>('.project-name');
     const nav = navigation.current;
     if (!panel || !tip || !label || !nameRow || !nav) return;
-    // 浮层只滚动列表。全名提示独立定位，首尾行也不会被滚动区裁掉。
+    // 全名提示独立定位，仅跟随列表和导航内仍可见的项目行。
     const position = () => {
       const row = nameRow.getBoundingClientRect();
       const bounds = panel.getBoundingClientRect();
-      tip.hidden = label.scrollWidth <= label.clientWidth || row.bottom <= bounds.top || row.top >= bounds.bottom;
+      const outer = nav.getBoundingClientRect();
+      const visibleTop = Math.max(bounds.top, outer.top + nav.clientTop);
+      const visibleBottom = Math.min(bounds.bottom, outer.bottom - nav.clientTop);
+      tip.hidden = label.scrollWidth <= label.clientWidth || row.bottom <= visibleTop || row.top >= visibleBottom;
       if (tip.hidden) return;
-      const right = nav.getBoundingClientRect().right;
+      const right = outer.right;
       tip.style.setProperty('--nav-edge', `${right}px`);
       tip.toggleAttribute('data-beside', innerWidth - right >= 160);
       if (tip.offsetHeight > innerHeight) tip.removeAttribute('data-beside');
       const height = tip.getBoundingClientRect().height;
       const lastBottom = panel.lastElementChild!.getBoundingClientRect().bottom;
       const top = tip.hasAttribute('data-beside') ? Math.min(row.top, innerHeight - height)
-        : lastBottom + height <= bounds.bottom ? lastBottom
+        : lastBottom + height <= visibleBottom ? lastBottom
         : row.bottom + height <= innerHeight ? row.bottom : row.top - height;
       tip.style.top = `${Math.max(0, top)}px`;
     };
@@ -126,10 +134,12 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
     };
     position();
     panel.addEventListener('scroll', position);
+    nav.addEventListener('scroll', position);
     window.addEventListener('resize', position);
     window.addEventListener('pointermove', dismiss);
     return () => {
       panel.removeEventListener('scroll', position);
+      nav.removeEventListener('scroll', position);
       window.removeEventListener('resize', position);
       window.removeEventListener('pointermove', dismiss);
     };
@@ -143,6 +153,7 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
       if (current === document.activeElement) revealRow(panel, current);
     });
     observer.observe(panel);
+    if (navigation.current) observer.observe(navigation.current);
     return () => observer.disconnect();
   }, [tabStop?.id, tabStop?.name, mobile, switchMessage]);
 
@@ -206,7 +217,15 @@ export function ProjectNavigation({ projects, activeProjectId, switchMessage, pi
         return <button type="button" key={project.id} data-project-id={project.id} aria-disabled={disabled || undefined}
           aria-current={current} tabIndex={project === tabStop ? 0 : -1}
           onMouseEnter={event => setNameRow(event.currentTarget)} onMouseLeave={() => setNameRow(null)}
-          onFocus={event => { setFocusedId(project.id); setNameRow(event.currentTarget); }} onBlur={() => setNameRow(null)}
+          onFocus={event => {
+            // 导航内 Shift+Tab 返回同一行时只校正外层，弹窗关闭时的临时还焦保留列表滚动位置。
+            const nav = navigation.current;
+            if (project === tabStop && nav?.contains(event.relatedTarget) && nav.scrollHeight > nav.clientHeight) {
+              revealInPanel(nav, event.currentTarget);
+            }
+            setFocusedId(project.id);
+            setNameRow(event.currentTarget);
+          }} onBlur={() => setNameRow(null)}
           onClick={event => { if (!disabled) onSelect(project.id, event.currentTarget); }}>
           <span className="project-name">{project.name}</span>
           {current && <span className="project-current">
