@@ -62,10 +62,23 @@ for group, expected, code in (
     batch = ref / ('A-' + group)
     log = read(batch / 'tests.log')
     controls[group] = playwright_counts(log)
+    # worker 意外退出也会被 Playwright 计作 failed，主进程仍返回 1。
+    if 'worker process exited unexpectedly' in log:
+        sys.exit(f'对照批次终态异常：{group}，Playwright worker 意外退出')
     # 退出码记录和 playwright_counts.py 同版引入；此前的历史回执只有报告文本。
-    legacy = '实验进程退出码：' not in log and 'playwright_counts.py' not in json.loads(read(batch / 'lab.json'))
-    if controls[group] != expected or (not legacy and not log.rstrip().endswith(f'实验进程退出码：{code}')):
-        sys.exit(f'对照批次终态异常：{group}，实收 {controls[group]}，预期 {expected}、退出码 {code}')
+    _, marker, actual = log.rstrip().rpartition('实验进程退出码：')
+    legacy = not marker and 'playwright_counts.py' not in json.loads(read(batch / 'lab.json'))
+    if controls[group] != expected or (not legacy and actual != str(code)):
+        sys.exit(f'对照批次终态异常：{group}，实收 {controls[group]}、退出码 {actual if marker else "缺失"}，'
+                 f'预期 {expected}、退出码 {code}')
+
+widths = [800, 521, 820, 900, 641, 1280]
+expected_notices = ['lock-800', *(f'place-{width}' for width in widths)]
+for stage, field, expected in [('notice', 'key', expected_notices), ('hint', 'w', widths)]:
+    for device in ('fine', 'touch'):
+        sampled = [item[field] for item in rows('before-' + stage, stage, device)]
+        if sorted(sampled) != sorted(expected):
+            sys.exit(f'对照采样不完整：before-{stage} {device}，实收 {sampled}')
 
 baseline=measure('before-cost')
 current=measure('final-cost')

@@ -41,6 +41,8 @@ class PreparationTest(unittest.TestCase):
             for group, invalid in (
                 ('before-cost', '  1 passed (1.0s)\n实验进程退出码：0\n'),
                 ('before-hint', '  2 failed\n实验进程退出码：130\n'),
+                ('before-hint', '    Error: worker process exited unexpectedly (code=null, signal=SIGKILL)\n'
+                                '  2 failed\n实验进程退出码：1\n'),
                 ('before-notice', '  2 failed\n实验进程退出码：-9\n'),
                 ('before-notice', '  2 failed\n'),
             ):
@@ -52,6 +54,16 @@ class PreparationTest(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(f'对照批次终态异常：{group}', result.stderr)
                     path.write_text(logs[group])
+
+            # 主进程与两项失败计数都正常，但触控只写完第一个画面。
+            notices = ['place-800', 'lock-800', 'place-521', 'place-820', 'place-900', 'place-641', 'place-1280']
+            for device, keys in [('fine', notices), ('touch', notices[:1])]:
+                path = root / 'A-before-notice' / f'mixed-{device}-zh.jsonl'
+                path.write_text(''.join(json.dumps({'stage': 'notice', 'data': {'key': key}}) + '\n' for key in keys))
+            result = subprocess.run([sys.executable, lab / 'progressive-summary.py', root],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('对照采样不完整：before-notice touch', result.stderr)
 
     def test_behavior_collection_detects_renamed_case(self):
         work = Path(subprocess.check_output([sys.executable, lab / 'lab.py', 'init'], text=True).strip())
