@@ -1,3 +1,4 @@
+import { populateNavigation } from './layout-projects';
 import { test, expect } from './writing-board-fixture';
 import { appendFileSync } from 'node:fs';
 import { measure } from './narrow-measure';
@@ -68,14 +69,7 @@ for (const fit of [false, true])
               }
               return r.continue();
             });
-            for (let i = 0; i < 11; i++)
-              await workspace.execute(page, {
-                commandId: crypto.randomUUID(),
-                projectId: crypto.randomUUID(),
-                type: 'project.create',
-                expected: null,
-                payload: { name: 'Research and investments · 研究 ' + i, workspaceDirectory: { mode: 'default' } },
-              });
+            await populateNavigation(page, workspace);
             await page.reload();
             await page.route('**/api/agent-chat/status*', (r) =>
               r.fulfill({ json: { loggedIn: false, modelAvailable: false } }),

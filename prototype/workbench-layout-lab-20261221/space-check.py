@@ -1,11 +1,12 @@
 """Reuse the frozen motion tests inside their disposable work directory."""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 import sys,runpy,shutil
-mode=sys.argv[2]
+if 'mode' not in globals():mode=sys.argv[2]
 assert mode in ['control','space']
-sys.argv[2]='motion'
 from pathlib import Path
 lab=Path(__file__).resolve().parent
-base=runpy.run_path(str(lab/'layer-check.py'))
+base=runpy.run_path(str(lab/'layer-check.py'), init_globals={'mode':'motion'})
 tests=base['tests']
 source=base['source']
 for name in ['space-probe.ts','space-paths.ts']:

@@ -1,4 +1,6 @@
 """只读比较同一标题的原图，列出文本区内连续改变的竖线，不改图。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 import json, math, stat, sys
 from pathlib import Path
 from PIL import Image

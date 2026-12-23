@@ -17,15 +17,7 @@
       const scroll=async(direction:number)=>{
         const b=(await dock.boundingBox())!, x=direction>0?b.x+b.width-14:b.x+12,y=b.y+b.height/2;
         const step=direction*(direction>0?(touch?44:36):Math.min(130,await dock.evaluate(e=>e.scrollLeft)+10));
-        if(touch){
-          for(let k=0;k<=8;k++){
-            await remote.send('Input.dispatchTouchEvent',{type:k?'touchMove':'touchStart',touchPoints:[{x:x-(step+16*direction)*k/8,y,id:1}]});
-            await page.evaluate(()=>new Promise<void>(done=>requestAnimationFrame(()=>done())));
-          }
-          await page.waitForTimeout(100);
-          await remote.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-        }else{await page.mouse.move(x,y);await page.mouse.wheel(step,0)}
-        await page.waitForTimeout(240);
+        await scrollToolbar(page,remote,touch,x,y,step,direction);
       };
       const reset=async()=>{
         let n=0;

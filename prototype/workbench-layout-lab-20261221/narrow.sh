@@ -5,7 +5,7 @@ umask 077
 cd "$(dirname "$0")"
 work=$(python3 lab.py init)
 echo "实验目录 $work"
-trap 'python3 lab.py close "$work"' EXIT
+trap 'python3 lab.py close "$work" || exit 1' EXIT
 python3 lab.py build "$work" A built
 target="$work/A/frontend/tests"
 sed -n '/^function measure()/,/^}/p' layout.spec.ts | sed '1s/^/export /' >"$target/narrow-measure.ts"

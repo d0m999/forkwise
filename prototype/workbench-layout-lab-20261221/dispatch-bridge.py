@@ -1,4 +1,6 @@
 """只在已核验的实验副本中切换 React Flow 的交互模式，保留原生 click 和内部选区重置。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 from pathlib import Path
 from runpy import run_path
 
@@ -39,21 +41,8 @@ replace('  const editingAtPress = useRef', '''  const [touchPane, setTouchPane] 
   const paneTap = useRef<{ down: PointerEvent; released: boolean; cancelled: boolean } | null>(null);
   const editingAtPress = useRef''')
 
-# 撤销提示在同一 window 捕获阶段关闭会触发渲染。按下监听保持注册，处理时仍读最新编辑状态。
-replace('memo, useCallback, useEffect, useLayoutEffect', 'memo, useCallback, useEffect, useEffectEvent, useLayoutEffect')
-replace("    window.addEventListener('pointerdown', press, true);\n", '')
-replace("      window.removeEventListener('pointerdown', press, true);\n", '')
-replace('  useEffect(() => {\n    // 在极矮窗的卡片上', '  // 在极矮窗的卡片上')
-replace('    const press = (event: PointerEvent) => {', '  const press = useEffectEvent((event: PointerEvent) => {')
-replace('    };\n    const toggleLock = (event: KeyboardEvent) => {', '''  });
-  useLayoutEffect(() => {
-    window.addEventListener('pointerdown', press, true);
-    return () => window.removeEventListener('pointerdown', press, true);
-  }, []);
-  useEffect(() => {
-    const toggleLock = (event: KeyboardEvent) => {''')
-
-press = '      editingAtPress.current = closingText ? "closingText" : cardPress || editingOnCanvas ? "editing" : null;'
+# 正式入口已经保持按下监听注册，实验只追加触屏探针。
+press = '    editingAtPress.current = closingText ? "closingText" : cardPress || editingOnCanvas ? "editing" : null;'
 replace(press, press + '''
       // window 捕获先于 React 根节点分派。触摸的 click 晚于 pointerup，直到下一次按下再切换模式。
       const touch = event.pointerType === 'touch' && event.target instanceof Element &&

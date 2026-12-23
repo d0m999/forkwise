@@ -1,4 +1,6 @@
 """Recompute independent geometry and reachability gates from raw Playwright samples."""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 import json,stat,sys
 from pathlib import Path
 from collections import Counter

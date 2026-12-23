@@ -59,7 +59,7 @@ function watchStability(){
       flow:w.__viewportLab?.getViewport(),stats:{...w.layoutStats},pending:w.layoutPending??null});
   }
   w.startStability=(name:string)=>{
-    if(action)throw Error('overlapping measurements');
+    if(action)throw Error('上一次测量尚未结束');
     frames.length=0;action=name;started=clock();
     return {started,stats:{...w.layoutStats}};
   };

@@ -463,8 +463,7 @@ export function useCanvasTexts(
           : save.status),
     operationScope: operations.pending || operations.error ? operations.scope : mixedConflict.hasPending() || mixedConflict.error ? '画布' : '文字',
     hasPending: () => hasPendingEdit() || operations.hasPending(),
-    hasActiveSession: () => current.current !== null,
-    isSavingClose: save.isSavingClose,
+    closePhase: save.closePhase,
     // 移动、缩放已结束时可先点撤销，travel 会等待 finish 确认整条队列。
     blocksUndo: () => hasPendingEdit() || operations.blocksUndo(),
     hasWorkspaceRecovery: !!(save.recoveries.length || mixedConflict.recoveries.length ||

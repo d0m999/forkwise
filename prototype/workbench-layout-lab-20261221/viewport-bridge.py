@@ -1,4 +1,6 @@
 """仅在实验副本连接当前 React Flow 实例，不修改页面渲染或读写业务数据。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 import json, os, stat, sys
 from pathlib import Path
 base = Path(sys.argv[1])

@@ -1,4 +1,6 @@
 """区分模态期间主动隐藏与可见画布的遮挡，保留每次原始回访判定。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 from pathlib import Path
 import json,sys,stat
 root=Path(sys.argv[1])

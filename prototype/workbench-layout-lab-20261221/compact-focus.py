@@ -1,4 +1,6 @@
 """在同一候选另测手势后直接按 Enter，保留原 Tab 路径。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 from pathlib import Path
 import json, os, stat, sys
 lab = Path(__file__).resolve().parent

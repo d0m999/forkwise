@@ -1,4 +1,6 @@
 """为已跑完的三组生成离线对照页。图片按相对路径读取，保留原像素。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 from pathlib import Path
 import json, os, stat, sys
 os.umask(0o077)
@@ -48,6 +50,21 @@ function title(k){
  const [input,lang,size,expand]=k.split('-');return (input==='touch'?'触屏':'鼠标')+' · '+size.replace('x',' × ')+' · 样式'+(expand==='open'?'展开':'收起');
 }
 const select=by('scenario');for(const k in data)select.add(new Option(title(k),k));
+const parts={cta:'建卡入口',style:'样式面板',nav:'固定导航',quick:'快捷栏',dock:'创作栏',snap:'吸附按钮',zoom:'缩放控件',divider:'分隔条',tip:'吸附提示',title:'标题',desc:'说明'};
+const reasons={unpinned:'导航未固定',icon:'图标尺寸不符',hits:'建卡入口未全部命中',scroll:'页面出现滚动条',
+ 'tip-pointer':'提示拦截指针','style-input':'样式面板操作失败','focus-tip':'聚焦未显示提示',state:'布局状态不符',row:'导航行焦点或可见性异常',
+ 'tip-after-tab':'移焦后提示仍可见',hover:'悬停未显示提示','hover-move':'悬停时建卡入口移动','tip-after-leave':'指针离开后提示仍可见',
+ placement:'未进入放置模式',escape:'退出后未返回选择工具'};
+function describe(code){
+ if(reasons[code])return reasons[code];
+ const [a,b,c]=code.split('-');
+ if(a==='missing')return '缺少'+parts[b];
+ if(a==='outside')return parts[b]+'超出画布';
+ if(a==='move')return parts[b]+'发生位移';
+ if(b==='no')return parts[a]+'缺少文字';
+ if(b==='text')return parts[a]+'文字'+(c==='outside'?'超出画布':c==='overflow'?'超出容器':'与'+parts[c]+'重叠');
+ return parts[a]&&parts[b]?parts[a]+'与'+parts[b]+'重叠':'未分类异常：'+code;
+}
 function view(k){
  select.value=k;by('where').textContent=title(k);by('pictures').replaceChildren();
  by('note').textContent=k.startsWith('extra')?'快捷栏临时增加一个同规格的占位按钮，只检验空间是否足够。触屏场景请留意「New card」右侧与分隔条的交界。':k.startsWith('scrolled')?'滚动到导航底端，核对六个操作和工具栏末项。':'对齐吸附提示已由键盘触发。对照提示、样式面板、建卡入口及导航底部。';
@@ -56,7 +73,7 @@ function view(k){
   const [src,hits,errors]=data[k][g],sec=document.createElement('section');
   const h=document.createElement('b');h.textContent=titles[g];sec.append(h);
   const text=document.createElement('span');text.textContent=hits===null?'滚动后画面':'建卡命中 '+hits+' / 9';
-  if(errors.length){const e=document.createElement('em');e.textContent='　'+errors.map(s=>s==='tip-style'?'吸附提示压住样式面板':s).join('、');text.append(e)}
+  if(errors.length){const e=document.createElement('em');e.textContent='　'+errors.map(describe).join('、');text.append(e)}
   sec.append(text);const a=document.createElement('a');a.href=src;a.target='_blank';a.rel='noopener';const im=new Image();im.src=src;im.alt=titles[g]+' '+title(k);a.append(im);sec.append(a);by('pictures').append(sec);
  }
 }

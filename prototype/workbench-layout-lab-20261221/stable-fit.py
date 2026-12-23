@@ -262,10 +262,8 @@ def unify(files, lab):
     files['joint-fit'] = joint + '\n' + regular(lab/'stable-coordinator.ts').read_text()
 
 
-def main():
+def main(work, mode):
     lab = Path(__file__).resolve().parent
-    work = Path(sys.argv[1])
-    mode = sys.argv[2]
     if mode not in ('baseline', 'unified') or work.parent != Path('/private/tmp') or not work.name.startswith('fw-layout-'):
         raise ValueError((work, mode))
     tests = work / 'A/frontend/tests'
@@ -290,4 +288,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    main(Path(sys.argv[1]), sys.argv[2])

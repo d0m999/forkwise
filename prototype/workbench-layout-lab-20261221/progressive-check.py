@@ -1,12 +1,12 @@
 """复用同一合成工作台，从固定三项探针构建随实际槽数变化的核对路径。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 from pathlib import Path
 import runpy,sys,os
 lab=Path(__file__).resolve().parent
-ctx=runpy.run_path(str(lab/'active-check.py'))
-reg,tests=ctx['reg'],ctx['tests']
-src=reg(tests/'frequent-cost.spec.ts').read_text()
-head=src[:src.index('      for(const s of sizes){')]
-end=src[src.index('      save(\'writes\',writes);'):]
+bridge=runpy.run_path(str(lab/'geometry-bridge.py'))
+reg=bridge['regular']
+tests,head,end=bridge['frequent_template'](Path(sys.argv[1]))
 for mode in sys.argv[2:]:
     dst=tests/('progressive-'+mode+'.spec.ts')
     if os.path.lexists(dst):reg(dst)

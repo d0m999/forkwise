@@ -1,3 +1,4 @@
+import { populateNavigation } from './layout-projects';
 import { appendFileSync } from 'node:fs';
 import type { Locator } from '@playwright/test';
 import { test, expect } from './writing-board-fixture';
@@ -90,10 +91,7 @@ for (const touch of [false, true]) test.describe(touch ? 'mixed-touch-zh' : 'mix
       if (withFile) expect.soft(target.attachment?.ok, stage + ' 附件中心').toBe(true);
     };
     try {
-      for (let i = 0; i < 11; i++) await workspace.execute(page, {
-        commandId: crypto.randomUUID(), projectId: crypto.randomUUID(), type: 'project.create', expected: null,
-        payload: { name: 'Research and investments · 研究 ' + i, workspaceDirectory: { mode: 'default' } },
-      });
+      await populateNavigation(page, workspace);
       await page.reload();
       await activate(button('Codex 对话'));
       await activate(button('新建对话'));

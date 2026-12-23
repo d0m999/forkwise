@@ -1,4 +1,6 @@
 """独立复算回访偏移与停稳、过渡状态，任何缺采或遮挡均不算通过。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 from pathlib import Path
 import sys,json,subprocess,stat
 root=Path(sys.argv[1])

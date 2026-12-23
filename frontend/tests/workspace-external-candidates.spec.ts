@@ -73,6 +73,11 @@ test('同名项目切换后，授权选区、批准候选后的刷新和定位�
     await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-project-id', secondId);
   } finally { resume(); }
   expect(await (await page.request.get(`${workspace.origin}/api/mapping/projects/${first.project.id}`)).json()).toEqual(first);
+  // 工具仍在等待落点时，候选的来源按钮也应只打开来源。
+  await page.getByRole('button', { name: '卡片', exact: true }).click();
+  await page.getByRole('button', { name: '查看外部 AI 候选来源' }).click();
+  await expect(page.getByRole('dialog', { name: '外部 AI 候选来源' })).toBeVisible();
+  expect((await (await page.request.get(`${workspace.origin}${projectPath}`)).json()).cards).toHaveLength(3);
 });
 
 test('正式工作台选中并批准候选，编译 MCP 竞交与回执恢复只建一卡一步', async ({ page, workspace }, testInfo) => {

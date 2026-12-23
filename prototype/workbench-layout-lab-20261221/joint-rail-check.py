@@ -1,12 +1,13 @@
 """只在一次性测试副本扩充命中记录。保留旧的分栏和拖动断言。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 from pathlib import Path
 from runpy import run_path
 import sys
 mode=sys.argv[2]
 assert mode in ('baseline','rail')
-sys.argv[2]='space'
 lab=Path(__file__).resolve().parent
-tests=run_path(str(lab/'space-check.py'))['tests']
+tests=run_path(str(lab/'space-check.py'),init_globals={'mode':'space'})['tests']
 probe=tests/'space-probe.ts'
 old=probe.read_text()
 anchor="misses.push([x,y,hit?.getAttribute('class')])"

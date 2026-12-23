@@ -1,14 +1,14 @@
 """只在本次归属核实的测试目录拼接附加探针。原始测试保持不变。"""
-import sys,os,json,runpy,stat
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+import sys,os,runpy
 from pathlib import Path
 work=Path(sys.argv[1])
 lab=Path(__file__).resolve().parent
+bridge=runpy.run_path(str(lab/'geometry-bridge.py'))
+reg=bridge['regular']
 tests=work/'A/frontend/tests'
-reg=runpy.run_path(str(lab/'geometry-bridge.py'))['regular']
-assert work.parent==Path('/private/tmp') and work.name.startswith('fw-layout-')
-for folder in (work,work/'A',tests.parent,tests):
-    assert stat.S_ISDIR(folder.lstat().st_mode) and folder.lstat().st_uid==os.getuid()
-assert json.loads(reg(work/'owner.json').read_text())==dict(root=str(lab.parents[1]),uid=os.getuid(),id=work.name)
+bridge['check_workspace'](work, tests)
 def write(name,s):
     f=tests/('active-'+name+'.spec.ts')
     if os.path.lexists(f):reg(f)

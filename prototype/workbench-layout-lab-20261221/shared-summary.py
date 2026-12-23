@@ -1,6 +1,9 @@
 """对照与候选同一构建。独立重算五组按钮、动态分配、业务动作和相邻回归。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+from playwright_counts import playwright_counts
 from pathlib import Path
-import json,re,stat,sys,itertools
+import json,stat,sys,itertools
 root=Path(sys.argv[1])
 devices=('fine','touch')
 def read(p):
@@ -12,7 +15,7 @@ def rows(label,key,device=None):
 def get(label,key):return rows('final-'+label,key)
 def result(label):
     log=read(root/('A-'+label)/'tests.log')
-    return {k:int(n) for n,k in re.findall(r'^  (\d+) (passed|failed|skipped|interrupted)',log,re.M)}
+    return playwright_counts(log)
 def hashes(name):
     return {s.split()[1]:s.split()[0] for s in read(root/(name+'.sha256')).splitlines()}
 def hit(b,touch):

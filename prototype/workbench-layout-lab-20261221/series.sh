@@ -14,6 +14,7 @@ for m in compact-check compact-fit compact-focus priority-check priority-fit pri
 done
 python3 priority-check.py "$work" portals
 python3 series-check.py "$work" return series-negative
+work="$work" bash -e geometry-verify.sh
 rc=0
 probe() {
   label=$1

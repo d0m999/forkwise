@@ -14,6 +14,32 @@ def regular(path):
     return path
 
 
+def check_workspace(work, *folders, group='A'):
+    if work.parent != Path('/private/tmp') or not work.name.startswith('fw-layout-'):
+        raise ValueError(work)
+    for folder in (work, work / group, work / group / 'frontend', *folders):
+        entry = folder.lstat()
+        if not stat.S_ISDIR(entry.st_mode) or entry.st_uid != os.getuid():
+            raise ValueError(folder)
+    owner = json.loads(regular(work / 'owner.json').read_text())
+    if owner != dict(root=str(Path(__file__).resolve().parents[2]), uid=os.getuid(), id=work.name):
+        raise ValueError('实验目录归属不符')
+
+
+def template_parts(source, start, end):
+    if source.count(start) != 1 or source.count(end) != 1 or source.index(start) >= source.index(end):
+        raise ValueError(f'用例模板已变化，无法唯一定位片段：{start} → {end}')
+    return source[:source.index(start)], source[source.index(end):]
+
+
+def frequent_template(work):
+    tests = work / 'A/frontend/tests'
+    check_workspace(work, tests)
+    source = regular(tests / 'frequent-cost.spec.ts').read_text()
+    start, end = '      for(const s of sizes){', "      save('writes',writes);"
+    return tests, *template_parts(source, start, end)
+
+
 def change(source, old, new):
     if source.count(old) != 1:
         raise ValueError(old)
@@ -98,16 +124,8 @@ def patch_create(source):
 def main():
     lab = Path(__file__).resolve().parent
     work = Path(sys.argv[1])
-    if work.parent != Path('/private/tmp') or not work.name.startswith('fw-layout-'):
-        raise ValueError(work)
     src = work/'A/frontend/src'
-    for folder in (work, work/'A', work/'A/frontend', src):
-        entry = folder.lstat()
-        if not stat.S_ISDIR(entry.st_mode) or entry.st_uid != os.getuid():
-            raise ValueError(folder)
-    owner = json.loads(regular(work/'owner.json').read_text())
-    if owner != dict(root=str(lab.parents[1]), uid=os.getuid(), id=work.name):
-        raise ValueError('实验目录归属不符')
+    check_workspace(work, src)
     files = {'main.tsx': patch_main, 'connector-targets.ts': patch_targets, 'connector-create.ts': patch_create}
     for name in files:
         regular(src/name)

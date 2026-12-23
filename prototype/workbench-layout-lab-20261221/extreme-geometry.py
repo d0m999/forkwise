@@ -1,4 +1,6 @@
 """复算工具相对位置、提示与实际溢出、导航、命中区和独立障碍。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 from pathlib import Path
 import sys,json,itertools,stat
 root=Path(sys.argv[1])

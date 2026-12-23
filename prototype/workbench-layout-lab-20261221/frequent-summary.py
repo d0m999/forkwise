@@ -1,5 +1,8 @@
 """从两份同构建实验回执重算直达、焦点、业务操作、状态和剩余边界。"""
-import json,re,sys,stat,itertools
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+from playwright_counts import playwright_counts
+import json,sys,stat,itertools
 from pathlib import Path
 ref,root=map(Path,sys.argv[1:])
 def read(path):
@@ -73,7 +76,7 @@ presets=get('actions','preset')
 status={}
 for k in 'actions create cost repeat state panel menu zoom matrix neighbors reselect manual target mixed'.split():
     s=read(root/('A-final-'+k)/'tests.log')
-    status[k]={key:int(value) for value,key in re.findall(r'^  (\d+) (passed|failed|interrupted|skipped)',s,re.M)}
+    status[k]=playwright_counts(s)
 checksOK=[d for d in checks if all(d[k] for k in ('valid','aligned','usable')) and not d['overlap'] and not d['sizes']]
 summary=dict(status=status,baseline=baseline,current=current,failedGeometry=[d for d in checks if d not in checksOK],
     active=len(checks),passedGeometry=len(checksOK),modal=sum(d['tools']['modal'] for d in get('state','audit')),
@@ -107,6 +110,7 @@ for step in ('before','after'):
         outside=sum(bool(d['outside'])for d in tests),center=sum(d['titleHit'] for d in tests))
     assert len(tests)==12
 after=hints['after']
-passed=ok and not after['outside'] and not after['overlap'] and after['center']==12 and all(d['sameView']for d in after['cases']) and '  2 passed' in read(ref/'A-after-hint/tests.log')
+passed=(ok and not after['outside'] and not after['overlap'] and after['center']==12
+        and all(d['sameView']for d in after['cases']) and playwright_counts(read(ref/'A-after-hint/tests.log'))=={'passed':2})
 print(json.dumps(dict(passed=passed,toolbarAndRegression=ok,hints=hints,**summary),ensure_ascii=False,indent=2))
 if not passed:sys.exit(1)

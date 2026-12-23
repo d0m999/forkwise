@@ -1,24 +1,14 @@
 """只在本批隔离样本中按真实空位协调创作、选卡、对话和缩放工具。"""
-import json
-import os
 from pathlib import Path
 from runpy import run_path
-import stat
 import sys
 
 lab = Path(__file__).resolve().parent
 bridge = run_path(str(lab / 'geometry-bridge.py'))
 regular, change = bridge['regular'], bridge['change']
 work = Path(sys.argv[1])
-if work.parent != Path('/private/tmp') or not work.name.startswith('fw-layout-'):
-    raise ValueError(work)
 tests, base = work / 'A/frontend/tests', work / 'progressive'
-for folder in (work, work / 'A', tests.parent, tests, base):
-    entry = folder.lstat()
-    if not stat.S_ISDIR(entry.st_mode) or entry.st_uid != os.getuid():
-        raise ValueError(folder)
-if json.loads(regular(work / 'owner.json').read_text()) != dict(root=str(lab.parents[1]), uid=os.getuid(), id=work.name):
-    raise ValueError('实验目录归属不符')
+bridge['check_workspace'](work, tests, base)
 files = [regular(tests / (name + '-fit.ts')) for name in ('joint', 'space', 'viewport', 'overlay')]
 joint, space, viewport, overlay = [regular(base / path.name).read_text() for path in files]
 if 'const priority = [0, 4, 5,' not in joint or "'idle-card'" not in overlay:

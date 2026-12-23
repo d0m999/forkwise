@@ -1,4 +1,6 @@
 """给原联合压力的途经采样增加焦点归属与当前卡核对，保留原检测。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 import sys,runpy,os
 from pathlib import Path
 lab=Path(__file__).resolve().parent

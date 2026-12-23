@@ -1,6 +1,8 @@
 """独立布局实验。只生成临时源码，不写正式包或数据库。"""
 from pathlib import Path
-import gzip,hashlib,json,os,shutil,stat,subprocess as sp,sys,tempfile
+import gzip,hashlib,json,os,re,shutil,stat,subprocess as sp,sys,tempfile
+if not __debug__:
+    sys.exit('布局实验依赖完整断言，请关闭 Python 优化模式')
 os.umask(0o077)
 lab=Path(__file__).resolve().parent
 root=lab.parents[1]
@@ -16,7 +18,10 @@ def ident(f):
     regular(f)
     return dict(mode=oct(st.st_mode),sha256=digest(f),size=st.st_size)
 def protected():
-    paths=[Path(shutil.which(tool)).resolve() for tool in ['node','npm','codex','python3']]
+    paths=[Path(shutil.which(tool)).resolve() for tool in ['node','npm','python3']]
+    # 实验使用模拟服务；本机安装了 Codex 时才核对其可执行文件。
+    if codex := shutil.which('codex'):
+        paths.append(Path(codex).resolve())
     paths+=list((Path.home()/'.codex/packages/standalone/current/bin').resolve().glob('codex*'))
     paths+=list((Path.home()/'Library/Caches/ms-playwright').glob('chromium_headless_shell-1194/chrome-mac/headless_shell'))
     paths+=[(root/'frontend/node_modules/.bin'/k).resolve() for k in ['vite','playwright','tsc']]
@@ -28,6 +33,8 @@ def dump(f,value):f.write_text(json.dumps(value,indent=2,ensure_ascii=False)+'\n
 def run(cmd,base,log):
     with log.open('w') as out:
         r=sp.run(cmd,cwd=base,stdout=out,stderr=sp.STDOUT,env=env)
+        if log.name=='tests.log':
+            print(f'\n实验进程退出码：{r.returncode}',file=out)
     print(log, r.returncode,flush=True)
     if r.returncode: print(log.read_text()[-1800:],flush=True)
     return r.returncode
@@ -40,11 +47,9 @@ def measures(d):
         if 'link' not in v:v.update(gzip=len(gzip.compress(path.read_bytes(),9,mtime=0)))
         files[str(path.relative_to(d))]=v
     return files
-if sys.argv[1]=='init':
-    base=Path(tempfile.mkdtemp(prefix='fw-layout-',dir='/private/tmp'))
+def prepare_workspace(base):
     evidence=root/'backend/artifacts'/base.name
-    evidence.mkdir(mode=0o700)
-    print(base,flush=True)
+    evidence.mkdir(mode=0o700,parents=True)
     dump(evidence/'before.json',protected())
     dump(base/'owner.json',dict(root=str(root),uid=os.getuid(),id=base.name))
     for d in ['home','tmp','cache']: (base/d).mkdir()
@@ -60,13 +65,32 @@ if sys.argv[1]=='init':
     for group in ['A','B','C','B0']:
         dst=base/group
         shutil.copytree(base/'input',dst)
+        for helper in ('layout-projects.ts','layout-gesture.ts'):
+            shutil.copyfile(regular(lab/helper),dst/'frontend/tests'/helper)
         for k in ['frontend','backend']:(dst/k/'node_modules').symlink_to(root/k/'node_modules',target_is_directory=True)
-    sys.exit()
+def checked_workspace(base):
+    if base.parent != Path('/private/tmp') or not base.name.startswith('fw-layout-'):
+        raise ValueError(f'不在实验临时目录内：{base}')
+    entry=base.lstat()
+    if not stat.S_ISDIR(entry.st_mode) or entry.st_uid != os.getuid():
+        raise ValueError(f'实验根目录类型或用户不符：{base}')
+    if json.loads(regular(base/'owner.json').read_text()) != dict(root=str(root),uid=os.getuid(),id=base.name):
+        raise ValueError(f'实验目录归属不符：{base}')
+    return root/'backend/artifacts'/base.name
+
 action=sys.argv[1]
+if action=='init':
+    base=Path(tempfile.mkdtemp(prefix='fw-layout-',dir='/private/tmp'))
+    try:
+        prepare_workspace(base)
+        print(base,flush=True)
+    except BaseException:
+        # 外层 EXIT 清理在 init 成功返回后才生效。
+        shutil.rmtree(base)
+        raise
+    sys.exit()
 base=Path(sys.argv[2])
-assert base.parent==Path('/private/tmp') and base.name.startswith('fw-layout-') and stat.S_ISDIR(base.lstat().st_mode)
-assert json.loads(regular(base/'owner.json').read_text())==dict(root=str(root),uid=os.getuid(),id=base.name)
-evidence=root/'backend/artifacts'/base.name
+evidence=checked_workspace(base)
 env=dict(PATH=os.environ['PATH'],HOME=str(base/'home'),TMPDIR=str(base/'tmp'),PLAYWRIGHT_BROWSERS_PATH=str(Path.home()/'Library/Caches/ms-playwright'),LANG='en_US.UTF-8',CI='1',npm_config_cache=str(base/'cache'),npm_config_update_notifier='false',npm_config_audit='false',npm_config_fund='false')
 if action=='deps':
     d=base/'C'
@@ -77,17 +101,27 @@ if action=='deps':
     for name in ['react','react-dom','@types']:(d/'node_modules'/name).symlink_to(root/'frontend/node_modules'/name)
     dump(evidence/'packages.json',{k:dict(version=v.get('version'),license=v.get('license'),integrity=v.get('integrity')) for k,v in json.loads((d/'package-lock.json').read_text())['packages'].items() if k})
 elif action=='close':
-    events=[json.loads(x) for p in evidence.glob('*/resources.jsonl') for x in regular(p).read_text().splitlines()]
+    events=[]
+    for folder in evidence.iterdir():
+        if not folder.is_dir():continue
+        log=folder/'resources.jsonl'
+        batch=[json.loads(x) for x in regular(log).read_text().splitlines()] if log.exists() else []
+        if (folder/'tests.log').exists() and not {'allocate-directory','server-spawn'} <= {x['event'] for x in batch}:
+            raise RuntimeError(f'缺少浏览器批次的资源回执：{folder.name}')
+        events.extend(batch)
     def select(kind,k):return [x[k] for x in events if x['event']==kind]
     dirs=select('allocate-directory','directory')
     pids=select('server-spawn','pid')
-    assert sorted(dirs)==sorted(select('directory-reclaimed','directory')) and sorted(pids)==sorted(select('server-closed','pid'))
-    assert all(not os.path.lexists(d) for d in dirs)
+    if sorted(dirs)!=sorted(select('directory-reclaimed','directory')) or sorted(pids)!=sorted(select('server-closed','pid')):
+        raise RuntimeError('实验目录或服务的回收回执不完整')
+    if any(os.path.lexists(d) for d in dirs):
+        raise RuntimeError('实验目录尚未回收')
     for pid in pids:
         try:os.kill(pid,0)
         except ProcessLookupError:continue
         raise RuntimeError(pid)
-    assert not list((base/'tmp').glob('forkwise-*'))
+    if any((base/'tmp').glob('forkwise-*')):
+        raise RuntimeError('临时工作台尚未回收')
     links={}
     for path in base.rglob('*'):
         st=path.lstat()
@@ -98,9 +132,11 @@ elif action=='close':
     dump(evidence/'after.json',after)
     same=after==json.loads((evidence/'before.json').read_text())
     dump(evidence/'cleanup.json',dict(services=len(pids),directories=len(dirs),links=links,protected=same,removed=not os.path.lexists(base)))
-    assert same
+    if not same or os.path.lexists(base):
+        raise RuntimeError('实验前后保护核验或目录回收失败，请检查 cleanup.json')
 else:
-    g=sys.argv[3];assert g in ['A','B','C','B0']
+    g=sys.argv[3]
+    if g not in ['A','B','C','B0']:raise ValueError(f'未知实验组：{g}')
     d=base/g
     front=d/'frontend'
     out=evidence/(g+'-'+sys.argv[4])
@@ -111,7 +147,6 @@ else:
             sp.run([sys.executable,str(lab/'regions.py'),str(front)],check=True)
         if g=='B0':
             # 只撤去实验本身添加的字号、行高和组件内间距调整。区域之间的沟槽保持不变。
-            import re
             css=front/'src/regions.css'
             css.write_text(re.sub(r'(?<![-\w])(?:font-size|line-height|gap|padding(?:-inline)?|margin):[^;{}]+;', '', css.read_text()))
         if g=='C':sp.run([sys.executable,str(lab/'components.py'),str(front)],check=True)
@@ -125,5 +160,25 @@ else:
         for p in lab.glob('*.spec.ts'):shutil.copyfile(p,front/'tests'/p.name)
         dump(out/'lab.json',measures(lab))
         env.update(FORKWISE_ISSUE10_RESOURCE_LOG=str(out/'resources.jsonl'),LAB_OUT=str(out),LAB_VARIANT=g)
-        sys.exit(run(['node','node_modules/@playwright/test/cli.js','test','--workers=2','--timeout=110000','--output='+str(out/'pw'),*sys.argv[5:]],front,out/'tests.log'))
+        cmd=['node','node_modules/@playwright/test/cli.js','test','--workers=2','--timeout=110000','--output='+str(out/'pw'),*sys.argv[5:]]
+        if sys.argv[4]=='behavior':
+            expected=regular(lab/'behavior.txt').read_text().splitlines()
+            if len(set(expected))!=22 or len(expected)!=22:
+                sys.exit('行为清单必须包含 22 个不同用例')
+            cmd.extend('tests/'+re.escape(f)+'$' for f in sorted({line.split(' › ')[0] for line in expected}))
+            listing=out/'collected.log'
+            if run(cmd if '--list' in cmd else [*cmd,'--list'],front,listing):sys.exit(1)
+            collected=[re.sub(r':\d+:\d+ › ', ' › ', line.strip(), count=1)
+                       for line in listing.read_text().splitlines() if ' › ' in line]
+            if sorted(collected)!=sorted(expected):
+                sys.exit(f'行为用例收集不完整：实收 {len(collected)}/22，缺少 {sorted(set(expected)-set(collected))}')
+            if '--list' in sys.argv[5:]:sys.exit()
+        if '--list' in cmd:sys.exit(run(cmd,front,out/'collected.log'))
+        result=run(cmd,front,out/'tests.log')
+        if sys.argv[4]=='behavior' and not result:
+            from playwright_counts import playwright_counts
+            counts=playwright_counts((out/'tests.log').read_text())
+            if counts!={'passed':len(expected)}:
+                sys.exit(f'行为用例未全部通过：{counts}')
+        sys.exit(result)
     else:raise ValueError(action)

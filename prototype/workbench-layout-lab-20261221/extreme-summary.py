@@ -1,6 +1,9 @@
 """从原始浏览器记录复算，模态不计作可用按钮。缺组、只露一部分或丢失焦点均不放行。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+from playwright_counts import playwright_counts
 from pathlib import Path
-import json,sys,stat,re
+import json,sys,stat
 root=Path(sys.argv[1]);prefix=sys.argv[2]
 def read(p):
     assert stat.S_ISREG(p.lstat().st_mode)
@@ -46,7 +49,7 @@ edit=group('zoom','edit')
 logs={}
 for f in sorted(root.glob('A-*/tests.log')):
     if f.parent.name.startswith('A-'+prefix+'-') or (prefix=='ref' and f.parent.name.startswith('A-reference')):
-        logs[f.parent.name[2:]]={k:int(n)for n,k in re.findall(r'^  (\d+) (passed|failed|skipped|interrupted)',read(f),re.M)}
+        logs[f.parent.name[2:]]=playwright_counts(read(f))
 counts=dict(state=2,limit=2,menu=2,reach=2,zoom=2,matrix=2,manual=2,reselect=2,target=2,mixed=2)
 missing=[s for s,n in counts.items() if logs.get(source(s))!={'passed':n}]
 result=dict(tests=logs,checksMissingOrFailed=missing,original=base,adjacent=adj,comparisons=len(back),restored=sum(r['restored']for r in back),

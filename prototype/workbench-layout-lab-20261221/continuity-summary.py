@@ -1,6 +1,9 @@
 """从每一组的浏览器记录和数据库回读独立核对两项隔离验证。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+from playwright_counts import playwright_counts
 from pathlib import Path
-import json,sys,stat,re,collections
+import json,sys,stat
 root=Path(sys.argv[1])
 def read(p):
     assert stat.S_ISREG(p.lstat().st_mode)
@@ -9,7 +12,7 @@ def js(p):return json.loads(read(p))
 def lines(p):return [json.loads(x)for x in read(p).splitlines()]
 def group(g):return root/('A-'+g)
 def result(g):
-    return {k:int(n)for n,k in re.findall(r'^  (\d+) (passed|failed|skipped|interrupted)',read(group(g)/'tests.log'),re.M)}
+    return playwright_counts(read(group(g)/'tests.log'))
 def rows(g,k):
     for f in sorted(group(g).glob('*-??.jsonl')):
         for r in lines(f):
@@ -33,6 +36,9 @@ def focus(g):
     return dict(held=len(a),heldOK=sum(x['ok']and x['pin']['ring']and hit(x['pin'])for x in a),
         card=len(b),cardOK=sum(x['ok']and hit(x['button'])for x in b),blur=sum(bool(x['log'] and any(e[0]=='focusout'and e[2]for e in x['log'])) for x in a))
 old,new=focus('ref'),focus('final')
+assert old['held']==32 and old['card']==18,old
+assert result('ref-focus')==result('ref-card')=={'failed':2}
+assert result('control-press')=={'failed':1,'passed':1} and result('control-edit')=={'passed':2}
 assert old['cardOK']<18 and old['blur'] and new==dict(held=32,heldOK=32,card=18,cardOK=18,blur=0)
 for g in ('focus','card','press'):
     assert data(g,'writes')==[[],[]]
@@ -140,4 +146,3 @@ assert len(panels)==9 and all(x['stayed'] and len(x['panel']['groups'][0]['butto
 out['adjacent']=dict(sweep=94,neighbors=192,keyboard=336,edges=92,menuReturn=4,panels=9,placements=18,turns=0,createdCards=4,createdLines=2)
 out['passed']=True
 print(json.dumps(out,ensure_ascii=False,indent=2))
-

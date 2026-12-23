@@ -1,5 +1,8 @@
 """复算实验样本。既检查停稳状态也检查途经尺寸，未采满或原测试失败不能记为通过。"""
-import sys,json,stat,re
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+from playwright_counts import playwright_counts
+import sys,json,stat
 from pathlib import Path
 root=Path(sys.argv[1])
 prefix=sys.argv[2] if len(sys.argv)>2 else 'final'
@@ -49,7 +52,7 @@ out['narrow']=dict(nav=len(nav),navHit=sum(r['focused'] and r['ok'] for r in nav
     keys=len(keys),keyHits=sum(r['focused'] and r['audit']['buttons'][r['k']]['nine']==9 and not r['audit']['blockers'] and not r['audit']['outside'] for r in keys))
 out['tests']={}
 for f in sorted(root.glob('A-'+prefix+'-*/tests.log')):
-    out['tests'][f.parent.name.split('-',2)[-1]]={kind:int(n) for n,kind in re.findall(r'^  (\d+) (passed|failed|skipped)',read(f),re.M)}
+    out['tests'][f.parent.name.split('-',2)[-1]]=playwright_counts(read(f))
 diffs=[]
 for name,rows in logs('target'):
     byStage={r['stage']:r['data']for r in rows}

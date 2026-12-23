@@ -1,0 +1,1507 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>见岔（Forkwise）Agent 对话框视觉板 · 2026-12-19</title>
+<style>
+/* ============ token ============ */
+:root{
+  --chat-bg:#fffcf7; --chat-surface:#ffffff; --chat-surface-2:#faf4ea; --chat-surface-3:#f5efe4;
+  --chat-text:#623c2a; --chat-text-2:#6e4e3a; --chat-text-3:#7e6048; --chat-text-disabled:#a08a75;
+  --chat-border-subtle:#efe6d8; --chat-border:#e5d9c8; --chat-border-strong:#d8c7b2; --chat-border-control:#96806b;
+  --chat-primary:#f3ac64; --chat-primary-hover:#e39a4f; --chat-primary-active:#d48f43; --chat-on-primary:#4a2f22;
+  --chat-accent:#7a4a1f;
+  --chat-user-bg:#f7e5ce; --chat-selected-bg:#fbe9d4; --chat-hover-bg:#f2eada;
+  --chat-focus:#8f5f24; --chat-focus-ring:rgb(143 95 36 / 28%);
+  --chat-prov-author:#7a4a1f; --chat-prov-author-bg:#fbf3e5; --chat-prov-author-rail:#a8813f;
+  --chat-prov-ai:#4f5673; --chat-prov-ai-bg:#eef0f6; --chat-prov-ai-rail:#6f789c;
+  --chat-prov-personal:#6b4a7d; --chat-prov-personal-bg:#f5eff8; --chat-prov-personal-rail:#8f6aa3;
+  --chat-warning:#855714; --chat-warning-bg:#fbf3e5; --chat-warning-border:#e6d5b5;
+  --chat-danger:#9e322f; --chat-danger-bg:#fbefee; --chat-danger-border:#ecd0cd;
+  --chat-success:#2f6b55; --chat-success-bg:#edf5f0; --chat-success-border:#cfe0d7;
+  --chat-shadow-1:0 1px 2px rgb(98 60 42 / 12%);
+  --chat-shadow-2:0 8px 20px rgb(98 60 42 / 16%);
+  --chat-size-11:11px; --chat-size-12:12px; --chat-size-13:13px; --chat-size-14:14px; --chat-size-15:15px; --chat-size-16:16px; --chat-size-18:18px;
+  --chat-line-16:16px; --chat-line-18:18px; --chat-line-20:20px; --chat-line-22:22px; --chat-line-24:24px; --chat-line-26:26px;
+  --chat-weight-500:500; --chat-weight-600:600;
+  --chat-radius-1px:1px; --chat-radius-2px:2px; --chat-radius-circle:50%;
+  --chat-space-10px:10px; --chat-space-14px:14px; --chat-space-1px:1px; --chat-space-40px:40px; --chat-space-48px:48px; --chat-space-5px:5px; --chat-space-64px:64px;
+  --chat-space-1:2px; --chat-space-2:4px; --chat-space-3:6px; --chat-space-4:8px; --chat-space-5:12px;
+  --chat-space-6:16px; --chat-space-7:20px; --chat-space-8:24px; --chat-space-9:32px;
+  --chat-radius-xs:4px; --chat-radius-sm:6px; --chat-radius-md:8px; --chat-radius-lg:12px; --chat-radius-xl:16px; --chat-radius-pill:999px;
+  --chat-radius-bubble:14px 14px 5px 14px;
+  --chat-dur-1:120ms; --chat-dur-2:200ms; --chat-dur-3:280ms;
+  --chat-ease:cubic-bezier(.2,0,0,1);
+  --chat-font-sans:"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --chat-font-mono:"SF Mono",ui-monospace,Menlo,Consolas,"Noto Sans Mono CJK SC",monospace;
+}
+[data-theme="dark"]{
+  --chat-bg:#1b1714; --chat-surface:#231e19; --chat-surface-2:#2b2520; --chat-surface-3:#2f2a22;
+  --chat-text:#f1e7db; --chat-text-2:#c2b1a0; --chat-text-3:#b09c8b; --chat-text-disabled:#6b5d4f;
+  --chat-border-subtle:#2f2923; --chat-border:#3a322b; --chat-border-strong:#4d4339; --chat-border-control:#857566;
+  --chat-primary:#f0b070; --chat-primary-hover:#f6c48e; --chat-primary-active:#e39a4f; --chat-on-primary:#1b1714;
+  --chat-accent:#e8a45c;
+  --chat-user-bg:#33291f; --chat-selected-bg:#3a2c20; --chat-hover-bg:#2b2520;
+  --chat-focus:#f0b070; --chat-focus-ring:rgb(240 176 112 / 30%);
+  --chat-prov-author:#e0a84f; --chat-prov-author-bg:#33291f; --chat-prov-author-rail:#c98f3f;
+  --chat-prov-ai:#9aa3c7; --chat-prov-ai-bg:#252a3a; --chat-prov-ai-rail:#7f89b3;
+  --chat-prov-personal:#c9a6dc; --chat-prov-personal-bg:#2e2534; --chat-prov-personal-rail:#b08cc7;
+  --chat-warning:#e0a84f; --chat-warning-bg:#33291f; --chat-warning-border:#5a4a34;
+  --chat-danger:#e8837f; --chat-danger-bg:#332320; --chat-danger-border:#5a3a37;
+  --chat-success:#7fc4a6; --chat-success-bg:#1f2a25; --chat-success-border:#33503f;
+  --chat-shadow-1:0 1px 2px rgb(0 0 0 / 40%);
+  --chat-shadow-2:0 8px 20px rgb(0 0 0 / 48%);
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  background:var(--chat-bg); color:var(--chat-text);
+  font-family:var(--chat-font-sans); font-size:var(--chat-size-14); line-height:var(--chat-line-24);
+  transition:background-color var(--chat-dur-3) var(--chat-ease), color var(--chat-dur-3) var(--chat-ease);
+}
+button{font:inherit;color:inherit}
+code,.mono{font-family:var(--chat-font-mono);font-size:var(--chat-size-12);line-height:var(--chat-line-18)}
+.num{font-variant-numeric:tabular-nums}
+svg{display:block;flex:none}
+.ic{width:var(--chat-icon-size,16px);height:var(--chat-icon-size,16px);stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ibtn,.send,.stop,.menu button{--chat-icon-size:20px}
+.hover-ops .ibtn{--chat-icon-size:16px}
+.confirm-hd{--chat-icon-size:24px}
+
+/* ============ 页面骨架 ============ */
+.page{max-width:1240px;margin:0 auto;padding:var(--chat-space-8) var(--chat-space-8) var(--chat-space-64px)}
+.masthead{display:flex;align-items:flex-end;gap:var(--chat-space-6);flex-wrap:wrap;padding-bottom:var(--chat-space-6);border-bottom:1px solid var(--chat-border)}
+.masthead h1{margin:0;font-size:var(--chat-size-18);line-height:var(--chat-line-26);font-weight:var(--chat-weight-600)}
+.masthead p{margin:0;font-size:var(--chat-size-12);line-height:var(--chat-line-18);color:var(--chat-text-3)}
+.masthead .sp{flex:1}
+.theme-toggle{display:inline-flex;align-items:center;gap:var(--chat-space-3);height:32px;padding:var(--chat-space-2) var(--chat-space-5);border:1px solid var(--chat-border-control);border-radius:var(--chat-radius-md);background:var(--chat-surface);color:var(--chat-text);font-size:var(--chat-size-13);line-height:var(--chat-line-20);cursor:pointer}
+.theme-toggle:hover{background:var(--chat-hover-bg)}
+.theme-toggle:focus-visible{outline:2px solid var(--chat-focus);outline-offset:2px}
+.theme-toggle .dot{width:8px;height:8px;border-radius:var(--chat-radius-circle);background:var(--chat-primary)}
+
+.sec{margin-top:var(--chat-space-40px)}
+.sec>h2{margin:0 0 var(--chat-space-2);font-size:var(--chat-size-15);line-height:var(--chat-line-22);font-weight:var(--chat-weight-600)}
+.sec>.lede{margin:0 0 var(--chat-space-6);font-size:var(--chat-size-12);line-height:var(--chat-line-18);color:var(--chat-text-3)}
+.grid{display:grid;gap:var(--chat-space-6)}
+.g2{grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr))}
+.g3{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.frame{border:1px solid var(--chat-border);border-radius:var(--chat-radius-lg);background:var(--chat-bg);overflow:hidden}
+.frame-hd{display:flex;align-items:center;gap:var(--chat-space-4);height:32px;padding:0 var(--chat-space-5);border-bottom:1px solid var(--chat-border-subtle);background:var(--chat-surface-2);font-size:var(--chat-size-11);line-height:var(--chat-line-16);font-weight:var(--chat-weight-500);letter-spacing:.02em;color:var(--chat-text-3)}
+.frame-bd{padding:var(--chat-space-6)}
+.note{font-size:var(--chat-size-12);line-height:var(--chat-line-18);color:var(--chat-text-3);margin:var(--chat-space-4) 0 0}
+
+/* ============ 色板 ============ */
+.sw{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:var(--chat-space-4)}
+.sw-i{border:1px solid var(--chat-border);border-radius:var(--chat-radius-md);overflow:hidden;background:var(--chat-surface)}
+.sw-c{height:44px;border-bottom:1px solid var(--chat-border-subtle)}
+.sw-m{padding:var(--chat-space-3) var(--chat-space-4)}
+.sw-n{font-size:var(--chat-size-12);line-height:var(--chat-line-18);font-weight:var(--chat-weight-500);color:var(--chat-text)}
+.sw-v{font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3);font-family:var(--chat-font-mono)}
+.sw-r{font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3)}
+
+/* ============ 排版 ============ */
+.type-row{display:flex;align-items:baseline;gap:var(--chat-space-6);padding:var(--chat-space-4) 0;border-bottom:1px solid var(--chat-border-subtle)}
+.type-row:last-child{border-bottom:0}
+.type-meta{flex:none;width:210px;font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3);font-family:var(--chat-font-mono)}
+.t-title-l{font-size:var(--chat-size-18);line-height:var(--chat-line-26);font-weight:var(--chat-weight-600)}
+.t-title-m{font-size:var(--chat-size-15);line-height:var(--chat-line-22);font-weight:var(--chat-weight-600)}
+.t-title-s{font-size:var(--chat-size-13);line-height:var(--chat-line-20);font-weight:var(--chat-weight-600)}
+.t-body{font-size:var(--chat-size-14);line-height:var(--chat-line-24)}
+.t-body-full{font-size:var(--chat-size-15);line-height:var(--chat-line-26)}
+.t-compact{font-size:var(--chat-size-13);line-height:var(--chat-line-20)}
+.t-caption{font-size:var(--chat-size-12);line-height:var(--chat-line-18)}
+.t-micro{font-size:var(--chat-size-11);line-height:var(--chat-line-16);font-weight:var(--chat-weight-500);letter-spacing:.02em}
+.t-code{font-family:var(--chat-font-mono);font-size:var(--chat-size-12);line-height:var(--chat-line-18)}
+
+/* ============ 通用控件 ============ */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--chat-space-2);height:32px;padding:var(--chat-space-2) var(--chat-space-5);border:1px solid var(--chat-border-control);border-radius:var(--chat-radius-md);background:var(--chat-surface);color:var(--chat-text);font-size:var(--chat-size-13);line-height:var(--chat-line-20);cursor:pointer;white-space:nowrap}
+.btn:hover{background:var(--chat-hover-bg)}
+.btn:active{background:var(--chat-selected-bg)}
+.btn:disabled{cursor:not-allowed;color:var(--chat-text-disabled);border-color:var(--chat-border);background:var(--chat-surface-2)}
+.btn.primary{border-color:transparent;background:var(--chat-primary);color:var(--chat-on-primary);font-weight:var(--chat-weight-500)}
+.btn.primary:hover:not(:disabled){background:var(--chat-primary-hover)}
+.btn.primary:active:not(:disabled){background:var(--chat-primary-active)}
+.btn.primary:disabled{background:var(--chat-surface-2);color:var(--chat-text-disabled);border-color:var(--chat-border)}
+.btn.danger{border-color:transparent;background:transparent;color:var(--chat-danger)}
+.btn.danger:hover:not(:disabled){background:var(--chat-danger-bg)}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--chat-text-2)}
+.btn.ghost:hover:not(:disabled){background:var(--chat-hover-bg)}
+.btn.sm{height:28px;padding:var(--chat-space-1) var(--chat-space-10px);font-size:var(--chat-size-12);line-height:var(--chat-line-18)}
+.btn.txt{height:24px;padding:var(--chat-space-1) var(--chat-space-3);border-color:transparent;background:transparent;color:var(--chat-accent);font-size:var(--chat-size-12);line-height:var(--chat-line-18);border-radius:var(--chat-radius-sm)}
+.btn.txt:hover{background:var(--chat-hover-bg)}
+.ibtn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border:0;border-radius:var(--chat-radius-md);background:transparent;color:var(--chat-text-2);cursor:pointer}
+.ibtn:hover{background:var(--chat-hover-bg);color:var(--chat-text)}
+.ibtn[aria-expanded="true"],.ibtn.on{background:var(--chat-selected-bg);color:var(--chat-accent)}
+.ibtn.s{width:24px;height:24px;border-radius:var(--chat-radius-sm)}
+:is(.btn,.ibtn,.chip,.tab,.list-i,.rail-i,.step-hd,.tool-hd,.opt,.seg button,.q-i):focus-visible{outline:2px solid var(--chat-focus);outline-offset:2px}
+:is(.list-i,.tab,.tool-hd,.opt):focus-visible{outline-offset:-2px}
+
+/* ============ 顶部栏 ============ */
+.hdr{display:flex;align-items:center;gap:var(--chat-space-2);height:56px;padding:0 var(--chat-space-4) 0 var(--chat-space-5);border-bottom:1px solid var(--chat-border-subtle);background:var(--chat-bg)}
+.switcher{display:flex;align-items:center;gap:var(--chat-space-5px);min-width:0;min-height:44px;padding:var(--chat-space-1) var(--chat-space-2);border:0;border-radius:var(--chat-radius-md);background:transparent;text-align:start;cursor:pointer}
+.switcher:hover{background:var(--chat-hover-bg)}
+.switcher>span{min-width:0}
+.switcher .t{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--chat-size-15);line-height:var(--chat-line-22);font-weight:var(--chat-weight-600)}
+.switcher .p{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3)}
+.hdr .acts{display:flex;align-items:center;gap:var(--chat-space-2);margin-inline-start:auto}
+.hdr.full{height:56px}
+.hdr.full .switcher .t{font-size:var(--chat-size-18);line-height:var(--chat-line-26)}
+.hdr.narrow{height:48px}
+.hdr.narrow .switcher .t{font-size:var(--chat-size-15);line-height:var(--chat-line-22)}
+
+/* ============ 会话列表 ============ */
+.clist{display:grid;gap:var(--chat-space-1);padding:var(--chat-space-4) var(--chat-space-4) var(--chat-space-5)}
+.cgroup{padding:var(--chat-space-5) var(--chat-space-4) var(--chat-space-2);font-size:var(--chat-size-11);line-height:var(--chat-line-16);font-weight:var(--chat-weight-500);letter-spacing:.02em;color:var(--chat-text-3)}
+.list-i{display:grid;grid-template-columns:1fr auto;gap:0 var(--chat-space-4);align-items:center;width:100%;min-height:36px;padding:var(--chat-space-3) var(--chat-space-4);border:0;border-radius:var(--chat-radius-md);background:transparent;text-align:start;cursor:pointer}
+.list-i:hover{background:var(--chat-hover-bg)}
+.list-i .n{font-size:var(--chat-size-13);line-height:var(--chat-line-20);font-weight:var(--chat-weight-500);color:var(--chat-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.list-i .tm{font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3)}
+.list-i .s{grid-column:1/-1;font-size:var(--chat-size-12);line-height:var(--chat-line-18);color:var(--chat-text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.list-i .n .run{display:inline-block;width:6px;height:6px;margin-right:var(--chat-space-3);border-radius:var(--chat-radius-circle);background:var(--chat-primary);vertical-align:middle}
+.list-i[aria-current="true"]{background:var(--chat-selected-bg);box-shadow:inset 2px 0 0 var(--chat-primary)}
+.list-i[aria-current="true"] .n{color:var(--chat-accent)}
+.list-i:disabled{cursor:not-allowed}
+.list-i:disabled .n,.list-i:disabled .s,.list-i:disabled .tm{color:var(--chat-text-disabled)}
+.search{height:32px;padding:var(--chat-space-2) var(--chat-space-4);border:1px solid var(--chat-border-control);border-radius:var(--chat-radius-md);background:var(--chat-surface);color:var(--chat-text);font-size:var(--chat-size-13);line-height:var(--chat-line-20);width:100%}
+.search::placeholder{color:var(--chat-text-3)}
+.search:focus-visible{outline:2px solid var(--chat-focus-ring);outline-offset:0;border-color:var(--chat-focus)}
+
+/* ============ 消息区 ============ */
+.conv{padding:var(--chat-space-6);display:grid;gap:var(--chat-space-5)}
+.conv.wide{max-width:760px;margin:0 auto}
+.conv .full-type .msg-body p{font-size:var(--chat-size-15);line-height:var(--chat-line-26)}
+.msg{margin:0}
+.msg-body p{margin:0;font-size:var(--chat-size-14);line-height:var(--chat-line-24);white-space:pre-wrap;overflow-wrap:anywhere}
+.msg-body p+p{margin-top:var(--chat-space-5)}
+.msg-user{width:fit-content;max-width:min(85%,680px);margin-inline-start:auto;padding:var(--chat-space-10px) var(--chat-space-5);border-radius:var(--chat-radius-bubble);background:var(--chat-user-bg)}
+.gap-turn{margin-top:var(--chat-space-7)}
+.msg-ai{display:grid;grid-template-columns:3px 1fr;gap:0 var(--chat-space-10px)}
+.rail{border-radius:var(--chat-radius-2px);background:var(--chat-prov-ai-rail);min-height:22px}
+.msg-ai.personal .rail{background:var(--chat-prov-personal-rail)}
+.msg-ai.author .rail{background:var(--chat-prov-author-rail)}
+.msg-hd{display:flex;align-items:center;gap:var(--chat-space-3);min-height:20px;margin-bottom:var(--chat-space-4);font-size:var(--chat-size-11);line-height:var(--chat-line-16);font-weight:var(--chat-weight-500);letter-spacing:.02em}
+.tag{display:inline-flex;align-items:center;height:16px;padding:0 var(--chat-space-3);border-radius:var(--chat-radius-xs);font-size:var(--chat-size-11);line-height:var(--chat-line-16);font-weight:var(--chat-weight-500);letter-spacing:.02em}
+.tag.ai{background:var(--chat-prov-ai-bg);color:var(--chat-prov-ai)}
+.tag.personal{background:var(--chat-prov-personal-bg);color:var(--chat-prov-personal)}
+.tag.author{background:var(--chat-prov-author-bg);color:var(--chat-prov-author)}
+.msg-hd .model{color:var(--chat-accent)}
+.msg-hd .tm{color:var(--chat-text-3)}
+.msg-hd .sp{flex:1}
+.msg-ops{display:flex;gap:var(--chat-space-1)}
+.msg-ops .btn.txt{height:24px}
+.hover-ops{display:inline-flex;gap:var(--chat-space-1);padding:var(--chat-space-1);border:1px solid var(--chat-border);border-radius:var(--chat-radius-sm);background:var(--chat-surface);box-shadow:var(--chat-shadow-1)}
+.hover-ops .ibtn{width:24px;height:24px}
+
+/* 候选块 */
+.cand{border-radius:var(--chat-radius-md);background:var(--chat-prov-ai-bg);padding:var(--chat-space-10px) var(--chat-space-5)}
+.cand.adopted{border-inline-start:3px solid var(--chat-prov-ai-rail)}
+.cand p{margin:0;font-size:var(--chat-size-13);line-height:var(--chat-line-20);color:var(--chat-text)}
+.cand-ft{display:flex;align-items:center;flex-wrap:wrap;gap:var(--chat-space-3);margin-top:var(--chat-space-4)}
+.cand-ft .sp{flex:1}
+.cand-ft .unadopted{font-size:var(--chat-size-11);line-height:var(--chat-line-16);font-weight:var(--chat-weight-500);color:var(--chat-prov-ai)}
+.cand-src{margin-top:var(--chat-space-3);font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3)}
+
+/* 阶段条 */
+.stage{display:flex;align-items:center;gap:var(--chat-space-4);min-height:28px;padding:var(--chat-space-2) var(--chat-space-4);border-radius:var(--chat-radius-md);background:var(--chat-surface-2);font-size:var(--chat-size-13);line-height:var(--chat-line-20);color:var(--chat-text-2)}
+.stage .sp{flex:1}
+.stage .el{font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3)}
+.stage.done{background:var(--chat-bg);color:var(--chat-text-3)}
+.stage.fail{background:var(--chat-danger-bg);color:var(--chat-danger)}
+.spin{width:8px;height:8px;border:1.5px solid var(--chat-primary);border-top-color:transparent;border-radius:var(--chat-radius-circle)}
+
+/* 步骤折叠 */
+.steps{display:grid;gap:var(--chat-space-2)}
+.step-hd{display:flex;align-items:center;gap:var(--chat-space-3);width:100%;min-height:32px;padding:var(--chat-space-5px) var(--chat-space-4);border:0;border-radius:var(--chat-radius-md);background:transparent;text-align:start;cursor:pointer;font-size:var(--chat-size-13);line-height:var(--chat-line-20);color:var(--chat-text-2)}
+.step-hd:hover,.step-hd[aria-expanded="true"]{background:var(--chat-hover-bg)}
+.step-hd .lb{display:inline-flex;align-items:center;height:16px;padding:0 var(--chat-space-3);border-radius:var(--chat-radius-xs);background:var(--chat-surface-2);font-size:var(--chat-size-11);line-height:var(--chat-line-16);font-weight:var(--chat-weight-500);letter-spacing:.02em;color:var(--chat-text-3)}
+.step-hd .sp{flex:1}
+.step-bd{margin-left:var(--chat-space-4);padding:var(--chat-space-3) 0 var(--chat-space-3) var(--chat-space-10px);border-left:1px solid var(--chat-border);display:grid;gap:0}
+.step-bd div{display:flex;gap:var(--chat-space-4);min-height:26px;align-items:center;font-size:var(--chat-size-13);line-height:var(--chat-line-20);color:var(--chat-text-2)}
+.step-bd .no{font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3);width:16px}
+
+/* 工具行 */
+.tool{display:grid;gap:var(--chat-space-1)}
+.tool-hd{display:flex;align-items:center;gap:var(--chat-space-3);width:100%;min-height:32px;padding:var(--chat-space-5px) var(--chat-space-4);border:0;border-radius:var(--chat-radius-md);background:transparent;text-align:start;cursor:pointer;font-size:var(--chat-size-12);line-height:var(--chat-line-18)}
+.tool-hd:hover,.tool-hd[aria-expanded="true"]{background:var(--chat-hover-bg)}
+.tool-hd .tt{font-weight:var(--chat-weight-500);color:var(--chat-text);flex:none}
+.tool-hd .ts{color:var(--chat-text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tool-hd .st{color:var(--chat-text-3);max-width:10em;flex:none;margin-inline-start:auto}
+.tool-out{max-height:200px;overflow:auto;margin:var(--chat-space-1) 0 0;padding:var(--chat-space-4) var(--chat-space-10px);border-radius:var(--chat-radius-md);background:var(--chat-surface-3);font-family:var(--chat-font-mono);font-size:var(--chat-size-12);line-height:var(--chat-line-18);color:var(--chat-text-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.shot{margin-top:var(--chat-space-3);border:1px solid var(--chat-border);border-radius:var(--chat-radius-sm);overflow:hidden}
+.shot .img{aspect-ratio:16/9;background:var(--chat-surface-2);display:flex;align-items:center;justify-content:center;color:var(--chat-text-3);font-size:var(--chat-size-12)}
+.shot .cap{display:flex;flex-wrap:wrap;align-items:center;gap:var(--chat-space-5);padding:var(--chat-space-3) var(--chat-space-10px);border-top:1px solid var(--chat-border-subtle);background:var(--chat-surface);font-size:var(--chat-size-12);line-height:var(--chat-line-18)}
+.shot .cap .sp{flex:1}
+.shot .cap button,.tbl-hd button,.recs .chip{flex:none}
+.tbl{border:1px solid var(--chat-border);border-radius:var(--chat-radius-md);overflow:hidden;margin-top:var(--chat-space-3)}
+.tbl-hd{display:flex;flex-wrap:wrap;align-items:center;gap:var(--chat-space-5);padding:var(--chat-space-3) var(--chat-space-10px);background:var(--chat-surface-2);border-bottom:1px solid var(--chat-border-subtle);font-size:var(--chat-size-12);line-height:var(--chat-line-18);color:var(--chat-text-3)}
+.tbl-hd .sp{flex:1}
+table{border-collapse:collapse;width:100%}
+th,td{padding:var(--chat-space-3) var(--chat-space-10px);font-size:var(--chat-size-13);line-height:var(--chat-line-20);text-align:start;border-bottom:1px solid var(--chat-border-subtle)}
+th{font-weight:var(--chat-weight-500);background:var(--chat-surface-2)}
+tr:last-child td{border-bottom:0}
+
+/* 引用来源块 */
+.srcs{border-radius:var(--chat-radius-md);background:var(--chat-surface-2);padding:var(--chat-space-4) var(--chat-space-10px);margin-top:var(--chat-space-4)}
+.srcs .h{font-size:var(--chat-size-11);line-height:var(--chat-line-16);font-weight:var(--chat-weight-500);letter-spacing:.02em;color:var(--chat-text-3)}
+.srcs ul{list-style:none;margin:var(--chat-space-2) 0 0;padding:0}
+.srcs li{display:flex;align-items:center;gap:var(--chat-space-4);min-height:24px}
+.srcs li .dot{width:4px;height:4px;border-radius:var(--chat-radius-2px);background:var(--chat-accent);flex:none}
+.srcs li .nm{font-size:var(--chat-size-12);line-height:var(--chat-line-18);font-weight:var(--chat-weight-500);color:var(--chat-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.srcs li .sp{flex:1}
+.srcs li.gone .nm{color:var(--chat-text-disabled);text-decoration:line-through}
+.srcs li.gone .btn.txt{color:var(--chat-text-3);cursor:default}
+
+/* 查证 */
+.vstat{display:flex;align-items:center;gap:var(--chat-space-4);min-height:28px;padding:var(--chat-space-2) var(--chat-space-4);border-radius:var(--chat-radius-md);background:var(--chat-surface-2);font-size:var(--chat-size-12);line-height:var(--chat-line-18);color:var(--chat-text-2)}
+.vstat .dot{width:6px;height:6px;border-radius:var(--chat-radius-circle);background:var(--chat-primary);flex:none}
+.vstat.done .dot{background:var(--chat-success)}
+.vres{border:1px solid var(--chat-border);border-radius:var(--chat-radius-md);background:var(--chat-surface);padding:var(--chat-space-10px) var(--chat-space-5);margin-top:var(--chat-space-3);display:grid;gap:var(--chat-space-4)}
+.vres .r{display:grid;grid-template-columns:minmax(0,1fr) max-content;overflow-wrap:anywhere;gap:var(--chat-space-1) var(--chat-space-5);align-items:start}
+.vres .r .nm{font-size:var(--chat-size-13);line-height:var(--chat-line-20);font-weight:var(--chat-weight-500)}
+.vres .r .lk{grid-column:1;font-size:var(--chat-size-12);line-height:var(--chat-line-18);color:var(--chat-accent);text-decoration:underline}
+.vres .r .ex{grid-column:1;font-size:var(--chat-size-13);line-height:var(--chat-line-20);color:var(--chat-text-2);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.vres .r .btn{grid-row:1 / span 3;grid-column:2;align-self:start}
+.vnone{margin-top:var(--chat-space-3);padding:var(--chat-space-10px) var(--chat-space-5);border-radius:var(--chat-radius-md);background:var(--chat-warning-bg);color:var(--chat-warning);font-size:var(--chat-size-13);line-height:var(--chat-line-20)}
+
+/* 回合分隔 */
+.divider{display:flex;align-items:center;gap:var(--chat-space-4);min-height:20px;margin-top:var(--chat-space-7);font-size:var(--chat-size-11);line-height:var(--chat-line-16);font-weight:var(--chat-weight-500);letter-spacing:.02em;color:var(--chat-text-3)}
+.divider::before,.divider::after{content:"";height:1px;background:var(--chat-border)}
+.divider::before{flex:0 0 24px}
+.divider::after{flex:1}
+.divider[data-status="interrupted"]{color:var(--chat-warning)}
+.divider[data-status="failed"]{color:var(--chat-danger)}
+
+/* ============ 输入区 ============ */
+.compose{display:grid;gap:var(--chat-space-4);padding:var(--chat-space-5) var(--chat-space-6);border-top:1px solid var(--chat-border-subtle);container-type:inline-size}
+.compose,.ctx,.draft{grid-template-columns:minmax(0,1fr)}
+.frame,.frame-bd,.draft,.recs .scroll,.pin-i .ref{min-width:0}
+.queue{border-radius:var(--chat-radius-md);background:var(--chat-surface-2);padding:var(--chat-space-4)}
+.queue .h{font-size:var(--chat-size-11);line-height:var(--chat-line-16);font-weight:var(--chat-weight-500);letter-spacing:.02em;color:var(--chat-text-3);margin-bottom:var(--chat-space-2)}
+.q-i{display:flex;align-items:center;gap:var(--chat-space-4);min-height:36px;padding:var(--chat-space-3) var(--chat-space-4);margin-top:var(--chat-space-2);border:1px solid var(--chat-border);border-radius:var(--chat-radius-sm);background:var(--chat-surface)}
+.q-i{color:var(--chat-text-3)}
+.q-i .tx{color:var(--chat-text)}
+.q-i .no{font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3)}
+.q-i .tx{font-size:var(--chat-size-13);line-height:var(--chat-line-20);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.q-i:hover{border-color:var(--chat-border-control)}
+.q-i.dragging{background:var(--chat-selected-bg);border-color:var(--chat-primary);box-shadow:var(--chat-shadow-2)}
+.q-i.editing{padding:0}
+.q-i.editing input{width:100%;height:34px;padding:var(--chat-space-3) var(--chat-space-4);border:1px solid var(--chat-focus);border-radius:var(--chat-radius-sm);background:var(--chat-surface);color:var(--chat-text);font-size:var(--chat-size-13)}
+.q-i.editing input:focus-visible{outline:2px solid var(--chat-focus-ring);outline-offset:0}
+
+.recs{display:flex;align-items:center;gap:var(--chat-space-3)}
+.recs .scroll{display:flex;gap:var(--chat-space-3);overflow-x:auto;scrollbar-width:none;flex:1}
+.recs .scroll::-webkit-scrollbar{display:none}
+.chip{display:inline-flex;align-items:center;gap:var(--chat-space-2);height:28px;padding:var(--chat-space-2) var(--chat-space-10px);border:1px solid var(--chat-border-control);border-radius:var(--chat-radius-pill);background:var(--chat-surface);color:var(--chat-text);font-size:var(--chat-size-13);line-height:var(--chat-line-20);white-space:nowrap;cursor:pointer}
+.chip:hover{background:var(--chat-hover-bg);border-color:var(--chat-accent)}
+.chip:active{background:var(--chat-selected-bg)}
+.chip:disabled{color:var(--chat-text-disabled);border-color:var(--chat-border);cursor:not-allowed;background:var(--chat-surface)}
+.recs .tail{display:flex;align-items:center;gap:var(--chat-space-2);flex:none}
+
+.draft{border:1px solid var(--chat-border);border-radius:var(--chat-radius-xl);background:var(--chat-surface);box-shadow:var(--chat-shadow-1);padding:var(--chat-space-4);display:grid;gap:var(--chat-space-3)}
+.draft.focus{border-color:var(--chat-focus);outline:2px solid var(--chat-focus-ring);outline-offset:0}
+.draft.err{border-color:var(--chat-danger)}
+.draft.off{background:var(--chat-surface-2);border-color:var(--chat-border-subtle);box-shadow:none}
+.ctx{display:grid;gap:var(--chat-space-2)}
+.ctx .row{display:flex;flex-wrap:wrap;gap:var(--chat-space-2)}
+.pin{display:flex;align-items:center;gap:var(--chat-space-3);min-height:28px;padding:var(--chat-space-2) var(--chat-space-4);border-radius:var(--chat-radius-md);background:var(--chat-surface-2);font-size:var(--chat-size-12);line-height:var(--chat-line-18);color:var(--chat-text-2);width:100%;border:0;cursor:pointer;text-align:start}
+.pin:hover{background:var(--chat-hover-bg)}
+.pin .sp{flex:1}
+.pin-i{display:flex;align-items:center;gap:var(--chat-space-4);min-height:28px;padding:var(--chat-space-1) var(--chat-space-4);font-size:var(--chat-size-13);line-height:var(--chat-line-20)}
+.pin-i .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.editor{min-height:48px;max-height:200px;overflow:auto;padding:var(--chat-space-2);font-size:var(--chat-size-14);line-height:var(--chat-line-24);color:var(--chat-text)}
+.editor .ph{color:var(--chat-text-3)}
+.draft.off .editor{color:var(--chat-text-disabled)}
+.tbar{display:flex;align-items:center;flex-wrap:wrap;gap:var(--chat-space-2);min-height:32px}
+.tbar :is(.send,.stop){margin-inline-start:auto}
+@container (width < 500px){
+  .tbar .sp{flex-basis:100%}
+  .tbar .kbd{order:1;flex-basis:100%}
+}
+.pill{display:inline-flex;align-items:center;gap:var(--chat-space-2);height:28px;padding:var(--chat-space-1) var(--chat-space-4);border:1px solid var(--chat-border-control);border-radius:var(--chat-radius-pill);background:transparent;color:var(--chat-accent);font-size:var(--chat-size-12);line-height:var(--chat-line-18);white-space:nowrap;cursor:pointer}
+.pill:hover{background:var(--chat-hover-bg)}
+.pill[aria-expanded="true"]{background:var(--chat-selected-bg)}
+.tbar .sp{flex:1}
+.send{width:32px;height:32px;border:0;border-radius:var(--chat-radius-circle);background:var(--chat-primary);color:var(--chat-on-primary);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.send:hover{background:var(--chat-primary-hover)}
+.send:active{background:var(--chat-primary-active)}
+.send:disabled{background:var(--chat-surface-2);color:var(--chat-text-disabled);border:1px solid var(--chat-border);cursor:not-allowed}
+.stop{width:32px;height:32px;border:1px solid var(--chat-danger);border-radius:var(--chat-radius-circle);background:var(--chat-surface);color:var(--chat-danger);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.stop:hover{background:var(--chat-danger-bg)}
+.kbd{font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3)}
+.meta{display:flex;align-items:center;gap:var(--chat-space-3);min-height:32px;padding:0 var(--chat-space-2);font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3);flex-wrap:wrap}
+.meta .st{display:flex;align-items:baseline;gap:var(--chat-space-3);margin:0}
+.meta .st::before{content:"";width:6px;height:6px;border-radius:var(--chat-radius-circle);background:var(--chat-border-control);flex:none;align-self:center}
+.meta .st[data-tone="active"]{color:var(--chat-accent)}
+.meta .st[data-tone="active"]::before{background:var(--chat-accent)}
+.meta .st[data-tone="waiting"]{color:var(--chat-warning)}
+.meta .st[data-tone="waiting"]::before{background:var(--chat-warning)}
+.meta .st[data-tone="failed"]{color:var(--chat-danger)}
+.meta .st[data-tone="failed"]::before{background:var(--chat-danger)}
+.meta .sp{flex:1}
+.usage{display:inline-flex;align-items:center;gap:var(--chat-space-3);color:var(--chat-text-2)}
+.usage[data-level="warning"]{color:var(--chat-warning)}
+.usage[data-level="danger"]{color:var(--chat-danger)}
+.ring{width:14px;height:14px;flex:none;stroke:currentColor;stroke-width:1.5;fill:none}
+.usage[data-level="normal"] .ring{stroke:var(--chat-accent)}
+.ring circle:first-child{stroke:var(--chat-border-strong)}
+.perm{display:inline-flex;align-items:center;gap:var(--chat-space-2);height:24px;padding:var(--chat-space-1) var(--chat-space-3);border:0;border-radius:var(--chat-radius-sm);background:transparent;color:var(--chat-text-3);font-size:var(--chat-size-11);line-height:var(--chat-line-16);cursor:pointer}
+.perm:hover{background:var(--chat-hover-bg)}
+
+/* 引用 chip */
+.ref{display:inline-flex;align-items:center;gap:var(--chat-space-2);height:22px;padding:var(--chat-space-1px) var(--chat-space-3) var(--chat-space-1px) var(--chat-space-2);border:1px solid var(--chat-border-control);border-radius:var(--chat-radius-sm);background:var(--chat-surface);color:var(--chat-text);font-size:var(--chat-size-13);line-height:var(--chat-line-20);font-weight:var(--chat-weight-500);vertical-align:baseline;max-width:14em;cursor:pointer}
+.ref .k{width:10px;height:10px;border-radius:var(--chat-radius-2px);flex:none;background:var(--chat-accent)}
+.ref .k.file{background:var(--chat-prov-ai)}
+.ref .k.img{background:var(--chat-prov-personal)}
+.ref .k.grp{background:var(--chat-text-3)}
+.ref .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ref:hover{background:var(--chat-hover-bg)}
+.ref.gone{background:var(--chat-danger-bg);border-color:var(--chat-danger-border);color:var(--chat-danger)}
+.ref.gone .nm{text-decoration:line-through}
+
+/* @ 选择器 */
+.pop{border:1px solid var(--chat-border);border-radius:var(--chat-radius-lg);background:var(--chat-surface);box-shadow:var(--chat-shadow-2);padding:var(--chat-space-3);width:min(360px,100%)}
+.pop .g{padding:var(--chat-space-4) var(--chat-space-4) var(--chat-space-2);font-size:var(--chat-size-11);line-height:var(--chat-line-16);font-weight:var(--chat-weight-500);letter-spacing:.02em;color:var(--chat-text-3)}
+.opt{display:grid;grid-template-columns:auto 1fr;gap:0 var(--chat-space-4);align-items:center;width:100%;min-height:40px;padding:var(--chat-space-3) var(--chat-space-4);border:0;border-radius:var(--chat-radius-md);background:transparent;text-align:start;cursor:pointer}
+.opt:hover{background:var(--chat-hover-bg)}
+.opt.hl{background:var(--chat-selected-bg);box-shadow:inset 2px 0 0 var(--chat-primary)}
+.opt:disabled{cursor:not-allowed}
+.opt:disabled .n,.opt:disabled .s{color:var(--chat-text-disabled)}
+.opt .k{width:10px;height:10px;border-radius:var(--chat-radius-2px);background:var(--chat-accent)}
+.opt .n{font-size:var(--chat-size-13);line-height:var(--chat-line-20);font-weight:var(--chat-weight-500)}
+.opt .s{grid-column:2;font-size:var(--chat-size-12);line-height:var(--chat-line-18);color:var(--chat-text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pop .ft{padding:var(--chat-space-3) var(--chat-space-4) var(--chat-space-1);font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3)}
+
+/* ============ 结果区 ============ */
+.res{display:grid;grid-template-rows:auto 1fr;background:var(--chat-surface-2);border-left:1px solid var(--chat-border-subtle);min-height:320px}
+.tabs{display:flex;align-items:center;gap:var(--chat-space-2);min-height:40px;padding:0 var(--chat-space-4);border-bottom:1px solid var(--chat-border-subtle)}
+.tab{display:inline-flex;align-items:center;gap:var(--chat-space-3);height:32px;padding:var(--chat-space-2) var(--chat-space-10px);border:0;border-radius:var(--chat-radius-md);background:transparent;color:var(--chat-text-3);font-size:var(--chat-size-13);line-height:var(--chat-line-20);font-weight:var(--chat-weight-500);cursor:pointer;position:relative}
+.tab:hover{background:var(--chat-hover-bg);color:var(--chat-text)}
+.tab[aria-selected="true"]{background:var(--chat-surface);color:var(--chat-text)}
+.tab[aria-selected="true"]::after{content:"";position:absolute;left:10px;right:10px;bottom:-4px;height:2px;background:var(--chat-primary)}
+.tab .ct{display:inline-flex;align-items:center;height:16px;padding:0 var(--chat-space-5px);border-radius:var(--chat-radius-pill);background:var(--chat-surface);color:var(--chat-text-3);font-size:var(--chat-size-11);line-height:var(--chat-line-16);font-weight:var(--chat-weight-500)}
+.res-bd{padding:var(--chat-space-4);display:grid;gap:var(--chat-space-4);align-content:start}
+.card{border:1px solid var(--chat-border);border-radius:var(--chat-radius-md);background:var(--chat-surface);padding:var(--chat-space-10px) var(--chat-space-5);min-height:72px;display:grid;gap:var(--chat-space-2)}
+.card:hover{border-color:var(--chat-border-control)}
+.card.sel{border-color:var(--chat-primary);background:var(--chat-selected-bg)}
+.card .top{display:flex;align-items:center;gap:var(--chat-space-3)}
+.card .nm{font-size:var(--chat-size-13);line-height:var(--chat-line-20);font-weight:var(--chat-weight-600);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.card .st{font-size:var(--chat-size-12);line-height:var(--chat-line-18);color:var(--chat-text-3)}
+.card .acts{display:flex;gap:var(--chat-space-5);margin-top:var(--chat-space-1)}
+.card.busy .nm{color:var(--chat-text-3)}
+.thumb{aspect-ratio:16/9;border:1px solid var(--chat-border);border-radius:var(--chat-radius-sm);background:var(--chat-surface-2);display:flex;align-items:center;justify-content:center;font-size:var(--chat-size-12);color:var(--chat-text-3)}
+.empty{display:grid;place-items:center;padding:var(--chat-space-9) var(--chat-space-5);font-size:var(--chat-size-13);line-height:var(--chat-line-20);color:var(--chat-text-3);text-align:center}
+.menu{border:1px solid var(--chat-border);border-radius:var(--chat-radius-lg);background:var(--chat-surface);box-shadow:var(--chat-shadow-2);padding:var(--chat-space-2);width:200px}
+.menu button{display:flex;align-items:center;gap:var(--chat-space-4);width:100%;height:32px;padding:var(--chat-space-3) var(--chat-space-5);border:0;border-radius:var(--chat-radius-sm);background:transparent;font-size:var(--chat-size-13);line-height:var(--chat-line-20);text-align:start;cursor:pointer}
+.menu button:hover{background:var(--chat-hover-bg)}
+.menu button.dz{color:var(--chat-danger)}
+.menu button.dz:hover{background:var(--chat-danger-bg)}
+.menu .sep{height:1px;margin:var(--chat-space-2) 0;background:var(--chat-border-subtle)}
+
+/* ============ 刻度导航 ============ */
+.railwrap{position:relative;display:flex;justify-content:flex-end;gap:var(--chat-space-5);padding:var(--chat-space-6)}
+.railnav{display:flex;flex-direction:column;align-items:flex-end;gap:var(--chat-space-3);width:16px;padding:0}
+.rail-i{display:flex;align-items:center;justify-content:flex-end;gap:var(--chat-space-1);width:24px;height:12px;padding:0;border:0;background:transparent;cursor:pointer}
+.rail-i i{display:block;width:2px;height:12px;border-radius:var(--chat-radius-1px);background:var(--chat-border-control)}
+.rail-i.cur i{height:20px;background:var(--chat-accent)}
+.rail-i:hover i{height:16px;background:var(--chat-text-2)}
+.rail-i .mk{width:4px;height:4px;border-radius:var(--chat-radius-circle);background:var(--chat-prov-ai);flex:none}
+.rail-i .mk.warn{background:var(--chat-warning)}
+.rail-pop{width:260px;max-height:320px;overflow:auto;border:1px solid var(--chat-border);border-radius:var(--chat-radius-lg);background:var(--chat-surface);box-shadow:var(--chat-shadow-2);padding:var(--chat-space-3)}
+.rail-pop button{display:grid;grid-template-columns:1fr auto;gap:var(--chat-space-4);align-items:center;width:100%;min-height:32px;padding:var(--chat-space-2) var(--chat-space-4);border:0;border-radius:var(--chat-radius-md);background:transparent;text-align:start;cursor:pointer}
+.rail-pop button:hover{background:var(--chat-hover-bg)}
+.rail-pop button[aria-current="true"]{background:var(--chat-selected-bg)}
+.rail-pop .q{font-size:var(--chat-size-13);line-height:var(--chat-line-20);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rail-pop .t{font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3)}
+
+/* ============ 确认卡 ============ */
+.confirm{border:1px solid var(--chat-warning-border);border-radius:var(--chat-radius-lg);background:var(--chat-warning-bg);padding:var(--chat-space-14px);position:relative;overflow:hidden}
+.confirm::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--chat-warning)}
+.confirm.ok{border-color:var(--chat-border);background:var(--chat-surface)}
+.confirm.ok::before{background:var(--chat-success)}
+.confirm.no{border-color:var(--chat-border);background:var(--chat-surface)}
+.confirm.no::before{background:var(--chat-danger)}
+.confirm.busy{border-color:var(--chat-border-control)}
+.confirm-hd{display:flex;align-items:center;gap:var(--chat-space-3);margin-bottom:var(--chat-space-4);color:var(--chat-warning)}
+.confirm.ok .confirm-hd{color:var(--chat-success)}
+.confirm:is(.no,.remove) .confirm-hd{color:var(--chat-danger)}
+.confirm.remove{border-color:var(--chat-danger-border);background:var(--chat-danger-bg)}
+.confirm.remove::before{background:var(--chat-danger)}
+.confirm-hd h3{color:var(--chat-text);margin:0;font-size:var(--chat-size-15);line-height:var(--chat-line-22);font-weight:var(--chat-weight-600);flex:1}
+.confirm-hd .st{display:inline-flex;align-items:center;height:16px;padding:0 var(--chat-space-3);border:1px solid var(--chat-border);border-radius:var(--chat-radius-xs);background:var(--chat-surface);font-size:var(--chat-size-11);line-height:var(--chat-line-16);font-weight:var(--chat-weight-500);letter-spacing:.02em;color:var(--chat-text-2)}
+.confirm .sub{margin:0 0 var(--chat-space-4);font-size:var(--chat-size-13);line-height:var(--chat-line-20);color:var(--chat-text-2)}
+.confirm .list{margin:0 0 var(--chat-space-4);padding:var(--chat-space-4) var(--chat-space-10px);border-radius:var(--chat-radius-md);background:var(--chat-surface-2);display:grid;gap:var(--chat-space-3)}
+.confirm .list div{display:grid;grid-template-columns:96px 1fr;gap:var(--chat-space-4);align-items:start}
+.confirm .list dt{font-size:var(--chat-size-12);line-height:var(--chat-line-18);color:var(--chat-text-3)}
+.confirm .list dd{margin:0;overflow-wrap:anywhere;font-size:var(--chat-size-13);line-height:var(--chat-line-20)}
+.confirm pre{margin:0 0 var(--chat-space-4);max-height:calc(6*18px + 18px);overflow:auto;padding:var(--chat-space-4) var(--chat-space-10px);border:1px solid var(--chat-border-subtle);border-radius:var(--chat-radius-md);background:var(--chat-surface);font-family:var(--chat-font-mono);font-size:var(--chat-size-12);line-height:var(--chat-line-18);color:var(--chat-text-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.confirm pre .hl{color:var(--chat-accent)}
+.confirm .acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--chat-space-3);margin-top:var(--chat-space-5)}
+.confirm .done{margin-top:var(--chat-space-5);font-size:var(--chat-size-12);line-height:var(--chat-line-18);color:var(--chat-text-3)}
+.confirm .provmark{display:inline-flex;align-items:center;gap:var(--chat-space-2)}
+.confirm .provmark::before{content:"";width:3px;height:12px;border-radius:var(--chat-radius-2px);background:var(--chat-prov-personal-rail)}
+.seg{display:inline-flex;height:28px;padding:0;border-radius:var(--chat-radius-sm);background:var(--chat-surface-2)}
+.seg button{height:28px;padding:0 var(--chat-space-10px);border:1px solid transparent;border-radius:var(--chat-radius-sm);background:transparent;font-size:var(--chat-size-12);line-height:var(--chat-line-18);cursor:pointer;color:var(--chat-text-2)}
+.seg button[aria-pressed="true"]{background:var(--chat-surface);border-color:var(--chat-border-control);color:var(--chat-text)}
+
+/* 选区操作栏 */
+.selbar{display:inline-flex;align-items:center;gap:var(--chat-space-1);height:32px;padding:0 var(--chat-space-2);border:1px solid var(--chat-border);border-radius:var(--chat-radius-md);background:var(--chat-surface);box-shadow:var(--chat-shadow-2)}
+.selbar button{height:24px;padding:var(--chat-space-1) var(--chat-space-4);border:0;border-radius:var(--chat-radius-sm);background:transparent;font-size:var(--chat-size-13);line-height:var(--chat-line-20);cursor:pointer}
+.selbar button:hover{background:var(--chat-hover-bg)}
+.selbar button.pri{color:var(--chat-accent);font-weight:var(--chat-weight-500)}
+.seltext{background:var(--chat-selected-bg);padding:0 var(--chat-space-1px)}
+
+/* 布局示意 */
+.layout{border:1px solid var(--chat-border);border-radius:var(--chat-radius-md);background:var(--chat-surface);overflow:hidden}
+.layout .bar{display:flex;align-items:center;height:28px;padding:0 var(--chat-space-10px);background:var(--chat-surface-2);border-bottom:1px solid var(--chat-border-subtle);font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3)}
+.layout .body{display:grid;min-height:150px}
+.layout .body>div{padding:var(--chat-space-10px);font-size:var(--chat-size-11);line-height:var(--chat-line-16);color:var(--chat-text-3);border-right:1px solid var(--chat-border-subtle)}
+.layout .body>div:last-child{border-right:0}
+.layout .body .col{background:var(--chat-bg)}
+.layout .body .col2{background:var(--chat-surface-2)}
+
+@media (pointer:coarse){
+  .page :is(button,input,[role=button]){min-width:44px;min-height:44px}
+  .editor,.search,.q-i.editing input{font-size:var(--chat-size-16);line-height:var(--chat-line-24)}
+  .seg,.q-i.editing,.tbar,.meta{height:auto}
+  .seg{min-height:44px}
+  .hover-ops,.pin-i,.meta,.tabs{flex-wrap:wrap}
+  .railnav{width:auto}
+}
+@media (max-width:640px){
+  .page{padding:var(--chat-space-6) var(--chat-space-5) var(--chat-space-48px)}
+  .btn,.chip,.tab{height:44px}
+  .tabs .tab{white-space:nowrap;gap:var(--chat-space-1);padding-inline:var(--chat-space-2)}
+  .ibtn{width:44px;height:44px}
+  .send,.stop{width:44px;height:44px}
+  .list-i{min-height:44px}
+  .editor{font-size:var(--chat-size-16);line-height:var(--chat-line-24)}
+  .railnav{display:none}
+  .confirm .list div{grid-template-columns:minmax(0,1fr)}
+  .confirm .acts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .confirm .acts .btn:last-child{grid-row:1;grid-column:1/-1}
+  .confirm .acts .btn:first-child:nth-last-child(2){grid-column:1/-1}
+  .type-row{flex-wrap:wrap;gap:var(--chat-space-2)}
+  .type-meta{width:auto}
+  .seg{width:100%}
+  .seg button{flex:1}
+  .tbar .kbd{flex-basis:100%}
+}
+@media (prefers-reduced-motion:reduce){
+  *{transition-duration:0ms!important;animation-duration:0ms!important}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<!-- lucide-static 1.49.0 · https://lucide.dev
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+——
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34" /><circle cx="11" cy="11" r="8" /></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 2v13" /><path d="m16 6-4-4-4 4" /><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" /></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" /><path d="M15 3v18" /></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /><circle cx="5" cy="12" r="1" /></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" /></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" /><path d="m15 5 4 4" /></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" /></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></symbol>
+  <symbol id="i-at" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" /><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" /></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551" /></symbol>
+  <symbol id="i-img" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" ry="2" /><circle cx="9" cy="9" r="2" /><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" /></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7" /><path d="M12 19V5" /></symbol>
+  <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z" /></symbol>
+  <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="12" r="1" /><circle cx="9" cy="5" r="1" /><circle cx="9" cy="19" r="1" /><circle cx="15" cy="12" r="1" /><circle cx="15" cy="5" r="1" /><circle cx="15" cy="19" r="1" /></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" /><path d="M12 9v4" /><path d="M12 17h.01" /></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M15 3h6v6" /><path d="M10 14 21 3" /><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /><path d="M14 2v5a1 1 0 0 0 1 1h5" /></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" /><path d="M2 12h20" /></symbol>
+  <symbol id="i-diff" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /><path d="M9 10h6" /><path d="M12 13V7" /><path d="M9 17h6" /></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7" /><path d="M12 19V5" /></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5" /><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" /></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /><circle cx="12" cy="12" r="6" /><circle cx="12" cy="12" r="2" /></symbol>
+  <symbol id="i-dl" viewBox="0 0 24 24"><path d="M12 15V3" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5" /></symbol>
+  <symbol id="i-zoom" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3" /><path d="M21 8V5a2 2 0 0 0-2-2h-3" /><path d="M3 16v3a2 2 0 0 0 2 2h3" /><path d="M16 21h3a2 2 0 0 0 2-2v-3" /></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6" /><path d="m8 6-6 6 6 6" /></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 5v16" /><path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z" /></symbol>
+</svg>
+
+<div class="page">
+  <header class="masthead">
+    <div>
+      <h1>见岔（Forkwise）Agent 对话框视觉板</h1>
+      <p>2026-12-19 · 像素参照 · 浅色 / 深色双主题 · 无渐变 · 无叠层阴影 · 无 emoji</p>
+    </div>
+    <span class="sp"></span>
+    <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="false">
+      <span class="dot"></span><span id="theme-label">切换到深色</span>
+    </button>
+  </header>
+
+  <!-- 1 色板 -->
+  <section class="sec">
+    <h2>1 · 色彩 token</h2>
+    <p class="lede">标注格式：变量名 · HEX · 用途 · 对所在底色的实测对比度。深色主题请点右上角切换后复看同一组色板。</p>
+    <div class="grid g2">
+      <div class="frame">
+        <div class="frame-hd">底面与文字</div>
+        <div class="frame-bd"><div class="sw" id="sw-base"></div></div>
+      </div>
+      <div class="frame">
+        <div class="frame-hd">主色 · 交互 · 边框</div>
+        <div class="frame-bd"><div class="sw" id="sw-ui"></div></div>
+      </div>
+      <div class="frame">
+        <div class="frame-hd">三类归属色（文字 + 底 + 竖条）</div>
+        <div class="frame-bd"><div class="sw" id="sw-prov"></div></div>
+      </div>
+      <div class="frame">
+        <div class="frame-hd">语义色（仅确认卡与状态条）</div>
+        <div class="frame-bd"><div class="sw" id="sw-sem"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2 排版 -->
+  <section class="sec">
+    <h2>2 · 字体排印阶梯</h2>
+    <p class="lede">字重只用 400 / 500 / 600。中文不缩进、不空行分段，段落间距 12px（全屏 14px）。</p>
+    <div class="frame">
+      <div class="frame-hd">字号 / 行高 / 字重</div>
+      <div class="frame-bd">
+        <div class="type-row"><span class="type-meta">title-l 18/26 · 600</span><span class="t-title-l">全屏模式会话标题</span></div>
+        <div class="type-row"><span class="type-meta">title-m 15/22 · 600</span><span class="t-title-m">侧栏会话标题 · 确认卡标题</span></div>
+        <div class="type-row"><span class="type-meta">title-s 13/20 · 600</span><span class="t-title-s">卡片标题 · 产物名</span></div>
+        <div class="type-row"><span class="type-meta">body 14/24 · 400</span><span class="t-body">侧栏消息正文：这段文字用于校准侧栏 360px 宽度下的可读性。</span></div>
+        <div class="type-row"><span class="type-meta">body-full 15/26 · 400</span><span class="t-body-full">全屏消息正文：阅读栏 760px，约 46 个中文字一行。</span></div>
+        <div class="type-row"><span class="type-meta">compact 13/20 · 400</span><span class="t-compact">步骤块、队列项、产物描述使用这一档。</span></div>
+        <div class="type-row"><span class="type-meta">caption 12/18 · 400</span><span class="t-caption">工具输出、来源块、MetaBar 使用这一档。</span></div>
+        <div class="type-row"><span class="type-meta">micro 11/16 · 500</span><span class="t-micro">模型标签 · 刻度 · 回合分隔 · 状态角标</span></div>
+        <div class="type-row"><span class="type-meta">code 12/18 · mono</span><span class="t-code">/Users/me/forkwise/frontend/src/agent-chat.tsx</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3 布局 -->
+  <section class="sec">
+    <h2>3 · 三种布局形态</h2>
+    <p class="lede">侧栏 320–520（默认 360）；全屏阅读栏 760 + 右侧结果区 320（280–420）；窄屏全宽浮层、隐藏刻度条。</p>
+    <div class="grid g3">
+      <div class="layout">
+        <div class="bar">侧栏形态 · 360px</div>
+        <div class="body" style="grid-template-columns:1fr 44px">
+          <div class="col">消息区<br>左右 16px<br>正文 14/24</div>
+          <div class="col2">刻度<br>16px</div>
+        </div>
+        <div class="bar" style="border-top:1px solid var(--chat-border-subtle);border-bottom:0">输入区 · 12px 16px · MetaBar 32px</div>
+      </div>
+      <div class="layout">
+        <div class="bar">全屏形态 · 阅读栏 760px</div>
+        <div class="body" style="grid-template-columns:1fr 96px">
+          <div class="col">消息区 · max(16px,(100%−760px)/2)<br>正文 15/26</div>
+          <div class="col2">结果区<br>320px<br>页签 + 产物</div>
+        </div>
+        <div class="bar" style="border-top:1px solid var(--chat-border-subtle);border-bottom:0">输入区与阅读栏同宽</div>
+      </div>
+      <div class="layout">
+        <div class="bar">窄屏形态 · &lt; 640px</div>
+        <div class="body" style="grid-template-columns:1fr">
+          <div class="col">消息区 · 内边距 12px<br>刻度条自动隐藏<br>控件 44px · 输入 16px</div>
+        </div>
+        <div class="bar" style="border-top:1px solid var(--chat-border-subtle);border-bottom:0">结果区改底部浮层（最大高 70%）</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4 顶部栏 -->
+  <section class="sec">
+    <h2>4 · 顶部栏</h2>
+    <p class="lede">高 56px（窄屏 48px）。左侧会话切换器 44px 高；右侧图标按钮 32×32。展开态底色为 selected-bg。</p>
+    <div class="grid g2">
+      <div class="frame">
+        <div class="frame-hd">侧栏 · 默认</div>
+        <div class="hdr">
+          <button class="switcher" type="button">
+            <svg class="ic"><use href="#i-chev"/></svg>
+            <span>
+              <span class="t">英伟达数据中心毛利推演</span>
+              <span class="p">见岔 · 半导体跟踪 · 第 3 轮</span>
+            </span>
+          </button>
+          <span class="acts">
+            <button class="ibtn" type="button" aria-label="在画布定位"><svg class="ic"><use href="#i-target"/></svg></button>
+            <button class="ibtn" type="button" aria-label="对话内搜索"><svg class="ic"><use href="#i-search"/></svg></button>
+            <button class="ibtn" type="button" aria-label="更多" aria-expanded="true"><svg class="ic"><use href="#i-more"/></svg></button>
+          </span>
+        </div>
+        <div class="frame-bd"><p class="note">更多按钮处于展开态：底 selected-bg，图标 accent。</p></div>
+      </div>
+      <div class="frame">
+        <div class="frame-hd">全屏 · 标题 L 18/26</div>
+        <div class="hdr full">
+          <button class="switcher" type="button">
+            <svg class="ic"><use href="#i-chev"/></svg>
+            <span><span class="t">英伟达数据中心毛利推演</span></span>
+          </button>
+          <span class="acts">
+            <button class="ibtn" type="button" aria-label="在画布定位"><svg class="ic"><use href="#i-target"/></svg></button>
+            <button class="ibtn" type="button" aria-label="对话内搜索"><svg class="ic"><use href="#i-search"/></svg></button>
+            <button class="ibtn" type="button" aria-label="分享"><svg class="ic"><use href="#i-share"/></svg></button>
+            <button class="ibtn" type="button" aria-label="详情面板"><svg class="ic"><use href="#i-panel"/></svg></button>
+          </span>
+        </div>
+        <div class="frame-bd"><p class="note">全屏形态合并四组操作；详情面板默认收起。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5 会话列表 -->
+  <section class="sec">
+    <h2>5 · 会话列表项</h2>
+    <p class="lede">项高 36px（触屏 44px），间距 2px。选中态：底 selected-bg + 左侧内嵌 2px primary 竖条 + 标题 accent。</p>
+    <div class="grid g2">
+      <div class="frame">
+        <div class="frame-hd">列表 · 全部态</div>
+        <div class="frame-bd" style="padding:0">
+          <div style="padding:var(--chat-space-5) var(--chat-space-5) 0"><input class="search" type="text" placeholder="搜索会话"></div>
+          <div class="clist">
+            <div class="cgroup">本项目 · 半导体跟踪</div>
+            <button class="list-i" type="button" aria-current="true">
+              <span class="n"><span class="run" aria-hidden="true"></span>运行中 · 英伟达数据中心毛利推演</span><span class="tm num">14:20</span>
+              <span class="s">这一轮的结论需要回到 2025 年报的口径</span>
+            </button>
+            <button class="list-i" type="button">
+              <span class="n">台积电资本开支与折旧</span><span class="tm num">昨天</span>
+              <span class="s">折旧年限假设尚未确认</span>
+            </button>
+            <button class="list-i" type="button">
+              <span class="n">HBM 供给约束的三种情景</span><span class="tm num">12-17</span>
+              <span class="s">分支 A 的前提与作者原文不一致</span>
+            </button>
+            <div class="cgroup">其他项目</div>
+            <button class="list-i" type="button" disabled>
+              <span class="n">已归档 · 只读会话</span><span class="tm num">11-30</span>
+              <span class="s">归档后不可继续发送</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="frame">
+        <div class="frame-hd">移除确认框（确认卡版式的轻量变体）</div>
+        <div class="frame-bd">
+          <div role="group" aria-labelledby="confirm-remove" class="confirm remove">
+            <div class="confirm-hd">
+              <svg class="ic"><use href="#i-warn"/></svg>
+              <h3 id="confirm-remove">移除这段对话</h3>
+              <span class="st">待确认</span>
+            </div>
+            <p class="sub">移除后本对话的 4 轮记录与 2 个产物将从列表中消失，画布上的卡片不受影响。</p>
+            <div class="acts">
+              <button class="btn ghost" type="button">取消</button>
+              <button class="btn danger" type="button">移除</button>
+            </div>
+          </div>
+          <p class="note">危险确认：底 danger-bg + 3px danger 竖条。移除是唯一用 danger 底色的确认卡。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6 消息 -->
+  <section class="sec">
+    <h2>6 · 消息</h2>
+    <p class="lede">用户右对齐暖色气泡（14/14/5/14，最大 85%）；AI 无气泡，靠 3px 归属竖条 + 文字标签区分归属。过程信息一律降一档进折叠结构。</p>
+
+    <div class="grid g2">
+      <div class="frame">
+        <div class="frame-hd">对话流 · 侧栏 360px 观感</div>
+        <div class="conv">
+          <div class="divider"><span>第 3 轮 · 14:20 · 3 张卡</span></div>
+
+          <div class="msg msg-user">
+            <div class="msg-body">
+              <p>把 <span class="ref"><span class="k"></span><span class="nm">2025 年报 · 毛利段</span></span> 和 <span class="ref"><span class="k file"></span><span class="nm">折旧年限假设</span></span> 放一起看，数据中心毛利率的可持续性怎么判断？</p>
+            </div>
+          </div>
+
+          <div class="msg msg-ai">
+            <span class="rail"></span>
+            <div>
+              <div class="msg-hd">
+                <span class="tag ai">AI 推断</span>
+                <span class="model">见岔推理 · 深度</span>
+                <span class="tm num">14:20</span>
+                <span class="sp"></span>
+                <span class="msg-ops">
+                  <button class="btn txt" type="button">复制</button>
+                  <button class="btn txt" type="button">回退</button>
+                  <button class="btn txt" type="button">编辑</button>
+                </span>
+              </div>
+
+              <div class="stage"><span class="spin"></span><span>正在分析数据</span><span class="sp"></span><span class="el num">00:04</span></div>
+
+              <div class="msg-body" style="margin-top:var(--chat-space-4)">
+                <p>按 2025 年报口径，数据中心毛利率的可持续性取决于两件事：折旧年限是否被延长，以及 HBM 成本能否继续向下游传导。</p>
+                <p>这两点都不在年报原文的结论里，是从成本结构与同业定价反推的。</p>
+              </div>
+
+              <div class="cand" style="margin-top:var(--chat-space-4)">
+                <p>候选：数据中心毛利率在 2026 年可能维持在 73%–75% 区间，前提是折旧年限不变。</p>
+                <div class="cand-ft">
+                  <span class="unadopted">未采用 · AI 推断</span>
+                  <span class="sp"></span>
+                  <button class="btn txt" type="button">查看依据</button>
+                  <button class="btn sm" type="button">采用为个人研究项</button>
+                </div>
+              </div>
+
+              <div class="steps" style="margin-top:var(--chat-space-4)">
+                <button class="step-hd" type="button" aria-expanded="true">
+                  <span class="lb">步骤</span><span>已完成 3 步 · 2.4 秒</span><span class="sp"></span>
+                  <svg class="ic"><use href="#i-chev"/></svg>
+                </button>
+                <div class="step-bd">
+                  <div><span class="no num">1</span><span>读取 2025 年报 · 毛利段</span></div>
+                  <div><span class="no num">2</span><span>比对折旧年限假设与同业披露</span></div>
+                  <div><span class="no num">3</span><span>反推成本结构，生成候选</span></div>
+                </div>
+              </div>
+
+              <div class="tool" style="margin-top:var(--chat-space-4)">
+                <button class="tool-hd" type="button" aria-expanded="true">
+                  <svg class="ic"><use href="#i-tool"/></svg>
+                  <span class="tt">读取卡片</span><span class="ts">2025 年报 · 毛利段</span>
+                  <span class="st num">已读 · 1.2 KB</span>
+                  <svg class="ic"><use href="#i-chev"/></svg>
+                </button>
+                <div class="tool-out">读取范围：第 3 节 · 毛利率分析
+锚点：#p3-2 至 #p3-4
+返回：3 段正文，无图表</div>
+              </div>
+
+              <div class="srcs">
+                <div class="h">本轮来源 · 3 项</div>
+                <ul>
+                  <li><span class="dot"></span><span class="nm">2025 年报 · 毛利段</span><span class="sp"></span><button class="btn txt" type="button">在画布定位</button></li>
+                  <li><span class="dot"></span><span class="nm">折旧年限假设</span><span class="sp"></span><button class="btn txt" type="button">在画布定位</button></li>
+                  <li class="gone"><span class="dot"></span><span class="nm">HBM 报价单 · 11 月</span><span class="sp"></span><button class="btn txt" type="button">这张卡已删除</button></li>
+                </ul>
+              </div>
+
+              <div class="msg-ops" style="margin-top:var(--chat-space-4)">
+                <button class="btn txt" type="button"><svg class="ic"><use href="#i-refresh"/></svg>刷新</button>
+                <button class="btn txt" type="button"><svg class="ic"><use href="#i-copy"/></svg>复制</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid" style="gap:var(--chat-space-6);align-content:start">
+        <div class="frame">
+          <div class="frame-hd">三类归属 · 同一段文字的三种身份</div>
+          <div class="frame-bd" style="display:grid;gap:var(--chat-space-5)">
+            <div class="msg msg-ai author">
+              <span class="rail"></span>
+              <div>
+                <div class="msg-hd"><span class="tag author">作者论证</span><span class="tm num">原文 · 第 3 节</span></div>
+                <div class="msg-body"><p>毛利率的改善主要来自产品结构，而非成本下降。</p></div>
+              </div>
+            </div>
+            <div class="msg msg-ai">
+              <span class="rail"></span>
+              <div>
+                <div class="msg-hd"><span class="tag ai">AI 推断</span><span class="tm num">反推</span></div>
+                <div class="msg-body"><p>若产品结构是主因，则同业毛利率应同步改善——这一点尚未验证。</p></div>
+              </div>
+            </div>
+            <div class="msg msg-ai personal">
+              <span class="rail"></span>
+              <div>
+                <div class="msg-hd"><span class="tag personal">个人论证</span><span class="tm num">由你记录 · 12-19 14:20</span></div>
+                <div class="msg-body"><p>我认可结构主因，但需要先补一份同业毛利率对比。</p></div>
+              </div>
+            </div>
+            <div class="cand adopted">
+              <p>候选已采用：数据中心毛利率在 2026 年可能维持在 73%–75% 区间。</p>
+              <div class="cand-ft">
+                <span class="unadopted">AI 推断 · 已添加到个人研究</span><span class="sp"></span>
+                <button class="btn txt" type="button">撤销采用</button>
+              </div>
+              <div class="cand-src">来源：AI 推断 · 采用于 12-19 14:20 · 依据 3 步</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="frame">
+          <div class="frame-hd">阶段说明条 · 三态</div>
+          <div class="frame-bd" style="display:grid;gap:var(--chat-space-2)">
+            <div class="stage"><span class="spin"></span><span>正在分析数据</span><span class="sp"></span><span class="el num">00:04</span></div>
+            <div class="stage done"><svg class="ic"><use href="#i-check"/></svg><span>已分析数据 · 3 步</span><span class="sp"></span><span class="el num">2.4 秒</span></div>
+            <div class="stage fail"><svg class="ic"><use href="#i-x"/></svg><span>分析中断 · 缺少折旧年限假设</span><span class="sp"></span><span class="el num">00:11</span></div>
+          </div>
+        </div>
+
+        <div class="frame">
+          <div class="frame-hd">公开查证 · 进行中 / 完成 / 未找到</div>
+          <div class="frame-bd">
+            <div class="vstat"><span class="dot"></span><span>公开查证 · 进行中</span><span class="sp" style="flex:1"></span><span class="num" style="color:var(--chat-text-3)">范围 12 个来源</span></div>
+            <div class="vstat done" style="margin-top:var(--chat-space-3)"><span class="dot"></span><span>公开查证 · 完成</span><span class="sp" style="flex:1"></span><span class="num" style="color:var(--chat-text-3)">找到 2 条</span></div>
+            <div class="vres">
+              <div class="r">
+                <span class="nm">同业毛利率对比 · 2025Q4</span>
+                <button class="btn sm" type="button">加入候选</button>
+                <span class="lk">example.com/report/2025q4</span>
+                <span class="ex">四家同业的毛利率区间为 41%–58%，与数据中心业务口径不完全可比，转载自同一原始披露。</span>
+              </div>
+              <div class="r">
+                <span class="nm">折旧年限披露 · 会计政策</span>
+                <button class="btn sm" type="button">加入候选</button>
+                <span class="lk">example.com/policy/depreciation</span>
+                <span class="ex">披露为 5–8 年，与假设中的 6 年一致，但未说明是否在 2025 年调整过。</span>
+              </div>
+            </div>
+            <div class="vnone">未在授权范围内找到可佐证来源</div>
+            <p class="note">查证结果不自动进入研究项；「未找到」不显示任何评分或概率。</p>
+          </div>
+        </div>
+
+        <div class="frame">
+          <div class="frame-hd">回合分隔条 · 三态</div>
+          <div class="frame-bd">
+            <div class="divider" style="margin-top:0"><span>第 3 轮 · 14:20 · 3 张卡</span></div>
+            <div class="divider" data-status="interrupted"><span>第 4 轮 · 已中断</span></div>
+            <div class="divider" data-status="failed"><span>第 5 轮 · 失败 · 供应商超时</span></div>
+            <p class="note">状态只改文字色，不改线色，避免整屏变红。</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid g2" style="margin-top:var(--chat-space-6)">
+      <div class="frame">
+        <div class="frame-hd">工具产物 · 截图 / 表格</div>
+        <div class="frame-bd">
+          <div class="tool">
+            <button class="tool-hd" type="button" aria-expanded="true">
+              <svg class="ic"><use href="#i-tool"/></svg>
+              <span class="tt">读取材料截图</span><span class="ts">HBM 报价单 · 11 月</span>
+              <span class="st num">已读</span>
+              <svg class="ic"><use href="#i-chev"/></svg>
+            </button>
+            <div class="shot">
+              <div class="img">材料截图 · 16:9 缩略</div>
+              <div class="cap">
+                <span style="color:var(--chat-text-3)">800 × 450 · 来自画布卡片</span><span class="sp"></span>
+                <button class="btn txt" type="button"><svg class="ic"><use href="#i-zoom"/></svg>放大查看</button>
+                <button class="btn txt" type="button"><svg class="ic"><use href="#i-dl"/></svg>下载图片</button>
+                <button class="btn txt" type="button"><svg class="ic"><use href="#i-code"/></svg>复制代码</button>
+              </div>
+            </div>
+          </div>
+          <div class="tbl">
+            <div class="tbl-hd"><span>同业毛利率对比</span><span class="sp"></span>
+              <button class="btn txt" type="button">添加到对话</button>
+              <button class="btn txt" type="button">下载 CSV</button>
+              <button class="btn txt" type="button">放大</button>
+            </div>
+            <table>
+              <thead><tr><th>公司</th><th>2025Q4 毛利率</th><th>口径</th></tr></thead>
+              <tbody>
+                <tr><td>同业 A</td><td class="num">58.2%</td><td>合并报表</td></tr>
+                <tr><td>同业 B</td><td class="num">41.7%</td><td>分部口径</td></tr>
+                <tr><td>同业 C</td><td class="num">52.0%</td><td>合并报表</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="note">口径不一致时不得直接比较；此处保留「口径」列供用户判断。</p>
+        </div>
+      </div>
+
+      <div class="frame">
+        <div class="frame-hd">消息级悬停操作 · 选区引用</div>
+        <div class="frame-bd">
+          <div style="display:flex;justify-content:flex-end;margin-bottom:var(--chat-space-4)">
+            <span class="hover-ops">
+              <button class="ibtn s" type="button" aria-label="复制"><svg class="ic"><use href="#i-copy"/></svg></button>
+              <button class="ibtn s" type="button" aria-label="编辑"><svg class="ic"><use href="#i-edit"/></svg></button>
+              <button class="ibtn s" type="button" aria-label="回退"><svg class="ic"><use href="#i-undo"/></svg></button>
+            </span>
+          </div>
+          <div class="msg msg-ai">
+            <span class="rail"></span>
+            <div>
+              <div class="msg-hd"><span class="tag ai">AI 推断</span><span class="model">见岔推理 · 深度</span></div>
+              <div class="msg-body"><p>按 2025 年报口径，<span class="seltext">数据中心毛利率的可持续性取决于两件事</span>：折旧年限是否被延长，以及 HBM 成本能否继续向下游传导。</p></div>
+              <div style="margin-top:var(--chat-space-3)"><span class="selbar">
+                <button class="pri" type="button"><svg class="ic" style="display:inline-block;vertical-align:-2px"><use href="#i-link"/></svg> 添加到对话</button>
+                <button type="button">复制</button>
+              </span></div>
+            </div>
+          </div>
+          <p class="note">选中 ≥ 2 字符出现操作栏，位于选区上方 6px。点击「添加到对话」后输入区生成引用 chip + 可选批注。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7 输入区 -->
+  <section class="sec">
+    <h2>7 · 输入区（队列 / 追问 / 输入卡 / 工具条 / MetaBar）</h2>
+    <p class="lede">自上而下：消息队列 → 追问推荐 → 输入卡（上下文区 + 文本区 + 工具条）→ MetaBar。执行中主操作位换为「停止」。</p>
+    <div class="grid g2">
+      <div class="frame">
+        <div class="frame-hd">执行中 · 队列 + 追问 + 停止</div>
+        <div class="compose">
+          <div class="queue">
+            <div class="h">队列 · 2 条 · 将在本轮结束后发送</div>
+            <div class="q-i"><svg class="ic grip"><use href="#i-grip"/></svg><span class="no num">1</span><span class="tx">把同业毛利率对比也加进来</span>
+              <button class="ibtn s" type="button" aria-label="编辑"><svg class="ic"><use href="#i-edit"/></svg></button>
+              <button class="ibtn s" type="button" aria-label="删除"><svg class="ic"><use href="#i-x"/></svg></button></div>
+            <div class="q-i dragging"><svg class="ic grip"><use href="#i-grip"/></svg><span class="no num">2</span><span class="tx">折旧年限的口径再确认一次</span>
+              <button class="ibtn s" type="button" aria-label="编辑"><svg class="ic"><use href="#i-edit"/></svg></button>
+              <button class="ibtn s" type="button" aria-label="删除"><svg class="ic"><use href="#i-x"/></svg></button></div>
+            <div class="q-i editing"><input type="text" value="折旧年限的口径再确认一次" aria-label="编辑队列项"></div>
+          </div>
+
+          <div class="recs">
+            <div class="scroll">
+              <button class="chip" type="button">补一份同业毛利率对比</button>
+              <button class="chip" type="button">把折旧年限写进条件</button>
+              <button class="chip" type="button">区分作者原文与我的推断</button>
+            </div>
+            <span class="tail">
+              <button class="btn txt" type="button">换一条</button>
+              <button class="ibtn s" type="button" aria-label="关闭推荐"><svg class="ic"><use href="#i-x"/></svg></button>
+            </span>
+          </div>
+
+          <div class="draft focus">
+            <div class="ctx">
+              <div class="row">
+                <span class="ref"><span class="k"></span><span class="nm">2025 年报 · 毛利段</span></span>
+                <span class="ref"><span class="k file"></span><span class="nm">折旧年限假设</span></span>
+                <span class="ref gone"><span class="k"></span><span class="nm">HBM 报价单 · 11 月</span></span>
+              </div>
+              <button class="pin" type="button" aria-expanded="true">
+                <svg class="ic"><use href="#i-pin"/></svg><span>已固定 3 张卡</span><span class="sp"></span>
+                <svg class="ic"><use href="#i-chev"/></svg>
+              </button>
+              <div class="pin-i"><span class="ref"><span class="k"></span><span class="nm">2025 年报 · 毛利段</span></span><span class="sp" style="flex:1"></span><button class="btn txt" type="button">取消固定</button></div>
+              <div class="pin-i"><span class="ref"><span class="k file"></span><span class="nm">折旧年限假设</span></span><span class="sp" style="flex:1"></span><button class="btn txt" type="button">取消固定</button></div>
+            </div>
+            <div class="editor">再帮我把 <span class="ref"><span class="k"></span><span class="nm">2025 年报 · 毛利段</span></span> 的口径拆成两段</div>
+            <div class="tbar">
+              <button class="pill" type="button" aria-expanded="false">见岔推理 · 深度<svg class="ic"><use href="#i-chev"/></svg></button>
+              <button class="pill" type="button" aria-expanded="false">计划模式<svg class="ic"><use href="#i-chev"/></svg></button>
+              <span class="sp"></span>
+              <span class="kbd">⌘↵ 发送 · ↵ 换行</span>
+              <button class="ibtn" type="button" aria-label="引用卡片"><svg class="ic"><use href="#i-at"/></svg></button>
+              <button class="ibtn" type="button" aria-label="上传文件"><svg class="ic"><use href="#i-clip"/></svg></button>
+              <button class="ibtn" type="button" aria-label="粘贴截图"><svg class="ic"><use href="#i-img"/></svg></button>
+              <button class="stop" type="button" aria-label="停止生成"><svg class="ic"><use href="#i-x"/></svg></button>
+            </div>
+          </div>
+
+          <div class="meta">
+            <p class="st" data-tone="active">生成中 · 第 3 轮</p>
+            <span class="sp"></span>
+            <span class="num usage" data-percent="62"></span>
+            <button class="perm" type="button">权限 · 读取画布</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid" style="gap:var(--chat-space-6);align-content:start">
+        <div class="frame">
+          <div class="frame-hd">输入卡 · 四态</div>
+          <div class="frame-bd" style="display:grid;gap:var(--chat-space-5)">
+            <div class="draft">
+              <div class="editor"><span class="ph">就画布上的卡片提问，或用 @ 引用</span></div>
+              <div class="tbar">
+                <button class="pill" type="button">见岔推理 · 深度<svg class="ic"><use href="#i-chev"/></svg></button>
+                <span class="sp"></span>
+                <button class="ibtn" type="button" aria-label="引用卡片"><svg class="ic"><use href="#i-at"/></svg></button>
+                <button class="send" type="button" disabled aria-label="发送"><svg class="ic"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+            <div class="draft err">
+              <div class="editor">发送失败，重试或修改后重发</div>
+              <div class="tbar"><span class="sp"></span><button class="btn sm" type="button">重试</button></div>
+            </div>
+            <div class="draft off">
+              <div class="editor"><span class="ph">该会话已归档，只读</span></div>
+              <div class="tbar"><span class="sp"></span><button class="send" type="button" disabled aria-label="发送"><svg class="ic"><use href="#i-send"/></svg></button></div>
+            </div>
+            <p class="note">默认 / 聚焦（focus-within）/ 错误 / 禁用。禁用态去掉阴影，底改 surface-2。</p>
+          </div>
+        </div>
+
+        <div class="frame">
+          <div class="frame-hd">@ 卡片选择器浮层</div>
+          <div class="frame-bd">
+            <div class="pop">
+              <div class="g">本对话已引用</div>
+              <button class="opt hl" type="button"><span class="k"></span><span class="n">2025 年报 · 毛利段</span><span class="s">毛利率的改善主要来自产品结构，而非成本下降。</span></button>
+              <button class="opt" type="button"><span class="k"></span><span class="n">折旧年限假设</span><span class="s">服务器按 6 年直线折旧，未说明是否调整过。</span></button>
+              <div class="g">当前项目</div>
+              <button class="opt" type="button"><span class="k"></span><span class="n">HBM 供给约束</span><span class="s">供给端集中在三家，扩产周期约 18 个月。</span></button>
+              <button class="opt" type="button" disabled><span class="k"></span><span class="n">同业毛利率对比（其他项目）</span><span class="s">不在当前项目，不可引用</span></button>
+              <div class="ft">↵ 插入 · Esc 关闭 · ↑↓ 选择</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="frame">
+          <div class="frame-hd">MetaBar · 状态与上下文环</div>
+          <div class="frame-bd" style="display:grid;gap:var(--chat-space-4)">
+            <div class="meta"><p class="st">空闲</p><span class="sp"></span><span class="num usage" data-percent="18"></span></div>
+            <div class="meta"><p class="st" data-tone="waiting">等待你确认</p><span class="sp"></span><span class="num usage" data-percent="84"></span></div>
+            <div class="meta"><p class="st" data-tone="failed">本轮失败</p><span class="sp"></span><span class="num usage" data-percent="97"></span></div>
+            <p class="note">上下文环 14px、1.5px 描边，不使用填充饼图；&gt;80% 转 warning，&gt;95% 转 danger。</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 8 结果区 -->
+  <section class="sec">
+    <h2>8 · 右侧结果区（页签 + 产物卡 + 菜单）</h2>
+    <p class="lede">页签固定为 产物 · 网页 · 文件夹 · 变更。产物卡「⋯」菜单含打开文件夹 / 在默认应用打开 / 添加到对话框 / 复制路径 / 另存为 / 上传到云端。</p>
+    <div class="grid g2">
+      <div class="frame">
+        <div class="frame-hd">结果区 · 产物页签</div>
+        <div class="res">
+          <div class="tabs" role="tablist">
+            <button class="tab" type="button" role="tab" aria-selected="true">产物<span class="ct num">3</span></button>
+            <button class="tab" type="button" role="tab" aria-selected="false">网页<span class="ct num">1</span></button>
+            <button class="tab" type="button" role="tab" aria-selected="false">文件夹</button>
+            <button class="tab" type="button" role="tab" aria-selected="false">变更<span class="ct num">2</span></button>
+          </div>
+          <div class="res-bd">
+            <div class="card sel" aria-current="true">
+              <div class="top"><svg class="ic"><use href="#i-book"/></svg><span class="nm">同业毛利率对比表</span><button class="ibtn s" type="button" aria-label="更多"><svg class="ic"><use href="#i-more"/></svg></button></div>
+              <span class="st num">当前查看 · 已生成 · 14:20 · 2.4 KB · 3 行</span>
+              <div class="acts"><button class="btn txt" type="button">添加到对话</button><button class="btn txt" type="button">放大查看</button><button class="btn txt" type="button">下载 CSV</button></div>
+            </div>
+            <div class="card">
+              <div class="top"><svg class="ic"><use href="#i-img"/></svg><span class="nm">毛利率结构图</span><button class="ibtn s" type="button" aria-label="更多"><svg class="ic"><use href="#i-more"/></svg></button></div>
+              <div class="thumb">16:9 缩略 · 点击进入画布面板</div>
+              <div class="acts"><button class="btn txt" type="button">添加到对话</button><button class="btn txt" type="button">下载图片</button></div>
+            </div>
+            <div class="card busy">
+              <div class="top"><svg class="ic"><use href="#i-file"/></svg><span class="nm">推导过程说明</span><button class="ibtn s" type="button" aria-label="更多"><svg class="ic"><use href="#i-more"/></svg></button></div>
+              <span class="st">生成中 · 预计 20 秒</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid" style="gap:var(--chat-space-6);align-content:start">
+        <div class="frame">
+          <div class="frame-hd">产物卡「⋯」菜单</div>
+          <div class="frame-bd">
+            <div class="menu">
+              <button type="button"><svg class="ic"><use href="#i-folder"/></svg>打开文件夹</button>
+              <button type="button"><svg class="ic"><use href="#i-out"/></svg>在默认应用打开</button>
+              <button type="button"><svg class="ic"><use href="#i-link"/></svg>添加到对话框</button>
+              <button type="button"><svg class="ic"><use href="#i-copy"/></svg>复制路径</button>
+              <button type="button"><svg class="ic"><use href="#i-dl"/></svg>另存为</button>
+              <div class="sep"></div>
+              <button type="button"><svg class="ic"><use href="#i-up"/></svg>上传到云端</button>
+              <div class="sep"></div>
+              <button type="button" class="dz"><svg class="ic"><use href="#i-x"/></svg>删除产物</button>
+            </div>
+            <p class="note">「上传到云端」在菜单内，材料外传只能通过确认卡走流程，不作为一级动作。</p>
+          </div>
+        </div>
+        <div class="frame">
+          <div class="frame-hd">空页签态</div>
+          <div class="frame-bd">
+            <div class="res" style="min-height:0;border-left:0">
+              <div class="tabs"><button class="tab" type="button" aria-selected="false">产物</button><button class="tab" type="button" aria-selected="true">变更</button></div>
+              <div class="empty">本轮没有产生变更<br>回退或编辑消息后，这里会列出逐项处理方式</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 9 刻度导航 -->
+  <section class="sec">
+    <h2>9 · 历史提问刻度导航</h2>
+    <p class="lede">16px 槽位（命中区 24px）。当前刻度 2×20 且用 accent；产物回合与确认卡回合各带一个 4px 圆点。窄屏与消息区 &lt; 280px 时隐藏。</p>
+    <div class="frame">
+      <div class="frame-hd">刻度条 + 悬停展开</div>
+      <div class="railwrap">
+        <div style="flex:1;min-width:0">
+          <div class="rail-pop">
+            <button type="button"><span class="q">数据中心毛利率的可持续性怎么判断？</span><span class="t num">14:20</span></button>
+            <button type="button"><span class="q">产物 · 把同业毛利率对比也加进来</span><span class="t num">14:05</span></button>
+            <button type="button" aria-current="true"><span class="q">当前 · 产物 · 折旧年限假设的原文在哪一节？</span><span class="t num">昨天</span></button>
+            <button type="button"><span class="q">确认卡 · HBM 供给约束有几种情景？</span><span class="t num">昨天</span></button>
+            <button type="button"><span class="q">先梳理一遍这张图的论证结构</span><span class="t num">12-17</span></button>
+          </div>
+        </div>
+        <nav class="railnav" aria-label="历史提问">
+          <button class="rail-i" type="button" aria-label="第 1 轮"><i></i></button>
+          <button class="rail-i" type="button" aria-label="第 2 轮，有产物"><i></i><span class="mk"></span></button>
+          <button class="rail-i cur" type="button" aria-current="true" aria-label="第 3 轮（当前），有产物"><i></i><span class="mk"></span></button>
+          <button class="rail-i" type="button" aria-label="第 4 轮，有确认卡"><i></i><span class="mk warn"></span></button>
+          <button class="rail-i" type="button" aria-label="第 5 轮"><i></i></button>
+        </nav>
+      </div>
+    </div>
+  </section>
+
+  <!-- 10 确认卡 -->
+  <section class="sec">
+    <h2>10 · 确认卡（外传 / 查证 / 审批 / 回退）</h2>
+    <p class="lede">四类共用同一版式：3px 语义竖条 + 标题 + 影响范围清单 + 右对齐动作区。待确认底为 warning-bg，已处理态回到 surface 并把竖条改为 success / danger。</p>
+    <div class="grid g2">
+      <div class="frame">
+        <div class="frame-hd">材料外传确认 · 待确认</div>
+        <div class="frame-bd">
+          <div role="group" aria-labelledby="confirm-send" class="confirm">
+            <div class="confirm-hd"><svg class="ic"><use href="#i-out"/></svg><h3 id="confirm-send">外传确认</h3><span class="st">待确认</span></div>
+            <p class="sub">将把这 2 张卡的正文发送给外部查证服务，发送后无法撤回。</p>
+            <dl class="list">
+              <div><dt>接收方</dt><dd>公开查证服务 · 已授权目录内</dd></div>
+              <div><dt>材料清单</dt><dd>2025 年报 · 毛利段；折旧年限假设</dd></div>
+              <div><dt>发送范围</dt><dd>仅卡片正文，不含图片与画布结构</dd></div>
+              <div><dt>个人论证</dt><dd><span class="provmark">含 1 条你的个人论证</span></dd></div>
+            </dl>
+            <div class="acts">
+              <button class="btn ghost" type="button">稍后再说</button>
+              <button class="btn danger" type="button">拒绝</button>
+              <button class="btn primary" type="button">批准并发送</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="frame">
+        <div class="frame-hd">公开查证确认 · 提交中</div>
+        <div class="frame-bd">
+          <div role="group" aria-labelledby="confirm-search" class="confirm busy" aria-busy="true">
+            <div class="confirm-hd"><svg class="ic"><use href="#i-globe"/></svg><h3 id="confirm-search">公开查证确认</h3><span class="st">提交中</span></div>
+            <p class="sub">将按下列关键词在已授权的公开来源目录内检索，不携带材料原文。</p>
+            <dl class="list">
+              <div><dt>查询范围</dt><dd>12 个已授权公开来源</dd></div>
+              <div><dt>关键词</dt><dd style="display:flex;flex-wrap:wrap;gap:var(--chat-space-2)"><span class="ref"><span class="k"></span><span class="nm">数据中心毛利率</span></span><span class="ref"><span class="k"></span><span class="nm">折旧年限</span></span></dd></div>
+              <div><dt>携带原文</dt><dd>否</dd></div>
+            </dl>
+            <div class="acts">
+              <button class="btn ghost" type="button" disabled>取消</button>
+              <button class="btn danger" type="button" disabled>拒绝</button>
+              <button class="btn primary" type="button" disabled><span class="spin" style="border-color:var(--chat-on-primary);border-top-color:transparent"></span>开始查证</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="frame">
+        <div class="frame-hd">工具审批 · 待确认</div>
+        <div class="frame-bd">
+          <div role="group" aria-labelledby="confirm-tool" class="confirm">
+            <div class="confirm-hd"><svg class="ic"><use href="#i-shield"/></svg><h3 id="confirm-tool">工具审批</h3><span class="st">待确认</span></div>
+            <p class="sub">Agent 请求读取工作目录外的文件，本次批准仅对这一条命令生效。</p>
+            <dl class="list">
+              <div><dt>工具名</dt><dd>读取文件</dd></div>
+              <div><dt>目标路径</dt><dd><span class="mono">/Users/me/research/2025-annual.md</span></dd></div>
+              <div><dt>权限级别</dt><dd>工作目录外 · 只读</dd></div>
+              <div><dt>有效期</dt><dd>本次回合内有效，不写入长期授权</dd></div>
+            </dl>
+            <pre>读取文件 <span class="hl">--path /Users/me/research/2025-annual.md</span> --max-lines 400</pre>
+            <div class="acts">
+              <button class="btn ghost" type="button">取消</button>
+              <button class="btn danger" type="button">拒绝</button>
+              <button class="btn primary" type="button">批准一次</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="frame">
+        <div class="frame-hd">回退确认 · 逐项处理方式</div>
+        <div class="frame-bd">
+          <div role="group" aria-labelledby="confirm-undo" class="confirm">
+            <div class="confirm-hd"><svg class="ic"><use href="#i-undo"/></svg><h3 id="confirm-undo">回退确认</h3><span class="st">待确认</span></div>
+            <p class="sub">回退到第 2 轮之后，第 3 轮产生的 2 个产物与 1 条候选需要逐项处理。</p>
+            <dl class="list">
+              <div><dt>同业毛利率对比表 · v2</dt><dd><span class="seg" role="group" aria-label="处理方式"><button type="button" aria-pressed="true">保留</button><button type="button" aria-pressed="false">丢弃</button><button type="button" aria-pressed="false">覆盖</button></span></dd></div>
+              <div><dt>毛利率结构图 · v1</dt><dd><span class="seg" role="group" aria-label="处理方式"><button type="button" aria-pressed="false">保留</button><button type="button" aria-pressed="true">丢弃</button><button type="button" aria-pressed="false">覆盖</button></span></dd></div>
+              <div><dt>候选 · 73%–75% 区间</dt><dd><span class="seg" role="group" aria-label="处理方式"><button type="button" aria-pressed="true">保留</button><button type="button" aria-pressed="false">丢弃</button><button type="button" aria-pressed="false">覆盖</button></span></dd></div>
+            </dl>
+            <div class="acts">
+              <button class="btn ghost" type="button">取消</button>
+              <button class="btn primary" type="button">确认回退</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="frame">
+        <div class="frame-hd">已处理态 · 批准 / 拒绝</div>
+        <div class="frame-bd" style="display:grid;gap:var(--chat-space-5)">
+          <div role="group" aria-labelledby="confirm-send-done" class="confirm ok">
+            <div class="confirm-hd"><svg class="ic"><use href="#i-check"/></svg><h3 id="confirm-send-done">外传确认</h3><span class="st">已批准</span></div>
+            <p class="sub">已发送 2 张卡正文至公开查证服务。</p>
+            <dl class="list">
+              <div><dt>接收方</dt><dd>公开查证服务 · 已授权目录内</dd></div>
+              <div><dt>材料清单</dt><dd>2025 年报 · 毛利段；折旧年限假设</dd></div>
+              <div><dt>发送范围</dt><dd>仅卡片正文，不含图片与画布结构</dd></div>
+              <div><dt>个人论证</dt><dd><span class="provmark">含 1 条你的个人论证</span></dd></div>
+            </dl>
+            <div class="done num">已批准 · 14:20 · 由你确认</div>
+          </div>
+          <div role="group" aria-labelledby="confirm-tool-done" class="confirm no">
+            <div class="confirm-hd"><svg class="ic"><use href="#i-x"/></svg><h3 id="confirm-tool-done">工具审批</h3><span class="st">已拒绝</span></div>
+            <p class="sub">已拒绝读取工作目录外的文件，Agent 将改用画布内材料。</p>
+            <dl class="list">
+              <div><dt>工具名</dt><dd>读取文件</dd></div>
+              <div><dt>目标路径</dt><dd><span class="mono">/Users/me/research/2025-annual.md</span></dd></div>
+              <div><dt>权限级别</dt><dd>工作目录外 · 只读</dd></div>
+              <div><dt>有效期</dt><dd>本次回合内有效，不写入长期授权</dd></div>
+            </dl>
+            <div class="done num">已拒绝 · 14:22 · 由你确认</div>
+          </div>
+          <div role="group" aria-labelledby="confirm-search-done" class="confirm ok">
+            <div class="confirm-hd"><svg class="ic"><use href="#i-check"/></svg><h3 id="confirm-search-done">公开查证确认</h3><span class="st">已批准</span></div>
+            <p class="sub">已批准在 12 个公开来源中查找两个关键词，未附材料原文。</p>
+            <dl class="list">
+              <div><dt>查询范围</dt><dd>12 个已授权公开来源</dd></div>
+              <div><dt>关键词</dt><dd style="display:flex;flex-wrap:wrap;gap:var(--chat-space-2)"><span class="ref"><span class="k"></span><span class="nm">数据中心毛利率</span></span><span class="ref"><span class="k"></span><span class="nm">折旧年限</span></span></dd></div>
+              <div><dt>携带原文</dt><dd>否</dd></div>
+            </dl>
+            <div class="done num">已批准 · 14:23 · 由你确认</div>
+          </div>
+          <div role="group" aria-labelledby="confirm-undo-done" class="confirm ok">
+            <div class="confirm-hd"><svg class="ic"><use href="#i-check"/></svg><h3 id="confirm-undo-done">回退确认</h3><span class="st">已批准</span></div>
+            <p class="sub">已回退到第 2 轮，按你的选择处理了以下内容。</p>
+            <dl class="list">
+              <div><dt>同业毛利率对比表 · v2</dt><dd>保留</dd></div>
+              <div><dt>毛利率结构图 · v1</dt><dd>丢弃</dd></div>
+              <div><dt>候选 · 73%–75% 区间</dt><dd>保留</dd></div>
+            </dl>
+            <div class="done num">已批准 · 14:25 · 由你确认</div>
+          </div>
+          <p class="note">已处理态不再可交互，动作区替换为一行 Caption。确认卡永不自动消失、永不在滚动中折叠。</p>
+        </div>
+      </div>
+
+      <div class="frame">
+        <div class="frame-hd">按钮全部态</div>
+        <div class="frame-bd" style="display:grid;gap:var(--chat-space-5)">
+          <div style="display:flex;flex-wrap:wrap;gap:var(--chat-space-4);align-items:center">
+            <button class="btn primary" type="button">主操作</button>
+            <button class="btn" type="button">次操作</button>
+            <button class="btn danger" type="button">拒绝</button>
+            <button class="btn ghost" type="button">取消</button>
+            <button class="btn txt" type="button">文字按钮</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:var(--chat-space-4);align-items:center">
+            <button class="btn primary" type="button" disabled>主操作 · 禁用</button>
+            <button class="btn" type="button" disabled>次操作 · 禁用</button>
+            <button class="btn danger" type="button" disabled>拒绝 · 禁用</button>
+            <button class="btn ghost" type="button" disabled>取消 · 禁用</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:var(--chat-space-4);align-items:center">
+            <button class="ibtn" type="button" aria-label="默认"><svg class="ic"><use href="#i-search"/></svg></button>
+            <button class="ibtn on" type="button" aria-label="展开"><svg class="ic"><use href="#i-search"/></svg></button>
+            <button class="send" type="button" aria-label="发送"><svg class="ic"><use href="#i-send"/></svg></button>
+            <button class="send" type="button" disabled aria-label="发送禁用"><svg class="ic"><use href="#i-send"/></svg></button>
+            <button class="stop" type="button" aria-label="停止"><svg class="ic"><use href="#i-x"/></svg></button>
+            <button class="chip" type="button">追问 chip</button>
+            <button class="chip" type="button" disabled>追问 chip · 禁用</button>
+          </div>
+          <p class="note">所有可交互控件边框使用 --chat-border-control（对底 ≥ 3:1），不使用装饰用 --chat-border。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <h2>11 · 焦点态与对比度</h2>
+    <p class="lede">焦点环统一 2px solid --chat-focus，offset 2px；容器内元素用 offset −2px 防裁切。请用 Tab 键逐个走过本视觉板验证。</p>
+    <div class="frame">
+      <div class="frame-bd" style="display:grid;gap:var(--chat-space-4)">
+        <div id="contrast-rows"></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+(function(){
+  const root = document.documentElement;
+  const themeToggle = document.getElementById('theme-toggle');
+  const themeLabel = document.getElementById('theme-label');
+  themeToggle.addEventListener('click', () => {
+    const dark = root.dataset.theme !== 'dark';
+    root.dataset.theme = dark ? 'dark' : 'light';
+    themeToggle.setAttribute('aria-pressed', String(dark));
+    themeLabel.textContent = dark ? '切换到浅色' : '切换到深色';
+    renderSwatches();
+  });
+
+  for (const usage of document.querySelectorAll('.usage')) {
+    const percent = Number(usage.dataset.percent);
+    usage.dataset.level = percent > 95 ? 'danger' : percent > 80 ? 'warning' : 'normal';
+    usage.innerHTML = `<svg class="ring" viewBox="0 0 14 14" aria-hidden="true">
+      <circle cx="7" cy="7" r="5.5"/>
+      <circle cx="7" cy="7" r="5.5" pathLength="100" stroke-dasharray="${percent} 100" transform="rotate(-90 7 7)"/>
+    </svg>上下文 ${percent}%`;
+  }
+
+  const groups = {
+    'sw-base':[
+      ['--chat-bg','面板底'],['--chat-surface','卡片 / 输入卡 / 浮层'],['--chat-surface-2','次级面'],
+      ['--chat-surface-3','代码 / 日志块'],['--chat-text','正文'],['--chat-text-2','次要文字'],
+      ['--chat-text-3','三级文字'],['--chat-text-disabled','禁用文字']
+    ],
+    'sw-ui':[
+      ['--chat-primary','主操作填充'],['--chat-primary-hover','主操作悬停'],['--chat-primary-active','主操作按下'],
+      ['--chat-on-primary','主填充上的文字'],['--chat-accent','强调文字'],['--chat-user-bg','用户气泡'],
+      ['--chat-selected-bg','选中底'],['--chat-hover-bg','悬停底'],['--chat-focus','焦点环'],
+      ['--chat-border-subtle','分隔线'],['--chat-border','常规边框'],['--chat-border-strong','滚动条 / 刻度'],
+      ['--chat-border-control','可交互控件边框']
+    ],
+    'sw-prov':[
+      ['--chat-prov-author','作者论证 · 文字'],['--chat-prov-author-bg','作者论证 · 底'],['--chat-prov-author-rail','作者论证 · 竖条'],
+      ['--chat-prov-ai','AI 推断 · 文字'],['--chat-prov-ai-bg','AI 推断 · 底'],['--chat-prov-ai-rail','AI 推断 · 竖条'],
+      ['--chat-prov-personal','个人论证 · 文字'],['--chat-prov-personal-bg','个人论证 · 底'],['--chat-prov-personal-rail','个人论证 · 竖条']
+    ],
+    'sw-sem':[
+      ['--chat-warning','待确认 · 文字'],['--chat-warning-bg','待确认 · 底'],['--chat-warning-border','待确认 · 边框'],
+      ['--chat-danger','危险 · 文字'],['--chat-danger-bg','危险 · 底'],['--chat-danger-border','危险 · 边框'],
+      ['--chat-success','完成 · 文字'],['--chat-success-bg','完成 · 底'],['--chat-success-border','完成 · 边框']
+    ]
+  };
+  // 同一套色值用于色板和对比度表，避免主题更新后数字滞后。
+  const names = Object.values(groups).flat().map(([name]) => name);
+  const palettes = {};
+  const initialTheme = root.dataset.theme;
+  for (const theme of ['light', 'dark']) {
+    root.dataset.theme = theme;
+    const style = getComputedStyle(root);
+    palettes[theme] = Object.fromEntries(names.map(name => [name, style.getPropertyValue(name).trim()]));
+  }
+  root.dataset.theme = initialTheme;
+
+  function luminance(hex) {
+    const [red, green, blue] = hex.slice(1).match(/../g).map(pair => {
+      const channel = parseInt(pair, 16) / 255;
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  }
+  function contrast(palette, name, background) {
+    const foreground = luminance(palette[name]);
+    const surface = luminance(palette[background]);
+    return (Math.max(foreground, surface) + 0.05) / (Math.min(foreground, surface) + 0.05);
+  }
+  const rows = [
+    ['正文', 'text', 4.5], ['次要', 'text-2', 4.5], ['三级', 'text-3', 4.5],
+    ['控件边框', 'border-control', 3], ['焦点环', 'focus', 3],
+    ['主填充上文字', 'on-primary', 4.5, 'primary'], ['禁用（豁免）', 'text-disabled'],
+    ['强调文字', 'accent', 4.5],
+  ];
+  for (const [key, label] of [['prov-ai', 'AI 推断'], ['prov-personal', '个人论证'], ['prov-author', '作者论证']]) {
+    rows.push([label, key, 4.5, key + '-bg'], [label + '竖条', key + '-rail', 3, key + '-bg']);
+  }
+  for (const [key, label] of [['danger', '危险'], ['success', '完成'], ['warning', '待确认']]) {
+    rows.push([label, key, 4.5, key + '-bg']);
+  }
+  const ratios = {};
+  for (const [label, key, minimum, background = 'bg'] of rows) {
+    const name = '--chat-' + key;
+    const values = ['light', 'dark'].map(theme => contrast(palettes[theme], name, '--chat-' + background).toFixed(2));
+    ratios[name] = values.join(' / ');
+    const row = document.createElement('div');
+    row.className = 'type-row';
+    const caption = document.createElement('span');
+    caption.className = 'type-meta';
+    caption.textContent = label + ' 浅 / 深';
+    row.append(caption, values.join(' : 1 / ') + ' : 1' + (minimum ? `（要求 ≥ ${minimum}）` : ''));
+    document.getElementById('contrast-rows').append(row);
+  }
+  function renderSwatches() {
+    for (const [id, entries] of Object.entries(groups)) {
+      const container = document.getElementById(id);
+      container.replaceChildren();
+      for (const [name, usage] of entries) {
+        const swatch = document.createElement('div');
+        swatch.className = 'sw-i';
+        const color = document.createElement('div');
+        color.className = 'sw-c';
+        color.style.background = `var(${name})`;
+        const metadata = document.createElement('div');
+        metadata.className = 'sw-m';
+        const note = ratios[name] ? `${usage} · 浅 / 深 ${ratios[name]}` : usage;
+        for (const [style, text] of [['sw-n', name], ['sw-v', palettes[root.dataset.theme][name]], ['sw-r', note]]) {
+          const line = document.createElement('div');
+          line.className = style;
+          line.textContent = text;
+          metadata.append(line);
+        }
+        swatch.append(color, metadata);
+        container.append(swatch);
+      }
+    }
+  }
+  renderSwatches();
+})();
+</script>
+</body>
+</html>

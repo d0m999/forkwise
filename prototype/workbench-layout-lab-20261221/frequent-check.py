@@ -1,11 +1,13 @@
 """在一次性工作台中复用上轮双卡、导航、命中及取证逻辑。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 import os,runpy,sys
 from pathlib import Path
 lab=Path(__file__).resolve().parent
 c=runpy.run_path(str(lab/'active-check.py'))
 reg,tests=c['reg'],c['tests']
 src=reg(tests/'extreme-state.spec.ts').read_text()
-head=src[:src.index('      const path:Size[]=')].replace('220000','260000')
+head="import {scrollToolbar} from './layout-gesture';\n"+src[:src.index('      const path:Size[]=')].replace('220000','260000')
 head=head.replace('return {groups,projects,modal:',"""const more=document.querySelector<HTMLButtonElement>('[data-frequent-more]');
         return {more:more?{...button(more),open:more.getAttribute('aria-expanded')==='true'}:null,groups,projects,modal:""")
 assert 'const more=' in head

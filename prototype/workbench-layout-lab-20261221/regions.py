@@ -1,22 +1,24 @@
 """Apply the layout trial to a disposable frontend copy, never to this checkout."""
 import sys
 from pathlib import Path
+from runpy import run_path
 
 here = Path(__file__).resolve().parent
 frontend = Path(sys.argv[1])
-if not frontend.is_absolute() or frontend.resolve().is_relative_to(here.parents[1]):
-    raise SystemExit("expected an absolute frontend path outside the checkout")
-src = frontend.resolve() / "src"
+if frontend.name != 'frontend' or frontend.parent.name not in ('B', 'C', 'B0'):
+    raise SystemExit("只允许改写 B、C、B0 组的临时 frontend 副本")
+src = frontend / "src"
+run_path(str(here / 'geometry-bridge.py'))['check_workspace'](frontend.parents[1], src, group=frontend.parent.name)
 main = src / "main.tsx"
 css = src / "canvas-toolbar.css"
 for path in (main, css, src / "regions.ts", src / "regions.css"):
     if not path.resolve().is_relative_to(frontend.resolve()) or path.is_symlink() or (path.exists() and path.stat().st_nlink != 1):
-        raise SystemExit(f"expected an isolated copy: {path}")
+        raise SystemExit(f"文件不属于独立副本：{path}")
 
 
 def replace(text, before, after):
     if text.count(before) != 1:
-        raise SystemExit(f"source changed: {before}")
+        raise SystemExit(f"源码已变化，无法唯一定位：{before}")
     return text.replace(before, after)
 
 
@@ -50,7 +52,7 @@ ts = replace(ts, 'ref={canvasVisible ? observeCreationDockHeight : undefined}',
 old = css.read_text()
 start = old.index('  .workspace[data-agent-chat-open][data-compact-navigation]:has(> .project-nav:not([aria-modal])')
 if not old[start:].rstrip().endswith('  }\n}'):
-    raise SystemExit('unexpected end of canvas-toolbar.css')
+    raise SystemExit('canvas-toolbar.css 结尾与预期不符')
 new = old[:start] + '}\n'
 # Both earlier groups are still needed outside this trial (e.g. selected cards).
 for anchor in ('  .workspace:is([data-agent-chat-open], [data-compact-topbar]):not([data-chat-only]):has(> .project-nav .nav-heading',
@@ -60,4 +62,4 @@ for name in ('regions.css', 'regions.ts'):
     (src / name).write_bytes((here / name).read_bytes())
 css.write_text(new)
 main.write_text(ts)
-print(f"regions: removed {len(old.splitlines()) - len(new.splitlines())} CSS lines, bypassed 2 shared groups in scoped state")
+print(f"区域实验：移除 {len(old.splitlines()) - len(new.splitlines())} 行 CSS，仅在实验状态下跳过两组共享样式")

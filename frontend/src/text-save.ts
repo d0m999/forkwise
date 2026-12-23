@@ -278,7 +278,12 @@ export function useTextSave(
     recoveries,
     recover,
     isSaving: () => !!saving.current,
-    isSavingClose: () => !!saving.current && !!closeAttempt.current && sameClose(current.current, closeAttempt.current),
+    closePhase(): 'idle' | 'editing' | 'saving' | 'deleting' {
+      if (!current.current) return 'idle';
+      if (!saving.current || !closeAttempt.current || !sameClose(current.current, closeAttempt.current)) return 'editing';
+      // 退出时可能还在等上一批文字写入；空文字的删除意图已由 prepareClose 绑定到本轮。
+      return deleteIntent.current || pending.current?.command.type === 'text.delete' ? 'deleting' : 'saving';
+    },
     hasPending: () =>
       !!pending.current ||
       (!!current.current &&

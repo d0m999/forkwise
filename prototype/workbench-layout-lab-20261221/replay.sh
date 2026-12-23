@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 labdir=$(python3 lab.py init)
 out="$(cd ../../backend/artifacts && pwd)/${labdir##*/}"
 echo "证据 $out"
-trap 'python3 lab.py close "$labdir"' EXIT
+trap 'python3 lab.py close "$labdir" || exit 1' EXIT
 python3 lab.py deps "$labdir"
 result=0
 for g in A B C B0; do

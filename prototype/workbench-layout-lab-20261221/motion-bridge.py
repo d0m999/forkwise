@@ -1,4 +1,6 @@
 """仅在分发实验副本中，用实际画布视野变化替换触摸位移阈值。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 from pathlib import Path
 from runpy import run_path
 

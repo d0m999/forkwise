@@ -1,3 +1,4 @@
+import { populateNavigation } from './layout-projects';
 import { sweep } from './adaptive-scroll';
 import { installAdaptiveTools } from './adaptive-tools';
 import { test, expect } from './writing-board-fixture';
@@ -59,14 +60,7 @@ for (const mode of ['wideControl', 'wideAuto', 'fixed', 'early', 'yield', 'coord
             }
             return r.continue();
           });
-          for (let i = 0; i < 11; i++)
-            await workspace.execute(page, {
-              commandId: crypto.randomUUID(),
-              projectId: crypto.randomUUID(),
-              type: 'project.create',
-              expected: null,
-              payload: { name: 'Research and investments · 研究 ' + i, workspaceDirectory: { mode: 'default' } },
-            });
+          await populateNavigation(page, workspace);
           await page.reload();
           await page.evaluate(() => {
             const events: unknown[] = [];

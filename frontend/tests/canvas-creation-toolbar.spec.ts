@@ -1440,38 +1440,63 @@ test('并排聊天主区增至 700px 后，固定导航长列表仍为吸附提�
 
 function placementCommand(data: unknown) {
   if (!data || typeof data !== 'object' || !('type' in data) ||
-      (data.type !== 'text.edit' && data.type !== 'thought.create')) return null;
+      (data.type !== 'text.edit' && data.type !== 'text.delete' && data.type !== 'thought.create')) return null;
   if (!('commandId' in data) || typeof data.commandId !== 'string' || !data.commandId.trim()) {
     throw new Error(`${data.type} 缺少有效的命令 ID`);
   }
   return { type: data.type, commandId: data.commandId };
 }
 
-test('按住建卡落点期间文字退出保存失败，松开不重试也不重放旧落点', async ({ page, workspace }) => {
-  let release!: () => void;
+async function withPendingTextClose(page: Page, text: string, pause: 'beforeFailure' | 'afterSave',
+  run: (context: { release: () => void; edits: string[]; creates: string[] }) => Promise<void>) {
+  let release!: () => void, held = false;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const edits: string[] = [], creates: string[] = [];
   await page.route('**/api/mapping/execute', async route => {
     const command = placementCommand(route.request().postDataJSON());
     if (command?.type === 'thought.create') creates.push(command.commandId);
-    if (command?.type !== 'text.edit') return route.continue();
+    if (command?.type !== (text ? 'text.edit' : 'text.delete')) return route.continue();
     edits.push(command.commandId);
-    if (edits.length === 1) {
-      await gate;
-      return route.fulfill({ status: 503, json: { code: 'SAVE_FAILED', message: '文字退出保存失败' } });
-    }
-    return route.continue();
+    if (edits.length > 1) return route.continue();
+    const response = pause === 'afterSave' ? await route.fetch() : null;
+    held = true;
+    await gate;
+    if (response) return route.fulfill({ response });
+    return route.fulfill({ status: 503, json: { code: 'SAVE_FAILED', message: '文字退出保存失败' } });
   });
   try {
     const pane = page.locator('.react-flow__pane');
     await page.getByRole('button', { name: '文字', exact: true }).click();
     await pane.click({ position: { x: 350, y: 350 } });
     const editor = page.getByRole('textbox', { name: '独立文字' });
-    await editor.fill('手动重试');
+    if (text) await editor.fill(text);
     await editor.press('Escape');
-    await expect.poll(() => edits.length).toBe(1);
+    await expect.poll(() => held).toBe(true);
+    await page.getByRole('button', { name: '卡片', exact: true }).click();
+    await run({ release, edits, creates });
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+}
+
+test('卡片工具激活后撤销，提示仍可见时首次点击空白即可建卡', async ({ page, workspace }) => {
+  await place(page, '撤销这张卡', 500, 240);
+  const card = page.getByRole('button', { name: '卡片', exact: true });
+  await card.click();
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(page.locator('.history-notice')).toBeVisible();
+  await expect(card).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('.react-flow__pane').click({ position: { x: 130, y: 240 } });
+  await expect(page.getByLabel('卡片标题', { exact: true })).toBeFocused();
+  expect((await workspace.state()).cards.map(card => card.item.pose)).toMatchObject([{ x: 130, y: 240 }]);
+});
+
+test('按住建卡落点期间文字退出保存失败，松开不重试也不重放旧落点', async ({ page, workspace }) => {
+  await withPendingTextClose(page, '手动重试', 'beforeFailure', async ({ release, edits, creates }) => {
+    const pane = page.locator('.react-flow__pane');
+    const editor = page.getByRole('textbox', { name: '独立文字' });
     const card = page.getByRole('button', { name: '卡片', exact: true });
-    await card.click();
     await pane.hover({ position: { x: 80, y: 100 } });
     await page.mouse.down();
     release();
@@ -1493,34 +1518,12 @@ test('按住建卡落点期间文字退出保存失败，松开不重试也不�
     await expect(page.getByLabel('卡片标题', { exact: true })).toBeFocused();
     expect(creates).toHaveLength(1);
     expect((await workspace.state()).cards[0]!.item.pose).toMatchObject({ x: 700, y: 200 });
-  } finally {
-    release();
-    await page.unrouteAll({ behavior: 'wait' });
-  }
+  });
 });
 
 test('文字退出保存期间选卡片，首次落点等待保存后只建一张并进入标题编辑', async ({ page, workspace }) => {
-  let release!: () => void, held = false;
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  const creates: string[] = [];
-  await page.route('**/api/mapping/execute', async route => {
-    const command = placementCommand(route.request().postDataJSON());
-    if (command?.type === 'thought.create') creates.push(command.commandId);
-    if (command?.type !== 'text.edit') return route.continue();
-    const response = await route.fetch();
-    held = true;
-    await gate;
-    await route.fulfill({ response });
-  });
-  try {
+  await withPendingTextClose(page, '退出保存', 'afterSave', async ({ release, creates }) => {
     const pane = page.locator('.react-flow__pane');
-    await page.getByRole('button', { name: '文字', exact: true }).click();
-    await pane.click({ position: { x: 350, y: 350 } });
-    const editor = page.getByRole('textbox', { name: '独立文字' });
-    await editor.fill('退出保存');
-    await editor.press('Escape');
-    await expect.poll(() => held).toBe(true);
-    await page.getByRole('button', { name: '卡片', exact: true }).click();
     await pane.click({ position: { x: 80, y: 100 } });
     expect(creates).toHaveLength(0);
     release();
@@ -1533,8 +1536,55 @@ test('文字退出保存期间选卡片，首次落点等待保存后只建一�
     expect(state.cards[0]!.item.pose).toMatchObject({ x: 80, y: 100 });
     expect(state.texts?.[0]?.content.runs[0]?.text).toBe('退出保存');
     expect(creates).toHaveLength(1);
-  } finally {
+  });
+});
+
+test('退出保存期间在空白处拖动后松开不建卡，下一次单击仍可放置', async ({ page, workspace }) => {
+  await withPendingTextClose(page, '拖动取消', 'afterSave', async ({ release, creates }) => {
+    const pane = page.locator('.react-flow__pane');
+    await pane.hover({ position: { x: 80, y: 100 } });
+    await page.mouse.down();
+    await pane.hover({ position: { x: 240, y: 180 } });
+    await page.mouse.up();
     release();
-    await page.unrouteAll({ behavior: 'wait' });
-  }
+    await expect(page.getByRole('textbox', { name: '独立文字' })).toHaveCount(0);
+    await pane.click({ position: { x: 130, y: 240 } });
+    await expect(page.getByLabel('卡片标题', { exact: true })).toBeFocused();
+    expect(creates).toHaveLength(1);
+    expect((await workspace.state()).cards[0]!.item.pose).toMatchObject({ x: 130, y: 240 });
+  });
+});
+
+test('非空文字保存回执到达前分区移入建卡落点，保留点击时版本并拒绝冲突', async ({ page, workspace }) => {
+  const projectId = (await workspace.state()).project.id;
+  await workspace.execute(page, { projectId, type: 'frame.create', commandId: crypto.randomUUID(),
+    expected: { frame: null, groups: {}, containment: {}, poses: {} },
+    payload: { id: 'frame', itemIds: [], parentId: null, pose: { x: 700, y: 90, width: 340, height: 240 } } });
+  await page.reload();
+  const frame = (await workspace.state()).frames![0]!;
+  await withPendingTextClose(page, '保留落点版本', 'afterSave', async ({ release, creates }) => {
+    await page.locator('.react-flow__pane').click({ position: { x: 80, y: 100 } });
+    await workspace.execute(page, { projectId, commandId: crypto.randomUUID(), type: 'frame.move',
+      expected: { frame: frame.versionId, groups: {}, containment: {}, poses: {} },
+      payload: { id: frame.id, dx: -640, dy: 0 } });
+    const result = page.waitForResponse(response => response.url().endsWith('/api/mapping/execute') &&
+      placementCommand(response.request().postDataJSON())?.type === 'thought.create');
+    release();
+    expect((await result).status()).toBe(409);
+    expect(creates).toHaveLength(1);
+    expect((await workspace.state()).cards).toHaveLength(0);
+  });
+});
+
+test('空文字删除回执到达后建卡，首个请求使用已移除文字的空间版本', async ({ page, workspace }) => {
+  await withPendingTextClose(page, '', 'afterSave', async ({ release, creates }) => {
+    await page.locator('.react-flow__pane').click({ position: { x: 80, y: 100 } });
+    const request = page.waitForRequest(r => r.url().endsWith('/api/mapping/execute') &&
+      placementCommand(r.postDataJSON())?.type === 'thought.create');
+    release();
+    expect((await request).postDataJSON().placement.expected.poses).toEqual({});
+    await expect(page.getByLabel('卡片标题', { exact: true })).toBeFocused();
+    expect(creates).toHaveLength(1);
+    expect((await workspace.state()).texts).toHaveLength(0);
+  });
 });

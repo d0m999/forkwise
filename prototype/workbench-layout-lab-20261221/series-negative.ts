@@ -3,7 +3,7 @@
           const target=await page.evaluate(()=>{
             for(let x=14;x<400;x+=10)for(let y=310;y<=355;y+=10)
               if(document.elementFromPoint(x,y)?.matches('.react-flow__pane'))return {x,y};
-            throw Error('no blank point');
+            throw Error('没有可用的画布空白落点');
           });
           if(lines===2){
             await page.mouse.move(target.x,target.y);await page.mouse.down({button:'middle'});

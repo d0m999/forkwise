@@ -1,5 +1,8 @@
 """Read the priority and resize probes. Retain independent negative controls."""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 import json,runpy,sys,stat
+from playwright_counts import playwright_counts
 from collections import Counter
 from pathlib import Path
 base=runpy.run_path(str(Path(__file__).with_name('compact-summary.py')))
@@ -15,8 +18,8 @@ def check(root,prefix='A-'):
     for suite in suites:
         folder=root/(prefix+suite)
         assert {f.stem for f in folder.glob('joint-*-??.jsonl')}==keys
-        assert '4 passed' in base['read'](folder/'tests.log') or 'failed' in base['read'](folder/'tests.log')
-        if 'failed' in base['read'](folder/'tests.log'):faults[suite+'Run']+=1
+        status=playwright_counts(base['read'](folder/'tests.log'))
+        if status!={'passed':4}:faults[suite+'Run']+=1
         for key in sorted(keys):
             rows=events(folder/(key+'.jsonl'))
             data=dict(rows)
@@ -100,7 +103,7 @@ def extended(root,prefix):
     for name in ('priority','resize','portals','menu','keyboard','gestures','edges','geometry','journey','focus'):
         count=2 if name=='focus' else 4
         raw=base['read'](root/(prefix+name)/'tests.log')
-        assert f'  {count} passed (' in raw and ' failed' not in raw, name
+        assert playwright_counts(raw)=={'passed':count}, name
         cases[name]=count
     result['tests']=cases
     result['regression']={k:base['panes'](root/(prefix+k),k)['counts'] for k in ['keyboard','gestures','edges']}

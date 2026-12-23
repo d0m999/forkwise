@@ -1,9 +1,14 @@
 """C 保留区域与见岔的命令，在临时应用中替换菜单和吸附提示的定位。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 import sys
 from pathlib import Path
-d=Path(sys.argv[1]).resolve()
-assert d.name=='frontend' and d.parent.name=='C' and d.parents[1].parent==Path('/private/tmp') and (d.parents[1]/'owner.json').exists()
+from runpy import run_path
+d=Path(sys.argv[1])
+if d.name!='frontend' or d.parent.name!='C':
+    raise SystemExit('只允许改写 C 组的临时 frontend 副本')
 src=d/'src'
+run_path(str(Path(__file__).with_name('geometry-bridge.py')))['check_workspace'](d.parents[1], src, group='C')
 def change(name,fn):
     path=src/name
     assert not path.is_symlink() and path.lstat().st_nlink==1 and path.resolve().is_relative_to(d)

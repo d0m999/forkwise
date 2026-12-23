@@ -2,11 +2,9 @@
 from pathlib import Path
 import runpy,sys,os
 lab=Path(__file__).resolve().parent
-ctx=runpy.run_path(str(lab/'active-check.py'))
-reg,tests=ctx['reg'],ctx['tests']
-src=reg(tests/'frequent-cost.spec.ts').read_text()
-head=src[:src.index('      for(const s of sizes){')]
-tail=src[src.index("      save('writes',writes);"):]
+bridge=runpy.run_path(str(lab/'geometry-bridge.py'))
+reg=bridge['regular']
+tests,head,tail=bridge['frequent_template'](Path(sys.argv[1]))
 for mode in sys.argv[2:]:
     target=tests/('continuity-'+mode+'.spec.ts')
     if os.path.lexists(target):reg(target)

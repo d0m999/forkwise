@@ -1,3 +1,5 @@
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 from pathlib import Path
 import shutil,sys
 from runpy import run_path

@@ -1,4 +1,6 @@
 """仅在 motion 已核验的副本中连接现有停靠实验，让写字板分隔条接收 Escape。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 from pathlib import Path
 from runpy import run_path
 import stat

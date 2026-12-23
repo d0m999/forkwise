@@ -1,0 +1,22 @@
+actions.spec.ts › fine › 菜单外单击、建卡落点、重启与撤销
+actions.spec.ts › touch › 菜单外单击、建卡落点、重启与撤销
+actions.spec.ts › 复制菜单的键盘漫游与焦点恢复
+actions.spec.ts › Tab 可以从打开的更多菜单移到其他控件
+actions.spec.ts › 实拖分隔条跨越 700px 并返回，且焦点行散开可达
+board-navigation.spec.ts › 三栏卡片列表浮出，换卡不改选区，明确定位才选中并居中
+canvas-container-copy.spec.ts › 整组从菜单复制为独立新组，只选新组且保留写字板绑定，一次撤销重做并重开
+canvas-creation-toolbar.spec.ts › Q 锁定后标题首击空白只结束编辑，Enter 后可直接放置，点别卡仍可选中
+canvas-creation-toolbar.spec.ts › 工具锁定时，空文字结束后移除，再点空白才新建，Esc 后可连续输入
+canvas-creation-toolbar.spec.ts › 固定导航与触屏分栏 › 英文建卡按钮保留完整加号，右缘点按不触发对话分隔条
+canvas-creation-toolbar.spec.ts › 固定导航与触屏分栏 › 聊天并排主区增至 700px 后，固定导航旁仍能点按英文建卡入口 · 样式收起
+canvas-creation-toolbar.spec.ts › 固定导航与触屏分栏 › 聊天并排主区增至 700px 后，固定导航旁仍能点按英文建卡入口 · 样式展开
+canvas-creation-toolbar.spec.ts › 固定导航与触屏分栏 › 并排聊天时，键盘吸附提示不遮挡固定导航旁的建卡按钮和说明
+canvas-creation-toolbar.spec.ts › 并排聊天主区增至 700px 后，固定导航长列表仍为吸附提示留出空间
+canvas-creation-toolbar.spec.ts › 文字退出保存期间选卡片，首次落点等待保存后只建一张并进入标题编辑
+canvas-quick-tools.spec.ts › 快捷栏在空栈和空选区禁用相应操作，窄窗换行后菜单仍可用键盘操作
+canvas-text-review.spec.ts › 混合移动未知ACK保持原键，确定409保整组意图重载显式放弃并释放导航且不部分写
+timing.spec.ts › 编辑交接 before
+timing.spec.ts › 编辑交接 after
+timing.spec.ts › 编辑交接 cancel
+timing.spec.ts › 编辑交接 failure
+timing.spec.ts › 编辑交接 switch

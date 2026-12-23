@@ -9,10 +9,12 @@
 - `lab.py` 创建隔离输入，记录工具身份、索引和输入摘要。C 在隔离父目录 npm ci，复用正式 React 单实例。各组使用真实后端工作台构建和项目现有的临时数据库 fixture。
 - A 为原样工作区。B 的 `regions.py` 在副本中删去旧规则并接入共享测量。C 的 `components.py` 再接入非模态 Radix 复制菜单和保留原 DOM 的 Floating UI 吸附提示。B0 仅撤去 B 新增的字体、行高及组件内间距声明，用于判断这些声明的影响。
 - `layout.spec.ts` 每组 96 个状态。布局用例组中如有一处失败，Playwright 将整组测试判为失败。逐场结果要读 `geometry.jsonl` 并核对条数和唯一性。主三组同跑 29 个以 `-layout.spec.ts` 结尾的邻域用例。本次 C 的邻域单列在 C-nearby，复跑统一在各自 geom 下。
-- `actions.spec.ts`、`timing.spec.ts` 和仓库用例验证真实操作与保存。重复批次单 worker。 `limits.spec.ts` 测滚动、负对照及额外按钮。 `edge.spec.ts` 复核触屏右缘和仍在编辑时的首击。
+- `actions.spec.ts`、`timing.spec.ts` 和仓库用例验证真实操作与保存。行为组按 `behavior.txt` 中 22 项文件名、分组和标题收集，实际清单见 `collected.log`，缺项时停止该组。执行时要求全部 22 项通过，跳过、中断和用例外错误均不计为通过。纯收集不启动工作台；实际浏览器批次必须有 `resources.jsonl` 分配和回收记录，缺失时保留临时根并报错。重复批次单 worker。 `limits.spec.ts` 测滚动、负对照及额外按钮。 `edge.spec.ts` 复核触屏右缘和仍在编辑时的首击。
 - `report.py` 汇总图片，浏览 `backend/artifacts/<本次目录>/index.html`。遇到真实失败仍运行其余独立对照，最终返回非零。不可将失败报告视为全通过。调试信息、临时工作台和实验服务不会用作正式验收。关闭时按分配回执检查目录、进程和真实工具。
 
 本次实验不修改已确认的交互、设计决策、发行依赖或工单状态。程序改写仅适用于本次源码结构，两套开源组件按包安装，没有复制 Excalidraw 或 AFFiNE 的源码。
+
+使用默认 Python 断言模式（不要设置 `PYTHONOPTIMIZE` 或传入 `-O`）。首次运行会创建 `backend/artifacts/`，初始化失败时收回本次临时根。实验使用模拟 Codex；若本机已有 `codex`，会一并核对工具身份。运行 `python3 prototype/workbench-layout-lab-20261221/test-prepare.py` 检查准备、行为用例收集和清理保护。
 
 ## 400 × 481 窄屏隔离复跑
 

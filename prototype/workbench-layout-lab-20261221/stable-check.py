@@ -1,16 +1,16 @@
 """Extend the frozen joint journey inside the disposable copy, with the same probe for A and B."""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 import sys,runpy,shutil,hashlib,json
 from pathlib import Path
 lab=Path(__file__).resolve().parent
 work=Path(sys.argv[1])
-mode=sys.argv[2]
+if 'mode' not in globals():mode=sys.argv[2]
 assert mode in ('baseline','unified')
-sys.argv[2]='space'
-tests=runpy.run_path(str(lab/'space-check.py'))['tests']
+tests=runpy.run_path(str(lab/'space-check.py'), init_globals={'mode':'space'})['tests']
 for name in ['joint-fit.ts','joint-probe.ts','stable-probe.ts']:
     shutil.copyfile(lab/name,tests/name)
-sys.argv[2]=mode
-runpy.run_path(str(lab/'stable-fit.py'),run_name='__main__')
+runpy.run_path(str(lab/'stable-fit.py'))['main'](work,mode)
 s="import {stability} from './stable-probe';\n"+(lab/'joint-check.ts').read_text()
 def change(old,new):
     global s

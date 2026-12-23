@@ -107,7 +107,7 @@ import { BoardEntry } from './board-entry';
 import { WritingBoard } from "./writing-board";
 import { ParagraphEditor, type TextCursor } from "./paragraph-editor";
 import type { Block, HistoryAction } from "../../backend/src/mapping/contracts";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { centeredViewport, videoIntersectsPane } from './canvas-video-layout';
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -307,6 +307,9 @@ function bindCardActions(card: Card, current: React.RefObject<CardActionBinding>
     onRemoveFromGroup: bind("onRemoveFromGroup"),
   };
 }
+const canvasClickDistance = 3;
+const cardPlacementControls = '.thought-card button:not(.title-button), .card-actions, .react-flow__controls, input, textarea, [contenteditable=true]';
+
 function compactCardFocus() {
   return document.activeElement?.matches(".canvas .card-heading[data-compact-focus] > button:focus") === true &&
     matchMedia("(max-height: 310px) and (max-width: 500px)").matches;
@@ -1922,7 +1925,7 @@ function Workspace() {
   }
   // 退出保存完成后，旧文字节点可能还在渲染。按下时用当前会话区分真实编辑。
   function canPlaceCardAfterText() {
-    return placing && (texts.isSavingClose() || !texts.hasActiveSession());
+    return placing && texts.closePhase() !== 'editing';
   }
   function chooseCardPlacement() {
     if (strokeDraw.hasPending() || projectSelectionLock.current) return false;
@@ -3276,14 +3279,18 @@ function Workspace() {
       },
     };
   }
-  async function createBoardCard() {
-    if (!state || !currentBody || creatingBoardCard.current || composition.current) return;
-    const projectId = state.project.id, sourceId = currentBody.id;
+  function blankCardCommand(projectId: string, x: number, y: number) {
     const id = crypto.randomUUID(), editGroup = crypto.randomUUID();
     const command: Extract<Command, { type: 'thought.create' }> = {
       type: 'thought.create', projectId, commandId: crypto.randomUUID(), editGroup, expected: null,
-      payload: { id, title: '', text: '', x: 0, y: 0 },
+      payload: { id, title: '', text: '', x, y },
     };
+    return { id, editGroup, command };
+  }
+  async function createBoardCard() {
+    if (!state || !currentBody || creatingBoardCard.current || composition.current) return;
+    const projectId = state.project.id, sourceId = currentBody.id;
+    const { id, editGroup, command } = blankCardCommand(projectId, 0, 0);
     const readingSource = () => authority.current?.project.id === projectId &&
       bodyBinding.current?.card.id === sourceId && !workspaceRevoked.current;
     const submission = cardSubmission(() => {
@@ -3305,25 +3312,22 @@ function Workspace() {
       }, { beforeSubmit: submission.beforeSubmit });
     } finally { creatingBoardCard.current = false; }
   }
-  const creatingCard = useRef<number | null>(null);
+  const pendingCardPlacement = useRef<number | null>(null);
   async function createCard(x: number, y: number) {
     const placement = cardPlacement.current;
-    if (!state || projectSelectionLock.current || composition.current || creatingCard.current === placement) return;
-    const projectId = state.project.id, id = crypto.randomUUID(), editGroup = crypto.randomUUID();
-    const command: Extract<Command, { type: 'thought.create' }> = {
-      commandId: crypto.randomUUID(), projectId, editGroup, type: "thought.create", expected: null,
-      payload: { id, title: "", text: "", x, y },
-    };
-    const closingText = texts.isSavingClose();
+    if (!state || projectSelectionLock.current || composition.current || pendingCardPlacement.current === placement) return;
+    const projectId = state.project.id;
+    const { id, editGroup, command } = blankCardCommand(projectId, x, y);
+    const deletingEmptyText = texts.closePhase() === 'deleting';
     const submission = cardSubmission(() => {
       const current = authority.current;
       if (workspaceRevoked.current || projectSelectionLock.current || current?.project.id !== projectId ||
         placement !== cardPlacement.current) return false;
-      // 文字退出可能移除空文字，首次提交使用退出后的空间版本。
-      if (closingText) command.placement = { expected: captureSpatial(current) };
+      // 仅空文字删除成功后更新空间版本。普通文字保存沿用落点版本，以检出并发分区移动。
+      if (deletingEmptyText) command.placement = { expected: captureSpatial(current) };
       return true;
     });
-    creatingCard.current = placement;
+    pendingCardPlacement.current = placement;
     try {
       await action(command, () => {
         // 旧请求照常确认或重试，只有原放置仍有效时才接管选区与标题编辑。
@@ -3337,7 +3341,7 @@ function Workspace() {
         setEditing(id);
       }, { beforeSubmit: submission.beforeSubmit });
     } finally {
-      if (creatingCard.current === placement) creatingCard.current = null;
+      if (pendingCardPlacement.current === placement) pendingCardPlacement.current = null;
     }
   }
   async function editCard(id: string, field: "title" | "body", {
@@ -4932,18 +4936,43 @@ function Workspace() {
   // 标题 blur 和独立文字的 document pointerdown 都可能在 click 前结束编辑。
   // 记住按下前的卡内焦点，避免把本次按下产生的移动按钮焦点误判为卡内操作。
   const editingAtPress = useRef<"editing" | "closingText" | null>(null);
-  useEffect(() => {
-    // 在极矮窗的卡片上点回指针操作时不穿透放置。已结束编辑后，空白处仍可连续建卡。
-    const press = (event: PointerEvent) => {
-      const cardPress = editing || (event.target instanceof Element && (
-        event.target.matches('.card-heading:focus-within > .move-handle') ||
-        (event.target.closest('.thought-card:focus-within') && compactCardFocus())));
-      // document 的本次按下也会请求结束文字编辑。只复用按下前已在保存的同一轮退出。
-      const closingText = !cardPress &&
-        ((shapePreset && texts.isSavingClose()) || (editingOnCanvas && canPlaceCardAfterText())) &&
-        !document.activeElement?.closest('.canvas-text-input, .text-actions');
-      editingAtPress.current = closingText ? "closingText" : cardPress || editingOnCanvas ? "editing" : null;
+  const placementPress = useRef<{ pointerId: number; x: number; y: number; placement: number } | null>(null);
+  // 撤销提示会在同一捕获阶段关闭。保持监听注册，避免重渲染丢掉本次按下。
+  const press = useEffectEvent((event: PointerEvent) => {
+    const target = event.target instanceof Element ? event.target : null;
+    placementPress.current = placing && event.isPrimary && event.button === 0 &&
+      target?.closest('.react-flow__pane, .react-flow__node') && !target.closest(cardPlacementControls)
+      ? { pointerId: event.pointerId, x: event.clientX, y: event.clientY, placement: cardPlacement.current }
+      : null;
+    const cardPress = editing || target?.matches('.card-heading:focus-within > .move-handle') ||
+      (target?.closest('.thought-card:focus-within') && compactCardFocus());
+    // document 的本次按下也会请求结束文字编辑。只复用按下前已在保存的同一轮退出。
+    const phase = texts.closePhase();
+    const closingText = !cardPress &&
+      ((shapePreset && (phase === 'saving' || phase === 'deleting')) || (editingOnCanvas && canPlaceCardAfterText())) &&
+      !document.activeElement?.closest('.canvas-text-input, .text-actions');
+    editingAtPress.current = closingText ? "closingText" : cardPress || editingOnCanvas ? "editing" : null;
+  });
+  useLayoutEffect(() => {
+    // 空白处拖动没有对象移动会话。即使回到起点才松手，也不能把合成 click 当作新落点。
+    const trackPlacement = (event: PointerEvent) => {
+      const start = placementPress.current;
+      if (start?.pointerId !== event.pointerId) return;
+      if (event.type === 'pointercancel' || Math.hypot(event.clientX - start.x, event.clientY - start.y) > canvasClickDistance)
+        placementPress.current = null;
     };
+    window.addEventListener('pointerdown', press, true);
+    window.addEventListener('pointermove', trackPlacement, true);
+    window.addEventListener('pointerup', trackPlacement, true);
+    window.addEventListener('pointercancel', trackPlacement, true);
+    return () => {
+      window.removeEventListener('pointerdown', press, true);
+      window.removeEventListener('pointermove', trackPlacement, true);
+      window.removeEventListener('pointerup', trackPlacement, true);
+      window.removeEventListener('pointercancel', trackPlacement, true);
+    };
+  }, []);
+  useEffect(() => {
     const toggleLock = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== 'q' || event.repeat || event.defaultPrevented || event.isComposing ||
         event.keyCode === 229 || composition.current || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
@@ -4957,12 +4986,8 @@ function Workspace() {
       event.preventDefault();
       workspaceAppearance.save({ toolLock: !toolLock });
     };
-    window.addEventListener('pointerdown', press, true);
     window.addEventListener('keydown', toggleLock);
-    return () => {
-      window.removeEventListener('pointerdown', press, true);
-      window.removeEventListener('keydown', toggleLock);
-    };
+    return () => window.removeEventListener('keydown', toggleLock);
   });
   function handleGuideAccess(result: GuideAccessResult) {
     if (workspaceRevoked.current) return;
@@ -5620,15 +5645,15 @@ function Workspace() {
           }
           if (
             placing && canPlace &&
-            (event.target as Element).closest(
-              ".react-flow__node, .react-flow__pane",
-            ) &&
-            !(event.target as Element).closest(
-              ".card-actions, .react-flow__controls",
-            )
+            target.closest(".react-flow__node, .react-flow__pane") &&
+            !target.closest(cardPlacementControls)
           ) {
             event.preventDefault();
             event.stopPropagation();
+            const start = placementPress.current;
+            placementPress.current = null;
+            if (event.detail > 0 && (start?.placement !== cardPlacement.current ||
+              (event.nativeEvent instanceof PointerEvent && event.nativeEvent.pointerId !== start.pointerId))) return;
             const point = flow.screenToFlowPosition({
               x: event.clientX,
               y: event.clientY,
@@ -5749,7 +5774,7 @@ function Workspace() {
             autoPanOnSelection={false}
             autoPanOnConnect={false}
             nodeDragThreshold={0}
-            nodeClickDistance={3}
+            nodeClickDistance={canvasClickDistance}
             selectionOnDrag={!placing && !shapePreset && !strokeDraw.mode && !connectorCreate.mode && !panTool && !texts.placing && !shapeText.session && !connectorLabel.session}
             selectionKeyCode={null}
             multiSelectionKeyCode="Shift"

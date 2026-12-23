@@ -1,5 +1,8 @@
 """对应同一次运行的分组回执。对照的失败作为反例，不计入候选通过数。"""
-import json,sys,re,stat,itertools
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
+from playwright_counts import playwright_counts
+import json,sys,stat,itertools
 from pathlib import Path
 ref=Path(sys.argv[1])
 root=Path(sys.argv[2]) if len(sys.argv)>2 else ref
@@ -69,7 +72,7 @@ statuses={}
 for lab in ('actions empty create cost repeat notice transition state panel menu zoom matrix neighbors reselect manual target mixed edge').split()+['hint']:
     name='after-hint' if lab=='hint' else 'final-'+lab
     data=read(source(name)/('A-'+name)/'tests.log')
-    result={key:int(n)for n,key in re.findall(r'^  (\d+) (passed|failed|skipped|interrupted)',data,re.M)}
+    result=playwright_counts(data)
     statuses[lab]=dict(result=result,root=source(name).name,verification='REUSED' if source(name)!=root else 'EXECUTED')
 empty=notices('final-empty')
 allOK=all(v['result']==dict(passed=2) for v in statuses.values())

@@ -1,4 +1,6 @@
 """复用上轮的原始坐标、可见性和菜单判据。本次只汇总实际执行的组。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 from pathlib import Path
 import subprocess,sys,json,stat
 folder=Path(sys.argv[1]);lab=Path(__file__).resolve().parent

@@ -29,7 +29,7 @@ for(const touch of [false,true])test.describe(touch?'touch':'mouse',()=>{
     expect(src.heightPolicy?.manualHeight).toBeNull();
     const node=page.locator('.react-flow__node[data-id="'+src.id+'"]');
     await page.evaluate(installAdaptiveHeight);
-    await node.locator('.thought-card').evaluate(e=>{if(e.querySelector('.preview-region,.card-visible-tags,.card-attachments'))throw Error('not empty');e.setAttribute('data-lab-auto-title','')});
+    await node.locator('.thought-card').evaluate(e=>{if(e.querySelector('.preview-region,.card-visible-tags,.card-attachments'))throw Error('卡片仍有预览、标签或附件');e.setAttribute('data-lab-auto-title','')});
     const cdp=await page.context().newCDPSession(page);
     const commands:any[]=[];
     page.on('request',r=>{if(r.url().endsWith('/api/mapping/execute'))commands.push(r.postDataJSON())});

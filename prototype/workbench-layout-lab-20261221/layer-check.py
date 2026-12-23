@@ -1,8 +1,11 @@
 """在一次性副本复用整套上一轮用例，保留原断言和触摸失败对照。"""
+if not __debug__:
+    raise SystemExit('布局实验依赖完整断言，请关闭 Python 优化模式')
 from pathlib import Path
 import sys,stat,json,os,shutil
 lab=Path(__file__).resolve().parent
 work=Path(sys.argv[1])
+if 'mode' not in globals():mode=sys.argv[2]
 assert work.parent==Path('/private/tmp') and work.name.startswith('fw-layout-') and stat.S_ISDIR(work.lstat().st_mode)
 assert json.loads((work/'owner.json').read_text())==dict(root=str(lab.parents[1]),uid=os.getuid(),id=work.name)
 tests=work/'A/frontend/tests'
@@ -16,7 +19,7 @@ for n in ['viewport-fit','viewport-dock','adaptive-height','adaptive-tools','ada
 observe=(lab/'viewport-check.ts').read_text().split('function observe()',1)[1].split('\n}',1)[0]
 (tests/'adaptive-observe.ts').write_text('export function observe()'+observe+'\n}\n')
 source="import {watchLayers} from './layer-probe';\n"+source
-if sys.argv[2]!='base':
+if mode!='base':
     shutil.copyfile(lab/'overlay-fit.ts',tests/'overlay-fit.ts')
     source="import {installOverlayFit} from './overlay-fit';\n"+source
     inject("stage = 'create';","await page.evaluate(installOverlayFit);")
@@ -51,7 +54,7 @@ inject("page.on('pageerror', (e) => errors.push(e.message));","""
               revision:data?.revision??data?.receipt?.revision,ok:r.ok()});
           });
 """)
-if sys.argv[2]!='base':
+if mode!='base':
     inject("save('layers',layers);","""
             expect.soft(layers.every(f=>f.layers.every(l=>['fit','compact'].includes(l.decision??''))),'明确找到空位').toBe(true);
 """)
@@ -77,8 +80,8 @@ if sys.argv[2]!='base':
               expect(result[1]?.text).toBe(result[0]?.text);
             }
 """)
-if sys.argv[2] in ('dispatch','motion'):
-    (tests/'gesture-mode.ts').write_text('export const byViewport: boolean = '+json.dumps(sys.argv[2]=='motion')+';\n')
+if mode in ('dispatch','motion'):
+    (tests/'gesture-mode.ts').write_text('export const byViewport: boolean = '+json.dumps(mode=='motion')+';\n')
     inject("save('blank', blank);","""
               const store=()=>page.evaluate(()=>(window as any).__viewportLab.selection());
               await page.evaluate(()=>{
