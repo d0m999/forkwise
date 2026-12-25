@@ -1,5 +1,7 @@
 # 见岔（Forkwise）工作台前端四层架构
 
+2026-12-24 适用范围更新。新桌面应用见 [ADR 0036](../adr/0036-electron-desktop.md)。四层职责继续适用。下文的 React Flow 回调、坐标投影、原工具布局及原生正文编辑器描述原 Web 方案。桌面画布按 [ADR 0037](../adr/0037-affine-edgeless-canvas.md) 整体复用 AFFiNE Edgeless，写字板正文按 [ADR 0038](../adr/0038-affine-page-editor.md) 复用 BlockSuite Page。Codex 对话界面按 [ADR 0039](../adr/0039-orca-chat-ui.md) 整体复用 Orca，见岔继续负责分栏、会话与研究操作。
+
 目标架构已冻结 · 2026-12-23 · 适用于本机 Web 工作台。决定见 [ADR 0035](../adr/0035-workbench-frontend-layers.md)。四层职责、信息流和共同约束作为后续迁移基线。正式迁移尚未启动。
 
 既有产品决定继续有效。下文的接口名称、未确认的收纳细节和候选组件库用于说明实现选择。具体断点、工具优先顺序和排版参数按对应产品决定执行，实验数值不直接写入产品规则。
