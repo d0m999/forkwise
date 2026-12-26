@@ -102,7 +102,9 @@ export function research(db: Database.Database, store: ReturnType<typeof records
       return { projects, activation };
     }
     const { projectId } = query;
-    authorize(actor, query.activation, projectId);
+    authorize(actor, query.activation, projectId, query.type === "creation.access");
+    // 未提交和无权访问的研究都可能不在目录中。只核验原创建范围，不查询项目或回执。
+    if (query.type === "creation.access") return true;
     if (query.type === "receipt") {
       expect(query.request.projectId === projectId && query.request.activation === activation, "DENIED");
       return prior(query.request, actor);

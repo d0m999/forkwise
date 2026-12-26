@@ -16,6 +16,7 @@ interface NavigationProps {
   pendingName: string | undefined;
   retryCreation: string;
   creationError: string;
+  creationBlocked: boolean;
   error: string;
   select(id: string): Promise<boolean>;
   change(name: string, rename: boolean): Promise<boolean>;
@@ -44,6 +45,12 @@ export function Navigation(props: NavigationProps) {
   const nav = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<string>();
   const closeModal = () => { setModal(null); setDraft(undefined); };
+  useLayoutEffect(() => {
+    if (props.creationBlocked && modal === "new") {
+      setSubmitted(undefined);
+      closeModal();
+    }
+  }, [props.creationBlocked, modal]);
   const mobile = width <= 520;
   const duplicates = (p: Project) => projects.some(other => other.id !== p.id && other.name === p.name);
   const description = (p: Project) => p.name + (duplicates(p) ? " · " + shortId(p.id, projects) : "");
@@ -124,7 +131,8 @@ export function Navigation(props: NavigationProps) {
         </div>}
         {projects.length > tabs.length && <button className="overflow" aria-label={t("更多项目 ", "More projects ") + (projects.length - tabs.length)}
           onClick={openNavigation}><Ellipsis /></button>}
-        <button className="new-project" title={create} aria-label={create} onClick={() => setModal("new")}><Plus /></button>
+        <button className="new-project" title={create} aria-label={create} disabled={props.creationBlocked}
+          onClick={() => setModal("new")}><Plus /></button>
         {active && <nav aria-label={t("工作区", "Workspace")}>
           {([["canvas", LayoutGrid], ["page", NotebookPen], ["split", Columns2]] as const).map(([view, Icon]) =>
             <button key={view} aria-label={names[view]} title={names[view]} aria-pressed={main === view}
@@ -133,7 +141,7 @@ export function Navigation(props: NavigationProps) {
       </div>
       {active ? <button ref={search} className="floating-center island" aria-label={t("搜索当前项目卡片", "Search cards in this project")}
         onClick={props.search}><Search /><span>{t("搜索卡片", "Search cards")}</span></button>
-        : <button className="floating-center island" aria-label={create} onClick={() => setModal("new")}>
+        : <button className="floating-center island" aria-label={create} disabled={props.creationBlocked} onClick={() => setModal("new")}>
           <Plus /><span>{create}</span></button>}
       <div className="floating-end island">
         <button className="project-menu-trigger" ref={project} aria-label={t("项目菜单", "Project menu")}
@@ -164,7 +172,7 @@ export function Navigation(props: NavigationProps) {
       </div>
       {focused && focused.name.length > 24 && <div className="full-name">{description(focused)}</div>}
       {error && <p role="alert">{error}</p>}
-      <button className="new-project" onClick={() => setModal("new")}><Plus />{create}</button>
+      <button className="new-project" disabled={props.creationBlocked} onClick={() => setModal("new")}><Plus />{create}</button>
       <section aria-label={t("工作台", "Workbench")}>
         <button onClick={() => setModal("preferences")}><Settings2 />{t("偏好设置", "Preferences")}</button>
         <button role="switch" aria-checked={prefs.dots} onClick={() => prefs.setDots(!prefs.dots)}>
@@ -181,9 +189,9 @@ export function Navigation(props: NavigationProps) {
           props.search();
           close(false);
         }}>{t("搜索卡片", "Search cards")}</button>
-      </> : <button role="menuitem" onClick={() => setModal("new")}>{create}</button>}
+      </> : <button role="menuitem" disabled={props.creationBlocked} onClick={() => setModal("new")}>{create}</button>}
     </div>}
-    {modal && <Modal t={t} title={modal === "preferences" ? t("偏好设置", "Preferences") :
+    {modal && !(modal === "new" && props.creationBlocked) && <Modal t={t} title={modal === "preferences" ? t("偏好设置", "Preferences") :
       modal === "rename" ? rename : t("创建研究", "Create research")} close={closeModal}>
       {modal === "preferences" ? <PreferenceControls value={prefs} /> :
         <form onSubmit={event => {

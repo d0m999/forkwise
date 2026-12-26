@@ -15,6 +15,19 @@ import "./renderer.css";
 
 declare global { interface Window { forkwise: DesktopBridge } }
 type Creation = Extract<Command, { type: "project.create" }>;
+type PendingAccess = "pending" | "restricted" | "unverified";
+type CreationState = { request: Creation; stage: PendingAccess | "opening" | "unopened" | "withdrawn" };
+
+async function pendingAccess(dir: Directory, request: Creation): Promise<PendingAccess> {
+  if (request.activation !== dir.activation) return "restricted";
+  if (dir.projects.some(p => p.id === request.projectId)) return "pending";
+  try {
+    await window.forkwise.readResearch({ type: "creation.access", activation: request.activation, projectId: request.projectId });
+    return "pending";
+  } catch (failure) {
+    return errorCode(failure) === "DENIED" ? "restricted" : "unverified";
+  }
+}
 const blank: SaveState = { status: "saved", error: "" };
 const shortcutText = (target: Element | null) => target?.closest("input,textarea,.codex,dialog,#project-navigation,#project-menu");
 
@@ -30,7 +43,7 @@ function Workbench() {
   const pendingImage = useRef<Promise<void> | undefined>(undefined);
   const failedImages = useRef<ImageImport[]>([]);
   const creating = useRef(false);
-  const unconfirmed = useRef(false);
+  const tracking = useRef<CreationState | undefined>(undefined);
   const revoked = useRef(false);
   const [loadingImage, setLoadingImage] = useState(false);
   const [media, setMedia] = useState<ImageImport>();
@@ -56,9 +69,11 @@ function Workbench() {
   const [copyIndex, setCopyIndex] = useState<number>();
   const [closed, setClosed] = useState(false);
   const [notice, setNotice] = useState("");
-  const [newRequest, setNewRequest] = useState<Creation>();
+  const [creation, setCreation] = useState<CreationState>();
   const [creationFailure, setCreationFailure] = useState("");
-  const [unopened, setUnopened] = useState<Creation>();
+  const newRequest = creation?.stage === "pending" ? creation.request : undefined;
+  const unopened = creation?.stage === "unopened" ? creation.request : undefined;
+  const restricted = creation?.stage === "restricted" || creation?.stage === "unverified" || creation?.stage === "withdrawn";
   const split = together && width >= 960;
   const chatVisible = chat && (width >= 800 || chatActive);
   const mainVisible = !chatVisible || width >= 800;
@@ -73,6 +88,13 @@ function Workbench() {
   const switchFailed = t("切换研究失败，当前研究已保留。请重新选择目标研究重试。", "Could not switch. Your research is still open. Select the project again to retry.");
   const latest = useRef({ placement, writing, selected, showPage, together });
   latest.current = { placement, writing, selected, showPage, together };
+
+  // 轮询和异步打开都捕获同一个阶段对象，撤权或阶段切换后的旧结果不能重新显示项目。
+  function track(next?: CreationState) {
+    tracking.current = next;
+    setCreation(next);
+    setCreationFailure("");
+  }
 
   function reset() {
     setSelected(null);
@@ -90,9 +112,7 @@ function Workbench() {
     failedImages.current = [];
     setMedia(undefined);
     setLoadingImage(false);
-    setNewRequest(undefined);
-    setCreationFailure("");
-    setUnopened(undefined);
+    track();
     setError("");
     setNotice("");
   }
@@ -205,9 +225,9 @@ function Workbench() {
     }, q);
   }
 
-  async function activate(dir: Directory, next?: Research) {
+  async function activate(dir: Directory, next?: Research, opening?: CreationState) {
     const drafts = next && await new Recovery(dir.activation, next.project.id).entries();
-    if (revoked.current) return;
+    if (revoked.current || (opening && tracking.current !== opening)) return false;
     host.current?.dispose();
     reset();
     setSaving(blank);
@@ -215,7 +235,7 @@ function Workbench() {
     setDirectory(dir);
     setScene(next);
     queue.current = undefined;
-    if (!next) { host.current = makeEditor(); return; }
+    if (!next) { host.current = makeEditor(); return true; }
     const q = new SaveQueue(dir.activation, next, async (data, cmd, settled) => {
       if (queue.current !== q) return;
       await host.current?.update(data, cmd, settled);
@@ -243,47 +263,84 @@ function Workbench() {
     const images = q.initialize(drafts!);
     failedImages.current = images;
     setMedia(images[0]);
+    return true;
   }
 
-  async function load(projectId?: string) {
+  function refreshDirectory(list: Directory) {
+    const q = queue.current;
+    if (q && (list.activation !== q.scope.activation || !list.projects.some(p => p.id === q.scope.projectId))) {
+      revoke();
+      return;
+    }
+    setDirectory(list);
+  }
+
+  async function creationDenied(target: CreationState) {
+    if (tracking.current !== target) return;
+    track({ request: target.request, stage: target.stage === "opening" ? "withdrawn" : "restricted" });
+    // 单个目标拒绝访问时，当前研究和整个会话可能仍有效。
+    const q = queue.current;
+    try {
+      const list = await window.forkwise.readResearch({ type: "directory" });
+      if (!revoked.current && queue.current === q) refreshDirectory(list);
+    } catch (failure) { if (errorCode(failure) === "DENIED") revoke(); }
+  }
+
+  async function load(projectId?: string, opening?: CreationState) {
     if (switching.current) return false;
     switching.current = true;
     setBusy(true);
     try {
       if (!await drain()) return false;
       const dir = await window.forkwise.readResearch({ type: "directory" });
+      if (opening && tracking.current !== opening) return false;
       const last = localStorage.getItem("active:" + dir.activation);
       const id = projectId ?? dir.projects.find(p => p.id === last)?.id ?? dir.projects[0]?.id;
+      if (opening && (dir.activation !== opening.request.activation || !dir.projects.some(p => p.id === id))) {
+        refreshDirectory(dir);
+        if (!revoked.current) track({ request: opening.request, stage: "withdrawn" });
+        return false;
+      }
       if (id && !dir.projects.some(p => p.id === id)) throw new Error("ACCESS_CHANGED");
-      const data = id ? await window.forkwise.readResearch({ type: "project", activation: dir.activation, projectId: id }) : undefined;
+      let data: Research | undefined;
+      if (id) {
+        try { data = await window.forkwise.readResearch({ type: "project", activation: dir.activation, projectId: id }); }
+        catch (failure) {
+          if (!opening || errorCode(failure) !== "DENIED") throw failure;
+          await creationDenied(opening);
+          return false;
+        }
+      }
       const journal = new Recovery(dir.activation, "_workspace");
       const pending = (await journal.entries()).pending[0]?.request;
       if (pending && pending.type !== "project.create") throw new Error("INVALID_PENDING");
-      if (revoked.current) return false;
-      await activate(dir, data);
-      if (revoked.current) return false;
-      unconfirmed.current = !!pending;
-      setNewRequest(pending);
+      const restored = pending && { request: pending, stage: await pendingAccess(dir, pending) };
+      if (!await activate(dir, data, opening) || revoked.current) return false;
+      track(restored);
       return true;
     } catch (failure) {
       if (errorCode(failure) === "DENIED") revoke();
-      else setError(host.current ? switchFailed :
+      else if (!opening) setError(host.current ? switchFailed :
         t("读取研究列表失败，正在重试。", "Could not load the research list. Retrying…"));
       return false;
     } finally { switching.current = false; setBusy(false); }
   }
 
   async function openCreated(request: Creation) {
-    if (!await load(request.projectId) && !revoked.current) {
-      setError("");
-      setUnopened(request);
-    }
+    const opening = { request, stage: "opening" } as const;
+    track(opening);
+    setError("");
+    if (await load(request.projectId, opening) || revoked.current) return;
+    if (tracking.current === opening) track({ request, stage: "unopened" });
+    else if (tracking.current?.stage === "withdrawn" && tracking.current.request === request) track();
   }
 
   async function change(name: string, rename: boolean) {
     if (!directory || switching.current || !await drain() || revoked.current || creating.current) return false;
+    if (!rename && (restricted || tracking.current !== creation)) return false;
     setBusy(true);
     setError("");
+    let pending: CreationState | undefined;
     try {
       if (rename) {
         const q = queue.current!;
@@ -292,22 +349,22 @@ function Workbench() {
         return !q.paused;
       }
       creating.current = true;
-      setCreationFailure("");
       const request: Creation = newRequest ?? { type: "project.create", commandId: crypto.randomUUID(),
         projectId: crypto.randomUUID(), activation: directory.activation, name };
       const journal = new Recovery(request.activation, "_workspace");
       if (!newRequest) await journal.put(pendingSlot(request), { request });
       if (revoked.current) return false;
-      unconfirmed.current = true;
-      setNewRequest(request);
+      pending = { request, stage: "pending" };
+      track(pending);
       const prior = newRequest ? await window.forkwise.readResearch({ type: "receipt", request,
         projectId: request.projectId, activation: request.activation }) : null;
+      if (tracking.current !== pending) return false;
       const receipt = prior === null ? await window.forkwise.applyCommand(request) : prior;
+      if (tracking.current !== pending) return false;
       if (receipt.commandId !== request.commandId || receipt.projectId !== request.projectId) throw new Error("RECEIPT_MISMATCH");
       await journal.remove(pendingSlot(request));
       if (revoked.current) return false;
-      unconfirmed.current = false;
-      setNewRequest(undefined);
+      if (tracking.current !== pending) { track(); return true; }
       creating.current = false;
       // 创建已确认。后续打开失败只能按这个 ID 重读，不能让表单再次创建。
       await openCreated(request);
@@ -315,8 +372,9 @@ function Workbench() {
     } catch (failure) {
       const code = errorCode(failure);
       if (!revoked.current) {
-        if (!rename && unconfirmed.current && code !== "DENIED") {
-          setCreationFailure(code);
+        if (pending) {
+          if (code === "DENIED") await creationDenied(pending);
+          else if (tracking.current === pending) setCreationFailure(code);
         } else fault(code);
       }
       return false;
@@ -341,13 +399,22 @@ function Workbench() {
         else {
           try {
             const q = queue.current;
+            const target = tracking.current;
             const list = await window.forkwise.readResearch({ type: "directory" });
             if (!cancelled && !revoked.current && q === queue.current) {
-              if (q && (list.activation !== q.scope.activation || !list.projects.some(p => p.id === q.scope.projectId))) revoke();
-              else {
-                setDirectory(list);
-                if (q?.hiddenWrite && document.visibilityState === "visible") await q.retry();
+              refreshDirectory(list);
+              if (target && tracking.current === target) {
+                const { request, stage } = target;
+                if (stage === "opening" || stage === "unopened") {
+                  if (list.activation !== request.activation || !list.projects.some(p => p.id === request.projectId)) {
+                    track(stage === "opening" ? { request, stage: "withdrawn" } : undefined);
+                  }
+                } else if (stage !== "withdrawn") {
+                  const access = await pendingAccess(list, request);
+                  if (tracking.current === target && stage !== access) track({ request, stage: access });
+                }
               }
+              if (q === queue.current && q?.hiddenWrite && document.visibilityState === "visible") await q.retry();
             }
           } catch (failure) { if (errorCode(failure) === "DENIED") revoke(); }
         }
@@ -378,7 +445,7 @@ function Workbench() {
     };
     const menu = window.forkwise.onHistory(route);
     const close = window.forkwise.onClosing(async () => {
-      const allowed = await drain() && !unconfirmed.current;
+      const allowed = await drain() && tracking.current?.stage !== "pending" && tracking.current?.stage !== "unverified";
       if (!allowed) setClosed(true);
       return allowed;
     });
@@ -543,6 +610,7 @@ function Workbench() {
       prefs={prefs} width={width} main={showCanvas ? split ? "split" : "canvas" : showPage ? "page" : undefined}
       chat={chatVisible} busy={busy || !directory} error={error} select={load} change={change} view={onView}
       waiting={waiting} pendingName={newRequest?.name} retryCreation={retryCreation} creationError={creationError}
+      creationBlocked={denied || restricted}
       toggleChat={() => { setChat(!chatVisible); setChatActive(!chatVisible); }}
       search={() => setLookup("search")} />
     <div className="panes" data-split={split} onDragOverCapture={event => {
@@ -591,7 +659,7 @@ function Workbench() {
     </div>
     {directory && !scene && <section className="welcome" aria-label={t("尚无研究", "No research")}>
       <h1>{t("从一个想法开始", "Start with an idea")}</h1>
-      <button className="primary" onClick={() => document.querySelector<HTMLButtonElement>("header .new-project")?.click()}>
+      <button className="primary" disabled={restricted} onClick={() => document.querySelector<HTMLButtonElement>("header .new-project")?.click()}>
         <Plus />{t("创建研究", "Create research")}</button>
     </section>}
     {scene && showCanvas && <>
@@ -632,7 +700,7 @@ function Workbench() {
         setStatus(await window.forkwise.retryService().catch(() => "offline" as const));
       }}>{t("重新连接", "Reconnect")}</button>}
     </div>
-    {(media || error || notice || denied || closed || ["failed", "recover"].includes(saving.status) || newRequest || unopened) &&
+    {(media || error || notice || denied || closed || ["failed", "recover"].includes(saving.status) || newRequest || unopened || restricted) &&
       <div className="island feedback" role="alert">
         {media && <>
           <span>{media.file.name} · {t("图片尚未插入", "Image not inserted")}</span>
@@ -640,7 +708,8 @@ function Workbench() {
           <button disabled={loadingImage} onClick={() => void removeImage(media)}>{t("移除任务", "Remove import")}</button>
         </>}
         {denied ? lost : error || creationError || (closed ? t("请先处理未保存的操作，再关闭窗口。", "Resolve unsaved changes before closing.")
-          : newRequest || unopened ? null : notice || saveCaption[indicator])}
+          : newRequest || unopened || restricted ? null : notice || saveCaption[indicator])}
+        {restricted && <span>{t("暂时无法访问创建请求，已隐藏相关内容。", "Creation details are hidden until access is verified.")}</span>}
         {newRequest && <>
           <span>{t("创建研究结果待确认", "Research creation needs confirmation")} · {newRequest.name}　{retryCreation}</span>
           <button disabled={busy || !!waiting} onClick={() => void change(newRequest.name, false)}>{t("查回原请求", "Check original request")}</button>

@@ -292,6 +292,7 @@ page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
   position: fixed;
   right: 16px;
   bottom: 4px;
+  max-width: min(300px, 100vw - 32px);
   padding: 2px 6px;
   font-size: 12px;
   border-radius: 8px;
@@ -299,24 +300,33 @@ page-editor, edgeless-editor { display: block; height: 100%; width: 100%; }
   background: var(--surface);
   gap: 6px;
 }
-.service p { margin: 0; }
+.service p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .service p::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: #919997; }
 .service p[data-state=ready]::before { background: #238067; }
 .service p[data-state=offline]::before, .service:not([data-save=saved]) p::before { background: #c4713f; }
 .service button { color: var(--focus); }
+/* 分栏会缩窄画布。给画布底部居中的工具栏留出 64px 高度和上下间距。 */
+main:has(.canvas:not([hidden]) ~ :not([hidden])) .actions-bar { bottom: 88px; }
+main:has(.canvas:not([hidden]) ~ :not([hidden])):has(.actions-bar) { --feedback-bottom: 142px; }
+@media (max-width: 1199px) {
+  main:has(.canvas:not([hidden])[data-empty=false] + .paper[hidden] + .codex[hidden]) {
+    --feedback-bottom: 142px;
+    & .service { bottom: 88px; }
+  }
+}
 .feedback {
   max-width: calc(100vw - 20px);
   width: max-content;
   flex-wrap: wrap;
   padding: 6px 12px;
   gap: 6px;
-  bottom: 90px;
+  bottom: var(--feedback-bottom, 90px);
   z-index: 9;
 }
 .feedback button { color: var(--focus); }
 .feedback > span { max-width: 100%; overflow-wrap: anywhere; }
 main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
-  max-height: max(50px, 100vh - 226px);
+  max-height: max(50px, 100vh - var(--feedback-bottom, 90px) - 136px);
   overflow-y: auto;
 }
 @media (max-width: 1360px) {
@@ -344,10 +354,13 @@ main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
   .topbar nav::before { display: none; }
   .paper, .codex:not([hidden]) { padding-top: 126px; }
   .actions-bar { bottom: 88px; }
-  .feedback { bottom: 142px; max-height: calc(100vh - 270px); overflow-y: auto; }
-  main:not(:has(.actions-bar)) .feedback { bottom: 80px; max-height: calc(100vh - 204px); }
-  main:has(.card-tools:not([hidden]), .title-anchor) .feedback { max-height: max(50px, 100vh - 328px); }
-  main:not(:has(.actions-bar)):has(.card-tools:not([hidden]), .title-anchor) .feedback { max-height: max(50px, 100vh - 266px); }
+  main:has(.actions-bar) { --feedback-bottom: 142px; }
+  .feedback {
+    bottom: var(--feedback-bottom, 80px);
+    max-height: calc(100vh - var(--feedback-bottom, 80px) - 126px);
+    overflow-y: auto;
+  }
+  main:has(.card-tools:not([hidden]), .title-anchor) .feedback { max-height: max(50px, 100vh - var(--feedback-bottom, 80px) - 186px); }
   .feedback button { white-space: normal; }
   .placement { top: 124px; }
 }
@@ -356,6 +369,9 @@ main:has(.card-tools:not([hidden]), .title-anchor) .feedback {
   .topbar .tabs, .topbar .overflow { display: none; }
   .topbar .workspace-brand { padding-inline: 6px; }
   .actions-bar { left: 8px; }
+  .service { right: 8px; gap: 2px; padding-inline: 3px; }
+  main:has(.actions-bar) .service { max-width: min(300px, 100vw - 156px); }
+  main > .service button { padding-inline: 4px; white-space: normal; }
 }
 @media (max-width: 520px) {
   #project-navigation { inset: 0; width: 100%; max-height: none; border-radius: 0; padding: 8px 10px; }

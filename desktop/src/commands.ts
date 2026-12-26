@@ -44,6 +44,7 @@ export type Follower = z.infer<typeof followers>[number];
 const scope = { projectId: id, activation: digest };
 export const Query = z.discriminatedUnion("type", [
   z.object({ type: z.literal("directory") }).strict(),
+  z.object({ type: z.literal("creation.access"), ...scope }).strict(),
   z.object({ type: z.literal("project"), ...scope }).strict(),
   z.object({ type: z.literal("body"), ...scope, id }).strict(),
   z.object({ type: z.literal("asset"), ...scope, id }).strict(),
@@ -78,7 +79,7 @@ export interface Research {
   history: Stack; deleted: { id: string; action: string }[];
 }
 export type QueryResults = {
-  directory: Directory; project: Research; body: BodyView;
+  directory: Directory; "creation.access": true; project: Research; body: BodyView;
   asset: { mime: string; base64: string }; receipt: Receipt | null;
 };
 
