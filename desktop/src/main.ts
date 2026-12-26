@@ -134,5 +134,5 @@ app.on("before-quit", () => { closing = true; });
 app.on("window-all-closed", () => app.quit());
 app.once("will-quit", event => {
   event.preventDefault();
-  void service.stop().then(() => app.quit());
+  void service.stop("quit").then(() => app.quit());
 });

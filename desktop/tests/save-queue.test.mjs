@@ -183,6 +183,89 @@ for (const interrupt of [false, true]) {
   });
 }
 
+for (const phase of ["读取项目", "刷新编辑器", "写副本"]) {
+  test("甲卡删除后" + phase + "期间的乙卡批次按序保存，切换等待新增批次", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const { queue, scene, journal, title, writes, states } = fixture(t, async (request, db) => {
+      if (request.id !== "a") return;
+      db.cards.shift();
+      db.project.revision++;
+      throw new Error("DELETED");
+    });
+    const wait = () => { entered.resolve(); return release.promise; };
+    const read = window.forkwise.readResearch, put = queue.journal.put;
+    if (phase === "读取项目") window.forkwise.readResearch = async query => { await wait(); return read(query); };
+    if (phase === "刷新编辑器") queue.publish = wait;
+    if (phase === "写副本") queue.journal.put = async (key, ...args) => {
+      if (key.startsWith("copy:")) await wait();
+      return put(key, ...args);
+    };
+    title("a", "甲");
+    title("b", "乙一");
+    const leaving = queue.drain();
+    await entered.promise;
+    assert.ok(queue.paused);
+    assert.equal(queue.canRetry, false);
+    assert.equal(queue.canCancelCommand, false);
+    title("b", "乙二");
+    queue.type("b", "title", "乙三", []);
+    t.mock.timers.tick(400);
+    await queue.command({ type: "history.undo", expected: 1, action: "不可越过暂停" });
+    assert.deepEqual(writes.map(r => r.title), ["甲"]);
+    assert.equal(journal.get("draft:title:b").state, "乙三");
+    release.resolve();
+    assert.ok(await leaving);
+    assert.deepEqual(writes.map(r => [r.title, r.expected]), [["甲", "a0"], ["乙一", "b0"], ["乙二", "乙一"], ["乙三", "乙二"]]);
+    assert.equal(scene.cards[0].title, "乙三");
+    assert.equal(queue.copy(0).draft, "甲");
+    assert.equal(journal.size, 1);
+    assert.equal(states.at(-1).status, "saved");
+  });
+}
+
+test("删卡副本失败时不放行后续输入，立即重试先查原号再保存乙卡", async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers(), failed = Promise.withResolvers();
+  const { queue, scene, title, journal, writes } = fixture(t, async (request, db) => {
+    if (request.id !== "a") return;
+    if (db.cards[0].id === "a") { db.cards.shift(); db.project.revision++; }
+    throw new Error("DELETED");
+  });
+  const read = window.forkwise.readResearch, put = queue.journal.put;
+  const checked = [];
+  window.forkwise.readResearch = async query => {
+    if (query.type === "receipt") checked.push({ request: query.request, writes: writes.length });
+    return read(query);
+  };
+  queue.journal.put = async (key, ...args) => {
+    if (key.startsWith("copy:")) {
+      entered.resolve();
+      await release.promise;
+      throw new Error("RECOVERY_FAILED");
+    }
+    return put(key, ...args);
+  };
+  queue.report = state => { if (state.status === "failed") failed.resolve(); };
+  title("a", "甲");
+  title("b", "乙一");
+  await entered.promise;
+  title("b", "乙二");
+  release.resolve();
+  await failed.promise;
+  assert.equal(queue.copyCount, 0);
+  assert.deepEqual(journal.get("pending:" + writes[0].commandId).request, writes[0]);
+  assert.equal(journal.get("draft:title:b").state, "乙二");
+  queue.journal.put = put;
+  await queue.retry();
+  assert.ok(await queue.drain());
+  assert.deepEqual(checked, [{ request: writes[0], writes: 1 }]);
+  assert.deepEqual(writes[1], writes[0]);
+  assert.deepEqual(writes.map(w => w.title), ["甲", "甲", "乙二"]);
+  assert.equal(scene.cards[0].title, "乙二");
+  assert.equal(queue.copyCount, 1);
+  assert.equal(journal.size, 1);
+});
+
 test("按输入代次回查多个原号，首个回查断线后仍处理其余原号", async t => {
   const { queue, scene, journal, writes } = fixture(t);
   const drafts = ["a", "b"].map((card, i) => ({

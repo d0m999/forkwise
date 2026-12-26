@@ -25,6 +25,7 @@ export class SaveQueue {
   private readonly protected = new Set<Promise<void>>();
   private tail = Promise.resolve();
   private stopped: { command?: Pending; draft?: Draft; error: string; unsent?: boolean; legacy?: boolean } | undefined;
+  private settlingDeletion = false;
   private timer = 0;
   private batchStart: number | undefined;
   private editing: Draft | undefined;
@@ -101,11 +102,11 @@ export class SaveQueue {
   }
   get canCancelCommand() {
     const failure = this.stopped;
-    if (!failure?.command || failure.command.draft && failure.error === "CONFLICT") return false;
+    if (this.settlingDeletion || !failure?.command || failure.command.draft && failure.error === "CONFLICT") return false;
     return (failure.unsent === true && !failure.command.draft ||
       ["NATIVE_MISMATCH", "CONFLICT", "FOLLOWERS_CHANGED", "HISTORY_CHANGED", "NO_CHANGE", "DELETED", "IDENTITY_USED"].includes(failure.error));
   }
-  get canRetry() { return !this.stopped?.unsent || !!(this.stopped.command?.draft || this.stopped.draft); }
+  get canRetry() { return !this.settlingDeletion && (!this.stopped?.unsent || !!(this.stopped.command?.draft || this.stopped.draft)); }
   get canReloadCanvas() {
     const type = this.stopped?.command?.request.type;
     return this.canCancelCommand && (type === "canvas.draw" || type === "card.move");
@@ -118,7 +119,6 @@ export class SaveQueue {
     if (!failure || !unsent && (!original || !this.canCancelCommand)) return;
     let resetBody: string | undefined;
     this.boundary();
-    this.stopped = undefined;
     await this.enqueue(async () => {
       try {
         // 只有在本地编码或大小检查阶段失败的草稿可以免回查保留副本。
@@ -139,7 +139,7 @@ export class SaveQueue {
         throw error;
       }
       await this.resumeDrafts();
-    }, true);
+    }, { recovering: true });
     return resetBody;
   }
   get busy() { return !!this.outstanding || !!this.editing || this.composing || !!this.drafts.size; }
@@ -209,12 +209,10 @@ export class SaveQueue {
     const draft = this.editing;
     this.editing = undefined;
     this.batchStart = undefined;
-    if (this.paused) return;
-    this.queued.add(draft);
     void this.enqueue(async () => {
       // 同卡的最新稿已因删除而留存副本时，不再处理它之前的排队输入。
       if (this.drafts.has(cardKey(draft.card, draft.kind))) await this.submitDraft(draft);
-    }).finally(() => this.queued.delete(draft));
+    }, { batch: draft });
   }
   boundary() {
     if (this.composing) return;
@@ -223,11 +221,21 @@ export class SaveQueue {
     this.kind = "";
     this.block = "";
   }
-  private enqueue(operation: () => Promise<void>, recovering = false) {
-    if (this.paused) return Promise.resolve();
+  private enqueue(operation: () => Promise<void>, { batch, recovering }: { batch?: Draft; recovering?: boolean } = {}) {
+    // 自动核实删卡时，输入批次仍须按结束顺序排队。其他命令和稳定失败仍暂停。
+    if (this.paused && !recovering && !(batch && this.settlingDeletion)) return Promise.resolve();
+    const failure = this.stopped;
+    if (batch) this.queued.add(batch);
     this.outstanding++;
     this.status();
     const next = this.tail.then(async () => {
+      if (recovering) {
+        // 等旧尾在暂停状态下退出，避免重试前已有的批次越过原号回查。
+        if (!this.paused || this.stopped !== failure) return;
+        this.stopped = undefined;
+        this.unrecovered = false;
+        this.status();
+      }
       while (!this.paused) {
         try { await operation(); return; }
         catch (error) {
@@ -238,6 +246,7 @@ export class SaveQueue {
             const draft = this.drafts.get(cardKey(source.card, source.kind)) ?? source;
             try {
               if (code === "DELETED") {
+                this.settlingDeletion = true;
                 await this.refresh();
                 // 撤销建卡、删除超出 40 步都没有可撤销的删除项，以当前研究的卡片为准。
                 if (!this.scene.cards.some(c => c.id === draft.card)) {
@@ -256,12 +265,17 @@ export class SaveQueue {
                 return;
               }
             } catch { /* 失联时保留请求，待重新连接后查看 */ }
+            finally { this.settlingDeletion = false; }
           }
           this.report({ status: code === "DENIED" ? "denied" : "failed", error: code });
           return;
         }
       }
-    }).finally(() => { this.outstanding--; this.status(); });
+    }).finally(() => {
+      if (batch) this.queued.delete(batch);
+      this.outstanding--;
+      this.status();
+    });
     this.tail = next;
     return next;
   }
@@ -448,8 +462,12 @@ export class SaveQueue {
 
   async drain() {
     this.boundary();
-    await this.tail;
-    await Promise.all(this.protected);
+    for (;;) {
+      const tail = this.tail;
+      await tail;
+      await Promise.all(this.protected);
+      if (tail === this.tail) break;
+    }
     return !this.paused && !this.composing && !this.editing && !this.drafts.size;
   }
 
@@ -457,15 +475,13 @@ export class SaveQueue {
     if (!this.paused || !this.canRetry) return;
     this.boundary();
     const failure = this.stopped;
-    this.stopped = undefined;
-    this.unrecovered = false;
     return this.enqueue(async () => {
       if (failure?.command && (!failure.unsent || failure.legacy)) {
         await this.send(failure.command, true, failure.error !== "DENIED_HIDDEN");
       }
       await this.resumeDrafts();
       await this.refresh();
-    }, true);
+    }, { recovering: true });
   }
 
   private async keepCopy(draft: Draft, saved: string | undefined, pending?: Pending, clear = false) {
@@ -562,9 +578,8 @@ export class SaveQueue {
     if (!original || !seen || this.stopped?.error !== "CONFLICT") return;
     const draft = this.drafts.get(cardKey(original.card, original.kind)) ?? original;
     this.boundary();
-    this.stopped = undefined;
-    this.conflict = undefined;
     await this.enqueue(async () => {
+      this.conflict = undefined;
       try {
         await this.refresh(undefined, draft);
         const card = this.scene.cards.find(c => c.id === draft.card);
@@ -584,6 +599,6 @@ export class SaveQueue {
         await this.submitDraft(replacement, true);
       }
       await this.resumeDrafts();
-    }, true);
+    }, { recovering: true });
   }
 }

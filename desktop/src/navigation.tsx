@@ -35,6 +35,7 @@ export function Navigation(props: NavigationProps) {
   const focused = projects.find(p => p.id === focusedId);
   const brand = useRef<HTMLButtonElement>(null);
   const project = useRef<HTMLButtonElement>(null);
+  const search = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLDivElement>(null);
   const name = useRef<HTMLInputElement>(null);
   const mobile = width <= 520;
@@ -118,7 +119,7 @@ export function Navigation(props: NavigationProps) {
               onClick={() => props.view(view)}><Icon /><span>{names[view]}</span></button>)}
         </nav>}
       </div>
-      {active ? <button className="floating-center island" aria-label={t("搜索当前项目卡片", "Search cards in this project")}
+      {active ? <button ref={search} className="floating-center island" aria-label={t("搜索当前项目卡片", "Search cards in this project")}
         onClick={props.search}><Search /><span>{t("搜索卡片", "Search cards")}</span></button>
         : <button className="floating-center island" aria-label={create} onClick={() => setModal("new")}>
           <Plus /><span>{create}</span></button>}
@@ -162,7 +163,12 @@ export function Navigation(props: NavigationProps) {
       {active ? <>
         <h2>{description(active)}</h2>
         <button role="menuitem" onClick={() => setModal("rename")}>{rename}</button>
-        <button role="menuitem" onClick={() => { props.search(); close(false); }}>{t("搜索卡片", "Search cards")}</button>
+        <button role="menuitem" onClick={() => {
+          // 菜单项会被卸载，先把原生弹窗的返回焦点交给常驻搜索入口。
+          search.current?.focus();
+          props.search();
+          close(false);
+        }}>{t("搜索卡片", "Search cards")}</button>
       </> : <button role="menuitem" onClick={() => setModal("new")}>{create}</button>}
     </div>}
     {modal && <Modal t={t} title={modal === "preferences" ? t("偏好设置", "Preferences") :

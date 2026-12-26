@@ -8,6 +8,8 @@ import { MAX_COMMAND, type ServiceStatus } from "./bridge";
 interface Session {
   child: ChildProcess;
   endpoint?: { port: number; token: string };
+  requests: Set<Promise<unknown>>;
+  started: number;
 }
 
 export class LocalService {
@@ -29,11 +31,11 @@ export class LocalService {
       env: { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR },
       stdio: ["ignore", "ignore", "ignore", "ipc"],
     });
-    const session: Session = { child };
+    const session: Session = { child, requests: new Set(), started: 0 };
     this.current = session;
     // 核对完整历史不使用短连接超时。只在服务监听成功后探测回环状态。
     const disconnected = () => {
-      this.stop(session);
+      this.stop("failure", session);
     };
     child.once("error", disconnected);
     child.once("exit", () => {
@@ -46,17 +48,17 @@ export class LocalService {
       if (session !== this.current) return;
       if (message && typeof message === "object" && "error" in message && message.error === "workspace") {
         this.failed = "unavailable";
-        this.stop(session);
+        this.stop("failure", session);
         return;
       }
       if (!message || typeof message !== "object" || !("port" in message) || !("token" in message)) {
-        this.stop(session);
+        this.stop("failure", session);
         return;
       }
       const { port, token } = message;
       if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 ||
           typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) {
-        this.stop(session);
+        this.stop("failure", session);
         return;
       }
       session.endpoint = { port, token };
@@ -88,13 +90,18 @@ export class LocalService {
     }
     const body = JSON.stringify(input);
     if (!body || Buffer.byteLength(body) > MAX_COMMAND) throw new Error("INVALID_SIZE");
-    const reply = await fetch("http://127.0.0.1:" + port + "/research/" + route, {
+    const pending = fetch("http://127.0.0.1:" + port + "/research/" + route, {
       method: "POST", body, redirect: "error", signal: AbortSignal.timeout(30_000),
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "X-Window": this.grant },
-    }).catch(() => { throw new Error("OFFLINE"); });
-    if (session !== this.current) throw new Error("OFFLINE");
-    if (!reply.ok) throw new Error(await reply.text());
-    return reply.json();
+    }).catch(() => { throw new Error("OFFLINE"); }).then(async reply => {
+      if (session !== this.current) throw new Error("OFFLINE");
+      if (!reply.ok) throw new Error(await reply.text());
+      return reply.json();
+    });
+    session.started++;
+    session.requests.add(pending);
+    try { return await pending; }
+    finally { session.requests.delete(pending); }
   }
 
   async status(): Promise<ServiceStatus> {
@@ -102,28 +109,37 @@ export class LocalService {
     if (!session) return this.failed;
     if (!session.endpoint) return "starting";
     const { port, token } = session.endpoint;
-    try {
-      const response = await fetch("http://127.0.0.1:" + port + "/status", {
-        headers: { Authorization: "Bearer " + token },
-        redirect: "error",
-        signal: AbortSignal.timeout(2000),
-      });
-      if (response.status === 204 && session === this.current) return "ready";
-    } catch {
-      // 进程尚在但请求失联时也必须作废会话。
+    const busy = session.requests.size > 0;
+    const started = session.started;
+    for (let attempt = 0; attempt < 2 && session === this.current; attempt++) {
+      const signal = AbortSignal.timeout(2000);
+      try {
+        const response = await fetch("http://127.0.0.1:" + port + "/status", {
+          headers: { Authorization: "Bearer " + token }, redirect: "error", signal,
+        });
+        if (response.status === 204 && session === this.current) return "ready";
+        break;
+      } catch (error) {
+        // 大正文事务可能占满服务事件循环。仅与业务重叠的首次超时允许复探，
+        // 等待当时在途的请求各自结束（原限时 30 秒），后续新请求不延长等待。
+        if (attempt || !signal.aborted || signal.reason !== error || session !== this.current ||
+            (!busy && started === session.started)) break;
+        await Promise.allSettled(session.requests);
+      }
     }
-    await this.stop(session);
+    await this.stop("failure", session);
     return "offline";
   }
 
-  stop(session = this.current) {
+  stop(reason: "failure" | "quit" = "failure", session = this.current) {
     if (!session || session !== this.current) return this.closing;
     this.current = undefined;
     const { child } = session;
     if (child.pid && child.exitCode === null && child.signalCode === null) {
-      // 正常关窗先让服务关库。已失联的服务仍可能被冻结，重试必须等待旧进程退出。
+      // 正常退出时已准入的服务要核对最终清单及文件摘要。故障或准入中冻结仍快速回收。
+      const grace = reason === "quit" && session.endpoint ? 10_000 : 2000;
       this.closing = new Promise<void>(resolve => {
-        const deadline = setTimeout(() => child.kill("SIGKILL"), 2000);
+        const deadline = setTimeout(() => child.kill("SIGKILL"), grace);
         child.once("exit", () => { clearTimeout(deadline); resolve(); });
         if (child.connected) child.disconnect();
       });
