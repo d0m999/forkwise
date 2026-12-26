@@ -3,7 +3,8 @@ import { blockPlainText } from "../../backend/src/mapping/body-text";
 import { MAX_COMMAND } from "./bridge";
 import { children, decodeBytes, encodeBytes, projectBody, tree } from "./blocks";
 import { followerVersions, type BodyView, type Command, type Operation, type Research, type Upload } from "./commands";
-import { draftSlot, pendingSlot, Recovery, type Draft, type Pending, type SavedCopy } from "./recovery";
+import { draftSlot, gestureSlot, pendingSlot, Recovery, type Draft, type Gesture, type Pending,
+  type Revisions, type SavedCopy } from "./recovery";
 
 export type SaveStatus = "saved" | "saving" | "failed" | "conflict" | "recover" | "denied";
 export type SaveState = { status: SaveStatus; error: string; original?: string; draft?: string };
@@ -17,6 +18,8 @@ export class SaveQueue {
   readonly journal: Recovery;
   readonly scope: { projectId: string; activation: string };
   private readonly drafts = new Map<string, Draft>();
+  private readonly gestures = new Map<string, Gesture>();
+  private sending: Command | undefined;
   private readonly queued = new Set<Draft>();
   private remaining: Pending[] = [];
   private readonly accepted = new Map<string, string>();
@@ -24,7 +27,7 @@ export class SaveQueue {
   private continuousFrom: number;
   private readonly protected = new Set<Promise<void>>();
   private tail = Promise.resolve();
-  private stopped: { command?: Pending; draft?: Draft; error: string; unsent?: boolean; legacy?: boolean } | undefined;
+  private stopped: { command?: Pending; draft?: Draft; gesture?: Gesture; error: string; unsent?: boolean; legacy?: boolean } | undefined;
   private settlingDeletion = false;
   private timer = 0;
   private batchStart: number | undefined;
@@ -42,8 +45,9 @@ export class SaveQueue {
   private unrecovered = false;
 
   constructor(activation: string, public scene: Research,
-    readonly publish: (data: Research, command?: Command, settled?: Draft) => Promise<void>,
-    readonly report: (state: SaveState) => void) {
+    readonly publish: (data: Research, command?: Command, settled?: Draft, confirmed?: string) => Promise<void>,
+    readonly report: (state: SaveState) => void,
+    readonly beforeFailure?: () => Promise<void>) {
     this.continuousFrom = scene.project.revision;
     this.scope = { activation, projectId: scene.project.id };
     this.journal = new Recovery(activation, scene.project.id);
@@ -51,7 +55,7 @@ export class SaveQueue {
 
   initialize(entries: Awaited<ReturnType<Recovery["entries"]>>) {
     this.copies = entries.copies.sort((a, b) => b.time - a.time);
-    if (entries.drafts.length || entries.pending.length) {
+    if (entries.drafts.length || entries.pending.length || entries.gestures?.length) {
       for (const { request } of entries.pending) {
         if (request.type === "card.title" || request.type === "body.edit") {
           this.recoverySlots.add(cardKey(request.id, request.type === "card.title" ? "title" : "body"));
@@ -61,6 +65,10 @@ export class SaveQueue {
         this.recoverySlots.add(cardKey(draft.card, draft.kind));
         this.drafts.set(cardKey(draft.card, draft.kind), draft);
         this.generation = Math.max(this.generation, draft.generation);
+      }
+      for (const gesture of (entries.gestures ?? []).sort((a, b) => a.generation - b.generation)) {
+        this.gestures.set(gesture.commandId, gesture);
+        this.generation = Math.max(this.generation, gesture.generation);
       }
       // IndexedDB 按槽名遍历，随机命令号不是输入顺序。中途失败时还要逐个查完未处理的原请求。
       this.remaining = [...entries.pending].sort((a, b) => (a.draft?.generation ?? Infinity) - (b.draft?.generation ?? Infinity));
@@ -94,6 +102,22 @@ export class SaveQueue {
     return draft?.uploads.some(upload => upload.ticket === ticket);
   }
   get paused() { return !!this.stopped || !!this.unrecovered; }
+  get pendingDrawingIndex() {
+    // 重挂的画布尚未显示排队中的笔迹。新对象需要为这些已分配的层级留出位置。
+    let highest: string | undefined;
+    const include = (op?: Operation) => {
+      if (op?.type !== "canvas.draw") return;
+      for (const { value } of op.drawings) {
+        const index = value?.index;
+        if (typeof index === "string" && (!highest || index > highest)) highest = index;
+      }
+    };
+    include(this.sending);
+    include(this.stopped?.command?.request);
+    for (const pending of this.remaining) include(pending.request);
+    for (const gesture of this.gestures.values()) include(gesture.op);
+    return highest;
+  }
   get hiddenWrite() { return this.stopped?.error === "DENIED_HIDDEN"; }
   get canKeepDraft() {
     const failure = this.stopped;
@@ -102,12 +126,14 @@ export class SaveQueue {
   }
   get canCancelCommand() {
     const failure = this.stopped;
+    if (failure?.gesture) return true;
     if (this.settlingDeletion || !failure?.command || failure.command.draft && failure.error === "CONFLICT") return false;
     return (failure.unsent === true && !failure.command.draft ||
       ["NATIVE_MISMATCH", "CONFLICT", "FOLLOWERS_CHANGED", "HISTORY_CHANGED", "NO_CHANGE", "DELETED", "IDENTITY_USED"].includes(failure.error));
   }
   get canRetry() { return !this.settlingDeletion && (!this.stopped?.unsent || !!(this.stopped.command?.draft || this.stopped.draft)); }
   get canReloadCanvas() {
+    if (this.stopped?.gesture) return true;
     const type = this.stopped?.command?.request.type;
     return this.canCancelCommand && (type === "canvas.draw" || type === "card.move");
   }
@@ -116,7 +142,7 @@ export class SaveQueue {
     const failure = this.stopped;
     const original = failure?.command;
     const unsent = this.canKeepDraft && (failure?.draft ?? original?.draft);
-    if (!failure || !unsent && (!original || !this.canCancelCommand)) return;
+    if (!failure || !unsent && !this.canCancelCommand) return;
     let resetBody: string | undefined;
     this.boundary();
     await this.enqueue(async () => {
@@ -132,6 +158,9 @@ export class SaveQueue {
             const saved = this.scene.cards.some(c => c.id === draft.card) ? (await this.saved(draft)).state : undefined;
             await this.keepCopy(local, saved, failure.unsent && !failure.legacy ? undefined : original, true);
             if (local.kind === "body") resetBody = local.card;
+          } else if (failure.gesture) {
+            await this.journal.remove(gestureSlot(failure.gesture.commandId));
+            this.gestures.delete(failure.gesture.commandId);
           } else if (original) await this.journal.remove(pendingSlot(original.request));
         }
       } catch (error) {
@@ -142,15 +171,16 @@ export class SaveQueue {
     }, { recovering: true });
     return resetBody;
   }
-  get busy() { return !!this.outstanding || !!this.editing || this.composing || !!this.drafts.size; }
+  get busy() { return !!this.outstanding || !!this.editing || this.composing || !!this.drafts.size || !!this.gestures.size; }
   private status() {
     if (!this.paused) this.report({ status: this.busy ? "saving" : "saved", error: "" });
   }
 
-  private protect(draft: Draft) {
-    const saved = this.journal.put(draftSlot(draft), draft)
+  private protect(input: Draft | Gesture) {
+    const gesture = "commandId" in input;
+    const saved = this.journal.put(gesture ? gestureSlot(input.commandId) : draftSlot(input), input)
       .catch(() => {
-        this.stopped ??= { draft, error: "RECOVERY_FAILED" };
+        this.stopped ??= gesture ? { error: "RECOVERY_FAILED" } : { draft: input, error: "RECOVERY_FAILED" };
         this.report({ status: "failed", error: "RECOVERY_FAILED" });
       }).finally(() => this.protected.delete(saved));
     this.protected.add(saved);
@@ -221,9 +251,19 @@ export class SaveQueue {
     this.kind = "";
     this.block = "";
   }
-  private enqueue(operation: () => Promise<void>, { batch, recovering }: { batch?: Draft; recovering?: boolean } = {}) {
-    // 自动核实删卡时，输入批次仍须按结束顺序排队。其他命令和稳定失败仍暂停。
-    if (this.paused && !recovering && !(batch && this.settlingDeletion)) return Promise.resolve();
+  private async reportFailure(state: SaveState) {
+    // 在原命令退出前收起最后的画布手势，不能等同一条 tail 上的下一笔提交。失权立即撤下内容。
+    if (state.status !== "denied" && this.beforeFailure) {
+      await this.beforeFailure();
+      await Promise.all(this.protected);
+    }
+    this.report(state);
+  }
+
+  private enqueue(operation: () => Promise<void>,
+    { batch, gesture, recovering }: { batch?: Draft; gesture?: boolean; recovering?: boolean } = {}) {
+    // 自动核实删卡时，输入批次和手势仍须按结束顺序排队。其他命令和稳定失败仍暂停。
+    if (this.paused && !recovering && !((batch || gesture) && this.settlingDeletion)) return Promise.resolve();
     const failure = this.stopped;
     if (batch) this.queued.add(batch);
     this.outstanding++;
@@ -260,14 +300,14 @@ export class SaveQueue {
                 }
               } else {
                 this.conflict = await this.saved(draft);
-                this.report({ status: "conflict", error: code, original: this.excerpt(this.conflict.state, draft.kind),
+                await this.reportFailure({ status: "conflict", error: code, original: this.excerpt(this.conflict.state, draft.kind),
                   draft: this.excerpt(draft.state, draft.kind) });
                 return;
               }
             } catch { /* 失联时保留请求，待重新连接后查看 */ }
             finally { this.settlingDeletion = false; }
           }
-          this.report({ status: code === "DENIED" ? "denied" : "failed", error: code });
+          await this.reportFailure({ status: code === "DENIED" ? "denied" : "failed", error: code });
           return;
         }
       }
@@ -314,52 +354,89 @@ export class SaveQueue {
     return window.forkwise.readResearch({ ...this.scope, type: "body", id });
   }
   read() { return window.forkwise.readResearch({ ...this.scope, type: "project" }); }
-  async refresh(request?: Command, settled?: Draft, version?: string, revision?: number) {
+  async refresh(request?: Command, settled?: Draft, version?: string, revision?: number, revisions?: Revisions) {
     const state = await this.read();
     if (state.project.revision < this.scene.project.revision) throw new Error("STALE_READ");
     // 只跨本队列连续确认的修订重建手势。外部修订或独立重载会切断这条连续性。
-    if (revision !== this.scene.project.revision + 1 || state.project.revision !== revision) {
-      this.continuousFrom = state.project.revision;
-    }
+    // 重开后 scene 可能已包含待查命令，仍按原发送位置和真实回执验证，不能拿新 scene 猜前序。
+    const previous = revisions?.through ?? this.scene.project.revision;
+    this.continuousFrom = revision === previous + 1 && state.project.revision === revision
+      ? revisions?.from ?? this.continuousFrom : state.project.revision;
     this.scene = state;
     // 其他写入可能比原回执先到。只有本次确认的正文仍是当前版才能沿用原编辑器。
     const stale = request?.type === "body.edit" && state.cards.find(c => c.id === request.id)?.body.versionId !== version;
-    await this.publish(state, stale ? undefined : request, settled);
+    // 独立重挂时不复用旧编辑器的正文版本，但仍须按真实回执结清画布上的对应手势。
+    await this.publish(state, stale ? undefined : request, settled, this.sending?.commandId);
   }
 
-  command(op: Operation, base = this.scene) {
+  command(op: Operation, base = this.scene, commandId: string = crypto.randomUUID()) {
     this.boundary();
-    const commandId = crypto.randomUUID();
-    return this.enqueue(() => {
-      if (op.type === "card.move" && op.native && base.project.revision >= this.continuousFrom &&
-          base !== this.scene && op.native.previous === base.canvas.digest) {
-        const id = op.id;
-        const card = this.scene.cards.find(c => c.id === id);
-        if (card && base.cards.find(c => c.id === id)?.item.versionId === op.expected &&
-            (card.item.versionId !== op.expected || op.native.previous !== this.scene.canvas.digest)) {
-          // 把原拖动和已确认的高度合到同一原生更新中，保留编辑器已经使用的 Yjs 时钟。
-          const doc = new Y.Doc();
-          try {
-            Y.applyUpdate(doc, decodeBytes(this.scene.canvas.state));
-            const vector = Y.encodeStateVector(doc);
-            Y.applyUpdate(doc, decodeBytes(op.native.update));
-            const pose = card.item.pose;
-            tree(doc).blocks.get(card.item.id)!.set("prop:xywh", JSON.stringify([op.x, op.y, pose.width, pose.height]));
-            op = { ...op, expected: card.item.versionId, followers: followerVersions(this.scene.drawings, card.item.id),
-              native: { previous: this.scene.canvas.digest, update: encodeBytes(Y.encodeStateAsUpdate(doc, vector)) } };
-          } finally { doc.destroy(); }
-        }
+    if (op.type !== "canvas.draw" && op.type !== "card.move") {
+      return this.enqueue(() => this.send({ request: { ...this.scope, commandId, ...op } }));
+    }
+    const gesture: Gesture = {
+      op, commandId, generation: ++this.generation,
+      predecessor: [...this.gestures.keys()].at(-1) ?? this.sending?.commandId ??
+        this.stopped?.command?.request.commandId ?? this.remaining.at(-1)?.request.commandId,
+      base: { revision: base.project.revision, digest: base.canvas.digest,
+        pose: op.type === "card.move" ? base.cards.find(c => c.id === op.id)?.item.versionId : undefined },
+    };
+    this.gestures.set(commandId, gesture);
+    // 队首会直接登记 pending。其余手势必须在等前一笔时就落盘，不能等 tail 放行。
+    if (this.outstanding || this.paused) this.protect(gesture);
+    return this.enqueue(() => this.submitGesture(gesture), { gesture: true });
+  }
+
+  private async submitGesture(gesture: Gesture) {
+    const { commandId, base } = gesture;
+    if (!this.gestures.has(commandId)) return;
+    if (gesture.predecessor && !gesture.confirmed) {
+      // 前一笔被放弃或缺失，累积更新不再能拆分。保留这一笔，等用户单独决定。
+      this.stopped = { gesture, error: "CONFLICT", unsent: true };
+      throw new Error("CONFLICT");
+    }
+    let { op } = gesture;
+    // 重开或重试末尾的独立刷新可能重新读取同一版。仅在已核实的末版仍相等时沿用这段确认。
+    if (gesture.confirmed?.through === this.scene.project.revision) this.continuousFrom = gesture.confirmed.from;
+    const continuous = base.revision >= this.continuousFrom;
+    if (continuous && op.type === "canvas.draw" && op.previous === base.digest && op.previous !== this.scene.canvas.digest) {
+      // 只剔除前序本地命令已确认的 Yjs 时钟。外部修订仍沿用原摘要，由服务检查冲突。
+      const vector = Y.encodeStateVectorFromUpdate(decodeBytes(this.scene.canvas.state));
+      op = { ...op, previous: this.scene.canvas.digest, update: encodeBytes(Y.diffUpdate(decodeBytes(op.update), vector)) };
+    }
+    if (continuous && op.type === "card.move" && op.native && op.native.previous === base.digest) {
+      const id = op.id;
+      const card = this.scene.cards.find(c => c.id === id);
+      if (card && base.pose === op.expected &&
+          (card.item.versionId !== op.expected || op.native.previous !== this.scene.canvas.digest)) {
+        // 把原拖动和已确认的高度合到同一原生更新中，保留编辑器已经使用的 Yjs 时钟。
+        const doc = new Y.Doc();
+        try {
+          Y.applyUpdate(doc, decodeBytes(this.scene.canvas.state));
+          const vector = Y.encodeStateVector(doc);
+          Y.applyUpdate(doc, decodeBytes(op.native.update));
+          const pose = card.item.pose;
+          tree(doc).blocks.get(card.item.id)!.set("prop:xywh", JSON.stringify([op.x, op.y, pose.width, pose.height]));
+          op = { ...op, expected: card.item.versionId, followers: followerVersions(this.scene.drawings, card.item.id),
+            native: { previous: this.scene.canvas.digest, update: encodeBytes(Y.encodeStateAsUpdate(doc, vector)) } };
+        } finally { doc.destroy(); }
       }
-      const request: Command = { ...this.scope, commandId, ...op };
-      return this.send({ request });
-    });
+    }
+    const request: Command = { ...this.scope, commandId, ...op };
+    await this.send(continuous ? { request, revisions: this.revisions() } : { request });
+  }
+
+  private revisions(): Revisions {
+    return { from: this.continuousFrom, through: this.scene.project.revision };
   }
 
   private async resumeDrafts() {
     while (this.remaining.length) await this.send(this.remaining.shift()!, true);
-    for (const draft of [...this.drafts.values()].sort((a, b) => a.generation - b.generation)) {
-      if (this.drafts.get(cardKey(draft.card, draft.kind)) === draft && draft !== this.editing && !this.queued.has(draft)) {
-        await this.submitDraft(draft, true);
+    const inputs = [...this.drafts.values(), ...this.gestures.values()].sort((a, b) => a.generation - b.generation);
+    for (const input of inputs) {
+      if ("commandId" in input) await this.submitGesture(input);
+      else if (this.drafts.get(cardKey(input.card, input.kind)) === input && input !== this.editing && !this.queued.has(input)) {
+        await this.submitDraft(input, true);
       }
     }
   }
@@ -399,7 +476,7 @@ export class SaveQueue {
           request = { ...common, type: "body.edit", previous: original.digest, update, blocks, followers, uploads };
         } finally { doc.destroy(); }
       }
-      await this.send({ request, draft }, false, reload);
+      await this.send({ request, draft, revisions: this.revisions() }, false, reload);
     } catch (error) {
       this.stopped ??= { error: errorCode(error), draft, unsent: true };
       throw error;
@@ -425,14 +502,18 @@ export class SaveQueue {
 
   private async send(pending: Pending, retry = false, reload = retry) {
     const { request, draft } = pending;
+    const gesture = this.gestures.get(request.commandId);
     const lookup = this.lookup(request);
     // 新请求须能在普通信封内回查。旧 pending 只有原命令本身也超限，才可确定从未发出。
     if ("legacyReceipt" in lookup && (!retry || new Blob([JSON.stringify(request)]).size > MAX_COMMAND)) {
-      this.stopped = { command: pending, error: "INVALID_SIZE", unsent: true, legacy: retry };
+      this.stopped = gesture ? { gesture, error: "INVALID_SIZE", unsent: true }
+        : { command: pending, error: "INVALID_SIZE", unsent: true, legacy: retry };
       throw new Error("INVALID_SIZE");
     }
+    this.sending = request;
     try {
-      await this.journal.put(pendingSlot(request), pending);
+      await this.journal.put(pendingSlot(request), pending, gesture ? { gesture: gesture.commandId } : undefined);
+      this.gestures.delete(request.commandId);
       const prior = retry ? await window.forkwise.readResearch(lookup) : null;
       const receipt = prior ?? await window.forkwise.applyCommand(request);
       if (receipt.commandId !== request.commandId || receipt.projectId !== request.projectId) throw new Error("RECEIPT_MISMATCH");
@@ -447,14 +528,22 @@ export class SaveQueue {
       }
       // 原地输入确认可保留编辑器与光标。恢复、重试与冲突替换来自独立文档，
       // 必须从已提交状态重新挂载，不能无条件给旧编辑器贴上新版本号。
-      await this.refresh(reload ? undefined : request, draft, receipt.versions?.body, receipt.revision);
+      await this.refresh(reload ? undefined : request, draft, receipt.versions?.body, receipt.revision, pending.revisions);
       if (draft) await this.clearDraft(draft);
-      await this.journal.remove(pendingSlot(request));
+      this.sending = undefined;
+      const next = this.gestures.values().next().value;
+      if (next && (!next.predecessor || next.confirmed || next.predecessor === request.commandId)) {
+        // 前序原号与后继的确认区间在同一个事务里交接。此处重启也不会留下没有依据的手势。
+        const confirmed = this.revisions();
+        await this.journal.put(gestureSlot(next.commandId), { ...next, confirmed }, { request });
+        next.confirmed = confirmed;
+      } else await this.journal.remove(pendingSlot(request));
       if (!draft && (request.type === "body.edit" || request.type === "card.title")) {
         const key = cardKey(request.id, request.type === "body.edit" ? "body" : "title");
         if (!this.drafts.has(key)) this.recoverySlots.delete(key);
       }
     } catch (error) {
+      this.sending = undefined;
       this.stopped = { command: pending, error: errorCode(error) };
       throw error;
     }
@@ -468,7 +557,7 @@ export class SaveQueue {
       await Promise.all(this.protected);
       if (tail === this.tail) break;
     }
-    return !this.paused && !this.composing && !this.editing && !this.drafts.size;
+    return !this.paused && !this.composing && !this.editing && !this.drafts.size && !this.gestures.size;
   }
 
   async retry() {

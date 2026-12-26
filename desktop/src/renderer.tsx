@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { FileImage, NotebookPen, Plus, Redo2, Search, Undo2, X } from "lucide-react";
 import type { DesktopBridge, ServiceStatus, Travel } from "./bridge";
-import { followerVersions, type Command, type Directory, type Operation, type Research } from "./commands";
+import { followerVersions, type Command, type Directory, type Research } from "./commands";
 import { SaveQueue, errorCode, type SaveState } from "./save-queue";
 import { Recovery, pendingSlot, type ImageImport } from "./recovery";
 import { CardControls } from "./card-controls";
@@ -159,12 +159,16 @@ function Workbench() {
       : t("操作未保存，请重试。", "Could not save. Try again.") + " (" + code + ")");
   }
   async function drain() {
-    host.current?.flushGesture();
+    if (host.current?.flushGesture() === false) return false;
     await pendingImage.current;
-    const ready = !queue.current || await queue.current.drain();
+    do {
+      if (queue.current && !await queue.current.drain()) return false;
+      // 等回执期间还可能开始下一笔。按住时不能交出画布，已松手则把尾批也排空。
+      if (host.current?.flushGesture() === false) return false;
+    } while (queue.current?.busy);
     // 目标失权后仍保留待查原请求。不能让它的迟到回调拦住当前研究的保存或关窗。
     const blocked = creating.current && !revoked.current && tracking.current?.stage !== "restricted";
-    return ready && !blocked && !pendingImage.current && !failedImages.current.length;
+    return !blocked && !pendingImage.current && !failedImages.current.length;
   }
   async function travel(direction: Travel, action?: string) {
     const q = queue.current;
@@ -229,9 +233,8 @@ function Workbench() {
       travel: direction => void travel(direction), placement: () => latest.current.placement, fault,
       restoreCanvas, cancelPlacement: () => setPlacement(false),
       unavailableTool: () => { setPlacement(false); setToolBlocked(true); },
-      command: (cmd: Operation, base: Research) => {
-        if (!q || q !== queue.current) return;
-        void q.command(cmd, base).then(() => { if (q.paused) restoreCanvas(); });
+      command(cmd, base, commandId) {
+        if (q && q === queue.current) void q.command(cmd, base, commandId);
       },
     }, q);
   }
@@ -245,9 +248,9 @@ function Workbench() {
     setScene(next);
     queue.current = undefined;
     if (!next) { host.current = makeEditor(); return; }
-    const q = new SaveQueue(dir.activation, next, async (data, cmd, settled) => {
+    const q = new SaveQueue(dir.activation, next, async (data, cmd, settled, confirmed) => {
       if (queue.current !== q) return;
-      await host.current?.update(data, cmd, settled);
+      await host.current?.update(data, cmd, settled, confirmed);
       if (queue.current !== q) return;
       setScene(data);
       setDirectory(prev => prev && ({ ...prev, projects: prev.projects.map(p => p.id === data.project.id ? data.project : p) }));
@@ -257,6 +260,8 @@ function Workbench() {
       host.current?.syncReadOnly();
       setSaving(state);
       if (state.status === "denied") revoke();
+    }, async () => {
+      if (queue.current === q) await host.current?.restoreFailedGesture();
     });
     queue.current = q;
     host.current = makeEditor(q);
@@ -365,7 +370,7 @@ function Workbench() {
       for (let attempt = 0; attempt < 2; attempt++) {
         const fresh = await checkedDirectory(pending);
         if (!fresh) return false;
-        host.current?.flushGesture();
+        if (host.current?.flushGesture() === false) return false;
         if (queue.current?.busy || queue.current?.paused || pendingImage.current || failedImages.current.length) continue;
 
         // 同一次切换中，再次拒绝或仍未核实也算新结果，不能让较早的允许覆盖它。

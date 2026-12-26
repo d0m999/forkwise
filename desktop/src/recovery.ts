@@ -1,5 +1,5 @@
 import { openDB, type IDBPObjectStore } from "idb";
-import type { Command, Upload } from "./commands";
+import type { Command, Operation, Upload } from "./commands";
 
 export interface Draft {
   card: string;
@@ -18,9 +18,20 @@ export interface ImageImport {
   block: string;
   ticket: string;
 }
+export interface Revisions { from: number; through: number }
+// 已结束、尚未构造最终请求的画布操作。原生变化可能带有前一笔尚未确认的时钟。
+export interface Gesture {
+  commandId: string;
+  generation: number;
+  op: Extract<Operation, { type: "card.move" | "canvas.draw" }>;
+  base: { revision: number; digest: string; pose: string | undefined };
+  predecessor: string | undefined;
+  confirmed?: Revisions;
+}
 export interface Pending {
   request: Command;
   draft?: Draft;
+  revisions?: Revisions;
 }
 export interface SavedCopy {
   draft: Draft;
@@ -50,6 +61,7 @@ export class Recovery {
     const drafts: Draft[] = [];
     const copies: SavedCopy[] = [];
     const pending: Pending[] = [];
+    const gestures: Gesture[] = [];
     const images: ImageImport[] = [];
     let cursor = await tx.store.openCursor();
     while (cursor) {
@@ -58,18 +70,21 @@ export class Recovery {
         if (slot.startsWith("draft:")) drafts.push(cursor.value);
         if (slot.startsWith("copy:")) copies.push(cursor.value);
         if (slot.startsWith("pending:")) pending.push(cursor.value);
+        if (slot.startsWith("gesture:")) gestures.push(cursor.value);
         if (slot.startsWith("image:")) images.push(cursor.value);
       }
       cursor = await cursor.continue();
     }
-    return { drafts, copies, pending, images };
+    return { drafts, copies, pending, gestures, images };
   }
 
-  async put(slot: string, data: Pending | SavedCopy | Draft | ImageImport, settle?: { request?: Command; draft?: Draft }) {
+  async put(slot: string, data: Pending | SavedCopy | Draft | ImageImport | Gesture,
+    settle?: { request?: Command; draft?: Draft; gesture?: string }) {
     const tx = (await database).transaction("entries", "readwrite", { durability: "strict" });
     await tx.store.put(data, this.key(slot));
     // 留副本和结清原槽同成同败。期间产生的更新一代输入独立保留。
     if (settle?.request) await tx.store.delete(this.key(pendingSlot(settle.request)));
+    if (settle?.gesture) await tx.store.delete(this.key(gestureSlot(settle.gesture)));
     if (settle?.draft) await this.removeDraft(tx.store, settle.draft);
     await tx.done;
   }
@@ -89,3 +104,4 @@ export class Recovery {
 }
 export const draftSlot = (draft: Draft) => "draft:" + draft.kind + ":" + draft.card;
 export const pendingSlot = (command: Command) => "pending:" + command.commandId;
+export const gestureSlot = (commandId: string) => "gesture:" + commandId;

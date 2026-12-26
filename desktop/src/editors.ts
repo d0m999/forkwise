@@ -8,7 +8,8 @@ import { LinkViewExtension } from "@blocksuite/affine-gfx-link/view";
 import { TemplateViewExtension } from "@blocksuite/affine-gfx-template/view";
 import { ParagraphViewExtension } from "@blocksuite/affine-block-paragraph/view";
 import { BlockViewExtension, EventScopeSourceType, EventSourceState, GfxBlockComponent, UIEventState, UIEventStateContext } from "@blocksuite/std";
-import { type DragEndContext, GfxControllerIdentifier } from "@blocksuite/std/gfx";
+import { type DragEndContext, generateKeyBetween, GfxControllerIdentifier, type SurfaceMiddleware,
+  SurfaceMiddlewareBuilder } from "@blocksuite/std/gfx";
 import { Text, type Store } from "@blocksuite/store";
 import type { EmbedLinkedDocModel } from "@blocksuite/affine-model";
 import { html } from "lit";
@@ -19,6 +20,7 @@ import { EdgelessEditor } from "../.upstream/affine/packages/frontend/core/src/b
 import { PageEditor } from "../.upstream/affine/packages/frontend/core/src/blocksuite/editors/page-editor";
 import { isSingleMindMapNode } from "@blocksuite/affine-gfx-mindmap";
 import { PanTool } from "@blocksuite/affine-gfx-pointer";
+import { FeatureFlagService } from "@blocksuite/affine-shared/services";
 import { effect } from "@preact/signals-core";
 import { DefaultTool, OverlayIdentifier } from "@blocksuite/affine-block-surface";
 import type { SnapOverlay } from "../.upstream/affine/blocksuite/affine/gfx/pointer/src/snap/snap-overlay";
@@ -86,6 +88,7 @@ class ReferenceCard extends GfxBlockComponent<EmbedLinkedDocModel> {
 }
 customElements.define("fw-reference-card", ReferenceCard);
 
+type Gesture = Extract<Operation, { type: "card.move" | "canvas.draw" }>;
 type EditHost = {
   select(id: string | null): void;
   open(id: string): void;
@@ -93,7 +96,7 @@ type EditHost = {
   create(x: number, y: number): void;
   remove(id: string): void;
   travel(direction: Travel): void;
-  command(command: Operation, base: Research): void;
+  command(command: Gesture, base: Research, commandId: string): void;
   fault(error: string): void;
   unavailableTool(): void;
   cancelPlacement(): void;
@@ -142,6 +145,9 @@ export class Editors {
   private held = false;
   private blockedPointer: number | undefined;
   private changed = false;
+  private readonly pendingGestures = new Map<string, Gesture>();
+  private resumeUpdate: (() => void) | undefined;
+  private restoring = false;
   private recentHit = "";
   private doubleTarget = "";
   private pressedSelection: string | undefined;
@@ -171,6 +177,8 @@ export class Editors {
     this.workspace.meta.addDocMeta = this.workspace.meta.removeDocMeta = unavailable;
     this.workspace.meta.setDocMeta = () => {};
     this.board = this.workspace.getDoc("canvas")!.getStore({ id: "canvas" });
+    // 单击导入会直接调起系统文件选择器，绕过投放检查。只关闭当前画布的导入入口。
+    this.board.get(FeatureFlagService).setFlag("enable_mind_map_import", false);
     cardViews.set(this.board, this.views);
     if (this.scene) {
       this.directory(this.scene);
@@ -185,7 +193,21 @@ export class Editors {
     }
     this.routeHistory(this.board);
     this.editor.doc = this.board;
-    this.editor.specs = [...canvasTools(views.get("edgeless")), BlockViewExtension("affine:embed-linked-doc", literal`fw-reference-card`)];
+    class PendingLayer extends SurfaceMiddlewareBuilder {
+      static override key = "forkwisePendingLayer";
+      middleware: SurfaceMiddleware = ({ payload }) => {
+        if (!["shape", "brush", "highlighter"].includes(payload.type)) return;
+        const reserved = queue?.pendingDrawingIndex;
+        if (!reserved) return;
+        // 只接续本画布默认新增的顶层。上游可能已先把默认 index 填进 props。
+        const next = this.gfx.layer.generateIndex();
+        if (next <= reserved && (payload.props.index === undefined || payload.props.index === next)) {
+          payload.props.index = generateKeyBetween(reserved, null);
+        }
+      };
+    }
+    this.editor.specs = [...canvasTools(views.get("edgeless")), PendingLayer,
+      BlockViewExtension("affine:embed-linked-doc", literal`fw-reference-card`)];
     canvas.replaceChildren(this.editor);
     this.gfx = this.editor.std.get(GfxControllerIdentifier);
     // 工具预览仍需收到悬停事件。只略过会让选区绑定把外部焦点拉回画布的协作光标更新。
@@ -344,48 +366,81 @@ export class Editors {
   };
 
   private finishGesture() {
-    if (!this.changed) return;
+    // pointerup 捕获之后，上游才会把末尾的点和尺寸写回。无变化的点击也要唤醒在等的回执。
+    if (!this.changed && !this.resumeUpdate) return;
     clearTimeout(this.boardTimer);
     this.boardTimer = window.setTimeout(() => this.flushGesture(), 45);
   }
 
+  private async settleGesture() {
+    // 按住时沿用按下前的版本和原生画布，等上游写完终点。下一笔只入队，不等它在本次回执后提交。
+    while (this.held && !this.abort.signal.aborted) {
+      await new Promise<void>(resume => { this.resumeUpdate = resume; });
+    }
+    return !this.abort.signal.aborted && this.flushGesture();
+  }
+
+  async restoreFailedGesture() {
+    if (!this.held && !this.changed && !this.pendingGestures.size) return;
+    this.restoring = true;
+    if (await this.settleGesture() && !this.abort.signal.aborted) this.events.restoreCanvas();
+  }
+
   flushGesture() {
-    if (!this.changed) return;
+    if (this.held) return false;
     clearTimeout(this.boardTimer);
+    this.resumeUpdate?.();
+    this.resumeUpdate = undefined;
+    if (!this.changed || !this.scene) return true;
     this.changed = false;
-    try { this.captureBoard(); }
-    catch {
+    try {
+      const gesture = this.captureBoard(this.scene);
+      if (!gesture) return true;
+      const commandId = crypto.randomUUID();
+      this.pendingGestures.set(commandId, gesture);
+      this.events.command(gesture, this.scene, commandId);
+      return true;
+    } catch {
       this.events.restoreCanvas();
       this.events.fault("NATIVE_MISMATCH");
+      return false;
     }
   }
 
-  private captureBoard() {
-    const scene = this.scene;
-    if (!scene) return;
+  private captureBoard(scene: Research): Gesture | undefined {
     const doc = this.board.spaceDoc;
     const { blocks } = tree(doc);
     const previous = scene.canvas.digest;
     const update = encodeBytes(Y.encodeStateAsUpdate(doc, Y.encodeStateVectorFromUpdate(decodeBytes(scene.canvas.state))));
+    // 已经交给队列的手势还显示在画布上。只声明这次手势在它们之上新增的变化。
+    const moves = new Map<string, { x: number; y: number }>();
+    for (const pending of this.pendingGestures.values()) if (pending.type === "card.move") moves.set(pending.id, pending);
     const moved = scene.cards.filter(c => {
       const p = c.item.pose;
-      return blocks.get(c.item.id)?.get("prop:xywh") !== JSON.stringify([p.x, p.y, p.width, p.height]);
+      const { x, y } = moves.get(c.id) ?? p;
+      return blocks.get(c.item.id)?.get("prop:xywh") !== JSON.stringify([x, y, p.width, p.height]);
     });
     if (moved.length === 1) {
       const card = moved[0]!;
       const block = blocks.get(card.item.id);
       if (!block) throw new Error("NATIVE_MISMATCH");
       const [x, y] = JSON.parse(String(block.get("prop:xywh")));
-      this.events.command({ type: "card.move", id: card.id, x, y, expected: card.item.versionId,
-        followers: followerVersions(scene.drawings, card.item.id), native: { update, previous } }, scene);
-      return;
+      return { type: "card.move", id: card.id, x, y, expected: card.item.versionId,
+        followers: followerVersions(scene.drawings, card.item.id), native: { update, previous } };
     }
     const drawn = projectDrawings(doc);
     const saved = new Map(scene.drawings.map(row => [row.id, row.native]));
+    for (const pending of this.pendingGestures.values()) {
+      if (pending.type !== "canvas.draw") continue;
+      for (const { id, value } of pending.drawings) {
+        if (value) saved.set(id, value);
+        else saved.delete(id);
+      }
+    }
     const drawings = [...new Set([...drawn.keys(), ...saved.keys()])].filter(id =>
       JSON.stringify(drawn.get(id)) !== JSON.stringify(saved.get(id))).map(id => ({ id, value: drawn.get(id) ?? null }));
-    if (drawings.length && !moved.length) this.events.command({ type: "canvas.draw", drawings, previous, update }, scene);
-    else if (moved.length || blocks.size !== scene.cards.length + 2) throw new Error("NATIVE_MISMATCH");
+    if (drawings.length && !moved.length) return { type: "canvas.draw", drawings, previous, update };
+    if (moved.length || blocks.size !== scene.cards.length + 2) throw new Error("NATIVE_MISMATCH");
   }
 
   private hit(event: MouseEvent) {
@@ -401,19 +456,29 @@ export class Editors {
   }
 
   private pointerDown = (event: PointerEvent) => {
+    // 两次按下可能相隔不足 45 ms。让上一笔只包含自己的终点，不能在下一笔中途截取它。
+    if (!this.held) this.flushGesture();
+    if (this.restoring) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     this.pressedSelection = undefined;
-    if (event.button !== 0) return;
     const tool = this.gfx.tool.currentToolName$.value;
     const arrow = event.composedPath().some(e => e instanceof Element && e.matches(".edgeless-auto-complete-arrow"));
     const control = toolHit(event);
-    if (this.scene && (arrow || (!control && ["connector", "affine:note", "frame", "text"].includes(tool)))) {
+    // 上游箭头和合成单击也接收右键。中键点在普通画布上时仍交给临时平移。
+    if (this.scene && (arrow || (!control && event.button !== 1 && ["connector", "affine:note", "frame", "text"].includes(tool)))) {
       event.preventDefault();
       event.stopImmediatePropagation();
       this.blockedPointer = event.pointerId;
-      this.events.unavailableTool();
+      if (event.button === 0) this.events.unavailableTool();
       return;
     }
     if (control) return;
+    // 上游先分发 pointerDown 再激活宿主。外部按钮持焦时，第一次中键按下就要能开始平移。
+    if (this.scene && event.button === 1) this.editor.std.event.active = true;
+    if (event.button !== 0) return;
     this.held = true;
     const hit = this.hit(event);
     this.doubleTarget = hit === this.recentHit ? hit : "";
@@ -680,9 +745,11 @@ export class Editors {
     }
   }
 
-  async update(scene: Research, command?: Command, settled?: Draft) {
+  async update(scene: Research, command?: Command, settled?: Draft, confirmed?: string) {
     const old = this.scene!;
-    if (!this.held && this.changed && old.canvas.digest !== scene.canvas.digest) this.flushGesture();
+    if (old.canvas.digest !== scene.canvas.digest && !await this.settleGesture()) return;
+    // 暂停时入队会立即返回，画布上的动作要留到确切的确认到达，才能从下一笔的比较基准移除。
+    if (confirmed) this.pendingGestures.delete(confirmed);
     this.scene = scene;
     for (const card of old.cards) {
       if (scene.cards.some(c => c.id === card.id)) continue;
@@ -705,6 +772,7 @@ export class Editors {
   }
   dispose() {
     this.abort.abort();
+    this.resumeUpdate?.();
     clearTimeout(this.boardTimer);
     clearTimeout(this.previewTimer);
     this.board.spaceDoc.off("update", this.onBoard);

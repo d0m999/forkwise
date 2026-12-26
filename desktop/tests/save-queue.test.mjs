@@ -26,7 +26,7 @@ await build({
 const { SaveQueue, MAX_COMMAND, pageUpdate, Y } = createRequire(import.meta.url)(entry);
 
 function fixture(t, apply) {
-  const scene = { project: { id: "p", revision: 1 }, drawings: [],
+  const scene = { project: { id: "p", revision: 1 }, drawings: [], canvas: { digest: "a".repeat(64), state: "AAA=", seq: 1 },
     cards: ["a", "b"].map(id => ({ id, versionId: id + "0", title: "", item: { id: "pose-" + id } })) };
   const states = [], journal = new Map(), writes = [];
   globalThis.window = { setTimeout, forkwise: {
@@ -48,6 +48,7 @@ function fixture(t, apply) {
   queue.journal.put = async (key, value, settle) => {
     journal.set(key, value);
     if (settle?.request) journal.delete("pending:" + settle.request.commandId);
+    if (settle?.gesture) journal.delete("gesture:" + settle.gesture);
     if (settle?.draft) await queue.journal.remove("draft:" + settle.draft.kind + ":" + settle.draft.card, settle.draft);
   };
   queue.journal.remove = async (key, draft) => {
@@ -224,6 +225,43 @@ for (const phase of ["读取项目", "刷新编辑器", "写副本"]) {
   });
 }
 
+test("删卡核实期间结束画布手势，原卡保留副本后手势须有明确结果", async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const { queue, scene, title, journal, writes, states } = fixture(t, async (request, current) => {
+    if (request.type === "card.title") {
+      current.cards.shift();
+      current.project.revision++;
+      current.canvas = { ...current.canvas, digest: "b".repeat(64) };
+      throw new Error("DELETED");
+    }
+    if (request.previous !== current.canvas.digest) throw new Error("CONFLICT");
+  });
+  const read = window.forkwise.readResearch;
+  window.forkwise.readResearch = async query => {
+    if (query.type === "project") { entered.resolve(); await release.promise; }
+    return read(query);
+  };
+  title("a", "已被删除的卡片");
+  await entered.promise;
+  const gesture = queue.command({ type: "canvas.draw", previous: queue.scene.canvas.digest, update: "AAA=",
+    drawings: [{ id: "s", value: { id: "s" } }] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 1);
+  assert.equal([...journal.keys()].filter(k => k.startsWith("gesture:")).length, 1);
+  release.resolve();
+  await gesture;
+  assert.equal(await queue.drain(), false);
+  assert.equal(queue.copy(0).draft, "已被删除的卡片");
+  assert.equal(states.at(-1).error, "CONFLICT");
+  assert.ok(queue.paused && queue.canReloadCanvas);
+  await queue.cancelCommand();
+  assert.ok(await queue.drain());
+  assert.equal(scene.project.revision, 2);
+  assert.equal(queue.busy, false);
+  assert.equal(states.at(-1).status, "saved");
+  assert.deepEqual([...journal.keys()].map(k => k.split(":")[0]), ["copy"]);
+});
+
 test("删卡副本失败时不放行后续输入，立即重试先查原号再保存乙卡", async t => {
   const entered = Promise.withResolvers(), release = Promise.withResolvers(), failed = Promise.withResolvers();
   const { queue, scene, title, journal, writes } = fixture(t, async (request, db) => {
@@ -335,6 +373,273 @@ test("A 在途排入 B、C，B 在途再排入 D，每个本地输入使用紧�
   assert.deepEqual(writes.map(r => [r.title, r.expected]), [["A", "a0"], ["B", "A"], ["C", "B"], ["D", "C"]]);
   assert.equal(journal.size, 0);
   assert.equal(states.at(-1).status, "saved");
+});
+
+for (const external of [false, true]) {
+  test("第一笔回执迟到，第二笔" + (external ? "遇到外部修订仍保留原冲突" : "只提交自己的原生变化"), async t => {
+    const doc = new Y.Doc();
+    t.after(() => doc.destroy());
+    const snapshot = marker => ({ digest: marker.repeat(64), state: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64") });
+    const initial = snapshot("a");
+    doc.getMap("strokes").set("one", 1);
+    const first = snapshot("b");
+    const vector = Y.encodeStateVector(doc);
+    doc.getMap("strokes").set("two", 2);
+    const second = snapshot("c");
+    const onlySecond = Buffer.from(Y.encodeStateAsUpdate(doc, vector)).toString("base64");
+    const gate = Promise.withResolvers();
+    const { queue, scene, journal, writes, states } = fixture(t, async (request, current) => {
+      if (request.drawings[0].id === "one") {
+        await gate.promise;
+        current.canvas = first;
+      } else {
+        if (request.previous !== current.canvas.digest) throw new Error("CONFLICT");
+        current.canvas = second;
+      }
+    });
+    scene.canvas = queue.scene.canvas = initial;
+    if (external) {
+      const read = window.forkwise.readResearch;
+      window.forkwise.readResearch = async query => {
+        if (query.type === "project" && scene.project.revision === 2) {
+          scene.project.revision++;
+          scene.canvas = snapshot("d");
+        }
+        return read(query);
+      };
+    }
+    const draw = (id, update) => queue.command({ type: "canvas.draw", previous: initial.digest, update, drawings: [{ id, value: { id } }] });
+    const a = draw("one", first.state);
+    const b = draw("two", second.state);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writes.length, 1);
+    gate.resolve();
+    await Promise.all([a, b]);
+    assert.equal(writes.length, 2);
+    assert.notEqual(writes[0].commandId, writes[1].commandId);
+    assert.equal(writes[1].previous, external ? initial.digest : first.digest);
+    assert.equal(writes[1].update, external ? second.state : onlySecond);
+    assert.equal(await queue.drain(), !external);
+    if (external) {
+      assert.equal(states.at(-1).error, "CONFLICT");
+      assert.deepEqual(journal.get("pending:" + writes[1].commandId), { request: writes[1] });
+    } else {
+      assert.equal(journal.size, 0);
+      assert.equal(states.at(-1).status, "saved");
+    }
+  });
+}
+
+for (const scenario of ["原窗口重试", "首笔后重开", "第二笔登记失败后重开", "第二笔已打包后重开", "外部插入修订", "两笔间编辑正文",
+  "首笔失败时收第三笔", "恢复期间再添一笔"]) {
+  test("三笔连画丢失首笔回执，" + scenario, async t => {
+    const { queue, scene, journal, states } = fixture(t);
+    const board = new Y.Doc(), page = new Y.Doc();
+    t.after(() => { board.destroy(); page.destroy(); });
+    const bytes = update => Buffer.from(update).toString("base64");
+    const snapshots = [], increments = [];
+    for (let i = 0; i <= 4; i++) {
+      const vector = Y.encodeStateVector(board);
+      if (i) board.getMap("strokes").set("s" + i, i);
+      snapshots.push({ digest: "abcde"[i].repeat(64), state: bytes(Y.encodeStateAsUpdate(board)) });
+      increments.push(bytes(Y.encodeStateAsUpdate(board, vector)));
+    }
+    queue.scene.canvas = scene.canvas = snapshots[0];
+    const initial = pageUpdate({ body: { id: "body:a" } });
+    Y.applyUpdate(page, initial.native.bytes);
+    const paragraph = [...page.getMap("blocks").values()].find(b => b.get("sys:flavour") === "affine:paragraph");
+    paragraph.get("prop:text").insert(0, "穿插正文");
+    const body = { version: "v0", digest: "e".repeat(64), state: bytes(initial.native.bytes), blocks: initial.blocks };
+    scene.cards[0].body = queue.scene.cards[0].body = { id: "body:a", versionId: body.version };
+    const receipts = new Map(), calls = [], checks = [];
+    const first = Promise.withResolvers(), release = Promise.withResolvers();
+    const second = Promise.withResolvers(), resume = Promise.withResolvers();
+    const read = window.forkwise.readResearch;
+    window.forkwise.readResearch = async query => {
+      if (query.type === "body") return body;
+      if (query.type !== "receipt") return read(query);
+      checks.push(JSON.stringify(query.request));
+      return receipts.get(query.request.commandId) ?? null;
+    };
+    window.forkwise.applyCommand = async request => {
+      calls.push(request);
+      assert.deepEqual(journal.get("pending:" + request.commandId).request, request);
+      assert.ok(!journal.has("gesture:" + request.commandId));
+      const n = Number(request.drawings?.[0].id.slice(1));
+      if (request.type === "body.edit") {
+        assert.equal(request.expected, body.version);
+        scene.cards[0].body = { ...scene.cards[0].body, versionId: "v1" };
+      } else {
+        if (request.previous !== scene.canvas.digest) throw new Error("CONFLICT");
+        assert.equal(request.update, increments[n]);
+        scene.canvas = snapshots[n];
+      }
+      const receipt = { projectId: "p", commandId: request.commandId, revision: ++scene.project.revision,
+        ...(request.type === "body.edit" ? { versions: { body: "v1" } } : {}) };
+      receipts.set(request.commandId, receipt);
+      if (n === 1) { first.resolve(); await release.promise; throw new Error("OFFLINE"); }
+      if (n === 2 && scenario === "恢复期间再添一笔") { second.resolve(); await resume.promise; }
+      if (n === 2 && scenario === "第二笔已打包后重开") throw new Error("OFFLINE");
+      return receipt;
+    };
+    const load = prefix => structuredClone([...journal].reverse().filter(([k]) => k.startsWith(prefix)).map(([, v]) => v));
+    const reopen = () => {
+      const restored = new SaveQueue(queue.scope.activation, structuredClone(scene), async () => {}, state => states.push(state));
+      restored.journal.put = queue.journal.put;
+      restored.journal.remove = queue.journal.remove;
+      restored.initialize({ drafts: load("draft:"), pending: load("pending:"), gestures: load("gesture:"), copies: [], images: [] });
+      assert.equal(states.at(-1).status, "recover");
+      return restored;
+    };
+    const draw = n => queue.command({ type: "canvas.draw", previous: snapshots[0].digest, update: snapshots[n].state,
+      drawings: [{ id: "s" + n, value: { i: n } }] });
+    const a = draw(1);
+    await first.promise;
+    const b = draw(2);
+    if (scenario === "两笔间编辑正文") queue.type("a", "body", bytes(Y.encodeStateAsUpdate(page)), []);
+    const capture = scenario === "首笔失败时收第三笔";
+    let captured = 0;
+    if (capture) queue.beforeFailure = async () => { captured++; void draw(3); };
+    const c = capture ? undefined : draw(3);
+    await new Promise(resolve => setImmediate(resolve));
+    const beforeFailure = load("gesture:").sort((x, y) => x.generation - y.generation);
+    assert.equal(beforeFailure.length, capture ? 1 : 2);
+    release.resolve();
+    await Promise.all([a, b, c]);
+    assert.equal(await queue.drain(), false);
+    assert.equal(calls.length, 1);
+    assert.equal(captured, capture ? 1 : 0);
+    const waiting = load("gesture:").sort((x, y) => x.generation - y.generation);
+    assert.deepEqual(waiting.slice(0, beforeFailure.length), beforeFailure);
+    const ids = [calls[0].commandId, ...waiting.map(x => x.commandId)];
+    assert.deepEqual(waiting.map(x => x.predecessor), ids.slice(0, 2));
+    assert.deepEqual(waiting.map(x => x.op.drawings[0].id), ["s2", "s3"]);
+    assert.deepEqual(load("gesture:").reverse(), waiting);
+    if (scenario === "外部插入修订") {
+      scene.project.revision++;
+      scene.canvas = { ...scene.canvas, digest: "f".repeat(64) };
+    }
+    if (scenario === "第二笔登记失败后重开") {
+      const put = queue.journal.put;
+      queue.journal.put = async (key, ...args) => {
+        if (key === "pending:" + ids[1]) {
+          queue.journal.put = put;
+          throw new Error("RECOVERY_FAILED");
+        }
+        return put(key, ...args);
+      };
+    }
+    let q = scenario === "原窗口重试" ? queue : reopen();
+    const retry = q.retry();
+    const extra = scenario === "恢复期间再添一笔";
+    if (extra) {
+      await second.promise;
+      assert.equal(q.scene.project.revision, 2);
+      const vector = Y.encodeStateVectorFromUpdate(Buffer.from(q.scene.canvas.state, "base64"));
+      const fourth = q.command({ type: "canvas.draw", previous: q.scene.canvas.digest, update: bytes(Y.encodeStateAsUpdate(board, vector)),
+        drawings: [{ id: "s4", value: { i: 4 } }] });
+      const next = load("gesture:").find(g => g.op.drawings[0].id === "s4");
+      assert.equal(next.predecessor, ids[2]);
+      ids.push(next.commandId);
+      resume.resolve();
+      await fourth;
+    }
+    await retry;
+    assert.deepEqual(checks, [JSON.stringify(calls[0])]);
+    if (scenario === "外部插入修订") {
+      assert.equal(calls[1].previous, snapshots[0].digest);
+      assert.equal(calls[1].update, snapshots[2].state);
+      assert.deepEqual(calls.map(r => r.commandId), ids.slice(0, 2));
+      assert.equal(states.at(-1).error, "CONFLICT");
+      assert.ok(q.canReloadCanvas);
+      await q.cancelCommand();
+      assert.deepEqual(checks, calls.map(r => JSON.stringify(r)));
+      assert.equal(await q.drain(), false);
+      assert.deepEqual(load("gesture:"), [waiting[1]]);
+      q = reopen();
+      await q.retry();
+      assert.ok(q.canReloadCanvas && !q.canRetry);
+      assert.equal(await q.drain(), false);
+      await q.cancelCommand();
+      assert.equal(calls.length, 2);
+      assert.equal(checks.length, 2);
+    } else {
+      if (scenario === "第二笔登记失败后重开") {
+        assert.equal(await q.drain(), false);
+        assert.deepEqual(load("pending:"), []);
+        assert.equal(calls.length, 1);
+        assert.deepEqual(load("gesture:").reverse(), [{ ...waiting[0], confirmed: { from: 1, through: 2 } }, waiting[1]]);
+        q = reopen();
+        await q.retry();
+        assert.deepEqual(checks, [JSON.stringify(calls[0])]);
+      }
+      if (scenario === "第二笔已打包后重开") {
+        assert.equal(await q.drain(), false);
+        assert.deepEqual(load("pending:").map(p => p.request), [calls[1]]);
+        assert.deepEqual(load("gesture:"), [waiting[1]]);
+        q = reopen();
+        await q.retry();
+        assert.deepEqual(checks, calls.slice(0, 2).map(r => JSON.stringify(r)));
+      }
+      assert.deepEqual(calls.filter(r => r.type === "canvas.draw").map(r => r.commandId), ids);
+      const order = scenario === "两笔间编辑正文" ? ["s1", "s2", "body.edit", "s3"] : ["s1", "s2", "s3"];
+      if (extra) order.push("s4");
+      assert.deepEqual(calls.map(r => r.drawings?.[0].id ?? r.type), order);
+      assert.deepEqual(scene.canvas, snapshots[extra ? 4 : 3]);
+    }
+    assert.ok(await q.drain());
+    assert.equal(states.at(-1).status, "saved");
+    assert.equal(journal.size, 0);
+  });
+}
+
+test("暂停后续画和重开都预留在途笔迹层级，按真实回执逐笔释放", async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const { queue, scene, journal, writes } = fixture(t, async request => {
+    if (request.drawings[0].id === "a") {
+      entered.resolve();
+      await release.promise;
+      throw new Error("OFFLINE");
+    }
+  });
+  const first = queue.command({ type: "canvas.draw", previous: scene.canvas.digest,
+    update: "AAA=", drawings: [{ id: "a", value: { index: "a1" } }] }, queue.scene, "a");
+  await entered.promise;
+  const activeIndex = queue.pendingDrawingIndex;
+  release.resolve();
+  await first;
+  assert.equal(activeIndex, "a1");
+  assert.ok(queue.paused);
+  assert.equal(queue.pendingDrawingIndex, "a1");
+  const pending = [...journal.values()];
+  const recovered = [];
+  const restored = new SaveQueue(queue.scope.activation, structuredClone(scene), async (_, cmd, draft, confirmed) => {
+    if (confirmed) recovered.push([cmd?.commandId, confirmed]);
+  }, () => {});
+  restored.journal.put = queue.journal.put;
+  restored.journal.remove = queue.journal.remove;
+  restored.initialize({ pending, gestures: [], drafts: [], copies: [], images: [] });
+  assert.equal(restored.pendingDrawingIndex, "a1");
+  for (const [id, index] of [["b", "a2"], ["c", "a3"]]) {
+    await restored.command({ type: "canvas.draw", previous: scene.canvas.digest, update: "AAA=",
+      drawings: [{ id, value: { index } }] }, restored.scene, id);
+    assert.equal(restored.pendingDrawingIndex, index);
+  }
+  assert.equal(writes.length, 1);
+  assert.equal(journal.get("gesture:b").predecessor, "a");
+  assert.equal(journal.get("gesture:c").predecessor, "b");
+  const read = window.forkwise.readResearch;
+  window.forkwise.readResearch = async query => {
+    if (query.type !== "receipt") return read(query);
+    assert.deepEqual(query.request, writes[0]);
+    return { commandId: "a", projectId: "p", revision: ++scene.project.revision };
+  };
+  await restored.retry();
+  assert.ok(await restored.drain());
+  assert.deepEqual(recovered, [[undefined, "a"], ["b", "b"], ["c", "c"]]);
+  assert.equal(restored.pendingDrawingIndex, undefined);
+  assert.equal(journal.size, 0);
+  assert.deepEqual(writes.map(r => r.commandId), ["a", "b", "c"]);
 });
 
 for (const mine of [false, true]) {
