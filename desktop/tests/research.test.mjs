@@ -182,6 +182,28 @@ test("工作台启用批次、主体、项目权限与原号回查都复核，�
   assert.equal(f.read().project.revision, 2);
 });
 
+test("目录同时核实尚未创建的研究，区分单项撤权与整个会话失效", async t => {
+  const f = fixture(t);
+  await f.create();
+  const { activation } = f.store;
+  const directory = { type: "directory" };
+  const creation = { activation, projectId: "second" };
+  const expected = { activation, projects: [f.read().project] };
+  assert.deepEqual(f.store.read(directory, f.actor), expected);
+  const query = { ...directory, creation };
+  assert.deepEqual(f.store.read(query, f.actor), { ...expected, creationAllowed: true });
+  f.projects.delete("second");
+  assert.deepEqual(f.store.read(query, f.actor), { ...expected, creationAllowed: false });
+  assert.deepEqual(f.store.read(directory, f.actor), expected);
+  assert.throws(() => f.store.read({ ...directory, creation: { ...creation, name: "其他" } }, f.actor), /INVALID_QUERY/);
+  assert.throws(() => f.store.read({ ...directory, creation: { ...creation, activation: "0".repeat(64) } }, f.actor), /ACTIVATION/);
+  let expired = false;
+  assert.throws(() => f.store.read(query, { id: f.actor.id, validate(project, creating) {
+    if (project === "second" && creating) expired = true;
+    if (expired) throw new Error("DENIED");
+  } }), /DENIED/);
+});
+
 test("跨重启执行最近四十步，第 41 步拒绝，截断重做仍能读取早期版本", async t => {
   const f = fixture(t);
   await f.create();
@@ -403,6 +425,54 @@ test("锁内再次核实独立随动表，第二条原生插入失败时整笔�
   f.reopen();
   assert.equal(f.store.admission, "full");
   assert.equal(f.body().blocks[0].text, "后续成功");
+});
+
+test("原生绘图在写锁内撤权后可用原号重试，切换同序号画布不串写", async t => {
+  const f = fixture(t);
+  await f.create();
+  const first = f.read();
+  const value = { id: "drawing", type: "shape", index: "a1", xywh: "[1,2,80,55]" };
+  const update = execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import * as Y from "yjs";
+    import { readFileSync } from "node:fs";
+    const { state, value } = JSON.parse(readFileSync(0, "utf8"));
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Buffer.from(state, "base64"));
+    const vector = Y.encodeStateVector(doc);
+    const surface = [...doc.getMap("blocks").values()].find(b => b.get("sys:flavour") === "affine:surface");
+    surface.get("prop:elements").get("value").set(value.id, new Y.Map(Object.entries(value)));
+    process.stdout.write(Buffer.from(Y.encodeStateAsUpdate(doc, vector)).toString("base64"));
+  `], { input: JSON.stringify({ state: first.canvas.state, value }), encoding: "utf8" });
+  const draw = f.command("canvas.draw", { previous: first.canvas.digest, update, drawings: [{ id: value.id, value }] });
+  let checks = 0;
+  await assert.rejects(f.store.execute(draw, { id: f.actor.id, validate() {
+    if (++checks === 2) throw new Error("DENIED");
+  } }), /DENIED/);
+  assert.deepEqual(f.read(), first);
+  assert.equal(f.store.readReceipt("first", draw.commandId), undefined);
+  const receipt = await f.run(draw);
+  assert.deepEqual(await f.run(draw), receipt);
+  const drawn = f.read();
+  assert.equal(drawn.canvas.seq, first.canvas.seq + 1);
+  assert.deepEqual(drawn.drawings[0].native, value);
+  await f.run(f.command("project.create", { name: "另一研究" }, "second"));
+  await f.run(f.command("card.create", { id: "two", x: 0, y: 0, group: "two" }, "second"));
+  await f.run(f.command("card.move", { id: "two", expected: f.read("second").cards[0].item.versionId,
+    x: 1, y: 2, followers: [] }, "second"));
+  const second = f.read("second");
+  assert.equal(second.canvas.seq, drawn.canvas.seq);
+  await f.history("undo");
+  assert.deepEqual(f.read().drawings, []);
+  await f.history("redo");
+  const restored = f.read();
+  assert.deepEqual(restored.drawings[0].native, value);
+  f.close();
+  writeFileSync(join(f.profile, "Workspace Verified.json"), "[]");
+  f.reopen();
+  assert.equal(f.store.admission, "full");
+  assert.deepEqual(f.read(), restored);
+  assert.deepEqual(f.read("second"), second);
+  assert.equal(f.store.readDocument("first", "canvas", drawn.canvas.seq).digest, drawn.canvas.digest);
 });
 
 test("外部同长修改原件时快开失效，拒绝且不改字节", async t => {

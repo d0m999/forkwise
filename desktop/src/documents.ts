@@ -201,10 +201,10 @@ export function applyDrawing(doc: Y.Doc, update: string, move?: Card) {
   if (move) requireNative(isDeepStrictEqual(original, projectDrawings(doc)));
 }
 
-export function canvasUpdate(base: Tip | undefined, edit: (doc: Y.Doc) => void): NativeInput {
-  const doc = new Y.Doc();
+export function canvasUpdate(base: Tip | undefined, edit: (doc: Y.Doc) => void, work?: Y.Doc): NativeInput {
+  const doc = work ?? new Y.Doc();
   try {
-    if (base) Y.applyUpdate(doc, base.state);
+    if (base && !work) Y.applyUpdate(doc, base.state);
     const updates: Uint8Array[] = [];
     doc.on("update", data => updates.push(data));
     if (!base) seed(doc, false);

@@ -64,6 +64,9 @@ export function Navigation(props: NavigationProps) {
     close(true);
   };
   const focusPanel = () => {
+    const current = document.activeElement;
+    const target = panel === "navigation" ? nav.current : document.querySelector("#project-menu");
+    if (current && target?.contains(current) && !current.matches(":disabled")) return;
     if (panel === "navigation") {
       (nav.current?.querySelector<HTMLButtonElement>('[aria-current="true"]') ??
         nav.current?.querySelector<HTMLButtonElement>(".new-project:enabled") ??
@@ -73,6 +76,12 @@ export function Navigation(props: NavigationProps) {
     }
   };
   useLayoutEffect(focusPanel, [panel, mobile]);
+  useLayoutEffect(() => {
+    // 移除失权项目后，只有原焦点确实随按钮消失才回到当前研究。保留用户已转入的编辑器焦点。
+    if (!focusedId || focused || document.activeElement !== document.body) return;
+    if (panel) focusPanel();
+    else (document.querySelector<HTMLButtonElement>('.tabs [aria-selected="true"]') ?? brand.current)?.focus();
+  }, [focusedId, !!focused]);
   useLayoutEffect(() => {
     // 局部失权可能移除查回按钮、关闭弹窗或禁用新建。保留仍可用的焦点。
     if (!props.creationBlocked || (document.activeElement !== document.body && !document.activeElement?.matches(":disabled"))) return;
@@ -132,6 +141,7 @@ export function Navigation(props: NavigationProps) {
           <span>{t("见岔", "Forkwise")}</span><ChevronDown /></button>
         {active && <div className="tabs" role="tablist" aria-label={t("研究项目", "Research projects")}>
           {tabs.map(p => <button key={p.id} role="tab" title={description(p)} data-project-id={p.id} aria-selected={active.id === p.id}
+            onFocus={() => setFocusedId(p.id)}
             onKeyDown={e => {
               if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
               const items = [...e.currentTarget.parentElement!.querySelectorAll("button")];

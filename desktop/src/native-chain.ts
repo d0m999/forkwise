@@ -63,12 +63,16 @@ export function replay(db: Database.Database, project: string, doc: string, thro
 export function advance(base: Tip, append: NativeInput) {
   if (base.digest !== append.previous) throw new Error("原生基版已变化");
   const y = new Y.Doc();
+  let retain = false;
   try {
     if (base.seq) apply(y, base.state);
     apply(y, append.bytes);
-    return Y.encodeStateAsUpdate(y);
+    const state = Y.encodeStateAsUpdate(y);
+    // 独立重放完成后才移交画布，提交者负责在失败时销毁它。
+    retain = append.doc === "canvas";
+    return { state, work: retain ? y : undefined };
   } finally {
-    y.destroy();
+    if (!retain) y.destroy();
   }
 }
 

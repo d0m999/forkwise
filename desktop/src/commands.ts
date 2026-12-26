@@ -43,7 +43,7 @@ export type Follower = z.infer<typeof followers>[number];
 
 const scope = { projectId: id, activation: digest };
 export const Query = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("directory") }).strict(),
+  z.object({ type: z.literal("directory"), creation: z.object(scope).strict().optional() }).strict(),
   z.object({ type: z.literal("creation.access"), ...scope }).strict(),
   z.object({ type: z.literal("project"), ...scope }).strict(),
   z.object({ type: z.literal("body"), ...scope, id }).strict(),
@@ -51,7 +51,7 @@ export const Query = z.discriminatedUnion("type", [
   z.object({ type: z.literal("receipt"), ...scope, request: Command }).strict(),
 ]);
 export type Query = z.infer<typeof Query>;
-export interface Directory { activation: string; projects: Project[] }
+export interface Directory { activation: string; projects: Project[]; creationAllowed?: boolean }
 export interface NativeState { digest: string; seq: number; state: string }
 export interface CardIndex extends Omit<Card, "body"> {
   body: Pick<Card["body"], "id" | "versionId">;

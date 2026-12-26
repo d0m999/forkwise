@@ -15,7 +15,10 @@ import "./renderer.css";
 
 declare global { interface Window { forkwise: DesktopBridge } }
 type Creation = Extract<Command, { type: "project.create" }>;
-type ProjectLoad = { projectId: string | undefined; activation: string | undefined; withdrawn?: boolean; latest?: Directory };
+type ProjectLoad = {
+  projectId: string | undefined; activation: string | undefined; withdrawn?: boolean; latest?: Directory;
+  switchFailure: string | undefined;
+};
 type PendingAccess = "pending" | "restricted" | "unverified";
 type CreationState = { request: Creation; stage: PendingAccess | "opening" | "unopened" | "withdrawn" };
 
@@ -283,10 +286,11 @@ function Workbench() {
     const loading = switching.current.load;
     if (loading) {
       loading.latest = list;
-      if (loading.activation && list.activation !== loading.activation ||
-          loading.projectId && !list.projects.some(p => p.id === loading.projectId)) {
+      if (!loading.withdrawn && (loading.activation && list.activation !== loading.activation ||
+          loading.projectId && !list.projects.some(p => p.id === loading.projectId))) {
         loading.withdrawn = true;
         if (loading.projectId) withdrawProject(loading.projectId);
+        if (loading.switchFailure) setError(loading.switchFailure);
       }
     }
     if (host.current) setDirectory(list);
@@ -303,20 +307,23 @@ function Workbench() {
 
   async function load(projectId?: string, opening?: CreationState) {
     if (switching.current.load) return false;
-    const loading: ProjectLoad = { projectId, activation: opening?.request.activation ?? directory?.activation };
+    const loading: ProjectLoad = { projectId, activation: opening?.request.activation ?? directory?.activation,
+      switchFailure: projectId && !opening ? switchFailed : undefined };
     switching.current = { load: loading };
     setBusy(true);
-    async function checkedDirectory() {
+    async function checkedDirectory(pending?: Creation) {
       if (!await drain() || revoked.current || loading.withdrawn) return;
       const previous = loading.latest;
-      let list = await window.forkwise.readResearch({ type: "directory" });
+      const creation = pending && pending.activation === loading.activation
+        ? { projectId: pending.projectId, activation: pending.activation } : undefined;
+      let list = await window.forkwise.readResearch(creation ? { type: "directory", creation } : { type: "directory" });
       if (revoked.current || loading.withdrawn || (opening && tracking.current !== opening)) return;
 
       // 与轮询交错时，两份目录中任何一次明确撤权都有效。迟到的结果不能补回已隐藏的项目。
       const polled = loading.latest;
       if (polled && polled !== previous && polled.activation === list.activation) {
         const allowed = new Set(list.projects.map(p => p.id));
-        list = { ...polled, projects: polled.projects.filter(p => allowed.has(p.id)) };
+        list = { ...list, projects: polled.projects.filter(p => allowed.has(p.id)) };
       }
       refreshDirectory(list);
       if (!revoked.current && !loading.withdrawn) return list;
@@ -335,6 +342,7 @@ function Workbench() {
         catch (failure) {
           if (errorCode(failure) !== "DENIED") throw failure;
           withdrawProject(id);
+          if (loading.switchFailure) setError(loading.switchFailure);
           await refreshAccess();
           return false;
         }
@@ -350,7 +358,7 @@ function Workbench() {
 
       // 待创建权限和原研究保存都可能耗时。目录核准后不再异步等待，期间有新编辑则补一次保存与核准。
       for (let attempt = 0; attempt < 2; attempt++) {
-        const fresh = await checkedDirectory();
+        const fresh = await checkedDirectory(pending);
         if (!fresh) return false;
         host.current?.flushGesture();
         if (queue.current?.busy || queue.current?.paused || pendingImage.current || failedImages.current.length) continue;
@@ -360,8 +368,9 @@ function Workbench() {
             (current.stage === "restricted" || current.stage === "unverified" || current.stage === "pending")) {
           restored = { request: pending, stage: current.stage };
         }
-        // 尚未写入的创建本来就不在目录中。已出现又消失的项目则须先隐藏，等下次核实。
-        if (pending && lookup.projects.some(p => p.id === pending.projectId) && !fresh.projects.some(p => p.id === pending.projectId)) {
+        // 末次目录必须同时核准原创建。已出现又消失的项目也须先隐藏，等下次核实。
+        if (pending && (!fresh.creationAllowed ||
+            lookup.projects.some(p => p.id === pending.projectId) && !fresh.projects.some(p => p.id === pending.projectId))) {
           restored = { request: pending, stage: "restricted" };
         }
         activate(fresh, data, drafts);

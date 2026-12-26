@@ -138,6 +138,7 @@ export function openWorkspace(profile: string, attempt = randomBytes(16).toStrin
       }
       const verified = new VerifiedRows(db, rows);
       const store = records(db, verified);
+      const { canvas, ...workspace } = store;
       const active = () => JSON.stringify(activation()) === batch && readFileSync(marker, "utf8") === batch;
       let firstSession = true;
       function ownerSession() {
@@ -170,7 +171,7 @@ export function openWorkspace(profile: string, attempt = randomBytes(16).toStrin
         };
       }
       return {
-        ...store, ...research(db, store, activationId, active), ownerSession, admission,
+        ...workspace, ...research(db, store, activationId, active), ownerSession, admission,
         // 测试夹具和旧接口没有走完整业务命令。调用过它们的会话不能签认快开。
         commit(input: Parameters<typeof store.commit>[0]) {
           verified.valid = false;
@@ -178,6 +179,7 @@ export function openWorkspace(profile: string, attempt = randomBytes(16).toStrin
         },
         close() {
           try {
+            canvas.clear();
             const publish = verified.canPublish() && active();
             const truncate = publish && (db.pragma("wal_checkpoint(TRUNCATE)") as [{ busy: number }])[0].busy === 0;
             db.close();

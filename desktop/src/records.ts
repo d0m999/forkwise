@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { VerifiedRows } from "./verified-rows";
 import type Database from "better-sqlite3";
+import type * as Y from "yjs";
 import type { Card, Change, MediaAsset, Project, Receipt } from "../../backend/src/mapping/contracts";
 import { decode, hash, prepareRecord, storeRecord } from "./history-codec";
 import { advance, nativeDigest, readNative, type NativeInput } from "./native-chain";
@@ -68,6 +69,22 @@ export function changeAt(db: Database.Database, project: string, revision: numbe
 
 export function records(db: Database.Database, verified?: VerifiedRows) {
   const heads = new Map<string, ReturnType<typeof readNative>>();
+  // 只留最近一次已提交的画布。取走后无论编辑是否成功，都不能再借出该文档。
+  let saved: { project: string; seq: number; digest: string; work: Y.Doc } | undefined;
+  const canvas = {
+    take(project: string, base?: { seq: number; digest: string }) {
+      const previous = saved;
+      saved = undefined;
+      if (previous?.project === project && previous.seq === base?.seq && previous.digest === base.digest) {
+        return previous.work;
+      }
+      previous?.work.destroy();
+    },
+    clear() {
+      saved?.work.destroy();
+      saved = undefined;
+    },
+  };
   function head(project: string, doc: string) {
     const key = JSON.stringify([project, doc]);
     const cached = heads.get(key);
@@ -140,17 +157,10 @@ export function records(db: Database.Database, verified?: VerifiedRows) {
     const response = prepareRecord(id, receiptText);
     const changeData = prepareRecord(id, changeText);
     const historyData = prepareRecord(id, JSON.stringify(history));
-    const prepared = updates.map(update => {
-      const base = head(id, update.doc);
-      const state = advance(base, update);
-      const seq = base.seq;
-      const digest = hash(state);
-      return { ...update, state, seq: seq + 1, stateDigest: digest,
-        digest: nativeDigest(id, update.doc, seq + 1, cmd, update.previous, digest, update.bytes) };
-    });
-
+    const cardText = card && JSON.stringify(card);
+    const prepared: (NativeInput & ReturnType<typeof readNative> & { stateDigest: string })[] = [];
     const batch = desktop && verified?.valid ? verified.batch() : undefined;
-    const result = db.transaction(() => {
+    const write = db.transaction(() => {
       authorize?.();
       const existing = prior();
       if (existing) return existing;
@@ -190,14 +200,14 @@ export function records(db: Database.Database, verified?: VerifiedRows) {
           throw new Error("正文或画布项身份已使用");
         }
         const update = db.prepare("UPDATE mapping_cards SET value=? WHERE id=? AND project_id=?");
-        if (!update.run(JSON.stringify(card), card.id, id).changes) {
+        if (!update.run(cardText, card.id, id).changes) {
           if (travel) {
             if (!db.prepare("SELECT 1 FROM mapping_card_ids WHERE id=? AND project_id=?").get(card.id, id)) throw new Error("IDENTITY");
           } else db.prepare("INSERT INTO mapping_card_ids VALUES(?,?)").run(card.id, id);
-          db.prepare("INSERT INTO mapping_cards VALUES(?,?,?)").run(card.id, id, JSON.stringify(card));
+          db.prepare("INSERT INTO mapping_cards VALUES(?,?,?)").run(card.id, id, cardText);
           batch?.put("mapping_card_ids", card.id, id);
         }
-        batch?.put("mapping_cards", card.id, id, JSON.stringify(card));
+        batch?.put("mapping_cards", card.id, id, cardText);
       }
       if (desktop) writeObjects(db, desktop, assets, batch);
       for (const { domain, value, text, record } of versions) {
@@ -250,16 +260,38 @@ export function records(db: Database.Database, verified?: VerifiedRows) {
         }
       }
       return receipt;
-    }).immediate();
-    if (result === receipt) {
-      batch?.publish();
-      for (const { doc, seq, digest, state } of prepared) heads.set(JSON.stringify([id, doc]), { seq, digest, state });
-    }
-    return result;
+    });
+    let candidate: Y.Doc | undefined;
+    try {
+      for (const update of updates) {
+        const base = head(id, update.doc);
+        const { state, work } = advance(base, update);
+        if (work) {
+          candidate?.destroy();
+          candidate = work;
+        }
+        const seq = base.seq + 1;
+        const stateDigest = hash(state);
+        const digest = nativeDigest(id, update.doc, seq, cmd, update.previous, stateDigest, update.bytes);
+        prepared.push({ ...update, state, seq, stateDigest, digest });
+      }
+      const result = write.immediate();
+      if (result === receipt) {
+        batch?.publish();
+        for (const { doc, seq, digest, state } of prepared) heads.set(JSON.stringify([id, doc]), { seq, digest, state });
+        if (candidate) {
+          const { seq, digest } = head(id, "canvas");
+          canvas.clear();
+          saved = { project: id, seq, digest, work: candidate };
+          candidate = undefined;
+        }
+      }
+      return result;
+    } finally { candidate?.destroy(); }
   }
 
   return {
-    commit, readVersion, readReceipt,
+    commit, readVersion, readReceipt, canvas,
     readDocument(project: string, doc: string, through?: number) {
       const value = through === undefined ? head(project, doc) : readNative(db, project, doc, through);
       if (value.seq) return { ...value, state: value.state.slice() };

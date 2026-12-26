@@ -94,13 +94,21 @@ export function research(db: Database.Database, store: ReturnType<typeof records
     const parsed = Query.safeParse(input);
     expect(parsed.success, "INVALID_QUERY");
     const query = parsed.data;
-    if (query.type === "directory") {
-      authorize(actor, activation);
-      const projects = db.prepare<[], Project>(projectSql + " ORDER BY rowid").all().filter(row => {
-        try { actor.validate(row.id); return true; } catch { return false; }
-      });
-      return { projects, activation };
-    }
+    if (query.type === "directory") return db.transaction(() => {
+      authorize(actor, query.creation?.activation ?? activation);
+      const permitted = (project: string, creating = false) => {
+        try { actor.validate(project, creating); return true; }
+        catch (failure) {
+          if (!(failure instanceof Error) || failure.message !== "DENIED") throw failure;
+          actor.validate(); // 整个会话失效时不返回局部目录。
+          return false;
+        }
+      };
+      const projects = db.prepare<[], Project>(projectSql + " ORDER BY rowid").all().filter(row => permitted(row.id));
+      // 未提交的创建不在目录中，须与现有项目在同一次读取中核实，不能靠目录缺项推断权限。
+      return query.creation ? { projects, activation, creationAllowed: permitted(query.creation.projectId, true) }
+        : { projects, activation };
+    }).deferred();
     const { projectId } = query;
     authorize(actor, query.activation, projectId, query.type === "creation.access");
     // 未提交和无权访问的研究都可能不在目录中。只核验原创建范围，不查询项目或回执。
@@ -372,7 +380,7 @@ export function research(db: Database.Database, store: ReturnType<typeof records
           }
         }
         verifyBoard(doc, allCards.values(), next);
-      });
+      }, store.canvas.take(id, canvas));
       updates.push(update);
       meta.canvas = [canvas?.seq ?? 0, (canvas?.seq ?? 0) + 1];
     }
